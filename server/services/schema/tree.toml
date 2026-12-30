@@ -8,7 +8,7 @@
 [service]
 name = "Tree"
 key = "tree"
-version = "1.9.0"
+version = "1.10.0"
 doc = "State tree node types and the entries it derives from logs."
 
 [types.Value]
@@ -132,6 +132,11 @@ heat = { n = 21, type = "Tier?", visibility = "replicated", doc = "How its backe
 busy = { n = 22, type = "bool?", visibility = "replicated", doc = "True while a turn runs or waits on a tool or a person. Unset reads as false." }
 needs_you = { n = 23, type = "bool?", visibility = "replicated", doc = "True while an open prompt or approval waits on a person. Unset reads as false." }
 ended_reason = { n = 24, type = "thread.TurnStatus?", visibility = "replicated", doc = "How the last turn ended. Unset before the first turn ends." }
+# The thread's route (thread.route_changed). backend and model mirror the
+# applied route; catalog.Selection holds the latest route asked for.
+route = { n = 25, type = "thread.Route?", visibility = "replicated", doc = "The applied route: what runs the thread's turns now." }
+pending_route = { n = 26, type = "thread.Route?", visibility = "replicated", doc = "The route waiting for the turn to end. Unset when none waits." }
+history_tokens = { n = 27, type = "u64?", visibility = "replicated", doc = "H7's estimate of the whole history as a seed, so a picker can say how much a move sends." }
 
 [nodes.Context]
 doc = "A context chip the thread's next message takes (thread.attach_context)."

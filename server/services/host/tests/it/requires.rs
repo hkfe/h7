@@ -66,6 +66,26 @@ fn isolation_and_workspace_rules() {
     );
 }
 
+/// Only a thread tells the catalog which route it runs: a caller above I0
+/// is refused even when its grant names the tool, and `*` never covers it.
+#[test]
+fn follow_route_is_for_i0_callers_only() {
+    let env = TestEnv::new();
+    let follow = req("catalog", "follow_route");
+    let i1 = env.limits(Level::I1, &["catalog:follow"], false);
+    assert_eq!(
+        check_requires(follow, &i1, Level::I1).unwrap_err().code,
+        "h7/denied"
+    );
+    let all = env.limits(Level::I0, &["*"], false);
+    assert_eq!(
+        check_requires(follow, &all, Level::I0).unwrap_err().code,
+        "h7/tool_not_granted"
+    );
+    let trusted = env.limits(Level::I0, &["catalog:follow"], false);
+    assert!(check_requires(follow, &trusted, Level::I0).is_ok());
+}
+
 fn thread_letter(env: &TestEnv, limits: &Limits) -> Letter {
     Envelope::new(
         Kind::Call,

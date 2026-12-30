@@ -4357,6 +4357,76 @@ The thread's queue holds as many messages as it takes.
 - Next: wait for the queue to send some, or withdraw one
 - Since: 0.6.0
 
+<a id="h7-thread_route_child"></a>
+
+### `h7/thread_route_child`
+
+state · error · you · do not retry
+
+**A child thread keeps its parent's backend**
+
+A child thread keeps its parent's backend and account. It may change its model.
+
+- Message: `only a top-level thread can move to another backend or account`
+- Next: start a new thread on that backend
+- Since: 0.6.0
+
+<a id="h7-thread_route_declined"></a>
+
+### `h7/thread_route_declined`
+
+info · info · you · do not retry
+
+**The move was cancelled**
+
+The person said no, or did not answer, when a route.before_change hook asked to confirm. set_route has already answered by then, so this code reaches the caller in a notify intent.
+
+- Message: `the move to {to} was cancelled`
+- Next: pick the route again to retry
+- Since: 0.6.0
+
+<a id="h7-thread_route_denied"></a>
+
+### `h7/thread_route_denied`
+
+grant · info · you · do not retry
+
+**A plugin held back the move**
+
+A plugin's route.before_change hook held the change back.
+
+- Message: `{plugin} held back the move to {to}: {reason}`
+- Next: ask the plugin's author, or turn the plugin off in /plugin
+- Since: 0.6.0
+
+<a id="h7-thread_route_mirrored"></a>
+
+### `h7/thread_route_mirrored`
+
+state · error · you · do not retry
+
+**A mirrored agent follows its parent's route**
+
+A mirrored subagent runs inside its parent's agent and follows the parent's route.
+
+- Message: `this agent runs inside its parent and cannot change its route`
+- Next: change the route of the parent thread
+- Since: 0.6.0
+
+<a id="h7-thread_route_unknown"></a>
+
+### `h7/thread_route_unknown`
+
+input · error · you · do not retry
+
+**No such route**
+
+The route names a backend, model or account this server does not have, or one that is off.
+
+- Message: `cannot run this thread on {what}: {why}`
+- Next: pick a route the model list shows
+- Since: 0.6.0
+
 <a id="h7-thread_session_failed"></a>
 
 ### `h7/thread_session_failed`
