@@ -53,6 +53,7 @@ export { generatedNodeTypes, type NodeType, NodeTypes } from "./replica/types.js
 export { fromPbValue, type Prop, toPbValue } from "./replica/value.js"
 // Client parity: catalog selectors over the replica and Option decoding (the server owns every list).
 export {
+  type AccountEntry,
   type ActionConflict,
   type BoundAction,
   Catalog,

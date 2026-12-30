@@ -12,7 +12,7 @@ afterEach(closeAll)
 function catalog(): Catalog {
   const replica = newReplica()
   apply(replica, [
-    ...provider("claude", { label: "Claude", order: 0 }),
+    ...provider("claude", { label: "Claude", order: 0, accounts: [{ id: "work", label: "Work" }] }),
     ...provider("codex", { label: "Codex", order: 1 }),
     ...model("claude", "opus", { label: "Opus", default: true, context_window: 1_000_000 }),
     ...model("codex", "gpt-6.3", { label: "GPT-6.3", default: true, context_window: 272_000 }),
@@ -137,6 +137,44 @@ test("a summary turn folds into one summary row", async () => {
   ])
 })
 
+test("a summary turn at send time names its maker but leaves the route in force", () => {
+  const t = new TranscriptReducer(T1)
+  const entry = (seq: bigint, kind: string, event: JsonValue) => ({ seq, kind, payload: payloadOf(kind, event), cause: new Uint8Array() }) as never
+  t.apply({
+    reset: false,
+    live: true,
+    entries: [
+      entry(1n, "thread.created", { backend: "claude", cwd: "/w" }),
+      entry(2n, "thread.route_changed", { route: { backend: "codex" }, from: { backend: "claude" }, kind: "ROUTE_CHANGE_SESSION", by: "person" }),
+      // The outgoing session summarizes after the change.
+      entry(3n, "thread.turn_started", { route: { backend: "claude" }, purpose: "TURN_PURPOSE_SUMMARY" }),
+    ],
+  })
+  const summary = t.rows().find((r) => r.kind === "summary")
+  expect(summary?.kind === "summary" && summary.madeBy).toEqual({ backend: "claude" })
+  // Codex is still in force, so asking for Claude is a real pending route.
+  t.apply({ reset: false, live: true, entries: [entry(4n, "thread.route_requested", { route: { backend: "claude" }, by: "person" })] })
+  expect(t.rows().at(-1)).toMatchObject({ kind: "pending_route", route: { backend: "claude" } })
+})
+
+test("a model_changed that matches the route adds no row", () => {
+  const t = new TranscriptReducer(T1)
+  const entry = (seq: bigint, kind: string, event: JsonValue) => ({ seq, kind, payload: payloadOf(kind, event), cause: new Uint8Array() }) as never
+  t.apply({
+    reset: false,
+    live: true,
+    entries: [
+      entry(1n, "thread.created", { backend: "claude", model: "opus", cwd: "/w" }),
+      entry(2n, "thread.route_changed", { route: { backend: "claude", model: "sonnet" }, from: { backend: "claude", model: "opus" }, kind: "ROUTE_CHANGE_MODEL", by: "person" }),
+      entry(3n, "thread.model_changed", { model: "sonnet" }),
+    ],
+  })
+  expect(t.rows().map((r) => r.kind)).toEqual(["route"])
+  // A model that really moves still shows.
+  t.apply({ reset: false, live: true, entries: [entry(4n, "thread.model_changed", { model: "haiku" })] })
+  expect(t.rows().at(-1)).toMatchObject({ kind: "fallback", summary: "The model changed: haiku" })
+})
+
 test("a cut with no summary turn is its own row", () => {
   const t = new TranscriptReducer(T1)
   t.apply({
@@ -176,7 +214,8 @@ test("rows relabel when the catalog changes", async () => {
 
 test("routeLabel names an account, and falls back to ids", () => {
   const cat = catalog()
-  expect(routeLabel({ backend: "claude", model: "opus", account: "work" }, cat, T1)).toBe("Claude, Opus (work)")
+  expect(routeLabel({ backend: "claude", model: "opus", account: "work" }, cat, T1)).toBe("Claude, Opus (Work)")
+  expect(routeLabel({ backend: "claude", model: "opus", account: "home" }, cat, T1)).toBe("Claude, Opus (home)")
   expect(routeLabel({ backend: "claude", model: "haiku" }, cat, T1)).toBe("Claude, haiku")
   expect(routeLabel({ backend: "acp" }, cat, T1)).toBe("acp")
 })

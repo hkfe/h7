@@ -57,13 +57,15 @@ export function backendLabel(route: RouteRef, catalog?: RouteCatalog, where?: Wh
 /**
  * A route in the catalog's words: "Codex, GPT-6.3". An unset model is the
  * provider's default model; an unset or unlisted one falls back to ids. An
- * account adds its id: "Claude, Opus (work)".
+ * account adds its catalog label, or its id when unlisted: "Claude, Opus (Work)".
  */
 export function routeLabel(route: RouteRef, catalog?: RouteCatalog, where?: Where): string {
   const models = catalog?.models({ provider: route.backend, ...(where === undefined ? {} : { thread: where }) }) ?? []
   const model = route.model === undefined ? models.find((m) => m.default)?.label : models.find((m) => m.id === route.model)?.label || route.model
   const head = model ? `${backendLabel(route, catalog, where)}, ${model}` : backendLabel(route, catalog, where)
-  return route.account === undefined ? head : `${head} (${route.account})`
+  if (route.account === undefined) return head
+  const account = catalog?.providers(where).find((p) => p.id === route.backend)?.accounts.find((a) => a.id === route.account)?.label || route.account
+  return `${head} (${account})`
 }
 
 /** The tokens a seed may take on a model: `floor(window * fill) - reserve` (routes spec 7.3). */

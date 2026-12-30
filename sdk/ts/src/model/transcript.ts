@@ -436,12 +436,14 @@ export class TranscriptReducer {
         const m = msg as TurnStartedEvent
         this.closeFold()
         const route = routeOf(m.route)
-        if (route) this.current = route
         if (m.purpose === TurnPurpose.SUMMARY) {
-          const madeBy = this.current
+          // A summary can run on the outgoing route after a route change,
+          // so it names its maker but does not move the route in force.
+          const madeBy = route ?? this.current
           this.push({ kind: "summary", key, text: "", done: false, ...(madeBy ? { madeBy } : {}), throughTurn: 0, rows: [], seq: e.seq })
           this.foldKey = key
         } else {
+          if (route) this.current = route
           this.turnStarts.push(e.seq)
         }
         return
@@ -497,6 +499,8 @@ export class TranscriptReducer {
       case "thread.model_changed": {
         // A model change a backend reported.
         const m = msg as ModelChangedEvent
+        // A route change already showed this model: nothing changes.
+        if (m.model === this.current?.model) return
         if (this.current && m.model !== "") this.current = { ...this.current, model: m.model }
         break
       }
