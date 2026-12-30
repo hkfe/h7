@@ -25,6 +25,7 @@ import { Segments } from "./segments"
 import { PluginStatus, wordOf } from "./plugin_places"
 import { PromptCard } from "./prompt"
 import { TrustCard } from "./trust"
+import { Usage } from "./usage"
 import { nowEvery, read, tick } from "./watch"
 
 /** What a line says: its mark, its words and what the user may do. */
@@ -71,11 +72,14 @@ function Working(props: { app: App; started: number }) {
   )
 }
 
-/** The context and the cost, when no plugin says them; `bar`: with a picture of the first. */
+/** The context, the tokens and the cost: on H7 0.6 the server's, on 0.5 when no plugin says them; `bar`: with a picture of the first. */
 function Own(props: { app: App; bar: boolean }) {
-  const { session } = props.app
-  const context = read(session.watch, () => session.context)
-  const cost = read(session.watch, () => session.cost)
+  const { session, facts } = props.app
+  const used = read(facts.watch, () => facts.used)
+  const last = read(session.watch, () => session.context)
+  const sum = read(session.watch, () => session.cost)
+  const context = () => (facts.on ? { used: used().context ?? 0, window: used().window ?? 0 } : last())
+  const cost = () => (facts.on ? (used().costUsd ?? 0) : sum())
   const full = () => (context().window > 0 ? Math.min(100, Math.round((context().used * 100) / context().window)) : undefined)
   return (
     <span class="own">
@@ -85,7 +89,10 @@ function Own(props: { app: App; bar: boolean }) {
             <i style={{ width: `${full()}%` }} />
           </span>
         </Show>
-        <span>{full()}%</span>
+        <span title={`${tokens(context().used)} of ${tokens(context().window)} tokens`}>{full()}%</span>
+      </Show>
+      <Show when={props.bar && (used().tokens ?? 0) > 0}>
+        <span>{tokens(used().tokens!)} tokens</span>
       </Show>
       <Show when={cost() > 0}>
         <span>${cost().toFixed(2)}</span>
@@ -96,8 +103,8 @@ function Own(props: { app: App; bar: boolean }) {
 
 /** How many parts the status line may lose, one at a time, after all else has gone. */
 const PARTS = 8
-/** What goes from the line under the box as its room gets less, in this order: the agent's name if it is the usual one, the meter's bar, the branch; then the status line's last parts. */
-const [NO_NAME, NO_BAR, NO_BRANCH] = [1, 2, 3]
+/** What goes from the line under the box as its room gets less, in this order: the agent's name if it is the usual one, the meter's bar and the tokens, the plan's use, the branch; then the status line's last parts. */
+const [NO_NAME, NO_BAR, NO_PLAN, NO_BRANCH] = [1, 2, 3, 4]
 const LEAST = NO_BRANCH + PARTS
 
 /** The line under the box: where the work is done, and what it took. No number is cut: what has no room is not there; only the folder is shortened. */
@@ -107,7 +114,7 @@ function Under(props: { app: App }) {
   let line!: HTMLDivElement
   let end!: HTMLSpanElement
   const info = read(session.watch, () => session.info)
-  const [views, thread] = [tick(app.viewsWatch), tick(session.watch)]
+  const [views, thread, facts] = [tick(app.viewsWatch), tick(session.watch), tick(app.facts.watch)]
   const branch = () => (views(), app.views.segments("top").some(({ view }) => view.startsWith("git/")))
   const bare = () => (views(), app.views.segments("status").length === 0)
   const name = () => (info() ? agentName(info()!) : "")
@@ -126,7 +133,7 @@ function Under(props: { app: App }) {
     }
   }
   // After what changed is drawn.
-  createEffect(() => (views(), thread(), queueMicrotask(() => line.isConnected && fit())))
+  createEffect(() => (views(), thread(), facts(), queueMicrotask(() => line.isConnected && fit())))
   onMount(() => {
     const sized = new ResizeObserver(fit)
     sized.observe(line)
@@ -139,9 +146,10 @@ function Under(props: { app: App }) {
       <PluginStatus app={app} />
       <span class="under-end" ref={end}>
         <Segments app={app} bar="status" most={less() < NO_BAR ? undefined : Math.max(1, LEAST - less())} />
-        <Show when={info() && bare()}>
+        <Show when={info() && (app.facts.on || bare())}>
           <Own app={app} bar={less() < NO_BAR} />
         </Show>
+        <Usage app={app} short={less() >= NO_PLAN} />
         <Show when={less() < NO_BRANCH}>
           <Show when={branch()}>
             <Icon name="branch" />
@@ -166,7 +174,8 @@ export function Foot(props: { app: App; start: Start }) {
   /** Why the last try to connect again failed, and whether one runs. */
   const failed = read(start.watch, () => start.failed)
   const trying = read(start.watch, () => start.trying)
-  const link = createMemo(() => linkSays(status(), failed() ?? reason(), trying()))
+  const update = read(app.control.watch, () => app.control.update)
+  const link = createMemo(() => linkSays(status(), failed() ?? reason(), trying(), update()))
   const info = read(session.watch, () => session.info)
   const viewing = read(session.watch, () => session.viewing)
   const agents = read(session.watch, () => session.agents)

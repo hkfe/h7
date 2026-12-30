@@ -8,6 +8,7 @@ import type { App } from "../state/app"
 import { LIST } from "../state/plugin_ui"
 import { nextWaiting, pickThread, stepThread } from "../state/pick"
 import type { Start } from "../state/start"
+import { isOver } from "../state/tasks"
 import { resize } from "../state/zoom"
 import { AgentView } from "./agent"
 import { AgentsPage, newPage, type PageKept } from "./agents_page"
@@ -24,6 +25,7 @@ import { PluginPage, PluginSidebar, PluginToasts, PluginWindow } from "./plugin_
 import { transcriptReach } from "./reach"
 import { scrollBox } from "./scroll"
 import { Segments } from "./segments"
+import { SettingsPanel } from "./settings"
 import { Shortcuts } from "./shortcuts"
 import { Sidebar } from "./sidebar"
 import { Surfaces } from "./surfaces"
@@ -120,7 +122,7 @@ function Connected(props: { app: App; start: Start }) {
   const { session } = app
   const [picking, setPicking] = createSignal(false)
   /** The panel over the thread. */
-  const [panel, setPanel] = createSignal<"tasks" | "keys">()
+  const [panel, setPanel] = createSignal<"tasks" | "keys" | "settings">()
   /** The subagent whose page was opened from the tasks: Esc there goes back to them, as in the TUI. */
   let fromTasks: string | undefined
   /** Where the keys start in the tasks. */
@@ -148,7 +150,7 @@ function Connected(props: { app: App; start: Start }) {
   const [swarmed, setSwarmed] = createSignal<ReadonlySet<string>>(new Set())
   createEffect(() => {
     const id = thread()
-    if (id !== undefined && !swarmed().has(id) && agents().some((agent) => agent.ended_at === undefined)) setSwarmed(new Set([...swarmed(), id]))
+    if (id !== undefined && !swarmed().has(id) && agents().some((agent) => !isOver(agent))) setSwarmed(new Set([...swarmed(), id]))
   })
   /** What the user chose, by thread: to show the agents or to hide them. */
   const [swarmChoice, setSwarmChoice] = createSignal<ReadonlyMap<string, boolean>>(new Map())
@@ -280,7 +282,7 @@ function Connected(props: { app: App; start: Start }) {
     setPicking(true)
   }
   app.pickChat = pickChat
-  const toggle = (which: "tasks" | "keys") => {
+  const toggle = (which: "tasks" | "keys" | "settings") => {
     setSwarmOver(false)
     closeSide(true)
     closeViews()
@@ -395,7 +397,8 @@ function Connected(props: { app: App; start: Start }) {
     // Held down, a key scrolls on and steps on, but opens and closes nothing again.
     if (e.repeat && !isScroll(pressed) && pressed !== "previous" && pressed !== "next") return
     if (pressed === "chats") return pickChat()
-    if (pressed === "tasks" || pressed === "keys") return toggle(pressed)
+    if (pressed === "settings" && !app.settings.can) return
+    if (pressed === "tasks" || pressed === "keys" || pressed === "settings") return toggle(pressed)
     if (pressed === "panels") return openPanels()
     if (pressed === "new-thread") {
       setPanel(undefined)
@@ -436,6 +439,7 @@ function Connected(props: { app: App; start: Start }) {
         hide={hideSide}
         showKeys={() => toggle("keys")}
         showPanels={openPanels}
+        showSettings={() => toggle("settings")}
       />
       <Show when={side()}>
         <div class="scrim" onClick={() => closeSide(true)} />
@@ -483,6 +487,9 @@ function Connected(props: { app: App; start: Start }) {
           </Match>
           <Match when={panel() === "keys"}>
             <Shortcuts close={() => setPanel(undefined)} />
+          </Match>
+          <Match when={panel() === "settings"}>
+            <SettingsPanel app={app} close={() => setPanel(undefined)} />
           </Match>
         </Switch>
         <Surfaces app={app} />

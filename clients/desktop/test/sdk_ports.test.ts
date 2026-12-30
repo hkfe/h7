@@ -289,19 +289,25 @@ test("each change to the queue is its thread.queue_* call at the rev the window 
   expect(seen).toEqual(["edit q2@3 new", "withdraw q2@3", "move q2@3 to 0", "send_now q2@3"])
 })
 
+test("a stop is commands.stop, with whether only an idle server stops", async () => {
+  const seen: unknown[] = []
+  const ports = portsOver(scripted({ "commands.stop": (req) => (seen.push(fromBinary(cmd.StopRequestSchema, req).ifIdle), bin(cmd.StopReplySchema, {})) }))
+  await ports.stop()
+  await ports.stop(true)
+  expect(seen).toEqual([false, true])
+})
+
 describe("ports with no 0.6 service", () => {
-  test("stop and viewEvent say unbound; seen and detach resolve; onDelta never fires", async () => {
+  test("viewEvent says unbound; seen and detach resolve; onDelta never fires", async () => {
     const calls: string[] = []
     const ports = portsOver(recording(calls))
-    for (const p of [ports.stop(), ports.viewEvent({ view: "v", node: [], event: "activate", rev: 1 })]) {
-      const e = await p.then(
-        () => undefined,
-        (x) => x,
-      )
-      expect(e).toBeInstanceOf(ServerError)
-      expect((e as ServerError).code).toBe("unavailable")
-      expect((e as ServerError).details).toEqual({ code: UNBOUND })
-    }
+    const e = await ports.viewEvent({ view: "v", node: [], event: "activate", rev: 1 }).then(
+      () => undefined,
+      (x) => x,
+    )
+    expect(e).toBeInstanceOf(ServerError)
+    expect((e as ServerError).code).toBe("unavailable")
+    expect((e as ServerError).details).toEqual({ code: UNBOUND })
     await ports.seen(T1, "r1")
     await ports.detach(T1)
     let fired = 0

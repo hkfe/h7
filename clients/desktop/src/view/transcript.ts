@@ -47,7 +47,8 @@ export type Item = Base &
         ms?: number
       }
     | { kind: "tool"; tool: Tool }
-    | { kind: "notice"; text: string; level: Level }
+    /** `id`: the server's, for one that goes when the server takes it back. */
+    | { kind: "notice"; text: string; level: Level; id?: string }
   )
 
 export type ItemOf<K extends Item["kind"]> = Extract<Item, { kind: K }>
@@ -295,12 +296,33 @@ export class Transcript {
     return Array.from(this.runs, (item) => item.tool)
   }
 
-  /** The window says something in the chat. */
-  notice(text: string, level: Level = "info") {
-    const item: Item = { key: `own:${++owned}`, watch: new Watch(), kind: "notice", text, level: levelOf(text, level) }
+  /** The window says something in the chat; `id`: the server's notice it is, which shows once, with its latest words. */
+  notice(text: string, level: Level = "info", id?: string) {
+    const known = id === undefined ? undefined : this.noticeOf(id)
+    if (known) {
+      Object.assign(known, { text, level: levelOf(text, level) })
+      this.touched.add(known)
+      return this.tell()
+    }
+    const item: Item = { key: `own:${++owned}`, watch: new Watch(), kind: "notice", text, level: levelOf(text, level), ...(id === undefined ? {} : { id }) }
     this.own.add(item)
     this.items.push(item)
     this.group(item)
+    this.tell()
+  }
+
+  private noticeOf(id: string): ItemOf<"notice"> | undefined {
+    for (const item of this.own) if (item.kind === "notice" && item.id === id) return item
+    return undefined
+  }
+
+  /** The server took notice `id` back. */
+  dropNotice(id: string) {
+    const item = this.noticeOf(id)
+    if (!item) return
+    this.own.delete(item)
+    this.items = this.items.filter((each) => each !== item)
+    this.regroup()
     this.tell()
   }
 
@@ -329,11 +351,15 @@ export class Transcript {
     while (k < back.length) out.push(back[k++]!.item)
     for (const { item } of back) this.own.add(item)
     this.items = out
+    this.regroup()
+    this.tell()
+  }
+
+  private regroup() {
     this.groups = []
     this.groupOf.clear()
-    for (const item of out) this.group(item)
+    for (const item of this.items) this.group(item)
     this.move()
-    this.tell()
   }
 
   /** Marks everything finished: streaming text, and tools that will get no result. */

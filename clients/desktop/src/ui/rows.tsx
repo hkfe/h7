@@ -25,6 +25,7 @@ import { foldMessage } from "./heights"
 import { MarkdownView } from "./markdown"
 import { CopyButton, Icon, Revealed } from "./marks"
 import { PlacedAfter } from "./plugin_places"
+import { ClearNotice } from "./notice"
 import { View } from "./view"
 import { nowEvery, read, tick } from "./watch"
 
@@ -204,6 +205,7 @@ function NoticeRow(props: ItemProps<ItemOf<"notice">>) {
   return (
     <div class="notice" data-level={(rev(), item.level)} data-copy="pre">
       {(rev(), straight(item.text))}
+      <ClearNotice app={props.app} id={item.id} />
     </div>
   )
 }

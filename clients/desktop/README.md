@@ -126,6 +126,11 @@ covers all that is in it, with an orange diamond at its end while one of them
 waits for you. The brightest times are those of the swarms and of the one in
 each that took longest.
 
+What each does comes from the server's tree; when it began, when it ended and
+what came of it from the logs, which the app reads for that
+(`src/connection/sdk/live_agents.ts`). One that was stopped with its turn or
+with the coding agent has no time, as nobody wrote down when.
+
 In a window narrower than 1,100 pixels (830 while the left sidebar is hidden)
 the sidebar opens over the chat, with the button "Agents" in the top bar, which
 also brings it back once it was closed.
@@ -421,9 +426,10 @@ handshake passes. After it only these pass, on the link's own node:
 | --- | --- |
 | `gateway/main` | `attach`, `grant`, `tree`, `log`, `summary`; the remotes `answer_prompt` (to a prompt of the link's tree up a second or more) and `presence` |
 | `svc/threads` | `create`, `get`, `list`, `transcript` |
-| `svc/commands` | `list`; `run` for `/help`, `/quit`, `/version`, `/log`, `/plugin` and `/plugin list` or `log` (a line that names no built-in is answered `h7/command_unknown`) |
+| `svc/commands` | `list`; `stop`, always after a yes in a system dialog; `run` for `/help`, `/quit`, `/version`, `/log`, `/plugin` and `/plugin list` or `log` (a line that names no built-in is answered `h7/command_unknown`) |
 | `svc/backends` | `list` |
-| `svc/catalog` | `select`, never with the mode without approvals |
+| `svc/catalog` | `select` and `set`, never with the mode without approvals; `set` after a yes in a system dialog, but for a few settings |
+| `svc/secrets` | `set_plugin`, always after a yes in a system dialog |
 | a plugin | `ui_event`: what the user did in its UI, one of `press`, `toggle`, `select`, `change` and `submit`, for one mount and node, with a value of at most 128 KiB, naming no thread but one whose log this window follows (`ui_event.rs`) |
 | a thread | `send`, `steer`, `approve` (never `always:`: a rule is kept at the ask's prompt) and `answer_question` (to an ask of its log, up a second or more), `interrupt`, `remove_context`; `rename`, `pin` and `fork` for any whole chat, never a subagent; `close` for a whole chat whose log this window follows; of a thread this window follows, but no subagent's, `queue_edit`, `queue_move`, `queue_send_now` and `queue_withdraw` |
 
@@ -436,6 +442,25 @@ log of a thread the window follows (`thread.approval_needed`,
 their way to the page (`src-tauri/src/wire/asks.rs`), and takes no answer
 in the first second, as on 0.5; an ask behind another comes up when that one
 goes.
+
+`stop` always waits for the user's yes in a system dialog, which names the
+chats that the tree says run a turn or wait for an answer. A yes does not hold
+for a chat that started to work since: it is asked again. While `h7 update`
+waits (`update_ready` on the tree's `Server` node) the sidebar says so, and the
+same menu switches at once: it stops the server, which `h7 update` waits for.
+The app pairs with `logs:read` and `server:stop` for this, which `*` leaves
+out, as the terminal's window does; one paired before is paired again.
+
+The settings (ctrl+, or the menu at the bottom of the sidebar) are the
+catalog's list, H7's own and then each plugin's. The core reads that list from
+the tree too, so its dialog names the setting, its plugin, its value now and the
+new one, whatever the page says. Without a dialog pass only those in `HARMLESS`
+(`src-tauri/src/wire/settings.rs`): what is drawn, and when H7 notifies. All
+others ask, one the core does not know included. A value that names the mode
+without approvals is refused, also as the default a cleared setting goes back
+to, and so is one too long to show whole. A plugin's secret is typed in a
+password box, sent once with `secrets.set_plugin` and dropped from the page at
+once; the dialog names it and never shows it.
 
 What outlives the moment waits for the user's yes in a system dialog, which
 the page cannot draw or press (`src-tauri/src/wire/lasting.rs`), as on 0.5:
@@ -656,11 +681,11 @@ program that installs plugins does not come with the app.
 
 ### Update and remove
 
-`h7-server` runs on when the window closes, so that threads go on. The app
-cannot stop it yet. Close all H7 windows first, as an open one starts a new
-server at once. Then use `h7 stop`, or end `h7-server` in the Task Manager
-(Windows), Activity Monitor (macOS) or System Monitor (Linux). Threads that are
-working stop then; what they did so far is kept.
+`h7-server` runs on when the window closes, so that threads go on. To stop it,
+choose "Stop the server" in the menu at the bottom of the sidebar (or run
+`h7 stop`). The app first says in a system dialog which chats are working and
+would stop; what they did so far is kept. It starts no server again by itself:
+"Start it now" does.
 
 - **Windows**: a new installer goes over the old one. It asks how to install:
   leave *Do not uninstall* chosen. *Uninstall before installing* opens the

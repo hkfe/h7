@@ -61,7 +61,7 @@ test("a thread opened while a subagent below another waits shows only what is st
   status("waiting", below)
   await open(one)
   await waitFor(() => cards().length > 0, "the card")
-  expect(cards()).toEqual(["new a1/agent/b2"])
+  expect(cards()).toEqual(["new b2"])
 })
 
 test("another thread's subagent shows no card, and a thread shown again has its card again", async () => {

@@ -621,7 +621,7 @@ function Field(props: NodeProps) {
   )
 }
 
-/** The plugin's own settings as they are now. They are changed in the terminal: this app has no settings yet. */
+/** The plugin's own settings as they are now. They are changed on the settings page (./settings.tsx). */
 function Form(props: NodeProps) {
   const options = createMemo(() => uiFormOptions(props.with.mount, props.node as unknown as UiNodeView, props.with.settings?.() ?? []).slice(0, 64))
   return (
@@ -637,7 +637,7 @@ function Form(props: NodeProps) {
             )}
           </For>
         </dl>
-        <p class="ui-note">Change these in H7 in a terminal.</p>
+        <p class="ui-note">Change these in Settings, in the menu at the bottom of the sidebar.</p>
       </Show>
       <Show when={props.node.submit}>
         <button type="button" class="ui-button" disabled={!takes(props, "submit")} onKeyDown={once} onClick={() => void send(props, "submit")}>

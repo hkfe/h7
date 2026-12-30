@@ -14,6 +14,7 @@ pub mod lasting;
 pub mod launch;
 pub mod pb;
 pub mod relay;
+mod settings;
 pub mod ui_event;
 
 use std::sync::Arc;
