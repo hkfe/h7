@@ -5,14 +5,16 @@
 // server's own `order`. There are no lists of efforts, models, modes or
 // commands here, and no values are invented.
 
+import { create, fromBinary } from "@bufbuild/protobuf"
+
 import { Address } from "../address.js"
 import { NODES } from "../gen/catalog.js"
-import type { Command } from "../gen/pb/h7/svc/catalog_pb.js"
+import { type Action, ActionMode, ActionSchema, type Command } from "../gen/pb/h7/svc/catalog_pb.js"
 import type { Replica, ReplicaNode } from "../replica/replica.js"
 import { Signal } from "../signal.js"
 import { OptionKind } from "../gen/pb/h7/svc/catalog_pb.js"
 import { checkChoice, type DecodedOption, decodeCommands, decodeOptions } from "./option.js"
-import { bool, dict, num, str } from "./tolerant.js"
+import { bool, dict, field, list, num, type Prop, str } from "./tolerant.js"
 import type { Warnings } from "./warnings.js"
 
 type NodeName = keyof typeof NODES
@@ -268,6 +270,17 @@ export class Catalog {
     )
   }
 
+  /**
+   * Every action keys bind to, in server order (built-in actions, then each
+   * plugin's [keys] by plugin name), from `catalog/main.actions`. Empty from
+   * a server before catalog 1.3. Bind them with `keymap`.
+   */
+  actions(where?: Where): Action[] {
+    const node = this.catalogNode(where)
+    if (!node) return []
+    return list(node.props.get("actions")).flatMap((item) => decodeAction(item, this.warnings, node.address) ?? [])
+  }
+
   /** Every setting, in server order, from `catalog/main.settings`. */
   settings(where?: Where): DecodedOption[] {
     const node = this.catalogNode(where)
@@ -354,5 +367,119 @@ export class Catalog {
       enabled: p.enabled,
       ...(p.reason === undefined ? {} : { reason: p.reason }),
     }
+  }
+}
+
+/** Decode one Action list item: encoded bytes, or a dict with the schema's field names. */
+export function decodeAction(item: Prop, warnings?: Warnings, address?: string): Action | undefined {
+  const bad = () => {
+    warnings?.warn({ kind: "bad_value", ...(address === undefined ? {} : { address }), detail: "Action" })
+    return undefined
+  }
+  if (item instanceof Uint8Array) {
+    try {
+      return fromBinary(ActionSchema, item)
+    } catch {
+      return bad()
+    }
+  }
+  const id = field(item, "id")
+  if (typeof id !== "string" || id === "") return bad()
+  return create(ActionSchema, {
+    id,
+    label: str(field(item, "label")),
+    doc: str(field(item, "doc")),
+    keys: list(field(item, "keys")).filter((k): k is string => typeof k === "string"),
+    mode: num(field(item, "mode")),
+    source: str(field(item, "source")),
+  })
+}
+
+/** Where the person's focus is, for `Keymap.find`: a mode, and for a plugin's surface its source (plugin:<name>). */
+export interface KeyPlace {
+  readonly mode: ActionMode
+  readonly source?: string
+}
+
+/** One action and the keys it ends up with. */
+export interface BoundAction {
+  readonly action: Action
+  readonly keys: readonly string[]
+}
+
+/** One key two actions wanted in places that overlap. */
+export interface ActionConflict {
+  readonly key: string
+  /** The action that keeps the key: a person's own binding first, then the catalog's order. */
+  readonly kept: string
+  /** The action that lost it. */
+  readonly dropped: string
+}
+
+export interface Keymap {
+  /** Every action, in catalog order, with its keys after conflicts. */
+  readonly actions: readonly BoundAction[]
+  readonly conflicts: readonly ActionConflict[]
+  /** Ids in the person's bindings that the catalog does not list. */
+  readonly unknown: readonly string[]
+  /** The action a key runs where the focus is, if any. */
+  find(key: string, place: KeyPlace): Action | undefined
+}
+
+/** One spelling per key: no outer spaces, one space between the steps of a chord. */
+const normKey = (k: string): string => k.trim().split(/\s+/).join(" ")
+
+/** A global action, or one whose mode the client does not know, acts everywhere. */
+const everywhere = (m: ActionMode): boolean => m === ActionMode.GLOBAL || !(m in ActionMode) || m === ActionMode.UNSPECIFIED
+
+/** Whether two actions' keys can act in the same place. */
+function overlap(a: Action, b: Action): boolean {
+  if (everywhere(a.mode) || everywhere(b.mode)) return true
+  if (a.mode !== b.mode) return false
+  return a.mode !== ActionMode.SURFACE || a.source === b.source
+}
+
+function actsIn(a: Action, place: KeyPlace): boolean {
+  if (everywhere(a.mode)) return true
+  if (a.mode !== place.mode) return false
+  return a.mode !== ActionMode.SURFACE || a.source === place.source
+}
+
+/**
+ * Binds the catalog's actions (spec contract 5.7). A person's own binding
+ * for an id replaces that action's default keys (an empty list unbinds it).
+ * A key two actions want where they can both act goes to the person's own
+ * binding first, then to the first in catalog order; each lost key is in
+ * `conflicts` and raised as a `key_conflict` warning.
+ */
+export function keymap(actions: readonly Action[], userBindings: Readonly<Record<string, readonly string[]>> = {}, warnings?: Warnings): Keymap {
+  const ids = new Set(actions.map((a) => a.id))
+  const unknown = Object.keys(userBindings).filter((id) => !ids.has(id))
+  const own = (a: Action) => Object.hasOwn(userBindings, a.id)
+  const order = [...actions.filter(own), ...actions.filter((a) => !own(a))]
+  const kept: { action: Action; key: string }[] = []
+  const bound = new Map<Action, string[]>()
+  const conflicts: ActionConflict[] = []
+  for (const a of order) {
+    const keys: string[] = []
+    for (const raw of own(a) ? (userBindings[a.id] ?? []) : a.keys) {
+      const key = normKey(raw)
+      if (key === "" || keys.includes(key)) continue
+      const winner = kept.find((k) => k.key === key && overlap(k.action, a))
+      if (winner) {
+        conflicts.push({ key, kept: winner.action.id, dropped: a.id })
+        warnings?.warn({ kind: "key_conflict", detail: key })
+        continue
+      }
+      keys.push(key)
+      kept.push({ action: a, key })
+    }
+    bound.set(a, keys)
+  }
+  return {
+    actions: actions.map((action) => ({ action, keys: bound.get(action) ?? [] })),
+    conflicts,
+    unknown,
+    find: (key, place) => kept.find((k) => k.key === normKey(key) && actsIn(k.action, place))?.action,
   }
 }
