@@ -104,7 +104,6 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # `*` matches across `/`: "server/*" is everything under server/.
 RUST_INPUTS = [
-    "clients/desktop/protocol/*",
     "server/*",
     "devtools/fake-claude/*",
     "devtools/h7-snap/*",

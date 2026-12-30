@@ -140,10 +140,13 @@ export async function smoke(options: SmokeOptions): Promise<void> {
     const app = options.app()
     if (app?.listed && !opening) {
       opening = true
-      app.openForSmoke().then(
-        () => (opened = true),
-        (error: Error) => (failure = `could not open a thread: ${error.message}`),
-      )
+      const open = async () => {
+        const folder = await folderOf(app)
+        if (!folder) return void (failure = NO_FOLDER)
+        await app.openForSmoke(folder)
+        opened = true
+      }
+      open().catch((error: Error) => (failure = `could not open a thread: ${error.message}`))
     }
     const lacks = missing(options, opened)
     if (app && lacks === undefined) {
@@ -198,11 +201,18 @@ function unanswered(app: App, options: SmokeOptions): string | undefined {
   return undefined
 }
 
+const NO_FOLDER = `nothing was sent: no stored chat "${SMOKE_CHAT}" says where (scripts/smoke_chat.ts makes it)`
+
+/** The folder made for the smoke run, which its stored chat names. */
+async function folderOf(app: App): Promise<string | undefined> {
+  await app.threads.loadChats()
+  return app.threads.chats?.find((chat) => chat.title === SMOKE_CHAT)?.cwd
+}
+
 /** Writes the message on the home screen, and waits for the whole reply. */
 async function write(app: App, options: SmokeOptions, clock: { now: () => number; sleep: (ms: number) => Promise<void>; deadline: number; limit: number }): Promise<{ ok: boolean; detail: string }> {
-  await app.threads.loadChats()
-  const folder = app.threads.chats?.find((chat) => chat.title === SMOKE_CHAT)?.cwd
-  if (!folder) return { ok: false, detail: `nothing was sent: no stored chat "${SMOKE_CHAT}" says where (scripts/smoke_chat.ts makes it)` }
+  const folder = await folderOf(app)
+  if (!folder) return { ok: false, detail: NO_FOLDER }
   // From the thread the smoke run opened to the home screen.
   if (app.session.info) app.newThread(folder)
   else app.folders.choose(folder)

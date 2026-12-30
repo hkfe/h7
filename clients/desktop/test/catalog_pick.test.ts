@@ -278,7 +278,7 @@ test("the smoke run gives its new thread a model with catalog.select, once the s
   const { app, gw, selects } = await world()
   gw.remove(`${CLAUDE}/model/opus`, "Model")
   await waitFor(() => app.link.catalog.models().some((model) => model.id === "opus") === false, "the model gone")
-  const opened = app.openForSmoke()
+  const opened = app.openForSmoke("/work")
   await new Promise((resolve) => setTimeout(resolve, 20))
   expect(selects()).toEqual([])
   gw.set(`${CLAUDE}/model/opus`, "Model", "label", "Opus")

@@ -1,13 +1,17 @@
 // The trial run of a packed app (scripts/try_app.ts), with a stand-in for the
 // app: what it is given, and what is said when it fails.
 
-import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test"
+import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
 import { answers, listens, serve, serversOf, stopServer } from "../scripts/server"
 import { cleaned, trialHome, tryApp, type TryOptions } from "../scripts/try_app"
+
+// Each starts processes, which takes a busy Windows machine seconds.
+setDefaultTimeout(60_000)
 
 const folder = mkdtempSync(join(tmpdir(), "h7-try-"))
 afterAll(() => rmSync(folder, { recursive: true, force: true }))
@@ -132,11 +136,14 @@ test("a server that no longer listens is waited for until it has ended", async (
   const home = join(folder, "ending")
   mkdirSync(home)
   const script = join(folder, "ends.ts")
-  writeFileSync(script, "setTimeout(() => {}, 700)")
+  // It runs until it is told to end: Windows can take seconds to list the processes.
+  const go = join(folder, "ends.go")
+  writeFileSync(script, `import { existsSync } from "node:fs"\nwhile (!existsSync(${JSON.stringify(go)})) await Bun.sleep(20)\nawait Bun.sleep(300)`)
   const server = serving(script, home)
   expect(serversOf(home)).toEqual([server.pid])
   // Another home's is another's, also one whose path begins the same.
   expect(serversOf(join(folder, "end"))).toEqual([])
+  writeFileSync(go, "")
   await stopServer(home)
   // Ended already: only this process has still to hear of it.
   expect(await Promise.race([server.exited, Bun.sleep(500)])).toBe(0)
@@ -173,7 +180,7 @@ createServer((socket) => {
   const { error, env } = await tried({ TRY_SAYS: "the reason", TRY_CODE: "1", TRY_LISTENS: script })
   expect(error?.message).toMatch(/--smoke failed \(1\):\nthe reason[^]*the log's end[^]*and while cleaning up: h7-server of .* did not stop/)
   expect(existsSync(dirname(env.H7_HOME!))).toBe(false)
-}, 60_000)
+})
 
 // Needs a built h7-server and fake-claude, as test/server.e2e.test.ts does.
 const SERVER = before.H7_SERVER
@@ -190,4 +197,11 @@ test.skipIf(!SERVER)("the server the app started is stopped again", async () => 
   expect(pid).toBeGreaterThan(0)
   expect(lives(pid)).toBe(false)
   expect(existsSync(dirname(env.H7_HOME!))).toBe(false)
-}, 60_000)
+})
+
+test("scripts/server.ts looks for the server of the home as the app names it, and fails when none runs", () => {
+  const env = { ...process.env, H7_HOME: `${folder}/./none` }
+  const done = spawnSync(process.execPath, [join(import.meta.dir, "../scripts/server.ts")], { env, encoding: "utf8" })
+  expect(done.status).not.toBe(0)
+  expect(done.stderr).toContain(`no h7-server listens for ${join(folder, "none")}`)
+})
