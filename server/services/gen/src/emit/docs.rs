@@ -9,7 +9,6 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use h7_errors_model::{Class, Fixer, Retry, Severity, Show, Word};
-use heck::ToLowerCamelCase;
 
 use crate::emit::{HEADER_LINE, OutFile, first_line, log_kind, summary};
 use crate::errlock::{ErrorsLock, release};
@@ -322,11 +321,7 @@ fn service(ir: &Ir, s: &Service) -> String {
         o.push_str("## Enums\n\n");
         // Local services are not on the wire, so they have no TS.
         if !s.local {
-            let _ = writeln!(
-                o,
-                "In TS, `{}.decode<Enum>(raw, warnings)` gives a value's name. A value the client does not know is `unknown` and raises a warning.\n",
-                s.key.to_lower_camel_case()
-            );
+            o.push_str("In TS, this service's `decode<Enum>(raw, warnings)` gives a value's name. A value the client does not know is `unknown` and raises a warning.\n\n");
         }
         for e in &s.enums {
             doc_section(&mut o, &e.name, &e.doc);
