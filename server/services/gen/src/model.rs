@@ -360,7 +360,8 @@ pub struct NodeDef {
     /// Address pattern under `h7://<owner>/<node>/`: kind/id pairs, ids may be `{name}`.
     pub path: String,
     pub visibility: Visibility,
-    /// Node types that may sit below it.
+    /// Node types that may sit below it: `Name` for a node of this
+    /// service, `key.Name` for a node of another service.
     #[serde(default)]
     pub children: Vec<String>,
     #[serde(default)]

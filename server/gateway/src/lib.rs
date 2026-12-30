@@ -5,6 +5,7 @@
 //! limits, Prompt nodes answered first-wins, and presence.
 
 pub mod admit;
+pub mod callers;
 pub mod codec;
 pub mod config;
 pub mod desk;

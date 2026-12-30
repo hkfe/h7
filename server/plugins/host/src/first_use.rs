@@ -94,6 +94,22 @@ impl FirstUseDesk {
     }
 }
 
+/// The ask the others wait on. Dropped before it settles (the plugin
+/// that asked stopped), its waiters hear `Unanswered` and the next call
+/// asks again.
+struct Asking<'a> {
+    desk: &'a FirstUseDesk,
+    key: (String, Leave),
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        for tx in self.desk.waiters().remove(&self.key).unwrap_or_default() {
+            let _ = tx.send(Answer::Unanswered);
+        }
+    }
+}
+
 impl FirstUse for FirstUseDesk {
     fn ask<'a>(&'a self, plugin: &'a str, leave: Leave) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
@@ -115,8 +131,9 @@ impl FirstUse for FirstUseDesk {
             if let Some(rx) = waiting {
                 return rx.await.unwrap_or(Answer::Unanswered);
             }
+            let asking = Asking { desk: self, key };
             let answer = self.settle(plugin, leave).await;
-            for tx in self.waiters().remove(&key).unwrap_or_default() {
+            for tx in self.waiters().remove(&asking.key).unwrap_or_default() {
                 let _ = tx.send(answer);
             }
             answer

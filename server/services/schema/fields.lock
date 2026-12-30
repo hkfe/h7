@@ -834,15 +834,18 @@ lines = "u32"
 
 [messages."h7.svc.commands.RunReply".live]
 action = 2
+reply = 3
 text = 1
 
 [messages."h7.svc.commands.RunReply".retired]
 
 [messages."h7.svc.commands.RunReply".types]
 action = "Action"
+reply = "intents.CommandReply?"
 text = "string"
 
 [messages."h7.svc.commands.RunRequest".live]
+caller = 4
 client = 3
 line = 1
 thread = 2
@@ -850,6 +853,7 @@ thread = 2
 [messages."h7.svc.commands.RunRequest".retired]
 
 [messages."h7.svc.commands.RunRequest".types]
+caller = "intents.Caller?"
 client = "Client?"
 line = "string"
 thread = "address?"
@@ -1438,6 +1442,20 @@ name = 1
 count = "u64"
 name = "string"
 
+[messages."h7.svc.gateway.DeliverReply".live]
+
+[messages."h7.svc.gateway.DeliverReply".retired]
+
+[messages."h7.svc.gateway.DeliverRequest".live]
+intent = 1
+target = 2
+
+[messages."h7.svc.gateway.DeliverRequest".retired]
+
+[messages."h7.svc.gateway.DeliverRequest".types]
+intent = "intents.Intent"
+target = "intents.Target"
+
 [messages."h7.svc.gateway.Delta".live]
 removed = 2
 set = 1
@@ -1585,6 +1603,7 @@ node_type = "string"
 [messages."h7.svc.gateway.ServerEvent".live]
 attach = 1
 failure = 5
+intent = 6
 log = 4
 summary = 3
 tree = 2
@@ -1594,6 +1613,7 @@ tree = 2
 [messages."h7.svc.gateway.ServerEvent".types]
 attach = "AttachInfo?"
 failure = "Failure?"
+intent = "intents.Intent?"
 log = "LogBatch?"
 summary = "SummaryUpdate?"
 tree = "TreeBatch?"
@@ -2062,6 +2082,188 @@ messages = "u64"
 model = "string"
 output_tokens = "u64"
 
+[messages."h7.svc.intents.Ask".live]
+choices = 4
+default = 5
+form = 2
+placeholder = 6
+prompt = 1
+question = 3
+timeout_ms = 7
+
+[messages."h7.svc.intents.Ask".retired]
+
+[messages."h7.svc.intents.Ask".types]
+choices = "list<AskChoice>"
+default = "string?"
+form = "AskForm"
+placeholder = "string?"
+prompt = "address"
+question = "string"
+timeout_ms = "u64?"
+
+[messages."h7.svc.intents.AskChoice".live]
+detail = 3
+id = 1
+label = 2
+
+[messages."h7.svc.intents.AskChoice".retired]
+
+[messages."h7.svc.intents.AskChoice".types]
+detail = "string?"
+id = "string"
+label = "string"
+
+[messages."h7.svc.intents.Caller".live]
+client = 2
+kind = 1
+thread = 3
+token = 4
+
+[messages."h7.svc.intents.Caller".retired]
+
+[messages."h7.svc.intents.Caller".types]
+client = "address?"
+kind = "CallerKind"
+thread = "address?"
+token = "string"
+
+[messages."h7.svc.intents.ClosedRemote".live]
+view = 1
+
+[messages."h7.svc.intents.ClosedRemote".retired]
+
+[messages."h7.svc.intents.ClosedRemote".types]
+view = "View"
+
+[messages."h7.svc.intents.CommandReply".live]
+intents = 3
+message = 4
+outcome = 1
+request = 2
+
+[messages."h7.svc.intents.CommandReply".retired]
+
+[messages."h7.svc.intents.CommandReply".types]
+intents = "list<Intent>"
+message = "string?"
+outcome = "Outcome"
+request = "string"
+
+[messages."h7.svc.intents.DeclineRemote".live]
+detail = 3
+intent = 1
+reason = 2
+
+[messages."h7.svc.intents.DeclineRemote".retired]
+
+[messages."h7.svc.intents.DeclineRemote".types]
+detail = "string"
+intent = "string"
+reason = "DeclineReason"
+
+[messages."h7.svc.intents.Intent".live]
+ask = 5
+from = 3
+id = 1
+kind = 2
+note = 7
+reply = 6
+request = 8
+sent_ms = 9
+view = 4
+
+[messages."h7.svc.intents.Intent".retired]
+
+[messages."h7.svc.intents.Intent".types]
+ask = "Ask?"
+from = "string"
+id = "string"
+kind = "IntentKind"
+note = "Note?"
+reply = "Reply?"
+request = "string?"
+sent_ms = "time"
+view = "View?"
+
+[messages."h7.svc.intents.IntentDeclinedDetails".live]
+client = 1
+detail = 3
+kind = 2
+
+[messages."h7.svc.intents.IntentDeclinedDetails".retired]
+
+[messages."h7.svc.intents.IntentDeclinedDetails".types]
+client = "string"
+detail = "string"
+kind = "string"
+
+[messages."h7.svc.intents.IntentNotYoursDetails".live]
+plugin = 1
+what = 2
+
+[messages."h7.svc.intents.IntentNotYoursDetails".retired]
+
+[messages."h7.svc.intents.IntentNotYoursDetails".types]
+plugin = "string"
+what = "string"
+
+[messages."h7.svc.intents.Note".live]
+group = 4
+text = 1
+tone = 2
+ttl_ms = 3
+
+[messages."h7.svc.intents.Note".retired]
+
+[messages."h7.svc.intents.Note".types]
+group = "string?"
+text = "string"
+tone = "Tone"
+ttl_ms = "u32"
+
+[messages."h7.svc.intents.Reply".live]
+code = 3
+next = 4
+text = 1
+tone = 2
+
+[messages."h7.svc.intents.Reply".retired]
+
+[messages."h7.svc.intents.Reply".types]
+code = "string?"
+next = "string?"
+text = "string"
+tone = "Tone"
+
+[messages."h7.svc.intents.Target".live]
+all = 2
+caller = 1
+
+[messages."h7.svc.intents.Target".retired]
+
+[messages."h7.svc.intents.Target".types]
+all = "bool"
+caller = "string?"
+
+[messages."h7.svc.intents.View".live]
+kind = 1
+mount = 3
+option = 5
+plugin = 2
+plugin_log = 6
+thread = 4
+
+[messages."h7.svc.intents.View".retired]
+
+[messages."h7.svc.intents.View".types]
+kind = "ViewKind"
+mount = "string?"
+option = "string?"
+plugin = "string?"
+plugin_log = "string?"
+thread = "address?"
+
 [messages."h7.svc.limits.ChangedEvent".live]
 at_ms = 9
 budget_mb = 5
@@ -2330,22 +2532,28 @@ value = "string"
 
 [messages."h7.svc.plugin.CommandReply".live]
 ran = 1
+reply = 2
 
 [messages."h7.svc.plugin.CommandReply".retired]
 
 [messages."h7.svc.plugin.CommandReply".types]
 ran = "bool"
+reply = "intents.CommandReply?"
 
 [messages."h7.svc.plugin.CommandRequest".live]
 args = 2
+caller = 4
 name = 1
+request = 5
 thread = 3
 
 [messages."h7.svc.plugin.CommandRequest".retired]
 
 [messages."h7.svc.plugin.CommandRequest".types]
 args = "string"
+caller = "intents.Caller?"
 name = "string"
+request = "string?"
 thread = "address?"
 
 [messages."h7.svc.plugin.ExportsReply".live]
@@ -2386,21 +2594,37 @@ function = "string"
 
 [messages."h7.svc.plugin.KeyReply".live]
 ran = 1
+reply = 2
 
 [messages."h7.svc.plugin.KeyReply".retired]
 
 [messages."h7.svc.plugin.KeyReply".types]
 ran = "bool"
+reply = "intents.CommandReply?"
 
 [messages."h7.svc.plugin.KeyRequest".live]
 action = 1
+caller = 3
+request = 4
 thread = 2
 
 [messages."h7.svc.plugin.KeyRequest".retired]
 
 [messages."h7.svc.plugin.KeyRequest".types]
 action = "string"
+caller = "intents.Caller?"
+request = "string?"
 thread = "address?"
+
+[messages."h7.svc.plugin.PluginCommandUnhandledDetails".live]
+name = 1
+what = 2
+
+[messages."h7.svc.plugin.PluginCommandUnhandledDetails".retired]
+
+[messages."h7.svc.plugin.PluginCommandUnhandledDetails".types]
+name = "string"
+what = "string"
 
 [messages."h7.svc.plugin.PluginStoppedDetails".live]
 name = 1
@@ -2433,6 +2657,7 @@ handled = 1
 handled = "bool"
 
 [messages."h7.svc.plugin.UiEventRequest".live]
+caller = 6
 kind = 3
 mount = 1
 path = 2
@@ -2442,6 +2667,7 @@ value = 4
 [messages."h7.svc.plugin.UiEventRequest".retired]
 
 [messages."h7.svc.plugin.UiEventRequest".types]
+caller = "intents.Caller?"
 kind = "string"
 mount = "string"
 path = "string"
@@ -2546,6 +2772,7 @@ name = "string"
 
 [messages."h7.svc.plugins.MountNode".live]
 at = 6
+client = 9
 nodes = 7
 order = 4
 problem = 8
@@ -2558,6 +2785,7 @@ title = 3
 
 [messages."h7.svc.plugins.MountNode".types]
 at = "u64"
+client = "address?"
 nodes = "list<UiNode>"
 order = "f64"
 problem = "string?"
@@ -2568,6 +2796,7 @@ title = "string"
 
 [messages."h7.svc.plugins.MountView".live]
 at = 6
+client = 9
 nodes = 7
 order = 4
 problem = 8
@@ -2580,6 +2809,7 @@ title = 3
 
 [messages."h7.svc.plugins.MountView".types]
 at = "u64"
+client = "address?"
 nodes = "list<UiNode>"
 order = "f64"
 problem = "string?"
@@ -4802,7 +5032,10 @@ outcome = "string"
 answer = 5
 answered_by = 6
 choices = 2
+choices_detail = 9
+client = 8
 deadline_ms = 4
+form = 7
 question = 1
 status = 3
 
@@ -4812,7 +5045,10 @@ status = 3
 answer = "string"
 answered_by = "address"
 choices = "list<string>"
+choices_detail = "list<intents.AskChoice>"
+client = "address?"
 deadline_ms = "time"
+form = "intents.AskForm?"
 question = "string"
 status = "string"
 
@@ -4834,7 +5070,10 @@ timeout_ms = "u64?"
 answer = 5
 answered_by = 6
 choices = 2
+choices_detail = 9
+client = 8
 deadline_ms = 4
+form = 7
 question = 1
 status = 3
 
@@ -4844,7 +5083,10 @@ status = 3
 answer = "string"
 answered_by = "address"
 choices = "list<string>"
+choices_detail = "list<intents.AskChoice>"
+client = "address?"
 deadline_ms = "time"
+form = "intents.AskForm?"
 question = "string"
 status = "string"
 
@@ -5370,6 +5612,66 @@ quit = 2
 show = 1
 
 [enums."h7.svc.commands.Action".retired]
+
+[enums."h7.svc.intents.AskForm".live]
+confirm = 1
+pick = 2
+text = 3
+
+[enums."h7.svc.intents.AskForm".retired]
+
+[enums."h7.svc.intents.CallerKind".live]
+key = 2
+plugin = 3
+schedule = 4
+server = 5
+window = 1
+
+[enums."h7.svc.intents.CallerKind".retired]
+
+[enums."h7.svc.intents.DeclineReason".live]
+no_input = 2
+no_room = 1
+no_view = 3
+too_old = 4
+
+[enums."h7.svc.intents.DeclineReason".retired]
+
+[enums."h7.svc.intents.IntentKind".live]
+ask = 4
+close = 3
+focus = 2
+notify = 6
+open = 1
+reply = 5
+
+[enums."h7.svc.intents.IntentKind".retired]
+
+[enums."h7.svc.intents.Outcome".live]
+handled = 1
+pending = 3
+send_to_agent = 2
+
+[enums."h7.svc.intents.Outcome".retired]
+
+[enums."h7.svc.intents.Tone".live]
+error = 4
+normal = 1
+ok = 2
+warn = 3
+
+[enums."h7.svc.intents.Tone".retired]
+
+[enums."h7.svc.intents.ViewKind".live]
+help = 6
+log = 7
+mount = 1
+picker = 3
+plugins = 5
+settings = 4
+thread = 2
+
+[enums."h7.svc.intents.ViewKind".retired]
 
 [enums."h7.svc.plugins.AccentKind".live]
 palette = 1

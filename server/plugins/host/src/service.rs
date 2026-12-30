@@ -79,8 +79,22 @@ impl h7_kernel::Factory for Factory {
 /// One event-trigger subscription `svc/plugins` holds for lazy plugins.
 struct Waiting {
     service: Address,
-    event: String,
+    /// The service key and event the subscription is for.
+    key: &'static str,
+    event: &'static str,
     plugins: BTreeSet<String>,
+}
+
+/// Tells `svc/plugins` the specs changed (a reload, an install, an update,
+/// a remove): it subscribes again for the lazy plugins' event triggers.
+struct Retrigger;
+
+/// Asks `svc/plugins` to subscribe again for the event triggers. Nothing
+/// happens before it started: its start subscribes for all of them.
+pub(crate) fn retrigger(state: &HostState) {
+    if let Some(ctx) = lock(&state.svc_ctx).clone() {
+        let _ = ctx.timer_after(Duration::ZERO, Body::local(Retrigger));
+    }
 }
 
 pub struct PluginsServiceActor {
@@ -232,7 +246,9 @@ impl PluginsServiceActor {
     }
 
     /// Opens one subscription per (service, event) the lazy plugins'
-    /// `event:` triggers name.
+    /// `event:` triggers name. Called again after the specs changed, it
+    /// keeps the subscriptions still named, with their plugins now, and
+    /// cancels the rest, so a removed plugin is not left waiting.
     fn subscribe_triggers(&mut self, ctx: &Ctx) {
         let st = Arc::clone(&self.state);
         // At the host's first start, `PluginHost::start` starts the eager
@@ -250,6 +266,15 @@ impl PluginsServiceActor {
                     );
                     self.eager_instead(&BTreeSet::from([plugin]), &why, wake);
                 }
+            }
+        }
+        for (id, mut w) in std::mem::take(&mut self.opens) {
+            match groups.remove(&(w.key, w.event)) {
+                Some(plugins) => {
+                    w.plugins = plugins;
+                    self.opens.insert(id, w);
+                }
+                None => self.cancel_trigger(ctx, id, &w.service),
             }
         }
         for ((key, event), plugins) in groups {
@@ -279,7 +304,8 @@ impl PluginsServiceActor {
                         id,
                         Waiting {
                             service,
-                            event: event.to_string(),
+                            key,
+                            event,
                             plugins,
                         },
                     );
@@ -391,17 +417,7 @@ impl PluginsServiceActor {
         let Some(w) = self.opens.remove(&open) else {
             return;
         };
-        let st = &self.state;
-        if w.service == st.svc {
-            st.subs.remove(open);
-        } else {
-            let _ = ctx.follow(
-                w.service.clone(),
-                Kind::Cancel,
-                open,
-                Body::wire(Vec::new()),
-            );
-        }
+        self.cancel_trigger(ctx, open, &w.service);
         for p in w.plugins {
             let host = self.host();
             tokio::spawn(async move {
@@ -411,6 +427,17 @@ impl PluginsServiceActor {
             });
         }
         tracing::debug!(event = %w.event, "an event trigger fired");
+    }
+
+    /// Ends one of our trigger subscriptions: our own events leave the
+    /// subscriber list, another service is told with a Cancel.
+    fn cancel_trigger(&self, ctx: &Ctx, open: MsgId, service: &Address) {
+        let st = &self.state;
+        if *service == st.svc {
+            st.subs.remove(open);
+        } else {
+            let _ = ctx.follow(service.clone(), Kind::Cancel, open, Body::wire(Vec::new()));
+        }
     }
 
     /// The service refused or ended one of our trigger subscriptions.
@@ -689,6 +716,9 @@ impl Behaviour for PluginsServiceActor {
             match letter.kind {
                 Kind::Call => return self.on_call(ctx, letter).await,
                 Kind::StreamOpen => self.on_open(ctx, &letter),
+                Kind::Event if letter.from == *ctx.addr() && letter.payload.is::<Retrigger>() => {
+                    self.subscribe_triggers(ctx);
+                }
                 Kind::Event => self.on_event(ctx, &letter),
                 Kind::StreamClose => self.on_close(&letter),
                 Kind::Cancel => {
@@ -706,7 +736,8 @@ impl Behaviour for PluginsServiceActor {
 
 /// Asks the person through a Prompt node (spec 9.3): `tree.prompt_open` in
 /// `svc/plugins`'s log, answered by the desk's `reply` call (first answer
-/// wins) or closed as timed out after [`PROMPT_TIMEOUT`].
+/// wins), closed as timed out after [`PROMPT_TIMEOUT`], or closed as
+/// cancelled when the ask is dropped first (the plugin that asked stopped).
 pub struct PromptConsent {
     ctx: Ctx,
     asks: Asks,
@@ -743,6 +774,13 @@ impl PromptConsent {
         let id = format!("{kind}-{now}-{}", SEQ.fetch_add(1, Ordering::Relaxed));
         let (tx, rx) = oneshot::channel();
         lock(&self.asks).insert(id.clone(), (choices[0], tx));
+        // Closes the prompt `cancelled` if this ask is dropped first.
+        let _cancels = Open {
+            ctx: self.ctx.clone(),
+            asks: Arc::clone(&self.asks),
+            appended: Arc::clone(&self.appended),
+            id: id.clone(),
+        };
         let open = PromptOpenEvent {
             id: id.clone(),
             question,
@@ -770,6 +808,46 @@ impl PromptConsent {
                 None
             }
         }
+    }
+}
+
+/// A prompt still open. Dropped before an answer or the timeout took it,
+/// it closes the prompt `cancelled`, so no client keeps showing it.
+/// Dropped while the open is still being appended, it cannot tell whether
+/// the open landed, so it closes anyway: a close for a prompt no client
+/// saw is harmless, a prompt left open is not.
+struct Open {
+    ctx: Ctx,
+    asks: Asks,
+    appended: Appended,
+    id: String,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        // First wins: an answer or the timeout already closed it.
+        if lock(&self.asks).remove(&self.id).is_none() {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let consent = PromptConsent {
+            ctx: self.ctx.clone(),
+            asks: Arc::clone(&self.asks),
+            appended: Arc::clone(&self.appended),
+        };
+        let closed = PromptClosedEvent {
+            id: std::mem::take(&mut self.id),
+            outcome: "cancelled".into(),
+            answer: None,
+            by: None,
+        };
+        rt.spawn(async move {
+            consent
+                .append("tree.prompt_closed", closed.encode_to_vec())
+                .await;
+        });
     }
 }
 
