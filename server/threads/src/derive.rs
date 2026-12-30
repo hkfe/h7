@@ -52,7 +52,9 @@ use crate::seed;
 /// sets or clears the pending route.
 /// 14: a Thread's `history_tokens`, H7's estimate of its history as a
 /// seed, from the person's messages, the agent's texts, tool calls and
-/// results, and images (routes spec 7.3).
+/// results, and images (routes spec 7.3). A fork counts only its own log,
+/// not what it inherited: a deriver reads one log, and the parent's value
+/// at replay would not be the one at the fork.
 pub const RULES: u32 = 14;
 
 /// The kinds the thread deriver handles: every `thread.*` kind plus the

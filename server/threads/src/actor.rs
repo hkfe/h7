@@ -1,12 +1,13 @@
 //! The thread actor (spec 7.2 to 7.4): one per thread address, at any
 //! depth, owning one backend session. Its state is a fold of its log.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
+use h7_backend_contract::codes::SESSION_NOT_FOUND;
 use h7_backend_contract::{BackendEvent, EventBody, Image, TurnStatus};
 use h7_backend_runtime::hot::Children;
 use h7_backend_runtime::warm::WarmState;
@@ -61,6 +62,9 @@ pub struct ThreadDeps {
     pub isolation: Isolation,
     pub spawn_queue: usize,
     pub grace: Duration,
+    /// How long a send waits for a resumed session to say whether it
+    /// opened the chat asked for (`OPEN_WAIT`).
+    pub open_wait: Duration,
     pub keep_rules: bool,
     /// How long an approval prompt stays open before it denies (spec 9.3
     /// "with a timeout"; `[approvals] prompt_timeout_s`).
@@ -96,6 +100,7 @@ impl ThreadDeps {
             },
             spawn_queue: 1024,
             grace: Duration::from_secs(5),
+            open_wait: OPEN_WAIT,
             keep_rules: true,
             prompt_timeout: crate::approval::kept::ApprovalsConfig::DEFAULT_PROMPT_TIMEOUT,
             follower: Arc::new(NoFollower),
@@ -135,6 +140,10 @@ impl ThreadDeps {
     }
     pub fn with_grace(mut self, grace: Duration) -> Self {
         self.grace = grace;
+        self
+    }
+    pub fn with_open_wait(mut self, wait: Duration) -> Self {
+        self.open_wait = wait;
         self
     }
     pub fn with_prompt_timeout(mut self, timeout: Duration) -> Self {
@@ -290,6 +299,13 @@ pub struct ThreadActor {
     /// Memory only: after a restart the log's session ids still resume.
     pub(crate) parked: BTreeMap<String, WarmState>,
     pub(crate) tap: Option<mpsc::Receiver<SessionEvent>>,
+    /// Events read from the tap while a send waited for its session to
+    /// say whether it opened the chat asked for (`opened`): the next
+    /// drain or cool takes them first.
+    early: VecDeque<SessionEvent>,
+    /// The hot session went on from an earlier one (a resume or a fork),
+    /// so it holds part of the history.
+    went_on: bool,
     pub(crate) ticker: Option<Timer>,
     /// Open approvals and questions: prompt id to backend request (Task 14).
     pub(crate) asks: BTreeMap<String, crate::approve::OpenAsk>,
@@ -341,6 +357,13 @@ pub struct ThreadActor {
 /// (0.5's words).
 const COMMAND_ALONE: &str = "This command was sent without the earlier conversation: your next \
      ordinary message brings it along.";
+
+/// How long a send waits for a resumed session to say whether it opened
+/// the chat asked for (routes spec 7.2 step 2). A CLI that says so only
+/// with its first reply (Claude, when its chat is there) is not waited
+/// for past this: the delta goes, and if the chat turns out lost the seed
+/// stays due.
+pub const OPEN_WAIT: Duration = Duration::from_secs(3);
 
 /// Whether `text` is a slash command: `/`, a name of letters, digits, `_`,
 /// `-`, `:` and `.`, then white space or the end (0.5's rule).
@@ -460,6 +483,8 @@ impl ThreadActor {
             warm: None,
             parked: BTreeMap::new(),
             tap: None,
+            early: VecDeque::new(),
+            went_on: false,
             ticker: None,
             asks: BTreeMap::new(),
             prompt_timers: BTreeMap::new(),
@@ -711,6 +736,7 @@ impl ThreadActor {
             start.mode = Some(mode);
         }
         start.effort = self.state.effort.clone();
+        let went_on = start.resume.is_some();
         let (tx, rx) = mpsc::channel(TAP_CAPACITY);
         // A clone: a failed heat must not lose the warm state.
         let req = HeatRequest {
@@ -727,6 +753,8 @@ impl ThreadActor {
         let pid = session.pid();
         self.hot = Some(session);
         self.tap = Some(rx);
+        self.early.clear();
+        self.went_on = went_on;
         self.arm_drain(ctx);
         if let Err(e) = self.set_tier(ctx, "hot", "message").await {
             // The log does not say hot, so the process must not run: stop
@@ -769,6 +797,7 @@ impl ThreadActor {
             t.cancel();
         }
         self.tap = None;
+        self.early.clear();
         if let Some(hot) = self.hot.take() {
             match hot.stop(self.deps.grace).await {
                 Ok(w) => self.warm = Some(w),
@@ -799,7 +828,9 @@ impl ThreadActor {
         // hold a cool open. Asks read here are denied at once (`gate`).
         self.cooling = true;
         for _ in 0..TAP_CAPACITY {
-            let Some(ev) = self.tap.as_mut().and_then(|rx| rx.try_recv().ok()) else {
+            let read = self.early.pop_front();
+            let Some(ev) = read.or_else(|| self.tap.as_mut().and_then(|rx| rx.try_recv().ok()))
+            else {
                 break;
             };
             match ev {
@@ -821,6 +852,7 @@ impl ThreadActor {
         }
         self.cooling = false;
         self.tap = None;
+        self.early.clear();
         // Subagents opened since the last drain still get their thread.
         self.open_mirrored(ctx).await?;
         // A turn that ended on what was read here still reports.
@@ -1065,19 +1097,33 @@ impl ThreadActor {
             seeding = Some((known, target, resume));
         }
         let resume = seeding.as_ref().is_none_or(|(_, _, resume)| *resume);
+        // A session that went on from an earlier chat holds part of the
+        // history: a full seed goes to a new one.
+        if !resume && self.hot.is_some() && self.went_on {
+            self.cool(ctx, "seed").await?;
+        }
+        let heated = self.hot.is_none();
         if let Err(e) = self.heat(ctx, resume).await {
             return Ok(ThreadReply::failed(&e));
         }
+        // Step 2: whether the session opened the chat a delta needs.
+        let delta = seeding.is_some() && resume && self.state.handoff_since().is_some();
+        let opened = if heated && delta && self.went_on {
+            self.opened().await
+        } else {
+            None
+        };
         let mut seeded = None;
         if let Some((known, target, resume)) = seeding {
-            // Steps 2 and 3: the seed is built after the heat, so a resume
-            // that did not open never leaves the new session with only a
-            // delta. One that fails later (a CLI that names its session
-            // with its first reply) leaves the seed due, and the next
-            // message brings the whole history. It is built before this
-            // message's images are logged, so they are not history.
+            // Step 3: the seed is built after the heat, so a resume that
+            // did not open never leaves the new session with only a
+            // delta. One that fails later (a CLI that says so only with
+            // its first reply) leaves the seed due, and the next message
+            // brings the whole history. It is built before this message's
+            // images are logged, so they are not history.
             self.sync_state().await?;
-            let since = self.state.handoff_since().filter(|_| resume);
+            let resumed = resume && opened != Some(false);
+            let since = self.state.handoff_since().filter(|_| resumed);
             let built = self.build_seed(ctx, &known, &target, since).await?;
             let Some((history, images)) = built else {
                 return Ok(self.unreadable());
@@ -1130,6 +1176,36 @@ impl ThreadActor {
             self.tell(ctx, COMMAND_ALONE.into()).await?;
         }
         Ok(ThreadReply::Accepted)
+    }
+
+    /// Whether the session just heated with a resume opened that chat
+    /// (routes spec 7.2 step 2). The main agent's `Started` says so, and
+    /// a lost chat's notice says no. `None` when nothing says so within
+    /// `open_wait`, or the session ends first. What is read here waits in
+    /// `early` for the next drain.
+    async fn opened(&mut self) -> Option<bool> {
+        let deadline = tokio::time::Instant::now() + self.deps.open_wait;
+        let rx = self.tap.as_mut()?;
+        loop {
+            let Ok(Some(ev)) = tokio::time::timeout_at(deadline, rx.recv()).await else {
+                return None;
+            };
+            let said = match &ev {
+                SessionEvent::Backend(BackendEvent { agent: None, body }) => match body {
+                    EventBody::Started { resumed, .. } => Some(*resumed),
+                    EventBody::Notice {
+                        code: Some(code), ..
+                    } if code.as_str() == SESSION_NOT_FOUND => Some(Some(false)),
+                    _ => None,
+                },
+                SessionEvent::Exited { .. } => Some(None),
+                SessionEvent::Backend(_) => None,
+            };
+            self.early.push_back(ev);
+            if let Some(said) = said {
+                return said;
+            }
+        }
     }
 
     /// The answer when the conversation a seed needs cannot be read.
@@ -1379,7 +1455,9 @@ impl ThreadActor {
     /// The thread's log as the seed reads it, oldest first (routes spec
     /// 7.1). A fork's conversation begins in the thread it was forked
     /// from: those entries come first, at seq 0, so no seq of this log
-    /// names them. `None`: a log cannot be read.
+    /// names them, and a cut never ends among them (`seed::plan`). Their
+    /// summaries go: what they cover is counted in the parent's seqs.
+    /// `None`: a log cannot be read.
     pub(crate) async fn history(&self) -> Result<Option<Vec<seed::Entry>>, ActorFault> {
         let Some((mut entries, mut parent)) = self.read_log(&self.me, u64::MAX).await? else {
             return Ok(None);
@@ -1391,6 +1469,9 @@ impl ThreadActor {
             };
             for e in &mut earlier {
                 e.seq = 0;
+                if matches!(e.body, seed::Body::Summary(_)) {
+                    e.body = seed::Body::Other;
+                }
             }
             earlier.append(&mut entries);
             entries = earlier;
@@ -1448,7 +1529,7 @@ impl ThreadActor {
     pub(crate) async fn drain(&mut self, ctx: &Ctx) -> Result<(), ActorFault> {
         // Before the tap is read, so it runs even when the tap is empty.
         self.open_mirrored(ctx).await?;
-        let mut events = Vec::new();
+        let mut events: Vec<SessionEvent> = self.early.drain(..).collect();
         if let Some(rx) = self.tap.as_mut() {
             while let Ok(ev) = rx.try_recv() {
                 events.push(ev);

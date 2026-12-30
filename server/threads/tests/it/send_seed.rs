@@ -43,8 +43,8 @@ use crate::support::{self, Rig, a, rig_with};
 struct Backends {
     /// Sessions that no longer open: a resume of one starts a new one.
     gone: BTreeSet<String>,
-    /// A session names itself when it starts (Codex), not with its first
-    /// reply (Claude).
+    /// A start says on the tap which session opened, and whether it is
+    /// the one asked for (Codex), not with its first reply (Claude).
     early: bool,
     next: u32,
     starts: Vec<SessionStart>,
@@ -111,7 +111,7 @@ impl SessionHost for Host {
                 tap: req.tap,
             };
             if early {
-                session.name().await;
+                session.started().await;
             }
             Ok(Box::new(session) as Box<dyn HotSession>)
         })
@@ -148,6 +148,23 @@ impl Session {
             ..Default::default()
         };
         self.log("thread.session_started", ev).await;
+    }
+
+    /// As the real session: `Started` goes to the tap first, and the log
+    /// has `session_started` only later (here with the first message).
+    async fn started(&self) {
+        let resumed = (self.start.resume.as_ref()).map(|asked| *asked == self.id);
+        self.emit(h7_backend_contract::EventBody::Started {
+            session_id: self.id.clone(),
+            model: String::new(),
+            cwd: String::new(),
+            mode: String::new(),
+            tools: Vec::new(),
+            mcp_servers: Vec::new(),
+            slash_commands: Vec::new(),
+            resumed,
+        })
+        .await;
     }
 
     async fn emit(&self, body: h7_backend_contract::EventBody) {
@@ -404,7 +421,8 @@ async fn a_resume_that_does_not_open_gets_the_full_history() {
     s.backends.lock().unwrap().gone.insert(claude.clone());
     s.say("three").await;
     // It asked for the earlier session, and the seed is built after the
-    // start said that a new one opened.
+    // start said on the tap that it did not open: the log does not say so
+    // yet.
     assert_eq!(s.last_start().resume, Some(claude.clone()));
     assert_ne!(s.session().await, claude);
     let (sent, _) = s.last_sent();
