@@ -2,10 +2,11 @@
 [service]
 name = "Actions"
 key = "actions"
-version = "1.2.0"
+version = "1.3.0"
 doc = """
 Client actions that keys bind to. Most keys stay local to each client; an
-action with `keys` names its default keys, which the catalog lists."""
+action with `keys` names its default keys, which the catalog lists. The
+client commands are the `/` commands a window runs itself."""
 
 [actions.send]
 label = "Send"
@@ -38,6 +39,10 @@ doc = "Open the command list."
 [actions.recent_chats]
 label = "Recent chats"
 doc = "Open another chat."
+
+[actions.new_chat]
+label = "New chat"
+doc = "Start a new chat in this thread's folder, in this window."
 
 [actions.next_waiting_thread]
 label = "Next thread that needs you"
@@ -136,3 +141,18 @@ keys = ["ctrl+b"]
 label = "Plan"
 doc = "This thread's todos, with the subagent each took."
 keys = ["ctrl+t"]
+
+[client_commands.clear]
+label = "New chat"
+doc = "Start a new chat in this thread's folder, in this window."
+action = "actions.new_chat"
+
+[client_commands.resume]
+label = "Resume a chat"
+doc = "Open the recent chats in this window."
+action = "actions.recent_chats"
+
+[client_commands.quit]
+label = "Quit"
+doc = "Close this window. The server keeps running."
+action = "actions.quit"

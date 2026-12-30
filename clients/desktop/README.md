@@ -104,8 +104,10 @@ chat with the conversation so far, and opens once it is made; the server
 refuses one while a turn runs. The open chat can also be closed: what it does
 is stopped, and it is under "Archived" until it is opened or written to again.
 The server does not say which chats were closed, so this app keeps that itself
-(`src/state/closed.ts`), and other clients still list them. Chats made in Claude
-Code outside H7 can only be read and have no menu.
+(`src/state/closed.ts`), and other clients still list them. A chat made in Claude
+Code outside H7 has no menu until it is opened: then it goes on as a thread of
+H7's. When the server cannot make one, as when the chat's folder is gone, the
+chat can only be read.
 
 A thread or chat on another coding agent than Claude Code has that agent's
 name beside its title there. An open thread's agent stands under the message
@@ -187,7 +189,7 @@ shows so, and can be taken out of it.
 
 A question cannot be dismissed: H7 has no way to. Answer it, or stop the turn.
 What H7 itself asks (its `Prompt` nodes, such as whether to install a plugin)
-has a card of its own.
+has a card of its own, and so has what a plugin asks this window.
 
 ## Writing
 
@@ -270,6 +272,17 @@ not be read is not taken (`src/view/accent.ts`). To see it all:
 `npm run dev:mock`, then `?plugins&thread=tools`, with `&open=every` for the
 components and `&palette` for a light window.
 
+What a plugin asks of the window that ran its command (an intent) is read by
+`src/connection/sdk/intents.ts` and done by `src/state/intents.ts`: its panel,
+another thread, the settings, the keys or a list opens or closes, a question is
+a card, and a note stands over the foot for a while. What is being written
+keeps the keys. Once the user closes such a view, its plugin is told.
+
+A plugin's keys work in the window too (`src/state/plugin_keys.ts`), chords
+(`ctrl+g s`) included, and the list of keys has them. The app's own keys and
+those that edit text are never a plugin's. The core lets a press through only
+for a key the server lists for that plugin.
+
 ## What the page may ask
 
 The core does not trust the page. It finds `h7-server` (`H7_SERVER`, the
@@ -291,7 +304,7 @@ handshake passes. After it only these pass, on the link's own node:
 
 | To | Calls |
 | --- | --- |
-| `gateway/main` | `attach`, `grant`, `tree`, `log`, `summary`; the remotes `answer_prompt` (to a prompt of the link's tree up a second or more) and `presence` |
+| `gateway/main` | `attach`, `grant`, `tree`, `log`, `summary`; the remotes `answer_prompt` (to a prompt of the link's tree up a second or more) and `presence`; on the attach stream also `intents.closed` and `intents.decline`: what became of a view a plugin asked this window to show |
 | `svc/threads` | `create`, `get`, `list`, `transcript` |
 | `svc/commands` | `list`; `stop`, always after a yes in a system dialog; `run` for `/help`, `/quit`, `/version`, `/log`, `/plugin` and `/plugin list` or `log`, and for a command that the server's catalog lists as a plugin's, but none of a name the app does itself, such as `/backend` or `/mode` (another line is answered `h7/command_unknown`) |
 | `svc/backends` | `list` |

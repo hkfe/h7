@@ -2,21 +2,23 @@
 //! registers derivers for its log kinds). Pure functions of one entry: they
 //! read the entry, never the clock, and the tree only where a later entry
 //! must not reset what earlier ones set (a mirrored subagent's
-//! `thread.created`).
+//! `thread.created`, an agent's `ordinal`) or a prop sums up other nodes
+//! (a Thread's `busy` and `needs_you` read its agents and prompts).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use h7_backend_contract::{SubagentStatus, TurnStatus};
+use h7_backend_contract::{SubagentKind, SubagentStatus, TurnStatus};
 use h7_kernel::{Address, LogEntry};
 use h7_services_api::pb;
+use h7_services_api::pb::tree as ts;
 use h7_statetree::Value;
 use h7_statetree::derive::{DeriveError, Deriver, Tx, child};
 use prost::Message;
 
 use crate::facts::{Fact, RecordFacts};
 use crate::kinds::backend::stored;
-use crate::kinds::{backend, limits, thread};
+use crate::kinds::{backend, limits, thread, tree};
 use crate::msg::ThreadKind;
 
 /// The rules number of both derivers; bump it when what they derive changes.
@@ -36,15 +38,21 @@ use crate::msg::ThreadKind;
 /// `thread.context_removed`.
 /// 11: a `thread.created` after other entries (a mirrored subagent's, whose
 /// log starts with `agent_started`) keeps the node's status, tier and name.
-/// 12: a move within one provider keeps the effort, and a new chat in the
+/// 12: the typed and derived props of contract 6.1 beside the old strings
+/// (`state`, `heat`, `busy`, `needs_you`, `ended_reason`; an Agent's
+/// `ended`, `ended_ms`, `ordinal`, `result`, `kind`; `Prompt.state`,
+/// `Notice.tone`, `Context.form`), and a Thread whose process went while a
+/// turn ran reads idle, as the actor's own state does.
+/// 13: a move within one provider keeps the effort, and a new chat in the
 /// same place the model too.
-pub const RULES: u32 = 12;
+pub const RULES: u32 = 13;
 
 /// The kinds the thread deriver handles: every `thread.*` kind plus the
 /// backend record kinds the thread, agent and workflow nodes show, both as
 /// the server stores them (`backend::stored`) and as the JSON test codec
-/// names them.
-pub const THREAD_KINDS: [&str; 46] = [
+/// names them, and the tree's prompt and notice kinds, whose typed props it
+/// adds to the gateway's nodes.
+pub const THREAD_KINDS: [&str; 49] = [
     thread::CREATED,
     thread::TITLED,
     thread::RENAMED,
@@ -59,6 +67,9 @@ pub const THREAD_KINDS: [&str; 46] = [
     thread::BACKEND_SWAPPED,
     thread::CONTEXT_ATTACHED,
     thread::CONTEXT_REMOVED,
+    tree::PROMPT_OPEN,
+    tree::PROMPT_CLOSED,
+    tree::NOTICE,
     backend::SESSION_STARTED,
     backend::TURN_STARTED,
     backend::TURN_ENDED,
@@ -127,6 +138,275 @@ fn agent_status(s: SubagentStatus) -> &'static str {
     }
 }
 
+fn agent_end(s: SubagentStatus) -> Now {
+    match s {
+        SubagentStatus::Completed => Now::Done,
+        SubagentStatus::Failed => Now::Failed,
+        SubagentStatus::Stopped | SubagentStatus::Interrupted => Now::Stopped,
+    }
+}
+
+/// An enum prop as the tree stores it: its protobuf number.
+fn num(n: i32) -> Value {
+    Value::I64(i64::from(n))
+}
+
+fn is(v: Option<Value>, n: i32) -> bool {
+    v == Some(num(n))
+}
+
+/// Where a thread, agent or workflow is. Each node kind writes it as its
+/// own typed `state` (contract 6.1) beside the old `status` string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Now {
+    Idle,
+    Queued,
+    Starting,
+    Running,
+    Waiting,
+    Done,
+    Failed,
+    Stopped,
+    Refused,
+    Dropped,
+}
+
+impl Now {
+    /// A `thread.child_done` status (`children.rs`).
+    fn of_done(s: &str) -> Option<Now> {
+        let all = [
+            ("done", Now::Done),
+            ("failed", Now::Failed),
+            ("stopped", Now::Stopped),
+            ("refused", Now::Refused),
+            ("dropped", Now::Dropped),
+        ];
+        all.into_iter()
+            .find(|(name, _)| *name == s)
+            .map(|(_, now)| now)
+    }
+
+    /// The turn end of an agent H7 runs: its turn is its work, so the
+    /// turn's end is the agent's.
+    fn of_turn(s: TurnStatus) -> Now {
+        match s {
+            TurnStatus::Completed => Now::Done,
+            TurnStatus::Failed => Now::Failed,
+            TurnStatus::Interrupted => Now::Stopped,
+        }
+    }
+
+    fn ended(self) -> bool {
+        matches!(
+            self,
+            Now::Done | Now::Failed | Now::Stopped | Now::Refused | Now::Dropped
+        )
+    }
+
+    fn thread(self) -> ts::ThreadState {
+        match self {
+            Now::Queued | Now::Starting | Now::Running => ts::ThreadState::Running,
+            Now::Waiting => ts::ThreadState::Waiting,
+            Now::Failed => ts::ThreadState::Failed,
+            Now::Idle | Now::Done | Now::Stopped | Now::Refused | Now::Dropped => {
+                ts::ThreadState::Idle
+            }
+        }
+    }
+
+    fn agent(self) -> ts::AgentState {
+        match self {
+            Now::Queued => ts::AgentState::Queued,
+            // An agent is idle only before its first turn.
+            Now::Idle | Now::Starting => ts::AgentState::Starting,
+            Now::Running => ts::AgentState::Running,
+            Now::Waiting => ts::AgentState::Waiting,
+            Now::Done => ts::AgentState::Done,
+            Now::Failed => ts::AgentState::Failed,
+            Now::Stopped => ts::AgentState::Stopped,
+            Now::Refused => ts::AgentState::Refused,
+            Now::Dropped => ts::AgentState::Dropped,
+        }
+    }
+
+    fn workflow(self) -> ts::WorkflowState {
+        match self {
+            Now::Done => ts::WorkflowState::Done,
+            Now::Failed => ts::WorkflowState::Failed,
+            Now::Stopped | Now::Refused | Now::Dropped => ts::WorkflowState::Stopped,
+            Now::Idle | Now::Queued | Now::Starting | Now::Running | Now::Waiting => {
+                ts::WorkflowState::Running
+            }
+        }
+    }
+}
+
+/// Sets a node's `status` string and its typed `state`; an Agent also gets
+/// `ended` and `ended_ms` (the entry's time, never the clock).
+fn set_status(tx: &mut Tx<'_>, addr: &Address, status: &str, now: Now, at_ms: u64) {
+    tx.set(addr, "status", status);
+    match ThreadKind::of(addr) {
+        Some(ThreadKind::Thread) => tx.set(addr, "state", num(now.thread() as i32)),
+        Some(ThreadKind::Workflow) => tx.set(addr, "state", num(now.workflow() as i32)),
+        Some(ThreadKind::Agent) => {
+            tx.set(addr, "state", num(now.agent() as i32));
+            tx.set(addr, "ended", Value::Bool(now.ended()));
+            let ended_ms = if now.ended() {
+                Value::Time(at_ms)
+            } else {
+                Value::Null
+            };
+            tx.set(addr, "ended_ms", ended_ms);
+        }
+        None => {}
+    }
+}
+
+/// A Thread's `tier` string and its typed `heat`. `cold` is parked.
+fn set_tier(tx: &mut Tx<'_>, addr: &Address, tier: &str) {
+    tx.set(addr, "tier", tier);
+    if ThreadKind::of(addr) != Some(ThreadKind::Thread) {
+        return;
+    }
+    let heat = match tier {
+        "hot" => Some(ts::Tier::Hot),
+        "warm" => Some(ts::Tier::Warm),
+        "cold" | "parked" => Some(ts::Tier::Parked),
+        _ => None,
+    };
+    tx.set(addr, "heat", heat.map_or(Value::Null, |h| num(h as i32)));
+}
+
+/// An Agent's place among its parent's agents: 1, 2, 3 in start order. Set
+/// once; a later start (a reopen, the other log's copy) keeps it.
+fn set_ordinal(tx: &mut Tx<'_>, agent: &Address) {
+    if ThreadKind::of(agent) != Some(ThreadKind::Agent) || tx.get(agent, "ordinal").is_some() {
+        return;
+    }
+    let Some(parent) = agent.parent() else {
+        return;
+    };
+    let last = tx
+        .children(&parent, "agent")
+        .iter()
+        .filter(|a| *a != agent)
+        .filter_map(|a| match tx.get(a, "ordinal") {
+            Some(Value::U64(n)) => Some(n),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    tx.set(agent, "ordinal", Value::U64(last.saturating_add(1)));
+}
+
+fn pb_agent_kind(k: SubagentKind) -> pb::thread::AgentKind {
+    match k {
+        SubagentKind::Task => pb::thread::AgentKind::Task,
+        SubagentKind::Workflow => pb::thread::AgentKind::Workflow,
+        SubagentKind::Skill => pb::thread::AgentKind::Skill,
+        SubagentKind::Peer => pb::thread::AgentKind::Peer,
+        SubagentKind::Unknown => pb::thread::AgentKind::Unknown,
+    }
+}
+
+fn pb_turn_status(s: TurnStatus) -> pb::thread::TurnStatus {
+    match s {
+        TurnStatus::Completed => pb::thread::TurnStatus::Completed,
+        TurnStatus::Failed => pb::thread::TurnStatus::Failed,
+        TurnStatus::Interrupted => pb::thread::TurnStatus::Interrupted,
+    }
+}
+
+/// A mirrored subagent started: what started it. Only a mirrored Agent
+/// gets `kind` and only a mirrored Workflow gets `mirrored`, which
+/// `open_mirrored` reads.
+fn set_started(tx: &mut Tx<'_>, child: &Address, kind: SubagentKind, at_ms: u64) {
+    set_status(tx, child, "running", Now::Running, at_ms);
+    match ThreadKind::of(child) {
+        Some(ThreadKind::Agent) => {
+            tx.set(child, "started_ms", Value::Time(at_ms));
+            tx.set(child, "kind", num(pb_agent_kind(kind) as i32));
+            set_ordinal(tx, child);
+        }
+        Some(ThreadKind::Workflow) => tx.set(child, "mirrored", Value::Bool(true)),
+        _ => {}
+    }
+}
+
+/// The last line of an agent's answer, for a one-line row.
+fn last_line(result: &str) -> Option<&str> {
+    result.lines().map(str::trim).rev().find(|l| !l.is_empty())
+}
+
+/// A subagent the thread's CLI runs (spec 7.2) that has not ended: an
+/// Agent with a `kind` or a running Workflow marked `mirrored`
+/// (`set_started`). A child H7 runs (`thread.child_spawned`) has neither:
+/// the thread is not busy while only such a child works.
+fn open_mirrored(me: &Address, tx: &Tx<'_>) -> bool {
+    let agents = tx
+        .children(me, "agent")
+        .into_iter()
+        .any(|a| tx.get(&a, "kind").is_some() && tx.get(&a, "ended") != Some(Value::Bool(true)));
+    agents
+        || tx.children(me, "workflow").into_iter().any(|w| {
+            tx.get(&w, "mirrored") == Some(Value::Bool(true))
+                && is(tx.get(&w, "state"), ts::WorkflowState::Running as i32)
+        })
+}
+
+/// A Thread's `busy` and `needs_you` from its state, its children and its
+/// prompts. Busy while a turn runs or waits, or a mirrored subagent is
+/// open (routes spec 6.3: a pending route waits for it); needs you while
+/// a prompt (an approval or a question) is open. A mirrored subagent runs
+/// in the thread's process: once that is gone (a crash, a restart) one
+/// its end never reached keeps nothing busy.
+fn set_flags(me: &Address, tx: &mut Tx<'_>) {
+    let state = tx.get(me, "state");
+    let turn = is(state.clone(), ts::ThreadState::Running as i32)
+        || is(state, ts::ThreadState::Waiting as i32);
+    let hot = is(tx.get(me, "heat"), ts::Tier::Hot as i32);
+    let busy = Value::Bool(turn || (hot && open_mirrored(me, tx)));
+    let open = ts::PromptState::Open as i32;
+    let asks = tx
+        .children(me, "prompt")
+        .into_iter()
+        .any(|p| is(tx.get(&p, "state"), open));
+    for (prop, v) in [("busy", busy), ("needs_you", Value::Bool(asks))] {
+        if tx.get(me, prop).as_ref() != Some(&v) {
+            tx.set(me, prop, v);
+        }
+    }
+}
+
+/// Entries that can change a Thread's `busy` or `needs_you`, besides the
+/// facts of `fact_moves_flags`.
+fn moves_flags(kind: &str) -> bool {
+    [
+        thread::CREATED,
+        thread::TIER,
+        thread::CHILD_SPAWNED,
+        thread::CHILD_DONE,
+        tree::PROMPT_OPEN,
+        tree::PROMPT_CLOSED,
+    ]
+    .contains(&kind)
+}
+
+/// Facts that can change a Thread's `busy`. Tool calls, progress and usage
+/// cannot, and come often.
+fn fact_moves_flags(fact: &Fact) -> bool {
+    matches!(
+        fact,
+        Fact::TurnStarted
+            | Fact::TurnEnded { .. }
+            | Fact::Waiting
+            | Fact::Resumed
+            | Fact::AgentStarted { .. }
+            | Fact::AgentReopened { .. }
+            | Fact::AgentEnded { .. }
+    )
+}
+
 /// Sets the node at the log's own address (a Thread, Agent or Workflow by
 /// its last address kind), and the `name` and `status` of children the log
 /// names, so a queued or cold child still shows.
@@ -162,7 +442,9 @@ impl ThreadDeriver {
                     tx.set(me, "model", model);
                 }
             }
-            Fact::TurnStarted | Fact::Resumed => tx.set(me, "status", "running"),
+            Fact::TurnStarted | Fact::Resumed => {
+                set_status(tx, me, "running", Now::Running, entry.time_ms);
+            }
             Fact::TurnEnded {
                 status,
                 tokens,
@@ -170,12 +452,33 @@ impl ThreadDeriver {
                 context_tokens,
                 context_window,
             } => {
-                let status = if status == TurnStatus::Failed {
+                let text = if status == TurnStatus::Failed {
                     "failed"
                 } else {
                     "idle"
                 };
-                tx.set(me, "status", status);
+                // A thread waits for its next message. A child H7 runs
+                // ends with its turn (`report_done`); a mirrored agent or a
+                // workflow ends only with its `agent_ended` or
+                // `child_done`, so its turn end keeps its state.
+                let mirrored = tx.get(me, "kind").is_some();
+                match ThreadKind::of(me) {
+                    Some(ThreadKind::Thread) => {
+                        let now = if status == TurnStatus::Failed {
+                            Now::Failed
+                        } else {
+                            Now::Idle
+                        };
+                        set_status(tx, me, text, now, entry.time_ms);
+                    }
+                    Some(ThreadKind::Agent) if !mirrored => {
+                        set_status(tx, me, text, Now::of_turn(status), entry.time_ms);
+                    }
+                    _ => tx.set(me, "status", text),
+                }
+                if is_thread {
+                    tx.set(me, "ended_reason", num(pb_turn_status(status) as i32));
+                }
                 // Every kind shows tokens (spec 7.2 "live status, tokens and
                 // phase"); a workflow's turns are its agents' work.
                 tx.add(me, "tokens", i64::try_from(tokens).unwrap_or(i64::MAX));
@@ -184,7 +487,7 @@ impl ThreadDeriver {
                 }
             }
             Fact::Usage { .. } => {}
-            Fact::Waiting => tx.set(me, "status", "waiting"),
+            Fact::Waiting => set_status(tx, me, "waiting", Now::Waiting, entry.time_ms),
             Fact::ModelChanged { model, .. } => {
                 if has_model(me) {
                     tx.set(me, "model", model);
@@ -200,25 +503,35 @@ impl ThreadDeriver {
                 child,
                 parent,
                 description,
+                kind,
                 ..
             } => {
-                let started = Value::Time(entry.time_ms);
-                if child == *me {
-                    tx.set(me, "status", "running");
-                    tx.set(me, name_prop(me), description);
-                    if ThreadKind::of(me) == Some(ThreadKind::Agent) {
-                        tx.set(me, "started_ms", started);
-                    }
-                } else if parent == *me {
+                if child == *me || parent == *me {
                     tx.set(&child, name_prop(&child), description);
-                    tx.set(&child, "status", "running");
-                    if ThreadKind::of(&child) == Some(ThreadKind::Agent) {
-                        tx.set(&child, "started_ms", started);
-                    }
+                    set_started(tx, &child, kind, entry.time_ms);
                 }
             }
-            Fact::AgentReopened { child } => tx.set(&child, "status", "running"),
-            Fact::AgentEnded { child, status } => tx.set(&child, "status", agent_status(status)),
+            Fact::AgentReopened { child } => {
+                set_status(tx, &child, "running", Now::Running, entry.time_ms);
+            }
+            Fact::AgentEnded {
+                child,
+                status,
+                result,
+            } => {
+                set_status(
+                    tx,
+                    &child,
+                    agent_status(status),
+                    agent_end(status),
+                    entry.time_ms,
+                );
+                let line = last_line(&result)
+                    .filter(|_| ThreadKind::of(&child) == Some(ThreadKind::Agent));
+                if let Some(line) = line {
+                    tx.set(&child, "result", line);
+                }
+            }
             Fact::AgentProgress { summary } => match ThreadKind::of(me) {
                 Some(ThreadKind::Workflow) => tx.set(me, "phase", summary),
                 Some(ThreadKind::Agent) if !summary.is_empty() => tx.set(me, "action", summary),
@@ -300,10 +613,10 @@ impl Deriver for ThreadDeriver {
                     }
                 }
                 if first || tx.get(me, "status").is_none() {
-                    tx.set(me, "status", "idle");
+                    set_status(tx, me, "idle", Now::Idle, entry.time_ms);
                 }
                 if first || tx.get(me, "tier").is_none() {
-                    tx.set(me, "tier", "warm");
+                    set_tier(tx, me, "warm");
                 }
                 if is_thread {
                     if !e.cwd.is_empty() {
@@ -346,6 +659,13 @@ impl Deriver for ThreadDeriver {
                 if let Some(chip) = e.chip.filter(|_| is_thread) {
                     let node = child(me, "context", &chip.id)?;
                     tx.set(&node, "title", chip.title);
+                    let form = match chip.kind.as_str() {
+                        "text" => Some(ts::ContextKind::Text),
+                        "diff" => Some(ts::ContextKind::Diff),
+                        "log" => Some(ts::ContextKind::Log),
+                        _ => None,
+                    };
+                    tx.set(&node, "form", form.map_or(Value::Null, |f| num(f as i32)));
                     tx.set(&node, "kind", chip.kind);
                     tx.set(&node, "body", chip.body);
                 }
@@ -407,28 +727,86 @@ impl Deriver for ThreadDeriver {
             }
             thread::TIER => {
                 let e = pb::thread::TierEvent::decode(bytes).map_err(|e| bad(kind, e))?;
-                tx.set(me, "tier", e.tier);
+                // The process went, and a turn it ran with it: the thread
+                // reads idle, as the actor's state does (`process_gone`).
+                let running = ts::ThreadState::Running as i32;
+                let waiting = ts::ThreadState::Waiting as i32;
+                let turn = is(tx.get(me, "state"), running) || is(tx.get(me, "state"), waiting);
+                if is_thread && e.tier != "hot" && turn {
+                    set_status(tx, me, "idle", Now::Idle, entry.time_ms);
+                }
+                set_tier(tx, me, &e.tier);
             }
             thread::CHILD_SPAWNED => {
                 let e = pb::thread::ChildSpawnedEvent::decode(bytes).map_err(|e| bad(kind, e))?;
                 let child = parse_addr(kind, &e.child)?;
                 tx.set(&child, name_prop(&child), e.title);
-                let status = if e.queued { "queued" } else { "starting" };
-                tx.set(&child, "status", status);
+                let (status, now) = if e.queued {
+                    ("queued", Now::Queued)
+                } else {
+                    ("starting", Now::Starting)
+                };
+                set_status(tx, &child, status, now, entry.time_ms);
+                set_ordinal(tx, &child);
             }
             thread::CHILD_DONE => {
                 let e = pb::thread::ChildDoneEvent::decode(bytes).map_err(|e| bad(kind, e))?;
                 let child = parse_addr(kind, &e.child)?;
-                tx.set(&child, "status", e.status);
+                match Now::of_done(&e.status) {
+                    Some(now) => set_status(tx, &child, &e.status, now, entry.time_ms),
+                    None => tx.set(&child, "status", e.status),
+                }
+            }
+            // The gateway's `TreeKinds` writes the prompt and notice nodes;
+            // this adds their typed props (contract 6.1). A plugin's prompt
+            // is the plugin host's.
+            tree::PROMPT_OPEN => {
+                let e = pb::tree::PromptOpenEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                if ThreadKind::of(me).is_some() {
+                    let node = child(me, "prompt", &e.id)?;
+                    tx.set(&node, "state", num(ts::PromptState::Open as i32));
+                }
+            }
+            tree::PROMPT_CLOSED => {
+                let e = pb::tree::PromptClosedEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                let state = match e.outcome.as_str() {
+                    "answered" => Some(ts::PromptState::Answered),
+                    "timed_out" => Some(ts::PromptState::TimedOut),
+                    "cancelled" => Some(ts::PromptState::Cancelled),
+                    _ => None,
+                };
+                if let Some(state) = state.filter(|_| ThreadKind::of(me).is_some()) {
+                    let node = child(me, "prompt", &e.id)?;
+                    tx.set(&node, "state", num(state as i32));
+                }
+            }
+            tree::NOTICE => {
+                let e = pb::tree::NoticeEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                let tone = match e.level.as_str() {
+                    "info" => Some(pb::thread::Level::Info),
+                    "warn" => Some(pb::thread::Level::Warn),
+                    "error" => Some(pb::thread::Level::Error),
+                    _ => None,
+                };
+                if let Some(tone) = tone {
+                    tx.set(&child(me, "notice", &e.id)?, "tone", num(tone as i32));
+                }
             }
             thread::RULE_ADDED | thread::IMAGES => {}
             _ => {
                 // Backend records the facts seam cannot read carry nothing
                 // for the tree; they never fail the deriver.
                 if let Some(fact) = self.facts.facts(kind, bytes) {
+                    let moves = fact_moves_flags(&fact);
                     ThreadDeriver::fact(me, is_thread, entry, fact, tx);
+                    if is_thread && moves {
+                        set_flags(me, tx);
+                    }
                 }
             }
+        }
+        if is_thread && moves_flags(kind) {
+            set_flags(me, tx);
         }
         Ok(())
     }

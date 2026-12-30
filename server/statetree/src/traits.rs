@@ -13,4 +13,9 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub trait TreeRead {
     fn get(&self, addr: &Address, prop: &str) -> Option<&Value>;
     fn exists(&self, addr: &Address) -> bool;
+    /// The children of `parent` of one kind (`agent`, `prompt`), in
+    /// address order. The default knows none.
+    fn children(&self, _parent: &Address, _kind: &str) -> Vec<Address> {
+        Vec::new()
+    }
 }

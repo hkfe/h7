@@ -7,6 +7,7 @@
      input     .ui-button .ui-toggle .ui-field .ui-form
    places      .ui-page(-head -body) .ui-entries > .ui-entry; .ui-side; .ui-status; .ui-toasts; .ui-placed > .ui-decor
                .ui-box, for a sidebar, a toast, a card; in each .ui-drawing(.ui .ui-problem), and .ui-by: whose it is
+   notes       .ui-toasts > .note[data-level] > .note-text
    anywhere    .ui-note .ui-none .ui-number .ui-glyph[data-motion] .ui-words[data-motion] .ui-line */
 
 .ui {
@@ -693,6 +694,31 @@
   flex: none;
   width: min(340px, 100%);
   pointer-events: auto;
+}
+
+.ui-toasts > .note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: auto;
+  max-width: min(420px, 100%);
+  padding: 6px 6px 6px 12px;
+  color: var(--color-t1);
+  font: var(--text-sm) / 24px var(--font-sans);
+}
+
+.note-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.note[data-level="warn"] {
+  border-color: var(--color-look);
+}
+
+.note[data-level="error"] {
+  border-color: var(--color-err);
 }
 
 .ui-toasts > div:last-child {

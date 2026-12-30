@@ -56,7 +56,7 @@ doc = "One command a person can run from a client."
 name = { n = 1, type = "string", doc = "What the person types, without the leading slash." }
 description = { n = 2, type = "string", doc = "One line on what it does." }
 args_hint = { n = 3, type = "string", doc = "A short hint for its arguments; may be empty." }
-source = { n = 4, type = "string", doc = "Who offers it: builtin, plugin:<name> or skill:<provider> (any command a backend reports)." }
+source = { n = 4, type = "string", doc = "Who offers it: client, builtin, plugin:<name> or skill:<provider> (any command a backend reports)." }
 
 [types.Action]
 doc = """

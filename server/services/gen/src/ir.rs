@@ -102,6 +102,8 @@ pub struct Service {
     pub remotes: Vec<Remote>,
     pub nodes: Vec<Node>,
     pub actions: Vec<Action>,
+    /// Sorted by name.
+    pub client_commands: Vec<ClientCommand>,
     /// A runtime-local service: no wire output, no `SERVICES` entry.
     pub local: bool,
     /// Sorted by name.
@@ -147,6 +149,17 @@ pub struct Action {
     pub doc: String,
     /// Its default keys; empty leaves them to each client.
     pub keys: Vec<String>,
+}
+
+/// A `/` command a window runs itself: `[client_commands.<name>]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClientCommand {
+    /// What the person types, without the slash.
+    pub name: String,
+    pub label: String,
+    pub doc: String,
+    /// The id of the client action it runs (`actions.quit`).
+    pub action: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,6 +263,8 @@ pub struct Event {
     pub message: String,
     pub visibility: Visibility,
     pub log: bool,
+    /// Its `summary` override, as written.
+    pub summary: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -395,6 +410,18 @@ impl Ir {
         out
     }
 
+    /// Every client command of every service, as (service, command),
+    /// sorted by name.
+    pub fn client_commands(&self) -> Vec<(&Service, &ClientCommand)> {
+        let mut out: Vec<(&Service, &ClientCommand)> = self
+            .services
+            .iter()
+            .flat_map(|s| s.client_commands.iter().map(move |c| (s, c)))
+            .collect();
+        out.sort_by(|a, b| a.1.name.cmp(&b.1.name));
+        out
+    }
+
     /// The schema without its local services: what the wire emitters
     /// (Rust services, TS, Protobuf) read.
     pub fn wire(&self) -> Ir {
@@ -532,6 +559,7 @@ pub fn lower(files: &[(String, SchemaFile)]) -> Result<Ir, Vec<Diag>> {
                     ("remotes", f.remotes.is_empty()),
                     ("nodes", f.nodes.is_empty()),
                     ("actions", f.actions.is_empty()),
+                    ("client_commands", f.client_commands.is_empty()),
                     ("scopes", f.scopes.is_empty()),
                     ("params", f.params.is_empty()),
                 ];
@@ -629,6 +657,7 @@ fn lower_area_file(
         ("remotes", f.remotes.is_empty()),
         ("nodes", f.nodes.is_empty()),
         ("actions", f.actions.is_empty()),
+        ("client_commands", f.client_commands.is_empty()),
         ("scopes", f.scopes.is_empty()),
         ("params", f.params.is_empty()),
     ];
@@ -851,6 +880,7 @@ fn lower_service(
         remotes: Vec::new(),
         nodes: Vec::new(),
         actions: Vec::new(),
+        client_commands: Vec::new(),
         local: h.local,
         scopes: Vec::new(),
         params: Vec::new(),
@@ -983,6 +1013,7 @@ fn lower_service(
             message,
             visibility: e.visibility,
             log: e.log,
+            summary: e.summary.clone(),
         });
     }
     for (name, r) in &f.remotes {
@@ -1103,6 +1134,14 @@ fn lower_service(
             label: prose(&a.label),
             doc: prose(&a.doc),
             keys: a.keys.clone(),
+        });
+    }
+    for (name, c) in &f.client_commands {
+        s.client_commands.push(ClientCommand {
+            name: name.clone(),
+            label: prose(&c.label),
+            doc: prose(&c.doc),
+            action: c.action.trim().to_string(),
         });
     }
     for (name, e) in &f.errors {

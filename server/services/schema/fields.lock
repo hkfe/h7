@@ -1536,22 +1536,28 @@ won = "bool"
 
 [messages."h7.svc.gateway.AttachInfo".live]
 client = 1
+features = 8
 grant = 2
 grant_expires_ms = 3
 limits = 7
 mailbox = 5
 rules = 4
+server_channel = 10
+server_commit = 9
 server_version = 6
 
 [messages."h7.svc.gateway.AttachInfo".retired]
 
 [messages."h7.svc.gateway.AttachInfo".types]
 client = "address"
+features = "list<string>"
 grant = "bytes"
 grant_expires_ms = "time"
 limits = "list<RemoteLimit>"
 mailbox = "u32"
 rules = "u32"
+server_channel = "string?"
+server_commit = "string?"
 server_version = "string"
 
 [messages."h7.svc.gateway.AttachReply".live]
@@ -3151,23 +3157,29 @@ name = "string"
 why = "string"
 
 [messages."h7.svc.plugins.PluginNode".live]
+capability = 10
 cause = 7
 code = 5
 message = 6
 restarts = 4
 runs = 3
+state = 8
 status = 2
+trust = 9
 version = 1
 
 [messages."h7.svc.plugins.PluginNode".retired]
 
 [messages."h7.svc.plugins.PluginNode".types]
+capability = "string?"
 cause = "string"
 code = "string"
 message = "string"
 restarts = "u32"
 runs = "string"
+state = "PluginState?"
 status = "string"
+trust = "Trust?"
 version = "string"
 
 [messages."h7.svc.plugins.PluginUnknownDetails".live]
@@ -3179,23 +3191,29 @@ name = 1
 name = "string"
 
 [messages."h7.svc.plugins.PluginView".live]
+capability = 10
 cause = 7
 code = 5
 message = 6
 restarts = 4
 runs = 3
+state = 8
 status = 2
+trust = 9
 version = 1
 
 [messages."h7.svc.plugins.PluginView".retired]
 
 [messages."h7.svc.plugins.PluginView".types]
+capability = "string?"
 cause = "string"
 code = "string"
 message = "string"
 restarts = "u32"
 runs = "string"
+state = "PluginState?"
 status = "string"
+trust = "Trust?"
 version = "string"
 
 [messages."h7.svc.plugins.ReadOnlyReply".live]
@@ -3255,6 +3273,7 @@ timed_out = "bool"
 [messages."h7.svc.plugins.StartedEvent".live]
 name = 1
 runs = 3
+trust = 4
 version = 2
 
 [messages."h7.svc.plugins.StartedEvent".retired]
@@ -3262,6 +3281,7 @@ version = 2
 [messages."h7.svc.plugins.StartedEvent".types]
 name = "string"
 runs = "string"
+trust = "Trust?"
 version = "string"
 
 [messages."h7.svc.plugins.StoppedEvent".live]
@@ -5108,11 +5128,17 @@ name = "string"
 
 [messages."h7.svc.tree.AgentNode".live]
 action = 8
+ended = 12
+ended_ms = 13
+kind = 16
 model = 6
 name = 1
+ordinal = 14
 phases_done = 4
 phases_total = 5
+result = 15
 started_ms = 10
+state = 11
 status = 2
 tier = 7
 tokens = 3
@@ -5122,11 +5148,17 @@ tools = 9
 
 [messages."h7.svc.tree.AgentNode".types]
 action = "string?"
+ended = "bool?"
+ended_ms = "time?"
+kind = "thread.AgentKind?"
 model = "string"
 name = "string"
+ordinal = "u32?"
 phases_done = "u64"
 phases_total = "u64"
+result = "string?"
 started_ms = "time?"
+state = "AgentState?"
 status = "string"
 tier = "string?"
 tokens = "u64"
@@ -5134,11 +5166,17 @@ tools = "u64?"
 
 [messages."h7.svc.tree.AgentView".live]
 action = 8
+ended = 12
+ended_ms = 13
+kind = 16
 model = 6
 name = 1
+ordinal = 14
 phases_done = 4
 phases_total = 5
+result = 15
 started_ms = 10
+state = 11
 status = 2
 tier = 7
 tokens = 3
@@ -5148,11 +5186,17 @@ tools = 9
 
 [messages."h7.svc.tree.AgentView".types]
 action = "string?"
+ended = "bool?"
+ended_ms = "time?"
+kind = "thread.AgentKind?"
 model = "string"
 name = "string"
+ordinal = "u32?"
 phases_done = "u64"
 phases_total = "u64"
+result = "string?"
 started_ms = "time?"
+state = "AgentState?"
 status = "string"
 tier = "string?"
 tokens = "u64"
@@ -5160,6 +5204,7 @@ tools = "u64?"
 
 [messages."h7.svc.tree.ContextNode".live]
 body = 3
+form = 4
 kind = 2
 title = 1
 
@@ -5167,11 +5212,13 @@ title = 1
 
 [messages."h7.svc.tree.ContextNode".types]
 body = "string"
+form = "ContextKind?"
 kind = "string"
 title = "string"
 
 [messages."h7.svc.tree.ContextView".live]
 body = 3
+form = 4
 kind = 2
 title = 1
 
@@ -5179,6 +5226,7 @@ title = 1
 
 [messages."h7.svc.tree.ContextView".types]
 body = "string"
+form = "ContextKind?"
 kind = "string"
 title = "string"
 
@@ -5264,6 +5312,7 @@ code = 2
 level = 1
 message = 3
 next = 4
+tone = 6
 
 [messages."h7.svc.tree.NoticeNode".retired]
 
@@ -5273,6 +5322,7 @@ code = "string"
 level = "string"
 message = "string"
 next = "string"
+tone = "thread.Level?"
 
 [messages."h7.svc.tree.NoticeView".live]
 at_ms = 5
@@ -5280,6 +5330,7 @@ code = 2
 level = 1
 message = 3
 next = 4
+tone = 6
 
 [messages."h7.svc.tree.NoticeView".retired]
 
@@ -5289,6 +5340,7 @@ code = "string"
 level = "string"
 message = "string"
 next = "string"
+tone = "thread.Level?"
 
 [messages."h7.svc.tree.PresenceNode".live]
 focus = 2
@@ -5341,6 +5393,7 @@ client = 8
 deadline_ms = 4
 form = 7
 question = 1
+state = 10
 status = 3
 
 [messages."h7.svc.tree.PromptNode".retired]
@@ -5354,6 +5407,7 @@ client = "address?"
 deadline_ms = "time"
 form = "intents.AskForm?"
 question = "string"
+state = "PromptState?"
 status = "string"
 
 [messages."h7.svc.tree.PromptOpenEvent".live]
@@ -5379,6 +5433,7 @@ client = 8
 deadline_ms = 4
 form = 7
 question = 1
+state = 10
 status = 3
 
 [messages."h7.svc.tree.PromptView".retired]
@@ -5392,6 +5447,7 @@ client = "address?"
 deadline_ms = "time"
 form = "intents.AskForm?"
 question = "string"
+state = "PromptState?"
 status = "string"
 
 [messages."h7.svc.tree.QueuedMessage".live]
@@ -5426,19 +5482,24 @@ update_ready = "string?"
 
 [messages."h7.svc.tree.ThreadNode".live]
 backend = 6
+busy = 22
 context_tokens = 12
 context_window = 13
 cost_micro_usd = 14
 cwd = 15
 effort = 19
+ended_reason = 24
+heat = 21
 mode = 18
 model = 10
+needs_you = 23
 phases_done = 4
 phases_total = 5
 pinned = 11
 queue_paused = 17
 queued = 16
 session_id = 8
+state = 20
 status = 2
 tier = 9
 title = 1
@@ -5449,19 +5510,24 @@ updated_ms = 7
 
 [messages."h7.svc.tree.ThreadNode".types]
 backend = "string"
+busy = "bool?"
 context_tokens = "u64?"
 context_window = "u64?"
 cost_micro_usd = "u64?"
 cwd = "string?"
 effort = "string?"
+ended_reason = "thread.TurnStatus?"
+heat = "Tier?"
 mode = "string?"
 model = "string?"
+needs_you = "bool?"
 phases_done = "u64"
 phases_total = "u64"
 pinned = "bool?"
 queue_paused = "bool?"
 queued = "list<QueuedMessage>"
 session_id = "string"
+state = "ThreadState?"
 status = "string"
 tier = "string?"
 title = "string"
@@ -5470,18 +5536,23 @@ updated_ms = "time"
 
 [messages."h7.svc.tree.ThreadView".live]
 backend = 6
+busy = 22
 context_tokens = 12
 context_window = 13
 cost_micro_usd = 14
 cwd = 15
 effort = 19
+ended_reason = 24
+heat = 21
 mode = 18
 model = 10
+needs_you = 23
 phases_done = 4
 phases_total = 5
 pinned = 11
 queue_paused = 17
 queued = 16
+state = 20
 status = 2
 tier = 9
 title = 1
@@ -5492,18 +5563,23 @@ updated_ms = 7
 
 [messages."h7.svc.tree.ThreadView".types]
 backend = "string"
+busy = "bool?"
 context_tokens = "u64?"
 context_window = "u64?"
 cost_micro_usd = "u64?"
 cwd = "string?"
 effort = "string?"
+ended_reason = "thread.TurnStatus?"
+heat = "Tier?"
 mode = "string?"
 model = "string?"
+needs_you = "bool?"
 phases_done = "u64"
 phases_total = "u64"
 pinned = "bool?"
 queue_paused = "bool?"
 queued = "list<QueuedMessage>"
+state = "ThreadState?"
 status = "string"
 tier = "string?"
 title = "string"
@@ -5593,10 +5669,12 @@ body = "Value"
 title = "string"
 
 [messages."h7.svc.tree.WorkflowNode".live]
+mirrored = 9
 name = 1
 phase = 3
 phases_done = 4
 phases_total = 5
+state = 8
 status = 2
 tier = 6
 tokens = 7
@@ -5604,10 +5682,12 @@ tokens = 7
 [messages."h7.svc.tree.WorkflowNode".retired]
 
 [messages."h7.svc.tree.WorkflowNode".types]
+mirrored = "bool?"
 name = "string"
 phase = "string"
 phases_done = "u64"
 phases_total = "u64"
+state = "WorkflowState?"
 status = "string"
 tier = "string?"
 tokens = "u64?"
@@ -5617,6 +5697,7 @@ name = 1
 phase = 3
 phases_done = 4
 phases_total = 5
+state = 8
 status = 2
 tier = 6
 tokens = 7
@@ -5628,6 +5709,7 @@ name = "string"
 phase = "string"
 phases_done = "u64"
 phases_total = "u64"
+state = "WorkflowState?"
 status = "string"
 tier = "string?"
 tokens = "u64?"
@@ -6047,6 +6129,22 @@ text = 1
 
 [enums."h7.svc.plugins.PanelElementKind".retired]
 
+[enums."h7.svc.plugins.PluginState".live]
+broken = 5
+parked = 4
+running = 1
+stopped = 3
+waiting = 2
+
+[enums."h7.svc.plugins.PluginState".retired]
+
+[enums."h7.svc.plugins.Trust".live]
+community = 2
+dev = 3
+official = 1
+
+[enums."h7.svc.plugins.Trust".retired]
+
 [enums."h7.svc.plugins.UiComponent".live]
 badge = 13
 button = 17
@@ -6140,3 +6238,55 @@ failed = 2
 interrupted = 3
 
 [enums."h7.svc.thread.TurnStatus".retired]
+
+[enums."h7.svc.tree.AgentState".live]
+done = 5
+dropped = 9
+failed = 6
+queued = 1
+refused = 8
+running = 3
+starting = 2
+stopped = 7
+waiting = 4
+
+[enums."h7.svc.tree.AgentState".retired]
+
+[enums."h7.svc.tree.ContextKind".live]
+diff = 2
+log = 3
+text = 1
+
+[enums."h7.svc.tree.ContextKind".retired]
+
+[enums."h7.svc.tree.PromptState".live]
+answered = 2
+cancelled = 4
+open = 1
+timed_out = 3
+
+[enums."h7.svc.tree.PromptState".retired]
+
+[enums."h7.svc.tree.ThreadState".live]
+closed = 5
+failed = 4
+idle = 1
+running = 2
+waiting = 3
+
+[enums."h7.svc.tree.ThreadState".retired]
+
+[enums."h7.svc.tree.Tier".live]
+hot = 1
+parked = 3
+warm = 2
+
+[enums."h7.svc.tree.Tier".retired]
+
+[enums."h7.svc.tree.WorkflowState".live]
+done = 2
+failed = 3
+running = 1
+stopped = 4
+
+[enums."h7.svc.tree.WorkflowState".retired]

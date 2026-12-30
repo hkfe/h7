@@ -4,7 +4,7 @@
 // must sit next to it (`cargo build -p h7-server -p fake-claude`).
 
 import { expect, test } from "bun:test"
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import type { Conn } from "@h7/client"
@@ -14,14 +14,16 @@ import { fakeModels, smokeChat } from "../scripts/smoke_chat"
 import type { ServerLink } from "../src/connection/link"
 import { connectWire } from "../src/connection/wire"
 import type { Decision } from "../src/model"
-import { ANSWER, smoke, SMOKE_MESSAGE, WRITTEN } from "../src/smoke"
+import { ANSWER, smoke, SMOKE_CHAT, SMOKE_MESSAGE, WRITTEN } from "../src/smoke"
 import { App } from "../src/state/app"
 import { pictured } from "../src/state/attachments"
 import { agentOutcome, callState, launched, pendingCalls } from "../src/state/calls"
 import { type Approval, approvalOptions, type Asking } from "../src/state/cards"
 import { effortRows, pickModel } from "../src/state/models"
+import { PluginKeys } from "../src/state/plugin_keys"
 import type { Target } from "../src/state/session"
 import { taskList } from "../src/state/tasks"
+import { OWN_KEYS } from "../src/ui/keys"
 import type { Item, Transcript } from "../src/view/transcript"
 import { noNative } from "./sdk_fakes"
 
@@ -828,6 +830,30 @@ staged("a plugin's command runs in its plugin, and what H7's own say shows; neit
   await until(() => app.sends.all.length === 0, "the command run")
   expect(app.composer.said).toBeUndefined()
   expect(app.composer.draft.text).toBe("")
+  // The plugin asks this window to open its panel.
+  const page = () => app.pluginUi.mount(app.pluginUi.page ?? "")
+  await until(() => page()?.pluginName === "usage", "the panel of /usage")
+  app.pluginUi.back()
+  expect(app.pluginUi.page).toBeUndefined()
+  await enter(app, "/usage")
+  await until(() => page()?.pluginName === "usage", "the panel again")
+  expect(stage.got()).toEqual(["first"])
+})
+
+staged("a plugin's key runs in its plugin, and its answer shows in the chat", async (stage) => {
+  // The server's own fixture: ctrl+g answers "jumped".
+  cpSync(join(import.meta.dir, "..", "..", "..", "server", "h7-server", "tests", "fixtures", "plugin_test", "intents"), join(stage.home, "plugins", "intents"), { recursive: true })
+  stage.answers(1)
+  const app = await home(stage)
+  await enter(app, "first")
+  await until(() => settled(app) && said(app, "assistant").length === 1, "the first turn")
+  const keys = new PluginKeys(app.pluginUi, app.tells, OWN_KEYS)
+  await until(() => keys.rows().some((row) => row.plugin === "intents"), "its key in the list")
+  // Every other key the bundled plugins ask for is the app's own.
+  expect(keys.rows()).toEqual([{ keys: ["ctrl+g"], what: "Jump", plugin: "intents" }])
+  expect(keys.press("ctrl+g", true)).toBe(true)
+  await until(() => said(app, "notice").includes("jumped"), "what it answered")
+  expect(app.tells.now).toBeUndefined()
   expect(stage.got()).toEqual(["first"])
 })
 
@@ -912,6 +938,26 @@ staged("don't ask again in this folder is kept by the server, and the call runs"
   expect(stage.told()).toMatchObject([{ behavior: "allow" }])
   expect(notices(app)).toEqual([])
   expect(readFileSync(join(stage.home, "threads", "rules.json"), "utf8")).toContain(card.tool)
+})
+
+staged("what a kept rule allows comes up in no window, not for a moment", async (stage) => {
+  const first = await asked(stage, "approval_allow.jsonl")
+  const card = approval(first.app)
+  const options = () => approvalOptions(first.app.asks.offered(card))
+  await until(() => options().some((o) => o.scope === "folder"), "the offer")
+  await until(() => first.app.asks.guardLeft() === 0, "the card to take answers")
+  first.app.asks.choose(card, options().find((o) => o.scope === "folder")!)
+  await over(first.app, "I created")
+  // The same call again, in another thread of the folder.
+  const { id, send } = await playing(stage, "approval_allow.jsonl")
+  const app = await stage.window()
+  await show(app, id)
+  let cards = 0
+  app.session.watch.on(() => (cards = Math.max(cards, app.session.cards.length)))
+  await send("go on")
+  await over(app, "I created")
+  expect(cards).toBe(0)
+  expect(stage.told().at(-1)).toMatchObject({ behavior: "allow" })
 })
 
 staged("no tells Claude the reason, or to stop when there is none", async (stage) => {
@@ -1069,4 +1115,32 @@ staged("the mode changes once Claude says so, also in the middle of a turn", asy
   // Another window's change shows here too.
   await other.select(id, { options: { mode: "default" } })
   await until(() => mode() === "default", "the other window's mode")
+})
+
+staged("a chat made in Claude Code goes on as one thread, with what was said, in the chat Claude knows", async (stage) => {
+  const folder = smokeChat(stage.claude)
+  const app = await stage.window()
+  await app.threads.loadChats()
+  const row = () => app.threads.chats?.find((chat) => chat.title === SMOKE_CHAT)
+  const chat = row()!
+  // Another window lists it too, before it is a thread.
+  const other = await stage.other()
+  await other.request({ type: "chats.list", cwd: folder, scope: "all" })
+  await app.session.open({ chat_id: chat.id, cwd: chat.cwd, title: chat.title })
+  expect(app.session.problem).toBeUndefined()
+  const thread = app.session.info!.session_id
+  expect(thread).toStartWith("h7://")
+  expect(said(app, "user").length).toBeGreaterThan(0)
+  expect(app.sends.blocked()).toBeUndefined()
+
+  await app.link.request({ type: "session.send", session_id: thread, text: "go on", send_id: crypto.randomUUID() })
+  await until(() => !busy(app) && said(app, "assistant").some((text) => text.includes("lantern")), "the answer")
+  const args = JSON.parse(readFileSync(join(folder, "fake-claude.log"), "utf8").split("\n")[0]!) as string[]
+  expect(args[args.indexOf("--resume") + 1]).toBe(chat.id)
+
+  // Listed once, and the other window's row opens the same thread.
+  await app.threads.loadChats()
+  expect(row()?.id).not.toBe(chat.id)
+  const again = await other.request({ type: "session.open", chat_id: chat.id, cwd: chat.cwd })
+  expect(again.session.session_id).toBe(thread)
 })

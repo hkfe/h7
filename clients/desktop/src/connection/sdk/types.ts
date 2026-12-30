@@ -5,6 +5,8 @@
 // services, but for agent_facts.ts, which reads what the logs say of
 // subagents; tests give fakes.
 
+import type { CommandReply } from "@h7/client"
+
 import type { Stored } from "./stored"
 import type {
   ApproveScope,
@@ -44,7 +46,7 @@ export interface Ports {
   /** `listed`: whether the window's own list has the thread, so that it is there although `threads.get` may not find it yet. */
   open(req: { thread?: string; chatId?: string; cwd: string; listed?: () => boolean }): Promise<{ thread: string }>
   /** The chats Claude Code stored outside H7, as `listChats` named them last. */
-  stored?: Pick<Stored, "has" | "open">
+  stored?: Pick<Stored, "has" | "open" | "thread">
   detach(thread: string): Promise<void>
   close(thread: string): Promise<void>
   rename(thread: string, title: string): Promise<void>
@@ -71,7 +73,7 @@ export interface Ports {
   set(id: string, value: string): Promise<void>
   /** secrets.set_plugin: a plugin's secret setting, write-only; "" removes it. */
   setSecret(plugin: string, key: string, value: string): Promise<void>
-  runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<{ handled: boolean; /** What it says, to show. */ text?: string }>
+  runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<{ handled: boolean; /** What it says and asks of the window; none from a server before 0.6's intents. */ reply?: CommandReply; /** What it says, to show without a reply. */ text?: string }>
   /** commands.stop; with `ifIdle` only when no thread runs a turn or waits, else it fails h7/command_threads_busy. */
   stop(ifIdle?: boolean): Promise<void>
   /** Live deltas for every thread; returns the stop function. */

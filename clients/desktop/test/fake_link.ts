@@ -41,7 +41,7 @@ export class FakeLink {
   }
 
   readonly facts = { of: () => ({ used: {}, limits: undefined, chips: [] }), waits: 0, onChange: () => {} }
-  readonly pluginUi = { onChange: () => {}, mounts: () => [], accents: () => [], settings: () => [] }
+  readonly pluginUi = { onChange: () => {}, mounts: () => [], accents: () => [], settings: () => [], actions: () => [] }
 
   /** As the app takes it: what it lacks no state under test asks of it. */
   get link(): ServerLink {

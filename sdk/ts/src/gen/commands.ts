@@ -2,9 +2,18 @@
 // Commands 1.5.0: H7's built-in commands (spec 12): /help /quit /version /account /plugin /log, and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, /account `accounts:use`, `stop` and `update_ready` `server:stop`.
 import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import type { Transport } from "./transport.js";
+import { decodeEnum, type EnumWarnings } from "./enums.js";
 import * as pb from "./pb/h7/svc/commands_pb.js";
 
 export const SERVICE = "commands";
+
+/** Action: the names of its values. */
+export type ActionName = "show" | "quit" | "help";
+const ACTION_NAMES: Readonly<Record<number, ActionName>> = { 1: "show", 2: "quit", 3: "help" };
+/** What the client does after it shows the text. Deprecated: a client reads run's reply instead; removed at 0.7. A number or name this client does not know is "unknown" and warns. */
+export function decodeAction(raw: number | string | undefined, warnings: EnumWarnings, address?: string): ActionName | "unknown" {
+  return decodeEnum("Action", ACTION_NAMES, raw, warnings, address);
+}
 
 /** H7's built-in commands (spec 12): /help /quit /version /account /plugin /log, and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, /account `accounts:use`, `stop` and `update_ready` `server:stop`. */
 export class CommandsClient {

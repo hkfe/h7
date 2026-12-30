@@ -13,6 +13,7 @@
 "action:actions.fork_thread" = "gap: runs from the server's action piece and as /rename, /pin, /unpin, /fork; no default key, since a new reserved key (h7-manifest keys.rs) would take it from plugins: owner to pick keys"
 "action:actions.history_next" = "supported"
 "action:actions.history_prev" = "supported"
+"action:actions.new_chat" = "gap: runs as /clear only; no default key yet"
 "action:actions.newline" = "supported"
 "action:actions.next_waiting_thread" = "supported"
 "action:actions.open_panels" = "supported"

@@ -24,6 +24,8 @@ fn clients_cover_calls_events_remotes_and_nodes() {
             "ts/errors.ts",
             "ts/actions.ts",
             "ts/capabilities.ts",
+            "ts/enums.ts",
+            "ts/kinds.ts",
             "ts/sample.ts",
             "ts/index.ts"
         ]
@@ -170,8 +172,8 @@ fn docs_carry_every_grant_fact_for_calls_and_remotes() {
 }
 
 /// A service gets a TS client file (and an index line) only when a client
-/// can reach it: through a call, a remote, a replicated event or a
-/// replicated node.
+/// can reach it: through a call, a remote, a replicated event, a
+/// replicated node or an enum it decodes.
 #[test]
 fn a_client_exists_only_for_services_clients_can_reach() {
     let cases = [
@@ -205,6 +207,7 @@ fn a_client_exists_only_for_services_clients_can_reach() {
             "[nodes.Board]\ndoc = \"A board.\"\npath = \"board/{id}\"\nvisibility = \"server-only\"\n[nodes.Board.props]\ntitle = { n = 1, type = \"string\", visibility = \"server-only\" }\n",
             false,
         ),
+        ("enum", "[enums.Phase]\nvalues = { idle = 1 }\n", true),
         (
             "type only",
             "[types.Blob]\ndoc = \"Bytes.\"\nfields = { hash = { n = 1, type = \"bytes\" } }\n",
@@ -241,4 +244,107 @@ fn doc_comments_are_one_line_and_cannot_close_early() {
     let tee = file(&ts::emit(&ir), "ts/tee.ts");
     assert!(tee.contains("First line. Second * / line."), "{tee}");
     assert!(!tee.contains("Second */"), "{tee}");
+}
+
+#[test]
+fn each_enum_has_a_decoder_that_never_gives_a_raw_number() {
+    let files = ts::emit(&common::sample_ir());
+    let s = file(&files, "ts/sample.ts");
+    assert!(s.contains("import { decodeEnum, type EnumWarnings } from \"./enums.js\";\n"));
+    assert!(s.contains("export type PhaseName = \"idle\" | \"running\" | \"done\";\n"));
+    assert!(s.contains(
+        "const PHASE_NAMES: Readonly<Record<number, PhaseName>> = { 1: \"idle\", 2: \"running\", 3: \"done\" };\n"
+    ));
+    assert!(s.contains("/** Where an item is. A number or name this client does not know is \"unknown\" and warns. */\nexport function decodePhase(raw: number | string | undefined, warnings: EnumWarnings, address?: string): PhaseName | \"unknown\" {\n  return decodeEnum(\"Phase\", PHASE_NAMES, raw, warnings, address);\n}\n"));
+    let enums = file(&files, "ts/enums.ts");
+    assert!(enums.contains("export interface EnumWarnings {\n"));
+    assert!(enums.contains("export function decodeEnum<N extends string>(\n"));
+    assert!(
+        enums.contains(
+            "  if (raw === undefined || raw === 0 || raw === \"\") return \"unknown\";\n"
+        )
+    );
+    assert!(enums.contains("  const detail = `${enumName}:${raw}`;\n"));
+    let index = file(&files, "ts/index.ts");
+    assert!(index.contains("export * from \"./enums.js\";\nexport * from \"./kinds.js\";\n"));
+    // A service without enums imports no decoder.
+    let ir = common::valid_ir(&[(
+        "tee.toml",
+        format!(
+            "{}[calls.get]\ndoc = \"Gets.\"\nargs = {{ id = {{ n = 1, type = \"string\" }} }}\n",
+            common::service_head("Tee", "tee")
+        ),
+    )]);
+    assert!(!file(&ts::emit(&ir), "ts/tee.ts").contains("decodeEnum"));
+}
+
+#[test]
+fn kinds_list_each_logged_event_a_client_sees() {
+    let kinds = file(&ts::emit(&common::sample_ir()), "ts/kinds.ts");
+    assert!(kinds.contains("import type { DescMessage } from \"@bufbuild/protobuf\";\nimport * as pb_sample from \"./pb/h7/svc/sample_pb.js\";\n"));
+    assert!(kinds.contains("export const KINDS = {\n  \"sample.renamed\": { service: \"sample\", event: \"renamed\", schema: pb_sample.RenamedEventSchema, summary: \"An item was renamed: {id}, {title}\" },\n} as const satisfies Record<string, KindSpec>;\n"));
+    assert!(kinds.contains("export type LogKind = keyof typeof KINDS;\n"));
+    // Not logged.
+    assert!(!kinds.contains("key_rotated"));
+}
+
+/// The default summary is the doc's first sentence and up to two of the
+/// first fields (by number) that show as one value; `summary` overrides it.
+#[test]
+fn a_kind_summary_is_built_from_the_doc_or_set_in_the_schema() {
+    let body = r#"[enums.Phase]
+values = { idle = 1 }
+
+[types.Item]
+fields = { id = { n = 1, type = "string" } }
+
+[events.moved]
+doc = """
+An item moved.
+Its old place is kept."""
+visibility = "replicated"
+log = true
+fields = { item = { n = 1, type = "Item" }, data = { n = 2, type = "bytes" }, to = { n = 5, type = "string" }, phase = { n = 4, type = "Phase?" }, tags = { n = 3, type = "list<string>" }, at = { n = 6, type = "time" } }
+
+[events.named]
+doc = "An item got a name."
+visibility = "replicated"
+log = true
+summary = "Named {name}"
+fields = { id = { n = 1, type = "string" }, name = { n = 2, type = "string" } }
+
+[events.ticked]
+doc = "A {tick} came."
+visibility = "replicated"
+log = true
+fields = {}
+
+[events.quiet]
+visibility = "replicated"
+log = true
+fields = {}
+
+[events.hidden]
+doc = "Only the server sees it."
+visibility = "server-only"
+log = true
+fields = { id = { n = 1, type = "string" } }
+"#;
+    let ir = common::valid_ir(&[(
+        "tee.toml",
+        format!("{}{body}", common::service_head("Tee", "tee")),
+    )]);
+    let kinds = file(&ts::emit(&ir), "ts/kinds.ts");
+    let summary = |kind: &str| {
+        let line = kinds
+            .lines()
+            .find(|l| l.starts_with(&format!("  \"{kind}\": ")))
+            .unwrap_or_else(|| panic!("no {kind} in {kinds}"));
+        line.split("summary: ").nth(1).unwrap().to_string()
+    };
+    assert_eq!(summary("tee.moved"), "\"An item moved: {phase}, {to}\" },");
+    assert_eq!(summary("tee.named"), "\"Named {name}\" },");
+    assert_eq!(summary("tee.ticked"), "\"A (tick) came\" },");
+    assert_eq!(summary("tee.quiet"), "\"tee.quiet\" },");
+    assert!(!kinds.contains("tee.hidden"));
 }

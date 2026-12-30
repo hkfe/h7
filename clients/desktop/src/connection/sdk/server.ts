@@ -23,8 +23,10 @@ import { PageCatalog, providerOf } from "./catalog"
 import { commandsOf } from "./commands"
 import { toServerError } from "./errors"
 import { Facts } from "./facts"
+import { Asked } from "./asked"
 import { saidBefore } from "./forked"
 import type { Host } from "./host"
+import { Intents } from "./intents"
 import { LiveAgents } from "./live_agents"
 import { type Known, queuedOf, sessionInfo, threadOf, toRecord } from "./model"
 import { PluginNodes } from "./plugin_ui"
@@ -65,6 +67,7 @@ interface Open {
   seq: number
   /** The open answered (the log went live). */
   answered: boolean
+  asked: Asked
   /** Another `session.open` of the thread while this one waits: the same answer. */
   join: (attached?: Attached) => Promise<SessionResult>
   /** Closes the log; an open still waiting fails with `why`. */
@@ -89,6 +92,7 @@ export class SdkServer implements ServerLink {
   readonly catalog: PageCatalog
   /** The plugins' UI (spec 9.6). */
   readonly pluginUi: PluginNodes
+  readonly intents: Intents
   private readonly events = new Set<(m: EventMessage) => void>()
   private readonly uis = new Set<(m: UiMessage) => void>()
   private readonly sessionsFns = new Set<(m: SessionsChangedMessage) => void>()
@@ -148,22 +152,34 @@ export class SdkServer implements ServerLink {
     this.sends = new Sends(host)
     this.queue = new SendQueue(host, this.sends)
     this.live = new LiveAgents(host, decoders, this.openTimeoutMs)
-    this.agents = new Agents(host, decoders, (address) => this.live.idOf(address))
+    this.agents = new Agents(host, decoders, (address) => this.live.idOf(address), (thread) => this.open.get(thread)?.asked.waits === true)
     this.facts = new Facts(host)
     this.catalogTree = client.tree(CATALOG_PATTERN)
     // The catalog warns, in its tree's Warnings, of an Option kind, a choice
     // or a node this client does not know (design section 4): each shows once.
     this.catalog = new PageCatalog(this.catalogTree.replica, this.catalogTree.warnings)
-    this.pluginUi = new PluginNodes(this.trees[TREE_PATTERNS.indexOf("plugin/**")]!, this.catalogTree.replica, () => this.catalog.settings(), (mount, event) => {
+    this.pluginUi = new PluginNodes(this.trees[TREE_PATTERNS.indexOf("plugin/**")]!, this.catalogTree.replica, this.catalog, (mount, event) => {
       // Not kept for later: the plugin may show something else by then.
       if (!this.up) return Promise.reject(new ServerError("unavailable", "there is no connection to h7-server"))
       return this.answered(sendUiEvent(client, mount, event, this.shown))
+    }, (action) => {
+      if (!this.up) return Promise.reject(new ServerError("unavailable", "there is no connection to h7-server"))
+      return this.answered(this.intents.press(action, this.shown))
     })
     this.stops.push(() => this.pluginUi.close())
+    this.intents = new Intents(client, {
+      mountAddress: (plugin, id) => this.pluginUi.mounts().find((one) => one.pluginName === plugin && one.id === id)?.address,
+      hasThread: (address) => this.node(address)?.type === "Thread",
+      showLog: async (plugin) => void (await this.runCommand({ type: "command.run", cwd: "", name: "plugin", args: `log ${plugin}`, ...(this.shown ? { session_id: this.shown } : {}) })),
+      asked: (prompt, title, answers) => this.prompts.asked(prompt, title, answers),
+      say: (piece, thread) => this.ui({ type: "ui", ui_id: `h7:command:${++this.commandsRun}`, piece, ...(thread ? { session_id: thread } : {}) }),
+    })
+    this.stops.push(() => this.intents.dispose())
     for (const t of this.trees) {
       this.stops.push(t.replica.changed.connect((c) => this.treeChanged(c)))
       this.stops.push(t.failed.connect((e) => this.treeRefused(t.pattern, e)))
     }
+    for (const t of this.trees) this.stops.push(t.replica.changed.connect(() => this.intents.changed()))
     // A refused catalog leaves the pickers and the `/` menu empty: it says so, as the other trees do.
     this.stops.push(this.catalogTree.failed.connect((e) => this.treeRefused(CATALOG_PATTERN, e)))
     this.stops.push(this.catalogTree.warnings.connect((w) => this.prompts.catalogWarned(w)))
@@ -490,14 +506,17 @@ export class SdkServer implements ServerLink {
    */
   private async openSession(r: Extract<Request, { type: "session.open" }>, attached?: Attached): Promise<SessionResult> {
     const { stored } = this.ports
-    if (r.chat_id && !r.session_id && stored?.has(r.chat_id)) return this.openStored(r.chat_id, stored, attached)
     const start = this.closes
-    const known = r.session_id ?? r.chat_id
+    const chat = !r.session_id && r.chat_id && stored?.has(r.chat_id) ? r.chat_id : undefined
+    // A stored chat goes on as the thread the server makes of it.
+    const made = chat === undefined ? undefined : await stored?.thread(chat)
+    if (chat !== undefined && stored && made === undefined) return this.openStored(chat, stored, attached)
+    const known = made ?? r.session_id ?? r.chat_id
     const { thread } = await this.ports.open({
       cwd: r.cwd,
-      ...(known ? { listed: () => this.node(known) !== undefined } : {}),
-      ...(r.session_id ? { thread: r.session_id } : {}),
-      ...(r.chat_id ? { chatId: r.chat_id } : {}),
+      ...(known ? { listed: () => made !== undefined || this.node(known) !== undefined } : {}),
+      ...(made ?? r.session_id ? { thread: made ?? r.session_id } : {}),
+      ...(r.chat_id && !made ? { chatId: r.chat_id } : {}),
     })
     // A thread made just now is in the folder it was made in.
     if (!r.session_id && !r.chat_id && r.cwd) this.folders.set(thread, r.cwd)
@@ -526,6 +545,7 @@ export class SdkServer implements ServerLink {
       log,
       seq: 0,
       answered: false,
+      asked: new Asked(),
       join: (a) => new Promise<SessionResult>((resolve, reject) => waiters.push({ resolve, reject, ...(a ? { attached: a } : {}) })),
       stop: () => {},
     }
@@ -595,7 +615,10 @@ export class SdkServer implements ServerLink {
     const stop = log.batches.connect((b) => {
       // A reset after the answer is not handled: the gateway sends
       // none (its log subscriptions only resume). Before it, the transcript starts again.
-      if (b.reset && !entry.answered) transcript.length = users.length = 0
+      if (b.reset && !entry.answered) {
+        transcript.length = users.length = 0
+        entry.asked.reset()
+      }
       for (const e of b.entries) {
         entry.seq = Number(e.seq)
         if (e.kind === "thread.created" && !entry.answered) {
@@ -608,7 +631,7 @@ export class SdkServer implements ServerLink {
         }
         const record = toRecord(thread, e)
         this.facts.logged(record)
-        const events = this.decoders.decode(record).map((event) => (entry.answered ? this.sends.stamp(thread, event) : this.sends.stampAgain(thread, event, entry.seq)))
+        const events = entry.asked.take(record, this.decoders.decode(record)).map((event) => (entry.answered ? this.sends.stamp(thread, event) : this.sends.stampAgain(thread, event, entry.seq)))
         for (const event of events) entrySeqs.set(event, entry.seq)
         this.live.heard(thread, e)
         if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event })
@@ -617,7 +640,10 @@ export class SdkServer implements ServerLink {
           transcript.push(...events)
         }
       }
-      if (entry.answered) this.live.tell()
+      if (entry.answered) {
+        this.live.tell()
+        this.agents.asked()
+      }
       if (b.live) {
         live = true
         answer()
@@ -647,8 +673,9 @@ export class SdkServer implements ServerLink {
 
   /** Runs a command of the server's or of a plugin, and shows what it says where it was asked, as the TUI does. */
   private async runCommand({ session_id, cwd, name, args }: Extract<Request, { type: "command.run" }>): Promise<{ handled: boolean }> {
-    const { handled, text } = await this.ports.runCommand({ cwd, name, args, ...(session_id ? { thread: session_id } : {}) })
-    if (text) this.ui({ type: "ui", ui_id: `h7:command:${++this.commandsRun}`, ...(session_id ? { session_id } : {}), piece: { kind: "notice", text, level: "info" } })
+    const { handled, reply, text } = await this.ports.runCommand({ cwd, name, args, ...(session_id ? { thread: session_id } : {}) })
+    if (reply) this.intents.handle(reply, session_id)
+    else if (text) this.ui({ type: "ui", ui_id: `h7:command:${++this.commandsRun}`, ...(session_id ? { session_id } : {}), piece: { kind: "notice", text, level: "info" } })
     return { handled }
   }
 

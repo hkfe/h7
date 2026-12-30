@@ -6,9 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use h7_errors_model::{ErrorDecl, Fixer, rules};
 use heck::ToUpperCamelCase;
 
-use crate::emit::{event_static, method_static, node_static, remote_static, rust_ident, ts};
+use crate::emit::{
+    event_static, method_static, node_static, remote_static, rust_ident, shows_as_one, ts,
+};
 use crate::error::Diag;
-use crate::ir::{ErrorInfo, Ir, LEGACY_TOOLS, Message, Node, Origin, Service, raise_site_fields};
+use crate::ir::{
+    ErrorInfo, Event, Ir, LEGACY_TOOLS, Message, Node, Origin, Service, raise_site_fields,
+};
 use crate::model::{Consent, Isolation, ParamKind, RemoteKind, Visibility, WorkspaceAccess};
 use crate::types::{Scalar, TypeRef};
 
@@ -22,6 +26,13 @@ const ERROR_FIELD_BANNED: &[&str] = &["source", "backtrace"];
 /// sibling `pub mod <key>`), or that prost and Rust paths cannot use.
 const RESERVED_KEYS: &[&str] = &[
     "pb", "rt", "registry", "errors", "luau", "self", "super", "crate",
+];
+/// The server's built-in commands (`server/commands`, contract spec 6.5).
+/// A client command cannot take one of these names, or the window would
+/// run it in the server's place. `quit` is left out: it stays a server
+/// command for one release beside the client one, and goes at 0.7.
+pub const SERVER_COMMANDS: &[&str] = &[
+    "backend", "effort", "help", "log", "mode", "model", "plugin", "plugins", "version",
 ];
 /// The registry tiers a scope's `tiers` and a param's `token_tiers` may name.
 const TIERS: &[&str] = &["official", "verified", "community", "unverified"];
@@ -37,6 +48,7 @@ pub fn validate(ir: &Ir) -> Vec<Diag> {
     cycles(ir, &mut d);
     import_cycles(ir, &mut d);
     actions(ir, &mut d);
+    client_commands(ir, &mut d);
     node_paths_unique(ir, &mut d);
     statics_unique(ir, &mut d);
     luau_types_unique(ir, &mut d);
@@ -617,6 +629,9 @@ fn service(ir: &Ir, s: &Service, d: &mut Vec<Diag>) {
             }
         }
     }
+    for e in &s.events {
+        summary_rule(ir, s, e, d);
+    }
     // Calls and events are members of one Luau service table (and one
     // `.d.luau` type), keyed by PascalCase name.
     pascal_unique(
@@ -720,6 +735,50 @@ fn service(ir: &Ir, s: &Service, d: &mut Vec<Diag>) {
                         format!("nodes.{}.props.{}", n.name, p.name),
                         "a server-only node has only server-only properties",
                     ));
+                }
+            }
+        }
+    }
+}
+
+/// An event's `summary`: one line, on a logged event, whose placeholders
+/// each name a field that shows as one value.
+fn summary_rule(ir: &Ir, s: &Service, e: &Event, d: &mut Vec<Diag>) {
+    let Some(t) = &e.summary else {
+        return;
+    };
+    let f = s.file.as_str();
+    let at = format!("events.{}.summary", e.name);
+    if !e.log {
+        d.push(Diag::new(
+            f,
+            at.clone(),
+            "only a logged event has a summary: set log = true or leave summary out",
+        ));
+    }
+    if t.trim().is_empty() || t.contains(['\n', '\r']) {
+        d.push(Diag::new(f, at.clone(), "a summary is one line of text"));
+    }
+    let fields = s
+        .message(&e.message)
+        .map(|m| m.fields.as_slice())
+        .unwrap_or_default();
+    match placeholders(t) {
+        Err(why) => d.push(Diag::new(f, at, why.to_string())),
+        Ok(names) => {
+            for p in names {
+                match fields.iter().find(|fl| fl.name == p) {
+                    None => d.push(Diag::new(
+                        f,
+                        at.clone(),
+                        format!("`{{{p}}}` names no field of this event"),
+                    )),
+                    Some(fl) if !shows_as_one(ir, &fl.ty) => d.push(Diag::new(
+                        f,
+                        at.clone(),
+                        format!("`{{{p}}}` must name a scalar field that is not bytes, or an enum"),
+                    )),
+                    Some(_) => {}
                 }
             }
         }
@@ -937,6 +996,69 @@ fn actions(ir: &Ir, d: &mut Vec<Diag>) {
                 )),
                 None => {
                     seen.insert(a.id.as_str(), s.file.as_str());
+                }
+            }
+        }
+    }
+}
+
+/// Client commands (`[client_commands.<name>]`): a snake_case name no
+/// server built-in and no other service has, a label, and the id of a
+/// declared client action.
+fn client_commands(ir: &Ir, d: &mut Vec<Diag>) {
+    let actions: BTreeSet<&str> = ir.actions().iter().map(|(_, a)| a.id.as_str()).collect();
+    let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+    for s in &ir.services {
+        for c in &s.client_commands {
+            let at = format!("client_commands.{}", c.name);
+            if !is_snake(&c.name) {
+                d.push(Diag::new(
+                    &s.file,
+                    at.clone(),
+                    "client command names are snake_case",
+                ));
+            }
+            if SERVER_COMMANDS.contains(&c.name.as_str()) {
+                d.push(Diag::new(
+                    &s.file,
+                    at.clone(),
+                    format!(
+                        "/{} is a server built-in command; a client command cannot take its name",
+                        c.name
+                    ),
+                ));
+            }
+            if c.label.trim().is_empty() {
+                d.push(Diag::new(
+                    &s.file,
+                    format!("{at}.label"),
+                    "a client command needs a label: what clients show for it",
+                ));
+            }
+            if c.action.is_empty() {
+                d.push(Diag::new(
+                    &s.file,
+                    format!("{at}.action"),
+                    "a client command needs an action: the id of the client action it runs",
+                ));
+            } else if !actions.contains(c.action.as_str()) {
+                d.push(Diag::new(
+                    &s.file,
+                    format!("{at}.action"),
+                    format!("`{}` is not a declared client action", c.action),
+                ));
+            }
+            match seen.get(c.name.as_str()) {
+                Some(prev) => d.push(Diag::new(
+                    &s.file,
+                    at,
+                    format!(
+                        "client command `/{}` is already declared in `{prev}`",
+                        c.name
+                    ),
+                )),
+                None => {
+                    seen.insert(c.name.as_str(), s.file.as_str());
                 }
             }
         }
@@ -1186,6 +1308,7 @@ fn local_services(ir: &Ir, d: &mut Vec<Diag>) {
             ("remotes", !s.remotes.is_empty()),
             ("nodes", !s.nodes.is_empty()),
             ("actions", !s.actions.is_empty()),
+            ("client_commands", !s.client_commands.is_empty()),
             ("errors", has_errors),
         ];
         for (table, used) in tables {

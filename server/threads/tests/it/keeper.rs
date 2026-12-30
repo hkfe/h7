@@ -11,7 +11,7 @@ use h7_kernel::store::{BoxFuture, StoreFault};
 use h7_placement::NodeAdvert;
 use h7_services_api::pb;
 use h7_threads::codes;
-use h7_threads::keeper::{Keeper, KeeperActions, KeeperConfig, MemoryProbe};
+use h7_threads::keeper::{Keeper, KeeperActions, KeeperConfig, MemoryProbe, OpenNotice};
 use h7_threads::kinds::{limits, tree};
 use h7_threads::signals::{TierEvent, TierSink};
 use prost::Message;
@@ -32,6 +32,8 @@ struct Actions {
     parked: Mutex<Vec<Address>>,
     records: Mutex<Vec<(&'static str, Vec<u8>)>>,
     adverts: Mutex<Vec<NodeAdvert>>,
+    /// What `limits/main` has open from before.
+    open: Mutex<Vec<OpenNotice>>,
 }
 
 impl Actions {
@@ -67,6 +69,10 @@ impl KeeperActions for Actions {
     ) -> BoxFuture<'static, Result<(), StoreFault>> {
         self.records.lock().unwrap().push((kind, payload));
         Box::pin(async { Ok(()) })
+    }
+    fn open_notices(&self) -> BoxFuture<'static, Result<Vec<OpenNotice>, StoreFault>> {
+        let open = self.open.lock().unwrap().clone();
+        Box::pin(async { Ok(open) })
     }
     fn advertise(&self, advert: NodeAdvert) {
         self.adverts.lock().unwrap().push(advert);
@@ -243,6 +249,47 @@ async fn the_home_node_is_advertised_every_ten_seconds() {
 }
 
 #[tokio::test]
+async fn an_address_that_works_again_takes_its_notices_back() {
+    let (mut k, h, act) = keeper(cfg());
+    let left = |id: &str, about: &str| OpenNotice {
+        id: id.into(),
+        about: about.into(),
+    };
+    // One of an earlier run, and one about another address.
+    *act.open.lock().unwrap() = vec![
+        left("old", "h7://you/laptop/thread/9"),
+        left("other", "h7://you/laptop/thread/90"),
+    ];
+    let cleared = || -> Vec<String> {
+        (act.kinds(tree::NOTICE_CLEARED).iter())
+            .map(|p| {
+                pb::tree::NoticeClearedEvent::decode(p.as_slice())
+                    .unwrap()
+                    .id
+            })
+            .collect()
+    };
+    h.recovered(&a("h7://you/laptop/thread/9"));
+    k.tick(1_000).await;
+    assert_eq!(cleared(), ["old"]);
+    // Broken again at once: that is news, and it goes the same way.
+    NoticeSink::notice(&h, notice("h7/store_trouble"));
+    h.recovered(&a("h7://you/laptop/thread/9"));
+    NoticeSink::notice(&h, notice("h7/store_trouble"));
+    k.tick(2_000).await;
+    let raised: Vec<String> = (act.kinds(tree::NOTICE).iter())
+        .map(|p| pb::tree::NoticeEvent::decode(p.as_slice()).unwrap().id)
+        .collect();
+    assert_eq!(raised.len(), 2);
+    assert_eq!(cleared(), ["old", raised[0].as_str()]);
+    // Nothing is cleared twice.
+    h.recovered(&a("h7://you/laptop/thread/9"));
+    h.recovered(&a("h7://you/laptop/thread/9"));
+    k.tick(3_000).await;
+    assert_eq!(cleared().len(), 3);
+}
+
+#[tokio::test]
 async fn store_errors_become_notices() {
     let (k, _h, act) = keeper(cfg());
     let mut k = k.with_store_errors(|| Some("disk full".into()));
@@ -367,6 +414,10 @@ impl KeeperActions for Flaky {
         }
         self.records.lock().unwrap().push(kind);
         Box::pin(async { Ok(()) })
+    }
+    fn open_notices(&self) -> BoxFuture<'static, Result<Vec<OpenNotice>, StoreFault>> {
+        let open = Vec::new();
+        Box::pin(async { Ok(open) })
     }
     fn advertise(&self, _advert: NodeAdvert) {}
 }

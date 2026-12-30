@@ -174,13 +174,18 @@ impl Gate<Body> for ToolGate {
     }
 }
 
-/// Every notice the kernel and the host raised, after `PluginNotices`.
+/// Every notice the kernel and the host raised, after `PluginNotices`, and
+/// every address that recovered.
 #[derive(Default)]
-pub struct Notices(pub Mutex<Vec<Notice>>);
+pub struct Notices(pub Mutex<Vec<Notice>>, pub Mutex<Vec<Address>>);
 
 impl NoticeSink for Notices {
     fn notice(&self, n: Notice) {
         self.0.lock().unwrap().push(n)
+    }
+
+    fn recovered(&self, addr: &Address) {
+        self.1.lock().unwrap().push(addr.clone());
     }
 }
 

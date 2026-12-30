@@ -13,6 +13,8 @@ import { CreatedEventSchema, SessionStartedEventSchema } from "@h7/client/pb/h7/
 import type { Chat, SendResult } from "../../model"
 import { CLIENT_VERSION } from "../version"
 import { ServerError } from "../errors"
+import { storedChatOf } from "../read_only"
+import { forAgent } from "./intents"
 import { Stored } from "./stored"
 import type { LogRecord, Ports } from "./types"
 
@@ -155,6 +157,8 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     let chat: Chat | undefined
     // The import from 0.5 writes the chat's id last. Looked for once: such a log only grows after it.
     const imported = /\/thread\/v05-[^/]*$/.test(address)
+    const own = storedChatOf(address)
+    if (own !== undefined) agentChats.set(address, own)
     const limit = agentChats.has(address) ? 1 : imported ? 0 : FIRST_ENTRIES
     try {
       for await (const r of threads.transcript({ thread: address, afterSeq: 0n, limit })) {
@@ -295,12 +299,14 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     },
     runCommand: async (req) => {
       try {
-        const { text } = await commands.run({
+        const { text, reply } = await commands.run({
           line: `/${req.name}${req.args ? ` ${req.args}` : ""}`,
           ...(req.thread ? { thread: req.thread } : {}),
           client: { kind: "desktop", name: info.name, version: info.version, os: platformName(), arch: "" },
         })
-        return { handled: true, ...(text ? { text } : {}) }
+        // Not a command of the server's after all.
+        if (forAgent(reply)) return { handled: false }
+        return { handled: true, ...(text ? { text } : {}), ...(reply ? { reply } : {}) }
       } catch (e) {
         // Neither a built-in nor a plugin's: the App sends the line to the thread.
         if (codeOf(e) === "h7/command_unknown") return { handled: false }

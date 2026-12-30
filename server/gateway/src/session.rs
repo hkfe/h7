@@ -677,6 +677,9 @@ impl Session {
                     mailbox: u32::try_from(cfg.mailbox).unwrap_or(u32::MAX),
                     server_version: env!("CARGO_PKG_VERSION").into(),
                     limits: crate::remotes::limits(),
+                    features: cfg.features.clone(),
+                    server_commit: cfg.server_commit.clone(),
+                    server_channel: cfg.server_channel.clone(),
                 };
                 self.push_event(
                     id,

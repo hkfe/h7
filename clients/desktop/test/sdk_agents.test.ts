@@ -5,7 +5,7 @@ import { afterEach, expect, test } from "bun:test"
 
 import type { Event } from "../src/model"
 import { waitFor } from "./helpers"
-import { say, sdkApp } from "./sdk_fakes"
+import { promptClosed, prompts, request, say, sdkApp } from "./sdk_fakes"
 
 const closers: (() => unknown)[] = []
 afterEach(async () => {
@@ -80,4 +80,49 @@ test("another thread's subagent shows no card, and a thread shown again has its 
   // The subagent is gone from the tree: nothing waits any more.
   gw.remove(agent, "Agent", one)
   await waitFor(() => cards().length === 0, "the card gone")
+})
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 30))
+
+test("an approval a kept rule answers never comes up; one a person has to answer does", async () => {
+  const { gw, app, one, agent, status, open, cards } = await world()
+  const seen: string[] = []
+  await open(one)
+  const stop = app.session.watch.on(() => seen.push(...cards()))
+  // The thread's own, and a subagent's.
+  request(gw, ask("kept"), one)
+  request(gw, ask("kept below"), agent)
+  status("waiting")
+  await settle()
+  expect(cards()).toEqual([])
+  request(gw, answered("kept"), one)
+  request(gw, answered("kept below"), agent)
+  status("running")
+  await settle()
+  expect(seen).toEqual([])
+  // The prompt comes after the request, or before it: the server writes them side by side.
+  request(gw, ask("r1"), one)
+  prompts(gw, "p1", one)
+  await waitFor(() => cards().length === 1, "the first card")
+  promptClosed(gw, "p1", one)
+  request(gw, answered("r1"), one)
+  await waitFor(() => cards().length === 0, "the first card gone")
+  prompts(gw, "p2", one)
+  request(gw, ask("r2"), one)
+  await waitFor(() => cards().length === 1, "the second card")
+  expect(cards()).toEqual(["r2 undefined"])
+  stop()
+})
+
+test("a thread opened while it waits for a person shows its approval, and none the server still looks at", async () => {
+  const { gw, one, two, open, cards } = await world()
+  request(gw, ask("r1"), one)
+  await open(one)
+  await settle()
+  expect(cards()).toEqual([])
+  await open(two)
+  prompts(gw, "p1", one)
+  await open(one)
+  await waitFor(() => cards().length === 1, "the card")
+  expect(cards()).toEqual(["r1 undefined"])
 })

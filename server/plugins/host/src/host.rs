@@ -38,7 +38,7 @@ use h7_plugins_runtime::error::DEP_MISSING;
 use h7_plugins_runtime::faults::{Level, LogLine, next_step};
 use h7_plugins_runtime::rt::lazy::{Load, Trigger, plan};
 use h7_plugins_runtime::rt::{About, Budgets, Pool};
-use h7_services_api::pb::plugins::PluginInfo;
+use h7_services_api::pb::plugins::{PluginInfo, Trust};
 use h7_services_host::subscribe::Subscriptions;
 use semver::Version;
 use tokio::sync::{Semaphore, oneshot, watch};
@@ -398,7 +398,7 @@ impl PluginHost {
             specs: Arc::new(RwLock::new(found.specs)),
             books: cfg.books.clone(),
             appended: Arc::clone(&cfg.appended),
-            life: life_hook(Arc::clone(&cfg.subs), svc.clone()),
+            life: life_hook(Arc::clone(&cfg.subs), svc.clone(), cfg.notices.clone()),
             about: cfg.about.clone(),
             grant_lifetime: cfg.grant_lifetime,
             workspaces: Arc::clone(&cfg.workspaces),
@@ -884,11 +884,15 @@ async fn restarter(state: Weak<HostState>) {
 }
 
 /// Publishes the plugins' `started` and `stopped` to `svc/plugins`'s
-/// subscribers as each plugin appends them (decision 10).
-fn life_hook(subs: Arc<Subscriptions>, svc: Address) -> Life {
-    Arc::new(move |_, kind, payload| {
+/// subscribers as each plugin appends them (decision 10). A plugin that
+/// started has recovered from what the notices said of it.
+fn life_hook(subs: Arc<Subscriptions>, svc: Address, notices: Arc<dyn NoticeSink>) -> Life {
+    Arc::new(move |plugin, kind, payload| {
         let event = match kind {
-            "plugins.started" => "started",
+            "plugins.started" => {
+                notices.recovered(plugin);
+                "started"
+            }
             "plugins.stopped" => "stopped",
             _ => return,
         };
@@ -925,6 +929,19 @@ struct Found {
 }
 
 const UNVERIFIED: &str = "unverified";
+
+/// Where a plugin comes from, for its node's `trust` (contract spec 6.1).
+/// A dev folder is dev. A registry plugin goes by the tier its index entry
+/// gave the lock: official is official, verified and community are
+/// community. An unverified one has none, so clients show nothing.
+pub fn trust_of(origin: Origin, tier: &str) -> Option<Trust> {
+    match (origin, tier) {
+        (Origin::Dev, _) => Some(Trust::Dev),
+        (Origin::Registry, "official") => Some(Trust::Official),
+        (Origin::Registry, "verified" | "community") => Some(Trust::Community),
+        (Origin::Registry, _) => None,
+    }
+}
 
 /// The tier of each installed plugin, from its lock entry.
 /// Each installed plugin's tier, and whether the person let it change

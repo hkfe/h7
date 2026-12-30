@@ -37,6 +37,40 @@ impl PluginCommands {
     }
 }
 
+/// The key actions of plugins that the server lists: whose, and its name.
+#[derive(Debug, Default)]
+pub struct PluginActions(HashSet<(String, String)>);
+
+impl PluginActions {
+    /// The `actions` of the `Catalog` node, as `PluginCommands::hear` reads
+    /// its commands: each an `Action` (id = 1, `<plugin>.<name>`; source = 6).
+    pub fn hear(&mut self, value: &[u8]) {
+        let items = pb::bytes_at(value, 9).and_then(pb::fields);
+        self.0 = (items.unwrap_or_default().into_iter())
+            .filter_map(|(field, item)| match (field, item) {
+                (1, Value::Bytes(item)) => pb::bytes_at(item, 6).ok().and_then(key_of_plugin),
+                _ => None,
+            })
+            .collect();
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn has(&self, plugin: &str, action: &str) -> bool {
+        self.0.contains(&(plugin.to_owned(), action.to_owned()))
+    }
+}
+
+fn key_of_plugin(action: &[u8]) -> Option<(String, String)> {
+    let plugin = pb::text_at(action, 6).ok()?.strip_prefix("plugin:")?;
+    let name = (pb::text_at(action, 1).ok()?)
+        .strip_prefix(plugin)?
+        .strip_prefix('.')?;
+    (!name.is_empty()).then(|| (plugin.to_owned(), name.to_owned()))
+}
+
 fn of_plugin(command: &[u8]) -> Option<String> {
     let source = pb::text_at(command, 4).ok()?;
     let name = pb::text_at(command, 1).ok()?;
@@ -81,11 +115,20 @@ pub(crate) mod tests {
 
     /// The `Value` of the `Catalog` node's `commands`: each a name and a source.
     pub fn listed(commands: &[(&str, &str)]) -> Vec<u8> {
+        list_of(4, commands)
+    }
+
+    /// Of its `actions`: each an id and a source.
+    pub fn listed_actions(actions: &[(&str, &str)]) -> Vec<u8> {
+        list_of(6, actions)
+    }
+
+    fn list_of(source_field: u64, entries: &[(&str, &str)]) -> Vec<u8> {
         let mut items = Vec::new();
-        for (name, source) in commands {
+        for (name, source) in entries {
             let mut command = Vec::new();
             put_bytes(&mut command, 1, name.as_bytes());
-            put_bytes(&mut command, 4, source.as_bytes());
+            put_bytes(&mut command, source_field, source.as_bytes());
             let mut item = Vec::new();
             put_bytes(&mut item, 6, &command);
             put_bytes(&mut items, 1, &item);
