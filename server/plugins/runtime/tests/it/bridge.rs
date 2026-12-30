@@ -364,6 +364,7 @@ fn a_declared_services_events_are_subscribed_once_and_fire_their_signals() {
         name: "git".into(),
         version: "1.0.0".into(),
         runs: "home".into(),
+        trust: None,
     };
     vm.run(Entry::Event, |lua| {
         bridge::event(lua, "plugins", "stopped", b"")

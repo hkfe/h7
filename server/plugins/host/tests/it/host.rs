@@ -7,7 +7,9 @@ use crate::support;
 
 use h7_kernel::Presence;
 use h7_kernel::budget::RestartPolicy;
-use h7_plugins_host::host::HostError;
+use h7_plugins_host::actor::Origin;
+use h7_plugins_host::host::{HostError, trust_of};
+use h7_services_api::pb::plugins::Trust;
 use support::{addr, quick_policy, start_host, until};
 
 fn stops(h: &support::Host, name: &str) -> usize {
@@ -232,4 +234,23 @@ async fn a_load_error_is_redacted_in_the_log_and_the_stop_cause() {
     let load = lines.iter().find(|l| l.text.starts_with("load error:"));
     assert!(load.is_some(), "{lines:?}");
     assert!(lines.iter().all(|l| !l.text.contains("ghp_")), "{lines:?}");
+}
+
+#[test]
+fn trust_goes_by_the_install_source_and_the_index_tier() {
+    assert_eq!(trust_of(Origin::Dev, "official"), Some(Trust::Dev));
+    assert_eq!(trust_of(Origin::Dev, "unverified"), Some(Trust::Dev));
+    assert_eq!(
+        trust_of(Origin::Registry, "official"),
+        Some(Trust::Official)
+    );
+    assert_eq!(
+        trust_of(Origin::Registry, "verified"),
+        Some(Trust::Community)
+    );
+    assert_eq!(
+        trust_of(Origin::Registry, "community"),
+        Some(Trust::Community)
+    );
+    assert_eq!(trust_of(Origin::Registry, "unverified"), None);
 }

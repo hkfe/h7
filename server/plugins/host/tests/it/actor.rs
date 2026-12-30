@@ -360,6 +360,7 @@ async fn a_subscribed_event_arrives_as_an_envelope_and_fires_the_signal() {
         name: "git".into(),
         version: "1.0.0".into(),
         runs: "home".into(),
+        trust: None,
     }
     .encode_to_vec();
     support::publish(
@@ -380,6 +381,7 @@ async fn a_subscription_a_service_gave_up_on_as_busy_is_opened_again() {
         name: "git".into(),
         version: "1.0.0".into(),
         runs: "home".into(),
+        trust: None,
     }
     .encode_to_vec();
     support::busy_then_publish(
