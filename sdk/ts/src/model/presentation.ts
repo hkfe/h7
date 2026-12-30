@@ -37,7 +37,8 @@ export interface PresentWindow {
 
 /** Whether `mount` is for `window` now: its window, and its thread on screen when it names one. */
 export function forWindow(mount: MountView, window: PresentWindow): boolean {
-  if (mount.client !== "" && mount.client !== window.client) return false
+  const c = mount.client ?? ""
+  if (c !== "" && c !== window.client) return false
   const thread = window.thread ?? ""
   switch (mount.slot) {
     case "decoration":

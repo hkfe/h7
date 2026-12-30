@@ -235,6 +235,18 @@ test("names complete from the catalog: skills of the thread's provider only, thr
   expect(lineOf(router.completions("/"))).toEqual(["/quit", "/resume", "/clear", "/help", "/rename ", "/usage:usage"])
 })
 
+test("the thread's provider is the agent it runs on, not a selection of another", () => {
+  // The selection still names claude (a backend move, or a pick that waits); the thread runs on codex.
+  const opts = { send: async () => undefined, intents: { handle: () => create(CommandReplySchema) }, catalog: catalogFixture() }
+  const router = new CommandRouter({ run: async () => create(RunReplySchema) }, { ...opts, backend: () => "codex" })
+  expect(router.completions("/model ", THREAD).map((c) => c.value)).toEqual(["gpt-6.3"])
+  expect(router.completions("/rev", THREAD).map((c) => c.detail)).toEqual(["Codex review"])
+  // No backend known: the selection's provider stands in.
+  const bare = new CommandRouter({ run: async () => create(RunReplySchema) }, { ...opts, backend: () => "" })
+  expect(bare.completions("/model ", THREAD).map((c) => c.value)).toEqual(["opus", "sonnet"])
+  expect(bare.completions("/rev", THREAD).map((c) => c.detail)).toEqual(["Review the diff"])
+})
+
 test("an older catalog without client commands still completes them", () => {
   const r = newReplica()
   apply(r, [set(CATALOG, "Catalog", "commands", [commandBytes({ name: "help", source: "builtin" })])])

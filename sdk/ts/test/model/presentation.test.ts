@@ -40,6 +40,9 @@ test("a mount for another window is not shown; one for this window or every wind
   const all = [mount("mine", "sidebar", { client: ME }), mount("phone", "sidebar", { client: PHONE }), mount("all", "sidebar")]
   expect(ids(shownNow(all, { client: ME, thread: T1 }))).toEqual(["mine", "all"])
   expect(ids(shownNow(all, { client: PHONE }))).toEqual(["phone", "all"])
+  // A view built without a client, as an older caller builds one, is for every window.
+  const { client: _c, ...unset } = mount("unset", "sidebar")
+  expect(forWindow(unset, { client: ME })).toBe(true)
 })
 
 test("a status mount with a target, a decoration and a card show only on their thread", () => {

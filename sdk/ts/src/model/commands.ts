@@ -9,7 +9,9 @@
 //
 // Completion reads the catalog's commands: a skill only of the thread's
 // provider, a command that needs a thread only in one. A command's
-// argument completes from the choices of its `arg_option`.
+// argument completes from the choices of its `arg_option`. The thread's
+// provider is the agent it runs on, else its selection's, as the server's
+// resolver reads it.
 
 import { create, type MessageInitShape } from "@bufbuild/protobuf"
 
@@ -45,6 +47,11 @@ export interface CommandRouterOptions<S> {
   catalog: Pick<Catalog, "commands" | "selection" | "models" | "providers" | "effortOptions" | "settings">
   /** How this window describes itself, for /version. */
   client?: MessageInitShape<typeof ClientSchema>
+  /**
+   * The agent a thread runs on (its Thread node's `backend`); "" or
+   * undefined when unknown. Unset, the selection's provider stands in.
+   */
+  backend?: (thread: string) => string | undefined
 }
 
 /** One completion of a line. */
@@ -130,7 +137,7 @@ export class CommandRouter<S = unknown> {
   private listed(thread?: string): Command[] {
     const where = thread ? { where: thread } : {}
     const all = this.opts.catalog.commands(where)
-    const provider = thread ? this.opts.catalog.selection(thread)?.provider : undefined
+    const provider = thread ? this.provider(thread) : undefined
     const missing = Object.entries(CLIENT_COMMANDS)
       .filter(([name]) => !all.some((c) => c.name === name))
       .map(([name, c]) => create(CommandSchema, { name, description: c.doc, source: "client" }))
@@ -145,7 +152,7 @@ export class CommandRouter<S = unknown> {
   private choices(option: string, thread?: string): { value: string; label: string; help: string }[] {
     const cat = this.opts.catalog
     if (option === MODEL_ARG) {
-      const provider = thread ? cat.selection(thread)?.provider : undefined
+      const provider = thread ? this.provider(thread) : undefined
       if (!thread || !provider) return []
       return cat
         .models({ provider, thread })
@@ -161,6 +168,11 @@ export class CommandRouter<S = unknown> {
     const found = (thread ? cat.effortOptions(thread) : []).find((o) => o.id === option) ?? cat.settings(thread).find((o) => o.id === option)
     if (!found || found.kind !== OptionKind.CHOICE) return []
     return found.choices.map((c) => ({ value: c.value, label: c.label, help: c.help }))
+  }
+
+  /** The thread's provider: the agent it runs on, else its selection's; undefined for none. */
+  private provider(thread: string): string | undefined {
+    return this.opts.backend?.(thread) || this.opts.catalog.selection(thread)?.provider || undefined
   }
 
   private async send(thread: string | undefined, text: string): Promise<CommandResult<S>> {

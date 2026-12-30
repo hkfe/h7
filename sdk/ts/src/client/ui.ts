@@ -177,8 +177,8 @@ export interface MountView {
    * tree is then the last good one, or none if it never drew.
    */
   readonly problem: string
-  /** The one window that draws it (h7://<owner>/<node>/client/<id>); "" for every window. See shownNow. */
-  readonly client: string
+  /** The one window that draws it (h7://<owner>/<node>/client/<id>); "" or unset for every window. See shownNow. */
+  readonly client?: string
 }
 
 export interface AccentView {
