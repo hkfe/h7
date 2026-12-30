@@ -1,30 +1,34 @@
 //! The thread system's error and notice codes (spec 10.2). Each is
 //! registered with the same next step in `h7_errors::BUILTIN`, which the
 //! generator writes from the schema (`h7/thread_exists` from the thread
-//! service's `thread.toml`, the others from `errors/thread.toml`).
+//! service's `thread.toml`, the others from `errors/thread.toml`). Each text
+//! is its `h7_errors::codes` constant's; `h7/helper_timeout` keeps its old
+//! name until the wire sends the new one beside it.
 
-pub const THREAD_NOT_CREATED: &str = "h7/thread_not_created";
-pub const THREAD_EXISTS: &str = "h7/thread_exists";
-pub const THREAD_BAD_MESSAGE: &str = "h7/thread_bad_message";
-pub const THREAD_SESSION_FAILED: &str = "h7/thread_session_failed";
-pub const THREAD_STATE: &str = "h7/thread_state";
-pub const THREAD_COOL_FAILED: &str = "h7/thread_cool_failed";
-pub const THREAD_GRANT_FAILED: &str = "h7/thread_grant_failed";
-pub const APPROVAL_DENIED: &str = "h7/approval_denied";
-pub const RULE_INVALID: &str = "h7/rule_invalid";
-pub const RULE_SAVE_FAILED: &str = "h7/rule_save_failed";
-pub const SPAWN_REFUSED: &str = "h7/spawn_refused";
-pub const HELPER_TIMEOUT: &str = "h7/helper_timeout";
-pub const HOT_OVER_BUDGET: &str = "h7/hot_over_budget";
-pub const KEEPER_LAGGING: &str = "h7/keeper_lagging";
-pub const KEEPER_RESTARTED: &str = "h7/keeper_restarted";
-pub const STORE_TROUBLE: &str = "h7/store_trouble";
-pub const THREAD_NO_REPLY: &str = "h7/thread_no_reply";
-pub const GRANT_WIDER: &str = "h7/grant_wider";
-pub const APPROVAL_TIMED_OUT: &str = "h7/approval_timed_out";
+use h7_errors::codes as c;
+
+pub const THREAD_NOT_CREATED: &str = c::THREAD_NOT_CREATED.as_str();
+pub const THREAD_EXISTS: &str = c::THREAD_EXISTS.as_str();
+pub const THREAD_BAD_MESSAGE: &str = c::THREAD_BAD_MESSAGE.as_str();
+pub const THREAD_SESSION_FAILED: &str = c::THREAD_SESSION_FAILED.as_str();
+pub const THREAD_STATE: &str = c::THREAD_STATE.as_str();
+pub const THREAD_COOL_FAILED: &str = c::THREAD_COOL_FAILED.as_str();
+pub const THREAD_GRANT_FAILED: &str = c::THREAD_GRANT_FAILED.as_str();
+pub const APPROVAL_DENIED: &str = c::APPROVAL_DENIED.as_str();
+pub const RULE_INVALID: &str = c::RULE_INVALID.as_str();
+pub const RULE_SAVE_FAILED: &str = c::RULE_SAVE_FAILED.as_str();
+pub const SPAWN_REFUSED: &str = c::SPAWN_REFUSED.as_str();
+pub const HELPER_TIMEOUT: &str = c::legacy::HELPER_TIMEOUT.as_str();
+pub const HOT_OVER_BUDGET: &str = c::HOT_OVER_BUDGET.as_str();
+pub const KEEPER_LAGGING: &str = c::KEEPER_LAGGING.as_str();
+pub const KEEPER_RESTARTED: &str = c::KEEPER_RESTARTED.as_str();
+pub const STORE_TROUBLE: &str = c::STORE_TROUBLE.as_str();
+pub const THREAD_NO_REPLY: &str = c::THREAD_NO_REPLY.as_str();
+pub const GRANT_WIDER: &str = c::GRANT_WIDER.as_str();
+pub const APPROVAL_TIMED_OUT: &str = c::APPROVAL_TIMED_OUT.as_str();
 /// A thread asked for I2 and runs as I1 (`h7_config::isolation` owns its
 /// next step).
-pub const ISOLATION_FELL_BACK: &str = h7_errors::codes::ISOLATION_FELL_BACK.as_str();
+pub const ISOLATION_FELL_BACK: &str = c::ISOLATION_FELL_BACK.as_str();
 
 pub const ALL: [&str; 20] = [
     THREAD_NOT_CREATED,
@@ -56,8 +60,7 @@ pub const ALL: [&str; 20] = [
 /// (the codes test checks `ALL`); a foreign text that is not falls back to
 /// `h7/thread_state` rather than panicking.
 pub fn coded(text: &'static str) -> h7_errors::Code {
-    const FALLBACK: h7_errors::Code = h7_errors::Code::new(THREAD_STATE);
-    h7_errors::Code::parse(text).unwrap_or(FALLBACK)
+    h7_errors::Code::parse(text).unwrap_or(c::THREAD_STATE)
 }
 
 /// The next step a person sees for `code` (the registry holds the same text).

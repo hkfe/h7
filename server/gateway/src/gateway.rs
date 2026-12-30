@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bytes::Bytes;
+use h7_errors::codes;
 use h7_kernel::{Address, Envelope, Kind};
 use h7_services_api::{pb, registry};
 use h7_statetree::replicator::{NoticeSink, Replicator, supervise};
@@ -107,7 +108,7 @@ impl Shared {
             .iter()
             .copied()
             .find(|c| what.starts_with(c))
-            .unwrap_or("h7/gateway_session_failed");
+            .unwrap_or(codes::GATEWAY_SESSION_FAILED.as_str());
         self.notices.notice(code, what);
     }
 
@@ -182,7 +183,7 @@ impl Gateway {
         let shared = self.shared.clone();
         supervise(
             "gateway prompt desk",
-            "h7/gateway_session_failed",
+            codes::GATEWAY_SESSION_FAILED.as_str(),
             self.shared.notices.clone(),
             move || desk::run(shared.clone()),
         )
@@ -271,7 +272,7 @@ impl Gateway {
             }
             lock(&shared.stats).ended += 1;
             if let Err(e) = ended {
-                shared.note_failure(format!("h7/gateway_session_failed: {client}: {e}"));
+                shared.note_failure(format!("{}: {client}: {e}", codes::GATEWAY_SESSION_FAILED));
             }
         });
         tx

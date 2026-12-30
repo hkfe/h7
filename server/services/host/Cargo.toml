@@ -13,6 +13,7 @@ testing = ["dep:tempfile"]
 [dependencies]
 bytes.workspace = true
 futures.workspace = true
+h7-errors = { path = "../../errors" }
 h7-identity = { path = "../../identity" }
 h7-kernel = { path = "../../kernel" }
 h7-services-api = { path = "../api" }
@@ -25,7 +26,6 @@ tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
 tracing.workspace = true
 
 [dev-dependencies]
-h7-errors = { path = "../../errors" }
 # The tests use the `testing` helpers (TestEnv, FakeOutbound).
 h7-services-host = { path = ".", features = ["testing"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }

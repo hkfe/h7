@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use h7_errors::codes;
 use h7_kernel::{Address, MsgId};
 use h7_services_api::catalog::{self, CatalogService};
 use h7_services_api::catalog_rules::{
@@ -322,7 +323,7 @@ fn cleaned(name: &str, offer: PluginOffer) -> PluginOffer {
         .filter(|cmd| {
             let ok = !cmd.name.trim().is_empty() && names.insert(cmd.name.clone());
             if !ok {
-                tracing::warn!(code = "h7/catalog_bad_value", plugin = %name, "command {:?} is left out: its name is empty or repeated", cmd.name);
+                tracing::warn!(code = %codes::CATALOG_BAD_VALUE, plugin = %name, "command {:?} is left out: its name is empty or repeated", cmd.name);
             }
             ok
         })
@@ -342,13 +343,13 @@ fn cleaned(name: &str, offer: PluginOffer) -> PluginOffer {
         .collect();
     let (options, faults) = partition_options(options, Place::Settings);
     for f in faults {
-        tracing::warn!(code = "h7/catalog_bad_value", plugin = %name, "a setting is left out: {f}");
+        tracing::warn!(code = %codes::CATALOG_BAD_VALUE, plugin = %name, "a setting is left out: {f}");
     }
     let actions = plugin_actions(name, offer.actions)
         .into_iter()
         .filter_map(|a| {
             a.inspect_err(|f| {
-                tracing::warn!(code = "h7/catalog_bad_value", plugin = %name, "an action is left out: {f}");
+                tracing::warn!(code = %codes::CATALOG_BAD_VALUE, plugin = %name, "an action is left out: {f}");
             })
             .ok()
         })
@@ -417,7 +418,7 @@ impl Catalog {
         let (settings, faults) = partition_options(settings, Place::Settings);
         for f in faults {
             tracing::warn!(
-                code = "h7/catalog_bad_value",
+                code = %codes::CATALOG_BAD_VALUE,
                 "a builtin setting is left out: {f}"
             );
         }
@@ -559,7 +560,7 @@ impl Catalog {
             let fits = !m.id.is_empty() && self.log.child("model", &model_segment(&m.id)).is_ok();
             if !fits || !ids.insert(m.id.clone()) {
                 tracing::warn!(
-                    code = "h7/catalog_bad_value",
+                    code = %codes::CATALOG_BAD_VALUE,
                     provider = %p.id,
                     "model {:?} is left out: its id is empty, repeated or too long for an address",
                     m.id
@@ -582,7 +583,7 @@ impl Catalog {
                 .collect();
             let (options, faults) = partition_options(options, Place::Model);
             for f in faults {
-                tracing::warn!(code = "h7/catalog_bad_value", provider = %p.id, model = %m.id, "an option is left out: {f}");
+                tracing::warn!(code = %codes::CATALOG_BAD_VALUE, provider = %p.id, model = %m.id, "an option is left out: {f}");
             }
             m.options = options;
             models.push(m);
@@ -646,7 +647,7 @@ impl Catalog {
             .filter(|(name, _)| {
                 let ok = valid_plugin(name);
                 if !ok {
-                    tracing::warn!(code = "h7/catalog_bad_value", plugin = %name, "not a plugin name: its commands, settings and actions are left out");
+                    tracing::warn!(code = %codes::CATALOG_BAD_VALUE, plugin = %name, "not a plugin name: its commands, settings and actions are left out");
                 }
                 ok
             })

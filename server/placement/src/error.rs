@@ -1,10 +1,13 @@
+/// The codes as text, for the kernel's seams that take `&'static str`.
 pub mod codes {
-    pub const UNKNOWN_NODE: &str = "h7/placement_unknown_node";
-    pub const NO_BACKEND: &str = "h7/placement_no_backend";
-    pub const STALE: &str = "h7/placement_stale";
-    pub const REMOTE: &str = "h7/placement_remote";
-    pub const OWNER: &str = "h7/placement_owner";
-    pub const BAD_MESSAGE: &str = "h7/placement_bad_message";
+    use h7_errors::codes as c;
+
+    pub const UNKNOWN_NODE: &str = c::PLACEMENT_UNKNOWN_NODE.as_str();
+    pub const NO_BACKEND: &str = c::PLACEMENT_NO_BACKEND.as_str();
+    pub const STALE: &str = c::PLACEMENT_STALE.as_str();
+    pub const REMOTE: &str = c::PLACEMENT_REMOTE.as_str();
+    pub const OWNER: &str = c::PLACEMENT_OWNER.as_str();
+    pub const BAD_MESSAGE: &str = c::PLACEMENT_BAD_MESSAGE.as_str();
     pub const ALL: [&str; 6] = [UNKNOWN_NODE, NO_BACKEND, STALE, REMOTE, OWNER, BAD_MESSAGE];
 }
 
@@ -24,13 +27,7 @@ pub enum PlacementError {
 
 impl PlacementError {
     pub fn code(&self) -> &'static str {
-        match self {
-            PlacementError::UnknownNode { .. } => codes::UNKNOWN_NODE,
-            PlacementError::NoBackend { .. } => codes::NO_BACKEND,
-            PlacementError::Stale { .. } => codes::STALE,
-            PlacementError::Remote { .. } => codes::REMOTE,
-            PlacementError::Owner { .. } => codes::OWNER,
-        }
+        <Self as h7_errors::Coded>::code(self).as_str()
     }
 
     pub fn next_step(&self) -> &'static str {
@@ -51,12 +48,18 @@ impl PlacementError {
 }
 
 /// Joins placement errors to `h7-errors` (spec 10.2, Plan 11a Task 10).
-/// The kernel's seams take `&'static str`, so the inherent `code()` stays
-/// text; every text above is a valid code (the rule test checks `ALL`).
+/// The kernel's seams take `&'static str`, so the inherent `code()` is
+/// this code's text.
 impl h7_errors::Coded for PlacementError {
     fn code(&self) -> h7_errors::Code {
-        const FALLBACK: h7_errors::Code = h7_errors::Code::new(codes::BAD_MESSAGE);
-        h7_errors::Code::parse(PlacementError::code(self)).unwrap_or(FALLBACK)
+        use h7_errors::codes as c;
+        match self {
+            PlacementError::UnknownNode { .. } => c::PLACEMENT_UNKNOWN_NODE,
+            PlacementError::NoBackend { .. } => c::PLACEMENT_NO_BACKEND,
+            PlacementError::Stale { .. } => c::PLACEMENT_STALE,
+            PlacementError::Remote { .. } => c::PLACEMENT_REMOTE,
+            PlacementError::Owner { .. } => c::PLACEMENT_OWNER,
+        }
     }
 
     fn next_step(&self) -> Option<String> {

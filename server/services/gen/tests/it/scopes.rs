@@ -502,7 +502,14 @@ fn a_local_service_is_absent_from_the_protobuf_ts_and_rust_output() {
         assert!(!f.contents.contains("\"UI\""), "{}", f.path);
     }
 
-    let src = rust::emit(&ir, &RustOptions { luau: true }).unwrap();
+    let src = rust::emit(
+        &ir,
+        &RustOptions {
+            luau: true,
+            codes: false,
+        },
+    )
+    .unwrap();
     assert!(src.contains("pub mod a"));
     assert!(!src.contains("pub mod ui"));
     assert!(!src.contains("h7.svc.ui"));

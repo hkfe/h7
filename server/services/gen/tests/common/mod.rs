@@ -49,7 +49,10 @@ pub fn generate_sample(out: &Path) {
         out: out.to_path_buf(),
         write_lock: false,
         check: false,
-        rust: RustOptions { luau: true },
+        rust: RustOptions {
+            luau: true,
+            codes: false,
+        },
         errors_page: None,
     };
     assert!(matches!(generate::run(&opts), Ok(Outcome::Written(18))));

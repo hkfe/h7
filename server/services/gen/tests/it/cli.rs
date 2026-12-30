@@ -47,6 +47,15 @@ fn the_cli_exit_codes() {
     assert_eq!(current.status.code(), Some(0), "{current:?}");
     assert!(String::from_utf8_lossy(&current.stdout).contains("generated files are current"));
 
+    // A committed output that no longer matches is stale.
+    std::fs::remove_file(out.path().join("docs/sample.md")).unwrap();
+    let stale = cli(&check);
+    assert_eq!(stale.status.code(), Some(1), "{stale:?}");
+    assert!(
+        String::from_utf8_lossy(&stale.stderr).starts_with("error[h7/gen_stale]: "),
+        "{stale:?}"
+    );
+
     let missing = out.path().join("no-such-schema");
     let failed = cli(&[
         "--schema".as_ref(),
@@ -57,7 +66,7 @@ fn the_cli_exit_codes() {
         out.path().as_os_str(),
     ]);
     assert_eq!(failed.status.code(), Some(1), "{failed:?}");
-    assert!(String::from_utf8_lossy(&failed.stderr).starts_with("error[h7::gen::"));
+    assert!(String::from_utf8_lossy(&failed.stderr).starts_with("error[h7/gen_"));
 }
 
 #[test]
