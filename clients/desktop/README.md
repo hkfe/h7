@@ -285,6 +285,11 @@ another thread, the settings, the keys or a list opens or closes, a question is
 a card, and a note stands over the foot for a while. What is being written
 keeps the keys. Once the user closes such a view, its plugin is told.
 
+A plugin's keys work in the window too (`src/state/plugin_keys.ts`), chords
+(`ctrl+g s`) included, and the list of keys has them. The app's own keys and
+those that edit text are never a plugin's. The core lets a press through only
+for a key the server lists for that plugin.
+
 ## What the page may ask
 
 The core does not trust the page. It finds `h7-server` (`H7_SERVER`, the

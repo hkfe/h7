@@ -162,7 +162,7 @@ test("a tree that breaks the drawing leaves the window, and is drawn again with 
 
 const state = (mounts: object[], more: Partial<PluginUiHost> = {}) => {
   let change = () => {}
-  const link = { mounts: () => mounts as never, accents: () => [], settings: () => [], send: async () => true, onChange: (handler: () => void) => void (change = handler) }
+  const link = { mounts: () => mounts as never, accents: () => [], settings: () => [], actions: () => [], press: async () => {}, send: async () => true, onChange: (handler: () => void) => void (change = handler) }
   const ui = new PluginUi({ link, thread: () => T1, cardWaits: () => false, ...more }, { toast: 30, idle: 30 })
   return { ui, change: () => change(), set: (next: object[]) => ((mounts = next), change()) }
 }

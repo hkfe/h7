@@ -161,10 +161,13 @@ export class SdkServer implements ServerLink {
     // The catalog warns, in its tree's Warnings, of an Option kind, a choice
     // or a node this client does not know (design section 4): each shows once.
     this.catalog = new PageCatalog(this.catalogTree.replica, this.catalogTree.warnings)
-    this.pluginUi = new PluginNodes(this.trees[TREE_PATTERNS.indexOf("plugin/**")]!, this.catalogTree.replica, () => this.catalog.settings(), (mount, event) => {
+    this.pluginUi = new PluginNodes(this.trees[TREE_PATTERNS.indexOf("plugin/**")]!, this.catalogTree.replica, this.catalog, (mount, event) => {
       // Not kept for later: the plugin may show something else by then.
       if (!this.up) return Promise.reject(new ServerError("unavailable", "there is no connection to h7-server"))
       return this.answered(sendUiEvent(client, mount, event, this.shown))
+    }, (action) => {
+      if (!this.up) return Promise.reject(new ServerError("unavailable", "there is no connection to h7-server"))
+      return this.answered(this.intents.press(action, this.shown))
     })
     this.stops.push(() => this.pluginUi.close())
     this.intents = new Intents(client, {

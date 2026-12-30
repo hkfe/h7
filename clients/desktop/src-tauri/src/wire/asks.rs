@@ -54,6 +54,7 @@ const STATUS: u64 = 2;
 const MODE: u64 = 18;
 const COMMANDS: u64 = 1;
 const SETTINGS: u64 = 2;
+const ACTIONS: u64 = 3;
 
 /// The mode that asks for nothing.
 const NO_APPROVALS: &str = "bypasspermissions";
@@ -77,7 +78,9 @@ pub struct Asks {
     unasked: HashSet<String>,
     /// The threads the tree says run a turn or wait for an answer.
     working: HashSet<String>,
-    /// The settings the catalog lists.
+    /// The key actions of plugins the catalog lists.
+    actions: crate::wire::commands::PluginActions,
+    /// The settings it lists.
     settings: Settings,
     /// The commands of plugins it lists.
     commands: PluginCommands,
@@ -296,9 +299,13 @@ impl Asks {
                     (1, CATALOG) if prop == SETTINGS => {
                         (self.settings).hear(pb::bytes_at(node, 4).unwrap_or_default());
                     }
+                    (1, CATALOG) if prop == ACTIONS => {
+                        (self.actions).hear(pb::bytes_at(node, 4).unwrap_or_default());
+                    }
                     (2, CATALOG) => {
                         self.settings.clear();
                         self.commands.clear();
+                        self.actions.clear();
                     }
                     (2, PROMPT) => {
                         self.prompts.remove(address);
@@ -368,6 +375,10 @@ impl Asks {
 
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    pub fn actions(&self) -> &crate::wire::commands::PluginActions {
+        &self.actions
     }
 
     pub fn commands(&self) -> &PluginCommands {
