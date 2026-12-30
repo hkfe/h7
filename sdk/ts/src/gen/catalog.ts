@@ -23,6 +23,14 @@ export function decodeOptionKind(raw: number | string | undefined, warnings: Enu
   return decodeEnum("OptionKind", OPTION_KIND_NAMES, raw, warnings, address);
 }
 
+/** Risk: the names of its values. */
+export type RiskName = "normal" | "elevated" | "bypass";
+const RISK_NAMES: Readonly<Record<number, RiskName>> = { 1: "normal", 2: "elevated", 3: "bypass" };
+/** How much a Choice lets the agent do without asking. A client confirms a change to elevated, and asks again with a system dialog for bypass. Unset reads as normal. A number or name this client does not know is "unknown" and warns. */
+export function decodeRisk(raw: number | string | undefined, warnings: EnumWarnings, address?: string): RiskName | "unknown" {
+  return decodeEnum("Risk", RISK_NAMES, raw, warnings, address);
+}
+
 /** Replicated state-tree nodes: path patterns and child node types. */
 export const NODES = {
   Catalog: { path: "catalog/{id}", children: ["Provider"] },

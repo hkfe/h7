@@ -248,7 +248,8 @@ impl Commands {
 
     /// A name that is not built in: the plugin the catalog lists for it
     /// runs it, an agent skill of the thread's provider goes to the agent,
-    /// else it is `h7/command_unknown`.
+    /// else it is `h7/command_unknown`. A shadowed name (`/usage:usage`,
+    /// `/claude:review`) reaches its plugin or agent by its own name.
     async fn run_other<C: Caller + ?Sized>(
         &self,
         req: RunRequest,
@@ -269,10 +270,20 @@ impl Commands {
                 caller: req.caller.clone(),
                 request: request.to_string(),
             };
-            return plugin_command::run(caller, &plugin, &name, args, run).await;
+            let own = plugins.own_name(&name).await;
+            return plugin_command::run(caller, &plugin, &own, args, run).await;
         }
         if plugins.is_skill(req.thread.as_deref(), &name).await {
-            return Ok(builtin::send_to_agent(&req.line));
+            let own = plugins.own_name(&name).await;
+            if own.eq_ignore_ascii_case(&name) {
+                return Ok(builtin::send_to_agent(&req.line));
+            }
+            let line = if args.is_empty() {
+                format!("/{own}")
+            } else {
+                format!("/{own} {args}")
+            };
+            return Ok(builtin::send_to_agent(&line));
         }
         Err(unknown())
     }

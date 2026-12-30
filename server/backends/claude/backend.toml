@@ -22,6 +22,8 @@ mode_live = true
 model_live = true
 questions = true
 commands = true
+# It continues a thread another backend started (catalog Provider.takes_over).
+takes_over = true
 effort = "at-launch"
 efforts = ["low", "medium", "high", "xhigh", "max"]
 

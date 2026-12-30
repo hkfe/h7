@@ -88,6 +88,21 @@ impl PluginCommands for CatalogCommands {
             }
         })
     }
+
+    fn own_name<'a>(&'a self, name: &'a str) -> h7_services_api::rt::BoxFuture<'a, String> {
+        Box::pin(async move {
+            let Some(catalog) = self.0.upgrade().and_then(|s| s.catalog()) else {
+                return name.to_owned();
+            };
+            match catalog.own_name(name).await {
+                Ok(own) => own,
+                Err(e) => {
+                    tracing::warn!(code = %e.code, "the catalog's commands could not be read: {}", e.message);
+                    name.to_owned()
+                }
+            }
+        })
+    }
 }
 
 impl System for CommandsSystem {

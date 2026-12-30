@@ -541,6 +541,7 @@ fn builtin_settings() -> Vec<cat::Option> {
         value: value.to_owned(),
         label: label.to_owned(),
         help: help.to_owned(),
+        risk: None,
     };
     let summary = cat::Option {
         id: THINKING_SUMMARY.to_owned(),
@@ -587,21 +588,29 @@ fn builtin_settings() -> Vec<cat::Option> {
 }
 
 /// What H7 itself offers the catalog: the built-in commands (spec 12), in
-/// `/help` order, and its own settings.
+/// `/help` order, with their usage, and its own settings.
 pub fn builtins() -> Builtins {
     let commands = h7_commands::builtin::COMMANDS
         .iter()
-        .map(|b| cat::Command {
-            name: b.name.to_owned(),
-            description: b.summary.to_owned(),
-            args_hint: b
+        .map(|b| {
+            let args_hint = b
                 .usage
                 .strip_prefix('/')
                 .and_then(|u| u.strip_prefix(b.name))
                 .unwrap_or("")
                 .trim()
-                .to_owned(),
-            source: "builtin".to_owned(),
+                .to_owned();
+            cat::Command {
+                name: b.name.to_owned(),
+                description: b.summary.to_owned(),
+                takes_args: Some(!args_hint.is_empty()),
+                args_hint,
+                source: "builtin".to_owned(),
+                usage: Some(b.usage.to_owned()),
+                needs_thread: None,
+                arg_option: None,
+                shadowed_by: None,
+            }
         })
         .collect();
     Builtins {

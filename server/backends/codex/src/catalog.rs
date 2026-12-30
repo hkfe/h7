@@ -152,6 +152,7 @@ fn model(entry: &Value) -> Option<ProviderModel> {
                 label: value.clone(),
                 help: text(&effort["description"]).unwrap_or_default(),
                 value,
+                risk: None,
             })
         })
         .collect();
