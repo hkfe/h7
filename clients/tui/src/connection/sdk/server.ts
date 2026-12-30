@@ -27,8 +27,9 @@ import {
   type TreeSub,
   Warnings,
 } from "@h7/client"
-import { create } from "@bufbuild/protobuf"
+import { create, fromBinary } from "@bufbuild/protobuf"
 import { type Action as CatalogAction, ActionSchema } from "@h7/client/pb/h7/svc/catalog_pb"
+import { AskChoiceSchema } from "@h7/client/pb/h7/svc/intents_pb"
 
 import { boundActions, linkCaps } from "../../input/actions"
 import type { Agent, Chat, CommandRunResult, Event, KeyBinding, QueueGetResult, QueueOp, SessionInfo, SessionResult, Todo } from "../../model"
@@ -145,6 +146,12 @@ export class SdkServer implements LinkedServer {
   private readonly prompts = new Set<string>()
   /** Free-text prompts shown as a question card, by address (each is its own request id). */
   private readonly textPrompts = new Set<string>()
+  /**
+   * Asks another window pops up (spec 5.4: any window may answer), listed
+   * here as a question card in their thread's chat, by address: the
+   * answers their options stand for, in order.
+   */
+  private readonly askCards = new Map<string, string[]>()
   private readonly notices = new Set<string>()
   /** How many built-in commands said something: each its own ui id. */
   private commands = 0
@@ -180,6 +187,8 @@ export class SdkServer implements LinkedServer {
   readonly intentWarnings = new Warnings()
   /** The lists' and the plugins' key actions as bound (`keymap`), by chord. */
   private boundKeys = new Map<string, CatalogAction>()
+  /** The keys two actions want, from the last `keymap`: who kept each and who lost it. */
+  private keyConflicts: { key: string; kept: string; dropped: string }[] = []
   /** The key bindings last sent to the App, as JSON: sent again only when they change; undefined until a thread opens. */
   private pluginKeysSent: string | undefined
 
@@ -212,6 +221,9 @@ export class SdkServer implements LinkedServer {
       hasThread: (address) => this.node(address)?.type === "Thread",
       pickerProblem: (option) => this.pickerProblem(option),
       pluginLog: (plugin) => this.ports.pluginLog(plugin),
+      asked: (prompt) => {
+        if (this.askCards.delete(prompt)) this.textPromptClosed(prompt)
+      },
       ui: (m) => this.ui(m),
     })
     this.intentHandler = new IntentHandler(client, this.intents, { name: "tui", warnings: this.intentWarnings })
@@ -221,6 +233,7 @@ export class SdkServer implements LinkedServer {
     })
     this.stops.push(this.intentHandler.toasts.changed.connect((all) => this.ui({ type: "ui", ui_id: NOTES_UI, piece: { kind: "notes", notes: all.map((t) => ({ id: t.id, text: t.text, tone: toneOf(t.tone) })) } })))
     this.stops.push(this.catalogTree.replica.changed.connect(() => this.pluginKeysChanged()))
+    this.stops.push(this.intentWarnings.connect((w) => this.intentWarned(w)))
     this.builtins = new BuiltinCommands({
       catalog: this.catalog,
       ports,
@@ -414,7 +427,7 @@ export class SdkServer implements LinkedServer {
         return p.chipRemove(r.session_id, r.chip).then(() => ({}))
       case "session.approve":
         // A free-text prompt's card dismissed: it stays open for the other windows until it times out.
-        if (this.textPrompts.has(r.request_id)) return {}
+        if (this.textPrompts.has(r.request_id) || this.askCards.has(r.request_id)) return {}
         return p
           .approve({
             thread: r.session_id,
@@ -429,6 +442,7 @@ export class SdkServer implements LinkedServer {
         return p.seen(r.session_id, r.request_id).then(() => ({}))
       case "session.answer":
         if (this.textPrompts.has(r.request_id)) return this.answerText(r.request_id, Object.values(r.answers)[0] ?? "")
+        if (this.askCards.has(r.request_id)) return this.answerAsk(r.request_id, Object.values(r.answers)[0] ?? "")
         return p.answer(r.session_id, r.request_id, r.answers).then(() => ({}))
       case "session.interrupt":
         return p.interrupt(r.session_id).then(() => ({}))
@@ -833,7 +847,7 @@ export class SdkServer implements LinkedServer {
     for (const address of c.removed) {
       if (this.revs.delete(address)) removed.push(address)
       if (this.prompts.delete(address)) this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address } })
-      if (this.textPrompts.delete(address)) this.textPromptClosed(address)
+      if (this.textPrompts.delete(address) || this.askCards.delete(address)) this.textPromptClosed(address)
       this.intents.promptGone(address)
       // A notice the server removed (cleared, or its cause gone) shows as resolved.
       if (this.notices.delete(address)) {
@@ -975,11 +989,7 @@ export class SdkServer implements LinkedServer {
    * before its choices came would stay empty.
    */
   private promptChanged(node: ReplicaNode): void {
-    // An ask's prompt (it has a form): only the window the ask went to shows it, through the intent.
-    if (isAsk(node)) {
-      if (node.props.get("status") !== "open") this.intents.promptGone(node.address)
-      return
-    }
+    if (isAsk(node)) return this.askChanged(node)
     const piece = promptPiece(node)
     const thread = threadOf(node.address)
     // Open, and the server wrote no choices (an empty list, not one still to come): the prompt takes free text.
@@ -999,6 +1009,29 @@ export class SdkServer implements LinkedServer {
     } else if (this.prompts.delete(node.address)) {
       this.ui({ type: "ui", ui_id: node.address, piece: { kind: "answered", ui_id: node.address }, ...(thread ? { session_id: thread } : {}) })
     }
+  }
+
+  /**
+   * An ask's prompt (it has a form). Only the window the ask went to pops
+   * it up, through the intent (spec 5.4). Any other window may answer it,
+   * so one with the ask's thread lists it as a question card in that chat,
+   * which pops nothing up; an ask with no thread shows only where it went.
+   */
+  private askChanged(node: ReplicaNode): void {
+    const address = node.address
+    if (node.props.get("status") !== "open") {
+      this.intents.promptGone(address)
+      if (this.askCards.delete(address)) this.textPromptClosed(address)
+      return
+    }
+    const thread = threadOf(address)
+    if (!thread || this.intents.asking(address) || this.askCards.has(address)) return
+    const choices = askChoices(node)
+    this.askCards.set(address, choices.map((c) => c.id))
+    const asked = node.props.get("question")
+    const question = { question: typeof asked === "string" ? asked : "", header: "", multi_select: false, options: choices.map((c) => ({ label: c.label, description: c.detail })) }
+    // A pick or a confirm takes one of its choices only (no `Other`); a text ask takes what is typed.
+    this.emit({ type: "event", session_id: thread, seq: this.open.get(thread)?.seq ?? 0, event: { kind: "question", request_id: address, questions: [question], ...(choices.length > 0 ? { cut: true } : {}) } })
   }
 
   /** A free-text prompt closed (answered anywhere, timed out, removed): its card goes. */
@@ -1027,8 +1060,15 @@ export class SdkServer implements LinkedServer {
     }
     if (out.kind === "answered") return {}
     if (out.kind === "lost") this.say(address, serverText(out), "warn")
-    if (this.textPrompts.delete(address)) this.textPromptClosed(address)
+    if (this.textPrompts.delete(address) || this.askCards.delete(address)) this.textPromptClosed(address)
     return {}
+  }
+
+  /** Answers an ask listed as a card: the chosen label stands for its answer; a text ask's answer is what was typed. */
+  private answerAsk(address: string, label: string): Promise<object> {
+    const node = this.node(address)
+    const choice = node ? askChoices(node).find((c) => c.label === label) : undefined
+    return this.answerText(address, choice?.id ?? label)
   }
 
   /** A notice shows once, on the first change that has its message: the App keeps notices in the transcript. */
@@ -1117,7 +1157,13 @@ export class SdkServer implements LinkedServer {
       return a
     })
     const plugins = this.catalog.actions().filter((a) => a.source.startsWith("plugin:") && (a.mode === ActionMode.GLOBAL || a.mode === ActionMode.COMPOSER))
-    const map = keymap([...own, ...lists, ...plugins], {}, this.intentWarnings)
+    const map = keymap([...own, ...lists, ...plugins])
+    // Each key a plugin lost is a warning, shown once (intentWarned). The
+    // TUI's own keys all go in as global here, so two of them on one key
+    // (esc: deny a card, stop a turn) act in different places and are no conflict.
+    const fromPlugin = new Set(plugins.map((a) => a.id))
+    this.keyConflicts = map.conflicts.filter((c) => fromPlugin.has(c.dropped)).map((c) => ({ key: c.key, kept: c.kept, dropped: c.dropped }))
+    for (const c of this.keyConflicts) this.intentWarnings.warn({ kind: "key_conflict", detail: c.key })
     const ownIds = new Set(own.map((a) => a.id))
     const keys = new Map<string, CatalogAction>()
     const bindings: KeyBinding[] = []
@@ -1134,6 +1180,22 @@ export class SdkServer implements LinkedServer {
     if (this.pluginKeysSent === undefined || sent === this.pluginKeysSent) return
     this.pluginKeysSent = sent
     this.ui({ type: "ui", ui_id: PLUGIN_KEYS_UI, piece: { kind: "keys", bindings } })
+  }
+
+  /**
+   * A warning from intents or key bindings. A key two actions want shows a
+   * notice once: who kept it and who lost it (spec 5.7). A declined intent
+   * or one this window does not know already shows its line under the
+   * input (IntentHandler), so it adds nothing here.
+   */
+  private intentWarned(w: ClientWarning): void {
+    if (w.kind !== "key_conflict") return
+    const lost = this.keyConflicts.filter((c) => c.key === w.detail)
+    const ui_id = `h7:keys:${w.kind}:${w.detail}`
+    if (this.catalogWarnings.has(ui_id)) return
+    this.catalogWarnings.add(ui_id)
+    const who = lost.map((c) => `${c.dropped} loses it to ${c.kept}`).join("; ")
+    this.ui({ type: "ui", ui_id, piece: { kind: "notice", text: `two actions want the key ${w.detail}${who ? `: ${who}` : ""}`, level: "warn" } })
   }
 
   /** A key bound to a plugin's action: `plugin.key` about the thread shown; its reply is handled like a command's. */
@@ -1156,13 +1218,37 @@ export class SdkServer implements LinkedServer {
   }
 }
 
-/** The todos a TodoWrite call sets (Claude's `{ todos: [{ content, status, activeForm }] }`); none for any other event. */
 /** A prompt an intent's ask opened: it has a form. */
 function isAsk(node: ReplicaNode): boolean {
   const form = node.props.get("form")
   return form !== undefined && form !== null && form !== 0 && form !== 0n
 }
 
+/**
+ * An ask's answers as its Prompt node has them: `choices` holds what is
+ * sent back (yes and no, or each pick's id), `choices_detail` the labels.
+ * A text ask has none.
+ */
+function askChoices(node: ReplicaNode): { id: string; label: string; detail: string }[] {
+  const ids = node.props.get("choices")
+  const detail = node.props.get("choices_detail")
+  const details = (Array.isArray(detail) ? detail : []).flatMap((d) => {
+    if (!(d instanceof Uint8Array)) return []
+    try {
+      return [fromBinary(AskChoiceSchema, d)]
+    } catch {
+      return []
+    }
+  })
+  return (Array.isArray(ids) ? ids : []).flatMap((id) => {
+    if (typeof id !== "string") return []
+    const c = details.find((d) => d.id === id)
+    const label = c?.label || (id === "yes" ? "Yes" : id === "no" ? "No" : id)
+    return [{ id, label, detail: c?.detail ?? "" }]
+  })
+}
+
+/** The todos a TodoWrite call sets (Claude's `{ todos: [{ content, status, activeForm }] }`); none for any other event. */
 export function todosOf(event: Event): Todo[] | undefined {
   if (event.kind !== "tool_call" || event.name !== "TodoWrite") return undefined
   const list = (event.input as { todos?: unknown } | null)?.todos

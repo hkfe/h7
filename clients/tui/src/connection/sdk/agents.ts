@@ -2,8 +2,9 @@
 // retired as a plugin and built into the TUI on 0.6. Both are `list`
 // popups the window already draws; they follow the state tree with no
 // timers, drawn again on every change while open. Their keys are the TUI's
-// own actions `actions.threads` and `actions.plan` (input/actions.ts): the
-// App sends the action id as the key, so a person's own binding works too.
+// own actions `actions.threads` and `actions.plan` (input/actions.ts),
+// bound through `keymap`: the App sends the chord, and SdkServer turns it
+// into the action id before it reaches these lists.
 //
 // The threads list: every thread, grouped by folder (a heading per folder,
 // each folder where its first thread would be). Within that order: this

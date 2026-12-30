@@ -13,7 +13,7 @@
 import { PICK_OPTIONS } from "@h7/client"
 
 import type { App } from "../state/app"
-import { statusSegments } from "./mounts"
+import { statusSegments, toneStyle } from "./mounts"
 import { measure, renderView } from "../view/node"
 import type { Bar } from "../view/store"
 import { type Line, type Span, type Style, clip, cutTo, plain, span, width } from "../view/text"
@@ -29,11 +29,6 @@ const T3: Style = { fg: "t3" }
 const T4: Style = { fg: "t4" }
 const ACC: Style = { fg: "accent" }
 const ACCB: Style = { fg: "accent", bold: true }
-
-/** A reply's tone as a colour: a meaning, not a colour of its own (intents.Tone). */
-export function toneStyle(tone: string | undefined): Style {
-  return tone === "ok" ? { fg: "ok" } : tone === "warn" ? { fg: "warn" } : tone === "error" ? { fg: "err" } : T1
-}
 
 /** `0:08`, `12:34`. */
 export function clock(ms: number): string {

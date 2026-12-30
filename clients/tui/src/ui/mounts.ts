@@ -190,6 +190,11 @@ export function statusSegments(app: App): Line[] {
     .filter((l) => l.length > 0)
 }
 
+/** A reply's or a note's tone as a colour: a meaning, not a colour of its own (intents.Tone). */
+export function toneStyle(tone: string | undefined): Style {
+  return tone === "ok" ? { fg: "ok" } : tone === "warn" ? { fg: "warn" } : tone === "error" ? { fg: "err" } : { fg: "t1" }
+}
+
 /**
  * The toasts that show now, each a box `w` wide, newest last; the frame
  * comes back when the first goes. The notes (intents' notify) come after
@@ -204,8 +209,7 @@ export function toastRows(app: App, w: number, now: number): Line[] {
     out.push(...box(inner, w, { title: [span(mount.title || `plugin:${mount.pluginName}`, { fg: "t1", bold: true })] }))
   }
   for (const note of app.notes) {
-    const style: Style = note.tone === "ok" ? { fg: "ok" } : note.tone === "warn" ? { fg: "warn" } : note.tone === "error" ? { fg: "err" } : { fg: "t1" }
-    out.push(...box(wrap([span(note.text, style)], Math.max(1, w - 4)).slice(0, 4), w))
+    out.push(...box(wrap([span(note.text, toneStyle(note.tone))], Math.max(1, w - 4)).slice(0, 4), w))
   }
   return out
 }

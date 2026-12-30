@@ -7,9 +7,9 @@
 //
 // A mount or thread an intent names may reach the replica after the intent
 // (the plugin wrote the mount, then replied): it waits for it up to
-// VIEW_WAIT_MS, then says so in this window. The TUI declines nothing by
-// choice; it declines a picker only when the catalog lists no such option,
-// or no thread is open for it.
+// VIEW_WAIT_MS, then says so in this window. The TUI declines nothing
+// (spec 5.6): a picker it cannot open now (no such option in the catalog,
+// or no chat open for it) is done, with a line in this window saying why.
 
 import { create } from "@bufbuild/protobuf"
 import { type Ask, AskForm, type AskResult, DeclineReason, type Declined, DONE, type Done, type IntentSurface, type Note, type Reply, Tone, type View, ViewKind } from "@h7/client"
@@ -32,6 +32,8 @@ export interface IntentWindow {
   pickerProblem(option: string): string | undefined
   /** A plugin's log lines, oldest first. */
   pluginLog(plugin: string): Promise<string[]>
+  /** An ask for the prompt at `prompt` came to this window: it pops up here, not as a card in its chat. */
+  asked(prompt: string): void
   ui(message: UiMessage): void
 }
 
@@ -130,9 +132,10 @@ export class TuiIntents implements IntentSurface {
     const text = !confirm && choices.length === 0
     const options: PickOption[] = choices.map((c) => ({ label: c.label, ...(c.detail ? { description: c.detail } : {}), ...(c.id === ask.default ? { current: true } : {}) }))
     return new Promise((resolve) => {
-      // Asked again with the same prompt: the newer one waits instead.
+      // Asked again with the same prompt: the older ask is cancelled, the newer one shows.
       this.asks.get(ask.prompt)?.resolve({ cancelled: true })
       this.asks.set(ask.prompt, { ids: choices.map((c) => c.id), resolve })
+      this.window.asked(ask.prompt)
       this.window.ui({
         type: "ui",
         ui_id: ask.prompt,
@@ -220,15 +223,19 @@ export class TuiIntents implements IntentSurface {
           this.send(op, view, found)
           return DONE
         }
-        // Not there: closing it is done; opening it waits for it.
-        if (op !== "close") this.wait(op, view)
+        // Not there: opening it waits for it; closing it is done, and an open still waiting for it stops.
+        if (op === "close") this.unwait(view)
+        else this.wait(op, view)
         return DONE
       }
       case ViewKind.PICKER: {
         const option = view.option ?? ""
         if (op !== "close") {
           const problem = this.window.pickerProblem(option)
-          if (problem !== undefined) return declined(DeclineReason.NO_VIEW, problem)
+          if (problem !== undefined) {
+            this.say(`cannot ${op} the picker for ${option}: ${problem}`, Tone.WARN)
+            return DONE
+          }
         }
         this.send(op, view, { kind: "picker", option })
         return DONE
@@ -269,8 +276,20 @@ export class TuiIntents implements IntentSurface {
     return thread !== "" && this.window.hasThread(thread) ? { kind: "thread", thread } : undefined
   }
 
+  /** The key of a wait for the mount or thread `view` names. */
+  private waitKey(view: View): string {
+    return view.kind === ViewKind.MOUNT ? `mount:${view.plugin ?? ""}/${view.mount ?? ""}` : `thread:${view.thread ?? ""}`
+  }
+
+  /** A close for a mount or thread not there yet: an open waiting for it stops. */
+  private unwait(view: View): void {
+    const key = this.waitKey(view)
+    this.waiting.get(key)?.timer.cancel()
+    this.waiting.delete(key)
+  }
+
   private wait(op: IntentOp, view: View): void {
-    const key = view.kind === ViewKind.MOUNT ? `mount:${view.plugin ?? ""}/${view.mount ?? ""}` : `thread:${view.thread ?? ""}`
+    const key = this.waitKey(view)
     this.waiting.get(key)?.timer.cancel()
     const timer = this.setTimer(() => {
       if (this.waiting.get(key)?.timer !== timer) return

@@ -9,7 +9,7 @@ import { afterEach, expect, test } from "bun:test"
 
 import { create, fromBinary, type MessageInitShape, toBinary } from "@bufbuild/protobuf"
 import { ActionMode, ActionSchema, OptionKind, OptionSchema } from "@h7/client/pb/h7/svc/catalog_pb"
-import { AskForm, CommandReplySchema, DeclineReason, type IntentSchema, IntentKind, Outcome, Tone, ViewKind, ViewSchema } from "@h7/client/pb/h7/svc/intents_pb"
+import { AskChoiceSchema, AskForm, CommandReplySchema, type IntentSchema, IntentKind, Outcome, Tone, ViewKind, ViewSchema } from "@h7/client/pb/h7/svc/intents_pb"
 import { KeyReplySchema, KeyRequestSchema } from "@h7/client/pb/h7/svc/plugin_pb"
 import { UiComponent as C, UiNodeSchema, UiShow, UiSlot } from "@h7/client/pb/h7/svc/plugins_pb"
 
@@ -106,13 +106,24 @@ test("mount: one that never comes says so under the input, once it stops waiting
   const ui: UiMessage[] = []
   let fire: (() => void) | undefined
   const surface = new TuiIntents(
-    { mountAddress: () => undefined, hasThread: () => false, pickerProblem: () => undefined, pluginLog: async () => [], ui: (m) => ui.push(m) },
+    { mountAddress: () => undefined, hasThread: () => false, pickerProblem: () => undefined, pluginLog: async () => [], asked: () => {}, ui: (m) => ui.push(m) },
     { setTimer: (fn, ms) => ((fire = fn), expect(ms).toBe(VIEW_WAIT_MS), { cancel: () => (fire = undefined) }) },
   )
   expect(surface.open(create(ViewSchema, MAIN))).toEqual({ done: true })
   expect(ui).toEqual([])
   fire!()
   expect(ui.map((m) => m.piece)).toEqual([{ kind: "reply", text: "cannot open demo's main: it is not there", tone: "warn" }])
+})
+
+test("mount: a close before the mount comes stops the open waiting for it", async () => {
+  w = await sdkWorld()
+  send(w, { kind: IntentKind.OPEN, view: MAIN })
+  send(w, { kind: IntentKind.CLOSE, view: MAIN })
+  await mount(w, SCREEN, UiSlot.SCREEN)
+  // The mount came after the close: it does not open.
+  await Bun.sleep(20)
+  expect(w.app.browserMount()).toBeUndefined()
+  expect(w.gw.declines).toEqual([])
 })
 
 test("thread: open shows the thread", async () => {
@@ -122,7 +133,7 @@ test("thread: open shows the thread", async () => {
   await waitFor(() => w!.app.session?.session_id === T2, "the thread")
 })
 
-test("picker: open shows the catalog's option; one the catalog does not list is declined with a line", async () => {
+test("picker: open shows the catalog's option; one the catalog does not list is not declined, but says so", async () => {
   w = await sdkWorld()
   w.gw.set(CATALOG, "Catalog", "settings", [toBinary(OptionSchema, create(OptionSchema, { id: "ui.theme", label: "Theme", kind: OptionKind.CHOICE, choices: [{ value: "dark", label: "Dark" }, { value: "light", label: "Light" }] }))])
   await waitFor(() => (w!.server.catalog?.settings().length ?? 0) > 0, "the catalog")
@@ -131,9 +142,51 @@ test("picker: open shows the catalog's option; one the catalog does not list is 
   press(w.app, "escape")
   await waitFor(() => w!.gw.closes.length === 1, "intents.closed")
   send(w, { kind: IntentKind.OPEN, view: { kind: ViewKind.PICKER, option: "nothing" } })
-  await waitFor(() => w!.gw.declines.length === 1, "the decline")
-  expect(w.gw.declines[0]).toMatchObject({ reason: DeclineReason.NO_VIEW })
-  expect(w.app.toastText()).toContain("tui cannot open: the catalog lists no option nothing")
+  await changedUntil(w.app, () => w!.app.toastText() === "cannot open the picker for nothing: the catalog lists no option nothing for this chat")
+  // The TUI declines nothing (spec 5.6).
+  expect(w.gw.declines).toEqual([])
+})
+
+test("picker: ctrl+c on one an intent opened tells the server once; a picker the person opens later does not", async () => {
+  w = await sdkWorld()
+  w.gw.set(CATALOG, "Catalog", "settings", [toBinary(OptionSchema, create(OptionSchema, { id: "ui.theme", label: "Theme", kind: OptionKind.CHOICE, choices: [{ value: "dark", label: "Dark" }, { value: "light", label: "Light" }] }))])
+  await waitFor(() => (w!.server.catalog?.settings().length ?? 0) > 0, "the catalog")
+  send(w, { kind: IntentKind.OPEN, view: { kind: ViewKind.PICKER, option: "ui.theme" } })
+  await changedUntil(w.app, () => w!.app.picker?.kind === "option")
+  press(w.app, ctrl("c"))
+  expect(w.app.picker).toBeUndefined()
+  await waitFor(() => w!.gw.closes.length === 1, "intents.closed")
+  expect(w.gw.closes[0]!.view).toMatchObject({ kind: ViewKind.PICKER, option: "ui.theme" })
+  // The person's own settings form, then esc: nothing an intent opened.
+  w.app.runAction("actions.open_settings")
+  expect(w.app.settings).toBeDefined()
+  press(w.app, "escape")
+  expect(w.app.settings).toBeUndefined()
+  await Bun.sleep(20)
+  expect(w.gw.closes).toHaveLength(1)
+})
+
+test("picker: the backends are the /backend list; close takes it away, esc tells the server", async () => {
+  w = await sdkWorld()
+  const BACKEND = { kind: ViewKind.PICKER, option: "backend" }
+  const shown = () => w!.app.picker?.kind === "pick" && w!.app.picker.title === "coding agent"
+  send(w, { kind: IntentKind.OPEN, view: BACKEND })
+  await changedUntil(w.app, shown)
+  // Focus on the list shown keeps it, once.
+  send(w, { kind: IntentKind.FOCUS, view: BACKEND })
+  await Bun.sleep(20)
+  expect(shown()).toBe(true)
+  expect(w.app.picks).toEqual([])
+  send(w, { kind: IntentKind.CLOSE, view: BACKEND })
+  await changedUntil(w.app, () => w!.app.picker === undefined)
+  expect(w.gw.closes).toEqual([])
+  send(w, { kind: IntentKind.OPEN, view: BACKEND })
+  await changedUntil(w.app, shown)
+  w.advance(GUARD_MS)
+  press(w.app, "escape")
+  expect(w.app.picker).toBeUndefined()
+  await waitFor(() => w!.gw.closes.length === 1, "intents.closed")
+  expect(w.gw.closes[0]!.view).toMatchObject(BACKEND)
 })
 
 test("settings: open shows the form; close closes it", async () => {
@@ -142,6 +195,38 @@ test("settings: open shows the form; close closes it", async () => {
   await changedUntil(w.app, () => w!.app.settings !== undefined)
   send(w, { kind: IntentKind.CLOSE, view: { kind: ViewKind.SETTINGS } })
   await changedUntil(w.app, () => w!.app.settings === undefined)
+  expect(w.gw.closes).toEqual([])
+})
+
+test("settings: esc and ctrl+c on the form an intent opened tell the server", async () => {
+  w = await sdkWorld()
+  for (const key of ["escape", ctrl("c")] as const) {
+    send(w, { kind: IntentKind.OPEN, view: { kind: ViewKind.SETTINGS } })
+    await changedUntil(w.app, () => w!.app.settings !== undefined)
+    press(w.app, key)
+    expect(w.app.settings).toBeUndefined()
+  }
+  await waitFor(() => w!.gw.closes.length === 2, "intents.closed twice")
+  expect(w.gw.closes.map((c) => c.view?.kind)).toEqual([ViewKind.SETTINGS, ViewKind.SETTINGS])
+})
+
+test("plugins: an entry picked from the list an intent opened closes it once; the person's own list later does not", async () => {
+  w = await sdkWorld()
+  const side = `${PLUGIN}/ui/side`
+  await mount(w, side, UiSlot.SIDEBAR)
+  send(w, { kind: IntentKind.OPEN, view: { kind: ViewKind.PLUGINS } })
+  await changedUntil(w.app, () => w!.app.uiBrowser !== undefined)
+  press(w.app, "enter")
+  expect(w.app.uiBrowser).toBeUndefined()
+  expect(w.app.inlineFocused()?.address).toBe(side)
+  await waitFor(() => w!.gw.closes.length === 1, "intents.closed")
+  press(w.app, "escape")
+  w.app.runAction("actions.open_panels")
+  expect(w.app.uiBrowser).toBeDefined()
+  press(w.app, "escape")
+  expect(w.app.uiBrowser).toBeUndefined()
+  await Bun.sleep(20)
+  expect(w.gw.closes.map((c) => c.view?.kind)).toEqual([ViewKind.PLUGINS])
 })
 
 test("plugins: open shows the plugin UI list", async () => {
@@ -165,6 +250,16 @@ test("log: open shows the plugin's log in the pager", async () => {
   expect(w.app.pager!.text()).toBe("info usage started")
   press(w.app, "escape")
   await waitFor(() => w!.gw.closes.some((c) => c.view?.kind === ViewKind.LOG), "intents.closed")
+})
+
+test("log: ctrl+c on the pager an intent opened tells the server", async () => {
+  w = await sdkWorld()
+  send(w, { kind: IntentKind.OPEN, view: { kind: ViewKind.LOG, pluginLog: "usage" } })
+  await changedUntil(w.app, () => w!.app.pager?.title === "log · usage")
+  press(w.app, ctrl("c"))
+  expect(w.app.pager).toBeUndefined()
+  await waitFor(() => w!.gw.closes.length === 1, "intents.closed")
+  expect(w.gw.closes[0]!.view).toMatchObject({ kind: ViewKind.LOG, pluginLog: "usage" })
 })
 
 test("ask: a confirm shows as a question; the choice answers its prompt", async () => {
@@ -220,6 +315,43 @@ test("ask: the prompt closed elsewhere takes the question away; its node does no
   w.gw.set(PROMPT, "Prompt", "status", "answered")
   await changedUntil(w.app, () => w!.app.picker === undefined)
   expect(w.gw.answers).toEqual([])
+})
+
+test("ask: another window's ask about this chat is a card here, answered with the choice's id", async () => {
+  w = await sdkWorld()
+  const at = `${T1}/prompt/7`
+  const detail = [create(AskChoiceSchema, { id: "a", label: "Alpha" }), create(AskChoiceSchema, { id: "b", label: "Beta", detail: "the second" })]
+  // The form first, so the window knows it is an ask.
+  w.gw.set(at, "Prompt", "form", BigInt(AskForm.PICK), T1)
+  w.gw.set(at, "Prompt", "question", "Which?", T1)
+  w.gw.set(at, "Prompt", "choices", ["a", "b"], T1)
+  w.gw.set(at, "Prompt", "choices_detail", detail.map((d) => toBinary(AskChoiceSchema, d)), T1)
+  w.gw.set(at, "Prompt", "status", "open", T1)
+  await changedUntil(w.app, () => w!.app.cards.some((c) => c.kind === "questions"))
+  // A card in the chat, not a question popped up.
+  expect(w.app.picker).toBeUndefined()
+  const card = w.app.cards.find((c) => c.kind === "questions")
+  expect(card?.kind === "questions" && card.questions.questions[0]!.options.map((o) => o.label)).toEqual(["Alpha", "Beta"])
+  w.advance(GUARD_MS)
+  press(w.app, "down")
+  press(w.app, "enter")
+  await waitFor(() => w!.gw.answers.length === 1, "the answer")
+  expect(w.gw.answers[0]).toMatchObject({ prompt: at, answer: "b" })
+  w.gw.set(at, "Prompt", "status", "answered", T1)
+  await changedUntil(w.app, () => w!.app.cards.length === 0)
+})
+
+test("ask: the ask that comes after its prompt pops up here, and the card goes", async () => {
+  w = await sdkWorld()
+  const at = `${T1}/prompt/8`
+  // The form first, so the window knows it is an ask.
+  w.gw.set(at, "Prompt", "form", BigInt(AskForm.CONFIRM), T1)
+  w.gw.set(at, "Prompt", "question", "Remove it?", T1)
+  w.gw.set(at, "Prompt", "choices", ["yes", "no"], T1)
+  w.gw.set(at, "Prompt", "status", "open", T1)
+  await changedUntil(w.app, () => w!.app.cards.some((c) => c.kind === "questions"))
+  send(w, { kind: IntentKind.ASK, ask: { prompt: at, form: AskForm.CONFIRM, question: "Remove it?" } })
+  await changedUntil(w.app, () => w!.app.picker?.kind === "pick" && w!.app.cards.length === 0)
 })
 
 test("reply: one line under the input, in its tone; a longer one goes in the chat", async () => {
@@ -295,6 +427,13 @@ test("a plugin's key action calls plugin.key about the thread shown; its reply s
   await waitFor(() => w!.app.bindings.some((b) => b.action === "demo.stage"), "the plugin's binding")
   expect(w.app.bindings.filter((b) => b.key === "ctrl+b").map((b) => b.action)).toEqual(["actions.threads"])
   expect(w.server.intentWarnings.current()).toContainEqual({ kind: "key_conflict", detail: "ctrl+b" })
+  // The person sees it, once, though the catalog changes again.
+  const conflict = () => w!.app.transcript.items.filter((i) => i.kind === "notice" && i.text.includes("the key ctrl+b"))
+  await changedUntil(w.app, () => conflict().length === 1)
+  expect(conflict()[0]).toMatchObject({ text: "two actions want the key ctrl+b: demo.grab loses it to actions.threads", level: "warn" })
+  w.gw.set(CATALOG, "Catalog", "actions", [toBinary(ActionSchema, grab), toBinary(ActionSchema, stage)])
+  await Bun.sleep(20)
+  expect(conflict()).toHaveLength(1)
   press(w.app, ctrl("g"))
   await waitFor(() => got.length === 1, "plugin.key")
   expect(got).toEqual([`stage ${T1}`])

@@ -35,6 +35,7 @@ import type {
   UiMessage,
   ViewMessage,
 } from "../connection/port"
+import { BACKEND_LIST_UI } from "../connection/port"
 import { Burst, type Input } from "../input/burst"
 import { MAX_CLIPBOARD_READ, clipboardImage, clipboardText, cutUtf8, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
 import { Composer, type Draft, draftText, keptOf, sameDraft, unedited } from "../input/composer"
@@ -394,8 +395,14 @@ export class App {
   toast: { text: string; until: number; tone?: Tone } | undefined
   /** The notes (intents' notify), as the SDK's ToastQueue holds them: it expires them. */
   notes: Note[] = []
-  /** Views an intent opened, by key (`viewKey`): the person closing one tells the server. */
+  /** Views an intent opened, by key (`viewKey`), but a picker: the person closing one tells the server. */
   private readonly intentViews = new Map<string, IntentView>()
+  /**
+   * The picker an intent opened, while it shows or waits: its key, and the
+   * option picker, or the ui id of the /backend list (a question the
+   * server sends once the command runs; unset until it comes).
+   */
+  private intentPicker: IntentPicker | undefined
   /** The mouse selection, once a window is drawn. */
   selection: Selection | undefined
   /** The pager, over the whole window while it is open. */
@@ -1787,8 +1794,10 @@ export class App {
     // The pager shows the chat it was opened on: another thread's card or tool is not the one it shows.
     // Back in the same thread, a subagent's tool closes too: the subagent's chat is loaded again, and its view is closed.
     if (!rejoin || this.pagerTool?.agent !== undefined) {
+      const old = this.pager
       this.pager = undefined
       this.pagerTool = undefined
+      this.pagerGone(old)
     }
     // A card with the same request id in another thread is another card: it starts on its first option.
     if (!rejoin) this.topCard = undefined
@@ -2359,6 +2368,9 @@ export class App {
           ...(piece.options.some((o) => o.current) ? { value: String(piece.options.findIndex((o) => o.current)) } : {}),
         })
         if (piece.text) for (const c of piece.answer ?? "") list.typeChar(c)
+        // The /backend list an intent's picker asked for.
+        const mine = this.intentPicker
+        if (mine && mine.option === undefined && mine.uiId === undefined && uiId.startsWith(BACKEND_LIST_UI)) mine.uiId = uiId
         const state: PromptPick = {
           kind: "pick",
           uiId,
@@ -2412,10 +2424,12 @@ export class App {
 
   /** Closes the picker; the next waiting question, if any, opens. */
   private closePicker() {
+    const closing = this.picker
     // A list asked for again before it closed does not open it again.
     if (this.picker?.kind === "chats") this.chatsAsked.clear()
     const next = this.picks.shift()
     this.picker = next ? this.titled(next) : undefined
+    if (closing) this.pickerGone(closing)
   }
 
   /**
@@ -2424,8 +2438,10 @@ export class App {
    * this picker closes.
    */
   private showPicker(state: PickerState) {
-    if (this.picker?.kind === "pick") this.picks.unshift(this.picker)
+    const replaced = this.picker
+    if (replaced?.kind === "pick") this.picks.unshift(replaced)
     this.picker = state
+    if (replaced && replaced.kind !== "pick") this.pickerGone(replaced)
   }
 
   /** Answers a server's question with the choice at `value`, or leaves it unanswered (`null`). */
@@ -2672,7 +2688,8 @@ export class App {
    * and the person closes tells the server (`intent.closed`).
    */
   private intentView(op: IntentOp, key: string, view: IntentView) {
-    if (op === "close") {
+    if (view.kind === "picker") this.pickerIntent(op, key, view.option)
+    else if (op === "close") {
       this.intentViews.delete(key)
       this.closeView(view)
     } else {
@@ -2689,9 +2706,6 @@ export class App {
       case "thread":
         if (view.thread !== this.session?.session_id) void this.openSession(view.thread).catch((error) => this.fail("could not open that thread", error))
         return
-      case "picker":
-        if (focus && this.picker?.kind === "option") return
-        return this.openPickerFor(view.option)
       case "settings":
         if (!this.settings) this.openSettings()
         return
@@ -2703,8 +2717,8 @@ export class App {
       case "help":
         return this.help()
       case "log":
-        if (focus && this.pager?.title === `log · ${view.plugin}`) return
-        return this.openPager(textPage(`log · ${view.plugin}`, view.lines.length > 0 ? view.lines.join("\n") : `${view.plugin} has logged nothing`))
+        if (focus && this.pager?.title === `${LOG_TITLE}${view.plugin}`) return
+        return this.openPager(textPage(`${LOG_TITLE}${view.plugin}`, view.lines.length > 0 ? view.lines.join("\n") : `${view.plugin} has logged nothing`))
     }
   }
 
@@ -2720,9 +2734,6 @@ export class App {
         if (mount?.slot === "screen" && mount.show === "now") this.dismissed.add(mount.address)
         return
       }
-      case "picker":
-        if (this.picker?.kind === "option") this.closePicker()
-        return
       case "settings":
         this.settings = undefined
         this.settingsScope = undefined
@@ -2731,7 +2742,7 @@ export class App {
         this.uiBrowser = undefined
         return
       case "log":
-        if (this.pager?.title === `log · ${view.plugin}`) this.pager = undefined
+        if (this.pager?.title === `${LOG_TITLE}${view.plugin}`) this.pager = undefined
         return
       // A window always shows a thread; help is a notice in the chat.
       default:
@@ -2764,23 +2775,62 @@ export class App {
   }
 
   /**
-   * The picker over catalog option `option` (an intent's picker view): the
-   * models, the backends (/backend), one of the thread's options, else a
-   * setting.
+   * An intent's picker over catalog option `option`: the models, the
+   * backends (the /backend list), one of the thread's options, else a
+   * setting. Open or focus shows it once: shown or waiting, it stays.
+   * Close takes it away, a /backend list unanswered.
    */
-  private openPickerFor(option: string) {
-    const catalog = this.server.catalog
-    const thread = this.thread()
-    if (option === "model") return this.runAction("actions.pick_model")
-    if (option === "backend") {
-      if (thread === undefined) return
-      this.server.request({ type: "command.run", session_id: thread, cwd: this.cwd, name: "backend", args: "" }).catch((error) => this.fail("could not list the backends", error))
+  private pickerIntent(op: IntentOp, key: string, option: string) {
+    const mine = this.intentPicker?.key === key ? this.intentPicker : undefined
+    if (op === "close") {
+      if (!mine) return
+      this.intentPicker = undefined
+      if (mine.uiId !== undefined) {
+        const shown = this.picker?.kind === "pick" && this.picker.uiId === mine.uiId
+        const waiting = this.picks.some((p) => p.uiId === mine.uiId)
+        this.picks = this.picks.filter((p) => p.uiId !== mine.uiId)
+        if (shown) this.closePicker()
+        if (shown || waiting) this.reply(mine.uiId, null)
+      } else if (this.picker && ownsPicker(mine, this.picker)) this.closePicker()
       return
     }
-    if (!catalog) return
-    const own = thread === undefined ? undefined : OptionPicker.open(catalog, { kind: "option", thread, id: option })
-    const picker = own ?? OptionPicker.open(catalog, { kind: "setting", id: option })
-    if (picker) this.showPicker({ kind: "option", option: picker })
+    // The /backend list on its way, or this picker shown or waiting.
+    if (mine && mine.option === undefined && mine.uiId === undefined) return
+    if (mine && ((this.picker && ownsPicker(mine, this.picker)) || this.picks.some((p) => ownsPicker(mine, p)))) return
+    const thread = this.thread()
+    if (option === "backend") {
+      if (thread === undefined) return
+      this.intentPicker = { key }
+      this.server.request({ type: "command.run", session_id: thread, cwd: this.cwd, name: "backend", args: "" }).catch((error) => {
+        if (this.intentPicker?.key === key && this.intentPicker.uiId === undefined) this.intentPicker = undefined
+        this.fail("could not list the backends", error)
+      })
+      return
+    }
+    const before = this.picker
+    if (option === "model") this.runAction("actions.pick_model")
+    else {
+      const catalog = this.server.catalog
+      if (!catalog) return
+      const own = thread === undefined ? undefined : OptionPicker.open(catalog, { kind: "option", thread, id: option })
+      const picker = own ?? OptionPicker.open(catalog, { kind: "setting", id: option })
+      if (picker) this.showPicker({ kind: "option", option: picker })
+    }
+    if (this.picker !== before && this.picker?.kind === "option") this.intentPicker = { key, option: this.picker.option }
+  }
+
+  /** A picker went (picked, esc, ctrl+c, another in its place): when an intent opened it, the server tells its owner. */
+  private pickerGone(state: PickerState) {
+    const mine = this.intentPicker
+    if (!mine || !ownsPicker(mine, state)) return
+    this.intentPicker = undefined
+    this.server.request({ type: "intent.closed", key: mine.key }).catch(() => {})
+  }
+
+  /** The pager went from a plugin's log (esc, ctrl+c, a thread switch, another page): as a view closed by hand. */
+  private pagerGone(old: Pager | undefined) {
+    if (!old || this.pager === old || !old.title.startsWith(LOG_TITLE)) return
+    this.closedByHand({ kind: "log", plugin: old.title.slice(LOG_TITLE.length), lines: [] })
   }
 
   /** The person closed a view (esc, ctrl+c): when an intent opened it, the server tells its owner. */
@@ -2989,6 +3039,7 @@ export class App {
       else if (inline) {
         // The list closes; the keys go to the mount where it shows.
         this.uiBrowser = undefined
+        this.closedByHand({ kind: "plugins" })
         this.inlineMount = inline.address
         this.mountFocus(inline.address).adopt(inline)
       } else {
@@ -3016,14 +3067,10 @@ export class App {
         this.settings = undefined
         this.settingsScope = undefined
         this.closedByHand({ kind: "settings" })
-      } else {
-        this.closePicker()
-        this.closedByHand({ kind: "picker", option: "" })
-      }
+      } else this.closePicker()
     } else if (step.kind === "pick" && where instanceof OptionPicker) {
       const call = where.pick.request(step.value)
       this.closePicker()
-      this.closedByHand({ kind: "picker", option: "" })
       if (call) this.catalogCall(call)?.catch((error) => this.fail("could not pick", error))
     } else if (step.kind === "save" && where instanceof SettingsForm) {
       where
@@ -4383,8 +4430,10 @@ export class App {
 
   /** Opens `pager` over the whole window. */
   openPager(pager: Pager) {
+    const old = this.pager
     this.pager = pager
     this.pagerTool = undefined
+    this.pagerGone(old)
     this.changed()
   }
 
@@ -4410,7 +4459,9 @@ export class App {
     }
     if (item?.kind !== "tool") return this.showToast("No tool to show yet")
     const id = item.tool.id
+    const old = this.pager
     this.pager = toolPage(item.tool, transcript.cwd, true)
+    this.pagerGone(old)
     this.pagerTool = { id, nth: transcript.items.slice(0, at).filter((i) => i.kind === "tool" && i.tool.id === id).length, agent }
     this.pagerFrom = pagedOf(item.tool)
     this.changed()
@@ -4471,7 +4522,7 @@ export class App {
     const did = ctrlC ? "close" : pager.key(key)
     if (did === "close") {
       this.pager = undefined
-      if (pager.title.startsWith("log · ")) this.closedByHand({ kind: "log", plugin: pager.title.slice("log · ".length), lines: [] })
+      this.pagerGone(pager)
     }
     else if (did === "prev" || did === "next") return this.stepTool(did === "prev" ? -1 : 1)
     else if (did === "copy") {
@@ -5088,7 +5139,19 @@ export class App {
   }
 }
 
-/** Whether two views are the same view of this window: a log or a picker of any lines or option, a mount by address. */
+/** The title of the pager over a plugin's log, before the plugin's name. */
+const LOG_TITLE = "log · "
+
+/** An intent's picker: its view key, and the option picker or the /backend list's ui id (neither while that list is on its way). */
+type IntentPicker = { key: string; option?: OptionPicker; uiId?: string }
+
+/** Whether `state` is the picker an intent opened. */
+function ownsPicker(mine: IntentPicker, state: PickerState): boolean {
+  if (state.kind === "option") return mine.option !== undefined && state.option === mine.option
+  return state.kind === "pick" && mine.uiId !== undefined && state.uiId === mine.uiId
+}
+
+/** Whether two views are the same view of this window: a log of any lines, a mount by address. */
 function sameView(a: IntentView, b: IntentView): boolean {
   if (a.kind !== b.kind) return false
   if (a.kind === "mount" && b.kind === "mount") return a.address === b.address
