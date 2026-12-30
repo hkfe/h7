@@ -1,4 +1,4 @@
-// The settings of H7 0.6: the catalog's list, in the server's order and
+// H7's settings: the catalog's list, in the server's order and
 // words, each changed with catalog.set, and a plugin's secret stored with
 // secrets.set_plugin. The Rust core asks the user before most of them
 // (src-tauri/src/wire/settings.rs). A secret passes through `store` and is
@@ -46,7 +46,7 @@ export class Settings {
   private lists = 0
 
   constructor(private readonly app: App) {
-    app.link.onCatalog?.(() => {
+    app.link.onCatalog(() => {
       this.lists++
       for (const id of this.sent.keys()) if (!this.busy.has(id)) this.sent.delete(id)
       this.watch.changed()
@@ -54,12 +54,7 @@ export class Settings {
   }
 
   get list(): readonly DecodedOption[] {
-    return this.app.link.catalog?.settings() ?? []
-  }
-
-  /** Whether this server's settings are changed here. */
-  get can(): boolean {
-    return this.app.link.set !== undefined
+    return this.app.link.catalog.settings()
   }
 
   get(id: string): DecodedOption | undefined {
@@ -86,7 +81,7 @@ export class Settings {
 
   /** Whether it can be changed here: not one the server turned off, nor of a kind this app does not know. */
   editable(one: DecodedOption): boolean {
-    return this.can && one.enabled && knownOptionKind(one)
+    return one.enabled && knownOptionKind(one)
   }
 
   /** Whether "Use the default" does something here: the core never lets it turn approvals off. */
@@ -124,16 +119,16 @@ export class Settings {
 
   async set(one: DecodedOption, value: string): Promise<void> {
     const { link } = this.app
-    if (one.secret || !link.set) return
-    await this.send(one.id, value, () => link.set!(one.id, value))
+    if (one.secret) return
+    await this.send(one.id, value, () => link.set(one.id, value))
   }
 
   /** Stores a plugin's secret, or with "" removes it. Whoever calls forgets it at once. */
   async store(one: DecodedOption, value: string): Promise<void> {
     const { link } = this.app
     const plugin = /^plugin:(.+)$/.exec(one.source)?.[1]
-    if (!one.secret || !plugin || !link.setSecret) return
-    await this.send(one.id, undefined, () => link.setSecret!(plugin, one.id, value), value === "" ? "Removed" : "Stored")
+    if (!one.secret || !plugin) return
+    await this.send(one.id, undefined, () => link.setSecret(plugin, one.id, value), value === "" ? "Removed" : "Stored")
   }
 
   private async send(id: string, value: string | undefined, ask: () => Promise<void>, done?: string): Promise<void> {

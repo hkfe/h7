@@ -11,6 +11,7 @@ import { fromBinary } from "@bufbuild/protobuf"
 import { Address, clearNotice, forkThread, type H7Client, pinThread, renameThread, serviceAddress } from "@h7/client"
 import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, secrets as secretsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
 import * as commandsPb from "@h7/client/pb/h7/svc/commands_pb"
+import * as intentsPb from "@h7/client/pb/h7/svc/intents_pb"
 import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
 import type { Chat, SendResult } from "../../model"
@@ -262,6 +263,8 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
           ...(req.thread ? { thread: req.thread } : {}),
           client: { kind: "tui", name: info.name, version: info.version, os: process.platform, arch: process.arch },
         })
+        // An agent skill or plain text: the App sends the line to the thread.
+        if (ran.reply?.outcome === intentsPb.Outcome.SEND_TO_AGENT) return { handled: false }
         return { handled: true, text: ran.text, action: commandAction(ran.action) }
       } catch (e) {
         // Not a built-in: the App sends the line to the thread.

@@ -1,10 +1,9 @@
-// `/rename <title>`, `/pin`, `/unpin` and `/fork [title]` on H7 0.6, as the
+// `/rename <title>`, `/pin`, `/unpin` and `/fork [title]`, as the
 // TUI's `threadCommand` (clients/tui/src/connection/sdk/server.ts): calls to
 // the thread itself, not server commands. The title in the top bar and the
 // sidebar's menu send them too. The server checks and words any refusal.
 
-import type { CommandRunResult } from "../../protocol"
-import { ServerError } from "../client"
+import { ServerError } from "../errors"
 import { READ_ONLY } from "../read_only"
 import type { Host } from "./host"
 
@@ -16,7 +15,7 @@ export const isThreadCommand = (name: string) => NAMES.has(name)
 let forks = 0
 
 /** Runs one for `thread`; `shown`: the thread the window shows. A fork is shown once the server lists it, unless the user left the thread it was asked in. */
-export async function runThreadCommand({ ports, ui }: Host, name: string, args: string, thread: string | undefined, shown: string | undefined): Promise<CommandRunResult> {
+export async function runThreadCommand({ ports, ui }: Host, name: string, args: string, thread: string | undefined, shown: string | undefined): Promise<{ handled: boolean }> {
   if (!thread) throw new ServerError("not_found", `/${name} needs an open thread`)
   if (ports.stored?.has(thread)) throw new ServerError("unavailable", READ_ONLY)
   // A refusal names the chat by its address.

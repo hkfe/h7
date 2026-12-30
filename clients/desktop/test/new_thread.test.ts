@@ -4,7 +4,7 @@
 
 import { afterEach, expect, test } from "bun:test"
 
-import { ServerError } from "../src/connection/client"
+import { ServerError } from "../src/connection/errors"
 import type { ServerLink } from "../src/connection/link"
 import { SdkServer } from "../src/connection/sdk/server"
 import type { Ports } from "../src/connection/sdk/types"
@@ -12,7 +12,7 @@ import type { Native } from "../src/connection/native"
 import { App } from "../src/state/app"
 import { type Pressed, recentAt, recentName, windowKey, stepped } from "../src/ui/keys"
 import { waitFor } from "./helpers"
-import { MockServer } from "./mock_h7"
+import { MockServer } from "./mock"
 import { decoders, fakeClient, fakePorts, type FakeThread, noNative, sdkGateway } from "./sdk_fakes"
 
 const links: ServerLink[] = []
@@ -28,7 +28,7 @@ async function on(mock: MockServer, native: Partial<Native> = {}): Promise<App> 
   return app
 }
 
-/** A window on H7 0.6 over a FakeGateway with `threads`, every one listed; `calls` is what its ports were asked. */
+/** A window over a FakeGateway with `threads`, every one listed; `calls` is what its ports were asked. */
 async function sdkOn(native: Partial<Native> = {}, ...threads: FakeThread[]) {
   const { gw, threads: ids } = await sdkGateway(threads)
   const calls: string[] = []

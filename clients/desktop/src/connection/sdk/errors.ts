@@ -1,11 +1,10 @@
-// H7 0.6.0's coded errors (spec 10.2) as the app's ServerError codes. The
+// H7's coded errors (spec 10.2) as the app's ServerError codes. The
 // H7 code and next step stay in `details` and in the message. The same rules
 // as the TUI's (clients/tui/src/connection/sdk/errors.ts).
 
 import { H7Error } from "@h7/client"
 
-import type { ErrorCode } from "../../protocol"
-import { ServerError } from "../client"
+import { type ErrorCode, ServerError } from "../errors"
 
 function codeFor(code: string): ErrorCode {
   if (code === "h7/busy" || code === "h7/wire_busy") return "busy"
@@ -18,6 +17,8 @@ function codeFor(code: string): ErrorCode {
   if (code === "h7/bad_request" || code === "h7/conflict") return "bad_request"
   if (code === "h7/sdk_timeout") return "deadline_exceeded"
   if (code === "h7/sdk_refused" || code === "h7/wire_not_admitted") return "unauthorized"
+  // An approval or a question that was answered already.
+  if (code === "h7/thread_no_request") return "not_found"
   if (code.endsWith("_too_large")) return "too_large"
   if (code.endsWith("_not_found") || code.endsWith("_unknown") || code.endsWith("_missing")) return "not_found"
   if (code.endsWith("_not_granted") || code.startsWith("h7/warden_")) return "forbidden"

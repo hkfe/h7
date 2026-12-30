@@ -16,9 +16,9 @@ something) and has a local agent fix it, with nothing to watch.
    `.worktrees/` keeps it out of `git status`). It fixes the issue, pushes,
    and watches CI. The H7 Dispatch App opens the pull request. It never
    merges.
-5. One toast says "Dispatched #<n>". Each of the agent's turns fills the
+5. One note says "Dispatched #<n>". Each of the agent's turns fills the
    pull request's Debug section with its run; once the pull request is
-   there, one more toast gives its link. An agent thread closed without
+   there, one more note gives its link. An agent thread closed without
    one is a failed dispatch.
 
 Run it in a thread inside a clone of the repository (or set `clone`).
@@ -34,7 +34,7 @@ Run it in a thread inside a clone of the repository (or set `clone`).
   files that text as it is (scrubbed), without the model.
 
 Where H7 refuses a step (running `git` or `gh`, setting the agent's
-permission mode, giving it its instructions), dispatch says why in a toast
+permission mode, giving it its instructions), dispatch says why in a note
 and stops. An issue already filed gets a comment that no fix is being
 worked on, and the worktree goes again.
 

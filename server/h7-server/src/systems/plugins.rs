@@ -348,6 +348,7 @@ fn offers(listings: &Listings) -> BTreeMap<String, PluginOffer> {
             let offer = PluginOffer {
                 commands: l.commands.clone(),
                 options: l.options.clone(),
+                actions: l.actions.clone(),
             };
             (name.clone(), offer)
         })
@@ -361,7 +362,7 @@ async fn feed_catalog(mut listings: watch::Receiver<Listings>, catalog: Arc<Cata
     loop {
         let now = offers(&listings.borrow_and_update());
         if let Err(e) = catalog.offer_plugins(now).await {
-            tracing::warn!(code = %e.code, "the plugins' commands and settings were not listed: {}", e.message);
+            tracing::warn!(code = %e.code, "the plugins' commands, settings and keys were not listed: {}", e.message);
         }
         if listings.changed().await.is_err() {
             return;

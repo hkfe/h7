@@ -152,7 +152,7 @@ struct Ui {
     keys: RefCell<BTreeMap<String, Handler>>,
     /// The last panel sent for each id (the panel differ). An id with no
     /// entry has no panel.
-    panels: RefCell<BTreeMap<String, panel::PanelOut>>,
+    panels: RefCell<BTreeMap<String, panel::Panel>>,
     /// The last accent sent for each id.
     accents: RefCell<BTreeMap<String, AccentOut>>,
     /// Callers, pending replies and asks.
@@ -459,7 +459,7 @@ fn mount(lua: &Lua, spec: Value) -> mlua::Result<Table> {
         )));
     }
     let mut header = header(&spec)?;
-    header.client = intent::client_of(lua, spec.raw_get("To")?)?;
+    header.client = intent::client_of(lua, spec.raw_get("To")?, "UI:Mount")?;
     let render: Function = field(&spec, "MountSpec", "Render")?;
     let on_close: Option<Function> = field(&spec, "MountSpec", "OnClose")?;
     let ui = ensure(lua)?;
@@ -1092,11 +1092,21 @@ fn invoke(
 
 /// The person closed mount `id` in a window (`intents.closed`): its
 /// `OnClose` runs at the next delivery. The mount stays. False when the
-/// plugin has no such mount.
+/// plugin has no such mount. A panel's mount `panel.<id>` runs the
+/// panel's `OnClose`.
 pub fn closed(lua: &Lua, id: &str) -> mlua::Result<bool> {
     let Some(ui) = state(lua) else {
         return Ok(false);
     };
+    if let Some(panel_id) = id.strip_prefix(PANEL_PREFIX) {
+        let Some(on_close) = panel::closed(lua, &ui, panel_id)? else {
+            return Ok(false);
+        };
+        if let Some(f) = on_close {
+            intent::queue_close(lua, f)?;
+        }
+        return Ok(true);
+    }
     let on_close = {
         let mounts = ui.mounts.borrow();
         let Some(m) = mounts.get(id).filter(|m| !m.removed) else {
@@ -1115,7 +1125,8 @@ pub fn closed(lua: &Lua, id: &str) -> mlua::Result<bool> {
 
 /// The session of window `client` ended: every mount only it draws goes
 /// at the next flush, and its `OnClose` runs. Mounts of other windows
-/// and of every window stay. Returns how many went.
+/// and of every window stay. Its panels go now. Returns how many went,
+/// panels included.
 pub fn window_gone(lua: &Lua, client: &str) -> mlua::Result<usize> {
     let Some(ui) = state(lua) else {
         return Ok(0);
@@ -1138,10 +1149,11 @@ pub fn window_gone(lua: &Lua, client: &str) -> mlua::Result<usize> {
             }
         }
     }
-    for f in closers {
+    let (panel_closers, panels_gone) = panel::window_gone(lua, &ui, client)?;
+    for f in closers.into_iter().chain(panel_closers) {
         intent::queue_close(lua, f)?;
     }
-    Ok(gone)
+    Ok(gone + panels_gone)
 }
 
 #[cfg(test)]

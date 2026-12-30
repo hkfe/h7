@@ -1,6 +1,6 @@
 // Runs an unpacked or installed app once with --smoke, as on a machine with
 // no H7: a home of its own, no H7_SERVER and no installed H7, so the only
-// server to be found is the one beside the app (src-tauri/src/start.rs).
+// server to be found is the one beside the app (src-tauri/src/wire/launch.rs).
 // The server it started is stopped again.
 
 import { spawnSync } from "node:child_process"
@@ -8,9 +8,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
-import { Client, OpenError } from "../src/connection/client"
-import { socketTransport } from "../test/socket"
 import { DESKTOP } from "./installers"
+import { stopServer } from "./server"
 
 export type Env = Record<string, string | undefined>
 
@@ -27,7 +26,7 @@ export interface TryOptions {
 
 /** The end of the server's log, to go with a failure: its home is deleted. */
 function logEnd(home: string): string {
-  const log = join(home, "server.log")
+  const log = join(home, "logs", "server.log")
   return existsSync(log) ? `\nserver.log ends:\n${readFileSync(log, "utf8").trimEnd().split("\n").slice(-20).join("\n")}` : ""
 }
 
@@ -39,7 +38,7 @@ export function trialHome(folder: string): { home: string; env: Env } {
   if (!claude || !existsSync(claude)) throw new Error("set FAKE_CLAUDE to a built fake-claude (cargo build -p fake-claude)")
   for (const dir of ["home", "claude", "codex"]) mkdirSync(join(folder, dir), { recursive: true })
   const home = join(folder, "home")
-  writeFileSync(join(home, "config.toml"), `claude = ${JSON.stringify(claude)}\n`)
+  writeFileSync(join(home, "config.toml"), `[backends.claude]\nprogram = ${JSON.stringify(claude)}\n`)
   const env: Env = {
     ...process.env,
     H7_HOME: home,
@@ -95,60 +94,4 @@ export async function tryApp(app: string, options: TryOptions): Promise<string> 
     await options.meanwhile?.(home, env)
     return said
   })
-}
-
-/** True when a server of `home` answers. */
-export async function answers(home: string): Promise<boolean> {
-  try {
-    const client = await Client.connect(socketTransport(home))
-    client.close()
-    return true
-  } catch (error) {
-    if (error instanceof OpenError && error.kind === "nothing_listens") return false
-    throw error
-  }
-}
-
-/** The process of the server of `home`, as it wrote it down (server/h7-server/src/crash.rs, RUN_STATE). */
-function serverPid(home: string): number | undefined {
-  const state = join(home, "run.state")
-  const pid = existsSync(state) ? /^running (\d+) /.exec(readFileSync(state, "utf8"))?.[1] : undefined
-  return pid === undefined ? undefined : Number(pid)
-}
-
-function lives(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ESRCH"
-  }
-}
-
-/** Asks the server of `home` to stop, and waits until its process has ended:
- * it stops listening first, and still writes to its home after that. One that
- * does not stop within `patience` ms is ended, and that is an error. */
-export async function stopServer(home: string, patience = 20_000): Promise<void> {
-  const deadline = Date.now() + patience
-  let pid: number | undefined
-  let why = ""
-  for (;;) {
-    pid = serverPid(home) ?? pid
-    let listens = true
-    try {
-      const client = await Client.connect(socketTransport(home, patience))
-      // The connection may end before the answer comes, or no answer at all.
-      await Promise.race([client.request({ type: "server.stop" }).catch(() => undefined), Bun.sleep(Math.max(0, deadline - Date.now()))])
-      client.close()
-    } catch (error) {
-      listens = !(error instanceof OpenError && error.kind === "nothing_listens")
-      if (listens) why = `: ${(error as Error).message}`
-    }
-    if (!listens && (pid === undefined || !lives(pid))) return
-    if (Date.now() > deadline) break
-    await Bun.sleep(100)
-  }
-  // Not left behind: it is the trial's own.
-  if (pid !== undefined && lives(pid)) process.kill(pid, "SIGKILL")
-  throw new Error(`h7-server of ${home} did not stop${why}`)
 }

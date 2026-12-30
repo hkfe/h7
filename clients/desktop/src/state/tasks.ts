@@ -2,7 +2,7 @@
 // under the todo it took, the others under "other agents". It is the agents
 // plugin's plan (plugins/agents/src/plan.luau), which the terminal shows.
 
-import type { Agent, Todo } from "../protocol"
+import type { Agent, Todo } from "../model"
 import type { Mark } from "./threads"
 
 export type TaskRow =

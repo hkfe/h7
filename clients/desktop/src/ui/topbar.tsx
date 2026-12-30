@@ -5,7 +5,7 @@
 
 import { Show } from "solid-js"
 
-import type { Agent } from "../protocol"
+import type { Agent } from "../model"
 import type { App } from "../state/app"
 import { renames } from "../state/rename"
 import { isOver } from "../state/tasks"

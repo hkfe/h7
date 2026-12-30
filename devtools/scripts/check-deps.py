@@ -13,8 +13,6 @@ devtools/lints/tests/it/imports.rs, not here.
 
 Zones, by path prefix (ZONES):
 
-    clients/desktop/protocol/rust/     wire      the 0.5 wire types (crate h7-protocol)
-    clients/desktop/protocol/<other>/  protocol  client libraries built on them
     server/            server
     clients/<name>/    client:<name>
     devtools/          devtools   test stand-ins, generators, QA tools
@@ -24,11 +22,9 @@ build dependencies, the same tables under [target.'cfg(..)'], renamed
 dependencies (`foo = { package = "h7-x", path = .. }`) and `foo.workspace =
 true` (through the root [workspace.dependencies]).
 
-    R1  a wire crate depends on no internal crate
-    R2  a protocol crate depends only on wire and protocol crates
-    R3  a server crate depends only on wire and server crates, and in
+    R3  a server crate depends only on server crates, and in
         [dev-dependencies] on the test helpers (L0_DEV, in devtools/)
-    R4  a client crate depends only on wire and protocol crates
+    R4  a client crate depends on no internal crate
     R5  a devtools crate depends on anything except client crates
     R6  nothing but a devtools crate depends on h7-server
     R7  every dependency on an h7-* name is a path dependency into a member
@@ -79,9 +75,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ZONES: tuple[tuple[str, str], ...] = (
-    # The 0.5 protocol crates the desktop app builds on (before clients/).
-    ("clients/desktop/protocol/rust/", "wire"),
-    ("clients/desktop/protocol/", "protocol"),
     ("server/", "server"),
     ("devtools/", "devtools"),
 )
@@ -107,7 +100,7 @@ WIRED_ONLY_IN: dict[str, tuple[tuple[str, ...], str]] = {
     ),
 }
 #: Crates with a workspace of their own, which the root Cargo.toml excludes,
-#: -> why. Each is allowed only while the root's exclude lists it. R1-R7 hold
+#: -> why. Each is allowed only while the root's exclude lists it. R3-R7 hold
 #: for them too.
 STANDALONE: dict[str, str] = {
     "clients/desktop/src-tauri": "Tauri links system libraries that building H7 must not need",
@@ -134,28 +127,22 @@ CRATE_ROOTS = ("server/", "clients/", "devtools/")
 DEP_KINDS = ("dependencies", "dev-dependencies", "build-dependencies")
 TS_EXTENSIONS = (".ts", ".tsx", ".js", ".mjs")
 
-#: What each zone may depend on (R1-R5). None: anything but client zones.
+#: What each zone may depend on (R3-R5). None: anything but client zones.
 MAY_USE = {
-    "wire": (),
-    "protocol": ("wire", "protocol"),
-    "server": ("wire", "server"),
-    "client": ("wire", "protocol"),
+    "server": ("server",),
+    "client": (),
     "devtools": None,
 }
-RULE = {"wire": "R1", "protocol": "R2", "server": "R3", "client": "R4", "devtools": "R5"}
+RULE = {"server": "R3", "client": "R4", "devtools": "R5"}
 SAYS = {
-    "wire": "clients/desktop/protocol/rust is the wire format and depends on no internal crate",
-    "protocol": "protocol crates may depend only on clients/desktop/protocol/rust and clients/desktop/protocol/",
-    "server": "server crates may depend only on clients/desktop/protocol/rust and server/",
-    "client": "clients may depend only on clients/desktop/protocol/rust and clients/desktop/protocol/",
+    "server": "server crates may depend only on server/",
+    "client": "clients may depend on no internal crate: they speak to h7-server over the wire",
     "devtools": "devtools may depend on anything except clients",
 }
 FIX = {
-    "wire": "Move the code the wire types need into clients/desktop/protocol/rust",
-    "protocol": "Move the shared code to clients/desktop/protocol/",
-    "server": "Move the shared code to clients/desktop/protocol/",
-    "client": "Move the shared code to clients/desktop/protocol/",
-    "devtools": "Test the client through its own tests, or move the shared code to clients/desktop/protocol/",
+    "server": "Move the shared code to server/",
+    "client": "Keep the client's own copy of what it needs",
+    "devtools": "Test the client through its own tests",
 }
 
 
