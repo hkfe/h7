@@ -198,3 +198,17 @@ fn about_of_this_build_reads_the_platform() {
     assert_eq!(a.os, std::env::consts::OS);
     assert_eq!(a.arch, std::env::consts::ARCH);
 }
+
+/// A client command must not take a server built-in's name, or the window
+/// would run it in the server's place. `quit` is the one overlap: it stays
+/// a server command for one release beside the client one.
+#[test]
+fn no_builtin_name_is_a_client_command() {
+    let names = COMMANDS.iter().map(|c| c.name).chain(["plugins"]);
+    for name in names.filter(|n| *n != "quit") {
+        assert!(
+            h7_services_api::registry::client_command(name).is_none(),
+            "/{name} is a server built-in and a client command"
+        );
+    }
+}

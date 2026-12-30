@@ -28,7 +28,7 @@ const RESERVED_KEYS: &[&str] = &[
 /// run it in the server's place. `quit` is left out: it stays a server
 /// command for one release beside the client one, and goes at 0.7.
 pub const SERVER_COMMANDS: &[&str] = &[
-    "backend", "effort", "help", "log", "mode", "model", "plugin", "version",
+    "backend", "effort", "help", "log", "mode", "model", "plugin", "plugins", "version",
 ];
 /// The registry tiers a scope's `tiers` and a param's `token_tiers` may name.
 const TIERS: &[&str] = &["official", "verified", "community", "unverified"];
