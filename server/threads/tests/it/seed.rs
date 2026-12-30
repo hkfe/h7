@@ -602,10 +602,9 @@ fn plan_says_when_it_fits() {
 
 #[test]
 fn the_budget_follows_fill_and_reserve() {
-    let claude = budget::default_reserve("claude");
-    assert_eq!(claude, 24_000);
-    assert_eq!(budget::default_reserve("codex"), 16_000);
-    assert_eq!(budget::default_reserve("gemini"), 12_000);
+    // A Claude target's reserve, from its backend.toml.
+    let claude = 24_000;
+    assert_eq!(budget::DEFAULT_RESERVE, 12_000);
     assert_eq!(budget::budget(Some(1_000_000), 0.8, claude, None), 776_000);
     assert_eq!(budget::budget(Some(1_000_000), 0.7, 0, None), 700_000);
     assert_eq!(budget::budget(None, 0.8, 0, None), 160_000);

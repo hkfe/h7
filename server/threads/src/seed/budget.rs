@@ -15,15 +15,10 @@ const SCALE_AT: u64 = 200_000;
 /// The longest summary, in tokens, before `budget / 10` lowers it.
 const SUMMARY_MAX: u64 = 12_000;
 
-/// Tokens a backend's CLI takes for its own system prompt and tools,
-/// until `backend.toml` `[seed] reserve_tokens` says (task R8).
-pub fn default_reserve(backend: &str) -> u64 {
-    match backend {
-        "claude" => 24_000,
-        "codex" => 16_000,
-        _ => 12_000,
-    }
-}
+/// Tokens a backend's CLI takes for its own system prompt and tools, when
+/// its `backend.toml` `[seed] reserve_tokens` says nothing (task R8). Each
+/// backend sets its own number there; the seed never names a backend.
+pub const DEFAULT_RESERVE: u64 = 12_000;
 
 /// The seed's budget in tokens: `floor(window * fill) - reserve`, and no
 /// more than `max_bytes` allows. An unknown window counts as
@@ -142,7 +137,7 @@ pub fn thousands(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
