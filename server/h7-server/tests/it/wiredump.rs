@@ -9,6 +9,8 @@ use h7_services_api::pb::commands::{RunReply, RunRequest};
 use h7_services_api::pb::common::{
     Call, Event, Reply, call::Target, event::Name, reply::Result as ReplyResult,
 };
+use h7_services_api::pb::gateway::{AttachInfo, Delta, Failure, PropDelta, ServerEvent, TreeBatch};
+use h7_services_api::pb::tree::Value as TreeValue;
 use h7_services_api::registry;
 use prost::Message;
 
@@ -272,6 +274,85 @@ fn grant_tokens_in_gateway_answers_are_hidden() {
     let text = String::from_utf8(out).unwrap();
     assert_eq!(text.matches(&hex::encode(TOKEN)).count(), 2, "{text}");
     assert!(!text.contains("hidden: grant"), "{text}");
+}
+
+fn server_event(event: &ServerEvent) -> Vec<u8> {
+    ok_reply(event.encode_to_vec())
+}
+
+#[test]
+fn a_gateway_item_is_typed_without_its_open() {
+    // The dump started after the client opened its tree stream.
+    let batch = ServerEvent {
+        tree: Some(TreeBatch {
+            live: true,
+            deltas: vec![Delta {
+                set: Some(PropDelta {
+                    node: "h7://o/n/thread/3".into(),
+                    node_type: "Thread".into(),
+                    prop: 2,
+                    value: Some(TreeValue {
+                        text: Some("running".into()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                removed: None,
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let missed = plain(Kind::StreamOpen, CLIENT, GATEWAY, method_call("tree"));
+    let chunk =
+        plain(Kind::StreamChunk, GATEWAY, CLIENT, server_event(&batch)).caused_by(missed.id);
+    let line = Dumper::new(DumpOptions::default()).line(&chunk);
+    let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let delta = &v["payload"]["body"]["tree"]["deltas"][0]["set"];
+    assert_eq!(delta["node"], "h7://o/n/thread/3", "{line}");
+    assert_eq!(delta["value"]["text"], "running", "{line}");
+    // With its open seen, the same: the item is a ServerEvent, not TreeReply.
+    let mut dumper = Dumper::new(DumpOptions::default());
+    dumper.line(&missed);
+    let line = dumper.line(&chunk);
+    assert!(line.contains("\"running\""), "{line}");
+}
+
+#[test]
+fn an_attach_streams_failure_prints_and_its_info_does_not() {
+    let attach = plain(Kind::StreamOpen, CLIENT, GATEWAY, method_call("attach"));
+    let info = ServerEvent {
+        attach: Some(AttachInfo {
+            grant: TOKEN.to_vec(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let failure = ServerEvent {
+        failure: Some(Failure {
+            code: "h7/gateway_not_granted".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let info = plain(Kind::StreamChunk, GATEWAY, CLIENT, server_event(&info)).caused_by(attach.id);
+    let failure =
+        plain(Kind::StreamChunk, GATEWAY, CLIENT, server_event(&failure)).caused_by(attach.id);
+    for seen_open in [true, false] {
+        let mut dumper = Dumper::new(DumpOptions::default());
+        if seen_open {
+            dumper.line(&attach);
+        }
+        let first = dumper.line(&info);
+        assert!(!first.contains(&hex::encode(TOKEN)), "{first}");
+        assert!(first.contains("hidden: grant"), "{first}");
+        let then = dumper.line(&failure);
+        assert!(then.contains("h7/gateway_not_granted"), "{then}");
+    }
+    // A gateway reply whose call the dump missed may be the grant renewal.
+    let renewed = plain(Kind::Reply, GATEWAY, CLIENT, ok_reply(TOKEN.to_vec()));
+    let line = Dumper::new(DumpOptions::default()).line(&renewed);
+    assert!(!line.contains(&hex::encode(TOKEN)), "{line}");
 }
 
 #[test]
