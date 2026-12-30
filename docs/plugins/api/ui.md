@@ -80,7 +80,7 @@ Since 2.0.
 function SetPanel(self, id: string, panel: PanelSpec)
 ```
 
-Shows panel `id` (one address segment, at most 122 characters) with this title and these elements, replacing the last one set for `id`. Set the whole panel again on every change: only a panel that differs from the last one goes out. Clients show it as a screen mount "panel.<id>", so UI:Open("panel.<id>") opens it. A plugin has at most 32 panels. The panel's To, OnClose and Show work as a mount's: To picks the window that draws it (by default the caller of the handler that sets it), OnClose runs when the person closes it or that window's session ends, and Show (default "listed") says when it shows.
+Shows panel `id` (one address segment, at most 122 characters) with this title and these elements, replacing the last one set for `id`. Set the whole panel again on every change: only a panel that differs from the last one goes out. Clients show it as a listed screen mount "panel.<id>". A plugin has at most 32 panels.
 
 Since 2.0.
 

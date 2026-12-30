@@ -18,7 +18,13 @@
 //! picks the window that draws it (by default the caller of the handler
 //! that sets it), `OnClose` runs when the person closes it or that
 //! window's session ends, and `Show` overrides `listed`. So every intent
-//! that works on a mount works on a panel.
+//! that works on a mount works on a panel. A set with no `To` keeps the
+//! window the panel has; the default is for a panel that has none.
+//!
+//! A panel that went with its window's session is new when set again.
+//! So a task of that window's handler that sets it afterwards sends it
+//! for the gone window, as `UI:Mount` from such a task would. The host
+//! has no such window to draw it, and `UI:RemovePanel` takes it down.
 //!
 //! Fields are read raw (no metamethods): no Lua runs while a panel is
 //! checked, so no borrow of the UI state can be held across Lua.
@@ -290,7 +296,17 @@ pub(super) fn set(lua: &Lua, id: Value, panel: Value) -> mlua::Result<()> {
     };
     let ui = ensure(lua)?;
     let mut panel = Build::new(&ui).panel(&spec)?;
-    panel.client = intent::client_of(lua, spec.raw_get("To")?, "UI:SetPanel")?;
+    // A panel is set again on every change, from whatever code runs. With
+    // no To it keeps its window; the caller default is for a new panel.
+    let to: Value = spec.raw_get("To")?;
+    let kept = match &to {
+        Value::Nil => ui.panels.borrow().get(&id).map(|p| p.out.client.clone()),
+        _ => None,
+    };
+    panel.client = match kept {
+        Some(client) => client,
+        None => intent::client_of(lua, to, "UI:SetPanel")?,
+    };
     let on_close = match spec.raw_get::<Value>("OnClose")? {
         Value::Nil => None,
         Value::Function(f) => Some(lua.create_registry_value(f)?),

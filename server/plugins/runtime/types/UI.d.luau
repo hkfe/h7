@@ -315,8 +315,8 @@ export type PanelSpec = {
 	--- Shown top to bottom.
 	Elements: { PanelElement },
 	--- The window that draws it: a Caller, or "all" for every window.
-	--- Default: the caller of the handler that sets it, or every window
-	--- outside a handler.
+	--- Default: the window it already has; for a new panel, the caller
+	--- of the handler that sets it, or every window outside a handler.
 	--- @since 2.0
 	To: (Caller | "all")?,
 	--- Runs when the person closes it, or when the session of the only

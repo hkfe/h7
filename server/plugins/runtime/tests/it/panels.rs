@@ -619,8 +619,8 @@ fn a_panel_moved_to_another_window_is_sent_again() {
         &mut vm,
         r#"
         Input = h7:GetService("Input")
-        Input:Command("open", function()
-            UI:SetPanel("p", { Title = "P", Elements = {} })
+        Input:Command("open", function(inv)
+            UI:SetPanel("p", { Title = "P", Elements = {}, To = inv.Caller })
         end)
     "#,
     );
@@ -631,6 +631,61 @@ fn a_panel_moved_to_another_window_is_sent_again() {
     let got = panels(&mut rx);
     assert_eq!(got.len(), 1);
     assert_eq!(sent(&got, "p").client, client("t2"));
+}
+
+#[test]
+fn a_set_with_no_to_keeps_the_window_a_panel_has() {
+    let (mut vm, mut rx) = vm();
+    load(
+        &mut vm,
+        r#"
+        Input = h7:GetService("Input")
+        Count = 0
+        local function draw()
+            UI:SetPanel("plugins", { Title = "Plugins", Elements = {
+                { Id = "n", Kind = "text", Text = tostring(Count) },
+            } })
+        end
+        draw()
+        Input:Command("manager", function()
+            Count += 1
+            draw()
+        end)
+        Input:Command("mine", function()
+            UI:SetPanel("mine", { Title = "M", Elements = {} })
+        end)
+        Input:Command("redraw", function()
+            UI:SetPanel("mine", { Title = "M2", Elements = {} })
+        end)
+    "#,
+    );
+    assert_eq!(sent(&panels(&mut rx), "plugins").client, "", "set at load");
+
+    // Redrawn from a handler with no To: it stays for every window.
+    command(&mut vm, "manager", call("t1"));
+    let got = panels(&mut rx);
+    assert_eq!(got.len(), 1, "the count changed");
+    assert_eq!(sent(&got, "plugins").client, "");
+
+    // A new panel takes the caller's window, and keeps it when another
+    // window's handler sets it again.
+    command(&mut vm, "mine", call("t1"));
+    assert_eq!(sent(&panels(&mut rx), "mine").client, client("t1"));
+    command(&mut vm, "redraw", call("t2"));
+    assert_eq!(sent(&panels(&mut rx), "mine").client, client("t1"));
+
+    // Outside a handler too.
+    load(
+        &mut vm,
+        r#"UI:SetPanel("mine", { Title = "M3", Elements = {} })"#,
+    );
+    assert_eq!(sent(&panels(&mut rx), "mine").client, client("t1"));
+
+    // Once removed, the default applies again.
+    load(&mut vm, r#"UI:RemovePanel("mine")"#);
+    panels(&mut rx);
+    command(&mut vm, "redraw", call("t2"));
+    assert_eq!(sent(&panels(&mut rx), "mine").client, client("t2"));
 }
 
 #[test]
@@ -712,9 +767,12 @@ fn on_close_runs_when_the_person_closes_a_panel_and_when_its_window_goes() {
     assert!(deliver_all(&mut vm).is_empty());
     assert_eq!(eval::<i64>(&mut vm, "return Closed"), 2);
 
-    // It went: set again, it is sent again.
+    // It went: set again, it is new, so a caller of the gone window gets
+    // it again. Accepted, as for UI:Mount: the host has no such window.
     command(&mut vm, "open", call("t1"));
-    assert_eq!(panels(&mut rx).len(), 1);
+    let got = panels(&mut rx);
+    assert_eq!(got.len(), 1);
+    assert_eq!(sent(&got, "p").client, client("t1"));
 }
 
 #[test]
