@@ -167,6 +167,8 @@ export class MockServer {
   cutSends = 0
   /** The mode new threads start in. */
   newMode = "default"
+  /** The model they are on; none is known until the agent runs. */
+  newModel: string | undefined = "opus"
   /** The reply to a message comes after its turn's first events, as it may from the server. */
   replyLast = false
   /** How the user answers the core's dialogs: yes, unless a test says otherwise. */
@@ -619,7 +621,7 @@ export class MockServer {
       ...fakePorts([], gw),
       open: async ({ thread, chatId, cwd }) => {
         const id = thread ?? chatId
-        if (id === undefined) return { thread: this.thread({ cwd, mode: this.newMode }) }
+        if (id === undefined) return { thread: this.thread({ cwd, mode: this.newMode, model: this.newModel }) }
         if (!this.threads.has(id)) throw new ServerError("not_found", `no thread ${id}`)
         return { thread: id }
       },
