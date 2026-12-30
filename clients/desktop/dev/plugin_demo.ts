@@ -1,4 +1,4 @@
-// A plugin's UI with each of the 21 components (H7 0.6, spec 9.6), as the
+// A plugin's UI with each of the 21 components, as the
 // server writes it: for `?plugins` (./main.tsx) and the tests.
 
 import { create, type MessageInitShape, toBinary } from "@bufbuild/protobuf"

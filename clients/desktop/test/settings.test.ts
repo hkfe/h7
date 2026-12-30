@@ -1,5 +1,5 @@
-// The settings page on H7 0.6 (ui/settings.tsx, state/settings.ts): the
-// window over the 0.6 adapter over the SDK's FakeGateway. What the core asks
+// The settings page (ui/settings.tsx, state/settings.ts): the
+// window over the adapter over the SDK's FakeGateway. What the core asks
 // first and what it refuses is tested in src-tauri/src/wire/settings.rs.
 
 import { afterEach, expect, test } from "bun:test"

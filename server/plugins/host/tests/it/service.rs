@@ -189,6 +189,38 @@ fn first_at(h: &support::Host, who: &Address, kind: &str) -> Option<usize> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_lazy_plugins_keys_are_listed_before_it_starts() {
+    // lazy-keys loads on its own key: the catalog lists that key from the
+    // manifest while the plugin waits, so a client can bind it.
+    let h = start_host(&["lazy-keys"], RestartPolicy::plugin()).await;
+    let actions = until("the listing", || {
+        h.host
+            .listings()
+            .borrow()
+            .get("lazy-keys")
+            .map(|l| l.actions.clone())
+    })
+    .await;
+    let got: Vec<(&str, &str, Vec<String>)> = actions
+        .iter()
+        .map(|a| (a.id.as_str(), a.label.as_str(), a.keys.clone()))
+        .collect();
+    assert_eq!(
+        got,
+        [(
+            "lazy-keys.jump",
+            "Jump to the mark",
+            vec!["ctrl+g".to_owned()]
+        )]
+    );
+    assert_eq!(
+        statuses(&h, "lazy-keys").map(|s| s.0).as_deref(),
+        Some("waiting"),
+        "listing the key did not start it"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_lazy_plugin_with_an_event_trigger_waits_for_its_event() {
     // Review I2: with nothing to fire plugins.started, listen-lazy stays
     // lazy. Every fallback (an unknown event, a failed subscription)

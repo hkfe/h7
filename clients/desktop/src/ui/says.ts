@@ -1,9 +1,9 @@
 // What the top bar and the foot say, in words: apart from the drawing so
 // that tests can read it.
 
-import type { Agent } from "../protocol"
+import type { Agent } from "../model"
 import type { LinkStatus } from "../state/app"
-import type { Mode, ModeChange } from "../state/asks"
+import type { ModeChange } from "../state/asks"
 import type { Card } from "../state/cards"
 import { isOver, wasStopped } from "../state/tasks"
 import type { Mark } from "../state/threads"
@@ -54,24 +54,14 @@ export function titleOf(card: Card): string {
 }
 
 /**
- * What a screen reader says when Claude stops to wait, or when the server
- * asks whether to trust `folder`, which comes first; empty while neither
- * does. Not the whole card: a command may be long.
+ * What a screen reader says when Claude stops to wait; empty while it does
+ * not. Not the whole card: a command may be long.
  */
-export function waitSays(cards: readonly Card[], folder?: string): string {
-  if (folder !== undefined) return `H7 asks whether to trust the folder ${revealed(folder)}.`
+export function waitSays(cards: readonly Card[]): string {
   const card = cards[0]
   if (!card) return ""
   const more = cards.length > 1 ? `, 1 of ${cards.length}` : ""
   return `Claude waits for you: ${revealed(titleOf(card))}${more}. Answer it in the main chat.`
-}
-
-/** What each mode means, in the menu. */
-export const MODE_MEANS: Record<Mode, string> = {
-  default: "Asks before it changes a file or runs a command",
-  plan: "Reads and plans, and changes nothing until you agree",
-  acceptEdits: "Changes files in the folder, and runs some commands there, without asking",
-  auto: "Most of what it does, commands included, runs without asking",
 }
 
 /** Beside the mode: that the system's dialog waits, or why the last change did not come about; else empty. */

@@ -8,7 +8,7 @@
 [service]
 name = "Thread"
 key = "thread"
-version = "1.4.0"
+version = "1.5.0"
 doc = "One thread: messages, turns, tools, approvals, subagents."
 
 [enums.TurnStatus]
@@ -349,6 +349,12 @@ visibility = "replicated"
 log = true
 fields = { backend = { n = 1, type = "string" }, from = { n = 2, type = "string" }, model = { n = 3, type = "string?" }, mode = { n = 4, type = "string?" } }
 
+[events.handoff]
+doc = "How the conversation reaches the backend a thread moved to (backend_swapped). carries says what goes with the next message: whole (the conversation so far), missed (what the backend's earlier chat lacks) or nothing (a slash command). The swap is settled when the turn of a message that carried it completes; a message with no such entry before it, in an older log, carried it. refused is about the message before this entry: the backend did not take it."
+visibility = "server-only"
+log = true
+fields = { carries = { n = 1, type = "string" } }
+
 [events.goal]
 doc = "A goal condition's state."
 visibility = "replicated"
@@ -392,10 +398,10 @@ log = true
 fields = { path = { n = 1, type = "string" }, before = { n = 2, type = "bytes?" }, after = { n = 3, type = "bytes?" } }
 
 [events.created]
-doc = "The thread was created (its first entry). kind is thread, agent or workflow (empty means thread). `chain` holds the grant limits of each level from the root to this thread (Plan 4 frozen JSON); tokens are re-minted from it, never stored. background and mirrored: empty means false. A fork names the thread it came from (forked_from, from_seq) and the backend session it forks on its first message (fork_session)."
+doc = "The thread was created (its first entry). kind is thread, agent or workflow (empty means thread). `chain` holds the grant limits of each level from the root to this thread (Plan 4 frozen JSON); tokens are re-minted from it, never stored. background and mirrored: empty means false. A fork names the thread it came from (forked_from, from_seq) and the backend session it forks on its first message (fork_session); fork_behind: that session may lack messages of the thread it came from."
 visibility = "replicated"
 log = true
-fields = { title = { n = 1, type = "string?" }, backend = { n = 2, type = "string" }, model = { n = 3, type = "string?" }, cwd = { n = 4, type = "string" }, workspace = { n = 5, type = "string?" }, parent = { n = 6, type = "address?" }, forked_from = { n = 7, type = "address?" }, from_seq = { n = 8, type = "u64?" }, kind = { n = 9, type = "string?" }, mode = { n = 10, type = "string?" }, background = { n = 11, type = "bool?" }, chain = { n = 12, type = "list<bytes>" }, mirrored = { n = 13, type = "bool?" }, fork_session = { n = 14, type = "string?" } }
+fields = { title = { n = 1, type = "string?" }, backend = { n = 2, type = "string" }, model = { n = 3, type = "string?" }, cwd = { n = 4, type = "string" }, workspace = { n = 5, type = "string?" }, parent = { n = 6, type = "address?" }, forked_from = { n = 7, type = "address?" }, from_seq = { n = 8, type = "u64?" }, kind = { n = 9, type = "string?" }, mode = { n = 10, type = "string?" }, background = { n = 11, type = "bool?" }, chain = { n = 12, type = "list<bytes>" }, mirrored = { n = 13, type = "bool?" }, fork_session = { n = 14, type = "string?" }, fork_behind = { n = 15, type = "bool?" } }
 
 [events.renamed]
 doc = "The thread was renamed."

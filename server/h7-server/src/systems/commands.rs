@@ -1,7 +1,8 @@
 //! The built-in commands (spec 12) as a system: the commands actor at
 //! `<node>/svc/commands` and its classifier. Its `stop` call flips the
 //! server's [`StopSwitch`] (`h7 stop`). A name that is not built in but
-//! that the catalog lists for a plugin runs as that plugin's command.
+//! that the catalog lists for a plugin runs as that plugin's command; an
+//! agent skill of the thread's provider goes to the agent.
 
 use std::sync::{Arc, Weak};
 
@@ -64,6 +65,25 @@ impl PluginCommands for CatalogCommands {
                 Err(e) => {
                     tracing::warn!(code = %e.code, "the catalog's commands could not be read: {}", e.message);
                     None
+                }
+            }
+        })
+    }
+
+    fn is_skill<'a>(
+        &'a self,
+        thread: Option<&'a str>,
+        name: &'a str,
+    ) -> h7_services_api::rt::BoxFuture<'a, bool> {
+        Box::pin(async move {
+            let Some(catalog) = self.0.upgrade().and_then(|s| s.catalog()) else {
+                return false;
+            };
+            match catalog.is_skill(thread, name).await {
+                Ok(skill) => skill,
+                Err(e) => {
+                    tracing::warn!(code = %e.code, "the catalog's skills could not be read: {}", e.message);
+                    false
                 }
             }
         })

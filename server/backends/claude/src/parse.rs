@@ -539,7 +539,7 @@ impl Parser {
         if is_error {
             events.push(Event::error(
                 codes::TURN_FAILED,
-                format!("the turn failed: {}", error_reason(value)),
+                format!("{TURN_FAILED}{}", error_reason(value)),
             ));
         }
         let context_window = value["modelUsage"]
@@ -611,6 +611,9 @@ impl Parser {
         )]
     }
 }
+
+/// How the notice of a failed turn starts; the CLI's reason follows.
+pub(crate) const TURN_FAILED: &str = "the turn failed: ";
 
 /// Why a failed turn ended: the CLI's `errors`, else its `result` text,
 /// else the subtype (`error_max_turns`, ...).

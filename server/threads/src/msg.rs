@@ -87,6 +87,8 @@ pub struct ForkOf {
     pub thread: Address,
     pub seq: u64,
     pub session: String,
+    /// The session may lack messages of the thread.
+    pub behind: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

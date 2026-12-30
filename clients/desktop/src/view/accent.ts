@@ -1,4 +1,4 @@
-// A palette a plugin offers (H7 0.6, spec 9.6) as this window's colours. It
+// A palette a plugin offers (spec 9.6) as this window's colours. It
 // has up to eight, by what they mean; every other colour of the window
 // (./palette.ts) follows from them. All text stays readable on every ground,
 // whatever the plugin chose: a palette must not hide what a card asks.

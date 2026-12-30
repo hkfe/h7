@@ -1,4 +1,4 @@
-// What stands around a chat on H7 0.6: what the thread used, its context
+// What stands around a chat: what the thread used, its context
 // chips, the plan's limits as its agent reports them, and what waits on the
 // server's. The server sums and counts; this only reads its nodes, as the
 // TUI does (clients/tui/src/connection/sdk/model.ts).

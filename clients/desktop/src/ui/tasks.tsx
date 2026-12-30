@@ -4,7 +4,7 @@
 
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, Show, Switch } from "solid-js"
 
-import type { Agent } from "../protocol"
+import type { Agent } from "../model"
 import type { App } from "../state/app"
 import { type TaskRow, taskList, wasStopped } from "../state/tasks"
 import { oneLine } from "../view/unseen"
