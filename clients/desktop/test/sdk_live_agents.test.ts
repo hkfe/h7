@@ -15,8 +15,7 @@ import { App } from "../src/state/app"
 import { swarmOf } from "../src/state/swarm"
 import { timelineOf } from "../src/state/timeline"
 import { waitFor } from "./helpers"
-import { noNative } from "./mock"
-import { decoders, fakeClient, fakePorts, NODE, say } from "./sdk_fakes"
+import { decoders, fakeClient, fakePorts, NODE, noNative, say } from "./sdk_fakes"
 
 const closers: (() => unknown)[] = []
 afterEach(async () => {

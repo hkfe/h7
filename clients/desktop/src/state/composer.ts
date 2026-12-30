@@ -439,10 +439,11 @@ export class Composer {
     // The thread that stays is still in its own folder.
     if (!begun && info && now === info) app.folders.choose(info.cwd)
     if (!begun || !now) return false
-    if (info && (info.model !== now.model || info.effort !== now.effort)) {
-      const args = [info.model || "default", info.effort].filter(Boolean).join(" ")
+    const chosen = info && app.link.catalog?.selection(info.session_id)
+    if (chosen && app.link.select && (info.model !== now.model || info.effort !== now.effort)) {
+      const { provider, model, options } = chosen
       try {
-        await app.link.request({ type: "command.run", session_id: now.session_id, cwd: now.cwd, name: "model", args })
+        await app.link.select(now.session_id, { provider, model, options: options.effort ? { effort: options.effort } : {} })
       } catch (error) {
         app.tells.tell(`Could not keep the model: ${(error as Error).message}`, "warn")
       }

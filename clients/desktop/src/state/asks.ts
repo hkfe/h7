@@ -587,7 +587,8 @@ const LOST_SIGHT: Refusal = { kind: "refused", text: "This did not count, as the
 
 /** What a refusal of the core or the server means. Its words: `src-tauri/src/bridge.rs` and `src-tauri/src/gate/asks.rs`. */
 export function refusal(error: Error): Refusal {
-  if (!(error instanceof ServerError)) return { kind: "link", text: "The connection dropped, so this may not have counted: if it still waits, answer again." }
+  // The link's own words for a request that a drop took the answer of (./connection/sdk/server.ts).
+  if (!(error instanceof ServerError) || error.message.startsWith("the server did not answer")) return { kind: "link", text: "The connection dropped, so this may not have counted: if it still waits, answer again." }
   const { code } = error
   // On H7 0.6 the core's words come after its name (src-tauri/src/wire/relay.rs).
   const message = error.message.startsWith(CORE_SAYS) ? error.message.slice(CORE_SAYS.length) : error.message

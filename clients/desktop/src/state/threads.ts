@@ -495,7 +495,7 @@ export class Threads {
       const held = sessions.find((info) => has(info, chat))
       if (!held) return chat
       const { title, pinned } = held.session_id === chat.id ? { title: held.title || chat.title, pinned: held.pinned } : chat
-      return held.backend?.id === chat.backend?.id && title === chat.title && pinned === chat.pinned ? chat : { ...chat, title, pinned, backend: held.backend }
+      return held.backend?.id === chat.backend?.id && held.backend?.name === chat.backend?.name && title === chat.title && pinned === chat.pinned ? chat : { ...chat, title, pinned, backend: held.backend }
     })
     // The same list while nothing changed: what is drawn from it stays.
     if (chats?.some((chat, i) => chat !== this.chats![i])) this.chats = byPin(chats)

@@ -6,7 +6,6 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 
 import { long } from "../dev/scenes"
-import { sdkLink } from "../dev/sdk"
 import type { EventMessage } from "../src/connection/client"
 import type { Agent, Event } from "../src/protocol"
 import { App } from "../src/state/app"
@@ -17,7 +16,8 @@ import { Markdown } from "../src/view/markdown"
 import { Transcript } from "../src/view/transcript"
 import { drawn } from "./drawn"
 import { waitFor } from "./helpers"
-import { MockServer, noNative } from "./mock"
+import { MockServer } from "./mock_h7"
+import { noNative } from "./sdk_fakes"
 
 const { Brief, agentCounts } = await import("../src/ui/agent")
 
@@ -173,15 +173,14 @@ test("what waits for a frame runs once, and without a frame a little later", () 
 
 const agent = (n: number, more: Partial<Agent> = {}): Agent => ({ id: `task${n}`, n, name: `part ${n}`, kind: "general-purpose", state: "running", started_at: 0, tools: 0, tokens: 0, todos: [], ...more })
 
-/** A window on H7 0.6 with the threads of `mock` (dev/sdk.ts), opened by their ids there. */
+/** A window with the threads of `mock`. */
 async function windowOn(mock: MockServer) {
-  const { link, ids } = await sdkLink(mock)
-  const app = new App(link, noNative)
+  const app = new App(await mock.connect(), noNative)
   await app.enter()
-  await waitFor(() => app.sessions.length === ids.size, "the threads")
+  await waitFor(() => app.sessions.length === mock.ids().length, "the threads")
   const open = async (id: string) => {
     const { cwd } = mock.record(id)
-    await app.session.open({ session_id: ids.get(id)!, cwd, title: id } as Target)
+    await app.session.open({ session_id: id, cwd, title: id } as Target)
   }
   const play = (event: Event) => app.session.event({ type: "event", session_id: app.session.info!.session_id, seq: 0, event } as EventMessage)
   return { app, open, play }
@@ -189,7 +188,7 @@ async function windowOn(mock: MockServer) {
 
 test("200 subagents that all change in one frame are drawn once, in their order, as they are now", async () => {
   const mock = new MockServer()
-  const id = mock.thread({ chat_id: "c" }, [{ kind: "user", text: "go" }, ...Array.from({ length: 200 }, (_, i): Event => ({ kind: "agent", agent: agent(i + 1) }))])
+  const id = mock.thread({}, [{ kind: "user", text: "go" }, ...Array.from({ length: 200 }, (_, i): Event => ({ kind: "agent", agent: agent(i + 1) }))])
   const { app, open, play } = await windowOn(mock)
   await open(id)
   const { pace, frame } = byHand()
@@ -214,7 +213,7 @@ test("200 subagents that all change in one frame are drawn once, in their order,
 
 test("after 200 switches the threads left are not kept", async () => {
   const mock = new MockServer()
-  const ids = Array.from({ length: 4 }, (_, i) => mock.thread({ session_id: `t${i}`, chat_id: `c${i}` }, [{ kind: "user", text: "go" }, { kind: "agent", agent: agent(1) }, ...long(50)]))
+  const ids = Array.from({ length: 4 }, (_, i) => mock.thread({ session_id: `t${i}` }, [{ kind: "user", text: "go" }, { kind: "agent", agent: agent(1) }, ...long(50)]))
   const { app, open, play } = await windowOn(mock)
   const pages: WeakRef<object>[] = []
   for (let i = 0; i < 200; i++) {
@@ -247,7 +246,7 @@ describe("the head of a subagent's page", () => {
   test("it says the task, the todos, and the result only once it ended", async () => {
     const mock = new MockServer()
     const todos = [{ content: "look", status: "completed" }, { content: "fix it", status: "in_progress", active_form: "Fixing <it>" }]
-    const id = mock.thread({ chat_id: "c" }, [
+    const id = mock.thread({}, [
       { kind: "user", text: "go" },
       { kind: "tool_call", id: "task1", name: "Task", input: { prompt: "Find the cause." } },
       { kind: "agent", agent: agent(1, { todos, result: "early" }) },

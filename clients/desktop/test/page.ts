@@ -14,8 +14,9 @@ import type { Ports } from "../src/connection/sdk/types"
 import { App } from "../src/state/app"
 import { Start } from "../src/state/start"
 import { waitFor } from "./helpers"
-import { MockServer, noNative } from "./mock"
-import { decoders, type FakeThread, fakeClient, fakePorts, sdkGateway } from "./sdk_fakes"
+import type { MockServer } from "./mock"
+import { MockServer as MockH7 } from "./mock_h7"
+import { decoders, type FakeThread, fakeClient, fakePorts, noNative, sdkGateway } from "./sdk_fakes"
 
 type Handler = (event: Happened) => void
 type Listener = { type: string; handler: Handler; capture: boolean }
@@ -305,7 +306,11 @@ export function remove(parent: Element, node: Node, moves = false) {
 }
 
 /** The window on `mock`, on thread `id` if one is given, with the keys and the clock in the test's hands. */
-export function openWindow(mock: MockServer, clock: Clock, id?: string, { narrow = false } = {}) {
+export function openWindow(mock: MockServer | MockH7, clock: Clock, id?: string, { narrow = false } = {}) {
+  if (mock instanceof MockH7) {
+    // A thread is named as the mock's own calls name it.
+    return mount(mock.connect, clock, id === undefined ? undefined : mock.address(id), narrow).then((w) => ({ ...w, open: (thread: string) => w.open(mock.address(thread)) }))
+  }
   const connect = () => Client.connect(mock.open)
   return mount(async () => new Link(await connect(), { connect, sleep: () => Bun.sleep(1) }), clock, id, narrow)
 }
