@@ -109,7 +109,7 @@ impl Caller for FakePlugins {
                 reply: Some(r.clone()),
             }
             .encode_to_vec()),
-            Answer::Fails(code) => Err(ServiceError::new(*code, "usage is stopped", "wait")),
+            Answer::Fails(code) => Err(ServiceError::new(code, "usage is stopped", "wait")),
         };
         Box::pin(async move { out })
     }
