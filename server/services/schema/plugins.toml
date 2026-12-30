@@ -2,12 +2,20 @@
 [service]
 name = "Plugins"
 key = "plugins"
-version = "1.6.0"
+version = "1.7.0"
 doc = "The plugin host (spec 12): list, log, reload, install, update and remove plugins."
 
 [types.PluginInfo]
 doc = "One plugin as the host sees it."
 fields = { name = { n = 1, type = "string" }, version = { n = 2, type = "string" }, status = { n = 3, type = "string", doc = "running, waiting (lazy), stopped, parked or broken." }, runs = { n = 4, type = "string" }, origin = { n = 5, type = "string", doc = "registry or dev." }, restarts = { n = 6, type = "u32" }, code = { n = 7, type = "string" }, message = { n = 8, type = "string" }, next = { n = 9, type = "string", doc = "For a stopped or parked plugin: what happens next (spec 10.2)." }, retry_ms = { n = 10, type = "u64?", doc = "The hold left, from the kernel." } }
+
+[enums.PluginState]
+doc = "Where a plugin is: running, waiting to start (lazy), stopped, parked after crashes, or broken."
+values = { running = 1, waiting = 2, stopped = 3, parked = 4, broken = 5 }
+
+[enums.Trust]
+doc = "Where a plugin comes from, read from its registry entry and install source: official, community or dev."
+values = { official = 1, community = 2, dev = 3 }
 
 [enums.PanelElementKind]
 doc = "The fixed kinds of a panel element (spec 9.6). Adding one is a spec change, a schema change and a renderer in every client."
@@ -248,12 +256,15 @@ children = ["Panel", "Mount", "Accent", "tree.Prompt"]
 
 [nodes.Plugin.props]
 version = { n = 1, type = "string", visibility = "replicated" }
-status = { n = 2, type = "string", visibility = "replicated" }
+status = { n = 2, type = "string", visibility = "replicated", doc = "Deprecated: read state. Removed in 0.7." }
 runs = { n = 3, type = "string", visibility = "replicated" }
 restarts = { n = 4, type = "u32", visibility = "replicated" }
 code = { n = 5, type = "string", visibility = "replicated" }
 message = { n = 6, type = "string", visibility = "replicated" }
 cause = { n = 7, type = "string", visibility = "replicated" }
+state = { n = 8, type = "PluginState?", visibility = "replicated", doc = "Where the plugin is. Replaces status." }
+trust = { n = 9, type = "Trust?", visibility = "replicated", doc = "Where it comes from, from the registry entry and the install source. Unset shows nothing." }
+capability = { n = 10, type = "string?", visibility = "replicated", doc = "plugin:<name>.v<major> while the plugin runs; unset when it does not." }
 
 [nodes.Panel]
 doc = "One of a plugin's panels (spec 9.6), at plugin/<name>/panel/<id>: a title and elements of the fixed kinds, shown top to bottom. Set by the plugin deriver from panel_set and panel_removed in the plugin's own log; a plugin's start or stop removes them all."

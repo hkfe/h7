@@ -5,7 +5,7 @@
 [service]
 name = "Gateway"
 key = "gateway"
-version = "1.1.0"
+version = "1.2.0"
 doc = "Client sessions: attach, subscriptions, log streams, remotes, prompts, presence."
 
 [types.Mark]
@@ -18,7 +18,7 @@ fields = { remote = { n = 1, type = "string" }, count = { n = 2, type = "u32" },
 
 [types.AttachInfo]
 doc = "The first item of the attach stream."
-fields = { client = { n = 1, type = "address" }, grant = { n = 2, type = "bytes" }, grant_expires_ms = { n = 3, type = "time" }, rules = { n = 4, type = "u32" }, mailbox = { n = 5, type = "u32" }, server_version = { n = 6, type = "string" }, limits = { n = 7, type = "list<RemoteLimit>" } }
+fields = { client = { n = 1, type = "address" }, grant = { n = 2, type = "bytes" }, grant_expires_ms = { n = 3, type = "time" }, rules = { n = 4, type = "u32" }, mailbox = { n = 5, type = "u32" }, server_version = { n = 6, type = "string" }, limits = { n = 7, type = "list<RemoteLimit>" }, features = { n = 8, type = "list<string>", doc = "The service capability set of this node, fixed for the server's life." }, server_commit = { n = 9, type = "string?", doc = "The short commit the server was built from. Unset shows as unknown." }, server_channel = { n = 10, type = "string?", doc = "dev, nightly or stable. Unset shows as unknown." } }
 
 [types.PropDelta]
 doc = "A property's new value. No value clears it. `prop` is the property's field number in the node's schema message (fields.lock keeps it stable)."
