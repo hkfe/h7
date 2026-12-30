@@ -11,6 +11,8 @@ use crate::ir::{Enum, Ir, Message, Service, package};
 use crate::types::{Scalar, TypeRef};
 
 pub fn emit(ir: &Ir) -> Vec<OutFile> {
+    // Local services are not on the wire.
+    let ir = &ir.wire();
     let mut out = vec![OutFile {
         path: "proto/h7/svc/common.proto".to_string(),
         contents: common(),

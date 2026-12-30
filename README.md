@@ -1,7 +1,7 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset=".github/readme/h7-mark-light.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/h7-mark-light.svg">
   <img src="site/img/h7-mark.svg" width="120" alt="H7">
 </picture>
 
@@ -22,12 +22,12 @@ curl -fsSL https://h7.adam.lol/install.sh | sh
 
 <a href="#install"><b>Install</b></a> &nbsp;·&nbsp; <a href="#use"><b>Use</b></a> &nbsp;·&nbsp; <a href="https://h7.adam.lol/docs"><b>Docs</b></a> &nbsp;·&nbsp; <a href="docs/guide/plugins.md"><b>Plugins</b></a>
 
-<img src=".github/readme/hero.png" width="100%" alt="H7 after one turn: Claude searches for the expiry check, edits src/auth/token.ts with a red and green diff, runs the tests and reports 14 passing.">
+<img src="docs/assets/readme/hero.png" width="100%" alt="H7 after one turn: Claude searches for the expiry check, edits src/auth/token.ts with a red and green diff, runs the tests and reports 14 passing.">
 
 </div>
 
 <table><tr>
-<td width="60%"><img src=".github/readme/threads.png" width="100%" alt="The threads list: two folders, a chat that is working with a subagent under it, a chat waiting on you, and a Codex chat that is idle."></td>
+<td width="60%"><img src="docs/assets/readme/threads.png" width="100%" alt="The threads list: two folders, a chat that is working with a subagent under it, a chat waiting on you, and a Codex chat that is idle."></td>
 <td>
 
 ### Every thread in one list
@@ -45,11 +45,11 @@ Chats from every folder, the agents they started, and the one waiting on you. <k
 Before an agent edits a file or runs a command, H7 shows you exactly what and asks. Say yes once, stop it asking about a command for the session, the folder or everywhere, or say no and tell it what to do instead.
 
 </td>
-<td width="60%"><img src=".github/readme/approval.png" width="100%" alt="Waiting for you: an edit to src/auth/token.ts with its one-line diff, and the question Do you want to make this edit, Yes or No."></td>
+<td width="60%"><img src="docs/assets/readme/approval.png" width="100%" alt="Waiting for you: an edit to src/auth/token.ts with its one-line diff, and the question Do you want to make this edit, Yes or No."></td>
 </tr></table>
 
 <table><tr>
-<td width="60%"><img src=".github/readme/plan.png" width="100%" alt="The plan: one step done, one in progress with its subagent running under it, one to do."></td>
+<td width="60%"><img src="docs/assets/readme/plan.png" width="100%" alt="The plan: one step done, one in progress with its subagent running under it, one to do."></td>
 <td>
 
 ### A plan, and the agents on it
@@ -69,7 +69,7 @@ Plugins are Luau files the server runs. They add commands, keys, status segments
 [Write your first plugin →](docs/plugins/guide/first-plugin.md)
 
 </td>
-<td width="60%"><img src=".github/readme/plugin.png" width="100%" alt="A panel drawn by a plugin: status badges, a progress bar at 72 percent and a list of build steps."></td>
+<td width="60%"><img src="docs/assets/readme/plugin.png" width="100%" alt="A panel drawn by a plugin: status badges, a progress bar at 72 percent and a list of build steps."></td>
 </tr></table>
 
 Claude Code works as it is, with your settings, MCP servers and skills. Codex, Gemini CLI and OpenCode are [experimental backends](docs/reference/backends.md).
