@@ -287,7 +287,8 @@ fn a_forced_eager_scope_is_reported_only_when_declared() {
 fn no_local_key_is_a_schema_service_with_calls_or_events() {
     // `uses` skips local keys before the catalog, so a schema service with
     // one of these keys and calls or events would silently get no grant.
-    // The `ui` schema service (client actions only) has neither.
+    // No local key is a schema service today: the client actions live in
+    // the `actions` service.
     for key in catalog::LOCAL_KEYS {
         if catalog::by_key(key).is_none() {
             continue;

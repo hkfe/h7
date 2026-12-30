@@ -91,10 +91,10 @@ values = { spin = 1 }
 
 # The action registry format the schema track names: [actions.<name>]
 # with label and doc in a service file; the id is <key>.<name>.
-UI = """
+ACTIONS = """
 [service]
-name = "Ui"
-key = "ui"
+name = "Actions"
+key = "actions"
 version = "1.0.0"
 
 [actions.open_palette]
@@ -153,7 +153,7 @@ class LedgerTest(unittest.TestCase):
             ("service entries", {"notes.toml": NOTES}, NOTES_IDS),
             ("shared errors file adds nothing", {"errors.toml": SHARED_ERRORS}, []),
             ("OptionKind values", {"options.toml": OPTIONS}, ["option-kind:choice", "option-kind:toggle"]),
-            ("actions", {"ui.toml": UI}, ["action:ui.open_palette"]),
+            ("actions", {"actions.toml": ACTIONS}, ["action:actions.open_palette"]),
             ("PanelElementKind values", {"panels.toml": PANELS}, ["panel:button", "panel:text"]),
             ("UiComponent, UiSlot and UiMotion values", {"toolkit.toml": UI_TOOLKIT}, ["motion:spin", "slot:screen", "ui:button", "ui:text"]),
             (

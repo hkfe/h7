@@ -1,5 +1,5 @@
 // Thread and notice actions every client shares (the action ids
-// ui.rename_thread, ui.pin_thread, ui.fork_thread and ui.clear_notice): a
+// actions.rename_thread, actions.pin_thread, actions.fork_thread and actions.clear_notice): a
 // thread is called at its own address (thread.toml), notices at svc/notices.
 // The server checks and words everything; these only send the calls and read
 // the replies, so no client keeps its own rules for them.
