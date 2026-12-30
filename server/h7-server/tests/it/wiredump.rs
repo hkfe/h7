@@ -49,12 +49,14 @@ fn calls_and_replies_are_typed_and_tokens_hidden() {
             line: "/version".into(),
             thread: None,
             client: None,
+            caller: None,
         }
         .encode_to_vec(),
     );
     let ok = RunReply {
         text: "H7 0.6.0".into(),
         action: 1,
+        reply: None,
     };
     let reply = Envelope::new(
         Kind::Reply,
@@ -316,11 +318,13 @@ fn the_oldest_call_is_forgotten_past_calls_kept() {
         line: "/version".into(),
         thread: None,
         client: None,
+        caller: None,
     }
     .encode_to_vec();
     let ok = RunReply {
         text: "H7 0.6.0".into(),
         action: 1,
+        reply: None,
     }
     .encode_to_vec();
     let mut dumper = Dumper::new(DumpOptions::default());

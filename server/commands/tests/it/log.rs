@@ -176,6 +176,7 @@ async fn the_service_runs_log() {
         line: "/log 1".into(),
         thread: None,
         client: None,
+        caller: None,
     };
     let caller = Loopback {
         svc: &svc,
@@ -197,6 +198,7 @@ async fn log_without_logs_read_is_refused_with_how_to_get_it() {
         line: "/log".into(),
         thread: None,
         client: None,
+        caller: None,
     };
     let caller = Loopback {
         svc: &svc,

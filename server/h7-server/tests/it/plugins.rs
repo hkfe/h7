@@ -73,6 +73,7 @@ async fn run(client: &support::Client, commands: &Address, line: &str) -> Reply 
         line: line.into(),
         thread: None,
         client: None,
+        caller: None,
     }
     .encode_to_vec();
     let answer = client.call(commands, "run", req).await;

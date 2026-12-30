@@ -768,6 +768,7 @@ impl PluginActor {
                     handler_failed(faults).map_or(
                         Ok(CommandReply {
                             ran: ran.unwrap_or(false),
+                            reply: None,
                         }
                         .encode_to_vec()),
                         Err,
@@ -785,6 +786,7 @@ impl PluginActor {
                     handler_failed(faults).map_or(
                         Ok(KeyReply {
                             ran: ran.unwrap_or(false),
+                            reply: None,
                         }
                         .encode_to_vec()),
                         Err,

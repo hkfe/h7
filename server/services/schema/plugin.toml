@@ -2,24 +2,24 @@
 [service]
 name = "Plugin"
 key = "plugin"
-version = "1.1.0"
+version = "1.2.0"
 doc = """What every plugin actor answers (spec 12), at h7://<owner>/<node>/plugin/<name>.
 Clients run commands and keys through it; plugins call each other's exports through it.
 Plugins never get this service from h7:GetService."""
 
 [calls.command]
 doc = "Runs one of the plugin's commands."
-args = { name = { n = 1, type = "string" }, args = { n = 2, type = "string" }, thread = { n = 3, type = "address?" } }
-returns = { ran = { n = 1, type = "bool" } }
+args = { name = { n = 1, type = "string" }, args = { n = 2, type = "string" }, thread = { n = 3, type = "address?" }, caller = { n = 4, type = "intents.Caller?", doc = "Who started it, stamped by the gateway; unset means no window did." }, request = { n = 5, type = "string?", doc = "The commands.run request a pending reply answers; unset means the reply cannot be pending." } }
+returns = { ran = { n = 1, type = "bool" }, reply = { n = 2, type = "intents.CommandReply?", doc = "Unset with ran reads as handled with no text." } }
 requires = { tool = "plugin:command" }
-errors = ["h7/plugin_stopped"]
+errors = ["h7/plugin_stopped", "h7/plugin_command_unhandled"]
 
 [calls.key]
 doc = "Runs one of the plugin's key actions."
-args = { action = { n = 1, type = "string" }, thread = { n = 2, type = "address?" } }
-returns = { ran = { n = 1, type = "bool" } }
+args = { action = { n = 1, type = "string" }, thread = { n = 2, type = "address?" }, caller = { n = 3, type = "intents.Caller?", doc = "Who started it, stamped by the gateway; unset means no window did." }, request = { n = 4, type = "string?", doc = "The commands.run request a pending reply answers; unset means the reply cannot be pending." } }
+returns = { ran = { n = 1, type = "bool" }, reply = { n = 2, type = "intents.CommandReply?", doc = "Unset with ran reads as handled with no text." } }
 requires = { tool = "plugin:key" }
-errors = ["h7/plugin_stopped"]
+errors = ["h7/plugin_stopped", "h7/plugin_command_unhandled"]
 
 [calls.invoke]
 doc = "Calls one of the plugin's exported functions."
@@ -37,7 +37,7 @@ errors = ["h7/plugin_stopped"]
 
 [calls.ui_event]
 doc = "A person used an input of one of the plugin's UI mounts (spec 9.6): runs the node's handler or sets its value. Sent to the mount owner's address, so a plugin only gets events for its own UI."
-args = { mount = { n = 1, type = "string" }, path = { n = 2, type = "string" }, kind = { n = 3, type = "string", doc = "press, toggle, select, change or submit." }, value = { n = 4, type = "string", doc = "toggle: true or false; select: the entry id; change: the new text; press and submit: empty." }, thread = { n = 5, type = "address?", doc = "The thread the client shows, if any." } }
+args = { mount = { n = 1, type = "string" }, path = { n = 2, type = "string" }, kind = { n = 3, type = "string", doc = "press, toggle, select, change or submit." }, value = { n = 4, type = "string", doc = "toggle: true or false; select: the entry id; change: the new text; press and submit: empty." }, thread = { n = 5, type = "address?", doc = "The thread the client shows, if any." }, caller = { n = 6, type = "intents.Caller?", doc = "The window that used the input, stamped by the gateway; the handler's UI defaults to it." } }
 returns = { handled = { n = 1, type = "bool" } }
 requires = { tool = "plugin:ui" }
 errors = ["h7/plugin_stopped", "h7/plugin_ui_unknown"]
@@ -53,3 +53,9 @@ doc = "The plugin has no such mount, or no node at that path answers that event.
 message = "{name} has no {kind} at {mount} {path}"
 next = "the plugin's UI changed; try again on what it shows now"
 fields = { name = { n = 1, type = "string" }, mount = { n = 2, type = "string" }, path = { n = 3, type = "string" }, kind = { n = 4, type = "string" } }
+
+[errors.plugin_command_unhandled]
+doc = "A plugin command or key ran no handler, or its handler did not reply within 60 s."
+message = "{name} did not answer {what}"
+next = "run it again; if it keeps failing, the plugin's log says why"
+fields = { name = { n = 1, type = "string" }, what = { n = 2, type = "string" } }
