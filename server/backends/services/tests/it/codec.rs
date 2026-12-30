@@ -268,6 +268,7 @@ fn table() -> Vec<(&'static str, RecordBody, Check)> {
                 tools: vec!["Bash".into()],
                 mcp_servers: Vec::new(),
                 slash_commands: Vec::new(),
+                resumed: None,
             }),
             |b| t::SessionStartedEvent::decode(b).is_ok_and(|e| e.session_id == "s1"),
         ),
@@ -746,4 +747,149 @@ async fn a_recorder_given_the_sessions_folder_stores_tool_paths_relative_to_it()
         .view
         .unwrap();
     assert_eq!(view.summary, "Edit foo.rs");
+}
+
+fn work_route() -> h7_backend_runtime::SessionRoute {
+    h7_backend_runtime::SessionRoute {
+        backend: "codex".into(),
+        model: Some("gpt-5".into()),
+        account: Some("work".into()),
+    }
+}
+
+fn on(kind: &'static str, body: EventBody, route: &h7_backend_runtime::SessionRoute) -> Vec<u8> {
+    SchemaCodec::new()
+        .encode_on(
+            kind,
+            &RecordBody::Event(body),
+            std::path::Path::new("/w"),
+            route,
+        )
+        .unwrap()
+        .to_vec()
+}
+
+#[test]
+fn agent_entries_carry_the_route_that_wrote_them_and_a_turn_start_its_route() {
+    use pb::thread as t;
+    let r = work_route();
+    let want = Some(t::Route {
+        backend: "codex".into(),
+        model: Some("gpt-5".into()),
+        account: Some("work".into()),
+    });
+    let text = EventBody::Text { text: "x".into() };
+    let b = on(kinds::TEXT, text.clone(), &r);
+    assert_eq!(t::TextEvent::decode(b.as_slice()).unwrap().origin, want);
+    let b = on(
+        kinds::THINKING,
+        EventBody::Thinking { text: "y".into() },
+        &r,
+    );
+    assert_eq!(t::ThinkingEvent::decode(b.as_slice()).unwrap().origin, want);
+    let call = EventBody::ToolCall {
+        id: "t1".into(),
+        name: "Bash".into(),
+        input: json!({"command": "ls"}),
+    };
+    let b = on(kinds::TOOL_CALL, call, &r);
+    let ev = t::ToolCallEvent::decode(b.as_slice()).unwrap();
+    assert_eq!(ev.origin, want);
+    assert!(ev.view.is_some(), "the view is still written");
+    let result = EventBody::ToolResult {
+        id: "t1".into(),
+        output: "ok".into(),
+        is_error: false,
+    };
+    let b = on(kinds::TOOL_RESULT, result, &r);
+    assert_eq!(
+        t::ToolResultEvent::decode(b.as_slice()).unwrap().origin,
+        want
+    );
+    let b = on(kinds::TURN_STARTED, EventBody::TurnStarted, &r);
+    let ev = t::TurnStartedEvent::decode(b.as_slice()).unwrap();
+    assert_eq!((ev.route, ev.purpose), (want, None));
+    // With no route known, nothing is stamped.
+    let b = SchemaCodec::new()
+        .encode_in(
+            kinds::TEXT,
+            &RecordBody::Event(text),
+            std::path::Path::new("/w"),
+        )
+        .unwrap();
+    assert_eq!(t::TextEvent::decode(b.as_ref()).unwrap().origin, None);
+}
+
+#[test]
+fn entries_that_are_not_an_agents_are_written_as_before() {
+    let codec = SchemaCodec::new();
+    let r = work_route();
+    let cwd = std::path::Path::new("/w");
+    let bodies = [
+        (
+            kinds::TURN_ENDED,
+            RecordBody::Event(EventBody::TurnEnded {
+                status: TurnStatus::Completed,
+                usage: Usage::default(),
+                context_tokens: 1,
+                context_window: 2,
+                cost_usd: None,
+                duration_ms: 3,
+            }),
+        ),
+        (
+            kinds::MODEL_CHANGED,
+            RecordBody::Event(EventBody::ModelChanged { model: "m".into() }),
+        ),
+        (
+            kinds::USER_MESSAGE,
+            RecordBody::UserMessage {
+                text: "hi".into(),
+                images: 0,
+            },
+        ),
+    ];
+    for (kind, body) in bodies {
+        assert_eq!(
+            codec.encode_on(kind, &body, cwd, &r).unwrap(),
+            codec.encode_in(kind, &body, cwd).unwrap(),
+            "{kind}"
+        );
+    }
+}
+
+fn started(resumed: Option<bool>) -> EventBody {
+    EventBody::Started {
+        session_id: "s1".into(),
+        model: "gpt-5".into(),
+        cwd: "/w".into(),
+        mode: "default".into(),
+        tools: Vec::new(),
+        mcp_servers: Vec::new(),
+        slash_commands: Vec::new(),
+        resumed,
+    }
+}
+
+#[test]
+fn a_session_start_says_its_backend_account_and_whether_it_resumed() {
+    use pb::thread::SessionStartedEvent as S;
+    let b = on(kinds::SESSION_STARTED, started(Some(true)), &work_route());
+    let ev = S::decode(b.as_slice()).unwrap();
+    assert_eq!(
+        (ev.backend.as_deref(), ev.account.as_deref(), ev.resumed),
+        (Some("codex"), Some("work"), Some(true))
+    );
+    // The default login names no account; a resume that failed says so.
+    let mut default_login = work_route();
+    default_login.account = None;
+    let b = on(kinds::SESSION_STARTED, started(Some(false)), &default_login);
+    let ev = S::decode(b.as_slice()).unwrap();
+    assert_eq!(
+        (ev.backend.as_deref(), ev.account, ev.resumed),
+        (Some("codex"), None, Some(false))
+    );
+    // A driver that cannot tell leaves `resumed` unset.
+    let b = on(kinds::SESSION_STARTED, started(None), &work_route());
+    assert_eq!(S::decode(b.as_slice()).unwrap().resumed, None);
 }

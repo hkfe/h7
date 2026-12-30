@@ -321,6 +321,7 @@ impl Parser {
                     tools: strings(&value["tools"]),
                     mcp_servers: names(&value["mcp_servers"]),
                     slash_commands: strings(&value["slash_commands"]),
+                    resumed: None,
                 }]
             }
             "compact_boundary" => {

@@ -3,7 +3,7 @@
 //! events to the replicator.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 use crate::codec::{CodecError, EntryCodec};
 use crate::codes;
 use crate::mirror::{Record, Routed, kinds};
+use crate::session::SessionRoute;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiveEvent {
@@ -48,6 +49,8 @@ pub struct Recorder {
     root: Address,
     /// The session's folder, when known: the codec reads tool calls in it.
     cwd: Option<PathBuf>,
+    /// The route of the session, when known: the codec stamps it.
+    route: Option<SessionRoute>,
     live: Option<mpsc::Sender<LiveEvent>>,
     max_wait: Duration,
     dirty: BTreeSet<Address>,
@@ -61,6 +64,7 @@ impl Recorder {
             codec,
             root,
             cwd: None,
+            route: None,
             live: None,
             max_wait: Duration::from_secs(30),
             dirty: BTreeSet::new(),
@@ -72,6 +76,19 @@ impl Recorder {
     pub fn with_cwd(mut self, cwd: impl Into<PathBuf>) -> Recorder {
         self.cwd = Some(cwd.into());
         self
+    }
+
+    /// Encodes records with [`EntryCodec::encode_on`] for `route`.
+    pub fn with_route(mut self, route: SessionRoute) -> Recorder {
+        self.route = Some(route);
+        self
+    }
+
+    /// The session now runs `model`: later entries carry it.
+    pub fn set_model(&mut self, model: &str) {
+        if let Some(route) = &mut self.route {
+            route.model = Some(model.to_owned());
+        }
     }
 
     pub fn with_live(mut self, live: mpsc::Sender<LiveEvent>) -> Recorder {
@@ -116,9 +133,13 @@ impl Recorder {
             }
             Routed::Log(record) => record,
         };
-        let payload = match &self.cwd {
-            Some(cwd) => self.codec.encode_in(kind, &body, cwd)?,
-            None => self.codec.encode_as(kind, &body)?,
+        let payload = match (&self.route, &self.cwd) {
+            (Some(route), cwd) => {
+                let cwd = cwd.as_deref().unwrap_or(Path::new(""));
+                self.codec.encode_on(kind, &body, cwd, route)?
+            }
+            (None, Some(cwd)) => self.codec.encode_in(kind, &body, cwd)?,
+            (None, None) => self.codec.encode_as(kind, &body)?,
         };
         // `kind` stays the record kind for the flush checks below.
         let mut entry =

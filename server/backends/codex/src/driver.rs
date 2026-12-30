@@ -247,6 +247,7 @@ impl CodexDriver {
             tools: Vec::new(),
             mcp_servers: Vec::new(),
             slash_commands: Vec::new(),
+            resumed: None,
         };
         let mut lines = vec![
             rpc.request_tagged("account/rateLimits/read", Value::Null, "limits")

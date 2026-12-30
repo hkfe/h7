@@ -170,6 +170,8 @@ pub struct Seen {
     /// Live settings a running session took: `model:<m>`, `mode:<m>`,
     /// `effort:<e>`.
     pub settings: Mutex<Vec<String>>,
+    /// The model the backend reports it resolved, kept in the warm state.
+    pub resolved: Mutex<Option<String>>,
 }
 
 /// A backend that answers each user message with one turn: it records
@@ -478,6 +480,7 @@ impl HotSession for FakeSession {
         self.seen.stops.fetch_add(1, Ordering::SeqCst);
         let end = RunEnd {
             session_id: Some("s-1".into()),
+            model: self.seen.resolved.lock().unwrap().clone(),
             ..RunEnd::default()
         };
         let warm = WarmState::new(self.start.clone(), end, MirrorState::default(), 1);
