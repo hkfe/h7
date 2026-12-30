@@ -869,6 +869,69 @@ impl Catalog {
         Ok(())
     }
 
+    /// The thread names the route it runs or waits for (routes spec 6.5):
+    /// `Selection` takes its provider, model and account. The options are
+    /// kept while the provider and model stay; a mode or effort given
+    /// replaces its option, and one not given leaves it.
+    pub async fn follow(&self, req: c::FollowRouteRequest) -> Result<(), ServiceError> {
+        self.follow_now(&self.server(), req)
+            .await
+            .map_err(ServiceError::from)
+    }
+
+    async fn follow_now(
+        &self,
+        origin: &Origin,
+        req: c::FollowRouteRequest,
+    ) -> Result<(), CatalogError> {
+        let thread: Address = req.thread.parse().map_err(|e| {
+            other(bad_argument(format!(
+                "{:?} is not a thread address: {e}",
+                req.thread
+            )))
+        })?;
+        let Some(route) = req.route else {
+            return Err(other(bad_argument("the route is missing")));
+        };
+        let key = thread.to_string();
+        let _one = self.write.lock().await;
+        let book = self.book().await.map_err(other)?;
+        let current = book.selections.get(&key);
+        let provider = route.backend;
+        // An unset model is the backend's default.
+        let model = route
+            .model
+            .filter(|m| !m.is_empty())
+            .or_else(|| {
+                let models = &book.provider(&provider)?.models;
+                let default = models.iter().find(|m| m.default).or(models.first());
+                default.map(|m| m.id.clone())
+            })
+            .unwrap_or_default();
+        let mut options = match current {
+            Some(s) if s.provider == provider && s.model == model => s.options.clone(),
+            _ => BTreeMap::new(),
+        };
+        for (id, value) in [(MODE, req.mode), (EFFORT, req.effort)] {
+            if let Some(value) = value.filter(|v| !v.is_empty()) {
+                options.insert(id.to_owned(), value);
+            }
+        }
+        let next = c::SelectedEvent {
+            thread: key,
+            provider,
+            model,
+            options,
+            account: route.account.filter(|a| !a.is_empty()),
+        };
+        if current != Some(&next) {
+            self.append("selected", &next, origin)
+                .await
+                .map_err(other)?;
+        }
+        Ok(())
+    }
+
     async fn set_now(&self, ctx: &CallCtx, req: c::SetRequest) -> Result<(), CatalogError> {
         let _one = self.write.lock().await;
         let book = self.book().await.map_err(other)?;
@@ -1015,17 +1078,17 @@ impl CatalogService<CallCtx> for Catalog {
         })
     }
 
-    /// Not served yet: no thread sends it until `thread.set_route` lands.
+    /// Only an I0 caller with `catalog:follow` gets here (the schema's
+    /// requires); the server's threads tell the catalog directly
+    /// (`Catalog::follow`).
     fn follow_route<'a>(
         &'a self,
-        _ctx: &'a CallCtx,
-        _req: c::FollowRouteRequest,
+        ctx: &'a CallCtx,
+        req: c::FollowRouteRequest,
     ) -> rt::BoxFuture<'a, Result<c::FollowRouteReply, CatalogError>> {
         Box::pin(async move {
-            Err(other(ServiceError::unknown_method(
-                "catalog",
-                "follow_route",
-            )))
+            self.follow_now(&Origin::call(ctx), req).await?;
+            Ok(c::FollowRouteReply {})
         })
     }
 

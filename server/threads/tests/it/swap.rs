@@ -1200,19 +1200,24 @@ async fn a_command_goes_alone_and_the_next_message_brings_the_conversation() {
     s.knows_all().await.unwrap();
 }
 
+/// Routes spec 6.2: a busy thread keeps the move until it is not busy.
 #[tokio::test]
-async fn a_busy_thread_is_not_swapped() {
+async fn a_busy_thread_moves_once_it_is_not_busy() {
     let mut s = shop().await;
     s.say("hang:one").await;
-    assert_eq!(s.refused("codex").await, "the thread is working");
+    assert!(s.swap("codex").await.unwrap());
     assert_eq!(s.on().await.0, "claude");
+    assert!(s.state().await.pending_route.is_some());
     let at = s.at.clone();
     s.rig.call(&at, ThreadMsg::Interrupt).await;
-    assert!(s.swap("codex").await.unwrap());
+    s.settle().await;
+    assert_eq!(s.on().await.0, "codex");
+    s.say("two").await;
+    s.knows_all().await.unwrap();
 
     let mut s = shop().await;
     s.say("ask:one").await;
-    assert_eq!(s.refused("codex").await, "the thread is working");
+    assert!(s.swap("codex").await.unwrap());
     assert_eq!(s.on().await.0, "claude");
 }
 
@@ -1221,7 +1226,11 @@ async fn a_message_whose_turn_has_not_started_counts_as_busy() {
     let mut s = shop().await;
     // No wait: the swap comes right behind the message.
     s.send("hang:one").await.unwrap();
-    assert_eq!(s.refused("codex").await, "the thread is working");
+    assert!(s.swap("codex").await.unwrap());
+    assert_eq!(s.on().await.0, "claude");
+    s.finish(TurnStatus::Completed).await;
+    s.settle().await;
+    assert_eq!(s.on().await.0, "codex");
 }
 
 #[tokio::test]
@@ -1375,10 +1384,11 @@ async fn a_message_behind_a_running_turn_counts_as_busy() {
     s.say("hang:one").await;
     s.steer("hang:two").await;
     s.finish(TurnStatus::Completed).await;
-    assert_eq!(s.refused("codex").await, "the thread is working");
+    assert!(s.swap("codex").await.unwrap());
+    assert_eq!(s.on().await.0, "claude", "the steered turn runs first");
     s.finish(TurnStatus::Completed).await;
     s.settle().await;
-    assert!(s.swap("codex").await.unwrap());
+    assert_eq!(s.on().await.0, "codex");
 }
 
 #[tokio::test]
@@ -2037,11 +2047,10 @@ async fn run(steps: Vec<Step>, gone_exits: bool, early: bool) -> Result<(), Stri
             Step::Swap(to) => {
                 s.settle().await;
                 let was = s.on().await.0;
-                let busy = s.hangs();
                 let unsaved = s.chats.lock().unwrap().unsaved.is_some();
                 match s.swap(to).await {
-                    Ok(swapped) if swapped == (was != *to) && !(swapped && busy) => {}
-                    Err(e) if busy && e.message == "the thread is working" => {}
+                    // A busy thread moves once it is not busy.
+                    Ok(swapped) if swapped == (was != *to) => {}
                     Err(e) if unsaved && e.message.contains("could not be saved") => {}
                     got => return Err(format!("step {n}: {was} to {to}: {got:?}")),
                 }
