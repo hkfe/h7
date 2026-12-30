@@ -12,8 +12,7 @@ import { App } from "../src/state/app"
 import { hereOf, routeOf } from "../src/state/complete"
 import { agentRows, CATALOG_FLOAT, pickAgent, pickList, pickModel } from "../src/state/models"
 import { waitFor } from "./helpers"
-import { noNative } from "./mock"
-import { decoders, fakeClient, fakePorts, NODE, T1 } from "./sdk_fakes"
+import { decoders, fakeClient, fakePorts, NODE, noNative, T1 } from "./sdk_fakes"
 
 const CATALOG = `${NODE}/catalog/main`
 const CLAUDE = `${CATALOG}/provider/claude`

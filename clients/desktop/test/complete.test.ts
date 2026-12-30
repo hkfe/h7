@@ -9,7 +9,7 @@ import type { Link } from "../src/connection/link"
 import type { Command } from "../src/protocol"
 import { Commands, Complete, countOf, exactAt, exactOnly, filter, fuzzy, grouped, hereOf, listHeight, mentionAt, menuAria, parseCommand, type Place, query, routeOf, tag } from "../src/state/complete"
 import { ownView } from "../src/state/plugins"
-import { noNative } from "./mock"
+import { noNative } from "./sdk_fakes"
 
 const command = (name: string, source: Command["source"], extra: Partial<Command> = {}): Command => ({ name, description: "does things", source, runs: true, ...extra })
 

@@ -11,7 +11,7 @@ import type { Agent, Chat, ClientMessage, Event, ServerMessage, SessionInfo } fr
 import { App } from "../src/state/app"
 import type { Target } from "../src/state/session"
 import { waitFor } from "./helpers"
-import { noNative } from "./mock"
+import { noNative } from "./sdk_fakes"
 
 type Open = Extract<ClientMessage, { type: "session.open" }>
 

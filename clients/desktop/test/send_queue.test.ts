@@ -15,8 +15,7 @@ import { SdkServer } from "../src/connection/sdk/server"
 import { App } from "../src/state/app"
 import type { Picture } from "../src/state/attachments"
 import { waitFor } from "./helpers"
-import { noNative } from "./mock"
-import { NODE, T1 } from "./sdk_fakes"
+import { NODE, noNative, T1 } from "./sdk_fakes"
 
 const T2 = `${NODE}/thread/2`
 const RED: Picture = { media_type: "image/png", data: "cmVk" }

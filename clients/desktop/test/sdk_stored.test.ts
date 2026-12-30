@@ -15,8 +15,7 @@ import { STORED_ENTRIES, Stored, storedEvents } from "../src/connection/sdk/stor
 import { App } from "../src/state/app"
 import { archivedOf, linesOf } from "../src/state/threads"
 import { waitFor } from "./helpers"
-import { noNative } from "./mock"
-import { decoders, fakeClient, fakePorts, sdkGateway } from "./sdk_fakes"
+import { decoders, fakeClient, fakePorts, noNative, sdkGateway } from "./sdk_fakes"
 
 const bin = <T extends DescMessage>(schema: T, init: MessageInitShape<T>) => toBinary(schema, create(schema, init))
 const closers: (() => unknown)[] = []

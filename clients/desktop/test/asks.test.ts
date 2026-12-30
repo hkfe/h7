@@ -16,7 +16,7 @@ import { approvalOptions } from "../src/state/cards"
 import { modeSays } from "../src/ui/says"
 import { freshHome, type Reply, sessionInfo, TestServer, waitFor } from "./helpers"
 import { trustPick } from "./mock_gate"
-import { noNative } from "./mock"
+import { noNative } from "./sdk_fakes"
 import { socketTransport } from "./socket"
 
 type Asked = Exclude<ClientMessage, { type: "hello" }>
