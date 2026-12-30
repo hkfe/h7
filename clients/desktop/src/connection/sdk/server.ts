@@ -25,6 +25,7 @@ import { toServerError } from "./errors"
 import { Facts } from "./facts"
 import { saidBefore } from "./forked"
 import type { Host } from "./host"
+import { Intents } from "./intents"
 import { LiveAgents } from "./live_agents"
 import { type Known, queuedOf, sessionInfo, threadOf, toRecord } from "./model"
 import { PluginNodes } from "./plugin_ui"
@@ -89,6 +90,7 @@ export class SdkServer implements ServerLink {
   readonly catalog: PageCatalog
   /** The plugins' UI (spec 9.6). */
   readonly pluginUi: PluginNodes
+  readonly intents: Intents
   private readonly events = new Set<(m: EventMessage) => void>()
   private readonly uis = new Set<(m: UiMessage) => void>()
   private readonly sessionsFns = new Set<(m: SessionsChangedMessage) => void>()
@@ -160,10 +162,19 @@ export class SdkServer implements ServerLink {
       return this.answered(sendUiEvent(client, mount, event, this.shown))
     })
     this.stops.push(() => this.pluginUi.close())
+    this.intents = new Intents(client, {
+      mountAddress: (plugin, id) => this.pluginUi.mounts().find((one) => one.pluginName === plugin && one.id === id)?.address,
+      hasThread: (address) => this.node(address)?.type === "Thread",
+      showLog: async (plugin) => void (await this.runCommand({ type: "command.run", cwd: "", name: "plugin", args: `log ${plugin}`, ...(this.shown ? { session_id: this.shown } : {}) })),
+      asked: (prompt, title, answers) => this.prompts.asked(prompt, title, answers),
+      say: (piece, thread) => this.ui({ type: "ui", ui_id: `h7:command:${++this.commandsRun}`, piece, ...(thread ? { session_id: thread } : {}) }),
+    })
+    this.stops.push(() => this.intents.dispose())
     for (const t of this.trees) {
       this.stops.push(t.replica.changed.connect((c) => this.treeChanged(c)))
       this.stops.push(t.failed.connect((e) => this.treeRefused(t.pattern, e)))
     }
+    for (const t of this.trees) this.stops.push(t.replica.changed.connect(() => this.intents.changed()))
     // A refused catalog leaves the pickers and the `/` menu empty: it says so, as the other trees do.
     this.stops.push(this.catalogTree.failed.connect((e) => this.treeRefused(CATALOG_PATTERN, e)))
     this.stops.push(this.catalogTree.warnings.connect((w) => this.prompts.catalogWarned(w)))
@@ -648,8 +659,9 @@ export class SdkServer implements ServerLink {
 
   /** Runs a command of the server's or of a plugin, and shows what it says where it was asked, as the TUI does. */
   private async runCommand({ session_id, cwd, name, args }: Extract<Request, { type: "command.run" }>): Promise<{ handled: boolean }> {
-    const { handled, text } = await this.ports.runCommand({ cwd, name, args, ...(session_id ? { thread: session_id } : {}) })
-    if (text) this.ui({ type: "ui", ui_id: `h7:command:${++this.commandsRun}`, ...(session_id ? { session_id } : {}), piece: { kind: "notice", text, level: "info" } })
+    const { handled, reply, text } = await this.ports.runCommand({ cwd, name, args, ...(session_id ? { thread: session_id } : {}) })
+    if (reply) this.intents.handle(reply, session_id)
+    else if (text) this.ui({ type: "ui", ui_id: `h7:command:${++this.commandsRun}`, ...(session_id ? { session_id } : {}), piece: { kind: "notice", text, level: "info" } })
     return { handled }
   }
 

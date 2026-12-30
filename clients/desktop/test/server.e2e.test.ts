@@ -828,6 +828,13 @@ staged("a plugin's command runs in its plugin, and what H7's own say shows; neit
   await until(() => app.sends.all.length === 0, "the command run")
   expect(app.composer.said).toBeUndefined()
   expect(app.composer.draft.text).toBe("")
+  // The plugin asks this window to open its panel.
+  const page = () => app.pluginUi.mount(app.pluginUi.page ?? "")
+  await until(() => page()?.pluginName === "usage", "the panel of /usage")
+  app.pluginUi.back()
+  expect(app.pluginUi.page).toBeUndefined()
+  await enter(app, "/usage")
+  await until(() => page()?.pluginName === "usage", "the panel again")
   expect(stage.got()).toEqual(["first"])
 })
 

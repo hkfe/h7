@@ -76,11 +76,11 @@ test("an offer that comes late leaves the highlight on its answer and takes no a
   const w = await world(ask("r1"))
   const card = w.cards()[0]!
   w.app.asks.change(card, { choice: 1 })
-  await waitFor(() => w.app.asks.guardLeft() < 990, "some time gone")
+  await waitFor(() => w.app.asks.guardLeft() < 700, "some time gone")
   w.prompt("p1", ALL)
   await waitFor(() => w.options().length === 5, "the offer")
   expect(w.options()[w.app.asks.of(card).choice]!.answer).toBe("no")
-  expect(w.app.asks.guardLeft()).toBeGreaterThan(990)
+  expect(w.app.asks.guardLeft()).toBeGreaterThan(800)
 })
 
 test("two asks with one question offer nothing to keep: which prompt is whose is not said", async () => {

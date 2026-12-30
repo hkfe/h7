@@ -303,6 +303,20 @@ function Connected(props: { app: App; start: Start }) {
     if (!shown) app.pluginUi.open()
   }
 
+  app.intents.places = {
+    clear: () => {
+      setSwarmOver(false)
+      closeSide(true)
+      setPicking(false)
+      setPanel(undefined)
+      setAllAgents(false)
+      app.models.close()
+    },
+    show: (which) => panel() !== which && toggle(which),
+    panel,
+  }
+  createEffect(on(panel, () => app.intents.look(), { defer: true }))
+
   /** From a subagent's page to where it was opened. */
   const leaveAgent = () => {
     const from = fromTasks

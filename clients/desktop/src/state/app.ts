@@ -14,6 +14,7 @@ import { Composer } from "./composer"
 import { Facts } from "./facts"
 import { Folders } from "./folders"
 import type { Card } from "./cards"
+import { IntentViews } from "./intents"
 import { ModelPicker } from "./models"
 import { PluginUi } from "./plugin_ui"
 import { Presence } from "./presence"
@@ -74,6 +75,10 @@ export class App {
   readonly models: ModelPicker
   /** What the plugins show, and the palette and words picked. */
   readonly pluginUi: PluginUi
+  /** The views the server and the plugins asked for. */
+  readonly intents: IntentViews
+  /** Their notes came or went. */
+  readonly notesChanged = new Watch()
   /** Whether someone looks at this window, as the server is told. */
   readonly presence: Presence
   /** Stops the server, and says that an update waits. */
@@ -126,6 +131,8 @@ export class App {
     }
     this.models = new ModelPicker(this)
     this.pluginUi = new PluginUi({ link: link.pluginUi, thread: () => this.session.info?.session_id, cardWaits: () => this.cardWaits })
+    this.intents = new IntentViews(this, link.intents)
+    link.intents?.onNotes(() => this.notesChanged.changed())
     this.presence = new Presence(link, { now })
     this.control = new ServerControl(this)
     this.settings = new Settings(this)
@@ -173,7 +180,7 @@ export class App {
     this.session.threadsChanged(message)
     this.sends.threadsChanged(message)
     this.composer.threadsChanged(message)
-    if (this.wanted !== undefined) this.openThread(this.wanted)
+    if (this.wanted !== undefined) this.showThread(this.wanted)
   }
 
   /** Resolves once the catalog lists model `id`. */
@@ -253,11 +260,11 @@ export class App {
 
   /** `/fork` shows the thread it made. */
   private act({ session_id, piece }: UiMessage) {
-    if (piece.kind === "action" && (session_id === undefined || session_id === this.session.info?.session_id)) this.openThread(piece.arg)
+    if (piece.kind === "action" && (session_id === undefined || session_id === this.session.info?.session_id)) this.showThread(piece.arg)
   }
 
   /** Shows thread `id`, once the server has listed it. */
-  private openThread(id: string) {
+  showThread(id: string) {
     const info = this.threads.get(id)
     this.wanted = info ? undefined : id
     if (info) void this.session.open(targetOf(info))
