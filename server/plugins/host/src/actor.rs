@@ -23,7 +23,7 @@ use h7_plugins_runtime::rt::{
     About, Answer, Budgets, DEFAULT_HEAP, Entry, Fault, Pool, VmConfig, check_heap,
 };
 use h7_plugins_runtime::scrub::redact;
-use h7_plugins_runtime::ui::intent::{self, AskOutcome, REPLY_WAIT};
+use h7_plugins_runtime::ui::intent::{self, AskOutcome};
 use h7_plugins_runtime::{bridge, exports, future, loader, tasks, ui};
 use h7_services_api::pb::common::{Call, Event, Reply, StreamClose, call::Target, reply};
 use h7_services_api::pb::intents as i;
@@ -46,7 +46,8 @@ use crate::pump::{
 };
 use crate::settings::{self, SettingsBook};
 use crate::ui::{
-    Asks, BROADCAST_TIERS, Callers, Intents, OpenAsk, UiChange, UiSink, UiWriter, stamp,
+    Asks, BROADCAST_TIERS, Callers, Intents, OpenAsk, Owed, UiChange, UiSink, UiWriter, stamp,
+    stopped_reply,
 };
 use crate::workspaces::{AskFirst, Consents, WorkspaceFinder, WorkspaceGrants};
 
@@ -146,6 +147,9 @@ pub enum Wake {
     ReplyDue(String),
     /// An ask ended without an answer from the prompt desk.
     AskEnded { call: CallId, outcome: AskOutcome },
+    /// Ask `.0` (its prompt id) is past its deadline and grace: if it is
+    /// still open, the host ends it as timed out.
+    AskDue(String),
     /// A window declined an intent of this plugin.
     Declined {
         intent: String,
@@ -221,6 +225,8 @@ struct Live {
     callers: Callers,
     /// Its asks whose Prompt nodes are open.
     asks: Asks,
+    /// The pending replies it still owes.
+    owed: Owed,
 }
 
 pub struct PluginActor {
@@ -485,6 +491,7 @@ impl PluginActor {
         let answers: Answers = Arc::default();
         let callers = Callers::default();
         let asks: Asks = Arc::default();
+        let owed: Owed = Arc::default();
         let s = &self.shared;
         let grants = WorkspaceGrants::new(
             Arc::clone(&s.key),
@@ -512,6 +519,7 @@ impl PluginActor {
             ui_sink: Arc::clone(&self.shared.ui),
             callers: callers.clone(),
             asks: Arc::clone(&asks),
+            owed: Arc::clone(&owed),
             broadcast,
         });
         self.live = Some(Live {
@@ -526,6 +534,7 @@ impl PluginActor {
             ui_armed: false,
             callers,
             asks,
+            owed,
         });
         self.shared
             .intents
@@ -630,6 +639,10 @@ impl PluginActor {
                     })
                     .await;
                 }
+                Wake::AskDue(pid) => {
+                    let asks = self.take_asks(|id, _| id == pid);
+                    self.end_asks(asks, AskOutcome::Timeout, faults).await;
+                }
                 Wake::AskEnded { call, outcome } => {
                     self.job(faults, Entry::Event, move |lua| {
                         intent::answered(lua, call, outcome, None)
@@ -647,7 +660,7 @@ impl PluginActor {
                             &format!("a window declined intent {id}: {reason}: {detail}"),
                         )
                     });
-                    let asks = self.take_asks(|a| a.intent == id);
+                    let asks = self.take_asks(|_, a| a.intent == id);
                     self.end_asks(asks, AskOutcome::Declined, faults).await;
                 }
                 Wake::ViewClosed(mount) => {
@@ -658,7 +671,7 @@ impl PluginActor {
                 }
                 Wake::WindowGone(client) => {
                     // An ask shown only there can no longer be answered.
-                    let asks = self.take_asks(|a| a.client.as_deref() == Some(client.as_str()));
+                    let asks = self.take_asks(|_, a| a.client.as_deref() == Some(client.as_str()));
                     self.end_asks(asks, AskOutcome::Declined, faults).await;
                     self.job(faults, Entry::Event, move |lua| {
                         ui::window_gone(lua, &client).map(|_| ())
@@ -854,6 +867,7 @@ impl PluginActor {
             "command" => match CommandRequest::decode(args.as_slice()) {
                 Ok(r) => {
                     self.remember(r.caller.as_ref());
+                    let token = r.caller.as_ref().map(|c| c.token.clone());
                     let out = self
                         .job(faults, Entry::Key, move |lua| {
                             let call = intent::Call {
@@ -864,7 +878,7 @@ impl PluginActor {
                             ui::run_command(lua, &r.name, &r.args, call)
                         })
                         .await;
-                    let reply = out.flatten().map(|cr| self.finish_reply(ctx, cr));
+                    let reply = out.flatten().map(|cr| self.finish_reply(ctx, cr, token));
                     handler_failed(faults).map_or(
                         Ok(CommandReply {
                             ran: reply.is_some(),
@@ -879,6 +893,7 @@ impl PluginActor {
             "key" => match KeyRequest::decode(args.as_slice()) {
                 Ok(r) => {
                     self.remember(r.caller.as_ref());
+                    let token = r.caller.as_ref().map(|c| c.token.clone());
                     let out = self
                         .job(faults, Entry::Key, move |lua| {
                             let call = intent::Call {
@@ -889,7 +904,7 @@ impl PluginActor {
                             ui::run_key(lua, &r.action, call)
                         })
                         .await;
-                    let reply = out.flatten().map(|cr| self.finish_reply(ctx, cr));
+                    let reply = out.flatten().map(|cr| self.finish_reply(ctx, cr, token));
                     handler_failed(faults).map_or(
                         Ok(KeyReply {
                             ran: reply.is_some(),
@@ -986,8 +1001,14 @@ impl PluginActor {
 
     /// Stamps the intents of a handler's reply (contract spec 5.5): an
     /// intent that names another plugin's mount is dropped and logged. A
-    /// pending reply gets its [`REPLY_WAIT`].
-    fn finish_reply(&self, ctx: &Ctx, mut reply: i::CommandReply) -> i::CommandReply {
+    /// pending reply is owed to `token`'s window and gets its wait
+    /// ([`Intents::reply_wait`]).
+    fn finish_reply(
+        &self,
+        ctx: &Ctx,
+        mut reply: i::CommandReply,
+        token: Option<String>,
+    ) -> i::CommandReply {
         let now = now_ms();
         reply
             .intents
@@ -1004,21 +1025,24 @@ impl PluginActor {
                 }
             });
         if reply.outcome == i::Outcome::Pending as i32 && !reply.request.is_empty() {
+            if let Some(l) = self.live.as_ref() {
+                lock(&l.owed).insert(reply.request.clone(), token.filter(|t| !t.is_empty()));
+            }
             let wake = Wake::ReplyDue(reply.request.clone());
-            let _ = ctx.timer_after(REPLY_WAIT, self.stamped(wake));
+            let _ = ctx.timer_after(self.shared.intents.reply_wait(), self.stamped(wake));
         }
         reply
     }
 
-    /// Takes the open asks `f` picks off the books.
-    fn take_asks(&self, f: impl Fn(&OpenAsk) -> bool) -> Vec<OpenAsk> {
+    /// Takes the open asks `f` picks, by prompt id and ask, off the books.
+    fn take_asks(&self, f: impl Fn(&str, &OpenAsk) -> bool) -> Vec<OpenAsk> {
         let Some(l) = self.live.as_ref() else {
             return Vec::new();
         };
         let mut asks = lock(&l.asks);
         let ids: Vec<String> = asks
             .iter()
-            .filter(|(_, a)| f(a))
+            .filter(|(id, a)| f(id.as_str(), a))
             .map(|(id, _)| id.clone())
             .collect();
         ids.into_iter().filter_map(|id| asks.remove(&id)).collect()
@@ -1160,6 +1184,26 @@ impl PluginActor {
         live.ui.clear();
         for a in std::mem::take(&mut *lock(&live.asks)).into_values() {
             self.shared.ui.remove(&a.addr);
+        }
+        // A reply it still owes will never come: the server closes it
+        // (contract spec 5.4), so no window waits for good.
+        let now = now_ms();
+        for (request, token) in std::mem::take(&mut *lock(&live.owed)) {
+            let mut it = stopped_reply(&self.name, &request);
+            let target = i::Target {
+                caller: token,
+                all: false,
+            };
+            let sent = stamp(&self.name, &mut it, now)
+                .and_then(|()| self.shared.intents.deliver(it, target));
+            if let Err(e) = sent {
+                self.shared.books.with(&self.name, |b| {
+                    b.write(
+                        Level::Warn,
+                        &format!("an owed reply was not closed: {}: {}", e.code, e.message),
+                    )
+                });
+            }
         }
         self.shared.intents.stopped(&self.name, self.inc);
         self.shared.pool.remove(&live.vm);

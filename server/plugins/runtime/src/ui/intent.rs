@@ -122,6 +122,8 @@ pub struct Call<'a> {
 
 /// One command or key run: its reply, while it is owed.
 struct Inv {
+    /// Its place in the order runs began, for closing the oldest.
+    seq: u64,
     request: Option<String>,
     caller: Option<Caller>,
     /// A command or key: what goes to the caller rides the reply. A
@@ -131,6 +133,9 @@ struct Inv {
     first: Cell<bool>,
     /// The handler returned.
     returned: Cell<bool>,
+    /// The handler returned nothing while a task it spawned still ran:
+    /// with no reply by the end of the wait, it is handled with no text.
+    quiet: Cell<bool>,
     /// The reply was given, or the wait for it ended.
     closed: Cell<bool>,
     /// The reply given in the first slice.
@@ -191,6 +196,8 @@ pub(super) struct State {
     direct: RefCell<Vec<Context>>,
     /// Pending replies by request.
     pending: RefCell<BTreeMap<String, Rc<Inv>>>,
+    /// The `seq` of the next run.
+    next_seq: Cell<u64>,
     /// Asks waiting for an answer, with their form.
     asks: RefCell<BTreeMap<CallId, i32>>,
     run: Function,
@@ -203,6 +210,7 @@ impl State {
             contexts: signal::weak_keys(lua)?,
             direct: RefCell::default(),
             pending: RefCell::default(),
+            next_seq: Cell::new(0),
             asks: RefCell::default(),
             run: lua.load(RUN).set_name("=h7.intent.run").call(())?,
             wait: lua.load(WAIT).set_name("=h7.intent.wait").call(())?,
@@ -315,12 +323,16 @@ pub(super) fn run(
     collect: bool,
 ) -> mlua::Result<i::CommandReply> {
     let caller = call.caller.map(|c| Caller(Rc::new(c)));
+    let seq = ui.intents.next_seq.get();
+    ui.intents.next_seq.set(seq.wrapping_add(1));
     let inv = Rc::new(Inv {
+        seq,
         request: call.request.filter(|r| !r.is_empty()),
         caller: caller.clone(),
         collect,
         first: Cell::new(true),
         returned: Cell::new(false),
+        quiet: Cell::new(false),
         closed: Cell::new(false),
         reply: RefCell::new(None),
         kept: RefCell::new(Vec::new()),
@@ -392,14 +404,22 @@ pub(super) fn run(
     } else if let Some(request) = &inv.request {
         let oldest = {
             let mut pending = ui.intents.pending.borrow_mut();
-            let oldest = (pending.len() >= MAX_PENDING)
-                .then(|| pending.pop_first().map(|(_, old)| old))
-                .flatten();
+            let full = pending.len() >= MAX_PENDING && !pending.contains_key(request);
+            let oldest = if full {
+                // The run that began first, not the smallest request.
+                let first = pending
+                    .iter()
+                    .min_by_key(|(_, old)| old.seq)
+                    .map(|(r, _)| r.clone());
+                first.and_then(|r| pending.remove(&r))
+            } else {
+                None
+            };
             pending.insert(request.clone(), Rc::clone(&inv));
             oldest
         };
         if let Some(old) = oldest {
-            unhandled(lua, &old)?;
+            close_owed(lua, &old)?;
         }
         i::Outcome::Pending
     } else {
@@ -415,14 +435,19 @@ pub(super) fn run(
 }
 
 /// The handler returned `value`: its reply, unless it gave one already.
-/// Nothing, while a task it spawned still runs, leaves the reply owed.
+/// Nothing, while a task it spawned still runs, leaves the reply owed:
+/// the task may still give it. If it does not, the reply closes with no
+/// text when the last task ends or the wait runs out.
 fn returned(lua: &Lua, inv: &Rc<Inv>, value: Value) -> mlua::Result<()> {
     inv.returned.set(true);
     if inv.closed.get() {
         return Ok(());
     }
     match value {
-        Value::Nil if inv.tasks.get() > 0 => Ok(()),
+        Value::Nil if inv.tasks.get() > 0 => {
+            inv.quiet.set(true);
+            Ok(())
+        }
         Value::Nil => settle(lua, inv, None, false),
         value => {
             let reply = reply_of("the handler's return value", value)?;
@@ -448,7 +473,11 @@ fn settle(lua: &Lua, inv: &Rc<Inv>, reply: Option<i::Reply>, explicit: bool) -> 
         return Ok(());
     }
     if let (Some(ui), Some(request)) = (state(lua), &inv.request) {
-        ui.intents.pending.borrow_mut().remove(request);
+        let mut pending = ui.intents.pending.borrow_mut();
+        // Only this run's own entry: a newer run may use the same request.
+        if pending.get(request).is_some_and(|p| Rc::ptr_eq(p, inv)) {
+            pending.remove(request);
+        }
     }
     // A pending request always hears its end; with none, only text goes.
     let reply = match (reply, &inv.request) {
@@ -468,9 +497,8 @@ fn settle(lua: &Lua, inv: &Rc<Inv>, reply: Option<i::Reply>, explicit: bool) -> 
     )
 }
 
-/// Closes the pending reply of `request` with
-/// `h7/plugin_command_unhandled`, if it is still owed. The host calls it
-/// [`REPLY_WAIT`] after it answered `pending`.
+/// Closes the pending reply of `request`, if it is still owed. The host
+/// calls it [`REPLY_WAIT`] after it answered `pending`.
 pub fn expire(lua: &Lua, request: &str) -> mlua::Result<bool> {
     let Some(ui) = state(lua) else {
         return Ok(false);
@@ -478,10 +506,21 @@ pub fn expire(lua: &Lua, request: &str) -> mlua::Result<bool> {
     let inv = ui.intents.pending.borrow_mut().remove(request);
     match inv {
         Some(inv) => {
-            unhandled(lua, &inv)?;
+            close_owed(lua, &inv)?;
             Ok(true)
         }
         None => Ok(false),
+    }
+}
+
+/// Closes a reply whose wait ran out. A handler that returned nothing
+/// while its tasks ran is handled with no text (spec 5.4: returning
+/// nothing is handled). Any other is `h7/plugin_command_unhandled`.
+fn close_owed(lua: &Lua, inv: &Rc<Inv>) -> mlua::Result<()> {
+    if inv.quiet.get() {
+        settle(lua, inv, None, false)
+    } else {
+        unhandled(lua, inv)
     }
 }
 

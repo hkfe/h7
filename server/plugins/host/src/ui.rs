@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use h7_kernel::{Address, Body, Ctx};
 use h7_plugins_runtime::outbox::{AccentOut, CallId, MountOut};
-use h7_plugins_runtime::ui::intent::{DENIED, INTENT_NOT_YOURS};
+use h7_plugins_runtime::ui::intent::{COMMAND_UNHANDLED, DENIED, INTENT_NOT_YOURS, REPLY_WAIT};
 use h7_services_api::pb::intents as i;
 use h7_services_api::rt::ServiceError;
 use h7_statetree::Value;
@@ -259,6 +259,9 @@ pub const ASK_WAIT_MS: u64 = 300_000;
 pub const MAX_ASK_WAIT_MS: u64 = 3_600_000;
 /// The shortest wait an ask may name, in ms.
 pub const MIN_ASK_WAIT_MS: u64 = 1_000;
+/// How long past its deadline the host itself ends an ask the prompt
+/// desk did not close: a backstop, so an ask never waits for good.
+pub const ASK_GRACE: Duration = Duration::from_secs(5);
 
 /// The caller tokens an incarnation was given (with its commands, keys and
 /// UI events): it may address only those.
@@ -305,6 +308,27 @@ pub struct OpenAsk {
 
 /// An incarnation's open asks, by prompt id.
 pub type Asks = Arc<Mutex<BTreeMap<String, OpenAsk>>>;
+
+/// The replies an incarnation still owes (`outcome = pending`), by
+/// request: the caller token each goes to. The reply intent that closes
+/// one takes it off; the rest are closed when the plugin stops.
+pub type Owed = Arc<Mutex<BTreeMap<String, Option<String>>>>;
+
+/// The reply intent that closes a pending reply the plugin can no longer
+/// give: it stopped or restarted first.
+pub fn stopped_reply(plugin: &str, request: &str) -> i::Intent {
+    i::Intent {
+        kind: i::IntentKind::Reply as i32,
+        reply: Some(i::Reply {
+            text: format!("{plugin} stopped before it answered"),
+            tone: i::Tone::Error as i32,
+            code: Some(COMMAND_UNHANDLED.to_string()),
+            next: Some(format!("/plugin log {plugin}")),
+        }),
+        request: Some(request.to_string()),
+        ..i::Intent::default()
+    }
+}
 
 fn not_yours(plugin: &str, what: &str) -> ServiceError {
     ServiceError::new(
@@ -421,6 +445,8 @@ pub struct Intents {
     sink: RwLock<Arc<dyn IntentSink>>,
     /// Each running plugin's incarnation and context, to wake it.
     running: Mutex<BTreeMap<String, (u64, Ctx)>>,
+    /// How long a pending reply may take, in ms ([`REPLY_WAIT`]).
+    reply_wait_ms: AtomicU64,
 }
 
 impl Default for Intents {
@@ -428,6 +454,9 @@ impl Default for Intents {
         Intents {
             sink: RwLock::new(Arc::new(NoWindows)),
             running: Mutex::default(),
+            reply_wait_ms: AtomicU64::new(
+                u64::try_from(REPLY_WAIT.as_millis()).unwrap_or(u64::MAX),
+            ),
         }
     }
 }
@@ -436,6 +465,17 @@ impl Intents {
     /// Sends intents through `sink` from now on (the gateway's `deliver`).
     pub fn set_sink(&self, sink: Arc<dyn IntentSink>) {
         *self.sink.write().unwrap_or_else(PoisonError::into_inner) = sink;
+    }
+
+    /// How long a pending reply may take before the host closes it.
+    pub fn reply_wait(&self) -> Duration {
+        Duration::from_millis(self.reply_wait_ms.load(Ordering::Relaxed))
+    }
+
+    /// Changes [`Intents::reply_wait`]. Tests make it short.
+    pub fn set_reply_wait(&self, wait: Duration) {
+        let ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+        self.reply_wait_ms.store(ms, Ordering::Relaxed);
     }
 
     pub fn deliver(&self, intent: i::Intent, target: i::Target) -> Result<(), ServiceError> {

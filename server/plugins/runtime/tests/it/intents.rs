@@ -287,6 +287,76 @@ fn with_no_request_a_late_reply_goes_out_alone() {
 }
 
 #[test]
+fn returning_nothing_while_a_task_runs_closes_with_no_text() {
+    // dispatch and worktrees do this: the work goes on in a task and
+    // nobody calls inv:Reply. That is handled, not an error (spec 5.4).
+    let (mut vm, mut rx) = vm();
+    load(
+        &mut vm,
+        r#"
+        Input:Command("work", function(inv)
+            Tasks:Spawn(function() Tasks:Sleep(1e9):Await() end)
+        end)
+    "#,
+    );
+    let reply = command(&mut vm, "work", call(Some("t1"), Some("r2"))).unwrap();
+    assert_eq!(reply.outcome(), i::Outcome::Pending, "the task may reply");
+    assert!(
+        vm.run(Entry::Event, |lua| intent::expire(lua, "r2"))
+            .unwrap()
+    );
+    let out = emitted(&mut rx);
+    let replies: Vec<_> = out
+        .iter()
+        .filter(|(it, _)| kind(it) == i::IntentKind::Reply)
+        .collect();
+    assert_eq!(replies.len(), 1, "{out:?}");
+    let (it, target) = replies[0];
+    let r = it.reply.clone().unwrap();
+    assert_eq!(r.tone(), i::Tone::Normal);
+    assert_eq!(r.text, "");
+    assert_eq!(r.code, None);
+    assert_eq!(it.request.as_deref(), Some("r2"));
+    assert_eq!(*target, to("t1"));
+}
+
+#[test]
+fn one_pending_reply_too_many_closes_the_oldest() {
+    let (mut vm, mut rx) = vm();
+    load(
+        &mut vm,
+        r#"
+        Gate = Tasks:Sleep(1e9)
+        Input:Command("stuck", function(inv) Gate:Await() end)
+    "#,
+    );
+    // The oldest request is the largest string, so the smallest is not
+    // the oldest.
+    let mut out = Vec::new();
+    command(&mut vm, "stuck", call(Some("t1"), Some("z"))).unwrap();
+    for n in 1..intent::MAX_PENDING {
+        let request = format!("a{n:04}");
+        command(&mut vm, "stuck", call(Some("t1"), Some(&request))).unwrap();
+        out.extend(emitted(&mut rx));
+    }
+    assert!(out.is_empty(), "{out:?}");
+    command(&mut vm, "stuck", call(Some("t1"), Some("a9999"))).unwrap();
+    out.extend(emitted(&mut rx));
+    assert_eq!(out.len(), 1, "{out:?}");
+    let (it, _) = &out[0];
+    assert_eq!(it.request.as_deref(), Some("z"));
+    assert_eq!(
+        it.reply.as_ref().unwrap().code.as_deref(),
+        Some("h7/plugin_command_unhandled")
+    );
+    assert_eq!(
+        vm.run(Entry::Event, |lua| Ok(intent::pending_replies(lua)))
+            .unwrap(),
+        intent::MAX_PENDING
+    );
+}
+
+#[test]
 fn a_spawned_task_keeps_its_caller() {
     let (mut vm, mut rx) = vm();
     load(

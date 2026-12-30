@@ -30,8 +30,8 @@ use crate::actor::{Stamped, Wake};
 use crate::books::Books;
 use crate::first_use::{Answer, FirstUse};
 use crate::ui::{
-    Asks, Callers, Intents, OpenAsk, UiChange, UiSink, ask_wait_ms, check_target, prompt_props,
-    stamp,
+    ASK_GRACE, Asks, Callers, Intents, OpenAsk, Owed, UiChange, UiSink, ask_wait_ms, check_target,
+    prompt_props, stamp,
 };
 use crate::workspaces::{
     AskFirst, Leave, PLUGIN_WRITES, WorkspaceFinder, WorkspaceGrants, folder_arg,
@@ -114,6 +114,8 @@ pub(crate) struct PumpParts {
     pub callers: Callers,
     /// Its open asks.
     pub asks: Asks,
+    /// The pending replies it still owes.
+    pub owed: Owed,
     /// It may send to every window.
     pub broadcast: bool,
 }
@@ -369,6 +371,12 @@ impl PumpParts {
     /// cannot go is written to the plugin's log; the code that sent it
     /// has moved on.
     fn emit(&self, mut intent: i::Intent, target: i::Target) {
+        // A reply with a request closes a pending reply: no longer owed.
+        if intent.kind() == i::IntentKind::Reply
+            && let Some(request) = &intent.request
+        {
+            lock(&self.owed).remove(request);
+        }
         let kind = match intent.kind() {
             i::IntentKind::Open => "open",
             i::IntentKind::Focus => "focus",
@@ -427,7 +435,12 @@ impl PumpParts {
                 self.ui_sink.remove(&addr);
                 self.ask_ended(id, AskOutcome::Declined);
             }
+            return;
         }
+        // The prompt desk times it out at its deadline. If that never
+        // reaches the plugin, the host ends it a little later itself.
+        let after = Duration::from_millis(wait).saturating_add(ASK_GRACE);
+        self.wake(Wake::AskDue(pid), after);
     }
 
     /// Ends ask `id` in the VM, through the actor.

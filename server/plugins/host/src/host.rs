@@ -474,22 +474,12 @@ impl PluginHost {
         self.0.shared.intents.set_sink(sink);
     }
 
-    /// A window declined intent `intent` (`intents.decline`): its plugin
-    /// logs it, and an ask it carried ends as declined.
-    pub fn intent_declined(&self, intent: &str, reason: &str, detail: &str) {
-        self.0.shared.intents.declined(intent, reason, detail);
-    }
-
-    /// The person closed `view` in a window (`intents.closed`): a plugin
-    /// mount's `OnClose` runs.
-    pub fn view_closed(&self, view: &h7_services_api::pb::intents::View) {
-        self.0.shared.intents.closed(view);
-    }
-
-    /// The session of window `client` ended: each plugin removes the
-    /// mounts only that window drew and runs their `OnClose`.
-    pub fn window_ended(&self, client: &Address) {
-        self.0.shared.intents.ended(client);
+    /// What windows say back reaches the plugins through this: a decline
+    /// (`Intents::declined`), a closed view (`Intents::closed`) and an
+    /// ended session (`Intents::ended`). The server hands it to the
+    /// gateway; it holds no host, so the host still goes when it stops.
+    pub fn intents(&self) -> Arc<crate::ui::Intents> {
+        Arc::clone(&self.0.shared.intents)
     }
 
     /// The catalog listings of every plugin the host can start, now and on
