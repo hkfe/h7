@@ -1,7 +1,7 @@
 // Thread routes in the window (routes spec 11, plan (b) B10): the SDK's
 // TranscriptReducer gives the route, seed, summary and pending rows and
 // the route that wrote each answer; the TUI draws them. The fixtures are
-// the SDK's recorded logs (sdk/ts/test/fixtures/routes).
+// the SDK's recorded logs, read from sdk/ts/test/fixtures/routes.
 
 import { afterEach, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
@@ -31,7 +31,7 @@ afterEach(() => {
 })
 
 function fixture(name: string): Step[] {
-  return JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "routes", `${name}.json`), "utf8")) as Step[]
+  return JSON.parse(readFileSync(join(import.meta.dir, "..", "..", "..", "sdk", "ts", "test", "fixtures", "routes", `${name}.json`), "utf8")) as Step[]
 }
 
 /** A log entry's payload, from its event as JSON. */
@@ -73,17 +73,20 @@ async function world() {
   const app = new App(server, { cwd: "/w", version: "0.6.0", now: () => 1_000_000, clipboard: async () => undefined, clipboardText: async () => undefined })
   await app.open()
   await waitFor(() => server.catalog.models().length === 2, "the catalog")
-  /** Plays a fixture's steps, calling `at` at each mark once the window has what came before it. */
-  const play = async (steps: Step[], at: (mark: string) => void = () => {}) => {
+  /**
+   * Plays a fixture's steps. At a mark named in `ready` it waits until
+   * that holds (the window has what came before it), then calls `at`.
+   */
+  const play = async (steps: Step[], ready: Record<string, () => boolean> = {}, at: (mark: string) => void = () => {}) => {
     for (const s of steps) {
       if ("log" in s) gw.append(T1, s.log.kind, payload(s.log.kind, s.log.event))
       else if ("set" in s) gw.set(s.set[0], s.set[1], s.set[2], prop(s.set[3]) as never, T1)
       else {
-        await Bun.sleep(30)
+        const until = ready[s.mark]
+        if (until) await waitFor(until, `the window at ${s.mark}`)
         at(s.mark)
       }
     }
-    await Bun.sleep(30)
   }
   return { gw, server, app, play, calls }
 }
@@ -122,10 +125,18 @@ test("a recorded switch draws the route row, the seed line and origin labels", a
   expect(lines[at("• second") - 1]).toContain("Codex, GPT-6.3")
 })
 
+test("an old thread's swap and model change give its answers their origins", async () => {
+  const w = await world()
+  await w.play(fixture("old_swap"))
+  await waitFor(() => shown(w.app).some((s) => s.includes("from codex")), "the second answer")
+  expect(shown(w.app)).toEqual(["> one", "Claude, Opus | from claude", "> two", "Codex, gpt-5.1 | from codex"])
+})
+
 test("a pending route shows last until it applies", async () => {
   const w = await world()
   const seen: Record<string, string[]> = {}
-  await w.play(fixture("pending"), (mark) => (seen[mark] = shown(w.app)))
+  const has = (row: string) => () => shown(w.app).includes(row)
+  await w.play(fixture("pending"), { waiting: has("pending: Next: Codex, GPT-6.3, after this turn"), applied: has("route: Now on Codex, GPT-6.3") }, (mark) => (seen[mark] = shown(w.app)))
   expect(seen.waiting).toEqual(["> fix the build", "pending: Next: Codex, GPT-6.3, after this turn"])
   expect(shown(w.app)).toEqual(["> fix the build", "Claude, Opus | Fixed.", "route: Now on Codex, GPT-6.3"])
 })
@@ -133,6 +144,7 @@ test("a pending route shows last until it applies", async () => {
 test("a summary turn folds into one row that opens to the summary", async () => {
   const w = await world()
   await w.play(fixture("summary"))
+  await waitFor(() => shown(w.app).includes("> d"), "the message after the move")
   const rows = shown(w.app)
   expect(rows.filter((r) => r.startsWith("summary:"))).toEqual(["summary: Claude summarized turns 1 to 2 for Codex"])
   // The summary turn's own tool is not drawn again.
@@ -144,7 +156,7 @@ test("a summary turn folds into one row that opens to the summary", async () => 
 
 test("the model picker lists the models of two providers in one list, the applied and pending routes marked", async () => {
   const w = await world()
-  await w.play(fixture("pending").filter((s) => !("log" in s) || s.log.kind !== "thread.route_changed").slice(0, 12))
+  await w.play(fixture("pending").slice(0, 11))
   await waitFor(() => w.server.threadRow(T1)?.pendingRoute?.backend === "codex", "the pending route")
   w.app.runAction("actions.pick_model")
   const state = w.app.picker
