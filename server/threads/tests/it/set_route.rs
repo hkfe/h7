@@ -530,12 +530,11 @@ async fn swap_backend_on_a_busy_thread_answers_swapped_and_waits() {
     assert_eq!(s.pending_route.unwrap().route, route("turn", None));
     r.call(&at, ThreadMsg::Interrupt).await;
     wait_on(&r, &at, "turn").await;
-    let told = notices(&r, &at).await;
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert!(
-        told[0].starts_with("This thread is on turn now."),
-        "{told:?}"
-    );
+    let s = state(&r, &at).await;
+    assert_eq!(s.route(), Some(&route("turn", None)));
+    assert!(s.handoff(), "the next message carries the conversation");
+    // The log's `route_changed` says it: 0.5's notice is gone.
+    assert!(notices(&r, &at).await.is_empty());
 }
 
 #[tokio::test]
