@@ -478,13 +478,17 @@ impl ThreadActor {
         self.append(ctx, tk::TIER, ev.encode_to_vec()).await
     }
 
-    /// Re-mints the grant from the logged chain and restores this level's
-    /// budget (Decisions 5 and 6).
     /// A turn that was running when the actor stopped (a crash, a server
     /// restart) never logged its end: it ends `interrupted` now, so the
-    /// thread reads idle and stops being busy (contract 8.10).
+    /// thread reads idle and stops being busy (contract 8.10). A spawned
+    /// child also tells its parent, so the parent frees its slot. Not for
+    /// a mirrored subagent: its parent's CLI runs its turn, which may
+    /// still be going.
     async fn end_lost_turn(&mut self, ctx: &Ctx) -> Result<(), ActorFault> {
-        if !self.state.turn_open {
+        let Some(created) = &self.state.created else {
+            return Ok(());
+        };
+        if created.mirrored || !self.state.turn_open {
             return Ok(());
         }
         let ev = pb::thread::TurnEndedEvent {
@@ -492,9 +496,13 @@ impl ThreadActor {
             ..Default::default()
         };
         let kind = crate::kinds::backend::stored::TURN_ENDED;
-        self.append(ctx, kind, ev.encode_to_vec()).await
+        self.append(ctx, kind, ev.encode_to_vec()).await?;
+        self.report_done(ctx, TurnStatus::Interrupted).await;
+        Ok(())
     }
 
+    /// Re-mints the grant from the logged chain and restores this level's
+    /// budget (Decisions 5 and 6).
     pub(crate) fn grant_up(&mut self, ctx: &Ctx) {
         let Some(created) = &self.state.created else {
             return;

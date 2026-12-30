@@ -315,14 +315,19 @@ fn pb_turn_status(s: TurnStatus) -> pb::thread::TurnStatus {
     }
 }
 
-/// A mirrored subagent started: what started it (only an Agent has
-/// `kind`; only a mirrored one gets it, which `open_mirrored` reads).
+/// A mirrored subagent started: what started it. Only a mirrored Agent
+/// gets `kind` and only a mirrored Workflow gets `mirrored`, which
+/// `open_mirrored` reads.
 fn set_started(tx: &mut Tx<'_>, child: &Address, kind: SubagentKind, at_ms: u64) {
     set_status(tx, child, "running", Now::Running, at_ms);
-    if ThreadKind::of(child) == Some(ThreadKind::Agent) {
-        tx.set(child, "started_ms", Value::Time(at_ms));
-        tx.set(child, "kind", num(pb_agent_kind(kind) as i32));
-        set_ordinal(tx, child);
+    match ThreadKind::of(child) {
+        Some(ThreadKind::Agent) => {
+            tx.set(child, "started_ms", Value::Time(at_ms));
+            tx.set(child, "kind", num(pb_agent_kind(kind) as i32));
+            set_ordinal(tx, child);
+        }
+        Some(ThreadKind::Workflow) => tx.set(child, "mirrored", Value::Bool(true)),
+        _ => {}
     }
 }
 
@@ -332,19 +337,19 @@ fn last_line(result: &str) -> Option<&str> {
 }
 
 /// A subagent the thread's CLI runs (spec 7.2) that has not ended: an
-/// Agent with a `kind` (`set_started`), or a running Workflow. A child H7
-/// runs (`thread.child_spawned`) has no `kind`: the thread is not busy
-/// while only such a child works.
+/// Agent with a `kind` or a running Workflow marked `mirrored`
+/// (`set_started`). A child H7 runs (`thread.child_spawned`) has neither:
+/// the thread is not busy while only such a child works.
 fn open_mirrored(me: &Address, tx: &Tx<'_>) -> bool {
     let agents = tx
         .children(me, "agent")
         .into_iter()
         .any(|a| tx.get(&a, "kind").is_some() && tx.get(&a, "ended") != Some(Value::Bool(true)));
     agents
-        || tx
-            .children(me, "workflow")
-            .into_iter()
-            .any(|w| is(tx.get(&w, "state"), ts::WorkflowState::Running as i32))
+        || tx.children(me, "workflow").into_iter().any(|w| {
+            tx.get(&w, "mirrored") == Some(Value::Bool(true))
+                && is(tx.get(&w, "state"), ts::WorkflowState::Running as i32)
+        })
 }
 
 /// A Thread's `busy` and `needs_you` from its state, its children and its

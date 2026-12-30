@@ -1055,6 +1055,25 @@ fn busy_and_needs_you_truth_table() {
             no.clone(),
             no.clone(),
         ),
+        (
+            "a workflow H7 runs keeps nothing busy",
+            vec![
+                created(),
+                hot(),
+                (
+                    thread::CHILD_SPAWNED,
+                    pb::thread::ChildSpawnedEvent {
+                        child: flow.into(),
+                        kind: "workflow".into(),
+                        title: "build".into(),
+                        queued: true,
+                    }
+                    .encode_to_vec(),
+                ),
+            ],
+            no.clone(),
+            no.clone(),
+        ),
     ];
     for (what, entries, busy, needs_you) in cases {
         let (_, b, y) = flags(entries);
@@ -1329,6 +1348,7 @@ fn a_workflows_state_follows_its_start_and_end() {
         for prop in ["ended", "ordinal", "kind", "result"] {
             assert_eq!(get(&m, w, prop), None, "a Workflow has no {prop}");
         }
+        assert_eq!(get(&m, w, "mirrored"), Some(&Value::Bool(true)));
     }
     let m = run(
         &d,

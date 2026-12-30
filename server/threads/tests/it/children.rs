@@ -286,6 +286,55 @@ async fn a_cli_subagent_becomes_a_mirrored_child() {
     );
 }
 
+/// Contract 8.10: a mirrored subagent's turn runs in its parent's CLI, so
+/// a restart of its own actor does not end it.
+#[tokio::test]
+async fn a_restart_leaves_a_mirrored_childs_turn_open() {
+    let mut r = rig().await;
+    let p = a("h7://you/laptop/thread/14");
+    let x = a("h7://you/laptop/thread/14/agent/x");
+    r.call(&p, create_with("parent", Some(1), Level::I0)).await;
+    r.call(
+        &p,
+        ThreadMsg::Say(Say {
+            text: "sub".into(),
+            images: vec![],
+        }),
+    )
+    .await;
+    wait_kind(&r, &x, tk::CREATED).await;
+    // The parent's CLI starts the subagent's turn (as the mirror writes it).
+    let started = serde_json::json!({"record": "event", "type": "turn_started"});
+    let entry = h7_kernel::store::NewEntry::new(
+        x.clone(),
+        h7_threads::kinds::backend::TURN_STARTED,
+        bytes::Bytes::from(serde_json::to_vec(&started).unwrap()),
+    );
+    r.host.store.append(&x, &entry).await.unwrap();
+    r.kernel.park(&x).await.unwrap();
+    r.call(&x, ThreadMsg::Status).await;
+    assert!(
+        !r.kinds(&x).await.iter().any(|k| k == stored::TURN_ENDED),
+        "the parent's CLI still runs the turn"
+    );
+}
+
+/// Contract 8.10: a spawned child that restarts mid-turn ends the turn
+/// and tells its parent, so the parent frees the slot.
+#[tokio::test]
+async fn a_spawned_child_restarted_mid_turn_reports_stopped() {
+    let mut r = rig().await;
+    let p = a("h7://you/laptop/thread/15");
+    let c = a("h7://you/laptop/thread/15/agent/a1");
+    r.call(&p, create("parent")).await;
+    r.call(&p, spawn("a1", "wait")).await;
+    wait_kind(&r, &c, h7_threads::kinds::backend::TURN_STARTED).await;
+    r.kernel.park(&c).await.unwrap();
+    r.call(&c, ThreadMsg::Status).await;
+    wait_kind(&r, &p, tk::CHILD_DONE).await;
+    assert_eq!(done_for(&r, &p, &c).await, ["stopped"]);
+}
+
 #[tokio::test]
 async fn a_client_cannot_create_a_child_itself() {
     let mut r = rig().await;
