@@ -1785,7 +1785,7 @@ Reading the CLI's files failed.
 
 state · error · you · do not retry
 
-**The stored chat's folder is gone**
+**The folder of a stored chat is gone**
 
 The folder a stored chat ran in is not there any more, so nothing can run in it.
 
