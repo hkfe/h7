@@ -186,7 +186,9 @@ fn a_commands_usage_and_needs_thread_are_listed() {
          [commands.usage]\ndescription = \"Tokens\"\nusage = \"/usage\"\n\
          [commands.plain]\ndescription = \"Plain\"\n",
     );
-    let got: Vec<(&str, Option<&str>, Option<bool>, Option<bool>)> = l
+    // Name, usage, needs_thread, takes_args.
+    type Row<'a> = (&'a str, Option<&'a str>, Option<bool>, Option<bool>);
+    let got: Vec<Row<'_>> = l
         .commands
         .iter()
         .map(|c| {
