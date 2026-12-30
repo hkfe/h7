@@ -340,8 +340,11 @@ export class SdkServer implements ServerLink {
         if (!first) await (r.type === "session.detach" ? p.detach(r.session_id) : p.close(r.session_id))
         return {}
       }
-      case "session.send":
-        return this.sends.send(r)
+      case "session.send": {
+        // Half read, the log's end is not known.
+        const open = this.open.get(r.session_id)
+        return this.sends.send(r, open?.answered ? open.seq : undefined)
+      }
       case "session.approve":
         return p
           .approve({
@@ -589,7 +592,7 @@ export class SdkServer implements ServerLink {
         }
         const record = toRecord(thread, e)
         this.facts.logged(record)
-        const events = this.decoders.decode(record).map((event) => (entry.answered ? this.sends.stamp(thread, event) : event))
+        const events = this.decoders.decode(record).map((event) => (entry.answered ? this.sends.stamp(thread, event) : this.sends.stampAgain(thread, event, entry.seq)))
         for (const event of events) entrySeqs.set(event, entry.seq)
         this.live.heard(thread, e)
         if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event })
