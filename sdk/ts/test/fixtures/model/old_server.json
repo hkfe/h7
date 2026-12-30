@@ -13,5 +13,8 @@
   { "set": ["h7://you/laptop/thread/1/agent/a", "Agent", "started_ms", 300] },
   { "set": ["h7://you/laptop/thread/1/agent/b", "Agent", "name", "review"] },
   { "set": ["h7://you/laptop/thread/1/agent/b", "Agent", "status", "done"] },
-  { "set": ["h7://you/laptop/thread/1/agent/b", "Agent", "started_ms", 100] }
+  { "set": ["h7://you/laptop/thread/1/agent/b", "Agent", "started_ms", 100] },
+  { "set": ["h7://you/laptop/thread/1/agent/c", "Agent", "name", "plan"] },
+  { "set": ["h7://you/laptop/thread/1/agent/c", "Agent", "status", "idle"] },
+  { "set": ["h7://you/laptop/thread/1/agent/c", "Agent", "started_ms", 500] }
 ]

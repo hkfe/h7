@@ -37,6 +37,8 @@ test("an older server's agents are numbered by start time and read their old sta
   expect(agents.tree().map((a) => [a.name, a.ordinal, a.state, a.ended])).toEqual([
     ["review", 1, "done", false],
     ["explore", 2, "running", false],
+    // idle is gone: unknown, with no warning.
+    ["plan", 3, "unknown", false],
   ])
   expect(agents.warnings.current()).toEqual([])
 })

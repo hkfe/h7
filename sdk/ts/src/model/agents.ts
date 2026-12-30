@@ -46,6 +46,9 @@ export interface AgentRow {
 const str = (p: Prop | undefined): string => (typeof p === "string" ? p : "")
 const opt = (p: Prop | undefined): string | undefined => (typeof p === "string" && p !== "" ? p : undefined)
 
+/** Old status strings with no AgentState: unknown, with no warning (an older server ends a turn with idle). */
+const GONE_STATES: ReadonlySet<string> = new Set(["idle"])
+
 /** The agents pattern of one thread: every node below its agents. */
 export const agentsPattern = (thread: string): string => `${thread}/agent/**`
 
@@ -124,6 +127,7 @@ export class AgentsModel {
     const p = n.props
     const at = n.address
     const kind = p.get("kind")
+    const status = p.get("status")
     const action = opt(p.get("action"))
     const startedMs = count(p.get("started_ms"))
     const endedMs = count(p.get("ended_ms"))
@@ -133,7 +137,7 @@ export class AgentsModel {
       ordinal,
       name: str(p.get("name")) || "agent",
       ...(typeof kind === "number" ? { kind: decodeAgentKind(kind, this.warnings, at) } : {}),
-      state: decodeAgentState(enumRaw(p.get("state"), p.get("status")), this.warnings, at),
+      state: decodeAgentState(enumRaw(p.get("state"), typeof status === "string" && GONE_STATES.has(status) ? undefined : status), this.warnings, at),
       ended: p.get("ended") === true,
       ...(action === undefined ? {} : { action }),
       tools: count(p.get("tools")) ?? 0,
