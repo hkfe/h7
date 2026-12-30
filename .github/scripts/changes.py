@@ -143,8 +143,10 @@ GROUPS = {
         ".gitattributes",
         "clients/desktop/src/protocol.ts",
         "devtools/qa/fixtures/*",
-        # h7-services-gen's sdk_ts_fresh checks the generated TS SDK.
+        # h7-services-gen's sdk_ts_fresh checks the generated TS SDK, and
+        # its emit_docs tests the generated errors page.
         "sdk/ts/src/gen/*",
+        "docs/errors.md",
     ],
     # The TUI, and the 0.5 protocol whose view components its test compares.
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.

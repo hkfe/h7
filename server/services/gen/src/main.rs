@@ -1,5 +1,6 @@
 //! `h7-services-gen`: generate every output from the schema, or `--check`
-//! that committed outputs are current. The format is in
+//! that committed outputs are current. `--errors-page <file>` writes, or
+//! checks, only the errors page. The format is in
 //! `server/services/schema/README.md`.
 
 use std::process::ExitCode;
@@ -16,11 +17,17 @@ fn main() -> ExitCode {
     };
     match generate::run(&opts) {
         Ok(Outcome::Written(n)) => {
-            println!("wrote {n} files under {}", opts.out.display());
+            match &opts.errors_page {
+                Some(page) => println!("wrote {}", page.display()),
+                None => println!("wrote {n} files under {}", opts.out.display()),
+            }
             ExitCode::SUCCESS
         }
         Ok(Outcome::Current(n)) => {
-            println!("{n} generated files are current");
+            match &opts.errors_page {
+                Some(page) => println!("{} is current", page.display()),
+                None => println!("{n} generated files are current"),
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {
