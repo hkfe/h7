@@ -66,6 +66,11 @@ fn plugin_calls_are_classified_without_the_services_system() {
         tool(&call("h7://o/n/plugin/manager/view/main", "key")),
         "plugin:key"
     );
+    // The prompt desk's answer to a plugin's ask, with the desk's grant.
+    assert_eq!(
+        tool(&call("h7://o/n/plugin/manager", "reply")),
+        "prompt:reply"
+    );
 }
 
 async fn run(client: &support::Client, commands: &Address, line: &str) -> Reply {
