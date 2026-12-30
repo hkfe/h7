@@ -213,7 +213,9 @@ class Registry:
     def keys(self):
         return sp.read_keys(self.keys_path)
 
-    def publish(self, previous: Path | None = None, seed=CI_SEED, key_id="ci-test", built=None) -> tuple[Path, dict]:
+    def publish(
+        self, previous: Path | None = None, seed=CI_SEED, key_id="ci-test", built=None, scans=None
+    ) -> tuple[Path, dict]:
         self.runs += 1
         out = self.dir / f"out{self.runs}"
         report = sp.publish(
@@ -231,6 +233,7 @@ class Registry:
             stable_keys=self.stable_keys,
             out=out,
             built=built,
+            scans=scans,
         )
         return out, report
 
@@ -1464,6 +1467,61 @@ class FixtureTest(unittest.TestCase):
         self.assertEqual(index["plugins"]["hello"]["versions"]["1.0.0"]["tier"], "official")
         self.assertEqual(index["plugins"]["notes"]["versions"]["1.0.0"]["tier"], "community")
         self.assertEqual(index["held"]["later"]["waits_for"], "a later H7")
+
+
+
+class ScanTest(unittest.TestCase):
+    """--scan: devtools/registry/scan.py's results (design spec 17.8)."""
+
+    def test_a_failed_scan_holds_the_build_and_a_passed_one_records_it(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        add_packed(r.packed, "boards", "0.3.0")
+        failed = "failed: obfuscation: loadstring in src/init.luau:2"
+        out, report = r.publish(scans={"notes": "passed", "boards": failed})
+        index = index_of(out)
+        self.assertEqual(index["plugins"]["notes"]["versions"]["1.0.0"]["scan"], "passed")
+        self.assertNotIn("boards", index["plugins"])
+        self.assertEqual(
+            index["held"]["boards"], {"version": "0.3.0", "waits_for": "a passing scan", "scan": failed}
+        )
+        self.assertEqual(report["held"], [f"boards 0.3.0: its scan {failed}"])
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
+
+    def test_a_failed_official_build_is_not_pending_counter_signing(self):
+        r = Registry(self)
+        add_packed(r.packed, "hello", "1.0.0")
+        out, _ = r.publish(scans={"hello": "failed: secrets: a private key in key.txt:1"})
+        self.assertEqual(index_of(out)["held"]["hello"]["waits_for"], "a passing scan")
+        self.assertEqual(json.loads((out / "pending.json").read_text(encoding="utf-8")), [])
+
+    def test_a_published_build_is_not_scanned_again(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        out, _ = r.publish()
+        out, report = r.publish(previous=out, scans={"notes": "failed: analytics: net host x"})
+        self.assertIn("1.0.0", index_of(out)["plugins"]["notes"]["versions"])
+        self.assertNotIn("scan", index_of(out)["plugins"]["notes"]["versions"]["1.0.0"])
+        self.assertEqual(report["held"], [])
+
+    def test_a_new_build_without_a_result_stops_the_run(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        with self.assertRaisesRegex(sp.SignError, "the scan has no result"):
+            r.publish(scans={})
+
+    def test_read_scans(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        path = folder / "scan.json"
+        self.assertIsNone(sp.read_scans(None))
+        path.write_text('{"notes": "passed", "boards": "failed: secrets: x"}', encoding="utf-8")
+        self.assertEqual(sp.read_scans(path), {"notes": "passed", "boards": "failed: secrets: x"})
+        for bad in ('["passed"]', '{"notes": "ok"}', '{"notes": 1}', "not json"):
+            with self.subTest(bad):
+                path.write_text(bad, encoding="utf-8")
+                with self.assertRaisesRegex(sp.SignError, "not a scan results file"):
+                    sp.read_scans(path)
 
 
 if __name__ == "__main__":
