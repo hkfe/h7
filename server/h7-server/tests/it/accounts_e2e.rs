@@ -241,6 +241,56 @@ async fn a_revoked_login_is_told_with_the_command_that_signs_in() {
     panic!("no sign-in command: {told:?}");
 }
 
+/// `config.toml` names the program, and none is on the PATH: before a move
+/// the server asks the one it would start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_asks_the_program_the_config_names_who_is_signed_in() {
+    let mut m = Machine::new();
+    m.sign_in_main("claude");
+    m.run(&["add", "claude", "Work"], "n\ny\n").ok();
+    let name = if cfg!(windows) {
+        "claude.cmd"
+    } else {
+        "claude"
+    };
+    let program = m.programs().join(name).display().to_string();
+    let config = format!("[backends.claude]\nprogram = '{program}'\n");
+    fs::write(m.home().join("config.toml"), config).unwrap();
+    m.without_programs();
+    let accounts = AccountsFile::new(&m.home()).read().unwrap();
+    let work = accounts.of("claude").next().unwrap().folder.clone();
+    fs::remove_file(work.join(".credentials.json")).unwrap();
+    let project = m.user().join("project");
+    fs::create_dir_all(&project).unwrap();
+
+    let key = || Keypair::from_seed(KeyKind::Client, &[41; 32]);
+    let hex = key().public().to_hex();
+    m.pair(&[&["tui-1", &hex][..], &WINDOW].concat());
+    let pipe = endpoint(&m.home());
+    let _serving = m.serve(&pipe);
+    let node = NodeName::load_or_create(&m.home()).unwrap();
+    let node = node.address().unwrap();
+    let me = node.child("client", "tui-1").unwrap();
+    let client = Client::connect(&pipe, me, key()).await.unwrap();
+    client.attach(&node.child("gateway", "main").unwrap()).await;
+    let threads = node.child("svc", "threads").unwrap();
+    let create = th::CreateRequest {
+        title: None,
+        backend: "claude".into(),
+        model: None,
+        cwd: project.display().to_string(),
+    };
+    let args = create.encode_to_vec();
+    let made: th::CreateReply = answered(&client, &threads, "create", args).await;
+    let w = Window {
+        client: &client,
+        at: made.thread.parse().unwrap(),
+        threads,
+    };
+    let said = types(w.client, &w.at, "/account work").await;
+    assert!(said.unwrap_err().contains("Work is signed out"));
+}
+
 /// The keychain of the desktop opens for this terminal, not for the server
 /// (started over SSH).
 #[cfg(unix)]

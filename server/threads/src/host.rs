@@ -50,6 +50,11 @@ pub const ADOPT_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// API factory over `h7-backend-api`).
 pub trait EngineFactory: Send + Sync + 'static {
     fn manifest(&self) -> &BackendManifest;
+    /// The manifest with the program a start runs: `config.toml` can name
+    /// another one than the backend's own.
+    fn installed(&self) -> BackendManifest {
+        self.manifest().clone()
+    }
     fn taint(&self) -> Arc<dyn TaintPolicy>;
     fn start(&self, start: &SessionStart) -> BoxFuture<'static, Result<Prestarted, ThreadError>>;
 }
@@ -185,6 +190,17 @@ async fn detect(backend: &dyn CliBackend, start: &SessionStart) -> Result<(), Cl
 impl EngineFactory for CliFactory {
     fn manifest(&self) -> &BackendManifest {
         self.backend.manifest()
+    }
+
+    fn installed(&self) -> BackendManifest {
+        let mut manifest = self.backend.manifest().clone();
+        let named = self.program_for.as_ref();
+        if let Some(program) = named.and_then(|named| named(&manifest.backend.id))
+            && let Some(install) = &mut manifest.install
+        {
+            install.program = program.to_string_lossy().into_owned();
+        }
+        manifest
     }
 
     fn taint(&self) -> Arc<dyn TaintPolicy> {
@@ -573,16 +589,18 @@ impl SessionHost for BackendHost {
             let (Some(base), Some(logins)) = (base, logins) else {
                 return SignedIn::Unknown;
             };
+            // The program that a session there runs is the one to ask.
+            let manifest = base.installed();
             let folder = match is_main(&id) {
                 true => None,
-                false => match logins.check(base.manifest(), &id).await {
+                false => match logins.check(&manifest, &id).await {
                     Ok(Some(account)) => Some(account.folder),
                     // The caller asks for the reason itself.
                     _ => return SignedIn::Unknown,
                 },
             };
             let own = EnvChanges::new();
-            let said = logins.status(base.manifest(), folder.as_deref(), &own, SIGNED_IN_LIMIT);
+            let said = logins.status(&manifest, folder.as_deref(), &own, SIGNED_IN_LIMIT);
             said.await.map_or(SignedIn::Unknown, |s| s.signed_in)
         })
     }
