@@ -2,9 +2,26 @@
 // Catalog 1.3.0: What a person can pick: providers, models, their options, commands, settings
 import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import type { Transport } from "./transport.js";
+import { decodeEnum, type EnumWarnings } from "./enums.js";
 import * as pb from "./pb/h7/svc/catalog_pb.js";
 
 export const SERVICE = "catalog";
+
+/** ActionMode: the names of its values. */
+export type ActionModeName = "global" | "composer" | "transcript" | "surface";
+const ACTION_MODE_NAMES: Readonly<Record<number, ActionModeName>> = { 1: "global", 2: "composer", 3: "transcript", 4: "surface" };
+/** Where an Action's keys act: everywhere, in the composer, in the transcript, or only in its plugin's own surface. A number or name this client does not know is "unknown" and warns. */
+export function decodeActionMode(raw: number | string | undefined, warnings: EnumWarnings, address?: string): ActionModeName | "unknown" {
+  return decodeEnum("ActionMode", ACTION_MODE_NAMES, raw, warnings, address);
+}
+
+/** OptionKind: the names of its values. */
+export type OptionKindName = "choice" | "toggle" | "text" | "number";
+const OPTION_KIND_NAMES: Readonly<Record<number, OptionKindName>> = { 1: "choice", 2: "toggle", 3: "text", 4: "number" };
+/** How a client draws an Option and what its value holds. A number or name this client does not know is "unknown" and warns. */
+export function decodeOptionKind(raw: number | string | undefined, warnings: EnumWarnings, address?: string): OptionKindName | "unknown" {
+  return decodeEnum("OptionKind", OPTION_KIND_NAMES, raw, warnings, address);
+}
 
 /** Replicated state-tree nodes: path patterns and child node types. */
 export const NODES = {
