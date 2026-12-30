@@ -181,7 +181,7 @@ async fn a_name_no_plugin_offers_is_command_unknown() {
     let svc = commands(fake_catalog(&[("usage", "usage")]));
     let plugins = fake_plugins(Answer::Ran(true));
     let err = svc
-        .run_line(run("/model opus", None), &plugins)
+        .run_line(run("/nope opus", None), &plugins)
         .await
         .unwrap_err();
     assert_eq!(err.code(), "h7/command_unknown");

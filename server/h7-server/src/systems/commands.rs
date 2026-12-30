@@ -2,15 +2,22 @@
 //! `<node>/svc/commands` and its classifier. Its `stop` call flips the
 //! server's [`StopSwitch`] (`h7 stop`). A name that is not built in but
 //! that the catalog lists for a plugin runs as that plugin's command; an
-//! agent skill of the thread's provider goes to the agent.
+//! agent skill of the thread's provider goes to the agent. `/model`,
+//! `/mode`, `/effort` and `/backend` read the catalog and the thread's
+//! node in the state tree.
 
 use std::sync::{Arc, Weak};
 
 use h7_commands::actor::{CommandsFactory, address};
+use h7_commands::catalog_cmds::{CatalogFacts, ThreadFacts};
 use h7_commands::plugin_command::PluginCommands;
 use h7_commands::{About, Commands};
 use h7_kernel::store::BoxFuture;
-use h7_kernel::{AddrPattern, Body};
+use h7_kernel::{AddrPattern, Address, Body};
+use h7_services_api::pb::catalog::{ProviderSetEvent, SelectedEvent};
+use h7_statetree::Value;
+use h7_statetree::replicator::Replicator;
+use h7_statetree::traits::TreeRead;
 use h7_warden::Classify;
 
 use super::services::ServicesSystem;
@@ -29,6 +36,8 @@ pub struct CommandsSystem {
     switch: StopSwitch,
     /// Who offers the commands that are not built in.
     plugins: Option<Arc<dyn PluginCommands>>,
+    /// The services whose catalog `/model /mode /effort /backend` read.
+    services: Option<Weak<ServicesSystem>>,
 }
 
 impl CommandsSystem {
@@ -38,6 +47,7 @@ impl CommandsSystem {
             log_dir: booted.log_dir.clone(),
             switch: booted.stop.clone(),
             plugins: None,
+            services: None,
         }
     }
 
@@ -45,6 +55,7 @@ impl CommandsSystem {
     pub fn with_catalog(booted: &Booted, services: &Arc<ServicesSystem>) -> CommandsSystem {
         CommandsSystem {
             plugins: Some(Arc::new(CatalogCommands(Arc::downgrade(services)))),
+            services: Some(Arc::downgrade(services)),
             ..CommandsSystem::new(booted)
         }
     }
@@ -105,6 +116,63 @@ impl PluginCommands for CatalogCommands {
     }
 }
 
+/// What the catalog's built-ins read: providers and picks from the
+/// catalog, a thread from its node in the state tree (title, folder,
+/// agent, and whether it has a session).
+struct ServerCatalog {
+    services: Weak<ServicesSystem>,
+    replicator: Replicator,
+}
+
+fn text(v: Option<&Value>) -> String {
+    v.and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+impl CatalogFacts for ServerCatalog {
+    fn thread<'a>(
+        &'a self,
+        thread: &'a str,
+    ) -> h7_services_api::rt::BoxFuture<'a, Option<ThreadFacts>> {
+        let facts = thread.parse::<Address>().ok().and_then(|addr| {
+            let tree = self.replicator.read();
+            // Every thread has its agent from its first entry.
+            tree.get(&addr, "backend")?;
+            Some(ThreadFacts {
+                title: text(tree.get(&addr, "title")),
+                cwd: text(tree.get(&addr, "cwd")),
+                backend: text(tree.get(&addr, "backend")),
+                started: !text(tree.get(&addr, "session_id")).is_empty(),
+            })
+        });
+        Box::pin(async move { facts })
+    }
+
+    fn providers(&self) -> h7_services_api::rt::BoxFuture<'_, Vec<ProviderSetEvent>> {
+        Box::pin(async move {
+            let Some(catalog) = self.services.upgrade().and_then(|s| s.catalog()) else {
+                return Vec::new();
+            };
+            catalog.providers().await.unwrap_or_else(|e| {
+                tracing::warn!(code = %e.code, "the catalog's providers could not be read: {}", e.message);
+                Vec::new()
+            })
+        })
+    }
+
+    fn selection<'a>(
+        &'a self,
+        thread: &'a str,
+    ) -> h7_services_api::rt::BoxFuture<'a, Option<SelectedEvent>> {
+        Box::pin(async move {
+            let catalog = self.services.upgrade()?.catalog()?;
+            catalog.selection(thread).await.unwrap_or_else(|e| {
+                tracing::warn!(code = %e.code, "the catalog's selection could not be read: {}", e.message);
+                None
+            })
+        })
+    }
+}
+
 impl System for CommandsSystem {
     fn name(&self) -> &'static str {
         "commands"
@@ -126,6 +194,12 @@ impl System for CommandsSystem {
                 .with_stopper(Arc::new(stopper));
             if let Some(plugins) = &self.plugins {
                 svc = svc.with_plugins(plugins.clone());
+            }
+            if let Some(services) = &self.services {
+                svc = svc.with_catalog(Arc::new(ServerCatalog {
+                    services: services.clone(),
+                    replicator: ctx.replicator.clone(),
+                }));
             }
             ctx.kernel.register(
                 AddrPattern::exact(&addr),

@@ -1,4 +1,5 @@
 //! H7's built-in commands (spec 12): `/help /quit /version /plugin /log`,
+//! and the catalog's `/model /mode /effort /backend` (contract spec 6.5),
 //! core Rust behind the generated `commands` service (schema
 //! `server/services/schema/commands.toml`). Every failure is one of the
 //! schema's coded errors (spec 10.2). Commands reach other systems only
@@ -21,6 +22,7 @@
 pub mod actor;
 pub mod builtin;
 pub mod calls;
+pub mod catalog_cmds;
 pub mod log;
 pub mod parse;
 pub mod plugin;

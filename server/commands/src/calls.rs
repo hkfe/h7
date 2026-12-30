@@ -226,13 +226,24 @@ impl LetterCaller {
         method: &str,
         args: Vec<u8>,
     ) -> Result<Vec<u8>, ServiceError> {
+        let to = self
+            .out
+            .sender()
+            .node_address()
+            .child(kind, id)
+            .map_err(|_| failed(service, method))?;
+        self.call_to(to, service, method, args).await
+    }
+
+    /// Calls `method` at `to`; `service` names it in errors.
+    async fn call_to(
+        &self,
+        to: Address,
+        service: &str,
+        method: &str,
+        args: Vec<u8>,
+    ) -> Result<Vec<u8>, ServiceError> {
         {
-            let to = self
-                .out
-                .sender()
-                .node_address()
-                .child(kind, id)
-                .map_err(|_| failed(service, method))?;
             let body = Call {
                 target: Some(Target::Method(method.to_string())),
                 args,
@@ -306,6 +317,18 @@ impl Caller for LetterCaller {
         Box::pin(async move {
             let service = format!("plugin/{plugin}");
             self.call_at("plugin", plugin, &service, method, args).await
+        })
+    }
+
+    fn call_thread<'a>(
+        &'a self,
+        thread: &'a str,
+        method: &'a str,
+        args: Vec<u8>,
+    ) -> BoxFuture<'a, Result<Vec<u8>, ServiceError>> {
+        Box::pin(async move {
+            let to: Address = thread.parse().map_err(|_| failed("thread", method))?;
+            self.call_to(to, "thread", method, args).await
         })
     }
 }
