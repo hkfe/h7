@@ -3,11 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use h7_errors_model::{ErrorDecl, Fixer, rules};
 use heck::ToUpperCamelCase;
 
 use crate::emit::{event_static, method_static, node_static, remote_static, rust_ident, ts};
 use crate::error::Diag;
-use crate::ir::{BUILTIN_ERRORS, Ir, LEGACY_TOOLS, Message, Node, Origin, Service};
+use crate::ir::{
+    BUILTIN_ERRORS, ErrorInfo, Ir, LEGACY_TOOLS, Message, Node, Origin, RAISE_SITE_FIELDS, Service,
+};
 use crate::model::{Consent, Isolation, ParamKind, RemoteKind, Visibility, WorkspaceAccess};
 use crate::types::{Scalar, TypeRef};
 
@@ -29,6 +32,7 @@ pub fn validate(ir: &Ir) -> Vec<Diag> {
     let mut d = Vec::new();
     services(ir, &mut d);
     errors(ir, &mut d);
+    areas(ir, &mut d);
     for s in &ir.services {
         service(ir, s, &mut d);
     }
@@ -203,7 +207,7 @@ pub fn placeholders(message: &str) -> Result<Vec<String>, PlaceholderError> {
 
 fn errors(ir: &Ir, d: &mut Vec<Diag>) {
     let mut seen = BTreeSet::new();
-    for e in &ir.errors {
+    for e in ir.codes() {
         let f = e.file.as_str();
         let at = |what: &str| format!("errors.{}.{what}", e.name);
         if !is_snake(&e.name) {
@@ -251,13 +255,22 @@ fn errors(ir: &Ir, d: &mut Vec<Diag>) {
                 format!("`{}` is declared twice", e.code),
             ));
         }
-        if e.message.trim().is_empty() || e.next.trim().is_empty() {
+        // An area file's code may leave its message to the raise site, and
+        // nobody takes a next step for a code an author or nothing fixes.
+        let needs_message = !e.in_area_file();
+        let needs_next = !e
+            .class
+            .is_some_and(|c| matches!(c.fixer, Fixer::Author | Fixer::Nobody));
+        if (needs_message && e.message.trim().is_empty())
+            || (needs_next && e.next.trim().is_empty())
+        {
             d.push(Diag::new(
                 f,
                 format!("errors.{}", e.name),
                 "an error needs a message and a next step",
             ));
         }
+        classified(ir, e, d);
         let fields = e
             .details
             .as_deref()
@@ -273,7 +286,13 @@ fn errors(ir: &Ir, d: &mut Vec<Diag>) {
                 d.push(Diag::new(f, fat, format!("`{}` cannot name an error field (a Rust keyword, or thiserror's source/backtrace)", fl.name)));
             }
         }
-        match placeholders(&e.message) {
+        // An area file's holes are the raise site's: the rules check them.
+        let typed = if e.in_area_file() {
+            ""
+        } else {
+            e.message.as_str()
+        };
+        match placeholders(typed) {
             Err(why) => d.push(Diag::new(f, at("message"), why.to_string())),
             Ok(names) => {
                 for p in names {
@@ -295,6 +314,142 @@ fn errors(ir: &Ir, d: &mut Vec<Diag>) {
                         Some(_) => {}
                     }
                 }
+            }
+        }
+    }
+}
+
+/// The keys of error codes spec 6.1 beyond a message and a next step: the
+/// area exists, the class keys follow the rules of 6.7, `replaces` names
+/// only names that are gone, and versions are semver.
+fn classified(ir: &Ir, e: &ErrorInfo, d: &mut Vec<Diag>) {
+    let f = e.file.as_str();
+    let at = |what: &str| format!("errors.{}.{what}", e.name);
+    if let Some(area) = &e.area
+        && ir.area(area).is_none()
+    {
+        d.push(Diag::new(
+            f,
+            at("area"),
+            format!("`{area}` is no area: name a service, or declare it in errors/{area}.toml"),
+        ));
+    }
+    for (key, version) in [("since", &e.since), ("deprecated", &e.deprecated)] {
+        if let Some(v) = version
+            && semver::Version::parse(v).is_err()
+        {
+            d.push(Diag::new(f, at(key), format!("`{v}` is not semver")));
+        }
+    }
+    for old in &e.replaces {
+        if !old.strip_prefix("h7/").is_some_and(is_snake) {
+            d.push(Diag::new(
+                f,
+                at("replaces"),
+                format!("`{old}` is not h7/snake_case"),
+            ));
+        } else if ir.code(old).is_some() {
+            d.push(Diag::new(
+                f,
+                at("replaces"),
+                format!("`{old}` is still declared; a code replaces only names that are gone"),
+            ));
+        }
+        let others: Vec<&str> = ir
+            .codes()
+            .filter(|o| o.code < e.code && o.replaces.contains(old))
+            .map(|o| o.code.as_str())
+            .collect();
+        if let Some(first) = others.first() {
+            d.push(Diag::new(
+                f,
+                at("replaces"),
+                format!("`{old}` is already replaced by `{first}`"),
+            ));
+        }
+    }
+    let Some(c) = e.class else {
+        if e.in_area_file() {
+            d.push(Diag::new(
+                f,
+                format!("errors.{}", e.name),
+                "a code in an area file needs `class`, `severity`, `fixer` and `retry`",
+            ));
+        }
+        return;
+    };
+    for (key, text) in [("title", &e.title), ("doc", &e.doc)] {
+        if text.trim().is_empty() {
+            d.push(Diag::new(
+                f,
+                at(key),
+                format!("a code with class keys needs a `{key}`"),
+            ));
+        }
+    }
+    // A service's codes fill their typed fields; any other code, the holes
+    // its raise site fills.
+    let details: Vec<&str> = match (&e.service, &e.details) {
+        (Some(key), Some(m)) => ir
+            .message(key, m)
+            .map(|m| m.fields.iter().map(|fl| fl.name.as_str()).collect())
+            .unwrap_or_default(),
+        (Some(_), None) => Vec::new(),
+        (None, _) if e.in_area_file() => RAISE_SITE_FIELDS.to_vec(),
+        (None, _) => Vec::new(),
+    };
+    let once: Vec<&str> = e.once.iter().map(String::as_str).collect();
+    let decl = ErrorDecl {
+        code: &e.code,
+        area: e.area.as_deref().unwrap_or_default(),
+        class: c.class,
+        severity: c.severity,
+        fixer: c.fixer,
+        retry: c.retry,
+        show: e.show,
+        caller_fault: e.caller_fault,
+        link: e.link,
+        message: &e.message,
+        next: &e.next,
+        fix: &e.fix,
+        fields: &details,
+        once: &once,
+    };
+    for broken in rules::check(&decl) {
+        // A typed message's holes are checked above, with their field types.
+        if broken.rule == 6 && broken.key == "message" && !e.in_area_file() {
+            continue;
+        }
+        d.push(Diag::new(
+            f,
+            at(broken.key),
+            format!("{broken} (error codes rule {})", broken.rule),
+        ));
+    }
+}
+
+/// Each `[area]`: a snake_case name and a prefix that is empty or
+/// `<snake_case>_`, with a doc and an owner.
+fn areas(ir: &Ir, d: &mut Vec<Diag>) {
+    for a in ir.areas.iter().filter(|a| !a.service) {
+        let f = a.file.as_str();
+        if !is_snake(&a.name) {
+            d.push(Diag::new(f, "area.name", "area names are snake_case"));
+        }
+        if !a.prefix.is_empty() && !a.prefix.strip_suffix('_').is_some_and(is_snake) {
+            d.push(Diag::new(
+                f,
+                "area.prefix",
+                format!("`{}` is not empty or a snake_case word and `_`", a.prefix),
+            ));
+        }
+        for (key, text) in [("doc", &a.doc), ("owner", &a.owner)] {
+            if text.trim().is_empty() {
+                d.push(Diag::new(
+                    f,
+                    format!("area.{key}"),
+                    format!("an area needs a `{key}`"),
+                ));
             }
         }
     }

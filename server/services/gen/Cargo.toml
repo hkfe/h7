@@ -8,6 +8,9 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+# The classification values and rules only, never h7-errors: the
+# generator writes h7-errors' generated files, so it must build without them.
+h7-errors-model.workspace = true
 heck.workspace = true
 miette = { workspace = true, features = ["derive"] }
 prettyplease.workspace = true

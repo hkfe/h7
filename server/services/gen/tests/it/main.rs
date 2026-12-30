@@ -19,6 +19,7 @@ mod emit_rust_luau;
 mod emit_rust_registry;
 mod emit_rust_traits;
 mod emit_ts;
+mod errors;
 mod format;
 mod gen_props;
 mod generate;
