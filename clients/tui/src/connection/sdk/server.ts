@@ -454,7 +454,7 @@ export class SdkServer implements LinkedServer {
 
   /**
    * `/rename <title>`, `/pin`, `/unpin` and `/fork [title]` (and the
-   * ui.rename_thread, ui.pin_thread and ui.fork_thread keys, which send
+   * actions.rename_thread, actions.pin_thread and actions.fork_thread keys, which send
    * them): thread calls, not server commands. The server checks and words
    * any refusal.
    */

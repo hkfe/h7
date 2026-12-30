@@ -1,0 +1,7 @@
+[
+ {"kind": "head", "out": "head-threads", "label": "Threads", "lines": ["Every thread.", "One list."]},
+ {"kind": "head", "out": "head-approval", "label": "Approvals", "lines": ["See it first.", "Then say yes."]},
+ {"kind": "head", "out": "head-plan", "label": "Subagents", "lines": ["One plan.", "Agents on it."]},
+ {"kind": "head", "out": "head-plugins", "label": "Extend", "lines": ["Plugins", "make it yours."]},
+ {"kind": "strip", "out": "strip", "width": 948}
+]

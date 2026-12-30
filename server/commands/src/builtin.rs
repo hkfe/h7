@@ -78,7 +78,11 @@ pub fn list() -> ListReply {
 }
 
 fn reply(text: String, action: Action) -> RunReply {
-    let mut r = RunReply { text, action: 0 };
+    let mut r = RunReply {
+        text,
+        action: 0,
+        reply: None,
+    };
     r.set_action(action);
     r
 }

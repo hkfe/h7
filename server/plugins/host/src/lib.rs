@@ -23,4 +23,5 @@ pub mod settings;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod ui;
+pub mod watch;
 pub mod workspaces;

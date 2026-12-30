@@ -11,6 +11,8 @@ It writes:
 - `category/<slug>.html`: the plugins in one category;
 - `<name>.html`: one plugin: the install line, its services in plain
   words, its screenshots, its README, and its versions with their notes;
+- `<name>/health.html`: its health tab, the author dashboard. site/plugins.js
+  fills it from /api/plugin-reports/<name> (site/api/README.md);
 - `<name>/assets/*`: the screenshots, copied from `plugins/<name>/assets/`.
 
 A removed plugin is not listed. One whose registry entry sets `h7` (such
@@ -397,10 +399,20 @@ def facts_html(name: str, plugin: dict, names: set) -> str:
     return f'<div class="table"><table class="facts"><tbody>{body}</tbody></table></div>'
 
 
+def tabs(name: str, current: str) -> str:
+    """The about and health tabs of one plugin's pages."""
+    links = []
+    for tab, url in (("about", f"/plugins/{esc(name)}"), ("health", f"/plugins/{esc(name)}/health")):
+        attr = ' aria-current="page"' if tab == current else ""
+        links.append(f'<a href="{url}"{attr}>{tab}</a>')
+    return '<nav class="tabs" aria-label="Pages of this plugin">' + " ".join(links) + "</nav>"
+
+
 def plugin_page(name: str, plugin: dict, readme: Optional[str], names: set) -> str:
     version = latest(plugin)
     parts = [
         f"<h1>{esc(name)} {badge(plugin)}</h1>",
+        tabs(name, "about"),
         f'<p class="lede">{esc(version.get("description", ""))}</p>',
         facts_html(name, plugin, names),
         '<h2 id="install">Install</h2>',
@@ -427,6 +439,24 @@ def plugin_page(name: str, plugin: dict, readme: Optional[str], names: set) -> s
     parts.append('<h2 id="versions">Versions</h2>')
     parts.append(versions_html(name, plugin, shots))
     return "\n".join(parts)
+
+
+def health_page(name: str, plugin: dict) -> str:
+    """The health tab: site/plugins.js fills #health from the collector."""
+    return "\n".join(
+        [
+            f"<h1>{esc(name)} {badge(plugin)}</h1>",
+            tabs(name, "health"),
+            '<p class="lede">How this plugin runs for the people who share plugin reports '
+            "(the setting <code>telemetry/plugin_reports</code>, off by default): errors, stack frames, "
+            "refusals, health checks and hook faults, per version and day, for the last 90 days. "
+            "No install, person or message is in them.</p>",
+            f'<div id="health" data-plugin="{esc(name)}"><p>Health needs JavaScript; '
+            # A full URL: the link check does not follow it, and api/ is not a page.
+            f'the same figures are at <a href="https://h7.adam.lol/api/plugin-reports/{esc(name)}">'
+            f"h7.adam.lol/api/plugin-reports/{esc(name)}</a>.</p></div>",
+        ]
+    )
 
 
 def card(name: str, plugin: dict) -> str:
@@ -580,4 +610,16 @@ def write_site(out: Path, index: dict, root: Path) -> List[Path]:
             ),
         )
         written.append(page)
+        health = out / name / "health.html"
+        _write(
+            health,
+            document(
+                f"{name} health · H7 plugins",
+                [("plugins", "/plugins"), (name, f"/plugins/{name}"), ("health", None)],
+                health_page(name, plugin),
+                f"How {name} runs: the author dashboard.",
+                True,
+            ),
+        )
+        written.append(health)
     return written

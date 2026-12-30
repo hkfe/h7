@@ -266,11 +266,11 @@ Remotes cross to clients, so they never hold a secret. Plugins are server-only a
 
 ## `[nodes.<Name>]`
 
-State-tree node types (spec 9.2): `doc`, `path` (kind/id pairs under `h7://<owner>/<node>/`; an id may be `{name}`; the kind `node` is reserved), `visibility`, `children` (node types of this service), and `props`: `name = { n, type, visibility, coalesce, doc }`. A property never holds a secret. Every node and property says `replicated` or `server-only`. A server-only node has only server-only properties. A replicated node also gets `<Name>View`, holding only its replicated properties: that is all a client ever receives.
+State-tree node types (spec 9.2): `doc`, `path` (kind/id pairs under `h7://<owner>/<node>/`; an id may be `{name}`; the kind `node` is reserved), `visibility`, `children` (node types that may sit below it: `Name` for one of this service, `key.Name` for one of another service, such as `tree.Prompt`), and `props`: `name = { n, type, visibility, coalesce, doc }`. A property never holds a secret. Every node and property says `replicated` or `server-only`. A server-only node has only server-only properties. A replicated node also gets `<Name>View`, holding only its replicated properties: that is all a client ever receives.
 
 ## `[actions.<name>]`
 
-A client action that keys bind to, such as sending the message or opening the model picker. Its id is `<key>.<name>` (`ui.send`); the name is snake_case. Each client keeps its own key bindings, but binds them to these shared ids, so every client names an action the same way.
+A client action that keys bind to, such as sending the message or opening the model picker. Its id is `<key>.<name>` (`actions.send`); the name is snake_case. Each client keeps its own key bindings, but binds them to these shared ids, so every client names an action the same way.
 
 | Key | Meaning |
 |---|---|
@@ -279,7 +279,7 @@ A client action that keys bind to, such as sending the message or opening the mo
 
 The example file above declares `notes.pin` this way.
 
-The generator refuses an action whose name is not snake_case, one without a label, and an id another service already declares. It emits Rust `registry::ACTIONS` (every `ActionInfo { id, service, label, doc }`, sorted by id) with `registry::action(id)`, the TS `ACTIONS` table and `ActionId` type (`ts/actions.ts`), and an Actions section on the service's docs page. The core set lives in `ui.toml`.
+The generator refuses an action whose name is not snake_case, one without a label, and an id another service already declares. It emits Rust `registry::ACTIONS` (every `ActionInfo { id, service, label, doc }`, sorted by id) with `registry::action(id)`, the TS `ACTIONS` table and `ActionId` type (`ts/actions.ts`), and an Actions section on the service's docs page. The core set lives in `actions.toml`.
 
 ## `[scopes.<name>]`
 
@@ -328,7 +328,7 @@ The wire outputs (Protobuf, the Rust services, TS) and the plugin host's `SERVIC
 
 ## Capabilities
 
-Every wire service gives one feature capability, `<key>.v<major>`, with the major taken from its `version` (`ui` at 1.0.0 is `ui.v1`). The generator emits the sorted list as Rust `registry::CAPABILITIES` and TS `CAPABILITIES` (`ts/capabilities.ts`).
+Every wire service gives one feature capability, `<key>.v<major>`, with the major taken from its `version` (`actions` at 1.0.0 is `actions.v1`). The generator emits the sorted list as Rust `registry::CAPABILITIES` and TS `CAPABILITIES` (`ts/capabilities.ts`).
 
 The generated list is an upper bound: every service the schema knows. It is not what a server sends. The handshake uses it this way:
 
@@ -336,7 +336,7 @@ The generated list is an upper bound: every service the schema knows. It is not 
 - **Client.** The client sends its own generated `CAPABILITIES` in `Hello.features`. The acceptor refuses the connection when the client lists a service key the server also has, but with another major (`thread.v1` against `thread.v2`): refusal `h7/wire_version`, with a message that names the side to upgrade (the side with the lower major). A service key that only one side knows is not a refusal: the client hides that feature. This is the "deny over warn" rule of the parity design: a ProtoWire version match alone does not catch a service major bump.
 - **Who does it.** Nothing sends or checks capabilities yet. The server half belongs to the gateway client acceptor (Plan 8 Task 17), the client half to the `@h7/client` hello in `sdk/ts` (sdk parity track). Until both land, a service major bump must also bump the ProtoWire version.
 
-Action labels reach clients at build time, through `ACTIONS` in `@h7/client`, not over the wire. A `ui.toml` wording change shows in a client only after it is rebuilt; the exact version match above keeps the two in step. If labels must change without a client release, they move into the state tree later.
+Action labels reach clients at build time, through `ACTIONS` in `@h7/client`, not over the wire. An `actions.toml` wording change shows in a client only after it is rebuilt; the exact version match above keeps the two in step. If labels must change without a client release, they move into the state tree later.
 
 ## Secrets
 

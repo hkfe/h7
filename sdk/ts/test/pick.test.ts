@@ -25,8 +25,8 @@ const THEME: PickTarget = { kind: "setting", id: "theme" }
 const MODEL: PickTarget = { kind: "model", thread: THREAD }
 
 test.each([
-  ["ui.pick_effort", "effort", ["low", "high", "max"]],
-  ["ui.pick_model", "", [modelAt("a", "m1"), modelAt("b", "m1")]],
+  ["actions.pick_effort", "effort", ["low", "high", "max"]],
+  ["actions.pick_model", "", [modelAt("a", "m1"), modelAt("b", "m1")]],
 ] as const)("the pick action %s opens the server's picker for the thread", (action, title, values) => {
   const { catalog } = setup()
   const target = pickTargetFor(action, THREAD)
@@ -36,11 +36,11 @@ test.each([
 
 test("a pick action opens nothing when the current model has no such option", () => {
   const { catalog } = setup()
-  const target = pickTargetFor("ui.pick_mode", THREAD)
+  const target = pickTargetFor("actions.pick_mode", THREAD)
   expect(target && OptionPick.open(catalog, target)).toBeUndefined()
 })
 
-test.each(["ui.open_settings", "ui.send"] as const)("the action %s opens no picker", (action) => {
+test.each(["actions.open_settings", "actions.send"] as const)("the action %s opens no picker", (action) => {
   expect(pickTargetFor(action, THREAD)).toBeUndefined()
 })
 

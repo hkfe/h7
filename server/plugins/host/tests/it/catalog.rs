@@ -134,6 +134,19 @@ fn tools_for_never_grants_debug_tap() {
 }
 
 #[test]
+fn tools_for_never_grants_gateway_deliver() {
+    // Delivery sends intents to any window: the host and the commands
+    // service call it with their own grants, never a plugin's.
+    let got = catalog::tools_for(
+        "gateway",
+        &declared(&[]),
+        &[],
+        ["gateway:deliver", "gateway:read"],
+    );
+    assert_eq!(got.into_iter().collect::<Vec<_>>(), ["gateway:read"]);
+}
+
+#[test]
 fn an_unknown_key_and_a_wrong_version_are_refused_with_codes() {
     // `clipboard` is a 0.5 service with no 0.6 schema service.
     let err = catalog::uses(&manifest("clipboard = { version = \"^1\" }\n")).unwrap_err();
@@ -287,7 +300,8 @@ fn a_forced_eager_scope_is_reported_only_when_declared() {
 fn no_local_key_is_a_schema_service_with_calls_or_events() {
     // `uses` skips local keys before the catalog, so a schema service with
     // one of these keys and calls or events would silently get no grant.
-    // The `ui` schema service (client actions only) has neither.
+    // No local key is a schema service today: the client actions live in
+    // the `actions` service.
     for key in catalog::LOCAL_KEYS {
         if catalog::by_key(key).is_none() {
             continue;
