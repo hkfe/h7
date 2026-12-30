@@ -28,8 +28,6 @@ import { noNative } from "./sdk_fakes"
 const SERVER = process.env.H7_SERVER
 /** After this long the server has written what it was told. */
 const KEPT_MS = 1500
-/** After this long the server's own list has a new thread, which the windows' lists have at once. */
-const LISTED_MS = 500
 const FIXTURES = join(import.meta.dir, "..", "..", "..", "server", "backends", "claude", "tests", "fixtures")
 const exe = process.platform === "win32" ? ".exe" : ""
 
@@ -260,10 +258,9 @@ function target(app: App, id: string): Target {
   return { session_id, chat_id, cwd, title }
 }
 
-/** Opens thread `id` in `app`, once its list has it, and the server's own, which is later. */
+/** Opens thread `id` in `app`, once its list has it. */
 async function show(app: App, id: string) {
   await until(() => app.threads.get(id) !== undefined, "the thread in the list")
-  await Bun.sleep(LISTED_MS)
   await app.session.open(target(app, id))
   expect(app.session.problem).toBeUndefined()
   expect(app.session.info?.session_id).toBe(id)
@@ -288,7 +285,6 @@ async function playing(stage: Stage, fixture: string, pause?: number) {
   stage.plays(fixture, pause)
   const other = await stage.other()
   const id = (await other.request({ type: "session.open", cwd: stage.cwd })).session.session_id
-  await Bun.sleep(LISTED_MS)
   const send = (text: string) => other.request({ type: "session.send", session_id: id, text, send_id: crypto.randomUUID() })
   const approve = (request_id: string) => other.request({ type: "session.approve", session_id: id, request_id, decision: "allow" })
   return { other, id, send, approve }
@@ -415,7 +411,6 @@ staged("a question is a card, and goes once it is answered elsewhere", async (st
 staged("switching threads and back misses nothing", async (stage) => {
   const { id, send } = await playing(stage, "text.jsonl")
   const second = (await (await stage.other()).request({ type: "session.open", cwd: stage.cwd })).session.session_id
-  await Bun.sleep(LISTED_MS)
   const app = await stage.window()
   await show(app, id)
   await show(app, second)
@@ -427,7 +422,7 @@ staged("switching threads and back misses nothing", async (stage) => {
   void app.session.open(target(app, second))
   await show(app, id)
   expect(said(app, "user")).toEqual(["while you are away"])
-  expect(said(app, "assistant")).toHaveLength(1)
+  await until(() => said(app, "assistant").length === 1 && !busy(app), "the reply")
 })
 
 staged("the model and the effort are chosen from the catalog, and every window and a later one has them", async (stage) => {
@@ -594,7 +589,6 @@ staged("a queued message another window changed first is not written over unseen
   const [app, other] = [await home(stage), await stage.other()]
   await enter(app, "run")
   await stage.paused()
-  await Bun.sleep(LISTED_MS)
   const long = `a long one ${"\u00e9".repeat(5000)}`
   await enter(app, long)
   await until(() => queue(app).length === 1, "the queue")
@@ -698,7 +692,6 @@ staged("two windows that send at the same moment: each message goes once, and bo
   await enter(one, "first")
   await until(() => settled(one) && said(one, "assistant").length === 1, "the first turn")
   const two = await stage.window()
-  await Bun.sleep(LISTED_MS)
   await show(two, one.session.info!.session_id)
   const texts = ["a1", "a2", "a3", "b1", "b2", "b3"]
   await Promise.all([one, two].map(async (app, i) => {
