@@ -16,7 +16,10 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from h7pkg import cli, core
+from h7pkg import cli, codes, core
+
+#: The status of a failed h7 plugin command (h7/pkg_failed, class setup).
+FAILED = codes.exit_status(core.Codes.FAILED)
 
 REPO = Path(__file__).resolve().parents[3]
 
@@ -144,7 +147,7 @@ class Base(unittest.TestCase):
 
     def fails(self, *argv, **kw):
         code, lines = self.w.run(*argv, **kw)
-        self.assertEqual(code, 1, lines)
+        self.assertEqual(code, FAILED, lines)
         return "\n".join(lines)
 
 
@@ -383,10 +386,15 @@ class InstallTest(Base):
         self.assertTrue(core.journal_path(self.w.home).exists())
         self.assertTrue((plugins / "sparkle").exists())
         lines = self.ok("install", "celebrate")
+        # Today's words and the code, as h7-server says a code; the command
+        # goes on, so no next step.
         self.assertEqual(
             lines[0],
-            "h7/txn_recovered: an earlier install stopped part-way; undone (sparkle, celebrate)",
+            f"an earlier install stopped part-way; undone (sparkle, celebrate): {core.Codes.TXN_RECOVERED}",
         )
+        self.assertEqual(core.Codes.TXN_RECOVERED.partition("/")[2], "pkg_txn_recovered")
+        renamed = [old for old, entry in codes.RENAMED.items() if entry["new"] == core.Codes.TXN_RECOVERED]
+        self.assertEqual([old.partition("/")[2] for old in renamed], ["txn_recovered"])
         self.assertEqual(lines[1:], ["installed sparkle 0.1.0", "installed celebrate 0.1.0"])
         self.assertFalse(core.journal_path(self.w.home).exists())
         self.assertNotEqual(self.w.lock()["plugins"], before["plugins"])
@@ -563,8 +571,8 @@ class InstallTest(Base):
         for bad in ('{"plugins": []}', '{"plugins": null}', '{"removed": 3}', "[]"):
             core.lock_path(self.w.home).write_text(bad)
             code, lines = self.w.run("list")
-            self.assertEqual(code, 1, (bad, lines))
-            self.assertTrue(lines[-1].startswith("error: cannot read"), (bad, lines))
+            self.assertEqual(code, FAILED, (bad, lines))
+            self.assertTrue(lines[0].startswith("error: cannot read"), (bad, lines))
 
     def test_a_version_1_lock_reads_as_version_2(self):
         core.write_lock(
@@ -866,7 +874,7 @@ class LockTest(Base):
             self.assertIn("another plugin command is still running", str(caught.exception))
             with mock.patch.object(core, "LOCK_WAIT", 0.3):
                 code, lines = self.w.run("remove", "git")
-            self.assertEqual(code, 1, lines)
+            self.assertEqual(code, FAILED, lines)
             self.assertIn("another plugin command is still running", "\n".join(lines))
         # Free again once the first is done.
         with core.exclusive(self.w.home, wait=0.3):
@@ -1055,6 +1063,8 @@ class ListingTest(Base):
         self.assertIn("h7 plugin <command>", lines[0])
         code, lines = cli.run(["frobnicate"], {"H7_HOME": str(self.w.home)})
         self.assertEqual(code, 2)
+        self.assertEqual(lines[0], f"unknown command: frobnicate: {core.Codes.USAGE}")
+        self.assertEqual(lines[1], "  next:   run h7 plugin --help to see what it takes")
 
     def test_json_mode_takes_argv_on_stdin_and_answers_on_stdout(self):
         self.w.build()
@@ -1070,8 +1080,8 @@ class ListingTest(Base):
         argv = ["info", "a b", "--registry", str(self.w.registry)]
         cli.run_json(io.StringIO(json.dumps(argv)), out, env)
         result = json.loads(out.getvalue())
-        self.assertEqual(result["code"], 1)
-        self.assertIn("a b", result["lines"][-1])
+        self.assertEqual(result["code"], FAILED)
+        self.assertIn("a b", result["lines"][0])
         # A usage error is in the result, not lost on stderr.
         out = io.StringIO()
         cli.run_json(io.StringIO(json.dumps(["install", "x", "--registry"])), out, env)
@@ -1803,6 +1813,53 @@ help = "Retry"
         self.assertIn("schema 2 needs the h7-manifest binary", err)
 
 
+
+class CodedFailureTest(unittest.TestCase):
+    """Each failure says its code and exits with its class's status (error
+    codes spec 16)."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.env = {"H7_HOME": str(Path(temp.name) / "home")}
+
+    def test_each_code_exits_with_its_class(self):
+        self.assertEqual(codes.exit_status(core.Codes.USAGE), 2)
+        self.assertEqual(codes.exit_status(core.Codes.NOT_IN_06), 2)
+        self.assertEqual(codes.exit_status(core.Codes.FAILED), 5)
+        self.assertEqual(codes.exit_status(core.Codes.TXN_RECOVERED), 5)
+        for code in vars(core.Codes).values():
+            if isinstance(code, str) and "/" in code:
+                self.assertEqual(codes.CODES[code]["area"], "pkg", code)
+
+    def test_a_usage_error_still_exits_2_with_its_code(self):
+        for argv in (["install"], ["list", "--purge"], ["remove", "x", "--pur"], ["info", "--registry"]):
+            with self.subTest(argv=argv):
+                code, lines = cli.run(argv, self.env)
+                self.assertEqual(code, 2, lines)
+                said = [line for line in lines if line.endswith(f": {core.Codes.USAGE}")]
+                self.assertEqual(len(said), 1, lines)
+                self.assertEqual(lines[-1], "  next:   run h7 plugin --help to see what it takes")
+
+    def test_a_failure_says_its_code_then_the_next_step(self):
+        code, lines = cli.run(["info", "a b", "--registry", str(Path(self.env["H7_HOME"]) / "none")], self.env)
+        self.assertEqual(code, 5, lines)
+        self.assertTrue(lines[0].startswith("error: "), lines)
+        self.assertTrue(lines[0].endswith(f": {core.Codes.FAILED}"), lines)
+        self.assertEqual(lines[1], "  next:   read the message, fix what it names, then run it again")
+
+    def test_bad_json_arguments_are_a_usage_error(self):
+        out = io.StringIO()
+        self.assertEqual(cli.run_json(io.StringIO("not json"), out, self.env), 2)
+        result = json.loads(out.getvalue())
+        self.assertTrue(result["lines"][0].endswith(f": {core.Codes.USAGE}"), result)
+
+    def test_ctrl_c_exits_130(self):
+        with mock.patch.object(cli, "run", side_effect=KeyboardInterrupt), \
+                mock.patch.object(sys, "argv", ["h7pkg", "list"]):
+            self.assertEqual(cli.main(["list"]), 130)
+        self.assertEqual(codes.INTERRUPTED, 130)
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -1988,8 +2045,8 @@ class ConsentTest(Base):
     def test_a_no_installs_nothing(self):
         self.ask_code = 1
         code, lines = self.install(interactive=True)
-        self.assertEqual(code, 1, lines)
-        self.assertEqual(lines, ["error: nothing was installed: you did not allow it"])
+        self.assertEqual(code, FAILED, lines)
+        self.assertEqual(lines, core.coded("error: nothing was installed: you did not allow it", core.Codes.FAILED))
         self.assertNotIn("sparkle", core.read_lock(self.w.home)["plugins"])
         self.assertFalse((core.plugins_dir(self.w.home) / "sparkle").exists())
 

@@ -10,7 +10,7 @@ import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
 
-from h7pkg import cli
+from h7pkg import cli, codes, core
 
 
 class ScaffoldTest(unittest.TestCase):
@@ -29,7 +29,7 @@ class ScaffoldTest(unittest.TestCase):
 
     def fails(self, *args):
         code, lines = cli.run(list(args), self.env)
-        self.assertEqual(code, 1, lines)
+        self.assertEqual(code, codes.exit_status(core.Codes.FAILED), lines)
         return "\n".join(lines)
 
     def test_bad_arguments(self):
@@ -120,5 +120,7 @@ class ScaffoldTest(unittest.TestCase):
         for args in (["migrate"], ["reset-defaults"]):
             with self.subTest(args=args):
                 code, lines = cli.run(args, self.env)
-                self.assertEqual(code, 1, lines)
+                # A command 0.6 lacks is wrong words: it exits 2.
+                self.assertEqual(code, 2, lines)
                 self.assertIn("not in H7 0.6", lines[0])
+                self.assertTrue(lines[0].endswith(core.Codes.NOT_IN_06), lines)

@@ -10,7 +10,8 @@ import os
 import subprocess
 import sys
 
-from . import core, look, scaffold
+from . import codes, core, look, scaffold
+from .core import Codes, fail
 
 USAGE = """\
 h7 plugin <command> [options]
@@ -61,8 +62,20 @@ Options:
 """
 
 
+class Usage(Exception):
+    """Words argparse refused, with its message."""
+
+
+class _Parser(argparse.ArgumentParser):
+    """Raises ``Usage`` where argparse would print and exit, so the
+    refusal gets its code like every other usage line."""
+
+    def error(self, message: str):  # type: ignore[override]
+        raise Usage(f"{self.prog}: {message}")
+
+
 def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="h7 plugin", usage=USAGE, add_help=False)
+    p = _Parser(prog="h7 plugin", usage=USAGE, add_help=False)
     p.add_argument("command", nargs="?")
     p.add_argument("names", nargs="*")
     p.add_argument("--registry")
@@ -90,17 +103,18 @@ def run(
     try:
         # Options may come anywhere: `remove --purge name` as `remove name --purge`.
         args = parser().parse_intermixed_args(argv)
-    except SystemExit:
-        return 2, [USAGE.rstrip()]
+    except Usage as e:
+        code, lines = fail(Codes.USAGE, str(e))
+        return code, [USAGE.rstrip(), "", *lines]
     if args.help or not args.command or args.command == "help":
         return 0, [USAGE.rstrip()]
     if args.purge and args.command != "remove":
-        return 2, ["--purge is only for h7 plugin remove"]
+        return fail(Codes.USAGE, "--purge is only for h7 plugin remove")
     # argparse accepts long option prefixes. Deletion needs an explicit opt-in.
     if args.purge and "--purge" not in argv:
-        return 2, ["spell out --purge to delete plugin data"]
+        return fail(Codes.USAGE, "spell out --purge to delete plugin data")
     if args.yes and args.command not in ("install", "update", "consent"):
-        return 2, ["--yes is only for h7 plugin install, update and consent"]
+        return fail(Codes.USAGE, "--yes is only for h7 plugin install, update and consent")
     args.interactive = interactive
     try:
         if args.command in WRITES:
@@ -110,7 +124,7 @@ def run(
                 return code, recovered + lines
         return commands(args, env)
     except (core.Failure, OSError) as e:
-        return 1, [f"error: {e}"]
+        return fail(Codes.FAILED, f"error: {e}")
 
 
 #: Commands that change the plugin folder: one runs at a time per home.
@@ -124,46 +138,47 @@ def commands(args, env: dict[str, str]) -> tuple[int, list[str]]:
     server = env.get("H7_SERVER")
     if args.command == "consent":
         if not args.names:
-            return 2, ["usage: h7 plugin consent <name>... [--yes]"]
+            return fail(Codes.USAGE, "usage: h7 plugin consent <name>... [--yes]")
         return consent(server, args.names, args.yes, env)
     if args.command == "new":
         if len(args.names) != 1 or args.fix:
-            return 2, ["usage: h7 plugin new <name> [--dir PATH]"]
+            return fail(Codes.USAGE, "usage: h7 plugin new <name> [--dir PATH]")
         if args.features is not None:
             # H7 0.6's new writes one starting plugin (a command and a notice).
-            return 2, ["h7 plugin new has no --with in H7 0.6: it writes one starting plugin"]
+            return fail(Codes.NOT_IN_06, "h7 plugin new has no --with in H7 0.6: it writes one starting plugin")
         forward = ["plugin", "new", *args.names]
         if args.dir is not None:
             forward += ["--dir", args.dir]
         return scaffold.run_server(server, "new", forward)
     if args.command == "check":
         if args.dir is not None or args.features is not None:
-            return 2, ["usage: h7 plugin check [path...]"]
+            return fail(Codes.USAGE, "usage: h7 plugin check [path...]")
         if args.fix or args.no_fetch:
             # The Luau tool stages (and their fixes) are not in H7 0.6.
-            return 2, ["--fix and --no-fetch are not in H7 0.6: h7 plugin check runs no Luau tools"]
+            return fail(Codes.NOT_IN_06, "--fix and --no-fetch are not in H7 0.6: h7 plugin check runs no Luau tools")
         paths = scaffold.as_paths(args.names or ["."])
         return scaffold.run_server(server, "check", ["plugin", "check", *paths])
     if args.command == "test":
         options = args.dir is not None or args.features is not None or args.fix or args.no_fetch
         if len(args.names) > 1 or options:
-            return 2, ["usage: h7 plugin test [path] [-k TEXT]"]
+            return fail(Codes.USAGE, "usage: h7 plugin test [path] [-k TEXT]")
         if args.update:
-            return 2, ["--update is not in H7 0.6: plugin specs have no snapshots"]
+            return fail(Codes.NOT_IN_06, "--update is not in H7 0.6: plugin specs have no snapshots")
         forward = ["plugin", "test", *scaffold.as_paths(args.names or ["."])]
         if args.pattern is not None:
             forward += ["-k", args.pattern]
         return scaffold.run_server(server, "test", forward)
     if args.command in scaffold.NOT_IN_06:
-        return 1, [f"error: h7 plugin {args.command} is not in H7 0.6: {scaffold.NOT_IN_06[args.command]}"]
+        why = scaffold.NOT_IN_06[args.command]
+        return fail(Codes.NOT_IN_06, f"error: h7 plugin {args.command} is not in H7 0.6: {why}")
     if args.no_fetch and args.command != "check":
-        return 2, ["--no-fetch is only for h7 plugin check"]
+        return fail(Codes.USAGE, "--no-fetch is only for h7 plugin check")
     if (args.update or args.pattern is not None) and args.command != "test":
-        return 2, ["--update and -k are only for h7 plugin test"]
+        return fail(Codes.USAGE, "--update and -k are only for h7 plugin test")
     if args.command == "types":
         options = args.dir is not None or args.features is not None or args.fix
         if len(args.names) > 1 or options:
-            return 2, ["usage: h7 plugin types [path]"]
+            return fail(Codes.USAGE, "usage: h7 plugin types [path]")
         path = args.names[0] if args.names else "."
         target = scaffold.copy_types(core.h7_home(env), path)
         return 0, [f"copied {target}"]
@@ -189,11 +204,11 @@ def command(args, home: core.Home, registry, version, server, env=None) -> tuple
             return 0, core.available(registry(), home)
         if command == "info":
             if len(names) != 1:
-                return 2, ["usage: h7 plugin info <name>"]
+                return fail(Codes.USAGE, "usage: h7 plugin info <name>")
             return 0, core.info(names[0], registry(), home)
         if command == "install":
             if not names:
-                return 2, ["usage: h7 plugin install <name>..."]
+                return fail(Codes.USAGE, "usage: h7 plugin install <name>...")
             lines = core.install(
                 names,
                 registry(),
@@ -218,24 +233,23 @@ def command(args, home: core.Home, registry, version, server, env=None) -> tuple
             )
         if command == "remove":
             if not names:
-                return 2, ["usage: h7 plugin remove <name>... [--purge]"]
+                return fail(Codes.USAGE, "usage: h7 plugin remove <name>... [--purge]")
             return 0, core.remove(names, home, force=args.force, purge=args.purge)
         if command == "list":
             return 0, core.listing(home, env)
         if command == "reset-defaults":
             return 0, core.reset_defaults(names, server, force=args.force, home=home.path)
-    except core.Failure as e:
-        return 1, [f"error: {e}"]
-    except OSError as e:
-        return 1, [f"error: {e}"]
-    return 2, [f"unknown command: {command}", "", USAGE.rstrip()]
+    except (core.Failure, OSError) as e:
+        return fail(Codes.FAILED, f"error: {e}")
+    code, lines = fail(Codes.USAGE, f"unknown command: {command}")
+    return code, [*lines, "", USAGE.rstrip()]
 
 
 def consent(server: str | None, names: list[str], yes: bool, env: dict[str, str]) -> tuple[int, list[str]]:
     """``h7 plugin consent``: ``h7-server plugin consent``, on this
     terminal (it asks y/N)."""
     if not server or not os.path.exists(server):
-        return 1, ["error: h7 plugin consent needs H7_SERVER set to the h7-server executable"]
+        return fail(Codes.FAILED, "error: h7 plugin consent needs H7_SERVER set to the h7-server executable")
     done = subprocess.run(
         [server, "plugin", "consent", *(["--yes"] if yes else []), *names],
         env={**env, "H7_HOME": str(core.h7_home(env))},
@@ -263,7 +277,7 @@ def run_json(stdin, stdout, env: dict[str, str] | None = None) -> int:
             code, lines = run(argv, env)
         lines = [line for line in said.getvalue().splitlines() if line.strip()] + lines
     else:
-        code, lines = 2, [problem]
+        code, lines = fail(Codes.USAGE, problem)
     stdout.write(json.dumps({"code": code, "lines": lines}) + "\n")
     stdout.flush()
     return code
@@ -281,7 +295,11 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError):
             pass
-    code, lines = run(argv, interactive=sys.stdin.isatty())
+    try:
+        code, lines = run(argv, interactive=sys.stdin.isatty())
+    except KeyboardInterrupt:
+        # Ctrl+C: what was half done is undone on the way out.
+        return codes.INTERRUPTED
     out = sys.stderr if code else sys.stdout
     # Colour on a terminal, the lines as they are otherwise (look.py).
     look.show(argv[0] if argv else None, lines, out)

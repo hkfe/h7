@@ -8,8 +8,8 @@ import sys
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import core, ui
-from .core import Failure, Home, Say, State, System
+from . import codes, core, ui
+from .core import Codes, Failure, Home, Say, State, System
 from .release import (
     CHANNELS,
     Release,
@@ -156,8 +156,24 @@ def settled(out: ui.Output, ask: Ask) -> Ask:
     return asking
 
 
+class Usage(Exception):
+    """Words argparse refused: its message, and the usage it was given."""
+
+    def __init__(self, message: str, usage: str):
+        super().__init__(message)
+        self.usage = usage
+
+
+class _Parser(argparse.ArgumentParser):
+    """Raises ``Usage`` where argparse would print and exit, so the
+    refusal gets its code like every other usage line."""
+
+    def error(self, message: str):  # type: ignore[override]
+        raise Usage(f"{self.prog}: {message}", self.usage or "")
+
+
 def _parser(prog: str, usage: str) -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog=prog, usage=usage, add_help=False)
+    p = _Parser(prog=prog, usage=usage, add_help=False)
     p.add_argument("-h", "--help", action="store_true")
     p.add_argument("--timeout", type=float, default=core.STOP_TIMEOUT)
     return p
@@ -297,8 +313,7 @@ def install(argv: list[str], system: System, say: Say, ask: Ask) -> int:
         say(INSTALL_USAGE.rstrip())
         return 0
     if not args.clone:
-        say("install.py: --clone is missing")
-        return 2
+        return core.fail(say, Codes.USAGE, "install.py: --clone is missing", step=False)
     home = Home(Path(args.home).resolve() if args.home else core.h7_home(system.env))
     if args.home:
         system.env["H7_HOME"] = str(home.path)
@@ -343,42 +358,44 @@ def update(argv: list[str], system: System, say: Say) -> int:
         say(UPDATE_USAGE.rstrip())
         return 0
     if args.check and args.rollback:
-        say("h7 update: --check and --rollback go separately")
-        return 2
+        return core.fail(say, Codes.USAGE, "h7 update: --check and --rollback go separately")
     picked = [
         flag
         for flag, given in (("--channel", args.channel), ("--pre", args.pre or None), ("--pr", args.pr))
         if given is not None
     ]
     if len(picked) > 1:
-        say(f"h7 update: {' and '.join(picked)} go separately")
-        return 2
+        return core.fail(say, Codes.USAGE, f"h7 update: {' and '.join(picked)} go separately")
     if args.rollback and picked:
-        say(f"h7 update: --rollback goes back to the previous version; {picked[0]} does not go with it")
-        return 2
+        return core.fail(
+            say,
+            Codes.USAGE,
+            f"h7 update: --rollback goes back to the previous version; {picked[0]} does not go with it",
+        )
     args.want = None
     if args.pre:
         args.want = "pre"
     elif args.channel is not None:
         if args.channel not in CHANNELS:
-            say(f"h7 update: unknown channel {args.channel!r} (known: {', '.join(CHANNELS)}; or --pr N)")
-            return 2
+            return core.fail(
+                say, Codes.USAGE, f"h7 update: unknown channel {args.channel!r} (known: {', '.join(CHANNELS)}; or --pr N)"
+            )
         args.want = args.channel
     elif args.pr is not None:
         number = preview_number("pr:" + args.pr.lstrip("#"))
         if number is None:
-            say(f"h7 update: --pr takes a pull request number, not {args.pr!r}")
-            return 2
+            return core.fail(say, Codes.USAGE, f"h7 update: --pr takes a pull request number, not {args.pr!r}")
         args.want = f"pr:{number}"
     manager = packaged_by(system)
     if manager is not None:
         how = PACKAGED_BY.get(manager, f"update it with {manager}")
-        say(f"h7 update: this H7 was installed by {manager}, which keeps it up to date: {how}")
+        managed = f"h7 update: this H7 was installed by {manager}, which keeps it up to date: {how}"
         asked = [flag for flag, given in (("--rollback", args.rollback), ("--path", args.path)) if given]
         if args.want or asked:
-            say(f"h7 update: {(asked or ['--channel, --pre and --pr'])[0]} cannot change an install {manager} manages")
-            return 2
-        return 0
+            say(managed)
+            managed = f"h7 update: {(asked or ['--channel, --pre and --pr'])[0]} cannot change an install {manager} manages"
+        # It updated nothing, so it is no success (error codes spec 16).
+        return core.fail(say, Codes.MANAGED, managed)
     home = Home(core.h7_home(system.env))
     state = home.load()
     if state is None and not args.rollback:
@@ -398,11 +415,12 @@ def update(argv: list[str], system: System, say: Say) -> int:
     if state.mode != "source":
         raise Failure(f"{home.state_file} says mode {state.mode!r}; this h7 update knows source and release")
     if args.want or args.path:
-        say(
+        return core.fail(
+            say,
+            Codes.USAGE,
             "h7 update: --channel, --pre, --pr and --path are for H7 installed from a release; "
-            "this one builds from a clone (to try a pull request, check out its branch there)"
+            "this one builds from a clone (to try a pull request, check out its branch there)",
         )
-        return 2
     if args.check:
         return _update_source(home, state, args, system, say)
     # One update at a time from here: another must not move the clone (its
@@ -492,11 +510,14 @@ def install_archive(argv: list[str], system: System, say: Say, ask: Ask) -> int:
         say(INSTALL_ARCHIVE_USAGE.rstrip())
         return 0
     if not args.archive:
-        say("h7up install-archive: the archive is missing")
-        return 2
+        return core.fail(say, Codes.USAGE, "h7up install-archive: the archive is missing", step=False)
     if not known_channel(args.channel):
-        say(f"h7up install-archive: unknown channel {args.channel!r} (known: {', '.join(CHANNELS)}, pr:<N>)")
-        return 2
+        return core.fail(
+            say,
+            Codes.USAGE,
+            f"h7up install-archive: unknown channel {args.channel!r} (known: {', '.join(CHANNELS)}, pr:<N>)",
+            step=False,
+        )
     archive = Path(args.archive).resolve()
     parts = archive_parts(archive.name)
     if parts is None:
@@ -828,6 +849,9 @@ def run(
     if isinstance(say, ui.Output):
         ask = settled(say, ask or ask_terminal)
     command, rest = (argv[0], argv[1:]) if argv else ("help", [])
+    # The next steps of the update codes name h7 update: install.py and
+    # install-archive say only the code.
+    updating = command == "update"
     try:
         if command == "install":
             return install(rest, system, say, ask or ask_terminal)
@@ -843,23 +867,23 @@ def run(
                         "Nothing was switched: H7 stays on the old version.",
                     )
                 )
-                return 130
+                return codes.INTERRUPTED
         if command == "install-archive":
             return install_archive(rest, system, say, ask or ask_terminal)
-    except SystemExit as e:  # argparse on a bad option
-        return int(e.code or 2)
+    except Usage as e:
+        say(e.usage.rstrip())
+        say("")
+        return core.fail(say, Codes.USAGE, str(e), step=updating)
     except Failure as e:
-        say(f"error: {e}")
-        return 1
+        return core.fail(say, Codes.FAILED, f"error: {e}", step=updating)
     except OSError as e:
-        say(f"error: {e}")
-        return 1
+        return core.fail(say, Codes.IO, f"error: {e}", step=updating)
     say(INSTALL_USAGE.rstrip())
     say("")
     say(UPDATE_USAGE.rstrip())
     say("")
     say(INSTALL_ARCHIVE_USAGE.rstrip())
-    return 0 if command in ("help", "-h", "--help") else 2
+    return 0 if command in ("help", "-h", "--help") else codes.exit_status(Codes.USAGE)
 
 
 def main(argv: Optional[list[str]] = None) -> int:

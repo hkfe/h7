@@ -50,7 +50,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
-from . import ui
+from . import codes, ui
 
 WINDOWS = os.name == "nt"
 EXE = ".exe" if WINDOWS else ""
@@ -81,6 +81,43 @@ Say = Callable[[str], None]
 
 class Failure(Exception):
     """A clear reason to stop; the message is shown as is."""
+
+
+def named(name: str) -> str:
+    """The code ``name`` is short for in the generated table: ``update_io``
+    for the ``update_io`` code. A name the table lacks is a bug here, so it
+    fails on import."""
+    for code in codes.CODES:
+        if code.partition("/")[2] == name:
+            return code
+    raise KeyError(name)
+
+
+class Codes:
+    """The codes h7 update fails with (error codes spec 16)."""
+
+    USAGE = named("update_usage")
+    MANAGED = named("update_managed")
+    FAILED = named("update_failed")
+    IO = named("update_io")
+
+
+def coded(message: str, code: str, step: bool = True) -> list[str]:
+    """A failure as h7-server prints one: the message and its code, then
+    the code's next step when ``step``."""
+    lines = [f"{message}: {code}"]
+    next_step = codes.CODES[code]["next"]
+    if step and next_step:
+        lines.append(f"  next:   {next_step}")
+    return lines
+
+
+def fail(say: Say, code: str, message: str, step: bool = True) -> int:
+    """Says a failure with its code (``coded``) and returns the status the
+    run exits with: the status of the code's class."""
+    for line in coded(message, code, step):
+        say(line)
+    return codes.exit_status(code)
 
 
 class ScratchError(Exception):
