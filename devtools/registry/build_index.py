@@ -34,8 +34,10 @@ folder's version) and ``versions``: one entry per version with every key
 its author's ``plugin.toml`` sets (schema 1's keys in their schema-2
 form), the release notes from its changelog, its files and content hash
 (the hash ``h7-server`` seeds with). The signature fields stay null until
-publishing signs them (M9.3). The index is generated, never edited by
-hand.
+publishing signs them (M9.3), and the provenance fields (``attestation``,
+the id of the build's GitHub build attestation, and ``commit``, the commit
+it was packed from) until publishing records them (design spec 17.8). The
+index is generated, never edited by hand.
 
 ``build --previous PATH`` keeps the versions of the last published index
 that the folders no longer hold, so older builds stay listed and a yank
@@ -292,6 +294,8 @@ def version_entry(folder: Path, manifest: dict, default: bool = False) -> dict:
             "files": sorted(files),
             "hash": core.hash_files(files),
             "signature": None,
+            "attestation": None,
+            "commit": None,
         }
     )
     return found

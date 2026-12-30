@@ -6,7 +6,7 @@
         [--signatures FILE] [--previous DIR]
         [--stable-version V --stable-apis DIR [--stable-schema DIR]]
         [--next-version V --next-apis DIR [--next-schema DIR]]
-        [--released DIR] [--summary FILE]
+        [--released DIR] [--attestation ID --commit SHA] [--summary FILE]
     python devtools/plugins/sign_plugin.py countersign --pending FILE --builds DIR --keys FILE
         --key-id ID (--key-file FILE | --key-env NAME) --signatures FILE
     python devtools/plugins/sign_plugin.py verify --dir DIR --keys FILE
@@ -67,6 +67,12 @@ services its schema declares, plus the local tables every 0.6 plugin gets
 without a version check (``LOCAL_KEYS``): its ``apis/`` (the 0.5 vocabulary,
 still in the tree) is not read for it, as the 0.6 host checks ``[services]``
 against the schema only.
+
+With ``--attestation`` and ``--commit`` (design spec 17.8), each build
+published by this run records its provenance: ``attestation``, the id of
+the GitHub build attestation the ``attest`` job made for the packed builds,
+and ``commit``, the commit they were packed from. H7 ignores both keys; the
+trust card shows them. A build published before keeps what it had.
 
 Held builds are listed under ``held`` in the index (H7 ignores the key; the
 site shows it) and tried again on the next run. A version published before
@@ -133,6 +139,8 @@ INDEX_CONTEXT = b"h7-index\n"
 TIERS = ("official", "verified", "community")
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 SHA = re.compile(r"^[0-9a-f]{64}$")
+COMMIT = re.compile(r"^[0-9a-f]{40}$")
+ATTESTATION = re.compile(r"^[1-9][0-9]{0,19}$")
 
 
 class SignError(Exception):
@@ -740,6 +748,20 @@ def floor_of(req: str) -> semver.Version | None:
 # ---------------------------------------------------------------- publish
 
 
+def provenance(attestation: str | None, commit: str | None) -> dict[str, str]:
+    """The provenance keys of each build this run publishes: none without
+    an attestation, else its id and the commit."""
+    if not attestation and not commit:
+        return {}
+    if not attestation or not commit:
+        raise SignError("--attestation and --commit go together")
+    if not ATTESTATION.match(attestation):
+        raise SignError(f"--attestation {attestation!r} is not an attestation id")
+    if not COMMIT.match(commit):
+        raise SignError(f"--commit {commit!r} is not a full commit hash")
+    return {"attestation": attestation, "commit": commit}
+
+
 def _registry(path: Path) -> dict[str, dict]:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -821,12 +843,14 @@ def publish(
     out: Path,
     released: list[Offer] = (),
     stable_keys: dict[str, Key] | None = None,
+    built: dict[str, str] | None = None,
 ) -> dict:
     """Writes the signed index, its signature, its builds and
     ``pending.json`` to ``out``; returns what was published and held.
     ``sources`` is this commit's ``plugins/``: each packed build must hold
     exactly its folder's files. ``stable_keys`` is the latest stable H7's
-    keys.toml, None if it has none."""
+    keys.toml, None if it has none. ``built`` is :func:`provenance`'s
+    keys, added to each build this run publishes."""
     ci = _signer(keys, key_id, seed)
     if not ci.index:
         raise SignError(f"key {key_id} may not sign the index")
@@ -1017,6 +1041,7 @@ def publish(
             "dependencies": fields["dependencies"],
             "services": services,
             "grants": grants,
+            **(built or {}),
         }
         fresh.append((name, version, fields, data))
 
@@ -1298,6 +1323,8 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None, stderr: Te
     p.add_argument("--next-schema", type=Path)
     p.add_argument("--released", type=Path)
     p.add_argument("--stable-keys", type=Path)
+    p.add_argument("--attestation")
+    p.add_argument("--commit")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--summary", type=Path)
     _key_args(p)
@@ -1324,6 +1351,7 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None, stderr: Te
                 next=Offer.read(args.next_version, args.next_apis, args.next_schema), out=args.out,
                 released=Offer.released(args.released),
                 stable_keys=read_keys(args.stable_keys) if args.stable_keys else None,
+                built=provenance(args.attestation, args.commit),
             )
             lines = [f"- published {w}" for w in report["published"]]
             lines += [f"- held {w}" for w in report["held"]]

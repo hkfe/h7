@@ -397,6 +397,9 @@ class IndexTest(Base):
         files = core.read_dir(self.t.plugins / "agents")
         self.assertEqual(agents["hash"], core.hash_files(files))
         self.assertIsNone(agents["signature"])
+        # Publishing records the provenance; the source index has none yet.
+        self.assertIsNone(agents["attestation"])
+        self.assertIsNone(agents["commit"])
         # A default without a changelog section points at H7's.
         self.assertEqual(agents["notes"], "See H7's changelog.")
 
