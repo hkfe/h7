@@ -124,7 +124,14 @@ pub fn schema_files(files: Vec<(String, SchemaFile)>) -> Option<(Ir, Lock)> {
     );
     let mut locked = ir.clone();
     lock::apply(&mut locked, &fresh);
-    let out = generate::outputs(&locked, &RustOptions { luau: true }).unwrap_or_else(|e| {
+    let out = generate::outputs(
+        &locked,
+        &RustOptions {
+            luau: true,
+            codes: false,
+        },
+    )
+    .unwrap_or_else(|e| {
         panic!(
             "a valid schema must generate: {}\n{files:#?}",
             generate::render_error(&e)
@@ -151,6 +158,7 @@ pub fn lock_text(data: &[u8]) {
         errors: Vec::new(),
         areas: Vec::new(),
         area_errors: Vec::new(),
+        errors_lock: Default::default(),
     };
     if let Ok(next) = lock::check(&empty, &l) {
         lock_invariants(&l, &next);

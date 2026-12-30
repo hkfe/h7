@@ -14,7 +14,7 @@ import {
   type TreeSub,
 } from "@h7/client"
 
-import type { Account, Event, SessionInfo, SessionResult } from "../../model"
+import type { Account, ApproveScope, Event, SessionInfo, SessionResult } from "../../model"
 import type { Attached, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "../messages"
 import { ServerError } from "../errors"
 import type { ServerLink } from "../link"
@@ -30,6 +30,7 @@ import { type Known, queuedOf, sessionInfo, threadOf, toRecord } from "./model"
 import { PluginNodes } from "./plugin_ui"
 import { Prompts } from "./prompts"
 import { SendQueue } from "./queue"
+import { type AskOf, type Keeps, Rules } from "./rules"
 import { Sends } from "./sends"
 import { entrySeqs } from "../../view/transcript"
 import { READ_ONLY } from "../read_only"
@@ -128,6 +129,7 @@ export class SdkServer implements ServerLink {
   private readonly folders = new Map<string, string>()
   private readonly asked = new Set<string>()
   private readonly prompts: Prompts
+  private readonly rules: Rules
   private readonly sends: Sends
   private readonly queue: SendQueue
   private readonly agents: Agents
@@ -147,6 +149,7 @@ export class SdkServer implements ServerLink {
     this.trees = TREE_PATTERNS.map((p) => client.tree(p))
     const host = this.host()
     this.prompts = new Prompts(host)
+    this.rules = new Rules(host)
     this.sends = new Sends(host)
     this.queue = new SendQueue(host, this.sends)
     this.live = new LiveAgents(host, decoders, this.openTimeoutMs)
@@ -246,6 +249,15 @@ export class SdkServer implements ServerLink {
     if (this.ports.stored?.has(thread)) throw new ServerError("unavailable", READ_ONLY)
     // Not `answered`: it waits for the user's word in a dialog.
     return this.ports.useAccount({ thread, account: to, accepted }).catch((e) => Promise.reject(toServerError(e)))
+  }
+
+  /** Where "don't ask again" may be kept for an ask of `thread`. */
+  keeps(thread: string, ask: AskOf): Keeps | undefined {
+    return this.rules.keeps(thread, ask)
+  }
+
+  keepRule(prompt: string, scope: ApproveScope): Promise<void> {
+    return this.rules.keep(prompt, scope)
   }
 
   /** catalog.set: a setting's value. */

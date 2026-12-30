@@ -20,10 +20,10 @@ import unittest.mock
 import zipfile
 from pathlib import Path
 
-from h7up import cli, core, release, ui
+from h7up import cli, codes, core, release, ui
 from h7up.core import EXE, WINDOWS
 from h7up.tests.test_ui import ANSI, Tty
-from h7up.tests.test_h7up import FAKE_H7, FAKE_SERVER, FakeRegistry, FakeSystem, another_install_meanwhile
+from h7up.tests.test_h7up import FAILED, FAKE_H7, FAKE_SERVER, FakeRegistry, FakeSystem, another_install_meanwhile
 
 TARGET = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
 PLATFORM = ("Windows", "AMD64") if WINDOWS else ("Linux", "x86_64")
@@ -308,7 +308,7 @@ class ReleaseUpdateTest(ReleaseCase):
 
     def test_a_bad_checksum_installs_nothing(self):
         self.github.publish("0.2.1", corrupt=True)
-        self.assertEqual(self.run_update(), 1)
+        self.assertEqual(self.run_update(), FAILED)
         self.assertIn("SHA-256", self.text())
         self.assertIn("Nothing was installed", self.text())
         self.assertEqual(self.versions(), [])
@@ -321,7 +321,7 @@ class ReleaseUpdateTest(ReleaseCase):
         self.assertEqual(self.run_update(), 0, self.text())
         self.server.write_text("listening")
         self.github.publish("0.2.2", server="deaf")
-        self.assertEqual(self.run_update(), 1, self.text())
+        self.assertEqual(self.run_update(), FAILED, self.text())
         self.assertIn("0.2.2 failed its self-test", self.text())
         self.assertIn("cannot listen", self.text())
         self.assertIn("H7 stays on 0.2.1", self.text())
@@ -343,7 +343,7 @@ class ReleaseUpdateTest(ReleaseCase):
         self.server.write_text("listening")
         self.log.write_text("")
         self.github.publish("0.2.2", server="deaf")
-        self.assertEqual(self.run_update(), 1, self.text())
+        self.assertEqual(self.run_update(), FAILED, self.text())
         self.assertIn("0.2.2 failed its self-test", self.text())
         self.assertEqual([p.name for p in folder.iterdir()], [f"h7-server{EXE}"])
         self.assertEqual(self.server.read_text(), "listening")
@@ -363,7 +363,7 @@ class ReleaseUpdateTest(ReleaseCase):
         self.github.publish("0.2.1", server="deaf")
         self.server.write_text("listening")
         with unittest.mock.patch.object(cli, "keep_unpacked", return_value=None):
-            self.assertEqual(self.run_update(), 1, self.text())
+            self.assertEqual(self.run_update(), FAILED, self.text())
         self.assertIn("0.2.1 failed its self-test", self.text())
         self.assertIn("H7 stays on 0.2.0", self.text())
         self.assertFalse((self.home / "current").exists())
@@ -398,7 +398,7 @@ class ReleaseUpdateTest(ReleaseCase):
     def test_no_build_for_this_platform(self):
         self.github.publish("0.2.1")
         self.system.machine = ("Linux", "riscv64")
-        self.assertEqual(self.run_update(), 1)
+        self.assertEqual(self.run_update(), FAILED)
         self.assertIn("no release build of H7 for Linux riscv64", self.text())
         self.assertIn("install.py", self.text())
         self.assertFalse(self.home.exists())
@@ -406,7 +406,7 @@ class ReleaseUpdateTest(ReleaseCase):
     def test_a_release_without_this_platforms_archive(self):
         other = "aarch64-apple-darwin"
         self.github.publish("0.2.1", targets=(other,))
-        self.assertEqual(self.run_update(), 1)
+        self.assertEqual(self.run_update(), FAILED)
         self.assertIn(f"has no build for {TARGET}", self.text())
 
     def test_prereleases_only_with_pre(self):
@@ -537,7 +537,7 @@ class ReleaseUpdateTest(ReleaseCase):
             return real(releases, channel)
 
         with unittest.mock.patch.object(release.Releases, "latest", latest):
-            self.assertEqual(self.run_update("--channel", "pre"), 1, self.text())
+            self.assertEqual(self.run_update("--channel", "pre"), FAILED, self.text())
         # What it found up to date was 0.2.1: it records nothing.
         self.assertIn("another h7 update changed H7 while this one waited (it now runs 0.2.0", self.text())
         state = self.state()
@@ -562,7 +562,7 @@ class ReleaseUpdateTest(ReleaseCase):
             return real(releases, channel)
 
         with unittest.mock.patch.object(release.Releases, "latest", latest):
-            self.assertEqual(self.run_update("--channel", "stable"), 1, self.text())
+            self.assertEqual(self.run_update("--channel", "stable"), FAILED, self.text())
         self.assertEqual(others, [0])
         self.assertIn("another h7 update changed H7 while this one waited", self.text())
         self.assertEqual((self.in_use(), self.state()["channel"]), ("0.3.0-nightly.202612190317", "nightly"))
@@ -588,7 +588,7 @@ class ReleaseUpdateTest(ReleaseCase):
             return real(releases, channel)
 
         with unittest.mock.patch.object(release.Releases, "latest", latest):
-            self.assertEqual(self.run_update(), 1, self.text())
+            self.assertEqual(self.run_update(), FAILED, self.text())
         self.assertEqual(others, [0])
         self.assertIn("another h7 update changed H7 while this one waited", self.text())
         self.assertEqual(self.in_use(), "0.3.0-nightly.202612190317")
@@ -599,7 +599,7 @@ class ReleaseUpdateTest(ReleaseCase):
         self.github.publish("0.2.1")
         self.assertEqual(self.run_update(), 0, self.text())
         self.system.env["H7_UPDATE_EXE"] = str(self.home / "versions" / "0.2.1" / f"h7{EXE}")
-        self.assertEqual(self.run_update("--pr", "42"), 1)
+        self.assertEqual(self.run_update("--pr", "42"), FAILED)
         self.assertIn("pull request #42 has no preview build", self.text())
         self.assertEqual(self.in_use(), "0.2.1")
         self.github.publish("0.3.0-pr.42.202612190400", tag="preview-pr-42")
@@ -616,7 +616,7 @@ class ReleaseUpdateTest(ReleaseCase):
         self.assertEqual(self.in_use(), "0.3.0-pr.42.202612190500")
         # The pull request closed: its preview is gone.
         self.github.unpublish("preview-pr-42")
-        self.assertEqual(self.run_update(), 1)
+        self.assertEqual(self.run_update(), FAILED)
         self.assertIn("h7 update --channel stable", self.text())
         self.assertEqual(self.run_update("--channel", "stable"), 0, self.text())
         self.assertEqual(self.in_use(), "0.2.1")
@@ -624,7 +624,7 @@ class ReleaseUpdateTest(ReleaseCase):
 
     def test_a_corrupt_preview_installs_nothing(self):
         self.github.publish("0.3.0-pr.9.202612190400", tag="preview-pr-9", corrupt=True)
-        self.assertEqual(self.run_update("--pr", "9"), 1)
+        self.assertEqual(self.run_update("--pr", "9"), FAILED)
         self.assertIn("Nothing was installed", self.text())
         self.assertEqual(self.versions(), [])
 
@@ -638,15 +638,20 @@ class ReleaseUpdateTest(ReleaseCase):
     def test_a_package_managers_install_is_left_to_it(self):
         self.github.publish("0.2.1")
         (self.unpacked / "packaged-by").write_text("brew\n")
-        self.assertEqual(self.run_update(), 0, self.text())
+        # It updated nothing, so it is no success (error codes spec 16).
+        managed = codes.exit_status(core.Codes.MANAGED)
+        self.assertEqual(managed, 5)
+        self.assertEqual(self.run_update(), managed, self.text())
+        self.assertIn(f"brew upgrade h7: {core.Codes.MANAGED}", self.text())
         self.assertIn("installed by brew", self.text())
         self.assertIn("brew upgrade h7", self.text())
         self.assertFalse(self.home.exists())
         self.assertFalse([r for r in self.github.requests if r.startswith("/repos/")])
         for argv in (["--rollback"], ["--channel", "nightly"], ["--pr", "4"], ["--path"]):
-            self.assertEqual(self.run_update(*argv), 2, argv)
+            self.assertEqual(self.run_update(*argv), managed, argv)
+        self.assertIn(f"cannot change an install brew manages: {core.Codes.MANAGED}", self.text())
         (self.unpacked / "packaged-by").write_text("pacman")
-        self.assertEqual(self.run_update("--check"), 0, self.text())
+        self.assertEqual(self.run_update("--check"), managed, self.text())
         self.assertIn("installed by pacman", self.text())
         self.assertFalse(self.home.exists())
 
@@ -655,18 +660,18 @@ class ReleaseUpdateTest(ReleaseCase):
         folder = self.root / "Microsoft" / "WinGet" / "Packages" / "hkfe.H7_Microsoft.Winget.Source" / "h7-0.2.0"
         folder.mkdir(parents=True)
         self.system.env["H7_UPDATE_EXE"] = str(folder / "h7.exe")
-        self.assertEqual(self.run_update(), 0, self.text())
+        self.assertEqual(self.run_update(), codes.exit_status(core.Codes.MANAGED), self.text())
         self.assertIn("winget upgrade hkfe.H7", self.text())
 
     def test_rate_limit_is_named(self):
         self.github.rate_limited = True
-        self.assertEqual(self.run_update("--check"), 1)
+        self.assertEqual(self.run_update("--check"), FAILED)
         self.assertIn("rate limit", self.text())
         self.assertIn("60 requests an hour", self.text())
 
     def test_not_an_archive_and_not_installed(self):
         self.system.env["H7_UPDATE_EXE"] = str(self.root / "elsewhere" / f"h7{EXE}")
-        self.assertEqual(self.run_update(), 1)
+        self.assertEqual(self.run_update(), FAILED)
         self.assertIn("python install.py", self.text())
 
 
@@ -783,7 +788,7 @@ class InstallArchiveTest(ReleaseCase):
         # Not a whole build, and the server may run from it: left alone.
         (folder / "build.json").unlink()
         self.server.write_text("listening")
-        self.assertEqual(self.install(str(archive), "--no-path"), 1, self.text())
+        self.assertEqual(self.install(str(archive), "--no-path"), FAILED, self.text())
         self.assertIn("0.3.0 is the version in use", self.text())
         self.assertTrue((folder / f"h7-server{EXE}").is_file())
         self.assertEqual(self.server.read_text(), "listening")
@@ -807,7 +812,7 @@ class InstallArchiveTest(ReleaseCase):
         broken, _ = self.write_archive("0.3.0", server="0.3.0 deaf")
         # Tried twice: a retry must not take a rejected build as installed.
         for _ in range(2):
-            self.assertEqual(self.install(str(broken), "--no-path"), 1, self.text())
+            self.assertEqual(self.install(str(broken), "--no-path"), FAILED, self.text())
             self.assertIn("failed its self-test", self.text())
             self.assertNotIn("installed already", self.text())
             self.assertFalse(folder.exists())
@@ -828,7 +833,7 @@ class InstallArchiveTest(ReleaseCase):
 
     def test_a_bad_checksum_installs_nothing(self):
         archive, sums = self.write_archive("0.3.0", corrupt=True)
-        self.assertEqual(self.install(str(archive), "--sums", str(sums)), 1)
+        self.assertEqual(self.install(str(archive), "--sums", str(sums)), FAILED)
         self.assertIn("Nothing was installed", self.text())
         self.assertFalse(self.home.exists())
 
@@ -836,7 +841,7 @@ class InstallArchiveTest(ReleaseCase):
         self.home.mkdir()
         (self.home / "install.json").write_text(json.dumps({"mode": "source", "clone": "/src/h7"}))
         archive, _ = self.write_archive("0.3.0")
-        self.assertEqual(self.install(str(archive)), 1)
+        self.assertEqual(self.install(str(archive)), FAILED)
         self.assertIn("built from source", self.text())
         self.assertEqual(self.versions(), [])
 
@@ -844,7 +849,7 @@ class InstallArchiveTest(ReleaseCase):
         theirs = {"mode": "source", "clone": "/src/h7", "branch": "main", "current": "0.3.0-abc1234", "previous": []}
         archive, sums = self.write_archive("0.3.0")
         with another_install_meanwhile(theirs):
-            self.assertEqual(self.install(str(archive), "--sums", str(sums), "--no-path"), 1, self.text())
+            self.assertEqual(self.install(str(archive), "--sums", str(sums), "--no-path"), FAILED, self.text())
         self.assertIn("another install put H7", self.text())
         self.assertIn("mode 'source'", self.text())
         self.assertEqual(self.state(), theirs)
@@ -862,7 +867,7 @@ class InstallArchiveTest(ReleaseCase):
     def test_a_name_that_is_no_release_archive(self):
         bad = self.root / "h7.zip"
         bad.write_bytes(b"")
-        self.assertEqual(self.install(str(bad)), 1)
+        self.assertEqual(self.install(str(bad)), FAILED)
         self.assertIn("not named like a release archive", self.text())
 
     def test_archive_parts(self):

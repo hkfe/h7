@@ -192,6 +192,7 @@ pub fn always(
         "From now on this runs without asking, {place}. Now it is for\n{}",
         asked.text
     );
+    text.push_str(COVERS);
     let _ = write!(text, "\n\nIn the thread\n{named}");
     if asked.cut {
         text.push_str(NOT_ALL);
@@ -203,6 +204,12 @@ pub fn always(
         about: format!("{prompt}\n{said}\n{question}"),
     }))
 }
+
+/// What a rule is wider than, in the server's terms
+/// (server/threads approval/rules.rs `for_request`).
+const COVERS: &str = "\n\nIt covers more than this one: the command with any arguments, \
+                      the tool on any file in the same folder or below it, or on any \
+                      page of the same site.";
 
 const NOT_ALL: &str = "\n\nNot all of it is shown here.";
 
@@ -331,6 +338,7 @@ mod tests {
         let folder = ask("always:folder").unwrap().unwrap();
         assert!(folder.text.contains("in every thread of this folder"));
         assert!(folder.text.contains("│ Bash: ls"));
+        assert!(folder.text.contains("with any arguments"));
         assert!(
             ask("always:global")
                 .unwrap()

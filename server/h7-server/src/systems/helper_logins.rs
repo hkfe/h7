@@ -96,7 +96,13 @@ impl HelperLogins {
         start.secrets = spec.secrets;
         let (start, _) = start
             .on_account(&manifest, &account.folder, self.logins.inherited())
-            .map_err(|e| ServiceError::new("h7/account_missing", e.to_string(), "see /account"))?;
+            .map_err(|e| {
+                ServiceError::new(
+                    h7_errors::codes::ACCOUNT_MISSING.as_str(),
+                    e.to_string(),
+                    "see /account",
+                )
+            })?;
         Ok(LaunchSpec {
             env: start.env,
             secrets: start.secrets,

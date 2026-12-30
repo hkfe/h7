@@ -40,7 +40,7 @@
 "call:activity.clear" = "no: a plugin or server actor service; a person never calls it from a client"
 "call:activity.set" = "no: a plugin or server actor service; a person never calls it from a client"
 "call:activity.status" = "no: a plugin or server actor service; a person never calls it from a client"
-"call:approvals.add_rule" = "gap: no approval rules view; the approve port sends 'always' as a plain allow"
+"call:approvals.add_rule" = "gap: no approval rules view; a rule is kept only from an approval card (its prompt's always: choices)"
 "call:approvals.list_rules" = "gap: no approval rules view"
 "call:approvals.remove_rule" = "gap: no approval rules view"
 "call:approvals.rules_for" = "no: the thread actor's approval gate reads it, not clients"

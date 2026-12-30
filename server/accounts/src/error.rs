@@ -8,7 +8,7 @@
 use std::io;
 use std::path::PathBuf;
 
-use h7_errors::{Code, Coded, INTERNAL};
+use h7_errors::{Code, Coded, INTERNAL, codes};
 
 /// Why an account's folder counts as missing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,16 +120,16 @@ impl AccountsError {
     pub fn code(&self) -> &'static str {
         use AccountsError::*;
         match self {
-            Unknown { .. } | UnknownId(_) => "h7/account_unknown",
-            Missing { .. } | NoAnswer { .. } | Removed { .. } => "h7/account_missing",
-            NotReady { .. } => "h7/account_not_ready",
-            MainChanged { .. } | MainIsAccount { .. } => "h7/account_main_changed",
-            NotWritable { .. } => "h7/account_not_writable",
-            Unreadable { .. } => "h7/account_list_unreadable",
-            NotSaved(_) => "h7/account_list_not_saved",
-            BadName { .. } => "h7/account_bad_name",
-            BadFolder { .. } => "h7/account_bad_folder",
-            IsMain(_) => "h7/account_is_main",
+            Unknown { .. } | UnknownId(_) => codes::ACCOUNT_UNKNOWN.as_str(),
+            Missing { .. } | NoAnswer { .. } | Removed { .. } => codes::ACCOUNT_MISSING.as_str(),
+            NotReady { .. } => codes::ACCOUNT_NOT_READY.as_str(),
+            MainChanged { .. } | MainIsAccount { .. } => codes::ACCOUNT_MAIN_CHANGED.as_str(),
+            NotWritable { .. } => codes::ACCOUNT_NOT_WRITABLE.as_str(),
+            Unreadable { .. } => codes::ACCOUNT_LIST_UNREADABLE.as_str(),
+            NotSaved(_) => codes::ACCOUNT_LIST_NOT_SAVED.as_str(),
+            BadName { .. } => codes::ACCOUNT_BAD_NAME.as_str(),
+            BadFolder { .. } => codes::ACCOUNT_BAD_FOLDER.as_str(),
+            IsMain(_) => codes::ACCOUNT_IS_MAIN.as_str(),
         }
     }
 
@@ -201,14 +201,14 @@ impl Coded for AccountsError {
 
 /// Every code [`AccountsError`] returns.
 pub const CODES: &[&str] = &[
-    "h7/account_bad_folder",
-    "h7/account_bad_name",
-    "h7/account_is_main",
-    "h7/account_main_changed",
-    "h7/account_missing",
-    "h7/account_not_ready",
-    "h7/account_not_writable",
-    "h7/account_unknown",
-    "h7/account_list_not_saved",
-    "h7/account_list_unreadable",
+    codes::ACCOUNT_BAD_FOLDER.as_str(),
+    codes::ACCOUNT_BAD_NAME.as_str(),
+    codes::ACCOUNT_IS_MAIN.as_str(),
+    codes::ACCOUNT_MAIN_CHANGED.as_str(),
+    codes::ACCOUNT_MISSING.as_str(),
+    codes::ACCOUNT_NOT_READY.as_str(),
+    codes::ACCOUNT_NOT_WRITABLE.as_str(),
+    codes::ACCOUNT_UNKNOWN.as_str(),
+    codes::ACCOUNT_LIST_NOT_SAVED.as_str(),
+    codes::ACCOUNT_LIST_UNREADABLE.as_str(),
 ];

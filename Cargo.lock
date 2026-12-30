@@ -1579,6 +1579,7 @@ version = "0.6.0-dev"
 dependencies = [
  "bytes",
  "h7-accounts",
+ "h7-errors",
  "h7-kernel",
  "h7-services-api",
  "h7-store",
@@ -1750,7 +1751,6 @@ name = "h7-lints"
 version = "0.6.0-dev"
 dependencies = [
  "h7-errors",
- "h7-services-gen",
  "regex",
  "serde_json",
  "walkdir",
@@ -2057,6 +2057,7 @@ version = "0.6.0-dev"
 dependencies = [
  "futures",
  "h7-accounts",
+ "h7-errors",
  "h7-identity",
  "h7-services-api",
  "h7-services-host",
@@ -2095,6 +2096,7 @@ name = "h7-svc-backends"
 version = "0.6.0-dev"
 dependencies = [
  "h7-accounts",
+ "h7-errors",
  "h7-identity",
  "h7-kernel",
  "h7-services-api",
@@ -2109,6 +2111,7 @@ version = "0.6.0-dev"
 dependencies = [
  "bytes",
  "h7-accounts",
+ "h7-errors",
  "h7-identity",
  "h7-kernel",
  "h7-services-api",
@@ -2157,6 +2160,7 @@ name = "h7-svc-files"
 version = "0.6.0-dev"
 dependencies = [
  "h7-accounts",
+ "h7-errors",
  "h7-identity",
  "h7-services-api",
  "h7-services-host",
@@ -2241,6 +2245,7 @@ dependencies = [
 name = "h7-svc-search"
 version = "0.6.0-dev"
 dependencies = [
+ "h7-errors",
  "h7-identity",
  "h7-kernel",
  "h7-services-api",
@@ -2313,6 +2318,7 @@ name = "h7-svc-usage"
 version = "0.6.0-dev"
 dependencies = [
  "h7-accounts",
+ "h7-errors",
  "h7-identity",
  "h7-kernel",
  "h7-services-api",

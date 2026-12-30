@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 h7-accounts = { path = "../../../accounts" }
+h7-errors = { path = "../../../errors" }
 h7-identity = { path = "../../../identity" }
 h7-services-api = { path = "../../api" }
 h7-services-host = { path = "../../host" }

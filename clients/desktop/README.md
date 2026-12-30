@@ -380,6 +380,13 @@ The page's other commands are these:
   are left out, and it ends at 5000 files, 12 folders deep, or after three
   seconds. One list is made at a time.
 
+"Don't ask again" on a card is the answer to its ask's prompt
+(`src/connection/sdk/rules.ts`), offered where the server offers it: for the
+session, the folder or everywhere. A prompt does not name its ask, so the
+page matches the two by the question the server makes of the tool and its
+input, and offers nothing when two asks have the same one. A yes that does
+not reach the thread within 5 seconds opens the card again.
+
 ## Install
 
 Rust and Node.js as in [.github/CONTRIBUTING.md](../../.github/CONTRIBUTING.md#setup), and

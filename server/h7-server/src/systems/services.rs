@@ -124,9 +124,19 @@ pub struct ServicesSystem {
     /// The node's one event bus (Plan 10 decision 10): every hosted service
     /// and the plugin host share it.
     subs: Arc<Subscriptions>,
-    /// The replicator, once the spine made it: the catalog's append hook
-    /// tells it of each catalog entry.
+    /// The replicator, once the spine made it: the append hooks of the
+    /// catalog and the notices tell it of each entry ([`tells`]).
     replicator: Arc<OnceLock<Replicator>>,
+}
+
+/// Tells the replicator, once there is one, of an append to a log that a
+/// service writes past the kernel's store, which would have told it.
+fn tells(replicator: Arc<OnceLock<Replicator>>) -> AppendHook {
+    Arc::new(move |log| {
+        if let Some(r) = replicator.get() {
+            r.appended(log);
+        }
+    })
 }
 
 /// Schema services with calls that another part of the server answers,
@@ -374,12 +384,7 @@ impl ServicesSystem {
         let store = at.store.clone();
         let config_at = service_address(at.node, "config")
             .map_err(|e| ServerError::start("the config service", e))?;
-        let tree = replicator.clone();
-        let hook: AppendHook = Arc::new(move |log| {
-            if let Some(r) = replicator.get() {
-                r.appended(log);
-            }
-        });
+        let hook = tells(replicator.clone());
         let catalog = Arc::new(
             Catalog::new(
                 at.node,
@@ -478,7 +483,7 @@ impl ServicesSystem {
             Arc::new(threads),
             accounts.clone(),
             Arc::new(h7_svc_approvals::Approvals::new(store.clone())),
-            Arc::new(h7_svc_notices::Notices::new(store.clone())),
+            Arc::new(h7_svc_notices::Notices::new(store.clone()).with_hook(hook.clone())),
             Arc::new(
                 h7_svc_config::Configuration::new(config, at.home.to_path_buf(), store.clone())
                     .with_subs(&subs),
@@ -494,7 +499,12 @@ impl ServicesSystem {
             Arc::new(h7_svc_storage::Storage::new(store.clone())),
             Arc::new(
                 h7_svc_history::History::new(vec![history]).with_opener(Arc::new(
-                    crate::open_chat::StoredChats::new(store.clone(), claude_dir(), hook, tree),
+                    crate::open_chat::StoredChats::new(
+                        store.clone(),
+                        claude_dir(),
+                        hook,
+                        replicator,
+                    ),
                 )),
             ),
             Arc::new(
@@ -643,7 +653,8 @@ impl System for ServicesSystem {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return next;
         };
-        let sink = h7_svc_notices::NoticesSink::new(core.store.clone(), log, handle);
+        let sink = h7_svc_notices::NoticesSink::new(core.store.clone(), log, handle)
+            .with_hook(tells(self.replicator.clone()));
         Arc::new(Tee(Arc::new(sink), next))
     }
 
@@ -700,7 +711,8 @@ impl ServicesSystem {
 
     /// Hooks the catalog to the replicator and writes its merged lists if
     /// they changed (the builtins may have). The replicator is told of the
-    /// catalog log once, so a tree restored without it catches up.
+    /// catalog and notices logs once, so a tree restored without them
+    /// catches up.
     async fn publish(&self, ctx: &SystemCtx<'_>) -> Result<(), ServerError> {
         let Some(built) = self.built.get() else {
             return Err(ServerError::start("the services", Misuse::StartBeforeParts));
@@ -712,6 +724,10 @@ impl ServicesSystem {
             .await
             .map_err(|e| ServerError::start("the catalog", e))?;
         ctx.replicator.appended(built.catalog.log());
+        // A notice raised while the server came up had no replicator to tell.
+        if let Ok(log) = service_address(&ctx.core.node, h7_svc_notices::KEY) {
+            ctx.replicator.appended(&log);
+        }
         Ok(())
     }
 

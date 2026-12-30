@@ -104,6 +104,8 @@ export class FakeLink {
   onBack = (handler: () => void) => void this.handlers.back.push(handler)
   onGone = (handler: (error: Error) => void) => void this.handlers.gone.push(handler)
   onCatalog = (handler: () => void) => void this.handlers.catalog.push(handler)
+  /** No "don't ask again" is offered: test/keep_rule.test.ts has the server's. */
+  keeps = () => undefined
   onUpdate = () => {}
   onAccounts = () => {}
   close = () => {}

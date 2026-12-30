@@ -592,7 +592,7 @@ mod tests {
 
         let agent = manifest();
         let e = logins.check(&agent, &ids[0]).await.unwrap_err();
-        assert_eq!(e.code(), "h7/account_missing");
+        assert_eq!(e.code(), h7_errors::codes::ACCOUNT_MISSING.as_str());
         assert!(e.to_string().starts_with("Work's folder does not answer"));
         let lab = logins.check(&agent, &ids[1]).await.unwrap().unwrap();
         assert_eq!(lab.name, "Lab");

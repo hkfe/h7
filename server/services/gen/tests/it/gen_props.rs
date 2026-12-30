@@ -1082,7 +1082,7 @@ proptest! {
                     prop_assert!(!e.reserved.contains(&v.n), "{}.{} uses reserved {}", e.full, v.name, v.n);
                 }
             }
-            if let Err(e) = generate::outputs(&locked, &RustOptions { luau: true }) {
+            if let Err(e) = generate::outputs(&locked, &RustOptions { luau: true, codes: false }) {
                 prop_assert!(false, "a locked change must generate: {}", generate::render_error(&e));
             }
         }

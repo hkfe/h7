@@ -69,3 +69,19 @@ fn unknown_names_and_bad_bytes_are_errors() {
         r#"{"code":"","message":"","next":"","cause":"","details":""}"#
     );
 }
+
+#[test]
+fn errors_carry_codec_codes() {
+    use h7_errors::{Coded, H7Error, codes};
+    let bad = json()
+        .message("h7.svc.sample.Item", &[0xff, 0xff])
+        .unwrap_err();
+    assert_eq!(bad.code(), codes::CODEC_BAD_PAYLOAD);
+    assert_eq!(H7Error::from(bad).code().as_str(), "h7/codec_bad_payload");
+    let unknown = json().message("h7.svc.sample.Nope", &[]).unwrap_err();
+    assert_eq!(unknown.code(), codes::CODEC_UNKNOWN_MESSAGE);
+    let Err(descriptors) = Json::new(&[0xff]) else {
+        panic!("a bad descriptor set decoded");
+    };
+    assert_eq!(descriptors.code(), codes::CODEC_DESCRIPTORS);
+}
