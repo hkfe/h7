@@ -284,7 +284,7 @@
 }
 
 /* An answer's own stands beside it, where a tool has its mark. */
-.answer > .copy-at {
+.answer > .copy-box > .copy-at {
   justify-self: start;
   margin: 2px 0 0 -24px;
 }
