@@ -36,6 +36,11 @@ pub trait HookChains: Send + Sync + 'static {
     /// be quick: it is read before every chain.
     fn held(&self, point: &str) -> usize;
 
+    /// The strictest `fail` choice among the plugins that hold `point`
+    /// (dotted), by `HookVerdict` value name; `None` when nobody does.
+    /// Must be quick: it is read when a chain fails.
+    fn fail(&self, point: &str) -> Option<String>;
+
     /// Runs `point`'s chain with `input`, the point's input message
     /// encoded, under `deadline` (`plugins.run_hook`).
     fn run(
@@ -52,6 +57,10 @@ pub struct NoChains;
 impl HookChains for NoChains {
     fn held(&self, _point: &str) -> usize {
         0
+    }
+
+    fn fail(&self, _point: &str) -> Option<String> {
+        None
     }
 
     fn run(
@@ -71,23 +80,24 @@ pub enum Hooked {
     Skipped,
     /// The chain ran.
     Ran(RunHookReply),
-    /// The host did not answer, or answered an error.
-    Failed(ServiceError),
+    /// The host did not answer, or answered an error. The verdict is the
+    /// strictest `fail` the point's holders chose.
+    Failed(ServiceError, t::HookVerdict),
 }
 
 impl Hooked {
-    /// The chain's verdict. A chain that failed counts as the point's
-    /// `fail`, as a fault does, so a failed `tool.check` never lets a
-    /// request through.
-    pub fn out(&self, point: &HookInfo) -> t::HookVerdictOut {
+    /// The chain's verdict. A chain that failed counts as its holders'
+    /// strictest `fail`, as a fault does, so a failed `tool.check` never
+    /// lets a request through and a guard that chose deny still denies.
+    pub fn out(&self) -> t::HookVerdictOut {
         match self {
             Hooked::Skipped => verdict(t::HookVerdict::Pass),
             Hooked::Ran(r) => r
                 .out
                 .clone()
                 .unwrap_or_else(|| verdict(t::HookVerdict::Pass)),
-            Hooked::Failed(_) => {
-                let mut out = verdict(fail_of(point));
+            Hooked::Failed(_, fail) => {
+                let mut out = verdict(*fail);
                 if out.verdict != t::HookVerdict::Pass as i32 {
                     out.reason = Some("the plugin host did not answer".into());
                 }
@@ -112,9 +122,9 @@ fn verdict(v: t::HookVerdict) -> t::HookVerdictOut {
     }
 }
 
-/// The point's own `fail` as a verdict.
-fn fail_of(point: &HookInfo) -> t::HookVerdict {
-    match point.fail {
+/// A `fail` choice, by value name, as a verdict.
+fn fail_of(name: &str) -> t::HookVerdict {
+    match name {
         "ask" => t::HookVerdict::Ask,
         "deny" => t::HookVerdict::Deny,
         "block" => t::HookVerdict::Block,
@@ -134,10 +144,15 @@ pub async fn run(
     }
     let deadline = Duration::from_millis(u64::from(point.deadline_ms));
     let call = chains.run(point, input.encode_to_vec(), deadline);
+    let failed = |e: ServiceError| {
+        // The holders' own choice, else the point's.
+        let fail = chains.fail(point.name);
+        Hooked::Failed(e, fail_of(fail.as_deref().unwrap_or(point.fail)))
+    };
     match tokio::time::timeout(deadline + ANSWER_SLACK, call).await {
         Ok(Ok(reply)) => Hooked::Ran(reply),
-        Ok(Err(e)) => Hooked::Failed(e),
-        Err(_) => Hooked::Failed(ServiceError::new(
+        Ok(Err(e)) => failed(e),
+        Err(_) => failed(ServiceError::new(
             codes::SVC_CALL_TIMEOUT.as_str(),
             format!("the plugin host did not run {} in time", point.name),
             "check /plugin for a plugin that is stuck",

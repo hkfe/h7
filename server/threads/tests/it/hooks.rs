@@ -16,10 +16,11 @@ use h7_services_api::rt::{HookInfo, ServiceError};
 use h7_threads::hooks::{self, HookChains, Hooked, NoChains};
 use h7_warden::Taint;
 
-/// A host with `held` holders on every point, answering `reply` (or
-/// never), counting its calls.
+/// A host with `held` holders on every point, whose strictest `fail` is
+/// `fail`, answering `reply` (or never), counting its calls.
 struct Host {
     held: usize,
+    fail: Option<&'static str>,
     reply: Option<RunHookReply>,
     calls: Arc<AtomicUsize>,
 }
@@ -27,6 +28,10 @@ struct Host {
 impl HookChains for Host {
     fn held(&self, _point: &str) -> usize {
         self.held
+    }
+
+    fn fail(&self, _point: &str) -> Option<String> {
+        self.fail.map(String::from)
     }
 
     fn run(
@@ -73,6 +78,7 @@ async fn no_host_call_when_nobody_holds_the_point() {
     let calls = Arc::new(AtomicUsize::new(0));
     let host = Host {
         held: 0,
+        fail: None,
         reply: Some(RunHookReply::default()),
         calls: Arc::clone(&calls),
     };
@@ -80,7 +86,7 @@ async fn no_host_call_when_nobody_holds_the_point() {
     let ran = hooks::run(&host, check, &t::ToolCheck::default()).await;
     assert_eq!(ran, Hooked::Skipped);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert_eq!(ran.out(check).verdict, t::HookVerdict::Pass as i32);
+    assert_eq!(ran.out().verdict, t::HookVerdict::Pass as i32);
     let ran = hooks::run(&NoChains, check, &t::ToolCheck::default()).await;
     assert_eq!(ran, Hooked::Skipped);
 }
@@ -94,16 +100,14 @@ async fn a_held_point_calls_the_host_once() {
     };
     let host = Host {
         held: 1,
+        fail: None,
         reply: Some(reply.clone()),
         calls: Arc::clone(&calls),
     };
     let check = point("tool.check");
     let ran = hooks::run(&host, check, &t::ToolCheck::default()).await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        ran.out(check),
-        out(t::HookVerdict::Deny, Some("tests are red"))
-    );
+    assert_eq!(ran.out(), out(t::HookVerdict::Deny, Some("tests are red")));
     assert_eq!(ran, Hooked::Ran(reply));
 }
 
@@ -111,20 +115,36 @@ async fn a_held_point_calls_the_host_once() {
 async fn a_host_that_never_answers_counts_as_the_points_fail() {
     let host = Host {
         held: 1,
+        fail: None,
         reply: None,
         calls: Arc::new(AtomicUsize::new(0)),
     };
     let check = point("tool.check");
     let ran = hooks::run(&host, check, &t::ToolCheck::default()).await;
-    let Hooked::Failed(e) = &ran else {
+    let Hooked::Failed(e, _) = &ran else {
         panic!("{ran:?}")
     };
     assert_eq!(e.code, "h7/svc_call_timeout");
     // tool.check never passes on a failure; turn.on_stop passes.
-    assert_eq!(ran.out(check).verdict, t::HookVerdict::Ask as i32);
-    assert!(ran.out(check).reason.is_some());
+    assert_eq!(ran.out().verdict, t::HookVerdict::Ask as i32);
+    assert!(ran.out().reason.is_some());
     let stop = point("turn.on_stop");
-    assert_eq!(ran.out(stop), out(t::HookVerdict::Pass, None));
+    let ran = hooks::run(&host, stop, &t::OnStop::default()).await;
+    assert_eq!(ran.out(), out(t::HookVerdict::Pass, None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_chain_keeps_a_guards_own_deny() {
+    let host = Host {
+        held: 1,
+        fail: Some("deny"),
+        reply: None,
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let check = point("tool.check");
+    let ran = hooks::run(&host, check, &t::ToolCheck::default()).await;
+    assert_eq!(ran.out().verdict, t::HookVerdict::Deny as i32);
+    assert!(ran.out().reason.is_some());
 }
 
 #[test]

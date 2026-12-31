@@ -112,7 +112,8 @@ pub enum Ran {
     Outcome(Outcome),
     /// The plugin is lost: it counts as its `fail` choice.
     Lost,
-    /// The plugin does not hold the point, or stopped before it answered.
+    /// The plugin does not hold the point, or the host let it go on
+    /// purpose before it answered.
     Stopped,
 }
 
@@ -230,6 +231,17 @@ impl HookRegistry {
             .count()
     }
 
+    /// The strictest `fail` choice among `point`'s holders, lost ones
+    /// included: what a chain that never ran counts as. `None` when
+    /// nobody holds it.
+    pub fn fail(&self, point: &str) -> Option<String> {
+        (self.lock().holders.values())
+            .flatten()
+            .filter(|h| h.point == point)
+            .max_by_key(|h| strictness(&h.fail))
+            .map(|h| h.fail.clone())
+    }
+
     /// Runs `plugin`'s handler for `point` (dotted name) with `input`,
     /// the point's input message encoded. No deadline: the chain runner
     /// sets one.
@@ -269,7 +281,26 @@ impl HookRegistry {
         };
         match rx.await {
             Ok(outcome) => Ran::Outcome(outcome),
-            Err(_) => Ran::Stopped,
+            Err(_) => self.unanswered(plugin, point),
+        }
+    }
+
+    /// What a call `plugin` dropped unanswered counts as. A crash or a
+    /// stop by faults left its holder lost: it counts as `fail`, on this
+    /// call too. Only a plugin the host let go on purpose (parked,
+    /// disabled or removed) is left out. Any other drop (the VM gave up
+    /// on the handler) is a fault.
+    fn unanswered(&self, plugin: &str, point: &str) -> Ran {
+        let g = self.lock();
+        let holder = (g.holders.get(plugin).into_iter().flatten()).find(|h| h.point == point);
+        match holder {
+            Some(h) if h.lost => Ran::Lost,
+            None => Ran::Stopped,
+            Some(_) if g.parking.contains(plugin) => Ran::Stopped,
+            Some(_) => Ran::Outcome(Outcome::Fault {
+                code: codes::PLUGIN_HOOK_FAULT,
+                why: "it stopped before it answered".into(),
+            }),
         }
     }
 
@@ -365,6 +396,9 @@ enum Answered {
     Verdict(pb::HookVerdictOut),
     Fault(Code, String),
     Lost,
+    /// Hooks before it used up the deadline: it was never called. Not its
+    /// fault, so not booked.
+    Starved,
 }
 
 /// Whether the chain goes on after an answer.
@@ -394,6 +428,15 @@ struct Combined<'a> {
 fn rank(verdict: i32) -> u8 {
     match verdict_name(verdict) {
         "deny" => 2,
+        "ask" => 1,
+        _ => 0,
+    }
+}
+
+/// How strict a `fail` choice is: deny or block over ask over the rest.
+fn strictness(fail: &str) -> u8 {
+    match fail {
+        "deny" | "block" => 2,
         "ask" => 1,
         _ => 0,
     }
@@ -514,6 +557,10 @@ impl<'a> Combined<'a> {
             Answered::Lost => {
                 let out = self.fail(h, format!("{} is stopped", h.plugin));
                 (out, None, true)
+            }
+            Answered::Starved => {
+                let out = self.fail(h, format!("the chain ran out of time before {}", h.plugin));
+                (out, None, false)
             }
             Answered::Fault(code, why) => self.fault(h, code, why),
             Answered::Verdict(v) => match self.check(&v) {
@@ -650,9 +697,10 @@ fn ms_of(d: Duration) -> u32 {
 /// Runs `chain` for the point `info` with `input`, its input message
 /// encoded (plugin API v3 8.3). `run` runs one plugin's handler. The
 /// chain has one deadline, the least of `deadline`, the point's and
-/// [`DEADLINE_MAX`]; each hook gets what is left, and one that overruns,
-/// or that the deadline leaves no time, is a timeout. A plugin that
-/// stopped before it answered, or has no handler, is left out.
+/// [`DEADLINE_MAX`]; each hook gets what is left, and one that overruns
+/// is a timeout. One the deadline leaves no time is never called: it
+/// counts as its `fail` choice but is not its fault. A plugin let go
+/// before it answered, or with no handler, is left out.
 pub async fn run_chain<F, Fut>(
     info: &HookInfo,
     chain: &[Holder],
@@ -682,7 +730,7 @@ where
         } else {
             let left = end.saturating_duration_since(started);
             if left.is_zero() {
-                timeout()
+                Answered::Starved
             } else {
                 match tokio::time::timeout(left, run(h.plugin.clone(), combined.input.clone()))
                     .await

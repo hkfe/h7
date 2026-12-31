@@ -314,6 +314,32 @@ async fn the_handler_answers_each_verdict_through_the_registry() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_guard_that_crashes_while_it_handles_a_call_counts_as_lost() {
+    let fx = start(&[GUARD]);
+    let hooks = fx.shared.hooks.clone();
+    fx.kernel.ensure(&addr(GUARD)).await.unwrap();
+    until("held", || (hooks.held(CHECK) == 1).then_some(())).await;
+    let call = {
+        let hooks = hooks.clone();
+        tokio::spawn(async move {
+            hooks
+                .run(GUARD, CHECK, tool_check("hold", LOOK, "{}"))
+                .await
+        })
+    };
+    until("the guard holds the call", || {
+        let log = fx.shared.books.log(GUARD);
+        log.iter().any(|l| l.text.contains("holding")).then_some(())
+    })
+    .await;
+    // Dropped with no park asked for, as on a crash, mid-call: this call
+    // counts as lost, not left out, so its deny does not vanish.
+    fx.kernel.park(&addr(GUARD)).await.unwrap();
+    assert_eq!(call.await.unwrap(), Ran::Lost);
+    assert_eq!(hooks.chain(CHECK), [guard_holder(true)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_guard_stopped_by_faults_stays_in_the_chain_as_lost() {
     let fx = start(&[GUARD]);
     let hooks = fx.shared.hooks.clone();
@@ -455,7 +481,8 @@ fn the_chain_runs_user_before_builtin_then_by_priority_then_name() {
 #[tokio::test(start_paused = true)]
 async fn one_deadline_is_shared_by_the_whole_chain() {
     // tool.check has 250 ms: a takes 200, b gets the 50 left and
-    // overruns, c is left no time and never runs.
+    // overruns, c is left no time and never runs. c's deny still counts,
+    // but c did nothing wrong: only b's timeout is a fault.
     let holders = [
         holder("a", CHECK, "ask", false),
         holder("b", CHECK, "ask", false),
@@ -472,12 +499,13 @@ async fn one_deadline_is_shared_by_the_whole_chain() {
         verdicts(&chain),
         [
             (s("a"), "pass", None, false),
-            (s("b"), "ask", timeout.clone(), false),
-            (s("c"), "deny", timeout, false),
+            (s("b"), "ask", timeout, false),
+            (s("c"), "deny", None, false),
         ]
     );
     assert_eq!(final_verdict(&chain), "deny");
-    assert_eq!(chain.faults.len(), 2);
+    assert_eq!(chain.faults.len(), 1);
+    assert_eq!(chain.faults[0].plugin, "b");
     assert_eq!(chain.reply.answers[1].ms, 50);
 }
 
@@ -520,9 +548,9 @@ async fn each_fault_kind_counts_as_the_plugins_fail_choice() {
         ]
     );
     assert_eq!(chain.faults[0].why, "the guard broke");
-    let out = chain.reply.out.as_ref().unwrap();
-    assert_eq!(verdict_name(out.verdict), "ask");
-    assert_eq!(out.reason.as_deref(), Some("raises failed"));
+    let got = chain.reply.out.as_ref().unwrap();
+    assert_eq!(verdict_name(got.verdict), "ask");
+    assert_eq!(got.reason.as_deref(), Some("raises failed"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -547,6 +575,20 @@ async fn a_lost_holder_counts_as_its_fail_on_every_run() {
     assert_eq!(names(&calls), ["next"]);
     assert_eq!(chain.reply.answers.len(), 2);
     assert!(chain.reply.answers[0].lost);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_holder_lost_mid_call_counts_as_its_fail() {
+    let holders = [
+        holder("crashed", CHECK, "deny", false),
+        holder("next", CHECK, "ask", false),
+    ];
+    let script = [("crashed", 10, Ran::Lost)];
+    let (chain, calls) = chain_of(CHECK, &holders, &script, Vec::new()).await;
+    assert_eq!(names(&calls), ["crashed"]);
+    assert_eq!(verdicts(&chain), [(s("crashed"), "deny", None, true)]);
+    assert_eq!(final_verdict(&chain), "deny");
+    assert!(chain.faults.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -607,10 +649,10 @@ async fn the_offer_only_narrows_across_the_chain() {
         ),
     ];
     let (chain, _) = chain_of(CHECK, &holders, &script, Vec::new()).await;
-    let out = chain.reply.out.unwrap();
-    assert_eq!(verdict_name(out.verdict), "ask");
-    assert_eq!(out.reason.as_deref(), Some("look first"));
-    assert_eq!(out.offer, Some(offer(&["folder"])));
+    let got = chain.reply.out.unwrap();
+    assert_eq!(verdict_name(got.verdict), "ask");
+    assert_eq!(got.reason.as_deref(), Some("look first"));
+    assert_eq!(got.offer, Some(offer(&["folder"])));
     // No scope in common: nothing is offered.
     let script = [
         (
@@ -618,7 +660,7 @@ async fn the_offer_only_narrows_across_the_chain() {
             0,
             answered(pb::HookVerdictOut {
                 offer: Some(offer(&["session"])),
-                ..out_of("pass")
+                ..out("pass")
             }),
         ),
         (
@@ -626,16 +668,12 @@ async fn the_offer_only_narrows_across_the_chain() {
             0,
             answered(pb::HookVerdictOut {
                 offer: Some(offer(&["global"])),
-                ..out_of("pass")
+                ..out("pass")
             }),
         ),
     ];
     let (chain, _) = chain_of(CHECK, &holders, &script, Vec::new()).await;
     assert!(chain.reply.out.unwrap().offer.unwrap().suppress);
-}
-
-fn out_of(name: &str) -> pb::HookVerdictOut {
-    out(name)
 }
 
 const SEND: &str = "prompt.before_send";
@@ -696,14 +734,14 @@ async fn a_sequence_passes_the_text_along() {
         seen,
         [(s("hello"), 0), (s("hello A"), 0), (s("hello A B"), 0)]
     );
-    let out = chain.reply.out.as_ref().unwrap();
-    assert_eq!(verdict_name(out.verdict), "rewrite");
-    assert_eq!(out.text.as_deref(), Some("hello A B"));
+    let got = chain.reply.out.as_ref().unwrap();
+    assert_eq!(verdict_name(got.verdict), "rewrite");
+    assert_eq!(got.text.as_deref(), Some("hello A B"));
     assert_eq!(chain.reply.chips, [chip("notes", 10)]);
     // A block holds the message back and ends the chain.
     let block = pb::HookVerdictOut {
         reason: Some("tests are red".into()),
-        ..out_of("block")
+        ..out("block")
     };
     let script = [("a", 0, rewrite("hi")), ("b", 0, answered(block.clone()))];
     let (chain, calls) = chain_of(SEND, &holders, &script, before_send("hello", 0)).await;
@@ -777,7 +815,8 @@ async fn a_rewrite_or_chip_past_its_cap_is_a_fault() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_plugin_that_stopped_or_has_no_handler_is_left_out() {
+async fn a_plugin_let_go_or_with_no_handler_is_left_out() {
+    // "gone" was parked, disabled or removed on purpose while it ran.
     let holders = [
         holder("gone", CHECK, "deny", false),
         holder("none", CHECK, "deny", false),

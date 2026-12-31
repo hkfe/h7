@@ -168,7 +168,7 @@ impl Books {
         };
         if first {
             let line = format!("{code} on {point}: {why}");
-            self.with(plugin, |b| b.write_plugin(Level::Error, &line));
+            self.with(plugin, |b| b.write_error(Level::Error, &line));
         }
         first
     }

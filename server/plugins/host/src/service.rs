@@ -587,6 +587,14 @@ impl PluginsServiceActor {
             ));
         }
         let req: RunHookRequest = decode(args)?;
+        // No time left would starve every hook and run none.
+        if req.deadline_ms == 0 {
+            return Err(ServiceError::new(
+                codes::BAD_ARGUMENT.as_str(),
+                "deadline_ms is 0, so no hook could run",
+                "send what is left of the chain's deadline, more than 0",
+            ));
+        }
         let (ctx, from, id) = (ctx.clone(), letter.from.clone(), letter.id);
         let host = self.host();
         tokio::spawn(async move {

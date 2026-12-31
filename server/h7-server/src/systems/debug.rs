@@ -18,7 +18,8 @@
 //! does not silence the rest; they feed one hub at a time, the newest
 //! whose readers still read. A tap that names `hook` gets each hook chain
 //! that ran (`h7_plugins_host::hooks::set_chain_tap`; plugin API v3 8.3):
-//! its point, time and each plugin's verdict.
+//! its point, time and each plugin's verdict. Its readers are counted
+//! across the process too, and each chain goes to every hub one reads.
 //!
 //! The replay ring ([`crate::debug_ring`]) reads the hub too, from start
 //! to stop, as a stream that names `plugin` would: it keeps the records of
@@ -204,9 +205,6 @@ pub struct DebugHub {
     /// The streams that asked for backend lines; the backend tap is set
     /// while there is one.
     backend_readers: Mutex<usize>,
-    /// The streams that asked for hook chains; the chain tap is set while
-    /// there is one.
-    hook_readers: Mutex<usize>,
     /// The gateway's open streams, to name a chunk read mid-stream.
     streams: Mutex<Option<Arc<StreamBook>>>,
     /// The last ten minutes of records, for `debug.since`.
@@ -227,6 +225,10 @@ static PLUGIN_TAPS: Mutex<PluginTaps> = Mutex::new(PluginTaps {
     feeds: Weak::new(),
 });
 
+/// Who reads hook chains, across every hub in the process: one per reader
+/// that named `hook`. The chain tap is set while there is one.
+static HOOK_READERS: Mutex<Vec<Weak<DebugHub>>> = Mutex::new(Vec::new());
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -246,7 +248,6 @@ impl DebugHub {
             node: Mutex::new(None),
             started: now_ms(),
             backend_readers: Mutex::new(0),
-            hook_readers: Mutex::new(0),
             streams: Mutex::new(None),
             ring: Mutex::new(Ring::default()),
         })
@@ -392,11 +393,11 @@ impl DebugHub {
             *n += 1;
         }
         if wants.hook {
-            let mut n = lock(&self.hook_readers);
-            if *n == 0 {
-                hook_tap::set_chain_tap(Some(self.hook_sink()));
+            let mut readers = lock(&HOOK_READERS);
+            if readers.is_empty() {
+                hook_tap::set_chain_tap(Some(hook_sink()));
             }
-            *n += 1;
+            readers.push(Arc::downgrade(self));
         }
         if wants.plugin {
             let mut taps = lock(&PLUGIN_TAPS);
@@ -505,19 +506,6 @@ impl DebugHub {
         })
     }
 
-    /// Hook chains onto the hub; holds the hub weakly.
-    fn hook_sink(self: &Arc<DebugHub>) -> hook_tap::ChainTap {
-        let hub = Arc::downgrade(self);
-        Arc::new(move |c: &ChainRun<'_>| {
-            if let Some(hub) = hub.upgrade() {
-                hub.publish(|| Event::Hook {
-                    point: c.point.to_string(),
-                    body: chain_body(c).to_string(),
-                });
-            }
-        })
-    }
-
     /// The clients linked now, by address.
     pub fn linked(&self) -> Vec<d::LinkedClient> {
         let peers = lock(&self.wire)
@@ -557,6 +545,28 @@ impl DebugHub {
             tappers,
         }
     }
+}
+
+/// Hook chains onto every hub a reader reads; holds the hubs weakly.
+fn hook_sink() -> hook_tap::ChainTap {
+    Arc::new(|c: &ChainRun<'_>| {
+        let mut hubs: Vec<Arc<DebugHub>> = Vec::new();
+        for hub in lock(&HOOK_READERS).iter().filter_map(Weak::upgrade) {
+            if !hubs.iter().any(|h| Arc::ptr_eq(h, &hub)) {
+                hubs.push(hub);
+            }
+        }
+        if hubs.is_empty() {
+            return;
+        }
+        let body = chain_body(c).to_string();
+        for hub in hubs {
+            hub.publish(|| Event::Hook {
+                point: c.point.to_string(),
+                body: body.clone(),
+            });
+        }
+    })
 }
 
 /// A hook chain as a record's body: the point, its time, the verdict,
@@ -659,9 +669,12 @@ impl Drop for Subscribed {
             }
         }
         if self.wants.hook {
-            let mut n = lock(&self.hub.hook_readers);
-            *n = n.saturating_sub(1);
-            if *n == 0 {
+            let mut readers = lock(&HOOK_READERS);
+            let me = Arc::downgrade(&self.hub);
+            if let Some(at) = readers.iter().position(|w| w.ptr_eq(&me)) {
+                readers.remove(at);
+            }
+            if readers.is_empty() {
                 hook_tap::set_chain_tap(None);
             }
         }
