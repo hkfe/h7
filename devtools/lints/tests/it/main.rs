@@ -7,6 +7,8 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+mod client_facts;
 mod code_literals;
 mod imports;
 mod plain_errors;
+mod plugin_levels;

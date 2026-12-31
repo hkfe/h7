@@ -3,6 +3,7 @@
 // The parts it holds have their own modules here (cards, views, agents,
 // keys, lists); `ui/*` draws them and nothing here draws.
 
+// h7-lint: mirrors ACTIONS: key dispatch names the generated action ids, typed ActionId.
 import {
   type AccentView,
   type ActionId,

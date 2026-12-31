@@ -21,6 +21,7 @@
 // or a question is a box just over the composer too. Nothing here knows
 // about OpenTUI: tests read the frame as text.
 
+// h7-lint: mirrors ACTIONS: the settings title is the action's label.
 import { actionInfo, type CapabilitySet } from "@h7/client"
 import type { App } from "../state/app"
 import type { SettingsForm } from "../state/options"

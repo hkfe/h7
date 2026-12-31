@@ -14,6 +14,7 @@
 // plugin, so every one is checked: a wrong type is ignored, never thrown
 // on. Colours are theme tokens (palette names); a `#rrggbb` is ignored.
 
+// h7-lint: mirrors enum plugins.UiMotion: the motions the TUI animates.
 import type { Anim, AnimKind, ClientMessage, ViewColor, ViewEventKind, ViewNode } from "../model"
 import { ago } from "./columns"
 import { FALLBACK_MOTION } from "./motion"

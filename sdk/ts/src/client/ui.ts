@@ -10,6 +10,11 @@
 // warning, and a mount in a slot this client does not know is left out with
 // an `unknown_ui_slot` warning.
 
+// h7-lint: mirrors enum plugins.UiSlot: the UI checks list the slots.
+// h7-lint: mirrors enum plugins.UiComponent: the UI checks list the components.
+// h7-lint: mirrors enum plugins.PanelElementKind: the component list holds its names too.
+// h7-lint: mirrors enum intents.Tone: the UI checks list the tones.
+// h7-lint: mirrors enum plugins.UiMotion: the UI checks list the motions.
 import { create, type DescEnum, fromBinary, toBinary } from "@bufbuild/protobuf"
 
 import { UiEventReplySchema, UiEventRequestSchema } from "../gen/pb/h7/svc/plugin_pb.js"

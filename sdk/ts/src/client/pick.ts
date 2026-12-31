@@ -17,6 +17,7 @@
 //   `rebuilt` reads the new list from the Catalog, keeps the filter and the
 //   highlight when still offered, and gives nothing when the option is gone.
 
+// h7-lint: mirrors ACTIONS: each pick action opens one picker.
 import type { MessageInitShape } from "@bufbuild/protobuf"
 
 import { asH7, type H7Error } from "../errors.js"

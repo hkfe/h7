@@ -14,6 +14,7 @@
 //    │    Compiling hello v0.1.0
 //  × Run cargo test ……………………………………………………… exit 101 · 1 failed, 13 passed  ▸
 
+// h7-lint: mirrors enum thread.ToolKind: the kinds with a colour of their own.
 import { readFileSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
 

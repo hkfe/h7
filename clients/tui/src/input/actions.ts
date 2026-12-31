@@ -5,6 +5,7 @@
 // composer. The registry check (unknown ids, a key bound twice) is the
 // client package's `bindKeys`; the TUI adds no lookup of its own.
 
+// h7-lint: mirrors ACTIONS: the TUI's default keys name the generated action ids.
 import { type ActionId, availableActions, bindKeys, Capabilities, type CapabilitySet, type KeyBindings } from "@h7/client"
 import { CAPABILITIES } from "@h7/client/gen"
 

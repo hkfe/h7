@@ -9,6 +9,7 @@
 // the focus in view. Nothing here sends anything or keeps state: what is
 // typed, the list row picked and the focus come in `UiLook`.
 
+// h7-lint: mirrors enum thread.ToolKind: chart series take the tool kinds' colours.
 import { type DecodedOption, knownOptionKind, type MountView, type UiMotion, type UiNodeView, type UiTone } from "@h7/client"
 import type { Anim } from "../model"
 import { box } from "./box"

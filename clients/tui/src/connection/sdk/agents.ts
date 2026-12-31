@@ -20,6 +20,7 @@
 // the todo that was in progress when it started, the others under "other
 // agents". Enter opens an agent; Esc there comes back.
 
+// h7-lint: mirrors ACTIONS: the two lists open on their generated action ids.
 import type { Agent, Cell, Column, Row, Span, Style, Todo, UiPiece } from "../../model"
 import { byFolder, folderLabel } from "../../state/folders"
 import type { BackendState, UiMessage } from "../port"

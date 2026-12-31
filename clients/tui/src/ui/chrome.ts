@@ -10,6 +10,7 @@
 //   default                 opus 5.5 · ────── 8% · $0.02 · 2/5 tasks  ctrl+t   │   ...
 
 
+// h7-lint: mirrors ACTIONS: the status line reads the pick actions' options.
 import { PICK_OPTIONS } from "@h7/client"
 
 import type { App } from "../state/app"

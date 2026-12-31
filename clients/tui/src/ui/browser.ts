@@ -2,6 +2,7 @@
 // screen, mount that takes keys, palette and words, with its plugin on the
 // right. A screen opened from it is drawn by `./mounts`.
 
+// h7-lint: mirrors ACTIONS: the panels title is the action's label.
 import { actionInfo } from "@h7/client"
 import type { UiBrowser } from "../state/browser"
 import { type Line, type Style, clip, cutTo, fill, span, width } from "../view/text"
