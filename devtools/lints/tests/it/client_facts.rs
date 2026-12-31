@@ -172,6 +172,12 @@ const EXPR_WORDS: &[&str] = &[
     "await",
 ];
 
+/// A source's tokens, each with its line.
+type Toks = Vec<(Tok, usize)>;
+
+/// A source's comments, each as (line, text).
+type Comments = Vec<(usize, String)>;
+
 /// The tokens of a JS or TS source, each with its line, and its comments
 /// as (line, text). A template literal's text is skipped; the code in
 /// each `${...}` follows its token, wrapped in `(` and `)`. A string ends
@@ -185,7 +191,7 @@ struct Lexer {
 }
 
 impl Lexer {
-    fn run(text: &str) -> (Vec<(Tok, usize)>, Vec<(usize, String)>) {
+    fn run(text: &str) -> (Toks, Comments) {
         let mut lx = Lexer {
             s: text.chars().collect(),
             i: 0,
