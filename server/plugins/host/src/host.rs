@@ -802,7 +802,7 @@ impl PluginHost {
 
 /// What a loaded plugin's handlers and its manifest disagree on
 /// (contract spec 8.6): a declared command or key with no handler, and a
-/// handler with no declaration, which nothing can run. Empty when they
+/// handler with no declaration, which is not listed or bound. Empty when they
 /// agree. `commands` and `keys` are the names it registered handlers for.
 pub fn unhandled(
     m: &Manifest,
@@ -810,14 +810,21 @@ pub fn unhandled(
     keys: &BTreeSet<String>,
 ) -> Vec<String> {
     let mut out = Vec::new();
-    for (table, call, declared, registered) in [
+    for (table, call, unlisted, declared, registered) in [
         (
             "commands",
             "Input:Command",
+            "it is not listed or reachable as /",
             m.commands.keys().collect::<BTreeSet<_>>(),
             commands,
         ),
-        ("keys", "Input:Key", m.keys.keys().collect(), keys),
+        (
+            "keys",
+            "Input:Key",
+            "no key is bound to ",
+            m.keys.keys().collect(),
+            keys,
+        ),
     ] {
         for name in declared.iter().filter(|n| !registered.contains(**n)) {
             out.push(format!(
@@ -826,7 +833,7 @@ pub fn unhandled(
         }
         for name in registered.iter().filter(|n| !declared.contains(n)) {
             out.push(format!(
-                "{call}(\"{name}\") has no [{table}.{name}] in plugin.toml: nothing can run it"
+                "{call}(\"{name}\") has no [{table}.{name}] in plugin.toml, so {unlisted}{name}"
             ));
         }
     }

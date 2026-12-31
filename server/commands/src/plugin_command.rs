@@ -102,7 +102,7 @@ pub async fn run<C: Caller + ?Sized>(
         (false, _) => Err(CommandsError::Other(
             PluginError::PluginCommandUnhandled {
                 name: plugin.to_string(),
-                what: format!("/{name}: it has no handler for it"),
+                what: format!("/{name}"),
             }
             .into(),
         )),

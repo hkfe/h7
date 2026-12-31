@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 //! Declared commands and keys against the handlers a load registered
-//! (contract spec 8.6): each mismatch is raised once, in the plugin's
-//! log, a notice and its `/plugin` row, and a declared command with no
+//! (contract spec 8.6): each mismatch is logged once per version, shown
+//! in a notice and the `/plugin` row, and a declared command with no
 //! handler is not run.
 
 use crate::support;
@@ -30,7 +30,7 @@ fn starts(h: &support::Host) -> usize {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn each_mismatch_is_raised_once_in_the_log_the_notice_and_the_row() {
+async fn each_mismatch_is_logged_once_and_shown_in_the_notice_and_the_row() {
     let h = start_host(&["unhandled"], RestartPolicy::plugin()).await;
     let notice = until("the notice", || raised(&h).into_iter().next()).await;
     assert!(
@@ -74,11 +74,13 @@ async fn each_mismatch_is_raised_once_in_the_log_the_notice_and_the_row() {
     assert_eq!(row.message, notice.detail);
     assert!(!row.next.is_empty());
 
-    // A reload of the same version finds the same: nothing is raised again.
+    // A reload of the same version finds the same. The start cleared the
+    // notice, so it is raised again; the log is not written again.
     h.host.reload("unhandled").await.unwrap();
     until("the second start", || (starts(&h) == 2).then_some(())).await;
+    until("the notice again", || (raised(&h).len() == 2).then_some(())).await;
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    assert_eq!(raised(&h).len(), 1);
+    assert_eq!(raised(&h).len(), 2);
     let again = (h.host.log("unhandled").unwrap().into_iter())
         .filter(|l| l.text.starts_with(CODE))
         .count();

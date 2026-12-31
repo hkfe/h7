@@ -205,10 +205,7 @@ async fn a_plugin_with_no_handler_for_it_is_unhandled() {
         .await
         .unwrap_err();
     assert_eq!(err.code(), "h7/plugin_command_unhandled");
-    assert_eq!(
-        err.to_string(),
-        "usage did not answer /usage: it has no handler for it"
-    );
+    assert_eq!(err.to_string(), "usage did not answer /usage");
 }
 
 fn window() -> i::Caller {

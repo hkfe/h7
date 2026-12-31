@@ -577,9 +577,10 @@ impl PluginActor {
     }
 
     /// Compares the manifest's commands and keys with the handlers the
-    /// load registered (contract spec 8.6). What differs is raised once
-    /// per plugin version: a log line per name, one notice, and the
-    /// plugin's `/plugin` row while it runs.
+    /// load registered (contract spec 8.6). What differs goes in the log
+    /// once per plugin version, a line per name, and in the plugin's
+    /// `/plugin` row while it runs. The notice is raised on every start
+    /// that finds it, as each start clears the last one.
     fn check_handlers(
         &self,
         ctx: &Ctx,
@@ -587,19 +588,22 @@ impl PluginActor {
         (commands, keys): &(BTreeSet<String>, BTreeSet<String>),
     ) {
         let problems = crate::host::unhandled(m, commands, keys);
-        let found = (!problems.is_empty()).then(|| Unhandled {
-            version: m.version.to_string(),
-            problems: problems.clone(),
-        });
-        if !self.shared.books.set_unhandled(&self.name, found) {
+        if problems.is_empty() {
+            self.shared.books.set_unhandled(&self.name, None);
             return;
         }
+        let found = Unhandled {
+            version: m.version.to_string(),
+            problems: problems.clone(),
+        };
         let code = codes::PLUGIN_COMMAND_UNHANDLED;
-        self.shared.books.with(&self.name, |b| {
-            for p in &problems {
-                b.write(Level::Error, &format!("{code}: {p}"));
-            }
-        });
+        if self.shared.books.set_unhandled(&self.name, Some(found)) {
+            self.shared.books.with(&self.name, |b| {
+                for p in &problems {
+                    b.write(Level::Error, &format!("{code}: {p}"));
+                }
+            });
+        }
         self.shared.notices.notice(Notice::new(
             code.as_str(),
             ctx.addr().clone(),
