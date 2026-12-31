@@ -86,6 +86,23 @@ fn the_window_drivers_go_through_the_real_intent_and_ui_event_paths() {
 }
 
 #[test]
+fn the_hook_driver_returns_each_verdict_the_handler_gives() {
+    let report = run(&fixture("guard"), None).unwrap();
+    assert_eq!(report.failed, 0, "{}", report.text());
+    assert_eq!(
+        names(&report),
+        [
+            "guard > hooks > returns pass and ask as the handler does",
+            "guard > hooks > returns a deny with its reason",
+            "guard > hooks > returns the offer choice with the verdict",
+            "guard > hooks > returns a continue from another point",
+            "guard > hooks > fails with the fault's code",
+            "guard > hooks > fails for a point the plugin does not hold",
+        ]
+    );
+}
+
+#[test]
 fn a_failing_case_is_reported_with_why() {
     let report = run(&fixture("failing"), None).unwrap();
     assert_eq!((report.passed, report.failed), (1, 2), "{}", report.text());

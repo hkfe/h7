@@ -361,6 +361,7 @@ fn offers(listings: &Listings) -> BTreeMap<String, PluginOffer> {
                 commands: l.commands.clone(),
                 options: l.options.clone(),
                 actions: l.actions.clone(),
+                provides: l.provides.clone(),
             };
             (name.clone(), offer)
         })
@@ -370,13 +371,16 @@ fn offers(listings: &Listings) -> BTreeMap<String, PluginOffer> {
 /// Offers the host's listings to the catalog now and after each change,
 /// until the host is gone. A failed offer is logged; the next change
 /// offers every plugin again. The catalog's conflicts go to the plugins'
-/// books after each merge, for `/plugin` (contract spec 8.8).
+/// books after each merge, for `/plugin` (contract spec 8.8), and so do
+/// the plugins its interfaces go to, for `Plugins:Interface` (plugin API
+/// v3 13.2).
 async fn feed_catalog(
     mut listings: watch::Receiver<Listings>,
     catalog: Arc<Catalog>,
     books: Books,
 ) {
     let mut conflicts = catalog.conflicts();
+    let mut interfaces = catalog.interfaces();
     let mut offer = true;
     loop {
         if offer {
@@ -397,6 +401,13 @@ async fn feed_catalog(
                     return;
                 }
                 books.set_conflicts(conflicts.borrow_and_update().clone());
+                offer = false;
+            }
+            changed = interfaces.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                books.set_interfaces(interfaces.borrow_and_update().clone());
                 offer = false;
             }
         }

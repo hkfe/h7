@@ -328,6 +328,12 @@ fn tools_allow() {
             false,
         ),
         (
+            "every tool leaves out plugins:hooks",
+            Tools::All,
+            "plugins:hooks",
+            false,
+        ),
+        (
             "every tool leaves out thread:account",
             Tools::All,
             "thread:account",

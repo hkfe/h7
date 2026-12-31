@@ -25,6 +25,8 @@ pub struct Listing {
     pub actions: Vec<Action>,
     /// The setting keys no Option kind can hold: a list of lists.
     pub left_out: Vec<String>,
+    /// `[provides]`: the named interfaces it provides, sorted.
+    pub provides: Vec<String>,
 }
 
 /// The listing of `m`.
@@ -66,6 +68,7 @@ pub fn listing(m: &Manifest) -> Listing {
         options,
         actions,
         left_out,
+        provides: m.provides.keys().cloned().collect(),
     }
 }
 
