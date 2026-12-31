@@ -26,11 +26,12 @@ use h7_identity::{Level, Limits, Tools, mint};
 use h7_kernel::WorkspaceRef;
 use h7_kernel::budget::RestartPolicy;
 use h7_kernel::notice::NoticeSink;
-use h7_kernel::store::BoxFuture;
-use h7_kernel::{AddrPattern, Body, Grant, Kernel};
+use h7_kernel::store::{ActorStore, BoxFuture, Since};
+use h7_kernel::{AddrPattern, Address, Body, ChainHead, Grant, Hash, Kernel, LogEntry};
 use h7_plugins_host::audit::PluginAudit;
 use h7_plugins_host::books::{Books, PluginNotices};
 use h7_plugins_host::derive::PluginDeriver;
+use h7_plugins_host::events::{Read, ThreadSource};
 use h7_plugins_host::grant::GRANT_LIFETIME;
 use h7_plugins_host::host::{Listings, PluginHost, PluginHostConfig};
 use h7_plugins_host::packages::keys::Keys;
@@ -45,6 +46,8 @@ use h7_services_host::now_ms;
 use h7_services_host::subscribe::Subscriptions;
 use h7_statetree::derive::Derivers;
 use h7_statetree::replicator::Replicator;
+use h7_statetree::traits::TreeRead;
+use h7_statetree::value::Value;
 use h7_svc_catalog::{Catalog, PluginOffer};
 use h7_svc_workspace::WorkspaceBook;
 use h7_warden::Classify;
@@ -89,6 +92,58 @@ struct Running {
     feed: Option<tokio::task::JoinHandle<()>>,
     /// Reloads a dev plugin when its folder changes.
     watch: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// Typed thread events read here (plugin API v3 8.5): the entry from the
+/// kernel's store, `turn` and `backend` from the Thread node as it is now.
+struct StoreThreads {
+    store: Arc<dyn ActorStore>,
+    tree: Replicator,
+}
+
+impl ThreadSource for StoreThreads {
+    fn read<'a>(
+        &'a self,
+        thread: &'a Address,
+        from_seq: u64,
+        from_hash: &'a [u8],
+        seq: u64,
+    ) -> BoxFuture<'a, Option<Read>> {
+        Box::pin(async move {
+            let from = if from_seq == 0 {
+                ChainHead::genesis(thread)
+            } else {
+                ChainHead {
+                    seq: from_seq,
+                    hash: Hash::from_slice(from_hash).ok()?,
+                }
+            };
+            let max = usize::try_from(seq.checked_sub(from_seq)?).ok()?;
+            let Since::Entries { entries, .. } = self.store.since(thread, from, max).await.ok()?
+            else {
+                return None;
+            };
+            let entry = LogEntry::decode(entries.last()?).ok()?;
+            if entry.seq != seq {
+                return None;
+            }
+            let tree = self.tree.read();
+            let turn = match tree.get(thread, "turn") {
+                Some(Value::U64(n)) => Some(*n),
+                _ => None,
+            };
+            let backend = match tree.get(thread, "backend") {
+                Some(Value::Str(s)) => Some(s.clone()),
+                _ => None,
+            };
+            Some(Read {
+                at_ms: entry.time_ms,
+                body: entry.payload.to_vec(),
+                turn,
+                backend,
+            })
+        })
+    }
 }
 
 pub struct PluginsSystem {
@@ -233,6 +288,10 @@ impl PluginsSystem {
         let host = PluginHost::start(ctx.kernel, cfg)
             .await
             .map_err(|e| ServerError::start("the plugin host", e))?;
+        host.set_threads(Arc::new(StoreThreads {
+            store: ctx.store.clone(),
+            tree: ctx.replicator.clone(),
+        }));
         let feed = self
             .services
             .as_ref()
