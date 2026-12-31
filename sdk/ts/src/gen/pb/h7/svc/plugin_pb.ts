@@ -391,14 +391,14 @@ export type UiEventRequest = Message<"h7.svc.plugin.UiEventRequest"> & {
   path: string;
 
   /**
-   * press, toggle, select, change or submit.
+   * press, toggle, select, change or submit; or, to a picker provider's mount (plugin API v3 9.3), ask_shown, ask_query or ask_highlight.
    *
    * @generated from field: string kind = 3;
    */
   kind: string;
 
   /**
-   * toggle: true or false; select: the entry id; change: the new text; press and submit: empty.
+   * toggle: true or false; select: the entry id; change: the new text; press and submit: empty; ask_shown, ask_query and ask_highlight: the event as a JSON object.
    *
    * @generated from field: string value = 4;
    */
