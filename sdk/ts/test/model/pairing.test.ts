@@ -65,9 +65,11 @@ test("a stale pairing is paired again, and one narrowed by hand stays", async ()
   const cases: [Pairing, PairReason | undefined][] = [
     // Paired before server:stop existed.
     [{ tools: ["*", "logs:read"], isolation: "I0" }, "lacks_tools"],
+    // Paired before thread:account existed.
+    [{ tools: ["*", "logs:read", "server:stop"], isolation: "I0" }, "lacks_tools"],
     // Paired at the server's default level before the window ran at I0.
-    [{ tools: ["*", "logs:read", "server:stop"], isolation: "I1" }, "isolation"],
-    [{ tools: ["*", "logs:read", "server:stop"], isolation: "i0" }, undefined],
+    [{ tools: ["*", "logs:read", "server:stop", "thread:account"], isolation: "I1" }, "isolation"],
+    [{ tools: ["*", "logs:read", "server:stop", "thread:account"], isolation: "i0" }, undefined],
     // The owner's choice, at any level.
     [{ tools: ["gateway:attach"], isolation: "I1" }, undefined],
   ]
@@ -132,17 +134,20 @@ test("a stored key signs, and its signature verifies against its public key only
   expect(await verify(other.publicKey, msg, sig)).toBe(false)
 })
 
-test("the local window's tools still name logs:read and server:stop", () => {
+test("the local window's tools still name logs:read and server:stop, and thread:account", () => {
   const tools = LOCAL_TOOLS.split(",")
   expect(tools).toContain("*")
   expect(tools).toContain("logs:read")
   expect(tools).toContain("server:stop")
+  // The person's own window may move a thread to another account; `*` alone may not.
+  expect(tools).toContain("thread:account")
   expect(LOCAL_ISOLATION).toBe("I0")
 })
 
 test("lacksNamed counts only a pairing with *", () => {
   const cases: [string[], boolean][] = [
-    [["*", "logs:read", "server:stop"], false],
+    [["*", "logs:read", "server:stop", "thread:account"], false],
+    [["*", "logs:read", "server:stop"], true],
     [["*", "logs:read"], true],
     [["*"], true],
     [["gateway:attach"], false],

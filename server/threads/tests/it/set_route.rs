@@ -15,6 +15,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use h7_config::Level;
+use h7_identity::Tools;
 use h7_kernel::Address;
 use h7_services_api::pb;
 use h7_services_api::pb::thread as t;
@@ -93,6 +94,40 @@ async fn set_route(
     to: &Route,
 ) -> Result<t::SetRouteReply, pb::common::ServiceError> {
     set_route_with(r, at, to, None, None).await
+}
+
+/// The test client's grant with only `tools`.
+fn grant_with(r: &Rig, tools: Tools) -> h7_kernel::Grant {
+    let limits = h7_identity::Limits {
+        tools,
+        ..support::root_chain()[0].clone()
+    };
+    let issued = r.deps.grants.issue(&Rig::client(), &limits).unwrap();
+    h7_kernel::Grant::Token(bytes::Bytes::from(issued.token.as_bytes().to_vec()))
+}
+
+/// `set_route` from a caller with `grant`.
+async fn set_route_as(
+    r: &mut Rig,
+    at: &Address,
+    to: &Route,
+    grant: h7_kernel::Grant,
+) -> Result<t::SetRouteReply, pb::common::ServiceError> {
+    let req = t::SetRouteRequest {
+        route: Some(to.to_pb()),
+        mode: None,
+        effort: None,
+        caller: None,
+    };
+    let body = r
+        .call_body_as(at, call("set_route", req.encode_to_vec()), grant)
+        .await;
+    result(body).map(|b| t::SetRouteReply::decode(b.as_slice()).unwrap())
+}
+
+/// The tools the person's own window pairs with (`LOCAL_TOOLS`).
+fn window_tools() -> Tools {
+    Tools::from_list(["*", "logs:read", "server:stop", "thread:account"])
 }
 
 fn reply(changed: bool, pending: bool) -> t::SetRouteReply {
@@ -199,7 +234,10 @@ async fn a_route_the_server_cannot_run_is_refused_and_nothing_is_logged() {
         account: Some("work".into()),
         ..route("turn", None)
     };
-    let got = set_route(&mut r, &at, &account).await.unwrap_err();
+    let window = grant_with(&r, window_tools());
+    let got = set_route_as(&mut r, &at, &account, window)
+        .await
+        .unwrap_err();
     assert_eq!(got.code, "h7/thread_route_unknown");
     let empty = set_route(&mut r, &at, &route(" ", None)).await.unwrap_err();
     assert_eq!(empty.code, "h7/bad_argument");
@@ -657,4 +695,47 @@ fn a_plugin_asks_by_its_name_and_anyone_else_is_the_person() {
     assert_eq!(asked_by(&a("h7://you/laptop/plugin/guard")), "plugin:guard");
     assert_eq!(asked_by(&a("h7://you/laptop/client/test")), "person");
     assert_eq!(asked_by(&a("h7://you/laptop/svc/catalog")), "person");
+}
+
+/// Changing a thread's account needs thread:account besides
+/// thread:control (owner decision, 31 Dec). A plugin holds only what its
+/// manifest lists and an agent's grant is `*`, which leaves it out, so
+/// both are refused; a model change still needs only thread:control; the
+/// person's window names thread:account, so its move passes this check.
+#[tokio::test]
+async fn changing_the_account_needs_thread_account() {
+    let (mut r, followed) = rig().await;
+    let at = a("h7://you/laptop/thread/40");
+    created_on(&mut r, &at, "turn").await;
+    let work = Route {
+        account: Some("work".into()),
+        ..route("turn", None)
+    };
+    for tools in [Tools::only(["thread:control"]), Tools::All] {
+        let grant = grant_with(&r, tools.clone());
+        let got = set_route_as(&mut r, &at, &work, grant).await.unwrap_err();
+        assert_eq!(got.code, "h7/thread_route_account", "{tools:?}");
+        assert!(got.message.contains("thread:account"), "{}", got.message);
+        assert!(!got.next.is_empty());
+    }
+    let kinds = r.kinds(&at).await;
+    for kind in [tk::ROUTE_CHANGED, tk::ROUTE_REQUESTED] {
+        assert!(!kinds.contains(&kind.to_string()), "{kind}");
+    }
+    assert!(followed.all().is_empty());
+
+    let plugin = grant_with(&r, Tools::only(["thread:control"]));
+    let model = route("turn", Some("any"));
+    assert_eq!(
+        set_route_as(&mut r, &at, &model, plugin).await,
+        Ok(reply(true, false))
+    );
+    assert_eq!(state(&r, &at).await.route(), Some(&model));
+
+    // Accounts come with the accounts config, so the route itself is not
+    // there yet: the window's move is refused for that, not for the grant.
+    let window = grant_with(&r, window_tools());
+    let got = set_route_as(&mut r, &at, &work, window).await.unwrap_err();
+    assert_eq!(got.code, "h7/thread_route_unknown");
+    assert!(got.message.contains("no account work"), "{}", got.message);
 }

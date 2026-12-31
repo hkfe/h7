@@ -366,10 +366,17 @@ impl PluginActor {
         })
     }
 
+    /// Hides vault values in a fault's text ([`LogRedact`]), as the
+    /// plugin's own log lines are: an error can quote one.
+    fn vault(&self) -> LogRedact {
+        LogRedact::new(self.shared.secrets_file.clone())
+    }
+
     /// The error is redacted before the books' lock is taken: the
     /// scrubber runs Luau, and every plugin's book waits on that lock.
+    /// Vault values go first, so one the scrubber would cut still hides.
     fn load_failed(&self, error: &str) -> Stopped {
-        let error = redact(error);
+        let error = redact(&self.vault().line(error));
         self.shared
             .books
             .with(&self.name, |b| b.load_failed(&error, Instant::now()))
@@ -498,11 +505,7 @@ impl PluginActor {
             .with_get_service(bridge::get_service(uses.names.clone(), locals))
             .with_language(language(me, m.errors.clone()))
             .with_about(self.shared.about.clone())
-            .with_print(
-                self.shared
-                    .books
-                    .print_to(&self.name, LogRedact::new(self.shared.secrets_file.clone())),
-            );
+            .with_print(self.shared.books.print_to(&self.name, self.vault()));
         // `Pool::spawn` waits on the plugin worker, which may be running
         // another plugin's job: not on a tokio worker (review M5).
         let pool = Arc::clone(&self.shared.pool);
@@ -1301,12 +1304,14 @@ impl PluginActor {
     /// Records every fault in order; the first that stops wins, none is
     /// dropped. The book ignores `Fault::Dead`, but a running plugin that
     /// lost its VM can do nothing, so the host stops it (review M1).
-    /// Each fault is redacted before the books' lock is taken.
+    /// Each fault is redacted before the books' lock is taken, vault
+    /// values first.
     fn verdict(&self, faults: Vec<Fault>) -> Option<Stopped> {
         let now = Instant::now();
+        let vault = self.vault();
         let mut stop = None;
         for f in &faults {
-            let f = f.redacted();
+            let f = f.hidden(|text| vault.line(text)).redacted();
             if let Verdict::Stop(s) = self.shared.books.with(&self.name, |b| b.record(&f, now)) {
                 stop.get_or_insert(s);
             }
