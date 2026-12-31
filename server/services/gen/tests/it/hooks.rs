@@ -214,8 +214,15 @@ fn a_verdict_never_means_allow() {
 
 #[test]
 fn an_enum_no_point_uses_may_name_allow() {
+    // Another enum in a file with hook points.
+    let text = thread_with(
+        "[types.ContextChip]",
+        "[enums.Choice]\ndoc = \"A choice.\"\nvalues = { allow = 1 }\n\n[types.ContextChip]",
+    );
+    common::valid_ir(&files(&text));
+    // A `HookVerdict` in a file with no hook point.
     let text = format!(
-        "{}\n[enums.Choice]\ndoc = \"A choice.\"\nvalues = {{ allow = 1 }}\n",
+        "{}\n[enums.HookVerdict]\ndoc = \"A choice.\"\nvalues = {{ allow = 1 }}\n",
         common::service_head("Other", "other")
     );
     common::valid_ir(&[("other.toml", text)]);
