@@ -64,8 +64,9 @@ usage:
   h7-server check [--home <dir>]         check the home and config.toml, then exit
   h7-server pair <name> <key hex> [--tools a,b|*] [--isolation I0|I1|I2] [--home <dir>]
                                          let a client key link as client/<name>;
-                                         * leaves out logs:read (/log) and server:stop (h7 stop):
-                                         add them, *,logs:read,server:stop
+                                         * leaves out logs:read (/log), server:stop (h7 stop) and
+                                         thread:account (changing a thread's account): add them,
+                                         *,logs:read,server:stop,thread:account
   h7-server unpair <name> [--home <dir>]
                                          remove the pairing of client/<name>
   h7-server import-0.5 <backup folder> [--home <dir>]
