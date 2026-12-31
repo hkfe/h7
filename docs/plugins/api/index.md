@@ -41,8 +41,8 @@ Their calls go to H7, and each needs a scope, listed under Permissions on its pa
 | [Search](search.md) | 1.0.0 | Finds log entries by their text. |
 | [Secrets](secrets.md) | 1.1.0 | Stores secrets in the vault; tells their names, redacts them. |
 | [Storage](storage.md) | 1.0.0 | A plugin's own data. |
-| [Thread](thread.md) | 1.6.0 | One thread: messages, turns, tools, approvals, subagents. |
-| [Threads](threads.md) | 1.1.0 | The threads on this node: create, list and read them. |
+| [Thread](thread.md) | 1.7.0 | One thread: messages, turns, tools, approvals, subagents. |
+| [Threads](threads.md) | 1.2.0 | The threads on this node: create, list and read them. |
 | [Tools](tools.md) | 1.0.0 | Tools that plugins offer to agents. |
 | [Tree](tree.md) | 1.10.0 | State tree node types and the entries it derives from logs. |
 | [Usage](usage.md) | 1.0.0 | Tokens used by day and model, and what the caller's budget allows. |

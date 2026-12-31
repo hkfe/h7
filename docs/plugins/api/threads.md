@@ -4,7 +4,7 @@
 
 The threads on this node: create, list and read them.
 
-Version 1.1.0. Declare it under `[services]` in `plugin.toml` as `threads = "^1.1"`, then get it with `local Threads = h7:GetService("Threads")`.
+Version 1.2.0. Declare it under `[services]` in `plugin.toml` as `threads = "^1.2"`, then get it with `local Threads = h7:GetService("Threads")`.
 
 Its types are in `devtools/docs/types/services/Threads.d.luau` in the repo.
 
