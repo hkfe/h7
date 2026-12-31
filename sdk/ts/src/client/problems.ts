@@ -67,7 +67,8 @@ function actionsOf(p: Problem): ProblemAction[] {
     case "transient":
       return p.retry === "yes" ? [{ kind: "retry" }] : []
     case "h7":
-      return [{ kind: "report" }]
+      // A code this client does not know has no actions (spec 10.3).
+      return codeSpec(p.code) === undefined ? [] : [{ kind: "report" }]
     default:
       // input, setup, state, info and a class this client does not know: next says it.
       return []

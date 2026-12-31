@@ -60,6 +60,12 @@ test("the SDK's own codes read CODES and keep their old words", () => {
   const e = H7Error.sdk("h7/sdk_key", "no file")
   expect([e.message, e.next, e.class, e.from]).toEqual(["the client key could not be read: no file", CODES["h7/sdk_key"].next, "setup", "client"])
   expect(sdkMessage("h7/sdk_not_plugin_action")).toBe("not a plugin's action")
+  // The old SDK_ERRORS words, exactly.
+  expect(sdkMessage("h7/sdk_decode")).toBe("a message from the server could not be read")
+  expect(sdkMessage("h7/sdk_bad_frame")).toBe("a broken frame on the pipe")
+  expect(sdkMessage("h7/sdk_frame_too_large")).toBe("a frame over the size limit")
+  expect(sdkMessage("h7/sdk_timeout")).toBe("no answer in time")
+  expect(sdkMessage("h7/sdk_closed")).toBe("the connection is closed")
   // Every SDK code's message is its title as a phrase.
   for (const code of Object.keys(CODES).filter((c) => c.startsWith("h7/sdk_")) as SdkCode[]) {
     expect(sdkMessage(code).toLowerCase()).toBe(CODES[code].title.toLowerCase())

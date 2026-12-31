@@ -294,12 +294,12 @@ function versionRefused(r: Refusal, by: string, me: string, client: boolean, sai
   const [lo, hi, theirLo, theirHi] = [m[1], m[2], m[3], m[4]].map(Number) as [number, number, number, number]
   if (client) {
     const step = upgradeStep([theirLo, theirHi], [lo, hi])
-    return new H7Error(r.code, said || clientVersionMessage([theirLo, theirHi], [lo, hi]), { next: step, cause: r.detail })
+    return new H7Error(r.code, said || clientVersionMessage([theirLo, theirHi], [lo, hi]), { next: step, cause: r.detail, from: "server" })
   }
   if (hi === theirHi) return undefined
   const older = theirHi < hi ? me : by
   const message = said || `${by} speaks ProtoWire ${lo}..${hi} and ${me} speaks ${theirLo}..${theirHi}`
-  return new H7Error(r.code, message, { next: `upgrade ${older}`, cause: r.detail })
+  return new H7Error(r.code, message, { next: `upgrade ${older}`, cause: r.detail, from: "client" })
 }
 
 /**
@@ -316,8 +316,10 @@ function refused(raw: Refusal, by: string, me: string, client: boolean): H7Error
   const version = r.code === "h7/wire_version" ? versionRefused(r, by, me, client, said) : undefined
   if (version) return version
   const message = said || `${by} refused the link: ${r.detail || r.code || "no reason given"}`
-  if (r.code.startsWith("h7/wire_")) return new H7Error(r.code, message, { next: nextFor(r.code), cause: r.detail })
-  return new H7Error("h7/sdk_refused", message, { next: nextFor(""), cause: r.code || r.detail })
+  // The peer refused: from names its side.
+  const from = client ? "server" : "client"
+  if (r.code.startsWith("h7/wire_")) return new H7Error(r.code, message, { next: nextFor(r.code), cause: r.detail, from })
+  return new H7Error("h7/sdk_refused", message, { next: nextFor(""), cause: r.code || r.detail, from })
 }
 
 /** Races the handshake against the timeout; a timeout closes the connection so nothing stays parked on it. */

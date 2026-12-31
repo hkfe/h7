@@ -516,6 +516,41 @@ test("a failed grant renewal with retry no is not tried again", async () => {
   expect(gw.grants - before).toBe(1)
 })
 
+test("a sub refused with retry yes is opened again at most 3 times, waits doubling", async () => {
+  const gw = await gateway()
+  gw.refuseLogs.set(T1, "h7/sdk_timeout")
+  const { c } = await setup({ timing: { renewBeforeMs: 60_000, renewMinMs: 30_000, renewRetryMs: 20, attachRetryMs: 20, subRetryMs: 20, retryMaxMs: 50 } }, gw)
+  const log = c.log(T1)
+  const failed: string[] = []
+  log.failed.connect((e) => failed.push(e.code))
+  // Refused, then tried again 20, 40 and 50 ms later; none after them.
+  await pass(1_000)
+  expect(gw.opens.log).toBe(4)
+  expect(failed).toEqual(["h7/sdk_timeout", "h7/sdk_timeout", "h7/sdk_timeout", "h7/sdk_timeout"])
+})
+
+test("a sub opened again after a retry yes refusal gets its data", async () => {
+  const gw = await gateway()
+  gw.refuseLogs.set(T1, "h7/sdk_timeout")
+  const { c } = await setup({ timing: { renewBeforeMs: 60_000, renewMinMs: 30_000, renewRetryMs: 20, attachRetryMs: 20, subRetryMs: 20, retryMaxMs: 50 } }, gw)
+  const log = c.log(T1)
+  await log.failed.next()
+  gw.refuseLogs.delete(T1)
+  await pass(30)
+  expect(gw.opens.log).toBe(2)
+  expect(log.live).toBe(true)
+})
+
+test("a sub refused with retry no is not opened again", async () => {
+  const gw = await gateway()
+  gw.refuseSummaries.set("secret/**", "h7/gateway_not_granted")
+  const { c } = await setup({ timing: { renewBeforeMs: 60_000, renewMinMs: 30_000, renewRetryMs: 20, attachRetryMs: 20, subRetryMs: 20, retryMaxMs: 50 } }, gw)
+  const summary = c.summary("secret/**")
+  await summary.failed.next()
+  await pass(500)
+  expect(gw.opens.summary).toBe(1)
+})
+
 test("a node removed with no thread while the client was away is gone after the resume", async () => {
   const { gw, c } = await setup()
   gw.set(T1, "Thread", "title", "first", T1)

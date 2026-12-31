@@ -38,11 +38,18 @@ test("present gives each class its action", () => {
     [{ class: "limit", retry: "no" }, []],
     [{ class: "transient", retry: "yes" }, ["retry"]],
     [{ class: "transient", retry: "auto" }, []],
-    [{ class: "h7", fixer: "h7" }, ["report"]],
+    [{ code: "h7/actor_failed", class: "h7", fixer: "h7" }, ["report"]],
     [{ class: "info", severity: "info" }, []],
     [{ class: "unknown" }, []],
   ]
   for (const [over, want] of cases) expect([over, actions(problem(over))]).toEqual([over, want])
+})
+
+test("an unknown code from an older server has no actions and tone error (spec 10.3)", () => {
+  const e = new H7Error("h7/from_the_future", "something new failed", { from: "server" })
+  expect(e.class).toBe("h7")
+  const p = present(e)
+  expect([p.tone, p.headline, p.actions]).toEqual([Tone.ERROR, "something new failed", []])
 })
 
 test("present takes its tone from severity; an unknown class or severity is error", () => {

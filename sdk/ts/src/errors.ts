@@ -197,7 +197,8 @@ export function sdkMessage(code: SdkCode): string {
   const spec = CODES[code]
   if (spec.message) return spec.message
   const t = spec.title
-  return /^[A-Z][a-z]/.test(t) ? t[0]!.toLowerCase() + t.slice(1) : t
+  // "A broken frame" too, but not an acronym such as "SDK".
+  return /^[A-Z](?:[a-z]|\s)/.test(t) ? t[0]!.toLowerCase() + t.slice(1) : t
 }
 
 /**

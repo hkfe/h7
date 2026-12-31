@@ -69,12 +69,16 @@ export interface ClientTiming {
   renewRetryMs: number
   /** First wait before a refused or ended attach is tried again, doubling up to retryMaxMs. */
   attachRetryMs: number
+  /** First wait before a sub whose stream failed with retry yes is opened again, when the failure names none; doubling up to retryMaxMs. */
+  subRetryMs: number
   retryMaxMs: number
 }
 
-const TIMING: ClientTiming = { renewBeforeMs: 60_000, renewMinMs: 30_000, renewRetryMs: 1_000, attachRetryMs: 1_000, retryMaxMs: 60_000 }
+const TIMING: ClientTiming = { renewBeforeMs: 60_000, renewMinMs: 30_000, renewRetryMs: 1_000, attachRetryMs: 1_000, subRetryMs: 1_000, retryMaxMs: 60_000 }
 /** A failed renewal is tried again at most this many times (error codes spec 6.5). */
 const RENEW_RETRIES = 3
+/** A sub's failed stream is opened again at most this many times in a row (error codes spec 6.5). */
+const SUB_RETRIES = 3
 
 export interface ConnectOptions {
   endpoint: string
@@ -148,6 +152,8 @@ export class H7Client {
   private readonly dialer: Dialer
   private readonly subs = new Set<Sub>()
   private readonly handles = new Map<Sub, StreamHandle>()
+  // A sub's retries since its stream last sent data, and the timer of the next one.
+  private readonly subRetries = new Map<Sub, { tries: number; wait: number; timer?: Timer }>()
   private attachInfo: AttachInfo | undefined
   private grantBytes: Uint8Array = new Uint8Array()
   private renewTimer: Timer | undefined
@@ -156,7 +162,7 @@ export class H7Client {
   private renewRetries = 0
   private readonly timing: ClientTiming
   private readonly clock: Clock
-  // The renewal's timer: unref'd on the real clock, so a forgotten client cannot park the process.
+  // The renewal's and the sub retries' timers: unref'd on the real clock, so a forgotten client cannot park the process.
   private readonly renewClock: Clock
   private closing = false
   // Counts connections, so an attach loop of an old one stops.
@@ -359,6 +365,7 @@ export class H7Client {
     this.renewTimer = undefined
     this.wakeAttach?.()
     for (const s of [...this.subs]) {
+      this.endSubRetry(s)
       if (s.kind === "tree") s.sub.markFailed(why)
       s.sub.close()
     }
@@ -428,7 +435,11 @@ export class H7Client {
         this.attached.fire(ev.attach)
         this.firstAttach?.resolve()
         this.firstAttach = undefined
-        for (const s of this.subs) this.openSub(s)
+        for (const s of this.subs) {
+          // A new attach starts each sub's retries again.
+          this.endSubRetry(s)
+          this.openSub(s)
+        }
       } else if (ev?.failure) {
         this.failures.fire(ev.failure)
       } else if (ev?.intent) {
@@ -475,6 +486,7 @@ export class H7Client {
 
   private drop(s: Sub): void {
     this.subs.delete(s)
+    this.endSubRetry(s)
     this.handles.get(s)?.cancel()
     this.handles.delete(s)
   }
@@ -504,6 +516,8 @@ export class H7Client {
     for await (const item of h.items) {
       const ev = this.event(item)
       if (!ev) continue
+      // Data on the stream starts the sub's retries again.
+      if (ev.tree || ev.summary || ev.log) this.endSubRetry(s)
       if (s.kind === "tree" && ev.tree) {
         s.sub.replica.apply(ev.tree)
         if (ev.tree.live) s.sub.markReady()
@@ -536,10 +550,44 @@ export class H7Client {
     this.subFailed(s, err ?? H7Error.sdk("h7/sdk_closed", `the gateway ended the ${s.kind} stream; the next attach opens it again`))
   }
 
-  /** A refusal or end of a sub's stream, with the server's code and message, on the sub's failed signal. */
+  /**
+   * A refusal or end of a sub's stream, with the server's code and message,
+   * on the sub's failed signal. A tree's ready rejects only when no retry
+   * follows.
+   */
   private subFailed(s: Sub, e: H7Error): void {
     s.sub.failed.fire(e)
+    if (this.retrySub(s, e)) return
     if (s.kind === "tree") s.sub.markFailed(e)
+  }
+
+  /**
+   * Opens a sub's stream again after a failure with retry yes (error codes
+   * spec 6.5): at most 3 times in a row, waits doubling from its
+   * retry_after_ms or subRetryMs. False when no retry follows.
+   */
+  private retrySub(s: Sub, e: H7Error): boolean {
+    if (e.retry !== "yes" || this.closing || s.sub.closed) return false
+    const r = this.subRetries.get(s) ?? { tries: 0, wait: this.timing.subRetryMs }
+    // One failure can come as a Failure event and then as the stream's end: one retry for both.
+    if (r.timer) return true
+    if (r.tries >= SUB_RETRIES) return false
+    r.tries++
+    const wait = r.tries === 1 && e.retryAfterMs ? e.retryAfterMs : r.wait
+    r.wait = Math.min(wait * 2, this.timing.retryMaxMs)
+    r.timer = this.renewClock.setTimer(() => {
+      r.timer = undefined
+      // Off the attach, the next attach opens it.
+      if (this.attachedNow && this.subs.has(s) && !s.sub.closed) this.openSub(s)
+    }, Math.min(wait, MAX_TIMEOUT_MS))
+    this.subRetries.set(s, r)
+    return true
+  }
+
+  /** Cancels a sub's pending retry and forgets its count. */
+  private endSubRetry(s: Sub): void {
+    this.subRetries.get(s)?.timer?.cancel()
+    this.subRetries.delete(s)
   }
 
   private scheduleRenew(expiresMs: bigint): void {
@@ -562,7 +610,8 @@ export class H7Client {
    * A scheduled renewal; a failure fires failures. Only a failure with retry
    * yes is tried again (error codes spec 6.5): at most 3 times, waits
    * doubling from its retry_after_ms or renewRetryMs, kept before the expiry.
-   * A dropped link needs no retry here: the next attach brings a new grant.
+   * A dropped link (h7/sdk_closed) is not tried again here: the next attach
+   * brings a new grant.
    */
   private async renewNow(): Promise<void> {
     if (this.closing) return
@@ -572,7 +621,7 @@ export class H7Client {
       if (this.closing) return
       const err = asH7(e)
       this.failures.fire(failureOf(err))
-      if (err.retry !== "yes" || this.renewRetries >= RENEW_RETRIES) return
+      if (err.retry !== "yes" || err.code === "h7/sdk_closed" || this.renewRetries >= RENEW_RETRIES) return
       this.renewRetries++
       let wait = this.renewRetries === 1 && err.retryAfterMs ? err.retryAfterMs : this.renewRetry
       this.renewRetry = Math.min(wait * 2, this.timing.retryMaxMs)
