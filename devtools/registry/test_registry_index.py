@@ -817,11 +817,12 @@ class RepoTest(unittest.TestCase):
         # Spec 16: the 20 kept plugins are Official; all but discord
         # (decision D1) are defaults. backend (/backend, #897) came after.
         # thinking and groups are not defaults on 0.6: the TUI draws the
-        # words and groups the chat picker by folder. Nor are agents, status,
+        # words and groups the chat picker by folder. Nor are agents,
         # models and backend: the TUI has the threads list, plan, agent
-        # cards, status line, catalog Options and backend swap built in.
+        # cards, catalog Options and backend swap built in.
         # telemetry (the opt-in token count, owner decision 28 Dec) is new
-        # on 0.6, and a default.
+        # on 0.6, and a default. status is on the plugin API 3 again
+        # (plan V1.19), and a default.
         kept = {
             "agents", "approvals", "autotitle", "backend", "chats", "discord", "dispatch",
             "fork", "git", "groups", "manager", "models", "motion",
@@ -835,12 +836,12 @@ class RepoTest(unittest.TestCase):
         # None left: every kept plugin is on the plugin API v2.
         unported: set[str] = set()
         defaults = {name for name, entry in entries.items() if entry.get("default")}
-        self.assertEqual(defaults, kept - {"discord", "groups", "thinking", "agents", "status", "models", "backend"} - unported)
-        # The six not defaults are built on H7 0.5 services and do not
+        self.assertEqual(defaults, kept - {"discord", "groups", "thinking", "agents", "models", "backend"} - unported)
+        # The five not defaults are built on H7 0.5 services and do not
         # start on 0.6: the registry says so, so 0.6 does not install them.
         for_05 = {name for name, entry in entries.items() if entry.get("h7") == "<0.6.0"}
-        self.assertEqual(for_05, {"groups", "thinking", "agents", "status", "models", "backend"})
-        # Contract spec 9.3: the same six are incompatible from 0.6.0, each
+        self.assertEqual(for_05, {"groups", "thinking", "agents", "models", "backend"})
+        # Contract spec 9.3: the same five are incompatible from 0.6.0, each
         # with its reason, and the index says so.
         incompatible = {name for name, entry in entries.items() if entry.get("incompatible") == "0.6.0"}
         self.assertEqual(incompatible, for_05)
