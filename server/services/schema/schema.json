@@ -141,6 +141,15 @@
         }
       ]
     },
+    "Combine": {
+      "description": "How a hook point's chain ends: strictest (deny over ask over pass),\nsequence (each hook sees the last one's output) or first (the first\nverdict other than pass wins).",
+      "enum": [
+        "strictest",
+        "sequence",
+        "first"
+      ],
+      "type": "string"
+    },
     "Consent": {
       "description": "When a person is asked to agree to a scope: never, at install, or the\nfirst time a default plugin uses it.",
       "enum": [
@@ -370,6 +379,67 @@
       "required": [
         "n",
         "type"
+      ],
+      "type": "object"
+    },
+    "HookDef": {
+      "additionalProperties": false,
+      "description": "`[hooks.<key>]`: a hook point (plugin API v3 spec 8.1), a fixed moment\nwhere plugins act as one ordered chain. A manifest names it by its key.",
+      "properties": {
+        "combine": {
+          "$ref": "#/$defs/Combine"
+        },
+        "deadline_ms": {
+          "description": "One deadline for the whole chain, at most 5000.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "doc": {
+          "default": "",
+          "description": "Required: what a plugin may do there, in plain words.",
+          "type": "string"
+        },
+        "fail": {
+          "description": "What a fault, a timeout or a lost holder counts as, by default.",
+          "type": "string"
+        },
+        "fail_choices": {
+          "description": "What a plugin may pick instead with `fail = ...` in its manifest.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "input": {
+          "description": "What a handler gets: a type in the same file.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its public name in Luau and docs, dotted: `tool.check`.",
+          "type": "string"
+        },
+        "scope": {
+          "description": "The scope a plugin must hold, `<key>:<scope>`.",
+          "type": "string"
+        },
+        "verdicts": {
+          "description": "What a handler may answer: values of the file's `HookVerdict` enum.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "scope",
+        "input",
+        "verdicts",
+        "combine",
+        "deadline_ms",
+        "fail",
+        "fail_choices"
       ],
       "type": "object"
     },
@@ -787,6 +857,12 @@
     "events": {
       "additionalProperties": {
         "$ref": "#/$defs/EventDef"
+      },
+      "type": "object"
+    },
+    "hooks": {
+      "additionalProperties": {
+        "$ref": "#/$defs/HookDef"
       },
       "type": "object"
     },

@@ -11,9 +11,13 @@ use crate::emit::{
 };
 use crate::error::Diag;
 use crate::ir::{
-    ErrorInfo, Event, Ir, LEGACY_TOOLS, Message, Node, Origin, Service, raise_site_fields,
+    BACKENDS_KEY, CONTEXT_CHIP, ErrorInfo, Event, HOOK_VERDICT_ENUM, HOOK_VERDICTS, Hook, Ir,
+    LEGACY_TOOLS, MAX_HOOK_DEADLINE_MS, Message, NOT_VERDICTS, Node, Origin, STRICTEST_VERDICTS,
+    Service, raise_site_fields,
 };
-use crate::model::{Consent, Isolation, ParamKind, RemoteKind, Visibility, WorkspaceAccess};
+use crate::model::{
+    Combine, Consent, Isolation, ParamKind, RemoteKind, Visibility, WorkspaceAccess,
+};
 use crate::types::{Scalar, TypeRef};
 
 const MAX_FIELD: u32 = 536_870_911;
@@ -55,6 +59,7 @@ pub fn validate(ir: &Ir) -> Vec<Diag> {
     local_services(ir, &mut d);
     scopes(ir, &mut d);
     tool_scopes(ir, &mut d);
+    hooks(ir, &mut d);
     d
 }
 
@@ -1151,11 +1156,16 @@ fn luau_types_unique(ir: &Ir, d: &mut Vec<Diag>) {
         let names = s
             .messages
             .iter()
-            .map(|m| (m.name.as_str(), m.schema_path()))
+            .map(|m| (m.name.clone(), m.schema_path()))
             .chain(
                 s.enums
                     .iter()
-                    .map(|e| (e.name.as_str(), format!("enums.{}", e.name))),
+                    .map(|e| (e.name.clone(), format!("enums.{}", e.name))),
+            )
+            .chain(
+                s.hooks
+                    .iter()
+                    .map(|h| (h.verdict_type(), format!("hooks.{}", h.key))),
             );
         for (name, at) in names {
             let flat = format!("{}{name}", s.name);
@@ -1310,6 +1320,7 @@ fn local_services(ir: &Ir, d: &mut Vec<Diag>) {
             ("actions", !s.actions.is_empty()),
             ("client_commands", !s.client_commands.is_empty()),
             ("errors", has_errors),
+            ("hooks", !s.hooks.is_empty()),
         ];
         for (table, used) in tables {
             if used {
@@ -1552,4 +1563,293 @@ fn tool_scopes(ir: &Ir, d: &mut Vec<Diag>) {
             }
         }
     }
+}
+
+/// The refusal for a verdict that would let a request through. Its words
+/// are pinned by a test: no hook verdict may ever mean allow.
+pub fn not_a_verdict(name: &str) -> String {
+    format!(
+        "`{name}` may not be a hook verdict: a plugin never answers allow, approve or accept; pass leaves the decision to the gate"
+    )
+}
+
+/// Hook points (`[hooks.<key>]`, plugin API v3 spec 8.1): a dotted name,
+/// verdicts from the file's `HookVerdict`, fault rules that never let a
+/// strictest chain through, a deadline, a declared scope and a
+/// backend-neutral input. Keys and names are unique across the schema.
+fn hooks(ir: &Ir, d: &mut Vec<Diag>) {
+    let mut keys: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut names: BTreeMap<&str, String> = BTreeMap::new();
+    for s in &ir.services {
+        let f = s.file.as_str();
+        let verdict_enum = s.enum_(HOOK_VERDICT_ENUM);
+        // Only an enum a hook point uses is a verdict enum.
+        if !s.hooks.is_empty()
+            && let Some(e) = verdict_enum
+        {
+            for v in e
+                .values
+                .iter()
+                .filter(|v| NOT_VERDICTS.contains(&v.name.as_str()))
+            {
+                d.push(Diag::new(
+                    f,
+                    format!("enums.{HOOK_VERDICT_ENUM}.values.{}", v.name),
+                    not_a_verdict(&v.name),
+                ));
+            }
+        }
+        for h in &s.hooks {
+            let at = format!("hooks.{}", h.key);
+            match keys.get(h.key.as_str()) {
+                Some(prev) => d.push(Diag::new(
+                    f,
+                    at.clone(),
+                    format!("`{}` is already a hook point of {prev}; a manifest names a point by its key alone", h.key),
+                )),
+                None => {
+                    keys.insert(&h.key, f);
+                }
+            }
+            match names.get(h.name.as_str()) {
+                Some(prev) => d.push(Diag::new(
+                    f,
+                    format!("{at}.name"),
+                    format!("`{}` is already the name of {prev}", h.name),
+                )),
+                None => {
+                    names.insert(&h.name, format!("{f} {at}"));
+                }
+            }
+            hook(ir, s, h, verdict_enum.is_some(), d);
+        }
+    }
+}
+
+fn hook(ir: &Ir, s: &Service, h: &Hook, has_enum: bool, d: &mut Vec<Diag>) {
+    let f = s.file.as_str();
+    let at = format!("hooks.{}", h.key);
+    if !is_snake(&h.key) {
+        d.push(Diag::new(f, at.clone(), "hook point keys are snake_case"));
+    }
+    let parts: Vec<&str> = h.name.split('.').collect();
+    if parts.len() < 2 || !parts.iter().all(|p| is_snake(p)) {
+        d.push(Diag::new(
+            f,
+            format!("{at}.name"),
+            format!(
+                "`{}` is not a dotted name of snake_case parts, such as `tool.check`",
+                h.name
+            ),
+        ));
+    }
+    if h.doc.trim().is_empty() {
+        d.push(Diag::new(
+            f,
+            format!("{at}.doc"),
+            "a hook point needs a doc: what a plugin may do there",
+        ));
+    }
+    let verdict_type = h.verdict_type();
+    if s.message(&verdict_type).is_some() || s.enum_(&verdict_type).is_some() {
+        d.push(Diag::new(
+            f,
+            at.clone(),
+            format!(
+                "its verdict type is `{verdict_type}`, which this file already declares; rename one"
+            ),
+        ));
+    }
+    // Verdicts: listed once each, values of this file's HookVerdict, and
+    // ones H7 runs.
+    let vat = format!("{at}.verdicts");
+    if h.verdicts.is_empty() {
+        d.push(Diag::new(
+            f,
+            vat.clone(),
+            "a hook point lists at least one verdict",
+        ));
+    }
+    if !has_enum {
+        d.push(Diag::new(
+            f,
+            vat.clone(),
+            format!("its verdicts are values of this file's `{HOOK_VERDICT_ENUM}`; declare [enums.{HOOK_VERDICT_ENUM}]"),
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for v in &h.verdicts {
+        if !seen.insert(v.as_str()) {
+            d.push(Diag::new(f, vat.clone(), format!("`{v}` is listed twice")));
+            continue;
+        }
+        if NOT_VERDICTS.contains(&v.as_str()) {
+            d.push(Diag::new(f, vat.clone(), not_a_verdict(v)));
+            continue;
+        }
+        let in_enum = s
+            .enum_(HOOK_VERDICT_ENUM)
+            .is_some_and(|e| e.values.iter().any(|x| x.name == *v));
+        if has_enum && !in_enum {
+            d.push(Diag::new(
+                f,
+                vat.clone(),
+                format!("`{v}` is not a value of `{HOOK_VERDICT_ENUM}` in this file"),
+            ));
+        } else if !HOOK_VERDICTS.contains(&v.as_str()) {
+            d.push(Diag::new(
+                f,
+                vat.clone(),
+                format!(
+                    "`{v}` is not a verdict H7 runs: {}",
+                    HOOK_VERDICTS.join(", ")
+                ),
+            ));
+        }
+        if h.combine == Combine::Strictest && !STRICTEST_VERDICTS.contains(&v.as_str()) {
+            d.push(Diag::new(
+                f,
+                vat.clone(),
+                format!("`{v}`: a strictest point lists only pass, ask and deny"),
+            ));
+        }
+    }
+    if h.verdicts.iter().any(|v| v == "add_context")
+        && !s
+            .message(CONTEXT_CHIP)
+            .is_some_and(|m| m.origin == Origin::Type)
+    {
+        d.push(Diag::new(
+            f,
+            vat.clone(),
+            format!("add_context carries a `{CONTEXT_CHIP}`; declare [types.{CONTEXT_CHIP}] in this file"),
+        ));
+    }
+    // Faults: what they count as is one of the point's verdicts, and on a
+    // strictest point never pass, so a fault never lets a request through.
+    let choices = std::iter::once((format!("{at}.fail"), &h.fail)).chain(
+        h.fail_choices
+            .iter()
+            .map(|c| (format!("{at}.fail_choices"), c)),
+    );
+    for (cat, c) in choices {
+        if !h.verdicts.contains(c) {
+            d.push(Diag::new(
+                f,
+                cat.clone(),
+                format!("`{c}` is not one of this point's verdicts"),
+            ));
+        }
+        if h.combine == Combine::Strictest && c == "pass" {
+            d.push(Diag::new(
+                f,
+                cat,
+                "on a strictest point a fault, a timeout or a lost holder never counts as pass",
+            ));
+        }
+    }
+    if h.fail_choices.is_empty() {
+        d.push(Diag::new(
+            f,
+            format!("{at}.fail_choices"),
+            "list at least one choice a plugin may make for a fault",
+        ));
+    }
+    if h.deadline_ms == 0 || h.deadline_ms > MAX_HOOK_DEADLINE_MS {
+        d.push(Diag::new(
+            f,
+            format!("{at}.deadline_ms"),
+            format!(
+                "{} is not 1 to {MAX_HOOK_DEADLINE_MS}: one deadline covers the whole chain",
+                h.deadline_ms
+            ),
+        ));
+    }
+    hook_scope(ir, f, &at, &h.scope, d);
+    hook_input(ir, s, &at, &h.input, d);
+}
+
+/// A hook point's scope: `<key>:<scope>`, declared by that service.
+fn hook_scope(ir: &Ir, f: &str, at: &str, scope: &str, d: &mut Vec<Diag>) {
+    let at = format!("{at}.scope");
+    let Some((key, name)) = scope.split_once(':') else {
+        d.push(Diag::new(
+            f,
+            at,
+            format!("`{scope}` is not <key>:<scope>, such as `hooks:check`"),
+        ));
+        return;
+    };
+    match ir.service(key) {
+        None => d.push(Diag::new(
+            f,
+            at,
+            format!("`{scope}`: `{key}` is not a schema service"),
+        )),
+        Some(owner) if owner.scope(name).is_none() => d.push(Diag::new(
+            f,
+            at,
+            format!(
+                "`{scope}`: `{}` declares no scope `{name}`; add [scopes.{name}] there",
+                owner.file
+            ),
+        )),
+        Some(_) => {}
+    }
+}
+
+/// A hook point's input: a type in the same file that holds, at any
+/// depth, no type of the backends (plugin API v3 spec 5.2).
+fn hook_input(ir: &Ir, s: &Service, at: &str, input: &str, d: &mut Vec<Diag>) {
+    let at = format!("{at}.input");
+    let is_type = s.message(input).is_some_and(|m| m.origin == Origin::Type);
+    if !is_type {
+        d.push(Diag::new(
+            &s.file,
+            at,
+            format!("`{input}` is not a type in this file"),
+        ));
+        return;
+    }
+    let mut seen = BTreeSet::new();
+    if let Some(found) = backend_type(ir, &s.key, input, &mut seen) {
+        d.push(Diag::new(
+            &s.file,
+            at,
+            format!(
+                "`{input}` holds `{found}`: a hook input uses only backend-neutral keys, never a backend's own type"
+            ),
+        ));
+    }
+}
+
+/// The first type of the backends that the message `key.name` holds, at
+/// any depth, as `backends.<Name>`.
+fn backend_type(
+    ir: &Ir,
+    key: &str,
+    name: &str,
+    seen: &mut BTreeSet<(String, String)>,
+) -> Option<String> {
+    if !seen.insert((key.to_string(), name.to_string())) {
+        return None;
+    }
+    let m = ir.message(key, name)?;
+    for field in &m.fields {
+        let mut t = &field.ty.ty;
+        while let TypeRef::List(i) | TypeRef::Map(i) = t {
+            t = i.as_ref();
+        }
+        let TypeRef::Named { service, name } = t else {
+            continue;
+        };
+        let owner = service.as_deref().unwrap_or(key);
+        if owner == BACKENDS_KEY {
+            return Some(format!("{BACKENDS_KEY}.{name}"));
+        }
+        if let Some(found) = backend_type(ir, owner, name, seen) {
+            return Some(found);
+        }
+    }
+    None
 }

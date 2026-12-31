@@ -26,6 +26,7 @@ mod format;
 mod gen_props;
 mod generate;
 mod grants;
+mod hooks;
 mod ir;
 mod lock;
 mod lock_props;

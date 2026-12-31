@@ -1,6 +1,6 @@
 //! The Rust `rt` module (what generated code needs at run time), the
 //! `registry` (the only permission list, every event, log kind, remote,
-//! node, action, capability, error and secret field) and `errors` (one thiserror + miette enum per service).
+//! node, action, hook point, capability, error and secret field) and `errors` (one thiserror + miette enum per service).
 
 use std::fmt::Write as _;
 
@@ -13,7 +13,9 @@ use crate::emit::{
     summary,
 };
 use crate::ir::{ErrorInfo, Event, Ir, IrField, Requires, Service, package};
-use crate::model::{CallStatus, Coalesce, Direction, RemoteKind, Visibility, WorkspaceAccess};
+use crate::model::{
+    CallStatus, Coalesce, Combine, Direction, RemoteKind, Visibility, WorkspaceAccess,
+};
 use crate::types::{FieldType, Per, Scalar, TypeRef};
 
 pub const RT: &str = r#"
@@ -222,6 +224,36 @@ pub mod rt {
         pub action: &'static str,
     }
 
+    /// How a hook point's chain ends (plugin API v3 spec 8.1): strictest
+    /// (deny over ask over pass), sequence (each hook sees the last one's
+    /// output) or first (the first verdict other than pass wins).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Combine { Strictest, Sequence, First }
+
+    /// A hook point (plugin API v3 spec 8.1): a fixed moment where plugins
+    /// act as one ordered chain.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct HookInfo {
+        /// Its schema key: what a manifest's `[hooks.<key>]` names.
+        pub key: &'static str,
+        pub service: &'static str,
+        /// Its dotted name: what Luau and docs use.
+        pub name: &'static str,
+        /// The scope a plugin must hold, `<key>:<scope>`.
+        pub scope: &'static str,
+        /// The input message a handler gets.
+        pub input: &'static str,
+        /// What a handler may answer, by `HookVerdict` value name.
+        pub verdicts: &'static [&'static str],
+        pub combine: Combine,
+        /// One deadline for the whole chain.
+        pub deadline_ms: u32,
+        /// What a fault, a timeout or a lost holder counts as, by default.
+        pub fail: &'static str,
+        /// What a plugin may pick instead in its manifest.
+        pub fail_choices: &'static [&'static str],
+    }
+
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct ErrorInfo {
         pub code: &'static str,
@@ -376,6 +408,16 @@ const LOOKUPS: &str = r#"
     /// The client command with this name (no slash), if the schema has it.
     pub fn client_command(name: &str) -> Option<&'static ClientCommandInfo> {
         CLIENT_COMMANDS.iter().find(|c| c.name == name)
+    }
+
+    /// The hook point with this schema key (`tool_check`), if the schema has it.
+    pub fn hook(key: &str) -> Option<&'static HookInfo> {
+        HOOKS.iter().find(|h| h.key == key)
+    }
+
+    /// The hook point with this dotted name (`tool.check`), if the schema has it.
+    pub fn hook_named(name: &str) -> Option<&'static HookInfo> {
+        HOOKS.iter().find(|h| h.name == name)
     }
 
     /// The error with this code, built in or declared.
@@ -616,6 +658,27 @@ fn registry(ir: &Ir, grants: &str) -> String {
             c.label.trim(),
             c.doc.trim(),
             c.action
+        );
+    }
+    o.push_str("    ];\n\n    /// Every hook point (plugin API v3 spec 8.1), by key.\n    pub static HOOKS: &[HookInfo] = &[\n");
+    for (s, h) in ir.hooks() {
+        let combine = match h.combine {
+            Combine::Strictest => "Combine::Strictest",
+            Combine::Sequence => "Combine::Sequence",
+            Combine::First => "Combine::First",
+        };
+        let _ = writeln!(
+            o,
+            "        HookInfo {{ key: {:?}, service: {:?}, name: {:?}, scope: {:?}, input: {:?}, verdicts: &{:?}, combine: {combine}, deadline_ms: {}, fail: {:?}, fail_choices: &{:?} }},",
+            h.key,
+            s.key,
+            h.name,
+            h.scope,
+            full(s, &h.input),
+            h.verdicts,
+            h.deadline_ms,
+            h.fail,
+            h.fail_choices
         );
     }
     o.push_str("    ];\n\n    /// Every capability this schema can give, one `<key>.v<major>` per\n    /// service, sorted: an upper bound (schema README, Capabilities).\n    pub static CAPABILITIES: &[&str] = &[\n");
