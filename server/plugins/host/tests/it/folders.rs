@@ -501,7 +501,13 @@ async fn a_gated_change_asks_again_with_only_the_change() {
         &root,
         "[settings]\n\"repoprefs/model\" = \"haiku\"\n\"repoprefs/count\" = 5\n",
     );
-    let s = in_folder_until(&h, &root, "the fall back", |s| s["model"] == "sonnet").await;
+    // Settings.Changed fires on a later turn of the plugin than the one
+    // that sets the value, so wait for both.
+    let s = in_folder_until(&h, &root, "the fall back", |s| {
+        s["model"] == "sonnet"
+            && (s["changed"].as_str()).is_some_and(|c| c.contains("model@folder;"))
+    })
+    .await;
     // The watcher looks every POLL, well inside the spec's second.
     assert!(
         edited.elapsed() < Duration::from_secs(1),
