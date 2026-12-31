@@ -13,7 +13,7 @@ import { noNative } from "./sdk_fakes"
 const command = (name: string, source: Command["source"], extra: Partial<Command> = {}): Command => ({ name, description: "does things", source, runs: true, ...extra })
 
 const LIST = [
-  command("quit", "h7"),
+  command("spare", "h7"),
   command("plugin", "h7"),
   command("clear", "h7"),
   command("model", "h7"),
@@ -82,7 +82,7 @@ function world(list: Command[] = LIST, files: string[] = []) {
 
 test("every row says where it comes from, and of a shared name which one runs", () => {
   const all = [
-    command("quit", "h7"),
+    command("spare", "h7"),
     command("clear", "h7"),
     command("clear", "claude", { runs: false }),
     command("review", "skill", { detail: "user" }),
@@ -140,17 +140,15 @@ test("what the core refuses of the server's commands is not offered here", () =>
   }
 })
 
-test("/help, /version and /log run here; /quit stays in the terminal", () => {
+test("/help, /version, /log and /quit run here", () => {
   const all = ["help", "version", "log", "quit"].map((name) => command(name, "h7"))
   expect(routeOf("/log 20 warn", all)).toEqual({ kind: "run", name: "log", args: "20 warn" })
   expect(routeOf("/help me", all)).toEqual({ kind: "refused", why: "/help takes nothing after it" })
-  expect(routeOf("/quit", all)).toEqual({ kind: "refused", why: "/quit runs in the terminal window only" })
+  expect(routeOf("/quit", all)).toEqual({ kind: "run", name: "quit", args: "" })
   expect(routeOf("/help", all, true)).toEqual({ kind: "refused", why: "/help needs a thread: write a message first" })
 })
 
-test("a command only the terminal has yet is refused, never sent to the agent as words", () => {
-  expect(routeOf("/effort x", [])).toEqual({ kind: "refused", why: "/effort is not in the app yet: it runs in the terminal window" })
-  // An agent's own command of that name is the agent's to run.
+test("an agent's own command, and a path, go to the agent", () => {
   expect(routeOf("/effort x", [command("effort", "claude")])).toEqual({ kind: "send" })
   expect(routeOf("/usr/bin is full", [])).toEqual({ kind: "send" })
 })
@@ -162,13 +160,13 @@ test("a plugin's command runs on the server, in a thread and on the home screen"
 })
 
 test("H7's other commands stay here with why, and never go to the agent as words", () => {
-  for (const name of ["info", "quit", "constructor", "toString"]) {
+  for (const name of ["info", "constructor", "toString"]) {
     expect(routeOf(`/${name} x`, [command(name, "h7")])).toEqual({ kind: "refused", why: `/${name} runs in the terminal window only` })
   }
   expect(routeOf("/backend codex", [command("backend", "h7")])).toEqual({ kind: "refused", why: "/backend takes nothing after it" })
   // Alone it opens the list (sends.ts).
   expect(routeOf("/model", LIST)).toEqual({ kind: "run", name: "model", args: "" })
-  expect(routeOf("/model opus", LIST)).toEqual({ kind: "refused", why: "/model takes nothing after it" })
+  expect(routeOf("/model opus", LIST)).toEqual({ kind: "run", name: "model", args: "opus" })
 })
 
 test("Claude's commands and what is no command are sent", () => {
@@ -177,10 +175,10 @@ test("Claude's commands and what is no command are sent", () => {
   expect(routeOf("/plugin", [command("plugin", "h7", { runs: false }), command("plugin", "claude")])).toEqual({ kind: "send" })
 })
 
-test("on the home screen only /resume runs", () => {
+test("on the home screen only /resume and /quit run", () => {
   expect(routeOf("/resume", LIST, true)).toEqual({ kind: "run", name: "resume", args: "" })
   expect(routeOf("/fork", LIST, true)).toEqual({ kind: "refused", why: "/fork needs a thread: write a message first" })
-  expect(routeOf("/quit", LIST, true)).toEqual({ kind: "refused", why: "/quit runs in the terminal window only" })
+  expect(routeOf("/quit", [command("quit", "h7")], true)).toEqual({ kind: "run", name: "quit", args: "" })
   expect(routeOf("/compact", LIST, true)).toEqual({ kind: "send" })
 })
 
@@ -211,10 +209,10 @@ test("/ lists what works here, by group, and nothing the core refuses", async ()
 
 test("one left out says why once its name is typed in full", async () => {
   const w = world()
-  await w.type("/qui")
+  await w.type("/spar")
   expect(w.complete.menu).toBeUndefined()
-  await w.type("/quit")
-  expect(w.complete.menu).toMatchObject({ entries: [], at: -1, note: "/quit runs in the terminal window only" })
+  await w.type("/spare")
+  expect(w.complete.menu).toMatchObject({ entries: [], at: -1, note: "/spare runs in the terminal window only" })
   // Enter is not the menu's: the text goes on to `routeOf`, which refuses it.
   expect(w.choose("enter")).toBeUndefined()
   expect(w.complete.menu).toBeUndefined()

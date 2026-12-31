@@ -92,6 +92,8 @@ function ItemView(props: ItemProps) {
       return <ToolRow {...props} item={item} />
     case "notice":
       return <NoticeRow {...props} item={item} />
+    case "route":
+      return <RouteRow {...props} item={item} />
   }
 }
 
@@ -152,12 +154,15 @@ function AnswerRow(props: ItemProps<ItemOf<"assistant">>) {
   const { app, item } = props
   const rev = tick(item.watch)
   return (
-    <div class="answer copy-box" role="group" aria-label="Answer">
-      {/* As it was written: its lists, tables and code can be put in any other text. */}
-      <Show when={(rev(), item.done)}>
-        <CopyButton name="Copy answer" copy={() => copyAndTell(app.tells, answerOf(item.text))} />
-      </Show>
-      <MarkdownView text={(rev(), item.text)} open={(rev(), !item.done)} openLink={app.native.openLink} tells={app.tells} />
+    <div class="answer" role="group" aria-label="Answer">
+      <Show when={(rev(), item.by)}>{(by) => <div class="answer-by">{by()}</div>}</Show>
+      <div class="copy-box">
+        {/* As it was written: its lists, tables and code can be put in any other text. */}
+        <Show when={(rev(), item.done)}>
+          <CopyButton name="Copy answer" copy={() => copyAndTell(app.tells, answerOf(item.text))} />
+        </Show>
+        <MarkdownView text={(rev(), item.text)} open={(rev(), !item.done)} openLink={app.native.openLink} tells={app.tells} />
+      </div>
     </div>
   )
 }
@@ -186,6 +191,29 @@ function ThoughtRow(props: ItemProps<ItemOf<"thinking">>) {
         <Show when={open()}>
           <div class="thought-text" data-copy="pre">
             {text()}
+          </div>
+        </Show>
+      </Show>
+    </div>
+  )
+}
+
+// What the chat runs on from here, or what went along. A summary opens to its text.
+function RouteRow(props: ItemProps<ItemOf<"route">>) {
+  const { page, item } = props
+  const rev = tick(item.watch)
+  const open = read(page.watch, () => page.isOpen(item.key))
+  const body = createMemo(() => (rev(), straight(item.body?.trim() ?? "")))
+  return (
+    <div class="thought route" data-tone={(rev(), item.tone)}>
+      <Show when={body()} fallback={<div class="thought-line">{(rev(), item.text)}</div>}>
+        <div class="thought-line" aria-expanded={open()} {...pressed(() => page.toggle(item.key))}>
+          <span>{(rev(), item.text)}</span>
+          <Chevron open={open()} shown />
+        </div>
+        <Show when={open()}>
+          <div class="thought-text" data-copy="pre">
+            {body()}
           </div>
         </Show>
       </Show>

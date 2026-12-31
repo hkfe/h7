@@ -386,8 +386,10 @@ function itemNode(item: Item, page: Page, around: Around): Node {
     case "assistant": {
       const markdown = new Markdown()
       markdown.update(item.text, !item.done)
-      return div(...markdown.blocks.map(markdownNode))
+      return div(...(item.by === undefined ? [] : [div(words(item.by))]), ...markdown.blocks.map(markdownNode))
     }
+    case "route":
+      return item.body && page.isOpen(item.key) ? div(div(words(item.text)), pre("DIV", straight(item.body.trim()))) : div(words(item.text))
     case "thinking": {
       const line = div(words(item.ms === undefined ? "Thought" : `Thought for ${Math.max(1, Math.round(item.ms / 1000))}s`))
       const text = straight(item.text.trim())

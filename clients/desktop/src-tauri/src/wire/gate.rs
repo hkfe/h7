@@ -22,17 +22,12 @@ use crate::dialogs::Question;
 use crate::wire::asks::{Asks, Prompt};
 use crate::wire::commands;
 use crate::wire::lasting::{self, ALWAYS, Said};
+use crate::wire::modes::{MODE, NO_APPROVALS, Risk};
 use crate::wire::pb::{self, Target, kind};
 use crate::wire::ui_event;
 
 /// The handshake's address (sdk/ts/src/wire/handshake.ts HANDSHAKE_ADDR).
 pub const HANDSHAKE: &str = "h7://_/_/wire/handshake";
-
-/// The mode the app never sets.
-const NO_APPROVALS: &str = "bypasspermissions";
-
-/// The model Option a thread's mode is (the SDK's `actions.pick_mode` target).
-const MODE: &str = "mode";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -194,7 +189,9 @@ fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Ver
             (
                 ["gateway", "main"],
                 Target::Remote(
-                    "presence" | "gateway.presence" | "intents.closed" | "intents.decline",
+                    "presence" | "gateway.presence" | "intents.closed" | "intents.decline"
+                    // What the page could not read: a line in a log, at the server's rate.
+                    | "report" | "diagnostics.report",
                 ),
             ) => Verdict::Pass,
             _ => refuse("the app sends no other stream data"),
@@ -426,14 +423,21 @@ fn select(payload: &[u8], asks: &Asks) -> Verdict {
         thread,
         provider,
     } = pick;
-    if values.iter().any(|v| v.eq_ignore_ascii_case(NO_APPROVALS)) {
+    if values.iter().any(|v| v.eq_ignore_ascii_case(NO_APPROVALS))
+        || mode.is_some_and(|mode| asks.modes().bypass(mode))
+    {
         return refuse("the app never sets the mode without approvals");
     }
     let named = || {
         let (title, folder) = asks.named(thread);
         lasting::thread_named(title, folder)
     };
-    let looser = mode.and_then(|mode| lasting::mode(thread, mode, &named()));
+    let looser = mode.and_then(|mode| match asks.modes().risk(mode) {
+        Risk::Normal => None,
+        Risk::Asks(label) => Some(lasting::mode(thread, mode, label, &named())),
+        // Refused above.
+        Risk::Bypass => None,
+    });
     let from = asks.backend(thread);
     if provider.is_empty() || provider == from {
         return looser.map_or(Verdict::Pass, Verdict::Confirm);
@@ -556,7 +560,12 @@ mod tests {
     #[test]
     fn the_attach_stream_takes_presence_and_what_became_of_a_view() {
         let gateway = "h7://ann/box/gateway/main";
-        for remote in ["gateway.presence", "intents.closed", "intents.decline"] {
+        for remote in [
+            "gateway.presence",
+            "intents.closed",
+            "intents.decline",
+            "diagnostics.report",
+        ] {
             let sent = call(kind::STREAM_CHUNK, gateway, 3, remote, &[]);
             assert_eq!(sent, Verdict::Pass, "{remote}");
         }
@@ -671,6 +680,71 @@ mod tests {
         for mode in ["acceptEdits", "auto"] {
             let looser = call(kind::CALL, &to, 1, "select", &entry(mode));
             assert!(matches!(looser, Verdict::Confirm(_)), "{mode}");
+        }
+    }
+
+    #[test]
+    fn a_mode_is_asked_about_or_refused_as_its_agent_s_server_entry_says() {
+        let thread = format!("{NODE}/thread/7");
+        let to = format!("{NODE}/svc/catalog");
+        let (mut seen, now) = (Seen::default(), Instant::now());
+        let set = |seen: &Seen, mode: &str| {
+            let mut args = strings(&[(1, &thread)]);
+            crate::wire::pb::put_bytes(&mut args, 4, &strings(&[(1, "mode"), (2, mode)]));
+            call_seen(kind::CALL, &to, 1, "select", &args, seen)
+        };
+        assert!(matches!(set(&seen, "yolo"), Verdict::Confirm(_)));
+        let model = format!("{NODE}/catalog/main/provider/gemini/model/pro");
+        let modes = [
+            ("autoEdit", "Auto edit", 2),
+            ("yolo", "YOLO", 3),
+            ("ask", "Ask", 1),
+        ];
+        let listed = crate::wire::modes::tests::options(&modes);
+        hear(
+            &mut seen.asks,
+            &tree_value(&model, "Model", 3, &listed),
+            now,
+        );
+        assert!(matches!(set(&seen, "yolo"), Verdict::Refuse(_)));
+        assert_eq!(set(&seen, "ask"), Verdict::Pass);
+        let Verdict::Confirm(asked) = set(&seen, "autoEdit") else {
+            panic!("not asked");
+        };
+        assert_eq!(asked.title, "Change the mode to Auto edit?");
+        // A thread in such a mode is one without approvals: the first words ask.
+        hear(
+            &mut seen.asks,
+            &tree_text(&thread, "Thread", 18, "yolo"),
+            now,
+        );
+        assert!(seen.asks.without_approvals(&thread));
+        hear(
+            &mut seen.asks,
+            &tree_text(&thread, "Thread", 18, "ask"),
+            now,
+        );
+        assert!(!seen.asks.without_approvals(&thread));
+    }
+
+    /// The gate reads arguments by their number: as the schema has them.
+    #[test]
+    fn the_numbers_read_here_are_the_schema_s() {
+        let policy = include_str!("../../../../../server/services/schema/gen/gate_policy.json");
+        let policy: serde_json::Value = serde_json::from_str(policy).unwrap();
+        for (method, arg, n) in [
+            ("catalog.select", "thread", 1),
+            ("catalog.select", "provider", 2),
+            ("catalog.select", "options", 4),
+            ("catalog.select", "account", 5),
+            ("catalog.set", "id", 1),
+            ("catalog.set", "value", 2),
+            ("commands.run", "line", 1),
+            ("commands.stop", "if_idle", 1),
+            ("thread.swap_backend", "backend", 1),
+        ] {
+            let read = &policy["methods"][method]["args"][arg]["n"];
+            assert_eq!(read, &serde_json::json!(n), "{method} {arg}");
         }
     }
 
