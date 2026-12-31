@@ -48,6 +48,20 @@ pub enum TestError {
     },
 }
 
+/// Why a plugin a spec names in `Plugins` does not load.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum FindError {
+    #[error("{0:?} is not a plugin name: Plugins takes folder names, such as \"provider\"")]
+    BadName(String),
+    #[error(
+        "no plugin {name}: it is looked for next to {} and in the repo's plugins/",
+        .beside.display()
+    )]
+    Missing { name: String, beside: PathBuf },
+    #[error("{} is not a plugin: {}", .dir.display(), .problems.join("; "))]
+    NotAPlugin { dir: PathBuf, problems: Vec<String> },
+}
+
 /// One test case: `<spec> > <describe> > <it>`.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct CaseResult {
@@ -193,15 +207,13 @@ pub fn run(dir: &Path, filter: Option<&str>) -> Result<Report, TestError> {
 /// (`H7Test.new({ Plugins = { name } })`): the plugin under test itself,
 /// else the folder `name` next to it (the other fixtures, or the repo's
 /// other plugins), else `plugins/<name>` of the repo that holds it.
-pub(crate) fn find_plugin(under_test: &Plugin, name: &str) -> Result<Plugin, String> {
+pub(crate) fn find_plugin(under_test: &Plugin, name: &str) -> Result<Plugin, FindError> {
     let plain = !name.is_empty()
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     if !plain {
-        return Err(format!(
-            "{name:?} is not a plugin name: Plugins takes folder names, such as \"provider\""
-        ));
+        return Err(FindError::BadName(name.to_string()));
     }
     if name == under_test.name {
         return Ok(Plugin {
@@ -219,16 +231,15 @@ pub(crate) fn find_plugin(under_test: &Plugin, name: &str) -> Result<Plugin, Str
         .into_iter()
         .chain(in_repo)
         .find(|d| d.join("plugin.toml").is_file())
-        .ok_or_else(|| {
-            format!(
-                "no plugin {name}: it is looked for next to {} and in the repo's plugins/",
-                under_test.dir.display()
-            )
+        .ok_or_else(|| FindError::Missing {
+            name: name.to_string(),
+            beside: under_test.dir.clone(),
         })?;
-    let manifest = h7_plugins_host::manifest::parse_dir(&dir).map_err(|problems| {
-        let why: Vec<String> = problems.iter().map(ToString::to_string).collect();
-        format!("{} is not a plugin: {}", dir.display(), why.join("; "))
-    })?;
+    let manifest =
+        h7_plugins_host::manifest::parse_dir(&dir).map_err(|problems| FindError::NotAPlugin {
+            dir: dir.clone(),
+            problems: problems.iter().map(ToString::to_string).collect(),
+        })?;
     Ok(Plugin {
         dir,
         name: manifest.name,

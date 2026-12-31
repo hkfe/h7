@@ -16,11 +16,10 @@ Plugins:Export({
 	Greet = function(name)
 		return Provider.Greet(name):Await()
 	end,
+	-- Await gives the provider's error as its second value.
 	ProviderFails = function()
-		local ok, err = pcall(function()
-			return Provider.Fail():Await()
-		end)
-		return if ok then "no error" else codeOf(err)
+		local _, err = Provider.Fail():Await()
+		return if err then codeOf(err) else "no error"
 	end,
 	-- stranger is not under [dependencies].
 	Undeclared = function()
