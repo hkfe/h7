@@ -430,7 +430,7 @@ const editedSettings = (width: string) => {
 
 describe("saveSettings", () => {
   test("a plugin's secret goes to secrets.set_plugin, never catalog.set, and the form forgets it", async () => {
-    const token = option({ id: "token", kind: OptionKind.TEXT, secret: true, source: "plugin:weather" })
+    const token = option({ id: "weather/token", kind: OptionKind.TEXT, secret: true, source: "plugin:weather" })
     const form = new OptionForm([token])
     form.activate()
     expect(form.editing?.text).toBe("")
@@ -443,12 +443,12 @@ describe("saveSettings", () => {
       setSecret: async (plugin, key, value) => void secrets.push(`${plugin} ${key} ${value}`),
     })
     expect([sets, secrets]).toEqual([[], ["weather token k-123"]])
-    expect(results).toEqual([{ id: "token", value: "", ok: true }])
+    expect(results).toEqual([{ id: "weather/token", value: "", ok: true }])
     expect(form.changes()).toEqual([])
   })
 
   test("a secret with nowhere to go fails without its value", async () => {
-    const form = new OptionForm([option({ id: "token", kind: OptionKind.TEXT, secret: true, source: "plugin:weather" })])
+    const form = new OptionForm([option({ id: "weather/token", kind: OptionKind.TEXT, secret: true, source: "plugin:weather" })])
     form.activate()
     typeText(form, "k-123")
     form.commit()

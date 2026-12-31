@@ -48,7 +48,7 @@ const INPUTS = [
   node({ path: "4", depth: 1, component: C.LIST, items: [{ id: "x" }, { id: "y" }], selected: "x", events: ["select", "press"] }),
   node({ path: "5", depth: 1, component: C.INPUT, label: "Note", events: ["change", "submit"] }),
   node({ path: "6", depth: 1, component: C.BUTTON, text: "No handler" }),
-  node({ path: "7", depth: 1, component: C.FORM, options: ["demo.region", "other.x"], submit: "Save", events: ["submit"] }),
+  node({ path: "7", depth: 1, component: C.FORM, options: ["region", "x"], submit: "Save", events: ["submit"] }),
 ]
 
 async function mount(world: World, address: string, slot: UiSlot, nodes: Uint8Array[], extra: Record<string, unknown> = {}) {
@@ -142,14 +142,14 @@ test("each input sends its event to the mount's own plugin, about the thread sho
 test("enter on a form opens the settings form with only the mount's own plugin's settings", async () => {
   w = await sdkWorld()
   w.gw.set(CATALOG, "Catalog", "settings", [
-    toBinary(OptionSchema, create(OptionSchema, { id: "demo.region", label: "Region", kind: OptionKind.TEXT, enabled: true, source: "plugin:demo" })),
-    toBinary(OptionSchema, create(OptionSchema, { id: "other.x", label: "X", kind: OptionKind.TEXT, enabled: true, source: "plugin:other" })),
+    toBinary(OptionSchema, create(OptionSchema, { id: "demo/region", label: "Region", kind: OptionKind.TEXT, enabled: true, source: "plugin:demo" })),
+    toBinary(OptionSchema, create(OptionSchema, { id: "other/x", label: "X", kind: OptionKind.TEXT, enabled: true, source: "plugin:other" })),
   ])
-  await mount(w, M, UiSlot.SCREEN, [node({ path: "", depth: 0, component: C.FORM, options: ["demo.region", "other.x"] })])
+  await mount(w, M, UiSlot.SCREEN, [node({ path: "", depth: 0, component: C.FORM, options: ["region", "x"] })])
   await changedUntil(w.app, () => (w!.app.server.catalog?.settings().length ?? 0) === 2)
   openListed(w)
   press(w.app, "enter")
-  expect(w.app.settings?.form.options.map((o) => o.id)).toEqual(["demo.region"])
+  expect(w.app.settings?.form.options.map((o) => o.id)).toEqual(["demo/region"])
 })
 
 test("an event the plugin did not take shows under the screen until the next key", async () => {

@@ -102,6 +102,25 @@ function parse(a: Where): Address | undefined {
   return typeof a === "string" ? Address.tryParse(a) : a
 }
 
+/**
+ * A plugin setting's id in the catalog: `<plugin>/<key>` (contract spec
+ * 8.8), such as `dispatch/model`. Built-in settings keep bare ids.
+ */
+export function settingId(plugin: string, key: string): string {
+  return `${plugin}/${key}`
+}
+
+/**
+ * The key a setting's plugin knows it by: its id without the `<plugin>/`
+ * part, as the plugin's `Settings` and `secrets.set_plugin` take it.
+ * Undefined for a setting that is not a plugin's.
+ */
+export function settingKey(option: { readonly id: string; readonly source: string }): string | undefined {
+  if (!option.source.startsWith("plugin:")) return undefined
+  const prefix = `${option.source.slice("plugin:".length)}/`
+  return option.id.startsWith(prefix) && option.id.length > prefix.length ? option.id.slice(prefix.length) : undefined
+}
+
 function sourceMatches(source: string, want: string): boolean {
   return source === want || (!want.includes(":") && source.startsWith(`${want}:`))
 }

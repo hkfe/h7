@@ -23,7 +23,7 @@ use prost::Message;
 use tokio::sync::Mutex;
 
 use crate::book::{Book, apply, merged_actions, merged_commands, merged_settings, own_name};
-use crate::settings::{PluginSettings, out_of_range, valid_plugin};
+use crate::settings::{PluginSettings, local_key, out_of_range, valid_plugin};
 
 /// The catalog's id: its log and node are at `<node>/catalog/main`.
 pub const LOG_ID: &str = "main";
@@ -1134,10 +1134,18 @@ impl Catalog {
         let origin = Origin::call(ctx);
         match option.source.strip_prefix("plugin:") {
             Some(plugin) => {
+                // The file holds the plugin's own key: `model`, not
+                // `dispatch/model`.
+                let key = local_key(plugin, &req.id).ok_or_else(|| {
+                    other(internal(format!(
+                        "the setting {} is not listed under its plugin {plugin}",
+                        req.id
+                    )))
+                })?;
                 let (files, plugin, id, value) = (
                     Arc::clone(&self.files),
                     plugin.to_owned(),
-                    req.id.clone(),
+                    key.to_owned(),
                     req.value.clone(),
                 );
                 let kind = OptionKind::try_from(option.kind).unwrap_or(OptionKind::Text);

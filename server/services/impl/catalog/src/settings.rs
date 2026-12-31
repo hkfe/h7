@@ -104,6 +104,21 @@ pub fn valid_plugin(name: &str) -> bool {
             .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
+/// A plugin setting's id in the catalog: `<plugin>/<key>` (contract spec
+/// 8.8), such as `dispatch/model`. Built-in settings keep bare ids. The
+/// plugin and its settings file know the setting by `key` alone.
+pub fn setting_id(plugin: &str, key: &str) -> String {
+    format!("{plugin}/{key}")
+}
+
+/// The key plugin `plugin` knows the catalog setting `id` by: `id`
+/// without its `<plugin>/` part. `None` when `id` is not one of its.
+pub fn local_key<'a>(plugin: &str, id: &'a str) -> Option<&'a str> {
+    id.strip_prefix(plugin)?
+        .strip_prefix('/')
+        .filter(|k| !k.is_empty())
+}
+
 /// The settings files under an H7 home.
 pub struct TomlSettings {
     home: PathBuf,

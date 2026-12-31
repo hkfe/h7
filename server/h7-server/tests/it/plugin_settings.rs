@@ -178,3 +178,63 @@ fn merge_refuses_a_name_that_is_not_a_plugin() {
     }
     assert!(valid_plugin("weather-2"));
 }
+
+#[test]
+fn a_moved_plugin_setting_is_listed_by_its_namespaced_id_and_round_trips() {
+    use h7_svc_catalog::{PluginSettings, TomlSettings};
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    std::fs::write(
+        h.join("config.toml"),
+        "[plugins.dispatch]\nmodel = \"opus\"\n\n[plugins.worktrees]\nmodel = \"haiku\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(h.join("plugins/worktrees")).unwrap();
+    std::fs::write(file_of(h, "worktrees"), "model = \"sonnet\"\n").unwrap();
+
+    let mut moved = move_out_of_config(h);
+    moved.moved.sort();
+    assert_eq!(moved.moved, ["dispatch", "worktrees"]);
+    // Only what was written is logged: worktrees kept its own value.
+    assert_eq!(moved.ids, ["dispatch/model"]);
+    assert!(moved.left.is_empty(), "{:?}", moved.left);
+
+    // The catalog reads it back under the plugin's own key, and a save
+    // goes to the same file.
+    let files = TomlSettings::new(h.to_path_buf());
+    assert_eq!(
+        files
+            .load("dispatch")
+            .unwrap()
+            .get("model")
+            .map(String::as_str),
+        Some("opus")
+    );
+    files
+        .save(
+            "dispatch",
+            "model",
+            "sonnet",
+            h7_services_api::pb::catalog::OptionKind::Text,
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        read_table(&file_of(h, "dispatch"))["model"].as_str(),
+        Some("sonnet")
+    );
+    assert_eq!(
+        files
+            .load("worktrees")
+            .unwrap()
+            .get("model")
+            .map(String::as_str),
+        Some("sonnet")
+    );
+
+    // Once: the next start moves nothing.
+    let again = move_out_of_config(h);
+    assert!(again.moved.is_empty() && again.ids.is_empty());
+    let config = read_table(&h.join("config.toml"));
+    assert!(config.get("plugins").is_none(), "{config:?}");
+}

@@ -10,6 +10,8 @@ use h7_services_api::registry;
 use h7_store::frame::StoredEntry;
 use prost::Message;
 
+use crate::settings::setting_id;
+
 /// Everything the catalog log says, folded. Derived state (spec 6): kept in
 /// redb by `own_log::folded`, rebuilt from the log when missing.
 #[derive(Clone, PartialEq, prost::Message)]
@@ -274,7 +276,9 @@ fn with_value(mut o: CatOption, value: Option<&String>) -> CatOption {
 
 /// The merged settings list: builtin settings with their stored values,
 /// then each plugin's options by plugin name with the values of its
-/// settings file (`plugin_values`). The first option with an id keeps it.
+/// settings file (`plugin_values`, by the plugin's own key). A plugin's
+/// option is listed as `<plugin>/<key>` (contract spec 8.8): two plugins
+/// with a `model` setting both list it, and none hides a builtin.
 pub(crate) fn merged_settings(
     builtin: &[CatOption],
     book: &Book,
@@ -286,13 +290,11 @@ pub(crate) fn merged_settings(
         .map(|o| with_value(o.clone(), book.values.get(&o.id)));
     let plugins = book.plugin_options.iter().flat_map(|(name, p)| {
         let values = plugin_values.get(name).unwrap_or(&none);
-        p.options
-            .iter()
-            .map(move |o| with_value(o.clone(), values.get(&o.id)))
+        p.options.iter().map(move |o| {
+            let mut o = with_value(o.clone(), values.get(&o.id));
+            o.id = setting_id(name, &o.id);
+            o
+        })
     });
-    let mut seen = BTreeSet::new();
-    builtin
-        .chain(plugins)
-        .filter(|o| seen.insert(o.id.clone()))
-        .collect()
+    builtin.chain(plugins).collect()
 }

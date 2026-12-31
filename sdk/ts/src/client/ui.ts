@@ -16,6 +16,7 @@ import { UiEventReplySchema, UiEventRequestSchema } from "../gen/pb/h7/svc/plugi
 import { AccentKindSchema, UiColorSchema, UiComponentSchema, UiMotionSchema, type UiNode, UiNodeSchema, UiShowSchema, UiSlotSchema } from "../gen/pb/h7/svc/plugins_pb.js"
 import type { Replica, ReplicaNode } from "../replica/replica.js"
 import type { H7Client } from "./client.js"
+import { settingId } from "./catalog.js"
 import type { DecodedOption } from "./option.js"
 import { bool, field, list, num, type Prop, str } from "./tolerant.js"
 import type { Warnings } from "./warnings.js"
@@ -471,14 +472,16 @@ export function uiNodeAt(root: UiNodeView | undefined, path: string): UiNodeView
 }
 
 /**
- * A form node's Options: those of the catalog's `settings` whose id it
+ * A form node's Options: those of the catalog's `settings` whose key it
  * names and whose `source` is the mount's own plugin (`plugin:<name>`), in
- * the node's order. An id that names no such Option is left out, so a form
- * can never show another plugin's or a builtin setting.
+ * the node's order. The node names the plugin's own keys (`model`); the
+ * catalog lists them as `<plugin>/<key>`. A key that names no such Option
+ * is left out, so a form can never show another plugin's or a builtin
+ * setting.
  */
 export function uiFormOptions(mount: MountView, form: UiNodeView, settings: readonly DecodedOption[]): DecodedOption[] {
   const source = `plugin:${mount.pluginName}`
-  return form.options.flatMap((id) => settings.find((o) => o.id === id && o.source === source) ?? [])
+  return form.options.flatMap((key) => settings.find((o) => o.source === source && o.id === settingId(mount.pluginName, key)) ?? [])
 }
 
 /** What a person did on a node: its path, the kind, and the value (toggle: true or false; select: the entry id; change: the text; press and submit: empty). */

@@ -198,11 +198,11 @@ test("accents read as palettes and words; a colour that is not #rrggbb or not fo
 
 const option = (id: string, source: string): DecodedOption => ({ id, source, label: id, help: "", kind: OptionKind.TOGGLE, choices: [], enabled: true }) as unknown as DecodedOption
 
-test("a form shows only the mount's own plugin's Options, in the form's order", async () => {
-  const { replica } = await setup((gw) => mount(gw, M1, UiSlot.SCREEN, { nodes: [node({ path: "", depth: 0, component: C.FORM, options: ["git.b", "git.a", "model", "usage.x"] })] }))
+test("a form shows only the mount's own plugin's Options by their own keys, in the form's order", async () => {
+  const { replica } = await setup((gw) => mount(gw, M1, UiSlot.SCREEN, { nodes: [node({ path: "", depth: 0, component: C.FORM, options: ["b", "a", "model", "x", "usage/x"] })] }))
   const m = mountOf(replica.node(M1)!)!
-  const settings = [option("git.a", "plugin:git"), option("git.b", "plugin:git"), option("model", "builtin"), option("usage.x", "plugin:usage")]
-  expect(uiFormOptions(m, m.root!, settings).map((o) => o.id)).toEqual(["git.b", "git.a"])
+  const settings = [option("git/a", "plugin:git"), option("git/b", "plugin:git"), option("model", "builtin"), option("usage/x", "plugin:usage"), option("git/model", "plugin:git")]
+  expect(uiFormOptions(m, m.root!, settings).map((o) => o.id)).toEqual(["git/b", "git/a", "git/model"])
 })
 
 test("an event goes to the mount's own plugin with the mount id, path, kind, value and thread", async () => {
