@@ -272,10 +272,12 @@ GROUPS = {
         "devtools/plugins/plugin-toolchain.toml",
     ],
     # The plugins the plugin guides build (devtools/docs/examples.py
-    # plugins), checked and tested by the h7-server that runs them.
+    # plugins), checked and tested by the h7-server that runs them, and the
+    # plugin host and runtime that decide whether they pass.
     "docs": [
         "docs/plugins/guide/*", "devtools/docs/examples.py", "server/h7-server/src/plugin_cmd/*",
         "server/h7-server/src/plugin_test/*", "server/plugins/runtime/types/*",
+        "server/plugins/host/src/*", "server/plugins/runtime/src/*",
     ],
     # The publish gates for each changed plugins/<name>/ (plugins.yml), and
     # the gates themselves and the scope table they read (they then check
