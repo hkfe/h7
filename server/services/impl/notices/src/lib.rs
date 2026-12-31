@@ -13,7 +13,7 @@ use h7_kernel::notice::{Notice, NoticeSink};
 use h7_kernel::{Address, MsgId};
 use h7_services_api::errors::NoticesError;
 use h7_services_api::notices::{self, NoticesService};
-use h7_services_api::pb::{notices as n, tree};
+use h7_services_api::pb::{notices as n, problems as pp, tree};
 use h7_services_api::problem;
 use h7_services_api::rt;
 use h7_services_host::own_log::{append_event, folded};
@@ -228,8 +228,19 @@ fn kept_in_log(req: &n::RaiseRequest, raised: &str) -> bool {
     let Some(p) = req.problem.as_ref().filter(|p| problem::log_only(p)) else {
         return false;
     };
-    tracing::info!(code = %p.code, "a notice for the log only: {raised}");
+    log_only_notice(p, raised);
     true
+}
+
+/// Writes a notice kept from windows to server.log at its severity's
+/// level (error codes spec 6.3).
+fn log_only_notice(p: &pp::Problem, text: &str) {
+    let code = p.code.as_str();
+    match problem::level_of(p.severity) {
+        "info" => tracing::info!(code, "a notice for the log only: {text}"),
+        "warn" => tracing::warn!(code, "a notice for the log only: {text}"),
+        _ => tracing::error!(code, "a notice for the log only: {text}"),
+    }
 }
 
 /// The open notices of `log`, oldest first.
@@ -468,7 +479,7 @@ impl NoticeSink for NoticesSink {
         let envelope = problem::notice_problem(notice.code, &message, &next, None, &from);
         // A `log` code never becomes a notice (error codes spec 6.6).
         if problem::log_only(&envelope) {
-            tracing::info!(code = notice.code, addr = %notice.addr, "a notice for the log only: {message}");
+            log_only_notice(&envelope, &format!("{}: {message}", notice.addr));
             drop(permit);
             return;
         }

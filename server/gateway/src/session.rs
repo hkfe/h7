@@ -8,6 +8,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use h7_identity::VerifiedGrant;
 use h7_kernel::{AddrPattern, Address, Envelope, Kind, MsgId};
+use h7_services_api::problem::Caller;
 use h7_services_api::rt::{self, Coalesce, Dispatched, RemoteInfo, RemoteKind};
 use h7_statetree::Value;
 use h7_statetree::image::Mark;
@@ -58,7 +59,13 @@ struct Held {
     due: Instant,
 }
 
-type CallResult = (Option<MsgId>, Result<Vec<u8>, rt::ServiceError>);
+/// A finished call: the request it answers, who made it (error codes spec
+/// 6.4) and its result.
+type CallResult = (
+    Option<MsgId>,
+    Caller<'static>,
+    Result<Vec<u8>, rt::ServiceError>,
+);
 
 /// The key of a coalesced remote: service, remote, outbound.
 type LatestKey = (&'static str, &'static str, bool);
@@ -262,11 +269,16 @@ impl Session {
         let _ = self.send_checked(Kind::Reply, cause, codec::encode(&body));
     }
 
-    fn reply_service(&mut self, cause: MsgId, result: Result<Vec<u8>, rt::ServiceError>) {
+    fn reply_service(
+        &mut self,
+        cause: MsgId,
+        caller: Caller<'_>,
+        result: Result<Vec<u8>, rt::ServiceError>,
+    ) {
         let _ = self.send_checked(
             Kind::Reply,
             cause,
-            codec::encode(&codec::service_reply(result)),
+            codec::encode(&codec::service_reply_for(result, caller)),
         );
     }
 
@@ -498,6 +510,7 @@ impl Session {
             grant,
             cause: reply_to,
         };
+        let caller = codec::caller_of(info.service, info.remote);
         self.calls.spawn(async move {
             let result = match svc.dispatch(&ctx, info.remote, &args) {
                 Ok(Dispatched::Unary(f)) => f.await,
@@ -510,7 +523,7 @@ impl Session {
                 }
                 Err(e) => Err(e),
             };
-            (reply_to, result)
+            (reply_to, caller, result)
         });
         Ok(())
     }
@@ -894,11 +907,11 @@ impl Session {
 
     fn call_done(&mut self, done: Result<CallResult, JoinError>) {
         match done {
-            Ok((Some(id), result)) => self.reply_service(id, result),
-            Ok((None, Err(e))) => {
+            Ok((Some(id), caller, result)) => self.reply_service(id, caller, result),
+            Ok((None, caller, Err(e))) => {
                 if let Some((id, _)) = &self.attach {
                     let id = *id;
-                    let f = codec::failure_of(e);
+                    let f = codec::failure_for(e, caller);
                     self.push_event(
                         id,
                         g::ServerEvent {
@@ -908,7 +921,7 @@ impl Session {
                     );
                 }
             }
-            Ok((None, Ok(_))) => {}
+            Ok((None, _, Ok(_))) => {}
             Err(e) => self.shared.note_failure(format!(
                 "{}: a remote of {} failed: {e}",
                 h7_errors::codes::GATEWAY_SESSION_FAILED,

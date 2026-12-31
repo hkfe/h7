@@ -506,22 +506,26 @@ impl PluginHost {
             .map(|spec| (spec.name.clone(), info(s, kernel.as_deref(), spec)))
             .collect();
         for b in read(&s.broken).values() {
-            out.entry(b.name.clone()).or_insert_with(|| PluginInfo {
-                name: b.name.clone(),
-                version: b.version.clone(),
-                status: "broken".into(),
-                origin: origin_str(b.origin).into(),
-                code: legacy_code(b.code.as_str()).to_string(),
-                message: b.message.clone(),
-                next: next_of_broken(b.code).into(),
-                problem: Some(plugin_problem(
+            out.entry(b.name.clone()).or_insert_with(|| {
+                let problem = plugin_problem(
                     &b.name,
                     b.code.as_str(),
                     &b.message,
                     next_of_broken(b.code),
                     "",
-                )),
-                ..PluginInfo::default()
+                );
+                PluginInfo {
+                    name: b.name.clone(),
+                    version: b.version.clone(),
+                    status: "broken".into(),
+                    origin: origin_str(b.origin).into(),
+                    code: legacy_code(b.code.as_str()).to_string(),
+                    // The old message follows the shown envelope.
+                    message: problem.message.clone(),
+                    next: next_of_broken(b.code).into(),
+                    problem: Some(problem),
+                    ..PluginInfo::default()
+                }
             });
         }
         out.into_values().collect()
@@ -897,6 +901,8 @@ fn info(s: &HostState, kernel: Option<&Kernel>, spec: &PluginSpec) -> PluginInfo
     // The envelope beside the old strings (error codes spec 9.3); the old
     // code field keeps a renamed code's old name.
     let problem = (!code.is_empty()).then(|| plugin_problem(name, &code, &message, &next, ""));
+    // The old message follows the shown envelope (error codes spec 6.6).
+    let message = problem.as_ref().map_or(message, |p| p.message.clone());
     PluginInfo {
         name: name.clone(),
         version: spec.manifest.version.to_string(),

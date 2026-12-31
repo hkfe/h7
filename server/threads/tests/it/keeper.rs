@@ -504,8 +504,10 @@ async fn rss_jitter_is_not_recorded_every_second() {
     assert_eq!(last.hot_mb, 130);
 }
 
+/// `h7/keeper_lagging` is `show = "log"`: a slow tick goes to server.log
+/// and is never recorded as a notice (error codes spec 6.6).
 #[tokio::test]
-async fn a_slow_tick_raises_keeper_lagging() {
+async fn a_slow_tick_logs_keeper_lagging_but_records_no_notice() {
     let (k, h, act) = keeper(KeeperConfig {
         tick: Duration::from_millis(10),
         lag_after: Duration::ZERO,
@@ -513,17 +515,16 @@ async fn a_slow_tick_raises_keeper_lagging() {
     });
     let task = k.spawn(Arc::new(Silent));
     for _ in 0..250 {
-        if act
-            .notice_codes()
-            .iter()
-            .any(|c| c == codes::KEEPER_LAGGING)
-        {
+        if !act.adverts.lock().unwrap().is_empty() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    assert!(!act.adverts.lock().unwrap().is_empty(), "the keeper ticked");
+    // A few more slow ticks, each one late.
+    tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(
-        act.notice_codes()
+        !act.notice_codes()
             .iter()
             .any(|c| c == codes::KEEPER_LAGGING),
         "{:?}",

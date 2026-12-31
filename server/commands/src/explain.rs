@@ -28,9 +28,8 @@ pub fn parse_words(words: &[&str]) -> Result<String, &'static str> {
 /// Asks `problems.explain` for `code` and renders the answer. A code
 /// nobody knows comes back as the service's `h7/problems_unknown_code`.
 pub async fn run<C: Caller + ?Sized>(code: &str, caller: &C) -> Result<String, CommandsError> {
-    let args = ExplainRequest {
-        code: code.to_string(),
-    };
+    let code = asked(code);
+    let args = ExplainRequest { code: code.clone() };
     let bytes = caller
         .call("problems", "explain", args.encode_to_vec())
         .await
@@ -40,7 +39,7 @@ pub async fn run<C: Caller + ?Sized>(code: &str, caller: &C) -> Result<String, C
     };
     let reply = ExplainReply::decode(bytes.as_slice()).map_err(|_| failed())?;
     let info = reply.info.ok_or_else(failed)?;
-    Ok(render(&asked(code), &info))
+    Ok(render(&code, &info))
 }
 
 /// The code as asked, with `h7/` added to a bare name.

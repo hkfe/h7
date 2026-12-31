@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use h7_kernel::{AddrPattern, Address, Envelope, Hash, Kind};
+use h7_services_api::problem::{self, Caller};
 use h7_services_api::registry;
 use h7_services_api::rt::{self, RemoteInfo, Visibility};
 use h7_statetree::Value;
@@ -190,13 +191,32 @@ pub fn reply(result: Result<Vec<u8>, &GatewayError>) -> c::Reply {
 /// A call's `KIND_REPLY` payload for a window: an error goes as
 /// [`window_error`] does.
 pub fn service_reply(result: Result<Vec<u8>, rt::ServiceError>) -> c::Reply {
+    service_reply_for(result, Caller::Client)
+}
+
+/// [`service_reply`] for a call `caller` made ([`caller_of`]).
+pub fn service_reply_for(
+    result: Result<Vec<u8>, rt::ServiceError>,
+    caller: Caller<'_>,
+) -> c::Reply {
     let result = match result {
         Ok(bytes) => c::reply::Result::Ok(bytes),
-        Err(e) => c::reply::Result::Error(window_error(e)),
+        Err(e) => c::reply::Result::Error(window_error_for(e, caller)),
     };
     c::Reply {
         result: Some(result),
         taint: 0,
+    }
+}
+
+/// Who made a client's call to `service.remote` (error codes spec 6.4):
+/// the person for `commands.run`, whose line they typed as a `/command`;
+/// the client itself for any other call.
+pub fn caller_of(service: &str, remote: &str) -> Caller<'static> {
+    if service == "commands" && remote == "run" {
+        Caller::Person
+    } else {
+        Caller::Client
     }
 }
 
@@ -205,10 +225,22 @@ pub fn service_reply(result: Result<Vec<u8>, rt::ServiceError>) -> c::Reply {
 /// and `show` is applied to the envelope and the old fields alike. What
 /// `show` keeps back goes to server.log.
 pub fn window_error(e: rt::ServiceError) -> c::ServiceError {
-    if let Some(text) = h7_services_api::problem::withheld(&e) {
-        tracing::info!(code = %e.code, "a failed call's text, kept from the window: {text}");
+    window_error_for(e, Caller::Client)
+}
+
+/// [`window_error`] for a call `caller` made: a `caller_fault` code is
+/// the person's to fix when they typed it.
+pub fn window_error_for(e: rt::ServiceError, caller: Caller<'_>) -> c::ServiceError {
+    if let Some(text) = problem::withheld(&e) {
+        let code = e.code.as_str();
+        // server.log uses the severity's level (error codes spec 6.3).
+        match problem::level_of(problem::problem_of(&e).severity) {
+            "info" => tracing::info!(code, "a failed call's text, kept from the window: {text}"),
+            "warn" => tracing::warn!(code, "a failed call's text, kept from the window: {text}"),
+            _ => tracing::error!(code, "a failed call's text, kept from the window: {text}"),
+        }
     }
-    h7_services_api::problem::to_window(e, h7_services_api::problem::Caller::Client)
+    problem::to_window(e, caller)
 }
 
 /// A `KIND_STREAM_CHUNK` payload: `Reply { ok = ServerEvent }`.
@@ -232,7 +264,12 @@ pub fn failure(e: &GatewayError) -> g::Failure {
 /// A failed call as an in-stream refusal: `problem` set as for
 /// [`window_error`], the old fields filled from it (error codes spec 9.3).
 pub fn failure_of(e: rt::ServiceError) -> g::Failure {
-    let e = window_error(e);
+    failure_for(e, Caller::Client)
+}
+
+/// [`failure_of`] for a call `caller` made ([`caller_of`]).
+pub fn failure_for(e: rt::ServiceError, caller: Caller<'_>) -> g::Failure {
+    let e = window_error_for(e, caller);
     let problem = e.problem.map(|p| *p).unwrap_or_default();
     g::Failure {
         code: e.code,

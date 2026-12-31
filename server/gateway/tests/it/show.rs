@@ -5,8 +5,9 @@
 //! and `show` holds the raise site's text back from the envelope and the
 //! old fields alike.
 
-use h7_gateway::codec::{failure_of, service_reply, window_error};
+use h7_gateway::codec::{caller_of, failure_of, service_reply, service_reply_for, window_error};
 use h7_services_api::pb::{common as c, problems as p};
+use h7_services_api::problem::Caller;
 use h7_services_api::rt;
 
 /// The error of a reply.
@@ -29,6 +30,24 @@ fn a_bad_argument_from_a_client_is_h7s_to_fix() {
     let problem = wire.problem.expect("a failed call has a problem");
     assert_eq!(problem.fixer, p::Fixer::H7 as i32);
     assert_eq!(wire.message, "folder is a number");
+}
+
+/// A `/command` the person typed is theirs to fix when it is wrong: a
+/// failed `commands.run` answers with `fixer = "person"`.
+#[test]
+fn a_typed_commands_bad_argument_is_the_persons_to_fix() {
+    assert_eq!(caller_of("commands", "run"), Caller::Person);
+    assert_eq!(caller_of("commands", "list"), Caller::Client);
+    assert_eq!(caller_of("git", "status"), Caller::Client);
+    for code in [
+        h7_errors::codes::BAD_ARGUMENT,
+        h7_errors::codes::TOOL_NOT_GRANTED,
+    ] {
+        let e = rt::ServiceError::new(code.as_str(), "/model: no such model", "");
+        let wire = error_of(service_reply_for(Err(e), caller_of("commands", "run")));
+        let problem = wire.problem.expect("a failed call has a problem");
+        assert_eq!(problem.fixer, p::Fixer::Person as i32, "{code:?}");
+    }
 }
 
 /// A code without `caller_fault` keeps its fixer for a client too.
