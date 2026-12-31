@@ -61,6 +61,17 @@ const CLOSE: OptionStep = { kind: "close" }
  */
 export type SaveCatalog = SettingsCatalog & SelectCatalog
 
+/**
+ * What the model picker marks (routes spec 11): the model the thread runs
+ * on, the one it waits to move to, and each model's provider, by the
+ * model's value in the list.
+ */
+export interface RouteMarks {
+  applied?: string
+  pending?: string
+  providers: Readonly<Record<string, string>>
+}
+
 /** Up, down and the page keys as a move; undefined for any other key. */
 function move(key: Key, page: number): number | undefined {
   if (key.ctrl || key.alt) return undefined

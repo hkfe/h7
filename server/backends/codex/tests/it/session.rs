@@ -189,33 +189,3 @@ async fn a_warm_codex_thread_resumes_the_same_thread() {
         "{log}"
     );
 }
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_chat_codex_does_not_have_ends_the_session_and_opens_no_other() {
-    let chat = tempfile::tempdir().unwrap();
-    let store = Arc::new(MemStore::default());
-    let (_, warm) = first_session(chat.path(), store.clone()).await;
-    let control = r#"{"fail_resume": "no rollout found for thread id fake-codex-thread"}"#;
-    std::fs::write(chat.path().join("fake-codex.control.json"), control).unwrap();
-
-    let mut again = run(&warm.resume_start(), store);
-    let mut codes = Vec::new();
-    loop {
-        match again.tap.recv().await.expect("the session's tap closed") {
-            SessionEvent::Exited { expected, .. } => {
-                assert!(!expected);
-                break;
-            }
-            SessionEvent::Backend(e) => {
-                assert!(!matches!(e.body, EventBody::Started { .. }), "{e:?}");
-                if let EventBody::Notice { code, .. } = e.body {
-                    codes.extend(code);
-                }
-            }
-        }
-    }
-    assert_eq!(codes, [h7_backend_contract::codes::SESSION_NOT_FOUND]);
-    assert!(again.session.life().unwrap().over());
-    let log = std::fs::read_to_string(chat.path().join("fake-codex.log")).unwrap();
-    assert_eq!(log.matches("thread/start").count(), 1, "{log}");
-}

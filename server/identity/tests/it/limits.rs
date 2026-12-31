@@ -344,6 +344,12 @@ fn tools_allow() {
             false,
         ),
         (
+            "every tool leaves out catalog:follow",
+            Tools::All,
+            "catalog:follow",
+            false,
+        ),
+        (
             "every tool and logs:read still leaves out debug:tap",
             Tools::from_list(["*", "logs:read"]),
             "debug:tap",

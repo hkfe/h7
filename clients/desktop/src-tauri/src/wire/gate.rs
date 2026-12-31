@@ -716,6 +716,19 @@ mod tests {
         );
         assert_eq!(pick(&seen, "claude"), Verdict::Pass);
         assert!(matches!(pick(&seen, "codex"), Verdict::Confirm(_)));
+        // A move as the server writes it now: the route has the agent and the
+        // account apart.
+        let mut moved = |route: &[(u64, &str)]| {
+            let route = strings(route);
+            let route = std::str::from_utf8(&route).unwrap();
+            let entry = entry(&thread, "thread.route_changed", &[(1, route)]);
+            hear(&mut seen.asks, &entry, now);
+            (pick(&seen, "claude"), pick(&seen, "codex"))
+        };
+        let (claude, codex) = moved(&[(1, "codex"), (2, "gpt")]);
+        assert!(matches!(claude, Verdict::Confirm(_)) && codex == Verdict::Pass);
+        let (claude, codex) = moved(&[(1, "claude"), (3, "k7fm2q9x")]);
+        assert!(matches!(codex, Verdict::Confirm(_)) && claude == Verdict::Pass);
         // Not with a looser mode in the same call.
         let mut args = strings(&[(1, &thread), (2, "codex")]);
         let mode = strings(&[(1, "mode"), (2, "auto")]);

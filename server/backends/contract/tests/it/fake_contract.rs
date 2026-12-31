@@ -19,6 +19,7 @@ fn every_kind() -> Script {
             tools: vec!["Read".into()],
             mcp_servers: vec![],
             slash_commands: vec!["review".into()],
+            resumed: None,
         })
         .event(EventBody::ModelsOffered {
             models: vec![ProviderModel {

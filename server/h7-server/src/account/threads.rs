@@ -36,7 +36,7 @@ pub(super) fn on_login(home: &Path, id: &str) -> OnLogin {
         let Some(created) = state.created.as_ref().filter(|c| !c.mirrored) else {
             continue;
         };
-        if state.backend() != id {
+        if state.login() != id {
             continue;
         }
         if created.parent.is_some() {

@@ -164,7 +164,7 @@ impl ThreadActor {
                 } else {
                     String::new()
                 },
-                backend: created.backend.clone(),
+                backend: self.state.login(),
                 model: None,
                 mode: None,
                 cwd: created.cwd.clone(),

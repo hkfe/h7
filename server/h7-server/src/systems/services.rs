@@ -45,7 +45,6 @@ use super::helper_logins::HelperLogins;
 use super::helpers::{HELPER_SLOTS, QueuedHelper, helper_askers};
 use super::logins;
 use super::plan_limits::PlanLimits;
-use super::selections::Selections;
 use super::{System, SystemCtx, Tee, unknown};
 use crate::error::ServerError;
 use crate::node::{Core, Parts, PartsCtx};
@@ -72,6 +71,7 @@ struct Built {
     book: Arc<WorkspaceBook>,
     accounts: Arc<h7_svc_accounts::Accounts>,
     accounts_seen: h7_svc_accounts::Seen,
+    home: PathBuf,
 }
 
 /// What `start` registered and spawned, for `stop` to undo.
@@ -261,7 +261,7 @@ pub fn tools_of(key: &str) -> &'static [&'static str] {
     match key {
         "threads" => &["thread:init"],
         // A thread's pick (`catalog.select`) is applied through the
-        // thread's own set_model, set_mode, set_effort and swap_backend.
+        // thread's own set_route, set_mode and set_effort.
         "catalog" => &["thread:control"],
         _ => &[],
     }
@@ -345,7 +345,7 @@ impl ServicesSystem {
         self.subs.clone()
     }
 
-    /// The log followers of search, usage, plan limits and selections; the
+    /// The log followers of search, usage and plan limits; the
     /// threads system chains them into Plan 9's append hook.
     pub fn followers(&self) -> Vec<Arc<Follower>> {
         self.built
@@ -432,8 +432,6 @@ impl ServicesSystem {
             switches.mark(info);
         }
         let backends = Arc::new(backends);
-        let selections = Selections::new(catalog.clone(), backends.clone());
-        let selections_feed = Follower::new(at.node.clone(), store.clone(), selections);
         let history: Arc<dyn h7_svc_history::HistorySource> =
             Arc::new(h7_backend_services::ClaudeHistory::new(claude_dir()));
         type Helping = (
@@ -515,12 +513,13 @@ impl ServicesSystem {
         ];
         Ok(Built {
             hosted,
-            followers: vec![search_feed, usage_feed, limits_feed, selections_feed],
+            followers: vec![search_feed, usage_feed, limits_feed],
             plan_limits,
             catalog,
             book,
             accounts,
             accounts_seen,
+            home: at.home.to_path_buf(),
         })
     }
 }
@@ -535,7 +534,8 @@ pub const THINKING_SUMMARY: &str = "thinking.summary";
 /// motion presets included, on its still frame.
 pub const MOTION_REDUCED: &str = "motion.reduced";
 
-/// The settings H7 itself offers: the ones clients read for what they draw.
+/// The settings H7 itself offers: the ones clients read for what they
+/// draw, and `seed_fill`.
 fn builtin_settings() -> Vec<cat::Option> {
     let choice = |value: &str, label: &str, help: &str| cat::Choice {
         value: value.to_owned(),
@@ -584,7 +584,9 @@ fn builtin_settings() -> Vec<cat::Option> {
         list: None,
         secret: None,
     };
-    vec![summary, reduced]
+    // How much of a new model's window a moved thread's history may fill
+    // (routes spec 7.3). `claude_session_file` is config-only, not listed.
+    vec![summary, reduced, h7_svc_catalog::seed_fill()]
 }
 
 /// What H7 itself offers the catalog: the built-in commands (spec 12), in
@@ -710,6 +712,15 @@ impl ServicesSystem {
         let at = service_address(&ctx.core.node, h7_svc_accounts::KEY)
             .map_err(|e| ServerError::start("the accounts service", e))?;
         let tell = logins::tell(at, subs, ctx.notices.clone());
+        // One task, so that an older list never comes last.
+        let changed = Arc::new(tokio::sync::Notify::new());
+        changed.notify_one();
+        let named = logins::name_accounts(&built.home, built.catalog.clone(), changed.clone());
+        running.tasks.push(tokio::spawn(named));
+        let tell = move |changes: &[h7_svc_accounts::Change]| {
+            tell(changes);
+            changed.notify_one();
+        };
         let watch = built
             .accounts
             .clone()

@@ -8,14 +8,11 @@
 import { posix, win32 } from "node:path"
 
 import { fromBinary } from "@bufbuild/protobuf"
-import { Address, clearNotice, followEvent, forkThread, type H7Client, H7Error, pinThread, renameThread, serviceAddress } from "@h7/client"
+import { Address, clearNotice, followEvent, type H7Client, H7Error, serviceAddress } from "@h7/client"
 import { accounts as accountsSvc, backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, plugins as pluginsSvc, secrets as secretsSvc, threads as threadsSvc, thread as threadSvc, type Transport, usage as usageSvc } from "@h7/client/gen"
-import * as commandsPb from "@h7/client/pb/h7/svc/commands_pb"
-import * as intentsPb from "@h7/client/pb/h7/svc/intents_pb"
 import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
 import type { Chat, SendResult } from "../../model"
-import { CLIENT_VERSION } from "../../version"
 import { type BackendState, ServerError } from "../port"
 import type { Ports } from "./types"
 
@@ -60,25 +57,11 @@ export function servicePorts(client: H7Client): Ports {
   return portsOver(client.transport)
 }
 
-export interface ClientInfo {
-  name: string
-  version: string
-}
-
-/** commands.Action as the window acts on it (0 and unknown values show the text). */
-function commandAction(action: commandsPb.Action): "show" | "quit" | "help" {
-  if (action === commandsPb.Action.QUIT) return "quit"
-  if (action === commandsPb.Action.HELP) return "help"
-  return "show"
-}
-
 function unbound(what: string): () => Promise<never> {
   return async () => {
     throw new ServerError("unavailable", `${what} is not in H7 0.6.0`, false, undefined, { code: UNBOUND })
   }
 }
-
-const codeOf = (e: unknown) => (e as { code?: unknown } | null)?.code
 
 /** Runs fn over items, at most `n` at once, keeping their order. */
 async function pool<T, R>(items: readonly T[], n: number, fn: (item: T) => Promise<R>): Promise<R[]> {
@@ -111,7 +94,7 @@ function decodeBase64(data: string): Uint8Array {
 }
 
 /** @internal The ports over any Transport (servicePorts gives the client's). */
-export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}): Ports {
+export function portsOver(t: Transport): Ports {
   const threads = new threadsSvc.ThreadsClient(t)
   const commands = new commandsSvc.CommandsClient(t)
   const backends = new backendsSvc.BackendsClient(t)
@@ -121,7 +104,6 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
   const accounts = new accountsSvc.AccountsClient(t)
   const plugins = new pluginsSvc.PluginsClient(t)
   const thread = (address: string) => new threadSvc.ThreadClient(at(t, address))
-  const info = opts.clientInfo ?? { name: "tui", version: CLIENT_VERSION }
   let listed: Promise<BackendState[]> | undefined
 
   /** The backends the server lists, whether each is on, read once. */
@@ -239,13 +221,6 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
       else throw new ServerError("bad_request", "a queued message is read from the thread's node, not called for")
       return {}
     },
-    control: async (address, what, value) => {
-      const th = thread(address)
-      if (what === "model") await th.setModel({ model: value })
-      else if (what === "effort") await th.setEffort({ effort: value })
-      else await th.setMode({ mode: value })
-    },
-    swapBackend: async (address, backend) => (await thread(address).swapBackend({ backend })).swapped,
     select: async (req) => {
       await catalog.select(req)
     },
@@ -255,26 +230,9 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     setSecret: async (plugin, key, value) => {
       await secrets.setPlugin({ plugin, key, value })
     },
-    rename: (address, title) => renameThread(t, address, title),
-    pin: (address, pinned) => pinThread(t, address, pinned),
-    fork: (address, title) => forkThread(t, address, title ? { title } : {}),
     clearNotice: (address) => clearNotice(t, address),
-    runCommand: async (req) => {
-      try {
-        const ran = await commands.run({
-          line: `/${req.name}${req.args ? ` ${req.args}` : ""}`,
-          ...(req.thread ? { thread: req.thread } : {}),
-          client: { kind: "tui", name: info.name, version: info.version, os: process.platform, arch: process.arch },
-        })
-        // An agent skill or plain text: the App sends the line to the thread.
-        if (ran.reply?.outcome === intentsPb.Outcome.SEND_TO_AGENT) return { handled: false }
-        return { handled: true, text: ran.text, action: commandAction(ran.action), ...(ran.reply ? { reply: ran.reply } : {}) }
-      } catch (e) {
-        // Not a built-in: the App sends the line to the thread.
-        if (codeOf(e) === "h7/command_unknown") return { handled: false }
-        throw e
-      }
-    },
+    // The SDK's CommandRouter reads the reply: its intents, or text for the thread.
+    runCommand: (req) => commands.run(req),
     pluginLog: async (name) => (await plugins.log({ name })).lines.map((l) => (l.level ? `${l.level} ${l.text}` : l.text)),
     // Needs server:stop, which only the local owner's window has (LOCAL_TOOLS).
     stop: async (ifIdle = false) => {
@@ -286,8 +244,6 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     },
     // A plugin does not describe UI in 0.6 (spec 9.3).
     viewEvent: unbound("plugin views"),
-    // No thread.delta remote: text arrives as finished thread.text blocks.
-    onDelta: () => () => {},
     planLimits: async (backend) => {
       const l = (await usage.limits({})).limits.find((x) => x.backend === backend)
       if (!l) return undefined
@@ -316,10 +272,10 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
         .useAccount({ account: req.account, accepted: [...req.accepted] })
         .catch((e) => {
           // The Warden speaks of a grant; the user needs to know who can give it.
-          if (codeOf(e) !== "h7/tool_not_granted") throw e
+          if ((e as { code?: string }).code !== "h7/tool_not_granted") throw e
           throw new H7Error("h7/tool_not_granted", "This device may not change accounts.", { next: "the owner can pair it again with --tools '*,accounts:use'" })
         })
-      return { moved: r.moved, needsOk: r.needsOk }
+      return { moved: r.moved, needsOk: r.needsOk, ...(r.pending ? { pending: true } : {}) }
     },
   }
   return ports

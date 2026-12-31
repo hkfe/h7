@@ -35,6 +35,7 @@ fn init_becomes_started_with_its_inventory() {
         tools,
         mcp_servers,
         slash_commands,
+        resumed,
     } = &events[0]
     else {
         panic!("first event is not Started: {events:?}");
@@ -46,6 +47,7 @@ fn init_becomes_started_with_its_inventory() {
     assert_eq!(tools, &["Bash", "Read"]);
     assert_eq!(mcp_servers, &["example-server"]);
     assert_eq!(slash_commands, &["example-command", "review"]);
+    assert_eq!(*resumed, None);
 }
 
 #[test]

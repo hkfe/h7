@@ -11,7 +11,7 @@ impl Shop {
             let reply = self.use_account(to, asked, false).await.unwrap();
             assert_eq!((reply.moved, reply.needs_ok.len()), (true, 0));
         }
-        assert_eq!(self.state().await.backend(), to);
+        assert_eq!(self.state().await.login(), to);
     }
 
     async fn subagent(&self, id: &str) {
@@ -98,7 +98,7 @@ async fn a_steered_message_whose_turn_comes_next_counts_as_busy() {
     let got = s.use_account(&work, vec!["claude".into()], false).await;
     let answered = s.spoken().await.contains(&"re[two]".to_owned());
     assert!(
-        got.is_err() || answered,
+        got.as_ref().is_ok_and(|r| r.pending) || answered,
         "it moved and nobody answers \"two\": {got:?}"
     );
 }
@@ -132,7 +132,7 @@ async fn a_full_disk_refuses_the_move_of_an_idle_thread_with_words() {
     env.grant = s.rig.grant.clone();
     s.rig.kernel.router().send(env).unwrap();
     let got = tokio::time::timeout(Duration::from_secs(8), s.rig.replies.recv()).await;
-    assert_eq!(s.state().await.backend(), "claude");
+    assert_eq!(s.state().await.login(), "claude");
     assert!(got.is_ok(), "no answer at all within 8 s");
 }
 
@@ -220,7 +220,7 @@ async fn two_windows_move_one_thread_at_once() {
         check_trip(&s).await.unwrap();
         let swaps = s.entries().await[before..]
             .iter()
-            .filter(|(k, _)| k == "thread.backend_swapped")
+            .filter(|(k, _)| k == "thread.route_changed")
             .count();
         assert!(swaps <= 2, "{swaps}");
         assert_eq!(s.chats.lock().unwrap().sent.len(), 3);
@@ -241,29 +241,26 @@ async fn a_yes_does_not_cover_what_another_window_added() {
     let again = s.use_account(&work, asked, false).await.unwrap();
     assert!(!again.moved);
     assert_eq!(again.needs_ok, ["claude".to_owned(), uni.clone()]);
-    assert_eq!(s.state().await.backend(), uni);
+    assert_eq!(s.state().await.login(), uni);
     let file = s.accounts.as_ref().unwrap().file.read().unwrap();
     assert!(!file.has_agreed("claude", &work));
 }
 
-/// An open approval refuses the move and stays open.
+/// An open approval holds the move back and stays open.
 #[tokio::test]
-async fn a_refused_move_leaves_the_open_approval() {
+async fn a_move_waits_for_the_open_approval() {
     let mut s = with_accounts().await;
     s.say("ask:one").await;
-    let before = s.entries().await;
     let work = s.id(2);
-    let e = s
-        .use_account(&work, vec!["claude".into()], false)
-        .await
-        .unwrap_err();
-    assert_eq!(
-        e.message,
-        "An approval or question is open; answer it first."
-    );
-    assert_eq!(s.entries().await, before);
-    let file = s.accounts.as_ref().unwrap().file.read().unwrap();
-    assert!(!file.has_agreed("claude", &work));
+    let got = s.use_account(&work, vec!["claude".into()], false).await;
+    assert!(got.as_ref().is_ok_and(|r| r.pending), "{got:?}");
+    let state = s.state().await;
+    assert_eq!((&*state.login(), state.open_prompts.len()), ("claude", 1));
+    assert!(state.pending_route.is_some());
+    // The account it is on takes the waiting move back.
+    let back = s.use_account("claude", vec![], false).await.unwrap();
+    assert!(!back.moved && !back.pending);
+    assert!(s.state().await.pending_route.is_none());
 }
 
 /// A fork in the middle of moves: each goes its own way and knows its own.
@@ -283,7 +280,7 @@ async fn forks_and_moves_on_top_of_each_other() {
     s.knows_all().await.unwrap();
     s.at = fork;
     s.before = before;
-    assert_eq!(s.state().await.backend(), work);
+    assert_eq!(s.state().await.login(), work);
     s.go(&codex).await;
     s.go("claude").await;
     s.say("four").await;
@@ -340,7 +337,7 @@ async fn killed_after_any_entry_the_thread_goes_on_knowing_everything() {
             ">uni" => s.go(&uni).await,
             ">codex" => s.go(&codex).await,
             ">fresh" => {
-                let on = s.state().await.backend().to_owned();
+                let on = s.state().await.login().to_owned();
                 let asked = s.use_account(&on, vec![], true).await.unwrap().needs_ok;
                 if !asked.is_empty() {
                     assert!(s.use_account(&on, asked, true).await.unwrap().moved);
@@ -400,7 +397,7 @@ async fn killed_after_any_entry_the_thread_goes_on_knowing_everything() {
                 let store = &s.rig.store;
                 store.put_snapshot(&s.at, at, state.clone()).await.unwrap();
             }
-            let on = s.state().await.backend().to_owned();
+            let on = s.state().await.login().to_owned();
             let to = if third { s.id(4) } else { on };
             s.go(&to).await;
             s.say("after").await;
@@ -409,8 +406,8 @@ async fn killed_after_any_entry_the_thread_goes_on_knowing_everything() {
             let pending = s.pending().await;
             assert!(!pending, "k {k} {snapped} {third}: still pending");
             let state = s.state().await;
-            let id = state.session_id.clone().unwrap();
-            let chat = s.chat(&id);
+            let id = state.session_id().unwrap();
+            let chat = s.chat(id);
             assert!(chat.contains("after"), "k {k}: {id}");
             // Without a move a cut turn can be lost, as in any thread.
             let first = k >= points[0].0;
@@ -440,11 +437,8 @@ async fn a_queue_that_goes_on_is_busy_and_nothing_is_lost() {
     s.finish(TurnStatus::Completed).await;
     // Right behind the end of the turn: it reads it and sends the next.
     let work = s.id(2);
-    let e = s
-        .use_account(&work, vec!["claude".into()], false)
-        .await
-        .unwrap_err();
-    assert_eq!(e.code, "h7/thread_cannot_swap");
+    let got = s.use_account(&work, vec!["claude".into()], false).await;
+    assert!(got.as_ref().is_ok_and(|r| r.pending), "{got:?}");
     s.settle().await;
     let at = s.at.clone();
     s.rig.call(&at, ThreadMsg::Interrupt).await;
@@ -517,6 +511,7 @@ impl Engine for SpawningEngine {
             };
             let mut bodies = vec![
                 EventBody::Started {
+                    resumed: None,
                     session_id: "claude-1".into(),
                     model: String::new(),
                     cwd: String::new(),
@@ -618,12 +613,14 @@ async fn a_subagent_of_a_cooled_process_does_not_block_with_the_real_session() {
         if n == 0 {
             let kinds = rig.kinds(&at).await;
             assert!(kinds.iter().any(|k| k == "thread.agent_started"));
-            // It does run now, and blocks rightly.
+            // It does run now, and the move waits rightly.
             let swap = t::SwapBackendRequest {
                 backend: "codex".into(),
                 model: None,
             };
-            assert!(ask(&mut rig, &at, "swap_backend", swap).await.is_err());
+            ask(&mut rig, &at, "swap_backend", swap).await.unwrap();
+            let kinds = rig.kinds(&at).await;
+            assert!(!kinds.iter().any(|k| k == "thread.route_changed"));
             let ThreadReply::Cooled { warm } = rig.call(&at, ThreadMsg::Cool).await else {
                 panic!("cooled")
             };
@@ -643,42 +640,64 @@ async fn a_subagent_of_a_cooled_process_does_not_block_with_the_real_session() {
     assert!(got.is_ok(), "{got:?}");
 }
 
-/// More of the random journeys of `swap.rs`, in one go.
-#[test]
-fn soak() {
-    use proptest::test_runner::{RngSeed, TestRunner};
+/// More of the random journeys of `swap_accounts.rs`.
+fn soak<S: Strategy>(seed: u64, stories: S, tell: impl AsyncFn(S::Value) -> Result<(), String>) {
+    use proptest::test_runner::{Config, RngSeed, TestRunner};
     let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
+        .worker_threads(2)
         .enable_all()
         .build()
         .unwrap();
-    let config = |seed| proptest::test_runner::Config {
-        cases: 250,
+    let config = Config {
         rng_seed: RngSeed::Fixed(seed),
         failure_persistence: None,
-        ..Default::default()
+        ..h7_test_support::prop::config(125)
     };
-    let trips = (
-        prop::collection::vec(trip(), 1..30),
-        any::<bool>(),
-        any::<bool>(),
-    );
-    let a = TestRunner::new(config(4242)).run(&trips, |(trips, gone, early)| {
-        prop_assert_eq!(rt.block_on(travel(trips, gone, early)), Ok(()));
+    let ran = TestRunner::new(config).run(&stories, |story| {
+        prop_assert_eq!(rt.block_on(tell(story)), Ok(()));
         Ok(())
     });
-    let steps = (
-        prop::collection::vec(step(), 1..25),
-        any::<bool>(),
-        any::<bool>(),
-    );
-    let b = TestRunner::new(config(777)).run(&steps, |(steps, gone, early)| {
-        prop_assert_eq!(rt.block_on(run(steps, gone, early)), Ok(()));
-        Ok(())
+    ran.unwrap();
+}
+
+fn soak_trips(seed: u64) {
+    let trips = prop::collection::vec(trip(), 1..30);
+    let stories = (trips, any::<bool>(), any::<bool>());
+    soak(seed, stories, async |(trips, gone, early)| {
+        travel(trips, gone, early).await
     });
-    println!("trips: {a:?}\nsteps: {b:?}");
-    a.unwrap();
-    b.unwrap();
+}
+
+fn soak_steps(seed: u64) {
+    let steps = prop::collection::vec(step(), 1..25);
+    let stories = (steps, any::<bool>(), any::<bool>());
+    soak(seed, stories, async |(steps, gone, early)| {
+        run(steps, gone, early).await
+    });
+}
+
+#[test]
+#[ignore = "nightly"]
+fn soak_trips_a() {
+    soak_trips(4242);
+}
+
+#[test]
+#[ignore = "nightly"]
+fn soak_trips_b() {
+    soak_trips(4243);
+}
+
+#[test]
+#[ignore = "nightly"]
+fn soak_steps_a() {
+    soak_steps(777);
+}
+
+#[test]
+#[ignore = "nightly"]
+fn soak_steps_b() {
+    soak_steps(778);
 }
 
 /// The turn ended, and the model takes longer than two seconds before the
@@ -696,10 +715,9 @@ async fn a_steered_message_whose_turn_begins_slowly_counts_as_busy() {
     let work = s.id(2);
     let got = s.use_account(&work, vec!["claude".into()], false).await;
     let answered = s.spoken().await.contains(&"re[two]".to_owned());
-    let lacks = s.state().await.earlier.first().map(|e| e.lacks.clone());
     assert!(
-        got.is_err() || answered,
-        "it moved, nobody answers \"two\", and Main lacks {lacks:?}: {got:?}"
+        got.as_ref().is_ok_and(|r| r.pending) || answered,
+        "it moved, nobody answers \"two\", and it was sent: {got:?}"
     );
 }
 
@@ -713,8 +731,15 @@ async fn an_imported_thread_that_moves_at_once_is_not_sent_again() {
         known += &format!("{text} {answer} ");
         let said = t::UserMessageEvent { text, images: 0 };
         s.log("thread.user_message", said.encode_to_vec()).await;
-        s.log("thread.text", t::TextEvent { text: answer }.encode_to_vec())
-            .await;
+        s.log(
+            "thread.text",
+            t::TextEvent {
+                text: answer,
+                ..Default::default()
+            }
+            .encode_to_vec(),
+        )
+        .await;
     }
     let started = t::SessionStartedEvent {
         session_id: "claude-99".into(),
@@ -845,29 +870,9 @@ async fn a_steered_message_lost_with_the_server_is_lacking() {
     tokio::time::sleep(Duration::from_millis(2_300)).await;
     let work = s.id(2);
     s.go(&work).await;
-    let lacks = s.state().await.earlier[0].lacks.clone();
-    assert!(
-        !lacks.is_empty(),
-        "nobody answered \"two\", and nothing says so"
-    );
-}
-
-/// Two messages answered in one turn: the chat has both, and a fork of it
-/// lacks nothing.
-#[tokio::test]
-async fn a_fork_after_a_message_the_turn_took_along_lacks_nothing() {
-    let mut s = with_accounts().await;
-    s.say("hang:one").await;
-    s.steer("two").await;
-    let live = s.chats.lock().unwrap().live.clone().unwrap();
-    // The program took both into one turn, as Claude Code can.
-    live.queue.lock().unwrap().clear();
-    let first = live.hanging.lock().unwrap().take().unwrap();
-    live.end(first, TurnStatus::Completed).await;
-    s.settle().await;
-    tokio::time::sleep(Duration::from_millis(5_300)).await;
-    s.at = s.fork().await.unwrap();
-    let (_, created) = s.entries().await.remove(0);
-    let created = t::CreatedEvent::decode(created.as_slice()).unwrap();
-    assert_eq!(created.fork_behind, None);
+    // Back there, it goes along again.
+    s.go("claude").await;
+    s.say("three").await;
+    let id = s.state().await.session_id().unwrap().to_owned();
+    s.knows_all_but(&s.excused(&id)).await.unwrap();
 }

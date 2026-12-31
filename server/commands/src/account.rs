@@ -739,6 +739,12 @@ impl<C: Caller + ?Sized> Run<'_, C> {
             let limit = self.limit(book, login).await;
             return Ok(book.question(meant, &done.needs_ok, limit));
         }
+        if done.pending {
+            return Ok(format!(
+                "This thread moves to {} when its turn ends.",
+                book.shown(login)
+            ));
+        }
         Ok(match (done.moved, agreed) {
             // The thread says it.
             (true, _) => String::new(),

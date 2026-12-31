@@ -138,13 +138,17 @@ impl CodexDriver {
         {
             overrides.insert("model".into(), json!(model));
         }
+        let mut parser = CodexParser::new(None, start.context_tokens);
+        if let Some(seed) = &manifest.seed {
+            parser.set_windows(seed.windows.clone());
+        }
         Ok(CodexDriver {
             start: start.clone(),
             program,
             hint: (manifest.install.as_ref())
                 .map(|i| i.hint.clone())
                 .filter(|h| !h.is_empty()),
-            lines: Lines::new(CodexParser::new(None, start.context_tokens)),
+            lines: Lines::new(parser),
             phase: Phase::Starting,
             mode,
             thread_id: None,
@@ -213,19 +217,14 @@ impl CodexDriver {
         Reaction::events(events)
     }
 
-    /// Whether Codex says that it does not have the chat to go on with.
-    /// These are its app-server's words; any other failure (a login, a
-    /// folder, an archived chat) keeps the chat.
-    fn lacks_chat(&self, message: &str) -> bool {
-        let Some(id) = &self.start.resume else {
-            return false;
-        };
-        ["no rollout found for thread id", "thread not found:"]
-            .iter()
-            .any(|words| message.trim() == format!("{words} {id}"))
-    }
-
-    fn thread_ready(&mut self, result: &Value, rpc: &mut RpcOutbox) -> Reaction {
+    /// `resumed`: whether this thread holds the chat the start asked for
+    /// (unset when it asked for none).
+    fn thread_ready(
+        &mut self,
+        result: &Value,
+        resumed: Option<bool>,
+        rpc: &mut RpcOutbox,
+    ) -> Reaction {
         let (approval, _, expected) =
             policy(&self.mode).unwrap_or(("on-request", "read-only", "readOnly"));
         for (field, want) in [
@@ -260,6 +259,7 @@ impl CodexDriver {
             tools: Vec::new(),
             mcp_servers: Vec::new(),
             slash_commands: Vec::new(),
+            resumed,
         };
         let mut lines = vec![
             rpc.request_tagged("account/rateLimits/read", Value::Null, "limits")
@@ -378,19 +378,33 @@ impl CliDriver for CodexDriver {
                 Reaction::lines(vec![initialized, thread])
             }
             ("initialize", Err(e)) => self.refuse(format!("codex did not start: {}", e.message)),
-            ("start" | "resume" | "fork", Ok(result)) => self.thread_ready(&result, rpc),
-            // Never a new, empty chat in its place: it would answer as if
-            // nothing had been said.
-            (tag @ ("fork" | "resume"), Err(e)) => {
-                let code = match self.lacks_chat(&e.message) {
-                    true => codes::SESSION_NOT_FOUND,
-                    false => codes::BACKEND_ERROR,
-                };
-                self.refuse_as(
-                    code,
-                    format!("codex could not {tag} the chat: {}", e.message),
-                )
+            // A fork holds the chat it came from, as a resume does.
+            ("resume" | "fork", Ok(result)) => self.thread_ready(&result, Some(true), rpc),
+            // A new thread, also after a resume or fork that failed.
+            ("start", Ok(result)) => {
+                let resumed = self.start.resume.as_ref().map(|_| false);
+                self.thread_ready(&result, resumed, rpc)
             }
+            ("fork", Err(e)) => Reaction {
+                events: vec![BackendEvent::main(EventBody::warn(
+                    codes::UNSUPPORTED,
+                    format!(
+                        "codex cannot fork this chat ({}): this is a new one.",
+                        e.message
+                    ),
+                ))],
+                lines: vec![self.new_thread(rpc)],
+            },
+            ("resume", Err(e)) => Reaction {
+                events: vec![BackendEvent::main(EventBody::warn(
+                    codes::BACKEND_ERROR,
+                    format!(
+                        "codex could not resume the chat ({}): this is a new one.",
+                        e.message
+                    ),
+                ))],
+                lines: vec![self.new_thread(rpc)],
+            },
             ("start", Err(e)) => {
                 self.refuse(format!("codex could not start a thread: {}", e.message))
             }

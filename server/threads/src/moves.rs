@@ -1,83 +1,26 @@
-//! Moving a thread to another backend or account, by its user's call only:
-//! `thread.swap_backend` (`settings.rs`), `thread.use_account`
-//! (`account.rs`) and a new chat in the same place (`ThreadMsg::Fresh`).
-//! The old process gets its grace to finish writing its session, then
-//! `thread.backend_swapped` names the new place; a refusal leaves the
-//! thread where it was. How the conversation follows is in `handoff.rs`.
+//! What a move between logins needs beside the route change itself
+//! (`route.rs`): the old process is known to be gone and its conversation
+//! saved, a new session in the same place (`ThreadMsg::Fresh`), and what
+//! the user is told. Only the user's call moves a thread (`account.rs`).
 
 use std::time::Duration;
 
-use h7_accounts::is_main;
 use h7_kernel::{ActorFault, Ctx};
+use h7_services_api::pb::thread as t;
 use h7_services_api::{pb, rt};
 use h7_store::catchup::CatchUp;
 use prost::Message;
 
 use crate::ThreadError;
+use crate::account::Refused;
 use crate::actor::ThreadActor;
-use crate::codes;
 use crate::handoff;
 use crate::kinds::thread as tk;
-use crate::msg::{ThreadKind, Tier};
-use crate::session::BackendState;
-use crate::settings::CARRIED_MODES;
-use crate::state::{ChildInfo, EarlierChat, Known, ThreadState, UNSAVED};
+use crate::msg::Tier;
+use crate::route::{PERSON, Route};
+use crate::settings::bad;
+use crate::state::{ChildInfo, UNSAVED};
 use crate::stops::LeftOpen;
-
-/// The mode that asks before each action.
-const ASKS: &str = "default";
-
-/// Where a thread goes on.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Move {
-    pub(crate) backend: String,
-    pub(crate) model: Option<String>,
-    /// In a new session, also on the backend the thread is on: one it had
-    /// there before is given up, and the next message brings everything.
-    pub(crate) fresh: bool,
-    /// What the user said yes to, as `use_account` asked it.
-    pub(crate) accepted: Vec<String>,
-}
-
-pub(crate) enum Moved {
-    Yes,
-    /// It is there already.
-    Stays,
-}
-
-/// Why a thread does not move. It is where it was.
-pub(crate) enum Refused {
-    /// Something runs, or waits for its answer.
-    Busy(String),
-    /// What the last stop of its process left open.
-    Left(LeftOpen),
-    /// It never can, from here to there.
-    Cannot(String),
-    /// The backend is off or missing.
-    Backend(rt::ServiceError),
-    /// The user must say yes to these first.
-    Ask(Vec<String>),
-    Error(ThreadError),
-}
-
-impl From<ThreadError> for Refused {
-    fn from(e: ThreadError) -> Refused {
-        Refused::Error(e)
-    }
-}
-
-impl Move {
-    /// A new session on the backend the thread is on, with the model that
-    /// was chosen for it. Not the one it reported, which can be a fallback.
-    pub(crate) fn fresh(state: &ThreadState) -> Move {
-        Move {
-            backend: state.backend().to_owned(),
-            model: state.asked_model.clone(),
-            fresh: true,
-            accepted: Vec::new(),
-        }
-    }
-}
 
 impl ThreadActor {
     pub(crate) fn not_ended(&self) -> LeftOpen {
@@ -131,8 +74,9 @@ impl ThreadActor {
 
     /// Stops the process for a move. An error is the refusal: then the
     /// thread is where it was, and what is open is kept in `stops`.
-    async fn stop_to_move(&mut self, ctx: &Ctx) -> Result<(), LeftOpen> {
-        if let Err(fault) = self.cool(ctx, "swapped").await {
+    pub(crate) async fn stop_to_move(&mut self, ctx: &Ctx) -> Result<(), LeftOpen> {
+        self.settle_stop(ctx).await?;
+        if let Err(fault) = self.cool(ctx, "route").await {
             self.cooling = false;
             self.stop_hot().await;
             let why = crate::actor::causes(&fault);
@@ -149,7 +93,7 @@ impl ThreadActor {
 
     /// What keeps the thread from moving now. `agents`: also an agent that
     /// H7 runs for it, which then stays on the account it leaves.
-    fn move_blocked(&self, agents: bool) -> Option<String> {
+    pub(crate) fn move_blocked(&self, agents: bool) -> Option<String> {
         // A turn or a subagent the log leaves open ended with its process.
         let runs = self.hot.is_some();
         let works = |c: &&ChildInfo| c.done.is_none() && if c.mirrored { runs } else { agents };
@@ -169,206 +113,137 @@ impl ThreadActor {
         Some(why.to_owned())
     }
 
-    /// Why nothing can start on `backend`, or on an account of it.
-    fn backend_missing(&self, backend: &str) -> Option<rt::ServiceError> {
-        let id = crate::account::provider(backend);
-        let code = codes::THREAD_SESSION_FAILED;
-        match self.deps.host.backend_state(id) {
-            BackendState::On => None,
-            BackendState::Off(why) => Some(rt::ServiceError::new(
-                code,
-                format!("{id} is off: {why}"),
-                why,
-            )),
-            BackendState::Missing => Some(rt::ServiceError::new(
-                code,
-                format!("no backend named {id} is installed on this server"),
-                codes::next_step(code),
-            )),
+    /// Whether a move from `from` to `to` waits: the thread is busy, or an
+    /// agent H7 runs for it still works and the logins differ.
+    pub(crate) fn move_waits(&self, from: &Route, to: &Route) -> bool {
+        let accounts = from.account.is_some() || to.account.is_some();
+        self.busy() || !from.same_session(to) && self.move_blocked(accounts).is_some()
+    }
+
+    /// `left` as the answer to a call that would move the thread.
+    pub(crate) fn left_open(&self, left: LeftOpen) -> rt::ServiceError {
+        match left {
+            LeftOpen::Unsaved { why } => bad(
+                format!("the end of this conversation could not be saved: {why}"),
+                "try again to move the thread without it",
+            ),
+            left => crate::calls::coded(&ThreadError::NotStopped {
+                addr: self.me.clone(),
+                why: left,
+            }),
         }
     }
 
-    /// Whether text of the conversation goes to `to` with the next message.
-    pub(crate) async fn hands_over(&self, to: &Move) -> Result<bool, ActorFault> {
-        if to.backend == self.state.backend() && !to.fresh {
-            return self.hands_on().await;
+    /// Whether text of the conversation goes with the next message to
+    /// `login`. A conversation that cannot be read counts as one.
+    pub(crate) async fn hands_over(&self, login: &str) -> Result<bool, ActorFault> {
+        let now = self.deps.host.person(login);
+        // Somebody else's chat is not opened, also not where the thread is.
+        let same = now.is_none_or(|p| p == self.state.person);
+        let on = login == self.state.login() && same;
+        if on && !self.state.handoff() {
+            return Ok(false);
         }
-        let earlier = self.state.earlier.iter().find(|c| c.backend == to.backend);
-        self.hands(earlier.filter(|_| !to.fresh).map(EarlierChat::known))
+        let since = match on {
+            true => self.state.handoff_since(),
+            false => {
+                let key = Route::on_login(login, None).key();
+                let native = self.state.native.get(&key);
+                native
+                    .filter(|n| now.is_none_or(|p| p == n.person))
+                    .map(|n| n.synced_to)
+            }
+        };
+        Ok(self.handoff_text(since).await?.is_none_or(|h| h.is_some()))
+    }
+
+    /// Logs a new session on the route the thread is on: the one it had
+    /// there is given up, and the next message brings the conversation.
+    pub(crate) async fn start_over(&mut self, ctx: &Ctx, by: &str) -> Result<(), ActorFault> {
+        let Some(on) = self.state.route().map(Route::to_pb) else {
+            return Ok(());
+        };
+        let created = self.state.created.as_ref();
+        let ev = t::RouteChangedEvent {
+            route: Some(on.clone()),
+            from: Some(on),
+            kind: t::RouteChange::Session as i32,
+            by: by.to_owned(),
+            mode: (self.state.mode.clone()).or_else(|| created.and_then(|c| c.mode.clone())),
+            effort: self.state.effort.clone(),
+            fresh: Some(true),
+        };
+        self.warm = None;
+        self.relaunch = false;
+        self.returning = false;
+        self.login_refused = false;
+        self.append(ctx, tk::ROUTE_CHANGED, ev.encode_to_vec())
             .await
     }
 
-    /// [`Self::hands_over`] for the login the thread is on. Both a message
-    /// and a move that stays ask by this, or a message could be refused for
-    /// want of a yes that `/account` does not ask for.
-    pub(crate) async fn hands_on(&self) -> Result<bool, ActorFault> {
-        match self.state.handoff {
-            true => self.hands(self.state.handoff_known()).await,
-            false => Ok(false),
-        }
-    }
-
-    async fn hands(&self, known: Option<Known<'_>>) -> Result<bool, ActorFault> {
-        // A conversation that cannot be read counts as one.
-        let handing = self.handoff_text(known).await?;
-        Ok(handing.is_none_or(|h| h.handoff.is_some()))
-    }
-
-    /// Moves the thread as `to` says. The new process starts with the next
-    /// message. On a refusal the thread is where it was.
-    pub(crate) async fn move_to(
+    /// The user goes on in a new session in the same place. `accepted` is
+    /// what they said yes to.
+    pub(crate) async fn go_fresh(
         &mut self,
         ctx: &Ctx,
-        to: Move,
-    ) -> Result<Result<Moved, Refused>, ActorFault> {
-        let from = self.state.backend().to_owned();
-        let stays = from == to.backend;
-        let created = self.state.created.as_ref();
-        let top = created
-            .is_some_and(|c| c.kind == ThreadKind::Thread && c.chain.len() == 1 && !c.mirrored);
-        if stays && !to.fresh {
-            // What the session said since the last drain counts.
-            self.drain(ctx).await?;
-            self.sync_state().await?;
-            // A child can lack the user's word too, and cannot move.
-            match self.check_login(ctx).await? {
-                // A turn may end on the login it began on. What comes after
-                // it is asked about then.
-                Ok(()) | Err(ThreadError::NotStopped { .. }) => {}
-                Err(e) => return Ok(Err(e.into())),
-            }
-            // Text it does not have yet may go to somebody else now.
-            self.leave_old_login(ctx).await?;
-            let hands = self.hands_over(&to).await?;
-            return Ok(self.ask_or_accept(&to, hands).await.map(|()| Moved::Stays));
-        }
-        if !top {
-            let why = "only a top-level thread can move. Start this agent again from its \
-                       parent thread";
-            return Ok(Err(Refused::Cannot(why.to_owned())));
-        }
-        if let Some(e) = self.backend_missing(&to.backend) {
-            return Ok(Err(Refused::Backend(e)));
-        }
+        accepted: Vec<String>,
+    ) -> Result<Result<(), Refused>, ActorFault> {
         self.drain(ctx).await?;
         self.sync_state().await?;
+        if let Some(why) = self.move_blocked(false) {
+            return Ok(Err(Refused::Cannot(why)));
+        }
         if let Err(left) = self.settle_stop(ctx).await {
-            return Ok(Err(Refused::Left(left)));
+            return Ok(Err(Refused::Cannot(left.to_string())));
         }
-        let accounts = !is_main(&from) || !is_main(&to.backend);
-        if let Some(why) = self.move_blocked(accounts) {
-            return Ok(Err(Refused::Busy(why)));
-        }
-        // Read before the change: a conversation that cannot be read cannot
-        // be handed over.
-        if self.handoff_text(None).await?.is_none() {
-            let why = "the thread this one was forked from cannot be read, so its \
-                       conversation cannot move";
-            return Ok(Err(Refused::Cannot(why.to_owned())));
-        }
-        let signed_out = match self.check_target(&to.backend).await {
-            Ok(signed_out) => signed_out,
-            Err(e) => return Ok(Err(e.into())),
-        };
-        // An earlier chat of another person, or in another folder, is not
-        // opened.
-        let mut to = to;
-        let now = self.deps.host.person(&to.backend);
-        let mut earlier = self.state.earlier.iter();
-        let earlier = earlier.find(|c| c.backend == to.backend);
-        to.fresh |= earlier.is_some_and(|c| now.is_some_and(|n| n != c.person));
-        let hands = self.hands_over(&to).await?;
-        if let Err(why) = self.ask_or_accept(&to, hands).await {
-            return Ok(Err(why));
-        }
-        let turn = self.state.turn_seq;
-        if let Err(left) = self.stop_to_move(ctx).await {
-            return Ok(Err(Refused::Left(left)));
-        }
-        self.sync_state().await?;
-        // A turn can have begun by itself while the process stopped, and an
-        // approval can have come.
-        let began = (self.state.turn_seq != turn).then(|| "a turn began; try again".to_owned());
-        if let Some(why) = began.or_else(|| self.move_blocked(accounts)) {
-            return Ok(Err(Refused::Busy(why)));
-        }
-        // The folder can have gone meanwhile.
-        if let Err(e) = self.deps.host.login(&self.me, &to.backend).await {
+        let login = self.state.login();
+        if let Err(e) = self.check_target(&login).await {
             return Ok(Err(e.into()));
         }
-        let created = self.state.created.as_ref();
-        let had = self.state.mode.clone();
-        let had = had.or_else(|| created.and_then(|c| c.mode.clone()));
-        let target = self.deps.host.manifest(&to.backend);
-        let lists = |m: &str| {
-            target
-                .as_ref()
-                .is_some_and(|t| t.modes.iter().any(|s| s.id == m))
-        };
-        let open = target.as_ref().is_none_or(|t| t.modes.is_empty());
-        let carried = had
-            .clone()
-            .filter(|m| stays || CARRIED_MODES.contains(&m.as_str()) && (open || lists(m)));
-        // An account's own settings must not choose a mode that asks less.
-        let asks = || (accounts && lists(ASKS)).then(|| ASKS.to_owned());
-        let mode = carried.or_else(asks);
+        // Everything goes there again.
+        let hands = self.handoff_text(None).await?.is_none_or(|h| h.is_some());
+        if let Err(why) = self.ask_or_accept(&login, hands, &accepted).await {
+            return Ok(Err(why));
+        }
+        if let Err(left) = self.stop_to_move(ctx).await {
+            return Ok(Err(Refused::Cannot(left.to_string())));
+        }
+        self.start_over(ctx, PERSON).await?;
+        let handed = self.handoff_text(None).await?.flatten().map(|h| h.left_out);
+        let text = handoff::fresh_notice(&self.backend_name(), handed);
+        self.tell(ctx, text).await?;
+        self.snapshot(true).await;
+        Ok(Ok(()))
+    }
+
+    /// What a move that leaves or reaches an added account also tells.
+    pub(crate) async fn moved_accounts(
+        &self,
+        from: &Route,
+        to: &Route,
+        mode: Option<&str>,
+    ) -> Vec<String> {
         let mut also = Vec::new();
-        if accounts && !stays && !self.state.session_rules.is_empty() {
+        if from.account.is_none() && to.account.is_none() {
+            return also;
+        }
+        if !self.state.session_rules.is_empty() {
             also.push(
                 "Approvals given only for this thread were cleared. Your folder and global \
                  rules still apply."
                     .to_owned(),
             );
         }
-        if accounts && mode.as_deref() == Some(ASKS) && had.is_some_and(|m| m != ASKS) {
+        let had = self.state.mode.as_deref();
+        if mode == Some("default") && had.is_some_and(|m| m != "default") {
             also.push("It asks before each action again.".to_owned());
         }
-        if accounts && !stays {
-            also.extend(self.left_behind(&from, &to.backend).await);
-        }
-        if signed_out {
+        also.extend(self.left_behind(&from.login(), &to.login()).await);
+        // A main login can be paid in ways H7 does not see.
+        if to.account.is_none() && matches!(self.check_target(&to.login()).await, Ok(true)) {
             also.push("Its program says that nobody is signed in there.".to_owned());
         }
-        self.warm = None;
-        self.relaunch = false;
-        self.returning = false;
-        self.not_found = false;
-        self.login_refused = false;
-        let ev = pb::thread::BackendSwappedEvent {
-            backend: to.backend,
-            from,
-            model: to.model.filter(|m| !m.is_empty()),
-            mode,
-            fresh: to.fresh.then_some(true),
-        };
-        self.append(ctx, tk::BACKEND_SWAPPED, ev.encode_to_vec())
-            .await?;
-        // 0.5's notice: where the thread goes on, and that the next message
-        // sends the conversation (or what was missed) there.
-        let known = self.state.handoff_known();
-        let returning = known.is_some();
-        let handing = self.handoff_text(known).await?.unwrap_or_default();
-        let missed = handing.missed || !returning;
-        let handed = handing.handoff.map(|h| h.left_out);
-        let name = self.backend_name();
-        let mut text = if to.fresh {
-            handoff::fresh_notice(&name, handed)
-        } else {
-            let receiver = match accounts {
-                true => "that account".to_owned(),
-                false => format!("{name}'s provider"),
-            };
-            handoff::notice(&name, &receiver, returning, handed.filter(|_| missed))
-        };
-        if handing.lacked > 0 {
-            also.insert(0, handoff::again(handing.lacked));
-        }
-        for line in also {
-            text = format!("{text} {line}");
-        }
-        self.tell(ctx, text).await?;
-        self.snapshot(true).await;
-        Ok(Ok(Moved::Yes))
+        also
     }
 
     /// How many agents of this thread are on `from`, the login it leaves for

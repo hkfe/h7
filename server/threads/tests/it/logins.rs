@@ -103,6 +103,7 @@ impl Engine for Running {
                     self.seen.lock().unwrap().got.push(got);
                     let mut bodies = vec![
                         EventBody::Started {
+                            resumed: None,
                             session_id: self.id.clone(),
                             model: String::new(),
                             cwd: String::new(),
@@ -1065,8 +1066,22 @@ impl Shop {
         state
     }
 
+    /// A move that waited was made.
+    async fn moved_to(&mut self, login: &str) {
+        let at = self.at.clone();
+        for _ in 0..500 {
+            // It looks again with each letter.
+            self.rig.call(&at, ThreadMsg::Status).await;
+            if self.on().await == login {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("still on {}", self.on().await);
+    }
+
     async fn on(&self) -> String {
-        self.state(&self.at).await.backend().to_owned()
+        self.state(&self.at).await.login().to_owned()
     }
 
     async fn fork(&mut self) -> Answer<Address> {
@@ -1422,7 +1437,7 @@ async fn a_child_is_on_its_parents_account_or_where_the_text_may_go() {
         s.rig.call(at, ThreadMsg::Status).await;
     }
     let (same, other) = (s.state(&child).await, s.state(&other).await);
-    assert_eq!((same.backend(), other.backend()), (work, club));
+    assert_eq!((&*same.login(), &*other.login()), (work, club));
     // A child of the child would send this thread's text on.
     assert!(other.seen.contains(work));
 }
@@ -1435,8 +1450,9 @@ async fn a_move_says_what_it_reset_and_who_stays() {
     let ThreadReply::Spawned { child, .. } = s.spawn("x", "agent").await else {
         panic!("a child")
     };
-    let e = s.use_account(work.id.as_str(), &[]).await.unwrap_err();
-    assert_eq!(e.message, "The subagent \"tests\" is still working.");
+    // It waits for the agent, which would stay on the account it leaves.
+    let got = s.use_account(work.id.as_str(), &[]).await.unwrap();
+    assert_eq!((got, s.on().await), (yes(false), "agent".to_owned()));
     let say = ThreadMsg::Say(h7_threads::msg::Say {
         text: "hi".into(),
         images: vec![],
@@ -1449,10 +1465,7 @@ async fn a_move_says_what_it_reset_and_who_stays() {
         // The child reads the end of its turn when it is asked something.
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert_eq!(
-        s.use_account(work.id.as_str(), &[]).await.unwrap(),
-        yes(true)
-    );
+    s.moved_to(work.id.as_str()).await;
     assert_eq!(
         s.notices().await,
         [
@@ -1508,12 +1521,12 @@ async fn a_fork_whose_parent_is_gone_cannot_move() {
         .use_account(work.id.as_str(), &["agent"])
         .await
         .unwrap_err();
-    assert_eq!(e.code, "h7/thread_cannot_swap");
+    assert_eq!(e.code, "h7/bad_argument");
     assert_eq!(
         e.message,
-        "The thread this one was forked from cannot be read, so its conversation cannot move."
+        "the thread this one was forked from cannot be read, so its conversation cannot move"
     );
-    assert_eq!(e.next, "nothing was changed");
+    assert_eq!(e.next, "start a new thread on that backend");
     assert_eq!(s.on().await, "agent");
 }
 
@@ -1669,7 +1682,7 @@ async fn a_settings_file_is_found_where_the_program_reads_it() {
 }
 
 #[tokio::test]
-async fn a_busy_thread_says_so_in_words_for_people() {
+async fn a_busy_thread_moves_when_its_turn_ends() {
     let home = home();
     let work = home.add("agent", "Work");
     let mut s = shop(&home, "agent").await;
@@ -1680,10 +1693,14 @@ async fn a_busy_thread_says_so_in_words_for_people() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let e = s.use_account(work.id.as_str(), &[]).await.unwrap_err();
-    assert_eq!(e.code, "h7/thread_cannot_swap");
-    assert_eq!(e.message, "A turn is running; wait for it, or stop it.");
+    let work = work.id.as_str();
+    let asked = s.use_account(work, &[]).await.unwrap();
+    assert_eq!(asked, (false, vec!["agent".to_owned()]));
+    assert_eq!(s.use_account(work, &["agent"]).await.unwrap(), yes(false));
     assert_eq!(s.on().await, "agent");
+    let at = s.at.clone();
+    s.rig.call(&at, ThreadMsg::Interrupt).await;
+    s.moved_to(work).await;
 }
 
 #[derive(Clone, Debug)]
@@ -2351,7 +2368,7 @@ async fn a_fork_from_before_the_accounts_asks_before_its_text_goes_elsewhere() {
             let of = ForkOf {
                 thread: parent.clone(),
                 seq: s.kinds().await.len() as u64,
-                session: state.session_id.unwrap(),
+                session: state.session_id().unwrap().to_owned(),
                 behind: false,
                 person: 0,
             };
@@ -2398,7 +2415,7 @@ async fn an_older_fork_names_every_provider_its_text_came_from() {
     let of = ForkOf {
         thread: parent.clone(),
         seq: s.kinds().await.len() as u64,
-        session: state.session_id.unwrap(),
+        session: state.session_id().unwrap().to_owned(),
         behind: false,
         person: 0,
     };
@@ -2413,49 +2430,6 @@ async fn an_older_fork_names_every_provider_its_text_came_from() {
     let (moved, mut asks) = s.use_account(work.id.as_str(), &[]).await.unwrap();
     asks.sort();
     assert_eq!((moved, asks), (false, vec!["agent".into(), "other".into()]));
-}
-
-#[tokio::test]
-async fn a_move_counts_the_images_it_leaves_out() {
-    let home = home();
-    let work = home.add("agent", "Work");
-    let mut s = shop(&home, "agent").await;
-    let say = ThreadMsg::Say(h7_threads::msg::Say {
-        text: "look".into(),
-        images: vec![h7_backend_contract::Image {
-            media_type: "image/png".into(),
-            data: "aGk=".into(),
-        }],
-    });
-    let at = s.at.clone();
-    s.rig.call(&at, say).await;
-    s.turn_ends().await;
-    assert!(s.kinds().await.iter().any(|k| k == "thread.images"));
-    let moved = s.use_account(work.id.as_str(), &["agent"]).await.unwrap();
-    assert_eq!(moved, yes(true));
-    let notices = s.notices().await;
-    assert!(notices.concat().contains("1 image"), "{notices:?}");
-}
-
-#[tokio::test]
-async fn the_conversation_marks_where_an_image_was() {
-    let home = home();
-    let work = home.add("agent", "Work");
-    let mut s = shop(&home, "agent").await;
-    let say = ThreadMsg::Say(h7_threads::msg::Say {
-        text: "look".into(),
-        images: vec![h7_backend_contract::Image {
-            media_type: "image/png".into(),
-            data: "aGk=".into(),
-        }],
-    });
-    let at = s.at.clone();
-    s.rig.call(&at, say).await;
-    s.turn_ends().await;
-    s.use_account(work.id.as_str(), &["agent"]).await.unwrap();
-    s.say("and now").await.unwrap();
-    let got = home.seen.lock().unwrap().got.last().unwrap().1.clone();
-    assert!(got.contains("look") && got.contains("image"), "{got}");
 }
 
 /// The logs as a killed server leaves them: the child began a turn, and
@@ -2722,9 +2696,9 @@ async fn a_waiting_child_starts_on_the_login_it_was_asked_for_on() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert_eq!(s.state(&first).await.backend(), "agent");
+    assert_eq!(s.state(&first).await.login(), "agent");
     assert_eq!(
-        s.state(&last).await.backend(),
+        s.state(&last).await.login(),
         "agent",
         "asked for while the thread was on Main"
     );

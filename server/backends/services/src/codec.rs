@@ -9,6 +9,7 @@ use h7_backend_contract::{
 };
 use h7_backend_runtime::codec::{CodecError, EntryCodec};
 use h7_backend_runtime::mirror::{RecordBody, kinds};
+use h7_backend_runtime::session::SessionRoute;
 use h7_services_api::pb::thread as t;
 use prost::Message;
 
@@ -184,7 +185,23 @@ fn usage(u: &Usage) -> t::Usage {
     }
 }
 
-fn event(body: &EventBody, cwd: &Path) -> Result<Vec<u8>, CodecError> {
+/// The schema's `Route` for a session's route.
+fn route_of(r: &SessionRoute) -> t::Route {
+    t::Route {
+        backend: r.backend.clone(),
+        model: r.model.clone(),
+        account: r.account.clone(),
+    }
+}
+
+/// `route` is the session's route, when known: agent entries carry it as
+/// their origin, a turn start as its route.
+fn event(
+    body: &EventBody,
+    cwd: &Path,
+    route: Option<&SessionRoute>,
+) -> Result<Vec<u8>, CodecError> {
+    let origin = route.map(route_of);
     Ok(match body {
         EventBody::Started {
             session_id,
@@ -194,6 +211,7 @@ fn event(body: &EventBody, cwd: &Path) -> Result<Vec<u8>, CodecError> {
             tools,
             mcp_servers,
             slash_commands,
+            resumed,
         } => t::SessionStartedEvent {
             session_id: session_id.clone(),
             model: model.clone(),
@@ -202,9 +220,16 @@ fn event(body: &EventBody, cwd: &Path) -> Result<Vec<u8>, CodecError> {
             tools: tools.clone(),
             mcp_servers: mcp_servers.clone(),
             slash_commands: slash_commands.clone(),
+            backend: route.map(|r| r.backend.clone()),
+            account: route.and_then(|r| r.account.clone()),
+            resumed: *resumed,
         }
         .encode_to_vec(),
-        EventBody::TurnStarted => t::TurnStartedEvent {}.encode_to_vec(),
+        EventBody::TurnStarted => t::TurnStartedEvent {
+            route: origin,
+            purpose: None,
+        }
+        .encode_to_vec(),
         EventBody::TurnEnded {
             status: s,
             usage: u,
@@ -221,13 +246,22 @@ fn event(body: &EventBody, cwd: &Path) -> Result<Vec<u8>, CodecError> {
             duration_ms: *duration_ms,
         }
         .encode_to_vec(),
-        EventBody::Text { text } => t::TextEvent { text: text.clone() }.encode_to_vec(),
-        EventBody::Thinking { text } => t::ThinkingEvent { text: text.clone() }.encode_to_vec(),
+        EventBody::Text { text } => t::TextEvent {
+            text: text.clone(),
+            origin,
+        }
+        .encode_to_vec(),
+        EventBody::Thinking { text } => t::ThinkingEvent {
+            text: text.clone(),
+            origin,
+        }
+        .encode_to_vec(),
         EventBody::ToolCall { id, name, input } => t::ToolCallEvent {
             id: id.clone(),
             name: name.clone(),
             input_json: json(input),
             view: Some(tool_view(name, input, cwd)),
+            origin,
         }
         .encode_to_vec(),
         EventBody::ToolResult {
@@ -238,6 +272,7 @@ fn event(body: &EventBody, cwd: &Path) -> Result<Vec<u8>, CodecError> {
             id: id.clone(),
             output: output.clone(),
             is_error: *is_error,
+            origin,
         }
         .encode_to_vec(),
         EventBody::ApprovalNeeded {
@@ -438,10 +473,14 @@ fn folded(body: &EventBody) -> Option<t::AgentProgressEvent> {
 }
 
 impl SchemaCodec {
-    /// `encode` for a session in folder `cwd`.
-    fn encode_at(body: &RecordBody, cwd: &Path) -> Result<Bytes, CodecError> {
+    /// `encode` for a session in folder `cwd` on `route`.
+    fn encode_at(
+        body: &RecordBody,
+        cwd: &Path,
+        route: Option<&SessionRoute>,
+    ) -> Result<Bytes, CodecError> {
         let bytes = match body {
-            RecordBody::Event(e) => event(e, cwd)?,
+            RecordBody::Event(e) => event(e, cwd, route)?,
             RecordBody::AgentStarted {
                 child,
                 parent,
@@ -509,11 +548,12 @@ impl SchemaCodec {
         Ok(Bytes::from(bytes))
     }
 
-    /// `encode_as` for a session in folder `cwd`.
+    /// `encode_as` for a session in folder `cwd` on `route`.
     fn encode_as_at(
         record_kind: &'static str,
         body: &RecordBody,
         cwd: &Path,
+        route: Option<&SessionRoute>,
     ) -> Result<Bytes, CodecError> {
         if record_kind == kinds::AGENT_PROGRESS
             && let RecordBody::Event(e) = body
@@ -523,8 +563,8 @@ impl SchemaCodec {
         }
         match natural_kind(body) {
             // Live-only bodies: `encode` returns the typed refusal.
-            None => SchemaCodec::encode_at(body, cwd),
-            Some(own) if own == record_kind => SchemaCodec::encode_at(body, cwd),
+            None => SchemaCodec::encode_at(body, cwd, route),
+            Some(own) if own == record_kind => SchemaCodec::encode_at(body, cwd, route),
             Some(own) => Err(CodecError::Encode(Box::new(KindMismatch {
                 asked: record_kind,
                 body: own,
@@ -536,7 +576,7 @@ impl SchemaCodec {
 impl EntryCodec for SchemaCodec {
     /// With no folder known, a tool call's paths are shown whole.
     fn encode(&self, body: &RecordBody) -> Result<Bytes, CodecError> {
-        SchemaCodec::encode_at(body, Path::new(""))
+        SchemaCodec::encode_at(body, Path::new(""), None)
     }
 
     fn kind(&self, record_kind: &'static str) -> String {
@@ -548,7 +588,7 @@ impl EntryCodec for SchemaCodec {
     /// subagent lifecycle events become `AgentProgressEvent`; any other body
     /// asked to be stored under a kind that is not its own is refused.
     fn encode_as(&self, record_kind: &'static str, body: &RecordBody) -> Result<Bytes, CodecError> {
-        SchemaCodec::encode_as_at(record_kind, body, Path::new(""))
+        SchemaCodec::encode_as_at(record_kind, body, Path::new(""), None)
     }
 
     /// `encode_as`, with a tool call's paths relative to `cwd` in its view.
@@ -558,6 +598,19 @@ impl EntryCodec for SchemaCodec {
         body: &RecordBody,
         cwd: &Path,
     ) -> Result<Bytes, CodecError> {
-        SchemaCodec::encode_as_at(record_kind, body, cwd)
+        SchemaCodec::encode_as_at(record_kind, body, cwd, None)
+    }
+
+    /// `encode_in`, stamped with the session's route: `origin` on agent
+    /// entries, `route` on a turn start, and `backend` and `account` on
+    /// the session's start.
+    fn encode_on(
+        &self,
+        record_kind: &'static str,
+        body: &RecordBody,
+        cwd: &Path,
+        route: &SessionRoute,
+    ) -> Result<Bytes, CodecError> {
+        SchemaCodec::encode_as_at(record_kind, body, cwd, Some(route))
     }
 }

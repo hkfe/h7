@@ -36,7 +36,6 @@ mod plugin_test;
 mod plugins;
 mod scrub;
 mod scrub_props;
-mod selections;
 mod selftest;
 mod serve;
 mod services;

@@ -31,6 +31,7 @@ fn events_of_each_shape_round_trip_through_json() {
             tools: vec!["Bash".into()],
             mcp_servers: vec![],
             slash_commands: vec!["review".into()],
+            resumed: None,
         }),
         BackendEvent::main(EventBody::TurnEnded {
             status: TurnStatus::Failed,

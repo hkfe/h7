@@ -120,6 +120,32 @@ async fn cooling_keeps_the_session_and_the_next_say_resumes_it() {
 }
 
 #[tokio::test]
+async fn a_reheat_on_the_default_model_keeps_the_model_unset() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/40");
+    // The backend ran its default and reported the name it resolved.
+    *r.host.seen.resolved.lock().unwrap() = Some("gpt-5.x".into());
+    r.call(&t, create("x")).await;
+    r.call(&t, say("one")).await;
+    r.until("turn one", || {
+        r.tiers
+            .has(|e| matches!(e, TierEvent::Busy { busy: false, .. }))
+    })
+    .await;
+    assert_eq!(
+        r.call(&t, ThreadMsg::Cool).await,
+        ThreadReply::Cooled { warm: true }
+    );
+    r.call(&t, say("two")).await;
+    let starts = r.host.seen.starts.lock().unwrap().clone();
+    assert_eq!(starts.len(), 2);
+    assert_eq!(starts[1].resume.as_deref(), Some("s-1"));
+    // The route the session stamps on its entries has no model either.
+    assert_eq!(starts[1].model, None);
+    assert_eq!(starts[1].route().model, None);
+}
+
+#[tokio::test]
 async fn a_parked_thread_wakes_from_its_log_and_snapshot() {
     let mut r = rig().await;
     let t = a("h7://you/laptop/thread/5");

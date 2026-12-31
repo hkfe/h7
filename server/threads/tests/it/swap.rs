@@ -3,40 +3,33 @@
 //! Changing a thread's backend in place (`thread.swap_backend`): two
 //! backends whose sessions remember exactly what they were sent. The rule
 //! under test: a backend that completes a turn knows the whole
-//! conversation, whatever went wrong before. The last test does the same
-//! with two providers and several accounts of each (`thread.use_account`).
+//! conversation, whatever went wrong before.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use h7_accounts::{AccountsFile, Around, NewAccount, is_main};
 use h7_backend_contract::codes::SESSION_NOT_FOUND;
 use h7_backend_contract::{BackendEvent, BackendManifest, EventBody, TurnStatus};
+use h7_backend_runtime::codec::{CodecError, EntryCodec};
 use h7_backend_runtime::handoff::{CLOSE, OPEN, without_frame};
-use h7_backend_runtime::mirror::MirrorState;
+use h7_backend_runtime::mirror::{MirrorState, RecordBody};
 use h7_backend_runtime::warm::WarmState;
 use h7_backend_runtime::{
-    BoxFuture, Engine, EngineError, Input, Life, NoTaint, RunEnd, SessionEvent, SessionStart,
-    TaintPolicy,
+    BoxFuture, Engine, EngineError, Input, NoTaint, RunEnd, SessionEvent, SessionStart, TaintPolicy,
 };
-use h7_identity::Tools;
 use h7_kernel::store::{ActorStore, NewEntry, Since, StoreFault};
-use h7_kernel::{Address, Body, ChainHead, Grant, MsgId};
+use h7_kernel::{Address, Body, ChainHead, MsgId};
 use h7_services_api::pb;
 use h7_services_api::pb::thread as t;
 use h7_store::catchup::CatchUp;
 use h7_threads::ThreadError;
 use h7_threads::facts::SchemaFacts;
-use h7_threads::grants::root_limits;
 use h7_threads::handoff::MAX_CHARS;
 use h7_threads::host::{BackendHost, EngineFactory};
-use h7_threads::logins::{Login, Logins};
-use h7_threads::msg::{CreateThread, ThreadMsg, ThreadReply};
-use h7_threads::payers::Payer;
+use h7_threads::msg::{CreateThread, ThreadMsg};
 use h7_threads::pool::Prestarted;
 use h7_threads::session::{BackendState, HeatRequest, HotSession, SessionHost};
 use h7_threads::state::ThreadState;
@@ -44,14 +37,12 @@ use proptest::prelude::*;
 use prost::Message as _;
 use tokio::sync::{mpsc, watch};
 
-use crate::support::{self, Rig, SwapCodec, a, create, iso, now_secs, rig_over, rig_with};
+use crate::support::{self, Rig, a, create, rig_over, rig_with};
 
 /// What the backends' own chat files hold, by session id.
 #[derive(Default)]
 struct Chats {
     texts: BTreeMap<String, String>,
-    /// Whose login made each session ([`h7_accounts::Accounts::person`]).
-    whose: BTreeMap<String, u32>,
     /// Sessions that no longer open.
     gone: BTreeSet<String>,
     /// How a gone session fails: the process ends (`true`, Claude), or the
@@ -66,18 +57,16 @@ struct Chats {
     sent: Vec<Sent>,
     /// The process that runs.
     live: Option<Arc<Process>>,
-    /// Processes outlive their stop while this is set.
+    /// Processes outlive their stop while this is set, and the stop waits.
     stuck: bool,
     /// Those that do, to end them.
     undead: Vec<watch::Sender<bool>>,
-    /// Every process so far, by its thread.
-    lives: Vec<(Address, Life)>,
+    /// Whether each process so far is over, by its thread.
+    lives: Vec<(Address, watch::Receiver<bool>)>,
     /// What `refuse:` did not take once; then it does.
     refused: BTreeSet<String>,
     /// Why the next stop cannot save the end of the conversation.
     unsaved: Option<String>,
-    /// What broke a rule of the accounts, if anything.
-    broke: Vec<String>,
 }
 
 /// The store of the thread actors, which can refuse every write.
@@ -124,8 +113,6 @@ struct Sent {
     led: bool,
     /// The session it went to.
     session: String,
-    /// The login its process was started on.
-    on: String,
     /// Its turn completed.
     completed: bool,
 }
@@ -140,9 +127,6 @@ struct Sent {
 struct Agents {
     store: Arc<dyn ActorStore>,
     chats: Arc<Mutex<Chats>>,
-    /// The accounts of both, if there are any: the real host answers every
-    /// question about them, over a real accounts file.
-    accounts: Option<(Arc<BackendHost>, AccountsFile)>,
 }
 
 impl SessionHost for Agents {
@@ -151,9 +135,6 @@ impl SessionHost for Agents {
     }
 
     fn manifest(&self, backend: &str) -> Option<BackendManifest> {
-        if let Some((host, _)) = &self.accounts {
-            return host.manifest(backend);
-        }
         let mode = |mode| format!("[[modes]]\nid = \"{mode}\"\nname = \"{mode}\"\n\n");
         let modes: String = ["default", "acceptEdits", "plan"].map(mode).concat();
         let text = format!(
@@ -172,62 +153,13 @@ impl SessionHost for Agents {
         }
     }
 
-    fn login(
-        &self,
-        thread: &Address,
-        backend: &str,
-    ) -> BoxFuture<'static, Result<Login, ThreadError>> {
-        match &self.accounts {
-            Some((host, _)) => host.login(thread, backend),
-            None => Box::pin(async { Ok(Login::default()) }),
-        }
-    }
-
-    fn not_writable(
-        &self,
-        thread: &Address,
-        backend: &str,
-    ) -> BoxFuture<'static, Option<ThreadError>> {
-        match &self.accounts {
-            Some((host, _)) => host.not_writable(thread, backend),
-            None => Box::pin(async { None }),
-        }
-    }
-
-    fn holds(&self, backend: &str, login: Login) -> bool {
-        let host = self.accounts.as_ref().map(|(host, _)| host);
-        host.is_none_or(|h| h.holds(backend, login))
-    }
-
-    fn logins(&self) -> Option<Arc<Logins>> {
-        self.accounts.as_ref()?.0.logins()
-    }
-
-    fn has_accounts(&self, backend: &str) -> bool {
-        let host = self.accounts.as_ref().map(|(host, _)| host);
-        host.is_some_and(|h| h.has_accounts(backend))
-    }
-
-    fn payers(
-        &self,
-        thread: &Address,
-        backend: &str,
-        cwd: &Path,
-    ) -> BoxFuture<'static, Result<Option<Vec<Payer>>, ThreadError>> {
-        match &self.accounts {
-            Some((host, _)) => host.payers(thread, backend, cwd),
-            None => Box::pin(async { Ok(Some(Vec::new())) }),
-        }
-    }
-
     fn heat(
         &self,
         req: HeatRequest,
     ) -> BoxFuture<'static, Result<Box<dyn HotSession>, ThreadError>> {
         let me = self.clone();
-        let login = self.login(&req.thread, &req.start.backend);
         Box::pin(async move {
-            let session = me.start(req, login.await?);
+            let session = me.start(req);
             let early = me.chats.lock().unwrap().early;
             if early && !session.0.dead.load(Ordering::SeqCst) {
                 session.0.opened().await;
@@ -238,31 +170,19 @@ impl SessionHost for Agents {
 }
 
 impl Agents {
-    fn person(&self, login: &str) -> u32 {
-        let accounts = self.accounts.as_ref();
-        accounts.map_or(0, |(_, file)| file.read().unwrap().person(login))
-    }
-
-    fn start(&self, req: HeatRequest, login: Login) -> Session {
+    fn start(&self, req: HeatRequest) -> Session {
         let mut chats = self.chats.lock().unwrap();
         chats.starts.push(req.start.clone());
         assert!(
-            (chats.lives.iter()).all(|(at, life)| *at != req.thread || life.over()),
+            (chats.lives.iter()).all(|(at, over)| *at != req.thread || *over.borrow()),
             "a second process beside one that runs"
         );
-        let (over, life) = Life::new();
+        let (over, life) = watch::channel(false);
         chats.lives.push((req.thread.clone(), life.clone()));
         let resumed = req.start.resume.clone();
         if let Some(id) = &resumed {
             let (made_by, _) = id.rsplit_once('-').unwrap();
             assert_eq!(made_by, req.start.backend, "it was asked to resume {id}");
-        }
-        let whose = self.person(&req.start.backend);
-        if let Some(id) = &resumed {
-            let made = chats.whose.get(id).copied().unwrap_or(whose);
-            if made != whose {
-                chats.broke.push(format!("{id} opened for another person"));
-            }
         }
         let gone = resumed.as_ref().is_some_and(|id| chats.gone.contains(id));
         let id = match resumed.filter(|_| !gone) {
@@ -275,12 +195,9 @@ impl Agents {
                 id
             }
         };
-        chats.whose.insert(id.clone(), whose);
         let process = Arc::new(Process {
             store: self.store.clone(),
             chats: self.chats.clone(),
-            accounts: self.accounts.as_ref().map(|(_, file)| file.clone()),
-            login,
             thread: req.thread,
             start: req.start,
             id,
@@ -303,15 +220,13 @@ type Message = (usize, String, String);
 struct Process {
     store: Arc<dyn ActorStore>,
     chats: Arc<Mutex<Chats>>,
-    accounts: Option<AccountsFile>,
-    login: Login,
     thread: Address,
     start: SessionStart,
     id: String,
     /// Its chat is gone, so it ends at once.
     dead: AtomicBool,
     over: Mutex<Option<watch::Sender<bool>>>,
-    life: Life,
+    life: watch::Receiver<bool>,
     tap: mpsc::Sender<SessionEvent>,
     hanging: Mutex<Option<Message>>,
     queue: Mutex<VecDeque<Message>>,
@@ -389,7 +304,14 @@ impl Process {
                 let chat = chats.texts.get_mut(&self.id).unwrap();
                 chat.push_str(&format!("{whole}\n{answer}"));
             }
-            self.log("thread.text", t::TextEvent { text: answer }).await;
+            self.log(
+                "thread.text",
+                t::TextEvent {
+                    text: answer,
+                    origin: None,
+                },
+            )
+            .await;
         }
         let ev = t::TurnEndedEvent {
             status: pb_status as i32,
@@ -407,42 +329,15 @@ impl Process {
         .await;
     }
 
-    /// Notes every login whose text comes with `lead` though the user did
-    /// not agree to that.
-    fn agreed(&self, lead: bool) {
-        let Some(file) = &self.accounts else {
-            return;
-        };
-        let agreed = file.read().unwrap();
-        let (to, mut chats) = (&self.start.backend, self.chats.lock().unwrap());
-        if chats.whose[&self.id] != agreed.person(to) {
-            chats.broke.push(format!("{to} is another person's now"));
-        }
-        if !lead {
-            return;
-        }
-        let told: BTreeSet<String> = chats.sent.iter().map(|s| s.on.clone()).collect();
-        if is_main(to) && told.iter().all(|from| is_main(from)) {
-            return;
-        }
-        for from in told {
-            if from != *to && !agreed.has_agreed(&from, to) {
-                chats.broke.push(format!("text of {from} went to {to}"));
-            }
-        }
-    }
-
     async fn user(&self, whole: String) -> Result<(), EngineError> {
         // As the real session: the log has what the person wrote.
         let text = without_frame(&whole).to_owned();
-        self.agreed(whole != text);
         let at = {
             let mut chats = self.chats.lock().unwrap();
             chats.sent.push(Sent {
                 text: text.clone(),
                 led: whole != text,
                 session: self.id.clone(),
-                on: self.start.backend.clone(),
                 completed: false,
             });
             chats.sent.len() - 1
@@ -474,7 +369,7 @@ impl Process {
             if script == "late" {
                 return self.exit().await;
             }
-            self.log("thread.turn_started", t::TurnStartedEvent {})
+            self.log("thread.turn_started", t::TurnStartedEvent::default())
                 .await;
             self.event(EventBody::TurnStarted).await;
             match script.as_str() {
@@ -519,14 +414,6 @@ impl HotSession for Session {
         None
     }
 
-    fn login(&self) -> Login {
-        self.0.login
-    }
-
-    fn life(&self) -> Option<Life> {
-        Some(self.0.life.clone())
-    }
-
     fn send(&self, input: Input, _cause: Option<MsgId>) -> BoxFuture<'_, Result<(), EngineError>> {
         Box::pin(async move {
             match input {
@@ -540,14 +427,14 @@ impl HotSession for Session {
         })
     }
 
+    /// As `CliEngine`'s: it answers once the process is gone.
     fn stop(
         self: Box<Self>,
         _grace: Duration,
     ) -> BoxFuture<'static, Result<WarmState, ThreadError>> {
         let start = self.0.start.clone();
         let mut chats = self.0.chats.lock().unwrap();
-        // Not that of a fork: both threads can have a process.
-        chats.live.take_if(|live| Arc::ptr_eq(live, &self.0));
+        chats.live = None;
         if chats.stuck {
             chats.undead.extend(self.0.over.lock().unwrap().take());
         }
@@ -563,7 +450,10 @@ impl HotSession for Session {
         drop(chats);
         let warm = WarmState::new(start, end, MirrorState::default(), 1);
         let addr = self.0.thread.clone();
+        self.0.end_process();
+        let mut life = self.0.life.clone();
         Box::pin(async move {
+            let _ = life.wait_for(|over| *over).await;
             match unsaved {
                 None => Ok(warm),
                 Some(why) => Err(ThreadError::Session {
@@ -604,79 +494,9 @@ struct Shop {
     at: Address,
     /// What was said in the threads this one was forked from.
     before: Vec<String>,
-    accounts: Option<Accounts>,
-}
-
-/// The accounts under a [`Shop`].
-struct Accounts {
-    file: AccountsFile,
-    /// Every login: the mains of both, then their accounts.
-    ids: Vec<String>,
-    _dir: tempfile::TempDir,
-}
-
-/// Two providers with a main login and five accounts each.
-fn accounts() -> Accounts {
-    accounts_called(&["Work", "Uni", "Lab", "Club", "Spare"].map(str::to_owned))
-}
-
-fn accounts_called(names: &[String]) -> Accounts {
-    let dir = tempfile::tempdir().unwrap();
-    let file = AccountsFile::new(dir.path());
-    let mut ids = vec!["claude".to_owned(), "codex".to_owned()];
-    for backend in ["claude", "codex"] {
-        for name in names {
-            let new = NewAccount {
-                backend,
-                name,
-                folder: None,
-                main: None,
-                around: Around::default(),
-            };
-            let id = file.add(&new).unwrap().id.to_string();
-            let count = file.update(|a| a.begin_login(&id)).unwrap();
-            file.update(|a| a.end_login(&id, count)).unwrap();
-            ids.push(id);
-        }
-    }
-    Accounts {
-        file,
-        ids,
-        _dir: dir,
-    }
-}
-
-/// Answers for [`Agents`] what the real host knows of these accounts. It
-/// starts nothing, and the programs do not exist.
-fn accounts_host(accounts: &Accounts, store: Arc<dyn ActorStore>) -> BackendHost {
-    let home = accounts.file.path();
-    let logins = Logins::open(home.parent().unwrap(), []);
-    let mut host = BackendHost::new(store, Arc::new(SwapCodec)).with_logins(logins);
-    for id in ["claude", "codex"] {
-        let mode = |mode| format!("[[modes]]\nid = \"{mode}\"\nname = \"{mode}\"\n\n");
-        let modes: String = ["default", "acceptEdits", "plan"].map(mode).concat();
-        let manifest = BackendManifest::parse(&format!(
-            "[backend]\nid = \"{id}\"\nname = \"{id}\"\nkind = \"cli\"\n\
-             protocol = \"fake-json\"\n\n[capabilities]\nresume = true\nfork = true\n\
-             commands = {}\n\n{modes}[install]\nprogram = \"h7-no-such-program\"\n\n\
-             [accounts]\nfolder_env = \"{}_HOME\"\nlogin = [\"in\"]\nlogout = [\"out\"]\n\
-             status = [\"status\"]\nlogin_files = [\"auth.json\"]\n",
-            id == "claude",
-            id.to_uppercase()
-        ));
-        host = host.with_backend(Arc::new(Answering {
-            manifest: manifest.unwrap(),
-            got: Arc::default(),
-        }));
-    }
-    host
 }
 
 async fn shop_in(mode: Option<&str>) -> Shop {
-    shop_with(mode, None).await
-}
-
-async fn shop_with(mode: Option<&str>, accounts: Option<Accounts>) -> Shop {
     let chats = Arc::new(Mutex::new(Chats::default()));
     let agents = chats.clone();
     let full = Arc::new(AtomicBool::new(false));
@@ -684,27 +504,14 @@ async fn shop_with(mode: Option<&str>, accounts: Option<Accounts>) -> Shop {
     let mut rig = rig_over(
         |store| Arc::new(Disk { store, full: disk }),
         |mut d| {
-            let store: Arc<dyn ActorStore> = Arc::new(d.store.logs().clone());
-            let accounts = accounts.as_ref().map(|a| {
-                let host = accounts_host(a, store.clone());
-                (Arc::new(host), a.file.clone())
-            });
             d.host = Arc::new(Agents {
-                store,
+                store: Arc::new(d.store.logs().clone()),
                 chats: agents,
-                accounts,
             });
             d
         },
     )
     .await;
-    if accounts.is_some() {
-        // The user's own window.
-        let mut limits = root_limits("you", None, &iso(), now_secs()).unwrap();
-        limits.tools = Tools::from_list(["*", "accounts:use"]);
-        let grant = rig.deps.grants.issue(&Rig::client(), &limits).unwrap();
-        rig.grant = Grant::Token(Bytes::from(grant.token.as_bytes().to_vec()));
-    }
     let at = a("h7://you/laptop/thread/1");
     let ThreadMsg::Create(c) = create("shop") else {
         panic!("a create")
@@ -720,7 +527,6 @@ async fn shop_with(mode: Option<&str>, accounts: Option<Accounts>) -> Shop {
         full,
         chats,
         at,
-        accounts,
         before: Vec::new(),
     }
 }
@@ -808,50 +614,12 @@ impl Shop {
             .swapped)
     }
 
-    async fn use_account(
-        &mut self,
-        to: &str,
-        accepted: Vec<String>,
-        fresh: bool,
-    ) -> Result<t::UseAccountReply, pb::common::ServiceError> {
-        let args = t::UseAccountRequest {
-            account: to.into(),
-            model: None,
-            accepted,
-            fresh,
-        };
-        let reply = self.ask("use_account", args).await?;
-        Ok(t::UseAccountReply::decode(reply.as_slice()).unwrap())
-    }
-
-    /// Starts a new session on the backend the thread is on.
-    async fn fresh(&mut self) -> Result<(), String> {
-        let at = self.at.clone();
-        match self.rig.call(&at, ThreadMsg::Fresh).await {
-            ThreadReply::Accepted => Ok(()),
-            ThreadReply::Failed { code, message } => {
-                assert_eq!(code, "h7/thread_cannot_swap");
-                Err(message)
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-
     /// The chat `id` no longer opens. The process ends (`exits`), or the
     /// backend starts another chat by itself.
     fn lose(&self, id: &str, exits: bool) {
         let mut chats = self.chats.lock().unwrap();
         chats.gone.insert(id.into());
         chats.gone_exits = exits;
-    }
-
-    /// The processes that outlived their stop end now.
-    fn bury(&self) {
-        let mut chats = self.chats.lock().unwrap();
-        chats.stuck = false;
-        for over in chats.undead.drain(..) {
-            over.send_replace(true);
-        }
     }
 
     /// Why the swap to `to` was refused.
@@ -869,12 +637,6 @@ impl Shop {
     async fn finish(&self, status: TurnStatus) {
         let live = self.chats.lock().unwrap().live.clone();
         live.expect("a process").finish(status).await;
-    }
-
-    /// Whether a stop may leave something open, or did.
-    fn left_open(&self) -> bool {
-        let chats = self.chats.lock().unwrap();
-        chats.stuck || !chats.undead.is_empty() || chats.unsaved.is_some()
     }
 
     fn hangs(&self) -> bool {
@@ -934,7 +696,8 @@ impl Shop {
     /// conversation.
     async fn on(&self) -> (String, bool) {
         let state = self.state().await;
-        (state.created.unwrap().backend, state.handoff)
+        let due = state.handoff();
+        (state.created.unwrap().backend, due)
     }
 
     async fn pending(&self) -> bool {
@@ -951,7 +714,7 @@ impl Shop {
 
     /// The chat the thread's log names.
     async fn current_chat(&self) -> String {
-        self.chat(&self.state().await.session_id.unwrap())
+        self.chat(self.state().await.session_id().unwrap())
     }
 
     fn last_sent(&self) -> (String, bool) {
@@ -992,7 +755,7 @@ impl Shop {
 
     async fn knows_all_but(&self, lost: &BTreeSet<String>) -> Result<(), String> {
         let state = self.state().await;
-        let id = state.session_id.ok_or("no session")?;
+        let id = state.session_id().ok_or("no session")?.to_owned();
         let chat = self.chat(&id);
         for said in self.spoken().await {
             if !lost.contains(&said) && !chat.contains(&said) {
@@ -1068,6 +831,51 @@ async fn a_model_set_while_a_swap_is_pending_is_the_one_that_starts() {
     s.knows_all().await.unwrap();
 }
 
+/// The log's encoding of what a fake engine says and is told. The real
+/// codec is beside the backends, which this crate must not name; its own
+/// tests hold it to the schema.
+struct SwapCodec;
+
+impl EntryCodec for SwapCodec {
+    fn encode(&self, body: &RecordBody) -> Result<Bytes, CodecError> {
+        let bytes = match body {
+            RecordBody::UserMessage { text, .. } => t::UserMessageEvent {
+                text: text.clone(),
+                images: 0,
+            }
+            .encode_to_vec(),
+            RecordBody::Event(EventBody::Started { session_id, .. }) => t::SessionStartedEvent {
+                session_id: session_id.clone(),
+                ..Default::default()
+            }
+            .encode_to_vec(),
+            RecordBody::Event(EventBody::TurnStarted) => {
+                t::TurnStartedEvent::default().encode_to_vec()
+            }
+            RecordBody::Event(EventBody::Text { text }) => t::TextEvent {
+                text: text.clone(),
+                origin: None,
+            }
+            .encode_to_vec(),
+            RecordBody::Event(EventBody::TurnEnded { status, .. }) => t::TurnEndedEvent {
+                status: match status {
+                    TurnStatus::Completed => t::TurnStatus::Completed,
+                    TurnStatus::Failed => t::TurnStatus::Failed,
+                    TurnStatus::Interrupted => t::TurnStatus::Interrupted,
+                } as i32,
+                ..Default::default()
+            }
+            .encode_to_vec(),
+            other => panic!("no fake engine says {other:?}"),
+        };
+        Ok(Bytes::from(bytes))
+    }
+
+    fn kind(&self, record_kind: &'static str) -> String {
+        format!("thread.{record_kind}")
+    }
+}
+
 /// A CLI backend whose engine answers every message; the session around it
 /// is the real one, which logs what goes in and out.
 struct Answering {
@@ -1098,6 +906,7 @@ impl Engine for AnsweringEngine {
                     tools: vec![],
                     mcp_servers: vec![],
                     slash_commands: vec![],
+                    resumed: None,
                 },
                 EventBody::TurnStarted,
                 EventBody::Text {
@@ -1144,7 +953,7 @@ impl EngineFactory for Answering {
                 engine: Box::new(engine),
                 events,
                 pid: None,
-                paid_by: Vec::new(),
+                paid_by: Default::default(),
             })
         })
     }
@@ -1392,19 +1201,24 @@ async fn a_command_goes_alone_and_the_next_message_brings_the_conversation() {
     s.knows_all().await.unwrap();
 }
 
+/// Routes spec 6.2: a busy thread keeps the move until it is not busy.
 #[tokio::test]
-async fn a_busy_thread_is_not_swapped() {
+async fn a_busy_thread_moves_once_it_is_not_busy() {
     let mut s = shop().await;
     s.say("hang:one").await;
-    assert_eq!(s.refused("codex").await, "the thread is working");
+    assert!(s.swap("codex").await.unwrap());
     assert_eq!(s.on().await.0, "claude");
+    assert!(s.state().await.pending_route.is_some());
     let at = s.at.clone();
     s.rig.call(&at, ThreadMsg::Interrupt).await;
-    assert!(s.swap("codex").await.unwrap());
+    s.settle().await;
+    assert_eq!(s.on().await.0, "codex");
+    s.say("two").await;
+    s.knows_all().await.unwrap();
 
     let mut s = shop().await;
     s.say("ask:one").await;
-    assert_eq!(s.refused("codex").await, "the thread is working");
+    assert!(s.swap("codex").await.unwrap());
     assert_eq!(s.on().await.0, "claude");
 }
 
@@ -1413,7 +1227,11 @@ async fn a_message_whose_turn_has_not_started_counts_as_busy() {
     let mut s = shop().await;
     // No wait: the swap comes right behind the message.
     s.send("hang:one").await.unwrap();
-    assert_eq!(s.refused("codex").await, "the thread is working");
+    assert!(s.swap("codex").await.unwrap());
+    assert_eq!(s.on().await.0, "claude");
+    s.finish(TurnStatus::Completed).await;
+    s.settle().await;
+    assert_eq!(s.on().await.0, "codex");
 }
 
 #[tokio::test]
@@ -1459,41 +1277,6 @@ async fn the_model_of_the_old_backend_does_not_come_along() {
     s.swap_with("claude", Some("opus")).await.unwrap();
     s.say("three").await;
     assert_eq!(s.last_start().model.as_deref(), Some("opus"));
-}
-
-#[tokio::test]
-async fn a_model_the_backend_reports_is_never_taken_for_a_choice() {
-    let mut s = shop().await;
-    let at = s.at.clone();
-    s.say("one").await;
-    assert_eq!(s.state().await.model.as_deref(), Some("claude-model"));
-    // After a cool the warm state has the reported model, after a restart
-    // the log has it.
-    s.rig.call(&at, ThreadMsg::Cool).await;
-    s.say("two").await;
-    assert_eq!(s.last_start().model, None);
-    s.restart().await;
-    s.say("three").await;
-    assert_eq!(s.last_start().model, None);
-    assert_eq!(s.last_start().resume.as_deref(), Some("claude-1"));
-
-    // A choice outlives what the backend reports.
-    let model = t::SetModelRequest {
-        model: "opus".into(),
-    };
-    s.ask("set_model", model).await.unwrap();
-    for text in ["four", "five"] {
-        s.restart().await;
-        s.say(text).await;
-        assert_eq!(s.last_start().model.as_deref(), Some("opus"), "{text}");
-    }
-    assert_eq!(s.state().await.model.as_deref(), Some("claude-model"));
-
-    // A fork takes the choice, not the report.
-    s.at = s.fork().await.unwrap();
-    s.say("six").await;
-    assert_eq!(s.last_start().model.as_deref(), Some("opus"));
-    assert!(s.last_start().fork);
 }
 
 #[tokio::test]
@@ -1602,10 +1385,11 @@ async fn a_message_behind_a_running_turn_counts_as_busy() {
     s.say("hang:one").await;
     s.steer("hang:two").await;
     s.finish(TurnStatus::Completed).await;
-    assert_eq!(s.refused("codex").await, "the thread is working");
+    assert!(s.swap("codex").await.unwrap());
+    assert_eq!(s.on().await.0, "claude", "the steered turn runs first");
     s.finish(TurnStatus::Completed).await;
     s.settle().await;
-    assert!(s.swap("codex").await.unwrap());
+    assert_eq!(s.on().await.0, "codex");
 }
 
 #[tokio::test]
@@ -1693,6 +1477,21 @@ async fn a_fork_before_the_conversation_moved_does_not_lose_it() {
 }
 
 #[tokio::test]
+async fn a_fork_waits_for_the_seed_and_forks_the_applied_routes_session() {
+    let mut s = shop().await;
+    s.say("one").await;
+    s.swap("codex").await.unwrap();
+    let e = s.fork().await.expect_err("a refusal");
+    assert_eq!(e.code, "h7/thread_cannot_fork");
+    assert!(e.message.contains("send a message first"), "{}", e.message);
+    s.say("two").await;
+    let codex = s.state().await.session_id().map(str::to_owned);
+    assert!(codex.is_some());
+    s.at = s.fork().await.unwrap();
+    assert_eq!(s.state().await.created.unwrap().fork_session, codex);
+}
+
+#[tokio::test]
 async fn a_fork_of_a_chat_that_lacks_a_message_gets_it_on_the_way_back() {
     let mut s = shop().await;
     s.say("one").await;
@@ -1709,7 +1508,7 @@ async fn a_fork_of_a_chat_that_lacks_a_message_gets_it_on_the_way_back() {
     s.say("four").await;
     s.knows_all().await.unwrap();
     // That chat has everything: the next way back goes on in it.
-    let chat = s.state().await.session_id;
+    let chat = s.state().await.session_id().map(str::to_owned);
     s.swap("codex").await.unwrap();
     s.say("five").await;
     s.swap("claude").await.unwrap();
@@ -1719,118 +1518,16 @@ async fn a_fork_of_a_chat_that_lacks_a_message_gets_it_on_the_way_back() {
 }
 
 #[tokio::test]
-async fn a_lost_chat_of_a_settled_thread_is_said_and_only_fresh_replaces_it() {
+async fn an_unstarted_fork_moves_and_starts_afresh_with_the_parents_text() {
     let mut s = shop().await;
     s.say("one").await;
-    s.restart().await;
-    s.lose("claude-1", true);
-    for text in ["two", "three"] {
-        s.say(text).await;
-        assert_eq!(
-            s.notices().await.last().unwrap(),
-            "claude could not reopen this chat. Type /account fresh to go on in a new chat \
-             with the conversation from H7's own log."
-        );
-        assert_eq!(s.last_start().resume.as_deref(), Some("claude-1"), "{text}");
-    }
-    s.fresh().await.unwrap();
-    assert_eq!(
-        s.notices().await.last().unwrap(),
-        "This thread starts a new chat on claude. Your next message also sends the \
-         conversation so far."
-    );
-    s.restart().await;
-    s.say("four").await;
-    let state = s.state().await;
-    assert!(!state.handoff);
-    assert_ne!(state.session_id.as_deref(), Some("claude-1"));
-    s.knows_all().await.unwrap();
-    // The broken one does not come back.
-    s.swap("codex").await.unwrap();
-    s.say("five").await;
-    s.swap("claude").await.unwrap();
-    s.say("six").await;
-    assert_eq!(s.last_start().resume, state.session_id);
-    s.knows_all().await.unwrap();
-}
-
-#[tokio::test]
-async fn fresh_keeps_the_mode_the_model_and_the_rules_of_the_thread() {
-    let mut s = shop_in(Some("bypassPermissions")).await;
-    s.say("one").await;
-    let rule = t::RuleAddedEvent {
-        rule: "Bash(cargo test)".into(),
-        ..Default::default()
-    };
-    s.log("thread.rule_added", rule.encode_to_vec()).await;
-    let rules = s.state().await.session_rules;
-    assert_eq!(rules.len(), 1);
-    // The backend reports `claude-model`: only the choice is kept.
-    s.fresh().await.unwrap();
-    assert_eq!(s.state().await.model.as_deref(), Some("claude-model"));
-    s.say("no choice").await;
-    assert_eq!(s.last_start().model, None);
-    let model = t::SetModelRequest {
-        model: "opus".into(),
-    };
-    s.ask("set_model", model).await.unwrap();
-    s.fresh().await.unwrap();
+    s.at = s.fork().await.unwrap();
+    assert!(s.swap("codex").await.unwrap());
     s.say("two").await;
     let start = s.last_start();
-    assert_eq!(start.mode.as_deref(), Some("bypassPermissions"));
-    assert_eq!(start.model.as_deref(), Some("opus"));
-    assert_eq!(s.state().await.session_rules, rules);
-}
-
-#[tokio::test]
-async fn fresh_in_a_new_or_busy_thread() {
-    let mut s = shop().await;
-    s.fresh().await.unwrap();
-    assert_eq!(
-        s.notices().await.last().unwrap(),
-        "This thread starts a new chat on claude."
-    );
-    s.say("hang:one").await;
-    assert!(!s.last_sent().1, "there was nothing to bring");
-    assert!(s.fresh().await.unwrap_err().contains("a turn is running"));
-    s.finish(TurnStatus::Completed).await;
-    s.fresh().await.unwrap();
-}
-
-#[tokio::test]
-async fn fresh_while_a_swap_is_pending_gives_up_the_earlier_session_too() {
-    let mut s = shop().await;
-    s.say("one").await;
-    s.swap("codex").await.unwrap();
-    s.say("two").await;
-    s.swap("claude").await.unwrap();
-    s.fresh().await.unwrap();
-    s.say("three").await;
-    assert_eq!(s.last_start().resume, None);
-    s.knows_all().await.unwrap();
-    // Codex is where it was.
-    s.swap("codex").await.unwrap();
-    s.say("four").await;
-    assert_eq!(s.last_start().resume.as_deref(), Some("codex-2"));
-    s.knows_all().await.unwrap();
-}
-
-#[tokio::test]
-async fn an_unstarted_fork_moves_and_starts_afresh_with_the_parents_text() {
-    for swaps in [true, false] {
-        let mut s = shop().await;
-        s.say("one").await;
-        s.at = s.fork().await.unwrap();
-        match swaps {
-            true => assert!(s.swap("codex").await.unwrap()),
-            false => s.fresh().await.unwrap(),
-        }
-        s.say("two").await;
-        let start = s.last_start();
-        assert_eq!((start.resume, start.fork), (None, false));
-        let chat = s.current_chat().await;
-        assert!(chat.contains("User: one\n"), "{chat}");
-    }
+    assert_eq!((start.resume, start.fork), (None, false));
+    let chat = s.current_chat().await;
+    assert!(chat.contains("User: one\n"), "{chat}");
 }
 
 #[tokio::test]
@@ -1896,17 +1593,7 @@ async fn a_message_answered_within_another_turn_does_not_block_for_ever() {
     live.queue.lock().unwrap().clear();
     s.finish(TurnStatus::Completed).await;
     s.settle().await;
-    // Nobody can tell yet that no turn of its own comes.
-    assert_eq!(s.refused("codex").await, "the thread is working");
-    for _ in 0..1_000 {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        if s.swap("codex").await.is_ok() {
-            // It was in a turn that completed, so the chat has it.
-            assert!(s.state().await.earlier[0].lacks.is_empty());
-            return;
-        }
-    }
-    panic!("it blocks for ever");
+    assert!(s.swap("codex").await.unwrap());
 }
 
 #[tokio::test]
@@ -2009,31 +1696,23 @@ async fn a_message_that_failed_before_the_swap_settled_is_not_forgotten() {
 }
 
 #[tokio::test]
-async fn a_process_that_does_not_end_keeps_the_thread_where_it_is() {
+async fn no_second_process_runs_beside_one_that_does_not_end() {
     let mut s = shop().await;
     s.say("one").await;
     s.chats.lock().unwrap().stuck = true;
-    let why = "the old claude process has not ended yet; try again, or restart H7";
-    for _ in 0..2 {
-        assert!(s.refused("codex").await.contains(why));
-        assert!(s.fresh().await.unwrap_err().contains(why));
-    }
-    // No other process beside it, also from an actor built anew.
-    for _ in 0..2 {
-        let e = s.send("two").await.unwrap_err();
-        assert_eq!(
-            (e.code.as_str(), e.message.as_str()),
-            ("h7/thread_not_stopped", why)
-        );
-        s.restart().await;
-    }
-    let kinds: Vec<String> = s.entries().await.into_iter().map(|e| e.0).collect();
-    assert!(!kinds.contains(&"thread.backend_swapped".to_owned()));
-    assert_eq!(s.chats.lock().unwrap().starts.len(), 1);
-    assert_eq!(s.spoken().await, ["one", "re[one]"], "no refused message");
-
-    s.bury();
+    let chats = s.chats.clone();
+    let end = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut chats = chats.lock().unwrap();
+        assert_eq!(chats.undead.len(), 1, "it was told to stop");
+        chats.stuck = false;
+        for over in chats.undead.drain(..) {
+            over.send_replace(true);
+        }
+    });
+    // The fakes refuse a second process.
     assert!(s.swap("codex").await.unwrap());
+    end.await.unwrap();
     s.say("two").await;
     s.knows_all().await.unwrap();
 }
@@ -2060,43 +1739,6 @@ async fn an_end_that_was_not_saved_refuses_the_first_move() {
     s.say("two").await;
     assert_eq!(s.last_start().resume.as_deref(), Some("claude-1"));
     assert!(s.swap("codex").await.unwrap());
-}
-
-#[tokio::test]
-async fn an_end_that_was_not_saved_refuses_the_move_until_the_log_works() {
-    let mut s = shop().await;
-    s.say("one").await;
-    s.chats.lock().unwrap().unsaved = Some("no space".into());
-    s.full.store(true, Ordering::SeqCst);
-    let why = "The end of this conversation could not be saved: no space.";
-    for _ in 0..2 {
-        assert!(s.refused("codex").await.contains("could not be saved"));
-        assert_eq!(s.state().await.backend(), "claude");
-        assert_eq!(
-            s.send("two").await.unwrap_err().code,
-            "h7/thread_not_stopped"
-        );
-    }
-    s.full.store(false, Ordering::SeqCst);
-    // It works again, and the thread names the gap.
-    assert!(s.swap("codex").await.unwrap());
-    assert!(
-        s.notices()
-            .await
-            .iter()
-            .any(|n| n.starts_with("The end of this conversation"))
-    );
-    s.say("two").await;
-    s.knows_all().await.unwrap();
-
-    // Only the end was lost: the first try says so, the second goes on.
-    let mut s = shop().await;
-    s.say("one").await;
-    s.chats.lock().unwrap().unsaved = Some("no space".into());
-    let refused = s.refused("codex").await;
-    assert!(refused.contains("could not be saved: no space"));
-    assert!(s.swap("codex").await.unwrap());
-    assert!(s.notices().await.contains(&why.to_owned()));
 }
 
 #[tokio::test]
@@ -2127,8 +1769,6 @@ async fn a_message_goes_on_after_an_end_that_was_not_saved_and_the_gap_is_told()
     assert_eq!(s.last_start().resume.as_deref(), Some("claude-1"));
     let codes = s.rig.notices.codes();
     assert_eq!(codes, [h7_threads::codes::THREAD_COOL_FAILED]);
-    let told = "The end of this conversation could not be saved: no space.";
-    assert_eq!(s.notices().await, [told]);
 }
 
 /// What the version before `thread.handoff` logged of a message: the
@@ -2189,20 +1829,8 @@ async fn a_swap_in_an_older_log_goes_on() {
 }
 
 #[tokio::test]
-async fn a_snapshot_of_an_older_version_loses_nothing() {
-    // 1: before the handoff was logged. 2: before the accounts. 3: before
-    // each message that a chat lacks was noted.
-    for version in 1..=3 {
-        old_snapshot(version).await;
-    }
-}
-
-async fn old_snapshot(version: u8) {
+async fn a_snapshot_of_the_older_version_loses_nothing() {
     let mut s = shop().await;
-    let model = t::SetModelRequest {
-        model: "opus".into(),
-    };
-    s.ask("set_model", model).await.unwrap();
     s.say("one").await;
     s.say("crash:lost").await;
     s.say("two").await;
@@ -2210,23 +1838,15 @@ async fn old_snapshot(version: u8) {
     s.rig.call(&at, ThreadMsg::Cool).await;
     s.restart().await;
     let snap = s.rig.store.latest_snapshot(&at).unwrap().unwrap();
-    // As the older version wrote it, without the new fields.
+    // As the older version wrote it: version 1, without the new fields.
     let bytes = snap.state.to_vec();
     let len = u32::from_le_bytes(bytes[1..5].try_into().unwrap()) as usize;
     let mut json: serde_json::Value = serde_json::from_slice(&bytes[5..5 + len]).unwrap();
-    let first = ["carries", "waiting", "answering", "unheard"];
-    let first = first.iter().filter(|_| version == 1);
-    let second = ["asked_model", "last", "seen"];
-    let second = second.iter().filter(|_| version <= 2);
-    let third = ["handoff_lacks", "turn_over", "person"];
-    for field in first.chain(second).chain(&third) {
-        json.as_object_mut().unwrap().remove(*field).unwrap();
-    }
-    if version > 1 {
-        json["unheard"] = 3.into();
+    for field in ["carries", "waiting", "answering", "unheard"] {
+        json.as_object_mut().unwrap().remove(field).unwrap();
     }
     let json = serde_json::to_vec(&json).unwrap();
-    let mut frame = vec![version];
+    let mut frame = vec![1];
     frame.extend(u32::try_from(json.len()).unwrap().to_le_bytes());
     frame.extend(json);
     frame.extend(&bytes[5 + len..]);
@@ -2238,11 +1858,70 @@ async fn old_snapshot(version: u8) {
 
     s.say("three").await;
     assert_eq!(s.last_start().resume.as_deref(), Some("claude-1"));
-    assert_eq!(s.last_start().model.as_deref(), Some("opus"), "{version}");
     s.swap("codex").await.unwrap();
     s.say("four").await;
     s.swap("claude").await.unwrap();
     s.say("five").await;
+    s.knows_all().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_snapshot_from_before_routes_rebuilds_from_the_log() {
+    let mut s = shop().await;
+    s.say("one").await;
+    s.swap("codex").await.unwrap();
+    s.say("two").await;
+    s.swap("claude").await.unwrap();
+    let at = s.at.clone();
+    s.rig.call(&at, ThreadMsg::Cool).await;
+    s.restart().await;
+    let snap = s.rig.store.latest_snapshot(&at).unwrap().unwrap();
+    // As version 2 wrote it: one session id, earlier chats and a handoff
+    // where the state now keeps native sessions. All of it is wrong here.
+    let bytes = snap.state.to_vec();
+    let len = u32::from_le_bytes(bytes[1..5].try_into().unwrap()) as usize;
+    let mut json: serde_json::Value = serde_json::from_slice(&bytes[5..5 + len]).unwrap();
+    let old = json.as_object_mut().unwrap();
+    for field in ["native", "seed_due", "routes", "pending_route"] {
+        old.remove(field);
+    }
+    old.insert("session_id".into(), serde_json::json!("stale-1"));
+    old.insert(
+        "earlier".into(),
+        serde_json::json!({"codex": {"session_id": "stale-2", "synced_to": 1}}),
+    );
+    old.insert(
+        "handoff".into(),
+        serde_json::json!({"from": "codex", "since": null}),
+    );
+    let json = serde_json::to_vec(&json).unwrap();
+    let mut frame = vec![2];
+    frame.extend(u32::try_from(json.len()).unwrap().to_le_bytes());
+    frame.extend(json);
+    frame.extend(&bytes[5 + len..]);
+    let head = h7_store::log::Appended {
+        seq: snap.seq,
+        hash: snap.hash,
+    };
+    s.rig.store.put_snapshot(&at, head, frame).await.unwrap();
+
+    // The log says Claude's session goes on and owes what it missed.
+    let want = s.state().await;
+    assert_eq!(want.resume(), Some("claude-1"));
+    assert!(want.seed_due.is_some());
+    s.say("three").await;
+    assert_eq!(s.last_start().resume.as_deref(), Some("claude-1"));
+    assert_eq!(s.last_sent(), ("three".into(), true));
+    // What the woken actor keeps is the log's fold.
+    s.rig.call(&at, ThreadMsg::Cool).await;
+    let snap = s.rig.store.latest_snapshot(&at).unwrap().unwrap();
+    assert_eq!(snap.state[0], 6);
+    let len = u32::from_le_bytes(snap.state[1..5].try_into().unwrap()) as usize;
+    let kept = ThreadState::decode(&at, &snap.state[5..5 + len], snap.seq, snap.hash).unwrap();
+    let want = s.state().await;
+    assert_eq!(kept.session_id(), want.session_id());
+    assert_eq!(kept.native, want.native);
+    assert_eq!(kept.seed_due, want.seed_due);
     s.knows_all().await.unwrap();
 }
 
@@ -2277,10 +1956,6 @@ enum Step {
     Lose(&'static str),
     /// The next stop cannot save the end of the conversation.
     Unsaved,
-    Fresh,
-    /// From now on processes outlive their stop, or end at last.
-    Stick,
-    Bury,
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -2310,9 +1985,6 @@ fn step() -> impl Strategy<Value = Step> {
         1 => Just(Step::Lose("claude")),
         1 => Just(Step::Lose("codex")),
         1 => Just(Step::Unsaved),
-        2 => Just(Step::Fresh),
-        1 => Just(Step::Stick),
-        2 => Just(Step::Bury),
     ]
 }
 
@@ -2324,18 +1996,13 @@ async fn check(s: &Shop) -> Result<bool, String> {
     if state.bad_entries != 0 {
         return Err(format!("{} bad entries", state.bad_entries));
     }
-    let Some(id) = state.session_id.filter(|_| !state.handoff) else {
+    let Some(id) = state.session_id().filter(|_| !state.handoff()) else {
         return Ok(true);
     };
-    if s.chats.lock().unwrap().gone.contains(&id) {
+    if s.chats.lock().unwrap().gone.contains(id) {
         return Ok(false);
     }
-    s.knows_all_but(&s.excused(&id)).await.map(|()| true)
-}
-
-/// Whether a refusal names what a stop left open.
-fn still_open(why: &str) -> bool {
-    why.contains("has not ended yet") || why.contains("could not be saved: no space")
+    s.knows_all_but(&s.excused(id)).await.map(|()| true)
 }
 
 async fn run(steps: Vec<Step>, gone_exits: bool, early: bool) -> Result<(), String> {
@@ -2364,12 +2031,11 @@ async fn run(steps: Vec<Step>, gone_exits: bool, early: bool) -> Result<(), Stri
             Step::Swap(to) => {
                 s.settle().await;
                 let was = s.on().await.0;
-                let busy = s.hangs();
-                let open = s.left_open();
+                let unsaved = s.chats.lock().unwrap().unsaved.is_some();
                 match s.swap(to).await {
-                    Ok(swapped) if swapped == (was != *to) && !(swapped && busy) => {}
-                    Err(e) if busy && e.message == "the thread is working" => {}
-                    Err(e) if open && still_open(&e.message) => {}
+                    // A busy thread moves once it is not busy.
+                    Ok(swapped) if swapped == (was != *to) => {}
+                    Err(e) if unsaved && e.message.contains("could not be saved") => {}
                     got => return Err(format!("step {n}: {was} to {to}: {got:?}")),
                 }
             }
@@ -2381,23 +2047,6 @@ async fn run(steps: Vec<Step>, gone_exits: bool, early: bool) -> Result<(), Stri
                     taken.clear();
                 }
             }
-            Step::Fresh => {
-                s.settle().await;
-                let (busy, open) = (s.hangs(), s.left_open());
-                match s.fresh().await {
-                    Ok(()) if !busy => {
-                        let state = s.state().await;
-                        if state.session_id.is_some() {
-                            return Err(format!("step {n}: fresh kept its session"));
-                        }
-                    }
-                    Err(e) if busy && e.contains("a turn is running") => {}
-                    Err(e) if open && still_open(&e) => {}
-                    got => return Err(format!("step {n}: fresh: {got:?}")),
-                }
-            }
-            Step::Stick => s.chats.lock().unwrap().stuck = true,
-            Step::Bury => s.bury(),
             Step::Unsaved => s.chats.lock().unwrap().unsaved = Some("no space".into()),
             Step::Restart => s.restart().await,
             Step::Cool => {
@@ -2405,10 +2054,14 @@ async fn run(steps: Vec<Step>, gone_exits: bool, early: bool) -> Result<(), Stri
                 s.rig.call(&at, ThreadMsg::Cool).await;
             }
             Step::Lose(backend) => {
+                // The session of a backend it left, or the earlier one it
+                // goes back to.
                 let state = s.state().await;
-                if let Some(e) = state.earlier.iter().find(|e| e.backend == *backend) {
+                let on = state.created.as_ref().map(|c| c.backend.as_str());
+                let left = on != Some(*backend) || state.handoff_since().is_some();
+                if let Some(n) = state.native.get(*backend).filter(|_| left) {
                     let mut chats = s.chats.lock().unwrap();
-                    chats.gone.insert(e.session_id.clone());
+                    chats.gone.insert(n.session_id.clone());
                 }
             }
         }
@@ -2416,7 +2069,6 @@ async fn run(steps: Vec<Step>, gone_exits: bool, early: bool) -> Result<(), Stri
             return Ok(());
         }
     }
-    s.bury();
     // Whatever happened, plain messages settle it, once those that wait in
     // the queue had their turn.
     for n in 0..40 {
@@ -2428,7 +2080,7 @@ async fn run(steps: Vec<Step>, gone_exits: bool, early: bool) -> Result<(), Stri
             return Ok(());
         }
         let state = s.state().await;
-        if n > 0 && !state.handoff && state.queue.is_empty() {
+        if n > 0 && !state.handoff() && state.queue.is_empty() {
             let spoken = s.spoken().await;
             return match taken.iter().find(|text| !spoken.contains(text)) {
                 Some(text) => Err(format!("{text:?} is lost")),
@@ -2458,741 +2110,3 @@ proptest! {
         prop_assert_eq!(got, Ok(()));
     }
 }
-
-/// A step of a user with accounts. A number is one of [`Accounts::ids`].
-#[derive(Clone, Debug)]
-enum Trip {
-    Say(&'static str),
-    Finish(TurnStatus),
-    /// `yes`: what it asks is accepted.
-    Use {
-        to: usize,
-        fresh: bool,
-        yes: bool,
-    },
-    /// By provider, as a plugin or a phone may.
-    Swap(&'static str),
-    /// The user takes back all that was agreed for this login.
-    Forget(usize),
-    /// An account's folder goes, or comes back.
-    Unplug(usize),
-    /// Somebody signs in again.
-    SignIn(usize),
-    /// Another person does, on an account or on Main: on the one the thread
-    /// is on (`None`), or on this one.
-    Another(Option<usize>),
-    Fork,
-    Restart,
-    Cool,
-    /// The earlier session of this login no longer opens.
-    Lose(usize),
-    Stick,
-    Bury,
-}
-
-/// Mostly the first few logins, so that a thread comes back to them.
-fn login() -> impl Strategy<Value = usize> {
-    prop_oneof![3 => 0..4usize, 1 => 0..12usize]
-}
-
-fn trip() -> impl Strategy<Value = Trip> {
-    let to = |fresh| {
-        (login(), prop::bool::weighted(0.8)).prop_map(move |(to, yes)| Trip::Use { to, fresh, yes })
-    };
-    prop_oneof![
-        8 => Just(Trip::Say("")),
-        2 => Just(Trip::Say("fail:")),
-        1 => Just(Trip::Say("crash:")),
-        1 => Just(Trip::Say("late:")),
-        3 => Just(Trip::Say("hang:")),
-        1 => Just(Trip::Say("/status ")),
-        1 => Just(Trip::Say("refuse:")),
-        4 => Just(Trip::Finish(TurnStatus::Completed)),
-        1 => Just(Trip::Finish(TurnStatus::Failed)),
-        10 => to(false),
-        2 => to(true),
-        2 => Just(Trip::Swap("claude")),
-        2 => Just(Trip::Swap("codex")),
-        2 => login().prop_map(Trip::Forget),
-        2 => (2..12usize).prop_map(Trip::Unplug),
-        1 => (2..12usize).prop_map(Trip::SignIn),
-        2 => prop::option::of(login()).prop_map(Trip::Another),
-        2 => Just(Trip::Fork),
-        2 => Just(Trip::Restart),
-        1 => Just(Trip::Cool),
-        1 => login().prop_map(Trip::Lose),
-        1 => Just(Trip::Stick),
-        2 => Just(Trip::Bury),
-    ]
-}
-
-impl Accounts {
-    /// The folder of an account, and where it is while it is unplugged.
-    fn folder(&self, id: &str) -> (PathBuf, PathBuf) {
-        let folder = self.file.read().unwrap().get(id).unwrap().folder.clone();
-        let name = folder.file_name().unwrap().to_str().unwrap();
-        (
-            folder.clone(),
-            folder.with_file_name(format!("{name}-away")),
-        )
-    }
-
-    fn unplugged(&self, id: &str) -> bool {
-        !is_main(id) && !self.folder(id).0.exists()
-    }
-}
-
-/// The rules that hold after every step, whatever happened: a settled
-/// session knows everything ([`check`]), a message went only to the login
-/// that the log names, and no text to a login without the user's word. That
-/// a session is opened only by the login that made it, and that a thread has
-/// one process, the fakes assert at every start.
-async fn check_trip(s: &Shop) -> Result<bool, String> {
-    // A message that waited can go between the two reads. One that went
-    // elsewhere stays wrong.
-    let mut read = went_where_named(s).await;
-    for _ in 0..20 {
-        if read.is_ok() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        read = went_where_named(s).await;
-    }
-    read?;
-    check(s).await
-}
-
-async fn went_where_named(s: &Shop) -> Result<(), String> {
-    let mut on = String::new();
-    let mut named = Vec::new();
-    for (kind, payload) in s.entries().await {
-        let payload = payload.as_slice();
-        match kind.as_str() {
-            "thread.created" => on = t::CreatedEvent::decode(payload).unwrap().backend,
-            "thread.backend_swapped" => {
-                on = t::BackendSwappedEvent::decode(payload).unwrap().backend
-            }
-            "thread.user_message" => named.push(on.clone()),
-            _ => {}
-        }
-    }
-    {
-        let chats = s.chats.lock().unwrap();
-        if !chats.broke.is_empty() {
-            return Err(format!("{:?}", chats.broke));
-        }
-        let sent = chats.sent.iter().map(|m| m.on.clone());
-        let sent: Vec<String> = sent.skip(chats.sent.len() - named.len()).collect();
-        if sent != named {
-            return Err(format!(
-                "the log names {named:?}, the messages went to {sent:?}"
-            ));
-        }
-    }
-    Ok(())
-}
-
-async fn travel(trips: Vec<Trip>, gone_exits: bool, early: bool) -> Result<(), String> {
-    let mut s = shop_with(None, Some(accounts())).await;
-    {
-        let mut chats = s.chats.lock().unwrap();
-        (chats.gone_exits, chats.early) = (gone_exits, early);
-    }
-    let ids = s.accounts.as_ref().unwrap().ids.clone();
-    for (n, trip) in trips.iter().enumerate() {
-        // What waits in the queue goes on by itself.
-        if matches!(trip, Trip::Use { .. } | Trip::Swap(_) | Trip::Fork) {
-            s.settle().await;
-        }
-        let was = s.state().await.backend().to_owned();
-        // Why a move may be refused now.
-        let (busy, open) = (s.hangs(), s.left_open());
-        let stopped = |why: &str| {
-            let works = why.contains("A turn is running") || why == "the thread is working";
-            open && still_open(why) || busy && works
-        };
-        match trip {
-            Trip::Say(how) if n % 2 == 0 => {
-                let _ = s.send(&format!("{how}m{n}!")).await;
-            }
-            Trip::Say(how) => s.say(&format!("{how}m{n}!")).await,
-            Trip::Finish(status) if busy => s.finish(*status).await,
-            Trip::Finish(_) => {}
-            Trip::Use { to, fresh, yes } => {
-                let to = &ids[*to];
-                let away = s.accounts.as_ref().unwrap().unplugged(to);
-                let mut got = s.use_account(to, vec![], *fresh).await;
-                if let Ok(reply) = &got
-                    && !reply.needs_ok.is_empty()
-                {
-                    if reply.moved || s.state().await.backend() != was {
-                        return Err(format!("step {n}: it moved and asked: {reply:?}"));
-                    }
-                    if !yes {
-                        continue;
-                    }
-                    got = s.use_account(to, reply.needs_ok.clone(), *fresh).await;
-                }
-                let stays = was == *to && !fresh;
-                match &got {
-                    Ok(reply) if reply.needs_ok.is_empty() && reply.moved != stays && !away => {
-                        if s.state().await.backend() != to {
-                            return Err(format!("step {n}: it is not on {to}"));
-                        }
-                    }
-                    Err(e) if away && e.code == "h7/account_missing" => {}
-                    Err(e) if stopped(&e.message) => {}
-                    got => return Err(format!("step {n}: {was} to {to}: {got:?}")),
-                }
-            }
-            Trip::Swap(to) => match s.swap(to).await {
-                Ok(_) => {
-                    let state = s.state().await;
-                    if state.backend().split('.').next() != Some(to) {
-                        return Err(format!("step {n}: it is not on {to}"));
-                    }
-                }
-                Err(e) if e.code == "h7/thread_account_needs_ok" => {}
-                Err(e) if e.code == "h7/account_missing" => {}
-                Err(e) if stopped(&e.message) => {}
-                got => return Err(format!("step {n}: {was} to {to}: {got:?}")),
-            },
-            Trip::Forget(i) => {
-                let file = &s.accounts.as_ref().unwrap().file;
-                let forget = file.update(|a| {
-                    for other in &ids {
-                        a.disagree(other, &ids[*i]);
-                        a.disagree(&ids[*i], other);
-                    }
-                    Ok(())
-                });
-                forget.unwrap();
-            }
-            Trip::Unplug(i) => {
-                let accounts = s.accounts.as_ref().unwrap();
-                let (folder, away) = accounts.folder(&ids[*i]);
-                match folder.exists() {
-                    true => std::fs::rename(folder, away).unwrap(),
-                    false => std::fs::rename(away, folder).unwrap(),
-                }
-            }
-            Trip::SignIn(i) => {
-                let file = &s.accounts.as_ref().unwrap().file;
-                let count = file.update(|a| a.begin_login(&ids[*i])).unwrap();
-                file.update(|a| a.end_login(&ids[*i], count)).unwrap();
-            }
-            Trip::Another(i) => {
-                let file = &s.accounts.as_ref().unwrap().file;
-                let id = i.map_or(&was, |i| &ids[i]);
-                let another = file.update(|a| {
-                    if !is_main(id) {
-                        let count = a.begin_login(id)?;
-                        a.end_login(id, count)?;
-                    }
-                    a.forget_agreed(id);
-                    Ok(())
-                });
-                another.unwrap();
-            }
-            Trip::Fork => {
-                if let Ok(bytes) = s.ask("fork", t::ForkRequest::default()).await {
-                    let reply = t::ForkReply::decode(bytes.as_slice()).unwrap();
-                    s.before = s.spoken().await;
-                    s.at = reply.thread.parse().unwrap();
-                    if s.state().await.backend() != was {
-                        return Err(format!("step {n}: the fork is not on {was}"));
-                    }
-                }
-            }
-            Trip::Restart => s.restart().await,
-            Trip::Cool => {
-                let at = s.at.clone();
-                s.rig.call(&at, ThreadMsg::Cool).await;
-            }
-            Trip::Lose(i) => {
-                let state = s.state().await;
-                if let Some(e) = state.earlier.iter().find(|e| e.backend == ids[*i]) {
-                    s.chats.lock().unwrap().gone.insert(e.session_id.clone());
-                }
-            }
-            Trip::Stick => s.chats.lock().unwrap().stuck = true,
-            Trip::Bury => s.bury(),
-        }
-        if !check_trip(&s).await.map_err(|e| format!("step {n}: {e}"))? {
-            return Ok(());
-        }
-    }
-    // With every folder back and the user's word, plain messages settle it,
-    // once those that wait in the queue had their turn.
-    s.bury();
-    let accounts = s.accounts.as_ref().unwrap();
-    for id in ids.iter().filter(|id| accounts.unplugged(id)) {
-        let (folder, away) = accounts.folder(id);
-        std::fs::rename(away, folder).unwrap();
-    }
-    while s.hangs() {
-        s.finish(TurnStatus::Completed).await;
-        s.settle().await;
-    }
-    let on = s.state().await.backend().to_owned();
-    let asked = s.use_account(&on, vec![], false).await.unwrap().needs_ok;
-    let reply = s.use_account(&on, asked, false).await.unwrap();
-    if reply.moved || !reply.needs_ok.is_empty() {
-        return Err(format!("the word was not taken: {reply:?}"));
-    }
-    for n in 0..40 {
-        while s.hangs() {
-            s.finish(TurnStatus::Completed).await;
-            s.settle().await;
-        }
-        let state = s.state().await;
-        let done = n > 0 && !state.handoff && state.queue.is_empty();
-        if !check_trip(&s).await? || done {
-            return Ok(());
-        }
-        s.say(&format!("end{n}!")).await;
-    }
-    Err("the move never settled".into())
-}
-
-proptest! {
-    #![proptest_config(h7_test_support::prop::config(12))]
-
-    #[test]
-    fn a_thread_goes_only_where_the_user_said(
-        trips in prop::collection::vec(trip(), 1..24),
-        gone_exits in any::<bool>(),
-        early in any::<bool>(),
-    ) {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap();
-        let got = rt.block_on(travel(trips, gone_exits, early));
-        prop_assert_eq!(got, Ok(()));
-    }
-}
-
-/// Another person signs in on the login of a fork that was not used yet.
-#[tokio::test]
-async fn a_fork_of_a_login_that_became_somebody_elses_settles() {
-    let trips = vec![
-        Trip::Say(""),
-        Trip::Fork,
-        Trip::Another(None),
-        Trip::Say("hang:"),
-    ];
-    assert_eq!(travel(trips, false, false).await, Ok(()));
-}
-
-/// Back in its earlier chat, which missed nothing: no text goes there, so an
-/// agreement that was taken back meanwhile is not asked for.
-#[tokio::test]
-async fn a_login_that_missed_nothing_goes_on_without_the_old_agreement() {
-    let go = |to, yes| Trip::Use {
-        to,
-        fresh: false,
-        yes,
-    };
-    let trips = vec![
-        go(3, false),
-        Trip::Say(""),
-        go(1, true),
-        Trip::Say(""),
-        Trip::Forget(1),
-        go(0, true),
-        Trip::Swap("codex"),
-    ];
-    assert_eq!(travel(trips, false, false).await, Ok(()));
-}
-
-// ---- many accounts ----
-
-/// Moves to `to`, saying yes to whatever is asked. What was asked.
-async fn go(s: &mut Shop, to: &str) -> Vec<String> {
-    let first = s.use_account(to, vec![], false).await.unwrap();
-    if first.needs_ok.is_empty() {
-        assert!(first.moved, "to {to}");
-        return vec![];
-    }
-    assert!(!first.moved);
-    let again = s
-        .use_account(to, first.needs_ok.clone(), false)
-        .await
-        .unwrap();
-    assert!(again.moved && again.needs_ok.is_empty(), "{again:?}");
-    first.needs_ok
-}
-
-/// The settled chat has each message and each answer once, in order.
-async fn exact(s: &Shop, why: &str) {
-    let state = s.state().await;
-    assert!(!state.handoff, "{why}: not settled");
-    let id = state.session_id.unwrap();
-    assert!(
-        id.starts_with(&format!("{}-", state.created.unwrap().backend)),
-        "{why}: {id}"
-    );
-    let chat = s.chat(&id);
-    let mut at = 0;
-    for said in s.spoken().await {
-        let n = chat.matches(&said).count();
-        let want = if said.starts_with("re[") { 1 } else { 2 };
-        assert_eq!(n, want, "{why}: {id} has {said:?} {n} times:\n{chat}");
-        let found = chat[at..].find(&said);
-        at += found.unwrap_or_else(|| panic!("{why}: {said:?} is out of order"));
-    }
-    assert!(s.chats.lock().unwrap().broke.is_empty());
-}
-
-fn orders(all: &[usize]) -> Vec<Vec<usize>> {
-    if all.is_empty() {
-        return vec![vec![]];
-    }
-    let mut out = Vec::new();
-    for (i, x) in all.iter().enumerate() {
-        let mut rest = all.to_vec();
-        rest.remove(i);
-        for mut o in orders(&rest) {
-            o.insert(0, *x);
-            out.push(o);
-        }
-    }
-    out
-}
-
-fn five() -> (Accounts, Vec<String>) {
-    let names = ["Work", "Work 2", "work-2", "Worк"].map(str::to_owned);
-    let acc = accounts_called(&names);
-    let ids = acc
-        .ids
-        .iter()
-        .filter(|i| i.starts_with("claude"))
-        .cloned()
-        .collect();
-    (acc, ids)
-}
-
-/// Main and four accounts, then back through them in each of the orders.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn many_five_accounts_there_and_back_in_every_order() {
-    for some in orders(&[0, 1, 2, 3, 4]).chunks(20) {
-        let (acc, ids) = five();
-        assert_eq!(ids.len(), 5);
-        let mut s = shop_with(None, Some(acc)).await;
-        s.say("m000!").await;
-        for (i, id) in ids.iter().enumerate().skip(1) {
-            let asked = go(&mut s, id).await;
-            assert_eq!(asked.len(), i, "each source is asked about: {asked:?}");
-            s.say(&format!("m00{i}!")).await;
-            exact(&s, id).await;
-        }
-        let mut n = 100;
-        for order in some {
-            for &i in order {
-                if s.on().await.0 != ids[i] {
-                    go(&mut s, &ids[i]).await;
-                }
-                s.say(&format!("m{n}!")).await;
-                n += 1;
-                exact(&s, &format!("{order:?} at {i}")).await;
-            }
-        }
-        assert_eq!(s.chats.lock().unwrap().texts.len(), 5, "one chat each");
-    }
-}
-
-/// As above, with failed turns, moves without a word, restarts and cools.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn many_five_accounts_with_silent_visits_and_restarts() {
-    let mut x: u64 = 7;
-    let mut rnd = move |n: u64| {
-        x = x
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (x >> 33) % n
-    };
-    for _ in 0..4 {
-        let (acc, ids) = five();
-        let mut s = shop_with(None, Some(acc)).await;
-        for n in 100..160 {
-            let to = &ids[rnd(5) as usize];
-            if s.on().await.0 != *to {
-                go(&mut s, to).await;
-            }
-            match rnd(6) {
-                0 => continue,
-                1 => s.restart().await,
-                2 => {
-                    let at = s.at.clone();
-                    s.rig.call(&at, ThreadMsg::Cool).await;
-                }
-                _ => {}
-            }
-            s.say(&format!("m{n}!")).await;
-            exact(&s, &format!("step {n}")).await;
-        }
-        assert!(s.chats.lock().unwrap().texts.len() <= 5);
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn many_fifty_accounts() {
-    let names: Vec<String> = (0..50).map(|n| format!("Client {n}")).collect();
-    let acc = accounts_called(&names);
-    let ids: Vec<String> = acc
-        .ids
-        .iter()
-        .filter(|i| i.starts_with("claude"))
-        .cloned()
-        .collect();
-    assert_eq!(ids.len(), 51);
-    let mut s = shop_with(None, Some(acc)).await;
-    s.say("m100!").await;
-    let t0 = std::time::Instant::now();
-    for (i, id) in ids.iter().enumerate().skip(1) {
-        assert_eq!(go(&mut s, id).await.len(), i);
-        s.say(&format!("m{}!", 100 + i)).await;
-        exact(&s, id).await;
-    }
-    eprintln!("50 there: {:?}", t0.elapsed());
-    let t0 = std::time::Instant::now();
-    for (i, id) in ids.iter().rev().skip(1).enumerate() {
-        go(&mut s, id).await;
-        s.say(&format!("m{}!", 200 + i)).await;
-        exact(&s, id).await;
-    }
-    eprintln!("50 back: {:?}", t0.elapsed());
-    s.restart().await;
-    let t0 = std::time::Instant::now();
-    go(&mut s, &ids[25]).await;
-    s.say("m900!").await;
-    exact(&s, "after a restart").await;
-    eprintln!("one after a restart: {:?}", t0.elapsed());
-    assert_eq!(s.chats.lock().unwrap().texts.len(), 51);
-    let file = &s.accounts.as_ref().unwrap().file;
-    eprintln!(
-        "file {} bytes",
-        std::fs::metadata(file.path()).unwrap().len()
-    );
-    let t0 = std::time::Instant::now();
-    for _ in 0..20 {
-        file.read().unwrap();
-    }
-    eprintln!("read {:?}", t0.elapsed() / 20);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn many_one_removed_in_the_middle() {
-    let (acc, ids) = five();
-    let mut s = shop_with(None, Some(acc)).await;
-    s.say("m100!").await;
-    for (i, id) in ids.iter().enumerate().skip(1) {
-        go(&mut s, id).await;
-        s.say(&format!("m10{i}!")).await;
-    }
-    let file = s.accounts.as_ref().unwrap().file.clone();
-    file.update(|a| a.remove(&ids[2])).unwrap();
-    // The thread is on the last one and goes on.
-    s.say("m110!").await;
-    exact(&s, "on E").await;
-    let e = s.use_account(&ids[2], vec![], false).await.unwrap_err();
-    eprintln!("to the removed one: {} {} / {}", e.code, e.message, e.next);
-    assert_eq!(s.on().await.0, ids[4]);
-    for (n, i) in (120..).zip([3, 1, 0, 4, 3, 1, 0]) {
-        let asked = go(&mut s, &ids[i]).await;
-        eprintln!("to {i}: asked {asked:?}");
-        s.say(&format!("m{n}!")).await;
-        exact(&s, &format!("{i} after the removal")).await;
-    }
-    // One of the same name is another account: a new chat with everything.
-    let new = NewAccount {
-        backend: "claude",
-        name: "Work 2",
-        folder: None,
-        main: None,
-        around: Around::default(),
-    };
-    let id = file.add(&new).unwrap().id.to_string();
-    let count = file.update(|a| a.begin_login(&id)).unwrap();
-    file.update(|a| a.end_login(&id, count)).unwrap();
-    let asked = go(&mut s, &id).await;
-    assert_eq!(asked.len(), 5, "{asked:?}");
-    assert!(s.last_start().resume.is_some());
-    s.say("m200!").await;
-    exact(&s, "the new one").await;
-    assert_eq!(s.last_start().resume, None);
-}
-
-/// The thread is on the one that is removed, with a move still pending.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn many_removed_while_the_thread_is_on_it() {
-    for pending in [false, true] {
-        let (acc, ids) = five();
-        let mut s = shop_with(None, Some(acc)).await;
-        s.say("m100!").await;
-        go(&mut s, &ids[1]).await;
-        s.say("m101!").await;
-        go(&mut s, &ids[2]).await;
-        if !pending {
-            s.say("m102!").await;
-        }
-        let file = s.accounts.as_ref().unwrap().file.clone();
-        file.update(|a| a.remove(&ids[2])).unwrap();
-        let sent = s.chats.lock().unwrap().sent.len();
-        let e = s.send("m103!").await.unwrap_err();
-        eprintln!("{} / {}", e.message, e.next);
-        assert_eq!(s.chats.lock().unwrap().sent.len(), sent);
-        go(&mut s, &ids[3]).await;
-        s.say("m104!").await;
-        exact(&s, "D").await;
-        go(&mut s, &ids[1]).await;
-        s.say("m105!").await;
-        exact(&s, "B").await;
-        go(&mut s, &ids[0]).await;
-        s.say("m106!").await;
-        exact(&s, "A").await;
-    }
-}
-
-/// Escape once, long ago; then away and back.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn after_an_interrupted_turn_only_that_message_is_sent_again() {
-    let (acc, ids) = five();
-    let mut s = shop_with(None, Some(acc)).await;
-    s.say("m100!").await;
-    s.say("stop:m101!").await;
-    for n in 102..110 {
-        s.say(&format!("m{n}!")).await;
-    }
-    go(&mut s, &ids[1]).await;
-    s.say("m200!").await;
-    go(&mut s, &ids[0]).await;
-    s.say("m300!").await;
-    let chat = s.current_chat().await;
-    let twice: Vec<_> = (102..110)
-        .filter(|n| chat.matches(&format!("re[m{n}!]")).count() > 1)
-        .collect();
-    assert_eq!(
-        twice,
-        Vec::<i32>::new(),
-        "answered on Main, and sent to Main again"
-    );
-    let lead = led_before(&chat, "m300!");
-    assert!(lead.contains("User: stop:m101!\n") && lead.contains("User: m200!\n"));
-}
-
-/// As before, but nothing was said elsewhere.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_silent_visit_names_the_interrupted_message_and_calls_nothing_missed() {
-    let (acc, ids) = five();
-    let mut s = shop_with(None, Some(acc)).await;
-    s.say("m100!").await;
-    s.say("stop:m101!").await;
-    s.say("m102!").await;
-    go(&mut s, &ids[1]).await;
-    go(&mut s, &ids[0]).await;
-    let notice = s.notices().await.pop().unwrap();
-    assert!(notice.contains("missed nothing since"), "{notice}");
-    assert!(notice.contains("1 earlier message again"), "{notice}");
-}
-
-/// Two windows send the thread to two accounts at once.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn many_a_longer_list_asks_again() {
-    let (acc, ids) = five();
-    let mut s = shop_with(None, Some(acc)).await;
-    s.say("m100!").await;
-    let first = s
-        .use_account(&ids[4], vec![], false)
-        .await
-        .unwrap()
-        .needs_ok;
-    assert_eq!(first, [ids[0].clone()]);
-    go(&mut s, &ids[1]).await;
-    s.say("m101!").await;
-    let again = s.use_account(&ids[4], first, false).await.unwrap();
-    assert!(!again.moved);
-    assert_eq!(again.needs_ok.len(), 2);
-}
-
-/// Many missed messages of a usual size: what is cut is named.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn many_a_long_absence_is_cut_and_said() {
-    let (acc, ids) = five();
-    let mut s = shop_with(None, Some(acc)).await;
-    s.say("m100!").await;
-    for (i, id) in ids.iter().enumerate().skip(1) {
-        go(&mut s, id).await;
-        for k in 0..5 {
-            s.say(&format!("m{i}{k}!{}", "x".repeat(4000))).await;
-        }
-    }
-    go(&mut s, &ids[0]).await;
-    let notice = s.notices().await.pop().unwrap();
-    eprintln!("{notice}");
-    assert!(notice.contains("Left out: "), "{notice}");
-    s.say("m900!").await;
-    let chat = s.current_chat().await;
-    assert!(chat.contains("turns left out]"));
-    assert!(chat.contains("m44!"));
-}
-
-/// `thread.model_changed` as a version before the accounts wrote it when the
-/// user set a model: it does not say who asked.
-#[tokio::test]
-async fn a_model_set_before_the_upgrade_still_starts_the_next_process() {
-    let mut s = shop().await;
-    s.say("one").await;
-    s.restart().await;
-    let set = t::ModelChangedEvent {
-        model: "opus".into(),
-        asked: None,
-    };
-    s.log("thread.model_changed", set.encode_to_vec()).await;
-    s.say("two").await;
-    assert_eq!(s.last_start().resume.as_deref(), Some("claude-1"));
-    assert_eq!(s.last_start().model.as_deref(), Some("opus"));
-}
-
-/// The 0.5 import writes messages and answers without turns, then the chat.
-#[tokio::test]
-async fn an_imported_conversation_is_not_sent_again_after_a_round_trip() {
-    let mut s = shop().await;
-    for n in 0..5 {
-        let said = t::UserMessageEvent {
-            text: format!("imported {n}."),
-            images: 0,
-        };
-        s.log("thread.user_message", said.encode_to_vec()).await;
-        let text = format!("answer {n}.");
-        s.log("thread.text", t::TextEvent { text }.encode_to_vec())
-            .await;
-    }
-    let started = t::SessionStartedEvent {
-        session_id: "claude-99".into(),
-        ..Default::default()
-    };
-    s.log("thread.session_started", started.encode_to_vec())
-        .await;
-    let known: String = (0..5)
-        .map(|n| format!("imported {n}. answer {n}. "))
-        .collect();
-    (s.chats.lock().unwrap().texts).insert("claude-99".into(), known);
-    s.restart().await;
-    s.say("two").await;
-    assert_eq!(s.last_start().resume.as_deref(), Some("claude-99"));
-    s.swap("codex").await.unwrap();
-    s.say("three").await;
-    s.swap("claude").await.unwrap();
-    s.say("four").await;
-    assert_eq!(s.last_start().resume.as_deref(), Some("claude-99"));
-    let chat = s.chat("claude-99");
-    let lead = led_before(&chat, "four");
-    assert!(lead.contains("User: three\n"), "{lead}");
-    assert!(!lead.contains("imported 0."), "it has that already: {lead}");
-}
-
-#[path = "swap_moments.rs"]
-mod swap_moments;

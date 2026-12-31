@@ -119,11 +119,8 @@ async fn settings_of_a_thread_not_running_are_logged_and_its_next_session_starts
     set(&mut r, &t, "mode", "default").await.unwrap();
     set(&mut r, &t, "effort", "high").await.unwrap();
     let kinds = r.kinds(&t).await;
-    for kind in [
-        stored::MODEL_CHANGED,
-        stored::MODE_CHANGED,
-        tk::EFFORT_CHANGED,
-    ] {
+    // A model is a route (routes spec 6.2).
+    for kind in [tk::ROUTE_CHANGED, stored::MODE_CHANGED, tk::EFFORT_CHANGED] {
         assert!(kinds.contains(&kind.to_string()), "{kind}");
     }
     let s = state(&r, &t).await;
@@ -275,6 +272,7 @@ async fn a_value_the_thread_cannot_take_is_refused_and_not_logged() {
         let kinds = r.kinds(t).await;
         for kind in [
             stored::MODEL_CHANGED,
+            tk::ROUTE_CHANGED,
             stored::MODE_CHANGED,
             tk::EFFORT_CHANGED,
         ] {
@@ -332,11 +330,15 @@ async fn exchange(r: &Rig, t: &Address, user: &str, agent: &str) {
         ),
         (
             stored::TURN_STARTED,
-            pb::thread::TurnStartedEvent {}.encode_to_vec(),
+            pb::thread::TurnStartedEvent::default().encode_to_vec(),
         ),
         (
             stored::TEXT,
-            pb::thread::TextEvent { text: agent.into() }.encode_to_vec(),
+            pb::thread::TextEvent {
+                text: agent.into(),
+                origin: None,
+            }
+            .encode_to_vec(),
         ),
         (
             stored::TURN_ENDED,
@@ -368,7 +370,8 @@ async fn a_swap_moves_the_thread_and_its_first_message_there_carries_the_convers
         1,
         "the old session stops"
     );
-    assert!(r.kinds(&t).await.contains(&tk::BACKEND_SWAPPED.to_string()));
+    // `swap_backend` is an alias of `set_route`.
+    assert!(r.kinds(&t).await.contains(&tk::ROUTE_CHANGED.to_string()));
     turn(&mut r, &t, "now the tests").await;
     let start = last_start(&r);
     assert_eq!(
@@ -415,12 +418,14 @@ async fn tool(r: &Rig, t: &Address, command: &str, output: &str) {
         name: "Bash".into(),
         input_json: serde_json::json!({ "command": command }).to_string(),
         view: None,
+        origin: None,
     };
     record(r, t, stored::TOOL_CALL, call.encode_to_vec()).await;
     let result = pb::thread::ToolResultEvent {
         id: "c1".into(),
         output: output.into(),
         is_error: true,
+        origin: None,
     };
     record(r, t, stored::TOOL_RESULT, result.encode_to_vec()).await;
 }
@@ -447,11 +452,11 @@ async fn a_swap_back_resumes_the_earlier_chat_and_hands_only_what_it_missed() {
 
     assert_eq!(swap(&mut r, &t, "launch", None).await, Ok(true));
     let s = state(&r, &t).await;
-    assert_eq!(s.session_id.as_deref(), Some("s-launch"));
+    assert_eq!(s.session_id(), Some("s-launch"));
     assert_eq!(
-        s.earlier
+        s.native
             .iter()
-            .map(|c| (c.backend.as_str(), c.session_id.as_str()))
+            .map(|(key, n)| (key.as_str(), n.session_id.as_str()))
             .collect::<Vec<_>>(),
         [("launch", "s-launch"), ("turn", "s-turn")]
     );
@@ -486,13 +491,11 @@ async fn a_swap_back_resumes_the_earlier_chat_and_hands_only_what_it_missed() {
     // Settled again: the chat it went on in is its current one.
     session_started(&r, &t, "s-launch").await;
     let s = state(&r, &t).await;
-    assert!(!s.handoff);
+    assert!(!s.handoff());
+    assert_eq!(s.seed_due, None);
     assert_eq!(
-        s.earlier
-            .iter()
-            .map(|c| c.backend.as_str())
-            .collect::<Vec<_>>(),
-        ["turn"]
+        s.native.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["launch", "turn"]
     );
 }
 
@@ -538,7 +541,10 @@ async fn a_swap_to_the_backend_the_thread_is_on_only_changes_the_model() {
     assert_eq!(swap(&mut r, &t, "launch", None).await, Ok(false));
     let s = state(&r, &t).await;
     assert_eq!(s.model.as_deref(), Some("m2"));
-    assert!(!r.kinds(&t).await.contains(&tk::BACKEND_SWAPPED.to_string()));
+    let kinds = r.kinds(&t).await;
+    let changes = kinds.iter().filter(|k| *k == tk::ROUTE_CHANGED).count();
+    assert_eq!(changes, 1, "only the model changed: {kinds:?}");
+    assert!(!kinds.contains(&tk::BACKEND_SWAPPED.to_string()));
 }
 
 #[tokio::test]
@@ -562,5 +568,8 @@ async fn a_swap_the_server_cannot_run_is_refused_with_how_to_fix_it() {
     let none = a("h7://you/laptop/thread/24");
     let got = swap(&mut r, &none, "turn", None).await.unwrap_err();
     assert_eq!(got.0, "h7/thread_not_created");
-    assert!(!r.kinds(&t).await.contains(&tk::BACKEND_SWAPPED.to_string()));
+    let kinds = r.kinds(&t).await;
+    for kind in [tk::ROUTE_CHANGED, tk::ROUTE_REQUESTED] {
+        assert!(!kinds.contains(&kind.to_string()), "{kind}");
+    }
 }

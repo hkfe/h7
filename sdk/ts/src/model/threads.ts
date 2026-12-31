@@ -5,15 +5,21 @@
 // The server writes the typed props (spec 6.1). An older server leaves them
 // unset, and they read as the spec says: an enum from the old string prop
 // through the generated decoder (unknown if that fails), a bool as false.
+//
+// Each row has the route the thread runs on and the one waiting, if any
+// (routes spec 11). An older server writes no `route`: it reads from the
+// `backend` and `model` props, which keep their meaning.
 
 import type { Replica, ReplicaNode } from "../replica/replica.js"
 import type { Prop } from "../replica/value.js"
 import { decodeTurnStatus, type TurnStatusName } from "../gen/thread.js"
 import { decodeThreadState, decodeTier, type ThreadStateName, type TierName } from "../gen/tree.js"
+import type { Catalog } from "../client/catalog.js"
 import type { TreeSub } from "../client/streams.js"
 import { Warnings } from "../client/warnings.js"
 import { Signal } from "../signal.js"
 import { queueOf, type QueuedRow } from "./queue.js"
+import { type RouteCatalog, type RouteRef, routeFromProp, routeLabel } from "./routes.js"
 
 /** The tree patterns ThreadsModel follows. */
 export const THREAD_PATTERNS: readonly string[] = ["thread/*", "thread/*/selection/*"]
@@ -62,6 +68,15 @@ export interface ThreadRow {
   readonly mode?: string
   readonly effort?: string
   readonly selection?: ThreadSelection
+  /** What runs its turns now; unset only when the node names no backend. */
+  readonly route?: RouteRef
+  /** The route in the catalog's words ("Codex, GPT-6.3"). */
+  readonly routeLabel?: string
+  /** The route that applies when the thread stops being busy. */
+  readonly pendingRoute?: RouteRef
+  readonly pendingRouteLabel?: string
+  /** H7's estimate of the whole history as a seed, in tokens (see fitsWindow). */
+  readonly historyTokens?: number
   readonly usage: ThreadUsage
   /** The send queue, first first. */
   readonly queue: readonly QueuedRow[]
@@ -90,8 +105,8 @@ function selectionOf(node: ReplicaNode | undefined): ThreadSelection | undefined
   return { provider: str(node.props.get("provider")), model: str(node.props.get("model")), options }
 }
 
-/** One Thread node as a row; `selection` is its selection node, when held. */
-export function threadRow(node: ReplicaNode, warnings: Warnings, selection?: ReplicaNode): ThreadRow {
+/** One Thread node as a row; `selection` is its selection node, when held; `catalog` labels its routes. */
+export function threadRow(node: ReplicaNode, warnings: Warnings, selection?: ReplicaNode, catalog?: RouteCatalog): ThreadRow {
   const p = node.props
   const at = node.address
   const status = p.get("status")
@@ -107,6 +122,10 @@ export function threadRow(node: ReplicaNode, warnings: Warnings, selection?: Rep
   const model = opt(p.get("model"))
   const mode = opt(p.get("mode"))
   const effort = opt(p.get("effort"))
+  const backend = str(p.get("backend"))
+  const route = routeFromProp(p.get("route")) ?? (backend === "" ? undefined : { backend, ...(model === undefined ? {} : { model }) })
+  const pendingRoute = routeFromProp(p.get("pending_route"))
+  const historyTokens = count(p.get("history_tokens"))
   return {
     address: at,
     title: str(p.get("title")),
@@ -118,11 +137,14 @@ export function threadRow(node: ReplicaNode, warnings: Warnings, selection?: Rep
     cwd: str(p.get("cwd")),
     pinned: p.get("pinned") === true,
     updatedMs: count(p.get("updated_ms")) ?? 0,
-    backend: str(p.get("backend")),
+    backend,
     ...(model === undefined ? {} : { model }),
     ...(mode === undefined ? {} : { mode }),
     ...(effort === undefined ? {} : { effort }),
     ...(sel === undefined ? {} : { selection: sel }),
+    ...(route === undefined ? {} : { route, routeLabel: routeLabel(route, catalog, at) }),
+    ...(pendingRoute === undefined ? {} : { pendingRoute, pendingRouteLabel: routeLabel(pendingRoute, catalog, at) }),
+    ...(historyTokens === undefined ? {} : { historyTokens }),
     usage: {
       tokens: count(p.get("tokens")) ?? 0,
       ...(contextTokens === undefined ? {} : { contextTokens }),
@@ -145,9 +167,15 @@ export class ThreadsModel {
   private readonly subs: TreeSub[]
   private readonly stops: (() => void)[] = []
 
-  constructor(source: TreeSource) {
+  /** `catalog` labels routes; when it changes, every thread's row does. */
+  constructor(
+    source: TreeSource,
+    private readonly opts: { catalog?: RouteCatalog & Partial<Pick<Catalog, "changed">> } = {},
+  ) {
     this.subs = THREAD_PATTERNS.map((p) => source.tree(p))
     for (const sub of this.subs) this.stops.push(sub.replica.changed.connect((c) => this.changed(c.full ? this.threads.nodes().map((n) => n.address) : [...c.changed, ...c.removed])))
+    const labels = opts.catalog?.changed
+    if (labels) this.stops.push(labels.connect(() => this.changed(this.threads.ofType("Thread").map((n) => n.address))))
   }
 
   /** Resolves once both subscriptions are live. */
@@ -181,7 +209,7 @@ export class ThreadsModel {
   }
 
   private row(n: ReplicaNode): ThreadRow {
-    return threadRow(n, this.warnings, this.selections.node(`${n.address}/selection/current`))
+    return threadRow(n, this.warnings, this.selections.node(`${n.address}/selection/current`), this.opts.catalog)
   }
 
   private changed(addresses: readonly string[]): void {

@@ -22,7 +22,7 @@
 import { type ChoiceList, type FormOption, knownOptionKind, OptionKind, optionEditable, type Refusal } from "@h7/client"
 
 import type { BackendState } from "../connection/port"
-import type { OptionPicker, SettingsForm } from "../state/options"
+import type { OptionPicker, RouteMarks, SettingsForm } from "../state/options"
 import { type Line, type Style, clip, cutTo, fill, span, width, wrap } from "../view/text"
 import { box } from "./box"
 
@@ -50,12 +50,16 @@ function listBox(
   rows: number,
   refusal?: Refusal,
   off: readonly BackendState[] = [],
+  routes?: RouteMarks,
 ): Line[] {
   const inner = Math.max(8, columns - 4)
   const visible = list.choices
   const listRows = Math.max(1, Math.min(CHOICE_ROWS, rows))
   const first = Math.max(0, list.selected - (listRows - 1))
   const labels = Math.min(24, Math.max(0, ...visible.map((c) => width(c.label))))
+  // Models of more than one provider in one list: each says whose it is.
+  const providers = routes && new Set(Object.values(routes.providers)).size > 1 ? routes.providers : undefined
+  const current = routes?.applied ?? head.current
   const lines: Line[] = []
   if (head.reason) lines.push(...wrap([span(head.reason, T3)], inner))
   for (let i = first; i < Math.min(visible.length, first + listRows); i++) {
@@ -64,9 +68,11 @@ function listBox(
     const off = choice.enabled === false || head.reason !== undefined
     const label = cutTo(choice.label, 24)
     const line: Line = [span(on ? "❯ " : "  ", ACCENT), span(label, off ? T3 : on ? { fg: "accent", bold: true } : LABEL)]
-    const about = choice.enabled === false && choice.reason ? choice.reason : choice.help
+    const help = choice.enabled === false && choice.reason ? choice.reason : choice.help
+    const about = [providers?.[choice.value], help].filter((t) => t).join(" · ")
     if (about) line.push(span(" ".repeat(labels - width(label) + 2)), span(about, off || !on ? T3 : LABEL))
-    if (head.current !== undefined && choice.value === head.current) line.push(span(" ✓", { fg: "ok" }))
+    if (current !== undefined && choice.value === current) line.push(span(" ✓", { fg: "ok" }))
+    if (routes?.pending !== undefined && choice.value === routes.pending) line.push(span(" next", { fg: "accent" }))
     lines.push(line)
   }
   // Backends that are off: not pickable, dimmed, with how to turn each on.
@@ -91,9 +97,9 @@ function listBox(
 /**
  * A picker's box, `columns` wide, showing at most `rows` choices, with the
  * picker's last refusal under them; `off`, the backends that are off, under
- * the models.
+ * the models. `routes` marks the models by the thread's route, not its selection.
  */
-export function choiceBox(picker: OptionPicker, columns: number, rows = CHOICE_ROWS, off: readonly BackendState[] = []): Line[] {
+export function choiceBox(picker: OptionPicker, columns: number, rows = CHOICE_ROWS, off: readonly BackendState[] = [], routes?: RouteMarks): Line[] {
   const pick = picker.pick
   return listBox(
     pick.list,
@@ -102,6 +108,7 @@ export function choiceBox(picker: OptionPicker, columns: number, rows = CHOICE_R
     rows,
     picker.refusal,
     off,
+    routes,
   )
 }
 

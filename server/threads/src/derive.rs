@@ -20,6 +20,7 @@ use crate::facts::{Fact, RecordFacts};
 use crate::kinds::backend::stored;
 use crate::kinds::{backend, limits, thread, tree};
 use crate::msg::ThreadKind;
+use crate::route::Route;
 
 /// The rules number of both derivers; bump it when what they derive changes.
 /// 2: the backend records as the server stores them (`thread.<record>`).
@@ -43,8 +44,11 @@ use crate::msg::ThreadKind;
 /// `ended`, `ended_ms`, `ordinal`, `result`, `kind`; `Prompt.state`,
 /// `Notice.tone`, `Context.form`), and a Thread whose process went while a
 /// turn ran reads idle, as the actor's own state does.
-/// 13: a move within one provider keeps the effort, and a new chat in the
-/// same place the model too.
+/// 13: a Thread's `route` and `pending_route` (routes spec 6.5): `backend`
+/// and `model` mirror the applied route, `mode` and `effort` the applied
+/// settings, from `thread.route_changed` too; `thread.route_requested`
+/// sets or clears the pending route. A Thread on an added account has it in
+/// its route.
 pub const RULES: u32 = 13;
 
 /// The kinds the thread deriver handles: every `thread.*` kind plus the
@@ -52,7 +56,7 @@ pub const RULES: u32 = 13;
 /// the server stores them (`backend::stored`) and as the JSON test codec
 /// names them, and the tree's prompt and notice kinds, whose typed props it
 /// adds to the gateway's nodes.
-pub const THREAD_KINDS: [&str; 49] = [
+pub const THREAD_KINDS: [&str; 51] = [
     thread::CREATED,
     thread::TITLED,
     thread::RENAMED,
@@ -67,6 +71,8 @@ pub const THREAD_KINDS: [&str; 49] = [
     thread::BACKEND_SWAPPED,
     thread::CONTEXT_ATTACHED,
     thread::CONTEXT_REMOVED,
+    thread::ROUTE_REQUESTED,
+    thread::ROUTE_CHANGED,
     tree::PROMPT_OPEN,
     tree::PROMPT_CLOSED,
     tree::NOTICE,
@@ -407,6 +413,21 @@ fn fact_moves_flags(fact: &Fact) -> bool {
     )
 }
 
+/// A Thread's `route` prop, as a `thread.Route` message.
+fn route_value(route: &Route) -> Value {
+    Value::Bytes(route.to_pb().encode_to_vec().into())
+}
+
+/// The route a Thread runs on, from its `route` prop.
+fn applied_route(tx: &Tx<'_>, me: &Address) -> Option<Route> {
+    match tx.get(me, "route")? {
+        Value::Bytes(b) => pb::thread::Route::decode(b.as_ref())
+            .ok()
+            .map(|r| Route::of(&r)),
+        _ => None,
+    }
+}
+
 /// Sets the node at the log's own address (a Thread, Agent or Workflow by
 /// its last address kind), and the `name` and `status` of children the log
 /// names, so a queued or cold child still shows.
@@ -434,11 +455,16 @@ impl ThreadDeriver {
             tx.set(me, "updated_ms", Value::Time(entry.time_ms));
         }
         match fact {
-            Fact::SessionStarted { session_id, model } => {
+            Fact::SessionStarted {
+                session_id, model, ..
+            } => {
                 if is_thread {
                     tx.set(me, "session_id", session_id);
                 }
-                if !model.is_empty() && has_model(me) {
+                // A Thread with a route shows the route's model: the full
+                // id a backend reports would make the two disagree.
+                let routed = is_thread && applied_route(tx, me).is_some();
+                if !model.is_empty() && has_model(me) && !routed {
                     tx.set(me, "model", model);
                 }
             }
@@ -488,7 +514,13 @@ impl ThreadDeriver {
             }
             Fact::Usage { .. } => {}
             Fact::Waiting => set_status(tx, me, "waiting", Now::Waiting, entry.time_ms),
+            // A model change the backend reported: the applied route runs
+            // it now.
             Fact::ModelChanged { model, .. } => {
+                if is_thread && let Some(mut route) = applied_route(tx, me) {
+                    route.model = Some(model.clone());
+                    tx.set(me, "route", route_value(&route));
+                }
                 if has_model(me) {
                     tx.set(me, "model", model);
                 }
@@ -625,7 +657,9 @@ impl Deriver for ThreadDeriver {
                     if !e.cwd.is_empty() {
                         tx.set(me, "cwd", e.cwd);
                     }
-                    tx.set(me, "backend", e.backend);
+                    let route = Route::on_login(&e.backend, e.model.clone());
+                    tx.set(me, "route", route_value(&route));
+                    tx.set(me, "backend", route.backend);
                     tx.set(me, "updated_ms", Value::Time(entry.time_ms));
                 }
                 if let Some(model) = e.model.filter(|_| has_model(me)) {
@@ -640,17 +674,51 @@ impl Deriver for ThreadDeriver {
                 // Only a Thread can be swapped (a top-level one).
                 if is_thread {
                     let or_null = |v: Option<String>| v.map_or(Value::Null, Value::Str);
-                    let provider = |id: &str| id.split('.').next().unwrap_or_default().to_owned();
-                    // As the thread's state: a new chat in the same place
-                    // keeps the model, another account the effort.
-                    if e.from != e.backend || e.model.is_some() {
-                        tx.set(me, "model", or_null(e.model));
-                    }
-                    if provider(&e.from) != provider(&e.backend) {
-                        tx.set(me, "effort", Value::Null);
-                    }
-                    tx.set(me, "backend", e.backend);
+                    let route = Route::on_login(&e.backend, e.model.clone());
+                    tx.set(me, "route", route_value(&route));
+                    tx.set(me, "backend", route.backend);
+                    tx.set(me, "model", or_null(e.model));
                     tx.set(me, "mode", or_null(e.mode));
+                    tx.set(me, "effort", Value::Null);
+                    tx.set(me, "updated_ms", Value::Time(entry.time_ms));
+                }
+            }
+            // `backend` and `model` mirror the applied route, `mode` and
+            // `effort` the settings it runs with (routes spec 6.5). The
+            // person's latest pick is the catalog's Selection.
+            thread::ROUTE_CHANGED => {
+                let e = pb::thread::RouteChangedEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                let to = e.route.as_ref().map(Route::of);
+                if let Some(to) = to.filter(|_| is_thread) {
+                    let switch = e.kind == pb::thread::RouteChange::Session as i32
+                        || applied_route(tx, me).is_some_and(|r| !r.same_session(&to));
+                    let or_null = |v: Option<String>| v.map_or(Value::Null, Value::Str);
+                    tx.set(me, "route", route_value(&to));
+                    tx.set(me, "pending_route", Value::Null);
+                    tx.set(me, "backend", to.backend.clone());
+                    // A new chat in the same place runs the same default.
+                    if to.model.is_some() || !e.fresh.unwrap_or(false) {
+                        tx.set(me, "model", or_null(to.model));
+                    }
+                    if e.mode.is_some() || switch {
+                        tx.set(me, "mode", or_null(e.mode));
+                    }
+                    tx.set(me, "effort", or_null(e.effort.filter(|x| !x.is_empty())));
+                    tx.set(me, "updated_ms", Value::Time(entry.time_ms));
+                }
+            }
+            // A route waits for the thread to be free; one that names the
+            // applied route clears it.
+            thread::ROUTE_REQUESTED => {
+                let e = pb::thread::RouteRequestedEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                let asked = e.route.as_ref().map(Route::of);
+                if let Some(asked) = asked.filter(|_| is_thread) {
+                    let pending = if applied_route(tx, me).as_ref() == Some(&asked) {
+                        Value::Null
+                    } else {
+                        route_value(&asked)
+                    };
+                    tx.set(me, "pending_route", pending);
                     tx.set(me, "updated_ms", Value::Time(entry.time_ms));
                 }
             }

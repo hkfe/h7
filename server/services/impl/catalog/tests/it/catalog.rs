@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use h7_identity::Level;
-use h7_kernel::Address;
 use h7_services_api::pb::catalog as c;
 use h7_services_api::pb::catalog::{Option as CatOption, OptionKind};
 use h7_services_host::own_log::read_all;
@@ -14,9 +13,6 @@ use h7_store::frame::StoredEntry;
 use h7_store::store::Store;
 use h7_svc_catalog::{Builtins, Catalog, PluginOffer, TomlSettings};
 use prost::Message;
-
-/// When a move is, for one after every pick of its test.
-const LATER: u64 = u64::MAX;
 
 struct Fixture {
     env: TestEnv,
@@ -412,6 +408,8 @@ fn select(
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect(),
+        account: None,
+        caller: None,
     }
 }
 
@@ -434,7 +432,7 @@ async fn select_picks_and_keeps_what_it_is_not_given() {
         options: effort
             .map(|e| BTreeMap::from([("effort".to_owned(), e.to_owned())]))
             .unwrap_or_default(),
-        ..Default::default()
+        account: None,
     };
 
     f.call(&t, "select", select(Some("claude"), None, &[]))
@@ -527,11 +525,17 @@ fn thread_calls(f: &Fixture) -> Vec<String> {
         .map(|(to, method, args)| {
             assert_eq!(to.to_string(), "h7://you/laptop/thread/t1");
             let arg = match method.as_str() {
-                "swap_backend" => {
-                    let r = t::SwapBackendRequest::decode(args.as_slice()).unwrap();
-                    format!("{},{}", r.backend, r.model.unwrap_or_default())
+                "set_route" => {
+                    let r = t::SetRouteRequest::decode(args.as_slice()).unwrap();
+                    let route = r.route.unwrap();
+                    format!(
+                        "{},{},{},{}",
+                        route.backend,
+                        route.model.unwrap_or_default(),
+                        r.mode.unwrap_or_default(),
+                        r.effort.unwrap_or_default()
+                    )
                 }
-                "set_model" => t::SetModelRequest::decode(args.as_slice()).unwrap().model,
                 "set_effort" => t::SetEffortRequest::decode(args.as_slice()).unwrap().effort,
                 "set_mode" => t::SetModeRequest::decode(args.as_slice()).unwrap().mode,
                 other => panic!("an unexpected call {other}"),
@@ -553,19 +557,20 @@ async fn a_pick_is_applied_through_the_threads_own_calls() {
         .await
         .unwrap();
     let t = f.thread();
-    let steps: [(c::SelectRequest, &[&str]); 5] = [
+    // The thread answers each `set_route` that it runs that route and none
+    // waits (routes spec 6.2), so mode and effort go as before routes.
+    let steps: [(c::SelectRequest, &[&str]); 4] = [
         (
             select(Some("claude"), None, &[]),
-            &["swap_backend(claude,haiku)", "set_model(haiku)"],
+            &["set_route(claude,haiku,,)"],
         ),
         (
             select(None, None, &[("effort", "high")]),
-            &["set_effort(high)"],
+            &["set_route(claude,haiku,,high)", "set_effort(high)"],
         ),
-        (select(None, Some("opus"), &[]), &["set_model(opus)"]),
         (
             select(None, None, &[("effort", "")]),
-            &["set_effort(default)"],
+            &["set_route(claude,haiku,,)", "set_effort(default)"],
         ),
         // The same pick again changes nothing.
         (select(None, None, &[]), &[]),
@@ -927,146 +932,6 @@ async fn command_source_names_who_offers_a_command() {
             "{typed}"
         );
     }
-}
-
-const WORK: &str = "claude.k7fm2q9x";
-
-/// A catalog with two providers, and a thread that picked `opus` with an effort.
-async fn picked() -> (Fixture, Address) {
-    let f = fixture(Builtins::default());
-    let claude = vec![model("sonnet", true), model("opus", false)];
-    for p in [
-        provider("claude", claude, vec![]),
-        provider("codex", vec![model("gpt", true)], vec![]),
-    ] {
-        f.svc.offer_provider(p).await.unwrap();
-    }
-    let req = select(Some("claude"), Some("opus"), &[("effort", "high")]);
-    f.call(&f.thread(), "select", req).await.unwrap();
-    (f, "h7://you/laptop/thread/t1".parse().unwrap())
-}
-
-/// The server's name of a model.
-fn named(provider: &str, model: &str) -> String {
-    format!("{provider}'s {model}")
-}
-
-impl Fixture {
-    async fn selected(&self) -> c::SelectedEvent {
-        self.last("catalog.selected").await
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_move_drops_the_old_pick_and_shows_the_model_of_the_new_login() {
-    let rows = [
-        // (moved to, with model, provider, model, its label)
-        (WORK, None, "claude", "", None),
-        (WORK, Some("sonnet"), "claude", "sonnet", None),
-        (
-            WORK,
-            Some("old-1"),
-            "claude",
-            "old-1",
-            Some("claude's old-1"),
-        ),
-        ("codex", None, "codex", "", None),
-        ("codex", Some("gpt"), "codex", "gpt", None),
-    ];
-    for (to, asked, provider, model, label) in rows {
-        let (f, thread) = picked().await;
-        f.svc
-            .moved(&thread, 7, LATER, to, asked, named)
-            .await
-            .unwrap();
-        let s = f.selected().await;
-        assert_eq!((&*s.provider, &*s.model), (provider, model), "{to}");
-        assert_eq!(s.model_label.as_deref(), label, "{to}");
-        assert!(s.options.is_empty(), "the old model's: {to}");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_moved_thread_shows_what_it_reports_until_a_person_picks() {
-    let (f, thread) = picked().await;
-    // Nobody moved it: its pick stays.
-    f.svc.reported(&thread, 5, "sonnet", named).await.unwrap();
-    assert_eq!(f.selected().await.model, "opus");
-
-    f.svc
-        .moved(&thread, 7, LATER, WORK, None, named)
-        .await
-        .unwrap();
-    // One from before the move, told again.
-    f.svc.reported(&thread, 6, "opus", named).await.unwrap();
-    assert_eq!(f.selected().await.model, "");
-    f.svc.reported(&thread, 8, "sonnet", named).await.unwrap();
-    assert_eq!(f.selected().await.model, "sonnet");
-    f.svc.reported(&thread, 9, "new-1", named).await.unwrap();
-    let s = f.selected().await;
-    assert_eq!(s.model, "new-1");
-    assert_eq!(s.model_label.as_deref(), Some("claude's new-1"));
-
-    let pick = select(None, Some("opus"), &[]);
-    f.call(&f.thread(), "select", pick).await.unwrap();
-    assert_eq!(f.selected().await.model_label, None);
-    f.svc.reported(&thread, 10, "sonnet", named).await.unwrap();
-    // The move told again after a crash: the pick is newer.
-    f.svc
-        .moved(&thread, 7, LATER, WORK, None, named)
-        .await
-        .unwrap();
-    assert_eq!(f.selected().await.model, "opus");
-    // The next move counts.
-    f.svc
-        .moved(&thread, 12, LATER, "claude", None, named)
-        .await
-        .unwrap();
-    assert_eq!(f.selected().await.model, "");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_thread_that_chose_a_model_for_the_move_keeps_it() {
-    let (f, thread) = picked().await;
-    let to = Some("opus");
-    f.svc
-        .moved(&thread, 7, LATER, WORK, to, named)
-        .await
-        .unwrap();
-    f.svc
-        .reported(&thread, 8, "opus-long-id", named)
-        .await
-        .unwrap();
-    assert_eq!(f.selected().await.model, "opus");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_model_chosen_on_the_thread_replaces_the_one_shown() {
-    let (f, thread) = picked().await;
-    f.svc.chosen(&thread, 5, "opus", named).await.unwrap();
-    assert_eq!(f.selected().await.options["effort"], "high");
-    f.svc.chosen(&thread, 6, "sonnet", named).await.unwrap();
-    let s = f.selected().await;
-    assert_eq!((&*s.model, s.options.len()), ("sonnet", 0));
-    // A later pick stays, also when the log is told again.
-    let pick = select(None, Some("opus"), &[]);
-    f.call(&f.thread(), "select", pick).await.unwrap();
-    f.svc.chosen(&thread, 6, "sonnet", named).await.unwrap();
-    assert_eq!(f.selected().await.model, "opus");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_pick_may_name_the_account_and_no_model_right_after_a_move() {
-    let (f, thread) = picked().await;
-    f.svc
-        .moved(&thread, 7, LATER, WORK, None, named)
-        .await
-        .unwrap();
-    let req = select(Some(WORK), None, &[("effort", "high")]);
-    f.call(&f.thread(), "select", req).await.unwrap();
-    let s = f.selected().await;
-    assert_eq!((&*s.provider, &*s.model), ("claude", "sonnet"));
-    assert_eq!(s.options["effort"], "high");
 }
 
 #[tokio::test(flavor = "multi_thread")]

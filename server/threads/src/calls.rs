@@ -2,9 +2,10 @@
 //! at its own address over the wire: `init`, `send`, `steer`,
 //! `interrupt`, `approve`, `answer_question`, `close`, `rename`, `pin`,
 //! `fork`, the send queue's `queue_edit`, `queue_withdraw`, `queue_move`
-//! and `queue_send_now` (`queue.rs`), and the settings `set_model`,
-//! `set_mode`, `set_effort` and `swap_backend` (`settings.rs`),
-//! `use_account` and `account` (`account.rs`), and the context chips `attach_context` and `remove_context` (`context.rs`). The
+//! and `queue_send_now` (`queue.rs`), the settings `set_model`,
+//! `set_mode`, `set_effort` and `swap_backend` (`settings.rs`), the route
+//! `set_route` (`route.rs`), `use_account` and `account` (`account.rs`), and
+//! the context chips `attach_context` and `remove_context` (`context.rs`). The
 //! Warden has checked each call's tool (`thread:init`, `thread:send`,
 //! `thread:control`, ...) before it gets here. Prompt replies keep their own path (`approve.rs`).
 
@@ -21,7 +22,7 @@ use h7_services_api::{pb, rt};
 use prost::Message;
 
 use crate::ThreadError;
-use crate::actor::{Delivery, Handing, ThreadActor};
+use crate::actor::{Delivery, ThreadActor};
 use crate::approve::{ALLOW, DENY, Said};
 use crate::codes;
 use crate::grants::now_secs;
@@ -34,7 +35,7 @@ use crate::signals::TierEvent;
 pub const TITLE_CHARS: usize = 200;
 
 /// The methods served here.
-const SERVED: [&str; 22] = [
+const SERVED: [&str; 23] = [
     "init",
     "send",
     "steer",
@@ -55,6 +56,7 @@ const SERVED: [&str; 22] = [
     "swap_backend",
     "use_account",
     "account",
+    "set_route",
     "attach_context",
     "remove_context",
 ];
@@ -259,7 +261,7 @@ impl ThreadActor {
                 Err(e) => Ok(bad_request(e)),
             },
             "set_model" => match pb::thread::SetModelRequest::decode(args) {
-                Ok(req) => self.set_model(ctx, letter.id, &req.model).await,
+                Ok(req) => self.set_model(ctx, letter, &req.model).await,
                 Err(e) => Ok(bad_request(e)),
             },
             "set_mode" => match pb::thread::SetModeRequest::decode(args) {
@@ -271,7 +273,11 @@ impl ThreadActor {
                 Err(e) => Ok(bad_request(e)),
             },
             "swap_backend" => match pb::thread::SwapBackendRequest::decode(args) {
-                Ok(req) => self.swap_backend(ctx, letter.id, req).await,
+                Ok(req) => self.swap_backend(ctx, letter, req).await,
+                Err(e) => Ok(bad_request(e)),
+            },
+            "set_route" => match pb::thread::SetRouteRequest::decode(args) {
+                Ok(req) => self.set_route(ctx, letter, req).await,
                 Err(e) => Ok(bad_request(e)),
             },
             "use_account" => self.use_account(ctx, letter, args).await,
@@ -726,8 +732,8 @@ impl ThreadActor {
     /// one, which answers once it is created (`fork_answered`). Refused
     /// with `h7/thread_cannot_fork` when the backend cannot fork, the
     /// thread is not a top-level one, a turn runs, there is no session yet
-    /// or `at_seq` would cut the conversation. Nor before a backend the
-    /// thread moved to has the conversation: its session is what is forked.
+    /// or `at_seq` would cut the conversation. Nor while a seed is due: the
+    /// applied route's native session is what is forked.
     async fn fork(
         &mut self,
         ctx: &Ctx,
@@ -749,20 +755,18 @@ impl ThreadActor {
         if self.state.turn_open {
             return Ok(self.cannot_fork("a turn is running; fork it when the turn ends"));
         }
-        let lacks = match self.state.handoff {
-            true => self.handoff_text(self.state.handoff_known()).await?,
-            false => Some(Handing::default()),
-        };
-        if lacks.is_none_or(|h| h.handoff.is_some()) {
+        // The applied route's native session is what is forked. While a
+        // seed is due it lacks the history the seed would send.
+        if self.state.seed_due.is_some() {
             return Ok(self.cannot_fork(format!(
-                "{} does not have its conversation yet; send it a message first",
+                "send a message first, so {} has this thread's history",
                 self.backend_name()
             )));
         }
         let session = self
             .state
-            .session_id
-            .clone()
+            .session_id()
+            .map(str::to_owned)
             .or_else(|| self.warm.as_ref().and_then(|w| w.session_id.clone()));
         let Some(session) = session else {
             return Ok(self.cannot_fork("it has no backend session yet"));
@@ -809,8 +813,8 @@ impl ThreadActor {
         let create = CreateThread {
             kind: ThreadKind::Thread,
             title,
-            backend: created.backend.clone(),
-            model: self.state.asked_model.clone(),
+            backend: self.state.login(),
+            model: self.state.route().and_then(|r| r.model.clone()),
             mode: self.state.mode.clone().or(created.mode.clone()),
             cwd: created.cwd.clone(),
             background: false,
@@ -822,7 +826,7 @@ impl ThreadActor {
             thread: self.me.clone(),
             seq,
             session,
-            behind: self.state.behind_at(crate::approve::now_ms()),
+            behind: self.state.behind(),
             person: self.state.person,
         };
         let out = ctx.letter(

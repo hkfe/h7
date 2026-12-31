@@ -9,7 +9,7 @@ import { create, fromBinary } from "@bufbuild/protobuf"
 
 import { Address } from "../address.js"
 import { NODES } from "../gen/catalog.js"
-import { type Action, ActionMode, ActionSchema, type Command } from "../gen/pb/h7/svc/catalog_pb.js"
+import { AccountSchema, type Action, ActionMode, ActionSchema, type Command } from "../gen/pb/h7/svc/catalog_pb.js"
 import type { Replica, ReplicaNode } from "../replica/replica.js"
 import { Signal } from "../signal.js"
 import { OptionKind } from "../gen/pb/h7/svc/catalog_pb.js"
@@ -33,6 +33,14 @@ export interface ProviderEntry {
   /** The server's reason, when the provider is disabled. */
   readonly reason?: string
   readonly order: number
+  /** The accounts the person configured; empty means only the default login. */
+  readonly accounts: readonly AccountEntry[]
+}
+
+/** One login of a provider: its id names it in a route, its label is what people see. */
+export interface AccountEntry {
+  readonly id: string
+  readonly label: string
 }
 
 export interface ModelEntry {
@@ -56,10 +64,7 @@ export interface ModelEntry {
 
 export interface Selection {
   readonly provider: string
-  /** Empty after the thread moved, until its new backend or account names its model. */
   readonly model: string
-  /** The server's label of a model that the catalog does not list. */
-  readonly modelLabel?: string
   /** Option id to value, as the server wrote it. */
   readonly options: Readonly<Record<string, string>>
 }
@@ -212,8 +217,7 @@ export class Catalog {
     if (!node) return undefined
     const options: Record<string, string> = {}
     for (const [k, v] of Object.entries(dict(node.props.get("options")))) if (typeof v === "string") options[k] = v
-    const modelLabel = str(node.props.get("model_label"))
-    return { provider: str(node.props.get("provider")), model: str(node.props.get("model")), options, ...(modelLabel === "" ? {} : { modelLabel }) }
+    return { provider: str(node.props.get("provider")), model: str(node.props.get("model")), options }
   }
 
   /**
@@ -244,15 +248,14 @@ export class Catalog {
 
   /**
    * What the thread has now, in the server's words, for a status line: the
-   * current model's label (the selection's own for a model the catalog does
-   * not list, as an account can report after a move), and for each choice option of that model the
+   * current model's label, and for each choice option of that model the
    * label of the value in use (the selection's, else the Option's default).
    * Nothing is guessed: a model or value the catalog does not list has no label.
    */
   selectionLabels(thread: Where): SelectionLabels {
     const sel = this.selection(thread)
     if (!sel) return { options: {} }
-    const model = this.models({ thread }).find((m) => m.provider === sel.provider && m.id === sel.model)?.label ?? sel.modelLabel
+    const model = this.models({ thread }).find((m) => m.provider === sel.provider && m.id === sel.model)?.label
     const options: Record<string, string> = {}
     for (const o of this.effortOptions(thread)) {
       if (o.kind !== OptionKind.CHOICE) continue
@@ -348,6 +351,7 @@ export class Catalog {
       enabled: bool(n.props.get("enabled")),
       ...(typeof reason === "string" ? { reason } : {}),
       order: num(n.props.get("order")),
+      accounts: list(n.props.get("accounts")).flatMap((a) => decodeAccount(a) ?? []),
     }
   }
 
@@ -373,6 +377,20 @@ export class Catalog {
       ...(p.reason === undefined ? {} : { reason: p.reason }),
     }
   }
+}
+
+/** One Account list item: encoded bytes, or a dict with the schema's field names. */
+function decodeAccount(item: Prop): AccountEntry | undefined {
+  if (item instanceof Uint8Array) {
+    try {
+      const a = fromBinary(AccountSchema, item)
+      return a.id === "" ? undefined : { id: a.id, label: a.label }
+    } catch {
+      return undefined
+    }
+  }
+  const id = field(item, "id")
+  return typeof id === "string" && id !== "" ? { id, label: str(field(item, "label")) } : undefined
 }
 
 /** Decode one Action list item: encoded bytes, or a dict with the schema's field names. */

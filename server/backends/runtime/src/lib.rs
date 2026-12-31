@@ -27,5 +27,6 @@ pub use launch::LaunchSpec;
 pub use rpc::{RpcOutbox, Sent};
 pub use session::{
     BoxFuture, CliBackend, CliDriver, DriverError, Engine, EngineError, Input, Life, NoTaint,
-    Observed, Reaction, RunEnd, SecretEnv, SessionEvent, SessionStart, Stopped, TaintPolicy,
+    Observed, Reaction, RunEnd, SecretEnv, SessionEvent, SessionRoute, SessionStart, Stopped,
+    TaintPolicy,
 };

@@ -36,6 +36,7 @@ fn fake_manifest() -> BackendManifest {
         install: None,
         accounts: None,
         settings: BTreeMap::new(),
+        seed: None,
     }
 }
 

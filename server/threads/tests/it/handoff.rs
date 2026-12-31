@@ -4,8 +4,7 @@
 //! the tool lines, and the notice that goes with it.
 
 use h7_threads::handoff::{
-    FIRST_CHARS, LeftOut, Line, MAX_CHARS, Reader, TOOL_CHARS, Turn, build, cut, fresh_notice,
-    notice,
+    FIRST_CHARS, LeftOut, Line, MAX_CHARS, Reader, TOOL_CHARS, Turn, build, cut, notice,
 };
 
 fn turn(user: &str, reply: &str) -> Turn {
@@ -83,8 +82,7 @@ fn an_older_turn_loses_its_tool_lines_before_it_is_left_out() {
         h.left_out,
         LeftOut {
             turns: 0,
-            without_tools: 1,
-            images: 0
+            without_tools: 1
         }
     );
 }
@@ -123,50 +121,27 @@ fn a_cut_keeps_the_start_and_the_end() {
 #[test]
 fn the_notice_says_where_the_thread_goes_on_and_what_is_sent() {
     assert_eq!(
-        notice("Codex", "Codex's provider", false, Some(LeftOut::default())),
+        notice("Codex", false, Some(LeftOut::default())),
         "This thread is on Codex now. Your next message also sends the conversation so far to \
          Codex's provider."
     );
+    assert_eq!(notice("Codex", false, None), "This thread is on Codex now.");
     assert_eq!(
-        notice("Codex", "Codex's provider", false, None),
-        "This thread is on Codex now."
-    );
-    assert_eq!(
-        notice("Claude Code", "that account", true, None),
+        notice("Claude Code", true, None),
         "This thread is on Claude Code now. It goes on in its earlier chat and missed nothing \
          since."
     );
     assert_eq!(
         notice(
-            "Codex (Work)",
-            "that account",
+            "Codex",
             true,
             Some(LeftOut {
                 turns: 2,
-                without_tools: 1,
-                images: 3
+                without_tools: 1
             })
         ),
-        "This thread is on Codex (Work) now. It goes on in its earlier chat, and your next message \
-         also sends what it missed since then to that account. It is too long to send whole. Left \
-         out: 3 images, 2 older turns, the tool calls of 1 turn."
-    );
-}
-
-#[test]
-fn a_new_chat_says_that_it_is_new_and_what_is_sent() {
-    let start = "This thread starts a new chat on Codex (Work).";
-    assert_eq!(fresh_notice("Codex (Work)", None), start);
-    let cut = LeftOut {
-        turns: 1,
-        without_tools: 0,
-        images: 0,
-    };
-    assert_eq!(
-        fresh_notice("Codex (Work)", Some(cut)),
-        format!(
-            "{start} Your next message also sends the conversation so far. It is too long to \
-             send whole. Left out: 1 older turn."
-        )
+        "This thread is on Codex now. It goes on in its earlier chat, and your next message also \
+         sends what it missed since then to Codex's provider. It is too long to send whole. Left \
+         out: 2 older turns, the tool calls of 1 turn."
     );
 }

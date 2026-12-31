@@ -31,12 +31,44 @@ export function decodeLevel(raw: number | string | undefined, warnings: EnumWarn
   return decodeEnum("Level", LEVEL_NAMES, raw, warnings, address);
 }
 
+/** RouteChange: the names of its values. */
+export type RouteChangeName = "model" | "session";
+const ROUTE_CHANGE_NAMES: Readonly<Record<number, RouteChangeName>> = { 1: "model", 2: "session" };
+/** What a route change does to the native session. A number or name this client does not know is "unknown" and warns. */
+export function decodeRouteChange(raw: number | string | undefined, warnings: EnumWarnings, address?: string): RouteChangeName | "unknown" {
+  return decodeEnum("RouteChange", ROUTE_CHANGE_NAMES, raw, warnings, address);
+}
+
+/** SeedKind: the names of its values. */
+export type SeedKindName = "delta" | "full" | "session_file";
+const SEED_KIND_NAMES: Readonly<Record<number, SeedKindName>> = { 1: "delta", 2: "full", 3: "session_file" };
+/** What history a first message on a route carried. A number or name this client does not know is "unknown" and warns. */
+export function decodeSeedKind(raw: number | string | undefined, warnings: EnumWarnings, address?: string): SeedKindName | "unknown" {
+  return decodeEnum("SeedKind", SEED_KIND_NAMES, raw, warnings, address);
+}
+
+/** SummaryMaker: the names of its values. */
+export type SummaryMakerName = "outgoing_session" | "outgoing_helper" | "cut";
+const SUMMARY_MAKER_NAMES: Readonly<Record<number, SummaryMakerName>> = { 1: "outgoing_session", 2: "outgoing_helper", 3: "cut" };
+/** Who wrote a context summary. A number or name this client does not know is "unknown" and warns. */
+export function decodeSummaryMaker(raw: number | string | undefined, warnings: EnumWarnings, address?: string): SummaryMakerName | "unknown" {
+  return decodeEnum("SummaryMaker", SUMMARY_MAKER_NAMES, raw, warnings, address);
+}
+
 /** ToolKind: the names of its values. */
 export type ToolKindName = "run" | "look" | "edit" | "create" | "web" | "agent" | "plan" | "mcp" | "other";
 const TOOL_KIND_NAMES: Readonly<Record<number, ToolKindName>> = { 1: "run", 2: "look", 3: "edit", 4: "create", 5: "web", 6: "agent", 7: "plan", 8: "mcp", 9: "other" };
 /** What a tool does, the same for every backend; clients pick its colour by it. A number or name this client does not know is "unknown" and warns. */
 export function decodeToolKind(raw: number | string | undefined, warnings: EnumWarnings, address?: string): ToolKindName | "unknown" {
   return decodeEnum("ToolKind", TOOL_KIND_NAMES, raw, warnings, address);
+}
+
+/** TurnPurpose: the names of its values. */
+export type TurnPurposeName = "person" | "summary";
+const TURN_PURPOSE_NAMES: Readonly<Record<number, TurnPurposeName>> = { 1: "person", 2: "summary" };
+/** Why a turn ran. Unset in older entries: person. A number or name this client does not know is "unknown" and warns. */
+export function decodeTurnPurpose(raw: number | string | undefined, warnings: EnumWarnings, address?: string): TurnPurposeName | "unknown" {
+  return decodeEnum("TurnPurpose", TURN_PURPOSE_NAMES, raw, warnings, address);
 }
 
 /** TurnStatus: the names of its values. */
@@ -163,10 +195,16 @@ export class ThreadClient {
     return fromBinary(pb.SetModeReplySchema, reply);
   }
 
-  /** Uses another model from the next turn (or now, where the backend can). Needs `thread:control`. */
+  /** Deprecated: use catalog.select. Removed in 0.7. Needs `thread:control`. */
   async setModel(request: MessageInitShape<typeof pb.SetModelRequestSchema>): Promise<pb.SetModelReply> {
     const reply = await this.transport.call(SERVICE, "set_model", toBinary(pb.SetModelRequestSchema, create(pb.SetModelRequestSchema, request)));
     return fromBinary(pb.SetModelReplySchema, reply);
+  }
+
+  /** Runs the thread on another backend, model or account. While the thread is busy the route waits (pending) and applies when it is not. Asking for the applied route clears a pending one. Clients reach this through catalog.select. Needs `thread:control`. Errors: h7/thread_route_unknown, h7/thread_route_mirrored, h7/thread_route_child, h7/thread_route_denied, h7/thread_closed. */
+  async setRoute(request: MessageInitShape<typeof pb.SetRouteRequestSchema>): Promise<pb.SetRouteReply> {
+    const reply = await this.transport.call(SERVICE, "set_route", toBinary(pb.SetRouteRequestSchema, create(pb.SetRouteRequestSchema, request)));
+    return fromBinary(pb.SetRouteReplySchema, reply);
   }
 
   /** Starts a child thread (an agent) under this thread. Needs `thread:spawn`, tokens, spawns. */
@@ -181,13 +219,13 @@ export class ThreadClient {
     return fromBinary(pb.SteerReplySchema, reply);
   }
 
-  /** Moves the thread to another backend. backend is a backend's own id; an account's id is refused with h7/bad_argument (use_account is for that). Where the backend has accounts, the thread goes to the one it was on last there. It is refused when there is none, when that one cannot be used, or when the user has not agreed that the conversation goes there (h7/thread_account_needs_ok). Needs `thread:control`. Errors: h7/thread_account_needs_ok. */
+  /** Deprecated: use catalog.select. Removed in 0.7. Needs `thread:control`. Errors: h7/thread_account_needs_ok. */
   async swapBackend(request: MessageInitShape<typeof pb.SwapBackendRequestSchema>): Promise<pb.SwapBackendReply> {
     const reply = await this.transport.call(SERVICE, "swap_backend", toBinary(pb.SwapBackendRequestSchema, create(pb.SwapBackendRequestSchema, request)));
     return fromBinary(pb.SwapBackendReplySchema, reply);
   }
 
-  /** Moves the thread to an account, by the user's own choice: an account's id, or a backend's own id for its main login. As swap_backend, and a model that was chosen stays when the backend is the same. fresh starts a new session there with the whole conversation, also on the account the thread is on. When needs_ok is not empty nothing changed: it has the ids of the accounts whose text would go there and the user has not agreed to, and sentences about settings files that can make somebody else pay. Ask the user, then call again with that list in accepted; what was accepted is kept. For the account the thread is on, without fresh, it only asks and moves nothing. Needs `accounts:use`. Errors: h7/thread_cannot_swap, h7/thread_account_signed_out. */
+  /** Moves the thread to an account, by the user's own choice: an account's id, or a backend's own id for its main login. As set_route, and a model that was chosen stays when the backend is the same. fresh starts a new session there with the whole conversation, also on the account the thread is on. When needs_ok is not empty nothing changed: it has the ids of the accounts whose text would go there and the user has not agreed to, and sentences about settings files that can make somebody else pay. Ask the user, then call again with that list in accepted; what was accepted is kept. For the account the thread is on, without fresh, it only asks and moves nothing. Needs `accounts:use`. Errors: h7/thread_cannot_swap, h7/thread_account_signed_out. */
   async useAccount(request: MessageInitShape<typeof pb.UseAccountRequestSchema>): Promise<pb.UseAccountReply> {
     const reply = await this.transport.call(SERVICE, "use_account", toBinary(pb.UseAccountRequestSchema, create(pb.UseAccountRequestSchema, request)));
     return fromBinary(pb.UseAccountReplySchema, reply);
@@ -238,7 +276,7 @@ export class ThreadClient {
     return this.transport.subscribe(SERVICE, "approval_needed", (payload) => fn(fromBinary(pb.ApprovalNeededEventSchema, payload)));
   }
 
-  /** The thread moved to another backend (swap_backend). Its next session starts on it, with the model and the mode named here (unset: the backend's default) and the default effort; the first message it sends there carries the conversation so far. Between accounts of one backend the effort stays. fresh: a new session starts there, also when from and backend are the same, and one it had there before is given up. */
+  /** The thread moved to another backend (swap_backend). Not written since thread 1.6.0; still read. Its next session starts on it, with the model and the mode named here (unset: the backend's default) and the default effort; the first message it sends there carries the conversation so far. fresh: a new session starts there, also when from and backend are the same. */
   onBackendSwapped(fn: (event: pb.BackendSwappedEvent) => void): () => void {
     return this.transport.subscribe(SERVICE, "backend_swapped", (payload) => fn(fromBinary(pb.BackendSwappedEventSchema, payload)));
   }
@@ -273,6 +311,11 @@ export class ThreadClient {
     return this.transport.subscribe(SERVICE, "context_removed", (payload) => fn(fromBinary(pb.ContextRemovedEventSchema, payload)));
   }
 
+  /** Plain text that stands for every entry up to covers_to_seq when a seed does not fit. Rolls in the summary at prior_seq, if any. */
+  onContextSummary(fn: (event: pb.ContextSummaryEvent) => void): () => void {
+    return this.transport.subscribe(SERVICE, "context_summary", (payload) => fn(fromBinary(pb.ContextSummaryEventSchema, payload)));
+  }
+
   /** The thread was created (its first entry). kind is thread, agent or workflow (empty means thread). `chain` holds the grant limits of each level from the root to this thread (Plan 4 frozen JSON); tokens are re-minted from it, never stored. background and mirrored: empty means false. A fork names the thread it came from (forked_from, from_seq) and the backend session it forks on its first message (fork_session); fork_behind: that session may lack messages of the thread it came from; person: as in thread.tier. seen: the logins whose text a fork or a child thread starts with. */
   onCreated(fn: (event: pb.CreatedEvent) => void): () => void {
     return this.transport.subscribe(SERVICE, "created", (payload) => fn(fromBinary(pb.CreatedEventSchema, payload)));
@@ -303,7 +346,7 @@ export class ThreadClient {
     return this.transport.subscribe(SERVICE, "mode_changed", (payload) => fn(fromBinary(pb.ModeChangedEventSchema, payload)));
   }
 
-  /** The model changed. asked: a person or client chose it (set_model); false, the backend reports the model it runs, which may be its own choice. Unset: from before this was noted, and either. */
+  /** The model changed. Written only when a backend reports a model change; H7's own changes write route_changed. asked: older entries only: a person or client chose it. */
   onModelChanged(fn: (event: pb.ModelChangedEvent) => void): () => void {
     return this.transport.subscribe(SERVICE, "model_changed", (payload) => fn(fromBinary(pb.ModelChangedEventSchema, payload)));
   }
@@ -326,6 +369,21 @@ export class ThreadClient {
   /** The thread was renamed. */
   onRenamed(fn: (event: pb.RenamedEvent) => void): () => void {
     return this.transport.subscribe(SERVICE, "renamed", (payload) => fn(fromBinary(pb.RenamedEventSchema, payload)));
+  }
+
+  /** The thread runs on this route from its next turn. kind = session: the next message carries a seed. The one switch fact H7 writes; model_changed stays as the fact a backend reports. */
+  onRouteChanged(fn: (event: pb.RouteChangedEvent) => void): () => void {
+    return this.transport.subscribe(SERVICE, "route_changed", (payload) => fn(fromBinary(pb.RouteChangedEventSchema, payload)));
+  }
+
+  /** A route was asked for while the thread was busy. A request for the applied route clears the pending one. */
+  onRouteRequested(fn: (event: pb.RouteRequestedEvent) => void): () => void {
+    return this.transport.subscribe(SERVICE, "route_requested", (payload) => fn(fromBinary(pb.RouteRequestedEventSchema, payload)));
+  }
+
+  /** The history the next user message carried to its route. Logged just before that user_message. */
+  onSeedSent(fn: (event: pb.SeedSentEvent) => void): () => void {
+    return this.transport.subscribe(SERVICE, "seed_sent", (payload) => fn(fromBinary(pb.SeedSentEventSchema, payload)));
   }
 
   /** The backend started or switched a session. */

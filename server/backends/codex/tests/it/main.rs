@@ -10,4 +10,5 @@ mod collab;
 mod contract;
 mod driver;
 mod parse;
+mod resume;
 mod session;

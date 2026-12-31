@@ -215,6 +215,11 @@ impl BackendSession {
         self.engine.send(input).await
     }
 
+    /// The engine's process now, if it has one.
+    pub fn pid(&self) -> Option<u32> {
+        self.engine.pid()
+    }
+
     pub fn status(&self) -> watch::Receiver<SessionStatus> {
         self.status.clone()
     }
@@ -302,7 +307,10 @@ impl Pump {
             None => Mirror::new(root.clone(), taint),
         }
         .with_support(support);
-        let mut recorder = Recorder::new(store, codec, root.clone()).with_cwd(start.cwd.clone());
+        // The codec stamps the session's route on what it writes.
+        let mut recorder = Recorder::new(store, codec, root.clone())
+            .with_cwd(start.cwd.clone())
+            .with_route(start.route());
         if let Some(live) = live {
             recorder = recorder.with_live(live);
         }
@@ -418,6 +426,12 @@ impl Pump {
         self.tap(&event, cmds).await;
         match event {
             SessionEvent::Backend(event) => {
+                // A model the backend reports is the route's from here on.
+                if event.agent.is_none()
+                    && let EventBody::ModelChanged { model } = &event.body
+                {
+                    self.recorder.set_model(model);
+                }
                 let routed = self.mirror.route(event);
                 let cause = self.turn;
                 for one in routed {
@@ -488,8 +502,8 @@ impl Pump {
                     self.queued.remove(0);
                 }
                 self.queued.push(cause);
-                // The agent gets a swap's handoff; the log keeps only what
-                // the person wrote.
+                // The agent gets a seed's history (or an old swap's
+                // handoff); the log keeps only what the person wrote.
                 let body = RecordBody::UserMessage {
                     text: crate::handoff::without_frame(&text).to_owned(),
                     images: images.len(),

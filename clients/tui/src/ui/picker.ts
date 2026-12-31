@@ -15,7 +15,7 @@
 //   │   refactor parser                          1d ago  │
 //   ╰──────────────── ↑↓ select · enter open · esc cancel ─╯
 
-import type { ChatPick, OptionPick, PromptPick } from "../state/app"
+import type { AccountPick, PickerState, PromptPick } from "../state/app"
 import { choiceBox } from "./options"
 import { folderKey, folderLabel } from "../state/folders"
 import { ago, chatTitle } from "../state/picker"
@@ -34,8 +34,8 @@ export function sameFolder(a: string, b: string, platform: string = process.plat
 }
 
 /** The picker box, `columns` wide, showing at most `rows` entries. */
-export function pickerBox(state: ChatPick | OptionPick | PromptPick, cwd: string, columns: number, now = Date.now(), rows = PICKER_ROWS, home = ""): Line[] {
-  if (state.kind === "option") return choiceBox(state.option, columns, rows, state.off)
+export function pickerBox(state: Exclude<PickerState, AccountPick>, cwd: string, columns: number, now = Date.now(), rows = PICKER_ROWS, home = ""): Line[] {
+  if (state.kind === "option") return choiceBox(state.option, columns, rows, state.off, state.routes?.())
   if (state.kind === "pick") return promptBox(state, columns, rows)
   const picker = state.picker
   const inner = Math.max(8, columns - 4)

@@ -353,7 +353,8 @@ impl ThreadActor {
     }
 
     /// The main turn ended: a failed or stopped turn pauses the queue,
-    /// any other sends its next message.
+    /// any other sends its next message. While a route waits, the queue
+    /// waits for it (`route.rs`).
     pub(crate) async fn turn_ended(
         &mut self,
         ctx: &Ctx,
@@ -363,6 +364,10 @@ impl ThreadActor {
             return self.pause_queue(ctx).await;
         }
         if self.asked {
+            return Ok(());
+        }
+        if self.state.pending_route.is_some() {
+            self.held = true;
             return Ok(());
         }
         self.send_next(ctx, MsgId::generate()).await.map(|_| ())

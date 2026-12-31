@@ -3,7 +3,8 @@
 // of steps, each a tree change or a log entry as the server sent it:
 //
 //   { "set": [address, nodeType, prop, value] }   value: a plain JSON value,
-//       or { "queued": [{ id, rev, text, images }] } for Thread.queued
+//       or { "queued": [{ id, rev, text, images }] } for Thread.queued,
+//       or { "route": { backend, model?, account? } } for a thread.Route prop
 //   { "remove": [address, nodeType] }
 //   { "log": { "kind": "thread.text", "event": { ...protobuf JSON... }, "timeMs": 1000 } }
 //   { "mark": "name" }   a point a test reads the models at
@@ -14,6 +15,7 @@ import { join } from "node:path"
 import { create, fromJson, type JsonValue, toBinary } from "@bufbuild/protobuf"
 import { Address, fullAddressOf, H7Client, newSeed, type Prop, signerFromSeed } from "@h7/client"
 import { KINDS } from "@h7/client/gen"
+import { RouteSchema } from "@h7/client/pb/h7/svc/thread_pb"
 import { QueuedMessageSchema } from "@h7/client/pb/h7/svc/tree_pb"
 import { FakeGateway } from "@h7/client/testing"
 
@@ -59,11 +61,15 @@ function value(v: JsonValue): Prop {
     const items = v.queued as { id: string; rev: number; text: string; images?: number }[]
     return items.map((q) => toBinary(QueuedMessageSchema, create(QueuedMessageSchema, { id: q.id, rev: BigInt(q.rev), text: q.text, images: q.images ?? 0 })))
   }
+  if (v !== null && typeof v === "object" && !Array.isArray(v) && "route" in v) {
+    return toBinary(RouteSchema, fromJson(RouteSchema, v.route as JsonValue))
+  }
   return v as Prop
 }
 
-export function fixture(name: string): Step[] {
-  return JSON.parse(readFileSync(join(import.meta.dir, "..", "fixtures", "model", `${name}.json`), "utf8")) as Step[]
+/** A recorded fixture, from test/fixtures/<dir>/<name>.json. */
+export function fixture(name: string, dir = "model"): Step[] {
+  return JSON.parse(readFileSync(join(import.meta.dir, "..", "fixtures", dir, `${name}.json`), "utf8")) as Step[]
 }
 
 /**

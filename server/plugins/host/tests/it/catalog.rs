@@ -159,6 +159,18 @@ fn tools_for_never_grants_gateway_deliver() {
 }
 
 #[test]
+fn tools_for_never_grants_catalog_follow() {
+    // Only a thread tells the catalog which route it runs.
+    let got = catalog::tools_for(
+        "catalog",
+        &declared(&[]),
+        &[],
+        ["catalog:follow", "catalog:select"],
+    );
+    assert_eq!(got.into_iter().collect::<Vec<_>>(), ["catalog:select"]);
+}
+
+#[test]
 fn an_unknown_key_and_a_wrong_version_are_refused_with_codes() {
     // `clipboard` is a 0.5 service with no 0.6 schema service.
     let err = catalog::uses(&manifest("clipboard = { version = \"^1\" }\n")).unwrap_err();

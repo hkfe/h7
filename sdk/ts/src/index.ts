@@ -54,6 +54,7 @@ export { generatedNodeTypes, type NodeType, NodeTypes } from "./replica/types.js
 export { fromPbValue, type Prop, toPbValue } from "./replica/value.js"
 // Client parity: catalog selectors over the replica and Option decoding (the server owns every list).
 export {
+  type AccountEntry,
   type ActionConflict,
   type BoundAction,
   Catalog,
@@ -179,6 +180,24 @@ export {
 export { THREAD_PATTERNS, type ThreadRow, type ThreadSelection, ThreadsModel, type ThreadUsage, type TreeSource, threadRow } from "./model/threads.js"
 export { type AgentRow, AgentsModel, agentsPattern } from "./model/agents.js"
 export { type PendingSend, summaryOf, type Todo, todosOf, type ToolViewRow, TranscriptReducer, type TranscriptRow } from "./model/transcript.js"
+// Routes (routes spec 11): what runs a thread, labelled from the catalog, and the transcript's route rows in words.
+export {
+  backendLabel,
+  fitsWindow,
+  type RouteCatalog,
+  loginOf,
+  routeFromProp,
+  routeLabel,
+  routeOf,
+  type RouteRef,
+  routeRowText,
+  sameRoute,
+  SEED_FILL,
+  SEED_RESERVE,
+  seedBudget,
+  tokensText,
+  UNKNOWN_WINDOW,
+} from "./model/routes.js"
 export { type QueuedRow, QueueEdits, queueOf } from "./model/queue.js"
 export { send, type SendOptions, type SendResult, type SendTransport } from "./model/send.js"
 // Pairing (contract spec 6.4): the key store and pairing steps; each platform supplies storage.

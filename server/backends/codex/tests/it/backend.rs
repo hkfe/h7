@@ -19,6 +19,10 @@ fn the_manifest_loads_and_says_what_codex_can_do() {
         m.check_version("codex-cli 0.178.0"),
         VersionCheck::Supported
     );
+    // A moved thread's seed leaves Codex its reserve; it takes threads over.
+    assert_eq!(m.seed.as_ref().unwrap().reserve_tokens, 16_000);
+    assert!(m.takes_over());
+    assert_eq!(m.window("gpt-5-codex"), Some(272_000));
 }
 
 #[test]

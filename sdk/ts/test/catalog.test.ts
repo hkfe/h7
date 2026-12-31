@@ -174,24 +174,6 @@ test.each([
   expect(catalog.selectionLabels(THREAD)).toEqual(labels)
 })
 
-test("a model that only an account reports has the server's label from the selection", () => {
-  const { replica, catalog } = setup()
-  const label = () => catalog.selectionLabels(THREAD).model
-  const now = (model: string, model_label: string) => apply(replica, node(SELECTION, "Selection", { provider: "p", model, options: {}, model_label }))
-  apply(replica, [...provider("p"), ...model("p", "m", { label: "Model M" })])
-  now("m", "")
-  expect(label()).toBe("Model M")
-  // The thread moved and did not say its model yet, then did.
-  now("", "")
-  expect(label()).toBeUndefined()
-  now("m-20270101", "m 5.5")
-  expect(label()).toBe("m 5.5")
-  expect(catalog.effortOptions(THREAD)).toEqual([])
-  // The catalog's own name wins once it lists the model.
-  apply(replica, model("p", "m-20270101", { label: "Model M5" }))
-  expect(label()).toBe("Model M5")
-})
-
 test("effortOptions does not keep a value the model node sent; only the selection sets one", () => {
   const { replica, catalog } = setup()
   apply(replica, [...provider("p"), ...model("p", "m", { options: [choiceOption("effort", ["low", "high"], { value: "high" })] }), ...selection("p", "m")])

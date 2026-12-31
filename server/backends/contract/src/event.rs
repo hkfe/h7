@@ -73,6 +73,10 @@ pub enum EventBody {
         tools: Vec<String>,
         mcp_servers: Vec<String>,
         slash_commands: Vec<String>,
+        /// Whether it resumed the session `SessionStart.resume` asked for.
+        /// Unset when no resume was asked or the driver cannot tell.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resumed: Option<bool>,
     },
     /// A turn of the agent began. Synthesized by [`crate::TurnGate`]
     /// before the first event of a main-agent turn.

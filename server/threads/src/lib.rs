@@ -29,6 +29,8 @@ pub mod msg;
 pub mod payers;
 pub mod pool;
 pub mod queue;
+pub mod route;
+pub mod seed;
 pub mod seen;
 pub mod session;
 pub mod settings;

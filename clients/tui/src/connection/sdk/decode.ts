@@ -4,6 +4,7 @@
 // the TUI shows pass; agents, status, title and chips come from tree nodes.
 
 import { type DescField, type DescMessage, fromBinary, type Message } from "@bufbuild/protobuf"
+import { loginOf, routeOf } from "@h7/client"
 import * as th from "@h7/client/pb/h7/svc/thread_pb"
 
 import type { Event } from "../../model"
@@ -34,6 +35,7 @@ export const SHOWN: ReadonlySet<string> = new Set([
   "usage",
   "limits",
   "backend_swapped",
+  "route_changed",
   "goal",
   "notice",
   "user_message",
@@ -122,6 +124,13 @@ const ADAPT: Record<string, (m: Model, e: LogRecord) => Model> = {
   },
 }
 
+/** A change of session is what the window follows: another login, or a new chat on the same one. */
+function moved(e: th.RouteChangedEvent): Event[] {
+  const [from, to] = [routeOf(e.from), routeOf(e.route)]
+  if (e.kind !== th.RouteChange.SESSION || !to) return []
+  return [{ kind: "swapped", from: from ? loginOf(from) : "", backend: loginOf(to) } as unknown as Event]
+}
+
 export function logDecoders(): Decoders {
   return {
     decode: (entry) => {
@@ -131,6 +140,7 @@ export function logDecoders(): Decoders {
       const desc = schemas[`${pascal(k)}EventSchema`]
       if (desc?.kind !== "message") return []
       try {
+        if (k === "route_changed") return moved(fromBinary(th.RouteChangedEventSchema, entry.payload))
         const model = { ...messageToModel(fromBinary(desc, entry.payload), desc), kind: KIND_NAMES[k] ?? k }
         const adapt = ADAPT[k]
         return [(adapt ? adapt(model, entry) : model) as Event]

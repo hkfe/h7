@@ -19,6 +19,11 @@ pub enum Fact {
     SessionStarted {
         session_id: String,
         model: String,
+        /// The backend whose native session started; `None` in older
+        /// entries, which mean the applied route's.
+        backend: Option<String>,
+        /// Its account; `None` is the backend's default login.
+        account: Option<String>,
     },
     TurnStarted,
     TurnEnded {
@@ -91,6 +96,8 @@ impl RecordFacts for JsonFacts {
             backend::SESSION_STARTED => Some(Fact::SessionStarted {
                 session_id: text("session_id")?,
                 model: text("model").unwrap_or_default(),
+                backend: text("backend").filter(|b| !b.is_empty()),
+                account: text("account").filter(|a| !a.is_empty()),
             }),
             backend::TURN_STARTED => Some(Fact::TurnStarted),
             backend::TURN_ENDED => {
@@ -210,6 +217,8 @@ impl RecordFacts for SchemaFacts {
                 Some(Fact::SessionStarted {
                     session_id: e.session_id,
                     model: e.model,
+                    backend: e.backend.filter(|b| !b.is_empty()),
+                    account: e.account.filter(|a| !a.is_empty()),
                 })
             }
             stored::TURN_STARTED => {

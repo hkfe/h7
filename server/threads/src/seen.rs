@@ -57,7 +57,7 @@ pub async fn seen_by(
         let Some(parent) = state_at(store, facts, &thread, last).await? else {
             break;
         };
-        seen.insert(parent.backend().to_owned());
+        seen.insert(parent.login());
         from = before(&parent);
         seen.extend(parent.seen);
     }

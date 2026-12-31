@@ -29,12 +29,17 @@ impl Shop {
 
     async fn moves_within(&mut self, to: &str, tries: usize) -> Answer<(bool, Vec<String>)> {
         let mut got = self.use_account(to, &[]).await;
+        let at = self.at.clone();
         for _ in 0..tries {
-            if got.is_ok() {
-                break;
+            if got.is_ok() && self.on().await == to {
+                return Ok(yes(true));
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
-            got = self.use_account(to, &[]).await;
+            match &got {
+                // It waits, and looks again with each letter.
+                Ok(_) => _ = self.rig.call(&at, ThreadMsg::Status).await,
+                Err(_) => got = self.use_account(to, &[]).await,
+            }
         }
         got
     }
@@ -82,7 +87,7 @@ async fn an_agent_that_was_interrupted_lets_the_thread_go() {
     s.rig.call(&child, ThreadMsg::Interrupt).await;
     let got = s.moves_within(work.id.as_str(), 40).await;
     assert_eq!(got.map_err(|e| e.message), Ok(yes(true)));
-    assert_eq!(s.state(&child).await.backend(), "agent");
+    assert_eq!(s.state(&child).await.login(), "agent");
 }
 
 /// The server dies while an agent's program starts: its log ends before the

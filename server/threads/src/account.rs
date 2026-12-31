@@ -22,8 +22,23 @@ use crate::calls::{failed, ok};
 use crate::children::Place;
 use crate::codes;
 use crate::logins::Logins;
-use crate::moves::{Move, Moved, Refused};
 use crate::payers::Payer;
+use crate::route::{Ask, Moved, Route, asked_by};
+
+/// Why a thread does not move. It is where it was.
+pub(crate) enum Refused {
+    /// Something runs, or is not settled.
+    Cannot(String),
+    /// The user must say yes to these first.
+    Ask(Vec<String>),
+    Error(ThreadError),
+}
+
+impl From<ThreadError> for Refused {
+    fn from(e: ThreadError) -> Refused {
+        Refused::Error(e)
+    }
+}
 
 /// The provider of a login.
 pub(crate) fn provider(id: &str) -> &str {
@@ -165,12 +180,17 @@ impl ThreadActor {
     /// Records what the user accepted, once that is everything. Otherwise
     /// the whole list, to ask. `hands`: the next message brings text of the
     /// conversation there.
-    pub(crate) async fn ask_or_accept(&self, to: &Move, hands: bool) -> Result<(), Refused> {
+    pub(crate) async fn ask_or_accept(
+        &self,
+        to: &str,
+        hands: bool,
+        accepted: &[String],
+    ) -> Result<(), Refused> {
         let seen = match hands {
             true => self.seen().await?,
             false => BTreeSet::new(),
         };
-        let asked = self.questions(&seen, &to.backend).await?;
+        let asked = self.questions(&seen, to).await?;
         let list = asked.list();
         if list.is_empty() {
             return Ok(());
@@ -178,10 +198,10 @@ impl ThreadActor {
         let Some(logins) = self.deps.host.logins() else {
             return Ok(());
         };
-        if !list.iter().all(|q| to.accepted.contains(q)) {
+        if !list.iter().all(|q| accepted.contains(q)) {
             return Err(Refused::Ask(list));
         }
-        let target = to.backend.clone();
+        let target = to.to_owned();
         let saved = logins.update(move |accounts| {
             for from in &asked.from {
                 accounts.agree(from, &target)?;
@@ -206,7 +226,7 @@ impl ThreadActor {
         }
         // Between main logins nothing is asked, as before there were
         // accounts.
-        if is_main(to) && is_main(self.state.backend()) {
+        if is_main(to) && is_main(&self.state.login()) {
             return Ok(false);
         }
         match host.signed_in(to).await {
@@ -228,7 +248,7 @@ impl ThreadActor {
     /// conversation goes with it. An agreement can have been taken back since
     /// the move, and a project's settings can have changed.
     pub(crate) async fn may_send(&self, hands: bool) -> Result<(), ThreadError> {
-        let on = self.state.backend();
+        let on = &self.state.login();
         let seen = match hands {
             true => self.seen().await?,
             false => BTreeSet::new(),
@@ -261,7 +281,7 @@ impl ThreadActor {
     /// thread's login wrote it from the conversation.
     pub(crate) async fn told(&self) -> Result<BTreeSet<String>, ThreadError> {
         let mut seen = self.seen().await?;
-        seen.insert(self.state.backend().to_owned());
+        seen.insert(self.state.login());
         Ok(seen)
     }
 
@@ -270,7 +290,7 @@ impl ThreadActor {
     /// there.
     pub(crate) async fn child_place(&self, backend: &str) -> Result<Place, ThreadError> {
         let told = self.told().await?;
-        let own = self.state.backend();
+        let own = &self.state.login();
         if provider(own) == backend {
             let login = own.to_owned();
             return Ok(Place { login, told });
@@ -337,10 +357,38 @@ impl ThreadActor {
             Err(e) => return Ok(failed(crate::calls::coded(&e))),
         };
         let reply = pb::thread::AccountReply {
-            account: self.state.backend().to_owned(),
+            account: self.state.login(),
             told: told.into_iter().collect(),
         };
         Ok(ok(reply.encode_to_vec()))
+    }
+
+    /// Whether the thread may move to `route`: its login can be used, and
+    /// the user agreed that the conversation goes there.
+    pub(crate) async fn may_move(
+        &self,
+        route: &Route,
+    ) -> Result<Result<(), rt::ServiceError>, ActorFault> {
+        let login = route.login();
+        if let Err(e) = self.check_target(&login).await {
+            return Ok(Err(crate::calls::coded(&e)));
+        }
+        let hands = self.hands_over(&login).await?;
+        let why = match self.ask_or_accept(&login, hands, &[]).await {
+            Ok(()) => return Ok(Ok(())),
+            Err(why) => why,
+        };
+        let (code, message) = match why {
+            Refused::Ask(asked) => {
+                return Ok(Err(crate::calls::coded(&self.needs_ok(&login, &asked))));
+            }
+            why => self.refused(why),
+        };
+        Ok(Err(rt::ServiceError::new(
+            code,
+            message,
+            codes::next_step(code),
+        )))
     }
 
     /// `thread.use_account`: the user moves the thread to an account.
@@ -363,40 +411,76 @@ impl ThreadActor {
             Ok(req) => req,
             Err(e) => return Ok(crate::calls::bad_request(e)),
         };
-        if self.state.created.is_none() {
+        self.sync_state().await?;
+        let Some(on) = self.state.route().cloned() else {
             return Ok(self.not_created());
-        }
-        let model = req.model.filter(|m| !m.trim().is_empty());
-        let same = provider(&req.account) == provider(self.state.backend());
-        let to = Move {
-            // A chosen model stays with its provider.
-            model: model.or_else(|| self.state.asked_model.clone().filter(|_| same)),
-            backend: req.account,
-            fresh: req.fresh,
-            accepted: req.accepted,
         };
-        let done =
-            |moved, needs_ok| ok(pb::thread::UseAccountReply { moved, needs_ok }.encode_to_vec());
-        Ok(match self.move_to(ctx, to).await? {
-            Ok(Moved::Yes) => done(true, Vec::new()),
-            Ok(Moved::Stays) => done(false, Vec::new()),
-            Err(Refused::Ask(list)) => done(false, list),
-            Err(Refused::Busy(why) | Refused::Cannot(why)) => failed(self.cannot_move(&why)),
-            Err(Refused::Left(left)) => failed(self.cannot_move(&left.to_string())),
-            Err(Refused::Backend(e)) => failed(e),
-            Err(Refused::Error(e)) => failed(rt::ServiceError::new(
-                e.code(),
-                e.with_paths(),
-                e.next_step(),
-            )),
+        let done = |moved, pending, needs_ok| {
+            let reply = pb::thread::UseAccountReply {
+                moved,
+                needs_ok,
+                pending,
+            };
+            ok(reply.encode_to_vec())
+        };
+        let login = req.account;
+        let model = req.model.filter(|m| !m.trim().is_empty());
+        if req.fresh && login == on.login() {
+            return Ok(match self.go_fresh(ctx, req.accepted).await? {
+                Ok(()) => done(true, false, Vec::new()),
+                Err(Refused::Ask(list)) => done(false, false, list),
+                Err(why) => failed(self.cannot_move(why)),
+            });
+        }
+        if login == on.login() {
+            // What the session said since the last drain counts.
+            self.drain(ctx).await?;
+            self.sync_state().await?;
+            match self.check_login(ctx).await? {
+                // A turn may end on the login it began on. What comes after
+                // it is asked about then.
+                Ok(()) | Err(ThreadError::NotStopped { .. }) => {}
+                Err(e) => return Ok(failed(self.cannot_move(e.into()))),
+            }
+            // Text it does not have yet may go to somebody else now.
+            self.leave_old_login(ctx).await?;
+        } else if let Err(e) = self.check_target(&login).await {
+            return Ok(failed(self.cannot_move(e.into())));
+        }
+        // The user's answer is kept first; the move itself then asks nothing.
+        let hands = self.hands_over(&login).await?;
+        match self.ask_or_accept(&login, hands, &req.accepted).await {
+            Ok(()) => {}
+            Err(Refused::Ask(list)) => return Ok(done(false, false, list)),
+            Err(why) => return Ok(failed(self.cannot_move(why))),
+        }
+        let mut route = Route::on_login(&login, model);
+        // A chosen model stays with its provider.
+        if route.model.is_none() && route.backend == on.backend {
+            route.model = on.model;
+        }
+        let ask = Ask {
+            route,
+            mode: None,
+            effort: None,
+            by: asked_by(&letter.from),
+        };
+        Ok(match self.route_to(ctx, letter.id, ask).await? {
+            Ok(moved) => done(moved == Moved::Now, moved == Moved::Waits, Vec::new()),
+            Err(e) => failed(e),
         })
     }
 
     /// `why` as the whole answer, for a person who typed `/account`.
-    fn cannot_move(&self, why: &str) -> rt::ServiceError {
-        let mut e = rt::ServiceError::from(SvcError::ThreadCannotSwap {
-            why: why.to_owned(),
-        });
+    fn cannot_move(&self, why: Refused) -> rt::ServiceError {
+        let why = match why {
+            Refused::Error(e) => {
+                return rt::ServiceError::new(e.code(), e.with_paths(), e.next_step());
+            }
+            Refused::Cannot(why) => why,
+            Refused::Ask(asked) => asked.join(" "),
+        };
+        let mut e = rt::ServiceError::from(SvcError::ThreadCannotSwap { why: why.clone() });
         let mut rest = why.chars();
         let first = rest.next().map(|c| c.to_uppercase().to_string());
         let end = if why.ends_with('.') { "" } else { "." };
@@ -408,13 +492,11 @@ impl ThreadActor {
     }
 
     /// The code a letter's reply gives for a refused move.
-    pub(crate) fn refused(&self, to: &str, why: Refused) -> (&'static str, String) {
+    pub(crate) fn refused(&self, why: Refused) -> (&'static str, String) {
         match why {
-            Refused::Busy(why) | Refused::Cannot(why) => (codes::THREAD_CANNOT_SWAP, why),
-            Refused::Left(left) => (codes::THREAD_CANNOT_SWAP, left.to_string()),
-            Refused::Backend(e) => (codes::THREAD_SESSION_FAILED, e.message),
+            Refused::Cannot(why) => (codes::THREAD_CANNOT_SWAP, why),
             Refused::Ask(asked) => {
-                let e = self.needs_ok(to, &asked);
+                let e = self.needs_ok(&self.state.login(), &asked);
                 (e.code(), e.to_string())
             }
             Refused::Error(e) => (e.code(), e.to_string()),

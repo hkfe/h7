@@ -44,6 +44,10 @@ pub struct SessionStart {
     pub mode: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    /// The login to run as, named in the H7 config. Unset: the backend's
+    /// default login. Its variables come in `env`.
+    #[serde(default)]
+    pub account: Option<String>,
     /// The backend's own session id to resume.
     #[serde(default)]
     pub resume: Option<String>,
@@ -72,6 +76,7 @@ impl SessionStart {
             model: None,
             mode: None,
             effort: None,
+            account: None,
             resume: None,
             fork: false,
             context_tokens: 0,
@@ -110,6 +115,32 @@ impl SessionStart {
         left_out.dedup();
         Ok((start, left_out))
     }
+
+    /// The route this session runs: its backend, model and account.
+    pub fn route(&self) -> SessionRoute {
+        // An added account's id is `<backend>.<account>`.
+        let (backend, account) = match self.backend.split_once('.') {
+            Some((backend, account)) => (backend, Some(account.to_owned())),
+            None => (self.backend.as_str(), self.account.clone()),
+        };
+        SessionRoute {
+            backend: backend.to_owned(),
+            model: self.model.clone(),
+            account,
+        }
+    }
+}
+
+/// What runs a session's turns: the backend, the model (unset: the
+/// backend's default) and the account (unset: the default login). The
+/// codec stamps it on the entries the session writes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRoute {
+    pub backend: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 /// What the thread sends its backend session.
@@ -272,6 +303,22 @@ pub trait CliDriver: Send + 'static {
     fn on_response(&mut self, sent: Sent, response: RpcResponse, rpc: &mut RpcOutbox) -> Reaction;
     /// An input from the thread.
     fn input(&mut self, input: Input, rpc: &mut RpcOutbox) -> Result<Reaction, DriverError>;
+    /// A launch to run once in place of this one, when
+    /// [`relaunch_due`](CliDriver::relaunch_due) says so: a new session
+    /// for a chat to resume that is gone. Asked once, at spawn. Most
+    /// drivers have none.
+    fn fallback(&self) -> Option<LaunchSpec> {
+        None
+    }
+    /// Whether the process is to be replaced by the fallback launch. Asked
+    /// after each output and when the process ends; a running process is
+    /// ended first.
+    fn relaunch_due(&self) -> bool {
+        false
+    }
+    /// The fallback launch started: the driver starts over for it, and
+    /// `hello` comes next.
+    fn relaunched(&mut self) {}
 }
 
 /// A CLI backend: a driver per session. Its manifest is `Backend::manifest`
@@ -350,6 +397,10 @@ pub trait Engine: Send + Sync {
     /// Stops it: waits up to `grace`, then ends it by force. Answers within
     /// a fixed time after that, also when the process is still there.
     fn stop(self: Box<Self>, grace: Duration) -> BoxFuture<'static, RunEnd>;
+    /// The process it runs now, if any. A fallback launch has a new one.
+    fn pid(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// The session facts the main agent's events report.
@@ -360,6 +411,9 @@ pub struct Observed {
     pub mode: Option<String>,
     pub limits: Option<Limits>,
     pub turn_open: bool,
+    /// Whether the session resumed the one the start asked for, once the
+    /// driver says. Unset until then, or when it cannot tell.
+    pub resumed: Option<bool>,
 }
 
 impl Observed {
@@ -377,6 +431,7 @@ impl Observed {
             mode: start.mode.clone(),
             limits: None,
             turn_open: false,
+            resumed: None,
         }
     }
 
@@ -389,9 +444,13 @@ impl Observed {
                 session_id,
                 model,
                 mode,
+                resumed,
                 ..
             } => {
                 self.session_id = Some(session_id.clone());
+                if resumed.is_some() {
+                    self.resumed = *resumed;
+                }
                 if !model.is_empty() {
                     self.model = Some(model.clone());
                 }

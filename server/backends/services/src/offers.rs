@@ -98,6 +98,7 @@ pub fn provider_set(
         commands: commands.into_iter().map(command).collect(),
         takes_over: None,
         default: None,
+        accounts: Vec::new(),
     }
 }
 
@@ -115,5 +116,6 @@ pub fn provider_down(id: &str, label: &str, order: u32, reason: String) -> c::Pr
         commands: Vec::new(),
         takes_over: None,
         default: None,
+        accounts: Vec::new(),
     }
 }

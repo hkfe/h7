@@ -175,67 +175,6 @@ fn resume_asks_for_the_thread_without_its_turns() {
 }
 
 #[test]
-fn a_chat_that_does_not_open_is_refused_and_no_new_one_is_started() {
-    let cases = [
-        (
-            "no rollout found for thread id t-old",
-            codes::SESSION_NOT_FOUND,
-        ),
-        ("thread not found: t-old", codes::SESSION_NOT_FOUND),
-        (
-            "no rollout found for thread id t-other",
-            codes::BACKEND_ERROR,
-        ),
-        ("not logged in", codes::BACKEND_ERROR),
-        (
-            "failed to read thread: permission denied",
-            codes::BACKEND_ERROR,
-        ),
-        (
-            "session t-old is archived. Run `codex unarchive t-old`",
-            codes::BACKEND_ERROR,
-        ),
-        ("unknown method", codes::BACKEND_ERROR),
-    ];
-    for (message, code) in cases {
-        for fork in [false, true] {
-            let (mut d, mut rpc, sent) = reopening(fork);
-            let input = Input::User {
-                text: "waits".into(),
-                images: vec![],
-            };
-            d.input(input.clone(), &mut rpc).unwrap();
-            let (events, lines) = from_codex(
-                &mut d,
-                &mut rpc,
-                json!({"id": sent["id"], "error": {"code": -32600, "message": message}}),
-            );
-            assert!(lines.is_empty(), "{message}: {lines:?}");
-            assert!(
-                matches!(&events[0], EventBody::Notice { code: Some(got), text, .. }
-                    if got == code && text.contains(message)),
-                "{message}: {events:?}"
-            );
-            // The message that waited ends, and nothing more is taken.
-            assert!(
-                matches!(
-                    events[1..],
-                    [
-                        EventBody::TurnStarted,
-                        EventBody::TurnEnded {
-                            status: TurnStatus::Failed,
-                            ..
-                        }
-                    ]
-                ),
-                "{events:?}"
-            );
-            assert!(d.refused() && d.input(input, &mut rpc).is_err());
-        }
-    }
-}
-
-#[test]
 fn a_thread_that_cannot_start_ends_the_turns_of_the_messages_that_wait() {
     let mut d = driver(&SessionStart::new("codex", "/w"));
     let mut rpc = RpcOutbox::new(false);

@@ -1,6 +1,7 @@
 //! The user's logins in the server: the shield over them, the accounts
 //! service, and the provider's own program asked who is signed in.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,11 +12,14 @@ use h7_backend_runtime::login::{self, SignedIn, Status};
 use h7_kernel::Address;
 use h7_kernel::notice::{Notice, NoticeSink};
 use h7_services_api::pb::accounts::ChangedEvent;
+use h7_services_api::pb::catalog as cat;
 use h7_services_api::rt::BoxFuture;
 use h7_services_host::Subscriptions;
 use h7_svc_accounts::{ASK_LIMIT, Accounts, Answer, AskLogin, Billing, Change, State};
+use h7_svc_catalog::Catalog;
 use h7_threads::logins::Logins;
 use prost::Message;
+use tokio::sync::Notify;
 
 use super::services::backend_manifests;
 use crate::error::ServerError;
@@ -87,6 +91,41 @@ pub fn tell(
                 change.text(),
                 CHANGED_NEXT,
             ));
+        }
+    }
+}
+
+/// Gives the catalog the names of the user's added accounts, each time
+/// `changed` says so. Never ends.
+pub fn name_accounts(
+    home: &Path,
+    catalog: Arc<Catalog>,
+    changed: Arc<Notify>,
+) -> impl Future<Output = ()> + use<> {
+    let file = AccountsFile::new(home);
+    async move {
+        loop {
+            changed.notified().await;
+            let file = file.clone();
+            let read = tokio::task::spawn_blocking(move || file.read());
+            // A file that cannot be read keeps the names it had.
+            let Ok(Ok(book)) = read.await else { continue };
+            let mut named = BTreeMap::<String, Vec<cat::Account>>::new();
+            for account in book.all().iter().filter(|a| !a.removed) {
+                let Some((backend, id)) = account.id.as_str().split_once('.') else {
+                    continue;
+                };
+                named
+                    .entry(backend.to_owned())
+                    .or_default()
+                    .push(cat::Account {
+                        id: id.to_owned(),
+                        label: account.name.clone(),
+                    });
+            }
+            if let Err(e) = catalog.name_accounts(named).await {
+                tracing::warn!(code = %e.code, "the catalog did not take the accounts' names: {}", e.message);
+            }
         }
     }
 }

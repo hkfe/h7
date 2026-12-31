@@ -22,9 +22,7 @@ pub const KINDS: [&str; 6] = [
     "catalog.selected",
 ];
 /// Bump when the rules below change: old checkpoints and marks are rebuilt.
-/// 4: a selection's model_label.
-/// 5: a provider's takes_over and default.
-pub const RULES: u32 = 5;
+pub const RULES: u32 = 4;
 
 /// Writes `catalog/main` (its `commands`, `settings` and `actions` lists), the
 /// `provider/<id>` and `model/<m>` nodes under it, and each thread's
@@ -65,6 +63,9 @@ fn provider(tx: &mut Tx<'_>, owner: &Address, p: &c::ProviderSetEvent) -> Result
     }
     if let Some(default) = p.default {
         tx.set(&node, "default", default);
+    }
+    if !p.accounts.is_empty() {
+        tx.set(&node, "accounts", list(&p.accounts));
     }
     for (order, m) in (0u64..).zip(&p.models) {
         let model = child(&node, "model", &model_segment(&m.id))?;
@@ -144,7 +145,14 @@ impl Deriver for CatalogDeriver {
                     .map(|(k, v)| (k, Value::Str(v)))
                     .collect();
                 tx.set(&node, "options", Value::Map(options));
-                tx.set(&node, "model_label", s.model_label.unwrap_or_default());
+                match s.account {
+                    Some(account) => tx.set(&node, "account", account),
+                    // Unset is the provider's default login: clear the one before.
+                    None if tx.get(&node, "account").is_some() => {
+                        tx.set(&node, "account", Value::Null);
+                    }
+                    None => {}
+                }
             }
             other => {
                 return Err(DeriveError::Payload {

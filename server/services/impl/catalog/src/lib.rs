@@ -37,4 +37,7 @@ mod settings;
 
 pub use derive::{CatalogDeriver, KINDS, RULES};
 pub use service::{AppendHook, Builtins, Catalog, LOG_ID, PluginOffer, builtin_actions};
-pub use settings::{PluginSettings, TomlSettings, valid_plugin};
+pub use settings::{
+    PluginSettings, SEED_FILL, SEED_FILL_DEFAULT, SEED_FILL_RANGE, TomlSettings, seed_fill,
+    valid_plugin,
+};

@@ -311,7 +311,7 @@ async fn a_claude_thread_resumes_its_chat_with_its_transcript_title_pin_and_rule
     );
     assert_eq!(created.mode.as_deref(), Some("acceptEdits"));
     assert_eq!(created.chain, vec![limits()]);
-    assert_eq!(state.session_id.as_deref(), Some("chat-claude"));
+    assert_eq!(state.session_id(), Some("chat-claude"));
     assert_eq!(
         state.session_rules,
         vec![Rule::parse_spec("Bash(cargo test)").unwrap()]
@@ -349,7 +349,7 @@ async fn an_h7_transcript_carries_what_it_said_and_skips_live_state() {
     let state = fold(&me, &got);
     assert_eq!(state.created.as_ref().unwrap().backend, "codex");
     assert_eq!(state.created.as_ref().unwrap().title, "fix the build");
-    assert_eq!(state.session_id.as_deref(), Some("codex-thread"));
+    assert_eq!(state.session_id(), Some("codex-thread"));
     let call = t::ToolCallEvent::decode(got[3].entry.payload.as_ref()).unwrap();
     assert_eq!(call.input_json, r#"{"command":["cargo","build"]}"#);
     let codes: Vec<Option<String>> = notices(&got).into_iter().map(|n| n.code).collect();
@@ -512,7 +512,7 @@ async fn a_chat_only_the_cli_has_opens_as_one_thread_that_resumes_it() {
         ]
     );
     let state = fold(&me, &entries);
-    assert_eq!(state.session_id.as_deref(), Some("chat-claude"));
+    assert_eq!(state.session_id(), Some("chat-claude"));
     assert_eq!(state.title, "List the files");
     assert!(!state.turn_open);
 
@@ -617,10 +617,7 @@ async fn a_thread_that_cannot_be_read_is_reported_and_the_others_are_imported() 
     let got = log(&store, &thread("v05-s3-9")).await;
     let n = notices(&got);
     assert_eq!(n[0].code.as_deref(), Some(codes::TRANSCRIPT));
-    assert_eq!(
-        fold(&thread("v05-s3-9"), &got).session_id.as_deref(),
-        Some("gone")
-    );
+    assert_eq!(fold(&thread("v05-s3-9"), &got).session_id(), Some("gone"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

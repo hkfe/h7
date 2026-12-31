@@ -13,7 +13,7 @@ import { statusLine } from "../src/ui/chrome"
 import { frame, frameText, screen } from "../src/ui/screen"
 import { plain, span, width } from "../src/view/text"
 import { hasText, press, type, waitFor } from "./helpers"
-import { account, say, sdkWorld, T1 } from "./sdk_fakes"
+import { handled, account, say, sdkWorld, T1 } from "./sdk_fakes"
 
 const WORK = "claude.k7fm2q9x"
 const LAB = "claude.b4n5m6k7"
@@ -282,13 +282,13 @@ describe("the picker", () => {
     const world = await on("claude")
     const ran: string[] = []
     world.ports.runCommand = async (req) => {
-      ran.push(`${req.name} ${req.args}`)
-      return { handled: true }
+      ran.push(req.line ?? "")
+      return handled()
     }
     type(world.app, "/account work")
     press(world.app, "enter")
     await waitFor(() => ran.length === 1, "the command")
-    expect(ran).toEqual(["account work"])
+    expect(ran).toEqual(["/account work"])
     expect(world.app.picker).toBeUndefined()
   })
 

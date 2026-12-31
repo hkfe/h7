@@ -128,6 +128,17 @@ impl Thread {
             }
             // thread.backend_swapped: backend = 1, mode = 4.
             "thread.backend_swapped" => (self.backend, self.mode) = (text(1), text(4)),
+            // thread.route_changed: route = 1 (backend = 1), mode = 5. A new
+            // model alone need not name the mode.
+            "thread.route_changed" => {
+                let to = pb::bytes_at(payload, 1).unwrap_or_default();
+                let to = pb::text_at(to, 1).unwrap_or_default();
+                let mode = text(5);
+                if to != self.backend || !mode.is_empty() {
+                    self.mode = mode;
+                }
+                self.backend = to.to_owned();
+            }
             // thread.session_started: cwd = 3, mode = 4.
             "thread.session_started" => (self.folder, self.mode) = (text(3), text(4)),
             "thread.mode_changed" => self.mode = text(1),

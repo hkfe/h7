@@ -9,6 +9,10 @@
 //! (`ModelsOffered`) holds only what the agent offers, with no current
 //! values, and the session's current model and option values go out
 //! apart as `SelectionReported`, which belongs to the thread.
+//!
+//! ACP names no context window: a model takes the one its preset's
+//! `[seed.windows]` gives, so a moved thread's seed is sized against it
+//! (routes spec 7.3).
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -33,9 +37,16 @@ pub(crate) struct Catalog {
     /// Warnings already given in this session (code and text): each is
     /// given once, not again with every update.
     warned: HashSet<(String, String)>,
+    /// The preset's `[seed.windows]`, by model id.
+    windows: BTreeMap<String, u64>,
 }
 
 impl Catalog {
+    /// The windows the preset gives models, by id.
+    pub(crate) fn set_windows(&mut self, windows: BTreeMap<String, u64>) {
+        self.windows = windows;
+    }
+
     /// The answer to `session/new` or `session/load`: a new session, the
     /// whole list.
     pub(crate) fn session(&mut self, result: &Value) -> Vec<EventBody> {
@@ -165,6 +176,7 @@ impl Catalog {
         // reach the thread only through the selection.
         for model in &mut models {
             model.options = options.iter().map(|(o, _)| o.clone()).collect();
+            model.context_window = self.windows.get(&model.id).copied();
         }
         let (models, fixes) = tidy(models);
         notices.extend(fixes);

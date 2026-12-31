@@ -27,7 +27,6 @@ pub mod helpers;
 pub mod logins;
 pub mod plan_limits;
 pub mod plugins;
-pub mod selections;
 pub mod services;
 pub mod threads;
 

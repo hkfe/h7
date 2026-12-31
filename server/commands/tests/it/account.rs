@@ -33,6 +33,8 @@ struct World {
     limits: Vec<u::PlanLimits>,
     /// Why the thread cannot move.
     refuses: Option<ServiceError>,
+    /// A turn runs: a move waits for its end.
+    works: bool,
     /// The caller has no `accounts:use`.
     only_reads: bool,
     /// Every changing call, in words.
@@ -78,6 +80,7 @@ impl World {
             return Ok(t::UseAccountReply {
                 moved: false,
                 needs_ok: asked,
+                pending: false,
             });
         }
         for q in asked {
@@ -86,10 +89,14 @@ impl World {
                 false => self.agreed.insert((q, req.account.clone())),
             };
         }
-        self.on = req.account;
+        let pending = self.works && !stays;
+        if !pending {
+            self.on = req.account;
+        }
         Ok(t::UseAccountReply {
-            moved: !stays,
+            moved: !stays && !pending,
             needs_ok: vec![],
+            pending,
         })
     }
 
@@ -527,6 +534,18 @@ async fn a_thread_that_cannot_move_says_why_and_the_yes_still_holds_later() {
     w.change(|x| x.refuses = None);
     assert_eq!(w.shows("/account work yes").await, "");
     assert_eq!(w.on(), WORK);
+}
+
+#[tokio::test]
+async fn a_move_of_a_working_thread_says_that_it_waits() {
+    let w = window(&[(WORK, "Work")]);
+    w.change(|x| {
+        x.told.clear();
+        x.works = true;
+    });
+    let text = w.shows("/account work").await;
+    assert_eq!(text, "This thread moves to Work when its turn ends.");
+    assert_ne!(w.on(), WORK);
 }
 
 #[tokio::test]

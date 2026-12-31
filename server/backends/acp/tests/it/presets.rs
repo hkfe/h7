@@ -120,3 +120,19 @@ fn gemini_falls_back_to_the_experimental_flag_only_where_help_lists_only_it() {
     );
     assert_eq!(gemini_flag(""), "--acp");
 }
+
+/// Every ACP agent has a `[seed]` table, so each takes a thread over in
+/// place (routes spec 12, T3), with ACP's reserve.
+#[test]
+fn every_acp_agent_takes_a_thread_over() {
+    for backend in [
+        AcpBackend::new().unwrap(),
+        AcpBackend::gemini().unwrap(),
+        AcpBackend::opencode().unwrap(),
+    ] {
+        let manifest = backend.manifest();
+        let seed = manifest.seed.as_ref().unwrap();
+        assert_eq!(seed.reserve_tokens, 12_000, "{}", manifest.backend.id);
+        assert!(manifest.takes_over(), "{}", manifest.backend.id);
+    }
+}

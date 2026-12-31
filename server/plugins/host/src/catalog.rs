@@ -40,7 +40,8 @@ pub const FORCED_EAGER: &[(&str, &str)] = &[("approvals", "narrow")];
 /// `thread:close`. `accounts:use` chooses the login your work runs on: only
 /// you do that. `gateway:deliver` sends intents to windows: only the host
 /// and the commands service call it, until plan (c) makes it a scope no
-/// grant can name.
+/// grant can name. `catalog:follow` rewrites a thread's pick: only a thread
+/// calls it (`catalog.follow_route`).
 pub const NEVER_GRANTED: &[&str] = &[
     "plugins:manage",
     "logs:read",
@@ -54,6 +55,7 @@ pub const NEVER_GRANTED: &[&str] = &[
     "thread:close",
     "accounts:use",
     "gateway:deliver",
+    "catalog:follow",
 ];
 
 /// 0.5 keys whose 0.6 table is local to the runtime (decision 3), not a

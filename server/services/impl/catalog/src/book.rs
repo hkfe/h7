@@ -35,9 +35,6 @@ pub(crate) struct Book {
     pub plugin_actions: BTreeMap<String, c::PluginActionsSetEvent>,
     #[prost(message, repeated, tag = "9")]
     pub actions: Vec<c::Action>,
-    /// When each thread's selection was written (Unix ms).
-    #[prost(btree_map = "string, uint64", tag = "10")]
-    pub selected_ms: BTreeMap<String, u64>,
 }
 
 fn decode<M: Message + Default>(e: &StoredEntry) -> Option<M> {
@@ -107,7 +104,6 @@ pub(crate) fn apply(book: &mut Book, e: &StoredEntry) {
         }
         "catalog.selected" => {
             if let Some(s) = decode::<c::SelectedEvent>(e) {
-                book.selected_ms.insert(s.thread.clone(), e.entry.time_ms);
                 book.selections.insert(s.thread.clone(), s);
             }
         }
@@ -140,6 +136,15 @@ impl Book {
 
     pub fn provider(&self, id: &str) -> Option<&c::ProviderSetEvent> {
         self.providers.iter().find(|p| p.id == id)
+    }
+
+    /// The `seed_fill` setting: the default when unset or out of range.
+    pub fn seed_fill(&self) -> f64 {
+        crate::settings::seed_fill_of(
+            self.values
+                .get(crate::settings::SEED_FILL)
+                .map(String::as_str),
+        )
     }
 }
 

@@ -162,7 +162,7 @@ impl HelperLogins {
     /// another person or folder took it over since.
     async fn agreed(&self, state: &ThreadState, on: &str) -> Result<(), ServiceError> {
         let person = self.logins.person_now(on).await.map_err(|e| told(&e))?;
-        if !state.handoff && person == state.person {
+        if !state.handoff() && person == state.person {
             return Ok(());
         }
         let seen = seen_by(&self.store, &SchemaFacts, state).await;

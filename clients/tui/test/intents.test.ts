@@ -10,6 +10,7 @@ import { afterEach, expect, test } from "bun:test"
 import { create, fromBinary, type MessageInitShape, toBinary } from "@bufbuild/protobuf"
 import { ActionMode, ActionSchema, OptionKind, OptionSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 import { AskChoiceSchema, AskForm, CommandReplySchema, type IntentSchema, IntentKind, Outcome, Tone, ViewKind, ViewSchema } from "@h7/client/pb/h7/svc/intents_pb"
+import { Action as RunAction, RunReplySchema } from "@h7/client/pb/h7/svc/commands_pb"
 import { KeyReplySchema, KeyRequestSchema } from "@h7/client/pb/h7/svc/plugin_pb"
 import { UiComponent as C, UiNodeSchema, UiShow, UiSlot } from "@h7/client/pb/h7/svc/plugins_pb"
 
@@ -365,10 +366,10 @@ test("reply: one line under the input, in its tone; a longer one goes in the cha
 
 test("reply: a command's reply is done by the window, in order", async () => {
   w = await sdkWorld()
-  w.ports.runCommand = async () => ({
-    handled: true,
+  w.ports.runCommand = async () =>
+    create(RunReplySchema, {
     text: "old text",
-    action: "show",
+    action: RunAction.SHOW,
     reply: create(CommandReplySchema, {
       outcome: Outcome.HANDLED,
       intents: [
@@ -376,7 +377,7 @@ test("reply: a command's reply is done by the window, in order", async () => {
         { id: "c2", kind: IntentKind.REPLY, from: "plugin:demo", reply: { text: "Opened", tone: Tone.NORMAL } },
       ],
     }),
-  })
+    })
   await w.server.request({ type: "command.run", session_id: T1, cwd: "/work", name: "demo", args: "" })
   await changedUntil(w.app, () => w!.app.settings !== undefined && w!.app.toastText() === "Opened")
   expect(hasText(w.app, "old text")).toBe(false)

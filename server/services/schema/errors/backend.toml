@@ -150,12 +150,12 @@ fixer = "person"
 retry = "no"
 
 [errors.backend_session_not_found]
-title = "The backend no longer has this chat"
-next = "type /account fresh to go on in a new chat with the conversation from H7's log"
-doc = "The CLI was asked to go on with an earlier chat and said that it does not exist. H7's own log still has the whole conversation."
-class = "backend"
-severity = "error"
-fixer = "person"
+title = "H7 started a new chat"
+next = "nothing to do: the new chat got the message; it does not know the earlier turns"
+doc = "The CLI was asked to go on with an earlier chat and said that it does not exist. H7 started a new chat in its place and sent it what the old one never read. H7's own log still has the whole conversation."
+class = "info"
+severity = "warn"
+fixer = "h7"
 retry = "no"
 
 [errors.backend_login_refused]

@@ -439,6 +439,7 @@ pub(crate) fn write(
             tools: Vec::new(),
             mcp_servers: Vec::new(),
             slash_commands: Vec::new(),
+            resumed: None,
         });
         w.record(None, &started)?;
     }

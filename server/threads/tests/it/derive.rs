@@ -614,6 +614,7 @@ fn an_agents_tool_call_counts_and_becomes_its_action() {
             target: "src/lib.rs".into(),
             ..Default::default()
         }),
+        origin: None,
     };
     let m = run(&d, &a(AGENT), stored::TOOL_CALL, call.encode_to_vec());
     assert_eq!(get(&m, AGENT, "tools"), Some(&Value::I64(1)));
@@ -742,8 +743,19 @@ fn a_moved_thread_shows_its_new_backend_and_not_the_old_model() {
     assert_eq!(get(&m, at, "model"), Some(&Value::Null));
     let m = swapped("claude", Some("gpt"));
     assert_eq!(get(&m, at, "model"), Some(&Value::from("gpt")));
-    // A new chat on the same backend.
-    let m = swapped("codex", None);
+    // A new chat on the same backend keeps the name of its default.
+    let on = pb::thread::Route {
+        backend: "codex".into(),
+        ..Default::default()
+    };
+    let e = pb::thread::RouteChangedEvent {
+        route: Some(on.clone()),
+        from: Some(on),
+        kind: pb::thread::RouteChange::Session as i32,
+        fresh: Some(true),
+        ..Default::default()
+    };
+    let m = run(&d, &a(at), thread::ROUTE_CHANGED, e.encode_to_vec());
     assert_eq!(get(&m, at, "backend"), Some(&Value::from("codex")));
     assert_eq!(get(&m, at, "model"), None);
 }
