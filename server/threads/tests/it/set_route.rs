@@ -336,6 +336,26 @@ async fn a_model_the_backend_takes_live_changes_mid_turn() {
 }
 
 #[tokio::test]
+async fn a_live_model_change_mid_turn_tells_the_catalog_the_mode_sent_with_it() {
+    let (mut r, followed) = rig().await;
+    let at = a("h7://you/laptop/thread/62");
+    created_on(&mut r, &at, "turn").await;
+    say(&mut r, &at, "wait").await;
+    let to = route("turn", Some("m2"));
+    let got = set_route_with(&mut r, &at, &to, Some("default"), Some("high")).await;
+    assert_eq!(got, Ok(reply(true, false)));
+    // The running session takes the mode live; it is logged only once the
+    // backend reports it, so the state does not have it yet.
+    assert_eq!(
+        r.host.seen.settings.lock().unwrap().clone(),
+        ["model:m2", "mode:default", "effort:high"]
+    );
+    assert_eq!(state(&r, &at).await.mode, None);
+    // The catalog's Selection still gets it now, as it did before routes.
+    assert_eq!(followed.all(), ["turn m2 default high"]);
+}
+
+#[tokio::test]
 async fn a_busy_thread_keeps_the_newest_route_waiting() {
     let (mut r, _) = rig().await;
     let at = a("h7://you/laptop/thread/7");

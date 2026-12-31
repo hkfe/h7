@@ -563,11 +563,15 @@ impl ThreadActor {
             // Only the running session can still refuse a mode or
             // effort now.
             let refused = self.settings_now(ctx, cause, &ask).await?;
-            self.follow(
-                &ask.route,
-                self.state.mode.clone(),
-                self.state.effort.clone(),
-            );
+            // A mode sent to the running session is logged only once the
+            // backend reports it, so the state still has the old one: the
+            // catalog hears the mode and effort just applied, as on the
+            // same route, or its Selection keeps the mode from before.
+            let (mode, effort) = match &refused {
+                None => self.settings_for(from, &ask),
+                Some(_) => (self.state.mode.clone(), self.state.effort.clone()),
+            };
+            self.follow(&ask.route, mode, effort);
             return Ok(refused.map_or(Ok(()), Err));
         }
         // The mode and effort from before the summary turn: it runs in
