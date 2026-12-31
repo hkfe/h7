@@ -179,7 +179,8 @@ fn a_log_code_is_for_the_log() {
     let p = H7Error::new(codes::GATEWAY_CLIENT_GONE, "client/x left").to_problem(FROM_SERVER);
     assert!(p.log_only());
     assert!(p.withheld().is_some());
-    assert_eq!(p.shown().message, p.spec().unwrap().title);
+    let title = p.spec().unwrap().title;
+    assert_eq!(p.shown().message, title);
 }
 
 /// `show = "message"` leaves the text alone, and so does a plugin's own
