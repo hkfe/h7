@@ -154,6 +154,19 @@ impl<P> Envelope<P> {
         self
     }
 
+    /// The request this message is part of (contract spec 8.5). A call or
+    /// stream open that another request led to carries that request's id
+    /// as its cause; one that starts a request, and every answer, is its
+    /// own. A hop that calls on for a letter makes each call
+    /// `caused_by(letter.trace())`, so one id follows a client's request
+    /// to the log entries it leads to.
+    pub fn trace(&self) -> MsgId {
+        match self.kind {
+            Kind::Call | Kind::StreamOpen => self.cause.unwrap_or(self.id),
+            _ => self.id,
+        }
+    }
+
     pub fn with_grant(mut self, grant: Grant) -> Envelope<P> {
         self.grant = grant;
         self

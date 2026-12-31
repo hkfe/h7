@@ -1,0 +1,13 @@
+schema = 4
+name = "unhandled"
+version = "1.0.0"
+description = "test"
+[commands.declared]
+description = "Declared, but the code registers no handler"
+[commands.both]
+description = "Declared and handled"
+[keys.mark]
+description = "Declared, but the code registers no handler"
+keys = ["ctrl+k"]
+[load]
+eager = true

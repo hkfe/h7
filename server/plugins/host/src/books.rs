@@ -24,15 +24,59 @@ const HOLD_WAIT: Duration = Duration::from_secs(1);
 /// Every plugin's fault book, by name. The plugin host's own lock: held
 /// for in-memory bookkeeping only, never across an `.await`.
 #[derive(Clone, Default)]
-pub struct Books(Arc<Mutex<BTreeMap<String, FaultBook>>>);
+pub struct Books {
+    books: Arc<Mutex<BTreeMap<String, FaultBook>>>,
+    /// What each plugin's last load found wrong between its declared
+    /// commands and keys and its handlers (contract spec 8.6).
+    unhandled: Arc<Mutex<BTreeMap<String, Unhandled>>>,
+}
+
+/// A plugin's declared names with no handler, and handlers with no
+/// declaration, as one load of one version found them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unhandled {
+    pub version: String,
+    /// One line per name, in a fixed order.
+    pub problems: Vec<String>,
+}
 
 impl Books {
     /// Runs `f` on `name`'s book, which is made on first use.
     pub fn with<R>(&self, name: &str, f: impl FnOnce(&mut FaultBook) -> R) -> R {
-        let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut map = self.books.lock().unwrap_or_else(PoisonError::into_inner);
         f(map
             .entry(name.to_string())
             .or_insert_with(|| FaultBook::new(name)))
+    }
+
+    /// Keeps what `name`'s load found. True when it is new: no earlier
+    /// load of this version found the same, so it is raised. A load that
+    /// found nothing clears it.
+    pub fn set_unhandled(&self, name: &str, found: Option<Unhandled>) -> bool {
+        let mut map = self
+            .unhandled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match found {
+            None => {
+                map.remove(name);
+                false
+            }
+            Some(u) if map.get(name) == Some(&u) => false,
+            Some(u) => {
+                map.insert(name.to_string(), u);
+                true
+            }
+        }
+    }
+
+    /// What `name`'s last load found wrong with its handlers, if anything.
+    pub fn unhandled(&self, name: &str) -> Option<Unhandled> {
+        let map = self
+            .unhandled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.get(name).cloned()
     }
 
     pub fn log(&self, name: &str) -> Vec<LogLine> {
