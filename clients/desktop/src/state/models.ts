@@ -7,6 +7,7 @@
 
 import { type Catalog, type ModelEntry, OptionKind } from "@h7/client"
 
+import type { PageCatalog } from "../connection/sdk/catalog"
 import type { App } from "./app"
 import { Watch } from "./watch"
 
@@ -18,9 +19,6 @@ const PAGE = 10
 
 /** What a list is of. */
 export type Title = "model" | "effort" | "agent"
-
-/** The agents a thread can go on with in place; the server moves a thread to no other. */
-const IN_PLACE = ["claude", "codex"]
 
 /** One row of a list. */
 export interface Row {
@@ -62,11 +60,11 @@ export function modelRows(catalog: Catalog, thread: string): (Row & { model: Mod
     .map((model) => ({ id: `${model.provider}/${model.id}`, label: model.label || model.id, help: model.help, model }))
 }
 
-/** The agents a thread can be moved to, in the catalog's order, each off one with how to turn it on. */
-export function agentRows(catalog: Catalog, current: string): (Row & { enabled: boolean })[] {
+/** The agents a thread can be moved to, in the catalog's order, with the one it is on; each off one with how to turn it on. */
+export function agentRows(catalog: PageCatalog, current: string): (Row & { enabled: boolean })[] {
   return catalog
     .providers()
-    .filter(({ id }) => IN_PLACE.includes(id))
+    .filter(({ id }) => id === current || catalog.takesOver(id))
     .map(({ id, label, enabled, reason }) => {
       const help = id === current ? "" : enabled ? "takes over this chat from your next message" : `off: ${reason ?? "turn it on in config.toml's [backends]"}`
       return { id, label: label || id, help, enabled }
@@ -199,8 +197,9 @@ export function pickAgent(app: App): void {
   if (!info) return
   const { catalog } = app.link
   const now = catalog.selection(info.session_id)?.provider ?? ""
-  if (!IN_PLACE.includes(now)) return app.tells.tell("A chat on this agent cannot change it: only one on Claude Code or Codex can", "warn")
-  app.models.open("agent", agentRows(catalog, now), now)
+  const agents = agentRows(catalog, now)
+  if (!agents.some(({ id }) => id !== now)) return app.tells.tell("No other agent here can take this chat over", "warn")
+  app.models.open("agent", agents, now)
 }
 
 const same = (typed: string) => (one: { value: string; label: string }) => [one.value, one.label].some((name) => name.toLowerCase() === typed.toLowerCase())
