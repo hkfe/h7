@@ -413,7 +413,7 @@ def code_entry_problems(name: str, e) -> list[str]:
         ("show", SHOWS, "message"),
     ):
         value = e.get(key, default)
-        if value is not None and value not in words:
+        if value is not None and (not isinstance(value, str) or value not in words):
             problems.append(f"{where} {key} = {value!r} is not one of {', '.join(sorted(words))}")
     problems += [f"{where} sets {key}, which only H7's own codes may" for key in H7_ONLY if key in e]
     fixer = e.get("fixer", "author")
@@ -437,7 +437,8 @@ def code_problems(manifest: dict, before: dict | None) -> list[str]:
     manifest, and a code the base declares kept, replaced or dropped with
     a breaking bump."""
     problems = []
-    if manifest.get("schema", 1) >= 4:
+    schema = manifest.get("schema", 1)
+    if isinstance(schema, int) and schema >= 4:
         for name, e in sorted(declared_codes(manifest).items()):
             problems += code_entry_problems(name, e)
     if before is None:

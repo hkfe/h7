@@ -410,7 +410,7 @@ impl<'a> Passes<'a> {
             return;
         }
         let lit = lit.to_string();
-        self.judge(f, i, &lit, &format!("err.code == {lit:?}"));
+        self.judge(f, i, &lit, &format!("a compared code {lit:?}"));
     }
 
     /// The value of a table literal's `code` key at `v`.

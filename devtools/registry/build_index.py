@@ -364,9 +364,10 @@ def holes(*texts: str) -> list[str]:
     return found
 
 
-def code_info(plugin: str, name: str, e: dict) -> dict:
+def code_info(plugin: str, name: str, e: dict, schema=1) -> dict:
     """The ``CodeInfo`` of ``<plugin>/<name>`` from its ``[errors]`` entry,
-    with the defaults the host reads it with."""
+    with the defaults the host reads it with. ``schema`` is the manifest's:
+    below 4 the entry is plugin API 2."""
 
     def text(key: str) -> str:
         value = e.get(key)
@@ -376,7 +377,7 @@ def code_info(plugin: str, name: str, e: dict) -> dict:
         value = e.get(key)
         return [w for w in value if isinstance(w, str)] if isinstance(value, list) else []
 
-    if "level" in e or "help" in e:
+    if not isinstance(schema, int) or schema < 4:
         # API 2: what h7-server plugin migrate writes for it.
         message, help_ = text("message"), text("help")
         found = {
@@ -430,8 +431,9 @@ def codes(manifest: dict) -> list[dict]:
     if not isinstance(found, dict):
         return []
     plugin = str(manifest.get("name", ""))
+    schema = manifest.get("schema", 1)
     return [
-        code_info(plugin, name, e)
+        code_info(plugin, name, e, schema)
         for name, e in sorted(found.items())
         if isinstance(e, dict) and not name.startswith("x-")
     ]

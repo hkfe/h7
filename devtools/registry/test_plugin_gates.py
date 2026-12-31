@@ -495,6 +495,16 @@ once = ["when"]
             ],
         )
 
+    def test_a_word_that_is_not_a_string_is_a_problem_not_a_crash(self):
+        self.coded(self.head, "1.0.0", PUSH_FAILED.replace('class = "plugin"', 'class = ["x"]'))
+        self.assertEqual(
+            self.problems("hello"),
+            [
+                "hello: codes: [errors.push_failed] needs class",
+                "hello: codes: [errors.push_failed] class = ['x'] is not one of backend, config, grant, info, input, limit, network, plugin, setup, state, transient",
+            ],
+        )
+
     def test_an_api_2_manifest_is_not_held_to_the_api_3_keys(self):
         self.head.good("hello", "1.0.0")
         path = self.head.root / "plugins" / "hello" / "plugin.toml"

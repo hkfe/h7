@@ -900,9 +900,9 @@ fn a_matched_code_is_h7s_the_plugins_own_or_a_dependencys() {
         [
             "error h7/check_code_unknown h7:Is(err, \"h7/no_such_code\") names h7/no_such_code, \
              which nobody declares: H7 declares no such code",
-            "error h7/check_code_unknown err.code == \"dep/nope\" names dep/nope, \
+            "error h7/check_code_unknown a compared code \"dep/nope\" names dep/nope, \
              which nobody declares: dep declares no code nope",
-            "error h7/check_code_unknown err.code == \"other/x\" names other/x, \
+            "error h7/check_code_unknown a compared code \"other/x\" names other/x, \
              which nobody declares: other is not a dependency in plugin.toml, so its codes are not known here",
             "error h7/check_code_unknown h7:Is(err, \"h7/git_denied\") names h7/git_denied, \
              which nobody declares: H7 retired it in 0.6.0; match h7/tool_not_granted instead",

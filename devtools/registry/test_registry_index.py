@@ -568,6 +568,14 @@ class IndexTest(Base):
         )
         self.assertEqual(self.latest("motion")["codes"], [])
 
+    def test_an_api_2_code_with_only_a_message_reads_as_api_2(self):
+        self.t.plugin("lazy", manifest_v2("lazy") + '\n[errors.bare]\nmessage = "Bare {path}. Really"\n')
+        (bare,) = self.latest("lazy")["codes"]
+        self.assertEqual(
+            (bare["title"], bare["class"], bare["severity"], bare["fixer"], bare["next"], bare["fix"], bare["fields"]),
+            ("Bare {path}", "plugin", "error", "author", "", "", ["path"]),
+        )
+
     def test_release_notes_come_from_the_changelog(self):
         self.t.plugin(
             "lazy",

@@ -5,7 +5,7 @@
 
 mod api;
 mod code;
-mod codes;
+mod code_passes;
 mod docs;
 mod layout;
 mod lex;
@@ -50,7 +50,7 @@ pub(crate) fn check_plugin(dir: &Path, m: &Manifest) -> Vec<Problem> {
     out.extend(docs::check(dir, m));
     out.extend(strict::check(dir, m));
     let mut lints = code::Lints::new(m);
-    let mut passes = codes::Passes::new(dir, m);
+    let mut passes = code_passes::Passes::new(dir, m);
     for (rel, path) in sources(dir) {
         match std::fs::read_to_string(&path) {
             Ok(text) => {
