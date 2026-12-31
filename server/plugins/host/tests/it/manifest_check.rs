@@ -654,3 +654,138 @@ fn plugins_export_needs_no_declaration() {
         "{problems:?}"
     );
 }
+
+/// The problems of `dir` with `code`, as `<level> <message>`.
+fn coded(dir: &Path, code: &str) -> Vec<String> {
+    check_dir(dir)
+        .into_iter()
+        .filter(|p| p.code.as_str() == code)
+        .map(|p| format!("{} {}", p.level.as_str(), p.message))
+        .collect()
+}
+
+#[test]
+fn a_call_the_service_does_not_have_fails_and_the_problem_lists_its_calls() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "[services]\ngit = \"^1.0\"\n");
+    let code = "--!strict\nlocal Git = h7:GetService(\"Git\")\n\
+                local _ = Git:Statuss(\"/p\")\nlocal _ = Git:Status(\"/p\")\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let unknown = coded(&dir, "h7/check_method_unknown");
+    assert_eq!(unknown.len(), 1, "{unknown:?}");
+    assert!(
+        unknown[0].starts_with("error Git:Statuss is not a call of Git; its calls are ")
+            && unknown[0].contains("Status, Watch, Worktrees"),
+        "{unknown:?}"
+    );
+}
+
+#[test]
+fn members_the_runtime_adds_are_calls_and_a_thread_is_reached_through_at() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(
+        root.path(),
+        "[services]\nplugins = \"^1.0\"\nthread = \"^1.0\"\n",
+    );
+    let code = "--!strict\nlocal Plugins = h7:GetService(\"Plugins\")\n\
+                Plugins:Export({ Ease = function(x: number) return x end })\n\
+                local _ = Plugins:Get(\"other\")\n\
+                local Thread = h7:GetService(\"Thread\")\n\
+                local _ = Thread:At(\"h7://you/laptop/thread/t1\")\n\
+                Thread:Rename(\"notes\")\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let unknown = coded(&dir, "h7/check_method_unknown");
+    assert_eq!(
+        unknown,
+        ["error Thread calls go to one actor: call Thread:At(address):Rename(..)"]
+    );
+}
+
+#[test]
+fn commands_and_keys_match_their_handlers_both_ways() {
+    let root = tempfile::tempdir().unwrap();
+    let extra = "[commands.go]\ndescription = \"Go\"\n\
+                 [commands.wt]\ndescription = \"No handler\"\n\
+                 [keys.next]\nkeys = [\"ctrl+k\"]\ndescription = \"Next\"\n\
+                 [keys.prev]\nkeys = [\"ctrl+p\"]\ndescription = \"No handler\"\n";
+    let dir = plugin(root.path(), extra);
+    let code = "--!strict\nlocal Input = h7:GetService(\"Input\")\n\
+                Input:Command(\"go\", function() end)\n\
+                Input:Key(\"next\", function() end)\n\
+                Input:Command(\"ghost\", function() end)\n\
+                Input:Key(\"jump\", function() end)\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let undeclared: Vec<(String, u32)> = check_dir(&dir)
+        .into_iter()
+        .filter(|p| p.code.as_str() == "h7/binding_undeclared")
+        .map(|p| (p.level.as_str().to_string(), p.at.unwrap().1))
+        .collect();
+    assert_eq!(
+        undeclared,
+        [("error".to_string(), 5), ("error".to_string(), 6)]
+    );
+    let missing: Vec<(String, String)> = check_dir(&dir)
+        .into_iter()
+        .filter(|p| p.code.as_str() == "h7/lazy_undeclared")
+        .map(|p| (p.level.as_str().to_string(), p.key.join(".")))
+        .collect();
+    assert_eq!(
+        missing,
+        [
+            ("error".to_string(), "commands.wt".to_string()),
+            ("error".to_string(), "keys.prev".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn a_parked_call_and_a_tools_table_warn_on_this_h7() {
+    let root = tempfile::tempdir().unwrap();
+    let extra = "[services]\ntools = { version = \"^1.0\", scopes = [\"register\"] }\n\
+                 [tools.status]\ndescription = \"The status\"\n";
+    let dir = plugin(root.path(), extra);
+    let code = "--!strict\nlocal Tools = h7:GetService(\"Tools\")\n\
+                local _ = Tools:Register(\"status\", \"The status\", \"{}\")\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems = check_dir(&dir);
+    // The 0.6 handle's Register names the tool, so it is neither missing
+    // nor undeclared.
+    let bindings: Vec<&str> = (problems.iter())
+        .map(|p| p.code.as_str())
+        .filter(|c| c.contains("undeclared") || c.contains("handler_missing"))
+        .collect();
+    assert!(bindings.is_empty(), "{problems:?}");
+    let parked: Vec<(String, String)> = problems
+        .into_iter()
+        .filter(|p| p.code.as_str() == "h7/check_parked")
+        .map(|p| (p.level.as_str().to_string(), p.message))
+        .collect();
+    assert_eq!(parked.len(), 2, "{parked:?}");
+    assert!(
+        parked.iter().all(|(level, _)| level == "warn"),
+        "{parked:?}"
+    );
+    assert!(
+        parked[0]
+            .1
+            .starts_with("Tools:Register is not active in this H7 yet"),
+        "{parked:?}"
+    );
+    assert!(
+        parked[1]
+            .1
+            .starts_with("plugin tools are not active in 0.6"),
+        "{parked:?}"
+    );
+}
+
+#[test]
+fn a_parked_capability_is_an_error_from_the_version_that_refuses_it() {
+    use h7_plugins_host::manifest::{Level, PARKED_REFUSES_FROM, parked_level};
+    let v = |s: &str| semver::Version::parse(s).unwrap();
+    assert_eq!(PARKED_REFUSES_FROM, v("0.7.0"));
+    assert_eq!(parked_level(&v("0.6.0-dev")), Level::Warn);
+    assert_eq!(parked_level(&v("0.6.5")), Level::Warn);
+    assert_eq!(parked_level(&v("0.7.0-dev")), Level::Error);
+    assert_eq!(parked_level(&v("0.7.1")), Level::Error);
+}

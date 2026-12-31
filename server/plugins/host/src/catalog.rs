@@ -169,22 +169,23 @@ pub fn uses_for(
         let grant = (grants.iter())
             .find(|g| g.key == *key)
             .ok_or_else(|| UseError::NoSuchService { key: key.clone() })?;
+        // One version space (contract spec 7.5): every service, local or
+        // on the wire, is asked for at a range its schema version meets.
+        let (major, minor, patch) = grant.version;
+        let have = Version::new(major.into(), minor.into(), patch.into());
+        if !decl.req.matches(&have) {
+            return Err(UseError::Version {
+                key: key.clone(),
+                req: decl.req.to_string(),
+                have: have.to_string(),
+            });
+        }
         // A local service (UI, Settings...) is the runtime's: nothing on
-        // the wire, so no name to ask the host for. Its range is the
-        // manifest's own business until local ranges move to ^3.0.
+        // the wire, so no name to ask the host for.
         let name = if grant.local {
             grant.key
         } else {
             let def = by_key(key).ok_or_else(|| UseError::NoSuchService { key: key.clone() })?;
-            let (major, minor, patch) = grant.version;
-            let have = Version::new(major.into(), minor.into(), patch.into());
-            if !decl.req.matches(&have) {
-                return Err(UseError::Version {
-                    key: key.clone(),
-                    req: decl.req.to_string(),
-                    have: have.to_string(),
-                });
-            }
             out.names.insert(def.name.to_string());
             def.name
         };

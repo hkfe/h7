@@ -861,7 +861,7 @@ plugin · warn · plugin author · do not retry
 
 **A plugin declares a command, key or tool it does not register**
 
-The plugin declares a command, key or tool its code does not register.
+The plugin declares a command, key or tool its code does not register. A command or key with no handler is an error; a tool is a warning while plugin tools are parked.
 
 - Next: fix the plugin, then run h7 plugin check again
 - Fix: register it when the plugin loads, or remove it from plugin.toml
@@ -913,6 +913,20 @@ selene, with H7's standard library, found a problem in the plugin's Luau.
 - Since: 0.6.0
 - Renamed from: `h7/lint`
 
+<a id="h7-check_method_unknown"></a>
+
+### `h7/check_method_unknown`
+
+plugin · error · plugin author · do not retry
+
+**The plugin calls something its service does not have**
+
+The plugin calls Handle:Method on a service handle, and the service has no such call (Git:Statuss).
+
+- Next: fix the plugin, then run h7 plugin check again
+- Fix: call one of the service's calls the problem lists; a thread's calls go through Thread:At(address)
+- Since: 0.6.0
+
 <a id="h7-check_mode_reserved"></a>
 
 ### `h7/check_mode_reserved`
@@ -927,6 +941,20 @@ A [keys.&lt;action>] mode is composer or transcript, which plugin API 2.0 resolv
 - Fix: use mode = "global" (or "surface") for now: composer and transcript keys come in a later minor version
 - Since: 0.6.0
 - Renamed from: `h7/mode_reserved`
+
+<a id="h7-check_parked"></a>
+
+### `h7/check_parked`
+
+plugin · warn · plugin author · do not retry
+
+**The plugin uses something H7 has not switched on yet**
+
+The plugin calls a parked call or declares [tools]. Parked parts are in the types but not active, so they do nothing yet. It is a warning before H7 0.7.0 and an error from it on (PARKED_REFUSES_FROM).
+
+- Next: nothing to do for now: the plugin starts, and the parked part does nothing yet
+- Fix: remove the parked call or the [tools] table, or keep it until H7 switches it on
+- Since: 0.6.0
 
 <a id="h7-check_raw_colour"></a>
 
@@ -2613,6 +2641,20 @@ The plugin needs a plugin API this H7 does not have.
 - Next: update H7, or install a version of the plugin made for this API
 - Since: 0.6.0
 - Renamed from: `h7/api_mismatch`
+
+<a id="h7-plugin_api_old"></a>
+
+### `h7/plugin_api_old`
+
+plugin · error · plugin author · do not retry
+
+**The plugin is written for plugin API 2, which this H7 no longer starts**
+
+The plugin's manifest says schema = 3, which is plugin API 2. This H7 starts plugin API 3 (schema = 4) only. h7-server plugin migrate sets schema = 4, moves [h7] min and the service ranges to this H7, and adds the scopes the code's calls need.
+
+- Next: update the plugin, or tell its author to run h7-server plugin migrate on it
+- Fix: run h7-server plugin migrate &lt;folder>, then h7-server plugin check --strict &lt;folder>
+- Since: 0.6.0
 
 <a id="h7-plugin_call_failed"></a>
 
