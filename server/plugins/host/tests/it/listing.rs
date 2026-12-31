@@ -230,7 +230,7 @@ fn a_commands_args_make_its_usage_when_it_gives_none() {
         ),
         (&["rv".to_owned()][..], Some("git"), Some(true))
     );
-    let args: Vec<(&str, i32, Option<bool>, Option<bool>, &str)> = review
+    let args: Vec<_> = review
         .args
         .iter()
         .map(|a| {
