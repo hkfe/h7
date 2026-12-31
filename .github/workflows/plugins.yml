@@ -19,7 +19,10 @@ name: Plugins
 #   each must start on this H7 (contract spec 9.3). It runs here whenever
 #   the steps above do, and on every release pull request in
 #   release-checks.yml, which also covers a server change that breaks a
-#   registry plugin.
+#   registry plugin. Then h7-server's check_equals_start test runs every
+#   plugin under plugins/ twice: `check --strict`, and a start in the
+#   harness that makes each call the check found once. Check passes
+#   exactly when the grant refuses none of them (contract spec 7, 9.3).
 # review: on a first publish, a new service or a new scope, labels the
 #   pull request `needs-review` and fails until a maintainer (the
 #   `/plugins/` owners in .github/CODEOWNERS) approves its head commit
@@ -162,6 +165,11 @@ jobs:
           fi
           mapfile -t dirs < "$RUNNER_TEMP/starts"
           target/debug/h7-server plugin check --strict "${dirs[@]}"
+      # What the strict check passes, the host starts with no call refused
+      # against the plugin's own grant, for every plugin under plugins/.
+      - name: Check equals start
+        if: ${{ !cancelled() && steps.present.outputs.dirs != '' }}
+        run: cargo test --locked -p h7-server --test it -- check_equals_start::
 
   review:
     needs: gates

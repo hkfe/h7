@@ -1,0 +1,17 @@
+schema = 4
+name = "no-write-scope"
+version = "1.0.0"
+description = "Adds a worktree with git's basic scope only"
+
+[h7]
+min = "0.6.0"
+
+[services]
+# Basic scope only: git:read, not git:write.
+git = { version = "^1.0", why = "adds a worktree" }
+
+[load]
+on = ["command:add"]
+
+[commands.add]
+description = "Add a worktree: /add <folder>"

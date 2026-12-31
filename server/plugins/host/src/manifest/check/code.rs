@@ -114,6 +114,9 @@ pub(crate) struct Lints<'a> {
     /// The scopes the code's calls need that the grant does not hold, by
     /// service key: what `plugin migrate` adds.
     missing: BTreeMap<String, BTreeSet<String>>,
+    /// The schema calls named on a schema service's handle, as
+    /// `(service, call)`: the calls the check judged.
+    calls: BTreeSet<(&'static str, &'static str)>,
 }
 
 /// One file's tokens and the names bound in it.
@@ -404,6 +407,7 @@ impl<'a> Lints<'a> {
             tools: held_tools(m),
             parked: super::parked_level(&super::this_h7()),
             missing: BTreeMap::new(),
+            calls: BTreeSet::new(),
         }
     }
 
@@ -411,6 +415,11 @@ impl<'a> Lints<'a> {
     /// hold, by service key.
     pub(crate) fn missing_scopes(&self) -> BTreeMap<String, BTreeSet<String>> {
         self.missing.clone()
+    }
+
+    /// The schema calls the files read so far name, `(service, call)`.
+    pub(crate) fn calls(&self) -> BTreeSet<(&'static str, &'static str)> {
+        self.calls.clone()
     }
 
     fn at(&mut self, f: &File<'_>, i: usize, code: Code, message: String) -> &mut Problem {
@@ -564,6 +573,7 @@ impl<'a> Lints<'a> {
             }
             return;
         };
+        self.calls.insert((info.service, info.method));
         if info.status == rt::Status::Parked {
             let message =
                 format!("{name}:{member} is not active in this H7 yet; the call fails until it is");

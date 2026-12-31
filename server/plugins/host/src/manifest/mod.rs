@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 
 use h7_errors::codes;
 
-pub use check::{PARKED_REFUSES_FROM, parked_level, scopes_to_add};
+pub use check::{PARKED_REFUSES_FROM, parked_level, scopes_to_add, static_calls};
 pub use json::{index_entry, to_json};
 pub use parse::{
     header_separator, interface_name, lazy_lasting, parse, parse_dir, parse_loose, program_name,
