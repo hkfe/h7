@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use h7_backend_contract::{Approval, BackendEvent, EventBody, TurnStatus};
+use h7_backend_contract::{Approval, BackendEvent, EventBody, Precheck, TurnStatus};
 use h7_backend_runtime::hot::Children;
 use h7_backend_runtime::mirror::MirrorState;
 use h7_backend_runtime::warm::WarmState;
@@ -164,6 +164,8 @@ pub struct Seen {
     pub warms: Mutex<Vec<bool>>,
     pub inputs: Mutex<Vec<String>>,
     pub approvals: Mutex<Vec<(String, Approval)>>,
+    /// The thread's answers to prechecks (Claude's `PreToolUse`).
+    pub prechecks: Mutex<Vec<(String, Precheck)>>,
     /// The thread log's head seq when each approval reached the CLI.
     pub approval_heads: Mutex<Vec<u64>>,
     pub answers: Mutex<Vec<(String, std::collections::BTreeMap<String, String>)>>,
@@ -179,7 +181,10 @@ pub struct Seen {
 /// A backend that answers each user message with one turn: it records
 /// `turn_started` and `turn_ended` (Plan 6B's JSON shape) into the
 /// thread's log and sends the same events on the tap. A message `ask:<tool>`
-/// asks for approval of `<tool>` instead (request id `r1`); `question`
+/// asks for approval of `<tool>` instead (request id `r1`); `pre:<tool>`
+/// asks H7's hooks first, as Claude's `PreToolUse` does (request id `h1`,
+/// the same call `tu1`), and an ask answer then asks for approval as
+/// `ask:` does; `question`
 /// asks a question (request id `q1`); `exit` makes the process exit;
 /// `gone` makes the write itself fail (`EngineError::Gone`); `askcancel`
 /// asks for `Bash` and takes the ask back; `askexit` asks for `Bash` and
@@ -394,6 +399,16 @@ impl HotSession for FakeSession {
                         .await;
                         return Ok(());
                     }
+                    if let Some(tool) = text.strip_prefix("pre:") {
+                        self.emit(EventBody::ToolPrecheck {
+                            request_id: "h1".into(),
+                            tool: tool.into(),
+                            input: serde_json::json!({"command": "cargo test", "file_path": "src/a.rs"}),
+                            tool_use_id: Some("tu1".into()),
+                        })
+                        .await;
+                        return Ok(());
+                    }
                     if text == "askcancel" || text == "askexit" {
                         self.emit(EventBody::ApprovalNeeded {
                             request_id: "r1".into(),
@@ -446,6 +461,29 @@ impl HotSession for FakeSession {
                         .unwrap()
                         .push((request_id, approval));
                     self.end_turn().await;
+                }
+                Input::Precheck {
+                    request_id,
+                    precheck,
+                } => {
+                    let ask = precheck == Precheck::Ask;
+                    self.seen
+                        .prechecks
+                        .lock()
+                        .unwrap()
+                        .push((request_id, precheck));
+                    if ask {
+                        // As Claude does: it asks for approval of the call.
+                        self.emit(EventBody::ApprovalNeeded {
+                            request_id: "r1".into(),
+                            tool: "Bash".into(),
+                            input: serde_json::json!({"command": "cargo test", "file_path": "src/a.rs"}),
+                            tool_use_id: Some("tu1".into()),
+                        })
+                        .await;
+                    } else {
+                        self.end_turn().await;
+                    }
                 }
                 Input::SetModel { model } if model == "refused" => {
                     return Err(EngineError::Gone);

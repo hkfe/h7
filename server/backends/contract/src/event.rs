@@ -143,6 +143,15 @@ pub enum EventBody {
     ApprovalCancelled {
         request_id: String,
     },
+    /// The backend asks H7's hooks about a tool call before it decides
+    /// itself (Claude's `PreToolUse`). Answered with a [`Precheck`]; only
+    /// live, never logged.
+    ToolPrecheck {
+        request_id: String,
+        tool: String,
+        input: Value,
+        tool_use_id: Option<String>,
+    },
     /// A background task that is not a mirrored subagent finished (a
     /// background shell, or any task before subagent mirroring knows it).
     TaskEnded {
@@ -413,6 +422,17 @@ pub enum Approval {
     /// Run the tool with this input instead.
     AllowEdited(Value),
     /// Do not run it; the agent sees the reason if its backend passes it on.
+    Deny(String),
+}
+
+/// H7's answer to a [`EventBody::ToolPrecheck`]: what its hooks said.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Precheck {
+    /// No change: the backend decides as it would have.
+    Pass,
+    /// The backend asks for approval, which comes to H7's gate.
+    Ask,
+    /// Do not run it; the agent sees the reason.
     Deny(String),
 }
 

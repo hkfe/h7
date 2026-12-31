@@ -169,6 +169,10 @@ impl Parser {
                 | Event::Question {
                     tool_use_id: Some(call),
                     ..
+                }
+                | Event::ToolPrecheck {
+                    tool_use_id: Some(call),
+                    ..
                 } = &event.body
                 && let Some(agent) = self.calls.get(call)
             {
@@ -578,10 +582,11 @@ impl Parser {
     }
 
     /// A control request from the CLI. `can_use_tool` is an approval or
-    /// a question; `hook_callback` is answered at once, with no change
-    /// (`{}`), and told as [`Event::Hook`]; any other gets an error
-    /// answer (the CLI waits for one) and a notice saying what was
-    /// refused.
+    /// a question; `PreToolUse`'s `hook_callback` asks H7's hooks
+    /// ([`Event::ToolPrecheck`]), and the driver answers it; any other
+    /// `hook_callback` is answered at once, with no change (`{}`), and
+    /// told as [`Event::Hook`]; any other request gets an error answer
+    /// (the CLI waits for one) and a notice saying what was refused.
     fn control_request(&mut self, value: &Value) -> Vec<Event> {
         let subtype = value["request"]["subtype"].as_str().unwrap_or_default();
         if subtype == "can_use_tool" {
@@ -599,6 +604,9 @@ impl Parser {
                 self.replies
                     .push(crate::wire::control_error(request_id, &why));
                 return Vec::new();
+            }
+            if callback == PRE_TOOL_USE {
+                return pre_tool_use(value);
             }
             self.replies.push(crate::wire::hook_answer(request_id));
             return hook_callback(&value["request"]);
@@ -808,6 +816,25 @@ fn nest(value: &Value, events: Vec<Event>) -> Vec<BackendEvent> {
 /// The main agent's events.
 fn main(events: Vec<Event>) -> Vec<BackendEvent> {
     events.into_iter().map(BackendEvent::main).collect()
+}
+
+/// H7's callback id for `PreToolUse`.
+const PRE_TOOL_USE: &str = "h7-PreToolUse";
+
+/// A `PreToolUse` callback: H7's hooks are asked about the call before
+/// Claude decides. The tool use id is the request's, else the input's.
+fn pre_tool_use(value: &Value) -> Vec<Event> {
+    let request = &value["request"];
+    let input = &request["input"];
+    let tool_use_id = (request["tool_use_id"].as_str())
+        .or_else(|| input["tool_use_id"].as_str())
+        .map(str::to_owned);
+    vec![Event::ToolPrecheck {
+        request_id: string(&value["request_id"]),
+        tool: string(&input["tool_name"]),
+        input: input["tool_input"].clone(),
+        tool_use_id,
+    }]
 }
 
 /// A `hook_callback` request: the hook's name is the input's

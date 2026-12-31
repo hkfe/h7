@@ -1699,6 +1699,7 @@ impl ThreadActor {
                 self.turn_done = Some(status);
             }
             body @ (EventBody::ApprovalNeeded { .. }
+            | EventBody::ToolPrecheck { .. }
             | EventBody::Question { .. }
             | EventBody::ApprovalCancelled { .. }) => {
                 self.ask(ctx, agent, body).await?;

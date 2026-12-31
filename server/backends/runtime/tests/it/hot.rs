@@ -537,6 +537,7 @@ fn input_name(input: &Input) -> &'static str {
         Input::User { .. } => "user",
         Input::Approval { .. } => "approval",
         Input::Answer { .. } => "answer",
+        Input::Precheck { .. } => "precheck",
         Input::ToolResult { .. } => "tool_result",
         Input::Interrupt => "interrupt",
         Input::SetModel { .. } | Input::SetMode { .. } | Input::SetEffort { .. } => "setting",
