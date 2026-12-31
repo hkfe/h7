@@ -12,9 +12,9 @@ use crate::emit::{
     error_enum, event_static, log_kind, method_static, node_static, remote_static, rust_ident,
     summary,
 };
-use crate::ir::{ErrorInfo, Event, Ir, IrField, Requires, Service, package};
+use crate::ir::{ErrorInfo, Event, Ir, IrField, Requires, Service, Stability, package};
 use crate::model::{
-    CallStatus, Coalesce, Combine, Direction, RemoteKind, Visibility, WorkspaceAccess,
+    CallStatus, Coalesce, Combine, Direction, Level, RemoteKind, Visibility, WorkspaceAccess,
 };
 use crate::types::{FieldType, Per, Scalar, TypeRef};
 
@@ -51,6 +51,20 @@ pub mod rt {
     /// `h7/parked` when called (contract spec 7.1).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Status { Served, Parked }
+    /// How settled a call, event or hook point is (plugin API v3 spec
+    /// 16.5): stable for every plugin, proposed for dev plugins only,
+    /// internal for the plugins it names.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Level { Stable, Proposed, Internal }
+    /// A deprecated call, event or hook point: the release that
+    /// deprecated it, what to use instead (the schema's `use`) and the
+    /// release that removes it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Deprecated {
+        pub since: &'static str,
+        pub instead: Option<&'static str>,
+        pub removal: &'static str,
+    }
     /// When a person is asked to agree to a scope (contract spec 7.4).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Consent { None, Install, FirstUse }
@@ -87,6 +101,12 @@ pub mod rt {
         pub request: &'static str,
         pub reply: &'static str,
         pub status: Status,
+        pub level: Level,
+        /// The plugins an internal one is for, by name.
+        pub internal_for: &'static [&'static str],
+        /// The release it first appeared in, when the schema says.
+        pub since: Option<&'static str>,
+        pub deprecated: Option<Deprecated>,
     }
 
     /// One service's scopes and params (contract spec 7.2), local or on
@@ -153,6 +173,12 @@ pub mod rt {
         /// `LogEntry.kind` when it is logged: `"<key>.<event>"`.
         pub log_kind: Option<&'static str>,
         pub message: &'static str,
+        pub level: Level,
+        /// The plugins an internal one is for, by name.
+        pub internal_for: &'static [&'static str],
+        /// The release it first appeared in, when the schema says.
+        pub since: Option<&'static str>,
+        pub deprecated: Option<Deprecated>,
     }
 
     /// A log kind (contract spec 6.4): a logged event as a `LogEntry` holds it.
@@ -252,6 +278,12 @@ pub mod rt {
         pub fail: &'static str,
         /// What a plugin may pick instead in its manifest.
         pub fail_choices: &'static [&'static str],
+        pub level: Level,
+        /// The plugins an internal one is for, by name.
+        pub internal_for: &'static [&'static str],
+        /// The release it first appeared in, when the schema says.
+        pub since: Option<&'static str>,
+        pub deprecated: Option<Deprecated>,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -474,6 +506,30 @@ fn some_str(v: Option<&str>) -> String {
     }
 }
 
+/// The level, `internal_for`, `since` and `deprecated` fields of a
+/// `MethodInfo`, `EventInfo` or `HookInfo` (plugin API v3 spec 16.5).
+pub fn stability(st: &Stability) -> String {
+    let level = match st.level {
+        Level::Stable => "Level::Stable",
+        Level::Proposed => "Level::Proposed",
+        Level::Internal => "Level::Internal",
+    };
+    let deprecated = match &st.deprecated {
+        Some(d) => format!(
+            "Some(Deprecated {{ since: {:?}, instead: {}, removal: {:?} }})",
+            d.since,
+            some_str(d.use_.as_deref()),
+            d.removal
+        ),
+        None => "None".to_string(),
+    };
+    format!(
+        "level: {level}, internal_for: &{:?}, since: {}, deprecated: {deprecated}",
+        st.internal_for,
+        some_str(st.since.as_deref())
+    )
+}
+
 fn requires(r: &Requires) -> String {
     let workspace = match r.workspace {
         WorkspaceAccess::None => "Workspace::None",
@@ -519,7 +575,7 @@ fn registry(ir: &Ir, grants: &str) -> String {
                 .join(", ");
             let _ = writeln!(
                 o,
-                "    pub static {name}: MethodInfo = MethodInfo {{ service: {:?}, method: {:?}, requires: {}, errors: &[{errors}], stream: {}, vault: {}, request: {:?}, reply: {:?}, status: {} }};",
+                "    pub static {name}: MethodInfo = MethodInfo {{ service: {:?}, method: {:?}, requires: {}, errors: &[{errors}], stream: {}, vault: {}, request: {:?}, reply: {:?}, status: {}, {} }};",
                 s.key,
                 c.name,
                 requires(&c.requires),
@@ -530,7 +586,8 @@ fn registry(ir: &Ir, grants: &str) -> String {
                 match c.status {
                     CallStatus::Served => "Status::Served",
                     CallStatus::Parked => "Status::Parked",
-                }
+                },
+                stability(&c.stability)
             );
             methods.push(name);
         }
@@ -538,13 +595,14 @@ fn registry(ir: &Ir, grants: &str) -> String {
             let name = event_static(&s.key, &e.name);
             let _ = writeln!(
                 o,
-                "    pub static {name}: EventInfo = EventInfo {{ service: {:?}, event: {:?}, visibility: {}, log: {}, log_kind: {}, message: {:?} }};",
+                "    pub static {name}: EventInfo = EventInfo {{ service: {:?}, event: {:?}, visibility: {}, log: {}, log_kind: {}, message: {:?}, {} }};",
                 s.key,
                 e.name,
                 visibility(e.visibility),
                 e.log,
                 some_str(e.log.then(|| log_kind(s, e)).as_deref()),
-                full(s, &e.message)
+                full(s, &e.message),
+                stability(&e.stability)
             );
             events.push(name);
         }
@@ -669,7 +727,7 @@ fn registry(ir: &Ir, grants: &str) -> String {
         };
         let _ = writeln!(
             o,
-            "        HookInfo {{ key: {:?}, service: {:?}, name: {:?}, scope: {:?}, input: {:?}, verdicts: &{:?}, combine: {combine}, deadline_ms: {}, fail: {:?}, fail_choices: &{:?} }},",
+            "        HookInfo {{ key: {:?}, service: {:?}, name: {:?}, scope: {:?}, input: {:?}, verdicts: &{:?}, combine: {combine}, deadline_ms: {}, fail: {:?}, fail_choices: &{:?}, {} }},",
             h.key,
             s.key,
             h.name,
@@ -678,7 +736,8 @@ fn registry(ir: &Ir, grants: &str) -> String {
             h.verdicts,
             h.deadline_ms,
             h.fail,
-            h.fail_choices
+            h.fail_choices,
+            stability(&h.stability)
         );
     }
     o.push_str("    ];\n\n    /// Every capability this schema can give, one `<key>.v<major>` per\n    /// service, sorted: an upper bound (schema README, Capabilities).\n    pub static CAPABILITIES: &[&str] = &[\n");
