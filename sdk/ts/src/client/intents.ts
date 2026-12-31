@@ -4,15 +4,23 @@
 // IntentSurface. A view the client cannot show is declined: the SDK tells the
 // server, raises a warning and shows a one-line reply in this window. Notes
 // go to a ToastQueue the client draws; the SDK expires them on its own clock.
+//
+// Asks (intents 1.1.0, plugin API v3 9.1): a multi answer is a JSON list of
+// ids, choices may sit under a group heading and be found by keywords, a
+// text answer must match the ask's pattern, and a preview mount of the
+// asking plugin hears the highlighted id. The SDK checks each answer before
+// it sends it; the server checks it again.
 
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf"
 
 import { type Clock, realClock, type Timer } from "../clock.js"
 import { H7Error } from "../errors.js"
-import { CODES } from "../gen/errors.js"
+import { CODES, Codes } from "../gen/errors.js"
 import { Action as RunAction, type RunReply } from "../gen/pb/h7/svc/commands_pb.js"
 import {
   type Ask,
+  type AskChoice,
+  AskForm,
   type CommandReply,
   CommandReplySchema,
   ClosedRemoteSchema,
@@ -31,7 +39,7 @@ import {
   type View,
   ViewKind,
 } from "../gen/pb/h7/svc/intents_pb.js"
-import { KeyReplySchema, KeyRequestSchema } from "../gen/pb/h7/svc/plugin_pb.js"
+import { KeyReplySchema, KeyRequestSchema, UiEventReplySchema, UiEventRequestSchema } from "../gen/pb/h7/svc/plugin_pb.js"
 import { Signal } from "../signal.js"
 import type { H7Client } from "./client.js"
 import type { ClientWarning, Warnings } from "./warnings.js"
@@ -50,8 +58,92 @@ export interface Declined {
   readonly detail: string
 }
 
-/** What the person did with an ask: an answer, or they closed it without one (the prompt stays open for other windows). */
-export type AskResult = { readonly answer: string } | { readonly cancelled: true }
+/**
+ * What the person did with an ask: an answer, the ids ticked in a multi, or
+ * they closed it without one (the prompt stays open for other windows).
+ */
+export type AskResult = { readonly answer: string } | { readonly answers: readonly string[] } | { readonly cancelled: true }
+
+/** The choices of an ask under one group heading, in the ask's order. */
+export interface AskGroup {
+  /** The heading; undefined for choices with no group. */
+  readonly group?: string
+  readonly choices: readonly AskChoice[]
+}
+
+/**
+ * An ask's choices by group, each group where its first choice is. Choices
+ * with no group form a group with no heading, and it comes first, so none
+ * of them reads as a member of the group above it. A list with no group at
+ * all is one such group.
+ */
+export function askGroups(choices: readonly AskChoice[]): AskGroup[] {
+  const groups: { group?: string; choices: AskChoice[] }[] = []
+  for (const c of choices) {
+    const name = c.group || undefined
+    let g = groups.find((x) => x.group === name)
+    if (!g) groups.push((g = name === undefined ? { choices: [] } : { group: name, choices: [] }))
+    g.choices.push(c)
+  }
+  const none = groups.findIndex((g) => g.group === undefined)
+  if (none > 0) groups.unshift(...groups.splice(none, 1))
+  return groups
+}
+
+/** True when what was typed finds `choice`: in its label, id, detail or keywords, any case. */
+export function askChoiceMatches(choice: AskChoice, typed: string): boolean {
+  const t = typed.toLowerCase()
+  if (t === "") return true
+  return [choice.label, choice.id, choice.detail ?? "", ...choice.keywords].some((w) => w.toLowerCase().includes(t))
+}
+
+/** A multi answer as it goes on the wire: a JSON list of ids. */
+export function multiAnswer(ids: readonly string[]): string {
+  return JSON.stringify(ids)
+}
+
+/**
+ * Why `text` is not an answer to a text ask with a pattern, as the server
+ * would say it; undefined when it matches as a whole, or the ask has no
+ * pattern. A pattern this client cannot read is left to the server.
+ */
+export function patternProblem(ask: Pick<Ask, "pattern">, text: string): string | undefined {
+  if (ask.pattern === undefined || ask.pattern === "") return undefined
+  let re: RegExp
+  try {
+    re = new RegExp(`^(?:${ask.pattern})$`, "u")
+  } catch {
+    return undefined
+  }
+  return re.test(text) ? undefined : `the answer does not match the pattern ${ask.pattern}`
+}
+
+/**
+ * Why `result` is not an answer to `ask`: a pick's or a multi's id that is
+ * not one of its choices, a multi answered with one id, or a text that does
+ * not match the pattern. Undefined when it is fine to send.
+ */
+export function askProblem(ask: Ask, result: AskResult): string | undefined {
+  if ("cancelled" in result) return undefined
+  const ids = new Set(ask.choices.map((c) => c.id))
+  if ("answers" in result) {
+    if (ask.form !== AskForm.MULTI) return "only a multi is answered with a list"
+    const bad = result.answers.find((id) => !ids.has(id))
+    return bad === undefined ? undefined : `${JSON.stringify(bad)} is not one of the ask's choices`
+  }
+  if (ask.form === AskForm.MULTI) return "a multi is answered with a list"
+  if (ask.form === AskForm.PICK && ids.size > 0 && !ids.has(result.answer)) return `${JSON.stringify(result.answer)} is not one of the ask's choices`
+  return patternProblem(ask, result.answer)
+}
+
+/**
+ * What a preview mount hears when the highlight moves: a select at its root
+ * with the choice's id. Provisional: a mount takes a select only at a node
+ * with a select handler, so a preview whose root is not one does not hear
+ * it yet. The event shape waits on an owner decision (an `ask_highlight`
+ * kind, or a Luau preview callback given the id).
+ */
+export const PREVIEW_EVENT = { path: "", kind: "select" } as const
 
 /** What a client implements to honour intents. Every client does every ViewKind (spec 10). */
 export interface IntentSurface {
@@ -198,6 +290,8 @@ export interface IntentHandlerOptions {
 export class IntentHandler {
   readonly toasts: ToastQueue
   private readonly seen = new Set<string>()
+  /** Asks shown and not yet answered, by prompt: their preview hears the highlight. */
+  private readonly asking = new Map<string, Ask>()
   private readonly stop: () => void
   private readonly name: string
 
@@ -251,6 +345,28 @@ export class IntentHandler {
     return create(CommandReplySchema, { outcome: Outcome.HANDLED })
   }
 
+  /**
+   * The highlight of the ask for `prompt` moved to choice `id`: its preview
+   * mount, if it has one, is sent it as a select at its root (PREVIEW_EVENT)
+   * through plugin.ui_event. True when the plugin handled it. A preview
+   * that answers no select, an ask gone or an id not among its choices
+   * sends nothing more and is false. The event shape is provisional (see
+   * PREVIEW_EVENT): most previews do not hear it yet.
+   */
+  async highlight(prompt: string, id: string): Promise<boolean> {
+    const ask = this.asking.get(prompt)
+    const preview = ask?.preview
+    if (!ask || !preview?.plugin || !preview.mount || !ask.choices.some((c) => c.id === id)) return false
+    const req = create(UiEventRequestSchema, { mount: preview.mount, path: PREVIEW_EVENT.path, kind: PREVIEW_EVENT.kind, value: id })
+    const at = this.client.node.child("plugin", preview.plugin).toString()
+    try {
+      return fromBinary(UiEventReplySchema, await this.client.transport.call(at, "ui_event", toBinary(UiEventRequestSchema, req))).handled
+    } catch (e) {
+      if (!(e instanceof H7Error && e.code === Codes.PLUGIN_UI_UNKNOWN)) Signal.onError(e)
+      return false
+    }
+  }
+
   /** The person closed a view a plugin opened (esc, a close button, switching away). */
   closed(view: View): void {
     this.client.transport.fire("intents", "closed", toBinary(ClosedRemoteSchema, create(ClosedRemoteSchema, { view })), false)
@@ -288,8 +404,13 @@ export class IntentHandler {
       }
       case IntentKind.ASK: {
         if (!i.ask) return missing("ask")
+        // Known before the surface draws it, so its first highlight reaches the preview.
+        this.asking.set(i.ask.prompt, i.ask)
         const r = this.surface.ask(i.ask)
-        if (isDeclined(r)) return this.decline(i, r)
+        if (isDeclined(r)) {
+          this.asking.delete(i.ask.prompt)
+          return this.decline(i, r)
+        }
         void this.answer(i.ask, r)
         return
       }
@@ -308,10 +429,19 @@ export class IntentHandler {
   private async answer(ask: Ask, result: Promise<AskResult>): Promise<void> {
     try {
       const r = await result
+      if ("cancelled" in r) return
+      // The window should have checked it: one it did not is never sent.
+      const problem = askProblem(ask, r)
+      if (problem !== undefined) {
+        this.surface.reply(create(ReplySchema, { text: problem, tone: Tone.WARN }))
+        return
+      }
       // First answer wins: a lost one needs nothing more here.
-      if ("answer" in r) await this.client.answerPrompt(ask.prompt, r.answer)
+      await this.client.answerPrompt(ask.prompt, "answers" in r ? multiAnswer(r.answers) : r.answer)
     } catch (e) {
       Signal.onError(e)
+    } finally {
+      if (this.asking.get(ask.prompt) === ask) this.asking.delete(ask.prompt)
     }
   }
 

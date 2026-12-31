@@ -506,10 +506,16 @@ export class SdkServer implements LinkedServer {
       }
       case "ui.reply": {
         // An ask's pick: the SDK answers its prompt.
-        if (this.intents.answered(r.ui_id, r.value, r.text)) return {}
+        if (this.intents.answered(r.ui_id, r.value, r.text, r.values)) return {}
         if (this.backendPicks.has(r.ui_id)) return this.backendPicked(r.ui_id, r.value)
         if (r.value === null) return {}
         return this.replyPrompt(r.ui_id, r.value)
+      }
+      case "ui.highlight": {
+        // An ask's preview hears the highlighted choice's id.
+        const id = this.intents.choiceId(r.ui_id, r.value)
+        if (id !== undefined) void this.intentHandler.highlight(r.ui_id, id)
+        return {}
       }
       case "server.stop":
         await this.stopServer(false)

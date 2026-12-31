@@ -124,6 +124,27 @@ describe("asks", function()
 		end):toThrow("no ask waits")
 	end)
 
+	it("answers a multi with a list of ids", function()
+		h:Command("multi")
+		local ask = h:Intents()[1]
+		expect(ask.Ask.Form):toBe("multi")
+		expect(ask.Ask.Choices[1].Group):toBe("first")
+		expect(ask.Ask.Choices[2].Keywords[1]):toBe("bee")
+		h:Answer(ask, { "a", "b" })
+		expect(h:Invoke("Said")):toBe('answered true a+b ["a","b"]')
+	end)
+
+	it("refuses an answer off the ask's pattern, as the server does", function()
+		h:Command("branch")
+		local ask = h:Intents()[1]
+		expect(function()
+			h:Answer(ask, "Main branch")
+		end):toThrow("h7/gateway_bad_request")
+		expect(h:Invoke("Said")):toBe("")
+		h:Answer(ask, "fix-42")
+		expect(h:Invoke("Said")):toBe("answered fix-42")
+	end)
+
 	it("ends an ask as declined when its window's session ends", function()
 		h:Command("ask")
 		h:EndSession()

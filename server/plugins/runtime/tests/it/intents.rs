@@ -668,3 +668,164 @@ fn bad_views_and_replies_are_bad_arguments() {
         assert!(err.contains("h7/bad_argument"), "{src}: {err}");
     }
 }
+
+/// Runs `src` in a command handler for window `t1` and gives the ask it
+/// posted.
+fn ask_in_handler(src: &str) -> (Vm, Rx, u64, i::Ask) {
+    let (mut vm, mut rx) = vm();
+    load(
+        &mut vm,
+        &format!(
+            r#"
+        Input:Command("ask", function(inv)
+            Got = inv:Ask({src})
+        end)
+    "#
+        ),
+    );
+    command(&mut vm, "ask", call(Some("t1"), None)).unwrap();
+    let (id, it, _) = asked(&mut rx);
+    (vm, rx, id, it.ask.unwrap())
+}
+
+/// The error `src` raises when it runs at the top of an event.
+fn ask_error(src: &str) -> String {
+    let (mut vm, _rx) = vm();
+    let src = src.to_string();
+    vm.run(Entry::Event, move |lua| lua.load(&src).exec())
+        .unwrap_err()
+        .to_string()
+}
+
+#[test]
+fn a_multi_sends_groups_and_keywords_and_gets_a_list() {
+    let (mut vm, _rx, id, ask) = ask_in_handler(
+        r#"{ Form = "multi", Question = "Which ones?", Choices = {
+            { Id = "a", Label = "A", Group = "first" },
+            { Id = "b", Label = "B", Keywords = { "bee", "second" } },
+        } }"#,
+    );
+    assert_eq!(ask.form(), i::AskForm::Multi);
+    assert_eq!(ask.choices[0].group.as_deref(), Some("first"));
+    assert!(ask.choices[0].keywords.is_empty());
+    assert_eq!(ask.choices[1].group, None);
+    assert_eq!(ask.choices[1].keywords, ["bee", "second"]);
+    vm.run(Entry::Event, move |lua| {
+        intent::answered(lua, id, AskOutcome::Answered, Some(r#"["a","b"]"#.into()))
+    })
+    .unwrap();
+    deliver_all(&mut vm);
+    assert!(eval::<bool>(&mut vm, "return Got.Ok"));
+    assert_eq!(eval::<String>(&mut vm, "return Got.Value"), r#"["a","b"]"#);
+    assert_eq!(
+        eval::<String>(&mut vm, r#"return table.concat(Got.Values, "+")"#),
+        "a+b"
+    );
+}
+
+#[test]
+fn a_multi_answer_that_is_not_a_json_list_is_not_ok() {
+    let (mut vm, _rx, id, _) = ask_in_handler(
+        r#"{ Form = "multi", Question = "Which?", Choices = { { Id = "a", Label = "A" } } }"#,
+    );
+    vm.run(Entry::Event, move |lua| {
+        intent::answered(lua, id, AskOutcome::Answered, Some("a".into()))
+    })
+    .unwrap();
+    deliver_all(&mut vm);
+    assert!(!eval::<bool>(&mut vm, "return Got.Ok"));
+    assert!(eval::<bool>(&mut vm, "return Got.Values == nil"));
+}
+
+#[test]
+fn a_multi_needs_choices_and_only_picks_have_them() {
+    let err = ask_error(r#"UI:Ask({ Form = "multi", Question = "Which?" })"#);
+    assert!(err.contains("a multi needs Choices"), "{err}");
+    let err = ask_error(
+        r#"UI:Ask({ Form = "text", Question = "Name?", Choices = { { Id = "a", Label = "A" } } })"#,
+    );
+    assert!(err.contains("only a pick or a multi has Choices"), "{err}");
+    let err = ask_error(r#"UI:Ask({ Form = "many", Question = "Which?" })"#);
+    assert!(err.contains("confirm, pick, multi or text"), "{err}");
+    let err = ask_error(
+        r#"UI:Ask({ Form = "pick", Question = "Which?", Choices = { { Id = "a", Label = "A", Keywords = { 1, {} } } } })"#,
+    );
+    assert!(err.contains("h7/bad_argument"), "{err}");
+    let many = (0..17)
+        .map(|n| format!("\"k{n}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let err = ask_error(&format!(
+        r#"UI:Ask({{ Form = "pick", Question = "Which?", Choices = {{ {{ Id = "a", Label = "A", Keywords = {{ {many} }} }} }} }})"#
+    ));
+    assert!(err.contains("at most 16 Keywords"), "{err}");
+}
+
+#[test]
+fn a_preview_is_one_of_the_plugins_own_mounts() {
+    let (_vm, _rx, _, ask) = ask_in_handler(
+        r#"{ Form = "pick", Question = "Which?", Preview = "preview", Choices = { { Id = "a", Label = "A" } } }"#,
+    );
+    let preview = ask.preview.unwrap();
+    assert_eq!(preview.kind(), i::ViewKind::Mount);
+    assert_eq!(preview.mount.as_deref(), Some("preview"));
+    assert_eq!(preview.plugin, None, "the host fills in the plugin");
+
+    let err = ask_error(
+        r#"UI:Ask({ Form = "pick", Question = "Which?", Preview = "manager/panel", Choices = { { Id = "a", Label = "A" } } })"#,
+    );
+    assert!(err.contains("h7/intent_not_yours"), "{err}");
+    let err = ask_error(
+        r#"UI:Ask({ Form = "pick", Question = "Which?", Preview = "a b", Choices = { { Id = "a", Label = "A" } } })"#,
+    );
+    assert!(err.contains("Preview is a mount id"), "{err}");
+    let err = ask_error(r#"UI:Ask({ Form = "text", Question = "Name?", Preview = "preview" })"#);
+    assert!(
+        err.contains("only a pick or a multi has a Preview"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_pattern_is_a_regex_for_a_text() {
+    let (_vm, _rx, _, ask) =
+        ask_in_handler(r#"{ Form = "text", Question = "Branch?", Pattern = "[a-z][a-z0-9-]*" }"#);
+    assert_eq!(ask.pattern.as_deref(), Some("[a-z][a-z0-9-]*"));
+
+    let err = ask_error(r#"UI:Ask({ Form = "text", Question = "Branch?", Pattern = "(" })"#);
+    assert!(err.contains("Pattern is not a regex"), "{err}");
+    let err = ask_error(&format!(
+        r#"UI:Ask({{ Form = "text", Question = "Branch?", Pattern = "{}" }})"#,
+        "a".repeat(intent::MAX_PATTERN + 1)
+    ));
+    assert!(err.contains("Pattern is at most"), "{err}");
+    let err = ask_error(r#"UI:Ask({ Form = "confirm", Question = "Sure?", Pattern = "y" })"#);
+    assert!(err.contains("only a text has a Pattern"), "{err}");
+}
+
+#[test]
+fn the_pattern_matches_the_whole_answer() {
+    let re = intent::whole_match("[a-z]+").unwrap();
+    assert!(re.is_match("main"));
+    assert!(!re.is_match("main branch"));
+    assert!(!re.is_match(""));
+    let re = intent::whole_match("a|b").unwrap();
+    assert!(re.is_match("a") && re.is_match("b") && !re.is_match("ab"));
+}
+
+#[test]
+fn who_names_who_may_answer() {
+    let (_vm, _rx, _, ask) =
+        ask_in_handler(r#"{ Form = "confirm", Question = "Sure?", Who = "caller" }"#);
+    assert_eq!(ask.who(), i::AskWho::Caller);
+    let (_vm, _rx, _, ask) =
+        ask_in_handler(r#"{ Form = "confirm", Question = "Sure?", Who = "any" }"#);
+    assert_eq!(ask.who, Some(i::AskWho::Any as i32));
+    let (_vm, _rx, _, ask) = ask_in_handler(r#"{ Form = "confirm", Question = "Sure?" }"#);
+    assert_eq!(ask.who, None, "unset means any");
+
+    let err = ask_error(r#"UI:Ask({ Form = "confirm", Question = "Sure?", Who = "me" })"#);
+    assert!(err.contains("Who is any or caller"), "{err}");
+    let err = ask_error(r#"UI:Ask({ Form = "confirm", Question = "Sure?", Who = "caller" })"#);
+    assert!(err.contains("needs a caller"), "{err}");
+}

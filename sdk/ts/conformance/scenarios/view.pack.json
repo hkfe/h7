@@ -1,0 +1,11 @@
+{
+  "id": "view.pack",
+  "doc": "open of the team pack view shows it; close takes it away.",
+  "covers": ["enum:intents.ViewKind.pack"],
+  "steps": [
+    {"intent": {"kind": "INTENT_KIND_OPEN", "view": {"kind": "VIEW_KIND_PACK"}}, "expect": "done"},
+    {"mark": "open", "expect": {"views": ["pack"]}},
+    {"intent": {"kind": "INTENT_KIND_CLOSE", "view": {"kind": "VIEW_KIND_PACK"}}, "expect": "done"},
+    {"mark": "closed", "expect": {"views": []}}
+  ]
+}

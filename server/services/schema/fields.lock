@@ -2336,32 +2336,44 @@ output_tokens = "u64"
 choices = 4
 default = 5
 form = 2
+pattern = 9
 placeholder = 6
+preview = 8
 prompt = 1
 question = 3
 timeout_ms = 7
+who = 10
 
 [messages."h7.svc.intents.Ask".retired]
+if_away = 12
 
 [messages."h7.svc.intents.Ask".types]
 choices = "list<AskChoice>"
 default = "string?"
 form = "AskForm"
+if_away = "AskIfAway?"
+pattern = "string?"
 placeholder = "string?"
+preview = "View?"
 prompt = "address"
 question = "string"
 timeout_ms = "u64?"
+who = "AskWho?"
 
 [messages."h7.svc.intents.AskChoice".live]
 detail = 3
+group = 4
 id = 1
+keywords = 5
 label = 2
 
 [messages."h7.svc.intents.AskChoice".retired]
 
 [messages."h7.svc.intents.AskChoice".types]
 detail = "string?"
+group = "string?"
 id = "string"
+keywords = "list<string>"
 label = "string"
 
 [messages."h7.svc.intents.Caller".live]
@@ -5584,6 +5596,7 @@ choices_detail = 9
 client = 8
 deadline_ms = 4
 form = 7
+pattern = 11
 question = 1
 state = 10
 status = 3
@@ -5598,6 +5611,7 @@ choices_detail = "list<intents.AskChoice>"
 client = "address?"
 deadline_ms = "time"
 form = "intents.AskForm?"
+pattern = "string?"
 question = "string"
 state = "PromptState?"
 status = "string"
@@ -5624,6 +5638,7 @@ choices_detail = 9
 client = 8
 deadline_ms = 4
 form = 7
+pattern = 11
 question = 1
 state = 10
 status = 3
@@ -5638,6 +5653,7 @@ choices_detail = "list<intents.AskChoice>"
 client = "address?"
 deadline_ms = "time"
 form = "intents.AskForm?"
+pattern = "string?"
 question = "string"
 state = "PromptState?"
 status = "string"
@@ -6228,10 +6244,17 @@ show = 1
 
 [enums."h7.svc.intents.AskForm".live]
 confirm = 1
+multi = 4
 pick = 2
 text = 3
 
 [enums."h7.svc.intents.AskForm".retired]
+
+[enums."h7.svc.intents.AskWho".live]
+any = 1
+caller = 2
+
+[enums."h7.svc.intents.AskWho".retired]
 
 [enums."h7.svc.intents.CallerKind".live]
 key = 2
@@ -6279,6 +6302,7 @@ warn = 3
 help = 6
 log = 7
 mount = 1
+pack = 8
 picker = 3
 plugins = 5
 settings = 4
