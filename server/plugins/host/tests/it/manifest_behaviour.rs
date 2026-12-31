@@ -332,8 +332,11 @@ fn lazy_lasting_finds_top_level_calls() {
     assert_eq!(found.iter().map(|(l, _)| *l).collect::<Vec<_>>(), [2, 6]);
 }
 
+/// Every code the host reports about plugins is in the core registry
+/// (`core_errors.toml` is gone, error codes plan E-11), by its old name
+/// while the alias lasts.
 #[test]
-fn the_core_catalog_has_every_code_used() {
+fn the_core_registry_has_every_code_used() {
     for code in [
         "manifest_invalid",
         "name_legacy",
@@ -374,9 +377,11 @@ fn the_core_catalog_has_every_code_used() {
         "lint",
         "needs_migrate",
     ] {
-        let doc = h7_plugins_host::manifest::core_error(code)
-            .unwrap_or_else(|| panic!("h7/{code} is not in core_errors.toml"));
-        assert!(!doc.message.is_empty() && !doc.help.is_empty(), "{code}");
+        let spec = h7_errors::global()
+            .by_text(&format!("h7/{code}"))
+            .unwrap_or_else(|| panic!("h7/{code} is not in the registry"));
+        assert!(!spec.title.is_empty(), "{code}");
+        assert!(!spec.next.is_empty() || !spec.fix.is_empty(), "{code}");
     }
 }
 
@@ -519,4 +524,87 @@ fn a_schema_2_plugin_can_ask_for_every_permission_the_api_checks() {
         "[permissions]\nnotify = \"tells you when a thread needs you\"",
     );
     assert!(m.permissions.has("notify"));
+}
+
+/// The problems of a schema-4 manifest with one `[errors.x]` table.
+fn error_problems(keys: &str) -> Vec<String> {
+    let text = format!(
+        "schema = 4\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"t\"\n[errors.x]\n{keys}"
+    );
+    match parse(&text, "plugin.toml") {
+        Ok(_) => Vec::new(),
+        Err(problems) => problems.iter().map(ToString::to_string).collect(),
+    }
+}
+
+const SOUND: &str = "title = \"X\"\nmessage = \"{folder} broke\"\nnext = \"n\"\n\
+                     class = \"input\"\nseverity = \"warn\"\nfixer = \"person\"\nfields = [\"folder\"]\n";
+
+#[test]
+fn a_plugin_api_3_code_passes_the_rules() {
+    assert_eq!(error_problems(SOUND), Vec::<String>::new());
+    let refused = |keys: &str, why: &str| {
+        let problems = error_problems(keys);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("h7/manifest_invalid") && p.contains(why)),
+            "{keys}: {problems:?}"
+        );
+    };
+    // Rule 1: `h7` is for bugs in H7.
+    refused(
+        &SOUND.replace("\"input\"", "\"h7\""),
+        "a plugin code cannot be class `h7`",
+    );
+    // Rule 8: only H7 may end a session or the process.
+    refused(
+        &SOUND.replace("\"warn\"", "\"fatal\""),
+        "a plugin code cannot be `fatal`",
+    );
+    refused(
+        &format!("{SOUND}caller_fault = true\n"),
+        "cannot set `caller_fault`",
+    );
+    refused(&format!("{SOUND}link = \"fatal\"\n"), "cannot set `link`");
+    // Rule 6: every hole is a field.
+    refused(
+        &SOUND.replace("fields = [\"folder\"]\n", ""),
+        "`{folder}` in `message` names no field",
+    );
+    // The keys API 3 requires, and API 2's that it replaced.
+    refused(
+        &SOUND.replace("class = \"input\"\n", ""),
+        "class is required",
+    );
+    refused(&SOUND.replace("title = \"X\"\n", ""), "title is required");
+    refused(
+        &format!("{SOUND}level = \"warn\"\n"),
+        "writes severity instead of level",
+    );
+    refused(
+        &SOUND.replace("\"input\"", "\"oops\""),
+        "class \"oops\" is not one of input",
+    );
+    // The author fixes it by default, so it needs a fix.
+    refused(
+        &SOUND.replace("fixer = \"person\"\n", ""),
+        "fixer `author` needs a `fix`",
+    );
+}
+
+#[test]
+fn a_problem_is_at_its_codes_key_path() {
+    let text = "schema = 4\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"t\"\n\
+                [errors.x]\ntitle = \"X\"\nmessage = \"m\"\nclass = \"h7\"\nseverity = \"warn\"\n\
+                fixer = \"h7\"\n";
+    let problems = parse(text, "plugin.toml").unwrap_err();
+    assert!(
+        problems.iter().any(|p| p.key == ["errors", "x", "class"]),
+        "{problems:?}"
+    );
+    assert!(
+        problems.iter().any(|p| p.key == ["errors", "x", "fixer"]),
+        "{problems:?}"
+    );
 }

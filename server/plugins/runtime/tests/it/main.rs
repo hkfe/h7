@@ -5,6 +5,7 @@
 //! (devtools/test-rules/check.py fails on one).
 
 mod bridge;
+mod errors;
 mod exports;
 mod faults;
 mod intents;

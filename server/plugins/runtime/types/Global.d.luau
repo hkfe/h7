@@ -77,9 +77,15 @@ declare extern type H7 with
 	--- @since 2.0
 	Array: ((self: H7) -> { Json }) & (<T>(self: H7, t: { T }) -> { T })
 
-	--- A plugin error value "<plugin>/<code>", filled from vars.
+	--- A new error of this plugin's own code ("no_repo" or "git/no_repo"),
+	--- filled from vars and classified from plugin.toml [errors]. A field
+	--- missing from vars reads "?". Raise it with error(h7:Error(...)).
 	--- @since 2.0
 	function Error(self, code: string, vars: { [string]: any }?): H7Error
+
+	--- True when err has this code, or a code that replaced it.
+	--- @since 3.0
+	function Is(self, err: any, code: string): boolean
 end
 
 declare h7: H7

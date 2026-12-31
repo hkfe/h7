@@ -261,6 +261,17 @@ class Api3BundleTest(unittest.TestCase):
     def test_none_without_the_runtime_types(self):
         self.assertIsNone(examples.api3_bundle(self.root))
 
+    def test_the_repo_bundle_declares_each_type_once(self):
+        # luau-lsp refuses a definitions file that declares a type twice.
+        import re
+
+        text = examples.api3_bundle(ROOT)
+        self.assertIsNotNone(text)
+        names = re.findall(r"^(?:export type|declare extern type) (\w+)", text, re.M)
+        twice = sorted({n for n in names if names.count(n) > 1})
+        self.assertEqual(twice, [])
+        self.assertIn("ErrorClass", names)
+
 
 class CommandTest(unittest.TestCase):
     def setUp(self):

@@ -794,6 +794,7 @@ impl PluginHost {
         if !parks {
             return Ok(());
         }
+        crate::codes::clear(name);
         if let (Some(kernel), Some(addr)) = (&kernel, &addr) {
             kernel.revive(addr);
         }
@@ -1161,7 +1162,7 @@ fn read_all(home: &Path, dev: &[PathBuf], h7: &Version) -> std::io::Result<Found
         };
         let first = problems
             .iter()
-            .find(|p| p.level == manifest::Level::Error)
+            .find(|p| p.level == manifest::Severity::Error)
             .or(problems.first());
         let (code, message) = match first {
             Some(p) if p.code.as_str() == DEP_MISSING.as_str() => (DEP_MISSING, p.message.clone()),
@@ -1227,7 +1228,7 @@ fn read_one(
                 .unwrap_or_else(|| folder_name(dir));
             let message = problems
                 .iter()
-                .find(|p| p.level == manifest::Level::Error)
+                .find(|p| p.level == manifest::Severity::Error)
                 .or(problems.first())
                 .map(|p| p.message.clone())
                 .unwrap_or_else(|| "plugin.toml cannot be read".to_string());

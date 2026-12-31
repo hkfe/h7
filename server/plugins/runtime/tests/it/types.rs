@@ -4,13 +4,51 @@ use std::path::Path;
 
 use h7_plugins_runtime::bridge::ADDRESSED;
 use h7_plugins_runtime::types::{
-    CORE_D_LUAU, GLOBAL_D_LUAU, LOG_D_LUAU, NET_D_LUAU, SECRETS_D_LUAU,
+    CORE_D_LUAU, GLOBAL_D_LUAU, LOG_D_LUAU, NET_D_LUAU, NOTICES_D_LUAU, SECRETS_D_LUAU,
 };
 
 #[test]
 fn core_declares_stream_and_the_error_next_step() {
     assert!(CORE_D_LUAU.contains("export type Stream<T>"));
     assert!(CORE_D_LUAU.contains("next: string?"));
+}
+
+/// H7Error's class names are the registry's (Errors.d.luau's ErrorClass).
+#[test]
+fn core_error_class_has_every_class() {
+    for class in h7_errors::Class::ALL {
+        assert!(
+            CORE_D_LUAU.contains(&format!("\"{}\"", class.as_str())),
+            "{}",
+            class.as_str()
+        );
+    }
+}
+
+/// The plugin's Notices keeps the generated calls, and its Raise takes
+/// the generated arguments or an H7Error.
+#[test]
+fn the_plugin_notices_is_the_generated_one_with_an_error_raise() {
+    let generated = generated("Notices");
+    for line in generated.lines().map(str::trim) {
+        if line.starts_with("function ") && !line.starts_with("function Raise(") {
+            assert!(
+                NOTICES_D_LUAU.lines().any(|l| l.trim() == line),
+                "types/Notices.d.luau must declare:\n{line}"
+            );
+        }
+    }
+    let raise = (generated.lines().map(str::trim))
+        .find(|l| l.starts_with("function Raise("))
+        .unwrap();
+    assert_eq!(
+        raise,
+        "function Raise(self, level: string, code: string, message: string, next: string): Future<string>"
+    );
+    assert!(NOTICES_D_LUAU.contains(
+        "((self: Notices, level: string, code: string, message: string, next: string) -> Future<string>)"
+    ));
+    assert!(NOTICES_D_LUAU.contains("((self: Notices, err: H7Error) -> Future<string>)"));
 }
 
 #[test]

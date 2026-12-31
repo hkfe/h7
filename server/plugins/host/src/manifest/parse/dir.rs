@@ -8,7 +8,7 @@ use h7_errors::codes;
 use super::names::{legacy_name, program_name, shaped_name};
 use super::v1::{add_v1_permission, not_a_program, v1_warning};
 use super::{MAX_PROBLEMS, blank, parse_as};
-use crate::manifest::problem::{Level, Problem};
+use crate::manifest::problem::{Problem, Severity};
 use crate::manifest::{Manifest, Permissions, RESERVED};
 
 /// Whether `c` separates the names on a `--!` header line: a comma or
@@ -166,7 +166,7 @@ pub fn parse_dir(dir: &Path) -> Result<Manifest, Vec<Problem>> {
                         codes::legacy::NAME_LEGACY,
                         format!("the name {folder:?} is allowed only in schema 1"),
                     )
-                    .with_level(Level::Warn),
+                    .with_level(Severity::Warn),
                 );
             }
             m
@@ -218,7 +218,7 @@ pub fn parse_loose(file: &Path) -> Result<Manifest, Vec<Problem>> {
                 codes::legacy::NAME_LEGACY,
                 format!("the name {name:?} is allowed only in schema 1"),
             )
-            .with_level(Level::Warn),
+            .with_level(Severity::Warn),
         );
     }
     v1_headers(&mut m, [(file.to_string_lossy().into_owned(), code)]);
