@@ -102,6 +102,30 @@ test("a plugin entry and a backend line read as one line each; --redact drops th
   expect(line(linked)).toBe("00:00:00.000  in      #7  tui-1  thread 3  call threads.send")
 })
 
+test("--cause follows one request: its call, the calls it led to and its log entries", () => {
+  const id = "0123456789abcdef0123456789abcdef"
+  const o = filterOf(["--cause", id.toUpperCase()])
+  const call = rec("in", "call commands.run", { kind: "call", id, cause: null })
+  const onward = rec("plugin_out", "call thread.send", { kind: "call", id: "f".repeat(32), cause: id }, "h7://you/laptop/plugin/git")
+  const logged = rec("out", "stream_chunk gateway.log", { kind: "stream_chunk", log: { entries: [{ seq: 4, cause: id }] } })
+  const other = rec("in", "call commands.run", { kind: "call", id: "e".repeat(32), payload_hex: `00${id}00` })
+  expect([call, onward, logged, other].map((r) => matches(o.filter, r))).toEqual([true, true, true, false])
+  expect(() => parseDebug(["--cause", "nope"])).toThrow()
+})
+
+test("--kind plugin asks for the plugins' letters too; a refusal reads on its line", () => {
+  const o = filterOf(["--kind", "plugin"])
+  expect([...o.filter.kinds].sort()).toEqual(["plugin", "plugin_in", "plugin_out"])
+  expect(tapAsk(filterOf(["--kind", "plugin_out"]).filter).kinds).toEqual(["plugin"])
+  const body = { kind: "call", id: "a", from: "h7://you/laptop/plugin/git", to: "h7://you/laptop/svc/files", payload: { frame: "h7.svc.common.Call", target: "read", body: { path: "my secret plan" } }, refused: { code: "h7/tool_not_granted", message: "files:read is not granted" } }
+  const r = rec("plugin_out", "call files.read", body, "h7://you/laptop/plugin/git")
+  expect(line(r)).toBe('00:00:00.000  plugin_out  git  call files.read  refused h7/tool_not_granted  {"path":"my secret plan"}')
+  const hidden = redact(r)
+  expect(JSON.stringify(hidden)).not.toContain("secret")
+  expect((hidden.body as { refused: unknown }).refused).toEqual({ code: "h7/tool_not_granted" })
+  expect(fromWire({ at: 1n, kind: "plugin_in", client: "", name: "reply", body: '{"kind":"reply"}' }).body).toEqual({ kind: "reply" })
+})
+
 test("--grep matches the body in any case", () => {
   const o = filterOf(["--grep", "Hello"])
   expect(matches(o.filter, rec("in", "call x", { payload: { body: { text: "say hello" } } }))).toBe(true)
@@ -256,7 +280,7 @@ test("a server that does not admit its client says what clients.toml must hold, 
 
 const STATE: ServerState = {
   server: { version: "0.6.0", pid: 42, started: 0, home: "/h", node: "h7://you/laptop", tappers: ["h7://you/laptop/client/tui-1-debug"] },
-  clients: [{ address: WINDOW, kind: "client", version: 1, features: [], link: 3, since: 0 }],
+  clients: [{ address: WINDOW, kind: "client", version: 1, features: [], link: 3, since: 0, clientVersion: "0.6.0-dev" }],
 }
 
 function fakeLink(records: DebugRecord[], closed = { n: 0 }, asked: TapAsk[] = []): DebugLink {
@@ -300,8 +324,11 @@ test("h7 debug clients lists the linked clients", async () => {
   })
   expect(code).toBe(0)
   expect(printed).toEqual(clientsTable(STATE.clients))
-  expect(printed[0]).toMatch(/^LINK +NAME +KIND +WIRE +SINCE +ADDRESS$/)
-  expect(printed[1]).toMatch(/^3 +tui-1 +tui +v1 +00:00:00\.000 +h7:\/\/you\/laptop\/client\/tui-1$/)
+  expect(printed[0]).toMatch(/^LINK +NAME +KIND +WIRE +VERSION +SINCE +ADDRESS$/)
+  expect(printed[1]).toMatch(/^3 +tui-1 +tui +v1 +0\.6\.0-dev +00:00:00\.000 +h7:\/\/you\/laptop\/client\/tui-1$/)
+  // A client that has not attached yet has no version to show.
+  const { clientVersion: _, ...early } = STATE.clients[0]!
+  expect(clientsTable([early])[1]).toMatch(/^3 +tui-1 +tui +v1 +- +00:00:00/)
 })
 
 test("h7 debug state names the server, who taps and the links", async () => {
