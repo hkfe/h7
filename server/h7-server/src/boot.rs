@@ -268,6 +268,9 @@ pub fn boot(home: &Path, tracing: bool) -> Result<Booted, ServerError> {
     for plugin in &settings_moved.moved {
         tracing::info!(%plugin, "moved the plugin's settings from config.toml to plugins/<name>/settings.toml");
     }
+    for setting in &settings_moved.ids {
+        tracing::info!(%setting, "moved a plugin setting out of config.toml: the catalog lists it by this id");
+    }
     for why in &settings_moved.left {
         tracing::warn!("{why}");
     }

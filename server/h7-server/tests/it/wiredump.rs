@@ -9,7 +9,10 @@ use h7_services_api::pb::commands::{RunReply, RunRequest};
 use h7_services_api::pb::common::{
     Call, Event, Reply, ServiceError, call::Target, event::Name, reply::Result as ReplyResult,
 };
-use h7_services_api::pb::gateway::{AttachInfo, Delta, Failure, PropDelta, ServerEvent, TreeBatch};
+use h7_services_api::pb::gateway::{
+    AttachInfo, Delta, Failure, GrantReply, PropDelta, ServerEvent, TreeBatch,
+};
+use h7_services_api::pb::intents::Intent;
 use h7_services_api::pb::tree::Value as TreeValue;
 use h7_services_api::registry;
 use prost::Message;
@@ -248,7 +251,9 @@ fn grant_tokens_in_gateway_answers_are_hidden() {
     );
     for i in [1, 4] {
         assert!(lines[i].contains(&hidden), "{}", lines[i]);
-        assert!(lines[i].ends_with(",\"payload\":null}"), "{}", lines[i]);
+        // Not an AttachInfo or GrantReply: nothing typed to show.
+        let v: serde_json::Value = serde_json::from_str(lines[i]).unwrap();
+        assert!(v["payload"]["body"].is_null(), "{}", lines[i]);
     }
     // The client's own chunk on its attach stream is an event, not hidden.
     assert!(
@@ -320,12 +325,22 @@ fn a_gateway_item_is_typed_without_its_open() {
     assert!(line.contains("\"running\""), "{line}");
 }
 
+/// The attach stream prints whole but for its grant (contract spec 8.5):
+/// its info with the token shown as `[secret]`, its failures and intents.
 #[test]
-fn an_attach_streams_failure_prints_and_its_info_does_not() {
+fn an_attach_stream_prints_all_but_its_grant() {
     let attach = plain(Kind::StreamOpen, CLIENT, GATEWAY, method_call("attach"));
     let info = ServerEvent {
         attach: Some(AttachInfo {
             grant: TOKEN.to_vec(),
+            server_version: "0.6.0-dev".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let intent = ServerEvent {
+        intent: Some(Intent {
+            id: "intent-7".into(),
             ..Default::default()
         }),
         ..Default::default()
@@ -340,6 +355,9 @@ fn an_attach_streams_failure_prints_and_its_info_does_not() {
     let info = plain(Kind::StreamChunk, GATEWAY, CLIENT, server_event(&info)).caused_by(attach.id);
     let failure =
         plain(Kind::StreamChunk, GATEWAY, CLIENT, server_event(&failure)).caused_by(attach.id);
+    let intent_bytes = server_event(&intent);
+    let intent =
+        plain(Kind::StreamChunk, GATEWAY, CLIENT, intent_bytes.clone()).caused_by(attach.id);
     for seen_open in [true, false] {
         let mut dumper = Dumper::new(DumpOptions::default());
         if seen_open {
@@ -348,9 +366,48 @@ fn an_attach_streams_failure_prints_and_its_info_does_not() {
         let first = dumper.line(&info);
         assert!(!first.contains(&hex::encode(TOKEN)), "{first}");
         assert!(first.contains("hidden: grant"), "{first}");
+        let v: serde_json::Value = serde_json::from_str(&first).unwrap();
+        let shown = &v["payload"]["body"]["attach"];
+        assert_eq!(shown["grant"], "[secret]", "{first}");
+        assert_eq!(shown["server_version"], "0.6.0-dev", "{first}");
         let then = dumper.line(&failure);
         assert!(then.contains("h7/gateway_not_granted"), "{then}");
+        let wish = dumper.line(&intent);
+        assert!(wish.contains("intent-7"), "{wish}");
+        assert!(wish.contains(&hex::encode(&intent_bytes)), "{wish}");
     }
+    // The renewal's reply: its token hidden, the rest shown.
+    let renew = plain(Kind::Call, CLIENT, GATEWAY, method_call("grant"));
+    let fresh = GrantReply {
+        grant: TOKEN.to_vec(),
+        expires_ms: 5,
+    };
+    let renewed = plain(
+        Kind::Reply,
+        GATEWAY,
+        CLIENT,
+        ok_reply(fresh.encode_to_vec()),
+    )
+    .caused_by(renew.id);
+    let mut dumper = Dumper::new(DumpOptions::default());
+    dumper.line(&renew);
+    let line = dumper.line(&renewed);
+    assert!(!line.contains(&hex::encode(TOKEN)), "{line}");
+    let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(v["payload"]["body"]["grant"], "[secret]", "{line}");
+    assert_eq!(v["payload"]["body"]["expires_ms"], "5", "{line}");
+    // --show-grants shows the token in the typed body too.
+    let opts = DumpOptions {
+        show_grants: true,
+        ..DumpOptions::default()
+    };
+    let mut dumper = Dumper::new(opts);
+    dumper.line(&renew);
+    let line = dumper.line(&renewed);
+    assert!(
+        line.contains(&format!("\"grant\":\"{}\"", hex::encode(TOKEN))),
+        "{line}"
+    );
     // A gateway reply whose call the dump missed may be the grant renewal.
     let renewed = plain(Kind::Reply, GATEWAY, CLIENT, ok_reply(TOKEN.to_vec()));
     let line = Dumper::new(DumpOptions::default()).line(&renewed);

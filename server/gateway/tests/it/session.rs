@@ -366,6 +366,28 @@ async fn attach_answers_with_a_grant_and_shows_presence() {
     assert_eq!(h.gw.sessions(), 1);
 }
 
+/// `h7 debug` reads what each open stream is from the gateway, so a chunk
+/// it sees mid-stream still names its subscription (contract spec 8.5).
+#[tokio::test(start_paused = true)]
+async fn each_open_stream_is_named_until_it_closes() {
+    let h = harness(Tools::All, |_| {});
+    let attach = h.attach(CLIENT);
+    let sub = h.subscribe(CLIENT, "thread/**", vec![], false);
+    let book = h.gw.streams();
+    let tree = until("the tree stream", || book.get(&a(CLIENT), sub)).await;
+    assert_eq!(tree.kind, "tree");
+    assert!(tree.target.ends_with("/thread/**"), "{}", tree.target);
+    let attached = book.get(&a(CLIENT), attach).unwrap();
+    assert_eq!((attached.kind, attached.target.as_str()), ("attach", "tui"));
+    assert_eq!(book.client_version(&a(CLIENT)).as_deref(), Some("0.6.0"));
+    h.gw.client_gone(&a(CLIENT));
+    until("the session to end", || {
+        book.get(&a(CLIENT), sub).is_none().then_some(())
+    })
+    .await;
+    assert_eq!(book.client_version(&a(CLIENT)), None);
+}
+
 #[tokio::test(start_paused = true)]
 async fn attach_carries_the_nodes_features_commit_and_channel() {
     let h = harness(Tools::All, |c| {

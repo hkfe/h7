@@ -265,7 +265,7 @@ impl ToolsService<CallCtx> for Tools {
                 ctx.caller(),
                 REGISTERED,
                 &event,
-                Some(ctx.msg_id()),
+                Some(ctx.trace()),
                 ctx.taint().bits(),
             )
             .await
@@ -300,7 +300,7 @@ impl ToolsService<CallCtx> for Tools {
                 ctx.caller(),
                 UNREGISTERED,
                 &event,
-                Some(ctx.msg_id()),
+                Some(ctx.trace()),
                 ctx.taint().bits(),
             )
             .await

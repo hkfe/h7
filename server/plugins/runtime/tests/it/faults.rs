@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use h7_plugins_runtime::fault::Fault;
 use h7_plugins_runtime::faults::{
-    ERROR_CHARS, FaultBook, LINE_CHARS, Level, REFUSALS_KEPT, Stopped, Verdict, cause_of,
-    error_line, next_step,
+    ERROR_CHARS, FaultBook, LINE_CHARS, Level, REFUSAL_SUMMARY_MS, REFUSALS_KEPT, Refused, Stopped,
+    Verdict, cause_of, error_line, next_step,
 };
 
 fn error(text: &str) -> Fault {
@@ -244,9 +244,12 @@ fn a_line_has_no_control_characters() {
 #[test]
 fn a_refusal_is_logged_once_per_tool_and_code_and_counted() {
     let mut book = FaultBook::new("git");
-    assert!(book.refused("git:read", "h7/tool_not_granted", "declare it"));
-    assert!(!book.refused("git:read", "h7/tool_not_granted", "declare it"));
-    assert!(book.refused("git:read", "h7/read_only", "ask"));
+    let first = book.refused("git:read", "h7/tool_not_granted", "declare it", 10);
+    assert_eq!(first, Refused::First);
+    let again = book.refused("git:read", "h7/tool_not_granted", "declare it", 20);
+    assert_eq!(again, Refused::Counted);
+    let other = book.refused("git:read", "h7/read_only", "ask", 30);
+    assert_eq!(other, Refused::First);
     let lines: Vec<String> = book.take_new().into_iter().map(|l| l.text).collect();
     assert_eq!(
         lines,
@@ -256,22 +259,87 @@ fn a_refusal_is_logged_once_per_tool_and_code_and_counted() {
         ]
     );
     let (kept, over) = book.refusals();
+    let r = &kept[1];
     assert_eq!(
-        kept[1],
-        ("git:read".to_string(), "h7/tool_not_granted".to_string(), 2)
+        (r.tool.as_str(), r.code.as_str()),
+        ("git:read", "h7/tool_not_granted")
     );
+    assert_eq!((r.count, r.first_ms, r.last_ms), (2, 10, 20));
+    assert_eq!(r.fix, "declare it");
     assert_eq!(over, 0);
+}
+
+#[test]
+fn three_hundred_refusals_are_one_line_one_notice_and_a_count() {
+    let mut book = FaultBook::new("git");
+    book.refusals_of("1.0.0");
+    book.started();
+    book.take_new();
+    for i in 0..300 {
+        book.refused("git:write", "h7/tool_not_granted", "declare it", i);
+    }
+    assert_eq!(book.take_new().len(), 1, "one log line");
+    let due = book.take_refusals().unwrap();
+    assert_eq!(due.notice.len(), 1, "one notice");
+    assert_eq!(due.rows[0].count, 300);
+    assert_eq!(book.take_refusals(), None, "nothing new");
+    book.refused("git:write", "h7/tool_not_granted", "declare it", 300);
+    assert_eq!(book.take_refusals(), None, "a repeat is only counted");
+}
+
+#[test]
+fn a_start_raises_the_rows_again_and_a_new_version_starts_over() {
+    let mut book = FaultBook::new("git");
+    book.refusals_of("1.0.0");
+    book.refused("git:write", "h7/tool_not_granted", "declare it", 0);
+    assert_eq!(book.take_refusals().unwrap().notice.len(), 1);
+    // A start clears the plugin's notices and node: both come back.
+    book.started();
+    let due = book.take_refusals().unwrap();
+    assert_eq!((due.rows.len(), due.notice.len()), (1, 1));
+    // The same version loads again: the rows stay.
+    book.refusals_of("1.0.0");
+    assert_eq!(book.take_refusals(), None);
+    // Another version is another key: the rows go, and its first
+    // refusal is logged and raised again.
+    book.refusals_of("1.1.0");
+    assert_eq!(book.take_refusals().unwrap().rows, vec![]);
+    book.take_new();
+    let first = book.refused("git:write", "h7/tool_not_granted", "declare it", 5);
+    assert_eq!(first, Refused::First);
+    assert_eq!(book.take_new().len(), 1);
+    assert_eq!(book.take_refusals().unwrap().notice.len(), 1);
+}
+
+#[test]
+fn a_growing_count_is_summed_up_every_five_minutes() {
+    let mut book = FaultBook::new("git");
+    let tool = ("git:write", "h7/tool_not_granted", "declare it");
+    assert_eq!(book.refused(tool.0, tool.1, tool.2, 0), Refused::First);
+    book.take_refusals();
+    let early = book.refused(tool.0, tool.1, tool.2, REFUSAL_SUMMARY_MS - 1);
+    assert_eq!(early, Refused::Counted);
+    let due = book.refused(tool.0, tool.1, tool.2, REFUSAL_SUMMARY_MS);
+    assert_eq!(due, Refused::Summary(3));
+    // The node gets the new count; no second notice.
+    let rows = book.take_refusals().unwrap();
+    assert_eq!((rows.rows[0].count, rows.notice.len()), (3, 0));
+    let soon = book.refused(tool.0, tool.1, tool.2, REFUSAL_SUMMARY_MS + 1);
+    assert_eq!(soon, Refused::Counted);
 }
 
 #[test]
 fn refusals_past_the_cap_are_counted_never_logged() {
     let mut book = FaultBook::new("p");
     for i in 0..REFUSALS_KEPT {
-        assert!(book.refused(&format!("net:h{i}"), "h7/tool_not_granted", "x"));
+        let r = book.refused(&format!("net:h{i}"), "h7/tool_not_granted", "x", 0);
+        assert_eq!(r, Refused::First);
     }
     book.take_new();
-    assert!(!book.refused("net:more", "h7/tool_not_granted", "x"));
-    assert!(!book.refused("net:more", "h7/tool_not_granted", "x"));
+    for _ in 0..2 {
+        let r = book.refused("net:more", "h7/tool_not_granted", "x", 0);
+        assert_eq!(r, Refused::Counted);
+    }
     assert!(book.take_new().is_empty());
     let (kept, over) = book.refusals();
     assert_eq!((kept.len(), over), (REFUSALS_KEPT, 2));

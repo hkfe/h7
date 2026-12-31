@@ -5,7 +5,7 @@ use crate::support;
 use std::time::Duration;
 
 use h7_kernel::notice::Notice;
-use h7_kernel::{Body, Envelope, Kind, Letter, Presence};
+use h7_kernel::{Body, Envelope, Kind, Letter, MsgId, Presence};
 use h7_services_api::pb::common::{Call, Reply, call::Target, reply};
 use h7_services_api::pb::plugin::{CommandRequest, InvokeReply, InvokeRequest};
 use h7_services_api::pb::plugins::{ListReply, StartedEvent, StoppedEvent};
@@ -284,6 +284,34 @@ async fn a_thread_action_goes_to_the_threads_own_address_and_passes_a_tool_check
     let req = h7_services_api::pb::thread::RenameRequest::decode(call.args.as_slice()).unwrap();
     assert_eq!(req.title, "notes");
     state_is(&fx, "act", "the answer", |s| s == "answered").await;
+}
+
+/// Contract spec 8.5: a plugin's call carries the request its command was
+/// part of, even from a task the command spawned, so `h7 debug --cause`
+/// follows a client's request through the plugin.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugins_call_carries_the_request_its_command_was_part_of() {
+    let fx = start_with(
+        &["act"],
+        Check::Tools,
+        h7_plugins_host::grant::GRANT_LIFETIME,
+    );
+    let seen = support::record_causes(&fx.kernel, "h7://you/laptop/thread/t1", Vec::new());
+    fx.kernel.ensure(&addr("act")).await.unwrap();
+    // Commands calls the plugin as part of a client's request.
+    let request = MsgId::generate();
+    let run = command("act", "rename", "h7://you/laptop/thread/t1").caused_by(request);
+    fx.kernel.router().send(run).unwrap();
+    let cause = until("the call", || seen.lock().unwrap().first().copied()).await;
+    assert_eq!(cause, Some(request));
+    state_is(&fx, "act", "the answer", |s| s == "answered").await;
+
+    // A command no request led to starts its own: the call names it.
+    let alone = command("act", "rename", "h7://you/laptop/thread/t1");
+    let id = alone.id;
+    fx.kernel.router().send(alone).unwrap();
+    let cause = until("the second call", || seen.lock().unwrap().get(1).copied()).await;
+    assert_eq!(cause, Some(id));
 }
 
 #[tokio::test(flavor = "multi_thread")]

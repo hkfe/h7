@@ -25,9 +25,6 @@ pub use classify::{HostClassify, UNKNOWN_TOOL};
 pub use ctx::{Answered, CallCtx, NoOutbound, Outbound};
 pub use error::{bad_argument, codes, denied, internal, refused, store_error};
 pub use h7_services_api::{pb, rt};
-pub use hosted::{
-    Hosted, I1_WITH_CONSENT, admit_call, admit_subscribe, check_requires, consent_tool,
-    requires_for,
-};
+pub use hosted::{Hosted, admit_call, admit_subscribe, check_requires, consent_tool, requires_for};
 pub use subscribe::Subscriptions;
 pub use thread_events::ThreadEvents;

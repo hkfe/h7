@@ -13,20 +13,21 @@ use prost::Message;
 
 /// The log kinds this deriver reads. The other catalog kinds (plugin
 /// contributions, setting values) only feed the merged lists.
-pub const KINDS: [&str; 6] = [
+pub const KINDS: [&str; 7] = [
     "catalog.commands_set",
     "catalog.settings_set",
     "catalog.actions_set",
+    "catalog.conflicts_set",
     "catalog.provider_set",
     "catalog.provider_removed",
     "catalog.selected",
 ];
 /// Bump when the rules below change: old checkpoints and marks are rebuilt.
-pub const RULES: u32 = 4;
+pub const RULES: u32 = 5;
 
-/// Writes `catalog/main` (its `commands`, `settings` and `actions` lists), the
-/// `provider/<id>` and `model/<m>` nodes under it, and each thread's
-/// `selection/current`. `<m>` is the model id encoded by
+/// Writes `catalog/main` (its `commands`, `settings`, `actions` and
+/// `conflicts` lists), the `provider/<id>` and `model/<m>` nodes under it,
+/// and each thread's `selection/current`. `<m>` is the model id encoded by
 /// `catalog_rules::model_segment`; the real id is the Model's `id` prop.
 pub struct CatalogDeriver;
 
@@ -121,6 +122,15 @@ impl Deriver for CatalogDeriver {
             "catalog.actions_set" => {
                 let s: c::ActionsSetEvent = decode(e)?;
                 tx.set(owner, "actions", list(&s.actions));
+            }
+            "catalog.conflicts_set" => {
+                let s: c::ConflictsSetEvent = decode(e)?;
+                if !s.conflicts.is_empty() {
+                    tx.set(owner, "conflicts", list(&s.conflicts));
+                } else if tx.get(owner, "conflicts").is_some() {
+                    // None left: the prop goes unset again.
+                    tx.set(owner, "conflicts", Value::Null);
+                }
             }
             "catalog.provider_set" => {
                 let p: c::ProviderSetEvent = decode(e)?;

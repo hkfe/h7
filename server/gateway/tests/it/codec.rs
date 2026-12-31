@@ -542,6 +542,7 @@ fn ctx() -> RemoteCtx {
             },
             chain: vec![],
         }),
+        cause: None,
     }
 }
 
