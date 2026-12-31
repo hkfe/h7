@@ -433,7 +433,7 @@ fn previewed(plugin: Option<&str>) -> i::Intent {
                 mount: Some("preview".into()),
                 ..i::View::default()
             }),
-            ..i::Ask::default()
+            ..Default::default()
         }),
         ..i::Intent::default()
     }
