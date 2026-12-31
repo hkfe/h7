@@ -14,9 +14,10 @@ A plugin that declares this service gets its basic scopes, and any other it list
 
 | Scope | Allows | Granted | Consent | Includes | Calls |
 |---|---|---|---|---|---|
+| `thread:account` | Move a thread to another account, which decides whose login and plan pays for its turns. Only the person's own windows hold it: no plugin or agent does, and `*` leaves it out. | never | at install; asked again when an update adds calls | - | - |
 | `thread:approve` | Answer approvals and questions in threads. A plugin that sends could approve what it asked, so no plugin holds it. | never | none | - | `thread.answer_question`, `thread.approve` |
 | `thread:close` | Close threads. | never | none | - | `thread.close` |
-| `thread:control` | Stop turns and change a thread's model, mode, effort or route. A mode can skip approvals. | when listed | at install; asked again when an update adds calls | - | `thread.interrupt`, `thread.set_effort`, `thread.set_mode`, `thread.set_model`, `thread.set_route`, `thread.swap_backend` |
+| `thread:control` | Stop turns and change a thread's model, mode, effort or route. A mode can skip approvals. Changing the account also needs thread:account. | when listed | at install; asked again when an update adds calls | - | `thread.interrupt`, `thread.set_effort`, `thread.set_mode`, `thread.set_model`, `thread.set_route`, `thread.swap_backend` |
 | `thread:edit` | Rename and pin threads, and add context to the next message. | when listed | none | - | `thread.attach_context`, `thread.pin`, `thread.remove_context`, `thread.rename` |
 | `thread:fork` | Start a new thread that goes on from a thread's conversation. | when listed | none | - | `thread.fork` |
 | `thread:init` | Create a thread at its address. Only the threads service does this. | never | none | - | `thread.init` |
@@ -47,7 +48,7 @@ Each returns a `Future` (a `Stream` for a stream call): `:Await()` (a Stream: `:
 | `SetEffort(effort: string)` | `Future<nil>` | `thread:control` | - |
 | `SetMode(mode: string)` | `Future<nil>` | `thread:control` | - |
 | `SetModel(model: string)` | `Future<nil>` | `thread:control` | - |
-| `SetRoute(route: ThreadRoute, mode: string?, effort: string?, caller: IntentsCaller?)` | `Future<ThreadSetRouteReply>` | `thread:control` | `h7/thread_route_unknown`, `h7/thread_route_mirrored`, `h7/thread_route_child`, `h7/thread_route_denied`, `h7/thread_closed` |
+| `SetRoute(route: ThreadRoute, mode: string?, effort: string?, caller: IntentsCaller?)` | `Future<ThreadSetRouteReply>` | `thread:control` | `h7/thread_route_unknown`, `h7/thread_route_mirrored`, `h7/thread_route_child`, `h7/thread_route_denied`, `h7/thread_route_account`, `h7/thread_closed` |
 | `SpawnAgent(prompt: string, backend: string?, model: string?, background: boolean)` | `Future<string>` | `thread:spawn`, tokens, spawns | - |
 | `Steer(text: string)` | `Future<nil>` | `thread:send`, tokens | `h7/thread_closed` |
 | `SwapBackend(backend: string, model: string?)` | `Future<boolean>` | `thread:control` | - |
@@ -397,6 +398,7 @@ Besides the built-in ones on the error codes page, `docs/errors.md` in the repo.
 | `h7/thread_no_request` | nothing is waiting for an answer with id {request_id} | No open approval or question has this id. | it was answered or withdrawn already; nothing to do | `request_id: string` |
 | `h7/thread_queue_changed` | queued message {id} was sent, withdrawn or changed since | A queue call named a message that was sent or withdrawn since, or a rev that is not its rev (another window changed it). | read the queue again and retry on what it holds now | `thread: string`, `id: string` |
 | `h7/thread_queue_full` | {thread} has {max} messages waiting already | The thread's queue holds as many messages as it takes. | wait for the queue to send some, or withdraw one | `thread: string`, `max: u32` |
+| `h7/thread_route_account` | moving this thread to {to} changes its account, which needs thread:account | A route that moves the thread to another account needs thread:account besides thread:control. The person's own H7 window holds it; no plugin or agent does, and `*` leaves it out. | change the account from your own H7 window, or pair this device again with --tools '*,thread:account' | `to: string` |
 | `h7/thread_route_child` | only a top-level thread can move to another backend or account | A child thread keeps its parent's backend and account. It may change its model. | start a new thread on that backend | - |
 | `h7/thread_route_declined` | the move to {to} was cancelled | The person said no, or did not answer, when a route.before_change hook asked to confirm. set_route has already answered by then, so this code reaches the caller in a notify intent. | pick the route again to retry | `to: string` |
 | `h7/thread_route_denied` | {plugin} held back the move to {to}: {reason} | A plugin's route.before_change hook held the change back. | ask the plugin's author, or turn the plugin off in /plugin | `plugin: string`, `to: string`, `reason: string` |
