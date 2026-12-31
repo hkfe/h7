@@ -24,6 +24,8 @@ pub const ALL_TOOLS: &str = "*";
 /// any window (`gateway.deliver`): only the plugin host and the commands
 /// service call it, so no client grant gets it from `*`. `catalog:follow`
 /// rewrites a thread's pick (`catalog.follow_route`): only a thread calls it.
+/// `plugins:hooks` runs plugins' hook chains with any input
+/// (`plugins.run_hook`): only the thread actor calls it.
 /// [`THREAD_ACCOUNT`] moves a thread to another account: only the person's
 /// own windows name it, so no plugin, agent or `*` device gets it.
 pub const NAMED_ONLY_TOOLS: &[&str] = &[
@@ -32,6 +34,7 @@ pub const NAMED_ONLY_TOOLS: &[&str] = &[
     "debug:tap",
     "gateway:deliver",
     "catalog:follow",
+    "plugins:hooks",
     THREAD_ACCOUNT,
     CONSENT_EXEC,
     CONSENT_GIT,

@@ -8,6 +8,7 @@ mod bridge;
 mod errors;
 mod exports;
 mod faults;
+mod hooks;
 mod intents;
 mod lazy;
 mod loader;
