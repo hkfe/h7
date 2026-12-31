@@ -34,6 +34,8 @@ pub const PLUGIN_INSTALL: Code = codes::PLUGIN_INSTALL;
 pub const PLUGIN_DECLINED: Code = codes::PLUGIN_DECLINED;
 /// No such plugin. The plugin actor (Task 14) re-exports this one.
 pub const PLUGIN_UNKNOWN: Code = codes::PLUGIN_UNKNOWN;
+/// The registry says the plugin does not start on this H7.
+pub const PLUGIN_INCOMPATIBLE: Code = codes::PLUGIN_INCOMPATIBLE;
 
 /// How long a command waits for another one to end.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
@@ -58,6 +60,10 @@ pub enum InstallError {
     #[error("no plugin is named {name}")]
     // h7-lint: allow(plain-error) a coded variant (h7/plugin_unknown): the field is the plugin's name
     Unknown { name: String },
+    /// The registry marks it as not starting on this H7; `why` is the
+    /// registry's reason.
+    #[error("{name} does not start on this H7: {why}")]
+    Incompatible { name: String, why: String },
 }
 
 impl Coded for InstallError {
@@ -66,6 +72,7 @@ impl Coded for InstallError {
             InstallError::Failed { .. } | InstallError::Partial { .. } => PLUGIN_INSTALL,
             InstallError::Declined { .. } => PLUGIN_DECLINED,
             InstallError::Unknown { .. } => PLUGIN_UNKNOWN,
+            InstallError::Incompatible { .. } => PLUGIN_INCOMPATIBLE,
         }
     }
 
@@ -81,6 +88,9 @@ impl Coded for InstallError {
             InstallError::Declined { name } => format!("/plugin install {name} asks again"),
             InstallError::Unknown { .. } => {
                 "check the name; /plugin list shows what is installed".into()
+            }
+            InstallError::Incompatible { name, .. } => {
+                format!("nothing was changed; /plugin remove {name} removes an installed copy")
             }
         })
     }
@@ -158,7 +168,7 @@ impl Installer {
             req: req.clone(),
             upgrade: true,
         }];
-        self.apply(name, wants, true, consent).await
+        self.apply(name, wants, true, false, consent).await
     }
 
     /// Updates `name`, or every plugin asked for that is not pinned; the
@@ -190,17 +200,23 @@ impl Installer {
                 upgrade: true,
             })
             .collect();
-        let done = self.apply(label, wants, false, consent).await?;
+        // Updating everything passes over a plugin that no longer starts
+        // on this H7; naming one says why.
+        let done = self
+            .apply(label, wants, false, name.is_none(), consent)
+            .await?;
         Ok(done.into_iter().map(|(n, _)| n).collect())
     }
 
     /// Resolve, fetch and check every build, ask once, then place each
-    /// build, dependencies first.
+    /// build, dependencies first. With `pass_over`, a plugin the registry
+    /// says does not start on this H7 is left out, not refused.
     async fn apply(
         &self,
         label: &str,
         wants: Vec<Want>,
         mark_explicit: bool,
+        pass_over: bool,
         consent: &dyn Consent,
     ) -> Result<Vec<(String, Version)>, InstallError> {
         let home = self.home.clone();
@@ -211,7 +227,16 @@ impl Installer {
         // Downloads take up to a minute each: off the async workers.
         let (held, prepared) = tokio::task::spawn_blocking(move || {
             let held = plugins_lock::exclusive(&home, LOCK_WAIT).map_err(|e| failed(&who, e))?;
-            let prepared = prepare(&home, &*source, &keys, &h7, &who, &wants, mark_explicit)?;
+            let prepared = prepare(
+                &home,
+                &*source,
+                &keys,
+                &h7,
+                &who,
+                wants,
+                mark_explicit,
+                pass_over,
+            )?;
             Ok::<_, InstallError>((held, prepared))
         })
         .await
@@ -419,14 +444,16 @@ fn read_index(source: &dyn Source, keys: &Keys) -> Result<Index, String> {
 
 /// The read-only half, under the plugins lock: the verified index, the
 /// plan, and every build fetched, verified, unpacked and checked.
+#[allow(clippy::too_many_arguments)]
 fn prepare(
     home: &Path,
     source: &dyn Source,
     keys: &Keys,
     h7: &Version,
     label: &str,
-    wants: &[Want],
+    mut wants: Vec<Want>,
     mark_explicit: bool,
+    pass_over: bool,
 ) -> Result<Prepared, InstallError> {
     let index = read_index(source, keys).map_err(|e| failed(label, e))?;
     let mut lock = lockfile::read(home).map_err(|e| failed(label, e))?;
@@ -440,6 +467,16 @@ fn prepare(
             name: w.name.clone(),
         });
     }
+    // What does not start on this H7 is never installed: the registry's
+    // reason says why.
+    if pass_over {
+        wants.retain(|w| index.refusal(&w.name, h7).is_none());
+    } else if let Some((name, why)) =
+        (wants.iter()).find_map(|w| Some((w.name.clone(), index.refusal(&w.name, h7)?)))
+    {
+        return Err(InstallError::Incompatible { name, why });
+    }
+    let wants = wants.as_slice();
     let installed = installed_map(&lock);
     let picks: Vec<Pick> = (plan(&index, &installed, wants, h7).map_err(|e| failed(label, e))?)
         .into_iter()

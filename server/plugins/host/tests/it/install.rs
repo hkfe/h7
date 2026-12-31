@@ -288,6 +288,67 @@ async fn installing_a_name_the_registry_lacks_is_unknown_and_asks_nothing() {
 }
 
 #[tokio::test]
+async fn installing_an_incompatible_plugin_gives_the_registry_reason_and_asks_nothing() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let keys = git_and_manager_registry(reg.path())
+        .incompatible("git", "0.6.0", "uses the 0.5 sessions API")
+        .write();
+    let inst = installer(reg.path(), home.path(), keys);
+    let asked = yes();
+    let err = inst
+        .install("git", &VersionReq::STAR, &asked)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, InstallError::Incompatible { name, why }
+            if name == "git" && why == "uses the 0.5 sessions API"),
+        "{err}"
+    );
+    assert_eq!(err.code().as_str(), "h7/plugin_incompatible");
+    assert_eq!(
+        err.to_string(),
+        "git does not start on this H7: uses the 0.5 sessions API"
+    );
+    assert_eq!(asked.0.load(Ordering::SeqCst), 0);
+    assert!(!home.path().join("plugins/git").exists());
+    // A plugin that needs it cannot bring it in either.
+    let err = inst
+        .install("manager", &VersionReq::STAR, &asked)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("uses the 0.5 sessions API"),
+        "{err}"
+    );
+    assert_eq!(asked.0.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn update_passes_over_an_incompatible_plugin_and_naming_it_says_why() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let r = git_and_manager_registry(reg.path());
+    let inst = installer(reg.path(), home.path(), r.write());
+    inst.install("git", &VersionReq::STAR, &yes())
+        .await
+        .unwrap();
+    r.add("git", "1.1.0", &[], &files_at("git", "1.1.0", ""))
+        .incompatible("git", "0.6.0", "replaced by the threads list in clients")
+        .write();
+    let asked = yes();
+    assert!(inst.update(None, &asked).await.unwrap().is_empty());
+    assert_eq!(asked.0.load(Ordering::SeqCst), 0);
+    let err = inst.update(Some("git"), &asked).await.unwrap_err();
+    assert!(
+        matches!(&err, InstallError::Incompatible { why, .. }
+            if why == "replaced by the threads list in clients"),
+        "{err}"
+    );
+    assert_eq!(inst.installed().unwrap().plugins["git"].version, "1.0.0");
+}
+
+#[tokio::test]
 async fn the_question_gives_each_dependency_its_tier() {
     let reg = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();

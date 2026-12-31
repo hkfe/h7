@@ -60,6 +60,17 @@ impl Registry {
         self
     }
 
+    /// Marks `name` as not starting from H7 `from` on, with `reason`, as
+    /// the registry's `incompatible` does.
+    pub fn incompatible(mut self, name: &str, from: &str, reason: &str) -> Registry {
+        let entry = self
+            .plugins
+            .entry(name.into())
+            .or_insert_with(|| serde_json::json!({ "versions": {} }));
+        entry["incompatible"] = serde_json::json!({ "from": from, "reason": reason });
+        self
+    }
+
     /// Writes marketplace.json and its detached signature; returns the keys that
     /// trust it. Can be called again after more `add`s (same key).
     pub fn write(&self) -> Keys {

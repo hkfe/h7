@@ -12,6 +12,7 @@
 //!       "description": "...",
 //!       "categories": ["git"],
 //!       "yanked": ["1.0.1"],
+//!       "incompatible": { "from": "0.7.0", "reason": "uses the 0.6 sessions API" },
 //!       "versions": {
 //!         "1.2.0": {
 //!           "tier": "official",
@@ -19,6 +20,7 @@
 //!           "key": "release-2026",
 //!           "signature": "<hex>",
 //!           "h7": ">=0.5.0",
+//!           "starts_on": "<0.7.0",
 //!           "dependencies": { "groups": "^1.0" },
 //!           "services": { "Ui": "2.0" },
 //!           "grants": {
@@ -27,6 +29,12 @@
 //!                                    "why": "reads your PRs" } },
 //!             "tools": { "status": { "read_only": true } } } } } } } }
 //! ```
+//!
+//! `incompatible` and `starts_on` are optional (contract spec 9.3). A
+//! plugin marked incompatible from an H7 does not start on that H7 or a
+//! newer one; a build starts only on the H7 versions its `starts_on`
+//! names. Search, listings and installs leave out what does not start
+//! ([`Index::listed`], [`Index::refusal`]).
 //!
 //! The tarball is `builds/<sha256>.tar.gz` beside the index.
 //! `marketplace.json.sig` is `{ "key": "<id>", "signature": "<hex>" }`.
@@ -71,7 +79,36 @@ pub struct Plugin {
     /// Versions that must not be installed.
     #[serde(default)]
     pub yanked: Vec<Version>,
+    /// The registry marked it as not starting from an H7 on.
+    #[serde(default)]
+    pub incompatible: Option<Incompatible>,
     pub versions: BTreeMap<Version, Build>,
+}
+
+/// Why a plugin does not start from an H7 on, as the registry says it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(from = "RawIncompatible")]
+pub struct Incompatible {
+    /// The first H7 it does not start on.
+    pub from: Version,
+    /// One line, for search, install and the Plugins panel.
+    pub reason: String,
+}
+
+#[derive(Deserialize)]
+struct RawIncompatible {
+    from: Version,
+    #[serde(default)]
+    reason: String,
+}
+
+impl From<RawIncompatible> for Incompatible {
+    fn from(raw: RawIncompatible) -> Incompatible {
+        Incompatible {
+            from: raw.from,
+            reason: printable(&raw.reason),
+        }
+    }
 }
 
 /// One signed build.
@@ -84,6 +121,10 @@ pub struct Build {
     /// The H7 versions it runs on.
     #[serde(default = "any")]
     pub h7: VersionReq,
+    /// The H7 versions it starts on, when the registry says. None: `h7`
+    /// decides alone.
+    #[serde(default)]
+    pub starts_on: Option<VersionReq>,
     #[serde(default)]
     pub dependencies: BTreeMap<String, VersionReq>,
     /// The service versions it uses, for the install prompt. Not checked
@@ -106,6 +147,47 @@ pub struct Build {
 
 fn any() -> VersionReq {
     VersionReq::STAR
+}
+
+/// A pre-release H7 (0.5.1-rc.1) counts as its release: semver ranges
+/// never match a pre-release unless they name one.
+fn release(h7: &Version) -> Version {
+    Version::new(h7.major, h7.minor, h7.patch)
+}
+
+impl Build {
+    /// Whether this build starts on `h7`, by its `starts_on`.
+    pub fn starts(&self, h7: &Version) -> bool {
+        (self.starts_on.as_ref()).is_none_or(|r| r.matches(&release(h7)))
+    }
+}
+
+impl Plugin {
+    /// Why it does not start on `h7`, or None when it does: the
+    /// registry's reason when it is marked incompatible, else when every
+    /// build it offers names other H7 versions in `starts_on`.
+    pub fn refusal(&self, h7: &Version) -> Option<String> {
+        if let Some(i) = (self.incompatible.as_ref())
+            .filter(|i| crate::manifest::cmp_release(h7, &i.from).is_ge())
+        {
+            return Some(if i.reason.is_empty() {
+                format!(
+                    "the registry marks it as not starting on H7 {} or newer",
+                    i.from
+                )
+            } else {
+                i.reason.clone()
+            });
+        }
+        let offered: Vec<&Build> = (self.versions.iter())
+            .filter(|(v, _)| !self.yanked.contains(v))
+            .map(|(_, b)| b)
+            .collect();
+        if !offered.is_empty() && !offered.iter().any(|b| b.starts(h7)) {
+            return Some(format!("no build of it starts on H7 {h7}"));
+        }
+        None
+    }
 }
 
 #[derive(Deserialize)]
@@ -175,6 +257,18 @@ impl Index {
         Ok(index)
     }
 
+    /// The plugins search and listings show on `h7`: every one but those
+    /// that do not start on it.
+    pub fn listed<'a>(&'a self, h7: &'a Version) -> impl Iterator<Item = (&'a String, &'a Plugin)> {
+        (self.plugins.iter()).filter(|(_, p)| p.refusal(h7).is_none())
+    }
+
+    /// Why `name` does not start on `h7`, or None when it does or the
+    /// index does not have it.
+    pub fn refusal(&self, name: &str, h7: &Version) -> Option<String> {
+        self.plugins.get(name)?.refusal(h7)
+    }
+
     /// The newest version of `name` that is not yanked, matches `req` and
     /// every one of `also`, and runs on `h7`. When none does, why.
     /// "Runs on" is the build's `h7` range only (see [`Build::services`]).
@@ -189,14 +283,16 @@ impl Index {
         let plugin =
             // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
             (self.plugins.get(name)).ok_or_else(|| format!("{name} is not in the plugin index"))?;
+        if let Some(why) = plugin.refusal(h7) {
+            // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
+            return Err(format!("{name} does not start on H7 {h7}: {why}"));
+        }
         let wanted = |v: &Version| req.matches(v) && also.iter().all(|r| r.matches(v));
         let candidates: Vec<(&Version, &Build)> = (plugin.versions.iter().rev())
-            .filter(|(v, _)| !plugin.yanked.contains(v) && wanted(v))
+            .filter(|(v, b)| !plugin.yanked.contains(v) && wanted(v) && b.starts(h7))
             .collect();
-        // A pre-release H7 (0.5.1-rc.1) counts as its release: semver
-        // ranges never match a pre-release unless they name one.
-        let release = Version::new(h7.major, h7.minor, h7.patch);
-        if let Some(found) = candidates.iter().find(|(_, b)| b.h7.matches(&release)) {
+        let on = release(h7);
+        if let Some(found) = candidates.iter().find(|(_, b)| b.h7.matches(&on)) {
             return Ok(*found);
         }
         match candidates.first() {
@@ -387,6 +483,75 @@ mod tests {
         assert_eq!(build.tier, Tier::Verified);
         assert_eq!(build.services["Ui"], "2.0");
         assert_eq!(build.h7, VersionReq::STAR);
+    }
+
+    #[test]
+    fn a_plugin_marked_incompatible_is_not_listed_and_says_why() {
+        let i = index(&format!(
+            r#"{{"format": 3, "plugins": {{
+                "old": {{"incompatible": {{"from": "0.6.0", "reason": "uses the 0.5 sessions API"}},
+                         "versions": {{"1.0.0": {b}}}}},
+                "new": {{"versions": {{"1.0.0": {b}}}}} }} }}"#,
+            b = build("*")
+        ));
+        let h7 = Version::new(0, 6, 0);
+        let listed: Vec<&String> = i.listed(&h7).map(|(n, _)| n).collect();
+        assert_eq!(listed, ["new"]);
+        assert_eq!(
+            i.refusal("old", &h7).as_deref(),
+            Some("uses the 0.5 sessions API")
+        );
+        let err = i.newest("old", &VersionReq::STAR, &[], &h7).unwrap_err();
+        assert_eq!(
+            err,
+            "old does not start on H7 0.6.0: uses the 0.5 sessions API"
+        );
+        // A dev build counts as its release; an older H7 still lists it.
+        let dev = Version::parse("0.6.0-dev").unwrap();
+        assert!(i.refusal("old", &dev).is_some());
+        let older = Version::new(0, 5, 3);
+        assert_eq!(i.listed(&older).count(), 2);
+        assert!(i.newest("old", &VersionReq::STAR, &[], &older).is_ok());
+        assert_eq!(i.refusal("new", &h7), None);
+        assert_eq!(i.refusal("absent", &h7), None);
+    }
+
+    #[test]
+    fn a_build_starts_only_where_its_starts_on_says() {
+        let starts = |on: &str| {
+            format!(
+                r#"{{"tier": "community", "sha256": "{SHA}", "key": "k", "signature": "00", "starts_on": "{on}"}}"#
+            )
+        };
+        let i = index(&format!(
+            r#"{{"format": 3, "plugins": {{
+                "a": {{"versions": {{"1.0.0": {}, "1.1.0": {} }} }},
+                "b": {{"versions": {{"1.0.0": {} }} }} }} }}"#,
+            starts(">=0.6.0"),
+            starts("<0.6.0"),
+            starts("<0.6.0")
+        ));
+        let h7 = Version::new(0, 6, 0);
+        // The newest build that starts here, not the newest build.
+        let (v, _) = i.newest("a", &VersionReq::STAR, &[], &h7).unwrap();
+        assert_eq!(v, &Version::new(1, 0, 0));
+        let listed: Vec<&String> = i.listed(&h7).map(|(n, _)| n).collect();
+        assert_eq!(listed, ["a"]);
+        assert_eq!(
+            i.refusal("b", &h7).as_deref(),
+            Some("no build of it starts on H7 0.6.0")
+        );
+    }
+
+    #[test]
+    fn an_incompatible_reason_is_made_printable() {
+        let i = index(&format!(
+            r#"{{"format": 3, "plugins": {{"a": {{"incompatible": {{"from": "0.6.0", "reason": "old\nrow"}},
+                "versions": {{"1.0.0": {} }} }} }} }}"#,
+            build("*")
+        ));
+        let why = i.refusal("a", &Version::new(0, 6, 0)).unwrap();
+        assert!(!why.contains('\n'), "{why}");
     }
 
     #[test]
