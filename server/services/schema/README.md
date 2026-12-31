@@ -341,6 +341,8 @@ Every tool a call or remote requires is `<key>:<scope>`: `<key>` is a schema ser
 
 The only exceptions are the legacy tools, listed by name in the generator's `LEGACY_TOOLS` (`server/services/gen/src/ir.rs`): `logs:read` and `server:stop`. Paired clients store these names, so they keep them. Neither is grantable to a plugin.
 
+The generator writes the scopes and params of every service, local ones too, three ways: `registry::GRANTS` in the Rust build (a scope's `methods` are the `<service>.<call>` names that require its tool), `server/services/schema/gen/grants.json` with the same data and each call's tool, workspace, isolation and `status`, and `server/services/schema/gen/gate_policy.json`, the served wire calls and client-sent remotes with their tools and argument field numbers, for a client that checks what its embedded web page sends. Each service also gets a committed `devtools/docs/types/services/<Name>.d.luau`, where a parked call carries `@parked`, and a Permissions section on its docs page. The `regen` label rewrites the committed files, and `code_tables_are_fresh` fails when one is stale, missing or no longer generated.
+
 ## Local services
 
 The runtime-local services (`UI`, `Input`, `Settings`, `Tasks`, `Theme`, `Log`) run inside the plugin runtime, not on the wire. Each has a file under `local/` with `local = true` in `[service]`, and holds only `[service]`, `[scopes]` and `[params]`. A file under `local/` must set `local = true`, and only a file there may.

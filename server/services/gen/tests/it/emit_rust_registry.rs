@@ -16,7 +16,7 @@ fn the_registry_lists_permissions_secrets_and_errors() {
     ] {
         assert!(src.contains(module), "missing {module:?}");
     }
-    assert!(src.contains("pub static SAMPLE_RENAME: MethodInfo = MethodInfo { service: \"sample\", method: \"rename\", requires: Requires { tool: \"sample:write\", workspace: Workspace::Write, tokens: false, wall_clock: false, spawns: false, isolation: Isolation::I4 }, errors: &[\"h7/sample_missing\", \"h7/conflict\"], stream: false, vault: false, request: \"h7.svc.sample.RenameRequest\", reply: \"h7.svc.sample.RenameReply\" };"));
+    assert!(src.contains("pub static SAMPLE_RENAME: MethodInfo = MethodInfo { service: \"sample\", method: \"rename\", requires: Requires { tool: \"sample:write\", workspace: Workspace::Write, tokens: false, wall_clock: false, spawns: false, isolation: Isolation::I4 }, errors: &[\"h7/sample_missing\", \"h7/conflict\"], stream: false, vault: false, request: \"h7.svc.sample.RenameRequest\", reply: \"h7.svc.sample.RenameReply\", status: Status::Served };"));
     assert!(src.contains("requires: Requires { tool: \"sample:secrets\", workspace: Workspace::Read, tokens: false, wall_clock: false, spawns: false, isolation: Isolation::I1 }, errors: &[], stream: false, vault: true,"));
     assert!(src.contains("pub static METHODS: &[&MethodInfo] = &[&SAMPLE_GET, &SAMPLE_RENAME, &SAMPLE_SET_KEY, &SAMPLE_WATCH];"));
     assert!(src.contains("pub static SAMPLE_EVENT_KEY_ROTATED: EventInfo = EventInfo { service: \"sample\", event: \"key_rotated\", visibility: Visibility::ServerOnly, log: false, log_kind: None, message: \"h7.svc.sample.KeyRotatedEvent\" };"));

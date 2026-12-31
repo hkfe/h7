@@ -1,15 +1,16 @@
 //! The code tables (error codes spec 7.3): `errors.ts`, `errors.json`,
 //! `codes.py` and `Errors.d.luau`, on the sample schema, and the committed
-//! copies for today's schema. H7_BLESS=1 rewrites the committed copies.
+//! copies for today's schema, with the other committed generated files.
+//! H7_BLESS=1 rewrites the committed copies.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::Path;
 
 use h7_errors_model::Class;
-use h7_services_gen::build;
 use h7_services_gen::emit::{self, dluau, json_errors, py_errors, ts};
 use h7_services_gen::errlock::Entry;
 use h7_services_gen::ir::Ir;
+use h7_services_gen::{build, generate};
 
 /// The sample schema with its locks applied, as the CLI loads it, and one
 /// retired code added to its errors lock.
@@ -211,6 +212,9 @@ fn both_python_copies_are_the_same_file() {
     assert_eq!(py[0].contents, py[1].contents);
 }
 
+/// Every committed generated file: the code tables, `grants.json`,
+/// `gate_policy.json` and the service `.d.luau` files (contract spec 7.2),
+/// with nothing missing and nothing left over.
 #[test]
 fn code_tables_are_fresh() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
@@ -219,29 +223,29 @@ fn code_tables_are_fresh() {
         build::load_checked(&schema, &schema.join("fields.lock")).unwrap_or_else(|e| panic!("{e}"));
     // The real schema's errors.lock is committed, so the old names are in.
     assert!(!ir.errors_lock.is_empty());
-    // test-rules: allow(snapshot): the code tables are shipped artifacts; the regen label rewrites them
-    let bless = std::env::var_os("H7_BLESS").is_some();
-    let mut stale = Vec::new();
-    for f in emit::code_tables(&ir) {
-        let path = root.join(&f.path);
-        let have = std::fs::read_to_string(&path)
-            .unwrap_or_default()
-            .replace("\r\n", "\n");
-        if have == f.contents {
-            continue;
+    let files = emit::committed(&ir);
+    // test-rules: allow(snapshot): the committed files are shipped artifacts; the regen label rewrites them
+    if std::env::var_os("H7_BLESS").is_some() {
+        for f in &files {
+            let path = root.join(&f.path);
+            let have = std::fs::read_to_string(&path)
+                .unwrap_or_default()
+                .replace("\r\n", "\n");
+            // Only a changed file is written: errors.json sits in the schema
+            // folder, which build scripts watch.
+            if have != f.contents {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, &f.contents).unwrap();
+            }
         }
-        // Only a changed file is written: errors.json sits in the schema
-        // folder, which build scripts watch.
-        if bless {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, &f.contents).unwrap();
-        } else {
-            stale.push(f.path);
+        for rel in generate::leftovers(&root, &files).unwrap() {
+            std::fs::remove_file(root.join(rel)).unwrap();
         }
     }
+    let stale = generate::stale_committed(&root, &files).unwrap();
     assert!(
         stale.is_empty(),
-        "code tables are stale ({stale:?}): run `H7_BLESS=1 cargo test -p h7-services-gen code_tables_are_fresh` (or add the regen label) and commit them"
+        "committed generated files are stale ({stale:?}): run `H7_BLESS=1 cargo test -p h7-services-gen code_tables_are_fresh` (or add the regen label) and commit them"
     );
     // The two packages ship apart; each copy must be the same file.
     let read = |p: &str| std::fs::read(root.join(p)).unwrap();

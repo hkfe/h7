@@ -25,6 +25,7 @@ mod errors_gen_fresh;
 mod format;
 mod gen_props;
 mod generate;
+mod grants;
 mod ir;
 mod lock;
 mod lock_props;

@@ -12,7 +12,7 @@ use h7_errors_model::Class;
 use crate::emit::rust_errors::classified;
 use crate::emit::{HEADER_LINE, OutFile, first_line};
 use crate::ir::{Event, Ir, Message, Origin, Service};
-use crate::model::{Isolation, WorkspaceAccess};
+use crate::model::{CallStatus, Isolation, WorkspaceAccess};
 use crate::types::{FieldType, Scalar, TypeRef};
 
 const LUAU_KEYWORDS: &[&str] = &[
@@ -63,6 +63,23 @@ pub fn emit(ir: &Ir) -> Vec<OutFile> {
 /// Where `Errors.d.luau` goes, from the repository root, beside the
 /// service types (error codes spec 7.3).
 pub const ERRORS_PATH: &str = "devtools/docs/types/services/Errors.d.luau";
+
+/// Where the committed service types go, from the repository root.
+pub const SERVICES_DIR: &str = "devtools/docs/types/services";
+
+/// One committed `<Name>.d.luau` per service, local ones too, under
+/// [`SERVICES_DIR`] (contract spec 7.2): what `plugin check` runs
+/// `luau-analyze` against. Each is the same file as `luau/<Name>.d.luau`.
+pub fn services(ir: &Ir) -> Vec<OutFile> {
+    let head = format!("--!strict\n-- {HEADER_LINE}\n");
+    ir.services
+        .iter()
+        .map(|s| OutFile {
+            path: format!("{SERVICES_DIR}/{}.d.luau", s.name),
+            contents: format!("{head}\n{}", body(ir, s)),
+        })
+        .collect()
+}
 
 /// `Errors.d.luau`: `ErrorCode`, a string union of every live `h7/` code,
 /// and `ErrorClass`, for plugin authors and `luau-analyze`.
@@ -226,6 +243,9 @@ fn body(ir: &Ir, s: &Service) -> String {
         }
         if c.stream {
             o.push_str("\t--- @stream\n");
+        }
+        if c.status == CallStatus::Parked {
+            o.push_str("\t--- @parked\n");
         }
         let _ = writeln!(o, "\t--- @since {}", since(s));
         let params: String = req
