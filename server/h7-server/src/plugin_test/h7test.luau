@@ -64,7 +64,8 @@ end
 
 --- Runs `fn`, whose steps may see the plugin's calls refused with `code`:
 --- those do not fail the spec, and at least one must come. Gives the
---- first, `{ Code, Tool, Action, To }`.
+--- first, `{ Code, Tool, Action, To, From }`. Another loaded plugin's
+--- refusal still fails the spec.
 function Test.ExpectRefusal(self, code: string, fn: () -> ())
 	if getmetatable(self) ~= Test then
 		error("call H7Test methods with a colon: h:ExpectRefusal(...)", 2)

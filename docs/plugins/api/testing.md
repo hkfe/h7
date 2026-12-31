@@ -90,7 +90,7 @@ Since 2.0.
 function Refused(self): {H7TestRefusal}
 ```
 
-The plugin's calls that H7 refused, oldest first. Each fails the spec at the step it happens in, unless ExpectRefusal expects it.
+The plugin's calls that H7 refused, oldest first. Each fails the spec at the step it happens in, unless ExpectRefusal expects it. Only the plugin under test's: a refusal of another plugin H7Test.new loaded (Plugins) always fails the spec at its step.
 
 Since 2.0.
 
@@ -308,7 +308,7 @@ Since 3.0.
 function LastRefusal(self): H7TestRefusal?
 ```
 
-The last of the plugin's calls H7 refused, or nil.
+The last of the plugin's calls H7 refused, or nil. Only the plugin under test's, as Refused.
 
 Since 3.0.
 
@@ -318,7 +318,7 @@ Since 3.0.
 function ExpectRefusal(self, code: string, fn: () -> ()): H7TestRefusal
 ```
 
-Run fn, in whose steps the plugin's calls may be refused with code: those do not fail the spec, and at least one must come. Gives the first of them. Any other refusal fails the spec at its step.
+Run fn, in whose steps the plugin's calls may be refused with code: those do not fail the spec, and at least one must come. Gives the first of them. Any other refusal fails the spec at its step, and so does any refusal of another plugin H7Test.new loaded.
 
 Since 3.0.
 
@@ -1246,12 +1246,12 @@ Since 2.0.
 ### `H7TestRefusal`
 
 ```luau
-export type H7TestRefusal = { To: string, Action: string, Tool: string, Code: string }
+export type H7TestRefusal = { To: string, Action: string, Tool: string, Code: string, From: string }
 ```
 
-A call of the plugin's that H7 refused: by the Warden, by the service, or for want of consent. Tool is the tool it needed ("git:read"), Action the same as the Warden's audit names it ("tool:git:read"), To the service's address.
+A call of the plugin's that H7 refused: by the Warden, by the service, or for want of consent. Tool is the tool it needed ("git:read"), Action the same as the Warden's audit names it ("tool:git:read"), To the service's address, From the plugin's address.
 
-Since 2.0.
+Since 2.0. From since 3.0.
 
 ### `H7TestNotice`
 

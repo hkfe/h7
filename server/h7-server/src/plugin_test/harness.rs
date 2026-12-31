@@ -166,20 +166,22 @@ impl Test {
         std::mem::take(&mut *self.faults.borrow_mut())
     }
 
-    /// Judges the plugin's refusals since the last step: one the running
-    /// `ExpectRefusal` expects is kept for it, any other is a fault.
+    /// Judges the loaded plugins' refusals since the last step: one of the
+    /// plugin under test's that the running `ExpectRefusal` expects is kept
+    /// for it, any other is a fault. Another plugin's is always a fault.
     fn judge(&self, parts: &Parts) {
         let refused = parts.refused();
         let from = self.judged.replace(refused.len()).min(refused.len());
         let mut expecting = self.expecting.borrow_mut();
+        let ours = parts.plugin.to_string();
         for r in &refused[from..] {
-            let who = if r.from == parts.plugin.to_string() {
+            let who = if r.from == ours {
                 "the plugin".to_string()
             } else {
                 r.from.clone()
             };
             match expecting.as_mut() {
-                Some(e) if e.code == r.code => e.came.push(r.clone()),
+                Some(e) if e.code == r.code && r.from == ours => e.came.push(r.clone()),
                 _ => self.faults.borrow_mut().push(format!(
                     "refused {code}: {who} needed {tool} at {to}. \
                      h:ExpectRefusal(\"{code}\", fn) runs a step that expects it",
@@ -1082,10 +1084,11 @@ impl UserData for TestRef {
             })
         });
 
+        // The plugin under test's calls H7 refused, oldest first.
         m.add_method("Refused", |lua, this, ()| {
             this.read(|_, parts| {
                 let out = lua.create_table()?;
-                for r in parts.refused() {
+                for r in ours_refused(parts) {
                     out.raw_push(refusal_table(lua, &r)?)?;
                 }
                 done(lua, out)
@@ -1095,7 +1098,7 @@ impl UserData for TestRef {
         // The last of the plugin's calls H7 refused, or nil.
         m.add_method("LastRefusal", |lua, this, ()| {
             this.read(|_, parts| {
-                let refused = parts.refused();
+                let refused = ours_refused(parts);
                 match refused.last() {
                     Some(r) => done(lua, refusal_table(lua, r)?),
                     None => done(lua, Lv::Nil),
@@ -1455,9 +1458,21 @@ impl UserData for TestRef {
     }
 }
 
-/// A refusal as a spec reads it: `{ Code, Tool, Action, To }`.
+/// The refusals of the plugin under test's calls, not the other loaded
+/// plugins' (those fail the spec at their step).
+fn ours_refused(parts: &Parts) -> Vec<Refused> {
+    let ours = parts.plugin.to_string();
+    parts
+        .refused()
+        .into_iter()
+        .filter(|r| r.from == ours)
+        .collect()
+}
+
+/// A refusal as a spec reads it: `{ Code, Tool, Action, To, From }`.
 fn refusal_table(lua: &Lua, r: &Refused) -> mlua::Result<Table> {
     let t = lua.create_table()?;
+    t.raw_set("From", r.from.as_str())?;
     t.raw_set("Code", r.code.as_str())?;
     t.raw_set("Tool", r.tool.as_str())?;
     t.raw_set("Action", r.action.as_str())?;
