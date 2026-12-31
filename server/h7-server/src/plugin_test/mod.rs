@@ -11,6 +11,10 @@
 //! consents, and a refusal or a call no stub answers fails the spec
 //! unless it says it expects it (contract spec 7.8).
 //!
+//! `H7Test.new({ Plugins = { "provider" } })` loads other plugins beside
+//! it, each with its own grant, so calls between them take the real
+//! export path ([`find_plugin`] says where each is found).
+//!
 //! See `docs/plugins/testing.md` for the spec API.
 
 mod codec;
@@ -183,6 +187,52 @@ pub fn run(dir: &Path, filter: Option<&str>) -> Result<Report, TestError> {
         run_spec(&plugin, &spec, filter, &mut report);
     }
     Ok(report)
+}
+
+/// The plugin `name` that a spec loads beside the plugin under test
+/// (`H7Test.new({ Plugins = { name } })`): the plugin under test itself,
+/// else the folder `name` next to it (the other fixtures, or the repo's
+/// other plugins), else `plugins/<name>` of the repo that holds it.
+pub(crate) fn find_plugin(under_test: &Plugin, name: &str) -> Result<Plugin, String> {
+    let plain = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !plain {
+        return Err(format!(
+            "{name:?} is not a plugin name: Plugins takes folder names, such as \"provider\""
+        ));
+    }
+    if name == under_test.name {
+        return Ok(Plugin {
+            dir: under_test.dir.clone(),
+            name: under_test.name.clone(),
+        });
+    }
+    let here = std::path::absolute(&under_test.dir).unwrap_or_else(|_| under_test.dir.clone());
+    let beside = here.parent().map(|p| p.join(name));
+    let in_repo = here
+        .ancestors()
+        .find(|a| a.join("plugins/registry.toml").is_file())
+        .map(|repo| repo.join("plugins").join(name));
+    let dir = beside
+        .into_iter()
+        .chain(in_repo)
+        .find(|d| d.join("plugin.toml").is_file())
+        .ok_or_else(|| {
+            format!(
+                "no plugin {name}: it is looked for next to {} and in the repo's plugins/",
+                under_test.dir.display()
+            )
+        })?;
+    let manifest = h7_plugins_host::manifest::parse_dir(&dir).map_err(|problems| {
+        let why: Vec<String> = problems.iter().map(ToString::to_string).collect();
+        format!("{} is not a plugin: {}", dir.display(), why.join("; "))
+    })?;
+    Ok(Plugin {
+        dir,
+        name: manifest.name,
+    })
 }
 
 fn spec_name(spec: &Path) -> String {

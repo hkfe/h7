@@ -137,22 +137,22 @@ Since 2.0.
 ### `H7TestHarness:Status`
 
 ```luau
-function Status(self): {[string]: any}?
+function Status(self, plugin: string?): {[string]: any}?
 ```
 
-The plugin as /plugins lists it (Status, Origin, Restarts, Code...).
+The plugin as /plugins lists it (Status, Origin, Restarts, Code...). `plugin` names another plugin H7Test.new loaded (Plugins), by its manifest name.
 
-Since 2.0.
+Since 2.0. `plugin` since 3.0.
 
 ### `H7TestHarness:Log`
 
 ```luau
-function Log(self): {string}
+function Log(self, plugin: string?): {string}
 ```
 
-The plugin's log lines ("warn: ...").
+The plugin's log lines ("warn: ..."). `plugin` names another plugin H7Test.new loaded (Plugins), by its manifest name.
 
-Since 2.0.
+Since 2.0. `plugin` since 3.0.
 
 ### `H7TestHarness:Notices`
 
@@ -743,8 +743,10 @@ Extra arguments are ignored, so expect(string.find(s, "x")) checks the first val
 ### `H7Test`
 
 ```luau
-declare H7Test: {new: (opts: {Now: number?}?) -> H7TestHarness, Error: (code: string, message: string?, next: string?) -> H7TestError}
+declare H7Test: {new: (opts: {Now: number?, Plugins: {string}?}?) -> H7TestHarness, Error: (code: string, message: string?, next: string?) -> H7TestError}
 ```
+
+`new` makes a fake H7 for the plugin under test. `opts.Now` is the Unix ms its clock starts at. `opts.Plugins` names other plugins to load beside it, such as `{ "provider" }`: each loads with its own grant from its own manifest, as H7 loads it, so `Plugins:Get` and the calls between them go the real way, and a call of theirs that H7 refuses fails the spec as one of the plugin's would. A name is a folder next to the plugin under test (fixture plugins sit side by side), else one of the repo's `plugins/`. The plugin under test always loads, and the other methods act on it; Status and Log take another's name. Since 3.0.
 
 ## Types
 

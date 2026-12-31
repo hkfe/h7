@@ -95,7 +95,9 @@ end
 local H7Test = {}
 
 --- A fake H7 running this plugin. `opts.Now`: Unix ms the clock starts at.
-function H7Test.new(opts: { Now: number? }?)
+--- `opts.Plugins`: other plugins to load beside it, each with its own
+--- grant, so calls between them go the real way (`Plugins:Get`).
+function H7Test.new(opts: { Now: number?, Plugins: { string }? }?)
 	return setmetatable({ _native = new(opts) }, Test)
 end
 

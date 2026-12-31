@@ -3843,11 +3843,13 @@ declare extern type H7TestHarness with
 	--- @since 2.0
 	function Accent(self, id: string): H7TestAccent?
 	--- The plugin as /plugins lists it (Status, Origin, Restarts, Code...).
+	--- `plugin` names another plugin H7Test.new loaded (Plugins).
 	--- @since 2.0
-	function Status(self): { [string]: any }?
-	--- The plugin's log lines ("warn: ...").
+	function Status(self, plugin: string?): { [string]: any }?
+	--- The plugin's log lines ("warn: ..."). `plugin` names another plugin
+	--- H7Test.new loaded (Plugins).
 	--- @since 2.0
-	function Log(self): { string }
+	function Log(self, plugin: string?): { string }
 	--- The notices H7 raised about the plugin.
 	--- @since 2.0
 	function Notices(self): { H7TestNotice }
@@ -4089,8 +4091,10 @@ declare extern type H7TestHarness with
 end
 
 declare H7Test: {
-	--- A fresh fake H7 for this plugin; opts.Now: the clock's start, Unix ms.
-	new: (opts: { Now: number? }?) -> H7TestHarness,
+	--- A fresh fake H7 for this plugin; opts.Now: the clock's start, Unix
+	--- ms; opts.Plugins: other plugins to load beside it, each with its own
+	--- grant, so calls between them go the real way.
+	new: (opts: { Now: number?, Plugins: { string }? }?) -> H7TestHarness,
 	--- An error for a stub to fail its call with.
 	Error: (code: string, message: string?, next: string?) -> H7TestError,
 }
