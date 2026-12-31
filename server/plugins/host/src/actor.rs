@@ -495,7 +495,10 @@ impl PluginActor {
             ),
             (
                 "Settings",
-                h7_plugins_runtime::settings::local(Arc::clone(&values)),
+                h7_plugins_runtime::settings::local(
+                    Arc::clone(&values),
+                    self.shared.settings.folder_fn(&self.name, self.inc),
+                ),
             ),
             ("Log", h7_plugins_runtime::log::local()),
             ("Notices", h7_plugins_runtime::errors::notices_local()),
@@ -617,7 +620,7 @@ impl PluginActor {
             .started(&self.name, self.inc, ctx.clone());
         self.shared
             .settings
-            .started(&self.name, self.inc, ctx.clone(), values);
+            .started(&self.name, self.inc, ctx.clone(), values, m, &loaded);
         let started = StartedEvent {
             name: self.name.clone(),
             version: m.version.to_string(),

@@ -14,7 +14,7 @@
 //! gateway's `deliver`, and the gateway tells it what windows say back
 //! (contract spec 5.5).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
@@ -45,6 +45,7 @@ use h7_services_host::now_ms;
 use h7_services_host::subscribe::Subscriptions;
 use h7_statetree::derive::Derivers;
 use h7_statetree::replicator::Replicator;
+use h7_statetree::tree::View as TreeView;
 use h7_svc_catalog::{Catalog, PluginOffer};
 use h7_svc_workspace::WorkspaceBook;
 use h7_warden::Classify;
@@ -89,6 +90,8 @@ struct Running {
     feed: Option<tokio::task::JoinHandle<()>>,
     /// Reloads a dev plugin when its folder changes.
     watch: Option<tokio::task::JoinHandle<()>>,
+    /// Tells the host of each folder a thread works in.
+    folders: Option<tokio::task::JoinHandle<()>>,
 }
 
 pub struct PluginsSystem {
@@ -242,10 +245,16 @@ impl PluginsSystem {
                 tokio::spawn(feed_catalog(host.listings(), catalog, self.books.clone()))
             });
         let watch = (!self.dev.is_empty()).then(|| dev_watch::spawn(&host, self.dev.clone()));
+        let folders = tokio::spawn(follow_folders(
+            host.clone(),
+            ctx.replicator.clone(),
+            core.node.clone(),
+        ));
         let mut running = self.running();
         running.host = Some(host);
         running.feed = feed;
         running.watch = watch;
+        running.folders = Some(folders);
         Ok(())
     }
 
@@ -272,6 +281,43 @@ impl PluginsSystem {
         }
         if let Some(watch) = running.watch.take() {
             watch.abort();
+        }
+        if let Some(folders) = running.folders.take() {
+            folders.abort();
+        }
+    }
+}
+
+/// Tells the host of each folder a thread works in, once per folder
+/// (plugin API v3 spec 11.3): the host watches its repo's
+/// `.h7/config.toml` and asks the person about a file it has not accepted.
+async fn follow_folders(host: PluginHost, rep: Replicator, node: h7_kernel::Address) {
+    let Ok(pattern) = AddrPattern::parse("thread/*", &node) else {
+        return;
+    };
+    let mut changed = rep.subscribe();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    loop {
+        let fresh: Vec<String> = {
+            let tree = rep.read();
+            let mut out = Vec::new();
+            tree.visit(&pattern, TreeView::Server, &mut |n| {
+                if let Some(cwd) = n.get("cwd").and_then(|v| v.as_str())
+                    && !cwd.is_empty()
+                    && !seen.contains(cwd)
+                    && !out.iter().any(|o: &String| o == cwd)
+                {
+                    out.push(cwd.to_string());
+                }
+            });
+            out
+        };
+        for cwd in fresh {
+            host.open_folder(std::path::Path::new(&cwd), None).await;
+            seen.insert(cwd);
+        }
+        if changed.changed().await.is_err() {
+            return;
         }
     }
 }

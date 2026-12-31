@@ -33,6 +33,12 @@ pub struct Setting {
     pub hosts: Vec<String>,
     /// Schema 3: a repo's `.h7/config.toml` may set it for its folder.
     pub folder: bool,
+    /// Schema 3: a thread may set it for that thread alone.
+    pub thread: bool,
+    /// Schema 3: it widens what the plugin does (an allow list, "run
+    /// without asking"), so a folder never sets it. `None` when the
+    /// manifest does not say.
+    pub loosens: Option<bool>,
 }
 
 /// What a setting holds.
@@ -81,6 +87,22 @@ pub struct Pattern {
 }
 
 impl Setting {
+    /// Why a folder's `.h7/config.toml` may not set it; `None` when it may
+    /// (plugin API v3 spec 11.1).
+    pub fn folder_refuses(&self) -> Option<&'static str> {
+        if self.secret {
+            Some("it is a secret")
+        } else if !self.hosts.is_empty() {
+            Some("it names hosts")
+        } else if self.loosens == Some(true) {
+            Some("it loosens what the plugin does")
+        } else if !self.folder {
+            Some("the plugin does not let a folder set it")
+        } else {
+            None
+        }
+    }
+
     /// Whether only a `Maybe` getter may read it: optional with no
     /// default, so it can be unset.
     pub fn needs_maybe(&self) -> bool {

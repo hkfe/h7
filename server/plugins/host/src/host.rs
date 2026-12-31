@@ -23,9 +23,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use h7_errors::{Code, Coded, INTERNAL, codes};
 use h7_identity::Keypair;
@@ -38,8 +38,10 @@ use h7_plugins_runtime::error::DEP_MISSING;
 use h7_plugins_runtime::faults::{Level, LogLine, next_step};
 use h7_plugins_runtime::rt::lazy::{Load, Trigger, plan};
 use h7_plugins_runtime::rt::{About, Budgets, Pool};
+use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugins::{PluginInfo, Trust};
 use h7_services_host::subscribe::Subscriptions;
+use h7_statetree::Value;
 use semver::Version;
 use tokio::sync::{Semaphore, oneshot, watch};
 
@@ -49,11 +51,13 @@ use crate::actor::{
 use crate::books::{Books, PluginNotices};
 use crate::catalog;
 use crate::consent::Scope;
+use crate::folders::{self, PACK_WAIT};
 use crate::listing::{Listing, listing};
-use crate::manifest::{self, Manifest};
+use crate::manifest::{self, Manifest, Setting};
 use crate::packages::install::{InstallError, Installer, consents_of};
 use crate::packages::keys::Keys;
 use crate::packages::{Source, lockfile};
+use crate::settings::Folder;
 use crate::workspaces::{Consents, WorkspaceFinder};
 
 /// A plugin whose `plugin.toml` does not parse, or that its set refuses.
@@ -181,6 +185,21 @@ pub type Listings = Arc<BTreeMap<String, Listing>>;
 /// (first answer wins), with the choice that means yes.
 pub(crate) type Asks = Arc<Mutex<HashMap<String, (&'static str, oneshot::Sender<bool>)>>>;
 
+/// A pack view waiting on the person (plugin API v3 spec 11.3): the
+/// folder, what its file proposed, what was asked, and the Prompt node.
+pub(crate) struct PackAsk {
+    pub root: PathBuf,
+    pub proposal: crate::folders::Proposal,
+    pub items: Vec<crate::folders::Item>,
+    pub addr: Address,
+}
+
+/// The pack views waiting on the person, by prompt id.
+pub(crate) type Packs = Arc<Mutex<HashMap<String, PackAsk>>>;
+
+/// Numbers the pack prompts of this process.
+static PACK_SEQ: AtomicU64 = AtomicU64::new(0);
+
 pub(crate) struct HostState {
     pub kernel: Weak<Kernel>,
     pub node: Address,
@@ -204,6 +223,10 @@ pub(crate) struct HostState {
     /// Lives here, not in the actor, so a prompt still settles after a
     /// `svc/plugins` restart.
     pub asks: Asks,
+    /// The pack views waiting on the person, by prompt id.
+    pub packs: Packs,
+    /// The folder setting problems already shown, so each shows once.
+    pub folder_notes: Mutex<BTreeSet<String>>,
     /// `svc/plugins`' context once it started: first-use prompts open in
     /// its log (`first_use`).
     pub svc_ctx: Mutex<Option<Ctx>>,
@@ -437,6 +460,8 @@ impl PluginHost {
             grant: cfg.grant,
             subs: cfg.subs,
             asks: Arc::default(),
+            packs: Arc::default(),
+            folder_notes: Mutex::default(),
             svc_ctx: Mutex::default(),
             waking: Mutex::default(),
             manage: tokio::sync::Mutex::new(()),
@@ -470,6 +495,7 @@ impl PluginHost {
             }
         }
         tokio::spawn(restarter(Arc::downgrade(&host.0)));
+        folders::spawn_watch(Arc::downgrade(&host.0));
         Ok(host)
     }
 
@@ -602,6 +628,238 @@ impl PluginHost {
         if let Some((inc, ctx)) = book.apply(name, &loaded.values) {
             crate::actor::wake_settings(&ctx, inc);
         }
+    }
+
+    /// The repo roots whose folder file the host watches.
+    pub fn folder_roots(&self) -> Vec<PathBuf> {
+        self.0.shared.settings.folder_roots()
+    }
+
+    /// A thread opened in `dir` (plugin API v3 spec 11.3). The host watches
+    /// the `.h7/config.toml` of its repo from now on. When the file
+    /// proposes values the person has not answered, the window `caller`
+    /// names (the most recent one when `None`) gets one pack view.
+    pub async fn open_folder(&self, dir: &Path, caller: Option<String>) {
+        let (dir, home) = (dir.to_path_buf(), self.0.home.clone());
+        let read = tokio::task::spawn_blocking(move || {
+            let root = folders::repo_root(&dir)?;
+            let folder = Folder::read(&root, Some(&home));
+            Some((root, folder))
+        })
+        .await;
+        if let Ok(Some((root, folder))) = read {
+            self.folder_is(&root, folder, caller).await;
+        }
+    }
+
+    /// The folder file at `root`, or its pack lock, changed: the running
+    /// plugins read the new values, and a change to a gated value asks
+    /// again, showing only what changed.
+    pub async fn folder_changed(&self, root: &Path) {
+        let (r, home) = (root.to_path_buf(), self.0.home.clone());
+        let read = tokio::task::spawn_blocking(move || Folder::read(&r, Some(&home))).await;
+        if let Ok(folder) = read {
+            self.folder_is(root, folder, None).await;
+        }
+    }
+
+    async fn folder_is(&self, root: &Path, folder: Folder, caller: Option<String>) {
+        let s = &self.0;
+        if let Some(why) = &folder.proposal.problem {
+            self.note_folder(None, &format!("{}: {why}", root.display()));
+        }
+        for w in s.shared.settings.folder_set(root, folder.clone()) {
+            for line in &w.refused {
+                self.note_folder(Some(&w.plugin), line);
+            }
+            crate::actor::wake_settings(&w.ctx, w.inc);
+        }
+        self.ask_pack(root, &folder, caller).await;
+    }
+
+    /// Shows a folder setting problem once: in the plugin's log and as an
+    /// `h7/setting_invalid` notice (class `config`).
+    fn note_folder(&self, plugin: Option<&str>, line: &str) {
+        let s = &self.0;
+        let key = format!("{}\n{line}", plugin.unwrap_or_default());
+        if !lock(&s.folder_notes).insert(key) {
+            return;
+        }
+        let addr = match plugin {
+            Some(p) => {
+                s.shared.books.with(p, |b| b.write(Level::Warn, line));
+                s.node.child("plugin", p).unwrap_or_else(|_| s.node.clone())
+            }
+            None => s.svc.clone(),
+        };
+        let message = match plugin {
+            Some(p) => format!("{p}: {line}"),
+            None => line.to_string(),
+        };
+        s.shared.notices.notice(Notice::new(
+            codes::PLUGIN_SETTING_INVALID.as_str(),
+            addr,
+            message,
+            "fix the value in the folder's .h7/config.toml",
+        ));
+    }
+
+    /// The setting `key` of the installed plugin `plugin`.
+    fn setting_of(&self, plugin: &str, key: &str) -> Option<Setting> {
+        let specs = read(&self.0.shared.specs);
+        let spec = specs.get(plugin)?;
+        spec.manifest
+            .settings
+            .iter()
+            .find(|s| s.key == key)
+            .cloned()
+    }
+
+    /// Opens the pack view for `folder` at `root` when its file proposes
+    /// values the person has not answered and one of them could apply.
+    /// Only the values that changed since the last answer are listed.
+    async fn ask_pack(&self, root: &Path, folder: &Folder, caller: Option<String>) {
+        let s = &self.0;
+        let p = &folder.proposal;
+        let answered = folder.answered.as_ref().map(|a| a.hash.as_str());
+        if p.hash.is_none() || answered == p.hash.as_deref() {
+            return;
+        }
+        if lock(&s.packs).values().any(|a| a.root == root) {
+            return;
+        }
+        let setting = |plugin: &str, key: &str| self.setting_of(plugin, key);
+        let items = folders::review(p, folder.answered.as_ref(), &setting);
+        if !folders::worth_asking(&items) {
+            // Nothing the person could accept (a value went, or only
+            // refused ones changed): note the new file, so it asks nothing.
+            let (home, r, p, items) = (s.home.clone(), root.to_path_buf(), p.clone(), items);
+            let saved = tokio::task::spawn_blocking(move || {
+                let mut trust = folders::Trust::load(&home);
+                trust.record(&r, &p, &items, &BTreeSet::new());
+                trust.save(&home)
+            })
+            .await;
+            if !matches!(saved, Ok(Ok(()))) {
+                tracing::warn!(folder = %root.display(), "{} was not saved", folders::TRUST_FILE);
+            }
+            return;
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or(0);
+        let id = format!("pack-{now}-{}", PACK_SEQ.fetch_add(1, Ordering::Relaxed));
+        let Ok(addr) = s.svc.child("prompt", &id) else {
+            return;
+        };
+        let ask = i::Ask {
+            prompt: addr.to_string(),
+            form: i::AskForm::Multi as i32,
+            question: format!(
+                "{} sets these for its folder. Accept the ones H7 should use.",
+                root.display()
+            ),
+            choices: items
+                .iter()
+                .map(|it| i::AskChoice {
+                    id: it.id.clone(),
+                    label: folders::label_of(it),
+                    detail: Some(folders::detail_of(it)),
+                    group: Some(it.plugin.clone()),
+                    keywords: vec![it.key.clone()],
+                })
+                .collect(),
+            ..i::Ask::default()
+        };
+        let wait = u64::try_from(PACK_WAIT.as_millis()).unwrap_or(u64::MAX);
+        let mut props = crate::ui::prompt_props(&ask, None, now.saturating_add(wait));
+        // A refused value is listed, greyed, but cannot be picked.
+        let open: Vec<Value> = (items.iter())
+            .filter(|it| it.refused.is_none())
+            .map(|it| Value::Str(it.id.clone()))
+            .collect();
+        for (k, v) in props.iter_mut() {
+            if *k == "choices" {
+                *v = Value::List(open.clone());
+            }
+        }
+        lock(&s.packs).insert(
+            id.clone(),
+            PackAsk {
+                root: root.to_path_buf(),
+                proposal: p.clone(),
+                items,
+                addr: addr.clone(),
+            },
+        );
+        s.shared.ui.set(&addr, props);
+        let intent = i::Intent {
+            id: format!("server:{id}"),
+            kind: i::IntentKind::Open as i32,
+            from: "server".into(),
+            view: Some(i::View {
+                kind: i::ViewKind::Pack as i32,
+                prompt: Some(addr.to_string()),
+                ..i::View::default()
+            }),
+            sent_ms: now,
+            ..i::Intent::default()
+        };
+        let target = i::Target { caller, all: false };
+        if let Err(e) = s.shared.intents.deliver(intent, target) {
+            // No window now: the prompt waits, and the next thread opened
+            // in the folder does not ask twice while it does.
+            tracing::info!(folder = %root.display(), error = %e.message, "the pack view found no window");
+        }
+    }
+
+    /// The person answered the pack prompt `id` (`svc/plugins`' `reply`):
+    /// `answer` is the JSON list of the ids accepted; `None` when it timed
+    /// out. False when `id` is no pack prompt.
+    pub(crate) async fn pack_answered(&self, id: &str, answer: Option<&str>) -> bool {
+        let s = &self.0;
+        let Some(ask) = lock(&s.packs).remove(id) else {
+            return false;
+        };
+        let state = if answer.is_some() {
+            h7_services_api::pb::tree::PromptState::Answered
+        } else {
+            h7_services_api::pb::tree::PromptState::TimedOut
+        };
+        let status = if answer.is_some() {
+            "answered"
+        } else {
+            "timed_out"
+        };
+        s.shared.ui.set(
+            &ask.addr,
+            vec![
+                ("state", Value::I64(i64::from(state as i32))),
+                ("status", Value::Str(status.into())),
+            ],
+        );
+        s.shared.ui.remove(&ask.addr);
+        // Nobody answered: nothing is recorded, so the next thread asks.
+        let Some(answer) = answer else {
+            return true;
+        };
+        let accepted: BTreeSet<String> = serde_json::from_str::<Vec<String>>(answer)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let (home, root) = (s.home.clone(), ask.root.clone());
+        let saved = tokio::task::spawn_blocking(move || {
+            let mut trust = folders::Trust::load(&home);
+            trust.record(&ask.root, &ask.proposal, &ask.items, &accepted);
+            trust.save(&home)
+        })
+        .await;
+        if !matches!(saved, Ok(Ok(()))) {
+            tracing::warn!(folder = %root.display(), "{} was not saved", folders::TRUST_FILE);
+        }
+        self.folder_changed(&root).await;
+        true
     }
 
     /// `name`'s last log lines. A stopped plugin is revived (spec 7.4): a

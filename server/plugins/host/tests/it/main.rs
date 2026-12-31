@@ -13,6 +13,7 @@ mod actor;
 mod catalog;
 mod derive;
 mod first_use;
+mod folders;
 mod grant;
 mod handlers;
 mod host;

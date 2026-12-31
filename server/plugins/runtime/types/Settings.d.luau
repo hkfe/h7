@@ -13,8 +13,11 @@
 -- optional = true with no default has no value until set: read it with a
 -- Maybe getter (MaybeBool, MaybeNumber, MaybeString, MaybeList). A Maybe
 -- getter reads any setting of its kind. A secret is never read here.
+-- A setting declared folder = true may also be set by a repo's
+-- .h7/config.toml, once the person accepts it: read it with Settings:For.
 -- Errors: h7/bad_argument for a key the plugin does not declare, a getter
--- of another kind, or a plain getter on a setting with no value.
+-- of another kind, a plain getter on a setting with no value, or a For
+-- folder that is not text.
 
 --- The same getters (Settings:For).
 --- @since 2.0
@@ -56,14 +59,17 @@ declare extern type Settings with
 	--- set to an empty list.
 	--- @since 2.0
 	function MaybeList(self, key: string): ReadValue<{ string }?>
-	--- The settings as a folder sees them. 0.6 plugins have no workspace,
-	--- so no folder's .h7/config.toml applies: the view reads the plain
-	--- settings.
+	--- The settings as a folder sees them (an absolute path): the values its
+	--- repo's .h7/config.toml [settings] sets and the person accepted, over
+	--- the plain ones. Only a setting declared folder = true takes a folder
+	--- value, never a loosens, secret or hosts one. With nil, or outside a
+	--- repo, the view reads the plain settings.
 	--- @since 2.0
-	function For(self, folder: any): SettingsView
-	--- A key whose value a save changed, once per key, after the new values
-	--- are in place.
+	function For(self, folder: string?): SettingsView
+	--- A key whose value changed, once per key, after the new values are in
+	--- place, with the layer that changed it: "global" (a save) or "folder"
+	--- (the repo's file, or the person's answer about it).
 	--- @signal
 	--- @since 2.0
-	Changed: Signal<string>
+	Changed: Signal<string, string>
 end

@@ -11,6 +11,7 @@ pub mod codes;
 pub mod consent;
 pub mod derive;
 pub mod first_use;
+pub mod folders;
 pub mod grant;
 pub mod host;
 pub mod language;
