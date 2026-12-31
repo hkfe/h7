@@ -63,6 +63,7 @@ end)
 | `h:Command(name, args?)` | runs a plugin command as a person would, from the spec's window. Returns whether a handler ran |
 | `h:Key(action)` | runs a key action from the spec's window |
 | `h:Invoke(fn, ...)` | calls one of your exports (`Plugins:Export`) and returns its result. Use it to read state that only the plugin can see |
+| `h:Hook(point, input)` | runs your handler for a hook point (`Hooks:On`) with the point's input and returns its verdict as your handler returns it: `"pass"`, `"ask"`, `{ Deny = reason }`. A fault fails with its code |
 | `h:Stub(service, call, value or fn)` | how a fake service answers a call. See [Stubs](#stubs) |
 | `h:Emit(service, event, value)` | sends a service event to every subscriber. Returns how many subscribers it reached |
 | `h:Advance(ms)` | moves the clock on and runs every timer that comes due, in order |

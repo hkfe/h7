@@ -15,6 +15,7 @@ mod derive;
 mod first_use;
 mod grant;
 mod handlers;
+mod hooks;
 mod host;
 mod install;
 mod intents;
