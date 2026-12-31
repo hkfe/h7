@@ -286,7 +286,9 @@ fn build(lua: &Lua, p: Parts<'_>) -> mlua::Result<Table> {
 
 /// The `H7Error` a failed call, a task or a stream hands the plugin: the
 /// failure's code, message and next step, classified from its code's
-/// keys.
+/// keys. A renamed code's `code` is its old name until its alias ends
+/// (error codes spec 8.2), so `err.code == "h7/old"` keeps working through
+/// 0.6.x; `h7:Is` accepts either name.
 pub fn table(lua: &Lua, failure: &Failure) -> mlua::Result<Table> {
     let mut keys = spec_of(lua, &failure.code).unwrap_or_else(|| fallback(&failure.code));
     // The plugin sent the request, so a `caller_fault` code is its
@@ -305,7 +307,7 @@ pub fn table(lua: &Lua, failure: &Failure) -> mlua::Result<Table> {
     build(
         lua,
         Parts {
-            code: &failure.code,
+            code: h7_errors::legacy_code(&failure.code),
             message: failure.message.clone(),
             next: failure.next.clone(),
             fix,
@@ -411,10 +413,10 @@ fn undeclared(lua: &Lua, setup: &Setup, code: &str) {
         .unwrap_or_else(PoisonError::into_inner)
         .insert(key);
     if first {
-        // The old name until the alias goes with it (error codes plan E-7).
+        // The old name until the alias goes with it (error codes spec 8.2).
         let line = format!(
             "{}: {code} is not declared; add it under [errors] in plugin.toml",
-            codes::legacy::UNDECLARED_CODE
+            h7_errors::legacy_code(codes::PLUGIN_CODE_UNDECLARED.as_str())
         );
         crate::log::write(lua, Level::Warn, &line);
     }
