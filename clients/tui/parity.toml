@@ -62,6 +62,7 @@
 "call:config.plugin_settings" = "no: plugin settings reach clients as catalog/settings Options"
 "call:config.save_plugin_settings" = "no: a plugin setting is saved with catalog.set"
 "call:debug.clients" = "gap until 2027-03-31: drawn, but no conformance scenario backs it yet"
+"call:debug.since" = "gap until 2027-03-31: drawn, but no conformance scenario backs it yet"
 "call:debug.state" = "gap until 2027-03-31: drawn, but no conformance scenario backs it yet"
 "call:debug.tap" = "gap until 2027-03-31: drawn, but no conformance scenario backs it yet"
 "call:exec.has" = "no: a plugin or server actor service; a person never calls it from a client"

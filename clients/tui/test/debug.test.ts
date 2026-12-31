@@ -17,8 +17,13 @@ import {
   linkDebug,
   matches,
   parseDebug,
+  parseDuration,
   redact,
+  type RingHeld,
+  ringText,
   runDebug,
+  type SinceAsk,
+  type SinceItem,
   Sink,
   type ServerState,
   stateText,
@@ -283,7 +288,9 @@ const STATE: ServerState = {
   clients: [{ address: WINDOW, kind: "client", version: 1, features: [], link: 3, since: 0, clientVersion: "0.6.0-dev" }],
 }
 
-function fakeLink(records: DebugRecord[], closed = { n: 0 }, asked: TapAsk[] = []): DebugLink {
+const RING: RingHeld = { from: 0, records: 2, bytes: 2 * 1024 * 1024, keepMs: 600_000, maxBytes: 64 * 1024 * 1024, lost: 0 }
+
+function fakeLink(records: DebugRecord[], closed = { n: 0 }, asked: TapAsk[] = [], since: SinceAsk[] = []): DebugLink {
   return {
     clients: async () => STATE.clients,
     state: async () => STATE,
@@ -291,9 +298,54 @@ function fakeLink(records: DebugRecord[], closed = { n: 0 }, asked: TapAsk[] = [
       asked.push(ask)
       yield* records
     },
+    since: async function* (ask: SinceAsk): AsyncIterable<SinceItem> {
+      since.push(ask)
+      yield { ring: RING }
+      for (const record of records) yield { record }
+    },
     close: () => void closed.n++,
   }
 }
+
+test("--since takes a duration and is for the live server only", () => {
+  expect(parseDuration("30s")).toBe(30_000)
+  expect(parseDuration("5m")).toBe(300_000)
+  expect(parseDuration("1h")).toBe(3_600_000)
+  expect(parseDuration("250ms")).toBe(250)
+  for (const bad of ["0s", "5", "m", "-1m", "1.5m"]) expect(() => parseDuration(bad)).toThrow("a duration")
+  expect(filterOf(["--since", "5m"]).since).toBe(300_000)
+  expect(() => parseDebug(["view", "f", "--since", "5m"])).toThrow("replay ring")
+  expect(() => parseDebug(["state", "--since", "5m"])).toThrow("takes only --json")
+})
+
+test("the ring says how far back it holds, and when that is less than asked", () => {
+  const now = 4 * 60_000
+  expect(ringText(RING, 60_000, now)).toBe("the replay ring holds 4 minutes back, from 00:00:00.000 (2 records, 2.0 MiB; it keeps the last 10 minutes, at most 64 MiB)")
+  expect(ringText(RING, 600_000, now)).toContain("; that is less than the 10 minutes asked")
+  expect(ringText({ ...RING, lost: 7 }, 60_000, now)).toContain("; 7 older records were dropped to stay under its cap")
+  const { from: _, ...empty } = RING
+  expect(ringText({ ...empty, records: 0, bytes: 0 }, 60_000, now)).toBe("the replay ring holds nothing yet (it keeps the last 10 minutes, at most 64 MiB)")
+})
+
+test("h7 debug --since reads the ring through the filters, says how far back first, and does not tap", async () => {
+  const printed: string[] = []
+  const noted: string[] = []
+  const asked: TapAsk[] = []
+  const since: SinceAsk[] = []
+  const code = await runDebug(["--since", "5m", "--kind", "plugin,in", "--json"], {
+    env: { H7_HOME: homeWithNode() },
+    pair: async () => {},
+    connect: async () => fakeLink([rec("in", "call commands.run"), rec("out", "reply"), rec("plugin", "notes run", {})], undefined, asked, since),
+    print: (t) => printed.push(t),
+    note: (t) => noted.push(t),
+  })
+  expect(code).toBe(0)
+  expect(asked).toEqual([])
+  expect(since).toEqual([{ ms: 300_000, includeSelf: false, kinds: ["plugin"] }])
+  expect(noted).toHaveLength(1)
+  expect(noted[0]).toStartWith("the replay ring holds ")
+  expect(printed.map((p) => (JSON.parse(p) as DebugRecord).kind)).toEqual(["in", "plugin"])
+})
 
 test("a live tap prints the records it is asked for and closes its link", async () => {
   const h = homeWithNode()

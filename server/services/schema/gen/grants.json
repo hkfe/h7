@@ -204,7 +204,7 @@
       "params": {}
     },
     "debug": {
-      "version": "1.2.0",
+      "version": "1.3.0",
       "local": false,
       "scopes": {
         "tap": {
@@ -216,7 +216,7 @@
           "consent": "none",
           "eager": false,
           "tiers": [],
-          "methods": ["debug.clients", "debug.state", "debug.tap"]
+          "methods": ["debug.clients", "debug.since", "debug.state", "debug.tap"]
         }
       },
       "params": {}
@@ -1277,6 +1277,12 @@
       "status": "served"
     },
     "debug.clients": {
+      "tool": "debug:tap",
+      "workspace": "none",
+      "isolation": "I4",
+      "status": "served"
+    },
+    "debug.since": {
       "tool": "debug:tap",
       "workspace": "none",
       "isolation": "I4",

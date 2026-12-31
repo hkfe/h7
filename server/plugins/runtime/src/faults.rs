@@ -156,7 +156,8 @@ pub enum Level {
 pub struct LogLine {
     pub at: SystemTime,
     pub level: Level,
-    /// At most [`LINE_CHARS`] characters, [`ERROR_CHARS`] for an error.
+    /// At most [`LINE_CHARS`] characters, [`ERROR_CHARS`] for an error,
+    /// [`crate::log::LINE_BYTES`] bytes for a line the plugin wrote.
     pub text: String,
 }
 
@@ -468,6 +469,14 @@ impl FaultBook {
     /// escape) become spaces.
     pub fn write(&mut self, level: Level, text: &str) {
         self.push(level, text, LINE_CHARS);
+    }
+
+    /// [`FaultBook::write`] for a line the plugin wrote (`print`, `warn`,
+    /// `Log`): cut to [`crate::log::LINE_BYTES`] bytes, never inside a
+    /// character. Its text must be redacted already.
+    pub fn write_plugin(&mut self, level: Level, text: &str) {
+        let text = crate::log::cut(text, crate::log::LINE_BYTES);
+        self.push(level, text, usize::MAX);
     }
 
     /// [`FaultBook::write`] for an error's line: cut to [`ERROR_CHARS`].

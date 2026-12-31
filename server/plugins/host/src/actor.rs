@@ -45,6 +45,7 @@ use crate::manifest::{Manifest, code_dir};
 use crate::pump::{
     Answers, Pending, Pump, PumpParts, Waiting, call_body, letter, lock, send_waiting,
 };
+use crate::redact::LogRedact;
 use crate::settings::{self, SettingsBook};
 use crate::ui::{
     Asks, BROADCAST_TIERS, Callers, Intents, OpenAsk, Owed, UiChange, UiSink, UiWriter, stamp,
@@ -489,6 +490,7 @@ impl PluginActor {
                 "Settings",
                 h7_plugins_runtime::settings::local(Arc::clone(&values)),
             ),
+            ("Log", h7_plugins_runtime::log::local()),
         ];
         let mut me = SelfInfo::of(m, spec.origin == Origin::Dev, &uses);
         me.tier = spec.tier;
@@ -496,7 +498,11 @@ impl PluginActor {
             .with_get_service(bridge::get_service(uses.names.clone(), locals))
             .with_language(language(me, m.errors.clone()))
             .with_about(self.shared.about.clone())
-            .with_print(self.shared.books.print_to(&self.name));
+            .with_print(
+                self.shared
+                    .books
+                    .print_to(&self.name, LogRedact::new(self.shared.secrets_file.clone())),
+            );
         // `Pool::spawn` waits on the plugin worker, which may be running
         // another plugin's job: not on a tokio worker (review M5).
         let pool = Arc::clone(&self.shared.pool);
