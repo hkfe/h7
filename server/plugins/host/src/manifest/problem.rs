@@ -109,7 +109,13 @@ impl Problem {
     pub fn core(plugin: &str, code: h7_errors::Code, message: impl Into<String>) -> Problem {
         // The catalog is keyed by the name after `h7/`.
         let local = code.as_str().split_once('/').map_or("", |(_, name)| name);
-        let level = core_error(local).map_or(Level::Error, |e| e.level);
+        // A renamed code keeps the level its old name has there.
+        let level = core_error(local)
+            .or_else(|| {
+                let spec = h7_errors::global().get(code)?;
+                (spec.replaces.iter()).find_map(|old| core_error(old.strip_prefix("h7/")?))
+            })
+            .map_or(Level::Error, |e| e.level);
         Problem {
             plugin: plugin.to_string(),
             code: Code::core(code),

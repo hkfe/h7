@@ -92,14 +92,13 @@ fn service_error_carries_the_problem_only_with_the_problems_service() {
     assert!(text.contains("package h7.svc.common;\n\nimport \"h7/svc/problems.proto\";\n\n"));
     assert!(text.contains("  h7.svc.problems.Problem problem = 6;\n}\n"));
     // The rest is the same file.
+    let field = "  // The error codes envelope (error codes spec 9.2). The fields above stay\n  \
+                 // filled through 0.6.x; code holds a renamed code's old name until its\n  \
+                 // alias ends.\n  h7.svc.problems.Problem problem = 6;\n";
     assert_eq!(
         text.replace("import \"h7/svc/problems.proto\";\n\n", "")
-            .lines()
-            .filter(|l| !["problem", "envelope", "filled through", "alias ends"]
-                .iter()
-                .any(|w| l.contains(w)))
-            .collect::<Vec<_>>(),
-        plain.lines().collect::<Vec<_>>()
+            .replace(field, ""),
+        plain
     );
 }
 
