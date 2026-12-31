@@ -40,7 +40,7 @@ enum Known {
     /// An old name; the code that took it over.
     Renamed(String),
     /// Nobody declares it, and why.
-    Unknown(String),
+    Undeclared(String),
     /// A dependency whose manifest is not here: nothing to judge by.
     Unjudged,
 }
@@ -185,7 +185,7 @@ fn of_plugin(errors: &BTreeMap<String, ErrorDoc>, owner: &str, name: &str) -> Kn
         .find(|(_, spec)| spec.replaces.iter().any(|r| *r == name || *r == full));
     match took {
         Some((new, _)) => Known::Renamed(format!("{owner}/{new}")),
-        None => Known::Unknown(format!("{owner} declares no code {name}")),
+        None => Known::Undeclared(format!("{owner} declares no code {name}")),
     }
 }
 
@@ -198,7 +198,7 @@ fn of_h7(code: &str) -> Known {
         return if r.resolves() {
             Known::Renamed(r.new.as_str().to_string())
         } else {
-            Known::Unknown(format!(
+            Known::Undeclared(format!(
                 "H7 renamed it to {} and the old name stopped working in {}",
                 r.new, r.alias_until
             ))
@@ -209,9 +209,9 @@ fn of_h7(code: &str) -> Known {
             .replaced_by
             .map(|c| format!("; match {c} instead"))
             .unwrap_or_default();
-        return Known::Unknown(format!("H7 retired it in {}{instead}", r.release));
+        return Known::Undeclared(format!("H7 retired it in {}{instead}", r.release));
     }
-    Known::Unknown("H7 declares no such code".into())
+    Known::Undeclared("H7 declares no such code".into())
 }
 
 impl<'a> Passes<'a> {
@@ -251,7 +251,7 @@ impl<'a> Passes<'a> {
     /// What the full code `code` names.
     fn known(&self, code: &str) -> Known {
         let Some((owner, name)) = code.split_once('/') else {
-            return Known::Unknown("a code is <owner>/<name>".into());
+            return Known::Undeclared("a code is <owner>/<name>".into());
         };
         if owner == "h7" {
             return of_h7(code);
@@ -262,7 +262,7 @@ impl<'a> Passes<'a> {
         match self.deps.get(owner) {
             Some(Some(errors)) => of_plugin(errors, owner, name),
             Some(None) => Known::Unjudged,
-            None => Known::Unknown(format!(
+            None => Known::Undeclared(format!(
                 "{owner} is not a dependency in plugin.toml, so its codes are not known here"
             )),
         }
@@ -276,7 +276,7 @@ impl<'a> Passes<'a> {
                 let message = format!("{what} names {code}, which is now {new}; use {new}");
                 self.at(f, i, codes::CHECK_CODE_RENAMED, message);
             }
-            Known::Unknown(why) => {
+            Known::Undeclared(why) => {
                 let message = format!("{what} names {code}, which nobody declares: {why}");
                 self.at(f, i, codes::CHECK_CODE_UNKNOWN, message);
             }
@@ -375,7 +375,7 @@ impl<'a> Passes<'a> {
                 let message = format!("h7:Error({lit:?}) names an old name of {new}; use {new}");
                 self.at(f, first, codes::CHECK_CODE_RENAMED, message);
             }
-            Known::Unknown(_) | Known::Unjudged => {
+            Known::Undeclared(_) | Known::Unjudged => {
                 let message = format!("h7:Error({lit:?}): plugin.toml declares no [errors.{name}]");
                 self.at(f, first, codes::CHECK_CODE_UNDECLARED, message);
             }
