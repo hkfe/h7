@@ -263,7 +263,11 @@ impl Session {
     }
 
     fn reply_service(&mut self, cause: MsgId, result: Result<Vec<u8>, rt::ServiceError>) {
-        let _ = self.send_checked(Kind::Reply, cause, codec::encode(&rt::reply(result)));
+        let _ = self.send_checked(
+            Kind::Reply,
+            cause,
+            codec::encode(&codec::service_reply(result)),
+        );
     }
 
     /// Names a stream it opened for `h7 debug`, until it closes.

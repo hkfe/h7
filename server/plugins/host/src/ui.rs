@@ -363,9 +363,10 @@ pub fn check_target(
             "a target names a caller or all, not both",
         ));
     }
+    // A missing scope is the caller's to fix (error codes spec 6.4).
     if target.all && !broadcast {
         return Err(ServiceError::new(
-            codes::DENIED.as_str(),
+            codes::TOOL_NOT_GRANTED.as_str(),
             format!("{plugin} cannot send to every window"),
             "it needs the ui scope broadcast, which only official plugins have",
         ));

@@ -1,5 +1,6 @@
 //! The command table and the commands that need no other system:
-//! `/help`, `/quit`, `/version`. The catalog's own built-ins (`/model`,
+//! `/help`, `/quit`, `/version`. `/explain` asks the `problems` service
+//! ([`crate::explain`]). The catalog's own built-ins (`/model`,
 //! `/mode`, `/effort`, `/backend`) run in [`crate::catalog_cmds`]. Every
 //! command answers a `CommandReply`
 //! (contract spec 5.2), and the old `text` and `action` are filled beside
@@ -87,6 +88,13 @@ pub const COMMANDS: &[Builtin] = &[
         name: "plugin",
         summary: "List, install, update, reload plugins and read their logs",
         usage: crate::plugin::USAGE,
+        needs_thread: false,
+        arg_option: None,
+    },
+    Builtin {
+        name: "explain",
+        summary: "What an error code means and what to do about it",
+        usage: crate::explain::USAGE,
         needs_thread: false,
         arg_option: None,
     },

@@ -184,7 +184,31 @@ pub fn busy_of(code: &str, details: &[u8]) -> Option<Duration> {
 
 /// A `KIND_REPLY` payload.
 pub fn reply(result: Result<Vec<u8>, &GatewayError>) -> c::Reply {
-    rt::reply(result.map_err(service_error))
+    service_reply(result.map_err(service_error))
+}
+
+/// A call's `KIND_REPLY` payload for a window: an error goes as
+/// [`window_error`] does.
+pub fn service_reply(result: Result<Vec<u8>, rt::ServiceError>) -> c::Reply {
+    let result = match result {
+        Ok(bytes) => c::reply::Result::Ok(bytes),
+        Err(e) => c::reply::Result::Error(window_error(e)),
+    };
+    c::Reply {
+        result: Some(result),
+        taint: 0,
+    }
+}
+
+/// A failed call as the window that made it gets it (error codes spec
+/// 9.4): the caller is a client, so a `caller_fault` code is H7's to fix,
+/// and `show` is applied to the envelope and the old fields alike. What
+/// `show` keeps back goes to server.log.
+pub fn window_error(e: rt::ServiceError) -> c::ServiceError {
+    if let Some(text) = h7_services_api::problem::withheld(&e) {
+        tracing::info!(code = %e.code, "a failed call's text, kept from the window: {text}");
+    }
+    h7_services_api::problem::to_window(e, h7_services_api::problem::Caller::Client)
 }
 
 /// A `KIND_STREAM_CHUNK` payload: `Reply { ok = ServerEvent }`.
@@ -194,7 +218,10 @@ pub fn item(ev: g::ServerEvent) -> c::Reply {
 
 /// A `KIND_STREAM_CLOSE` payload.
 pub fn close(e: Option<&GatewayError>) -> c::StreamClose {
-    rt::stream_close(e.map(service_error))
+    c::StreamClose {
+        error: e.map(|e| window_error(service_error(e))),
+        taint: 0,
+    }
 }
 
 /// An in-stream refusal on the attach stream.
@@ -202,14 +229,15 @@ pub fn failure(e: &GatewayError) -> g::Failure {
     failure_of(service_error(e))
 }
 
-/// A failed call as an in-stream refusal: `problem` set, the old fields
-/// filled from it (error codes spec 9.3).
+/// A failed call as an in-stream refusal: `problem` set as for
+/// [`window_error`], the old fields filled from it (error codes spec 9.3).
 pub fn failure_of(e: rt::ServiceError) -> g::Failure {
-    let problem = h7_services_api::problem::problem_of(&e);
+    let e = window_error(e);
+    let problem = e.problem.map(|p| *p).unwrap_or_default();
     g::Failure {
-        code: h7_services_api::problem::legacy_code(&problem.code).to_owned(),
+        code: e.code,
         message: e.message,
-        next: problem.next.clone(),
+        next: e.next,
         retry_after_ms: problem.retry_after_ms.unwrap_or(0),
         problem: Some(problem),
     }

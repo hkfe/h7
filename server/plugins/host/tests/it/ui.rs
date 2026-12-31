@@ -381,7 +381,7 @@ fn every_window_needs_broadcast() {
     };
     let callers = Callers::default();
     let e = check_target("git", &all, &callers, false).unwrap_err();
-    assert_eq!(e.code, "h7/denied", "{e:?}");
+    assert_eq!(e.code, "h7/tool_not_granted", "{e:?}");
     assert!(check_target("manager", &all, &callers, true).is_ok());
 }
 
