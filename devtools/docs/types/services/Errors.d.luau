@@ -222,6 +222,7 @@ export type ErrorCode =
 	| "h7/plugin_flood"
 	| "h7/plugin_folder"
 	| "h7/plugin_header_mismatch"
+	| "h7/plugin_incompatible"
 	| "h7/plugin_install"
 	| "h7/plugin_json_invalid"
 	| "h7/plugin_lazy_lasting"

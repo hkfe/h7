@@ -3,7 +3,7 @@
 //! the server's `defaults.rs`). Ported from 0.5's
 //! `server/h7-server/src/seed.rs`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -97,11 +97,76 @@ pub struct Entry {
     pub other: BTreeMap<String, serde_json::Value>,
 }
 
+/// The entry key of what the person agreed to (contract spec 7.4): each
+/// scope's tool with the calls it held then,
+/// `consented = { "git:write" = ["git.add_worktree", ...] }`.
+pub const CONSENTED: &str = "consented";
+/// The entry key of the scopes the person said no to when asked on first
+/// use.
+pub const REFUSED: &str = "refused";
+/// The keys an H7 before 0.6's scope consent wrote (`workspace = "write"`,
+/// `exec = "run"`, `git = "remote"`). Never read: a lock without
+/// [`CONSENTED`] asks for every scope again.
+pub const OLD_CONSENTS: &[&str] = &["workspace", "exec", "git"];
+
 impl Entry {
     /// Kept at the version it has.
     pub fn pinned(&self) -> bool {
         self.other.get("pinned").and_then(|v| v.as_bool()) == Some(true)
     }
+
+    /// What the person agreed to: each scope's tool with its calls.
+    pub fn consented(&self) -> BTreeMap<String, BTreeSet<String>> {
+        let Some(scopes) = self.other.get(CONSENTED).and_then(|v| v.as_object()) else {
+            return BTreeMap::new();
+        };
+        (scopes.iter())
+            .map(|(tool, calls)| (tool.clone(), strings(calls)))
+            .collect()
+    }
+
+    /// The scopes the person said no to.
+    pub fn refused(&self) -> BTreeSet<String> {
+        self.other.get(REFUSED).map(strings).unwrap_or_default()
+    }
+
+    /// Records what the person agreed to and said no to, in place of what
+    /// the entry had.
+    pub fn set_consents(
+        &mut self,
+        consented: &BTreeMap<String, BTreeSet<String>>,
+        refused: &BTreeSet<String>,
+    ) {
+        self.clear_consents();
+        if !consented.is_empty() {
+            let scopes: serde_json::Map<String, serde_json::Value> = (consented.iter())
+                .map(|(tool, calls)| (tool.clone(), array(calls)))
+                .collect();
+            self.other.insert(CONSENTED.into(), scopes.into());
+        }
+        if !refused.is_empty() {
+            self.other.insert(REFUSED.into(), array(refused));
+        }
+    }
+
+    /// Forgets every consent and refusal, old keys too.
+    pub fn clear_consents(&mut self) {
+        for key in [CONSENTED, REFUSED].iter().chain(OLD_CONSENTS) {
+            self.other.remove(*key);
+        }
+    }
+}
+
+/// The strings of a JSON array; nothing for anything else.
+fn strings(v: &serde_json::Value) -> BTreeSet<String> {
+    (v.as_array().into_iter().flatten())
+        .filter_map(|s| s.as_str())
+        .map(str::to_string)
+        .collect()
+}
+
+fn array(items: &BTreeSet<String>) -> serde_json::Value {
+    serde_json::Value::Array(items.iter().cloned().map(serde_json::Value::from).collect())
 }
 
 /// The time now as `2026-12-18T03:04:05Z`.
@@ -415,5 +480,56 @@ mod tests {
         let home = Path::new("h");
         assert_eq!(plugins_dir(home), home.join("plugins"));
         assert_eq!(lock_path(home), home.join("plugins").join("lock.json"));
+    }
+
+    #[test]
+    fn consents_round_trip_through_the_lock() {
+        let home = home();
+        let mut e = entry("1.0.0");
+        let consented = BTreeMap::from([(
+            "git:write".to_string(),
+            BTreeSet::from(["git.add_worktree".to_string(), "git.delete_branch".into()]),
+        )]);
+        let refused = BTreeSet::from(["git:remote".to_string()]);
+        e.set_consents(&consented, &refused);
+        let mut lock = Lock {
+            version: LOCK_VERSION,
+            ..Lock::default()
+        };
+        lock.plugins.insert("wt".into(), e);
+        write(home.path(), &lock).unwrap();
+        let text = fs::read_to_string(lock_path(home.path())).unwrap();
+        assert!(text.contains(r#""consented""#), "{text}");
+        let back = read(home.path()).unwrap();
+        let e = &back.plugins["wt"];
+        assert_eq!(e.consented(), consented);
+        assert_eq!(e.refused(), refused);
+    }
+
+    #[test]
+    fn a_lock_written_before_scope_consent_has_none() {
+        // Its old keys are not read: every scope is asked again.
+        let home = home();
+        fs::create_dir_all(plugins_dir(home.path())).unwrap();
+        fs::write(
+            lock_path(home.path()),
+            r#"{"version":2,"plugins":{"wt":{"version":"1","source":"default","workspace":"write","exec":"run","git":"refused"}}}"#,
+        )
+        .unwrap();
+        let mut lock = read(home.path()).unwrap();
+        let e = lock.plugins.get_mut("wt").unwrap();
+        assert!(e.consented().is_empty());
+        assert!(e.refused().is_empty());
+        e.clear_consents();
+        assert!(OLD_CONSENTS.iter().all(|k| !e.other.contains_key(*k)));
+    }
+
+    #[test]
+    fn setting_no_consents_leaves_no_keys() {
+        let mut e = entry("1.0.0");
+        e.other
+            .insert(CONSENTED.into(), serde_json::json!({"a:b": ["a.c"]}));
+        e.set_consents(&BTreeMap::new(), &BTreeSet::new());
+        assert!(!e.other.contains_key(CONSENTED) && !e.other.contains_key(REFUSED));
     }
 }

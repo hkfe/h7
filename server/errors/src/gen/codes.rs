@@ -662,6 +662,9 @@ pub const PLUGIN_FOLDER: Code = Code::new("h7/plugin_folder");
 /// `h7/plugin_header_mismatch`
 pub const PLUGIN_HEADER_MISMATCH: Code = Code::new("h7/plugin_header_mismatch");
 
+/// `h7/plugin_incompatible`
+pub const PLUGIN_INCOMPATIBLE: Code = Code::new("h7/plugin_incompatible");
+
 /// `h7/plugin_install`
 pub const PLUGIN_INSTALL: Code = Code::new("h7/plugin_install");
 

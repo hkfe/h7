@@ -1123,6 +1123,14 @@ def publish(
         plugin["yanked"] = sorted(listed, key=semver.Version.parse)
         if not plugin["yanked"]:
             del plugin["yanked"]
+        # The first H7 it does not start on, and why (contract spec 9.3),
+        # as build_index.py writes them. H7 hides it from that H7 on.
+        for key in ("incompatible", "reason"):
+            value = entry.get(key) if entry is not None and "incompatible" in entry else None
+            if isinstance(value, str):
+                plugin[key] = value
+            else:
+                plugin.pop(key, None)
     _raise_floors(index)
     _narrow(index, plugins)
     _check_published(index, report)

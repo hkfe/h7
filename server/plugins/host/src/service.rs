@@ -44,11 +44,10 @@ use semver::VersionReq;
 use tokio::sync::oneshot;
 
 use crate::actor::Appended;
-use crate::consent::{Ask, CHOICES, Consent};
+use crate::consent::{Ask, CHOICES, Consent, Scope};
 use crate::first_use::{self, Answer};
 use crate::host::{Asks, HostState, MANAGE_SLOTS, PluginHost, lock};
 use crate::packages::install::InstallError;
-use crate::workspaces::Leave;
 
 /// How long an install waits for a person (spec 9.3: a timeout, never a
 /// server blocked on a client).
@@ -861,21 +860,33 @@ impl Consent for PromptConsent {
     }
 }
 
-/// Asks the person, through the prompt desk, whether a default plugin may
-/// have `leave` (`first_use`). Unanswered when `svc/plugins` has not
-/// started yet or nobody answered in time.
-pub(crate) async fn ask_first_use(state: &Arc<HostState>, plugin: &str, leave: Leave) -> Answer {
+/// Asks the person, through the prompt desk, whether `plugin` may use
+/// `scope` (`first_use`). Unanswered when `svc/plugins` has not started
+/// yet or nobody answered in time.
+pub(crate) async fn ask_first_use(state: &Arc<HostState>, plugin: &str, scope: Scope) -> Answer {
     let Some(ctx) = lock(&state.svc_ctx).clone() else {
         return Answer::Unanswered;
     };
-    let writes = state
-        .shared
-        .specs
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(plugin)
-        .is_some_and(|s| s.consents.write);
-    let question = first_use::question(plugin, leave, writes);
+    let question = {
+        let specs = state
+            .shared
+            .specs
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let spec = specs.get(plugin);
+        let why = spec
+            .and_then(|s| s.manifest.services.get(scope.key))
+            .and_then(|d| d.why.as_deref());
+        // The calls a scope agreed to before has gained since.
+        let before = spec.and_then(|s| s.consents.scopes.get(&scope.tool()));
+        let new: Vec<&str> = match before {
+            Some(calls) => (scope.def.methods.iter().copied())
+                .filter(|m| !calls.contains(*m))
+                .collect(),
+            None => Vec::new(),
+        };
+        first_use::question(plugin, &scope, why, &new)
+    };
     match consent(&ctx, state)
         .choose("consent", question, first_use::CHOICES)
         .await

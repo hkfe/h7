@@ -49,7 +49,7 @@ use crate::ui::{
     Asks, BROADCAST_TIERS, Callers, Intents, OpenAsk, Owed, UiChange, UiSink, UiWriter, stamp,
     stopped_reply,
 };
-use crate::workspaces::{AskFirst, Consents, WorkspaceFinder, WorkspaceGrants};
+use crate::workspaces::{Consents, WorkspaceFinder, WorkspaceGrants};
 
 /// How long a turn that left work behind waits before it runs again.
 pub const FRAME: Duration = Duration::from_millis(33);
@@ -83,13 +83,9 @@ pub struct PluginSpec {
     pub manifest: Manifest,
     pub origin: Origin,
     pub tier: &'static str,
-    /// What the person let it do when they installed it: change files in
-    /// their workspaces (G6), run commands, fetch from git remotes. Every
-    /// plugin reads their workspaces.
+    /// What the person agreed to (contract spec 7.4), and whether they
+    /// may be asked for the rest. Every plugin reads their workspaces.
     pub consents: Consents,
-    /// The consents a default plugin is asked for the first time it needs
-    /// them (`first_use`).
-    pub ask_first: AskFirst,
 }
 
 /// What every plugin actor of a node shares: the plugin host's state.
@@ -117,8 +113,8 @@ pub struct Shared {
     /// Each running plugin's `Settings` values, and the home their files
     /// are read from.
     pub settings: Arc<SettingsBook>,
-    /// Asks the person for a default plugin's consent the first time it
-    /// needs it (`first_use`).
+    /// Asks the person for a scope the first time a plugin needs it
+    /// (`first_use`).
     pub first_use: Arc<dyn crate::first_use::FirstUse>,
     /// Where intents go, and the plugins that hear what windows say back
     /// (contract spec 5.5).
@@ -505,7 +501,7 @@ impl PluginActor {
             uses.clone(),
             s.plugin_agents,
             s.grant_lifetime,
-            spec.consents,
+            spec.consents.clone(),
         );
         let pump = Pump::start(PumpParts {
             ctx: ctx.clone(),
@@ -520,7 +516,6 @@ impl PluginActor {
             grants: Arc::new(grants),
             ui: 0,
             first_use: Arc::clone(&self.shared.first_use),
-            ask_first: spec.ask_first,
             intents: Arc::clone(&self.shared.intents),
             ui_sink: Arc::clone(&self.shared.ui),
             callers: callers.clone(),

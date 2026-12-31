@@ -190,6 +190,7 @@ declare extern type Plugins with
 	--- @isolation I1
 	--- @error h7/plugin_install
 	--- @error h7/plugin_declined
+	--- @error h7/plugin_incompatible
 	--- @since 1.7
 	function Install(self, name: string, version: string?): Future<string>
 	--- Every plugin.
@@ -231,6 +232,7 @@ declare extern type Plugins with
 	--- @error h7/plugin_unknown
 	--- @error h7/plugin_install
 	--- @error h7/plugin_declined
+	--- @error h7/plugin_incompatible
 	--- @since 1.7
 	function Update(self, name: string?): Future<{ string }>
 	--- A plugin removed one of its panels (UI:RemovePanel).

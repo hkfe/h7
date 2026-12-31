@@ -535,6 +535,29 @@ class PublishTest(unittest.TestCase):
         out, _ = r.publish(previous=out)
         self.assertEqual(index_of(out)["plugins"]["notes"]["yanked"], ["1.0.0"])
 
+    def test_incompatible_and_its_reason_come_from_registry_toml(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        out, _ = r.publish()
+        self.assertNotIn("incompatible", index_of(out)["plugins"]["notes"])
+        text = r.registry.read_text(encoding="utf-8")
+        r.registry.write_text(
+            text.replace(
+                '[plugins.notes]\ntier = "community"\n',
+                '[plugins.notes]\ntier = "community"\nincompatible = "0.6.0"\nreason = "uses the 0.5 sessions API"\n',
+            ),
+            encoding="utf-8",
+        )
+        out, _ = r.publish(previous=out)
+        notes = index_of(out)["plugins"]["notes"]
+        self.assertEqual((notes["incompatible"], notes["reason"]), ("0.6.0", "uses the 0.5 sessions API"))
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
+        # Dropping it from registry.toml drops it from the index.
+        r.registry.write_text(text, encoding="utf-8")
+        out, _ = r.publish(previous=out)
+        self.assertNotIn("incompatible", index_of(out)["plugins"]["notes"])
+        self.assertNotIn("reason", index_of(out)["plugins"]["notes"])
+
     def test_a_removed_or_deleted_entry_yanks_every_version(self):
         # build_index.py keeps only `removed` on a removed entry: its yanks
         # must not come back, and no published version may install again.

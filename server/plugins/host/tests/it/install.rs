@@ -5,12 +5,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use h7_errors::Coded;
-use h7_plugins_host::consent::{Ask, BoxFuture, CHOICES, Consent};
+use h7_plugins_host::consent::{self, Ask, Asked, BoxFuture, CHOICES, Consent};
 use h7_plugins_host::packages::Folder;
 use h7_plugins_host::packages::install::{InstallError, Installer};
 use h7_plugins_host::packages::keys::Keys;
 use h7_plugins_host::packages::lockfile;
-use h7_plugins_host::workspaces::Leave;
 use semver::{Version, VersionReq};
 
 use crate::registry;
@@ -288,6 +287,67 @@ async fn installing_a_name_the_registry_lacks_is_unknown_and_asks_nothing() {
 }
 
 #[tokio::test]
+async fn installing_an_incompatible_plugin_gives_the_registry_reason_and_asks_nothing() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let keys = git_and_manager_registry(reg.path())
+        .incompatible("git", "0.6.0", "uses the 0.5 sessions API")
+        .write();
+    let inst = installer(reg.path(), home.path(), keys);
+    let asked = yes();
+    let err = inst
+        .install("git", &VersionReq::STAR, &asked)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, InstallError::Incompatible { name, why }
+            if name == "git" && why == "uses the 0.5 sessions API"),
+        "{err}"
+    );
+    assert_eq!(err.code().as_str(), "h7/plugin_incompatible");
+    assert_eq!(
+        err.to_string(),
+        "git does not start on this H7: uses the 0.5 sessions API"
+    );
+    assert_eq!(asked.0.load(Ordering::SeqCst), 0);
+    assert!(!home.path().join("plugins/git").exists());
+    // A plugin that needs it cannot bring it in either.
+    let err = inst
+        .install("manager", &VersionReq::STAR, &asked)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("uses the 0.5 sessions API"),
+        "{err}"
+    );
+    assert_eq!(asked.0.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn update_passes_over_an_incompatible_plugin_and_naming_it_says_why() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let r = git_and_manager_registry(reg.path());
+    let inst = installer(reg.path(), home.path(), r.write());
+    inst.install("git", &VersionReq::STAR, &yes())
+        .await
+        .unwrap();
+    r.add("git", "1.1.0", &[], &files_at("git", "1.1.0", ""))
+        .incompatible("git", "0.6.0", "replaced by the threads list in clients")
+        .write();
+    let asked = yes();
+    assert!(inst.update(None, &asked).await.unwrap().is_empty());
+    assert_eq!(asked.0.load(Ordering::SeqCst), 0);
+    let err = inst.update(Some("git"), &asked).await.unwrap_err();
+    assert!(
+        matches!(&err, InstallError::Incompatible { why, .. }
+            if why == "replaced by the threads list in clients"),
+        "{err}"
+    );
+    assert_eq!(inst.installed().unwrap().plugins["git"].version, "1.0.0");
+}
+
+#[tokio::test]
 async fn the_question_gives_each_dependency_its_tier() {
     let reg = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -434,9 +494,7 @@ fn the_question_names_the_tier_the_tools_and_the_dependencies() {
         tier: "community".into(),
         tools: vec!["plugins:read".into(), "threads:write".into()],
         dependencies: vec!["git 1.0.0".into()],
-        writes: Vec::new(),
-        runs: Vec::new(),
-        git_remotes: Vec::new(),
+        scopes: Vec::new(),
     };
     assert_eq!(
         ask.question(),
@@ -452,54 +510,43 @@ fn the_question_names_the_tier_the_tools_and_the_dependencies() {
     assert_eq!(CHOICES, ["install", "cancel"]);
 }
 
+fn asked(plugin: &str, tool: &str, why: Option<&str>) -> Asked {
+    Asked {
+        plugin: plugin.into(),
+        tool: tool.into(),
+        doc: consent::scope(tool).unwrap().def.doc.into(),
+        why: why.map(str::to_string),
+    }
+}
+
 #[test]
-fn the_question_says_which_plugins_may_change_files_in_your_workspaces() {
+fn the_question_shows_each_install_scopes_doc_and_reason() {
     let mut ask = Ask {
         name: "dispatch".into(),
         version: Version::new(1, 0, 0),
         tier: "official".into(),
         tools: vec!["threads:create".into()],
         dependencies: Vec::new(),
-        writes: vec!["dispatch".into()],
-        runs: Vec::new(),
-        git_remotes: Vec::new(),
+        scopes: vec![asked(
+            "dispatch",
+            "threads:create",
+            Some("a thread per task"),
+        )],
     };
+    let doc = consent::scope("threads:create").unwrap().def.doc;
     assert_eq!(
         ask.question(),
-        "Install dispatch 1.0.0 (official)? It may use: threads:create. \
-         It may change files in your workspaces."
+        format!(
+            "Install dispatch 1.0.0 (official)? It may use: threads:create. \
+             It asks for threads:create: {doc} Its reason: a thread per task."
+        )
     );
-    ask.writes = vec!["dispatch".into(), "worktrees".into()];
+    // A dependency's scope names the dependency.
+    ask.scopes = vec![asked("worktrees", "git:write", None)];
+    let doc = consent::scope("git:write").unwrap().def.doc;
     assert!(
         ask.question()
-            .ends_with(" These may change files in your workspaces: dispatch, worktrees."),
-        "{}",
-        ask.question()
-    );
-}
-
-#[test]
-fn the_question_says_which_plugins_may_run_commands_and_reach_git_remotes() {
-    let mut ask = Ask {
-        name: "worktrees".into(),
-        version: Version::new(1, 0, 0),
-        tier: "official".into(),
-        tools: vec!["exec:git".into()],
-        dependencies: Vec::new(),
-        writes: Vec::new(),
-        runs: vec!["worktrees".into()],
-        git_remotes: vec!["worktrees".into()],
-    };
-    assert_eq!(
-        ask.question(),
-        "Install worktrees 1.0.0 (official)? It may use: exec:git. \
-         It may run commands on your machine. \
-         It may fetch from git remotes and add worktrees."
-    );
-    ask.runs = vec!["worktrees".into(), "runner".into()];
-    assert!(
-        ask.question()
-            .contains(" These may run commands on your machine: worktrees, runner."),
+            .ends_with(&format!(" worktrees asks for git:write: {doc}")),
         "{}",
         ask.question()
     );
@@ -515,6 +562,18 @@ fn with_services(name: &str, services: &str) -> [(&'static str, String); 2] {
         ),
         ("src/init.luau", String::new()),
     ]
+}
+
+/// The scopes each question asked for, as tools.
+fn tools_asked(r: &Record) -> Vec<Vec<String>> {
+    (r.0.lock().unwrap().iter())
+        .map(|a| a.scopes.iter().map(|s| s.tool.clone()).collect())
+        .collect()
+}
+
+/// A scope's calls, as the lock records them.
+fn calls_of(tool: &str) -> serde_json::Value {
+    consent::scope(tool).unwrap().def.methods.to_vec().into()
 }
 
 #[tokio::test]
@@ -549,23 +608,26 @@ async fn consent_to_a_plugin_that_writes_is_recorded_in_the_lock_and_can_be_take
     inst.install("reader", &VersionReq::STAR, &asked)
         .await
         .unwrap();
-    let writes: Vec<Vec<String>> = (asked.0.lock().unwrap().iter())
-        .map(|a| a.writes.clone())
-        .collect();
-    assert_eq!(writes, [vec!["writer".to_string()], Vec::new()]);
+    assert_eq!(
+        tools_asked(&asked),
+        [vec!["files:write".to_string()], Vec::new()]
+    );
     let lock = inst.installed().unwrap();
-    assert_eq!(lock.plugins["writer"].other["workspace"], "write");
-    assert!(!lock.plugins["reader"].other.contains_key("workspace"));
+    assert_eq!(
+        lock.plugins["writer"].other["consented"]["files:write"],
+        calls_of("files:write")
+    );
+    assert!(!lock.plugins["reader"].other.contains_key("consented"));
 
     inst.read_only("writer").unwrap();
     let lock = inst.installed().unwrap();
-    assert_eq!(lock.plugins["writer"].other["workspace"], "read");
+    assert!(lock.plugins["writer"].consented().is_empty());
     let unknown = inst.read_only("nobody").unwrap_err();
     assert_eq!(unknown.code(), "h7/plugin_unknown");
 }
 
 #[tokio::test]
-async fn consent_to_run_commands_and_reach_git_remotes_is_recorded_and_taken_back() {
+async fn install_asks_for_install_scopes_and_leaves_first_use_ones_for_later() {
     let reg = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     let keys = registry::Registry::new(reg.path())
@@ -585,25 +647,22 @@ async fn consent_to_run_commands_and_reach_git_remotes_is_recorded_and_taken_bac
     inst.install("runner", &VersionReq::STAR, &asked)
         .await
         .unwrap();
-    let ask = asked.0.lock().unwrap()[0].clone();
+    // `git:remote` (which `write` brings) is asked on first use.
     assert_eq!(
-        (ask.writes, ask.runs, ask.git_remotes),
-        (
-            vec!["runner".to_string()],
-            vec!["runner".to_string()],
-            vec!["runner".to_string()]
-        )
+        tools_asked(&asked),
+        [vec!["exec:run".to_string(), "git:write".to_string()]]
     );
     let lock = inst.installed().unwrap();
-    let other = &lock.plugins["runner"].other;
-    assert_eq!(other["exec"], "run");
-    assert_eq!(other["git"], "remote");
+    let consented = lock.plugins["runner"].consented();
+    assert_eq!(
+        consented.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["exec:run", "git:write"]
+    );
 
     inst.read_only("runner").unwrap();
     let lock = inst.installed().unwrap();
     let other = &lock.plugins["runner"].other;
-    assert!(!other.contains_key("exec") && !other.contains_key("git"));
-    assert_eq!(other["workspace"], "read");
+    assert!(!other.contains_key("consented") && !other.contains_key("refused"));
 }
 
 #[tokio::test]
@@ -626,10 +685,9 @@ async fn a_plugin_that_runs_nothing_is_not_asked_to() {
     inst.install("reader", &VersionReq::STAR, &asked)
         .await
         .unwrap();
-    let ask = asked.0.lock().unwrap()[0].clone();
-    assert!(ask.runs.is_empty() && ask.git_remotes.is_empty());
+    assert_eq!(tools_asked(&asked), [Vec::<String>::new()]);
     let lock = inst.installed().unwrap();
-    assert!(!lock.plugins["reader"].other.contains_key("exec"));
+    assert!(lock.plugins["reader"].consented().is_empty());
 }
 
 /// A lock with one default plugin, `dispatch`.
@@ -655,10 +713,11 @@ fn a_yes_at_first_use_is_recorded_as_an_install_consent() {
     let home = tempfile::tempdir().unwrap();
     with_a_default(home.path());
     let inst = installer(reg.path(), home.path(), Keys::default());
-    inst.first_use("dispatch", Leave::Exec, true).unwrap();
-    let other = &inst.installed().unwrap().plugins["dispatch"].other;
-    assert_eq!(other["exec"], "run");
-    assert_eq!(other["workspace"], "write");
+    let run = consent::scope("exec:run").unwrap();
+    inst.first_use("dispatch", &run, true).unwrap();
+    let entry = &inst.installed().unwrap().plugins["dispatch"];
+    assert_eq!(entry.other["consented"]["exec:run"], calls_of("exec:run"));
+    assert!(entry.refused().is_empty());
 }
 
 #[test]
@@ -667,10 +726,16 @@ fn a_no_at_first_use_is_recorded_as_a_refusal() {
     let home = tempfile::tempdir().unwrap();
     with_a_default(home.path());
     let inst = installer(reg.path(), home.path(), Keys::default());
-    inst.first_use("dispatch", Leave::Git, false).unwrap();
-    let other = &inst.installed().unwrap().plugins["dispatch"].other;
-    assert_eq!(other["git"], "refused");
-    assert!(!other.contains_key("workspace"));
+    let remote = consent::scope("git:remote").unwrap();
+    inst.first_use("dispatch", &remote, false).unwrap();
+    let entry = &inst.installed().unwrap().plugins["dispatch"];
+    assert_eq!(entry.other["refused"], serde_json::json!(["git:remote"]));
+    assert!(entry.consented().is_empty());
+    // A later yes takes the no back.
+    inst.first_use("dispatch", &remote, true).unwrap();
+    let entry = &inst.installed().unwrap().plugins["dispatch"];
+    assert!(entry.refused().is_empty());
+    assert!(entry.consented().contains_key("git:remote"));
 }
 
 #[test]

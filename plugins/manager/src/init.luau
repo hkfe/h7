@@ -65,7 +65,7 @@ local function draw()
 		-- A log button for each problem, then "Read again".
 		local buttons = 0
 		for _, p in list do
-			if Rows.isProblem(p) and buttons < 8 then
+			if Rows.hasLog(p) and buttons < 8 then
 				buttons += 1
 				add({
 					Id = "log-" .. p.Name,
