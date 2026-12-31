@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.0
+
+- The panel lists each name a plugin shares with another source (two plugins' commands, an action or setting id, a default key): who keeps it and who does not.
+
 ## 0.10.0
 
 - The panel lists each call the Warden refused a plugin, with how many times and the fix its author makes in `plugin.toml`. A plugin with refusals gets a log button.

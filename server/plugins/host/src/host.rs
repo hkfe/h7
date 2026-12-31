@@ -891,6 +891,7 @@ fn info(s: &HostState, kernel: Option<&Kernel>, spec: &PluginSpec) -> PluginInfo
         next,
         retry_ms,
         refusals: refused.iter().map(crate::actor::refusal_pb).collect(),
+        conflicts: s.shared.books.conflicts_of(name),
     }
 }
 

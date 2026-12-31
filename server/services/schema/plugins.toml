@@ -2,12 +2,12 @@
 [service]
 name = "Plugins"
 key = "plugins"
-version = "1.8.0"
+version = "1.9.0"
 doc = "The plugin host (spec 12): list, log, reload, install, update and remove plugins."
 
 [types.PluginInfo]
 doc = "One plugin as the host sees it."
-fields = { name = { n = 1, type = "string" }, version = { n = 2, type = "string" }, status = { n = 3, type = "string", doc = "running, waiting (lazy), stopped, parked or broken." }, runs = { n = 4, type = "string" }, origin = { n = 5, type = "string", doc = "registry or dev." }, restarts = { n = 6, type = "u32" }, code = { n = 7, type = "string" }, message = { n = 8, type = "string" }, next = { n = 9, type = "string", doc = "For a stopped or parked plugin: what happens next (spec 10.2)." }, retry_ms = { n = 10, type = "u64?", doc = "The hold left, from the kernel." }, refusals = { n = 11, type = "list<Refusal>", doc = "Calls the Warden refused the plugin since its last revive, a row per tool and code (contract spec 8.1). Empty from an older server." } }
+fields = { name = { n = 1, type = "string" }, version = { n = 2, type = "string" }, status = { n = 3, type = "string", doc = "running, waiting (lazy), stopped, parked or broken." }, runs = { n = 4, type = "string" }, origin = { n = 5, type = "string", doc = "registry or dev." }, restarts = { n = 6, type = "u32" }, code = { n = 7, type = "string" }, message = { n = 8, type = "string" }, next = { n = 9, type = "string", doc = "For a stopped or parked plugin: what happens next (spec 10.2)." }, retry_ms = { n = 10, type = "u64?", doc = "The hold left, from the kernel." }, refusals = { n = 11, type = "list<Refusal>", doc = "Calls the Warden refused the plugin since its last revive, a row per tool and code (contract spec 8.1). Empty from an older server." }, conflicts = { n = 12, type = "list<catalog.Conflict>", doc = "The catalog's conflicts the plugin is in, as winner or loser (contract spec 8.8). Empty from an older server." } }
 
 [types.Refusal]
 doc = "The calls the Warden refused a plugin for one tool and code since its last revive (contract spec 8.1): a fault of its manifest, counted, not logged again."

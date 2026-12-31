@@ -416,9 +416,18 @@ reason = 2
 id = "string"
 reason = "string"
 
+[messages."h7.svc.catalog.CatalogNameCollisionDetails".live]
+name = 1
+
+[messages."h7.svc.catalog.CatalogNameCollisionDetails".retired]
+
+[messages."h7.svc.catalog.CatalogNameCollisionDetails".types]
+name = "string"
+
 [messages."h7.svc.catalog.CatalogNode".live]
 actions = 3
 commands = 1
+conflicts = 4
 settings = 2
 
 [messages."h7.svc.catalog.CatalogNode".retired]
@@ -426,6 +435,7 @@ settings = 2
 [messages."h7.svc.catalog.CatalogNode".types]
 actions = "list<Action>"
 commands = "list<Command>"
+conflicts = "list<Conflict>"
 settings = "list<Option>"
 
 [messages."h7.svc.catalog.CatalogUnknownOptionDetails".live]
@@ -439,6 +449,7 @@ id = "string"
 [messages."h7.svc.catalog.CatalogView".live]
 actions = 3
 commands = 1
+conflicts = 4
 settings = 2
 
 [messages."h7.svc.catalog.CatalogView".retired]
@@ -446,6 +457,7 @@ settings = 2
 [messages."h7.svc.catalog.CatalogView".types]
 actions = "list<Action>"
 commands = "list<Command>"
+conflicts = "list<Conflict>"
 settings = "list<Option>"
 
 [messages."h7.svc.catalog.Choice".live]
@@ -493,6 +505,28 @@ commands = 1
 
 [messages."h7.svc.catalog.CommandsSetEvent".types]
 commands = "list<Command>"
+
+[messages."h7.svc.catalog.Conflict".live]
+kind = 2
+losers = 4
+name = 1
+winner = 3
+
+[messages."h7.svc.catalog.Conflict".retired]
+
+[messages."h7.svc.catalog.Conflict".types]
+kind = "ConflictKind"
+losers = "list<string>"
+name = "string"
+winner = "string"
+
+[messages."h7.svc.catalog.ConflictsSetEvent".live]
+conflicts = 1
+
+[messages."h7.svc.catalog.ConflictsSetEvent".retired]
+
+[messages."h7.svc.catalog.ConflictsSetEvent".types]
+conflicts = "list<Conflict>"
 
 [messages."h7.svc.catalog.FollowRouteReply".live]
 
@@ -3112,6 +3146,7 @@ why = "string"
 
 [messages."h7.svc.plugins.PluginInfo".live]
 code = 7
+conflicts = 12
 message = 8
 name = 1
 next = 9
@@ -3127,6 +3162,7 @@ version = 2
 
 [messages."h7.svc.plugins.PluginInfo".types]
 code = "string"
+conflicts = "list<catalog.Conflict>"
 message = "string"
 name = "string"
 next = "string"
@@ -6089,6 +6125,14 @@ surface = 4
 transcript = 3
 
 [enums."h7.svc.catalog.ActionMode".retired]
+
+[enums."h7.svc.catalog.ConflictKind".live]
+action = 3
+command = 1
+key = 4
+setting = 2
+
+[enums."h7.svc.catalog.ConflictKind".retired]
 
 [enums."h7.svc.catalog.OptionKind".live]
 choice = 1

@@ -55,6 +55,7 @@ export type ErrorCode =
 	| "h7/cancelled"
 	| "h7/catalog_bad_value"
 	| "h7/catalog_disabled"
+	| "h7/catalog_name_collision"
 	| "h7/catalog_unknown_option"
 	| "h7/check_binding_differs"
 	| "h7/check_binding_undeclared"

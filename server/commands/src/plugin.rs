@@ -1,6 +1,7 @@
 //! `/plugin`: one call to the plugins service (Plan 10) per verb, with the caller's grant.
 
 use h7_services_api::errors::CommandsError;
+use h7_services_api::pb::catalog::{Conflict, ConflictKind};
 use h7_services_api::pb::plugins::{
     InstallReply, InstallRequest, ListReply, ListRequest, LogReply, LogRequest, PluginInfo,
     ReloadReply, ReloadRequest, RemoveReply, RemoveRequest, UpdateReply, UpdateRequest,
@@ -104,11 +105,33 @@ fn row(p: &PluginInfo, name_w: usize, status_w: usize) -> String {
             plain(&r.scope_hint)
         ));
     }
+    // The names it shares with another source (contract spec 8.8).
+    for c in &p.conflicts {
+        out.push_str(&format!("\n  {}", conflict_line(c)));
+    }
     out
 }
 
+/// One conflict as `/plugin` shows it: the name, who keeps it, who lost it.
+fn conflict_line(c: &Conflict) -> String {
+    let name = plain(&c.name);
+    let what = match ConflictKind::try_from(c.kind) {
+        Ok(ConflictKind::Command) => format!("command /{name}"),
+        Ok(ConflictKind::Setting) => format!("setting {name}"),
+        Ok(ConflictKind::Action) => format!("action {name}"),
+        Ok(ConflictKind::Key) => format!("key {name}"),
+        _ => name,
+    };
+    format!(
+        "name collision ({what}): {} keeps it, not {}",
+        plain(&c.winner),
+        plain(&c.losers.join(", "))
+    )
+}
+
 /// Plugins as aligned rows: name, version, status, last error code, and
-/// a line under a plugin for each tool the Warden refused it.
+/// a line under a plugin for each tool the Warden refused it and each name
+/// it shares with another source.
 pub fn table(plugins: &[PluginInfo]) -> String {
     if plugins.is_empty() {
         return "no plugins installed".to_string();

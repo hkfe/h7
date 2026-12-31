@@ -1411,3 +1411,232 @@ async fn takes_over_and_default_are_kept_on_the_provider() {
     let p: c::ProviderSetEvent = f.last("catalog.provider_set").await;
     assert_eq!((p.takes_over, p.default), (Some(true), Some(true)));
 }
+
+/// The notices the catalog raised and the addresses it took them back for.
+#[derive(Default)]
+struct Seen {
+    raised: std::sync::Mutex<Vec<h7_kernel::notice::Notice>>,
+    recovered: std::sync::Mutex<Vec<h7_kernel::Address>>,
+}
+
+impl h7_kernel::notice::NoticeSink for Seen {
+    fn notice(&self, n: h7_kernel::notice::Notice) {
+        self.raised.lock().unwrap().push(n);
+    }
+
+    fn recovered(&self, addr: &h7_kernel::Address) {
+        self.recovered.lock().unwrap().push(addr.clone());
+    }
+}
+
+impl Seen {
+    fn codes(&self) -> Vec<&'static str> {
+        self.raised.lock().unwrap().iter().map(|n| n.code).collect()
+    }
+}
+
+fn conflict(kind: c::ConflictKind, name: &str, winner: &str, losers: &[&str]) -> c::Conflict {
+    c::Conflict {
+        name: name.into(),
+        kind: kind as i32,
+        winner: winner.into(),
+        losers: losers.iter().map(|l| (*l).to_owned()).collect(),
+    }
+}
+
+/// Two plugins with one command name: plugins have no order between them,
+/// so it is a conflict, listed once and raised once (contract spec 8.8). A
+/// plugin's command that a builtin or client command takes is settled by
+/// precedence and is not one.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_plugins_with_one_command_name_give_one_conflict_and_one_notice() {
+    let f = fixture(Builtins {
+        commands: vec![cmd("help")],
+        settings: Vec::new(),
+    });
+    let seen = Arc::new(Seen::default());
+    f.svc.attach_notices(seen.clone());
+    let mut watched = f.svc.conflicts();
+    f.svc
+        .offer_plugins(offers(vec![
+            ("alpha", offer(&["deploy", "help", "clear"], Vec::new())),
+            ("zed", offer(&["Deploy"], Vec::new())),
+        ]))
+        .await
+        .unwrap();
+    let row = conflict(
+        c::ConflictKind::Command,
+        "deploy",
+        "plugin:alpha",
+        &["plugin:zed"],
+    );
+    let listed: c::ConflictsSetEvent = f.last("catalog.conflicts_set").await;
+    assert_eq!(listed.conflicts, std::slice::from_ref(&row));
+    assert_eq!(*watched.borrow_and_update(), std::slice::from_ref(&row));
+    assert_eq!(seen.codes(), ["h7/catalog_name_collision"]);
+    let detail = seen.raised.lock().unwrap()[0].detail.clone();
+    assert!(
+        detail.contains("/deploy") && detail.contains("plugin:zed"),
+        "{detail}"
+    );
+
+    // Another change with the same conflict: no new row, no new notice.
+    f.svc
+        .offer_plugins(offers(vec![
+            ("alpha", offer(&["deploy", "help", "clear"], Vec::new())),
+            ("zed", offer(&["Deploy", "more"], Vec::new())),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(f.count("catalog.conflicts_set").await, 1);
+    assert_eq!(seen.codes().len(), 1, "raised once");
+
+    // The conflict goes: the list is written empty and the notice taken back.
+    f.svc
+        .offer_plugins(offers(vec![(
+            "alpha",
+            offer(&["deploy", "help", "clear"], Vec::new()),
+        )]))
+        .await
+        .unwrap();
+    let listed: c::ConflictsSetEvent = f.last("catalog.conflicts_set").await;
+    assert!(listed.conflicts.is_empty());
+    assert_eq!(seen.recovered.lock().unwrap().len(), 1);
+    assert!(watched.borrow_and_update().is_empty());
+}
+
+/// A name is raised once while any conflict is left: one that goes and
+/// comes back, or gains a loser, is not raised again (contract spec 8.8).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_is_raised_once_while_conflicts_are_left() {
+    let f = fixture(Builtins::default());
+    let seen = Arc::new(Seen::default());
+    f.svc.attach_notices(seen.clone());
+    let both = || ("zed", offer(&["deploy", "ship"], Vec::new()));
+    f.svc
+        .offer_plugins(offers(vec![
+            ("alpha", offer(&["deploy", "ship"], Vec::new())),
+            both(),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(seen.codes().len(), 2, "deploy and ship");
+
+    // deploy is fixed while ship is left, then comes back.
+    f.svc
+        .offer_plugins(offers(vec![
+            ("alpha", offer(&["ship"], Vec::new())),
+            both(),
+        ]))
+        .await
+        .unwrap();
+    f.svc
+        .offer_plugins(offers(vec![
+            ("alpha", offer(&["deploy", "ship"], Vec::new())),
+            both(),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(seen.codes().len(), 2, "deploy came back: still open");
+
+    // A third plugin joins deploy: the row changes, the name does not.
+    f.svc
+        .offer_plugins(offers(vec![
+            ("alpha", offer(&["deploy", "ship"], Vec::new())),
+            ("beta", offer(&["deploy"], Vec::new())),
+            both(),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(seen.codes().len(), 2, "a new loser: still open");
+    assert!(seen.recovered.lock().unwrap().is_empty());
+}
+
+/// A default key two actions want where both act: the first in the list
+/// keeps it. Keys in places that never overlap are no conflict.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_two_actions_want_where_both_act_is_a_conflict() {
+    let f = fixture(Builtins::default());
+    let mut composer = action("notes.save", &["ctrl+s"]);
+    composer.mode = c::ActionMode::Composer as i32;
+    let mut transcript = action("todo.save", &["ctrl+s"]);
+    transcript.mode = c::ActionMode::Transcript as i32;
+    f.svc
+        .offer_plugins(offers(vec![
+            (
+                "notes",
+                PluginOffer {
+                    actions: vec![action("notes.open", &["ctrl+b"]), composer],
+                    ..PluginOffer::default()
+                },
+            ),
+            (
+                "todo",
+                PluginOffer {
+                    actions: vec![action("todo.open", &["ctrl+b"]), transcript],
+                    ..PluginOffer::default()
+                },
+            ),
+        ]))
+        .await
+        .unwrap();
+    let listed: c::ConflictsSetEvent = f.last("catalog.conflicts_set").await;
+    assert_eq!(
+        listed.conflicts,
+        [conflict(
+            c::ConflictKind::Key,
+            "ctrl+b",
+            "actions.threads",
+            &["notes.open", "todo.open"],
+        )]
+    );
+}
+
+/// With no conflict, nothing is written and nothing is raised.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_conflict_writes_nothing_and_raises_nothing() {
+    let f = fixture(Builtins::default());
+    let seen = Arc::new(Seen::default());
+    f.svc.attach_notices(seen.clone());
+    f.svc
+        .offer_plugins(offers(vec![
+            ("alpha", offer(&["deploy"], Vec::new())),
+            ("zed", offer(&["ship"], Vec::new())),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(f.count("catalog.conflicts_set").await, 0);
+    assert!(seen.codes().is_empty());
+    assert!(seen.recovered.lock().unwrap().is_empty());
+}
+
+/// A conflict the last run listed was raised then: a restart does not
+/// raise it again, but a new one is raised.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_does_not_raise_the_last_runs_conflicts_again() {
+    let f = fixture(Builtins::default());
+    let two = |extra: &[&str]| {
+        let mut zed = vec!["deploy"];
+        zed.extend_from_slice(extra);
+        offers(vec![
+            ("alpha", offer(&["deploy", "ship"], Vec::new())),
+            ("zed", offer(&zed, Vec::new())),
+        ])
+    };
+    f.svc.offer_plugins(two(&[])).await.unwrap();
+    let again = Catalog::new(
+        &f.env.node,
+        Arc::clone(&f.store),
+        Builtins::default(),
+        Arc::new(TomlSettings::new(f.env.home())),
+        None,
+    )
+    .unwrap();
+    again.publish().await.unwrap();
+    let seen = Arc::new(Seen::default());
+    again.attach_notices(seen.clone());
+    again.offer_plugins(two(&[])).await.unwrap();
+    assert!(seen.codes().is_empty(), "raised by the last run");
+    again.offer_plugins(two(&["ship"])).await.unwrap();
+    assert_eq!(seen.codes(), ["h7/catalog_name_collision"], "the new one");
+}

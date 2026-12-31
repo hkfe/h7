@@ -157,6 +157,9 @@ pub const CATALOG_BAD_VALUE: Code = Code::new("h7/catalog_bad_value");
 /// `h7/catalog_disabled`
 pub const CATALOG_DISABLED: Code = Code::new("h7/catalog_disabled");
 
+/// `h7/catalog_name_collision`
+pub const CATALOG_NAME_COLLISION: Code = Code::new("h7/catalog_name_collision");
+
 /// `h7/catalog_unknown_option`
 pub const CATALOG_UNKNOWN_OPTION: Code = Code::new("h7/catalog_unknown_option");
 
