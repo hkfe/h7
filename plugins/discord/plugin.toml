@@ -1,6 +1,6 @@
 schema = 3
 name = "discord"
-version = "0.6.0"
+version = "0.7.0"
 description = "Discord Rich Presence: what you do in H7 on your Discord profile"
 authors = ["h7"]
 license = "MIT"
@@ -11,7 +11,7 @@ categories = ["presence"]
 min = "0.5.0"
 
 [services]
-activity = { version = "^1.0", why = "shows what you do in H7 on your Discord profile" }
+activity = { version = "^1.0", scopes = ["set"], why = "shows what you do in H7 on your Discord profile" }
 threads = { version = "^1.1", why = "puts the thread that waits for you or works on the card" }
 
 [load]

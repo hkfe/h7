@@ -1,5 +1,9 @@
 # git
 
+## 0.9.0
+
+- Lists the scopes its calls need: `exec` `run`, `notify` `send`, `storage` `write`. H7 0.6 grants a scope that is not basic only when the plugin lists it.
+
 ## 0.8.0
 
 - Asks for the Git service's `read` scope. Without it H7 0.6 refused every status read (`h7/tool_not_granted` in server.log every 2 s) and no branch showed.

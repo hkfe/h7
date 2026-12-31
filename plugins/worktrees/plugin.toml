@@ -1,6 +1,6 @@
 schema = 3
 name = "worktrees"
-version = "0.7.0"
+version = "0.8.0"
 description = "/wt starts a thread in its own git worktree, lists worktrees and their threads, and removes finished worktrees"
 authors = ["h7"]
 license = "MIT"
@@ -13,9 +13,9 @@ min = "0.5.0"
 
 [services]
 git = { version = "^1.0", scopes = ["write"], why = "adds, lists and removes the worktrees of your threads' repositories" }
-exec = { version = "^1.0", programs = ["git"], why = "checks out a branch that already exists in a new worktree" }
-files = { version = "^1.0", why = "keeps .worktrees/ out of git status with a .gitignore inside it" }
-threads = { version = "^1.1", why = "finds each thread's folder, and starts a thread in a new worktree" }
+exec = { version = "^1.0", scopes = ["run"], programs = ["git"], why = "checks out a branch that already exists in a new worktree" }
+files = { version = "^1.0", scopes = ["write"], why = "keeps .worktrees/ out of git status with a .gitignore inside it" }
+threads = { version = "^1.1", scopes = ["create"], why = "finds each thread's folder, and starts a thread in a new worktree" }
 thread = { version = "^1.0", why = "gives the new thread your task" }
 
 [load]

@@ -12,9 +12,10 @@ use h7_errors::codes;
 use h7_kernel::Address;
 use h7_warden::{AuditEntry, AuditSink, Decision};
 
+use h7_services_api::{registry, rt};
+
 use crate::books::Books;
-use crate::catalog::{NEVER_GRANTED, by_key};
-use crate::manifest::v2_services;
+use crate::catalog::scope_of_tool;
 
 /// The Warden's audit sink on a node that runs plugins: a plugin's
 /// refusals go to its log once, then to `inner` once.
@@ -66,21 +67,29 @@ pub fn fix_for(tool: &str, code: &str) -> String {
             .filter(|next| !next.is_empty())
             .unwrap_or_else(|| "check [services] in plugin.toml".to_string());
     }
-    if NEVER_GRANTED.contains(&tool) {
-        return format!("no plugin is granted {tool}; use another way");
-    }
     let Some((key, rest)) = tool.split_once(':') else {
         return format!("declare the service that needs {tool} in [services] in plugin.toml");
     };
-    let scoped = v2_services::get(key).is_some_and(|s| s.scopes.iter().any(|s| s.name == rest));
-    match key {
-        "exec" => format!("list \"{rest}\" in programs for exec in [services] in plugin.toml"),
-        "net" => format!("list \"{rest}\" in hosts for net in [services] in plugin.toml"),
-        _ if scoped => {
-            format!("declare scopes = [\"{rest}\"] for {key} in [services] in plugin.toml")
-        }
-        _ if by_key(key).is_some() => format!("declare {key} in [services] in plugin.toml"),
-        _ => format!("declare the service that needs {tool} in [services] in plugin.toml"),
+    let scope = scope_of_tool(tool);
+    // A scope no plugin may hold, or a tool that is no scope (`logs:read`,
+    // `server:stop`): the schema keeps both from every plugin grant.
+    let called = (registry::METHODS.iter()).any(|m| m.requires.tool == tool);
+    if scope.is_some_and(|s| !s.grantable) || (scope.is_none() && called) {
+        return format!("no plugin is granted {tool}; use another way");
+    }
+    let service = registry::grant(key);
+    let param =
+        |kind: rt::ParamKind| service.is_some_and(|g| g.params.iter().any(|p| p.kind == kind));
+    if scope.is_some_and(|s| !s.basic) {
+        format!("declare scopes = [\"{rest}\"] for {key} in [services] in plugin.toml")
+    } else if scope.is_none() && param(rt::ParamKind::Programs) {
+        format!("list \"{rest}\" in programs for {key} in [services] in plugin.toml")
+    } else if scope.is_none() && param(rt::ParamKind::Hosts) {
+        format!("list \"{rest}\" in hosts for {key} in [services] in plugin.toml")
+    } else if service.is_some() {
+        format!("declare {key} in [services] in plugin.toml")
+    } else {
+        format!("declare the service that needs {tool} in [services] in plugin.toml")
     }
 }
 
@@ -137,9 +146,7 @@ mod tests {
         let lines: Vec<String> = books.log("git").into_iter().map(|l| l.text).collect();
         assert_eq!(
             lines,
-            [
-                "refused git:read (h7/tool_not_granted): declare scopes = [\"read\"] for git in [services] in plugin.toml"
-            ]
+            ["refused git:read (h7/tool_not_granted): declare git in [services] in plugin.toml"]
         );
         assert_eq!(seen.0.lock().unwrap().len(), 1, "server.log has it once");
         let (kept, over) = books.with("git", |b| b.refusals());
@@ -196,6 +203,14 @@ mod tests {
         assert_eq!(
             fix_for("logs:read", TOOL_NOT_GRANTED),
             "no plugin is granted logs:read; use another way"
+        );
+        assert_eq!(
+            fix_for("plugins:manage", TOOL_NOT_GRANTED),
+            "no plugin is granted plugins:manage; use another way"
+        );
+        assert_eq!(
+            fix_for("git:write", TOOL_NOT_GRANTED),
+            "declare scopes = [\"write\"] for git in [services] in plugin.toml"
         );
         assert_eq!(
             fix_for("h7:unknown", TOOL_NOT_GRANTED),

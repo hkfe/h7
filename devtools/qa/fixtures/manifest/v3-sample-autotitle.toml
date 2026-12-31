@@ -21,7 +21,7 @@ tasks = "^2.0"
 log = "^2.0"
 
 [load]
-on = ["event:Sessions.UserSent"]
+on = ["event:thread.user_message"]
 
 [settings.model]
 type = "model"

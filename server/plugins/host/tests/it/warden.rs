@@ -20,6 +20,7 @@ use h7_plugins_host::grant::{self, GRANT_LIFETIME};
 use h7_plugins_host::manifest::parse;
 use h7_plugins_host::workspaces::{Consents, WorkspaceGrants};
 use h7_services_api::pb::common::{Call, call::Target};
+use h7_services_api::registry::GRANTS;
 use h7_services_host::{admit_call, check_requires};
 use h7_warden::{
     Action, MemoryBudgets, NullAudit, Origin, PathAccess, Paths, Refusal, Request,
@@ -65,7 +66,7 @@ fn grant_for(f: &Fx, services: &str) -> Grant {
     let toml = format!(
         "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{services}"
     );
-    let uses = catalog::uses(&parse(&toml, "plugin.toml").unwrap()).unwrap();
+    let uses = catalog::uses(&parse(&toml, "plugin.toml").unwrap(), GRANTS).unwrap();
     let token = grant::mint_for(&f.key, "you", &uses, 3, NOW_SECS, GRANT_LIFETIME).unwrap();
     Grant::Token(Bytes::from(token.into_bytes()))
 }
@@ -94,7 +95,25 @@ fn call_paths(f: &Fx, grant: &Grant, to: &str, tool: &str, paths: Paths) -> Resu
 }
 
 #[test]
-fn a_plugin_that_declared_thread_passes_the_gate_for_each_thread_action() {
+fn a_plugin_that_listed_the_thread_scopes_passes_the_gate_for_each_thread_action() {
+    let f = fx();
+    let g = grant_for(&f, THREAD_TOML);
+    for tool in [
+        "thread:send",
+        "thread:control",
+        "thread:edit",
+        "thread:fork",
+    ] {
+        assert!(call(&f, &g, THREAD, tool).is_ok(), "{tool}");
+    }
+}
+
+/// `thread` with every scope a plugin may list (G4).
+const THREAD_TOML: &str =
+    "thread = { version = \"^1\", scopes = [\"send\", \"control\", \"edit\", \"fork\"] }\n";
+
+#[test]
+fn a_plugin_that_lists_no_thread_scope_is_refused_every_thread_action() {
     let f = fx();
     let g = grant_for(&f, "thread = { version = \"^1\" }\n");
     for tool in [
@@ -103,7 +122,8 @@ fn a_plugin_that_declared_thread_passes_the_gate_for_each_thread_action() {
         "thread:edit",
         "thread:fork",
     ] {
-        assert!(call(&f, &g, THREAD, tool).is_ok(), "{tool}");
+        let refused = call(&f, &g, THREAD, tool).unwrap_err();
+        assert_eq!(refused.code(), "h7/tool_not_granted", "{tool}: {refused}");
     }
 }
 
@@ -125,7 +145,7 @@ fn a_plugin_without_the_thread_service_is_refused_every_thread_action() {
 #[test]
 fn no_plugin_may_answer_a_threads_approval() {
     let f = fx();
-    let g = grant_for(&f, "thread = { version = \"^1\" }\n");
+    let g = grant_for(&f, THREAD_TOML);
     for tool in [
         "thread:approve",
         "thread:init",
@@ -143,7 +163,7 @@ fn the_thread_actor_refuses_a_plugin_every_call_outside_g4() {
     // thread actor's admit_call checks the schema's tool, so a plugin is
     // refused there (and approve, answer_question, init, close too).
     let f = fx();
-    let g = grant_for(&f, "thread = { version = \"^1\" }\n");
+    let g = grant_for(&f, THREAD_TOML);
     for method in ["spawn_agent", "approve", "answer_question", "init", "close"] {
         let call = Call {
             target: Some(Target::Method(method.into())),
@@ -176,7 +196,7 @@ fn the_thread_actor_refuses_a_plugin_every_call_outside_g4() {
 #[test]
 fn a_plugin_grant_acts_only_on_its_owners_threads() {
     let f = fx();
-    let g = grant_for(&f, "thread = { version = \"^1\" }\n");
+    let g = grant_for(&f, THREAD_TOML);
     let refused = call(&f, &g, "h7://them/laptop/thread/t1", "thread:edit").unwrap_err();
     assert_eq!(refused.code(), "h7/grant_owner_mismatch");
 }
@@ -187,7 +207,7 @@ fn workspace_grant(f: &Fx, services: &str, consents: &Consents) -> (Grant, h7_id
     let toml = format!(
         "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{services}"
     );
-    let uses = catalog::uses(&parse(&toml, "plugin.toml").unwrap()).unwrap();
+    let uses = catalog::uses(&parse(&toml, "plugin.toml").unwrap(), GRANTS).unwrap();
     let grants = WorkspaceGrants::new(
         f.key.clone(),
         "you",
@@ -209,8 +229,8 @@ fn workspace_grant(f: &Fx, services: &str, consents: &Consents) -> (Grant, h7_id
 }
 
 const FILES: &str = "h7://you/laptop/svc/files";
-const FILES_TOML: &str =
-    "files = { version = \"^1\" }\ngit = { version = \"^1\", scopes = [\"read\", \"write\"] }\n";
+const FILES_TOML: &str = "files = { version = \"^1\", scopes = [\"write\"] }\n\
+    git = { version = \"^1\", scopes = [\"read\", \"write\"] }\n";
 
 /// The person agreed to these scopes, by tool.
 fn agreed(tools: &[&str]) -> Consents {
@@ -277,8 +297,8 @@ fn with_consent_a_plugin_writes_in_the_workspace_and_nowhere_else() {
     assert_eq!(refused.code(), "h7/path_outside_workspace");
 }
 
-const EXEC_GIT_TOML: &str = "exec = { version = \"^1\", programs = [\"npm\"] }\n\
-    git = { version = \"^1\", scopes = [\"read\", \"write\"] }\n";
+const EXEC_GIT_TOML: &str = "exec = { version = \"^1\", scopes = [\"run\"], programs = [\"npm\"] }\n\
+    git = { version = \"^1\", scopes = [\"read\", \"write\", \"remote\"] }\n";
 
 /// What the service host says to `key.method` from the plugin, sent with
 /// `grant` (admit_call, the real Warden).
@@ -345,7 +365,7 @@ fn a_consent_given_at_first_use_is_admitted_by_the_warden() {
     let toml = format!(
         "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{EXEC_GIT_TOML}"
     );
-    let uses = catalog::uses(&parse(&toml, "plugin.toml").unwrap()).unwrap();
+    let uses = catalog::uses(&parse(&toml, "plugin.toml").unwrap(), GRANTS).unwrap();
     let grants = WorkspaceGrants::new(f.key.clone(), "you", uses, 3, GRANT_LIFETIME, reads());
     let proj = PROJ.parse().unwrap();
     let before = grants.grant(&proj, NOW_SECS).unwrap();
