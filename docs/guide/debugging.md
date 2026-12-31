@@ -22,7 +22,7 @@ The server logs at `info`. To log more, stop it with `h7 stop` and start H7 agai
 /log h7/plugin_stopped  only the records that name that code
 ```
 
-Most H7 errors carry a code such as `h7/plugin_stopped`: `/log` with the code finds the records that name it. `h7 explain <code>` says what a code means, who can fix it and what to do next, with no server running; a bare name such as `h7 explain plugin_stopped` works too. [Error codes](../errors.md) lists every code.
+Most H7 errors carry a code such as `h7/plugin_stopped`: `/log` with the code finds the records that name it. `h7 explain <error>` says what a code means, who can fix it and what to do next, with no server running; a bare name such as `h7 explain plugin_stopped` works too. [Error codes](../errors.md) lists every code.
 
 ## A plugin does nothing, or stopped
 
