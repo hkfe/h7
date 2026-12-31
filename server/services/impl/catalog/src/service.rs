@@ -104,6 +104,21 @@ pub struct Catalog {
 /// What a `h7/catalog_name_collision` notice says: the name, who keeps it
 /// and who lost it.
 fn collision_detail(row: &c::Conflict) -> String {
+    let setting = matches!(
+        c::ConflictKind::try_from(row.kind),
+        Ok(c::ConflictKind::Setting)
+    );
+    // An interface's row is the builtin setting that picks among its
+    // providers: no plugin offers that setting.
+    if let Some(name) = row.name.strip_prefix("interfaces/").filter(|_| setting) {
+        return format!(
+            "{} and {} both provide {name}: the setting {} picks {}",
+            row.winner,
+            row.losers.join(", "),
+            row.name,
+            row.winner
+        );
+    }
     let what = match c::ConflictKind::try_from(row.kind) {
         Ok(c::ConflictKind::Command) => format!("the command /{}", row.name),
         Ok(c::ConflictKind::Setting) => format!("the setting {}", row.name),

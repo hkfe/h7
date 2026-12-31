@@ -809,6 +809,8 @@ fn provider(of: &str) -> PluginOffer {
 #[tokio::test(flavor = "multi_thread")]
 async fn two_providers_of_an_interface_get_a_setting_that_picks_the_winner() {
     let f = fixture(Builtins::default());
+    let seen = Arc::new(Seen::default());
+    f.svc.attach_notices(seen.clone());
     let mut winners = f.svc.interfaces();
     f.svc
         .offer_plugins(offers(vec![
@@ -847,6 +849,13 @@ async fn two_providers_of_an_interface_get_a_setting_that_picks_the_winner() {
             winner: "plugin:alpha".into(),
             losers: vec!["plugin:zed".into()],
         }]
+    );
+    // The notice says both provide it and the setting picks; neither
+    // plugin offers that setting.
+    assert_eq!(seen.codes(), ["h7/catalog_name_collision"]);
+    assert_eq!(
+        seen.raised.lock().unwrap()[0].detail,
+        "plugin:alpha and plugin:zed both provide picker: the setting interfaces/picker picks plugin:alpha"
     );
 
     // The setting picks the other.
