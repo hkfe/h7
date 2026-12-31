@@ -537,6 +537,11 @@ impl<'a> Lints<'a> {
             }
             return;
         }
+        // `Tools:Register("name", ...)` on a 0.6 handle names a tool, as
+        // the 0.5 global's call does.
+        if colon && key == "tools" && member == "Register" {
+            self.binding(f, i, Binding::Tool, "Name");
+        }
         let Some(info) = METHODS
             .iter()
             .find(|m| m.service == key && pascal(m.method) == member)
@@ -930,9 +935,8 @@ impl<'a> Lints<'a> {
             }
         }
         if !m.tools.is_empty() {
-            let message = "plugin tools are not active in this H7 yet; [tools] does nothing \
-                           until they are"
-                .to_string();
+            let message =
+                "plugin tools are not active in 0.6; this declaration does nothing yet".to_string();
             self.key(vec!["tools".into()], codes::CHECK_PARKED, message);
             if let Some(p) = self.out.last_mut() {
                 p.level = self.parked;

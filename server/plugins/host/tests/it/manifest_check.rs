@@ -747,7 +747,15 @@ fn a_parked_call_and_a_tools_table_warn_on_this_h7() {
     let code = "--!strict\nlocal Tools = h7:GetService(\"Tools\")\n\
                 local _ = Tools:Register(\"status\", \"The status\", \"{}\")\n";
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
-    let parked: Vec<(String, String)> = check_dir(&dir)
+    let problems = check_dir(&dir);
+    // The 0.6 handle's Register names the tool, so it is neither missing
+    // nor undeclared.
+    let bindings: Vec<&str> = (problems.iter())
+        .map(|p| p.code.as_str())
+        .filter(|c| c.contains("undeclared") || c.contains("handler_missing"))
+        .collect();
+    assert!(bindings.is_empty(), "{problems:?}");
+    let parked: Vec<(String, String)> = problems
         .into_iter()
         .filter(|p| p.code.as_str() == "h7/check_parked")
         .map(|p| (p.level.as_str().to_string(), p.message))
@@ -766,7 +774,7 @@ fn a_parked_call_and_a_tools_table_warn_on_this_h7() {
     assert!(
         parked[1]
             .1
-            .starts_with("plugin tools are not active in this H7 yet"),
+            .starts_with("plugin tools are not active in 0.6"),
         "{parked:?}"
     );
 }
