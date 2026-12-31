@@ -94,11 +94,45 @@ struct Running {
     watch: Option<tokio::task::JoinHandle<()>>,
 }
 
+/// How long a typed thread event waits for the replicator to apply its
+/// entry. Past it the event goes out with the node as it is.
+const APPLIED_WAIT: Duration = Duration::from_secs(2);
+
 /// Typed thread events read here (plugin API v3 8.5): the entry from the
-/// kernel's store, `turn` and `backend` from the Thread node as it is now.
+/// kernel's store, `turn` and `backend` from the Thread node once the
+/// replicator has applied the entry.
 struct StoreThreads {
     store: Arc<dyn ActorStore>,
     tree: Replicator,
+}
+
+impl StoreThreads {
+    fn has(&self, thread: &Address, seq: u64) -> bool {
+        self.tree
+            .read()
+            .position(thread)
+            .is_some_and(|m| m.seq >= seq)
+    }
+
+    /// Waits until the tree has applied `thread` up to `seq`. The append
+    /// hook only marks the thread dirty, so the event can come first.
+    async fn applied(&self, thread: &Address, seq: u64) {
+        let mut changed = self.tree.subscribe();
+        let wait = async {
+            while !self.has(thread, seq) {
+                changed.mark_unchanged();
+                // Returns at once when another run holds the thread: the
+                // tree's signal below then says when that run is done.
+                if self.tree.catch_up_thread(thread).await.is_err() {
+                    return;
+                }
+                if self.has(thread, seq) || changed.changed().await.is_err() {
+                    return;
+                }
+            }
+        };
+        let _ = tokio::time::timeout(APPLIED_WAIT, wait).await;
+    }
 }
 
 impl ThreadSource for StoreThreads {
@@ -127,6 +161,7 @@ impl ThreadSource for StoreThreads {
             if entry.seq != seq {
                 return None;
             }
+            self.applied(thread, seq).await;
             let tree = self.tree.read();
             let turn = match tree.get(thread, "turn") {
                 Some(Value::U64(n)) => Some(*n),

@@ -245,6 +245,8 @@ impl ThreadSource for MemThreads {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     fn thread(id: &str) -> String {

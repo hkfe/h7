@@ -818,7 +818,9 @@ fn emit_thread(
     };
     let desc = codec::message(info.message)?;
     let backend = backend_of(&kind, &body);
-    let bytes = codec::encode_from_lua(&desc, body, &format!("the {kind} entry"))?;
+    // Always a table, as the plugin gets the body: even a one-field kind.
+    let bytes = codec::message_from_lua(&desc, body, &format!("the {kind} entry"))?;
+    let bytes = bytes.encode_to_vec();
     this.drive(lua, async |lua, test, parts| {
         let addr = thread_addr(&parts.node, thread)?;
         let now = (test.node.borrow().as_ref())

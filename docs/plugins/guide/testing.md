@@ -132,7 +132,7 @@ h:Emit("Approvals", "RuleRemoved", "rule-1")
 expect(h:Invoke("LastRemoved")):toBe("rule-1")
 ```
 
-`Threads.Events:Connect` gets typed thread events. `h:Emit(thread, kind, body)` appends one entry to a thread of the fake H7 and returns its seq. The body is the kind's message as a table. The harness keeps the turn and the backend as H7 does: `turn_started` starts a turn, `turn_ended` ends it, and `created`, `backend_swapped` and `route_changed` name the backend:
+`Threads.Events:Connect` gets typed thread events. `h:Emit(thread, kind, body)` appends one entry to a thread of the fake H7 and returns its seq. The body is the kind's message as a table, even for a kind with one field. The harness keeps the turn and the backend as H7 does: `turn_started` starts a turn, `turn_ended` ends it, and `created`, `backend_swapped` and `route_changed` name the backend:
 
 ```luau-fragment
 h:Emit("thread/t1", "created", { Backend = "claude", Cwd = "/work" })
