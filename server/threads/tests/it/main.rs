@@ -33,6 +33,7 @@ mod set_route;
 mod settings;
 mod spawnq;
 mod state;
+mod summary;
 mod swap;
 mod system;
 mod tier;

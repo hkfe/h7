@@ -89,6 +89,10 @@ pub enum RecordBody {
         request_id: String,
         answers: BTreeMap<String, String>,
     },
+    /// The start of a turn H7 asked for so the agent writes a summary of
+    /// the conversation (routes spec 8.2): stored as `turn_started`, with
+    /// purpose `summary`.
+    SummaryTurn,
 }
 
 #[derive(Clone, Debug, PartialEq)]

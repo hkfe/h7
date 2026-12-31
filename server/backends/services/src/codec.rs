@@ -98,6 +98,7 @@ fn natural_kind(body: &RecordBody) -> Option<&'static str> {
         RecordBody::UserMessage { .. } => kinds::USER_MESSAGE,
         RecordBody::Approval { .. } => kinds::APPROVAL,
         RecordBody::Answer { .. } => kinds::ANSWER,
+        RecordBody::SummaryTurn => kinds::TURN_STARTED,
     })
 }
 
@@ -540,6 +541,11 @@ impl SchemaCodec {
             } => t::AnswerEvent {
                 request_id: request_id.clone(),
                 answers: answers.clone(),
+            }
+            .encode_to_vec(),
+            RecordBody::SummaryTurn => t::TurnStartedEvent {
+                route: route.map(route_of),
+                purpose: Some(t::TurnPurpose::Summary as i32),
             }
             .encode_to_vec(),
         };

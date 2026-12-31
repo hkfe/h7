@@ -34,6 +34,15 @@ pub struct HeatRequest {
 pub trait HotSession: Send + Sync + 'static {
     fn pid(&self) -> Option<u32>;
     fn send(&self, input: Input, cause: Option<MsgId>) -> BoxFuture<'_, Result<(), EngineError>>;
+    /// Sends H7's prompt for a summary turn (routes spec 8.2): the prompt
+    /// is not logged as the person's message, the turn's start is logged
+    /// with purpose `summary`, and the agent's text in it is not logged.
+    /// A session that cannot do so refuses, and the thread asks the next
+    /// maker.
+    fn send_summary(&self, prompt: String) -> BoxFuture<'_, Result<(), EngineError>> {
+        let _ = prompt;
+        Box::pin(async { Err(EngineError::Gone) })
+    }
     fn stop(self: Box<Self>, grace: Duration)
     -> BoxFuture<'static, Result<WarmState, ThreadError>>;
 }

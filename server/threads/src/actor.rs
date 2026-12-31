@@ -9,6 +9,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use h7_backend_contract::codes::SESSION_NOT_FOUND;
 use h7_backend_contract::{BackendEvent, EventBody, Image, TurnStatus};
+use h7_backend_runtime::helper::{Helpers, NoHelpers};
 use h7_backend_runtime::hot::Children;
 use h7_backend_runtime::warm::WarmState;
 use h7_backend_runtime::{Input, SessionEvent, SessionStart};
@@ -46,6 +47,7 @@ use crate::session::{
 use crate::signals::{NullTier, TierEvent, TierSink};
 use crate::spawnq::SpawnQueue;
 use crate::state::{Carries, REFUSED, ThreadState, encode_created, encode_fork};
+use crate::summarize::Summarize;
 
 pub struct ThreadDeps {
     pub store: Arc<Store>,
@@ -72,6 +74,12 @@ pub struct ThreadDeps {
     /// Where a thread names its route for the catalog
     /// (`catalog.follow_route`).
     pub follower: Arc<dyn RouteFollower>,
+    /// The helper CLIs a summary may come from when the outgoing session
+    /// cannot write one (routes spec 8.3).
+    pub helpers: Arc<dyn Helpers>,
+    /// How long a summary turn may run before it is stopped and the next
+    /// maker is asked (`SUMMARY_WAIT`).
+    pub summary_wait: Duration,
 }
 
 impl ThreadDeps {
@@ -104,6 +112,8 @@ impl ThreadDeps {
             keep_rules: true,
             prompt_timeout: crate::approval::kept::ApprovalsConfig::DEFAULT_PROMPT_TIMEOUT,
             follower: Arc::new(NoFollower),
+            helpers: Arc::new(NoHelpers),
+            summary_wait: SUMMARY_WAIT,
         }
     }
     pub fn with_facts(mut self, facts: Arc<dyn RecordFacts>) -> Self {
@@ -152,6 +162,14 @@ impl ThreadDeps {
     }
     pub fn with_follower(mut self, follower: Arc<dyn RouteFollower>) -> Self {
         self.follower = follower;
+        self
+    }
+    pub fn with_helpers(mut self, helpers: Arc<dyn Helpers>) -> Self {
+        self.helpers = helpers;
+        self
+    }
+    pub fn with_summary_wait(mut self, wait: Duration) -> Self {
+        self.summary_wait = wait;
         self
     }
 }
@@ -302,10 +320,10 @@ pub struct ThreadActor {
     /// Events read from the tap while a send waited for its session to
     /// say whether it opened the chat asked for (`opened`): the next
     /// drain or cool takes them first.
-    early: VecDeque<SessionEvent>,
+    pub(crate) early: VecDeque<SessionEvent>,
     /// The hot session went on from an earlier one (a resume or a fork),
     /// so it holds part of the history.
-    went_on: bool,
+    pub(crate) went_on: bool,
     pub(crate) ticker: Option<Timer>,
     /// Open approvals and questions: prompt id to backend request (Task 14).
     pub(crate) asks: BTreeMap<String, crate::approve::OpenAsk>,
@@ -314,6 +332,9 @@ pub struct ThreadActor {
     /// Set while `cool` reads what is left on the tap: asks then deny at
     /// once instead of opening a prompt that the stop would cancel.
     pub(crate) cooling: bool,
+    /// Set while a summary turn runs: the gate denies every tool call
+    /// (routes spec 8.2).
+    pub(crate) summarizing: bool,
     /// Subagents the CLI opened, created on the next drain (Task 15).
     pub(crate) opened: Arc<Mutex<Opened>>,
     /// Spawns waiting for a free slot (memory only, Decision 7).
@@ -364,6 +385,10 @@ const COMMAND_ALONE: &str = "This command was sent without the earlier conversat
 /// for past this: the delta goes, and if the chat turns out lost the seed
 /// stays due.
 pub const OPEN_WAIT: Duration = Duration::from_secs(3);
+
+/// How long a summary turn may run (routes spec 8.2). Past this it is
+/// interrupted and the next maker writes the summary.
+pub const SUMMARY_WAIT: Duration = Duration::from_secs(300);
 
 /// Whether `text` is a slash command: `/`, a name of letters, digits, `_`,
 /// `-`, `:` and `.`, then white space or the end (0.5's rule).
@@ -489,6 +514,7 @@ impl ThreadActor {
             asks: BTreeMap::new(),
             prompt_timers: BTreeMap::new(),
             cooling: false,
+            summarizing: false,
             opened: Arc::new(Mutex::new(Opened::default())),
             spawns,
             reported: false,
@@ -677,7 +703,7 @@ impl ThreadActor {
     /// Starts the session. `resume` false: a new native session, never
     /// the earlier one, for a seed that brings the whole history (routes
     /// spec 7.2 step 1).
-    async fn heat(&mut self, ctx: &Ctx, resume: bool) -> Result<(), ThreadError> {
+    pub(crate) async fn heat(&mut self, ctx: &Ctx, resume: bool) -> Result<(), ThreadError> {
         if self.hot.is_some() {
             return Ok(());
         }
@@ -1183,7 +1209,7 @@ impl ThreadActor {
     /// a lost chat's notice says no. `None` when nothing says so within
     /// `open_wait`, or the session ends first. What is read here waits in
     /// `early` for the next drain.
-    async fn opened(&mut self) -> Option<bool> {
+    pub(crate) async fn opened(&mut self) -> Option<bool> {
         let deadline = tokio::time::Instant::now() + self.deps.open_wait;
         let rx = self.tap.as_mut()?;
         loop {
@@ -1219,8 +1245,9 @@ impl ThreadActor {
     /// The seed for the next message on `target` (routes spec 7.3): a
     /// delta of every entry after `since`, else the full history. A full
     /// seed that does not fit takes the latest summary whose tail fits,
-    /// or a new `cut` one (8.3), logged first. Also the images it
-    /// attaches. `None`: the log cannot be read.
+    /// or a new one (8.3), logged first. The outgoing session has cooled
+    /// by now, so its helper CLI or H7's cut writes it. Also the images
+    /// it attaches. `None`: the log cannot be read.
     async fn build_seed(
         &mut self,
         ctx: &Ctx,
@@ -1240,16 +1267,20 @@ impl ThreadActor {
                     summary = summaries.into_iter().find(|s| s.seq == at);
                 }
                 seed::Plan::NeedsSummary { up_to } => {
-                    let ev = pb::thread::ContextSummaryEvent {
-                        text: seed::cut_text(&entries, up_to),
-                        covers_to_seq: up_to,
-                        maker: pb::thread::SummaryMaker::Cut as i32,
-                        made_by: None,
-                        prior_seq: None,
-                        for_route: Some(target.route.clone()),
+                    // The route the thread moved away from.
+                    let to = Route::of(&target.route);
+                    let from = (self.state.routes.all().iter().rev())
+                        .map(|r| r.route.clone())
+                        .find(|r| !r.same_session(&to))
+                        .unwrap_or(to);
+                    let input = Summarize {
+                        known,
+                        from: &from,
+                        target,
+                        entries: &entries,
+                        up_to,
                     };
-                    self.append(ctx, tk::CONTEXT_SUMMARY, ev.encode_to_vec())
-                        .await?;
+                    self.summarize(ctx, &input, false).await?;
                     let Some(again) = self.history().await? else {
                         return Ok(None);
                     };
@@ -1573,7 +1604,7 @@ impl ThreadActor {
         Ok(())
     }
 
-    async fn on_event(
+    pub(crate) async fn on_event(
         &mut self,
         ctx: &Ctx,
         agent: Option<String>,

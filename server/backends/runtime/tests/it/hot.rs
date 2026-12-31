@@ -1022,3 +1022,67 @@ async fn every_entry_is_written_with_the_sessions_route_and_its_model_changes() 
         ["m1", "m3"]
     );
 }
+
+fn record_of(e: &h7_kernel::store::NewEntry) -> serde_json::Value {
+    serde_json::from_slice(&e.payload).unwrap()
+}
+
+#[tokio::test]
+async fn a_summary_turn_logs_its_start_and_not_its_prompt_or_text() {
+    let store = Arc::new(MemStore::default());
+    let (tap, mut seen) = mpsc::channel(64);
+    let summary = vec![
+        BackendEvent::main(EventBody::TurnStarted),
+        BackendEvent::main(EventBody::Text {
+            text: "Goal: ship it".into(),
+        }),
+        BackendEvent::main(ended()),
+    ];
+    let next = vec![
+        BackendEvent::main(EventBody::TurnStarted),
+        BackendEvent::main(EventBody::Text {
+            text: "done".into(),
+        }),
+        BackendEvent::main(ended()),
+    ];
+    let s = session(&store, vec![summary, next], Some(tap));
+    s.send_summary("Write a summary.".into()).await.unwrap();
+    // The tap still gets the summary's text: the thread logs it.
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        if let Some(SessionEvent::Backend(e)) = seen.recv().await
+            && let EventBody::Text { text } = e.body
+        {
+            texts.push(text);
+        }
+    }
+    assert_eq!(texts, ["Goal: ship it"]);
+    s.send(user("go on"), None).await.unwrap();
+    for _ in 0..3 {
+        seen.recv().await.unwrap();
+    }
+    settle().await;
+    let log: Vec<(String, serde_json::Value)> = store
+        .entries(&root())
+        .iter()
+        .map(|e| (e.kind.clone(), record_of(e)))
+        .collect();
+    let kinds_of: Vec<&str> = log.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(
+        kinds_of,
+        [
+            kinds::TURN_STARTED,
+            kinds::TURN_ENDED,
+            kinds::USER_MESSAGE,
+            kinds::TURN_STARTED,
+            kinds::TEXT,
+            kinds::TURN_ENDED,
+        ]
+    );
+    assert_eq!(log[0].1["record"], "summary_turn");
+    // The next turn is the person's again.
+    assert_ne!(log[3].1["record"], "summary_turn");
+    assert!(log[4].1.to_string().contains("done"), "{:?}", log[4]);
+    assert!(!log.iter().any(|(_, v)| v.to_string().contains("ship it")));
+    s.stop(Duration::from_secs(1)).await.unwrap();
+}
