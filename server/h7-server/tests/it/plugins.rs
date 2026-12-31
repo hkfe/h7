@@ -121,7 +121,7 @@ async fn config_dev_folders_load_at_start() {
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(
         dir.join("plugin.toml"),
-        "schema = 3\nname = \"hi\"\nversion = \"1.0.0\"\ndescription = \"test\"\n[load]\neager = true\n",
+        "schema = 4\nname = \"hi\"\nversion = \"1.0.0\"\ndescription = \"test\"\n[load]\neager = true\n",
     )
     .unwrap();
     std::fs::write(dir.join("src").join("init.luau"), "").unwrap();
@@ -172,7 +172,7 @@ async fn a_plugin_that_runs_again_has_no_notice_left_from_the_run_before() {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join("dev").join("hi");
     std::fs::create_dir_all(dir.join("src")).unwrap();
-    let manifest = "schema = 3\nname = \"hi\"\nversion = \"1.0.0\"\ndescription = \"test\"\n[load]\neager = true\n";
+    let manifest = "schema = 4\nname = \"hi\"\nversion = \"1.0.0\"\ndescription = \"test\"\n[load]\neager = true\n";
     std::fs::write(dir.join("plugin.toml"), manifest).unwrap();
     std::fs::write(dir.join("src").join("init.luau"), "error(\"no\")").unwrap();
     let config = "[plugins]\ndev = [\"dev/hi\"]\n";

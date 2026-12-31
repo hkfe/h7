@@ -72,6 +72,14 @@ pub fn check_dirs(dirs: &[PathBuf], strict: bool, h7: &Version) -> Vec<Checked> 
 
 fn check_one(dir: &Path, strict: bool, h7: &Version) -> Vec<Problem> {
     let mut out = manifest::check_dir(dir);
+    // A parked capability is judged for the H7 asked about (contract spec
+    // 7.6): a warning before PARKED_REFUSES_FROM, an error from it on.
+    let parked = manifest::parked_level(h7);
+    for p in &mut out {
+        if p.code.as_str() == codes::CHECK_PARKED.as_str() {
+            p.level = parked;
+        }
+    }
     if let Ok(m) = manifest::parse_dir(dir) {
         let level = if strict { Level::Error } else { Level::Warn };
         out.extend(fit(&m, h7).into_iter().map(|p| p.with_level(level)));
@@ -90,7 +98,7 @@ pub fn fit(m: &Manifest, h7: &Version) -> Vec<Problem> {
                 &m.name,
                 codes::legacy::NEEDS_MIGRATE,
                 format!(
-                    "{} is written for plugin.toml schema {}; this H7 runs schema 3",
+                    "{} is written for plugin.toml schema {}; this H7 runs schema 4",
                     m.name, m.schema
                 ),
             )
@@ -98,7 +106,9 @@ pub fn fit(m: &Manifest, h7: &Version) -> Vec<Problem> {
         );
         return out;
     }
-    if !m.h7.api.matches(&PLUGIN_API) {
+    if let Some(old) = manifest::api_old(m) {
+        out.push(old);
+    } else if !m.h7.api.matches(&PLUGIN_API) {
         out.push(
             Problem::core(
                 &m.name,
@@ -174,7 +184,7 @@ mod fit_tests {
 
     fn with_min(min: &str) -> Manifest {
         let text = format!(
-            "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"t\"\n\n[h7]\nmin = \"{min}\"\n"
+            "schema = 4\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"t\"\n\n[h7]\nmin = \"{min}\"\n"
         );
         manifest::parse(&text, "plugin.toml").expect("a valid plugin.toml")
     }
@@ -198,6 +208,66 @@ mod fit_tests {
     fn a_floor_above_the_release_still_refuses() {
         assert_eq!(codes(&with_min("0.6.1"), "0.6.0-dev"), ["h7/h7_too_old"]);
         assert_eq!(codes(&with_min("0.7.0"), "0.6.0"), ["h7/h7_too_old"]);
+    }
+
+    #[test]
+    fn a_plugin_api_2_manifest_is_refused_with_the_migrate_step() {
+        let text = "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"t\"\n";
+        let m = manifest::parse(text, "plugin.toml").expect("schema 3 still reads");
+        let h7 = Version::parse("0.6.0-dev").unwrap();
+        let problems = fit(&m, &h7);
+        let got: Vec<&str> = problems.iter().map(|p| p.code.as_str()).collect();
+        assert_eq!(got, ["h7/plugin_api_old"]);
+        assert!(
+            problems[0].message.contains("plugin migrate"),
+            "{problems:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod parked_tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+    use super::*;
+
+    /// A plugin folder that declares a tool, which is parked.
+    fn with_a_tool(root: &Path) -> PathBuf {
+        let dir = root.join("demo");
+        for sub in ["src", "tests", "assets"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        let manifest = "schema = 4\nname = \"demo\"\nversion = \"0.1.0\"\ndescription = \"d\"\n\
+                        [services]\ntools = \"^1.0\"\n\
+                        [tools.status]\ndescription = \"The status\"\n";
+        std::fs::write(dir.join("plugin.toml"), manifest).unwrap();
+        std::fs::write(dir.join("README.md"), "# demo\n").unwrap();
+        std::fs::write(dir.join("CHANGELOG.md"), "## 0.1.0\n").unwrap();
+        std::fs::write(dir.join("src").join("init.luau"), "--!strict\n").unwrap();
+        std::fs::write(dir.join("tests").join("a.spec.luau"), "--!strict\n").unwrap();
+        dir
+    }
+
+    fn parked(dir: &Path, h7: &str) -> Vec<Level> {
+        check_one(dir, false, &Version::parse(h7).unwrap())
+            .into_iter()
+            .filter(|p| p.code.as_str() == codes::CHECK_PARKED.as_str())
+            .map(|p| p.level)
+            .collect()
+    }
+
+    #[test]
+    fn a_tools_table_warns_until_the_version_that_refuses_it() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = with_a_tool(root.path());
+        assert_eq!(parked(&dir, "0.6.0-dev"), [Level::Warn]);
+        assert_eq!(parked(&dir, "0.6.9"), [Level::Warn]);
+        assert_eq!(parked(&dir, "0.7.0-dev"), [Level::Error]);
+        assert_eq!(parked(&dir, "0.7.1"), [Level::Error]);
+    }
+
+    #[test]
+    fn the_switch_is_one_version() {
+        assert_eq!(manifest::PARKED_REFUSES_FROM, Version::new(0, 7, 0));
     }
 }
 

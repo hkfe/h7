@@ -64,7 +64,7 @@ fn fx() -> Fx {
 /// The grant the plugin host mints for a plugin with these `[services]`.
 fn grant_for(f: &Fx, services: &str) -> Grant {
     let toml = format!(
-        "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{services}"
+        "schema = 4\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{services}"
     );
     let uses = catalog::uses(&parse(&toml, "plugin.toml").unwrap(), GRANTS).unwrap();
     let token = grant::mint_for(&f.key, "you", &uses, 3, NOW_SECS, GRANT_LIFETIME).unwrap();
@@ -205,7 +205,7 @@ fn a_plugin_grant_acts_only_on_its_owners_threads() {
 /// a plugin with these `[services]` and these consents.
 fn workspace_grant(f: &Fx, services: &str, consents: &Consents) -> (Grant, h7_identity::Limits) {
     let toml = format!(
-        "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{services}"
+        "schema = 4\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{services}"
     );
     let uses = catalog::uses(&parse(&toml, "plugin.toml").unwrap(), GRANTS).unwrap();
     let grants = WorkspaceGrants::new(
@@ -363,7 +363,7 @@ fn a_consent_given_at_first_use_is_admitted_by_the_warden() {
     // A plugin starts with none; the pump allows its scope on a yes.
     let f = fx();
     let toml = format!(
-        "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{EXEC_GIT_TOML}"
+        "schema = 4\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{EXEC_GIT_TOML}"
     );
     let uses = catalog::uses(&parse(&toml, "plugin.toml").unwrap(), GRANTS).unwrap();
     let grants = WorkspaceGrants::new(f.key.clone(), "you", uses, 3, GRANT_LIFETIME, reads());

@@ -19,7 +19,27 @@ use support::paired_server_installing;
 
 /// The defaults H7 0.6 does not install yet, and why (the port inventory:
 /// scratchpad notes plugin-port/inventory.md; the gaps are owner items).
-const HELD: &[(&str, &str)] = &[];
+const HELD: &[(&str, &str)] = &[
+    ("approvals", API_2),
+    ("autotitle", API_2),
+    ("chats", API_2),
+    ("dispatch", API_2),
+    ("fork", API_2),
+    ("git", API_2),
+    ("manager", API_2),
+    ("motion", API_2),
+    ("notifications", API_2),
+    ("saver", API_2),
+    ("telemetry", API_2),
+    ("themes", API_2),
+    ("usage", API_2),
+    ("working", API_2),
+    ("worktrees", API_2),
+];
+
+/// Plugin API 3 refuses `schema = 3` (contract spec 7.7). Contract plan
+/// (c) task C9 migrates each default to `schema = 4` and removes its row.
+const API_2: &str = "plugin API 2 until plan (c) C9 migrates it";
 
 fn held(name: &str) -> bool {
     HELD.iter().any(|(n, _)| *n == name)
