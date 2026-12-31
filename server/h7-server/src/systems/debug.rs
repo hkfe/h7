@@ -16,7 +16,9 @@
 //! The plugin taps count their readers across the process, not per hub, so
 //! where more than one server runs in a process (tests/it) one that stops
 //! does not silence the rest; they feed one hub at a time, the newest
-//! whose readers still read.
+//! whose readers still read. A tap that names `hook` gets each hook chain
+//! that ran (`h7_plugins_host::hooks::set_chain_tap`; plugin API v3 8.3):
+//! its point, time and each plugin's verdict.
 //!
 //! The replay ring ([`crate::debug_ring`]) reads the hub too, from start
 //! to stop, as a stream that names `plugin` would: it keeps the records of
@@ -56,6 +58,7 @@ use h7_gateway::kinds::node_types;
 use h7_kernel::router::{self as route, RouteSeen, RouteTap};
 use h7_kernel::store::BoxFuture;
 use h7_kernel::{AddrPattern, Address, Body, Envelope, Kernel, Kind, Letter, LogEntry, SendError};
+use h7_plugins_host::hooks::{self as hook_tap, ChainRun};
 use h7_plugins_runtime::entry_tap::{self, EntryRun};
 use h7_services_api::debug::{self, DebugService};
 use h7_services_api::errors::DebugError;
@@ -111,6 +114,11 @@ pub enum Event {
     Plugin(Box<PluginEntry>),
     /// A letter a plugin sent or got through the kernel router.
     Route(Box<Routed>),
+    /// A hook chain ran: its point and its JSON body.
+    Hook {
+        point: String,
+        body: String,
+    },
 }
 
 /// A letter to or from a plugin, as the router saw it.
@@ -133,6 +141,8 @@ pub const PLUGIN: &str = "plugin";
 pub const PLUGIN_OUT: &str = "plugin_out";
 /// A letter the router took to a plugin.
 pub const PLUGIN_IN: &str = "plugin_in";
+/// The opt-in kind of hook chains.
+pub const HOOK: &str = "hook";
 
 /// One plugin entry, as [`EntryRun`] gives it.
 pub struct PluginEntry {
@@ -150,6 +160,7 @@ pub struct PluginEntry {
 struct Wants {
     backend: bool,
     plugin: bool,
+    hook: bool,
 }
 
 impl Wants {
@@ -157,6 +168,7 @@ impl Wants {
         Wants {
             backend: kinds.iter().any(|k| k == BACKEND),
             plugin: kinds.iter().any(|k| k == PLUGIN),
+            hook: kinds.iter().any(|k| k == HOOK),
         }
     }
 }
@@ -192,6 +204,9 @@ pub struct DebugHub {
     /// The streams that asked for backend lines; the backend tap is set
     /// while there is one.
     backend_readers: Mutex<usize>,
+    /// The streams that asked for hook chains; the chain tap is set while
+    /// there is one.
+    hook_readers: Mutex<usize>,
     /// The gateway's open streams, to name a chunk read mid-stream.
     streams: Mutex<Option<Arc<StreamBook>>>,
     /// The last ten minutes of records, for `debug.since`.
@@ -231,6 +246,7 @@ impl DebugHub {
             node: Mutex::new(None),
             started: now_ms(),
             backend_readers: Mutex::new(0),
+            hook_readers: Mutex::new(0),
             streams: Mutex::new(None),
             ring: Mutex::new(Ring::default()),
         })
@@ -243,6 +259,7 @@ impl DebugHub {
         let wants = Wants {
             backend: false,
             plugin: true,
+            hook: false,
         };
         let mut reader = Reader::ring(self.join(None, wants));
         let hub = self.clone();
@@ -374,6 +391,13 @@ impl DebugHub {
             }
             *n += 1;
         }
+        if wants.hook {
+            let mut n = lock(&self.hook_readers);
+            if *n == 0 {
+                hook_tap::set_chain_tap(Some(self.hook_sink()));
+            }
+            *n += 1;
+        }
         if wants.plugin {
             let mut taps = lock(&PLUGIN_TAPS);
             if taps.readers.is_empty() {
@@ -481,6 +505,19 @@ impl DebugHub {
         })
     }
 
+    /// Hook chains onto the hub; holds the hub weakly.
+    fn hook_sink(self: &Arc<DebugHub>) -> hook_tap::ChainTap {
+        let hub = Arc::downgrade(self);
+        Arc::new(move |c: &ChainRun<'_>| {
+            if let Some(hub) = hub.upgrade() {
+                hub.publish(|| Event::Hook {
+                    point: c.point.to_string(),
+                    body: chain_body(c).to_string(),
+                });
+            }
+        })
+    }
+
     /// The clients linked now, by address.
     pub fn linked(&self) -> Vec<d::LinkedClient> {
         let peers = lock(&self.wire)
@@ -520,6 +557,33 @@ impl DebugHub {
             tappers,
         }
     }
+}
+
+/// A hook chain as a record's body: the point, its time, the verdict,
+/// and each plugin's verdict, time, code and whether it was lost. No
+/// reason or text: what a plugin wrote about a message stays out.
+fn chain_body(c: &ChainRun<'_>) -> serde_json::Value {
+    let verdict = |out: Option<&pb::thread::HookVerdictOut>| {
+        hook_tap::verdict_name(out.map_or(0, |o| o.verdict))
+    };
+    let answers: Vec<serde_json::Value> = (c.reply.answers.iter())
+        .map(|a| {
+            serde_json::json!({
+                "plugin": a.plugin,
+                "verdict": verdict(a.out.as_ref()),
+                "ms": a.ms,
+                "code": a.code,
+                "lost": a.lost,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "point": c.point,
+        "us": u64::try_from(c.took.as_micros()).unwrap_or(u64::MAX),
+        "verdict": verdict(c.reply.out.as_ref()),
+        "chips": c.reply.chips.len(),
+        "answers": answers,
+    })
 }
 
 /// `claude` for `/usr/bin/claude` or `C:\bin\claude.exe`.
@@ -592,6 +656,13 @@ impl Drop for Subscribed {
             *n = n.saturating_sub(1);
             if *n == 0 {
                 io_tap::set_sink(None);
+            }
+        }
+        if self.wants.hook {
+            let mut n = lock(&self.hub.hook_readers);
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                hook_tap::set_chain_tap(None);
             }
         }
         if self.wants.plugin {
@@ -1150,6 +1221,18 @@ impl Reader {
                 }
                 return Some(self.routed(t.at, r));
             }
+            Event::Hook { point, body } => {
+                if !self.sub.wants.hook {
+                    return None;
+                }
+                return Some(record(
+                    t.at,
+                    HOOK,
+                    String::new(),
+                    point.clone(),
+                    body.clone(),
+                ));
+            }
         };
         if self.mine(peer) {
             if matches!(t.event, Event::Unlink(..)) {
@@ -1194,7 +1277,7 @@ impl Reader {
                 r.thread = thread_of_env(env);
                 Some(r)
             }
-            Event::Backend { .. } | Event::Plugin(_) | Event::Route(_) => None,
+            Event::Backend { .. } | Event::Plugin(_) | Event::Route(_) | Event::Hook { .. } => None,
             Event::Link(peer, link) | Event::Unlink(peer, link) => {
                 let kind = if matches!(t.event, Event::Link(..)) {
                     "link"
@@ -1287,6 +1370,9 @@ impl Reader {
 fn replayed(r: &d::Record, wants: Wants, me: &Address, include_self: bool) -> bool {
     if matches!(r.kind.as_str(), PLUGIN | PLUGIN_OUT | PLUGIN_IN) {
         return wants.plugin;
+    }
+    if r.kind == HOOK {
+        return wants.hook;
     }
     let mine = r
         .client
