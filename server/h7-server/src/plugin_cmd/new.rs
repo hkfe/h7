@@ -78,7 +78,7 @@ fn manifest_text(name: &str) -> String {
         "schema = 3\nname = \"{name}\"\nversion = \"0.1.0\"\n\
          description = \"Says hello: a plugin made by h7-server plugin new\"\n\n\
          [services]\ninput = \"^2.0\"\n\
-         notices = {{ version = \"^1.0\", why = \"says hello in a notice\" }}\n\n\
+         notices = {{ version = \"^1.0\", scopes = [\"raise\"], why = \"says hello in a notice\" }}\n\n\
          [load]\non = [\"command:{name}\"]\n\n\
          [commands.{name}]\ndescription = \"Says hello\"\n"
     )

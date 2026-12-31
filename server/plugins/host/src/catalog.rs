@@ -1,13 +1,14 @@
-//! Which schema services a plugin may use (decision 5).
+//! Which schema services a plugin may use (decision 5), and the one
+//! grant calculator on the schema's `GRANTS` (contract spec 7.3).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use h7_errors::{Code, Coded, codes};
-use h7_services_api::registry::{EVENTS, METHODS};
+use h7_services_api::registry::{self, EVENTS};
+use h7_services_api::rt::{self, ParamKind, ScopeDef, ServiceGrant};
 use semver::Version;
 
 use crate::manifest::Manifest;
-use crate::manifest::v2_services::Scope;
 
 /// One schema service: its `h7:GetService` name, its `[services]` key and
 /// the version this H7 serves.
@@ -19,50 +20,6 @@ pub struct ServiceDef {
 }
 
 include!(concat!(env!("OUT_DIR"), "/services.rs"));
-
-/// Scopes whose approval 0.5 always asked for up front, by key and scope.
-pub const FORCED_EAGER: &[(&str, &str)] = &[("approvals", "narrow")];
-
-/// Tools no plugin grant ever holds (decision 5): 0.5 let only
-/// official-tier plugins manage plugins, and tiers are parked (G7: still
-/// so in 0.6.0); `logs:read` (all of server.log) and `server:stop`
-/// (`h7 stop`) are only for the owner's own window, and `debug:tap`
-/// (every client link's envelopes) for the owner's `h7 debug`; and the
-/// vault is the person's: a plugin neither lists its names
-/// (`secrets:read`) nor changes it (`secrets:write`). A plugin's own
-/// secret settings need neither: `Secrets:Get` is the runtime's, and the
-/// net service reads the value for the calling plugin. Of the thread
-/// tools a plugin gets only what G4 approved: send and steer
-/// (`thread:send`), interrupt, model, mode, effort and backend
-/// (`thread:control`), rename and pin (`thread:edit`) and fork
-/// (`thread:fork`). Never `thread:approve` (one that sends to a thread
-/// could approve what it asked for), `thread:init`, `thread:spawn` or
-/// `thread:close`. `gateway:deliver` sends intents to windows: only the
-/// host and the commands service call it, until plan (c) makes it a scope
-/// no grant can name. `catalog:follow` rewrites a thread's pick: only a
-/// thread calls it (`catalog.follow_route`). `thread:account` moves a
-/// thread to another account, whose login and plan pay for its turns: only
-/// the person's own windows hold it (owner decision, 31 Dec).
-pub const NEVER_GRANTED: &[&str] = &[
-    "plugins:manage",
-    "logs:read",
-    "server:stop",
-    "debug:tap",
-    "secrets:read",
-    "secrets:write",
-    "thread:approve",
-    "thread:init",
-    "thread:spawn",
-    "thread:close",
-    "gateway:deliver",
-    "catalog:follow",
-    "thread:account",
-];
-
-/// 0.5 keys whose 0.6 table is local to the runtime (decision 3), not a
-/// schema service: declaring one grants no tool and is not refused, so
-/// plugins that declare `ui` or `settings` keep starting.
-pub const LOCAL_KEYS: &[&str] = &["input", "settings", "tasks", "ui"];
 
 pub fn by_key(key: &str) -> Option<&'static ServiceDef> {
     SERVICES
@@ -82,7 +39,8 @@ pub struct Uses {
     pub names: BTreeSet<String>,
     /// The grant's tools.
     pub tools: BTreeSet<String>,
-    /// The first [`FORCED_EAGER`] scope it declared, as (name, scope).
+    /// The first scope it holds that loads it at start (`eager` in the
+    /// schema), as (service name, scope).
     pub forced: Option<(&'static str, &'static str)>,
 }
 
@@ -98,6 +56,24 @@ pub enum UseError {
     },
     #[error("[services] plugin: plugins cannot use the plugin service")]
     Reserved,
+    #[error("[services] {key}: {scope:?} is not a scope of {key}")]
+    NoSuchScope {
+        key: String,
+        scope: String,
+        choices: Vec<String>,
+    },
+    #[error("[services] {key}: no plugin may hold scope {scope:?}")]
+    NotGrantable {
+        key: String,
+        scope: String,
+        choices: Vec<String>,
+    },
+    #[error("[services] {key}: scope {scope:?} is only for {} plugins", tiers.join(", "))]
+    Tier {
+        key: String,
+        scope: String,
+        tiers: Vec<String>,
+    },
 }
 
 pub const SERVICE_UNKNOWN: Code = codes::legacy::SERVICE_UNKNOWN;
@@ -109,6 +85,9 @@ impl Coded for UseError {
             UseError::NoSuchService { .. } => SERVICE_UNKNOWN,
             UseError::Version { .. } => SERVICE_VERSION,
             UseError::Reserved => h7_plugins_runtime::error::SERVICE_UNDECLARED,
+            UseError::NoSuchScope { .. }
+            | UseError::NotGrantable { .. }
+            | UseError::Tier { .. } => codes::MANIFEST_INVALID,
         }
     }
 
@@ -123,110 +102,248 @@ impl Coded for UseError {
             UseError::Reserved => {
                 "remove plugin from [services]; Plugins:Get reaches other plugins".to_string()
             }
+            UseError::NoSuchScope {
+                key,
+                scope,
+                choices,
+            }
+            | UseError::NotGrantable {
+                key,
+                scope,
+                choices,
+            } => {
+                format!(
+                    "remove {scope:?} from scopes for {key} in plugin.toml; {}",
+                    choices_text(key, choices)
+                )
+            }
+            UseError::Tier { key, scope, .. } => {
+                format!("remove {scope:?} from scopes for {key} in plugin.toml")
+            }
         })
     }
 }
 
-/// The names and tools `m` gets, or why it cannot start.
-pub fn uses(m: &Manifest) -> Result<Uses, UseError> {
+/// The scopes a plugin may list for `key`, said as a sentence.
+pub fn choices_text(key: &str, choices: &[String]) -> String {
+    if choices.is_empty() {
+        format!("{key} has no scopes a plugin may list")
+    } else {
+        format!("the scopes of {key} are {}", choices.join(", "))
+    }
+}
+
+/// The scopes of `grant` a plugin may list: the grantable ones.
+pub fn choices(grant: &ServiceGrant) -> Vec<String> {
+    (grant.scopes.iter())
+        .filter(|s| s.grantable)
+        .map(|s| s.name.to_string())
+        .collect()
+}
+
+/// The names and tools `m` gets, or why it cannot start, when its tier
+/// is not known (`plugin check`, a dev folder): tier limits are not
+/// checked. See [`uses_for`].
+pub fn uses(m: &Manifest, grants: &'static [ServiceGrant]) -> Result<Uses, UseError> {
+    uses_for(m, grants, None)
+}
+
+/// The names and tools `m` gets from `grants` (contract spec 7.3), or why
+/// it cannot start. Default-deny: a tool is granted only when a scope the
+/// plugin holds holds it. For each declared service it holds the basic
+/// scopes and the ones `scopes = [...]` lists, with what they imply. A
+/// listed scope that is not there, not grantable or not open to `tier`
+/// is an error. `<key>:subscribe` comes with the service when it has
+/// events, and the param tools (`exec:<program>`, `net:<host>`) with the
+/// scope that holds their calls.
+pub fn uses_for(
+    m: &Manifest,
+    grants: &'static [ServiceGrant],
+    tier: Option<&str>,
+) -> Result<Uses, UseError> {
     let mut out = Uses::default();
     for (key, decl) in &m.services {
         if key == "plugin" {
             return Err(UseError::Reserved);
         }
-        if LOCAL_KEYS.contains(&key.as_str()) {
-            continue;
+        let grant = (grants.iter())
+            .find(|g| g.key == *key)
+            .ok_or_else(|| UseError::NoSuchService { key: key.clone() })?;
+        // A local service (UI, Settings...) is the runtime's: nothing on
+        // the wire, so no name to ask the host for. Its range is the
+        // manifest's own business until local ranges move to ^3.0.
+        let name = if grant.local {
+            grant.key
+        } else {
+            let def = by_key(key).ok_or_else(|| UseError::NoSuchService { key: key.clone() })?;
+            let (major, minor, patch) = grant.version;
+            let have = Version::new(major.into(), minor.into(), patch.into());
+            if !decl.req.matches(&have) {
+                return Err(UseError::Version {
+                    key: key.clone(),
+                    req: decl.req.to_string(),
+                    have: have.to_string(),
+                });
+            }
+            out.names.insert(def.name.to_string());
+            def.name
+        };
+        let held = held(grant, &decl.scopes, tier)?;
+        for scope in &held {
+            out.tools.insert(format!("{key}:{}", scope.name));
+            if out.forced.is_none() && scope.eager {
+                out.forced = Some((name, scope.name));
+            }
         }
-        let def = by_key(key).ok_or_else(|| UseError::NoSuchService { key: key.clone() })?;
-        // build.rs refuses a schema version that is not semver, so this
-        // fallback is never taken.
-        let have = Version::parse(def.version).unwrap_or(Version::new(0, 0, 0));
-        if !decl.req.matches(&have) {
-            return Err(UseError::Version {
-                key: key.clone(),
-                req: decl.req.to_string(),
-                have: have.to_string(),
-            });
-        }
-        out.names.insert(def.name.to_string());
-        let scopes = crate::manifest::v2_services::get(key).map_or(&[][..], |d| d.scopes);
-        let vocab: Vec<&str> = scopes.iter().map(|s| s.name).collect();
-        let declared = with_implied(&decl.scopes, scopes);
-        let calls = METHODS
-            .iter()
-            .filter(|i| i.service == def.key)
-            .map(|i| i.requires.tool);
-        out.tools.extend(tools_for(key, &declared, &vocab, calls));
-        // Exec runs a program only when the grant names it too
-        // (`exec:<program>`): the programs the manifest declares.
-        if key == "exec" {
-            out.tools.extend(
-                decl.params
-                    .get("programs")
-                    .into_iter()
-                    .flatten()
-                    .map(|p| format!("exec:{p}")),
-            );
-        }
-        if key == "net" {
-            out.tools.extend(
-                decl.params
-                    .get("hosts")
-                    .into_iter()
-                    .flatten()
-                    .map(String::as_str)
-                    .filter_map(net_tool),
-            );
-        }
-        if EVENTS.iter().any(|e| e.service == def.key) {
+        out.tools.extend(param_tools(grant, &held, &decl.params));
+        if EVENTS.iter().any(|e| e.service == grant.key) {
             out.tools.insert(format!("{key}:subscribe"));
-        }
-        if out.forced.is_none() {
-            out.forced = forced_for(key, def.name, &decl.scopes);
         }
     }
     Ok(out)
 }
 
-/// `declared` and every scope they imply (`implies` in the service's
-/// scopes, followed through): `git` `write` brings `read`, so a plugin that
-/// declares `write` may still read the status it changes.
-pub fn with_implied(declared: &[String], scopes: &[Scope]) -> Vec<String> {
-    let mut out = declared.to_vec();
+/// The scopes of `grant` a plugin holds when it lists `listed`: the
+/// basic ones and the listed ones, closed over `implies`. A scope that is
+/// not grantable is never held, even when implied.
+pub fn held(
+    grant: &'static ServiceGrant,
+    listed: &[String],
+    tier: Option<&str>,
+) -> Result<Vec<&'static ScopeDef>, UseError> {
+    let key = grant.key;
+    let mut out: Vec<&'static ScopeDef> = (grant.scopes.iter())
+        .filter(|s| s.basic && s.grantable)
+        .collect();
+    for name in listed {
+        let Some(scope) = grant.scope(name) else {
+            return Err(UseError::NoSuchScope {
+                key: key.to_string(),
+                scope: name.clone(),
+                choices: choices(grant),
+            });
+        };
+        if !scope.grantable {
+            return Err(UseError::NotGrantable {
+                key: key.to_string(),
+                scope: name.clone(),
+                choices: choices(grant),
+            });
+        }
+        if let Some(tier) = tier
+            && !scope.tiers.is_empty()
+            && !scope.tiers.contains(&tier)
+            && !implied_by_other(grant, listed, name)
+        {
+            return Err(UseError::Tier {
+                key: key.to_string(),
+                scope: name.clone(),
+                tiers: scope.tiers.iter().map(ToString::to_string).collect(),
+            });
+        }
+        if !out.iter().any(|s| s.name == scope.name) {
+            out.push(scope);
+        }
+    }
     let mut i = 0;
     while i < out.len() {
-        if let Some(scope) = scopes.iter().find(|s| s.name == out[i]) {
-            for implied in scope.implies {
-                if !out.iter().any(|d| d == implied) {
-                    out.push((*implied).to_string());
-                }
+        let scope = out[i];
+        for implied in scope.implies {
+            if let Some(scope) = grant.scope(implied)
+                && scope.grantable
+                && !out.iter().any(|s| s.name == scope.name)
+            {
+                out.push(scope);
             }
         }
         i += 1;
     }
+    Ok(out)
+}
+
+/// Whether a scope in `listed` other than `name` implies `name`, directly
+/// or through other scopes. A parsed manifest lists implied scopes too,
+/// and only the ones the author wrote are checked against the tier.
+fn implied_by_other(grant: &ServiceGrant, listed: &[String], name: &str) -> bool {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut todo: Vec<&str> = (listed.iter())
+        .filter(|s| *s != name)
+        .filter_map(|s| grant.scope(s))
+        .flat_map(|s| s.implies.iter().copied())
+        .collect();
+    while let Some(s) = todo.pop() {
+        if s == name {
+            return true;
+        }
+        if !seen.contains(&s) {
+            seen.push(s);
+            todo.extend(
+                grant
+                    .scope(s)
+                    .into_iter()
+                    .flat_map(|d| d.implies.iter().copied()),
+            );
+        }
+    }
+    false
+}
+
+/// The param tools a plugin holding `held` gets: `<key>:<program>` for
+/// each program it declares and `net:<host>` for each host, when one of
+/// its scopes holds a call of the service. Paths and lists grant no tool.
+fn param_tools(
+    grant: &ServiceGrant,
+    held: &[&ScopeDef],
+    params: &BTreeMap<String, Vec<String>>,
+) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let own = format!("{}.", grant.key);
+    if !held
+        .iter()
+        .any(|s| s.methods.iter().any(|m| m.starts_with(&own)))
+    {
+        return out;
+    }
+    for p in grant.params {
+        let values = params.get(p.name).into_iter().flatten();
+        match p.kind {
+            ParamKind::Programs => out.extend(values.map(|v| format!("{}:{v}", grant.key))),
+            ParamKind::Hosts => out.extend(values.map(String::as_str).filter_map(net_tool)),
+            ParamKind::Paths | ParamKind::EnumList | ParamKind::ToolList => {}
+        }
+    }
     out
 }
 
-/// The tools `key`'s calls (`calls`, each call's required tool) grant when
-/// the manifest declared `declared` scopes: every tool except
-/// [`NEVER_GRANTED`] and `<key>:<scope>` for a scope the 0.5 vocabulary
-/// (`vocab`) names and the manifest did not declare (decision 5).
-pub fn tools_for<'a>(
-    key: &str,
-    declared: &[String],
-    vocab: &[&str],
-    calls: impl IntoIterator<Item = &'a str>,
-) -> BTreeSet<String> {
-    let prefix = format!("{key}:");
-    calls
-        .into_iter()
-        .filter(|tool| !NEVER_GRANTED.contains(tool))
-        .filter(|tool| {
-            let scope = tool.strip_prefix(prefix.as_str()).unwrap_or(*tool);
-            !vocab.contains(&scope) || declared.iter().any(|d| d == scope)
-        })
-        .map(str::to_string)
-        .collect()
+/// The first scope of `key` among `scopes` (with the basic ones) that
+/// loads the plugin at start, if any.
+pub fn eager_scope(key: &str, scopes: &[String]) -> Option<&'static str> {
+    let grant = registry::grant(key)?;
+    (grant.scopes.iter())
+        .find(|s| s.eager && s.grantable && (s.basic || scopes.iter().any(|n| n == s.name)))
+        .map(|s| s.name)
+}
+
+/// Whether `service.method` writes in a workspace: its schema says
+/// `workspace = "write"`, or it is a workspace call in a scope that asks
+/// for consent (`threads.create` asks only to read its folder, but a new
+/// thread works there).
+pub fn writes_in_workspace(service: &str, method: &str) -> bool {
+    let Some(info) = registry::method(service, method) else {
+        return false;
+    };
+    match info.requires.workspace {
+        rt::Workspace::Write => true,
+        rt::Workspace::None => false,
+        rt::Workspace::Read => scope_of_tool(info.requires.tool)
+            .is_some_and(|s| !matches!(s.consent, rt::Consent::None)),
+    }
+}
+
+/// The scope a tool (`<key>:<scope>`) names, if the schema has it.
+pub fn scope_of_tool(tool: &str) -> Option<&'static ScopeDef> {
+    let (key, scope) = tool.split_once(':')?;
+    registry::grant(key)?.scope(scope)
 }
 
 /// The grant tool (`net:<host>`, the name the net service checks) for a
@@ -247,16 +364,4 @@ pub fn net_tool(entry: &str) -> Option<String> {
         None => entry.to_string(),
     };
     (!host.is_empty()).then(|| format!("net:{host}"))
-}
-
-/// The first [`FORCED_EAGER`] scope `key` declared, as (`name`, scope).
-pub fn forced_for(
-    key: &str,
-    name: &'static str,
-    declared: &[String],
-) -> Option<(&'static str, &'static str)> {
-    FORCED_EAGER
-        .iter()
-        .find(|(k, s)| *k == key && declared.iter().any(|d| d == s))
-        .map(|(_, s)| (name, *s))
 }

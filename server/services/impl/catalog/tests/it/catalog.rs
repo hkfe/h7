@@ -695,7 +695,7 @@ async fn set_keeps_a_builtin_value_in_the_log_and_a_plugin_value_in_its_file() {
     .unwrap();
     let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
     assert_eq!(
-        value_of(&s.settings, "token"),
+        value_of(&s.settings, "notes/token"),
         None,
         "a plugin's own value is ignored"
     );
@@ -707,10 +707,10 @@ async fn set_keeps_a_builtin_value_in_the_log_and_a_plugin_value_in_its_file() {
         value: value.into(),
     };
     f.call(&t, "set", set("compact", "true")).await.unwrap();
-    f.call(&t, "set", set("token", "abc")).await.unwrap();
+    f.call(&t, "set", set("notes/token", "abc")).await.unwrap();
     let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
     assert_eq!(value_of(&s.settings, "compact"), Some("true"));
-    assert_eq!(value_of(&s.settings, "token"), Some("abc"));
+    assert_eq!(value_of(&s.settings, "notes/token"), Some("abc"));
     let file = f.env.home().join("plugins/notes/settings.toml");
     let stored: toml::Table = std::fs::read_to_string(file).unwrap().parse().unwrap();
     assert_eq!(stored.get("token").and_then(|v| v.as_str()), Some("abc"));
@@ -721,6 +721,11 @@ async fn set_keeps_a_builtin_value_in_the_log_and_a_plugin_value_in_its_file() {
     );
     assert_eq!(
         f.call(&t, "set", set("nope", "1")).await.unwrap_err(),
+        "h7/catalog_unknown_option"
+    );
+    // The plugin's own key is not a catalog id.
+    assert_eq!(
+        f.call(&t, "set", set("token", "1")).await.unwrap_err(),
         "h7/catalog_unknown_option"
     );
 }
@@ -744,7 +749,7 @@ async fn a_list_setting_is_stored_as_an_array_and_read_back_one_item_per_line() 
     .unwrap();
     let t = f.thread();
     let set = c::SetRequest {
-        id: "days".into(),
+        id: "notes/days".into(),
         value: "7\n30".into(),
     };
     f.call(&t, "set", set).await.unwrap();
@@ -755,7 +760,7 @@ async fn a_list_setting_is_stored_as_an_array_and_read_back_one_item_per_line() 
         Some(&toml::Value::Array(vec![7.into(), 30.into()]))
     );
     let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
-    assert_eq!(value_of(&s.settings, "days"), Some("7\n30"));
+    assert_eq!(value_of(&s.settings, "notes/days"), Some("7\n30"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -773,10 +778,10 @@ async fn a_secret_setting_takes_no_value_from_the_settings_file_and_refuses_set(
         .await
         .unwrap();
     let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
-    assert_eq!(value_of(&s.settings, "token"), None);
+    assert_eq!(value_of(&s.settings, "notes/token"), None);
     let t = f.thread();
     let set = c::SetRequest {
-        id: "token".into(),
+        id: "notes/token".into(),
         value: "xyz".into(),
     };
     assert_eq!(
@@ -823,8 +828,70 @@ async fn a_host_offer_lists_commands_and_settings_under_the_plugin_source() {
         [("usage", "plugin:usage")]
     );
     let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
-    assert_eq!(ids_and_sources(&s.settings), [("days", "plugin:usage")]);
-    assert_eq!(value_of(&s.settings, "days"), Some("7"));
+    assert_eq!(
+        ids_and_sources(&s.settings),
+        [("usage/days", "plugin:usage")]
+    );
+    assert_eq!(value_of(&s.settings, "usage/days"), Some("7"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plugins_with_one_setting_key_each_list_it_under_their_own_name() {
+    let f = fixture(Builtins {
+        commands: Vec::new(),
+        settings: vec![text("model")],
+    });
+    let home = f.env.home();
+    std::fs::create_dir_all(home.join("plugins/dispatch")).unwrap();
+    std::fs::write(
+        home.join("plugins/dispatch/settings.toml"),
+        "model = \"opus\"\n",
+    )
+    .unwrap();
+    f.svc
+        .offer_plugins(offers(vec![
+            ("autotitle", offer(&[], vec![text("model")])),
+            ("dispatch", offer(&[], vec![text("model")])),
+            ("worktrees", offer(&[], vec![text("model")])),
+        ]))
+        .await
+        .unwrap();
+    let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
+    assert_eq!(
+        ids_and_sources(&s.settings),
+        [
+            ("model", "builtin"),
+            ("autotitle/model", "plugin:autotitle"),
+            ("dispatch/model", "plugin:dispatch"),
+            ("worktrees/model", "plugin:worktrees"),
+        ]
+    );
+    assert_eq!(value_of(&s.settings, "dispatch/model"), Some("opus"));
+    assert_eq!(value_of(&s.settings, "model"), None);
+
+    let t = f.thread();
+    let set = c::SetRequest {
+        id: "dispatch/model".into(),
+        value: "sonnet".into(),
+    };
+    f.call(&t, "set", set).await.unwrap();
+    let read = |plugin: &str| -> toml::Table {
+        let file = home.join("plugins").join(plugin).join("settings.toml");
+        std::fs::read_to_string(file)
+            .map(|t| t.parse().unwrap())
+            .unwrap_or_default()
+    };
+    // The file keeps the plugin's own key.
+    assert_eq!(
+        read("dispatch").get("model").and_then(|v| v.as_str()),
+        Some("sonnet")
+    );
+    assert!(read("autotitle").is_empty());
+    assert!(read("worktrees").is_empty());
+    let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
+    assert_eq!(value_of(&s.settings, "dispatch/model"), Some("sonnet"));
+    assert_eq!(value_of(&s.settings, "autotitle/model"), None);
+    assert_eq!(value_of(&s.settings, "model"), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -904,7 +971,7 @@ async fn a_bad_offered_entry_is_left_out_and_the_rest_is_kept() {
     let merged: c::CommandsSetEvent = f.last("catalog.commands_set").await;
     assert_eq!(names_and_sources(&merged.commands), [("go", "plugin:good")]);
     let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
-    assert_eq!(ids_and_sources(&s.settings), [("on", "plugin:good")]);
+    assert_eq!(ids_and_sources(&s.settings), [("good/on", "plugin:good")]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1343,4 +1410,233 @@ async fn takes_over_and_default_are_kept_on_the_provider() {
         .unwrap();
     let p: c::ProviderSetEvent = f.last("catalog.provider_set").await;
     assert_eq!((p.takes_over, p.default), (Some(true), Some(true)));
+}
+
+/// The notices the catalog raised and the addresses it took them back for.
+#[derive(Default)]
+struct Seen {
+    raised: std::sync::Mutex<Vec<h7_kernel::notice::Notice>>,
+    recovered: std::sync::Mutex<Vec<h7_kernel::Address>>,
+}
+
+impl h7_kernel::notice::NoticeSink for Seen {
+    fn notice(&self, n: h7_kernel::notice::Notice) {
+        self.raised.lock().unwrap().push(n);
+    }
+
+    fn recovered(&self, addr: &h7_kernel::Address) {
+        self.recovered.lock().unwrap().push(addr.clone());
+    }
+}
+
+impl Seen {
+    fn codes(&self) -> Vec<&'static str> {
+        self.raised.lock().unwrap().iter().map(|n| n.code).collect()
+    }
+}
+
+fn conflict(kind: c::ConflictKind, name: &str, winner: &str, losers: &[&str]) -> c::Conflict {
+    c::Conflict {
+        name: name.into(),
+        kind: kind as i32,
+        winner: winner.into(),
+        losers: losers.iter().map(|l| (*l).to_owned()).collect(),
+    }
+}
+
+/// Two plugins with one command name: plugins have no order between them,
+/// so it is a conflict, listed once and raised once (contract spec 8.8). A
+/// plugin's command that a builtin or client command takes is settled by
+/// precedence and is not one.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_plugins_with_one_command_name_give_one_conflict_and_one_notice() {
+    let f = fixture(Builtins {
+        commands: vec![cmd("help")],
+        settings: Vec::new(),
+    });
+    let seen = Arc::new(Seen::default());
+    f.svc.attach_notices(seen.clone());
+    let mut watched = f.svc.conflicts();
+    f.svc
+        .offer_plugins(offers(vec![
+            ("alpha", offer(&["deploy", "help", "clear"], Vec::new())),
+            ("zed", offer(&["Deploy"], Vec::new())),
+        ]))
+        .await
+        .unwrap();
+    let row = conflict(
+        c::ConflictKind::Command,
+        "deploy",
+        "plugin:alpha",
+        &["plugin:zed"],
+    );
+    let listed: c::ConflictsSetEvent = f.last("catalog.conflicts_set").await;
+    assert_eq!(listed.conflicts, std::slice::from_ref(&row));
+    assert_eq!(*watched.borrow_and_update(), std::slice::from_ref(&row));
+    assert_eq!(seen.codes(), ["h7/catalog_name_collision"]);
+    let detail = seen.raised.lock().unwrap()[0].detail.clone();
+    assert!(
+        detail.contains("/deploy") && detail.contains("plugin:zed"),
+        "{detail}"
+    );
+
+    // Another change with the same conflict: no new row, no new notice.
+    f.svc
+        .offer_plugins(offers(vec![
+            ("alpha", offer(&["deploy", "help", "clear"], Vec::new())),
+            ("zed", offer(&["Deploy", "more"], Vec::new())),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(f.count("catalog.conflicts_set").await, 1);
+    assert_eq!(seen.codes().len(), 1, "raised once");
+
+    // The conflict goes: the list is written empty and the notice taken back.
+    f.svc
+        .offer_plugins(offers(vec![(
+            "alpha",
+            offer(&["deploy", "help", "clear"], Vec::new()),
+        )]))
+        .await
+        .unwrap();
+    let listed: c::ConflictsSetEvent = f.last("catalog.conflicts_set").await;
+    assert!(listed.conflicts.is_empty());
+    assert_eq!(seen.recovered.lock().unwrap().len(), 1);
+    assert!(watched.borrow_and_update().is_empty());
+}
+
+/// A name is raised once while any conflict is left: one that goes and
+/// comes back, or gains a loser, is not raised again (contract spec 8.8).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_is_raised_once_while_conflicts_are_left() {
+    let f = fixture(Builtins::default());
+    let seen = Arc::new(Seen::default());
+    f.svc.attach_notices(seen.clone());
+    let both = || ("zed", offer(&["deploy", "ship"], Vec::new()));
+    f.svc
+        .offer_plugins(offers(vec![
+            ("alpha", offer(&["deploy", "ship"], Vec::new())),
+            both(),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(seen.codes().len(), 2, "deploy and ship");
+
+    // deploy is fixed while ship is left, then comes back.
+    f.svc
+        .offer_plugins(offers(vec![
+            ("alpha", offer(&["ship"], Vec::new())),
+            both(),
+        ]))
+        .await
+        .unwrap();
+    f.svc
+        .offer_plugins(offers(vec![
+            ("alpha", offer(&["deploy", "ship"], Vec::new())),
+            both(),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(seen.codes().len(), 2, "deploy came back: still open");
+
+    // A third plugin joins deploy: the row changes, the name does not.
+    f.svc
+        .offer_plugins(offers(vec![
+            ("alpha", offer(&["deploy", "ship"], Vec::new())),
+            ("beta", offer(&["deploy"], Vec::new())),
+            both(),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(seen.codes().len(), 2, "a new loser: still open");
+    assert!(seen.recovered.lock().unwrap().is_empty());
+}
+
+/// A default key two actions want where both act: the first in the list
+/// keeps it. Keys in places that never overlap are no conflict.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_two_actions_want_where_both_act_is_a_conflict() {
+    let f = fixture(Builtins::default());
+    let mut composer = action("notes.save", &["ctrl+s"]);
+    composer.mode = c::ActionMode::Composer as i32;
+    let mut transcript = action("todo.save", &["ctrl+s"]);
+    transcript.mode = c::ActionMode::Transcript as i32;
+    f.svc
+        .offer_plugins(offers(vec![
+            (
+                "notes",
+                PluginOffer {
+                    actions: vec![action("notes.open", &["ctrl+b"]), composer],
+                    ..PluginOffer::default()
+                },
+            ),
+            (
+                "todo",
+                PluginOffer {
+                    actions: vec![action("todo.open", &["ctrl+b"]), transcript],
+                    ..PluginOffer::default()
+                },
+            ),
+        ]))
+        .await
+        .unwrap();
+    let listed: c::ConflictsSetEvent = f.last("catalog.conflicts_set").await;
+    assert_eq!(
+        listed.conflicts,
+        [conflict(
+            c::ConflictKind::Key,
+            "ctrl+b",
+            "actions.threads",
+            &["notes.open", "todo.open"],
+        )]
+    );
+}
+
+/// With no conflict, nothing is written and nothing is raised.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_conflict_writes_nothing_and_raises_nothing() {
+    let f = fixture(Builtins::default());
+    let seen = Arc::new(Seen::default());
+    f.svc.attach_notices(seen.clone());
+    f.svc
+        .offer_plugins(offers(vec![
+            ("alpha", offer(&["deploy"], Vec::new())),
+            ("zed", offer(&["ship"], Vec::new())),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(f.count("catalog.conflicts_set").await, 0);
+    assert!(seen.codes().is_empty());
+    assert!(seen.recovered.lock().unwrap().is_empty());
+}
+
+/// A conflict the last run listed was raised then: a restart does not
+/// raise it again, but a new one is raised.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_does_not_raise_the_last_runs_conflicts_again() {
+    let f = fixture(Builtins::default());
+    let two = |extra: &[&str]| {
+        let mut zed = vec!["deploy"];
+        zed.extend_from_slice(extra);
+        offers(vec![
+            ("alpha", offer(&["deploy", "ship"], Vec::new())),
+            ("zed", offer(&zed, Vec::new())),
+        ])
+    };
+    f.svc.offer_plugins(two(&[])).await.unwrap();
+    let again = Catalog::new(
+        &f.env.node,
+        Arc::clone(&f.store),
+        Builtins::default(),
+        Arc::new(TomlSettings::new(f.env.home())),
+        None,
+    )
+    .unwrap();
+    again.publish().await.unwrap();
+    let seen = Arc::new(Seen::default());
+    again.attach_notices(seen.clone());
+    again.offer_plugins(two(&[])).await.unwrap();
+    assert!(seen.codes().is_empty(), "raised by the last run");
+    again.offer_plugins(two(&["ship"])).await.unwrap();
+    assert_eq!(seen.codes(), ["h7/catalog_name_collision"], "the new one");
 }

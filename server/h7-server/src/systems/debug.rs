@@ -9,16 +9,33 @@
 //! A tap that names `backend` also gets each line a backend process reads
 //! or prints (`h7_backend_runtime::io_tap`), and one that names `plugin`
 //! each plugin entry with its time and outcome
-//! (`h7_plugins_runtime::entry_tap`). Each of those taps is set only while
-//! a stream that named it reads: one per server process.
+//! (`h7_plugins_runtime::entry_tap`) and each letter a plugin sends or gets
+//! through the kernel router, with the refusal when it was refused
+//! (`h7_kernel::router::set_route_tap`; contract spec 8.5). Each of those
+//! taps is set only while a reader that named it reads: one per process.
+//! The plugin taps count their readers across the process, not per hub, so
+//! where more than one server runs in a process (tests/it) one that stops
+//! does not silence the rest; they feed one hub at a time, the newest
+//! whose readers still read.
 //!
-//! Nothing is built while nobody taps: the wire's hooks return at once
-//! when no stream reads. An envelope prints as `wire dump` prints it, so
+//! The replay ring ([`crate::debug_ring`]) reads the hub too, from start
+//! to stop, as a stream that names `plugin` would: it keeps the records of
+//! the last ten minutes for `debug.since` (`h7 debug --since 5m`) and
+//! `h7 bug`. Its records are rendered as a tap renders them, so they are
+//! redacted before they are kept. It keeps no backend line and no log line.
+//!
+//! Nothing is built while neither a tap nor the ring reads: the wire's
+//! hooks return at once. An envelope prints as `wire dump` prints it, so
 //! grant tokens, the payloads that carry a grant and the args of a vault
 //! call never leave the server; a body is cut to [`MAX_BODY`]. A gateway
 //! stream item is typed from what it carries, so a stream opened before the
-//! tap still reads; a state-tree batch also gets a `tree` key, its changes
-//! by address with each property by name (see [`tree_view`]). The stream
+//! tap still reads, and it names its stream (`stream`: what the client
+//! opened and on what, from the gateway's [`StreamBook`]). A state-tree
+//! batch also gets a `tree` key, its changes by address with each property
+//! by name and a message or enum property read through the schema (see
+//! [`tree_view_typed`]); a log page gets a `log` key, each entry's seq,
+//! kind and cause (the request it came from, which `h7 debug --cause`
+//! follows). A field the schema marks secret prints as `[secret]`. The stream
 //! chunks the debug service sends are never recorded (else each record
 //! sent to a tap would be a record for it or another tap, without end); a
 //! stream leaves out its own link unless asked (`include_self`), and ends
@@ -33,14 +50,18 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use h7_backend_runtime::io_tap::{self, IoLine, IoStream};
+use h7_errors::codes;
+use h7_gateway::gateway::{OpenStream, StreamBook};
 use h7_gateway::kinds::node_types;
+use h7_kernel::router::{self as route, RouteSeen, RouteTap};
 use h7_kernel::store::BoxFuture;
-use h7_kernel::{AddrPattern, Address, Body, Envelope, Kernel, Kind};
+use h7_kernel::{AddrPattern, Address, Body, Envelope, Kernel, Kind, Letter, LogEntry, SendError};
 use h7_plugins_runtime::entry_tap::{self, EntryRun};
 use h7_services_api::debug::{self, DebugService};
 use h7_services_api::errors::DebugError;
+use h7_services_api::json::Json;
 use h7_services_api::pb::debug as d;
-use h7_services_api::{pb, rt};
+use h7_services_api::{pb, registry, rt};
 use h7_services_host::{CallCtx, HostConfig, Hosted, now_ms, register};
 use h7_statetree::schema::NodeTypes;
 use h7_warden::Classify;
@@ -52,6 +73,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use super::services::{HostedClassify, service_grant};
 use super::{System, SystemCtx};
 use crate::boot::Booted;
+use crate::debug_ring::Ring;
 use crate::error::ServerError;
 use crate::node::Core;
 use crate::wiredump::{DumpOptions, Dumper, server_event, service_of};
@@ -87,12 +109,30 @@ pub enum Event {
     },
     /// A plugin entry ran.
     Plugin(Box<PluginEntry>),
+    /// A letter a plugin sent or got through the kernel router.
+    Route(Box<Routed>),
+}
+
+/// A letter to or from a plugin, as the router saw it.
+pub struct Routed {
+    /// The plugin's address.
+    pub plugin: Address,
+    /// The plugin sent it; else it went to the plugin.
+    pub sent: bool,
+    pub env: Envelope,
+    /// The code and message it was refused with; `None` when it went.
+    pub refused: Option<(String, String)>,
 }
 
 /// The opt-in kind of backend lines.
 pub const BACKEND: &str = "backend";
-/// The opt-in kind of plugin entries.
+/// The opt-in kind of plugin entries. A stream that names it also gets
+/// the plugins' letters, as [`PLUGIN_OUT`] and [`PLUGIN_IN`] records.
 pub const PLUGIN: &str = "plugin";
+/// A letter a plugin sent through the router.
+pub const PLUGIN_OUT: &str = "plugin_out";
+/// A letter the router took to a plugin.
+pub const PLUGIN_IN: &str = "plugin_in";
 
 /// One plugin entry, as [`EntryRun`] gives it.
 pub struct PluginEntry {
@@ -152,9 +192,25 @@ pub struct DebugHub {
     /// The streams that asked for backend lines; the backend tap is set
     /// while there is one.
     backend_readers: Mutex<usize>,
-    /// The same for plugin entries.
-    plugin_readers: Mutex<usize>,
+    /// The gateway's open streams, to name a chunk read mid-stream.
+    streams: Mutex<Option<Arc<StreamBook>>>,
+    /// The last ten minutes of records, for `debug.since`.
+    ring: Mutex<Ring>,
 }
+
+/// Who reads the plugin entry sink and the route tap, across every hub in
+/// the process, and which hub they feed.
+struct PluginTaps {
+    /// One per reader that named `plugin`, the newest last.
+    readers: Vec<Weak<DebugHub>>,
+    /// The hub the taps feed now.
+    feeds: Weak<DebugHub>,
+}
+
+static PLUGIN_TAPS: Mutex<PluginTaps> = Mutex::new(PluginTaps {
+    readers: Vec::new(),
+    feeds: Weak::new(),
+});
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -175,8 +231,52 @@ impl DebugHub {
             node: Mutex::new(None),
             started: now_ms(),
             backend_readers: Mutex::new(0),
-            plugin_readers: Mutex::new(0),
+            streams: Mutex::new(None),
+            ring: Mutex::new(Ring::default()),
         })
+    }
+
+    /// Starts the replay ring: a reader of the hub, as a tap that names
+    /// `plugin` but no tapper, that keeps each record it renders. It runs
+    /// until the task is aborted.
+    pub fn start_ring(self: &Arc<DebugHub>) -> tokio::task::JoinHandle<()> {
+        let wants = Wants {
+            backend: false,
+            plugin: true,
+        };
+        let mut reader = Reader::ring(self.join(None, wants));
+        let hub = self.clone();
+        tokio::spawn(async move {
+            while let Some(record) = reader.next().await {
+                lock(&hub.ring).push(record, now_ms());
+            }
+        })
+    }
+
+    /// What the ring holds from `ms` ago (all it holds for 0), and how far
+    /// back it holds.
+    pub fn replay(&self, ms: u64) -> (d::Ring, Vec<d::Record>) {
+        let now = now_ms();
+        let from = if ms == 0 { 0 } else { now.saturating_sub(ms) };
+        let mut ring = lock(&self.ring);
+        (ring.held(now), ring.since(from, now))
+    }
+
+    /// The gateway's book of open streams (the server hands it over once
+    /// the gateway is up).
+    pub fn set_streams(&self, streams: Option<Arc<StreamBook>>) {
+        *lock(&self.streams) = streams;
+    }
+
+    /// The gateway stream a chunk or close to a client belongs to.
+    fn stream_of(&self, env: &Envelope) -> Option<OpenStream> {
+        if !matches!(env.kind, Kind::StreamChunk | Kind::StreamClose)
+            || service_of(&env.from) != Some("gateway")
+        {
+            return None;
+        }
+        let open = env.cause?;
+        lock(&self.streams).as_ref()?.get(&env.to, open)
     }
 
     /// The node this server is, for `debug.state`.
@@ -194,7 +294,7 @@ impl DebugHub {
         *lock(&self.wire) = wire;
     }
 
-    /// Puts an event on the hub, built only while a stream reads.
+    /// Puts an event on the hub, built only while a stream or the ring reads.
     pub fn publish(&self, event: impl FnOnce() -> Event) {
         if self.readers.load(Ordering::Relaxed) == 0 {
             return;
@@ -254,7 +354,15 @@ impl DebugHub {
 
     /// A reader for a stream whose caller is `me` and that named `wants`.
     fn subscribe(self: &Arc<DebugHub>, me: &Address, wants: Wants) -> Subscribed {
-        lock(&self.tappers).push(me.clone());
+        self.join(Some(me.clone()), wants)
+    }
+
+    /// A reader of the hub: a stream's, whose caller `me` is listed as a
+    /// tapper, or the ring's (`None`).
+    fn join(self: &Arc<DebugHub>, me: Option<Address>, wants: Wants) -> Subscribed {
+        if let Some(me) = &me {
+            lock(&self.tappers).push(me.clone());
+        }
         // Count first: an event put on the hub after `subscribe` is never
         // skipped for want of a reader.
         self.readers.fetch_add(1, Ordering::Relaxed);
@@ -267,18 +375,25 @@ impl DebugHub {
             *n += 1;
         }
         if wants.plugin {
-            let mut n = lock(&self.plugin_readers);
-            if *n == 0 {
-                entry_tap::set_sink(Some(self.plugin_sink()));
+            let mut taps = lock(&PLUGIN_TAPS);
+            if taps.readers.is_empty() {
+                self.feed_plugin_taps(&mut taps);
             }
-            *n += 1;
+            taps.readers.push(Arc::downgrade(self));
         }
         Subscribed {
             rx,
             hub: self.clone(),
-            me: me.clone(),
+            me,
             wants,
         }
+    }
+
+    /// Points the plugin entry sink and the route tap at this hub.
+    fn feed_plugin_taps(self: &Arc<DebugHub>, taps: &mut PluginTaps) {
+        entry_tap::set_sink(Some(self.plugin_sink()));
+        route::set_route_tap(Some(self.route_sink()));
+        taps.feeds = Arc::downgrade(self);
     }
 
     /// Plugin entries onto the hub; holds the hub weakly.
@@ -298,6 +413,56 @@ impl DebugHub {
                     }))
                 });
             }
+        })
+    }
+
+    /// The letters plugins send and get onto the hub, each once the router
+    /// knows how it went; holds the hub weakly. A busy answer is left out:
+    /// the letter comes back and its next try is recorded.
+    fn route_sink(self: &Arc<DebugHub>) -> RouteTap {
+        let hub = Arc::downgrade(self);
+        Arc::new(move |letter: &Letter| {
+            let (plugin, sent) = match (plugin_of(&letter.from), plugin_of(&letter.to)) {
+                (Some(p), _) => (p, true),
+                (None, Some(p)) => (p, false),
+                (None, None) => return None,
+            };
+            // A local body is the actor's own (a wake, a timer): no wire form.
+            let payload = letter.payload.as_wire()?.clone();
+            let env = Envelope {
+                ver: letter.ver,
+                kind: letter.kind,
+                id: letter.id,
+                from: letter.from.clone(),
+                to: letter.to.clone(),
+                grant: letter.grant.clone(),
+                cause: letter.cause,
+                payload,
+            };
+            let hub = hub.clone();
+            let done: RouteSeen = Box::new(move |went: Result<(), &SendError>| {
+                let refused = match went {
+                    Ok(()) => None,
+                    Err(SendError::Busy { .. }) => return,
+                    Err(SendError::Refused { code, message }) => {
+                        Some(((*code).to_string(), message.clone()))
+                    }
+                    Err(other) => {
+                        Some((codes::UNAVAILABLE.as_str().to_string(), other.to_string()))
+                    }
+                };
+                if let Some(hub) = hub.upgrade() {
+                    hub.publish(|| {
+                        Event::Route(Box::new(Routed {
+                            plugin,
+                            sent,
+                            env,
+                            refused,
+                        }))
+                    });
+                }
+            });
+            Some(done)
         })
     }
 
@@ -323,11 +488,13 @@ impl DebugHub {
             .map(WireNode::linked)
             .unwrap_or_default();
         let links = lock(&self.links).clone();
+        let streams = lock(&self.streams).clone();
         let mut out: Vec<d::LinkedClient> = peers
             .into_iter()
             .map(|p| {
                 let info = links.get(&p.addr).copied();
-                linked_client(p, info)
+                let version = streams.as_ref().and_then(|s| s.client_version(&p.addr));
+                linked_client(p, info, version)
             })
             .collect();
         out.sort_by(|a, b| a.address.cmp(&b.address));
@@ -361,6 +528,13 @@ pub fn program_name(program: &str) -> &str {
     base.strip_suffix(".exe").unwrap_or(base)
 }
 
+/// The plugin an address is or is within: `h7://o/n/plugin/notes` for
+/// `h7://o/n/plugin/notes/...`.
+fn plugin_of(addr: &Address) -> Option<Address> {
+    let (_, name) = addr.pairs().find(|(kind, _)| *kind == "plugin")?;
+    addr.node_address().child("plugin", name).ok()
+}
+
 /// A stream chunk from the debug service: what carries records to a tap.
 fn carries_records(env: &Envelope) -> bool {
     env.kind == Kind::StreamChunk && service_of(&env.from) == Some("debug")
@@ -381,7 +555,11 @@ fn thread_of_env(env: &Envelope) -> Option<String> {
     thread_of(&env.to).or_else(|| thread_of(&env.from))
 }
 
-fn linked_client(p: Peer, info: Option<LinkInfo>) -> d::LinkedClient {
+fn linked_client(
+    p: Peer,
+    info: Option<LinkInfo>,
+    client_version: Option<String>,
+) -> d::LinkedClient {
     let kind = match p.kind {
         PeerKind::Client => "client",
         PeerKind::Node => "node",
@@ -394,6 +572,7 @@ fn linked_client(p: Peer, info: Option<LinkInfo>) -> d::LinkedClient {
         features: p.features.into_iter().collect(),
         link: info.map(|i| i.link),
         since: info.map(|i| i.since),
+        client_version,
     }
 }
 
@@ -401,7 +580,8 @@ fn linked_client(p: Peer, info: Option<LinkInfo>) -> d::LinkedClient {
 struct Subscribed {
     rx: broadcast::Receiver<Arc<Tapped>>,
     hub: Arc<DebugHub>,
-    me: Address,
+    /// The stream's caller, listed as a tapper; `None` for the ring.
+    me: Option<Address>,
     wants: Wants,
 }
 
@@ -415,15 +595,29 @@ impl Drop for Subscribed {
             }
         }
         if self.wants.plugin {
-            let mut n = lock(&self.hub.plugin_readers);
-            *n = n.saturating_sub(1);
-            if *n == 0 {
+            let mut taps = lock(&PLUGIN_TAPS);
+            let me = Arc::downgrade(&self.hub);
+            if let Some(at) = taps.readers.iter().position(|w| w.ptr_eq(&me)) {
+                taps.readers.remove(at);
+            }
+            if taps.readers.is_empty() {
                 entry_tap::set_sink(None);
+                route::set_route_tap(None);
+                taps.feeds = Weak::new();
+            } else if taps.feeds.ptr_eq(&me) && !taps.readers.iter().any(|w| w.ptr_eq(&me)) {
+                // No reader of this hub is left: the newest hub with one
+                // gets the taps.
+                if let Some(next) = taps.readers.iter().rev().find_map(|w| w.upgrade()) {
+                    next.feed_plugin_taps(&mut taps);
+                }
             }
         }
         self.hub.readers.fetch_sub(1, Ordering::Relaxed);
+        let Some(me) = &self.me else {
+            return;
+        };
         let mut tappers = lock(&self.hub.tappers);
-        if let Some(at) = tappers.iter().position(|t| *t == self.me) {
+        if let Some(at) = tappers.iter().position(|t| t == me) {
             tappers.swap_remove(at);
         }
     }
@@ -540,6 +734,7 @@ fn event_name(e: &pb::gateway::ServerEvent) -> Option<&'static str> {
         ("summary", e.summary.is_some()),
         ("log", e.log.is_some()),
         ("failure", e.failure.is_some()),
+        ("intent", e.intent.is_some()),
     ];
     let mut names = set.iter().filter(|(_, on)| *on).map(|(name, _)| *name);
     match (names.next(), names.next()) {
@@ -554,12 +749,26 @@ fn event_name(e: &pb::gateway::ServerEvent) -> Option<&'static str> {
 /// a node that went is `"removed": true`. A property the schema does not
 /// name prints as `#<number>`.
 pub fn tree_view(batch: &pb::gateway::TreeBatch, types: Option<&NodeTypes>) -> serde_json::Value {
+    tree_view_typed(batch, types, None)
+}
+
+/// [`tree_view`], with each value the schema types as a message or an
+/// enum read through `json` (contract spec 8.5): a plugin's UI tree (a
+/// `Mount`'s `nodes`) prints as its components, an enum by its value's
+/// name. A secret field prints as `[secret]`.
+pub fn tree_view_typed(
+    batch: &pb::gateway::TreeBatch,
+    types: Option<&NodeTypes>,
+    json: Option<&Json>,
+) -> serde_json::Value {
     use serde_json::{Map, Value, json};
     let mut changes: Vec<Value> = Vec::new();
     for delta in &batch.deltas {
         if let Some(set) = &delta.set {
             let prop = prop_name(types, &set.node_type, set.prop);
-            let value = set.value.as_ref().map_or(Value::Null, value_json);
+            let value = set.value.as_ref().map_or(Value::Null, |v| {
+                prop_value(json, &set.node_type, set.prop, v)
+            });
             let same_node = changes
                 .last()
                 .is_some_and(|c| c["node"] == set.node.as_str() && c["set"].is_object());
@@ -604,6 +813,84 @@ fn prop_name(types: Option<&NodeTypes>, node_type: &str, n: u32) -> String {
         .and_then(|t| t.for_name(node_type))
         .and_then(|t| t.props.iter().find(|p| p.n == n))
         .map_or_else(|| format!("#{n}"), |p| p.name.to_string())
+}
+
+/// Whether the schema marks a field secret.
+fn secret_field(message: &str, field: &str) -> bool {
+    registry::SECRET_FIELDS
+        .iter()
+        .any(|&(m, f)| m == message && f == field)
+}
+
+/// A property's value, read through its node type's schema when it holds
+/// a message (or a list of them) or an enum; else as [`value_json`].
+fn prop_value(
+    json: Option<&Json>,
+    node_type: &str,
+    n: u32,
+    v: &pb::tree::Value,
+) -> serde_json::Value {
+    let Some(json) = json else {
+        return value_json(v);
+    };
+    if let Some(message) = json.prop_message(node_type, n) {
+        let read = |bytes: &[u8]| {
+            json.redacted(&message, bytes, &secret_field)
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        };
+        if let Some(x) = v.raw.as_deref().and_then(&read) {
+            return x;
+        }
+        if let Some(list) = &v.items {
+            let items: Option<Vec<serde_json::Value>> = list
+                .items
+                .iter()
+                .map(|i| i.raw.as_deref().and_then(&read))
+                .collect();
+            if let Some(items) = items {
+                return items.into();
+            }
+        }
+    }
+    let number = v
+        .int
+        .and_then(|x| i32::try_from(x).ok())
+        .or_else(|| v.uint.and_then(|x| i32::try_from(x).ok()));
+    if let Some(number) = number
+        && let Some(name) = json.prop_enum(node_type, n, number)
+    {
+        return name.into();
+    }
+    value_json(v)
+}
+
+/// A log page for a person: each stored entry's seq, kind, actor and cause
+/// (the request it came from), and its payload's size.
+pub fn log_view(batch: &pb::gateway::LogBatch) -> serde_json::Value {
+    use serde_json::json;
+    let entries: Vec<serde_json::Value> = batch
+        .entries
+        .iter()
+        .map(|bytes| match LogEntry::decode(bytes) {
+            Ok(e) => json!({
+                "seq": e.seq,
+                "kind": e.kind,
+                "actor": e.actor.to_string(),
+                "cause": e.cause.map(|c| c.to_string()),
+                "time_ms": e.time_ms,
+                "taint": e.taint,
+                "bytes": e.payload.len(),
+            }),
+            Err(_) => json!({ "bytes": bytes.len(), "error": "does not decode" }),
+        })
+        .collect();
+    json!({
+        "thread": batch.thread,
+        "reset": batch.reset,
+        "live": batch.live,
+        "entries": entries,
+    })
 }
 
 /// A `tree.Value` as plain JSON: bytes as hex, a map's keys sorted.
@@ -673,6 +960,17 @@ pub fn shape_body(line: &str) -> String {
 /// cuts long strings, then keeps the first changes and counts the rest
 /// (`"more"`).
 pub fn shape_record(line: &str, tree: Option<serde_json::Value>) -> String {
+    shape_with(line, tree, serde_json::Map::new())
+}
+
+/// [`shape_record`] with `extra` keys added: the stream a chunk is on, a
+/// log page's view, a refusal. A body cut to its ids keeps `stream` and
+/// `refused`.
+pub fn shape_with(
+    line: &str,
+    tree: Option<serde_json::Value>,
+    extra: serde_json::Map<String, serde_json::Value>,
+) -> String {
     let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str(line) else {
         return cut_str(line, MAX_BODY).to_string();
     };
@@ -683,6 +981,7 @@ pub fn shape_record(line: &str, tree: Option<serde_json::Value>) -> String {
     if let Some(tree) = tree {
         map.insert("tree".into(), tree);
     }
+    map.extend(extra);
     let mut v = serde_json::Value::Object(map);
     let text = v.to_string();
     if text.len() <= MAX_BODY {
@@ -701,7 +1000,7 @@ pub fn shape_record(line: &str, tree: Option<serde_json::Value>) -> String {
     }
     let mut kept = serde_json::Map::new();
     if let serde_json::Value::Object(map) = &v {
-        for key in ["kind", "id", "cause", "from", "to"] {
+        for key in ["kind", "id", "cause", "from", "to", "stream", "refused"] {
             if let Some(x) = map.get(key) {
                 kept.insert(key.into(), x.clone());
             }
@@ -743,15 +1042,18 @@ fn record(at: u64, kind: &str, client: String, name: String, body: String) -> d:
     }
 }
 
-/// One `debug.tap` stream: the hub's events as records, its own link left out.
+/// One `debug.tap` stream: the hub's events as records, its own link left
+/// out. The ring's reader has no link of its own.
 struct Reader {
     sub: Subscribed,
-    me: Address,
+    me: Option<Address>,
     /// Its own link's records too.
     include_self: bool,
     dumper: Dumper,
     /// The tree's node types, to name a batch's properties.
     types: Option<NodeTypes>,
+    /// The schema, to read a property that holds a message or an enum.
+    json: Option<Json>,
     log: Option<LogTail>,
     tick: Option<tokio::time::Interval>,
     queued: VecDeque<d::Record>,
@@ -760,6 +1062,20 @@ struct Reader {
 
 impl Reader {
     fn new(sub: Subscribed, me: Address, include_self: bool, log: Option<LogTail>) -> Reader {
+        Reader::with(sub, Some(me), include_self, log)
+    }
+
+    /// The ring's reader: every link's records, no log.
+    fn ring(sub: Subscribed) -> Reader {
+        Reader::with(sub, None, true, None)
+    }
+
+    fn with(
+        sub: Subscribed,
+        me: Option<Address>,
+        include_self: bool,
+        log: Option<LogTail>,
+    ) -> Reader {
         let tick = log.as_ref().map(|_| {
             let mut t = tokio::time::interval(LOG_EVERY);
             t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -771,6 +1087,7 @@ impl Reader {
             include_self,
             dumper: Dumper::new(DumpOptions::default()),
             types: node_types().ok(),
+            json: Json::services().ok(),
             log,
             tick,
             queued: VecDeque::new(),
@@ -780,7 +1097,7 @@ impl Reader {
 
     /// Whether `peer` is this stream's own client.
     fn mine(&self, peer: &Address) -> bool {
-        self.me.is_within(peer)
+        self.me.as_ref().is_some_and(|me| me.is_within(peer))
     }
 
     fn render(&mut self, t: &Tapped) -> Option<d::Record> {
@@ -827,6 +1144,12 @@ impl Reader {
                 let name = format!("{} {}", e.plugin, e.name);
                 return Some(record(t.at, PLUGIN, client, name, body.to_string()));
             }
+            Event::Route(r) => {
+                if !self.sub.wants.plugin {
+                    return None;
+                }
+                return Some(self.routed(t.at, r));
+            }
         };
         if self.mine(peer) {
             if matches!(t.event, Event::Unlink(..)) {
@@ -848,16 +1171,30 @@ impl Reader {
                     TapDir::Out => "out",
                 };
                 let line = self.dumper.line(env);
-                let tree = server_event(env)
-                    .and_then(|e| e.tree)
-                    .map(|batch| tree_view(&batch, self.types.as_ref()));
-                let body = shape_record(&line, tree);
-                let mut r = record(t.at, kind, peer.to_string(), name_of(env), body);
+                let event = server_event(env);
+                let tree = event
+                    .as_ref()
+                    .and_then(|e| e.tree.as_ref())
+                    .map(|batch| tree_view_typed(batch, self.types.as_ref(), self.json.as_ref()));
+                let mut extra = serde_json::Map::new();
+                if let Some(log) = event.as_ref().and_then(|e| e.log.as_ref()) {
+                    extra.insert("log".into(), log_view(log));
+                }
+                let mut name = name_of(env);
+                if let Some(stream) = self.sub.hub.stream_of(env) {
+                    if name == env.kind.as_str() {
+                        name = format!("{name} gateway.{}", stream.kind);
+                    }
+                    let named = serde_json::json!({ "kind": stream.kind, "target": stream.target });
+                    extra.insert("stream".into(), named);
+                }
+                let body = shape_with(&line, tree, extra);
+                let mut r = record(t.at, kind, peer.to_string(), name, body);
                 r.link = (*link > 0).then_some(*link);
                 r.thread = thread_of_env(env);
                 Some(r)
             }
-            Event::Backend { .. } | Event::Plugin(_) => None,
+            Event::Backend { .. } | Event::Plugin(_) | Event::Route(_) => None,
             Event::Link(peer, link) | Event::Unlink(peer, link) => {
                 let kind = if matches!(t.event, Event::Link(..)) {
                     "link"
@@ -869,6 +1206,22 @@ impl Reader {
                 Some(r)
             }
         }
+    }
+
+    /// A plugin's letter: typed and hidden as a client's envelope is, with
+    /// the refusal when it was refused.
+    fn routed(&mut self, at: u64, r: &Routed) -> d::Record {
+        let kind = if r.sent { PLUGIN_OUT } else { PLUGIN_IN };
+        let line = self.dumper.line(&r.env);
+        let mut extra = serde_json::Map::new();
+        if let Some((code, message)) = &r.refused {
+            let refused = serde_json::json!({ "code": code, "message": cut_str(message, LONG) });
+            extra.insert("refused".into(), refused);
+        }
+        let body = shape_with(&line, None, extra);
+        let mut out = record(at, kind, r.plugin.to_string(), name_of(&r.env), body);
+        out.thread = thread_of_env(&r.env);
+        out
     }
 
     fn read_log(&mut self) {
@@ -929,6 +1282,19 @@ impl Reader {
     }
 }
 
+/// Whether a ring record goes to a `debug.since` caller `me`: plugin
+/// records only when it named `plugin`, its own link's only when it asked.
+fn replayed(r: &d::Record, wants: Wants, me: &Address, include_self: bool) -> bool {
+    if matches!(r.kind.as_str(), PLUGIN | PLUGIN_OUT | PLUGIN_IN) {
+        return wants.plugin;
+    }
+    let mine = r
+        .client
+        .parse::<Address>()
+        .is_ok_and(|peer| me.is_within(&peer));
+    include_self || !mine
+}
+
 /// The `debug` service.
 pub struct DebugTap {
     hub: Arc<DebugHub>,
@@ -963,6 +1329,31 @@ impl DebugService<CallCtx> for DebugTap {
                 r,
             ))
         }))
+    }
+
+    fn since<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: d::SinceRequest,
+    ) -> rt::BoxStream<'a, Result<d::SinceReply, DebugError>> {
+        let (ring, records) = self.hub.replay(req.ms);
+        let wants = Wants::of(&req.kinds);
+        let me = ctx.caller().clone();
+        let include_self = req.include_self.unwrap_or(false);
+        let first = d::SinceReply {
+            ring: Some(ring),
+            record: None,
+        };
+        let rest = records
+            .into_iter()
+            .filter(move |r| replayed(r, wants, &me, include_self))
+            .map(|r| d::SinceReply {
+                ring: None,
+                record: Some(r),
+            });
+        Box::pin(futures_util::stream::iter(
+            std::iter::once(first).chain(rest).map(Ok),
+        ))
     }
 
     fn clients<'a>(
@@ -1008,6 +1399,8 @@ pub struct DebugSystem {
     hub: Arc<DebugHub>,
     svc: Arc<dyn Hosted>,
     running: Mutex<Option<(Weak<Kernel>, AddrPattern)>>,
+    /// The replay ring's task, from start to stop.
+    ring: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl DebugSystem {
@@ -1017,6 +1410,7 @@ impl DebugSystem {
             svc: Arc::new(DebugTap::new(hub.clone())),
             hub,
             running: Mutex::new(None),
+            ring: Mutex::new(None),
         }
     }
 
@@ -1045,20 +1439,26 @@ impl System for DebugSystem {
             let addr = register(ctx.kernel, &ctx.core.node, self.svc.clone(), Arc::new(cfg))
                 .map_err(|e| ServerError::start("the debug service", e))?;
             *lock(&self.running) = Some((Arc::downgrade(ctx.kernel), AddrPattern::exact(&addr)));
+            // On by default (contract spec 8.5): one bounded buffer.
+            *lock(&self.ring) = Some(self.hub.start_ring());
             Ok(())
         })
     }
 
-    /// Unregisters the actor (its host config holds the kernel's router)
-    /// and lets go of the wire node.
+    /// Unregisters the actor (its host config holds the kernel's router),
+    /// stops the ring and lets go of the wire node and the gateway's streams.
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            if let Some(ring) = lock(&self.ring).take() {
+                ring.abort();
+            }
             if let Some((kernel, pattern)) = lock(&self.running).take()
                 && let Some(kernel) = kernel.upgrade()
             {
                 kernel.unregister(&pattern);
             }
             self.hub.set_wire(None);
+            self.hub.set_streams(None);
         })
     }
 }
@@ -1067,7 +1467,7 @@ impl System for DebugSystem {
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use h7_kernel::Grant;
+    use h7_kernel::{Grant, Hash, MsgId};
 
     fn a(s: &str) -> Address {
         s.parse().unwrap()
@@ -1413,8 +1813,51 @@ mod tests {
             (Some(420), Some("error"), Some("boom"))
         );
         assert_eq!(plain.next().await.unwrap().kind, "in");
+
+        // The plugin's letters come too, with the refusal (contract spec 8.5).
+        assert!(
+            route::route_tap_on(),
+            "the route tap is on with a plugin stream"
+        );
+        let read = pb::common::Call {
+            target: Some(pb::common::call::Target::Method("read".into())),
+            args: Vec::new(),
+        };
+        let letter = Envelope::new(
+            Kind::Call,
+            a("h7://o/n/plugin/fake_motion"),
+            a("h7://o/n/svc/files"),
+            Body::wire(read.encode_to_vec()),
+        );
+        let done = hub.route_sink()(&letter).expect("a plugin's letter is seen");
+        let refusal = SendError::Refused {
+            code: codes::TOOL_NOT_GRANTED.as_str(),
+            message: "files:read is not granted".into(),
+        };
+        done(Err(&refusal));
+        let out = loop {
+            let r = wants.next().await.unwrap();
+            if r.kind == PLUGIN_OUT {
+                break r;
+            }
+        };
+        assert_eq!(
+            (out.client.as_str(), out.name.as_str()),
+            ("h7://o/n/plugin/fake_motion", "call files.read")
+        );
+        let body: serde_json::Value = serde_json::from_str(&out.body).unwrap();
+        assert_eq!(body["refused"]["code"], codes::TOOL_NOT_GRANTED.as_str());
+        let not_a_plugins = Envelope::new(
+            Kind::Call,
+            a("h7://o/n/client/tui-1"),
+            a("h7://o/n/svc/files"),
+            Body::wire(Vec::new()),
+        );
+        assert!(hub.route_sink()(&not_a_plugins).is_none());
+
         drop(wants);
         assert!(!entry_tap::on(), "the tap is off once no stream wants it");
+        assert!(!route::route_tap_on(), "the route tap too");
     }
 
     #[test]
@@ -1587,7 +2030,7 @@ mod tests {
     }
 
     /// An attach stream opened before the tap: its first item still hides
-    /// the grant, and a later failure on it shows.
+    /// the grant and shows the rest, and its intents and failures show.
     #[test]
     fn an_attach_item_never_shows_its_grant_but_a_failure_shows() {
         let secret = b"bearer-secret".to_vec();
@@ -1601,8 +2044,18 @@ mod tests {
         let mut dumper = Dumper::new(DumpOptions::default());
         let body = shape_body(&dumper.line(&info));
         assert!(!body.contains(&hex::encode(&secret)), "{body}");
-        assert!(body.contains("hidden: grant"), "{body}");
+        assert!(body.contains("\"grant\":\"[secret]\""), "{body}");
         assert_eq!(name_of(&info), "stream_chunk gateway.attach");
+        let intent = gateway_item(pb::gateway::ServerEvent {
+            intent: Some(pb::intents::Intent {
+                id: "intent-7".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let body = shape_body(&dumper.line(&intent));
+        assert!(body.contains("intent-7"), "{body}");
+        assert_eq!(name_of(&intent), "stream_chunk gateway.intent");
         let failure = gateway_item(pb::gateway::ServerEvent {
             failure: Some(pb::gateway::Failure {
                 code: "h7/gateway_not_granted".into(),
@@ -1613,6 +2066,162 @@ mod tests {
         let body = shape_body(&dumper.line(&failure));
         assert!(body.contains("h7/gateway_not_granted"), "{body}");
         assert_eq!(name_of(&failure), "stream_chunk gateway.failure");
+    }
+
+    /// A chunk read mid-stream names the stream the gateway says it is on;
+    /// a log page shows each entry's cause, the request `--cause` follows.
+    #[tokio::test]
+    async fn a_chunk_read_mid_stream_names_its_stream_and_its_causes() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub_in(&dir);
+        let book = Arc::new(StreamBook::default());
+        hub.set_streams(Some(book.clone()));
+        let me = a("h7://o/n/client/tui-1-debug");
+        let mut reader = Reader::new(
+            hub.subscribe(&me, Wants::default()),
+            me.clone(),
+            false,
+            None,
+        );
+        let request = MsgId::generate();
+        let entry = LogEntry {
+            seq: 4,
+            prev_hash: Hash::of(b"before"),
+            time_ms: 9,
+            cause: Some(request),
+            actor: a("h7://o/n/thread/3"),
+            kind: "thread.message".into(),
+            taint: 0,
+            payload: Bytes::from_static(b"hi"),
+        };
+        let env = gateway_item(pb::gateway::ServerEvent {
+            log: Some(pb::gateway::LogBatch {
+                thread: "h7://o/n/thread/3".into(),
+                entries: vec![entry.encode_to_vec()],
+                live: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let tui = a("h7://o/n/client/tui-1");
+        let stream = OpenStream {
+            kind: "log",
+            target: "h7://o/n/thread/3".into(),
+            client_version: None,
+        };
+        book.open(&tui, env.cause.unwrap(), stream);
+        hub.publish(|| Event::Envelope {
+            dir: TapDir::Out,
+            peer: tui.clone(),
+            link: 1,
+            env: Box::new(env),
+        });
+        let r = reader.next().await.unwrap();
+        assert_eq!(r.name, "stream_chunk gateway.log");
+        let body: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+        assert_eq!(body["stream"]["kind"], "log", "{body}");
+        assert_eq!(body["stream"]["target"], "h7://o/n/thread/3");
+        let first = &body["log"]["entries"][0];
+        assert_eq!(first["cause"], request.to_string(), "{body}");
+        assert_eq!(
+            (first["seq"].as_u64(), first["bytes"].as_u64()),
+            (Some(4), Some(2))
+        );
+    }
+
+    /// A plugin's UI tree prints as its components, its slot by name.
+    #[test]
+    fn a_plugin_ui_tree_prints_decoded() {
+        let node = pb::plugins::UiNode {
+            text: "hello from the plugin".into(),
+            ..Default::default()
+        };
+        let nodes = pb::tree::Value {
+            items: Some(pb::tree::ValueList {
+                items: vec![pb::tree::Value {
+                    raw: Some(node.encode_to_vec()),
+                    ..Default::default()
+                }],
+            }),
+            ..Default::default()
+        };
+        let slot = pb::tree::Value {
+            int: Some(2),
+            ..Default::default()
+        };
+        let mount = "h7://o/n/plugin/notes/ui/main";
+        let batch = pb::gateway::TreeBatch {
+            deltas: vec![
+                set(mount, "Mount", 1, Some(slot)),
+                set(mount, "Mount", 7, Some(nodes)),
+            ],
+            ..Default::default()
+        };
+        let json = Json::services().ok();
+        let view = tree_view_typed(&batch, node_types().ok().as_ref(), json.as_ref());
+        let props = &view["changes"][0]["set"];
+        assert_eq!(props["slot"], "sidebar", "{view}");
+        assert_eq!(props["nodes"][0]["text"], "hello from the plugin", "{view}");
+        // Without the schema, the bytes as hex, as before.
+        let plain = tree_view(&batch, node_types().ok().as_ref());
+        assert!(
+            plain["changes"][0]["set"]["nodes"][0].is_string(),
+            "{plain}"
+        );
+    }
+
+    /// The ring's reader as `start_ring` runs it, without the plugin taps:
+    /// those are process-wide, and another test here sets them.
+    #[tokio::test]
+    async fn the_ring_keeps_every_links_records_and_is_no_tapper() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub_in(&dir);
+        hub.set_node(a("h7://o/n"));
+        let mut reader = Reader::ring(hub.join(None, Wants::default()));
+        assert!(hub.server_info().tappers.is_empty());
+        let debug = a("h7://o/n/client/tui-1-debug");
+        let window = a("h7://o/n/client/tui-1");
+        for peer in [debug.clone(), window.clone()] {
+            hub.publish(move || Event::Envelope {
+                dir: TapDir::In,
+                peer,
+                link: 1,
+                env: Box::new(call("h7://o/n/svc/commands", "run")),
+            });
+        }
+        hub.publish(|| Event::Unlink(debug.clone(), 1));
+        for _ in 0..3 {
+            let r = reader.next().await.unwrap();
+            lock(&hub.ring).push(r, now_ms());
+        }
+        let (ring, kept) = hub.replay(0);
+        assert_eq!(ring.records, 3);
+        assert!(ring.from.is_some());
+        let kinds: Vec<_> = kept.iter().map(|r| r.kind.as_str()).collect();
+        assert_eq!(kinds, ["in", "in", "unlink"]);
+        // A caller gets every link's records but its own, unless it asks.
+        let mine = |include_self| {
+            kept.iter()
+                .filter(|r| replayed(r, Wants::default(), &debug, include_self))
+                .count()
+        };
+        assert_eq!(mine(false), 1);
+        assert_eq!(mine(true), 3);
+    }
+
+    #[test]
+    fn a_replay_gives_plugin_records_only_when_named() {
+        let me = a("h7://o/n/client/tui-1-debug");
+        let entry = record(
+            0,
+            PLUGIN,
+            "h7://o/n/plugin/notes".into(),
+            "notes run".into(),
+            "{}".into(),
+        );
+        assert!(!replayed(&entry, Wants::default(), &me, false));
+        let named = Wants::of(&[PLUGIN.to_string()]);
+        assert!(replayed(&entry, named, &me, false));
     }
 
     #[test]

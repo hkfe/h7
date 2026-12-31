@@ -194,7 +194,7 @@ impl StorageService<CallCtx> for Storage {
                     key: req.key,
                     value: req.value,
                 },
-                Some(ctx.msg_id()),
+                Some(ctx.trace()),
                 ctx.taint().bits(),
             )
             .await
@@ -222,7 +222,7 @@ impl StorageService<CallCtx> for Storage {
                 ctx.caller(),
                 REMOVED,
                 &s::RemovedEvent { key: req.key },
-                Some(ctx.msg_id()),
+                Some(ctx.trace()),
                 ctx.taint().bits(),
             )
             .await

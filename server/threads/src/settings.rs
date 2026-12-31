@@ -166,7 +166,7 @@ impl ThreadActor {
             by: asked_by(&letter.from),
             accounts: self.holds_accounts(letter),
         };
-        let done = self.route_to(ctx, letter.id, ask).await?.map(|_| ());
+        let done = self.route_to(ctx, letter.trace(), ask).await?.map(|_| ());
         Ok(answered(done, pb::thread::SetModelReply {}.encode_to_vec()))
     }
 
@@ -385,7 +385,7 @@ impl ThreadActor {
                 by,
                 accounts,
             };
-            let done = self.route_to(ctx, letter.id, ask).await?.map(|_| ());
+            let done = self.route_to(ctx, letter.trace(), ask).await?.map(|_| ());
             return Ok(answered(done, reply(false)));
         }
         // 0.5's refusals, kept for its callers.
@@ -419,7 +419,7 @@ impl ThreadActor {
             by,
             accounts,
         };
-        Ok(match self.route_to(ctx, letter.id, ask).await? {
+        Ok(match self.route_to(ctx, letter.trace(), ask).await? {
             Ok(moved) => ok(reply(moved != Moved::Same)),
             Err(e) => failed(e),
         })

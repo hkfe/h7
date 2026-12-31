@@ -193,6 +193,11 @@ writes 0.5 values there too). H7 reads, in order: the file's key, its
 replaced by the default, with `h7/setting_invalid`; a key the plugin does
 not declare gives `h7/setting_unknown`.
 
+The catalog lists a plugin's setting as `<name>/<key>`, such as
+`dispatch/model`, so two plugins with a `model` setting each keep their
+own. `catalog.set` takes that id. The plugin itself, `settings.toml` and a
+form's `Options` use the plain key (`Settings:String("model")`).
+
 `/plugin settings <name>` opens the plugin's settings as a form in the
 window: each setting with its title, help, value and default, the
 advanced ones on `a`. `ctrl+s` saves the values changed: H7 checks each

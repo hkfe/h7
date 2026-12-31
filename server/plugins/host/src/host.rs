@@ -65,6 +65,8 @@ pub const PLUGIN_API: Version = Version::new(2, 0, 0);
 /// `Notice::next` of a broken plugin's notice.
 const BROKEN_NEXT: &str = "fix plugin.toml, then /plugin reload";
 const MIGRATE_NEXT: &str = "run h7 plugin migrate, then /plugin reload";
+/// `Notice::next` of a plugin whose handlers and declarations differ.
+pub const UNHANDLED_NEXT: &str = "tell the plugin's author; /plugin log names each command and key";
 
 /// How often the restarter looks at the eager plugins.
 const SCAN: Duration = Duration::from_millis(200);
@@ -406,6 +408,7 @@ impl PluginHost {
             settings: Arc::new(crate::settings::SettingsBook::new(Some(cfg.home.clone()))),
             first_use: Arc::clone(&first_use) as Arc<dyn crate::first_use::FirstUse>,
             intents: Arc::default(),
+            notices: cfg.notices.clone(),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.
         let (home, source, keys, h7) = (cfg.home.clone(), cfg.source, cfg.keys, cfg.h7);
@@ -797,10 +800,53 @@ impl PluginHost {
     }
 }
 
+/// What a loaded plugin's handlers and its manifest disagree on
+/// (contract spec 8.6): a declared command or key with no handler, and a
+/// handler with no declaration, which is not listed or bound. Empty when they
+/// agree. `commands` and `keys` are the names it registered handlers for.
+pub fn unhandled(
+    m: &Manifest,
+    commands: &BTreeSet<String>,
+    keys: &BTreeSet<String>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for (table, call, unlisted, declared, registered) in [
+        (
+            "commands",
+            "Input:Command",
+            "it is not listed or reachable as /",
+            m.commands.keys().collect::<BTreeSet<_>>(),
+            commands,
+        ),
+        (
+            "keys",
+            "Input:Key",
+            "no key is bound to ",
+            m.keys.keys().collect(),
+            keys,
+        ),
+    ] {
+        for name in declared.iter().filter(|n| !registered.contains(**n)) {
+            out.push(format!(
+                "[{table}.{name}] is declared but has no handler: {call}(\"{name}\", ...) was never called"
+            ));
+        }
+        for name in registered.iter().filter(|n| !declared.contains(n)) {
+            out.push(format!(
+                "{call}(\"{name}\") has no [{table}.{name}] in plugin.toml, so {unlisted}{name}"
+            ));
+        }
+    }
+    out
+}
+
 /// `plugins.list`'s line for a plugin that has a spec.
 fn info(s: &HostState, kernel: Option<&Kernel>, spec: &PluginSpec) -> PluginInfo {
     let name = &spec.name;
-    let (restarts, last) = s.shared.books.with(name, |b| (b.restarts(), b.last_stop()));
+    let (restarts, last, refused) = s
+        .shared
+        .books
+        .with(name, |b| (b.restarts(), b.last_stop(), b.refusals().0));
     let presence = match (kernel, s.plugin_addr(name)) {
         (Some(k), Ok(addr)) => k.presence(&addr),
         _ => Presence::Parked,
@@ -817,6 +863,22 @@ fn info(s: &HostState, kernel: Option<&Kernel>, spec: &PluginSpec) -> PluginInfo
         Presence::Cold { retry_after: None } => ("parked", next_step(name, None), None),
         Presence::Parked => ("waiting", String::new(), None),
     };
+    // A running plugin shows what its handlers lack (contract spec 8.6);
+    // a stopped one, why it stopped.
+    let (code, message, next) = match s.shared.books.unhandled(name) {
+        Some(u) if status == "running" => (
+            codes::PLUGIN_COMMAND_UNHANDLED.to_string(),
+            unhandled_message(name, &u.problems),
+            UNHANDLED_NEXT.to_string(),
+        ),
+        _ => (
+            last.as_ref()
+                .map(|l| l.code.to_string())
+                .unwrap_or_default(),
+            last.map(|l| l.message).unwrap_or_default(),
+            next,
+        ),
+    };
     PluginInfo {
         name: name.clone(),
         version: spec.manifest.version.to_string(),
@@ -824,13 +886,22 @@ fn info(s: &HostState, kernel: Option<&Kernel>, spec: &PluginSpec) -> PluginInfo
         runs: spec.manifest.runs.as_str().into(),
         origin: origin_str(spec.origin).into(),
         restarts,
-        code: last
-            .as_ref()
-            .map(|l| l.code.to_string())
-            .unwrap_or_default(),
-        message: last.map(|l| l.message).unwrap_or_default(),
+        code,
+        message,
         next,
         retry_ms,
+        refusals: refused.iter().map(crate::actor::refusal_pb).collect(),
+        conflicts: s.shared.books.conflicts_of(name),
+    }
+}
+
+/// One line for what a plugin's handlers lack: the first problem, and
+/// how many more `/plugin log` has.
+pub fn unhandled_message(name: &str, problems: &[String]) -> String {
+    let first = problems.first().map(String::as_str).unwrap_or_default();
+    match problems.len() {
+        0 | 1 => format!("{name}: {first}"),
+        n => format!("{name}: {first} (and {} more)", n - 1),
     }
 }
 
@@ -1220,7 +1291,7 @@ fn load_of(spec: &PluginSpec) -> Result<Load, String> {
 /// in 0.6.0 fires (`file:`, `folder:`, `row:`, `tool:`; decision 12).
 fn eager_by_manifest(spec: &PluginSpec) -> bool {
     let m = &spec.manifest;
-    let forced = match catalog::uses(m) {
+    let forced = match catalog::uses(m, h7_services_api::registry::GRANTS) {
         Ok(u) => u.forced,
         Err(_) => return true,
     };

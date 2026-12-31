@@ -14,7 +14,7 @@ use prost::Message;
 
 use crate::error::{INTERNAL, SERVICE_UNDECLARED, bad_argument, thrown};
 use crate::future::{self, Failure};
-use crate::outbox::{CallId, Outbox, Outgoing};
+use crate::outbox::{self, CallId, Outbox, Outgoing};
 use crate::rt::{GetService, Signal};
 use crate::stream;
 
@@ -109,6 +109,7 @@ fn post_call(
         method: info.method,
         request,
         at,
+        trace: outbox::trace(lua),
     };
     if let Err(e) = Outbox::post(lua, call) {
         future::forget(lua, id);
@@ -134,6 +135,7 @@ fn post_stream(
         method: info.method,
         request,
         at,
+        trace: outbox::trace(lua),
     };
     if let Err(e) = Outbox::post(lua, open) {
         stream::end(lua, id, None)?;

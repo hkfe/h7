@@ -291,7 +291,7 @@ impl ThreadActor {
             by: asked_by(&letter.from),
             accounts: self.holds_accounts(letter),
         };
-        Ok(match self.route_to(ctx, letter.id, ask).await? {
+        Ok(match self.route_to(ctx, letter.trace(), ask).await? {
             Ok(moved) => ok(t::SetRouteReply {
                 changed: moved != Moved::Same,
                 pending: moved == Moved::Waits,

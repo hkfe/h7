@@ -268,7 +268,8 @@ impl ServiceBehaviour {
             now,
             Arc::clone(&cfg.warden),
             out,
-        );
+        )
+        .with_trace(letter.trace());
         if web {
             cctx.mark(Taint::WEB);
         }
@@ -607,15 +608,19 @@ impl KernelOutbound {
         to: &Address,
         method: &str,
         args: Vec<u8>,
+        cause: Option<MsgId>,
         deadline: Instant,
     ) -> Answered {
         let call = pb::common::Call {
             target: Some(pb::common::call::Target::Method(method.to_owned())),
             args,
         };
-        let letter = self
+        let mut letter = self
             .ctx
             .letter(to.clone(), Kind::Call, Body::wire(call.encode_to_vec()));
+        if let Some(cause) = cause {
+            letter = letter.caused_by(cause);
+        }
         let id = letter.id;
         let (tx, rx) = oneshot::channel();
         lock(&self.waiters).insert(id, tx);
@@ -655,12 +660,15 @@ impl Outbound for KernelOutbound {
         to: Address,
         method: &'a str,
         args: Vec<u8>,
+        cause: Option<MsgId>,
     ) -> rt::BoxFuture<'a, Answered> {
         Box::pin(async move {
             let deadline = Instant::now() + self.timeout;
             let mut pause = Duration::from_millis(20);
             loop {
-                let answered = self.call_once(&to, method, args.clone(), deadline).await;
+                let answered = self
+                    .call_once(&to, method, args.clone(), cause, deadline)
+                    .await;
                 match &answered.result {
                     Err(e) if e.code == codes::BUSY => {
                         if Instant::now() + pause >= deadline {

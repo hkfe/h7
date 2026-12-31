@@ -1,5 +1,9 @@
 # dispatch
 
+## 0.8.0
+
+- Lists the scopes its calls need: `files` `write`, `git` `remote`, `threads` `create`, `backends` `complete`, `exec` `run`, `storage` `write`. H7 0.6 grants a scope that is not basic only when the plugin lists it.
+
 ## 0.7.0
 
 - `/dispatch status` opens its table in the window that ran it, again each time, also after you closed it.

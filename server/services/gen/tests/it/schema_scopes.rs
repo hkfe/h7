@@ -61,6 +61,7 @@ const TABLE: &[(&str, &str, Column)] = &[
     ("config", "read", Basic),
     ("config", "write", Sensitive),
     ("debug", "tap", NotGrantable),
+    ("diagnostics", "report", NotGrantable),
     ("exec", "run", Sensitive),
     ("files", "read", Basic),
     ("files", "write", Sensitive),
@@ -144,7 +145,7 @@ fn every_scope_sits_in_the_column_the_plan_gives_it() {
 }
 
 /// `NEVER_GRANTED` in `server/plugins/host/src/catalog.rs` before scopes
-/// moved into the schema.
+/// moved into the schema, and `thread:account` (owner decision, 31 Dec).
 const NEVER_GRANTED: &[&str] = &[
     "plugins:manage",
     "logs:read",
@@ -158,6 +159,7 @@ const NEVER_GRANTED: &[&str] = &[
     "thread:close",
     "gateway:deliver",
     "catalog:follow",
+    "thread:account",
 ];
 
 #[test]

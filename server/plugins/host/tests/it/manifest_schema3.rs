@@ -111,9 +111,15 @@ fn an_empty_required_parameter_says_it_is_needed() {
 }
 
 #[test]
-fn signals_and_row_kinds_are_listed() {
+fn events_and_row_kinds_are_listed() {
     let on = &["load", "on", "0"];
-    assert!(said("[load]\non = [\"event:Sessions.Get\"]\n", on).contains("TurnEnded"));
+    // Events come from the schema (registry::EVENTS): 0.5's Sessions
+    // signals are gone.
+    assert!(said("[load]\non = [\"event:plugins.nope\"]\n", on).contains("started"));
+    assert!(
+        said("[load]\non = [\"event:Sessions.TurnEnded\"]\n", on)
+            .contains("not a service with events")
+    );
     // A 0.6 schema event is a trigger too (the plugin host subscribes).
     assert!(read("[load]\non = [\"event:plugins.started\"]\n").is_ok());
     assert!(read("[load]\non = [\"event:Plugins.Started\"]\n").is_ok());

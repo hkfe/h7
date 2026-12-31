@@ -1,5 +1,9 @@
 # approvals
 
+## 0.7.0
+
+- Lists the scopes its calls need: `approvals` `write`. H7 0.6 grants a scope that is not basic only when the plugin lists it.
+
 ## 0.6.0
 
 - Runs on H7 0.6: each deny and ask entry is a rule of the Approvals service, which H7's gate applies itself. The plugin no longer answers each approval.
