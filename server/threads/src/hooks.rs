@@ -18,7 +18,7 @@
 //! never once the thread is out of budget.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use h7_errors::codes;
 use h7_kernel::store::BoxFuture;
@@ -31,6 +31,7 @@ use h7_warden::{Budgets, Charge, Taint, budget_chain};
 use prost::Message;
 
 use crate::actor::ThreadActor;
+use crate::approve::now_ms;
 use crate::kinds::thread as tk;
 use crate::msg::{Say, ThreadReply};
 
@@ -250,13 +251,6 @@ pub fn keep_text(kept: &mut String, text: &str) {
         }
         kept.drain(..cut);
     }
-}
-
-/// Milliseconds since the epoch (0 before it).
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 impl ThreadActor {

@@ -101,11 +101,13 @@ fn inputs(r: &Rig) -> Vec<String> {
     r.host.seen.inputs.lock().unwrap().clone()
 }
 
-/// How many main turns the thread has seen end.
+/// How many main turns the thread has seen end. Only `TurnEnded`
+/// clears `Busy` here, and it does so before `turn.on_stop` runs.
+/// `Active` would not do: a create, a say and a send also send it.
 fn ended(r: &Rig) -> usize {
     let events = r.tiers.0.lock().unwrap();
     (events.iter())
-        .filter(|e| matches!(e, TierEvent::Active { .. }))
+        .filter(|e| matches!(e, TierEvent::Busy { busy: false, .. }))
         .count()
 }
 
