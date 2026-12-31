@@ -113,7 +113,8 @@ pub fn agent(thread: &str, from: &str, to: &str, named: &str) -> Question {
         title: format!("Go on with {to_name} in this chat?"),
         text: format!(
             "{named}\n\nYour next message sends this conversation to {to_name}, \
-             which goes on with it.{left} You can change back at any time."
+             which goes on with it.{left} It is the {to_name} account this chat used last, \
+             else your main one. You can change back at any time."
         ),
         yes: "Change agent".into(),
         about: format!("agent {thread} {from} {to}"),

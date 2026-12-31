@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use crate::dialogs::Question;
-use crate::quote::inline;
+use crate::quote::{inline, quoted};
 use crate::wire::gate::Verdict;
 use crate::wire::lasting::provider_name;
 use crate::wire::pb::{self, Value};
@@ -41,9 +41,9 @@ impl Accounts {
                 _ => None,
             })
             .collect();
-        if !read.is_empty() {
-            self.0 = read;
-        }
+        // A `check` lists one provider: the others stay as they were.
+        (self.0).retain(|_, old| !read.values().any(|new| new.provider == old.provider));
+        self.0.extend(read);
     }
 
     /// The account `id` in the words of a dialog for a move to `provider`.
@@ -100,9 +100,10 @@ impl Accounts {
         if texts.is_empty() {
             let _ = write!(
                 text,
-                "From your next message on, this chat runs on your {provider} account {name}. \
+                "From the next message on, this chat runs on your {provider} account {name}. \
                  That account gets what it does not have of the conversation yet. \
-                 Nothing is sent before that, and you can move back at any time."
+                 A message that waits in this chat goes there as soon as it moves. \
+                 You can move back at any time."
             );
         } else {
             let from: Vec<String> = (texts.iter())
@@ -110,15 +111,20 @@ impl Accounts {
                 .collect();
             let _ = write!(
                 text,
-                "Your next message also sends this conversation, including commands and file \
-                 contents, from {} to {name} ({provider}). If {name} belongs to an \
+                "The next message also sends this conversation, including commands and file \
+                 contents, from {} to {name} ({provider}). A message that waits in this chat \
+                 goes there as soon as it moves. If {name} belongs to an \
                  organization, its admins may be able to read it. Your yes counts for this \
                  direction in all your chats.",
                 from.join(" and ")
             );
         }
+        // In words the page passed on: they never pass for the dialog's own.
+        if !settings.is_empty() {
+            text.push_str("\n\nWhat h7 found in this chat's settings:");
+        }
         for one in settings {
-            let _ = write!(text, "\n\n{}", inline(one, SAID));
+            let _ = write!(text, "\n{}", quoted(one, SAID).text);
         }
         let (title, yes) = match (from == to, accepted.is_empty()) {
             (true, _) => (format!("Go on with {name} in this chat?"), "Go on"),
@@ -225,7 +231,7 @@ pub(crate) mod tests {
         );
         let paid = "A key in .claude/settings.json pays for this.";
         let q = asked("claude", WORK, &[paid]);
-        assert!(q.text.contains(paid), "{}", q.text);
+        assert!(q.text.contains(&format!("│ {paid}")), "{}", q.text);
         assert!(
             !q.text.contains("also sends"),
             "only the settings are asked"
@@ -251,6 +257,26 @@ pub(crate) mod tests {
         none.hear(&pb::reply_error("h7/x", "no"));
         let said = none.check(&args(WORK, &[]), THREAD, "claude", "");
         assert!(matches!(said, Verdict::Refuse(_)));
+    }
+
+    #[test]
+    fn a_list_of_one_provider_keeps_the_others() {
+        let mut all = accounts();
+        all.hear(&listed(&[
+            ("claude", "claude", "Main", false),
+            (WORK, "claude", "Office", false),
+        ]));
+        let args = args(WORK, &["codex", "claude.old0old0"]);
+        let Verdict::Confirm(q) = all.check(&args, THREAD, "claude", "") else {
+            panic!("a question")
+        };
+        assert!(q.title.contains("Office"), "{}", q.title);
+        assert!(
+            q.text
+                .contains("from Codex (Main) and an account that is no longer listed"),
+            "{}",
+            q.text
+        );
     }
 
     #[test]

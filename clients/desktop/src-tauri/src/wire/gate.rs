@@ -427,7 +427,8 @@ fn select(payload: &[u8], asks: &Asks) -> Verdict {
             mode: pb::select_option(request, MODE)?,
             thread: pb::text_at(request, 1)?,
             provider: pb::text_at(request, 2)?,
-            account: !pb::bytes_at(request, 5)?.is_empty(),
+            // Also an empty one: it names the main login.
+            account: pb::fields(request)?.iter().any(|(field, _)| *field == 5),
         })
     }
     let pick = match pb::args(payload).and_then(read) {
@@ -766,6 +767,15 @@ mod tests {
                     Verdict::Refuse(_)
                 ));
             }
+        }
+        // Nor an empty name, which means the main login, or a wrong type.
+        for field in [&[5 << 3 | 2, 0][..], &[5 << 3, 1]] {
+            let mut args = strings(&[(1, thread.as_str()), (2, "claude")]);
+            args.extend(field);
+            assert!(matches!(
+                call_seen(kind::CALL, &to, 1, "select", &args, &seen),
+                Verdict::Refuse(_)
+            ));
         }
         // Not with a looser mode in the same call.
         let mut args = strings(&[(1, &thread), (2, "codex")]);
