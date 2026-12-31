@@ -8,6 +8,11 @@
 //! - [`render`]: turns from entries, what each entry becomes (7.4), the
 //!   fill order (7.3).
 //! - [`frame`]: the `<h7-history>` frame and its two intros (7.5).
+//!
+//! The thread actor reads the log, sends the seed and logs `seed_sent`
+//! (`ThreadActor::send_say`, routes spec 7.2). [`Catalog`] gives the
+//! target's limits, and [`cut_text`] the summary when a full seed does
+//! not fit and no model wrote one.
 
 pub mod budget;
 pub mod frame;
@@ -15,7 +20,10 @@ pub mod render;
 
 use std::path::Path;
 
-use h7_backend_contract::{ToolKind, ToolView};
+use std::collections::BTreeSet;
+
+use h7_backend_contract::{BackendManifest, ToolKind, ToolView};
+use h7_backend_runtime::handoff::without_frame;
 use h7_services_api::pb;
 use prost::Message;
 
@@ -161,6 +169,135 @@ pub struct Seed {
     pub text: String,
     pub images: Vec<Image>,
     pub sent: pb::thread::SeedSentEvent,
+}
+
+/// What the catalog says of its providers, for a seed: their labels,
+/// each model's window and whether it takes images, and the setting
+/// `seed_fill` (routes spec 7.3). Empty when there is no catalog.
+#[derive(Clone, Debug, Default)]
+pub struct Catalog {
+    pub providers: Vec<pb::catalog::ProviderSetEvent>,
+    /// The setting `seed_fill`; unset is its default.
+    pub fill: Option<f64>,
+}
+
+impl Catalog {
+    fn provider(&self, route: &Route) -> Option<&pb::catalog::ProviderSetEvent> {
+        self.providers.iter().find(|p| p.id == route.backend)
+    }
+
+    /// The route's model as the catalog lists it: the provider's default
+    /// when the route names none.
+    fn model(&self, route: &Route) -> Option<&pb::catalog::ModelEntry> {
+        let models = &self.provider(route)?.models;
+        match route.model.as_deref().filter(|m| !m.is_empty()) {
+            Some(id) => models.iter().find(|m| m.id == id),
+            None => models.iter().find(|m| m.default),
+        }
+    }
+
+    /// A route's catalog label: `Codex, GPT-6.3`. What the catalog does
+    /// not list shows by its id.
+    pub fn label(&self, route: &Route) -> String {
+        let provider = self.provider(route).map(|p| p.label.as_str());
+        let provider = provider.filter(|l| !l.is_empty());
+        let name = provider.unwrap_or(route.backend.as_str());
+        let model = (self.model(route).map(|m| m.label.clone()))
+            .filter(|l| !l.is_empty())
+            .or_else(|| route.model.clone())
+            .filter(|m| !m.is_empty());
+        match model {
+            Some(model) => format!("{name}, {model}"),
+            None => name.to_owned(),
+        }
+    }
+
+    /// The seed's target on `route`. The window and images come from the
+    /// catalog; what it does not say, from the backend's manifest (its
+    /// models, then `[seed.windows]`). The reserve and byte cap are the
+    /// backend's `[seed]` values, with defaults where it has none.
+    pub fn target(&self, route: &Route, manifest: Option<&BackendManifest>) -> Target {
+        let listed = self.model(route);
+        let id = route.model.as_deref().filter(|m| !m.is_empty());
+        let spec = manifest.and_then(|m| match id {
+            Some(id) => m.models.iter().find(|x| x.id == id),
+            None => m.models.iter().find(|x| x.default),
+        });
+        let seed = manifest.and_then(|m| m.seed.as_ref());
+        let window = (listed.and_then(|m| m.context_window).map(u64::from))
+            .or_else(|| spec.map(|s| s.context).filter(|w| *w > 0))
+            .or_else(|| seed?.windows.get(id?).copied());
+        let images = (listed.and_then(|m| m.images))
+            .or_else(|| spec.map(|s| s.images))
+            .unwrap_or_else(|| manifest.is_some_and(|m| m.capabilities.images));
+        Target {
+            route: route.clone(),
+            window,
+            fill: self.fill.unwrap_or(budget::DEFAULT_FILL),
+            reserve: seed.map_or(budget::DEFAULT_RESERVE, |s| s.reserve_tokens),
+            max_bytes: seed.and_then(|s| s.max_bytes),
+            images,
+        }
+    }
+}
+
+/// The most characters of the first message a cut keeps (routes spec
+/// 8.3).
+pub const CUT_FIRST_CHARS: usize = 4_000;
+
+/// The summary H7 writes with no model (routes spec 8.3, `cut`): how
+/// many turns up to `up_to` are not included, the first message, the
+/// files those turns changed and the tools they used.
+pub fn cut_text(entries: &[Entry], up_to: u64) -> String {
+    let left = entries.iter().filter(|e| e.seq <= up_to);
+    let mut turns = 0usize;
+    let mut first = None;
+    let mut files = BTreeSet::new();
+    let mut tools = BTreeSet::new();
+    for e in left {
+        match &e.body {
+            Body::User { text } => {
+                turns += 1;
+                if first.is_none() {
+                    first = Some(without_frame(text).to_owned());
+                }
+            }
+            Body::ToolCall { name, view, .. } => {
+                tools.insert(name.clone());
+                if matches!(view.kind, ToolKind::Edit | ToolKind::Create) && !view.target.is_empty()
+                {
+                    files.insert(view.target.clone());
+                }
+            }
+            Body::FileDiff { path, .. } => {
+                files.insert(path.clone());
+            }
+            _ => {}
+        }
+    }
+    let mut out = if turns == 1 {
+        "1 earlier turn is not included.".to_owned()
+    } else {
+        format!("{turns} earlier turns are not included.")
+    };
+    if let Some(first) = first {
+        let split = budget::Split {
+            head: CUT_FIRST_CHARS,
+            tail: 0,
+        };
+        out.push_str("\n\nThe first message was:\n");
+        out.push_str(&budget::cut(&first, split));
+    }
+    let list = |set: BTreeSet<String>| set.into_iter().collect::<Vec<_>>().join(", ");
+    if !files.is_empty() {
+        out.push_str("\n\nFiles they changed: ");
+        out.push_str(&list(files));
+    }
+    if !tools.is_empty() {
+        out.push_str("\n\nTools they used: ");
+        out.push_str(&list(tools));
+    }
+    out
 }
 
 /// The summaries among `entries`, oldest first.

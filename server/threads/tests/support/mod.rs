@@ -597,7 +597,8 @@ pub async fn rig_over(
         .with_tiers(tiers.clone())
         .with_notices(notices.clone())
         .with_isolation(iso())
-        .with_grace(Duration::from_millis(10));
+        .with_grace(Duration::from_millis(10))
+        .with_open_wait(Duration::from_millis(100));
     let deps = Arc::new(tweak(deps));
     let grant = client_grant(&deps.grants);
     let kernel = Kernel::start(KernelConfig::new(wrap(actor_store), Arc::new(AllowAll))).unwrap();

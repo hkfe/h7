@@ -702,9 +702,13 @@ pub fn plan(entries: &[Entry], target: &Target, summaries: &[Summary]) -> Plan {
     // Room for the longest summary: its cap, and its tags.
     let size = budget::summary_cap(budget) + 40;
     let kept = fill(&turns, 0, room.saturating_sub(size), &caps, target);
-    match kept.first() {
-        Some(&oldest) if oldest > 0 => Plan::NeedsSummary {
-            up_to: turns[oldest].first_seq.saturating_sub(1),
+    // A fork's inherited turns are at seq 0, so no seq of its log ends a
+    // cut among them: the summary takes all of them. A fork with no turn
+    // of its own cannot be cut, and goes capped.
+    let own = turns.iter().position(|t| t.first_seq > 0);
+    match (kept.first(), own) {
+        (Some(&oldest), Some(own)) if oldest > 0 => Plan::NeedsSummary {
+            up_to: turns[oldest.max(own)].first_seq.saturating_sub(1),
         },
         _ => Plan::Capped,
     }

@@ -283,6 +283,22 @@ impl Log {
         self.push(thread::ROUTE_CHANGED, e.encode_to_vec());
     }
 
+    /// The person's message and its turn, which ends with `status`.
+    fn said(&mut self, text: &str, status: t::TurnStatus) {
+        let said = t::UserMessageEvent {
+            text: text.into(),
+            images: 0,
+        };
+        self.push(stored::USER_MESSAGE, said.encode_to_vec());
+        let started = t::TurnStartedEvent::default();
+        self.push(stored::TURN_STARTED, started.encode_to_vec());
+        let ended = t::TurnEndedEvent {
+            status: status as i32,
+            ..Default::default()
+        };
+        self.push(stored::TURN_ENDED, ended.encode_to_vec());
+    }
+
     fn requested(&mut self, to: &Route) {
         let e = t::RouteRequestedEvent {
             route: Some(to.to_pb()),
@@ -333,11 +349,19 @@ fn a_route_change_to_another_backend_owes_a_seed_and_seed_sent_pays_it() {
         ..Default::default()
     };
     log.push(thread::SEED_SENT, sent.encode_to_vec());
+    // The seed is paid once a turn of the message it went with completes:
+    // one that fails sends it again.
+    assert!(log.state.seed_due.is_some());
+    log.said("hello", t::TurnStatus::Failed);
+    assert!(log.state.seed_due.is_some());
+    assert_eq!(log.state.native["codex"].synced_to, 0);
+    log.push(thread::SEED_SENT, sent.encode_to_vec());
+    log.said("again", t::TurnStatus::Completed);
     assert_eq!(log.state.seed_due, None);
-    assert_eq!(log.state.native["codex"].synced_to, 3);
+    assert_eq!(log.state.native["codex"].synced_to, 12);
     // From now on its session takes part in every entry.
     log.text("done");
-    assert_eq!(log.state.native["codex"].synced_to, 6);
+    assert_eq!(log.state.native["codex"].synced_to, 13);
     // The session left stays where it was.
     assert_eq!(log.state.native["claude"].synced_to, 2);
     // Back to Claude: its session goes on, and only what it missed is owed.
@@ -351,7 +375,7 @@ fn a_route_change_to_another_backend_owes_a_seed_and_seed_sent_pays_it() {
         })
     );
     assert_eq!(log.state.resume(), Some("claude-1"));
-    assert_eq!(log.state.native["codex"].synced_to, 6);
+    assert_eq!(log.state.native["codex"].synced_to, 13);
 }
 
 #[test]

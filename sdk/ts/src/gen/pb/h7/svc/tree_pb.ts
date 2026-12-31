@@ -1222,7 +1222,7 @@ export type ThreadNode = Message<"h7.svc.tree.ThreadNode"> & {
   pendingRoute?: Route | undefined;
 
   /**
-   * H7's estimate of the whole history as a seed, so a picker can say how much a move sends.
+   * H7's estimate of the whole history as a seed, so a picker can say how much a move sends. A fork counts only its own log: the seed also sends what it inherited.
    *
    * @generated from field: optional uint64 history_tokens = 27;
    */
@@ -1386,7 +1386,7 @@ export type ThreadView = Message<"h7.svc.tree.ThreadView"> & {
   pendingRoute?: Route | undefined;
 
   /**
-   * H7's estimate of the whole history as a seed, so a picker can say how much a move sends.
+   * H7's estimate of the whole history as a seed, so a picker can say how much a move sends. A fork counts only its own log: the seed also sends what it inherited.
    *
    * @generated from field: optional uint64 history_tokens = 27;
    */

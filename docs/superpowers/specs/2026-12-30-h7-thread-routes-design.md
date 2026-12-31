@@ -295,14 +295,14 @@ pub struct SeedDue {
 // Key: "<backend>" for the default login, "<backend>:<account>" otherwise.
 // Backend ids never hold ':'.
 pub native: BTreeMap<String, Native>,
-pub seed_due: Option<SeedDue>,   // set by route_changed kind = session, cleared by seed_sent
+pub seed_due: Option<SeedDue>,   // set by route_changed kind = session, cleared when a seeded turn completes
 ```
 
 The reducer (`server/threads/src/state.rs`) keeps it from the log alone:
 
 - `session_started` with `backend` and `account` sets that key's `session_id`. While a native session is the applied one, every entry the thread logs moves its `synced_to` forward, because that session took part in it.
 - `route_changed` freezes the outgoing session's `synced_to` at the seq before the change and sets `seed_due` for `kind = session`.
-- `seed_sent` moves the target's `synced_to` to `to_seq` and clears `seed_due`.
+- `seed_sent` says what the next message carries (a delta or the whole history). When the turn of that message completes, the target's `synced_to` moves to the head and `seed_due` clears. A turn that fails, or a process that dies first, leaves `seed_due` set, so the next message carries the seed again. Until then fork stays refused and pickers show the seed as owed. (Amended in R6: clearing at `seed_sent` lost the seed when its turn failed.)
 
 Fork reads the applied route's native session, not `ThreadState.session_id`. While `seed_due` is set, the target's native session lacks what the seed would send, or does not exist, so fork is refused with "send a message first, so this thread's new backend has its history".
 
@@ -605,7 +605,7 @@ The contract's own changes stand as written. `thread.swap_backend` in contract 6
 
 Follow `docs/contributing/testing.md`. The gate is GitHub `ci` on Linux and Windows; no devbox, no local cargo builds. The one exception is the R13 trial's measurements, which are a manual devbox run by design (7.8).
 
-- **Reducer** (`server/threads`): recorded old threads (swap to Codex and back, a resume that failed, a handoff in flight) reduce to the right route, `native` map and `seed_due`, and their log bytes are unchanged. `origin_at` matches the route at each seq. A `model_changed` a backend reports moves `route.model`. A snapshot with a `native` map round-trips through JSON. Fork uses the applied route's native session and is refused while `seed_due` is set.
+- **Reducer** (`server/threads`): recorded old threads (swap to Codex and back, a resume that failed, a handoff in flight) reduce to the right route, `native` map and `seed_due`, and their log bytes are unchanged. `origin_at` matches the route at each seq. A `model_changed` a backend reports moves `route.model`. A snapshot with a `native` map round-trips through JSON. Fork uses the applied route's native session and is refused while `seed_due` is set. `seed_due` stays set after `seed_sent` until the seeded turn completes, and a failed turn leaves it set.
 - **Seed renderer** (`server/threads/src/seed`): golden seeds for a fitting history (uncut, with an edit's input and a long tool result in full), an overflowing one with a summary and scaled caps, a delta, a target without images, a tool of every `ToolKind`, a foreign `[other]` tool, a huge tool result (head and tail), thinking left out, both frame intros word for word. The newest turn always goes. Budget arithmetic per backend reserve and `fill`; a Claude Opus target gets a 776,000-token budget.
 - **Set route** (`server/threads`): each step of 6.2: unknown route, mirrored agent, a child thread refused a backend change and allowed a model change, same route clears pending, a live model change mid-turn applies at once, busy gives pending, a newer request replaces the pending one, apply at turn end, at last approval closing and at last mirrored agent ending, interrupt keeps pending, restart restores and applies, the queue sends on the new route, the requested mode and effort apply with the route, aliases behave as before for an idle thread and `swap_backend` answers `swapped = true` when pending, `follow_route` is sent after each `route_requested` and `route_changed`.
 - **Send** (fake runtime): resumed gives a delta seed; a failed resume gives a full seed; a delta that does not fit starts a new session without resume and sends a full seed; `seed_sent` comes just before `user_message`; the frame is stripped from the logged text.
