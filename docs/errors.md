@@ -703,6 +703,20 @@ The option cannot be changed now.
 - Next: pick another option, or fix what the reason names
 - Since: 0.6.0
 
+<a id="h7-catalog_name_collision"></a>
+
+### `h7/catalog_name_collision`
+
+config · warn · you · do not retry
+
+**Two sources offer one name**
+
+Two plugins offer a command with one name, an action or setting id is offered twice, or two actions want one default key where both act (contract spec 8.8). The merge keeps the first and lists the rest in catalog/main's conflicts; a losing command stays reachable as /&lt;plugin>:&lt;name>. One notice is raised per name.
+
+- Message: `two sources offer {name}`
+- Next: remove or rename one of them; /plugin lists who keeps the name
+- Since: 0.6.0
+
 <a id="h7-catalog_unknown_option"></a>
 
 ### `h7/catalog_unknown_option`

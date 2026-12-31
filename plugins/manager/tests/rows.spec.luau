@@ -15,6 +15,7 @@ local function plugin(name: string, status: string, code: string?): PluginsPlugi
 		Next = if code then "/plugin reload " .. name else "",
 		RetryMs = nil,
 		Refusals = {},
+		Conflicts = {},
 	}
 end
 
@@ -62,6 +63,21 @@ describe("the Plugins panel", function()
 		expect(#lines):toBe(1)
 		expect(lines[1]):toBe('git: refused git:write x312: declare scopes = ["write"] for git in [services] in plugin.toml')
 		expect(#Rows.refusals(plugin("ok", "running"))):toBe(0)
+	end)
+
+	it("lists the names a plugin shares with another source", function()
+		local zed = plugin("zed", "running")
+		zed.Conflicts = {
+			{ Name = "deploy", Kind = "command", Winner = "plugin:alpha", Losers = { "plugin:zed" } },
+			{ Name = "ctrl+b", Kind = "key", Winner = "actions.threads", Losers = { "zed.open", "todo.open" } },
+		}
+		local lines = Rows.conflicts(zed)
+		expect(#lines):toBe(2)
+		expect(lines[1]):toBe("zed: name collision (command /deploy): plugin:alpha keeps it, not plugin:zed")
+		expect(lines[2]):toBe("zed: name collision (key ctrl+b): actions.threads keeps it, not zed.open, todo.open")
+		-- A collision alone is no problem of the plugin: no log button.
+		expect(Rows.isProblem(zed)):toBe(false)
+		expect(#Rows.conflicts(plugin("ok", "running"))):toBe(0)
 	end)
 
 	it("shows a plugin that does not start on this H7 with the registry's reason and no start", function()

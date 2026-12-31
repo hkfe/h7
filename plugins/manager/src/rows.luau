@@ -66,6 +66,27 @@ function M.refusals(p: PluginsPluginInfo): { string }
 	return out
 end
 
+-- How each kind of name reads in a conflict line.
+local KINDS: { [string]: string } = {
+	command = "command /",
+	setting = "setting ",
+	action = "action ",
+	key = "key ",
+}
+
+--- One line per name the plugin shares with another source (contract
+--- spec 8.8): "zed: name collision (command /deploy): plugin:alpha keeps
+--- it, not plugin:zed". An older H7 sends none.
+function M.conflicts(p: PluginsPluginInfo): { string }
+	local out = {}
+	for _, c in p.Conflicts or {} do
+		local what = (KINDS[c.Kind] or "") .. c.Name
+		local losers = table.concat(c.Losers, ", ")
+		table.insert(out, `{p.Name}: name collision ({what}): {c.Winner} keeps it, not {losers}`)
+	end
+	return out
+end
+
 --- True when the panel gives the plugin a log button: a problem that may
 --- start. A plugin that does not start on this H7 gets none.
 function M.hasLog(p: PluginsPluginInfo): boolean
