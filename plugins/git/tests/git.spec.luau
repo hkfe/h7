@@ -43,6 +43,8 @@ describe("git on H7", function()
 		local git = h:Calls("Git")
 		expect(#git):toBe(1)
 		expect(git[1].Args.Folder):toBe("/work/app")
+		-- The plugin draws on a worker thread once Git answers: let it settle.
+		h:Advance(0)
 		local segment = h:Mount(SEGMENT)
 		assert(segment, "no segment; the plugin's log:\n" .. table.concat(h:Log(), "\n"))
 		expect(segment.Slot):toBe("status")
