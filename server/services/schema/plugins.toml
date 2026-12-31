@@ -287,7 +287,7 @@ cause = { n = 7, type = "string", visibility = "replicated" }
 state = { n = 8, type = "PluginState?", visibility = "replicated", doc = "Where the plugin is. Replaces status." }
 trust = { n = 9, type = "Trust?", visibility = "replicated", doc = "Where it comes from, from the registry entry and the install source. Unset shows nothing." }
 capability = { n = 10, type = "string?", visibility = "replicated", doc = "plugin:<name>.v<major> while the plugin runs; unset when it does not." }
-refusals = { n = 11, type = "list<Refusal>", visibility = "replicated", doc = "Calls the Warden refused the plugin, a row per tool and code (contract spec 8.1). The host writes them when they change and after each start; a stop keeps them. Empty from an older server." }
+refusals = { n = 11, type = "list<Refusal>", visibility = "replicated", doc = "Calls the Warden refused the plugin, a row per tool and code (contract spec 8.1). The host writes them when they change, after each start and at a stop, which keeps them. A revive clears them at the next start. Empty from an older server." }
 
 [nodes.Panel]
 doc = "One of a plugin's panels (spec 9.6), at plugin/<name>/panel/<id>: a title and elements of the fixed kinds, shown top to bottom. Set by the plugin deriver from panel_set and panel_removed in the plugin's own log; a plugin's start or stop removes them all."

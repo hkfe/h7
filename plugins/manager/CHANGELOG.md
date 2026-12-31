@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.1
+## 0.10.0
 
 - The panel lists each call the Warden refused a plugin, with how many times and the fix its author makes in `plugin.toml`. A plugin with refusals gets a log button.
 

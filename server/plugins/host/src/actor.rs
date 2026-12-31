@@ -1243,10 +1243,17 @@ impl PluginActor {
     /// Writes the plugin's refusal rows to its node when they changed, and
     /// raises `h7/plugin_refused` for each row not raised since the start
     /// (contract spec 8.1). The rows go through the plugin's own log, as
-    /// every prop of its node does.
-    async fn write_refusals(&self, ctx: &Ctx) -> Result<(), ActorFault> {
+    /// every prop of its node does. This is bookkeeping: a failed write is
+    /// logged and never stops the plugin.
+    ///
+    /// Known gap: a start's `plugins.started` clears the core's notices
+    /// of this plugin in a task of its own. A notice raised here at start
+    /// can land before that clear and go with it, and it is not raised
+    /// again until the next start. The rows on the node stay. The handler
+    /// check at start has the same race.
+    async fn write_refusals(&self, ctx: &Ctx) {
         let Some(due) = self.shared.books.with(&self.name, FaultBook::take_refusals) else {
-            return Ok(());
+            return;
         };
         for r in &due.notice {
             self.shared.notices.notice(Notice::kernel(
@@ -1259,8 +1266,10 @@ impl PluginActor {
             name: self.name.clone(),
             refusals: due.rows.iter().map(refusal_pb).collect(),
         };
-        self.append(ctx, self.entry(ctx, "plugins.refused", ev.encode_to_vec()))
-            .await
+        let entry = self.entry(ctx, "plugins.refused", ev.encode_to_vec());
+        if let Err(f) = self.append(ctx, entry).await {
+            tracing::warn!(plugin = %self.name, error = %f, "its refusals were not written");
+        }
     }
 
     /// Records every fault in order; the first that stops wins, none is
@@ -1378,6 +1387,9 @@ impl PluginActor {
             cause: s.cause.clone(),
             restarts,
         };
+        // A new version that failed to load cleared the old rows: the node
+        // drops them before it keeps what it has at the stop.
+        self.write_refusals(ctx).await;
         if let Err(f) = self
             .append(ctx, self.entry(ctx, "plugins.stopped", ev.encode_to_vec()))
             .await
@@ -1421,8 +1433,9 @@ impl Behaviour for PluginActor {
                 Ok(()) => {
                     let mut faults = Vec::new();
                     self.settle(ctx, &mut faults).await;
-                    self.write_refusals(ctx).await?;
-                    match self.verdict(faults) {
+                    let stop = self.verdict(faults);
+                    self.write_refusals(ctx).await;
+                    match stop {
                         Some(s) => Err(self.stop(ctx, s).await),
                         None => Ok(()),
                     }
@@ -1445,9 +1458,9 @@ impl Behaviour for PluginActor {
             }
             self.trace = None;
             let decided = decided?;
-            self.write_refusals(ctx).await?;
             // Faults are always recorded; the host's own stop wins.
             let counted = self.verdict(faults);
+            self.write_refusals(ctx).await;
             match decided.or(counted) {
                 Some(s) => Err(self.stop(ctx, s).await),
                 None => Ok(()),
