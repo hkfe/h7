@@ -19,7 +19,8 @@ use crate::emit::{HEADER_LINE, OutFile, first_line, log_kind, summary};
 use crate::errlock::{ErrorsLock, release};
 use crate::ir::{Area, CORE_AREA, ErrorInfo, Ir, LEGACY_TOOLS, Message, Origin, Requires, Service};
 use crate::model::{
-    CallStatus, Coalesce, Consent, Direction, Isolation, RemoteKind, Visibility, WorkspaceAccess,
+    CallStatus, Coalesce, Combine, Consent, Direction, Isolation, RemoteKind, Visibility,
+    WorkspaceAccess,
 };
 
 pub fn emit(ir: &Ir) -> Vec<OutFile> {
@@ -365,6 +366,7 @@ fn service(ir: &Ir, s: &Service) -> String {
             doc_section(&mut o, &r.name, &r.doc);
         }
     }
+    o.push_str(&hooks_section(s));
     if !s.nodes.is_empty() {
         o.push_str("## State tree\n\n| Node | Path | Visibility | Properties | Children |\n|---|---|---|---|---|\n");
         for n in &s.nodes {
@@ -469,6 +471,67 @@ fn service(ir: &Ir, s: &Service) -> String {
         }
     }
     o.push_str(&errors_section(ir, s));
+    o
+}
+
+/// What a combine rule does, in one sentence.
+fn combine_meaning(c: Combine) -> &'static str {
+    match c {
+        Combine::Strictest => {
+            "deny wins over ask, and ask over pass; the chain stops at the first deny"
+        }
+        Combine::Sequence => "each hook sees the last one's output",
+        Combine::First => "the first verdict other than pass wins",
+    }
+}
+
+fn combine_word(c: Combine) -> &'static str {
+    match c {
+        Combine::Strictest => "strictest",
+        Combine::Sequence => "sequence",
+        Combine::First => "first",
+    }
+}
+
+/// The Hook points section of a service page (plugin API v3 spec 8.1):
+/// each point, its scope, input, verdicts, deadline and fault rule.
+/// Empty for a service with none.
+fn hooks_section(s: &Service) -> String {
+    if s.hooks.is_empty() {
+        return String::new();
+    }
+    let mut o = String::from(
+        "## Hook points\n\nA plugin declares a point under `[hooks.<key>]` in `plugin.toml`, which grants its scope, and handles it with `Hooks:On(name, fn)`. A fault (an error, a timeout or a verdict the point does not allow) counts as the point's fault verdict, or the one the plugin picks.\n\n| Point | Key | Scope | Input | Verdicts | Chain | Deadline | On a fault |\n|---|---|---|---|---|---|---|---|\n",
+    );
+    for h in &s.hooks {
+        let _ = writeln!(
+            o,
+            "| `{}` | `{}` | `{}` | `{}` | {} | {} | {} ms | `{}`; a plugin may pick {} |",
+            h.name,
+            h.key,
+            h.scope,
+            h.input,
+            code_list(&h.verdicts),
+            combine_word(h.combine),
+            h.deadline_ms,
+            h.fail,
+            code_list(&h.fail_choices)
+        );
+    }
+    o.push('\n');
+    let mut combines: Vec<Combine> = Vec::new();
+    for h in &s.hooks {
+        if !combines.contains(&h.combine) {
+            combines.push(h.combine);
+        }
+    }
+    for c in combines {
+        let _ = writeln!(o, "- **{}**: {}.", combine_word(c), combine_meaning(c));
+    }
+    o.push('\n');
+    for h in &s.hooks {
+        doc_section(&mut o, &h.name, &h.doc);
+    }
     o
 }
 
@@ -1037,6 +1100,7 @@ fn reference_page(ir: &Ir, s: &Service) -> String {
     o.push_str(&scopes(ir, s));
     o.push_str(&reference_calls(ir, s));
     o.push_str(&reference_signals(ir, s));
+    o.push_str(&hooks_section(s));
     o.push_str(&errors_section(ir, s));
     o
 }

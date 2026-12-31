@@ -14,7 +14,7 @@ use crate::emit::rust_errors::{classified, const_name, is_code};
 use crate::emit::{HEADER_LINE, OutFile, first_line, log_kind, summary};
 use crate::errlock::release;
 use crate::ir::{Event, Ir, Node, Requires, Service};
-use crate::model::{Direction, Isolation, RemoteKind, Visibility, WorkspaceAccess};
+use crate::model::{Combine, Direction, Isolation, RemoteKind, Visibility, WorkspaceAccess};
 
 pub const TRANSPORT: &str = r#"/**
  * How the generated clients reach the server. The SDK implements it over
@@ -470,6 +470,36 @@ export interface KindSpec {
 }
 ";
 
+/// The service's hook points (plugin API v3 spec 8.1), by dotted name, so
+/// a client can word a `thread.hooked` row. Nothing for a service with none.
+fn hooks(o: &mut String, s: &Service) {
+    if s.hooks.is_empty() {
+        return;
+    }
+    o.push_str("/** Hook points, by dotted name: the key a manifest names, the scope, the verdicts and the fault rule. */\nexport const HOOKS = {\n");
+    let list = |items: &[String]| items.iter().map(|i| js(i)).collect::<Vec<_>>().join(", ");
+    for h in &s.hooks {
+        let combine = match h.combine {
+            Combine::Strictest => "strictest",
+            Combine::Sequence => "sequence",
+            Combine::First => "first",
+        };
+        let _ = writeln!(
+            o,
+            "  {}: {{ key: {}, scope: {}, verdicts: [{}], combine: {}, deadline_ms: {}, fail: {}, fail_choices: [{}] }},",
+            js(&h.name),
+            js(&h.key),
+            js(&h.scope),
+            list(h.verdicts.as_slice()),
+            js(combine),
+            h.deadline_ms,
+            js(&h.fail),
+            list(h.fail_choices.as_slice())
+        );
+    }
+    o.push_str("} as const;\n\nexport type HookPoint = keyof typeof HOOKS;\n\n");
+}
+
 /// Each enum's name type and decoder (contract spec 6.1).
 fn decoders(o: &mut String, s: &Service) {
     for e in &s.enums {
@@ -557,6 +587,7 @@ fn service(ir: &Ir, s: &Service) -> String {
         }
         o.push('\n');
     }
+    hooks(&mut o, s);
     let _ = writeln!(
         o,
         "/** {} */\nexport class {}Client {{",
