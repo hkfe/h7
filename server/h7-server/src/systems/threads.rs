@@ -12,7 +12,7 @@
 //! stopped after 10 idle minutes, and all of them when the server stops.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use h7_backend_runtime::helper::{CliHelpers, Helpers, NoHelpers};
@@ -601,21 +601,43 @@ impl System for ThreadsSystem {
 
 /// The plugin host as the thread actors see it (plugin API v3 8.3). The
 /// plugins system starts after the threads system: it fills this when its
-/// host starts and empties it when the host stops. Until then nobody
-/// holds a hook point, so no chain runs.
-#[derive(Default)]
-pub struct PluginChains(RwLock<Option<PluginHost>>);
+/// host starts and empties it when the host stops or fails to start.
+/// [`PluginChains::starting`] makes one that waits for the host, so no
+/// guard is missed while the server starts (8.1); the default has no host.
+pub struct PluginChains(tokio::sync::watch::Sender<Chains>);
+
+/// Where the plugin host is.
+#[derive(Clone)]
+enum Chains {
+    /// Not started yet: whether a plugin holds a point is not known.
+    Starting,
+    Running(PluginHost),
+    /// Stopped, failed to start, or there is none.
+    Off,
+}
+
+impl Default for PluginChains {
+    fn default() -> PluginChains {
+        PluginChains(tokio::sync::watch::Sender::new(Chains::Off))
+    }
+}
 
 impl PluginChains {
+    /// Chains whose host has not started yet.
+    pub fn starting() -> PluginChains {
+        PluginChains(tokio::sync::watch::Sender::new(Chains::Starting))
+    }
+
     pub fn set(&self, host: Option<PluginHost>) {
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = host;
+        self.0
+            .send_replace(host.map_or(Chains::Off, Chains::Running));
     }
 
     fn host(&self) -> Option<PluginHost> {
-        self.0
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        match &*self.0.borrow() {
+            Chains::Running(host) => Some(host.clone()),
+            _ => None,
+        }
     }
 }
 
@@ -626,6 +648,19 @@ impl HookChains for PluginChains {
 
     fn fail(&self, point: &str) -> Option<String> {
         self.host().and_then(|h| h.hooks().fail(point))
+    }
+
+    fn starting(&self) -> bool {
+        matches!(*self.0.borrow(), Chains::Starting)
+    }
+
+    fn started(&self) -> BoxFuture<'static, ()> {
+        let mut rx = self.0.subscribe();
+        Box::pin(async move {
+            // The sender lives as long as the chains; a closed channel
+            // means nobody will start the host.
+            let _ = rx.wait_for(|c| !matches!(c, Chains::Starting)).await;
+        })
     }
 
     fn run(

@@ -6,7 +6,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use h7_kernel::Address;
@@ -22,6 +22,7 @@ use h7_threads::approval::gate::{
 use h7_threads::approval::kept::{
     ApprovalsConfig, KeptRules, SharedRules, eligible, everywhere_ok, offer,
 };
+use h7_threads::approval::narrow;
 use h7_threads::approval::plugins::{GateHooks, HOST, PluginHooks, tool_check};
 use h7_threads::approval::rules::Rule;
 use h7_threads::codes;
@@ -632,4 +633,110 @@ fn the_gate_keeps_one_decision_per_call() {
     assert_eq!(decided.get("c0"), None, "the oldest goes first");
     decided.clear();
     assert!(decided.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_rules_never_throw_away_a_plugins_deny() {
+    // Rules that never answer in time, beside a guard that denies.
+    let rules = Arc::new(Slow(Duration::from_secs(60), Narrow::Pass));
+    let chains = Chains::answering(vec![said(
+        "guard",
+        verdict(t::HookVerdict::Deny, Some("tests are red")),
+    )]);
+    let (got, v) = gate(rules, chains).await;
+    assert_eq!(
+        got,
+        Final::Deny {
+            by: "guard".into(),
+            reason: "tests are red".into()
+        }
+    );
+    let v = v.unwrap();
+    assert_eq!(
+        v.missing,
+        vec![narrow::BY.to_string()],
+        "the rules count as ask"
+    );
+    assert_eq!(v.hooked.len(), 1, "the guard's deny is still logged");
+}
+
+/// A plugin host that is still starting: it starts after `after` (never
+/// when `None`), then its chain answers as `chains` does.
+struct Starting {
+    chains: Chains,
+    starting: Arc<AtomicBool>,
+    after: Option<Duration>,
+}
+
+impl HookChains for Starting {
+    fn held(&self, point: &str) -> usize {
+        if self.starting() {
+            0
+        } else {
+            self.chains.held(point)
+        }
+    }
+
+    fn fail(&self, point: &str) -> Option<String> {
+        self.chains.fail(point)
+    }
+
+    fn starting(&self) -> bool {
+        self.starting.load(Ordering::SeqCst)
+    }
+
+    fn started(&self) -> BoxFuture<'static, ()> {
+        let (starting, after) = (self.starting.clone(), self.after);
+        Box::pin(async move {
+            match after {
+                Some(after) => tokio::time::sleep(after).await,
+                None => std::future::pending().await,
+            }
+            starting.store(false, Ordering::SeqCst);
+        })
+    }
+
+    fn run(
+        &self,
+        point: &'static HookInfo,
+        input: Vec<u8>,
+        deadline: Duration,
+    ) -> BoxFuture<'static, Result<RunHookReply, ServiceError>> {
+        self.chains.run(point, input, deadline)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_guard_is_not_skipped_while_the_plugin_host_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let deny = || {
+        Chains::answering(vec![said(
+            "guard",
+            verdict(t::HookVerdict::Deny, Some("tests are red")),
+        )])
+    };
+    // The host starts a second later: the gate waits for it.
+    let hooks = PluginHooks::new(Arc::new(Starting {
+        chains: deny(),
+        starting: Arc::new(AtomicBool::new(true)),
+        after: Some(Duration::from_secs(1)),
+    }));
+    assert!(hooks.active(dir.path()), "asked though nobody holds it yet");
+    assert!(hooks.warming() > Duration::ZERO);
+    let v = ask_hooks(&hooks, request(dir.path())).await;
+    let got = compose(&[cargo_rule()], Some(cargo_offer()), v.as_ref());
+    assert!(
+        matches!(&got, Final::Deny { by, .. } if by == "guard"),
+        "{got:?}"
+    );
+    // A host that never starts: the request asks, never auto-allowed.
+    let hooks = PluginHooks::new(Arc::new(Starting {
+        chains: deny(),
+        starting: Arc::new(AtomicBool::new(true)),
+        after: None,
+    }));
+    let v = ask_hooks(&hooks, request(dir.path())).await;
+    let got = compose(&[cargo_rule()], Some(cargo_offer()), v.as_ref());
+    assert!(matches!(got, Final::Ask { .. }), "{got:?}");
+    assert_eq!(v.unwrap().missing, vec![HOST.to_string()]);
 }

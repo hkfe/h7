@@ -408,6 +408,30 @@ async fn a_second_request_for_the_same_call_reuses_the_chains_verdict() {
     assert!(prompts(&r, &t).await.0.is_empty());
 }
 
+#[tokio::test]
+async fn a_second_request_for_an_answered_call_gets_the_answer_without_a_card() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/41");
+    r.call(&t, create("x")).await;
+    let id = ask_and_wait(&mut r, &t, "Bash").await;
+    reply(&mut r, &t, &id, Some("deny"), false).await;
+    r.until("the deny", || {
+        r.host.seen.approvals.lock().unwrap().len() == 1
+    })
+    .await;
+    // The fake asks about tool use `tu1` again: the same call.
+    r.call(&t, say("ask:Bash")).await;
+    r.until("the second answer", || {
+        r.host.seen.approvals.lock().unwrap().len() == 2
+    })
+    .await;
+    let approvals = r.host.seen.approvals.lock().unwrap().clone();
+    assert_eq!(approvals[0].1, approvals[1].1, "the person's answer again");
+    assert!(matches!(approvals[1].1, Approval::Deny(_)));
+    let (open, _) = prompts(&r, &t).await;
+    assert_eq!(open.len(), 1, "one card per call");
+}
+
 /// One deny rule from the approvals service, for every folder.
 struct DenyCargo;
 

@@ -304,8 +304,8 @@ pub fn with_services(
     let debug = debug::DebugSystem::new(booted);
     let hub = debug.hub();
     // The threads system runs hook chains through the plugin host, which
-    // starts after it.
-    let chains = Arc::new(threads::PluginChains::default());
+    // starts after it: until then the gate waits for it.
+    let chains = Arc::new(threads::PluginChains::starting());
     let all = vec![
         Arc::new(commands::CommandsSystem::with_catalog(booted, &services)) as Arc<dyn System>,
         Arc::new(debug),

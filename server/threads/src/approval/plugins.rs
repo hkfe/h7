@@ -23,8 +23,10 @@ use h7_kernel::store::BoxFuture;
 use h7_services_api::pb::thread as t;
 use h7_services_api::registry;
 use h7_services_api::rt::HookInfo;
+use tokio::time::Instant;
 
 use super::gate::{ApprovalHooks, GateRequest, Narrow, NoHooks, OfferChoice, RuleScope, Verdicts};
+use super::narrow;
 use crate::hooks::{self, HookChains, Hooked, NoChains};
 
 /// The point the gate runs.
@@ -40,6 +42,11 @@ pub const HOST: &str = "plugins";
 /// gate gives up on every hook.
 pub const CHAIN_SLACK: Duration = Duration::from_millis(50);
 
+/// The most the gate waits for the plugin host to start, as the server
+/// starts, before it asks the person (plugin API v3 8.1: a guard is never
+/// skipped because it has not loaded yet).
+pub const HOST_WARMING: Duration = Duration::from_secs(10);
+
 /// Plugins' `tool.check` as an approval hook.
 pub struct PluginHooks {
     chains: Arc<dyn HookChains>,
@@ -52,22 +59,49 @@ impl PluginHooks {
 }
 
 impl ApprovalHooks for PluginHooks {
+    /// While the host starts nobody knows who holds `tool.check`, so the
+    /// gate asks the plugins anyway.
     fn active(&self, _cwd: &Path) -> bool {
-        self.chains.held(TOOL_CHECK) > 0
+        self.chains.starting() || self.chains.held(TOOL_CHECK) > 0
+    }
+
+    fn warming(&self) -> Duration {
+        if self.chains.starting() {
+            HOST_WARMING
+        } else {
+            Duration::ZERO
+        }
     }
 
     fn decide(&self, req: GateRequest, deadline: Duration) -> BoxFuture<'static, Verdicts> {
         let chains = Arc::clone(&self.chains);
+        let begun = Instant::now();
         Box::pin(async move {
             let Some(point) = registry::hook_named(TOOL_CHECK) else {
                 return Verdicts::default();
             };
+            if chains.starting() {
+                let wait = deadline.saturating_sub(CHAIN_SLACK);
+                if tokio::time::timeout(wait, chains.started()).await.is_err() {
+                    return not_started();
+                }
+            }
+            let left = deadline.saturating_sub(begun.elapsed());
             let input = tool_check(&req);
-            let chain = deadline.saturating_sub(CHAIN_SLACK);
-            let wait = deadline.saturating_sub(CHAIN_SLACK / 2);
+            let chain = left.saturating_sub(CHAIN_SLACK);
+            let wait = left.saturating_sub(CHAIN_SLACK / 2);
             let ran = hooks::run_within(chains.as_ref(), point, &input, chain, wait).await;
             verdicts(point, &ran)
         })
+    }
+}
+
+/// The host did not start in time: the request asks, by [`HOST`].
+fn not_started() -> Verdicts {
+    Verdicts {
+        answers: vec![(HOST.to_string(), Narrow::Ask, OfferChoice::default())],
+        missing: vec![HOST.to_string()],
+        ..Verdicts::default()
     }
 }
 
@@ -170,6 +204,9 @@ fn offer(o: Option<&t::OfferChoice>) -> OfferChoice {
 }
 
 /// The approvals service's rules and plugins' `tool.check`, asked as one.
+/// Each side has its own deadline, a little inside the gate's, so a slow
+/// side never throws away what the other answered: a plugin's deny stands
+/// while the rules are late.
 pub struct GateHooks {
     rules: Arc<dyn ApprovalHooks>,
     plugins: Arc<dyn ApprovalHooks>,
@@ -200,17 +237,26 @@ impl ApprovalHooks for GateHooks {
     }
 
     fn decide(&self, req: GateRequest, deadline: Duration) -> BoxFuture<'static, Verdicts> {
-        let ask = |hooks: &Arc<dyn ApprovalHooks>, req: GateRequest| {
-            let call = hooks.active(&req.cwd).then(|| hooks.decide(req, deadline));
+        let side = deadline.saturating_sub(CHAIN_SLACK / 2);
+        let ask = move |hooks: &Arc<dyn ApprovalHooks>, req: GateRequest, by: &'static str| {
+            let call = hooks.active(&req.cwd).then(|| hooks.decide(req, side));
             async move {
-                match call {
-                    Some(call) => call.await,
-                    None => Verdicts::default(),
+                let Some(call) = call else {
+                    return Verdicts::default();
+                };
+                match tokio::time::timeout(side, call).await {
+                    Ok(v) => v,
+                    // Late: this side asks, the other's answers stand.
+                    Err(_) => Verdicts {
+                        answers: vec![(by.to_string(), Narrow::Ask, OfferChoice::default())],
+                        missing: vec![by.to_string()],
+                        ..Verdicts::default()
+                    },
                 }
             }
         };
-        let rules = ask(&self.rules, req.clone());
-        let plugins = ask(&self.plugins, req);
+        let rules = ask(&self.rules, req.clone(), narrow::BY);
+        let plugins = ask(&self.plugins, req, HOST);
         Box::pin(async move {
             let (rules, plugins) = tokio::join!(rules, plugins);
             rules.join(plugins)

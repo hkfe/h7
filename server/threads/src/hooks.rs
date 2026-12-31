@@ -41,6 +41,18 @@ pub trait HookChains: Send + Sync + 'static {
     /// Must be quick: it is read when a chain fails.
     fn fail(&self, point: &str) -> Option<String>;
 
+    /// True while the host has not started yet, as the server starts:
+    /// nobody knows yet whether a plugin holds a point. Must be quick.
+    fn starting(&self) -> bool {
+        false
+    }
+
+    /// Ends once the host is no longer [`HookChains::starting`]: it runs,
+    /// or it failed to start.
+    fn started(&self) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+
     /// Runs `point`'s chain with `input`, the point's input message
     /// encoded, under `deadline` (`plugins.run_hook`).
     fn run(
