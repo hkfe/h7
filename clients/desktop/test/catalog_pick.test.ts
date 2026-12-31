@@ -77,7 +77,8 @@ test("a model chosen is catalog.select; its efforts follow, and the effort chose
   const { app, selects } = await world({ effort: "low" })
   pickModel(app)
   await app.models.choose("claude/opus")
-  expect(selects()).toEqual([`select ${T1} ${JSON.stringify({ thread: T1, provider: "claude", model: "opus", options: {} })}`])
+  // The agent is not named, as it stays: the server keeps it, and its account.
+  expect(selects()).toEqual([`select ${T1} ${JSON.stringify({ thread: T1, model: "opus", options: {} })}`])
   const efforts = shown(app)!
   expect(efforts.title).toBe("effort")
   expect(efforts.rows.map((row) => row.id)).toEqual(["low", "high", "max"])

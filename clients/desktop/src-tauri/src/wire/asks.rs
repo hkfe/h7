@@ -41,7 +41,7 @@ const CLOSED: &str = "thread.closed";
 
 /// The state tree's node types read here (tree.toml), and the number of
 /// the property each is read for: a prompt's `question` and `choices`, a
-/// thread's `title`, `status` and `mode`, the catalog's `commands` and
+/// thread's `title`, `status`, `mode` and routes, the catalog's `commands` and
 /// `settings`. `Value.text` is 5, `Value.items` 9 (a
 /// `ValueList`: items = 1).
 const PROMPT: &str = "Prompt";
@@ -52,6 +52,8 @@ const CHOICES: u64 = 2;
 const TITLE: u64 = 1;
 const STATUS: u64 = 2;
 const MODE: u64 = 18;
+const ROUTE: u64 = 25;
+const PENDING: u64 = 26;
 const COMMANDS: u64 = 1;
 const SETTINGS: u64 = 2;
 const ACTIONS: u64 = 3;
@@ -78,6 +80,9 @@ pub struct Asks {
     unasked: HashSet<String>,
     /// The threads the tree says run a turn or wait for an answer.
     working: HashSet<String>,
+    /// The coding agent the tree says each thread runs on, and the one it
+    /// moves to once it may; that one is empty when nothing waits.
+    routes: HashMap<String, (String, String)>,
     /// The key actions of plugins the catalog lists.
     actions: crate::wire::commands::PluginActions,
     /// The settings it lists.
@@ -303,6 +308,22 @@ impl Asks {
                             self.working.remove(address);
                         }
                     }
+                    (1, THREAD) if prop == ROUTE || prop == PENDING => {
+                        // `Value.raw` (6) is a `Route`: backend = 1.
+                        let agent = (pb::bytes_at(node, 4).and_then(|v| pb::bytes_at(v, 6)))
+                            .and_then(|route| pb::text_at(route, 1))
+                            .unwrap_or_default()
+                            .to_owned();
+                        if self.routes.len() >= MOST && !self.routes.contains_key(address) {
+                            self.routes.clear();
+                        }
+                        let route = self.routes.entry(address.to_owned()).or_default();
+                        if prop == ROUTE {
+                            route.0 = agent;
+                        } else {
+                            route.1 = agent;
+                        }
+                    }
                     (1, THREAD) if prop == MODE => {
                         if text().eq_ignore_ascii_case(NO_APPROVALS) {
                             self.unasked.insert(address.to_owned());
@@ -331,6 +352,7 @@ impl Asks {
                         self.titles.remove(address);
                         self.unasked.remove(address);
                         self.working.remove(address);
+                        self.routes.remove(address);
                     }
                     _ => {}
                 }
@@ -424,6 +446,14 @@ impl Asks {
     pub fn backend(&self, thread: &str) -> &str {
         let id = self.login(thread);
         id.split_once('.').map_or(id, |(agent, _)| agent)
+    }
+
+    /// Whether `thread` runs on the coding agent `to` and moves to no other,
+    /// as the tree says; not known is no. Its log alone does not say what
+    /// waits, and the page chooses which logs it follows.
+    pub fn stays(&self, thread: &str, to: &str) -> bool {
+        (self.routes.get(thread))
+            .is_some_and(|(on, next)| on == to && (next.is_empty() || next == to))
     }
 
     /// What a dialog calls `thread`: its title, else its address, and its

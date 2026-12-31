@@ -38,9 +38,19 @@ export class PageCatalog extends Catalog {
     return super.selection(thread) ?? this.running(thread)
   }
 
-  /** `pick` as the server takes it: it knows a thread's provider and model only from an earlier pick, so the first one names them. */
+  /**
+   * `pick` as the server takes it: it knows a thread's provider and model
+   * only from an earlier pick, so the first one names them. A later one
+   * names the provider only to change it: the server keeps the one there is
+   * then, with its account, whatever this window has not heard of yet.
+   */
   named(thread: string, pick: CatalogPick): CatalogPick {
-    if (pick.provider !== undefined || super.selection(thread)) return pick
+    const held = super.selection(thread)
+    if (held && held.provider === pick.provider) {
+      const { provider: _, ...rest } = pick
+      return rest
+    }
+    if (pick.provider !== undefined || held) return pick
     const now = this.running(thread)
     if (!now) return pick
     const model = pick.model ?? (now.model || undefined)

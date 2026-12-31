@@ -102,7 +102,7 @@ impl Accounts {
                 text,
                 "From the next message on, this chat runs on your {provider} account {name}. \
                  That account gets what it does not have of the conversation yet. \
-                 A message that waits in this chat goes there as soon as it moves. \
+                 Messages that wait in this chat go there too. \
                  You can move back at any time."
             );
         } else {
@@ -112,8 +112,8 @@ impl Accounts {
             let _ = write!(
                 text,
                 "The next message also sends this conversation, including commands and file \
-                 contents, from {} to {name} ({provider}). A message that waits in this chat \
-                 goes there as soon as it moves. If {name} belongs to an \
+                 contents, from {} to {name} ({provider}). Messages that wait in this chat \
+                 go there too. If {name} belongs to an \
                  organization, its admins may be able to read it. Your yes counts for this \
                  direction in all your chats.",
                 from.join(" and ")
@@ -121,7 +121,7 @@ impl Accounts {
         }
         // In words the page passed on: they never pass for the dialog's own.
         if !settings.is_empty() {
-            text.push_str("\n\nWhat h7 found in this chat's settings:");
+            text.push_str("\n\nThis window says of the chat's settings:");
         }
         for one in settings {
             let _ = write!(text, "\n{}", quoted(one, SAID).text);

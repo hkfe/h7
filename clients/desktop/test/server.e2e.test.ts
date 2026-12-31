@@ -901,6 +901,10 @@ staged("a chat moves to another account and back, only when it is chosen and agr
   await until(() => link.loginOf(thread) === "claude", "the move back")
   await turn("the third", 3)
   expect(stage.got().filter((text) => text.includes("the third"))).toHaveLength(1)
+  // The chat says each move where it was made, and who wrote each answer.
+  const { items } = app.session.page!.transcript
+  expect(items.flatMap((item) => (item.kind === "route" && item.tone === "route" ? [item.text] : []))).toEqual(["Now on Claude Code (Work)", "Now on Claude Code"])
+  expect(items.flatMap((item) => (item.kind === "assistant" ? [item.by] : []))).toEqual(["Claude Code", "Claude Code (Work)", "Claude Code"])
 })
 
 staged("a plugin's key runs in its plugin, and its answer shows in the chat", async (stage) => {

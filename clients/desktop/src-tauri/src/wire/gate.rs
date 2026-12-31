@@ -456,7 +456,9 @@ fn select(payload: &[u8], asks: &Asks) -> Verdict {
     };
     let looser = mode.and_then(|mode| lasting::mode(thread, mode, &named()));
     let from = asks.backend(thread);
-    if provider.is_empty() || provider == from {
+    // An agent named while the thread is on another, or moves to one, takes
+    // the account used there last. None named, the server keeps both.
+    if provider.is_empty() || asks.stays(thread, provider) {
         return looser.map_or(Verdict::Pass, Verdict::Confirm);
     }
     if looser.is_some() {
@@ -704,53 +706,63 @@ mod tests {
             let args = strings(&[(1, &thread), (2, provider), (3, "m")]);
             call_seen(kind::CALL, &to, 1, "select", &args, seen)
         };
-        // Not known what it runs on: asked.
-        assert!(matches!(pick(&seen, "claude"), Verdict::Confirm(_)));
+        // What the state tree says of its route, and of the one that waits.
+        let route = |seen: &mut Seen, prop: u64, agent: &str, account: &str| {
+            let mut value = Vec::new();
+            if !agent.is_empty() {
+                let route = strings(&[(1, agent), (3, account)]);
+                crate::wire::pb::put_bytes(&mut value, 6, &route);
+            }
+            hear(
+                &mut seen.asks,
+                &tree_value(&thread, "Thread", prop, &value),
+                now,
+            );
+        };
+        let asked =
+            |seen: &Seen, provider: &str| matches!(pick(seen, provider), Verdict::Confirm(_));
+        // Not known what it runs on, or only from its log, which the page
+        // may have stopped to follow: asked.
+        assert!(asked(&seen, "claude"));
         let made = [(2, "claude"), (4, "/w")];
         hear(
             &mut seen.asks,
             &entry(&thread, "thread.created", &made),
             now,
         );
-        assert_eq!(pick(&seen, "claude"), Verdict::Pass);
+        assert!(asked(&seen, "claude"));
         assert_eq!(pick(&seen, ""), Verdict::Pass);
-        let Verdict::Confirm(asked) = pick(&seen, "codex") else {
+        route(&mut seen, 25, "claude", "");
+        assert_eq!(pick(&seen, "claude"), Verdict::Pass);
+        let Verdict::Confirm(question) = pick(&seen, "codex") else {
             panic!("not asked");
         };
-        assert_eq!(asked.title, "Go on with Codex in this chat?");
-        assert!(asked.text.contains("/w") && asked.text.contains("Claude Code no longer"));
-        // Moved: now the way back is the change.
-        let moved = [(1, "codex"), (2, "claude")];
+        assert_eq!(question.title, "Go on with Codex in this chat?");
+        assert!(question.text.contains("/w") && question.text.contains("Claude Code no longer"));
+        // On another account of it, the agent is the same; one that waits too.
+        route(&mut seen, 25, "claude", "k7fm2q9x");
+        assert!(asked(&seen, "codex") && !asked(&seen, "claude"));
+        route(&mut seen, 26, "claude", "uni0uni0");
+        assert!(asked(&seen, "codex") && !asked(&seen, "claude"));
+        // A move to another agent waits: either is a change, with an account
+        // the server picks.
+        route(&mut seen, 26, "codex", "");
+        assert!(asked(&seen, "codex") && asked(&seen, "claude"));
+        // Moved, while the page follows no log: the way back is the change.
+        route(&mut seen, 25, "codex", "");
+        route(&mut seen, 26, "", "");
+        assert!(asked(&seen, "claude") && !asked(&seen, "codex"));
+        // Its log names the login, for the dialog of an account.
+        let to_work = strings(&[(1, "claude"), (3, "k7fm2q9x")]);
+        let to_work = std::str::from_utf8(&to_work).unwrap();
         hear(
             &mut seen.asks,
-            &entry(&thread, "thread.backend_swapped", &moved),
+            &entry(&thread, "thread.route_changed", &[(1, to_work)]),
             now,
         );
-        assert_eq!(pick(&seen, "codex"), Verdict::Pass);
-        assert!(matches!(pick(&seen, "claude"), Verdict::Confirm(_)));
-        // On another account of it, the agent is the same.
-        let moved = [(1, "claude.k7fm2q9x"), (2, "codex")];
-        hear(
-            &mut seen.asks,
-            &entry(&thread, "thread.backend_swapped", &moved),
-            now,
-        );
-        assert_eq!(pick(&seen, "claude"), Verdict::Pass);
-        assert!(matches!(pick(&seen, "codex"), Verdict::Confirm(_)));
-        // A move as the server writes it now: the route has the agent and the
-        // account apart.
-        let mut moved = |route: &[(u64, &str)]| {
-            let route = strings(route);
-            let route = std::str::from_utf8(&route).unwrap();
-            let entry = entry(&thread, "thread.route_changed", &[(1, route)]);
-            hear(&mut seen.asks, &entry, now);
-            (pick(&seen, "claude"), pick(&seen, "codex"))
-        };
-        let (claude, codex) = moved(&[(1, "codex"), (2, "gpt")]);
-        assert!(matches!(claude, Verdict::Confirm(_)) && codex == Verdict::Pass);
-        let (claude, codex) = moved(&[(1, "claude"), (3, "k7fm2q9x")]);
-        assert!(matches!(codex, Verdict::Confirm(_)) && claude == Verdict::Pass);
         assert_eq!(seen.asks.login(&thread), "claude.k7fm2q9x");
+        assert!(asked(&seen, "claude"), "the tree does not say so yet");
+        route(&mut seen, 25, "claude", "k7fm2q9x");
         // No pick names an account past the dialog of `use_account`: not
         // another one, not the one it is on, with a model or without.
         for account in ["uni0uni0", "k7fm2q9x"] {
