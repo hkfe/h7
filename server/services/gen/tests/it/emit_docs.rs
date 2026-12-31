@@ -577,7 +577,7 @@ fn the_reference_has_a_page_per_service_a_plugin_can_use() {
         assert!(f.contents.starts_with(docs::REFERENCE_MARK), "{}", f.path);
     }
     let index = file(&pages, "docs/plugins/api/index.md");
-    assert!(index.contains("## Runtime services\n\nThey run inside the plugin runtime.\n\n| Service | Version | What it does |\n|---|---|---|\n| [UI](ui.md) | 3.0.0 | The plugin's own UI. |\n"));
+    assert!(index.contains("## Runtime services\n\nThey run inside the plugin runtime.\n\n| Service | Version | What it does |\n|---|---|---|\n| [Log](log.md) | 3.0.0 | The plugin's own log. |\n| [UI](ui.md) | 3.0.0 | The plugin's own UI. |\n"));
     assert!(index.contains("## H7 services\n\n"));
     assert!(index.contains("| [Bin](bin.md) | 1.2.0 | Keeps bins. |\n"));
     assert!(!index.contains("Hidden"));
