@@ -103,6 +103,10 @@ GATES_ITSELF = (
     "devtools/registry/analytics_hosts.txt",
     ".github/workflows/plugins.yml",
     f"{FIXTURE}/",
+    # What the gates and the strict check read: a change to either can
+    # break a plugin that did not change.
+    "server/services/schema/gen/grants.json",
+    "plugins/registry.toml",
 )
 # `/approve <sha>` at the start of a line of a maintainer's comment.
 APPROVE = re.compile(r"^/approve[ \t]+([0-9a-f]{7,40})\b", re.MULTILINE)

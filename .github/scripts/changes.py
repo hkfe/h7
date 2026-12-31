@@ -268,10 +268,12 @@ GROUPS = {
         "devtools/plugins/plugin-toolchain.toml",
     ],
     # The publish gates for each changed plugins/<name>/ (plugins.yml), and
-    # the gates themselves (they then check their fixture plugin).
+    # the gates themselves and the scope table they read (they then check
+    # their fixture plugin and run the registry's strict check).
     "plugins": [
         "plugins/*", "devtools/registry/gates.py", "devtools/registry/scan.py",
         "devtools/registry/analytics_hosts.txt", "devtools/registry/fixture/*", ".github/workflows/plugins.yml",
+        "server/services/schema/gen/grants.json",
     ],
     "actionlint": [".github/workflows/*", ".github/actions/*"],
     # Release archives (build.yml): what changes how they are built.

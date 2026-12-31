@@ -666,10 +666,13 @@ class IndexTest(Base):
         self.assertEqual(build_index.problems(self.t.root), [])
         plugins = build_index.build(self.t.root)["plugins"]
         # The manifest's min, then the registry's range; the same bound once.
-        self.assertEqual(plugins["lazy"]["starts_on"], ">=0.4.0, <0.6.0")
+        lazy = plugins["lazy"]
+        self.assertEqual(lazy["versions"][lazy["latest"]]["starts_on"], ">=0.4.0, <0.6.0")
+        self.assertNotIn("starts_on", lazy)
         self.assertEqual(plugins["lazy"]["incompatible"], "0.6.0")
         self.assertEqual(plugins["lazy"]["reason"], "uses the 0.5 sessions API")
-        self.assertEqual(plugins["git"]["starts_on"], ">=0.3.0")
+        git = plugins["git"]
+        self.assertEqual(git["versions"][git["latest"]]["starts_on"], ">=0.3.0")
         for key in ("incompatible", "reason"):
             self.assertNotIn(key, plugins["git"])
 
@@ -844,7 +847,8 @@ class RepoTest(unittest.TestCase):
         built = build_index.build(ROOT)["plugins"]
         for name in incompatible:
             self.assertTrue(entries[name]["reason"].strip(), name)
-            self.assertEqual(built[name]["starts_on"], ">=0.5.0, <0.6.0", name)
+            latest = built[name]["versions"][built[name]["latest"]]
+            self.assertEqual(latest["starts_on"], ">=0.5.0, <0.6.0", name)
             self.assertEqual(built[name]["trust"], "official", name)
         for name in unported:
             manifest = tomllib.loads((ROOT / "plugins" / name / "plugin.toml").read_text(encoding="utf-8"))

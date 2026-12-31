@@ -16,7 +16,10 @@ name: Plugins
 #   the 0.6 plugin host, against a fake H7 (120 s per plugin). Last,
 #   `h7-server plugin check --strict` runs on every plugin of
 #   plugins/registry.toml not marked incompatible (`gates.py starts`):
-#   each must start on this H7 (contract spec 9.3).
+#   each must start on this H7 (contract spec 9.3). It runs here whenever
+#   the steps above do, and on every release pull request in
+#   release-checks.yml, which also covers a server change that breaks a
+#   registry plugin.
 # review: on a first publish, a new service or a new scope, labels the
 #   pull request `needs-review` and fails until a maintainer (the
 #   `/plugins/` owners in .github/CODEOWNERS) approves its head commit
@@ -24,6 +27,7 @@ name: Plugins
 #   approving, re-run this job.
 #
 # A change to the gates (gates.py, this file, devtools/registry/fixture/)
+# or to what they read (plugins/registry.toml, the schema's grants.json)
 # that touches no plugin checks the fixture plugin instead, so every step
 # runs on the pull request that changes it.
 #
@@ -150,7 +154,13 @@ jobs:
           H7_HOME: ${{ runner.temp }}/h7-home
         run: |
           set -euo pipefail
-          mapfile -t dirs < <(python devtools/registry/gates.py starts)
+          # A file, not a process substitution, so a failure stops here.
+          python devtools/registry/gates.py starts > "$RUNNER_TEMP/starts"
+          if [ ! -s "$RUNNER_TEMP/starts" ]; then
+            echo "::error::gates.py starts listed no registry plugin, so the strict check would cover nothing."
+            exit 1
+          fi
+          mapfile -t dirs < "$RUNNER_TEMP/starts"
           target/debug/h7-server plugin check --strict "${dirs[@]}"
 
   review:

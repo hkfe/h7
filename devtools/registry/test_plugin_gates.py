@@ -681,7 +681,13 @@ class MainTest(Base):
         self.assertEqual(outputs.read_text(encoding="utf-8"), "root=.\nnames=a b\n")
 
     def test_a_change_to_the_gates_checks_the_fixture(self):
-        for path in ("devtools/registry/gates.py", ".github/workflows/plugins.yml", "devtools/registry/fixture/plugins/hello/src/init.luau"):
+        for path in (
+            "devtools/registry/gates.py",
+            ".github/workflows/plugins.yml",
+            "devtools/registry/fixture/plugins/hello/src/init.luau",
+            "server/services/schema/gen/grants.json",
+            "plugins/registry.toml",
+        ):
             self.assertEqual(gates.targets([path, "server/x.rs"]), (gates.FIXTURE, ["hello"]), path)
         # A changed plugin is checked instead of the fixture.
         self.assertEqual(gates.targets(["devtools/registry/gates.py", "plugins/git/init.luau"]), (".", ["git"]))

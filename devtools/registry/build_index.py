@@ -33,13 +33,13 @@ yanked, or when an ``h7`` range allows the version ``incompatible`` names.
 a verified community plugin), ``trust`` (the ``Trust`` of the plugins
 schema: ``official``, or ``community`` for a verified or other community
 plugin), default, yanked versions, ``h7`` when registry.toml sets one,
-``incompatible`` and ``reason`` when it sets them, ``starts_on`` (the H7
-versions its latest build starts on: its manifest's ``[h7] min``, the
-registry's ``h7`` and below ``incompatible``), ``latest`` (the
+``incompatible`` and ``reason`` when it sets them, ``latest`` (the
 folder's version) and ``versions``: one entry per version with every key
 its author's ``plugin.toml`` sets (schema 1's keys in their schema-2
-form), the release notes from its changelog, its files and content hash
-(the hash ``h7-server`` seeds with). The signature fields stay null until
+form), ``starts_on`` (the H7 versions the build starts on: its
+manifest's ``[h7] min``, the registry's ``h7`` and below
+``incompatible``), the release notes from its changelog, its files and
+content hash (the hash ``h7-server`` seeds with). The signature fields stay null until
 publishing signs them (M9.3), and the provenance fields (``attestation``,
 the id of the build's GitHub build attestation, and ``commit``, the commit
 it was packed from) until publishing records them (design spec 17.8). The
@@ -393,9 +393,10 @@ def entry(folder: Path, manifest: dict, registry: dict) -> dict:
         "default": default,
         "yanked": dict(registry.get("yanked", {})),
         "latest": version,
-        "starts_on": starts_on(manifest, registry),
         "versions": {version: version_entry(folder, manifest, default)},
     }
+    # Per build (contract spec 9.3): each build has its own `[h7] min`.
+    found["versions"][version]["starts_on"] = starts_on(manifest, registry)
     for key in ("h7", "incompatible", "reason"):
         if key in registry:
             found[key] = registry[key]
