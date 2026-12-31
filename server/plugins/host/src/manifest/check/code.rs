@@ -92,9 +92,10 @@ pub(crate) struct Lints<'a> {
     dynamic: BTreeSet<Binding>,
     /// `Storage:Migrate(store, from)` calls.
     migrations: BTreeSet<(String, u32)>,
-    /// The tools the plugin's grant holds (catalog::uses); `None` when the
-    /// manifest cannot start, which another check reports.
-    tools: Option<BTreeSet<String>>,
+    /// The tools each declared schema service gives the plugin, by key
+    /// (catalog::held). A service whose listed scopes are wrong is left
+    /// out: another check reports it.
+    tools: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// One file's tokens and the names bound in it.
@@ -382,9 +383,7 @@ impl<'a> Lints<'a> {
             registered: BTreeMap::new(),
             dynamic: BTreeSet::new(),
             migrations: BTreeSet::new(),
-            tools: catalog::uses(m, h7_services_api::registry::GRANTS)
-                .ok()
-                .map(|u| u.tools),
+            tools: held_tools(m),
         }
     }
 
@@ -512,17 +511,17 @@ impl<'a> Lints<'a> {
         else {
             return;
         };
-        let Some(tools) = &self.tools else {
-            return;
-        };
         let tool = info.requires.tool;
-        if tools.contains(tool) {
+        let (owner, _) = tool.split_once(':').unwrap_or((key, ""));
+        if self.m.services.contains_key(owner) && !self.tools.contains_key(owner) {
+            return;
+        }
+        if self.tools.values().any(|tools| tools.contains(tool)) {
             return;
         }
         let name = crate::catalog::by_key(key).map_or(key, |d| d.name);
         let message = match catalog::scope_of_tool(tool) {
             Some(scope) if scope.grantable => {
-                let (owner, _) = tool.split_once(':').unwrap_or((key, ""));
                 format!(
                     "{name}:{member} needs scope {:?} of {owner}; add scopes = [\"{}\"] to {owner} in [services]",
                     scope.name, scope.name
@@ -890,6 +889,23 @@ impl<'a> Lints<'a> {
         }
         self.out
     }
+}
+
+/// The tools each declared schema service's scopes give, by key: one
+/// service at a time, so a 0.5 key next to them does not hide the rest.
+fn held_tools(m: &Manifest) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out = BTreeMap::new();
+    for (key, decl) in &m.services {
+        let Some(grant) = h7_services_api::registry::grant(key) else {
+            continue;
+        };
+        let Ok(scopes) = catalog::held(grant, &decl.scopes, None) else {
+            continue;
+        };
+        let tools = scopes.iter().map(|s| format!("{key}:{}", s.name)).collect();
+        out.insert(key.clone(), tools);
+    }
+    out
 }
 
 /// A schema call's name as Luau calls it: `add_worktree` is `AddWorktree`.

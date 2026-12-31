@@ -741,11 +741,11 @@ fn schema_service(
 /// listed one that is not a scope of the service, or that no plugin may
 /// hold, with the scopes a plugin may list. An implied scope no plugin may
 /// hold is left out, as `catalog::held` does.
-// h7-lint: allow(plain-error) the text is the Problem message
 fn listed_scopes(
     grant: &ServiceGrant,
     name: &str,
     scopes: &[String],
+    // h7-lint: allow(plain-error) the text is the Problem message
 ) -> Result<Vec<String>, String> {
     let choices = crate::catalog::choices(grant);
     let said = if choices.is_empty() {
