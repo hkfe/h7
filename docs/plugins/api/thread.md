@@ -4,7 +4,7 @@
 
 One thread: messages, turns, tools, approvals, subagents.
 
-Version 1.7.0. Declare it under `[services]` in `plugin.toml` as `thread = "^1.7"`, then get one thread with `local Thread = h7:GetService("Thread"):At(thread)`, where `thread` is its address. The calls below are on that table.
+Version 1.8.0. Declare it under `[services]` in `plugin.toml` as `thread = "^1.8"`, then get one thread with `local Thread = h7:GetService("Thread"):At(thread)`, where `thread` is its address. The calls below are on that table.
 
 Its types are in `devtools/docs/types/services/Thread.d.luau` in the repo.
 
@@ -168,6 +168,7 @@ Deprecated: use catalog.select. Removed in 0.7.
 | `Goal` | `condition: string`, `state: string`, `reason: string?` |
 | `Handoff` | `carries: string` |
 | `Hook` | `event: string`, `input_json: string`, `tool_use_id: string?` |
+| `Hooked` | `point: string`, `plugin: string`, `verdict: ThreadHookVerdict`, `reason: string?`, `ms: number`, `code: string?` |
 | `Images` | `hashes: { buffer }`, `media_types: { string }` |
 | `Limits` | `session: number?`, `weekly: number?`, `resets_at_ms: number?`, `limited: boolean` |
 | `ModeChanged` | `mode: string` |
@@ -286,6 +287,10 @@ How the conversation reaches the backend a thread moved to (backend_swapped). ca
 
 A raw backend hook (0.5 Backends.Hook); plugins see it, clients do not.
 
+### Hooked
+
+A plugin's hook answered something other than pass, or faulted (plugin API v3 8.3). A fault's verdict is the plugin's fail choice, and code says what went wrong. Clients draw it as a small row: edited by autotitle.
+
 ### Images
 
 Images of the next user message, stored as blobs by hash.
@@ -386,6 +391,32 @@ Output tokens so far in the running turn.
 
 A message the person sent; image bytes are blobs (Plan 9).
 
+## Hook points
+
+A plugin declares a point under `[hooks.<key>]` in `plugin.toml`, which grants its scope, and handles it with `Hooks:On(name, fn)`. A fault (an error, a timeout or a verdict the point does not allow) counts as the point's fault verdict, or the one the plugin picks.
+
+| Point | Key | Scope | Input | Verdicts | Chain | Deadline | On a fault |
+|---|---|---|---|---|---|---|---|
+| `prompt.before_send` | `before_send` | `hooks:rewrite` | `BeforeSend` | `pass`, `rewrite`, `add_context`, `block` | sequence | 1000 ms | `pass`; a plugin may pick `pass`, `block` |
+| `turn.on_stop` | `on_stop` | `hooks:continue` | `OnStop` | `pass`, `continue` | first | 2000 ms | `pass`; a plugin may pick `pass` |
+| `tool.check` | `tool_check` | `hooks:check` | `ToolCheck` | `pass`, `ask`, `deny` | strictest | 250 ms | `ask`; a plugin may pick `ask`, `deny` |
+
+- **sequence**: each hook sees the last one's output.
+- **first**: the first verdict other than pass wins.
+- **strictest**: deny wins over ask, and ask over pass; the chain stops at the first deny.
+
+### prompt.before_send
+
+Before a message goes to the agent: a plugin may rewrite it, add context, or hold it back.
+
+### turn.on_stop
+
+After a turn ends: a plugin may ask the agent to keep going, with a new message.
+
+### tool.check
+
+Before a tool runs: a plugin may stop it or make H7 ask the person first.
+
 ## Errors
 
 Besides the built-in ones on the error codes page, `docs/errors.md` in the repo.
@@ -395,6 +426,7 @@ Besides the built-in ones on the error codes page, `docs/errors.md` in the repo.
 | `h7/thread_cannot_fork` | {thread} cannot be forked: {why} | fork was refused: the backend cannot fork, the thread has no session yet, or the entry is not the newest. | send a message first if the thread is new; otherwise start a new thread in the same folder | `thread: string`, `why: string` |
 | `h7/thread_closed` | {thread} is closed | The thread is closed. | open a new thread, or fork this one | `thread: string` |
 | `h7/thread_exists` | {thread} already exists | init was called for a thread that already has entries. | create the thread with a new address | `thread: string` |
+| `h7/thread_hook_coverage` | {point} sees only the tools {backend} asks about in this mode | A plugin holds tool.check, but the thread's backend in its current mode lets H7 see only the tool calls it asks about, so the hook misses the rest (plugin API v3 8.6). Raised once per thread. | pick a mode that asks before tools run, or a backend that lets H7 see every tool | `point: string`, `backend: string` |
 | `h7/thread_no_request` | nothing is waiting for an answer with id {request_id} | No open approval or question has this id. | it was answered or withdrawn already; nothing to do | `request_id: string` |
 | `h7/thread_queue_changed` | queued message {id} was sent, withdrawn or changed since | A queue call named a message that was sent or withdrawn since, or a rev that is not its rev (another window changed it). | read the queue again and retry on what it holds now | `thread: string`, `id: string` |
 | `h7/thread_queue_full` | {thread} has {max} messages waiting already | The thread's queue holds as many messages as it takes. | wait for the queue to send some, or withdraw one | `thread: string`, `max: u32` |
