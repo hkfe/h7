@@ -91,18 +91,33 @@ pub fn read(root: &Path) -> Proposal {
     parse(&text, lock.as_deref())
 }
 
-fn read_capped(file: &Path) -> Result<Option<String>, String> {
+/// Why a folder file could not be read.
+enum Unread {
+    Io(std::io::Error),
+    TooBig,
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unread::Io(e) => write!(f, "could not be read ({e})"),
+            Unread::TooBig => write!(f, "is over the {MAX_SETTINGS} byte limit"),
+        }
+    }
+}
+
+fn read_capped(file: &Path) -> Result<Option<String>, Unread> {
     let opened = match std::fs::File::open(file) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("could not be read ({e})")),
+        Err(e) => return Err(Unread::Io(e)),
     };
     let mut text = String::new();
     if let Err(e) = opened.take(MAX_SETTINGS + 1).read_to_string(&mut text) {
-        return Err(format!("could not be read ({e})"));
+        return Err(Unread::Io(e));
     }
     if text.len() as u64 > MAX_SETTINGS {
-        return Err(format!("is over the {MAX_SETTINGS} byte limit"));
+        return Err(Unread::TooBig);
     }
     Ok(Some(text))
 }
