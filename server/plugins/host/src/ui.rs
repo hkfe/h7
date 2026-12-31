@@ -529,6 +529,24 @@ impl Intents {
         }
     }
 
+    /// Window `client` could not read `plugin`'s output
+    /// (`diagnostics.report`, contract spec 8.4): a line in the plugin's
+    /// log, so its author sees what a window could not draw. Only a
+    /// running plugin hears it.
+    pub fn reported(
+        &self,
+        plugin: &str,
+        client: &str,
+        kind: &str,
+        detail: &str,
+        address: Option<&str>,
+    ) {
+        let at = address.map(|a| format!(" at {a}")).unwrap_or_default();
+        let line =
+            format!("window {client} could not read this plugin's output{at}: {kind}: {detail}");
+        self.wake(plugin, Wake::Reported(line));
+    }
+
     /// The person closed `view` in a window (`intents.closed`): a mount's
     /// plugin runs its `OnClose`.
     pub fn closed(&self, view: &i::View) {

@@ -1,0 +1,22 @@
+#:schema ./schema.json
+# What a client could not read, told to the server (contract spec 8.4):
+# a plugin UI tree it refused, a component, node type, enum value or code
+# it does not know. A report about a plugin's output goes to that plugin's
+# log, so its author sees what a window could not draw; any other goes to
+# server.log.
+[service]
+name = "Diagnostics"
+key = "diagnostics"
+version = "1.0.0"
+doc = "Reports from clients about what they could not read."
+
+[remotes.report]
+doc = "A client could not read something the server or a plugin sent. kind is the client's warning (unknown_ui_component, bad_value...), detail the name it did not know, never a free value. With plugin set, the line goes to that plugin's log; else to server.log."
+kind = "event"
+direction = "client-to-server"
+args = { kind = { n = 1, type = "string" }, detail = { n = 2, type = "string" }, address = { n = 3, type = "address?" }, plugin = { n = 4, type = "string?" } }
+rate = "20/s"
+
+[scopes.report]
+doc = "Tell the server what a window could not read. Only clients hold it."
+grantable = false
