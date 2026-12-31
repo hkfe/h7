@@ -18,7 +18,7 @@ use h7_kernel::{
     ActorFault, Address, Behaviour, Body, Ctx, Factory, Grant, Kind, Letter, MsgId, taint,
 };
 use h7_plugins_runtime::error::{DEP_MISSING, PLUGIN_ERROR};
-use h7_plugins_runtime::faults::{Level, Stopped, Verdict};
+use h7_plugins_runtime::faults::{FaultBook, Level, Refusal, Stopped, Verdict};
 use h7_plugins_runtime::outbox::{CallId, OUTBOX, Outbox};
 use h7_plugins_runtime::rt::{
     About, Answer, Budgets, DEFAULT_HEAP, Entry, Fault, Pool, VmConfig, check_heap,
@@ -32,7 +32,7 @@ use h7_services_api::pb::plugin::{
     CommandReply, CommandRequest, ExportsReply, InvokeReply, InvokeRequest, KeyReply, KeyRequest,
     UiEventReply, UiEventRequest,
 };
-use h7_services_api::pb::plugins::{StartedEvent, StoppedEvent};
+use h7_services_api::pb::plugins::{self as plugins_pb, RefusedEvent, StartedEvent, StoppedEvent};
 use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::rt::{self, ServiceError};
 use prost::Message;
@@ -251,6 +251,27 @@ fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// A refusal row as `plugins.Refusal`: the fix is the scope hint.
+pub(crate) fn refusal_pb(r: &Refusal) -> plugins_pb::Refusal {
+    plugins_pb::Refusal {
+        tool: r.tool.clone(),
+        code: r.code.clone(),
+        count: r.count,
+        scope_hint: r.fix.clone(),
+        first_ms: r.first_ms,
+        last_ms: r.last_ms,
+    }
+}
+
+/// The `h7/plugin_refused` notice's words: the refusal and the author's
+/// fix. The person's next step is the code's own.
+fn refused_detail(name: &str, r: &Refusal) -> String {
+    format!(
+        "{name} was refused {} ({}); the author's fix: {}",
+        r.tool, r.code, r.fix
+    )
+}
+
 /// A VM job's answer; a dropped answer means the pool lost the VM.
 async fn ask<R>(rx: Answer<Result<R, Fault>>) -> Result<R, Fault> {
     rx.await.unwrap_or(Err(Fault::Dead))
@@ -355,6 +376,11 @@ impl PluginActor {
             ));
         };
         let m = &spec.manifest;
+        // Refusals are kept per plugin version (contract spec 8.1).
+        let version = m.version.to_string();
+        self.shared
+            .books
+            .with(&self.name, |b| b.refusals_of(&version));
         if m.schema < 3 {
             return Ok(Err(self.decided(
                 NEEDS_MIGRATE,
@@ -1198,6 +1224,29 @@ impl PluginActor {
         }
     }
 
+    /// Writes the plugin's refusal rows to its node when they changed, and
+    /// raises `h7/plugin_refused` for each row not raised since the start
+    /// (contract spec 8.1). The rows go through the plugin's own log, as
+    /// every prop of its node does.
+    async fn write_refusals(&self, ctx: &Ctx) -> Result<(), ActorFault> {
+        let Some(due) = self.shared.books.with(&self.name, FaultBook::take_refusals) else {
+            return Ok(());
+        };
+        for r in &due.notice {
+            self.shared.notices.notice(Notice::kernel(
+                codes::PLUGIN_REFUSED,
+                ctx.addr().clone(),
+                refused_detail(&self.name, r),
+            ));
+        }
+        let ev = RefusedEvent {
+            name: self.name.clone(),
+            refusals: due.rows.iter().map(refusal_pb).collect(),
+        };
+        self.append(ctx, self.entry(ctx, "plugins.refused", ev.encode_to_vec()))
+            .await
+    }
+
     /// Records every fault in order; the first that stops wins, none is
     /// dropped. The book ignores `Fault::Dead`, but a running plugin that
     /// lost its VM can do nothing, so the host stops it (review M1).
@@ -1356,6 +1405,7 @@ impl Behaviour for PluginActor {
                 Ok(()) => {
                     let mut faults = Vec::new();
                     self.settle(ctx, &mut faults).await;
+                    self.write_refusals(ctx).await?;
                     match self.verdict(faults) {
                         Some(s) => Err(self.stop(ctx, s).await),
                         None => Ok(()),
@@ -1374,6 +1424,7 @@ impl Behaviour for PluginActor {
             let mut faults = Vec::new();
             let decided = self.on_letter(ctx, letter, &mut faults).await?;
             self.settle(ctx, &mut faults).await;
+            self.write_refusals(ctx).await?;
             // Faults are always recorded; the host's own stop wins.
             let counted = self.verdict(faults);
             match decided.or(counted) {

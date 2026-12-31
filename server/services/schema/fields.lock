@@ -3114,6 +3114,7 @@ message = 8
 name = 1
 next = 9
 origin = 5
+refusals = 11
 restarts = 6
 retry_ms = 10
 runs = 4
@@ -3128,6 +3129,7 @@ message = "string"
 name = "string"
 next = "string"
 origin = "string"
+refusals = "list<Refusal>"
 restarts = "u32"
 retry_ms = "u64?"
 runs = "string"
@@ -3149,6 +3151,7 @@ capability = 10
 cause = 7
 code = 5
 message = 6
+refusals = 11
 restarts = 4
 runs = 3
 state = 8
@@ -3163,6 +3166,7 @@ capability = "string?"
 cause = "string"
 code = "string"
 message = "string"
+refusals = "list<Refusal>"
 restarts = "u32"
 runs = "string"
 state = "PluginState?"
@@ -3183,6 +3187,7 @@ capability = 10
 cause = 7
 code = 5
 message = 6
+refusals = 11
 restarts = 4
 runs = 3
 state = 8
@@ -3197,6 +3202,7 @@ capability = "string?"
 cause = "string"
 code = "string"
 message = "string"
+refusals = "list<Refusal>"
 restarts = "u32"
 runs = "string"
 state = "PluginState?"
@@ -3215,6 +3221,34 @@ name = 1
 
 [messages."h7.svc.plugins.ReadOnlyRequest".types]
 name = "string"
+
+[messages."h7.svc.plugins.Refusal".live]
+code = 2
+count = 3
+first_ms = 5
+last_ms = 6
+scope_hint = 4
+tool = 1
+
+[messages."h7.svc.plugins.Refusal".retired]
+
+[messages."h7.svc.plugins.Refusal".types]
+code = "string"
+count = "u64"
+first_ms = "u64"
+last_ms = "u64"
+scope_hint = "string"
+tool = "string"
+
+[messages."h7.svc.plugins.RefusedEvent".live]
+name = 1
+refusals = 2
+
+[messages."h7.svc.plugins.RefusedEvent".retired]
+
+[messages."h7.svc.plugins.RefusedEvent".types]
+name = "string"
+refusals = "list<Refusal>"
 
 [messages."h7.svc.plugins.ReloadReply".live]
 

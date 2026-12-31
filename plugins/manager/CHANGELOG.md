@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1
+
+- The panel lists each call the Warden refused a plugin, with how many times and the fix its author makes in `plugin.toml`. A plugin with refusals gets a log button.
+
 ## 0.9.0
 
 - A plugin that does not start on this H7 (`h7/plugin_incompatible`) shows as "does not start on this H7" with the registry's reason and `/plugin remove`. It gets no log button, since reading its log would start it.

@@ -90,14 +90,25 @@ pub fn plain(s: &str) -> String {
 
 fn row(p: &PluginInfo, name_w: usize, status_w: usize) -> String {
     let base = format!("{:name_w$}  {}  {:status_w$}", p.name, p.version, p.status);
-    if p.code.is_empty() {
+    let mut out = if p.code.is_empty() {
         base.trim_end().to_string()
     } else {
         format!("{base}  {}", p.code)
+    };
+    // What the Warden refused it, under its row (contract spec 8.1).
+    for r in &p.refusals {
+        out.push_str(&format!(
+            "\n  refused {} x{}: {}",
+            r.tool,
+            r.count,
+            plain(&r.scope_hint)
+        ));
     }
+    out
 }
 
-/// Plugins as aligned rows: name, version, status, last error code.
+/// Plugins as aligned rows: name, version, status, last error code, and
+/// a line under a plugin for each tool the Warden refused it.
 pub fn table(plugins: &[PluginInfo]) -> String {
     if plugins.is_empty() {
         return "no plugins installed".to_string();

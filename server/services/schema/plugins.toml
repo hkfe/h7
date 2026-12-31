@@ -2,12 +2,16 @@
 [service]
 name = "Plugins"
 key = "plugins"
-version = "1.7.0"
+version = "1.8.0"
 doc = "The plugin host (spec 12): list, log, reload, install, update and remove plugins."
 
 [types.PluginInfo]
 doc = "One plugin as the host sees it."
-fields = { name = { n = 1, type = "string" }, version = { n = 2, type = "string" }, status = { n = 3, type = "string", doc = "running, waiting (lazy), stopped, parked or broken." }, runs = { n = 4, type = "string" }, origin = { n = 5, type = "string", doc = "registry or dev." }, restarts = { n = 6, type = "u32" }, code = { n = 7, type = "string" }, message = { n = 8, type = "string" }, next = { n = 9, type = "string", doc = "For a stopped or parked plugin: what happens next (spec 10.2)." }, retry_ms = { n = 10, type = "u64?", doc = "The hold left, from the kernel." } }
+fields = { name = { n = 1, type = "string" }, version = { n = 2, type = "string" }, status = { n = 3, type = "string", doc = "running, waiting (lazy), stopped, parked or broken." }, runs = { n = 4, type = "string" }, origin = { n = 5, type = "string", doc = "registry or dev." }, restarts = { n = 6, type = "u32" }, code = { n = 7, type = "string" }, message = { n = 8, type = "string" }, next = { n = 9, type = "string", doc = "For a stopped or parked plugin: what happens next (spec 10.2)." }, retry_ms = { n = 10, type = "u64?", doc = "The hold left, from the kernel." }, refusals = { n = 11, type = "list<Refusal>", doc = "Calls the Warden refused the plugin since its last revive, a row per tool and code (contract spec 8.1). Empty from an older server." } }
+
+[types.Refusal]
+doc = "The calls the Warden refused a plugin for one tool and code since its last revive (contract spec 8.1): a fault of its manifest, counted, not logged again."
+fields = { tool = { n = 1, type = "string", doc = "The tool the call needed: git:write." }, code = { n = 2, type = "string", doc = "The Warden's code: h7/tool_not_granted." }, count = { n = 3, type = "u64" }, scope_hint = { n = 4, type = "string", doc = "What the author adds to plugin.toml so the call is let through, from the schema's scopes." }, first_ms = { n = 5, type = "u64" }, last_ms = { n = 6, type = "u64" } }
 
 [enums.PluginState]
 doc = "Where a plugin is: running, waiting to start (lazy), stopped, parked after crashes, or broken."
@@ -188,6 +192,12 @@ visibility = "replicated"
 log = true
 fields = { name = { n = 1, type = "string" }, code = { n = 2, type = "string" }, message = { n = 3, type = "string" }, cause = { n = 4, type = "string" }, restarts = { n = 5, type = "u32", doc = "Stops since the last revive." } }
 
+[events.refused]
+doc = "The calls the Warden refused a plugin, every row, for the Plugin node's refusals (contract spec 8.1). The plugin host writes it to the plugin's own log when a row is new, every 5 minutes while a count grows, and after each start."
+visibility = "replicated"
+log = true
+fields = { name = { n = 1, type = "string" }, refusals = { n = 2, type = "list<Refusal>" } }
+
 [events.panel_set]
 doc = "A plugin set one of its panels, whole (UI:SetPanel). The plugin host writes it to the plugin's own log."
 visibility = "replicated"
@@ -277,6 +287,7 @@ cause = { n = 7, type = "string", visibility = "replicated" }
 state = { n = 8, type = "PluginState?", visibility = "replicated", doc = "Where the plugin is. Replaces status." }
 trust = { n = 9, type = "Trust?", visibility = "replicated", doc = "Where it comes from, from the registry entry and the install source. Unset shows nothing." }
 capability = { n = 10, type = "string?", visibility = "replicated", doc = "plugin:<name>.v<major> while the plugin runs; unset when it does not." }
+refusals = { n = 11, type = "list<Refusal>", visibility = "replicated", doc = "Calls the Warden refused the plugin, a row per tool and code (contract spec 8.1). The host writes them when they change and after each start; a stop keeps them. Empty from an older server." }
 
 [nodes.Panel]
 doc = "One of a plugin's panels (spec 9.6), at plugin/<name>/panel/<id>: a title and elements of the fixed kinds, shown top to bottom. Set by the plugin deriver from panel_set and panel_removed in the plugin's own log; a plugin's start or stop removes them all."

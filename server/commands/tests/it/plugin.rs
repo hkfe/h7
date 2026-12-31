@@ -12,7 +12,7 @@ use h7_services_api::errors::CommandsError;
 use h7_services_api::pb::commands::{Action, RunRequest};
 use h7_services_api::pb::intents::{IntentKind, Outcome, ViewKind};
 use h7_services_api::pb::plugins::{
-    InstallReply, InstallRequest, ListReply, LogLine, LogReply, LogRequest, PluginInfo,
+    InstallReply, InstallRequest, ListReply, LogLine, LogReply, LogRequest, PluginInfo, Refusal,
     ReloadReply, ReloadRequest, RemoveReply, RemoveRequest, UpdateReply, UpdateRequest,
 };
 use h7_services_api::rt::{BoxFuture, ServiceError};
@@ -30,6 +30,7 @@ fn info(name: &str, status: &str, code: &str) -> PluginInfo {
         message: String::new(),
         next: String::new(),
         retry_ms: None,
+        refusals: Vec::new(),
     }
 }
 
@@ -207,6 +208,23 @@ fn the_table_shows_status_and_code() {
         "manager  1.2.0  running\ngit      1.2.0  parked   h7/plugin_error"
     );
     assert_eq!(table(&[]), "no plugins installed");
+}
+
+#[test]
+fn the_table_shows_what_a_plugin_was_refused_under_its_row() {
+    let mut git = info("git", "running", "");
+    git.refusals = vec![Refusal {
+        tool: "git:write".into(),
+        code: "h7/tool_not_granted".into(),
+        count: 312,
+        scope_hint: "declare scopes = [\"write\"] for git in [services] in plugin.toml".into(),
+        first_ms: 1,
+        last_ms: 2,
+    }];
+    assert_eq!(
+        table(&[git, info("manager", "running", "")]),
+        "git      1.2.0  running\n  refused git:write x312: declare scopes = [\"write\"] for git in [services] in plugin.toml\nmanager  1.2.0  running"
+    );
 }
 
 #[tokio::test]

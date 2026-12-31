@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use h7_kernel::{Address, LogEntry};
 use h7_plugins_host::derive::{KINDS, PluginDeriver, capability};
 use h7_services_api::pb::plugins::{
-    PanelElement, PanelElementKind, PanelRemovedEvent, PanelSetEvent, PluginState, StartedEvent,
-    StoppedEvent, Trust,
+    PanelElement, PanelElementKind, PanelRemovedEvent, PanelSetEvent, PluginState, Refusal,
+    RefusedEvent, StartedEvent, StoppedEvent, Trust,
 };
 use h7_statetree::Value;
 use h7_statetree::derive::{DeriveError, Deriver, Op, Tx};
@@ -461,4 +461,58 @@ fn a_capability_takes_the_major_of_a_semver_version() {
         Some("plugin:git.v0")
     );
     assert_eq!(capability("git", "latest"), None);
+}
+
+fn refused(name: &str, count: u64) -> LogEntry {
+    let e = RefusedEvent {
+        name: name.into(),
+        refusals: vec![Refusal {
+            tool: "git:write".into(),
+            code: "h7/tool_not_granted".into(),
+            count,
+            scope_hint: "declare scopes = [\"write\"] for git in [services] in plugin.toml".into(),
+            first_ms: 1,
+            last_ms: 2,
+        }],
+    };
+    entry("plugins.refused", e.encode_to_vec())
+}
+
+/// The `refusals` rows, decoded.
+fn refusals(tree: &Tree) -> Vec<Refusal> {
+    match prop(tree, "refusals") {
+        Some(Value::List(items)) => (items.iter())
+            .map(|v| match v {
+                Value::Bytes(b) => Refusal::decode(b.as_ref()).unwrap(),
+                other => panic!("not bytes: {other:?}"),
+            })
+            .collect(),
+        None => Vec::new(),
+        other => panic!("not a list: {other:?}"),
+    }
+}
+
+#[test]
+fn refusals_are_set_whole_kept_on_stop_and_cleared_on_start() {
+    let mut tree = Tree::default();
+    derive_into(&mut tree, &started("1.2.0", None));
+    derive_into(&mut tree, &refused("manager", 1));
+    derive_into(&mut tree, &refused("manager", 312));
+    let rows = refusals(&tree);
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].tool.as_str(), rows[0].count), ("git:write", 312));
+    derive_into(&mut tree, &stopped());
+    assert_eq!(refusals(&tree)[0].count, 312, "a stop keeps them");
+    derive_into(&mut tree, &started("1.2.0", None));
+    assert!(refusals(&tree).is_empty(), "the host writes them again");
+}
+
+#[test]
+fn refusals_for_another_plugin_are_refused() {
+    let tree = Tree::default();
+    let mut tx = Tx::new(&tree);
+    let err = PluginDeriver
+        .derive(&plugin(), &refused("git", 1), &mut tx)
+        .unwrap_err();
+    assert!(matches!(err, DeriveError::Payload { .. }), "{err:?}");
 }
