@@ -32,6 +32,7 @@ export const KINDS = {
   "limits.changed": { service: "limits", event: "changed", schema: pb_limits.ChangedEventSchema, summary: "The limits keeper's numbers changed (at most once a second): {hot}, {warm}" },
   "plugins.panel_removed": { service: "plugins", event: "panel_removed", schema: pb_plugins.PanelRemovedEventSchema, summary: "A plugin removed one of its panels (UI:RemovePanel): {name}, {id}" },
   "plugins.panel_set": { service: "plugins", event: "panel_set", schema: pb_plugins.PanelSetEventSchema, summary: "A plugin set one of its panels, whole (UI:SetPanel): {name}, {id}" },
+  "plugins.refused": { service: "plugins", event: "refused", schema: pb_plugins.RefusedEventSchema, summary: "The calls the Warden refused a plugin, every row, for the Plugin node's refusals (contract spec 8.1): {name}" },
   "plugins.started": { service: "plugins", event: "started", schema: pb_plugins.StartedEventSchema, summary: "A plugin started: {name}, {version}" },
   "plugins.stopped": { service: "plugins", event: "stopped", schema: pb_plugins.StoppedEventSchema, summary: "A plugin stopped (spec 10.2): {name}, {code}" },
   "thread.agent_ended": { service: "thread", event: "agent_ended", schema: pb_thread.AgentEndedEventSchema, summary: "A subagent ended; written to the parent and the child: {child}, {status}" },

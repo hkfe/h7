@@ -1,6 +1,6 @@
 schema = 3
 name = "manager"
-version = "0.9.0"
+version = "0.10.0"
 description = "The Plugins panel: every plugin, its state, its problems and its log"
 authors = ["h7"]
 license = "MIT"

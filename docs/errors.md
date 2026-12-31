@@ -3019,6 +3019,21 @@ h7-server plugin check found error-level problems in a plugin folder, or pack re
 - Fix: fix the problems listed; h7-server plugin check &lt;folder> lists every one
 - Since: 0.6.0
 
+<a id="h7-plugin_refused"></a>
+
+### `h7/plugin_refused`
+
+grant · warn · plugin author · do not retry
+
+**A plugin made a call its manifest does not allow**
+
+The Warden refused a call against the plugin's own grant: a fault of its manifest, not of the moment. The plugin log gets the first in full, the plugin's /plugin row counts the rest, and one notice is raised per plugin, tool and plugin version.
+
+- Message: `{plugin} was refused {tool}`
+- Next: update the plugin, or tell its author: /plugin log shows the fix
+- Fix: declare the scope the call needs in [services] in plugin.toml; the plugin log and /plugin name it
+- Since: 0.6.0
+
 <a id="h7-plugin_runs_parked"></a>
 
 ### `h7/plugin_runs_parked`

@@ -4544,6 +4544,26 @@ CODES = {
         "deprecated": None,
         "replaces": []
     },
+    "h7/plugin_refused": {
+        "area": "plugin",
+        "title": "A plugin made a call its manifest does not allow",
+        "message": "{plugin} was refused {tool}",
+        "next": "update the plugin, or tell its author: /plugin log shows the fix",
+        "fix": "declare the scope the call needs in [services] in plugin.toml; the plugin log and /plugin name it",
+        "doc": "The Warden refused a call against the plugin's own grant: a fault of its manifest, not of the moment. The plugin log gets the first in full, the plugin's /plugin row counts the rest, and one notice is raised per plugin, tool and plugin version.",
+        "class": "grant",
+        "severity": "warn",
+        "fixer": "author",
+        "retry": "no",
+        "show": "message",
+        "caller_fault": False,
+        "link": None,
+        "once": ["plugin", "tool"],
+        "fields": ["plugin", "tool"],
+        "since": "0.6.0",
+        "deprecated": None,
+        "replaces": []
+    },
     "h7/plugin_runs_parked": {
         "area": "plugin",
         "title": "runs = \"with-thread\" is not built yet: the plugin runs at home",

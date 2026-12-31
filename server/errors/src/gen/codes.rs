@@ -689,6 +689,9 @@ pub const PLUGIN_OVERRUN: Code = Code::new("h7/plugin_overrun");
 /// `h7/plugin_problems`
 pub const PLUGIN_PROBLEMS: Code = Code::new("h7/plugin_problems");
 
+/// `h7/plugin_refused`
+pub const PLUGIN_REFUSED: Code = Code::new("h7/plugin_refused");
+
 /// `h7/plugin_runs_parked`
 pub const PLUGIN_RUNS_PARKED: Code = Code::new("h7/plugin_runs_parked");
 
