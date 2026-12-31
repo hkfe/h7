@@ -1,21 +1,11 @@
 // `h7 stop`: asks the home's H7 0.6 server to stop, over the SDK.
 
-import { ServerError } from "./port"
+import { linkClosed } from "./sdk/errors"
 import type { Identity } from "./sdk/identity"
 import { nothingListens, serverPath06 } from "./start"
 
 /** What `h7 stop` says when no server runs on the home. */
 export const NOT_RUNNING = "h7-server is not running"
-
-/** The SDK codes a stop request fails with when the link closes as the server stops. */
-const STOPPED: ReadonlySet<string> = new Set(["h7/sdk_closed", "h7/sdk_reconnected"])
-
-/** The H7 code of a failed request: a ServerError keeps it in `details`, an H7Error has it as `code`. */
-export function h7Code(error: unknown): string | undefined {
-  if (error instanceof ServerError) return (error.details as { code?: unknown } | undefined)?.code as string | undefined
-  const code = (error as { code?: unknown } | null)?.code
-  return typeof code === "string" && code.startsWith("h7/") ? code : undefined
-}
 
 /** What stopServer needs; tests inject fakes. */
 export interface StopDeps {
@@ -36,8 +26,8 @@ export interface StopLink {
 
 /** How a stop request ended: only the link closing (or an answer) is a stop. */
 export function stopOutcome(error: unknown): { code: number; text: string } {
-  const code = h7Code(error)
-  if (code !== undefined && STOPPED.has(code)) return { code: 0, text: "" }
+  // The link closes as the server stops.
+  if (linkClosed(error)) return { code: 0, text: "" }
   return { code: 1, text: `h7: h7-server did not stop: ${(error as Error).message}` }
 }
 

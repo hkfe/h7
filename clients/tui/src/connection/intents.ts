@@ -12,12 +12,13 @@
 // or no chat open for it) is done, with a line in this window saying why.
 
 import { create } from "@bufbuild/protobuf"
-import { type Ask, AskForm, type AskResult, DeclineReason, type Declined, DONE, type Done, type IntentSurface, type Note, type Reply, Tone, type View, ViewKind } from "@h7/client"
+import { type Ask, AskForm, type AskResult, DeclineReason, type Declined, DONE, type Done, type IntentSurface, type Note, problemOf, type Reply, Tone, type View, ViewKind } from "@h7/client"
 
 import { ReplySchema } from "@h7/client/pb/h7/svc/intents_pb"
 
 import type { IntentOp, IntentView, PickOption, Tone as TuiTone } from "../model"
 import type { UiMessage } from "./port"
+import { shownProblem } from "./problem"
 
 /** How long an intent waits for the mount or thread it names to reach the replica. */
 export const VIEW_WAIT_MS = 3_000
@@ -152,7 +153,11 @@ export class TuiIntents implements IntentSurface {
   }
 
   reply(reply: Reply): Done {
-    this.window.ui({ type: "ui", ui_id: `h7:reply:${++this.n}`, piece: { kind: "reply", text: replyText(reply), tone: toneOf(reply.tone) } })
+    const code = reply.code || reply.problem?.code || ""
+    // A coded reply is drawn through present() (error codes spec 10.1): its words, details and key hints.
+    const shown = code ? shownProblem(problemOf({ code, message: reply.text, next: reply.next ?? "", problem: reply.problem })) : undefined
+    const piece = shown ? { kind: "reply" as const, text: shown.text, tone: toneOf(reply.tone), problem: shown.problem } : { kind: "reply" as const, text: replyText(reply), tone: toneOf(reply.tone) }
+    this.window.ui({ type: "ui", ui_id: `h7:reply:${++this.n}`, piece })
     return DONE
   }
 

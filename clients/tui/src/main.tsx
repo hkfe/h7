@@ -20,6 +20,7 @@ import { refusalText } from "./connection/refused"
 import { openSdk } from "./connection/sdk/identity"
 import { stopServer } from "./connection/stop"
 import { installCrashHandlers, isCrashing } from "./crash"
+import { crashed } from "./exit"
 import { runDev } from "./dev"
 import { rememberChat, rememberedChat } from "./dev_window"
 import { runPlugin } from "./plugin"
@@ -173,7 +174,10 @@ async function main() {
   }
 }
 
-main().catch(async (error: Error) => {
-  process.stderr.write(`${errorLine(cliStyle(process.stderr), `h7: ${error.message}`)}\n`)
-  process.exit(1)
+// An error that reaches here exits with its code's status (error codes spec 16).
+main().catch(async (error: unknown) => {
+  const { lines, status } = crashed(error)
+  const [first = "", ...rest] = lines
+  process.stderr.write(`${[errorLine(cliStyle(process.stderr), first), ...rest].join("\n")}\n`)
+  process.exit(status)
 })

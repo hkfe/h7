@@ -217,6 +217,20 @@ test("first run: the key is paired before the server starts, and node.toml is re
   expect((e as Error).message).toContain("run h7 stop, then open the window again")
 })
 
+test("first run: a refusal that is not about pairing does not say the key was just paired", async () => {
+  const h = temp()
+  const e = await openSdk(h, {
+    env: {},
+    pair: async () => {},
+    start: () => writeHome06(h),
+    // h7/wire_bad_proof has link fatal, not unpaired (error codes spec 6.5): a restart does not fix it.
+    dial: async () => {
+      throw new H7Error("h7/wire_bad_proof", "the dialer's proof does not verify")
+    },
+  }).catch((x: unknown) => x)
+  expect((e as Error).message).not.toContain("just paired")
+})
+
 test("first run also pairs h7 debug's own client, before the server starts", async () => {
   const h = temp()
   const steps: string[] = []
@@ -313,11 +327,9 @@ test("h7 stop over the SDK: only the link closing (or an answer) is a stop", asy
   const r = await run(unbound)
   expect(r.code).toBe(1)
   expect(r.text).toStartWith("h7: h7-server did not stop:")
-  // A server with no stop handler, or a gateway between attaches: both map to "unavailable", neither is a stop.
+  // A server with no stop handler, or a gateway between attaches: none is a stop.
   for (const code of ["h7/unknown_method", "h7/gateway_no_handler", "h7/gateway_not_attached", "h7/gateway_session_failed", "h7/sdk_not_attached"]) {
-    const e = toServerError(new H7Error(code, `${code} said no`))
-    expect(e.code).toBe("unavailable")
-    expect((await run(e)).code).toBe(1)
+    expect((await run(toServerError(new H7Error(code, `${code} said no`)))).code).toBe(1)
   }
   expect((await run(new Error("odd"))).code).toBe(1)
 })

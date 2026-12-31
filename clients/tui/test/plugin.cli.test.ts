@@ -209,8 +209,10 @@ test("plugin test says how to point at h7-server when it cannot run it", async (
   const run = () => {
     throw new Error("spawnSync /nowhere/h7-server ENOENT")
   }
-  expect(await runPlugin(["test"], { H7_HOME: "/h", H7_SERVER: "/nowhere/h7-server" }, { ...deps, run })).toBe(1)
+  // h7/client_spawn_failed is class setup: exit 5 (error codes spec 16).
+  expect(await runPlugin(["test"], { H7_HOME: "/h", H7_SERVER: "/nowhere/h7-server" }, { ...deps, run })).toBe(5)
   expect(err.join("\n")).toContain("set H7_SERVER")
+  expect(err.join("\n")).toContain(": h7/client_spawn_failed")
 })
 
 test("the authoring commands run h7-server plugin on this terminal, and reset-defaults runs defaults --reset", async () => {
@@ -239,4 +241,11 @@ test("the authoring commands run h7-server plugin on this terminal, and reset-de
     expect(runs).toEqual([["/bin/h7-server", want]])
     expect(opened).toBe(false)
   }
+})
+
+test("search with no Python says h7/client_no_python and exits with its class's status", async () => {
+  const { err, deps } = io()
+  expect(await runPlugin(["search", "git"], { H7_HOME: "/h" }, { ...deps, findPython: () => undefined })).toBe(5)
+  expect(err[0]).toEndWith(": h7/client_no_python")
+  expect(err[0]).toContain("python.org")
 })
