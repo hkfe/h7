@@ -31,7 +31,7 @@ describe("the lists", function()
 		local want, bad = Rules.wanted({ "Bash(ls", "Read(**)" }, { "" })
 		expect(#want):toBe(1)
 		expect(#bad):toBe(2)
-		expect(bad[1]):toMatch("not Tool or Tool")
+		expect(bad[1]):toMatch("not kind or kind")
 	end)
 
 	it("keeps the rules that stay, adds the new ones and removes the rest", function()

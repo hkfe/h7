@@ -336,13 +336,18 @@ fn permission_tool(tool_call: &Value) -> (String, Value) {
     (name, Value::Object(input))
 }
 
-/// An edit's or a read's first location as its `file_path`, when its
-/// input has none, so its view (`ToolView.paths`) and rules see the file.
+/// An edit's or a read's location as its `file_path`, when its input has
+/// none, so its view (`ToolView.paths`) and rules see the file. A call with
+/// more than one location gets none: a rule must not judge it by its first
+/// file alone, so it stays asked.
 fn add_path(input: &mut Map<String, Value>, name: &str, tool_call: &Value) {
     if name != "Edit" && name != "Read" {
         return;
     }
-    if let Some(path) = tool_call["locations"][0]["path"].as_str() {
+    let Some([location]) = tool_call["locations"].as_array().map(Vec::as_slice) else {
+        return;
+    };
+    if let Some(path) = location["path"].as_str() {
         (input.entry("file_path")).or_insert_with(|| Value::String(path.into()));
     }
 }
@@ -450,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn a_delete_is_an_edit_of_its_first_location() {
+    fn a_delete_is_an_edit_of_its_location() {
         let mut map = Mapper::new();
         let events = map.update(&json!({"sessionUpdate": "tool_call", "toolCallId": "t9",
             "kind": "delete", "title": "Delete old.rs",
@@ -468,13 +473,23 @@ mod tests {
     }
 
     #[test]
-    fn a_read_names_its_first_location() {
+    fn a_read_names_its_location() {
         let (name, input) = permission_tool(&json!({"toolCallId": "t7", "kind": "read",
             "title": "Read a.rs", "locations": [{"path": "/w/a.rs"}]}));
         assert_eq!(name, "Read");
         assert_eq!(input["file_path"], "/w/a.rs");
         let view = h7_backend_contract::ToolView::of(&name, &input, std::path::Path::new("/w"));
         assert_eq!(view.paths, ["/w/a.rs"]);
+    }
+
+    #[test]
+    fn a_call_with_two_locations_names_no_path() {
+        for kind in ["read", "edit"] {
+            let (_, input) = permission_tool(&json!({"toolCallId": "t6", "kind": kind,
+                "title": "Two files",
+                "locations": [{"path": "/w/a.rs"}, {"path": "/w/secrets/key"}]}));
+            assert!(input.get("file_path").is_none(), "{kind}: {input}");
+        }
     }
 
     #[test]

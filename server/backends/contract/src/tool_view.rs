@@ -15,8 +15,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
-/// The longest target, in characters: a long command is cut, not carried
-/// whole a second time beside the input.
+/// The longest target, in characters: a long command is cut in `target`.
+/// Rules and hooks read `command`, which keeps it whole.
 pub const MAX_TARGET: usize = 500;
 
 /// What a tool does: it picks the colour clients show it in.

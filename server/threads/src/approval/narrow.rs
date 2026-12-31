@@ -14,7 +14,7 @@
 //!   `<plugin>.*` name H7 plugin tools. A name a backend gave its tool is
 //!   read through one table ([`NAME_KINDS`]: `Bash(x)` as `run(x)`); any
 //!   other name is a glob over the tool's name, as before, and is reported
-//!   once as `h7/rule_backend_bound` ([`backend_bound`]).
+//!   once as `h7/thread_rule_backend_bound` ([`backend_bound`]).
 //! - `pattern` is a glob over the request's subjects; `*` or `**` alone
 //!   matches every request of the tool. A `run` call's subjects are its
 //!   `ToolView.command`, whole, then each part split at `;`, `&`, `|` and
@@ -93,7 +93,10 @@ impl ApprovalHooks for ApprovalRules {
             };
             let backend_bound = {
                 let mut seen = reported.lock().unwrap_or_else(|p| p.into_inner());
+                // narrow() never applies allow rules, so only deny and
+                // ask rules are reported.
                 (rules.iter().flatten())
+                    .filter(|r| r.decision == "deny" || r.decision == "ask")
                     .filter(|r| backend_bound(r))
                     .map(label)
                     .filter(|l| seen.insert(l.clone()))

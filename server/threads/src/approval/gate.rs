@@ -146,7 +146,7 @@ pub struct Verdicts {
     /// fixes, disables or removes it.
     pub lost: Vec<String>,
     /// Deny and ask rules that name a tool only one backend has, each
-    /// reported once (`h7/rule_backend_bound`), as `Tool(pattern)`.
+    /// reported once (`h7/thread_rule_backend_bound`), as `Tool(pattern)`.
     pub backend_bound: Vec<String>,
 }
 

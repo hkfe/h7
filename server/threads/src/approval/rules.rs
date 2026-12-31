@@ -266,8 +266,11 @@ impl Rule {
     }
 
     /// The rule a written entry names (`[approvals] allow` in config.toml):
-    /// `Bash(cargo test)`, `Edit(src)`, `Patch(src)`, `WebFetch(docs.rs)` or
-    /// a bare tool such as `Glob` or `mcp__h7__git_status`. Only a rule
+    /// the kind form `run(cargo test)`, `edit(src)`, `create(src)`,
+    /// `look(src)`, `web(docs.rs)` or `<plugin>.<tool>`, read as the tool it
+    /// is checked as; or a name form `Bash(cargo test)`, `Edit(src)`,
+    /// `Patch(src)`, `WebFetch(docs.rs)` or a bare tool such as `Glob` or
+    /// `mcp__h7__git_status`. Only a rule
     /// "don't ask again" could have made, saying exactly what it covers:
     /// never a compound command, a wrapper, a protected folder, another MCP
     /// server's tool, or more words than the rule keeps.

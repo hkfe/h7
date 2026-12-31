@@ -382,12 +382,20 @@ fn only_names_no_table_reads_are_backend_bound() {
     assert_eq!(says(&grep, "Glob", json!({"pattern": "x"})), Narrow::Pass);
 }
 
-/// A deny rule only Claude's tool names: `Grep(*)`.
+/// An ask rule only Claude's tool names: `Grep(*)`. The allow rule
+/// `WebFetch(*)` is bound too, but allow rules are never applied, so it is
+/// not reported.
 struct BoundRules;
 
 impl RulesSource for BoundRules {
     fn rules_for(&self, _folder: &Path) -> BoxFuture<'static, Option<Vec<Rule>>> {
-        Box::pin(async { Some(vec![rule("Grep", "*", "ask"), rule("run", "rm *", "deny")]) })
+        Box::pin(async {
+            Some(vec![
+                rule("WebFetch", "*", "allow"),
+                rule("Grep", "*", "ask"),
+                rule("run", "rm *", "deny"),
+            ])
+        })
     }
 }
 

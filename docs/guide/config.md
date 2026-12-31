@@ -91,7 +91,7 @@ The deny and ask lists of the `approvals` plugin use the same kinds:
 names still work, read as their kind: `Bash(x)` as `run(x)`, `Edit(x)` and
 `Write(x)` as `edit(x)` plus `create(x)`, `Read(x)` as `look(x)`. A deny or
 ask rule with any other tool name matches only that name, and H7 shows a
-notice (`h7/rule_backend_bound`) once.
+notice (`h7/thread_rule_backend_bound`) once.
 
 Commits made in an H7 thread get the `[git] coauthor_trailer` line, once
 (amends and rebases never add it twice). H7 points the thread's git at its

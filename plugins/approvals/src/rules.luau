@@ -18,7 +18,7 @@ function M.parse(entry: string, decision: string): (Rule?, string?)
 		pattern = "*"
 	end
 	if tool == nil or pattern == nil then
-		return nil, string.format("%q is not Tool or Tool(glob)", entry)
+		return nil, string.format("%q is not kind or kind(glob)", entry)
 	end
 	pattern = string.match(pattern, "^%s*(.-)%s*$") or pattern
 	if pattern == "" then
