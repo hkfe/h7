@@ -362,7 +362,10 @@ impl PluginActor {
                 format!("plugin.toml schema {}", m.schema),
             )));
         }
-        let uses = match catalog::uses(m) {
+        // A registry plugin is held to its tier's scopes; a dev folder is
+        // the person's own.
+        let tier = (spec.origin == Origin::Registry).then_some(spec.tier);
+        let uses = match catalog::uses_for(m, h7_services_api::registry::GRANTS, tier) {
             Ok(u) => u,
             Err(e) => {
                 return Ok(Err(self.decided(

@@ -526,7 +526,10 @@ async fn consent_to_a_plugin_that_writes_is_recorded_in_the_lock_and_can_be_take
             "writer",
             "1.0.0",
             &[],
-            &with_services("writer", "files = \"^1\"\n"),
+            &with_services(
+                "writer",
+                "files = { version = \"^1\", scopes = [\"write\"] }\n",
+            ),
         )
         .add(
             "reader",
@@ -572,7 +575,7 @@ async fn consent_to_run_commands_and_reach_git_remotes_is_recorded_and_taken_bac
             &[],
             &with_services(
                 "runner",
-                "exec = { version = \"^1\", programs = [\"npm\"] }\n\
+                "exec = { version = \"^1\", scopes = [\"run\"], programs = [\"npm\"] }\n\
                  git = { version = \"^1\", scopes = [\"read\", \"write\"] }\n",
             ),
         )

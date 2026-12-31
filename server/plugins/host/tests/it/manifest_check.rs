@@ -349,7 +349,7 @@ fn colour_props_are_table_fields_in_a_ui_plugin() {
 #[test]
 fn only_a_single_local_binds_a_handle() {
     let root = tempfile::tempdir().unwrap();
-    let dir = plugin(root.path(), "[services]\ngit = \"^2.0\"\nchat = \"^2.0\"\n");
+    let dir = plugin(root.path(), "[services]\ngit = \"^1.0\"\nchat = \"^2.0\"\n");
     let code = "--!strict\n\
                 local Git, Chat = h7:GetService(\"Git\"), h7:GetService(\"Chat\")\n\
                 Chat:AddWorktree(\"x\")\n\
@@ -366,51 +366,9 @@ fn only_a_single_local_binds_a_handle() {
 }
 
 #[test]
-fn chat_reads_need_the_read_scope() {
-    let root = tempfile::tempdir().unwrap();
-    let dir = plugin(root.path(), "[services]\nchat = \"^2.0\"\n");
-    let code = "--!strict\nlocal Chat = h7:GetService(\"Chat\")\n\
-                local _ = Chat:Get(\"x\")\n\
-                Chat.Changed:Connect(function() end)\n\
-                local function f(s: any) return Chat:Of(s) end\n\
-                local _ = f\n";
-    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
-    let mut denied: Vec<String> = lint_problems(&dir)
-        .into_iter()
-        .filter(|p| p.starts_with("h7/scope_denied"))
-        .collect();
-    denied.sort();
-    assert_eq!(
-        denied,
-        [
-            "h7/scope_denied Chat:Changed needs Chat scope \"read\"; add it to [services] chat",
-            "h7/scope_denied Chat:Get needs Chat scope \"read\"; add it to [services] chat",
-            "h7/scope_denied Chat:Of needs Chat scope \"read\"; add it to [services] chat",
-        ]
-    );
-    // Read covers them; write implies read.
-    for scopes in ["read", "write"] {
-        let manifest = format!("chat = {{ version = \"^2.0\", scopes = [\"{scopes}\"] }}\n");
-        let toml = std::fs::read_to_string(dir.join("plugin.toml")).unwrap();
-        let toml = toml.replace("chat = \"^2.0\"\n", &manifest);
-        std::fs::write(dir.join("plugin.toml"), &toml).unwrap();
-        let problems = lint_problems(&dir);
-        assert!(
-            !problems.iter().any(|p| p.starts_with("h7/scope_denied")),
-            "{scopes}: {problems:?}"
-        );
-        std::fs::write(
-            dir.join("plugin.toml"),
-            toml.replace(&manifest, "chat = \"^2.0\"\n"),
-        )
-        .unwrap();
-    }
-}
-
-#[test]
 fn code_in_a_backtick_string_is_linted() {
     let root = tempfile::tempdir().unwrap();
-    let dir = plugin(root.path(), "[services]\ngit = \"^2.0\"\nchat = \"^2.0\"\n");
+    let dir = plugin(root.path(), "[services]\ngit = \"^1.0\"\nchat = \"^2.0\"\n");
     let code = "--!strict\nlocal Git = h7:GetService(\"Git\")\n\
                 local a = `{Git:AddWorktree(\"x\")}`\n\
                 local b = `{h7:GetService(\"Chat\")} {h7:GetService(\"Notify\")}`\n\
@@ -622,6 +580,36 @@ fn a_0_6_plugin_needs_no_entry_for_its_own_tables_nor_0_5_scopes() {
         })
         .collect();
     assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn a_schema_call_needs_a_scope_the_grant_holds_and_the_problem_names_it() {
+    let root = tempfile::tempdir().unwrap();
+    let code = "--!strict\nlocal Git = h7:GetService(\"Git\")\nlocal _ = Git:Status(\"/p\")\n\
+                local _ = Git:AddWorktree(\"/p\", \"b\", \"/w\")\n\
+                local _ = h7:GetService(\"Plugins\"):Install(\"x\")\n";
+    let denied = |services: &str| -> Vec<String> {
+        let dir = plugin(root.path(), services);
+        std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+        lint_problems(&dir)
+            .into_iter()
+            .filter(|p| p.starts_with("h7/scope_denied"))
+            .collect()
+    };
+    let none = denied("[services]\ngit = \"^1.0\"\nplugins = \"^1.0\"\n");
+    assert_eq!(none.len(), 2, "{none:?}");
+    assert!(
+        none[0].contains("Git:AddWorktree needs scope \"write\" of git"),
+        "{none:?}"
+    );
+    assert!(
+        none[1].contains("Plugins:Install needs plugins:manage, which no plugin may hold"),
+        "{none:?}"
+    );
+    let write = denied(
+        "[services]\ngit = { version = \"^1.0\", scopes = [\"write\"] }\nplugins = \"^1.0\"\n",
+    );
+    assert_eq!(write.len(), 1, "{write:?}");
 }
 
 #[test]

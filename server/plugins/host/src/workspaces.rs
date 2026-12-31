@@ -12,12 +12,14 @@
 //!   `workspace.describe` and `find_up`.
 //! - Write, only with the person's consent at install: git's writes, files
 //!   writes, `exec.run`, and `threads.create` in a workspace (its schema
-//!   asks only for read, so the host refuses it here without consent).
-//! - The calls whose schema is I0 (owner decision, 28 Dec): `exec.run`
-//!   (`consent:exec`), `git.fetch` and `git.add_worktree` (`consent:git`),
-//!   only with the person's consent at install. The workspace grant then
-//!   names the consent tool, and the service host lets a plugin make them
-//!   at I1 (`h7_services_host::I1_WITH_CONSENT`).
+//!   asks only for read, but its scope asks for consent, so the host
+//!   refuses it here without; `catalog::writes_in_workspace`).
+//! - The calls whose schema is I0 in a scope that asks for consent (owner
+//!   decision, 28 Dec): `exec.run` (`consent:exec`), `git.fetch` and
+//!   `git.add_worktree` (`consent:git`), only with the person's consent.
+//!   The workspace grant then names the consent tool, and the service host
+//!   lets a plugin make them at I1 (`h7_services_host::consent_tool`, from
+//!   the schema's `GRANTS`).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -28,10 +30,9 @@ use bytes::Bytes;
 use h7_identity::{GrantError, Keypair, Tools, WorkspaceScope, mint};
 use h7_kernel::{Grant, WorkspaceRef};
 
-use h7_services_api::{registry, rt};
-use h7_services_host::I1_WITH_CONSENT;
+use h7_services_api::registry;
 
-use crate::catalog::Uses;
+use crate::catalog::{Uses, writes_in_workspace};
 use crate::grant::limits;
 
 /// Finds the workspace whose folder holds a path: the node's workspace
@@ -76,19 +77,13 @@ pub const FOLDER_ARGS: &[(&str, &str, u32)] = &[
     ("workspace", "find_up", 1),
 ];
 
-/// Calls a plugin makes only with write consent though their schema asks
-/// for read: a new thread works in the folder (G6).
-pub const PLUGIN_WRITES: &[(&str, &str)] = &[("threads", "create")];
-
 /// Whether a plugin with these tools would change files in the person's
-/// workspaces: a tool of a call that writes there, or of a
-/// [`PLUGIN_WRITES`] call. Its install prompt says so.
+/// workspaces: a tool of a call that writes there
+/// ([`writes_in_workspace`]). Its install prompt says so.
 pub fn writes(uses: &Uses) -> bool {
-    registry::METHODS.iter().any(|m| {
-        let write = matches!(m.requires.workspace, rt::Workspace::Write)
-            || PLUGIN_WRITES.contains(&(m.service, m.method));
-        write && uses.tools.contains(m.requires.tool)
-    })
+    registry::METHODS
+        .iter()
+        .any(|m| writes_in_workspace(m.service, m.method) && uses.tools.contains(m.requires.tool))
 }
 
 /// What the person let a plugin do when they installed it, beyond reading
@@ -109,10 +104,9 @@ impl Consents {
     /// consent one of its tools needs.
     pub fn asked(uses: &Uses) -> Consents {
         let needs = |consent: &str| {
-            I1_WITH_CONSENT.iter().any(|(key, method, tool)| {
-                *tool == consent
-                    && registry::method(key, method)
-                        .is_some_and(|m| uses.tools.contains(m.requires.tool))
+            registry::METHODS.iter().any(|m| {
+                h7_services_host::consent_tool(m.service, m.method) == Some(consent)
+                    && uses.tools.contains(m.requires.tool)
             })
         };
         Consents {

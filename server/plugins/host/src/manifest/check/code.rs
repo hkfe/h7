@@ -31,8 +31,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use h7_errors::{Code, codes};
 
-use super::api::{BYPASS_MODE, COLOUR_PROPS, GETTERS, MEMBERS, OBJECT_METHODS, TOKENS, raw_colour};
+use super::api::{BYPASS_MODE, COLOUR_PROPS, GETTERS, OBJECT_METHODS, TOKENS, raw_colour};
 use super::lex::{Tok, Token, lex};
+use crate::catalog;
 use crate::manifest::parse::services;
 use crate::manifest::problem::{Level, Problem};
 use crate::manifest::settings::{Kind, Setting};
@@ -46,6 +47,9 @@ const MIGRATIONS_SHOWN: usize = 5;
 enum Bound {
     /// A service handle, by the service's name in code.
     Service(&'static str),
+    /// A schema service's handle, by its key: its members are the
+    /// schema's calls (`registry::METHODS`).
+    Schema(&'static str),
     /// `Settings:For(folder)`.
     SettingsView,
 }
@@ -88,6 +92,9 @@ pub(crate) struct Lints<'a> {
     dynamic: BTreeSet<Binding>,
     /// `Storage:Migrate(store, from)` calls.
     migrations: BTreeSet<(String, u32)>,
+    /// The tools the plugin's grant holds (catalog::uses); `None` when the
+    /// manifest cannot start, which another check reports.
+    tools: Option<BTreeSet<String>>,
 }
 
 /// One file's tokens and the names bound in it.
@@ -375,6 +382,9 @@ impl<'a> Lints<'a> {
             registered: BTreeMap::new(),
             dynamic: BTreeSet::new(),
             migrations: BTreeSet::new(),
+            tools: catalog::uses(m, h7_services_api::registry::GRANTS)
+                .ok()
+                .map(|u| u.tools),
         }
     }
 
@@ -427,6 +437,7 @@ impl<'a> Lints<'a> {
             if let (true, Some(member)) = (dot, f.name(i + 1).map(String::from)) {
                 match (i > 0).then(|| f.receiver(i - 1)).flatten() {
                     Some(Bound::Service(svc)) => self.member(&mut f, i, svc, &member),
+                    Some(Bound::Schema(key)) => self.schema_member(&f, i, key, &member),
                     Some(Bound::SettingsView) => self.getter(&f, i, &member),
                     None if f.op(i, ":") => self.object_method(&f, i, &member),
                     None => {}
@@ -439,22 +450,27 @@ impl<'a> Lints<'a> {
     /// `h7:GetService(name)` at `i`, its call ending at `end`.
     fn get_service(&mut self, f: &mut File<'_>, i: usize, end: usize, name: &str) {
         // A 0.6 schema service declared at a range its schema version
-        // matches (`plugins = "^1.0"`): its members are the generated
-        // tables', which the 0.5 scope vocabulary below does not describe.
+        // matches (`plugins = "^1.0"`): its members are the schema's calls,
+        // which the grant must hold (`schema_member`).
         if let Some(def) = crate::catalog::by_name(name)
             && let Some(decl) = self.m.services.get(def.key)
             && semver::Version::parse(def.version).is_ok_and(|v| decl.req.matches(&v))
         {
             self.used.insert(def.key);
+            f.closes.insert(end, Bound::Schema(def.key));
+            if let Some(local) = f.assigned(i) {
+                f.names.insert(local, Bound::Schema(def.key));
+            }
             return;
         }
         // UI, Settings, Tasks and Input are the runtime's own tables on
-        // 0.6 (catalog::LOCAL_KEYS): every plugin has them, declared or not.
+        // 0.6 (local services in the schema): every plugin has them,
+        // declared or not.
         // So is Plugins' Export and Get (the plugin's own exports and its
         // dependencies'); only its generated calls need it declared.
         let declared = services::by_name(name).filter(|d| {
             self.m.services.contains_key(d.key)
-                || crate::catalog::LOCAL_KEYS.contains(&d.key)
+                || h7_services_api::registry::grant(d.key).is_some_and(|g| g.local)
                 || d.key == "plugins"
         });
         // A 0.6 schema service the 0.5 vocabulary does not know (Notices,
@@ -486,18 +502,39 @@ impl<'a> Lints<'a> {
         }
     }
 
+    /// `<handle>:<member>` on a schema service's handle at `i`: the
+    /// schema call it names needs a tool the grant holds (contract spec
+    /// 7.3). A member that is no schema call (`Plugins:Export`) is the
+    /// runtime's, and the runtime checks it.
+    fn schema_member(&mut self, f: &File<'_>, i: usize, key: &'static str, member: &str) {
+        let Some(info) = (h7_services_api::registry::METHODS.iter())
+            .find(|m| m.service == key && pascal(m.method) == member)
+        else {
+            return;
+        };
+        let Some(tools) = &self.tools else {
+            return;
+        };
+        let tool = info.requires.tool;
+        if tools.contains(tool) {
+            return;
+        }
+        let name = crate::catalog::by_key(key).map_or(key, |d| d.name);
+        let message = match catalog::scope_of_tool(tool) {
+            Some(scope) if scope.grantable => {
+                let (owner, _) = tool.split_once(':').unwrap_or((key, ""));
+                format!(
+                    "{name}:{member} needs scope {:?} of {owner}; add scopes = [\"{}\"] to {owner} in [services]",
+                    scope.name, scope.name
+                )
+            }
+            _ => format!("{name}:{member} needs {tool}, which no plugin may hold"),
+        };
+        self.at(f, i + 1, codes::legacy::SCOPE_DENIED, message);
+    }
+
     /// `<handle>:<member>` or `<handle>.<member>` at `i`.
     fn member(&mut self, f: &mut File<'_>, i: usize, svc: &'static str, member: &str) {
-        if let Some((_, _, scope)) = MEMBERS.iter().find(|(s, m, _)| *s == svc && *m == member) {
-            self.scope(
-                f,
-                i + 1,
-                svc,
-                &format!("{svc}:{member}"),
-                scope,
-                Level::Error,
-            );
-        }
         // `f(...)`, `f{...}` or `f"..."`.
         let end = f.call_end(i + 2);
         let call = end.is_some();
@@ -853,4 +890,16 @@ impl<'a> Lints<'a> {
         }
         self.out
     }
+}
+
+/// A schema call's name as Luau calls it: `add_worktree` is `AddWorktree`.
+fn pascal(name: &str) -> String {
+    name.split('_')
+        .map(|part| {
+            let mut chars = part.chars();
+            chars.next().map_or_else(String::new, |c| {
+                c.to_uppercase().chain(chars).collect::<String>()
+            })
+        })
+        .collect()
 }

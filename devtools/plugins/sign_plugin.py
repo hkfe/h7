@@ -432,7 +432,8 @@ def verify_dir(folder: Path, keys: dict[str, Key]) -> list[str]:
 
 
 # The 0.6 host's local tables: a manifest may still list them, and the host
-# accepts any version (server/plugins/host/src/catalog.rs LOCAL_KEYS).
+# accepts any version (the local services in server/services/schema/local/;
+# catalog::uses does not check their range).
 LOCAL_KEYS = ("input", "tasks", "ui")
 # What an H7 offers for a local key: any requirement matches it.
 ANY_VERSION = "*"

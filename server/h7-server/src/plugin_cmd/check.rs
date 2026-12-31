@@ -124,7 +124,7 @@ pub fn fit(m: &Manifest, h7: &Version) -> Vec<Problem> {
             .with_key(vec!["h7".into(), "min".into()]),
         );
     }
-    if let Err(e) = catalog::uses(m) {
+    if let Err(e) = catalog::uses(m, h7_services_api::registry::GRANTS) {
         let mut p = Problem::core(&m.name, e.code(), format!("this H7 cannot start it: {e}"))
             .with_key(vec!["services".into()]);
         if let Some(next) = e.next_step() {

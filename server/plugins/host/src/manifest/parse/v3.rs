@@ -5,6 +5,8 @@
 use std::collections::BTreeMap;
 
 use h7_errors::codes;
+use h7_services_api::registry;
+use h7_services_api::rt::{ParamKind, ServiceGrant};
 use toml::{Table, Value};
 
 use super::ck::{Ck, path_of};
@@ -139,6 +141,23 @@ fn schema_event(service: &str, event: &str) -> bool {
             .iter()
             .any(|e| fold(e.service) == service && fold(e.event) == event)
 }
+
+/// The events of the schema service `service` (by key or name, case and
+/// `_` ignored), from `registry::EVENTS`; empty for none.
+fn schema_events(service: &str) -> Vec<&'static str> {
+    let fold = |s: &str| -> String {
+        s.chars()
+            .filter(|c| *c != '_')
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let service = fold(service);
+    (registry::EVENTS.iter())
+        .filter(|e| fold(e.service) == service)
+        .map(|e| e.event)
+        .collect()
+}
+
 /// The kinds of transcript row (`RowKind` in `UI.d.luau`).
 const ROW_KINDS: &[&str] = &["user", "assistant", "thinking", "tool", "notice", "custom"];
 /// The kinds of tool (`ToolKind` in `Sessions.d.luau`): a `row:tool:`
@@ -496,25 +515,33 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
     let Some(declared) = declared else {
         return;
     };
-    let keys: Vec<&str> = services::SERVICES.iter().map(|s| s.key).collect();
+    let mut keys: Vec<&str> = (registry::GRANTS.iter().map(|g| g.key))
+        .chain(services::SERVICES.iter().map(|s| s.key))
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
     for (key, v) in declared {
         // `x-` keys are free and grant nothing.
         if key.starts_with("x-") {
             continue;
         }
         let p = path!["services", key];
+        // A schema service takes the schema's scopes and params (contract
+        // spec 7.1), unless it is also a 0.5 key asked for at a range the
+        // schema's version does not meet (`git = "^2.0"`): that one is
+        // read with the 0.5 vocabulary below, and refused at start
+        // (catalog::uses).
+        if let Some(grant) = registry::grant(key)
+            && (services::by_key(key).is_none() || meets(grant, v))
+        {
+            schema_service(ck, key, grant, v, &p, m);
+            continue;
+        }
         let Some(def) = services::by_key(key) else {
-            if crate::catalog::by_key(key).is_some() {
-                // A 0.6 schema service the 0.5 vocabulary does not know: only
-                // a range and why; the host checks the range at start
-                // (catalog::uses).
-                schema_only(ck, key, v, &p, m);
-            } else {
-                let hint = crate::manifest::did_you_mean(key, &keys)
-                    .map(|k| format!("; did you mean {k}?"))
-                    .unwrap_or_default();
-                ck.bad(p, format!("{key:?} is not a service{hint}"));
-            }
+            let hint = crate::manifest::did_you_mean(key, &keys)
+                .map(|k| format!("; did you mean {k}?"))
+                .unwrap_or_default();
+            ck.bad(p, format!("{key:?} is not a service{hint}"));
             continue;
         };
         let (range, range_path, table) = match v {
@@ -611,35 +638,138 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
     }
 }
 
-/// `[services] <key>` for a 0.6-only key: a range, or `{ version, why }`.
-fn schema_only(ck: &mut Ck<'_>, key: &str, v: &Value, p: &[String], m: &mut Manifest) {
-    let (range, range_path, why_text) = match v {
+/// Whether the range `v` asks for meets the schema's version of `grant`.
+/// A range that does not parse counts as met: the schema reading reports
+/// it.
+fn meets(grant: &ServiceGrant, v: &Value) -> bool {
+    let range = match v {
+        Value::String(s) => Some(s.as_str()),
+        Value::Table(d) => d.get("version").and_then(Value::as_str),
+        _ => None,
+    };
+    let (major, minor, patch) = grant.version;
+    let have = semver::Version::new(major.into(), minor.into(), patch.into());
+    range
+        .and_then(|r| semver::VersionReq::parse(r).ok())
+        .is_none_or(|req| req.matches(&have))
+}
+
+/// `[services] <key>` for a schema service: a range, or `{ version, why,
+/// scopes, <params> }` with the scopes and params `GRANTS` gives it. A
+/// listed scope must be one a plugin may hold; the host checks the range
+/// and the tier at start (catalog::uses).
+fn schema_service(
+    ck: &mut Ck<'_>,
+    key: &str,
+    grant: &'static ServiceGrant,
+    v: &Value,
+    p: &[String],
+    m: &mut Manifest,
+) {
+    let name = crate::catalog::by_key(key).map_or(key, |d| d.name);
+    let (range, range_path, table) = match v {
         Value::String(s) => (Some(s.clone()), p.to_vec(), None),
-        Value::Table(d) => {
-            ck.only(d, p, &["version", "why"]);
-            (
-                ck.required_string(d, p, "version"),
-                path_of(p, "version"),
-                why(ck, d, p),
-            )
-        }
+        Value::Table(d) => (
+            ck.required_string(d, p, "version"),
+            path_of(p, "version"),
+            Some(d),
+        ),
         _ => {
             ck.bad(
                 p.to_vec(),
-                "a service is a version range such as \"^2.0\", or { version = \"^2.0\", ... }",
+                "a service is a version range such as \"^1.0\", or { version = \"^1.0\", ... }",
             );
             return;
         }
     };
-    let svc = Service {
+    let mut svc = Service {
         req: range
             .and_then(|r| ck.req(&r, range_path))
             .unwrap_or(semver::VersionReq::STAR),
         scopes: Vec::new(),
         params: BTreeMap::new(),
-        why: why_text,
+        why: None,
     };
+    if let Some(d) = table {
+        let mut allowed = vec!["version", "scopes", "why"];
+        allowed.extend(grant.params.iter().map(|q| q.name));
+        ck.only(d, p, &allowed);
+        if let Some(scopes) = ck.strings(d, p, "scopes", false) {
+            match listed_scopes(grant, name, &scopes) {
+                Ok(s) => svc.scopes = s,
+                Err(message) => ck.bad(path_of(p, "scopes"), message),
+            }
+        }
+        svc.why = why(ck, d, p);
+        for param in grant.params {
+            if !d.contains_key(param.name) {
+                continue;
+            }
+            if let Some(items) = ck.strings(d, p, param.name, false) {
+                let kind = match param.kind {
+                    ParamKind::Programs => Param::Programs,
+                    ParamKind::Hosts => Param::Hosts,
+                    ParamKind::Paths => Param::Paths,
+                    ParamKind::EnumList => Param::OneOf(param.values),
+                    ParamKind::ToolList => Param::Tools,
+                };
+                match check_param(kind, &items, param.required.then_some(name)) {
+                    Ok(items) => {
+                        svc.params.insert(param.name.to_string(), items);
+                    }
+                    Err(e) => ck.bad(path_of(p, param.name), e),
+                }
+            }
+        }
+    }
+    for param in grant.params.iter().filter(|q| q.required) {
+        if !table.is_some_and(|d| d.contains_key(param.name)) {
+            let (major, minor, _) = grant.version;
+            ck.bad(
+                path_of(p, param.name),
+                format!(
+                    "{name} needs {0} = [...]: write {key} = {{ version = \"^{major}.{minor}\", {0} = [...] }}",
+                    param.name
+                ),
+            );
+        }
+    }
     m.services.insert(key.to_string(), svc);
+}
+
+/// `scopes` with every scope they imply, sorted. `Err` names the first one
+/// that is not a scope of the service, or that no plugin may hold, with
+/// the scopes a plugin may list.
+// h7-lint: allow(plain-error) the text is the Problem message
+fn listed_scopes(
+    grant: &ServiceGrant,
+    name: &str,
+    scopes: &[String],
+) -> Result<Vec<String>, String> {
+    let choices = crate::catalog::choices(grant);
+    let said = if choices.is_empty() {
+        format!("{name} has no scopes a plugin may list")
+    } else {
+        format!("the scopes of {name} are {}", choices.join(", "))
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut todo: Vec<String> = scopes.to_vec();
+    while let Some(s) = todo.pop() {
+        let Some(scope) = grant.scope(&s) else {
+            // h7-lint: allow(plain-error) the text is the Problem message
+            return Err(format!("{s:?} is not a scope of {name}; {said}"));
+        };
+        if !scope.grantable {
+            // h7-lint: allow(plain-error) the text is the Problem message
+            return Err(format!("no plugin may hold {name} scope {s:?}; {said}"));
+        }
+        if !out.contains(&s) {
+            todo.extend(scope.implies.iter().map(|i| (*i).to_string()));
+            out.push(s);
+        }
+    }
+    out.sort();
+    Ok(out)
 }
 
 /// The optional `why`, refused when empty or longer than [`WHY_MAX`].
@@ -769,9 +899,11 @@ fn load(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
             }
         }
     }
+    // The schema's `eager` scopes (contract spec 7.1), or a 0.5 key's.
     let forced = m.services.iter().find_map(|(key, s)| {
-        let def = services::by_key(key)?;
-        def.eager(&s.scopes).map(|scope| format!("{key} {scope}"))
+        let scope = crate::catalog::eager_scope(key, &s.scopes)
+            .or_else(|| services::by_key(key).and_then(|def| def.eager(&s.scopes)))?;
+        Some(format!("{key} {scope}"))
     });
     m.load.eager = eager_set.unwrap_or(false);
     if let Some(why) = forced {
@@ -824,22 +956,17 @@ fn check_trigger(trigger: &str, m: &Manifest) -> Result<(), String> {
             if schema_event(service, signal) {
                 return Ok(());
             }
-            // Core watches the signal, so the plugin need not declare
-            // the service to load on it.
-            if services::by_name(service).is_none() {
+            // The plugin need not declare the service to load on it.
+            let known = schema_events(service);
+            if known.is_empty() {
                 // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
-                return Err(format!("{service:?} is not a service, such as Sessions"));
-            }
-            let known = services::signals(service);
-            if known.contains(&signal) {
-                Ok(())
-            } else if known.is_empty() {
-                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
-                Err(format!("{service} has no signals"))
+                Err(format!(
+                    "{service:?} is not a service with events, such as plugins"
+                ))
             } else {
                 // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 Err(format!(
-                    "{signal:?} is not a signal of {service}: {}",
+                    "{signal:?} is not an event of {service}: {}",
                     known.join(", ")
                 ))
             }

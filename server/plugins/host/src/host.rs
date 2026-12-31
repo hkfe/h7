@@ -1234,7 +1234,7 @@ fn load_of(spec: &PluginSpec) -> Result<Load, String> {
 /// in 0.6.0 fires (`file:`, `folder:`, `row:`, `tool:`; decision 12).
 fn eager_by_manifest(spec: &PluginSpec) -> bool {
     let m = &spec.manifest;
-    let forced = match catalog::uses(m) {
+    let forced = match catalog::uses(m, h7_services_api::registry::GRANTS) {
         Ok(u) => u.forced,
         Err(_) => return true,
     };

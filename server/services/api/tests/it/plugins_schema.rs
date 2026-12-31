@@ -30,7 +30,7 @@ fn the_plugins_service_reads_and_manages() {
         let info = registry::method("plugins", m).unwrap();
         assert_eq!(info.requires.tool, "plugins:manage");
         // I1 lets paired clients (Plan 8 pairs them at I1) manage plugins.
-        // Plugins never hold plugins:manage (catalog::NEVER_GRANTED), so
+        // Plugins never hold plugins:manage (not grantable in GRANTS), so
         // isolation is not what keeps a plugin out.
         assert_eq!(info.requires.isolation, Isolation::I1, "{m}");
     }
