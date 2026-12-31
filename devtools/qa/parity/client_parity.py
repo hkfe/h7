@@ -31,6 +31,12 @@ cargo). Item ids, sorted:
 - ``motion:<value>``: every value of the enum named ``UiMotion`` (spec
   9.6): each motion preset is run by every client on its own frame clock,
   still under the client's reduced motion (the ``motion.reduced`` setting).
+- ``prop:<key>.<Node>.<prop>``: every replicated property of a replicated
+  node (contract spec 10: the ledger is per property).
+- ``intent:<value>``: every value of the enum named ``IntentKind`` (contract
+  spec 5.1): every client does every intent kind.
+- ``enum:<key>.<Enum>.<value>``: every value of every other enum (contract
+  spec 6.1: every closed set in the state tree is an enum).
 
 Files without ``[service]`` hold only shared errors and add nothing. Two
 files with the same service key are an error.
@@ -39,9 +45,15 @@ Each client marks the ledger in ``clients/<name>/parity.toml``::
 
     # Client parity marks for the TUI.
     [items]
-    "call:threads.send" = "supported"
-    "node:catalog.Model" = "gap: the model picker is not drawn yet"
+    "call:threads.send" = "supported: command.send_to_agent"
+    "node:catalog.Model" = "gap until 2027-03-31: the model picker is not drawn yet"
     "remote:threads.typing" = "no: the TUI shows no typing indicator"
+
+``supported`` names the conformance scenarios that back it
+(``sdk/ts/conformance/scenarios/<id>.json``, contract spec 10): each must
+exist and list the item in its ``covers``, and the client's
+``conformance.test.ts`` runs every scenario. A gap may carry the date it is
+allowed until (``gap until <YYYY-MM-DD>: <reason>``).
 
 Commands (each takes ``--root``, default the repo root):
 
@@ -52,9 +64,14 @@ the check. ``clients/desktop`` is left out too: its owner keeps its
 ``parity.toml`` by hand until the desktop contract proposal lands, so
 ``check`` does not read it and ``fix`` does not write it.
 
-- ``check`` checks every client: a missing ``parity.toml``, unmarked ids,
-  stale ids, bad marks and files that fail to parse are errors (exit 1). A
-  tally per client is printed when the schema parses.
+- ``check [--release] [--today YYYY-MM-DD]`` checks every client: a missing
+  ``parity.toml``, unmarked ids, stale ids, bad marks, a ``supported`` that
+  names no scenario or one that does not cover the item, a scenario that
+  covers an id not in the ledger, and files that fail to parse are errors
+  (exit 1). A gap past its date is a warning. With ``--release`` (the
+  release check) a ``gap: not triaged yet``, a gap with no date and a gap
+  past its date are errors too. A tally per client is printed when the
+  schema parses.
 - ``fix [--client NAME]`` rewrites every client's file (or only NAME's),
   creating missing ones: existing marks and the header comment stay,
   unmarked ids are added as ``gap: not triaged yet``, stale ids are dropped
@@ -72,6 +89,7 @@ import re
 import sys
 import tomllib
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -81,6 +99,19 @@ PARITY_FILE = "parity.toml"
 UNTRIAGED = "gap: not triaged yet"
 FIX_COMMAND = "python devtools/qa/parity/client_parity.py fix"
 MARK_RE = re.compile(r"^(no|gap): (.*\S.*)$", re.DOTALL)
+SUPPORTED_RE = re.compile(r"^supported: (\S.*)$", re.DOTALL)
+DATED_GAP_RE = re.compile(r"^gap until (\d{4}-\d{2}-\d{2}): (.*\S.*)$", re.DOTALL)
+SCENARIO_DIR = Path("sdk") / "ts" / "conformance" / "scenarios"
+SCENARIO_ID_RE = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)*$")
+# Enums with an item kind of their own; every other enum value is ``enum:``.
+OWN_ENUM_KINDS = {
+    "OptionKind": "option-kind",
+    "PanelElementKind": "panel",
+    "UiComponent": "ui",
+    "UiSlot": "slot",
+    "UiMotion": "motion",
+    "IntentKind": "intent",
+}
 # Clients the check leaves out. The desktop ledger is kept by its owner
 # until the desktop contract proposal lands.
 SKIPPED_CLIENTS = {"desktop": "kept by its owner until the desktop contract proposal lands"}
@@ -153,6 +184,9 @@ def build_ledger(root: Path) -> list[Item]:
                         node_path if isinstance(node_path, str) else "",
                     )
                 )
+                for prop, spec in _section(node, "props").items():
+                    if isinstance(spec, dict) and spec.get("visibility") == "replicated":
+                        found.append(Item(f"prop:{key}.{name}.{prop}", "prop", _doc(spec)))
         for name, call in _section(data, "calls").items():
             found.append(Item(f"call:{key}.{name}", "call", _doc(call)))
         for name, remote in _section(data, "remotes").items():
@@ -178,23 +212,95 @@ def build_ledger(root: Path) -> list[Item]:
             ("UiComponent", "ui", "Plugin UI component"),
             ("UiSlot", "slot", "Plugin UI slot"),
             ("UiMotion", "motion", "Plugin UI motion preset"),
+            ("IntentKind", "intent", "Intent kind"),
         ):
             values = _section(data, "enums").get(enum)
             if isinstance(values, dict):
                 for value in _section(values, "values"):
                     found.append(Item(f"{prefix}:{value}", prefix, f"{what} {value}."))
+        for enum, values in _section(data, "enums").items():
+            if enum in OWN_ENUM_KINDS or not isinstance(values, dict):
+                continue
+            for value in _section(values, "values"):
+                found.append(
+                    Item(f"enum:{key}.{enum}.{value}", "enum", f"{enum} value {value}.")
+                )
         for item in found:
             items.setdefault(item.id, item)
     return [items[item_id] for item_id in sorted(items)]
 
 
 def mark_problem(value: object) -> str | None:
-    """Why ``value`` is not a valid mark, or None when it is one."""
+    """Why ``value`` is not a valid mark, or None when it is one.
+
+    Scenario ids are only checked for their form here; ``check`` checks
+    that each exists and covers the item.
+    """
     if not isinstance(value, str):
         return f"is a {type(value).__name__}, not a string"
-    if value == "supported" or MARK_RE.match(value):
+    if value == "supported":
+        return "names no conformance scenario; mark it `supported: <scenario id>`"
+    supported = SUPPORTED_RE.match(value)
+    if supported:
+        for sid in scenario_ids(value):
+            if not SCENARIO_ID_RE.match(sid):
+                return f"names {sid!r}, which is not a scenario id"
         return None
-    return "is not `supported`, `no: <reason>` or `gap: <reason>` with a reason"
+    dated = DATED_GAP_RE.match(value)
+    if dated:
+        try:
+            date.fromisoformat(dated.group(1))
+        except ValueError:
+            return f"has {dated.group(1)!r}, which is not a date"
+        return None
+    if value.startswith("gap until"):
+        return "is not `gap until <YYYY-MM-DD>: <reason>`"
+    if MARK_RE.match(value):
+        return None
+    return (
+        "is not `supported: <scenario id>`, `no: <reason>`, `gap: <reason>` "
+        "or `gap until <YYYY-MM-DD>: <reason>`"
+    )
+
+
+def scenario_ids(value: str) -> list[str]:
+    """The scenario ids a ``supported: a, b`` mark names."""
+    match = SUPPORTED_RE.match(value)
+    if not match:
+        return []
+    return [sid.strip() for sid in match.group(1).split(",")]
+
+
+def mark_kind(value: str) -> str:
+    """``supported``, ``no`` or ``gap`` for a valid mark."""
+    return "supported" if value.startswith("supported") else value.split(":", 1)[0].split(" ", 1)[0]
+
+
+def gap_until(value: str) -> date | None:
+    """The date a dated gap is allowed until; None for any other mark."""
+    match = DATED_GAP_RE.match(value)
+    return date.fromisoformat(match.group(1)) if match else None
+
+
+def load_scenarios(root: Path) -> dict[str, set[str]]:
+    """Every conformance scenario under ``root``: id to the ledger ids it covers."""
+    folder = root / SCENARIO_DIR
+    scenarios: dict[str, set[str]] = {}
+    if not folder.is_dir():
+        return scenarios
+    for path in sorted(folder.glob("*.json")):
+        rel = path.relative_to(root).as_posix()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise ParityError(f"{rel}: does not parse: {error}") from error
+        covers = data.get("covers") if isinstance(data, dict) else None
+        if not isinstance(data, dict) or data.get("id") != path.stem:
+            raise ParityError(f"{rel}: its id is not its file name")
+        if not isinstance(covers, list) or not all(isinstance(c, str) for c in covers):
+            raise ParityError(f"{rel}: covers is not a list of ledger ids")
+        scenarios[path.stem] = set(covers)
+    return scenarios
 
 
 def _toml_string(text: str) -> str:
@@ -253,14 +359,23 @@ def _skipped(root: Path) -> list[str]:
     return sorted(name for name in SKIPPED_CLIENTS if (root / CLIENTS_DIR / name).is_dir())
 
 
-def check(root: Path, out) -> int:
+def check(root: Path, out, release: bool = False, today: date | None = None) -> int:
+    today = today or date.today()
     try:
         ledger = {item.id for item in build_ledger(root)}
+        scenarios = load_scenarios(root)
     except ParityError as error:
         print(f"error: {error}", file=out)
         return 1
     errors: list[str] = []
+    warnings: list[str] = []
     tallies: list[str] = []
+    for sid, covers in sorted(scenarios.items()):
+        for item_id in sorted(covers - ledger):
+            errors.append(
+                f"scenario {sid} covers {item_id}, which is not in the ledger; "
+                f"drop it from {(SCENARIO_DIR / f'{sid}.json').as_posix()}"
+            )
     files = client_files(root)
     for client, path in files:
         rel = path.relative_to(root).as_posix()
@@ -281,7 +396,8 @@ def check(root: Path, out) -> int:
         for item_id in sorted(ledger - items.keys()):
             errors.append(
                 f"{client}: {item_id} is unmarked; add it to {rel} as "
-                f"`supported`, `no: <reason>` or `gap: <reason>`"
+                f"`supported: <scenario id>`, `no: <reason>` or "
+                f"`gap until <YYYY-MM-DD>: <reason>`"
             )
         for item_id in sorted(items):
             value = items[item_id]
@@ -296,16 +412,45 @@ def check(root: Path, out) -> int:
                     f"{client}: {item_id} = {value!r} {problem}; change it in {rel}"
                 )
                 continue
-            counts["supported" if value == "supported" else value.split(":", 1)[0]] += 1
+            for sid in scenario_ids(value):
+                if sid not in scenarios:
+                    errors.append(
+                        f"{client}: {item_id} names scenario {sid}, which does not exist "
+                        f"in {SCENARIO_DIR.as_posix()}"
+                    )
+                elif item_id not in scenarios[sid]:
+                    errors.append(
+                        f"{client}: {item_id} names scenario {sid}, which does not cover it; "
+                        f"add it to the scenario's covers or name another"
+                    )
+            until = gap_until(value)
+            if until is not None and until < today:
+                line = f"{client}: {item_id} is a gap past its date ({until.isoformat()}) in {rel}"
+                (errors if release else warnings).append(line)
+            elif release and value == UNTRIAGED:
+                errors.append(f"{client}: {item_id} is not triaged yet; mark it in {rel}")
+            elif release and mark_kind(value) == "gap" and until is None:
+                errors.append(
+                    f"{client}: {item_id} is a gap with no date; mark it "
+                    f"`gap until <YYYY-MM-DD>: <reason>` in {rel}"
+                )
+            counts[mark_kind(value)] += 1
         tallies.append(
             f"{client}: {counts['supported']} supported, {counts['no']} no, "
             f"{counts['gap']} gap ({len(ledger)} ledger items)"
         )
-    print(f"client parity: {len(ledger)} ledger items, {len(files)} clients", file=out)
+    what = "release check" if release else "client parity"
+    print(
+        f"{what}: {len(ledger)} ledger items, {len(files)} clients, "
+        f"{len(scenarios)} scenarios",
+        file=out,
+    )
     for line in tallies:
         print(f"  {line}", file=out)
     for client in _skipped(root):
         print(f"  {client}: skipped ({SKIPPED_CLIENTS[client]})", file=out)
+    for line in warnings:
+        print(f"warning: {line}", file=out)
     if not errors:
         return 0
     print(f"{len(errors)} errors:", file=out)
@@ -324,7 +469,7 @@ def _header_and_newline(path: Path, client: str) -> tuple[list[str], str]:
         return (
             [
                 f"# Client parity marks for {client} (see clients/PARITY.md).",
-                "# Each ledger id is `supported`, `no: <reason>` or `gap: <reason>`.",
+                "# Each ledger id is `supported: <scenario id>`, `no: <reason>` or `gap until <YYYY-MM-DD>: <reason>`.",
                 f"# Check: python devtools/qa/parity/client_parity.py check. Sync: {FIX_COMMAND} --client {client}",
             ],
             "\n",
@@ -409,6 +554,14 @@ def main(argv: list[str] | None = None, out=None) -> int:
     ledger.add_argument("--root", type=Path, default=argparse.SUPPRESS)
     check_cmd = commands.add_parser("check", help="check every clients/*/parity.toml")
     check_cmd.add_argument("--root", type=Path, default=argparse.SUPPRESS)
+    check_cmd.add_argument(
+        "--release",
+        action="store_true",
+        help="also fail on untriaged gaps, gaps with no date and gaps past their date",
+    )
+    check_cmd.add_argument(
+        "--today", type=date.fromisoformat, help="the date gaps are checked against (default today)"
+    )
     fix_cmd = commands.add_parser("fix", help="sync parity.toml files with the ledger")
     fix_cmd.add_argument("--client", help="the client to fix or create (default: all)")
     fix_cmd.add_argument("--root", type=Path, default=argparse.SUPPRESS)
@@ -423,7 +576,7 @@ def main(argv: list[str] | None = None, out=None) -> int:
         out.write(render_ledger(items, args.format))
         return 0
     if args.command == "check":
-        return check(root, out)
+        return check(root, out, release=args.release, today=args.today)
     return fix(root, args.client, out)
 
 

@@ -15,6 +15,7 @@ use h7_commands::{About, Commands};
 use h7_kernel::store::BoxFuture;
 use h7_kernel::{AddrPattern, Address, Body};
 use h7_services_api::pb::catalog::{ProviderSetEvent, SelectedEvent};
+use h7_services_api::pb::thread::Route as ThreadRoute;
 use h7_statetree::Value;
 use h7_statetree::replicator::Replicator;
 use h7_statetree::traits::TreeRead;
@@ -118,7 +119,8 @@ impl PluginCommands for CatalogCommands {
 
 /// What the catalog's built-ins read: providers and picks from the
 /// catalog, a thread from its node in the state tree (title, folder,
-/// agent, and whether it has a session).
+/// agent, whether it has a session, its route, the route that waits and
+/// the size of its history).
 struct ServerCatalog {
     services: Weak<ServicesSystem>,
     replicator: Replicator,
@@ -126,6 +128,14 @@ struct ServerCatalog {
 
 fn text(v: Option<&Value>) -> String {
     v.and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+/// A `thread.Route` prop, which the tree keeps as its encoded bytes.
+fn route(v: Option<&Value>) -> Option<ThreadRoute> {
+    match v? {
+        Value::Bytes(b) => <ThreadRoute as prost::Message>::decode(b.as_ref()).ok(),
+        _ => None,
+    }
 }
 
 impl CatalogFacts for ServerCatalog {
@@ -142,6 +152,9 @@ impl CatalogFacts for ServerCatalog {
                 cwd: text(tree.get(&addr, "cwd")),
                 backend: text(tree.get(&addr, "backend")),
                 started: !text(tree.get(&addr, "session_id")).is_empty(),
+                route: route(tree.get(&addr, "route")),
+                pending: route(tree.get(&addr, "pending_route")),
+                history_tokens: tree.get(&addr, "history_tokens").and_then(Value::as_u64),
             })
         });
         Box::pin(async move { facts })

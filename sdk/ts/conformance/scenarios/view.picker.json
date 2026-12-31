@@ -1,0 +1,13 @@
+{
+  "id": "view.picker",
+  "doc": "open of a picker shows the choices of a catalog option.",
+  "covers": ["enum:intents.ViewKind.picker"],
+  "steps": [
+    {"catalog": {"providers": [{"id": "claude", "label": "Claude", "order": 0, "default": true, "takes_over": true}, {"id": "codex", "label": "Codex", "order": 1, "takes_over": true}], "models": [{"provider": "claude", "id": "opus", "label": "Opus", "default": true, "context_window": 1000000}, {"provider": "codex", "id": "gpt-6.3", "label": "GPT-6.3", "default": true, "context_window": 272000}]}},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "title", "pick"]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "backend", "claude"]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "model", "opus"]},
+    {"intent": {"kind": "INTENT_KIND_OPEN", "view": {"kind": "VIEW_KIND_PICKER", "option": "model"}}, "expect": "done"},
+    {"mark": "open", "expect": {"views": ["picker:model"]}}
+  ]
+}

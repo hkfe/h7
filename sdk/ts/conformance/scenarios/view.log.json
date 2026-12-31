@@ -1,0 +1,9 @@
+{
+  "id": "view.log",
+  "doc": "open of a plugin's log shows it.",
+  "covers": ["enum:intents.ViewKind.log"],
+  "steps": [
+    {"intent": {"kind": "INTENT_KIND_OPEN", "view": {"kind": "VIEW_KIND_LOG", "pluginLog": "demo"}}, "expect": "done"},
+    {"mark": "open", "expect": {"views": ["log:demo"]}}
+  ]
+}

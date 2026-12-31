@@ -1,0 +1,9 @@
+{
+  "id": "intent.unknown_kind",
+  "doc": "An intent kind this client does not know is declined too_old (spec 5.6).",
+  "covers": [],
+  "steps": [
+    {"intent": {"kind": 99, "view": {"kind": "VIEW_KIND_HELP"}}, "expect": "too_old"},
+    {"mark": "declined", "expect": {"views": [], "shows": ["cannot 99"]}}
+  ]
+}

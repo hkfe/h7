@@ -810,9 +810,9 @@ jobs:
   # (devtools/test-rules: no sleeps, no real network, no agent CLIs, no
   # snapshot files, low proptest case counts, `#[ignore = "nightly"]`
   # only; hits fail in the crates of devtools/test-rules/enforced.txt and
-  # warn elsewhere) and client parity (clients/PARITY.md: every replicated
-  # node, call, remote, action and Option kind is marked in each
-  # clients/*/parity.toml, and client code holds no hard-coded effort,
+  # warn elsewhere) and client parity (clients/PARITY.md: every ledger
+  # item is marked in each clients/*/parity.toml, each `supported` names a
+  # conformance scenario that covers it, and client code holds no hard-coded effort,
   # model, mode or command lists) on every run; and, when the plan says
   # so, actionlint (the workflow files and their shell) and luau-lsp over
   # the per-plugin types h7-manifest generates (`luau`). A failed lint does not hide the
@@ -845,6 +845,13 @@ jobs:
           python devtools/qa/parity/client_parity.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+      # A release: a pull request into master, a release/ branch (Prepare
+      # release starts CI there by dispatch, so base_ref is empty) or master
+      # itself. No gap left untriaged or undated, and none past its date
+      # (clients/PARITY.md).
+      - name: The release parity check
+        if: ${{ !cancelled() && (github.base_ref == 'master' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/release/')) }}
+        run: python devtools/qa/parity/client_parity.py check --release
       - name: No hard-coded choice lists in client code
         if: ${{ !cancelled() }}
         run: |

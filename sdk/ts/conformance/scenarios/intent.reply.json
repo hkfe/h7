@@ -1,0 +1,12 @@
+{
+  "id": "intent.reply",
+  "doc": "reply is text for this window, in each tone.",
+  "covers": ["intent:reply", "enum:intents.Tone.normal", "enum:intents.Tone.ok", "enum:intents.Tone.warn", "enum:intents.Tone.error"],
+  "steps": [
+    {"intent": {"kind": "INTENT_KIND_REPLY", "reply": {"text": "Plain words.", "tone": "TONE_NORMAL"}}, "expect": "done"},
+    {"intent": {"kind": "INTENT_KIND_REPLY", "reply": {"text": "Saved.", "tone": "TONE_OK"}}, "expect": "done"},
+    {"intent": {"kind": "INTENT_KIND_REPLY", "reply": {"text": "Careful now.", "tone": "TONE_WARN"}}, "expect": "done"},
+    {"intent": {"kind": "INTENT_KIND_REPLY", "reply": {"text": "That broke.", "tone": "TONE_ERROR", "code": "h7/demo_failed", "next": "try again"}}, "expect": "done"},
+    {"mark": "replied", "expect": {"shows": ["Plain words.", "Saved.", "Careful now.", "That broke."]}}
+  ]
+}

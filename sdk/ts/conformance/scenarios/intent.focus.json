@@ -1,0 +1,11 @@
+{
+  "id": "intent.focus",
+  "doc": "focus brings a view forward; a view that is not open is opened.",
+  "covers": ["intent:focus"],
+  "steps": [
+    {"intent": {"kind": "INTENT_KIND_FOCUS", "view": {"kind": "VIEW_KIND_SETTINGS"}}, "expect": "done"},
+    {"mark": "opened", "expect": {"views": ["settings"]}},
+    {"intent": {"kind": "INTENT_KIND_FOCUS", "view": {"kind": "VIEW_KIND_SETTINGS"}}, "expect": "done"},
+    {"mark": "focused", "expect": {"views": ["settings"]}}
+  ]
+}

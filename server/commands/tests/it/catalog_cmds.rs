@@ -9,18 +9,19 @@ use std::sync::{Arc, Mutex};
 use h7_commands::About;
 use h7_commands::catalog_cmds::{
     BACKEND_USAGE, CatalogFacts, CatalogLine, Confirmer, MODEL_USAGE, ThreadFacts, new_title,
+    tokens,
 };
 use h7_commands::parse::{Line, ParseError, parse};
 use h7_commands::service::{Caller, Commands};
 use h7_services_api::pb::catalog::{
-    Choice, ModelEntry, Option as CatOption, OptionKind, ProviderSetEvent, Risk, SelectRequest,
-    SelectedEvent,
+    Choice, ModelEntry, Option as CatOption, OptionKind, ProviderSetEvent, Risk, SelectReply,
+    SelectRequest, SelectedEvent,
 };
 use h7_services_api::pb::commands::RunRequest;
 use h7_services_api::pb::intents::{
     self as i, AskForm, CallerKind, IntentKind, Outcome, Tone, ViewKind,
 };
-use h7_services_api::pb::thread::{SwapBackendReply, SwapBackendRequest};
+use h7_services_api::pb::thread::{Route, SetRouteReply, SetRouteRequest};
 use h7_services_api::pb::threads::{CreateReply, CreateRequest};
 use h7_services_api::rt::{BoxFuture, ServiceError};
 use prost::Message;
@@ -102,7 +103,8 @@ fn providers() -> Vec<ProviderSetEvent> {
 
 /// One thread on Claude, started or not; and what was done, in order,
 /// shared with the caller and the confirmer. A pick of another provider
-/// moves the thread and its Selection to it, as the catalog does.
+/// moves the thread and its Selection to it, as the catalog does; while
+/// the thread is busy only the Selection moves, and the route waits.
 struct Fake {
     thread: Mutex<ThreadFacts>,
     selection: Mutex<Option<SelectedEvent>>,
@@ -111,9 +113,11 @@ struct Fake {
     answer: Option<bool>,
     done: Mutex<Vec<String>>,
     selects: Mutex<Vec<SelectRequest>>,
-    swaps: Mutex<Vec<SwapBackendRequest>>,
+    routes: Mutex<Vec<SetRouteRequest>>,
     creates: Mutex<Vec<CreateRequest>>,
     asks: Mutex<Vec<i::Intent>>,
+    /// What a move answers: waits for the turn, or asks the person first.
+    moved: Mutex<SelectReply>,
 }
 
 fn fake(started: bool) -> Arc<Fake> {
@@ -123,6 +127,13 @@ fn fake(started: bool) -> Arc<Fake> {
             cwd: "/home/me/h7".into(),
             backend: "claude".into(),
             started,
+            route: Some(Route {
+                backend: "claude".into(),
+                model: None,
+                account: None,
+            }),
+            pending: None,
+            history_tokens: started.then_some(182_400),
         }),
         selection: Mutex::new(Some(SelectedEvent {
             thread: THREAD.into(),
@@ -135,10 +146,21 @@ fn fake(started: bool) -> Arc<Fake> {
         answer: Some(true),
         done: Mutex::default(),
         selects: Mutex::default(),
-        swaps: Mutex::default(),
+        routes: Mutex::default(),
         creates: Mutex::default(),
         asks: Mutex::default(),
+        moved: Mutex::default(),
     })
+}
+
+/// A started thread whose moves answer `pending` and `asked`.
+fn moving(pending: bool, asked: bool) -> Arc<Fake> {
+    let f = fake(true);
+    *f.moved.lock().unwrap() = SelectReply {
+        pending: Some(pending),
+        asked: Some(asked),
+    };
+    f
 }
 
 fn answering(answer: Option<bool>) -> Arc<Fake> {
@@ -199,9 +221,14 @@ impl Caller for Calls {
         let out = match (service, method) {
             ("catalog", "select") => {
                 let req = SelectRequest::decode(args.as_slice()).unwrap();
-                f.picked(&req);
+                let changed = f.picked(&req);
                 f.selects.lock().unwrap().push(req);
-                Vec::new()
+                if changed {
+                    f.moved.lock().unwrap().encode_to_vec()
+                } else {
+                    // A pick of what the Selection names already applies.
+                    Vec::new()
+                }
             }
             ("threads", "create") => {
                 f.creates
@@ -224,14 +251,20 @@ impl Caller for Calls {
         method: &'a str,
         args: Vec<u8>,
     ) -> BoxFuture<'a, Result<Vec<u8>, ServiceError>> {
-        assert_eq!((thread, method), (THREAD, "swap_backend"));
+        assert_eq!((thread, method), (THREAD, "set_route"));
         let f = &self.0;
-        f.done.lock().unwrap().push("thread.swap_backend".into());
-        f.swaps
+        f.done.lock().unwrap().push("thread.set_route".into());
+        f.routes
             .lock()
             .unwrap()
-            .push(SwapBackendRequest::decode(args.as_slice()).unwrap());
-        let out = SwapBackendReply { swapped: true }.encode_to_vec();
+            .push(SetRouteRequest::decode(args.as_slice()).unwrap());
+        let moved = *f.moved.lock().unwrap();
+        let out = SetRouteReply {
+            changed: true,
+            pending: moved.pending.unwrap_or(false),
+            asked: moved.asked.unwrap_or(false),
+        }
+        .encode_to_vec();
         Box::pin(async move { Ok(out) })
     }
 }
@@ -239,11 +272,13 @@ impl Caller for Calls {
 impl Fake {
     /// What the catalog does with a pick: another provider moves the
     /// thread to it, with the model named or the provider's default.
-    fn picked(&self, req: &SelectRequest) {
+    /// Whether the Selection changed.
+    fn picked(&self, req: &SelectRequest) -> bool {
         let mut selection = self.selection.lock().unwrap();
         let Some(s) = selection.as_mut() else {
-            return;
+            return false;
         };
+        let before = s.clone();
         if let Some(to) = req.provider.as_ref().filter(|p| **p != s.provider) {
             let default = self
                 .providers
@@ -255,10 +290,23 @@ impl Fake {
             s.provider = to.clone();
             s.model = req.model.clone().unwrap_or(default);
             s.options.clear();
-            self.thread.lock().unwrap().backend = to.clone();
+            let moved = self.moved.lock().unwrap();
+            let mut thread = self.thread.lock().unwrap();
+            let route = Route {
+                backend: to.clone(),
+                model: Some(s.model.clone()),
+                account: None,
+            };
+            if moved.pending == Some(true) {
+                thread.pending = Some(route);
+            } else if moved.asked != Some(true) {
+                thread.backend = to.clone();
+                thread.route = Some(route);
+            }
         } else if let Some(model) = &req.model {
             s.model = model.clone();
         }
+        *s != before || !req.options.is_empty()
     }
 }
 
@@ -496,16 +544,108 @@ async fn backend_before_the_first_session_is_a_pick() {
 }
 
 #[tokio::test]
-async fn backend_that_takes_over_swaps_in_place() {
+async fn backend_on_a_started_thread_selects_instead_of_swapping() {
     let f = fake(true);
     let (r, text, done) = ran(&f, "/backend Codex").await;
-    // A pick of the agent: the catalog swaps the thread.
+    // A pick of the agent: the catalog moves the thread with set_route.
     assert_eq!(done, ["catalog.select"]);
-    let selects = f.selects.lock().unwrap();
-    assert_eq!(selects[0].provider.as_deref(), Some("codex"));
-    assert_eq!(selects[0].model, None);
-    assert_eq!(text, "Now on Codex, with this conversation");
+    assert!(f.routes.lock().unwrap().is_empty());
+    {
+        let selects = f.selects.lock().unwrap();
+        assert_eq!(selects[0].provider.as_deref(), Some("codex"));
+        assert_eq!(selects[0].model, None);
+    }
+    assert_eq!(
+        text,
+        "Now on Codex. Your next message also sends this thread's history, about 182k tokens."
+    );
     assert_eq!(r.outcome, Outcome::Handled as i32);
+    // With the history's size not known yet, the reply says less.
+    let f = fake(true);
+    f.thread.lock().unwrap().history_tokens = None;
+    let (_, text, _) = ran(&f, "/backend codex").await;
+    assert_eq!(text, "Now on Codex, with this conversation");
+}
+
+#[tokio::test]
+async fn backend_on_a_busy_thread_waits_for_the_turn() {
+    let f = moving(true, false);
+    let (_, text, done) = ran(&f, "/backend codex").await;
+    assert_eq!(done, ["catalog.select"]);
+    assert_eq!(text, "Moving to Codex, after this turn.");
+    assert_eq!(f.thread.lock().unwrap().backend, "claude");
+    // Asked again while it waits: nothing more to do.
+    let (_, text, done) = ran(&f, "/backend codex").await;
+    assert_eq!(done, ["catalog.select"]);
+    assert_eq!(text, "Moving to Codex, after this turn.");
+    // The agent it runs on drops the waiting move.
+    let (_, text, done) = ran(&f, "/backend claude").await;
+    assert_eq!(done, ["catalog.select", "thread.set_route"]);
+    assert_eq!(
+        f.routes.lock().unwrap()[0].route,
+        Some(Route {
+            backend: "claude".into(),
+            model: None,
+            account: None,
+        })
+    );
+    assert_eq!(text, "Staying on Claude Code");
+    let f = moving(false, true);
+    let (_, text, _) = ran(&f, "/backend codex").await;
+    assert_eq!(text, "Moving to Codex, once you confirm.");
+}
+
+#[tokio::test]
+async fn model_of_another_provider_moves_the_thread() {
+    let f = fake(true);
+    let (_, text, done) = ran(&f, "/model GPT high").await;
+    assert_eq!(done, ["catalog.select"]);
+    {
+        let selects = f.selects.lock().unwrap();
+        let [s] = selects.as_slice() else {
+            panic!("one select: {selects:?}")
+        };
+        assert_eq!(s.provider.as_deref(), Some("codex"));
+        assert_eq!(s.model.as_deref(), Some("gpt"));
+        assert_eq!(s.options.get("effort").map(String::as_str), Some("high"));
+    }
+    assert_eq!(
+        text,
+        "Model: GPT (Codex), effort High. Your next message also sends this thread's history, about 182k tokens."
+    );
+    assert_eq!(f.thread.lock().unwrap().backend, "codex");
+    // A model both have is the thread's own provider's.
+    let (_, text, _) = ran(&f, "/model opus").await;
+    assert_eq!(
+        f.selects.lock().unwrap()[1].provider.as_deref(),
+        Some("codex")
+    );
+    assert_eq!(text, "Model: Opus");
+    // Before its first session there is no history to send.
+    let f = fake(false);
+    let (_, text, _) = ran(&f, "/model gpt").await;
+    assert_eq!(text, "Model: GPT (Codex)");
+}
+
+#[tokio::test]
+async fn model_of_another_provider_on_a_busy_thread_says_when() {
+    let f = moving(true, false);
+    let (_, text, _) = ran(&f, "/model gpt").await;
+    assert_eq!(text, "Model: GPT (Codex), after this turn.");
+    assert_eq!(f.thread.lock().unwrap().backend, "claude");
+    let f = moving(false, true);
+    let (_, text, _) = ran(&f, "/model gpt").await;
+    assert_eq!(text, "Model: GPT (Codex), once you confirm.");
+    // The thread's own model waits too.
+    let f = moving(true, false);
+    let (_, text, _) = ran(&f, "/model sonnet").await;
+    assert_eq!(text, "Model: Sonnet, after this turn.");
+    // The model a move waits for already: it still waits.
+    let f = moving(true, false);
+    ran(&f, "/backend codex").await;
+    let (_, text, _) = ran(&f, "/model gpt").await;
+    assert_eq!(text, "Model: GPT (Codex), after this turn.");
+    assert_eq!(f.thread.lock().unwrap().backend, "claude");
 }
 
 #[tokio::test]
@@ -533,13 +673,18 @@ async fn the_thread_agent_wins_over_a_stale_selection() {
         assert_eq!(selects[0].model.as_deref(), Some("gpt"));
     }
     // /backend claude moves it back. The Selection already says Claude, so
-    // a pick would change nothing: the thread is swapped directly.
+    // a pick would change nothing: the thread is asked directly.
     let f = fake(true);
     f.thread.lock().unwrap().backend = "codex".into();
     let (_, text, done) = ran(&f, "/backend claude").await;
-    assert_eq!(done, ["thread.swap_backend"]);
-    assert_eq!(f.swaps.lock().unwrap()[0].backend, "claude");
-    assert_eq!(text, "Now on Claude Code, with this conversation");
+    assert_eq!(done, ["thread.set_route"]);
+    let route = f.routes.lock().unwrap()[0].route.clone().unwrap();
+    assert_eq!(route.backend, "claude");
+    assert_eq!(route.model.as_deref(), Some("opus"));
+    assert_eq!(
+        text,
+        "Now on Claude Code. Your next message also sends this thread's history, about 182k tokens."
+    );
 }
 
 #[tokio::test]
@@ -574,6 +719,16 @@ async fn backend_on_its_own_agent_or_an_unknown_one_does_nothing() {
     let (_, text, done) = ran(&f, "/backend claude").await;
     assert_eq!(text, "Already on Claude Code");
     assert!(done.is_empty());
+    // An agent that cannot take a thread over says so too.
+    let f = fake(true);
+    f.thread.lock().unwrap().backend = "gemini".into();
+    let (_, text, done) = ran(&f, "/backend gemini").await;
+    assert_eq!(text, "Already on Gemini CLI");
+    assert!(done.is_empty());
+    // --new still opens a new thread on it.
+    let (_, _, done) = ran(&f, "/backend gemini --new").await;
+    assert_eq!(done, ["threads.create"]);
+    let f = fake(true);
     let err = commands(&f)
         .run_line(run("/backend nope"), &Calls(f.clone()))
         .await
@@ -599,6 +754,15 @@ async fn on_an_added_account_they_are_its_agents_and_never_change_the_account() 
     assert_eq!(picks[0].model.as_deref(), Some("sonnet"));
     // The provider, never the account.
     assert!(picks[0].provider.as_deref().is_none_or(|p| p == "claude"));
+}
+
+#[test]
+fn token_counts_are_rounded() {
+    assert_eq!(tokens(950), "950");
+    assert_eq!(tokens(182_400), "182k");
+    assert_eq!(tokens(999_499), "999k");
+    assert_eq!(tokens(999_500), "1M");
+    assert_eq!(tokens(1_240_000), "1.2M");
 }
 
 #[test]
