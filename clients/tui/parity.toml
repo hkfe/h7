@@ -513,6 +513,7 @@
 "prop:tree.Workflow.status" = "gap until 2027-03-31: no conformance scenario yet"
 "prop:tree.Workflow.tier" = "gap until 2027-03-31: no conformance scenario yet"
 "prop:tree.Workflow.tokens" = "gap until 2027-03-31: no conformance scenario yet"
+"remote:diagnostics.report" = "gap until 2027-03-31: @h7/client sends it for each client warning, but no conformance scenario backs it yet"
 "remote:gateway.answer_prompt" = "gap until 2027-03-31: drawn, but no conformance scenario backs it yet"
 "remote:gateway.presence" = "gap until 2027-03-31: drawn, but no conformance scenario backs it yet"
 "remote:intents.closed" = "gap until 2027-03-31: drawn, but no conformance scenario backs it yet"
