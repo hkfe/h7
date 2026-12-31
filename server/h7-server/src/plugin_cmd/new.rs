@@ -1,7 +1,8 @@
 //! `h7-server plugin new <name>`: a plugin folder in the fixed layout
-//! (spec 13.1) that this H7 starts and `plugin check` passes. It declares
-//! only services the 0.6 server has: a command `/<name>` (`Input`) that
-//! raises a notice (`Notices`).
+//! (spec 13.1) that this H7 starts and `plugin check --strict` passes. It
+//! is plugin API 3 (`schema = 4`) and declares only services the 0.6
+//! server has: a command `/<name>` (`Input`) that raises a notice
+//! (`Notices`).
 
 use std::fs;
 use std::io::{self, Write};
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 use h7_plugins_host::manifest;
 
 use super::PluginCmdError;
+use super::migrate::API3_SINCE;
 
 /// Creates the plugin `name` in `parent/name`, which must not exist or be
 /// empty.
@@ -75,9 +77,10 @@ pub fn files(name: &str) -> Vec<(String, String)> {
 
 fn manifest_text(name: &str) -> String {
     format!(
-        "schema = 3\nname = \"{name}\"\nversion = \"0.1.0\"\n\
+        "schema = 4\nname = \"{name}\"\nversion = \"0.1.0\"\n\
          description = \"Says hello: a plugin made by h7-server plugin new\"\n\n\
-         [services]\ninput = \"^2.0\"\n\
+         [h7]\nmin = \"{API3_SINCE}\"\n\n\
+         [services]\ninput = \"^3.0\"\n\
          notices = {{ version = \"^1.0\", scopes = [\"raise\"], why = \"says hello in a notice\" }}\n\n\
          [load]\non = [\"command:{name}\"]\n\n\
          [commands.{name}]\ndescription = \"Says hello\"\n"

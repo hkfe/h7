@@ -10,7 +10,7 @@ use h7_plugins_host::secrets::{origin_of, settings_for};
 fn manifest(name: &str) -> h7_plugins_host::manifest::Manifest {
     parse(
         &format!(
-            "schema = 3\nname = \"{name}\"\nversion = \"1.0.0\"\ndescription = \"d\"\n\
+            "schema = 4\nname = \"{name}\"\nversion = \"1.0.0\"\ndescription = \"d\"\n\
              [services]\nsecrets = \"^1\"\nnet = {{ version = \"^1\", hosts = [\"api.example.com\", \"*.cdn.example.com\"] }}\n\
              [settings.token]\ntype = \"string\"\noptional = true\nsecret = true\nrenamed_from = \"old_token\"\nhosts = [\"api.example.com\"]\n\
              [settings.cdn]\ntype = \"string\"\noptional = true\nsecret = true\nhosts = [\"*.cdn.example.com\"]\n\

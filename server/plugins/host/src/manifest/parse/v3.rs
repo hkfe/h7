@@ -1,6 +1,12 @@
-//! Schema 3, for plugin system v2: `[services]` instead of permissions,
-//! `[load] on` triggers, actions under `[keys]`, `[tools]`, named stores
-//! and an exports version. Read strictly.
+//! Schemas 3 and 4, for plugin system v2: `[services]` instead of
+//! permissions, `[load] on` triggers, actions under `[keys]`, `[tools]`,
+//! named stores and an exports version. Read strictly.
+//!
+//! Schema 4 is plugin API 3 (contract spec 7.7): every service is a
+//! schema service, at a range its schema version meets. Schema 3 is
+//! plugin API 2, which also took 0.5 services and ranges; it is read so
+//! that `plugin check` and `plugin migrate` can say what to change, and
+//! the host refuses it.
 
 use std::collections::BTreeMap;
 
@@ -174,7 +180,8 @@ const PATH_ROOTS: &[&str] = &["$workspace", "$data", "$home"];
 /// The longest Fs path part, in bytes.
 const PART_MAX: usize = 255;
 
-pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
+/// Reads schema 3, or schema 4 (plugin API 3) when `api3`.
+pub(super) fn v3(ck: &mut Ck<'_>, api3: bool) -> Option<Manifest> {
     let t = &ck.doc.table;
     let mut known = TOP.to_vec();
     known.extend(REPLACED.iter().map(|(k, _)| *k));
@@ -195,8 +202,11 @@ pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
         name = None;
     }
     let mut m = blank(name.clone().unwrap_or_default());
-    m.schema = 3;
-    m.h7.api = semver::VersionReq::parse("^2").unwrap_or(semver::VersionReq::STAR);
+    // The schema key selects the plugin API; no range does (contract spec
+    // 7.5).
+    m.schema = if api3 { 4 } else { 3 };
+    let api = if api3 { "^3" } else { "^2" };
+    m.h7.api = semver::VersionReq::parse(api).unwrap_or(semver::VersionReq::STAR);
     header(ck, t, &mut m);
     if let Some(v) = t.get("runs") {
         match v.as_str() {
@@ -215,14 +225,14 @@ pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
     m.categories = ck.strings(t, &[], "categories", false).unwrap_or_default();
     if let Some(h7) = ck.table(t, &[], "h7") {
         let at = path!["h7"];
-        only(ck, h7, "h7", &["min"]);
+        only(ck, h7, "h7", &["min"], api3);
         m.h7.min = ck.version(h7, &at, "min");
     }
     relations(ck, t, &mut m, name.as_deref(), true);
     commands(ck, t, &mut m, true);
     keys(ck, t, &mut m);
     tools(ck, t, &mut m);
-    services_table(ck, t, &mut m);
+    services_table(ck, t, &mut m, api3);
     load(ck, t, &mut m);
     let network = (m.services.get("net"))
         .and_then(|s| s.params.get("hosts"))
@@ -234,7 +244,10 @@ pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
         for s in m.settings.iter().filter(|s| s.secret) {
             ck.bad(
                 path!["settings", s.key.as_str(), "secret"],
-                "a secret setting needs the Secrets service: add secrets = \"^2.0\" to [services]",
+                format!(
+                    "a secret setting needs the Secrets service: add secrets = \"{}\" to [services]",
+                    range_for("secrets", api3)
+                ),
             );
         }
     }
@@ -245,13 +258,23 @@ pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
 }
 
 /// [`Ck::only`] for a top-level table, naming what replaced a schema-2 key.
-fn only(ck: &mut Ck<'_>, t: &Table, table: &str, allowed: &[&str]) {
+fn only(ck: &mut Ck<'_>, t: &Table, table: &str, allowed: &[&str], api3: bool) {
     let mut known = allowed.to_vec();
     for (in_table, key, hint) in REPLACED_KEYS {
         if *in_table == table {
             known.push(*key);
             if t.contains_key(*key) {
-                ck.bad(path![table, *key], *hint);
+                // Schema 4 has no `fs`: its files service is `files`.
+                let hint = if api3 && (table, *key) == ("storage", "files") {
+                    format!(
+                        "schema 4 has no [storage] files: declare files = {{ version = \"{}\", \
+                         scopes = [\"write\"] }} under [services]",
+                        range_for("files", true)
+                    )
+                } else {
+                    hint.to_string()
+                };
+                ck.bad(path![table, *key], hint);
             }
         }
     }
@@ -502,13 +525,18 @@ fn schema_shape(schema: &serde_json::Value, at: &str) -> Result<(), String> {
 
 /// `[services]`: each service with its range, scopes and parameters.
 /// Runs after `[tools]`, which fills the Tools parameter.
-fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
+/// With `api3` (schema 4), every key is a schema service at a range its
+/// schema version meets; a 0.5 key or range fails with a `migrate` hint.
+fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
     let declared = ck.table(t, &[], "services");
     if !declared.is_some_and(|s| s.contains_key("tools")) {
         for tool in m.tools.keys() {
             ck.bad(
                 path!["tools", tool],
-                "a tool needs the Tools service: add tools = \"^2.0\" under [services]",
+                format!(
+                    "a tool needs the Tools service: add tools = \"{}\" under [services]",
+                    range_for("tools", api3)
+                ),
             );
         }
     }
@@ -526,6 +554,10 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
             continue;
         }
         let p = path!["services", key];
+        if api3 {
+            api3_service(ck, key, v, &p, &keys, m);
+            continue;
+        }
         // A schema service takes the schema's scopes and params (contract
         // spec 7.1), unless it is also a 0.5 key asked for at a range the
         // schema's version does not meet (`git = "^2.0"`): that one is
@@ -635,6 +667,57 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
             }
         }
         m.services.insert(key.clone(), svc);
+    }
+}
+
+/// `[services] <key>` in schema 4: a schema service at a range its
+/// schema version meets. A 0.5 range or a 0.5 service fails, naming what
+/// to write and `h7-server plugin migrate`, which rewrites it.
+fn api3_service(
+    ck: &mut Ck<'_>,
+    key: &str,
+    v: &Value,
+    p: &[String],
+    keys: &[&str],
+    m: &mut Manifest,
+) {
+    match registry::grant(key) {
+        Some(grant) if meets(grant, v) => schema_service(ck, key, grant, v, p, m),
+        Some(grant) => {
+            let (major, minor, patch) = grant.version;
+            ck.bad(
+                p.to_vec(),
+                format!(
+                    "{key} is {major}.{minor}.{patch} in plugin API 3, which this range does not \
+                     match; write \"^{major}.0\" (h7-server plugin migrate rewrites it)"
+                ),
+            );
+        }
+        None if services::by_key(key).is_some() => ck.bad(
+            p.to_vec(),
+            format!(
+                "{key} is a 0.5 service with no plugin API 3 path; remove it and its calls \
+                 (h7-server plugin migrate lists what to change)"
+            ),
+        ),
+        None => {
+            let schema: Vec<&str> = (keys.iter().copied())
+                .filter(|k| registry::grant(k).is_some())
+                .collect();
+            let hint = crate::manifest::did_you_mean(key, &schema)
+                .map(|k| format!("; did you mean {k}?"))
+                .unwrap_or_default();
+            ck.bad(p.to_vec(), format!("{key:?} is not a service{hint}"));
+        }
+    }
+}
+
+/// The range to suggest for service `key`: its schema version's major in
+/// schema 4, the 0.5 range in schema 3.
+fn range_for(key: &str, api3: bool) -> String {
+    match registry::grant(key) {
+        Some(grant) if api3 => format!("^{}.0", grant.version.0),
+        _ => "^2.0".to_string(),
     }
 }
 
@@ -880,7 +963,7 @@ fn load(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
     let at = path!["load"];
     let mut eager_set = None;
     if let Some(load) = ck.table(t, &[], "load") {
-        only(ck, load, "load", &["on", "eager", "memory"]);
+        only(ck, load, "load", &["on", "eager", "memory"], m.schema == 4);
         for (i, trigger) in (ck.strings(load, &at, "on", false).unwrap_or_default())
             .into_iter()
             .enumerate()
@@ -1063,7 +1146,7 @@ fn storage(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         return;
     };
     let at = path!["storage"];
-    only(ck, storage, "storage", &["quota", "stores"]);
+    only(ck, storage, "storage", &["quota", "stores"], m.schema == 4);
     let quota = match storage.get("quota") {
         None => QUOTA_DEFAULT,
         Some(v) => match parse_size(v) {

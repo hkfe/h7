@@ -16,7 +16,7 @@ fn home_with_plugin() -> tempfile::TempDir {
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(
         dir.join("plugin.toml"),
-        "schema = 3\nname = \"git-sync\"\nversion = \"1.0.0\"\ndescription = \"syncs\"\n\
+        "schema = 4\nname = \"git-sync\"\nversion = \"1.0.0\"\ndescription = \"syncs\"\n\
          [errors.no_remote]\nlevel = \"warn\"\n\
          message = \"No remote named {remote}. The push was skipped.\"\n\
          help = \"add the remote with git remote add\"\n",

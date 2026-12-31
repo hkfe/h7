@@ -14,7 +14,7 @@ const FITS_1: &[(&str, &[u8])] = &[
     ("README.md", b"# fits\n"),
     (
         "plugin.toml",
-        b"schema = 3\nname = \"fits\"\nversion = \"1.0.0\"\ndescription = \"a default\"\n\
+        b"schema = 4\nname = \"fits\"\nversion = \"1.0.0\"\ndescription = \"a default\"\n\
           [services]\nplugins = \"^1.0\"\n[load]\neager = true\n",
     ),
     ("src/init.luau", b"--!strict\nreturn nil\n"),
@@ -25,7 +25,7 @@ const FITS_2: &[(&str, &[u8])] = &[
     ("README.md", b"# fits\n"),
     (
         "plugin.toml",
-        b"schema = 3\nname = \"fits\"\nversion = \"2.0.0\"\ndescription = \"a default\"\n\
+        b"schema = 4\nname = \"fits\"\nversion = \"2.0.0\"\ndescription = \"a default\"\n\
           [services]\nplugins = \"^1.0\"\n[load]\neager = true\n",
     ),
     ("src/init.luau", b"--!strict\nreturn 2\n"),

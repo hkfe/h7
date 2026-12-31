@@ -8,7 +8,7 @@ use h7_services_api::pb::catalog::{ActionMode, OptionKind};
 
 fn of(rest: &str) -> Listing {
     let toml =
-        format!("schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"d\"\n{rest}");
+        format!("schema = 4\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"d\"\n{rest}");
     listing(&parse(&toml, "plugin.toml").unwrap())
 }
 
@@ -106,7 +106,7 @@ fn a_list_setting_is_its_items_kind_with_one_default_item_per_line() {
 fn a_secret_setting_is_listed_as_a_secret_with_no_value() {
     let l = of(
         "[settings.token]\ntype = \"string\"\nsecret = true\noptional = true\n\
-         [services]\nsecrets = \"^2.0\"\n",
+         [services]\nsecrets = \"^1.0\"\n",
     );
     let o = &l.options[0];
     assert_eq!(
