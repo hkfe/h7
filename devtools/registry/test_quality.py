@@ -237,11 +237,12 @@ class ScopesTest(Base):
 
 class TablesTest(unittest.TestCase):
     def test_scopes_match_the_host(self):
-        text = (ROOT / "server/plugins/host/src/manifest/gen/services.rs").read_text(encoding="utf-8")
+        text = (ROOT / "server/plugins/host/src/manifest/parse/services.rs").read_text(encoding="utf-8")
+        table = text[text.index("pub(crate) const SERVICES") : text.index("/// The service with this")]
         found = {}
-        for block in re.split(r"\n    Service \{", text)[1:]:
-            key = re.search(r'key: "(\w+)"', block).group(1)
-            scopes = tuple(re.findall(r'Scope \{\s*name: "(\w+)"', block))
+        for block in re.split(r"\n    def\(", table)[1:]:
+            key = re.search(r'"(\w+)"', block).group(1)
+            scopes = tuple(re.findall(r'\("(\w+)", &\[', block))
             if scopes:
                 found[key] = scopes
         self.assertEqual(found, quality.SCOPES)

@@ -75,9 +75,9 @@ LADDER = {
 }
 CHECKS = tuple(check for tier in TIERS for check in LADDER[tier])
 
-#: The named scopes a plugin may declare, by service key. A copy of
-#: server/plugins/host/src/manifest/gen/services.rs (test_quality checks
-#: it stays so).
+#: The named 0.5 scopes a plugin may declare, by service key. A copy of
+#: the 0.5 table in server/plugins/host/src/manifest/parse/services.rs
+#: (test_quality checks it stays so).
 SCOPES: dict[str, tuple[str, ...]] = {
     "agents": ("read", "start"),
     "approvals": ("observe", "narrow"),

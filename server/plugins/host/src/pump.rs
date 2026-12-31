@@ -37,7 +37,7 @@ use crate::ui::{
     ASK_GRACE, Asks, Callers, Intents, OpenAsk, Owed, UiChange, UiSink, ask_wait_ms, check_target,
     prompt_props, stamp,
 };
-use crate::workspaces::{PLUGIN_WRITES, WorkspaceFinder, WorkspaceGrants, folder_arg};
+use crate::workspaces::{WorkspaceFinder, WorkspaceGrants, folder_arg};
 
 /// A call a plugin made without a consent it needs: asked the first time
 /// when the plugin may be asked, else refused (`first_use`).
@@ -359,7 +359,13 @@ impl PumpParts {
         if matches!(info.requires.workspace, rt::Workspace::None) {
             return Ok(None);
         }
-        if PLUGIN_WRITES.contains(&(service, method)) && !self.grants.consents().writes() {
+        // A call whose schema writes meets the read-only grant. One that
+        // reads its folder but writes through its scope (`threads.create`)
+        // is refused here.
+        if crate::catalog::writes_in_workspace(service, method)
+            && matches!(info.requires.workspace, rt::Workspace::Read)
+            && !self.grants.consents().writes()
+        {
             let r = Refusal::ReadOnly(format!("{service}.{method}"));
             return Err((
                 r.code(),
