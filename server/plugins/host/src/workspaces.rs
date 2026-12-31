@@ -118,8 +118,9 @@ impl Consents {
         }
     }
 
-    /// What a plugin with no lock entry may do: a dev plugin, never
-    /// installed, so never consented to, with nowhere to keep an answer.
+    /// What a dev plugin may do: never installed, so never consented to,
+    /// with nowhere to keep an answer. An installed folder with no lock
+    /// entry gets `Consents::default()` instead: nothing agreed to.
     /// It reads the person's workspaces (G6), uses every scope with no call
     /// that writes there or runs at I0, and is never asked.
     pub fn dev() -> Consents {

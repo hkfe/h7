@@ -5,12 +5,17 @@
 
 use crate::support;
 
+use std::path::Path;
+
 use h7_kernel::Presence;
 use h7_kernel::budget::RestartPolicy;
 use h7_plugins_host::actor::Origin;
+use h7_plugins_host::consent;
 use h7_plugins_host::host::{HostError, trust_of};
+use h7_plugins_host::packages::lockfile;
+use h7_plugins_host::workspaces::Consents;
 use h7_services_api::pb::plugins::Trust;
-use support::{addr, quick_policy, start_host, until};
+use support::{addr, fixture, quick_policy, start_host, start_host_in, until};
 
 fn stops(h: &support::Host, name: &str) -> usize {
     h.store
@@ -269,4 +274,57 @@ fn trust_goes_by_the_install_source_and_the_index_tier() {
         Some(Trust::Community)
     );
     assert_eq!(trust_of(Origin::Registry, "unverified"), None);
+}
+
+/// Copies the fixture `name` into `<home>/plugins/<folder>`, with no lock
+/// entry.
+fn installed_folder(home: &Path, folder: &str, name: &str) {
+    let dir = home.join("plugins").join(folder);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    for file in ["plugin.toml", "src/init.luau"] {
+        std::fs::copy(fixture(name).join(file), dir.join(file)).unwrap();
+    }
+}
+
+/// Nothing agreed to, and nowhere to keep an answer: a call under any
+/// consent scope is refused `h7/consent_needed` without asking.
+fn agreed_to_nothing(c: &Consents) {
+    assert_eq!(c, &Consents::default());
+    let send = consent::scope("thread:send").unwrap();
+    assert!(!c.has(&send, "thread.send"));
+    assert!(!c.may_ask(&send));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_installed_folder_the_lock_does_not_name_agreed_to_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    installed_folder(home.path(), "hello", "hello");
+    let h = start_host_in(home, &[], RestartPolicy::plugin()).await;
+    let spec = h.host.spec("hello").expect("hello is listed");
+    assert_eq!(spec.origin, Origin::Registry);
+    agreed_to_nothing(&spec.consents);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_whose_manifest_names_another_plugin_agreed_to_nothing() {
+    // The lock names the folder `renamed` and agreed to `thread:send` for
+    // it; the manifest inside names `hello`.
+    let home = tempfile::tempdir().unwrap();
+    installed_folder(home.path(), "renamed", "hello");
+    let mut entry = lockfile::Entry {
+        version: "1.0.0".into(),
+        hash: String::new(),
+        source: lockfile::FROM_DEFAULTS.into(),
+        requires: Vec::new(),
+        other: Default::default(),
+    };
+    let mut agreed = Consents::default();
+    agreed.allow(&consent::scope("thread:send").unwrap());
+    entry.set_consents(&agreed.scopes, &agreed.refused);
+    let mut lock = lockfile::read(home.path()).unwrap();
+    lock.plugins.insert("renamed".into(), entry);
+    lockfile::write(home.path(), &lock).unwrap();
+    let h = start_host_in(home, &[], RestartPolicy::plugin()).await;
+    let spec = h.host.spec("hello").expect("hello is listed");
+    agreed_to_nothing(&spec.consents);
 }

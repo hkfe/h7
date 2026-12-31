@@ -522,11 +522,12 @@ impl PluginHost {
         let addr = s.plugin_addr(name)?;
         let kernel = s.kernel()?;
         // The lock again: the person may have taken their consents back.
+        // An installed folder the lock does not name agreed to nothing.
         let consents = match origin {
             Origin::Registry => tiers_of(&s.home)
                 .remove(name)
                 .map(|(_, c)| c)
-                .unwrap_or_else(Consents::dev),
+                .unwrap_or_default(),
             _ => Consents::dev(),
         };
         let fresh = {
@@ -667,7 +668,7 @@ impl PluginHost {
             let (tier, consents) = tiers
                 .get(name)
                 .cloned()
-                .unwrap_or((UNVERIFIED, Consents::dev()));
+                .unwrap_or((UNVERIFIED, Consents::default()));
             let fresh = tokio::task::spawn_blocking(move || {
                 read_one(&dir, Origin::Registry, tier, consents)
             })
@@ -1034,17 +1035,19 @@ fn read_all(home: &Path, dev: &[PathBuf], h7: &Version) -> std::io::Result<Found
     };
     for dir in installed_dirs(home)? {
         let folder = folder_name(&dir);
+        // An installed folder the lock does not name agreed to nothing and
+        // has nowhere to keep an answer: every consent scope is refused.
         let (tier, consents) = tiers
             .get(&folder)
             .cloned()
-            .unwrap_or((UNVERIFIED, Consents::dev()));
+            .unwrap_or((UNVERIFIED, Consents::default()));
         // Consent is the lock entry's, so it holds only for the plugin
         // that entry names: a folder whose manifest names another plugin
-        // is treated as a dev plugin.
+        // agreed to nothing either.
         put(
             read_one(&dir, Origin::Registry, tier, consents).map(|mut spec| {
                 if spec.name != folder {
-                    spec.consents = Consents::dev();
+                    spec.consents = Consents::default();
                 }
                 spec
             }),
