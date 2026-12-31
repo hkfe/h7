@@ -89,6 +89,8 @@ export type IntentsNote = {
 	TtlMs: number,
 	--- A newer note of the same group replaces the older one.
 	Group: string?,
+	--- The error codes envelope of a passing problem (error codes spec 11.4).
+	Problem: ProblemsProblem?,
 }
 
 --- Text for whoever asked.
@@ -98,6 +100,8 @@ export type IntentsReply = {
 	--- An h7/ error code when tone is error.
 	Code: string?,
 	Next: string?,
+	--- The error codes envelope of an error reply (error codes spec 11.4).
+	Problem: ProblemsProblem?,
 }
 
 --- Where an intent goes. At most one of caller and all is set; neither means the person's most recently active window (a notify: every window).

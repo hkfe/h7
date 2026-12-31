@@ -176,6 +176,7 @@ pub fn reply_intent(text: String) -> Intent {
             tone: Tone::Normal as i32,
             code: None,
             next: None,
+            problem: None,
         }),
         ..intent(IntentKind::Reply)
     }

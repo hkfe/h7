@@ -201,6 +201,16 @@ async fn notices_become_tree_notices_once_per_window() {
         "{}",
         n.message
     );
+    // The envelope beside the old fields; the old level is its severity's.
+    let p = n.problem.as_ref().expect("the notice carries problem");
+    assert_eq!(
+        (p.code.as_str(), p.from.as_str()),
+        ("h7/store_trouble", "server")
+    );
+    assert_eq!(
+        (n.code.as_str(), n.level.as_str()),
+        ("h7/store_trouble", "error")
+    );
 }
 
 #[tokio::test]
