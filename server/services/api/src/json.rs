@@ -6,14 +6,24 @@
 //! name (a number the enum does not know prints as that number); an unset
 //! optional, message or oneof field is null; maps sorted by key; non-finite
 //! floats as "NaN", "Infinity" or "-Infinity". Unknown fields in the bytes
-//! are left out.
+//! are left out. A field the caller names secret prints as `"[secret]"`
+//! when it is set ([`Json::redacted`]).
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use heck::ToShoutySnakeCase;
 use prost_reflect::{
-    DescriptorPool, DynamicMessage, FieldDescriptor, Kind, MapKey, ReflectMessage, Value,
+    DescriptorPool, DynamicMessage, FieldDescriptor, Kind, MapKey, MessageDescriptor,
+    ReflectMessage, Value,
 };
+
+/// Which fields print as `"[secret]"`: given a message's full name and a
+/// field's name, true to hide its value.
+pub type Secret<'a> = &'a dyn Fn(&str, &str) -> bool;
+
+/// What a set secret field prints as.
+pub const SECRET: &str = "[secret]";
 
 /// Why a payload has no canonical JSON.
 #[derive(Debug, thiserror::Error, miette::Diagnostic)]
@@ -53,14 +63,23 @@ impl h7_errors::Coded for JsonError {
 /// Renders schema messages as canonical JSON.
 pub struct Json {
     pool: DescriptorPool,
+    /// Each node type's `<Type>Node` message, by type name: what a
+    /// state-tree property holds.
+    nodes: HashMap<String, MessageDescriptor>,
 }
 
 impl Json {
     /// Over any encoded FileDescriptorSet, for example a generated `pb::DESCRIPTORS`.
     pub fn new(descriptors: &[u8]) -> Result<Self, JsonError> {
-        DescriptorPool::decode(descriptors)
-            .map(|pool| Self { pool })
-            .map_err(|e| JsonError::Descriptors(e.to_string()))
+        let pool = DescriptorPool::decode(descriptors)
+            .map_err(|e| JsonError::Descriptors(e.to_string()))?;
+        let mut nodes = HashMap::new();
+        for m in pool.all_messages() {
+            if let Some(ty) = m.name().strip_suffix("Node") {
+                nodes.entry(ty.to_string()).or_insert(m);
+            }
+        }
+        Ok(Self { pool, nodes })
     }
 
     /// Over this crate's schema.
@@ -70,6 +89,17 @@ impl Json {
 
     /// The canonical JSON of `bytes` decoded as the message `full_name` (`h7.svc.<key>.<Name>`).
     pub fn message(&self, full_name: &str, bytes: &[u8]) -> Result<String, JsonError> {
+        self.redacted(full_name, bytes, &|_, _| false)
+    }
+
+    /// [`Json::message`], with every set field that `secret` names, at any
+    /// depth, printed as `"[secret]"`.
+    pub fn redacted(
+        &self,
+        full_name: &str,
+        bytes: &[u8],
+        secret: Secret<'_>,
+    ) -> Result<String, JsonError> {
         let desc = self
             .pool
             .get_message_by_name(full_name)
@@ -79,13 +109,35 @@ impl Json {
             why: e.to_string(),
         })?;
         let mut out = String::new();
-        write_message(&mut out, &msg);
+        write_message(&mut out, &msg, secret);
         Ok(out)
+    }
+
+    /// The full name of the message property `n` of node type `node_type`
+    /// holds (each item's, for a list), from the `<Type>Node` message the
+    /// schema declares it in; `None` for a property that holds no message.
+    pub fn prop_message(&self, node_type: &str, n: u32) -> Option<String> {
+        match self.nodes.get(node_type)?.get_field(n)?.kind() {
+            Kind::Message(m) => Some(m.full_name().to_string()),
+            _ => None,
+        }
+    }
+
+    /// An enum property's value by its schema name (`running`); `None`
+    /// when the property is no enum or the enum has no such number.
+    pub fn prop_enum(&self, node_type: &str, n: u32, number: i32) -> Option<String> {
+        match self.nodes.get(node_type)?.get_field(n)?.kind() {
+            Kind::Enum(e) => e
+                .get_value(number)
+                .map(|v| schema_value_name(e.name(), v.name())),
+            _ => None,
+        }
     }
 }
 
-fn write_message(o: &mut String, m: &DynamicMessage) {
-    let mut fields: Vec<FieldDescriptor> = m.descriptor().fields().collect();
+fn write_message(o: &mut String, m: &DynamicMessage, secret: Secret<'_>) {
+    let desc = m.descriptor();
+    let mut fields: Vec<FieldDescriptor> = desc.fields().collect();
     fields.sort_by_key(FieldDescriptor::number);
     o.push('{');
     for (i, f) in fields.iter().enumerate() {
@@ -96,14 +148,16 @@ fn write_message(o: &mut String, m: &DynamicMessage) {
         o.push(':');
         if f.supports_presence() && !m.has_field(f) {
             o.push_str("null");
+        } else if m.has_field(f) && secret(desc.full_name(), f.name()) {
+            write_str(o, SECRET);
         } else {
-            write_value(o, f, &m.get_field(f));
+            write_value(o, f, &m.get_field(f), secret);
         }
     }
     o.push('}');
 }
 
-fn write_value(o: &mut String, f: &FieldDescriptor, v: &Value) {
+fn write_value(o: &mut String, f: &FieldDescriptor, v: &Value, secret: Secret<'_>) {
     match v {
         Value::List(xs) => {
             let kind = f.kind();
@@ -112,7 +166,7 @@ fn write_value(o: &mut String, f: &FieldDescriptor, v: &Value) {
                 if i > 0 {
                     o.push(',');
                 }
-                write_single(o, &kind, x);
+                write_single(o, &kind, x, secret);
             }
             o.push(']');
         }
@@ -131,11 +185,11 @@ fn write_value(o: &mut String, f: &FieldDescriptor, v: &Value) {
                 }
                 write_str(o, k);
                 o.push(':');
-                write_single(o, &value_kind, x);
+                write_single(o, &value_kind, x, secret);
             }
             o.push('}');
         }
-        single => write_single(o, &f.kind(), single),
+        single => write_single(o, &f.kind(), single, secret),
     }
 }
 
@@ -151,7 +205,7 @@ fn key_text(k: &MapKey) -> String {
     }
 }
 
-fn write_single(o: &mut String, kind: &Kind, v: &Value) {
+fn write_single(o: &mut String, kind: &Kind, v: &Value, secret: Secret<'_>) {
     match v {
         Value::Bool(b) => o.push_str(if *b { "true" } else { "false" }),
         Value::I32(n) => {
@@ -193,7 +247,7 @@ fn write_single(o: &mut String, kind: &Kind, v: &Value) {
                 let _ = write!(o, "{n}");
             }
         },
-        Value::Message(m) => write_message(o, m),
+        Value::Message(m) => write_message(o, m, secret),
         // The schema grammar never nests a list or map in another.
         Value::List(_) | Value::Map(_) => o.push_str("null"),
     }

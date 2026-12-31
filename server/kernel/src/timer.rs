@@ -242,8 +242,13 @@ impl Ctx {
     where
         F: FnMut() -> Body + Send + 'static,
     {
-        let (from, grant, cause) = (self.addr().clone(), self.grant(), self.current());
         let granted = matches!(kind, Kind::Call | Kind::StreamOpen);
+        let cause = if granted {
+            self.trace()
+        } else {
+            self.current()
+        };
+        let (from, grant) = (self.addr().clone(), self.grant());
         let owner = Some(from.clone());
         self.router().every_for(period, owner, move || {
             let mut letter = Envelope::new(kind, from.clone(), to.clone(), make());

@@ -19,8 +19,10 @@ export const DEBUG_USAGE = `usage: h7 debug [filters] [--out FILE] [--json] [--r
 Watches what this home's H7 server does, live: every envelope each client
 sends and gets, clients linking and leaving, and server.log lines. A
 state-tree batch reads by node: its address, type, and each property set
-by name, or that it was removed. The server hides grant tokens and vault
-arguments and cuts bodies to 32 KiB.
+by name, or that it was removed; a plugin's UI tree as its components. A
+gateway stream's item names its stream, even one opened before the tap,
+and a log page each entry's cause. The server hides grant tokens, vault
+arguments and secret fields, and cuts bodies to 32 KiB.
 It never starts a server. view reads what --out wrote. state shows the
 server and its links; clients only the links.
 
@@ -30,11 +32,16 @@ filters (each but --grep may repeat, or take a comma-separated list):
                    H7 writes to a backend CLI such as claude, and each it
                    prints; claude, claude_in, claude_out and claude_err
                    name the same) and plugin (each plugin entry, its time
-                   and fault): these two come only when named
+                   and fault; each letter a plugin sends or gets, as
+                   plugin_out and plugin_in, with its refusal): these two
+                   come only when named
   --type GLOB      what it was: call commands.*, *threads.*, reply;
                    a gateway stream's item by what it carries:
                    stream_chunk gateway.tree (a state-tree batch),
-                   *gateway.summary, *gateway.log, *gateway.failure
+                   *gateway.summary, *gateway.log, *gateway.failure,
+                   *gateway.intent
+  --cause ID       one request: the records that name its id, from the
+                   client's call to the log entries it led to
   --client NAME    a client's name (tui-1) or address
   --client-kind K  tui, desktop, cli, debug, ... (a client's name without
                    its number), node, agent, plugin
@@ -64,11 +71,14 @@ the rest marks in time; names, ids and error codes only, no message or log
 text. Without --out it prints the trace.`
 
 const BACKEND_KINDS = ["backend_in", "backend_out", "backend_err"] as const
-const KINDS = ["in", "out", "link", "unlink", "log", "lost", ...BACKEND_KINDS, "plugin"] as const
+/** What `--kind plugin` asks for: the entries, and the letters plugins send and get. */
+const PLUGIN_KINDS = ["plugin", "plugin_out", "plugin_in"] as const
+const KINDS = ["in", "out", "link", "unlink", "log", "lost", ...BACKEND_KINDS, ...PLUGIN_KINDS] as const
 const GROUPS: Record<string, readonly string[]> = {
   wire: ["in", "out"],
   life: ["link", "unlink"],
   backend: BACKEND_KINDS,
+  plugin: PLUGIN_KINDS,
   // 0.5's names for the same lines: claude is one of the backends.
   claude: BACKEND_KINDS,
   claude_in: ["backend_in"],
@@ -78,6 +88,9 @@ const GROUPS: Record<string, readonly string[]> = {
 
 /** A backend line: the chat itself, so it shows only when named, live or read back. */
 export const isBackend = (kind: string) => (BACKEND_KINDS as readonly string[]).includes(kind)
+
+/** A record whose body is a dumped envelope: a client's, or a plugin's through the router. */
+export const isEnvelope = (kind: string) => kind === "in" || kind === "out" || kind === "plugin_in" || kind === "plugin_out"
 
 /** One record as `--json` and `--out` write it. */
 export interface DebugRecord {
@@ -101,6 +114,8 @@ export interface Filter {
   /** Thread numbers or addresses. */
   sessions: string[]
   links: number[]
+  /** Request ids (`--cause`): a record that names one passes. */
+  causes: string[]
   grep?: string
   /** This command's own link too (live only). */
   self: boolean
@@ -148,7 +163,7 @@ export function parseDebug(argv: string[]): Action {
     if (file === undefined || file.startsWith("-")) throw new Error(`${sub} takes a FILE`)
     rest = rest.slice(2)
   }
-  const filter: Filter = { kinds: new Set(), types: [], clients: [], clientKinds: [], sessions: [], links: [], self: false }
+  const filter: Filter = { kinds: new Set(), types: [], clients: [], clientKinds: [], sessions: [], links: [], causes: [], self: false }
   const options: Options = { filter, json: false, redact: false }
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]!
@@ -191,6 +206,12 @@ export function parseDebug(argv: string[]): Action {
           const link = Number(n)
           if (!Number.isInteger(link) || link < 1) throw new Error(`--conn ${n}: a link number (h7 debug clients lists them)`)
           filter.links.push(link)
+        }
+        break
+      case "--cause":
+        for (const id of list(value())) {
+          if (!/^[0-9a-f]{32}$/i.test(id)) throw new Error(`--cause ${id}: a request id, 32 hex digits (an envelope's id)`)
+          filter.causes.push(id.toLowerCase())
         }
         break
       case "--self":
@@ -252,6 +273,16 @@ export function clientKind(address: string): string {
   return /^[A-Za-z]+/.exec(name)?.[0]?.toLowerCase() ?? name
 }
 
+/**
+ * Whether a body names request `id`: an envelope's own id or its cause, a
+ * log entry's cause, any string that is exactly the id.
+ */
+function names(body: unknown, id: string): boolean {
+  if (body === null || body === undefined) return false
+  const text = typeof body === "string" ? body : JSON.stringify(body)
+  return text.toLowerCase().includes(`"${id}"`)
+}
+
 /** Whether `record` is about thread `want`: its number (`3`) or its address. */
 function isThread(want: string, thread: string | undefined): boolean {
   if (!thread) return false
@@ -270,6 +301,7 @@ export function matches(f: Filter, r: DebugRecord): boolean {
   if (f.clientKinds.length > 0 && !f.clientKinds.includes(clientKind(r.client))) return false
   if (f.sessions.length > 0 && !f.sessions.some((s) => isThread(s, r.thread))) return false
   if (f.links.length > 0 && !(r.link !== undefined && f.links.includes(r.link))) return false
+  if (f.causes.length > 0 && !f.causes.some((id) => names(r.body, id))) return false
   if (f.grep !== undefined) {
     const body = typeof r.body === "string" ? r.body : JSON.stringify(r.body ?? "")
     if (!body.toLowerCase().includes(f.grep)) return false
@@ -288,7 +320,7 @@ export function fromWire(r: {
   thread?: string
 }): DebugRecord {
   let body: unknown = r.body
-  if (r.kind === "in" || r.kind === "out" || r.kind === "plugin") {
+  if (isEnvelope(r.kind) || r.kind === "plugin") {
     try {
       body = JSON.parse(r.body)
     } catch {
@@ -325,7 +357,7 @@ export interface TreeView {
 
 /** The state-tree batch a record holds, if it holds one. */
 export function treeOf(r: DebugRecord): TreeView | undefined {
-  if (r.kind !== "in" && r.kind !== "out") return undefined
+  if (!isEnvelope(r.kind)) return undefined
   const tree = r.body && typeof r.body === "object" ? (r.body as { tree?: unknown }).tree : undefined
   return tree && typeof tree === "object" ? (tree as TreeView) : undefined
 }
@@ -341,16 +373,18 @@ function redactTree(t: TreeView): TreeView {
   return out
 }
 
-/** Only the envelope's kind, ids, addresses and payload frame and target, and a tree batch's addresses and property names: what a person typed or a model said is gone. */
+/** Only the envelope's kind, ids, addresses, stream and payload frame and target, a refusal's code, and a tree batch's addresses and property names: what a person typed or a model said is gone. */
 export function redact(r: DebugRecord): DebugRecord {
   // A backend line is the chat itself: only that there was one.
   if (isBackend(r.kind)) return { ...r, body: { redacted: true } }
-  if ((r.kind !== "in" && r.kind !== "out") || typeof r.body !== "object" || r.body === null) {
-    return r.kind === "in" || r.kind === "out" ? { ...r, body: { redacted: true } } : r
+  if (!isEnvelope(r.kind) || typeof r.body !== "object" || r.body === null) {
+    return isEnvelope(r.kind) ? { ...r, body: { redacted: true } } : r
   }
   const src = r.body as Record<string, unknown>
   const kept: Record<string, unknown> = {}
-  for (const key of ["kind", "id", "cause", "from", "to"]) if (key in src) kept[key] = src[key]
+  for (const key of ["kind", "id", "cause", "from", "to", "stream"]) if (key in src) kept[key] = src[key]
+  const refused = src.refused as { code?: unknown } | null | undefined
+  if (refused && typeof refused === "object") kept.refused = { code: refused.code ?? null }
   const payload = src.payload as { frame?: unknown; target?: unknown } | null | undefined
   if (payload && typeof payload === "object") kept.payload = { frame: payload.frame ?? null, target: payload.target ?? null }
   const tree = treeOf(r)
@@ -399,9 +433,11 @@ export function line(r: DebugRecord): string {
   let body = ""
   const tree = treeOf(r)
   if (tree) body = cutText(treeText(tree))
-  else if (r.kind === "in" || r.kind === "out") {
-    const b = r.body as { payload?: { body?: unknown } } | string | null
+  else if (isEnvelope(r.kind)) {
+    const b = r.body as { payload?: { body?: unknown }; refused?: { code?: string } } | string | null
     body = cutText(typeof b === "string" ? b : b && typeof b === "object" && b.payload?.body != null ? JSON.stringify(b.payload.body) : "")
+    const code = b && typeof b === "object" ? b.refused?.code : undefined
+    if (code) body = `refused ${code}${body ? `  ${body}` : ""}`
   } else if (r.kind === "log") body = String(r.body)
   else if (r.kind === "lost") body = `${String(r.body)} records lost: this reader fell behind`
   else if (r.kind === "plugin") body = entry(r.body)
@@ -442,6 +478,8 @@ export interface LinkedClient {
   link?: number
   /** Unix ms. */
   since?: number
+  /** The version the client named when it attached. */
+  clientVersion?: string
 }
 
 /** The server, as `debug.state` describes it. */
@@ -496,10 +534,11 @@ async function connectDebug(id: Identity): Promise<DebugLink> {
     maxRedials: 0,
   })
   const svc = new debug.DebugClient(client.transport)
-  const linked = (c: { address: string; kind: string; version: number; features: string[]; link?: bigint; since?: bigint }): LinkedClient => {
+  const linked = (c: { address: string; kind: string; version: number; features: string[]; link?: bigint; since?: bigint; clientVersion?: string }): LinkedClient => {
     const out: LinkedClient = { address: c.address, kind: c.kind, version: c.version, features: c.features }
     if (c.link !== undefined) out.link = Number(c.link)
     if (c.since !== undefined) out.since = Number(c.since)
+    if (c.clientVersion) out.clientVersion = c.clientVersion
     return out
   }
   return {
@@ -615,15 +654,15 @@ async function report(action: { kind: "stats" | "chrome"; file: string; options:
 export function tapAsk(f: Filter): TapAsk {
   const kinds: string[] = []
   if ([...f.kinds].some(isBackend)) kinds.push("backend")
-  if (f.kinds.has("plugin")) kinds.push("plugin")
+  if (PLUGIN_KINDS.some((k) => f.kinds.has(k))) kinds.push("plugin")
   return { logs: f.kinds.size === 0 || f.kinds.has("log"), includeSelf: f.self, kinds }
 }
 
 /** `h7 debug clients`: one row a link. */
 export function clientsTable(clients: LinkedClient[]): string[] {
   if (clients.length === 0) return ["no client is linked"]
-  const rows = clients.map((c) => [c.link !== undefined ? String(c.link) : "-", shortClient(c.address), clientKind(c.address) || c.kind, `v${c.version}`, c.since !== undefined ? clock(c.since) : "-", c.address])
-  return table(["LINK", "NAME", "KIND", "WIRE", "SINCE", "ADDRESS"], rows)
+  const rows = clients.map((c) => [c.link !== undefined ? String(c.link) : "-", shortClient(c.address), clientKind(c.address) || c.kind, `v${c.version}`, c.clientVersion ?? "-", c.since !== undefined ? clock(c.since) : "-", c.address])
+  return table(["LINK", "NAME", "KIND", "WIRE", "VERSION", "SINCE", "ADDRESS"], rows)
 }
 
 /** `h7 debug state`: the server, then its links. */

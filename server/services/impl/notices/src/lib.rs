@@ -234,7 +234,7 @@ impl NoticesService<CallCtx> for Notices {
                 ctx.caller(),
                 RAISED,
                 &ev,
-                Some(ctx.msg_id()),
+                Some(ctx.trace()),
                 ctx.taint().bits(),
             )
             .await
@@ -261,7 +261,7 @@ impl NoticesService<CallCtx> for Notices {
                 ctx.caller(),
                 CLEARED,
                 &ev,
-                Some(ctx.msg_id()),
+                Some(ctx.trace()),
                 ctx.taint().bits(),
             )
             .await

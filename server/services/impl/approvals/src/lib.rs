@@ -264,7 +264,7 @@ impl ApprovalsService<CallCtx> for Approvals {
                 &a::RuleAddedEvent {
                     rule: Some(rule.clone()),
                 },
-                Some(ctx.msg_id()),
+                Some(ctx.trace()),
                 ctx.taint().bits(),
             )
             .await
@@ -295,7 +295,7 @@ impl ApprovalsService<CallCtx> for Approvals {
                 ctx.caller(),
                 REMOVED,
                 &a::RuleRemovedEvent { id: req.id },
-                Some(ctx.msg_id()),
+                Some(ctx.trace()),
                 ctx.taint().bits(),
             )
             .await

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use h7_identity::VerifiedGrant;
-use h7_kernel::Address;
+use h7_kernel::{Address, MsgId};
 use h7_services_api::registry;
 use h7_services_api::rt::{self, Direction, Per, RemoteInfo, RemoteKind};
 
@@ -64,6 +64,9 @@ pub fn limits() -> Vec<g::RemoteLimit> {
 pub struct RemoteCtx {
     pub client: Address,
     pub grant: Arc<VerifiedGrant>,
+    /// The client's call this remote answers: the cause of what it leads
+    /// to (contract spec 8.5). None for a remote event.
+    pub cause: Option<MsgId>,
 }
 
 /// A service answers its remotes by calling its generated

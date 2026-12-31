@@ -281,7 +281,7 @@ impl ThreadActor {
             effort: trimmed(req.effort),
             by: asked_by(&letter.from),
         };
-        Ok(match self.route_to(ctx, letter.id, ask).await? {
+        Ok(match self.route_to(ctx, letter.trace(), ask).await? {
             Ok(moved) => ok(t::SetRouteReply {
                 changed: moved != Moved::Same,
                 pending: moved == Moved::Waits,

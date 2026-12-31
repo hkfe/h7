@@ -19,7 +19,7 @@ use h7_kernel::{
 };
 use h7_plugins_runtime::error::{DEP_MISSING, PLUGIN_ERROR};
 use h7_plugins_runtime::faults::{Level, Stopped, Verdict};
-use h7_plugins_runtime::outbox::{CallId, OUTBOX, Outbox};
+use h7_plugins_runtime::outbox::{self, CallId, OUTBOX, Outbox};
 use h7_plugins_runtime::rt::{
     About, Answer, Budgets, DEFAULT_HEAP, Entry, Fault, Pool, VmConfig, check_heap,
 };
@@ -200,6 +200,7 @@ impl Factory for PluginFactory {
             name: addr.id().unwrap_or_default().to_string(),
             inc: INCARNATION.fetch_add(1, Ordering::Relaxed),
             live: None,
+            trace: None,
         })
     }
 }
@@ -236,6 +237,9 @@ pub struct PluginActor {
     name: String,
     inc: u64,
     live: Option<Live>,
+    /// The request the letter being handled is part of: the calls its VM
+    /// jobs make carry it (contract spec 8.5).
+    trace: Option<MsgId>,
 }
 
 fn now_secs() -> u64 {
@@ -623,6 +627,13 @@ impl PluginActor {
         f: impl FnOnce(&mlua::Lua) -> mlua::Result<R> + Send + 'static,
     ) -> Option<R> {
         let vm = self.live.as_ref()?.vm.clone();
+        let trace = self.trace.map(MsgId::as_u128);
+        let f = move |lua: &mlua::Lua| {
+            outbox::set_trace(lua, trace);
+            let r = f(lua);
+            outbox::set_trace(lua, None);
+            r
+        };
         match ask(vm.run(entry, f)).await {
             Ok(r) => Some(r),
             Err(fault) => {
@@ -742,6 +753,7 @@ impl PluginActor {
             return Ok(None);
         }
         let cause = letter.cause;
+        self.trace = ctx.trace();
         match letter.kind {
             Kind::Reply | Kind::StreamChunk | Kind::StreamClose | Kind::Event => {
                 // Only the address the letter went to settles it (review M3).
@@ -758,6 +770,10 @@ impl PluginActor {
                         _ => None,
                     }
                 };
+                // An answer wakes the plugin as part of the call's request.
+                if let Some(t) = waiting.as_ref().and_then(Waiting::trace) {
+                    self.trace = Some(t);
+                }
                 self.answered(letter, waiting, faults).await;
             }
             Kind::Call => self.serve_call(ctx, letter, faults).await,
@@ -1173,7 +1189,7 @@ impl PluginActor {
         let Some(vm) = self.live.as_ref().map(|l| l.vm.clone()) else {
             return;
         };
-        match vm.deliver().await {
+        match vm.deliver_for(self.trace.map(MsgId::as_u128)).await {
             Ok(fs) => faults.extend(fs),
             Err(_) => faults.push(Fault::Dead),
         }
@@ -1372,8 +1388,13 @@ impl Behaviour for PluginActor {
     ) -> BoxFuture<'a, Result<(), ActorFault>> {
         Box::pin(async move {
             let mut faults = Vec::new();
-            let decided = self.on_letter(ctx, letter, &mut faults).await?;
-            self.settle(ctx, &mut faults).await;
+            let decided = self.on_letter(ctx, letter, &mut faults).await;
+            if decided.is_ok() {
+                // The tasks the letter woke run here, as part of its request.
+                self.settle(ctx, &mut faults).await;
+            }
+            self.trace = None;
+            let decided = decided?;
             // Faults are always recorded; the host's own stop wins.
             let counted = self.verdict(faults);
             match decided.or(counted) {
