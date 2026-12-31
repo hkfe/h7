@@ -4,7 +4,7 @@
 
 The plugin host (spec 12): list, log, reload, install, update and remove plugins.
 
-Version 1.8.0. Declare it under `[services]` in `plugin.toml` as `plugins = "^1.8"`, then get it with `local Plugins = h7:GetService("Plugins")`.
+Version 1.9.0. Declare it under `[services]` in `plugin.toml` as `plugins = "^1.9"`, then get it with `local Plugins = h7:GetService("Plugins")`.
 
 Its types are in `devtools/docs/types/services/Plugins.d.luau` in the repo.
 

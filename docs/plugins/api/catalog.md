@@ -8,7 +8,7 @@ The server owns every list and writes all wording (labels, help, reasons);
 clients only draw what it sends. On any change the server writes the whole
 list again: there are no partial merges.
 
-Version 1.5.0. Declare it under `[services]` in `plugin.toml` as `catalog = "^1.5"`, then get it with `local Catalog = h7:GetService("Catalog")`.
+Version 1.6.0. Declare it under `[services]` in `plugin.toml` as `catalog = "^1.6"`, then get it with `local Catalog = h7:GetService("Catalog")`.
 
 Its types are in `devtools/docs/types/services/Catalog.d.luau` in the repo.
 
@@ -92,6 +92,7 @@ and settings.
 |---|---|
 | `ActionsSet` | `actions: { CatalogAction }` |
 | `CommandsSet` | `commands: { CatalogCommand }` |
+| `ConflictsSet` | `conflicts: { CatalogConflict }` |
 | `PluginActionsSet` | `plugin: string`, `actions: { CatalogAction }` |
 | `PluginCommandsSet` | `plugin: string`, `commands: { CatalogCommand }` |
 | `PluginOptionsSet` | `plugin: string`, `options: { CatalogOption }` |
@@ -112,6 +113,12 @@ the replicator rebuilds catalog/main.actions on restart.
 The commands list changed. It holds the whole merged list, never a partial
 change. The catalog service writes it to its own service log (the Plan 7 host
 own_log), from which the replicator rebuilds catalog/main.commands on restart.
+
+### ConflictsSet
+
+The conflicts list changed. It holds the whole list, never a partial
+change. The catalog service writes it to its own service log after a
+merge, from which the replicator rebuilds catalog/main.conflicts.
 
 ### PluginActionsSet
 
@@ -158,5 +165,6 @@ Besides the built-in ones on the error codes page, `docs/errors.md` in the repo.
 |---|---|---|---|---|
 | `h7/catalog_bad_value` | {value} is not a valid value for {id} | The value is not one the option takes. | pick one of the values the client lists | `id: string`, `value: string` |
 | `h7/catalog_disabled` | {id} is unavailable: {reason} | The option cannot be changed now. | pick another option, or fix what the reason names | `id: string`, `reason: string` |
+| `h7/catalog_name_collision` | two sources offer {name} | Two plugins offer a command with one name, an action or setting id is offered twice, or two actions want one default key where both act (contract spec 8.8). The merge keeps the first and lists the rest in catalog/main's conflicts; a losing command stays reachable as /<plugin>:<name>. One notice is raised per name. | remove or rename one of them; /plugin lists who keeps the name | `name: string` |
 | `h7/catalog_unknown_option` | no option {id} | No option has that id. | pick one the client lists | `id: string` |
 
