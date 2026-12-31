@@ -74,7 +74,7 @@ fn a_plugin_that_exported_nothing_lists_an_empty_object() {
 }
 
 #[test]
-fn exporting_twice_or_a_live_value_is_refused() {
+fn exporting_twice_is_refused() {
     let (mut vm, _rx) = make(&[]);
     vm.run(Entry::Load, |lua| {
         lua.load("h7:GetService('Plugins'):Export({})").exec()
@@ -86,20 +86,295 @@ fn exporting_twice_or_a_live_value_is_refused() {
         })
         .unwrap_err();
     assert!(err.to_string().contains("h7/bad_argument"), "{err}");
+}
+
+/// A provider `prov` that exports the live value `Branch` (`V`, "main")
+/// and a consumer that depends on it.
+fn live_pair() -> (Vm, Receiver, Vm, Receiver) {
+    let (mut prov, prx) = make(&[]);
+    prov.run(Entry::Load, |lua| {
+        lua.load("V = h7.Root:Value('main') h7:GetService('Plugins'):Export({ Branch = V })")
+            .exec()
+    })
+    .unwrap();
+    let (cons, crx) = make(&["prov"]);
+    (prov, prx, cons, crx)
+}
+
+type Receiver = tokio::sync::mpsc::Receiver<Outgoing>;
+
+/// The next item, which must be an invoke: its id and arguments.
+fn next_invoke(rx: &mut Receiver) -> (u64, String) {
+    match rx.try_recv().unwrap() {
+        Outgoing::Invoke {
+            id,
+            plugin,
+            function,
+            args,
+            depth,
+        } => {
+            assert_eq!(
+                (plugin.as_str(), function.as_str(), depth),
+                ("prov", "Branch", 0)
+            );
+            (id, args)
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Serves call `id` in the provider and hands back its answer, if it
+/// came now.
+fn serve_now(
+    prov: &mut Vm,
+    rx: &mut Receiver,
+    id: u64,
+    args: &str,
+) -> Option<Result<String, String>> {
+    prov.run(Entry::Call, |lua| {
+        exports::serve(lua, id, "Branch", args, 0)
+    })
+    .unwrap();
+    answer_of(rx, id)
+}
+
+fn answer_of(rx: &mut Receiver, want: u64) -> Option<Result<String, String>> {
+    match rx.try_recv() {
+        Ok(Outgoing::Answer { id, result }) => {
+            assert_eq!(id, want);
+            Some(result.map_err(|e| e.code))
+        }
+        Ok(other) => panic!("{other:?}"),
+        Err(_) => None,
+    }
+}
+
+/// Calls `Branch` in the consumer and passes the call to the provider:
+/// `M` is the mirror once its answer settles the Future.
+fn mirror(prov: &mut Vm, prx: &mut Receiver, cons: &mut Vm, crx: &mut Receiver) {
+    cons.run(Entry::Event, |lua| {
+        lua.load("F = h7:GetService('Plugins'):Get('prov').Branch() F:Then(function(m) M = m end)")
+            .exec()
+    })
+    .unwrap();
+    let (id, args) = next_invoke(crx);
+    assert_eq!(args, "[]");
+    let answer = serve_now(prov, prx, id, &args).expect("a live value answers at once");
+    cons.run(Entry::Event, |lua| {
+        exports::answered(lua, id, answer.map_err(|code| failure(&code)))
+    })
+    .unwrap();
+    cons.deliver();
+}
+
+fn failure(code: &str) -> future::Failure {
+    future::Failure {
+        code: code.to_string(),
+        message: "it failed".into(),
+        next: String::new(),
+    }
+}
+
+fn read(cons: &mut Vm, code: &str) -> String {
+    cons.run(Entry::Event, |lua| lua.load(code).eval::<String>())
+        .unwrap()
+}
+
+#[test]
+fn a_live_value_is_mirrored_and_the_mirror_follows_its_changes() {
+    let (mut prov, mut prx, mut cons, mut crx) = live_pair();
+    let l = prov
+        .run(Entry::Event, |lua| Ok(exports::listing(lua)))
+        .unwrap();
+    assert_eq!(l.functions, ["Branch"]);
+    mirror(&mut prov, &mut prx, &mut cons, &mut crx);
+    assert_eq!(read(&mut cons, "return M:Get()"), "main");
+    let read_only = cons
+        .run(Entry::Event, |lua| lua.load("M:Set('x')").exec())
+        .unwrap_err();
+    assert!(read_only.to_string().contains("read-only"), "{read_only}");
+    // The mirror asks for the change after the one it shows.
+    let (watch, args) = next_invoke(&mut crx);
+    assert_eq!(args, "[1]");
+    assert_eq!(
+        serve_now(&mut prov, &mut prx, watch, &args),
+        None,
+        "it waits"
+    );
+    prov.run(Entry::Event, |lua| lua.load("V:Set('dev')").exec())
+        .unwrap();
+    prov.deliver();
+    let answer = answer_of(&mut prx, watch).unwrap().unwrap();
+    assert!(answer.starts_with("@live 2 "), "{answer}");
+    cons.run(Entry::Event, |lua| {
+        exports::answered(lua, watch, Ok(answer))
+    })
+    .unwrap();
+    assert_eq!(read(&mut cons, "return M:Get()"), "dev");
+    let following: bool = cons
+        .run(Entry::Event, |lua| {
+            lua.load("return h7:GetService('Plugins'):Stale(M) == nil")
+                .eval()
+        })
+        .unwrap();
+    assert!(following, "a mirror that follows is not stale");
+    // It waits MIRROR_GAP before it asks again: at most 30 changes a second.
+    let Outgoing::Timer { id: timer, after } = crx.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(after, exports::MIRROR_GAP);
+    assert!(exports::MIRROR_GAP * exports::MIRROR_RATE >= Duration::from_secs(1));
+    assert!(crx.try_recv().is_err(), "nothing is asked during the gap");
+    cons.run(Entry::Event, |lua| exports::fired(lua, timer))
+        .unwrap();
+    let (_, args) = next_invoke(&mut crx);
+    assert_eq!(args, "[2]");
+}
+
+#[test]
+fn changes_during_the_gap_are_coalesced_into_one() {
+    let (mut prov, mut prx, _, _) = live_pair();
+    assert!(serve_now(&mut prov, &mut prx, 1, "[]").is_some());
+    for v in ["a", "b", "c"] {
+        prov.run(Entry::Event, |lua| lua.load(format!("V:Set('{v}')")).exec())
+            .unwrap();
+        prov.deliver();
+    }
+    assert!(prx.try_recv().is_err(), "no one waited");
+    // A mirror that saw change 1 gets the newest value at once.
+    let answer = serve_now(&mut prov, &mut prx, 2, "[1]").unwrap().unwrap();
+    assert_eq!(answer, "@live 4 \"c\"");
+    // A live value takes no other arguments.
+    let refused = serve_now(&mut prov, &mut prx, 3, "[\"x\"]").unwrap();
+    assert_eq!(refused, Err("h7/bad_argument".to_string()));
+}
+
+#[test]
+fn copy_limits_hold_for_a_live_value() {
+    // Its value when exported counts toward the Export.
     let (mut vm, _rx) = make(&[]);
     let err = vm
         .run(Entry::Load, |lua| {
-            lua.load("h7:GetService('Plugins'):Export({ V = h7.Root:Value(1) })")
+            lua.load(
+                "h7:GetService('Plugins'):Export({ V = h7.Root:Value(string.rep('x', 2 ^ 20 + 1)) })",
+            )
+            .exec()
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("h7/bad_argument"), "{err}");
+    assert!(err.to_string().contains("more than 1048576 bytes"), "{err}");
+    let l = vm
+        .run(Entry::Event, |lua| Ok(exports::listing(lua)))
+        .unwrap();
+    assert!(l.functions.is_empty(), "a failed Export keeps nothing");
+    // A live value inside a table is still refused.
+    let (mut vm, _rx) = make(&[]);
+    let err = vm
+        .run(Entry::Load, |lua| {
+            lua.load("h7:GetService('Plugins'):Export({ T = { V = h7.Root:Value(1) } })")
+                .exec()
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("live value"), "{err}");
+    // A change too large to copy fails the wait, and the mirror is stale
+    // with the code, keeping its last value.
+    let (mut prov, mut prx, mut cons, mut crx) = live_pair();
+    mirror(&mut prov, &mut prx, &mut cons, &mut crx);
+    let (watch, args) = next_invoke(&mut crx);
+    assert_eq!(serve_now(&mut prov, &mut prx, watch, &args), None);
+    prov.run(Entry::Event, |lua| {
+        lua.load("V:Set(string.rep('x', 2 ^ 20 + 1))").exec()
+    })
+    .unwrap();
+    let faults = prov.deliver();
+    assert!(!faults.is_empty(), "the provider's fault");
+    let Some(Outgoing::Answer { result: Err(e), .. }) = prx.try_recv().ok() else {
+        panic!()
+    };
+    assert_eq!(e.code, "h7/call_failed");
+    assert!(
+        e.message.contains("more than 1048576 bytes"),
+        "{}",
+        e.message
+    );
+    cons.run(Entry::Event, |lua| {
+        let f = future::Failure {
+            code: e.code.clone(),
+            message: e.message.clone(),
+            next: e.next.clone(),
+        };
+        exports::answered(lua, watch, Err(f))
+    })
+    .unwrap();
+    assert_eq!(
+        read(&mut cons, "return h7:GetService('Plugins'):Stale(M).code"),
+        "h7/call_failed"
+    );
+    assert_eq!(read(&mut cons, "return M:Get()"), "main");
+    assert!(crx.try_recv().is_err(), "a stale mirror stops asking");
+}
+
+#[test]
+fn the_provider_stopping_makes_the_mirror_stale_until_it_is_called_again() {
+    let (mut prov, mut prx, mut cons, mut crx) = live_pair();
+    mirror(&mut prov, &mut prx, &mut cons, &mut crx);
+    let (watch, _) = next_invoke(&mut crx);
+    // The host answers what a stopped plugin owed.
+    cons.run(Entry::Event, |lua| {
+        exports::answered(lua, watch, Err(failure("h7/plugin_error")))
+    })
+    .unwrap();
+    assert_eq!(
+        read(&mut cons, "return h7:GetService('Plugins'):Stale(M).code"),
+        "h7/plugin_error"
+    );
+    assert_eq!(read(&mut cons, "return M:Get()"), "main");
+    assert!(crx.try_recv().is_err(), "a stale mirror stops asking");
+    // A new incarnation counts from 1 again; calling the export brings
+    // back the same mirror, following.
+    let (mut prov, mut prx, _, _) = live_pair();
+    prov.run(Entry::Event, |lua| lua.load("V:Set('next')").exec())
+        .unwrap();
+    cons.run(Entry::Event, |lua| {
+        lua.load(
+            "h7:GetService('Plugins'):Get('prov').Branch():Then(function(m) Same = m == M end)",
+        )
+        .exec()
+    })
+    .unwrap();
+    let (id, args) = next_invoke(&mut crx);
+    let answer = serve_now(&mut prov, &mut prx, id, &args).unwrap();
+    assert!(
+        answer.as_ref().unwrap().starts_with("@live 1 "),
+        "{answer:?}"
+    );
+    cons.run(Entry::Event, |lua| {
+        exports::answered(lua, id, answer.map_err(|code| failure(&code)))
+    })
+    .unwrap();
+    cons.deliver();
+    let same: bool = cons
+        .run(Entry::Event, |lua| {
+            lua.load("return Same and h7:GetService('Plugins'):Stale(M) == nil")
+                .eval()
+        })
+        .unwrap();
+    assert!(same);
+    assert_eq!(read(&mut cons, "return M:Get()"), "next");
+    let (_, args) = next_invoke(&mut crx);
+    assert_eq!(args, "[1]");
+}
+
+#[test]
+fn stale_takes_only_a_mirror() {
+    let (mut vm, _rx) = make(&[]);
+    let err = vm
+        .run(Entry::Event, |lua| {
+            lua.load("h7:GetService('Plugins'):Stale(h7.Root:Value(1))")
                 .exec()
         })
         .unwrap_err();
     assert!(err.to_string().contains("h7/bad_argument"), "{err}");
-    assert!(err.to_string().contains("live value"), "{err}");
-    // A failed Export keeps nothing.
-    let l = vm
-        .run(Entry::Event, |lua| Ok(exports::listing(lua)))
-        .unwrap();
-    assert!(l.functions.is_empty());
 }
 
 #[test]

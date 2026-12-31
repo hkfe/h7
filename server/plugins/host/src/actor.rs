@@ -780,6 +780,8 @@ impl PluginActor {
             match wake {
                 Wake::Timer(id) => {
                     self.job(faults, Entry::Event, move |lua| {
+                        // A mirror's timer sends its next wait for a change.
+                        exports::fired(lua, id)?;
                         tasks::fire(lua, id)?;
                         future::settle(lua, id, Ok(mlua::Value::Nil))
                     })

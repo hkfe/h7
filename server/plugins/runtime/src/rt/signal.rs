@@ -401,7 +401,6 @@ impl Signal {
 
     /// Connects a host `function`, whose slices the profile keeps as
     /// host work named `name` (`export`), not as the plugin's events.
-    #[allow(dead_code, reason = "used by exports, Plan 10 Task 11")]
     pub(crate) fn connect_host(
         &self,
         lua: &Lua,
