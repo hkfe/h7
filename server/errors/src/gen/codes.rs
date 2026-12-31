@@ -202,8 +202,14 @@ pub const CHECK_LAYOUT: Code = Code::new("h7/check_layout");
 /// `h7/check_lint`
 pub const CHECK_LINT: Code = Code::new("h7/check_lint");
 
+/// `h7/check_method_unknown`
+pub const CHECK_METHOD_UNKNOWN: Code = Code::new("h7/check_method_unknown");
+
 /// `h7/check_mode_reserved`
 pub const CHECK_MODE_RESERVED: Code = Code::new("h7/check_mode_reserved");
+
+/// `h7/check_parked`
+pub const CHECK_PARKED: Code = Code::new("h7/check_parked");
 
 /// `h7/check_raw_colour`
 pub const CHECK_RAW_COLOUR: Code = Code::new("h7/check_raw_colour");

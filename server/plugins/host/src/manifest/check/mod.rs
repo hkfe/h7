@@ -13,9 +13,32 @@ mod strict;
 use std::path::Path;
 
 use h7_errors::codes;
+use semver::Version;
 
 use crate::manifest::Manifest;
-use crate::manifest::problem::Problem;
+use crate::manifest::problem::{Level, Problem};
+
+/// From this H7 on, a parked capability (a parked call, a `[tools]`
+/// table) fails the check; before it, it is a warning (contract spec 7.6,
+/// decision 13).
+pub const PARKED_REFUSES_FROM: Version = Version::new(0, 7, 0);
+
+/// How a parked capability shows on H7 `h7`: a warning before
+/// [`PARKED_REFUSES_FROM`], an error from it on. A `-dev` build counts as
+/// its release.
+pub fn parked_level(h7: &Version) -> Level {
+    if crate::manifest::cmp_release(h7, &PARKED_REFUSES_FROM).is_lt() {
+        Level::Warn
+    } else {
+        Level::Error
+    }
+}
+
+/// This build's H7 version.
+fn this_h7() -> Version {
+    // The workspace version is always semver; Cargo refuses anything else.
+    Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or(Version::new(0, 0, 0))
+}
 
 /// Every layout, lint and docs problem of the schema-3 plugin in `dir`, whose
 /// manifest is `m`. Code problems name files relative to `dir`

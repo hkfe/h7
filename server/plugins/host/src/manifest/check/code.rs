@@ -13,15 +13,23 @@
 //!   scopes.
 //!   Reading a handle's `.Session` (an Invocation's, a Window's...) uses
 //!   Sessions: H7 gives it only with sessions read;
+//! - every `Handle:Method` on a schema service's handle is one of its
+//!   calls in `registry::METHODS`, or a member the runtime adds
+//!   (`h7/check_method_unknown`);
 //! - every member called that needs a scope has it (`h7/scope_denied`);
+//!   the problem names the scope to add;
+//! - a parked call (`status = "parked"`) is a warning, an error from
+//!   [`PARKED_REFUSES_FROM`](super::PARKED_REFUSES_FROM) on
+//!   (`h7/check_parked`);
 //! - each settings getter reads a declared setting of its type
 //!   (`h7/setting_getter`);
 //! - stores opened are declared, as the right kind (`h7/store_undeclared`),
 //!   and a store's version has a migration from each older one
 //!   (`h7/store_migration`);
-//! - commands, keys and tools registered are declared
-//!   (`h7/binding_undeclared`), and the reverse (`h7/lazy_undeclared`, a
-//!   warning).
+//! - commands and keys registered (`Input:Command`, `Input:Key`) are
+//!   declared (`h7/binding_undeclared`), and each declared one has a
+//!   handler (`h7/lazy_undeclared`); a tool registered is declared, and a
+//!   declared one with no `Tools:Register` is a warning.
 //!
 //! The lints read names and literals: a handle is a local assigned from
 //! `h7:GetService("<Name>")`. What they cannot see statically (a name built
@@ -31,7 +39,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use h7_errors::{Code, codes};
 
-use super::api::{BYPASS_MODE, COLOUR_PROPS, GETTERS, OBJECT_METHODS, TOKENS, raw_colour};
+use h7_services_api::registry::METHODS;
+use h7_services_api::rt;
+
+use super::api::{
+    BYPASS_MODE, COLOUR_PROPS, GETTERS, OBJECT_METHODS, RUNTIME_MEMBERS, TOKENS, raw_colour,
+};
 use super::lex::{Tok, Token, lex};
 use crate::catalog;
 use crate::manifest::parse::services;
@@ -74,7 +87,7 @@ impl Binding {
     fn call(self) -> &'static str {
         match self {
             Binding::Command => "Input:Command",
-            Binding::Key => "Input:Map",
+            Binding::Key => "Input:Key",
             Binding::Tool => "Tools:Register",
         }
     }
@@ -96,6 +109,8 @@ pub(crate) struct Lints<'a> {
     /// (catalog::held). A service whose listed scopes are wrong is left
     /// out: another check reports it.
     tools: BTreeMap<String, BTreeSet<String>>,
+    /// The level of a parked capability's problem on this H7.
+    parked: Level,
 }
 
 /// One file's tokens and the names bound in it.
@@ -384,6 +399,7 @@ impl<'a> Lints<'a> {
             dynamic: BTreeSet::new(),
             migrations: BTreeSet::new(),
             tools: held_tools(m),
+            parked: super::parked_level(&super::this_h7()),
         }
     }
 
@@ -503,14 +519,47 @@ impl<'a> Lints<'a> {
 
     /// `<handle>:<member>` on a schema service's handle at `i`: the
     /// schema call it names needs a tool the grant holds (contract spec
-    /// 7.3). A member that is no schema call (`Plugins:Export`) is the
-    /// runtime's, and the runtime checks it.
+    /// 7.3). A member the runtime adds (`Plugins:Export`) is the runtime's,
+    /// and the runtime checks it. Any other `:` member is no call at all.
     fn schema_member(&mut self, f: &File<'_>, i: usize, key: &'static str, member: &str) {
-        let Some(info) = (h7_services_api::registry::METHODS.iter())
+        let colon = f.op(i, ":") && !f.defines(i);
+        let name = crate::catalog::by_key(key).map_or(key, |d| d.name);
+        // `Thread:At(thread)`: the handle's only member; the calls are on
+        // what it returns.
+        if h7_plugins_runtime::bridge::ADDRESSED
+            .iter()
+            .any(|(_, k)| *k == key)
+        {
+            if colon && member != "At" {
+                let message =
+                    format!("{name} calls go to one actor: call {name}:At(address):{member}(..)");
+                self.at(f, i + 1, codes::CHECK_METHOD_UNKNOWN, message);
+            }
+            return;
+        }
+        // `Tools:Register("name", ...)` on a 0.6 handle names a tool, as
+        // the 0.5 global's call does.
+        if colon && key == "tools" && member == "Register" {
+            self.binding(f, i, Binding::Tool, "Name");
+        }
+        let Some(info) = METHODS
+            .iter()
             .find(|m| m.service == key && pascal(m.method) == member)
         else {
+            let added = RUNTIME_MEMBERS
+                .iter()
+                .any(|(k, members)| *k == key && members.contains(&member));
+            if colon && !added {
+                self.unknown_member(f, i, key, name, member);
+            }
             return;
         };
+        if info.status == rt::Status::Parked {
+            let message =
+                format!("{name}:{member} is not active in this H7 yet; the call fails until it is");
+            let level = self.parked;
+            self.at(f, i + 1, codes::CHECK_PARKED, message).level = level;
+        }
         let tool = info.requires.tool;
         let (owner, _) = tool.split_once(':').unwrap_or((key, ""));
         if self.m.services.contains_key(owner) && !self.tools.contains_key(owner) {
@@ -519,7 +568,6 @@ impl<'a> Lints<'a> {
         if self.tools.values().any(|tools| tools.contains(tool)) {
             return;
         }
-        let name = crate::catalog::by_key(key).map_or(key, |d| d.name);
         let message = match catalog::scope_of_tool(tool) {
             Some(scope) if scope.grantable => {
                 format!(
@@ -530,6 +578,32 @@ impl<'a> Lints<'a> {
             _ => format!("{name}:{member} needs {tool}, which no plugin may hold"),
         };
         self.at(f, i + 1, codes::legacy::SCOPE_DENIED, message);
+    }
+
+    /// `<handle>:<member>` at `i` names no call of the service `key`
+    /// (`Git:Statuss`): the problem lists its calls.
+    fn unknown_member(&mut self, f: &File<'_>, i: usize, key: &str, name: &str, member: &str) {
+        let mut calls: Vec<String> = METHODS
+            .iter()
+            .filter(|m| m.service == key)
+            .map(|m| pascal(m.method))
+            .collect();
+        calls.extend(
+            (RUNTIME_MEMBERS.iter())
+                .filter(|(k, _)| *k == key)
+                .flat_map(|(_, members)| members.iter().map(ToString::to_string)),
+        );
+        calls.sort();
+        calls.dedup();
+        let message = if calls.is_empty() {
+            format!("{name}:{member} is not a call of {name}, which has no calls")
+        } else {
+            format!(
+                "{name}:{member} is not a call of {name}; its calls are {}",
+                calls.join(", ")
+            )
+        };
+        self.at(f, i + 1, codes::CHECK_METHOD_UNKNOWN, message);
     }
 
     /// `<handle>:<member>` or `<handle>.<member>` at `i`.
@@ -549,7 +623,7 @@ impl<'a> Lints<'a> {
             ("Storage", "GetStore" | "GetRecord") if call => self.open_store(f, i, member),
             ("Storage", "Migrate") if f.op(i + 2, "(") => self.migrate(f, i),
             ("Input", "Command") if call => self.binding(f, i, Binding::Command, "Name"),
-            ("Input", "Map") if call => self.binding(f, i, Binding::Key, "Action"),
+            ("Input", "Key" | "Map") if call => self.binding(f, i, Binding::Key, "Action"),
             ("Tools", "Register") if call => self.binding(f, i, Binding::Tool, "Name"),
             // Starting an agent with approvals off also needs Sessions bypass.
             ("Agents", "Start")
@@ -706,10 +780,15 @@ impl<'a> Lints<'a> {
         }
     }
 
-    /// `Input:Command({...})`, `Input:Map({...})` or `Tools:Register({...})`.
+    /// `Input:Command("name", run)`, `Input:Key("name", run)`, or 0.5's
+    /// `Input:Command({...})`, `Input:Map({...})` or
+    /// `Tools:Register({...})`, whose name is the table's `field`.
     fn binding(&mut self, f: &File<'_>, i: usize, kind: Binding, field: &str) {
         let table = f.first_table(i + 2);
-        let found = table.and_then(|t| f.field(t, field)).flatten();
+        let found = match table {
+            Some(t) => f.field(t, field).flatten(),
+            None => f.first_literal(i + 2, &[","]).map(String::from),
+        };
         let Some(name) = found else {
             self.dynamic.insert(kind);
             return;
@@ -833,6 +912,12 @@ impl<'a> Lints<'a> {
                 Binding::Tool => m.tools.keys().cloned().collect(),
             };
             let registered = self.registered.get(&kind).cloned().unwrap_or_default();
+            // A command or key with no handler does nothing when the person
+            // uses it. Tools are parked, so one is only a warning.
+            let level = match kind {
+                Binding::Command | Binding::Key => Level::Error,
+                Binding::Tool => Level::Warn,
+            };
             for name in declared.into_iter().filter(|n| !registered.contains(n)) {
                 let message = format!(
                     "[{}.{name}] is declared but the code never registers it with {}",
@@ -844,6 +929,17 @@ impl<'a> Lints<'a> {
                     codes::legacy::LAZY_UNDECLARED,
                     message,
                 );
+                if let Some(p) = self.out.last_mut() {
+                    p.level = level;
+                }
+            }
+        }
+        if !m.tools.is_empty() {
+            let message =
+                "plugin tools are not active in 0.6; this declaration does nothing yet".to_string();
+            self.key(vec!["tools".into()], codes::CHECK_PARKED, message);
+            if let Some(p) = self.out.last_mut() {
+                p.level = self.parked;
             }
         }
         if let Some(storage) = &m.storage {
