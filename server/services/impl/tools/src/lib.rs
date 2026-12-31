@@ -218,6 +218,8 @@ pub fn model_words(err: &H7Error, spec: Option<&ErrorSpec>) -> String {
     // to a model as to a window (error codes spec 6.6).
     let what = match spec {
         Some(s) if s.show != Show::Message || err.message().trim().is_empty() => s.title,
+        // With no spec and no message, say something rather than nothing.
+        None if err.message().trim().is_empty() => "An error",
         _ => err.message(),
     };
     let line = what.lines().next().unwrap_or_default().trim_end();
@@ -525,6 +527,15 @@ mod tests {
         assert_eq!(
             model_words(&err, None),
             "lost: h7/busy. H7 failed; tell the person and do not retry."
+        );
+    }
+
+    #[test]
+    fn no_spec_and_no_message_still_names_the_error() {
+        let err = H7Error::new(h7_errors::codes::BUSY, " ");
+        assert_eq!(
+            model_words(&err, None),
+            "An error: h7/busy. H7 failed; tell the person and do not retry."
         );
     }
 
