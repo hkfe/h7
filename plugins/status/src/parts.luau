@@ -56,6 +56,18 @@ function M.id(thread: string): string
 	return string.sub(id, 1, 128)
 end
 
+--- Of the threads and when each was last drawn, the one drawn least recently.
+function M.leastRecent(drawnAt: { [string]: number }): string?
+	local oldest: string? = nil
+	local oldestAt = math.huge
+	for thread, at in drawnAt do
+		if at < oldestAt then
+			oldest, oldestAt = thread, at
+		end
+	end
+	return oldest
+end
+
 -- A JSON number: the log's 64-bit integers are decimal strings.
 local function num(v: any): number?
 	if type(v) == "number" then

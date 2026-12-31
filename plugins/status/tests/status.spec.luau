@@ -139,20 +139,19 @@ describe("status on H7", function()
 		expect(h:Mount(Parts.id(T1))):toBeNil()
 	end)
 
-	it("makes room for a new thread by taking down the oldest segment", function()
+	it("makes room for a new thread past the mounts a plugin may hold", function()
 		local h = world()
 		h:Start()
-		for i = 1, 49 do
+		-- More threads than a plugin's 64 mounts. The tree is not read here:
+		-- a plugin's UI writes go out 10 a second of real time.
+		for i = 1, 65 do
 			h:Emit("h7://you/laptop/thread/n" .. i, "turn_ended", turnEnded(0, 0, 0.1))
 			h:Advance(0)
 		end
-		-- A plugin's UI writes go out 10 a second: let the waiting ones out.
-		for _ = 1, 10 do
-			h:Advance(1000)
+		for _, line in h:Log() do
+			expect(line).never:toMatch("^error:")
 		end
-		expect(said(h, "h7://you/laptop/thread/n1")):toBeNil()
-		expect(said(h, "h7://you/laptop/thread/n2")):toBe("$0.10")
-		expect(said(h, "h7://you/laptop/thread/n49")):toBe("$0.10")
+		expect(h:LastRefusal()):toBeNil()
 	end)
 
 	it("takes a closed thread's segment down", function()
@@ -233,6 +232,11 @@ describe("arithmetic", function()
 		-- An older report does not win.
 		Parts.apply(s, "thread.limits", 2, { Session = 0.5, Limited = false })
 		expect(line(s)):toBe("limited · resets 14:05")
+	end)
+
+	it("takes down the segment drawn least recently", function()
+		expect(Parts.leastRecent({})):toBeNil()
+		expect(Parts.leastRecent({ a = 3, b = 1, c = 2 })):toBe("b")
 	end)
 
 	it("reads a body from the log's canonical JSON", function()

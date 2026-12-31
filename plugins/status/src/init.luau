@@ -67,12 +67,7 @@ end
 
 -- Takes down the segment drawn least recently.
 local function evict()
-	local oldest: string? = nil
-	for thread, at in drawnAt do
-		if oldest == nil or at < drawnAt[oldest] then
-			oldest = thread
-		end
-	end
+	local oldest = Parts.leastRecent(drawnAt)
 	if oldest then
 		hide(oldest)
 	end
