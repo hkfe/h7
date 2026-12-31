@@ -3,17 +3,23 @@
 //!
 //! Each line is Plan 1A's canonical JSON of the envelope plus a `payload`
 //! key with the typed form of an `h7.svc.common` payload (Plan 5's
-//! framing; `null` for link control and payloads it cannot read). Three
+//! framing; `null` for link control and payloads it cannot read). Four
 //! things never print by default:
 //!
 //! - grant tokens are bearer credentials: `{"token":"<hex>"}` becomes
 //!   `{"token_hidden":"<len> bytes, blake3 <8 hex>"}` unless `--show-grants`;
 //! - the gateway hands a client its grant token inside a payload (the
 //!   `attach` stream's `AttachInfo` and the `grant` call's reply, Plan 8
-//!   decision 9): those payloads become `"hidden: grant, <len> bytes"` with
-//!   a `null` typed body unless `--show-grants`. A gateway stream item is
-//!   read to tell: only one that is plainly not `AttachInfo` prints, so a
-//!   stream opened before the dump started hides its token too;
+//!   decision 9): their `payload_hex` becomes `"hidden: grant, <len>
+//!   bytes"` and, in the typed body, only the token field ([`GRANT_FIELDS`])
+//!   prints as `"[secret]"`, unless `--show-grants`. The rest of the attach
+//!   stream prints: its info, intents and failures (contract spec 8.5). A
+//!   gateway stream item is read to tell: only one that is plainly not
+//!   `AttachInfo` keeps its hex, so a stream opened before the dump started
+//!   hides its token too. A gateway reply whose call the dump never saw may
+//!   be a renewal: its hex is hidden and its body is `null`;
+//! - a field the schema marks secret (`SECRET_FIELDS`) prints as
+//!   `"[secret]"` wherever it is, always;
 //! - the args of a `vault = true` call hold a secret (spec 8): its
 //!   `payload_hex` becomes `"hidden: vault call, <len> bytes"` and its
 //!   typed body is `null`, always.
@@ -61,8 +67,15 @@ pub const CALLS_KEPT: usize = 4096;
 
 /// The gateway calls whose replies or stream items carry the client's grant
 /// token (Plan 8 decision 9): `attach` (its first item, `AttachInfo`) and
-/// `grant` (the renewal).
+/// `grant` (the renewal). Their raw bytes are hidden.
 pub const GRANT_CALLS: &[&str] = &["attach", "grant"];
+
+/// The fields that hold the client's grant token, as (message, field): the
+/// only part of those answers the typed body hides.
+pub const GRANT_FIELDS: &[(&str, &str)] = &[
+    ("h7.svc.gateway.AttachInfo", "grant"),
+    ("h7.svc.gateway.GrantReply", "grant"),
+];
 
 /// What every gateway stream item's `ok` is, whichever stream it is on
 /// (`codec::item` in the gateway). The schema's `<Call>Reply` wraps it in
@@ -152,11 +165,7 @@ impl Dumper {
             line = self.redact(env, &line, hide_token, vault, grant_payload);
         }
         if self.opts.typed {
-            let typed = if vault || grant_payload {
-                None
-            } else {
-                self.typed(env, cause)
-            };
+            let typed = if vault { None } else { self.typed(env, cause) };
             line.pop(); // the closing brace
             line.push_str(",\"payload\":");
             line.push_str(typed.as_deref().unwrap_or("null"));
@@ -206,6 +215,13 @@ impl Dumper {
             );
         }
         serde_json::Value::Object(map).to_string()
+    }
+
+    /// Whether a field prints as `"[secret]"`: one the schema marks
+    /// secret, and a grant token unless `--show-grants`.
+    fn secret(&self, message: &str, field: &str) -> bool {
+        let named = |list: &[(&str, &str)]| list.iter().any(|&(m, f)| m == message && f == field);
+        named(registry::SECRET_FIELDS) || (!self.opts.show_grants && named(GRANT_FIELDS))
     }
 
     fn vault_call(&self, env: &Envelope) -> bool {
@@ -262,6 +278,8 @@ impl Dumper {
 
     fn typed(&self, env: &Envelope, cause: Option<Open>) -> Option<String> {
         let json = self.json.as_ref()?;
+        let secret = |m: &str, f: &str| self.secret(m, f);
+        let read = |name: &str, bytes: &[u8]| json.redacted(name, bytes, &secret).ok();
         let bytes = env.payload.as_ref();
         match env.kind {
             Kind::Call | Kind::StreamOpen => {
@@ -272,8 +290,8 @@ impl Dumper {
                     None => (String::new(), None),
                 };
                 let body = match asked {
-                    Some(Asked::Method(m)) => json.message(m.request, &call.args).ok(),
-                    Some(Asked::Remote(r)) => json.message(r.args, &call.args).ok(),
+                    Some(Asked::Method(m)) => read(m.request, call.args.as_slice()),
+                    Some(Asked::Remote(r)) => read(r.args, call.args.as_slice()),
                     None => None,
                 };
                 Some(object("h7.svc.common.Call", &target, body))
@@ -286,10 +304,10 @@ impl Dumper {
             Kind::StreamChunk if service_of(&env.from) == Some("gateway") => {
                 let reply = pb::common::Reply::decode(bytes).ok()?;
                 let body = match &reply.result {
-                    Some(pb::common::reply::Result::Ok(ok)) => json.message(SERVER_EVENT, ok).ok(),
-                    Some(pb::common::reply::Result::Error(e)) => json
-                        .message("h7.svc.common.ServiceError", &e.encode_to_vec())
-                        .ok(),
+                    Some(pb::common::reply::Result::Ok(ok)) => read(SERVER_EVENT, ok.as_slice()),
+                    Some(pb::common::reply::Result::Error(e)) => {
+                        read("h7.svc.common.ServiceError", e.encode_to_vec().as_slice())
+                    }
                     None => None,
                 };
                 Some(object("h7.svc.common.Reply", "", body))
@@ -299,11 +317,11 @@ impl Dumper {
                 let asked = cause.and_then(|o| o.asked);
                 let body = match (&reply.result, asked.and_then(Asked::reply)) {
                     (Some(pb::common::reply::Result::Ok(ok)), Some(name)) => {
-                        json.message(name, ok).ok()
+                        read(name, ok.as_slice())
                     }
-                    (Some(pb::common::reply::Result::Error(e)), _) => json
-                        .message("h7.svc.common.ServiceError", &e.encode_to_vec())
-                        .ok(),
+                    (Some(pb::common::reply::Result::Error(e)), _) => {
+                        read("h7.svc.common.ServiceError", e.encode_to_vec().as_slice())
+                    }
                     _ => None,
                 };
                 Some(object("h7.svc.common.Reply", "", body))
@@ -334,7 +352,8 @@ impl Dumper {
             }
             None => (String::new(), None),
         };
-        let body = message.and_then(|m| json.message(m, &event.body).ok());
+        let secret = |m: &str, f: &str| self.secret(m, f);
+        let body = message.and_then(|m| json.redacted(m, &event.body, &secret).ok());
         Some(object("h7.svc.common.Event", &name, body))
     }
 }
@@ -374,7 +393,8 @@ fn is_error(env: &Envelope) -> bool {
 }
 
 /// A gateway stream item that cannot hold a grant token: an error, or a
-/// `ServerEvent` with exactly one field set and that field not `attach`.
+/// `ServerEvent` with exactly one field set and that field not `attach`
+/// (a tree batch, summary, log page, failure or intent).
 fn grantless_item(env: &Envelope) -> bool {
     let Ok(reply) = pb::common::Reply::decode(env.payload.as_ref()) else {
         return false;
@@ -388,6 +408,7 @@ fn grantless_item(env: &Envelope) -> bool {
                     e.summary.is_some(),
                     e.log.is_some(),
                     e.failure.is_some(),
+                    e.intent.is_some(),
                 ];
                 e.attach.is_none() && others.iter().filter(|s| **s).count() == 1
             }),

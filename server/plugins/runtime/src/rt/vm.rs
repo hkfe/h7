@@ -508,6 +508,14 @@ impl Vm {
         }
     }
 
+    /// Sets the request the calls this VM makes are part of
+    /// (`outbox::set_trace`); nothing once dead.
+    pub fn set_trace(&self, trace: Option<crate::outbox::Trace>) {
+        if let Some(lua) = &self.lua {
+            crate::outbox::set_trace(lua, trace);
+        }
+    }
+
     /// Runs the signal handlers and waiting tasks that firings queued,
     /// each slice as its own entry: an event, or a call for a slice of a
     /// call's task. It stops after

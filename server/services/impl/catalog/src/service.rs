@@ -93,7 +93,7 @@ impl Origin {
     fn call(ctx: &CallCtx) -> Origin {
         Origin {
             actor: ctx.caller().clone(),
-            cause: Some(ctx.msg_id()),
+            cause: Some(ctx.trace()),
             taint: ctx.taint().bits(),
         }
     }
