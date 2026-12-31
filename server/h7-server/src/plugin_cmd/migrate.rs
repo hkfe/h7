@@ -79,6 +79,13 @@ pub fn migrate(dir: &Path) -> Result<Migrated, PluginCmdError> {
         }
     }
     if text != before {
+        // An edit that breaks the TOML is never written.
+        if let Err(e) = text.parse::<toml::Table>() {
+            return Err(refuse(format!(
+                "the edit would not be valid TOML, so plugin.toml is left as it was; \
+                 migrate it by hand: {e}"
+            )));
+        }
         fs::write(&path, &text).map_err(|e| PluginCmdError::write(&path, e))?;
     }
     Ok(out)
@@ -108,9 +115,13 @@ struct Found {
 }
 
 /// What one `[services]` entry becomes: a new range, a new scope list.
+/// Each part's change, in plain words, goes to `changed` only once its
+/// line is edited.
 struct Plan {
     range: Option<String>,
+    range_said: Vec<String>,
     scopes: Option<Vec<String>>,
+    scopes_said: Vec<String>,
 }
 
 impl Edit {
@@ -128,6 +139,8 @@ impl Edit {
         let mut table = String::new();
         let mut first_header = None;
         let mut h7_at = None;
+        // A top-level `h7 = { ... }` or `h7.min = ...` in place of `[h7]`.
+        let mut h7_key = false;
         let mut min_seen = false;
         let mut services_end = None;
         let mut declared: BTreeSet<String> = BTreeSet::new();
@@ -156,6 +169,33 @@ impl Edit {
                 continue;
             }
             let Some((key, value)) = entry(&self.lines[i]) else {
+                // A value over several lines: its key is still known, so
+                // nothing adds it a second time.
+                let Some(key) = line_key(&self.lines[i]) else {
+                    continue;
+                };
+                match table.as_str() {
+                    "" if key == "h7" => {
+                        h7_key = true;
+                        by_hand(out, "[h7]");
+                    }
+                    "services" => {
+                        declared.insert(key.clone());
+                        if !key.starts_with("x-") {
+                            by_hand(out, &key);
+                        }
+                    }
+                    t if t.starts_with("services.") => {
+                        if let Some((_, version, scopes)) = sub.as_mut() {
+                            match key.as_str() {
+                                "version" => *version = Some(i),
+                                "scopes" => *scopes = Some(i),
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
                 continue;
             };
             match table.as_str() {
@@ -166,17 +206,17 @@ impl Edit {
                             .push("schema = 4: the plugin is plugin API 3".into());
                     }
                 }
+                "" if key == "h7" => {
+                    h7_key = true;
+                    if let Some(old) = value.get("min").and_then(Value::as_str) {
+                        min_seen = true;
+                        self.raise_min(i, old, out);
+                    }
+                }
                 "h7" if key == "min" => {
                     min_seen = true;
                     let old = value.as_str().unwrap_or_default().to_string();
-                    let older = Version::parse(&old)
-                        .is_ok_and(|v| manifest::cmp_release(&v, &API3_SINCE).is_lt());
-                    if older && let Some(line) = replace_literal(&self.lines[i], 0, &old, &since())
-                    {
-                        self.lines[i] = line;
-                        out.changed
-                            .push(format!("[h7] min = \"{}\" (was \"{old}\")", since()));
-                    }
+                    self.raise_min(i, &old, out);
                 }
                 "services" => {
                     declared.insert(key.clone());
@@ -207,6 +247,15 @@ impl Edit {
                 out.changed.push(format!("[h7] min = \"{}\"", since()));
             }
             Some(_) => {}
+            // `h7` is a key here, and a second `[h7]` would not read.
+            None if h7_key => {
+                if !min_seen {
+                    note(
+                        &mut out.todo,
+                        format!("[h7]: add min = \"{}\" by hand", since()),
+                    );
+                }
+            }
             None => {
                 let at = first_header.unwrap_or(end);
                 inserts.push((at, vec!["[h7]".into(), min, String::new()]));
@@ -285,46 +334,62 @@ impl Edit {
         let Some(plan) = plan(&found, add.get(&found.key), out) else {
             return;
         };
-        let line = self.lines[i].clone();
-        let Some(eq) = line.find('=') else {
+        if plan.range.is_none() && plan.scopes.is_none() {
             return;
-        };
+        }
+        let line = self.lines[i].clone();
         let range = found.range.clone().unwrap_or_default();
         let new_range = plan.range.clone().unwrap_or_else(|| range.clone());
-        let edited = match value {
+        let edited = line.find('=').and_then(|eq| match value {
             Value::String(_) => match &plan.scopes {
-                Some(scopes) if !scopes.is_empty() => {
+                Some(scopes) => {
                     let table = format!(
                         "{{ version = \"{new_range}\", scopes = {} }}",
                         render(scopes)
                     );
                     replace_span(&line, eq, &range, &table)
                 }
-                _ if plan.range.is_some() => replace_literal(&line, eq, &range, &new_range),
-                _ => None,
+                None => replace_literal(&line, eq, &range, &new_range),
             },
+            // A dotted key (`git.version = ...`) has no `version` after
+            // its `=`, so it is left to the author.
             _ => {
-                let mut line = Some(line.clone());
-                if plan.range.is_some()
-                    && let Some(at) = line.as_deref().and_then(|l| key_at(l, eq + 1, "version"))
-                {
-                    line = line.and_then(|l| replace_literal(&l, at, &range, &new_range));
+                let mut line = line.clone();
+                if plan.range.is_some() {
+                    let at = key_at(&line, eq + 1, "version")?;
+                    line = replace_literal(&line, at, &range, &new_range)?;
                 }
                 if let Some(scopes) = &plan.scopes {
-                    line = line.and_then(|l| set_scopes(&l, eq + 1, &new_range, scopes));
+                    line = set_scopes(&line, eq + 1, &new_range, scopes)?;
                 }
-                line
+                Some(line)
             }
-        };
+        });
         match edited {
-            Some(edited) => self.lines[i] = edited,
-            None => note(
-                &mut out.todo,
-                format!(
-                    "{}: rewrite it by hand; migrate could not read the line",
-                    found.key
-                ),
-            ),
+            Some(edited) => {
+                self.lines[i] = edited;
+                out.changed.extend(plan.range_said);
+                out.changed.extend(plan.scopes_said);
+            }
+            None => by_hand(out, &found.key),
+        }
+    }
+
+    /// Sets the `[h7] min` literal `old` on line `i` to 0.6.0 when it is
+    /// older.
+    fn raise_min(&mut self, i: usize, old: &str, out: &mut Migrated) {
+        let older =
+            Version::parse(old).is_ok_and(|v| manifest::cmp_release(&v, &API3_SINCE).is_lt());
+        if !older {
+            return;
+        }
+        match replace_literal(&self.lines[i], 0, old, &since()) {
+            Some(line) => {
+                self.lines[i] = line;
+                out.changed
+                    .push(format!("[h7] min = \"{}\" (was \"{old}\")", since()));
+            }
+            None => by_hand(out, "[h7]"),
         }
     }
 
@@ -354,25 +419,49 @@ impl Edit {
         let Some(plan) = plan(&found, add.get(&found.key), out) else {
             return;
         };
-        if let (Some(new), Some(old), Some(i)) = (&plan.range, &found.range, version)
-            && let Some(line) = replace_literal(&self.lines[i], 0, old, new)
-        {
-            self.lines[i] = line;
+        if let (Some(new), Some(old), Some(i)) = (&plan.range, &found.range, version) {
+            match replace_literal(&self.lines[i], 0, old, new) {
+                Some(line) => {
+                    self.lines[i] = line;
+                    out.changed.extend(plan.range_said);
+                }
+                None => by_hand(out, &found.key),
+            }
         }
         let Some(list) = &plan.scopes else {
             return;
         };
-        match scopes {
-            Some(i) => {
-                if let Some(line) = brackets(&self.lines[i], 0, &render(list)) {
+        let at = match scopes {
+            // A list over several lines is not edited, and a second
+            // `scopes` would not read.
+            Some(_) if found.scopes.is_none() => {
+                note(
+                    &mut out.todo,
+                    format!(
+                        "{}: set scopes to include {} by hand; migrate does not edit a list \
+                         over several lines",
+                        found.key,
+                        render(list)
+                    ),
+                );
+                return;
+            }
+            Some(i) => match brackets(&self.lines[i], 0, &render(list)) {
+                Some(line) => {
                     self.lines[i] = line;
+                    None
                 }
-            }
-            None => {
-                let at = version.map_or(end, |v| v + 1);
-                inserts.push((at, vec![format!("scopes = {}", render(list))]));
-            }
+                None => {
+                    by_hand(out, &found.key);
+                    return;
+                }
+            },
+            None => Some(version.map_or(end, |v| v + 1)),
+        };
+        if let Some(at) = at {
+            inserts.push((at, vec![format!("scopes = {}", render(list))]));
         }
+        out.changed.extend(plan.scopes_said);
     }
 }
 
@@ -399,8 +488,9 @@ fn plan(found: &Found, add: Option<&BTreeSet<String>>, out: &mut Migrated) -> Op
     let range = found.range.clone().unwrap_or_default();
     let meets = VersionReq::parse(&range).is_ok_and(|req| req.matches(&have));
     let new_range = (!meets && !range.is_empty()).then(|| format!("^{major}.0"));
+    let mut range_said = Vec::new();
     if let Some(new) = &new_range {
-        out.changed.push(format!(
+        range_said.push(format!(
             "{key}: \"{range}\" is now \"{new}\" ({key} {have})"
         ));
         if !grant.local {
@@ -415,13 +505,14 @@ fn plan(found: &Found, add: Option<&BTreeSet<String>>, out: &mut Migrated) -> Op
     }
     let listed = found.scopes.clone().unwrap_or_default();
     let mut scopes: Vec<String> = Vec::new();
+    let mut scopes_said = Vec::new();
     for s in &listed {
         if grant.scope(s).is_some() {
             if !scopes.contains(s) {
                 scopes.push(s.clone());
             }
         } else {
-            out.changed.push(format!(
+            scopes_said.push(format!(
                 "{key}: dropped scope {s:?}, which {key} {have} does not have"
             ));
         }
@@ -434,7 +525,7 @@ fn plan(found: &Found, add: Option<&BTreeSet<String>>, out: &mut Migrated) -> Op
         }
     }
     if !added.is_empty() {
-        out.changed.push(format!(
+        scopes_said.push(format!(
             "{key}: scopes {} added, for the calls the code makes",
             render(&added)
         ));
@@ -442,8 +533,19 @@ fn plan(found: &Found, add: Option<&BTreeSet<String>>, out: &mut Migrated) -> Op
     let scopes = (scopes != listed).then_some(scopes);
     Some(Plan {
         range: new_range,
+        range_said,
         scopes,
+        scopes_said,
     })
+}
+
+/// Notes that `key` is left to the author: migrate could not read or
+/// edit its line.
+fn by_hand(out: &mut Migrated, key: &str) {
+    note(
+        &mut out.todo,
+        format!("{key}: rewrite it by hand; migrate could not read the line"),
+    );
 }
 
 fn since() -> String {
@@ -479,6 +581,19 @@ fn entry(line: &str) -> Option<(String, Value)> {
     let mut items = table.into_iter();
     let first = items.next()?;
     items.next().is_none().then_some(first)
+}
+
+/// The key of a `key = ...` line, read even when its value runs over
+/// several lines: the first part of a dotted key, without quotes.
+fn line_key(line: &str) -> Option<String> {
+    let (key, _) = line.split_once('=')?;
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let keyish = key.chars().all(|c| word(c) || " \t.\"'".contains(c));
+    if !keyish || key.matches('"').count() % 2 == 1 || key.matches('\'').count() % 2 == 1 {
+        return None;
+    }
+    let first = key.split('.').next()?.trim().trim_matches(['"', '\'']);
+    (!first.is_empty()).then(|| first.to_string())
 }
 
 /// `line` with the value of the bare `key = <value>` set to `value`,
@@ -658,6 +773,55 @@ mod tests {
         assert!(text.contains("storage = \"^1.0\""), "{text}");
         assert!(
             out.todo.iter().any(|t| t.starts_with("storage: \"^2.0\"")),
+            "{:?}",
+            out.todo
+        );
+    }
+
+    #[test]
+    fn a_scopes_list_over_several_lines_is_left_and_listed() {
+        let text = "schema = 4\n[h7]\nmin = \"0.6.0\"\n[services.git]\nversion = \"^1.0\"\n\
+                    scopes = [\n  \"read\",\n]\n";
+        let (after, out) = edited(text, &[("git", &["write"][..])]);
+        assert_eq!(after, text);
+        assert!(after.parse::<toml::Table>().is_ok());
+        assert!(out.changed.is_empty(), "{:?}", out.changed);
+        assert!(
+            out.todo.iter().any(|t| t.starts_with("git: set scopes")),
+            "{:?}",
+            out.todo
+        );
+    }
+
+    #[test]
+    fn an_h7_key_is_the_h7_table() {
+        let (text, _) = edited("schema = 3\nh7 = { min = \"0.5.0\" }\n", &[]);
+        assert_eq!(text, "schema = 4\nh7 = { min = \"0.6.0\" }\n");
+        let (text, _) = edited("schema = 3\nh7.min = \"0.5.0\"\n", &[]);
+        assert_eq!(text, "schema = 4\nh7.min = \"0.6.0\"\n");
+        let (text, out) = edited("schema = 3\nh7 = {}\n", &[]);
+        assert_eq!(text, "schema = 4\nh7 = {}\n");
+        assert!(
+            out.todo.iter().any(|t| t.starts_with("[h7]: add min")),
+            "{:?}",
+            out.todo
+        );
+    }
+
+    #[test]
+    fn a_dotted_service_key_is_left_and_not_reported_as_changed() {
+        let text = "schema = 4\n[h7]\nmin = \"0.6.0\"\n[services]\ngit.version = \"^2.0\"\n";
+        let (after, out) = edited(text, &[]);
+        assert_eq!(after, text);
+        assert!(
+            !out.changed.iter().any(|c| c.starts_with("git:")),
+            "{:?}",
+            out.changed
+        );
+        assert!(
+            out.todo
+                .iter()
+                .any(|t| t.starts_with("git: rewrite it by hand")),
             "{:?}",
             out.todo
         );

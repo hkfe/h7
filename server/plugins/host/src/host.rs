@@ -66,7 +66,8 @@ pub const PLUGIN_API: Version = Version::new(3, 0, 0);
 
 /// `Notice::next` of a broken plugin's notice.
 const BROKEN_NEXT: &str = "fix plugin.toml, then /plugin reload";
-const MIGRATE_NEXT: &str = "run h7 plugin migrate, then /plugin reload";
+const MIGRATE_NEXT: &str =
+    "move it to schema 3 with H7 0.5's h7 plugin migrate, then run h7-server plugin migrate";
 /// `Notice::next` of a plugin API 2 plugin (`h7/plugin_api_old`).
 const API_OLD_NEXT: &str = "run h7-server plugin migrate on its folder, then /plugin reload";
 

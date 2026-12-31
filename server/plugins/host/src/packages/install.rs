@@ -714,9 +714,7 @@ fn check_manifest(p: &Pick, files: &[(String, Vec<u8>)], h7: &Version) -> Result
     }
     if m.schema < 3 {
         // h7-lint: allow(plain-error) the text is the reason; check_manifest's caller codes it
-        return Err(format!(
-            "{what}: needs plugin API v2 (plugin.toml schema 3)"
-        ));
+        return Err(format!("{what}: needs plugin API 3 (plugin.toml schema 4)"));
     }
     if let Some(old) = crate::manifest::api_old(&m) {
         // h7-lint: allow(plain-error) the text is the reason; check_manifest's caller codes it

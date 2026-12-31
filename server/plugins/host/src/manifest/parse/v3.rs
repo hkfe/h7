@@ -225,7 +225,7 @@ pub(super) fn v3(ck: &mut Ck<'_>, api3: bool) -> Option<Manifest> {
     m.categories = ck.strings(t, &[], "categories", false).unwrap_or_default();
     if let Some(h7) = ck.table(t, &[], "h7") {
         let at = path!["h7"];
-        only(ck, h7, "h7", &["min"]);
+        only(ck, h7, "h7", &["min"], api3);
         m.h7.min = ck.version(h7, &at, "min");
     }
     relations(ck, t, &mut m, name.as_deref(), true);
@@ -258,13 +258,23 @@ pub(super) fn v3(ck: &mut Ck<'_>, api3: bool) -> Option<Manifest> {
 }
 
 /// [`Ck::only`] for a top-level table, naming what replaced a schema-2 key.
-fn only(ck: &mut Ck<'_>, t: &Table, table: &str, allowed: &[&str]) {
+fn only(ck: &mut Ck<'_>, t: &Table, table: &str, allowed: &[&str], api3: bool) {
     let mut known = allowed.to_vec();
     for (in_table, key, hint) in REPLACED_KEYS {
         if *in_table == table {
             known.push(*key);
             if t.contains_key(*key) {
-                ck.bad(path![table, *key], *hint);
+                // Schema 4 has no `fs`: its files service is `files`.
+                let hint = if api3 && (table, *key) == ("storage", "files") {
+                    format!(
+                        "schema 4 has no [storage] files: declare files = {{ version = \"{}\", \
+                         scopes = [\"write\"] }} under [services]",
+                        range_for("files", true)
+                    )
+                } else {
+                    hint.to_string()
+                };
+                ck.bad(path![table, *key], hint);
             }
         }
     }
@@ -953,7 +963,7 @@ fn load(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
     let at = path!["load"];
     let mut eager_set = None;
     if let Some(load) = ck.table(t, &[], "load") {
-        only(ck, load, "load", &["on", "eager", "memory"]);
+        only(ck, load, "load", &["on", "eager", "memory"], m.schema == 4);
         for (i, trigger) in (ck.strings(load, &at, "on", false).unwrap_or_default())
             .into_iter()
             .enumerate()
@@ -1136,7 +1146,7 @@ fn storage(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         return;
     };
     let at = path!["storage"];
-    only(ck, storage, "storage", &["quota", "stores"]);
+    only(ck, storage, "storage", &["quota", "stores"], m.schema == 4);
     let quota = match storage.get("quota") {
         None => QUOTA_DEFAULT,
         Some(v) => match parse_size(v) {
