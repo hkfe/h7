@@ -1,5 +1,10 @@
 # dispatch
 
+## 0.9.0
+
+- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
+- Lists the `thread` scopes `control` (the agent's permission mode) and `send` (its instructions). H7 0.6 grants `thread` no scope a plugin does not list.
+
 ## 0.8.0
 
 - Lists the scopes its calls need: `files` `write`, `git` `remote`, `threads` `create`, `backends` `complete`, `exec` `run`, `storage` `write`. H7 0.6 grants a scope that is not basic only when the plugin lists it.

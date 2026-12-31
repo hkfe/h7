@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.0
+
+- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
+
 ## 0.11.0
 
 - The panel lists each name a plugin shares with another source (two plugins' commands, an action or setting id, a default key): who keeps it and who does not.

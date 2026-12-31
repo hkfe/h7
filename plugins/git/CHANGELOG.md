@@ -1,5 +1,11 @@
 # git
 
+## 0.10.0
+
+- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
+- Lists the `thread` scopes `edit` (the PR follower's chip) and `send` (`auto_send`). H7 0.6 grants `thread` no scope a plugin does not list.
+- No longer lists `git` `read`: it is the service's basic scope, held by declaring `git`.
+
 ## 0.9.0
 
 - Lists the scopes its calls need: `exec` `run`, `notify` `send`, `storage` `write`. H7 0.6 grants a scope that is not basic only when the plugin lists it.
