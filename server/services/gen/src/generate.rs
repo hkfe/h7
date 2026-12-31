@@ -33,6 +33,10 @@ pub enum Outcome {
 /// The folders under `--out` the generator owns.
 pub const OUTPUT_DIRS: &[&str] = &["proto", "luau", "ts", "docs", "rust"];
 
+/// The folders, from the repository root, that hold only committed
+/// generated files ([`crate::emit::committed`]).
+pub const COMMITTED_DIRS: &[&str] = &["server/services/schema/gen", "devtools/docs/types/services"];
+
 const USAGE: &str = "usage: h7-services-gen --schema <dir> --lock <file> (--out <dir> | --errors-page <file>) [--write-lock] [--check] [--no-luau]";
 
 /// Every generated file, sorted by path.
@@ -130,6 +134,32 @@ fn errors_page(ir: &Ir, fields_lock: &Path, path: &Path, check: bool) -> Result<
 /// "<path> is missing", "<path> cannot be read: <why>" or "<path> is not
 /// generated any more".
 pub fn stale(out: &Path, files: &[OutFile]) -> Result<Vec<String>, GenError> {
+    stale_in(out, files, OUTPUT_DIRS)
+}
+
+/// [`stale`] for the committed files ([`crate::emit::committed`]) under the
+/// repository root `root`, so a stale `grants.json`, `gate_policy.json` or
+/// `.d.luau` fails the freshness test.
+pub fn stale_committed(root: &Path, files: &[OutFile]) -> Result<Vec<String>, GenError> {
+    stale_in(root, files, COMMITTED_DIRS)
+}
+
+/// The files in [`COMMITTED_DIRS`] under `root` that `files` no longer
+/// holds, by path from `root`.
+pub fn leftovers(root: &Path, files: &[OutFile]) -> Result<Vec<String>, GenError> {
+    let wanted: BTreeSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    let mut out = Vec::new();
+    for dir in COMMITTED_DIRS {
+        for rel in walk(&root.join(dir), dir)? {
+            if !wanted.contains(rel.as_str()) {
+                out.push(rel);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn stale_in(out: &Path, files: &[OutFile], dirs: &[&str]) -> Result<Vec<String>, GenError> {
     let mut bad = Vec::new();
     for f in files {
         match std::fs::read_to_string(out.join(&f.path)) {
@@ -142,7 +172,7 @@ pub fn stale(out: &Path, files: &[OutFile]) -> Result<Vec<String>, GenError> {
         }
     }
     let wanted: BTreeSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
-    for dir in OUTPUT_DIRS {
+    for dir in dirs {
         for rel in walk(&out.join(dir), dir)? {
             if !wanted.contains(rel.as_str()) {
                 bad.push(format!("{rel} is not generated any more"));

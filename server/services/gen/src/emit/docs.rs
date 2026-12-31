@@ -10,10 +10,13 @@ use std::fmt::Write as _;
 
 use h7_errors_model::{Class, Fixer, Retry, Severity, Show, Word};
 
+use crate::emit::rust_grants::{methods, param_kind};
 use crate::emit::{HEADER_LINE, OutFile, first_line, log_kind, summary};
 use crate::errlock::{ErrorsLock, release};
-use crate::ir::{Area, CORE_AREA, ErrorInfo, Ir, Message, Origin, Requires, Service};
-use crate::model::{Coalesce, Direction, Isolation, RemoteKind, Visibility, WorkspaceAccess};
+use crate::ir::{Area, CORE_AREA, ErrorInfo, Ir, LEGACY_TOOLS, Message, Origin, Requires, Service};
+use crate::model::{
+    Coalesce, Consent, Direction, Isolation, RemoteKind, Visibility, WorkspaceAccess,
+};
 
 pub fn emit(ir: &Ir) -> Vec<OutFile> {
     let mut out = vec![OutFile {
@@ -115,6 +118,120 @@ fn isolation(i: Isolation) -> String {
     }
 }
 
+/// `a, b` in backticks, or `-` for none.
+fn code_list(items: &[String]) -> String {
+    if items.is_empty() {
+        return "-".to_string();
+    }
+    items
+        .iter()
+        .map(|i| format!("`{i}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The Permissions section of a service page (contract spec 7.1): each
+/// scope, what it allows and the calls it holds, then its params and the
+/// legacy tools its calls need. Empty for a service with none of them.
+fn scopes(ir: &Ir, s: &Service) -> String {
+    let mut legacy: Vec<(String, Vec<String>)> = Vec::new();
+    for tool in LEGACY_TOOLS {
+        let calls: Vec<String> = s
+            .calls
+            .iter()
+            .filter(|c| c.requires.tool == *tool)
+            .map(|c| format!("{}.{}", s.key, c.name))
+            .collect();
+        if !calls.is_empty() {
+            legacy.push(((*tool).to_string(), calls));
+        }
+    }
+    if s.scopes.is_empty() && s.params.is_empty() && legacy.is_empty() {
+        return String::new();
+    }
+    let mut o = String::from(
+        "## Permissions\n\nA plugin that declares this service gets its basic scopes, and any other it lists in `scopes = [...]`. A scope's tool is `<key>:<scope>`.\n\n",
+    );
+    if !s.scopes.is_empty() {
+        o.push_str("| Scope | Allows | Granted | Consent | Includes | Calls |\n|---|---|---|---|---|---|\n");
+        for sc in &s.scopes {
+            let mut granted = if !sc.grantable {
+                "never".to_string()
+            } else if sc.basic {
+                "basic".to_string()
+            } else {
+                "when listed".to_string()
+            };
+            if sc.grantable && !sc.tiers.is_empty() {
+                let _ = write!(granted, " (tiers: {})", sc.tiers.join(", "));
+            }
+            if sc.eager {
+                granted.push_str("; loads the plugin at start");
+            }
+            let mut consent = match sc.consent {
+                Consent::None => "none",
+                Consent::Install => "at install",
+                Consent::FirstUse => "on first use",
+            }
+            .to_string();
+            if sc.sensitive {
+                consent.push_str("; asked again when an update adds calls");
+            }
+            let includes: Vec<String> = sc
+                .implies
+                .iter()
+                .map(|i| format!("{}:{i}", s.key))
+                .collect();
+            let _ = writeln!(
+                o,
+                "| `{}:{}` | {} | {granted} | {consent} | {} | {} |",
+                s.key,
+                sc.name,
+                cell(&sc.doc),
+                code_list(&includes),
+                code_list(&methods(ir, &s.key, &sc.name))
+            );
+        }
+        o.push('\n');
+    }
+    if !s.params.is_empty() {
+        o.push_str("| Parameter | Kind | Required | Values | Tokens only some tiers may use |\n|---|---|---|---|---|\n");
+        for p in &s.params {
+            let tokens = p
+                .token_tiers
+                .iter()
+                .map(|(token, tiers)| format!("`{token}`: {}", tiers.join(", ")))
+                .collect::<Vec<_>>();
+            let tokens = if tokens.is_empty() {
+                "-".to_string()
+            } else {
+                tokens.join("; ")
+            };
+            let _ = writeln!(
+                o,
+                "| `{}` | {} | {} | {} | {tokens} |",
+                p.name,
+                param_kind(p.kind),
+                yes(p.required),
+                code_list(&p.values)
+            );
+        }
+        o.push('\n');
+    }
+    if !legacy.is_empty() {
+        let tools = legacy
+            .iter()
+            .map(|(tool, calls)| format!("`{tool}` ({})", code_list(calls)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            o,
+            "Legacy tools, kept by name for paired clients and never granted to a plugin (contract spec 7.1): {tools}.\n"
+        );
+    }
+    o
+}
+
 fn index(ir: &Ir) -> String {
     let mut o = head("Services");
     o.push_str("| Service | Version | What it does |\n|---|---|---|\n");
@@ -142,6 +259,7 @@ fn service(ir: &Ir, s: &Service) -> String {
         "Luau: `h7:GetService(\"{}\")`. Protobuf package: `h7.svc.{}`. Schema file: `{}`.\n",
         s.name, s.key, s.file
     );
+    o.push_str(&scopes(ir, s));
     if !s.calls.is_empty() {
         o.push_str(
             "## Calls\n\n| Call | Arguments | Returns | Needs | Errors |\n|---|---|---|---|---|\n",

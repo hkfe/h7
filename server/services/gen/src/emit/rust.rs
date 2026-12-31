@@ -21,6 +21,8 @@ pub struct RustOptions {
 }
 
 pub fn emit(ir: &Ir, opts: &RustOptions) -> Result<String, GenError> {
+    // The registry's GRANTS holds the local services too.
+    let full = ir;
     // Local services are not on the wire.
     let ir = &ir.wire();
     let (_dir, fds) = compile(ir)?;
@@ -35,7 +37,7 @@ pub fn emit(ir: &Ir, opts: &RustOptions) -> Result<String, GenError> {
         src.push_str(&format!("    pub mod {key} {{\n{code}\n    }}\n"));
     }
     src.push_str("}\n");
-    src.push_str(&rust_registry::emit_with(ir, opts.codes));
+    src.push_str(&rust_registry::emit_with(full, opts.codes));
     src.push_str(&rust_traits::emit(ir));
     if opts.luau {
         src.push_str(&rust_luau::emit(ir));

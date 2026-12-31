@@ -12,6 +12,7 @@ pub mod proto;
 pub mod py_errors;
 pub mod rust;
 pub mod rust_errors;
+pub mod rust_grants;
 pub mod rust_luau;
 pub mod rust_registry;
 pub mod rust_traits;
@@ -165,5 +166,24 @@ pub fn code_tables(ir: &crate::ir::Ir) -> Vec<OutFile> {
         path: dluau::ERRORS_PATH.to_string(),
         contents: dluau::errors(ir),
     });
+    out
+}
+
+/// Every generated file committed outside `--out`, each with its path from
+/// the repository root: the code tables, `grants.json`, `gate_policy.json`
+/// and one `.d.luau` per service (contract spec 7.2). Tools outside the
+/// Rust build read them.
+pub fn committed(ir: &crate::ir::Ir) -> Vec<OutFile> {
+    let mut out = code_tables(ir);
+    out.push(OutFile {
+        path: rust_grants::GRANTS_PATH.to_string(),
+        contents: rust_grants::grants_json(ir),
+    });
+    out.push(OutFile {
+        path: rust_grants::GATE_POLICY_PATH.to_string(),
+        contents: rust_grants::gate_policy_json(ir),
+    });
+    out.extend(dluau::services(ir));
+    out.sort_by(|a, b| a.path.cmp(&b.path));
     out
 }

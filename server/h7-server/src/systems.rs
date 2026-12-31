@@ -338,6 +338,7 @@ mod tests {
             vault: false,
             request: "",
             reply: "",
+            status: rt::Status::Served,
         }
     }
 

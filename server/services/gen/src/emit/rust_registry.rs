@@ -7,12 +7,13 @@ use std::fmt::Write as _;
 use heck::ToUpperCamelCase;
 
 use crate::emit::rust_errors::const_name;
+use crate::emit::rust_grants;
 use crate::emit::{
     error_enum, event_static, log_kind, method_static, node_static, remote_static, rust_ident,
     summary,
 };
 use crate::ir::{ErrorInfo, Event, Ir, IrField, Requires, Service, package};
-use crate::model::{Coalesce, Direction, RemoteKind, Visibility, WorkspaceAccess};
+use crate::model::{CallStatus, Coalesce, Direction, RemoteKind, Visibility, WorkspaceAccess};
 use crate::types::{FieldType, Per, Scalar, TypeRef};
 
 pub const RT: &str = r#"
@@ -44,6 +45,17 @@ pub mod rt {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Per { Second, Minute }
 
+    /// Whether a call is served, or parked: in the types, failing
+    /// `h7/parked` when called (contract spec 7.1).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Status { Served, Parked }
+    /// When a person is asked to agree to a scope (contract spec 7.4).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Consent { None, Install, FirstUse }
+    /// What a parameter's entries are.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ParamKind { Paths, Programs, Hosts, EnumList, ToolList }
+
     /// At most `count` per `per`, per session.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct Rate { pub count: u32, pub per: Per }
@@ -72,6 +84,62 @@ pub mod rt {
         pub vault: bool,
         pub request: &'static str,
         pub reply: &'static str,
+        pub status: Status,
+    }
+
+    /// One service's scopes and params (contract spec 7.2), local or on
+    /// the wire. A scope's tool is `<key>:<scope>`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ServiceGrant {
+        pub key: &'static str,
+        pub version: (u32, u32, u32),
+        pub local: bool,
+        pub scopes: &'static [ScopeDef],
+        pub params: &'static [ParamDef],
+    }
+
+    impl ServiceGrant {
+        /// Its scope with this name.
+        pub fn scope(&self, name: &str) -> Option<&'static ScopeDef> {
+            let scopes: &'static [ScopeDef] = self.scopes;
+            scopes.iter().find(|s| s.name == name)
+        }
+    }
+
+    /// A scope (contract spec 7.1): what a plugin may be granted.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ScopeDef {
+        pub name: &'static str,
+        /// What the person agrees to, in plain words.
+        pub doc: &'static str,
+        /// Granted when a plugin declares the service.
+        pub basic: bool,
+        /// Other scopes of the same service it includes.
+        pub implies: &'static [&'static str],
+        /// Whether a plugin may hold it at all.
+        pub grantable: bool,
+        /// Granting it on update needs fresh consent.
+        pub sensitive: bool,
+        pub consent: Consent,
+        /// Declaring it loads the plugin at start.
+        pub eager: bool,
+        /// Registry tiers that may declare it; empty for every tier.
+        pub tiers: &'static [&'static str],
+        /// The calls it holds, as `<service>.<call>`, sorted.
+        pub methods: &'static [&'static str],
+    }
+
+    /// A parameter a plugin declares next to the service (contract spec 7.1).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ParamDef {
+        pub name: &'static str,
+        pub kind: ParamKind,
+        /// A plugin that declares the service must set it.
+        pub required: bool,
+        /// The values it may hold (enum-list only).
+        pub values: &'static [&'static str],
+        /// Tokens only some tiers may use, with those tiers (paths only).
+        pub token_tiers: &'static [(&'static str, &'static [&'static str])],
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -285,6 +353,11 @@ const LOOKUPS: &str = r#"
         METHODS.iter().copied().find(|m| m.service == service && m.method == method)
     }
 
+    /// The grant table of the service with this key, local or not.
+    pub fn grant(key: &str) -> Option<&'static ServiceGrant> {
+        GRANTS.iter().find(|g| g.key == key)
+    }
+
     /// The event `service.event`, if the schema has it.
     pub fn event(service: &str, event: &str) -> Option<&'static EventInfo> {
         EVENTS.iter().copied().find(|e| e.service == service && e.event == event)
@@ -328,10 +401,12 @@ pub fn emit(ir: &Ir) -> String {
 /// [`emit`], and with `codes` the typed errors name each code by its
 /// `h7_errors::codes` constant, so the crate then needs `h7-errors`.
 pub fn emit_with(ir: &Ir, codes: bool) -> String {
+    // GRANTS holds the local services too; nothing else here does.
+    let grants = rust_grants::emit(ir);
     // Local services are not on the wire.
     let ir = &ir.wire();
     let mut o = String::from(RT);
-    o.push_str(&registry(ir));
+    o.push_str(&registry(ir, &grants));
     o.push_str(&errors(ir, codes));
     o
 }
@@ -385,9 +460,9 @@ fn list(o: &mut String, name: &str, ty: &str, items: &[String]) {
     let _ = writeln!(o, "    pub static {name}: &[&{ty}] = &[{refs}];");
 }
 
-fn registry(ir: &Ir) -> String {
+fn registry(ir: &Ir, grants: &str) -> String {
     let mut o = String::from(
-        "#[allow(dead_code, unused_imports, clippy::all)]\npub mod registry {\n    //! The only permission list (spec 9.1): what each call and remote needs,\n    //! and every event, log kind, node, action, capability, error and secret field.\n    use super::rt::*;\n\n",
+        "#[allow(dead_code, unused_imports, clippy::all)]\npub mod registry {\n    //! The only permission list (spec 9.1): what each call and remote needs,\n    //! every scope a plugin may be granted, and every event, log kind, node,\n    //! action, capability, error and secret field.\n    use super::rt::*;\n\n",
     );
     let (mut methods, mut events, mut remotes, mut nodes) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -402,14 +477,18 @@ fn registry(ir: &Ir) -> String {
                 .join(", ");
             let _ = writeln!(
                 o,
-                "    pub static {name}: MethodInfo = MethodInfo {{ service: {:?}, method: {:?}, requires: {}, errors: &[{errors}], stream: {}, vault: {}, request: {:?}, reply: {:?} }};",
+                "    pub static {name}: MethodInfo = MethodInfo {{ service: {:?}, method: {:?}, requires: {}, errors: &[{errors}], stream: {}, vault: {}, request: {:?}, reply: {:?}, status: {} }};",
                 s.key,
                 c.name,
                 requires(&c.requires),
                 c.stream,
                 c.vault,
                 full(s, &c.request),
-                full(s, &c.reply)
+                full(s, &c.reply),
+                match c.status {
+                    CallStatus::Served => "Status::Served",
+                    CallStatus::Parked => "Status::Parked",
+                }
             );
             methods.push(name);
         }
@@ -576,6 +655,7 @@ fn registry(ir: &Ir) -> String {
         }
     }
     o.push_str("    ];\n");
+    o.push_str(grants);
     o.push_str(LOOKUPS);
     o.push_str("}\n\n");
     o
