@@ -4,7 +4,7 @@
 // generated CODES table, else class h7 with a warning (error codes spec 9.5).
 
 import type { ClientWarning } from "./client/warnings.js"
-import { CODES, type ErrorClass, type ErrorCode, type Fixer, type Link, RENAMED, type Retry, type Severity, type Show } from "./gen/errors.js"
+import { CODES, Codes, type ErrorClass, type ErrorCode, type Fixer, type Link, RENAMED, type Retry, type Severity, type Show } from "./gen/errors.js"
 import type { Problem as PbProblem } from "./gen/pb/h7/svc/problems_pb.js"
 import { decodeErrorClass, decodeFixer, decodeRetry, decodeSeverity, decodeShow } from "./gen/problems.js"
 
@@ -216,7 +216,7 @@ export function serverText(words: { readonly message: string; readonly next: str
 }
 
 /** Any thrown value as a coded error; a non-H7 value gets `fallback` and keeps its text as the cause. Internal, not exported from the package. */
-export function asH7(e: unknown, fallback: SdkCode = "h7/sdk_closed"): H7Error {
+export function asH7(e: unknown, fallback: SdkCode = Codes.SDK_CLOSED): H7Error {
   if (e instanceof H7Error) return e
   const text = e instanceof Error ? `${e.name}: ${e.message}` : e === undefined ? "" : String(e)
   const known = sdkMessage(fallback)
