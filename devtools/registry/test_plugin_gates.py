@@ -251,6 +251,40 @@ class TestsGateTest(Base):
         self.assertEqual(self.problems("hello"), ["hello: tests: no tests/*.spec.luau"])
 
 
+class EagerWarningTest(Base):
+    def eager(self, load):
+        self.head.good("hello")
+        manifest = self.head.root / "plugins/hello/plugin.toml"
+        manifest.write_text(manifest.read_text(encoding="utf-8") + "\n[load]\n" + load, encoding="utf-8")
+        return self.result("hello")
+
+    def test_eager_without_eager_why_is_a_warning_not_a_problem(self):
+        result = self.eager("eager = true\n")
+        self.assertEqual(result.problems, [])
+        self.assertEqual(len(result.warnings), 1)
+        self.assertTrue(result.warnings[0].startswith("hello: warning: eager: "), result.warnings)
+        self.assertIn("eager_why", result.warnings[0])
+
+    def test_eager_with_eager_why_or_no_eager_is_quiet(self):
+        self.assertEqual(self.eager('eager = true\neager_why = "It draws the status bar."\n').warnings, [])
+        self.assertEqual(self.eager('eager = true\neager_why = "  "\n').warnings[0][:22], "hello: warning: eager:")
+        self.assertEqual(self.eager("eager = false\n").warnings, [])
+        self.head.good("plain")
+        self.assertEqual(self.result("plain").warnings, [])
+
+    def test_the_warning_is_printed_and_the_gates_pass(self):
+        self.base.good("hello", "1.0.0")
+        self.head.good("hello", "1.0.1")
+        manifest = self.head.root / "plugins/hello/plugin.toml"
+        manifest.write_text(manifest.read_text(encoding="utf-8") + "\n[load]\neager = true\n", encoding="utf-8")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = gates.main(["check", "--root", str(self.head.root), "--base", str(self.base.root), "hello"])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn("hello: warning: eager: ", out.getvalue())
+        self.assertIn("ok hello", out.getvalue())
+
+
 class SemverTest(Base):
     def test_the_version_must_go_up(self):
         self.base.good("hello", "1.0.0")

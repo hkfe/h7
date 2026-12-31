@@ -650,6 +650,33 @@ pub struct Host {
 /// that keeps every subscription on [`Host::subs`], so a test publishes
 /// `plugin_settings_saved` as the config service would.
 pub const CONFIG: &str = "h7://you/laptop/svc/config";
+/// The stand-in threads service: `svc/plugins` follows its `appended`
+/// while a lazy plugin has a `folder:` or `file:` trigger.
+pub const THREADS: &str = "h7://you/laptop/svc/threads";
+
+/// Registers a service at `at` that only takes `subscribe` opens.
+fn register_subscribable(
+    kernel: &Kernel,
+    subs: &Arc<h7_services_host::subscribe::Subscriptions>,
+    at: Address,
+) {
+    let (keep, svc) = (subs.clone(), at.clone());
+    let f: Handler = Arc::new(move |_, letter| {
+        let Body::Wire(b) = &letter.payload else {
+            return;
+        };
+        if letter.kind != Kind::StreamOpen {
+            return;
+        }
+        if let Ok(call) = Call::decode(b.as_ref())
+            && call.target == Some(Target::Method("subscribe".into()))
+        {
+            let event = String::from_utf8_lossy(&call.args).into_owned();
+            keep.add(&svc, &event, letter.from.clone(), letter.id);
+        }
+    });
+    kernel.register(AddrPattern::exact(&at), Arc::new(StandFactory(f)));
+}
 
 /// A short hold list for tests (review I4): real time, 400 ms holds,
 /// which the kernel clamps to `MIN_HOLD` (1 s).
@@ -727,23 +754,11 @@ pub async fn start_host_dirs_ui(
     plugin_notices.attach(&kernel);
     let subs = Arc::new(Subscriptions::default());
     subs.attach(kernel.router());
-    let config: Address = CONFIG.parse().unwrap();
-    let (keep, at) = (subs.clone(), config.clone());
-    let f: Handler = Arc::new(move |_, letter| {
-        let Body::Wire(b) = &letter.payload else {
-            return;
-        };
-        if letter.kind != Kind::StreamOpen {
-            return;
-        }
-        if let Ok(call) = Call::decode(b.as_ref())
-            && call.target == Some(Target::Method("subscribe".into()))
-        {
-            let event = String::from_utf8_lossy(&call.args).into_owned();
-            keep.add(&at, &event, letter.from.clone(), letter.id);
-        }
-    });
-    kernel.register(AddrPattern::exact(&config), Arc::new(StandFactory(f)));
+    // A stand-in config and threads service: each takes subscriptions,
+    // so a test publishes their events with `subs.publish`.
+    for at in [CONFIG, THREADS] {
+        register_subscribable(&kernel, &subs, at.parse().unwrap());
+    }
     let cfg = PluginHostConfig {
         home: home.path().to_path_buf(),
         dev,

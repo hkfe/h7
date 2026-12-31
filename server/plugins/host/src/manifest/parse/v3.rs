@@ -1094,7 +1094,11 @@ fn load(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
     let at = path!["load"];
     let mut eager_set = None;
     if let Some(load) = ck.table(t, &[], "load") {
-        only(ck, load, "load", &["on", "eager", "memory"], m.schema == 4);
+        let keys: &[&str] = match m.schema {
+            4 => &["on", "eager", "eager_why", "memory"],
+            _ => &["on", "eager", "memory"],
+        };
+        only(ck, load, "load", keys, m.schema == 4);
         for (i, trigger) in (ck.strings(load, &at, "on", false).unwrap_or_default())
             .into_iter()
             .enumerate()
@@ -1105,6 +1109,7 @@ fn load(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
             }
         }
         eager_set = ck.boolean(load, &at, "eager");
+        m.load.eager_why = ck.string(load, &at, "eager_why");
         if let Some(v) = load.get("memory") {
             match parse_size(v) {
                 Ok(n) if (MEMORY_MIN..=MEMORY_MAX).contains(&n) => m.load.memory = n,
@@ -1120,12 +1125,15 @@ fn load(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
             }
         }
     }
-    // The schema's `eager` scopes (contract spec 7.1), or a 0.5 key's.
-    let forced = m.services.iter().find_map(|(key, s)| {
-        let scope = crate::catalog::eager_scope(key, &s.scopes)
-            .or_else(|| services::by_key(key).and_then(|def| def.eager(&s.scopes)))?;
-        Some(format!("{key} {scope}"))
-    });
+    // The schema's `eager` scopes (contract spec 7.1), or a 0.5 key's,
+    // then the scope of a declared hook point (`hooks check`).
+    let forced = (m.services.iter())
+        .find_map(|(key, s)| {
+            let scope = crate::catalog::eager_scope(key, &s.scopes)
+                .or_else(|| services::by_key(key).and_then(|def| def.eager(&s.scopes)))?;
+            Some(format!("{key} {scope}"))
+        })
+        .or_else(|| m.hooks.keys().find_map(|key| eager_hook(key)));
     m.load.eager = eager_set.unwrap_or(false);
     if let Some(why) = forced {
         if eager_set == Some(false) {
@@ -1137,6 +1145,14 @@ fn load(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         m.load.eager = true;
     }
     m.load.lazy = !m.load.eager;
+}
+
+/// `hooks check` when the hook point with schema key `key` (`tool_check`)
+/// needs a scope that loads the plugin at start (plugin API v3 8.1).
+fn eager_hook(key: &str) -> Option<String> {
+    let (service, name) = registry::hook(key)?.scope.split_once(':')?;
+    let scope = registry::grant(service)?.scope(name)?;
+    scope.eager.then(|| format!("{service} {name}"))
 }
 
 /// Checks one `[load] on` trigger against the rest of the manifest.
