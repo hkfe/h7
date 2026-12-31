@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use h7_errors::{Code, Coded, codes};
 use h7_identity::Keypair;
+use h7_kernel::notice::{Notice, NoticeSink};
 use h7_kernel::store::{BoxFuture, NewEntry};
 use h7_kernel::{
     ActorFault, Address, Behaviour, Body, Ctx, Factory, Grant, Kind, Letter, MsgId, taint,
@@ -36,7 +37,7 @@ use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::rt::{self, ServiceError};
 use prost::Message;
 
-use crate::books::Books;
+use crate::books::{Books, Unhandled};
 use crate::catalog::{self, Uses};
 use crate::grant::{mint_for, renew_after};
 use crate::language::{SelfInfo, language};
@@ -119,6 +120,9 @@ pub struct Shared {
     /// Where intents go, and the plugins that hear what windows say back
     /// (contract spec 5.5).
     pub intents: Arc<Intents>,
+    /// Where a plugin's own notices go, such as handlers that do not
+    /// match its manifest (contract spec 8.6).
+    pub notices: Arc<dyn NoticeSink>,
 }
 
 /// The incarnation's own wake letters (Plan 1B decision 12).
@@ -477,13 +481,16 @@ impl PluginActor {
             exports::set_version(lua, &version);
             loader::load(lua, &code)?;
             exports::loaded(lua);
-            Ok(())
+            Ok(ui::handlers(lua))
         }))
         .await;
-        if let Err(f) = load {
-            self.shared.pool.remove(&vm);
-            return Ok(Err(self.load_failed(&f.to_string())));
-        }
+        let handlers = match load {
+            Ok(h) => h,
+            Err(f) => {
+                self.shared.pool.remove(&vm);
+                return Ok(Err(self.load_failed(&f.to_string())));
+            }
+        };
 
         let pending: Pending = Arc::default();
         let answers: Answers = Arc::default();
@@ -564,7 +571,41 @@ impl PluginActor {
                 b.write(Level::Warn, w);
             }
         });
+        // After `plugins.started`, which clears the notices of earlier runs.
+        self.check_handlers(ctx, m, &handlers);
         Ok(Ok(()))
+    }
+
+    /// Compares the manifest's commands and keys with the handlers the
+    /// load registered (contract spec 8.6). What differs is raised once
+    /// per plugin version: a log line per name, one notice, and the
+    /// plugin's `/plugin` row while it runs.
+    fn check_handlers(
+        &self,
+        ctx: &Ctx,
+        m: &Manifest,
+        (commands, keys): &(BTreeSet<String>, BTreeSet<String>),
+    ) {
+        let problems = crate::host::unhandled(m, commands, keys);
+        let found = (!problems.is_empty()).then(|| Unhandled {
+            version: m.version.to_string(),
+            problems: problems.clone(),
+        });
+        if !self.shared.books.set_unhandled(&self.name, found) {
+            return;
+        }
+        let code = codes::PLUGIN_COMMAND_UNHANDLED;
+        self.shared.books.with(&self.name, |b| {
+            for p in &problems {
+                b.write(Level::Error, &format!("{code}: {p}"));
+            }
+        });
+        self.shared.notices.notice(Notice::new(
+            code.as_str(),
+            ctx.addr().clone(),
+            crate::host::unhandled_message(&self.name, &problems),
+            crate::host::UNHANDLED_NEXT,
+        ));
     }
 
     /// Runs a VM job; its fault is collected, not returned early (review M14).
