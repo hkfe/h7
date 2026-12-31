@@ -357,3 +357,19 @@ provider = { n = 1, type = "string", visibility = "replicated", doc = "The provi
 model = { n = 2, type = "string", visibility = "replicated", doc = "The model id: the Model node's id prop, not its address segment." }
 options = { n = 3, type = "map<string, string>", visibility = "replicated", doc = "Option id to value, such as effort and mode." }
 account = { n = 4, type = "string?", visibility = "replicated", doc = "The picked account; unset is the provider's default login." }
+
+[scopes.select]
+doc = "Pick a thread's provider, model and options, including a mode that skips approvals."
+sensitive = true
+
+[scopes.set]
+doc = "Change H7's settings from the catalog, including the default mode, which can skip approvals."
+sensitive = true
+
+[scopes.plugin]
+doc = "Publish a plugin's commands, settings and actions. The host does this for each plugin."
+grantable = false
+
+[scopes.follow]
+doc = "Tell the catalog which route a thread now runs. Only the thread does this."
+grantable = false

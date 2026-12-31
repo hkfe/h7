@@ -77,3 +77,11 @@ class = "network"
 severity = "error"
 fixer = "none"
 retry = "yes"
+
+[scopes.request]
+doc = "Send HTTP requests to the hosts it lists."
+sensitive = true
+
+[params.hosts]
+kind = "hosts"
+required = true

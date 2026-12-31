@@ -116,3 +116,20 @@ class = "setup"
 severity = "error"
 fixer = "person"
 retry = "yes"
+
+[scopes.read]
+doc = "Read files in your workspaces."
+basic = true
+
+[scopes.write]
+doc = "Write and remove files in your workspaces."
+implies = ["read"]
+sensitive = true
+
+[params.read]
+kind = "paths"
+token_tiers = { "$home" = ["official", "verified", "unverified"] }
+
+[params.write]
+kind = "paths"
+token_tiers = { "$home" = ["official", "verified", "unverified"] }

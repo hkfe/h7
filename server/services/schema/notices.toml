@@ -43,3 +43,13 @@ severity = "error"
 fixer = "author"
 retry = "no"
 caller_fault = true
+
+[scopes.read]
+doc = "See open notices."
+basic = true
+
+[scopes.raise]
+doc = "Raise notices in its own area."
+
+[scopes.clear]
+doc = "Clear notices."

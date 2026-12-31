@@ -362,8 +362,16 @@ pub const SERVICES: &[Service] = &[
                 tiers: &[],
                 eager: false,
             },
+            // 0.6 moved `git.fetch` from `git:write` to `git:remote`; `write`
+            // brings `remote` so a 0.5 manifest keeps its grant.
             Scope {
                 name: "write",
+                implies: &["read", "remote"],
+                tiers: &[],
+                eager: false,
+            },
+            Scope {
+                name: "remote",
                 implies: &["read"],
                 tiers: &[],
                 eager: false,

@@ -65,3 +65,12 @@ class = "input"
 severity = "error"
 fixer = "person"
 retry = "no"
+
+[scopes.read]
+doc = "See H7's configuration and plugin settings."
+basic = true
+
+[scopes.write]
+doc = "Save plugin settings."
+implies = ["read"]
+sensitive = true

@@ -67,3 +67,11 @@ class = "state"
 severity = "error"
 fixer = "person"
 retry = "no"
+
+[scopes.read]
+doc = "See which folders are workspaces and describe them."
+
+[scopes.open]
+doc = "Name a folder as a workspace."
+implies = ["read"]
+sensitive = true
