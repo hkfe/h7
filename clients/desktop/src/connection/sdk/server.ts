@@ -210,6 +210,9 @@ export class SdkServer implements ServerLink {
     this.stops.push(client.status.connect((s) => this.statusChanged(s)))
     this.stops.push(ports.onAccounts(() => this.learnAccounts()))
     this.learnAccounts()
+    const learnLimits = () => void this.facts.learn(() => ports.planLimits())
+    this.stops.push(ports.onPlanLimits(learnLimits))
+    learnLimits()
     this.stops.push(
       client.gone.connect((e) => {
         for (const fn of this.goneFns) fn(e)

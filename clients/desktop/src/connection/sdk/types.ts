@@ -8,6 +8,7 @@
 import type { CommandReply } from "@h7/client"
 
 import type { Stored } from "./stored"
+import type { PlanLimits } from "./facts"
 import type {
   Account,
   ApproveScope,
@@ -78,6 +79,10 @@ export interface Ports {
   checkAccounts(backend: string): Promise<void>
   /** The list changed, or may have; returns the stop function. */
   onAccounts(fn: () => void): () => void
+  /** usage.limits: what each login last reported in any chat. */
+  planLimits(): Promise<ReadonlyMap<string, PlanLimits>>
+  /** They changed, or may have; returns the stop function. */
+  onPlanLimits(fn: () => void): () => void
   /** thread.use_account. */
   useAccount(req: { thread: string; account: string; accepted: readonly string[] }): Promise<{ moved: boolean; needsOk: string[]; pending?: boolean }>
   /** catalog.set: one setting's value. */
