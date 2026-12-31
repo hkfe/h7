@@ -445,9 +445,9 @@ test("a plugin's key action calls plugin.key about the thread shown; its reply s
 // Intents 1.1.0 (plugin API v3 9.1): multi, groups and keywords, pattern, preview; the pack view.
 
 /** The shown picker as plain text, `columns` wide. */
-function pickerText(world: World, columns = 60): string {
+function pickerText(world: World, columns = 60, rows = 12): string {
   const p = world.app.picker
-  return p ? pickerBox(p, "/work", columns, 0, 12).map((l) => l.map((s) => s.text).join("")).join("\n") : ""
+  return p ? pickerBox(p, "/work", columns, 0, rows).map((l) => l.map((s) => s.text).join("")).join("\n") : ""
 }
 
 test("ask: a multi ticks with space and answers with the ticked ids as a JSON list", async () => {
@@ -509,6 +509,21 @@ test("ask: choices show under their group headings, a group together; keywords f
   expect(w.gw.answers[0]).toMatchObject({ answer: "main" })
 })
 
+test("ask: choices with no group show first, not under the heading above them", async () => {
+  w = await sdkWorld()
+  const choices = [
+    { id: "a", label: "alpha", group: "Local" },
+    { id: "b", label: "beta" },
+    { id: "c", label: "gamma", group: "Local" },
+  ]
+  prompt(w, AskForm.PICK, choices.map((c) => c.id))
+  send(w, { kind: IntentKind.ASK, ask: { prompt: PROMPT, form: AskForm.PICK, question: "Which?", choices } })
+  await changedUntil(w.app, () => w!.app.picker?.kind === "pick")
+  const text = pickerText(w)
+  const at = (s: string) => text.indexOf(s)
+  expect([at("beta") < at("Local"), at("Local") < at("alpha"), at("alpha") < at("gamma")]).toEqual([true, true, true])
+})
+
 test("ask: a text that does not match the pattern is not sent and says why; one that does is", async () => {
   w = await sdkWorld()
   prompt(w, AskForm.TEXT, [])
@@ -526,7 +541,7 @@ test("ask: a text that does not match the pattern is not sent and says why; one 
   expect(w.gw.answers[0]).toMatchObject({ prompt: PROMPT, answer: "v1" })
 })
 
-test("ask: the preview mount is drawn under the choices and hears each new highlight", async () => {
+test("ask: the preview mount is drawn under the choices and is sent each new highlight", async () => {
   w = await sdkWorld()
   const heard: string[] = []
   w.gw.handle("demo", "ui_event", (args) => {
@@ -542,6 +557,9 @@ test("ask: the preview mount is drawn under the choices and hears each new highl
   await waitFor(() => heard.length === 1, "the first highlight")
   expect(pickerText(w)).toContain("Worktree")
   expect(pickerText(w)).toContain("Go")
+  // A window too short for the preview keeps the question whole and leaves the preview out.
+  expect(pickerText(w, 60, 4)).toContain("Open?")
+  expect(pickerText(w, 60, 4)).not.toContain("Worktree")
   w.advance(GUARD_MS)
   press(w.app, "down")
   press(w.app, "down")

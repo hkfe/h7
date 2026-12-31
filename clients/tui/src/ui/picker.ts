@@ -108,8 +108,6 @@ function promptBox(state: PromptPick, columns: number, rows: number): Line[] {
   const tick = (at: number) => (ticked ? span(ticked.has(at) ? "[x] " : "[ ] ", ticked.has(at) ? ACCENT : DIM) : span(""))
   const room = Math.max(1, Math.min(PICKER_ROWS, rows))
   const mount = state.previewMount?.()
-  // The preview takes what the list does not need, up to PREVIEW_ROWS and its box.
-  const listRows = mount?.root ? Math.max(1, Math.min(room, choices.length + 2)) : room
   const labels = Math.min(24, Math.max(0, ...choices.map((c) => width(c.label))))
   const inner = Math.max(8, columns - 4)
   // Each group's heading over its choices (they come grouped).
@@ -128,6 +126,8 @@ function promptBox(state: PromptPick, columns: number, rows: number): Line[] {
     if (choice.help) line.push(span(" ".repeat(labels - width(label) + 2)), span(cutTo(choice.help, Math.max(0, inner - labels - used - 2)), { fg: "t3" }))
     all.push({ line, on })
   }
+  // The preview takes what the list does not need (its headings too), up to PREVIEW_ROWS and its box.
+  const listRows = mount?.root ? Math.max(1, Math.min(room, all.length)) : room
   // The highlighted choice in sight, with its group's heading when there is room.
   const sel = all.findIndex((r) => r.on)
   let top = Math.max(0, sel - (listRows - 1))
@@ -140,6 +140,9 @@ function promptBox(state: PromptPick, columns: number, rows: number): Line[] {
     footer: [span(keys, DIM)],
   })
   if (!mount?.root) return out
-  const drawn = drawUi(mount.root, inner, { mount }).lines.slice(0, Math.max(1, Math.min(PREVIEW_ROWS, rows - lines.length - 2)))
+  // No room for one row of the preview and its box: the question shows whole, the preview does not.
+  const previewRows = Math.min(PREVIEW_ROWS, rows - lines.length - 2)
+  if (previewRows < 1) return out
+  const drawn = drawUi(mount.root, inner, { mount }).lines.slice(0, previewRows)
   return [...out, ...box(drawn, columns, { title: [span(mount.title || mount.id, { bold: true })], note: [span(mount.pluginName, DIM)] })]
 }

@@ -326,6 +326,14 @@ test("choices sit under their group where its first choice is; no group is a gro
   expect(askGroups([choice("a"), choice("b")]).map((g) => g.group)).toEqual([undefined])
 })
 
+test("choices with no group come first, so none reads as a member of the group above it", () => {
+  const groups = askGroups([choice("a", { group: "local" }), choice("b"), choice("c", { group: "local" })])
+  expect(groups.map((g) => [g.group, g.choices.map((c) => c.id)])).toEqual([
+    [undefined, ["b"]],
+    ["local", ["a", "c"]],
+  ])
+})
+
 test("keywords find a choice: in askChoiceMatches and in a ChoiceList's filter", () => {
   const c = choice("main", { keywords: ["trunk", "default"] })
   expect([askChoiceMatches(c, "TRUNK"), askChoiceMatches(c, "mai"), askChoiceMatches(c, "dev")]).toEqual([true, true, false])

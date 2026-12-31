@@ -30,7 +30,8 @@
 // `shows` words the client must show now, `views` the views open in the
 // client now (viewKey), and `previews` every event plugin `conformance`'s
 // mounts heard so far through plugin.ui_event, as `<mount> <kind> <value>`
-// (an ask's preview hears the highlighted id, plugin API v3 9.1).
+// (an ask's preview is sent the highlighted id, plugin API v3 9.1; the
+// event shape is provisional).
 //
 // `covers` lists the client parity ledger items a scenario backs
 // (devtools/qa/parity/client_parity.py): a client marks an item

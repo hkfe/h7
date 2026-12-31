@@ -73,8 +73,9 @@ export interface AskGroup {
 
 /**
  * An ask's choices by group, each group where its first choice is. Choices
- * with no group form a group with no heading. A list with no group at all
- * is one such group.
+ * with no group form a group with no heading, and it comes first, so none
+ * of them reads as a member of the group above it. A list with no group at
+ * all is one such group.
  */
 export function askGroups(choices: readonly AskChoice[]): AskGroup[] {
   const groups: { group?: string; choices: AskChoice[] }[] = []
@@ -84,6 +85,8 @@ export function askGroups(choices: readonly AskChoice[]): AskGroup[] {
     if (!g) groups.push((g = name === undefined ? { choices: [] } : { group: name, choices: [] }))
     g.choices.push(c)
   }
+  const none = groups.findIndex((g) => g.group === undefined)
+  if (none > 0) groups.unshift(...groups.splice(none, 1))
   return groups
 }
 
@@ -133,7 +136,13 @@ export function askProblem(ask: Ask, result: AskResult): string | undefined {
   return patternProblem(ask, result.answer)
 }
 
-/** What a preview mount hears when the highlight moves: a select at its root with the choice's id. */
+/**
+ * What a preview mount hears when the highlight moves: a select at its root
+ * with the choice's id. Provisional: a mount takes a select only at a node
+ * with a select handler, so a preview whose root is not one does not hear
+ * it yet. The event shape waits on an owner decision (an `ask_highlight`
+ * kind, or a Luau preview callback given the id).
+ */
 export const PREVIEW_EVENT = { path: "", kind: "select" } as const
 
 /** What a client implements to honour intents. Every client does every ViewKind (spec 10). */
@@ -338,10 +347,11 @@ export class IntentHandler {
 
   /**
    * The highlight of the ask for `prompt` moved to choice `id`: its preview
-   * mount, if it has one, hears it as a select at its root (PREVIEW_EVENT)
+   * mount, if it has one, is sent it as a select at its root (PREVIEW_EVENT)
    * through plugin.ui_event. True when the plugin handled it. A preview
    * that answers no select, an ask gone or an id not among its choices
-   * sends nothing more and is false.
+   * sends nothing more and is false. The event shape is provisional (see
+   * PREVIEW_EVENT): most previews do not hear it yet.
    */
   async highlight(prompt: string, id: string): Promise<boolean> {
     const ask = this.asking.get(prompt)

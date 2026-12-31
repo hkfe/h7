@@ -1,6 +1,6 @@
 {
   "id": "intent.ask_preview",
-  "doc": "a pick with a preview mount of the asking plugin shows its choices, and the preview hears the highlighted id: the first choice when it shows.",
+  "doc": "a pick with a preview mount of the asking plugin shows its choices, and the client sends the preview the highlighted id: the first choice when it shows. Provisional: the event shape waits on an owner decision, and a preview whose root takes no select does not hear it yet.",
   "covers": [],
   "steps": [
     {"set": ["h7://you/laptop/plugin/conformance/ui/preview", "Mount", "slot", 1]},
