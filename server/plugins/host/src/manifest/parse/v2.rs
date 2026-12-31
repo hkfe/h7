@@ -580,7 +580,15 @@ fn args(ck: &mut Ck<'_>, c: &Table, cmd: &str) -> Vec<ArgDecl> {
         return Vec::new();
     };
     let mut names: Vec<&String> = table.keys().collect();
-    names.sort_by_key(|a| ck.doc.offset(&path!["commands", cmd, "args", a.as_str()]));
+    names.sort_by_key(|a| {
+        let at = [
+            "commands".to_string(),
+            cmd.to_string(),
+            "args".to_string(),
+            (*a).clone(),
+        ];
+        ck.doc.offset(&at)
+    });
     let mut out = Vec::new();
     for name in names {
         let at = path!["commands", cmd, "args", name];

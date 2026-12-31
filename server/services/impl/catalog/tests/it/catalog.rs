@@ -1624,8 +1624,8 @@ async fn a_skill_named_like_a_plugin_alias_is_shadowed() {
     );
     let review = merged.commands.iter().find(|c| c.name == "review").unwrap();
     assert_eq!(review.aliases, ["rv"]);
-    let listed: c::ConflictsSetEvent = f.last("catalog.conflicts_set").await;
-    assert!(listed.conflicts.is_empty());
+    // A shadowed skill is no conflict: no list is ever written.
+    assert_eq!(f.count("catalog.conflicts_set").await, 0);
     assert_eq!(
         f.svc.command_source("/rv").await.unwrap().as_deref(),
         Some("plugin:alpha")

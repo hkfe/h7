@@ -202,7 +202,7 @@ export class CommandRouter<S = unknown> {
     if (!at || "names" in at) return false
     const { arg } = at
     if (!arg) return true
-    if (arg.kind === ArgKind.CHOICE) return arg.complete
+    if (arg.kind === ArgKind.CHOICE) return arg.complete === true
     return arg.kind === ArgKind.MODEL || arg.kind === ArgKind.OPTION || arg.kind === ArgKind.THREAD || arg.kind === ArgKind.PATH
   }
 
