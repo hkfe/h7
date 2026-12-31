@@ -1,7 +1,8 @@
 --!strict
--- The plugin on the 0.6 harness. A spec's fake H7 has no workspaces, so
--- every git and gh run is refused there: these cases check that dispatch
--- says why and stops cleanly, and that status and the usage still work.
+-- The plugin on the 0.6 harness, with H7's gates. The spec gives no
+-- consent to run git or gh, so every run is refused: these cases check
+-- that dispatch says why and stops cleanly, and that status and the usage
+-- still work.
 
 local T1 = "h7://you/laptop/thread/t1"
 
@@ -49,12 +50,23 @@ describe("dispatch on H7", function()
 
 	it("files nothing where H7 will not run git", function()
 		local h = world()
-		h:Command("dispatch", "the TUI froze", T1)
+		h:ExpectRefusal("h7/consent_needed", function()
+			h:Command("dispatch", "the TUI froze", T1)
+		end)
 		local note = sent(h, "notify")[1]
 		assert(note)
 		expect(note.Note.Group):toBe("dispatch")
-		-- The run fails: refused by the Warden, or held for first-use consent
-		-- that no one gives here. Either way nothing goes on from it.
+		local exec = 0
+		for _, r in h:Refused() do
+			if string.find(r.Action, "exec", 1, true) then
+				exec += 1
+			end
+		end
+		expect(exec >= 1):toBe(true)
+		local last = h:LastRefusal()
+		assert(last)
+		expect(last.Tool):toBe("exec:run")
+		expect(#h:Calls("Exec")):toBe(0)
 		expect(#h:Calls("Backends")):toBe(0)
 		expect(#h:Calls("Thread")):toBe(0)
 		expect(h:Mount("confirm-h7---you-laptop-thread-t1")):toBeNil()

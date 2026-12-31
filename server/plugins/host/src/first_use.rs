@@ -10,10 +10,16 @@
 //! scope holds now (and `plugins.read_only` takes it back); no is recorded
 //! as a refusal, so it does not ask again until the plugin is reset:
 //! `plugins.read_only` clears its consents and refusals alike.
+//!
+//! The plugin test harness answers for the person instead
+//! ([`install`]): every plugin of its node is asked there, and a dev
+//! plugin there has agreed to nothing, so it is asked each consent it
+//! needs, as a default plugin is. A server never installs one.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError, RwLock, Weak};
 
+use h7_kernel::Address;
 use tokio::sync::oneshot;
 
 use crate::consent::{BoxFuture, Scope, reason};
@@ -144,5 +150,44 @@ impl FirstUse for FirstUseDesk {
             }
             answer
         })
+    }
+}
+
+static ANSWERERS: LazyLock<RwLock<HashMap<String, Arc<dyn FirstUse>>>> =
+    LazyLock::new(RwLock::default);
+
+/// Asks `answers` instead of the person for every plugin of `node` until
+/// the guard drops (`h7-server plugin test`). Kept by node address, as
+/// `crate::clock` keeps a test clock, so the host's configuration stays
+/// as it is. Plugins read it when they start.
+#[must_use = "the answers are removed when the guard drops"]
+pub fn install(node: &Address, answers: Arc<dyn FirstUse>) -> FirstUseGuard {
+    let key = node.node_address().to_string();
+    ANSWERERS
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(key.clone(), answers);
+    FirstUseGuard(key)
+}
+
+/// Who answers for the person on the node `addr` is on, if a test
+/// installed one.
+pub fn of(addr: &Address) -> Option<Arc<dyn FirstUse>> {
+    let answerers = ANSWERERS.read().unwrap_or_else(PoisonError::into_inner);
+    if answerers.is_empty() {
+        return None;
+    }
+    answerers.get(&addr.node_address().to_string()).cloned()
+}
+
+/// Removes its node's answers when dropped.
+pub struct FirstUseGuard(String);
+
+impl Drop for FirstUseGuard {
+    fn drop(&mut self) {
+        ANSWERERS
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
     }
 }

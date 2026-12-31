@@ -1,5 +1,9 @@
 # git
 
+## 0.10.1
+
+- Specs only: they run with H7's gates. Git reads in a workspace the spec gives, and a declined consent for `gh` is expected as a refusal again. No change in behaviour.
+
 ## 0.10.0
 
 - Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
