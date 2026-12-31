@@ -181,6 +181,7 @@ export type ErrorCode =
 	| "h7/manifest_invalid"
 	| "h7/manifest_name_legacy"
 	| "h7/manifest_needs_migrate"
+	| "h7/manifest_reserved"
 	| "h7/net_bad_url"
 	| "h7/net_failed"
 	| "h7/net_host_denied"

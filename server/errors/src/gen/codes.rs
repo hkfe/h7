@@ -535,6 +535,9 @@ pub const MANIFEST_NAME_LEGACY: Code = Code::new("h7/manifest_name_legacy");
 /// `h7/manifest_needs_migrate`
 pub const MANIFEST_NEEDS_MIGRATE: Code = Code::new("h7/manifest_needs_migrate");
 
+/// `h7/manifest_reserved`
+pub const MANIFEST_RESERVED: Code = Code::new("h7/manifest_reserved");
+
 /// `h7/net_bad_url`
 pub const NET_BAD_URL: Code = Code::new("h7/net_bad_url");
 

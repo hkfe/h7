@@ -23,6 +23,11 @@ setting; the CHANGELOG has a heading for the version), then runs the Luau tools 
 (StyLua) and lint (selene). A tool that is not installed is skipped with
 a warning. `--fix` formats the code with StyLua first.
 
+Schemas 3 and 4 keep five top-level keys for features this H7 does not
+have: `[triggers]`, `[shell_hooks]`, `[mcp_servers]`, `[import]` and
+`[bridge]`. A manifest that uses one fails the check and install with
+`h7/manifest_reserved`, so no plugin ships a key that does nothing.
+
 In schema 3 a `[commands.<name>]` table may also say how the command is
 typed and whether it runs only in a thread. The catalog lists both:
 
