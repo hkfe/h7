@@ -3256,7 +3256,7 @@ export class App {
     }
     const r = call.request
     if (!r.thread) return Promise.reject(new Error("no thread to change"))
-    return this.server.select?.(r.thread, { ...(r.provider !== undefined ? { provider: r.provider } : {}), ...(r.model !== undefined ? { model: r.model } : {}), options: { ...r.options } })
+    return this.server.select?.(r.thread, { ...(r.provider !== undefined ? { provider: r.provider } : {}), ...(r.model !== undefined ? { model: r.model } : {}), options: { ...r.options }, ...(r.keepLogin ? { keepLogin: true } : {}) })
   }
 
   /** Keys of the settings form. */

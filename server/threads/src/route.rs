@@ -374,11 +374,18 @@ impl ThreadActor {
             && ask.keep_login
             && on.login() != ask.route.login()
         {
-            return Ok(Err(SvcError::ThreadRouteChanged {
+            let refused = SvcError::ThreadRouteChanged {
                 on: on.label(),
                 to: ask.route.label(),
-            }
-            .into()));
+            };
+            // The catalog's selection was behind: told, so that the next
+            // pick starts from where the thread is.
+            let (mode, effort) = match waits {
+                Some(p) => (p.mode.clone(), p.effort.clone()),
+                None => (self.state.mode.clone(), self.state.effort.clone()),
+            };
+            self.follow(on, mode, effort);
+            return Ok(Err(refused.into()));
         }
         // Another model for a move that waits: who chose its account stays.
         if let Some(by) = waits

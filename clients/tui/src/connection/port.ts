@@ -32,6 +32,8 @@ export interface CatalogPick {
   provider?: string
   model?: string
   options: Record<string, string>
+  /** The provider named is the one in use: refused if the thread has gone to another one. */
+  keepLogin?: boolean
 }
 
 /** The server asks this window to copy or read its clipboard (capability `clipboard`). */

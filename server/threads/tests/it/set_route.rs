@@ -215,6 +215,30 @@ fn last_start(r: &Rig) -> h7_backend_runtime::SessionStart {
 }
 
 #[tokio::test]
+async fn a_late_pick_is_refused_and_the_selection_hears_where_the_thread_is() {
+    let (mut r, followed) = rig().await;
+    let at = a("h7://you/laptop/thread/1");
+    created_on(&mut r, &at, "launch").await;
+    let before = followed.all().len();
+    let req = t::SetRouteRequest {
+        route: Some(route("turn", None).to_pb()),
+        effort: Some("high".into()),
+        keep_login: Some(true),
+        ..Default::default()
+    };
+    let body = r
+        .call_body(&at, call("set_route", req.encode_to_vec()))
+        .await;
+    assert_eq!(result(body).unwrap_err().code, "h7/thread_route_changed");
+    assert!(changes(&r, &at).await.is_empty());
+    let told = followed.all().split_off(before);
+    let [line] = told.as_slice() else {
+        panic!("told once: {told:?}")
+    };
+    assert!(line.starts_with("launch"), "{line}");
+}
+
+#[tokio::test]
 async fn a_route_the_server_cannot_run_is_refused_and_nothing_is_logged() {
     let (mut r, followed) = rig().await;
     let at = a("h7://you/laptop/thread/1");

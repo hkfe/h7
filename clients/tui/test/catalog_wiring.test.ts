@@ -50,7 +50,7 @@ test.each<PickRow>([
   // The effort picker starts on the thread's value (the default, medium): down is high.
   { action: "actions.pick_effort", keys: ["down"], pick: { options: { effort: "high" } }, label: { options: { effort: "high", mode: "default" } } },
   // A model: the provider and the model's id, its options left to the server.
-  { action: "actions.pick_model", keys: ["down"], pick: { provider: "claude", model: "claude-sonnet-5", options: {} }, label: { model: "sonnet 5" } },
+  { action: "actions.pick_model", keys: ["down"], pick: { provider: "claude", model: "claude-sonnet-5", options: {}, keepLogin: true }, label: { model: "sonnet 5" } },
   // The mode, found by the label the server gives it.
   { action: "actions.pick_mode", keys: ["p", "l", "a", "n"], pick: { options: { mode: "plan" } }, label: { options: { mode: "plan mode" } } },
 ])("the $action key opens its picker, a pick is catalog.select, and the labels follow the server's selection", async ({ action, keys, pick, label }) => {
