@@ -15,8 +15,29 @@ local STATUSES: { [string]: { Rank: number, Label: string, Tone: string } } = {
 local UNKNOWN = { Rank = 9, Label = "?", Tone = "dim" }
 local PROBLEM_RANK = 3
 
+-- The code of a plugin the registry says does not start on this H7.
+local INCOMPATIBLE_CODE = "h7/plugin_incompatible"
+local INCOMPATIBLE = { Rank = 1, Label = "does not start on this H7", Tone = "error" }
+local INCOMPATIBLE_PREFIX = "does not start on this H7: "
+
+--- True when the registry says the plugin does not start on this H7.
+--- Nothing starts it: no reload hint, no log button (reading the log
+--- revives a plugin).
+function M.incompatible(p: PluginsPluginInfo): boolean
+	return p.Code == INCOMPATIBLE_CODE
+end
+
 local function statusOf(p: PluginsPluginInfo)
+	if M.incompatible(p) then
+		return INCOMPATIBLE
+	end
 	return STATUSES[p.Status] or UNKNOWN
+end
+
+-- The registry's reason, without "<name> does not start on this H7: ".
+local function reasonOf(p: PluginsPluginInfo): string
+	local at = string.find(p.Message, INCOMPATIBLE_PREFIX, 1, true)
+	return if at then string.sub(p.Message, at + #INCOMPATIBLE_PREFIX) else p.Message
 end
 
 --- True when the plugin is not working as it should.
@@ -50,6 +71,14 @@ end
 
 --- What is wrong with a plugin and what to do, in one line.
 function M.problem(p: PluginsPluginInfo): string
+	if M.incompatible(p) then
+		local reason = reasonOf(p)
+		local text = p.Name .. ": " .. INCOMPATIBLE.Label
+		if reason ~= "" then
+			text ..= ": " .. reason
+		end
+		return text .. " · /plugin remove " .. p.Name
+	end
 	local parts = { p.Name .. ": " .. (if p.Message ~= "" then p.Message else statusOf(p).Label) }
 	if p.Code ~= "" then
 		table.insert(parts, "(" .. p.Code .. ")")

@@ -40,6 +40,24 @@ describe("the Plugins panel", function()
 		expect(Rows.row(bad)[5]):toBe("3")
 	end)
 
+	it("shows a plugin that does not start on this H7 with the registry's reason and no start", function()
+		local old = plugin("status", "broken", "h7/plugin_incompatible")
+		old.Message = "status does not start on this H7: uses the 0.5 sessions API"
+		old.Next = "/plugin reload status"
+		expect(Rows.incompatible(old)):toBe(true)
+		expect(Rows.isProblem(old)):toBe(true)
+		expect(Rows.row(old)[3]):toBe("does not start on this H7")
+		expect(Rows.problem(old)):toBe(
+			"status: does not start on this H7: uses the 0.5 sessions API · /plugin remove status"
+		)
+		expect(Rows.incompatible(plugin("bad", "broken", "h7/plugin_error"))):toBe(false)
+		-- The reason alone, as the host may give it.
+		old.Message = "replaced by the threads list in clients"
+		expect(Rows.problem(old)):toBe(
+			"status: does not start on this H7: replaced by the threads list in clients · /plugin remove status"
+		)
+	end)
+
 	it("counts each status", function()
 		local list = { plugin("a", "running"), plugin("b", "running"), plugin("c", "waiting") }
 		expect(Rows.summary(list)):toBe("running 2 · lazy 1")
