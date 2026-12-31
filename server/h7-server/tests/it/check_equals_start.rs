@@ -1,8 +1,8 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-//! Check equals start (contract spec 7, 9.3): for every plugin in the repo,
-//! `plugin check --strict` passes exactly when the host starts it and
-//! refuses none of its calls against its own grant.
+//! Check equals start (contract spec 7, 9.3): for every repo plugin that
+//! must start on this H7, `plugin check --strict` passes exactly when the
+//! host starts it and refuses none of its calls against its own grant.
 //!
 //! The scripted run is a probe: the plugin's own `plugin.toml`, loaded at
 //! start, with code that makes each schema call the check found in the
@@ -58,12 +58,25 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Every plugin folder under plugins/, sorted.
+/// The plugins under plugins/ that must start on this H7, sorted: as
+/// `gates.py starts`, every registry entry with a folder that is not
+/// removed or marked incompatible. An incompatible one, such as a plugin
+/// built on H7 0.5's services, is not started at all.
 fn in_repo_plugins() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(repo().join("plugins"))
-        .unwrap()
+    let root = repo().join("plugins");
+    let text = std::fs::read_to_string(root.join("registry.toml")).unwrap();
+    let registry: toml::Table = text.parse().unwrap();
+    let mut dirs: Vec<PathBuf> = registry
+        .get("plugins")
+        .and_then(|v| v.as_table())
+        .into_iter()
         .flatten()
-        .map(|e| e.path())
+        .filter(|(_, entry)| {
+            entry
+                .as_table()
+                .is_some_and(|e| !e.contains_key("removed") && !e.contains_key("incompatible"))
+        })
+        .map(|(name, _)| root.join(name))
         .filter(|p| p.join("plugin.toml").is_file())
         .collect();
     dirs.sort();
@@ -314,7 +327,7 @@ fn codes_of(problems: &[Problem]) -> String {
 #[test]
 fn the_strict_check_passes_exactly_the_plugins_that_start_with_no_refusal() {
     let plugins = in_repo_plugins();
-    assert!(!plugins.is_empty(), "no plugin under plugins/");
+    assert!(!plugins.is_empty(), "no plugin under plugins/ must start");
     let mut wrong = Vec::new();
     let mut probed = 0;
     for dir in &plugins {
