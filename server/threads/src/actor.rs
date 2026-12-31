@@ -26,7 +26,7 @@ use h7_store::blob::{BlobSpace, BlobStore};
 use h7_store::catchup::CatchUp;
 use h7_store::log::Appended;
 use h7_store::store::Store;
-use h7_warden::{Budgets, budget_chain};
+use h7_warden::{Budgets, Taint, budget_chain};
 use prost::Message;
 use tokio::sync::mpsc;
 
@@ -39,7 +39,7 @@ use crate::children::{Opened, ThreadChildren};
 use crate::codes;
 use crate::facts::{RecordFacts, SchemaFacts};
 use crate::grants::{IssuedGrant, NodeGrants, check_create};
-use crate::hooks::{HookChains, NoChains};
+use crate::hooks::{HookChains, NoChains, Sending};
 use crate::kinds::thread as tk;
 use crate::msg::{CreateThread, ForkOf, Say, ThreadKind, ThreadMsg, ThreadReply};
 use crate::route::{NoFollower, Route, RouteFollower};
@@ -1054,19 +1054,21 @@ impl ThreadActor {
         say: Say,
         cause: MsgId,
     ) -> Result<ThreadReply, ActorFault> {
-        Ok(match self.say(ctx, say, cause).await? {
+        Ok(match self.say(ctx, say, cause, SendOrigin::Person).await? {
             Delivery::Refused(reply) => reply,
             Delivery::Sent { .. } | Delivery::Queued { .. } => ThreadReply::Accepted,
         })
     }
 
-    /// A message for the session: sent now, or queued behind the running
-    /// turn (or older queued messages).
+    /// A message for the session from `origin`: sent now, or queued
+    /// behind the running turn (or older queued messages). A plugin may
+    /// hold it back as it goes: then it waits in the queue (`hooks.rs`).
     pub(crate) async fn say(
         &mut self,
         ctx: &Ctx,
         say: Say,
         cause: MsgId,
+        origin: SendOrigin,
     ) -> Result<Delivery, ActorFault> {
         if let Some(refused) = self.say_checks() {
             return Ok(Delivery::Refused(refused));
@@ -1089,11 +1091,38 @@ impl ThreadActor {
             }
             return Ok(Delivery::Queued { id });
         }
-        let reply = self.send_say(ctx, say, cause, SendOrigin::Person).await?;
+        self.send_now(ctx, say, cause, origin).await
+    }
+
+    /// Sends a message at once, unless `prompt.before_send` holds it
+    /// back: then it waits in the queue, paused.
+    pub(crate) async fn send_now(
+        &mut self,
+        ctx: &Ctx,
+        say: Say,
+        cause: MsgId,
+        origin: SendOrigin,
+    ) -> Result<Delivery, ActorFault> {
+        let (say, taint) = match self.before_send(ctx, say, origin).await? {
+            Sending::Go(say, taint) => (say, taint),
+            Sending::Held(say) => return self.hold_back(ctx, say).await,
+        };
+        let reply = self.send_say(ctx, say, cause, origin, taint).await?;
         Ok(match reply {
             reply @ ThreadReply::Failed { .. } => Delivery::Refused(reply),
             _ => Delivery::Sent { seq: self.sent_seq },
         })
+    }
+
+    /// Queues a message a plugin held back and pauses the queue, so it
+    /// waits until the person sends it again.
+    pub(crate) async fn hold_back(&mut self, ctx: &Ctx, say: Say) -> Result<Delivery, ActorFault> {
+        let id = match self.hold(ctx, say).await? {
+            Ok(id) => id,
+            Err(refused) => return Ok(Delivery::Refused(refused)),
+        };
+        self.pause_queue(ctx).await?;
+        Ok(Delivery::Queued { id })
     }
 
     /// Why this thread takes no message: it was never created, or it is a
@@ -1118,13 +1147,15 @@ impl ThreadActor {
     /// asked for. The session logs it as `thread.user_message` before the
     /// CLI gets it; `sent_seq` is that entry (0 when it cannot be found).
     /// A message from anyone but a `turn.on_stop` hook starts the count
-    /// of continues again.
+    /// of continues again. `taint` marks the entry: a message a plugin
+    /// rewrote carries the plugin taint.
     pub(crate) async fn send_say(
         &mut self,
         ctx: &Ctx,
         say: Say,
         cause: MsgId,
         origin: SendOrigin,
+        taint: Taint,
     ) -> Result<ThreadReply, ActorFault> {
         self.sent_seq = 0;
         self.relaunch_now(ctx).await?;
@@ -1214,7 +1245,7 @@ impl ThreadActor {
             images: say.images,
         };
         if let Some(hot) = &self.hot
-            && let Err(e) = hot.send(input, Some(cause)).await
+            && let Err(e) = hot.send_marked(input, Some(cause), taint.bits()).await
         {
             // No turn started, so the thread is not busy: a `Busy` sent
             // before the write would never be cleared (no `TurnEnded`).
