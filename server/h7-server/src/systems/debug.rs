@@ -12,8 +12,11 @@
 //! (`h7_plugins_runtime::entry_tap`) and each letter a plugin sends or gets
 //! through the kernel router, with the refusal when it was refused
 //! (`h7_kernel::router::set_route_tap`; contract spec 8.5). Each of those
-//! taps is set only while a reader that named it reads: one per server
-//! process.
+//! taps is set only while a reader that named it reads: one per process.
+//! The plugin taps count their readers across the process, not per hub, so
+//! where more than one server runs in a process (tests/it) one that stops
+//! does not silence the rest; they feed one hub at a time, the newest
+//! whose readers still read.
 //!
 //! The replay ring ([`crate::debug_ring`]) reads the hub too, from start
 //! to stop, as a stream that names `plugin` would: it keeps the records of
@@ -189,13 +192,25 @@ pub struct DebugHub {
     /// The streams that asked for backend lines; the backend tap is set
     /// while there is one.
     backend_readers: Mutex<usize>,
-    /// The same for plugin entries and the route tap.
-    plugin_readers: Mutex<usize>,
     /// The gateway's open streams, to name a chunk read mid-stream.
     streams: Mutex<Option<Arc<StreamBook>>>,
     /// The last ten minutes of records, for `debug.since`.
     ring: Mutex<Ring>,
 }
+
+/// Who reads the plugin entry sink and the route tap, across every hub in
+/// the process, and which hub they feed.
+struct PluginTaps {
+    /// One per reader that named `plugin`, the newest last.
+    readers: Vec<Weak<DebugHub>>,
+    /// The hub the taps feed now.
+    feeds: Weak<DebugHub>,
+}
+
+static PLUGIN_TAPS: Mutex<PluginTaps> = Mutex::new(PluginTaps {
+    readers: Vec::new(),
+    feeds: Weak::new(),
+});
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -216,7 +231,6 @@ impl DebugHub {
             node: Mutex::new(None),
             started: now_ms(),
             backend_readers: Mutex::new(0),
-            plugin_readers: Mutex::new(0),
             streams: Mutex::new(None),
             ring: Mutex::new(Ring::default()),
         })
@@ -361,12 +375,11 @@ impl DebugHub {
             *n += 1;
         }
         if wants.plugin {
-            let mut n = lock(&self.plugin_readers);
-            if *n == 0 {
-                entry_tap::set_sink(Some(self.plugin_sink()));
-                route::set_route_tap(Some(self.route_sink()));
+            let mut taps = lock(&PLUGIN_TAPS);
+            if taps.readers.is_empty() {
+                self.feed_plugin_taps(&mut taps);
             }
-            *n += 1;
+            taps.readers.push(Arc::downgrade(self));
         }
         Subscribed {
             rx,
@@ -374,6 +387,13 @@ impl DebugHub {
             me,
             wants,
         }
+    }
+
+    /// Points the plugin entry sink and the route tap at this hub.
+    fn feed_plugin_taps(self: &Arc<DebugHub>, taps: &mut PluginTaps) {
+        entry_tap::set_sink(Some(self.plugin_sink()));
+        route::set_route_tap(Some(self.route_sink()));
+        taps.feeds = Arc::downgrade(self);
     }
 
     /// Plugin entries onto the hub; holds the hub weakly.
@@ -575,11 +595,21 @@ impl Drop for Subscribed {
             }
         }
         if self.wants.plugin {
-            let mut n = lock(&self.hub.plugin_readers);
-            *n = n.saturating_sub(1);
-            if *n == 0 {
+            let mut taps = lock(&PLUGIN_TAPS);
+            let me = Arc::downgrade(&self.hub);
+            if let Some(at) = taps.readers.iter().position(|w| w.ptr_eq(&me)) {
+                taps.readers.remove(at);
+            }
+            if taps.readers.is_empty() {
                 entry_tap::set_sink(None);
                 route::set_route_tap(None);
+                taps.feeds = Weak::new();
+            } else if taps.feeds.ptr_eq(&me) && !taps.readers.iter().any(|w| w.ptr_eq(&me)) {
+                // No reader of this hub is left: the newest hub with one
+                // gets the taps.
+                if let Some(next) = taps.readers.iter().rev().find_map(|w| w.upgrade()) {
+                    next.feed_plugin_taps(&mut taps);
+                }
             }
         }
         self.hub.readers.fetch_sub(1, Ordering::Relaxed);

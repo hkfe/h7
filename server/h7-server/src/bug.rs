@@ -17,7 +17,8 @@
 //! its clients (Live server), and, only when the person said yes in a
 //! terminal, the server's replay ring, redacted (Debug records, its last
 //! [`RECORDS_READ`] bytes; contract spec 8.5). Both are scrubbed as the
-//! rest is. Without `--live` the report has neither.
+//! rest is. Without `--live` the report has neither. With `--issue` the
+//! report is filed in public, so it never has the records.
 //!
 //! 0.6 writes a server panic into `server.log` (Plan 11a), not a crash
 //! record: `--with-log` reports it. The records in `<home>/crashes` are
@@ -154,7 +155,9 @@ pub struct Report {
     pub redactions: BTreeMap<&'static str, usize>,
 }
 
-pub const USAGE: &str = "usage: h7 bug [--list] [--crash <id>] [--with-log] [--out <file>] [--issue] [--home <dir>] [--live <file>]";
+/// `--live <file>` is left out: it is h7's own handoff, not the person's.
+pub const USAGE: &str =
+    "usage: h7 bug [--list] [--crash <id>] [--with-log] [--out <file>] [--issue] [--home <dir>]";
 
 /// Where issues go: github.com always, whatever `GH_HOST` says.
 const REPO: &str = "github.com/hkfe/h7";
@@ -262,7 +265,7 @@ pub fn collect(home: &Path, opts: &BugOptions, versions: String) -> Result<Repor
         body: config_keys(home),
     });
     if let Some(path) = &opts.live {
-        sections.extend(live_sections(path));
+        sections.extend(live_sections(path, opts.issue));
     }
     if opts.with_log {
         sections.push(Section {
@@ -338,8 +341,10 @@ fn backend_versions(programs: &BTreeMap<String, PathBuf>) -> String {
 }
 
 /// The sections of what `h7 bug` got from the running server: Live
-/// server, and Debug records only when they were attached.
-fn live_sections(path: &Path) -> Vec<Section> {
+/// server, and Debug records only when they were attached. With `issue`
+/// the records are left out: an issue is public, and GitHub refuses a
+/// body over 65,536 characters.
+fn live_sections(path: &Path, issue: bool) -> Vec<Section> {
     let live = std::fs::read(path)
         .map_err(|e| e.to_string())
         .and_then(|bytes| serde_json::from_slice::<Live>(&bytes).map_err(|e| e.to_string()));
@@ -353,6 +358,13 @@ fn live_sections(path: &Path) -> Vec<Section> {
         }
     };
     let mut server = live.server.join("\n");
+    if issue && live.records.is_some() {
+        server.push_str("\ndebug records: left out, as --issue files the report in public");
+        return vec![Section {
+            title: LIVE,
+            body: server,
+        }];
+    }
     let Some(records) = live.records else {
         server.push_str("\ndebug records: not attached");
         return vec![Section {
@@ -1186,6 +1198,36 @@ mod tests {
                 .body
                 .starts_with("what h7 bug got from the server does not read")
         );
+    }
+
+    #[test]
+    fn an_issue_never_has_the_records_and_fits_on_github() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("live.json");
+        let big = "x".repeat(RECORDS_READ / 2);
+        std::fs::write(
+            &file,
+            serde_json::json!({
+                "server": ["h7-server 0.6.0-dev"],
+                "ring": "the replay ring holds 3 records",
+                "records": [&big, &big, "last"],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let opts = BugOptions {
+            live: Some(file),
+            issue: true,
+            ..BugOptions::default()
+        };
+        let report = collect(temp.path(), &opts, String::new()).unwrap();
+        assert!(report.sections.iter().all(|s| s.title != RECORDS));
+        assert!(
+            report.sections[4]
+                .body
+                .ends_with("debug records: left out, as --issue files the report in public")
+        );
+        assert!(render_markdown(&report).chars().count() < 65_536);
     }
 
     #[test]

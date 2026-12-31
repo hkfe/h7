@@ -6,7 +6,8 @@
 // 8.5): its version and its clients go in the report. Only if the person
 // says yes in a terminal does it also attach the server's replay ring, the
 // last 10 minutes of debug records, redacted as `h7 debug --redact` does.
-// No is the default, and without a terminal it never asks.
+// No is the default, and without a terminal it never asks. With --issue
+// the report is filed in public, so it never asks: no records go in.
 
 import { spawnSync } from "node:child_process"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
@@ -43,17 +44,40 @@ export interface BugDeps {
   run?: (argv: string[], env: NodeJS.ProcessEnv) => number
   /** What is said beside the report; default stderr. */
   note?: (text: string) => void
+  /** Whether the report is filed as a public issue: then no records are offered. */
+  issue?: boolean
+}
+
+/** The flags `h7-server bug` takes, each with whether a value follows. */
+const FLAGS: Record<string, boolean> = {
+  "--list": false,
+  "--crash": true,
+  "--with-log": false,
+  "--out": true,
+  "--issue": false,
+  "--home": true,
+}
+
+/** Whether `h7-server bug` would take `argv`: no help, no unknown flag, no missing value. */
+export function argvOk(argv: string[]): boolean {
+  for (let i = 0; i < argv.length; i++) {
+    const takes = FLAGS[argv[i]!]
+    if (takes === undefined) return false
+    if (takes && ++i >= argv.length) return false
+  }
+  return true
 }
 
 /** `h7 bug ...`: its exit code. */
 export async function runBug(argv: string[], deps: BugDeps = {}): Promise<number> {
   const env = deps.env ?? process.env
   const run = deps.run ?? ((a: string[], e: NodeJS.ProcessEnv) => runServer("bug", a, e))
-  // --list only lists crashes; --live is h7's own to pass.
-  if (argv.includes("--list") || argv.includes("--live")) return run(argv, env)
+  // --help and what h7-server would refuse go straight to it, as does
+  // --list, which only lists crashes. --live is h7's own to pass.
+  if (!argvOk(argv) || argv.includes("--list")) return run(argv, env)
   const at = argv.indexOf("--home")
   const home = at >= 0 && argv[at + 1] !== undefined ? argv[at + 1]! : h7Home(env)
-  const live = await askServer(home, env, deps)
+  const live = await askServer(home, env, { ...deps, issue: deps.issue ?? argv.includes("--issue") })
   if (!live) return run(argv, env)
   const dir = mkdtempSync(join(tmpdir(), "h7-bug-"))
   const file = join(dir, "live.json")
@@ -88,6 +112,10 @@ export async function askServer(home: string, env: NodeJS.ProcessEnv, deps: BugD
       note(`h7 bug: the report has no live section: h7-server did not answer (${(error as Error).message})`)
       return undefined
     }
+    if (deps.issue) {
+      note("h7 bug: --issue files the report in public, so no debug records are attached")
+      return live
+    }
     const terminal = deps.terminal ?? (process.stdin.isTTY === true && process.stdout.isTTY === true)
     if (!terminal) {
       note("h7 bug: no terminal to ask in, so no debug records are attached")
@@ -100,7 +128,7 @@ export async function askServer(home: string, env: NodeJS.ProcessEnv, deps: BugD
       let ring: RingHeld | undefined
       for await (const item of linked.since({ ms: 0, includeSelf: false, kinds: ["plugin"] })) {
         if ("ring" in item) ring = item.ring
-        else records.push(recordLine(debug.redact(item.record), node))
+        else records.push(recordLine(noFault(debug.redact(item.record)), node))
       }
       live.ring = ring ? debug.ringText(ring, ring.keepMs, Date.now()) : "the server did not say what its ring holds"
       live.records = records
@@ -123,6 +151,13 @@ function liveLines(state: ServerState, debug: typeof import("./debug")): string[
   }
   if (state.clients.length === 0) lines.push("no client is linked")
   return lines
+}
+
+/** A plugin entry without its fault: a plugin's error can echo what it was given (a prompt, a file). */
+export function noFault(r: DebugRecord): DebugRecord {
+  if (r.kind !== "plugin" || typeof r.body !== "object" || r.body === null) return r
+  const { fault, ...rest } = r.body as Record<string, unknown>
+  return fault === undefined || fault === null ? r : { ...r, body: { ...rest, fault: "<left out>" } }
 }
 
 /** A record as one JSON line, this node's address (it names its owner) left out. */

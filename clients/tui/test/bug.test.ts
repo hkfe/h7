@@ -118,3 +118,46 @@ test("--list asks the server nothing", async () => {
   expect(linked).toBe(false)
   expect(seen.ran?.argv).toEqual(["--list"])
 })
+
+test("--help, an unknown flag or a missing value go straight to h7-server", async () => {
+  for (const argv of [["--help"], ["-h"], ["--bogus"], ["--crash"], ["--with-log", "--out"]]) {
+    const seen = fresh()
+    let linked = false
+    await runBug(argv, deps(seen, { link: async () => ((linked = true), fake(seen)) }))
+    expect(linked).toBe(false)
+    expect(seen.asked).toEqual([])
+    expect(seen.ran?.argv).toEqual(argv)
+  }
+})
+
+test("--issue never offers the ring", async () => {
+  const seen = fresh()
+  const noted: string[] = []
+  await runBug(["--issue"], deps(seen, { ask: async () => "y", note: (t) => noted.push(t) }))
+  expect(seen.asked).toEqual([])
+  expect(seen.since).toEqual([])
+  expect(seen.ran?.live?.server).toHaveLength(2)
+  expect(seen.ran?.live?.records).toBeUndefined()
+  expect(noted).toEqual(["h7 bug: --issue files the report in public, so no debug records are attached"])
+})
+
+test("a plugin entry's fault is left out of the records", async () => {
+  const seen = fresh()
+  const entry: DebugRecord = {
+    at: 2,
+    kind: "plugin",
+    client: `${NODE}/plugin/notes`,
+    name: "notes on_send",
+    body: { plugin: "notes", entry: "on_send", name: "on_send", us: 310, outcome: "error", fault: "bad arg: my secret plan" },
+  }
+  const link: DebugLink = {
+    ...fake(seen),
+    since: async function* (): AsyncIterable<SinceItem> {
+      yield { record: entry }
+    },
+  }
+  await runBug([], deps(seen, { link: async () => link, ask: async () => "y" }))
+  const line = seen.ran!.live!.records![0]!
+  expect(line).not.toContain("my secret plan")
+  expect(JSON.parse(line)).toMatchObject({ kind: "plugin", body: { outcome: "error", us: 310, fault: "<left out>" } })
+})
