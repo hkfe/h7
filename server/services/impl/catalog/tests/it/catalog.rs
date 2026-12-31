@@ -799,7 +799,7 @@ fn offer(commands: &[&str], options: Vec<CatOption>) -> PluginOffer {
     }
 }
 
-fn provider(of: &str) -> PluginOffer {
+fn provides(of: &str) -> PluginOffer {
     PluginOffer {
         provides: vec![of.to_string()],
         ..PluginOffer::default()
@@ -814,9 +814,9 @@ async fn two_providers_of_an_interface_get_a_setting_that_picks_the_winner() {
     let mut winners = f.svc.interfaces();
     f.svc
         .offer_plugins(offers(vec![
-            ("zed", provider("picker")),
-            ("alpha", provider("picker")),
-            ("solo", provider("status")),
+            ("zed", provides("picker")),
+            ("alpha", provides("picker")),
+            ("solo", provides("status")),
         ]))
         .await
         .unwrap();
@@ -881,8 +881,8 @@ async fn two_providers_of_an_interface_get_a_setting_that_picks_the_winner() {
     // A value naming a plugin that no longer provides it falls back.
     f.svc
         .offer_plugins(offers(vec![
-            ("alpha", provider("picker")),
-            ("other", provider("picker")),
+            ("alpha", provides("picker")),
+            ("other", provides("picker")),
         ]))
         .await
         .unwrap();
