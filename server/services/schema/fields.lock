@@ -1274,6 +1274,20 @@ include_self = "bool?"
 kinds = "list<string>"
 logs = "bool"
 
+[messages."h7.svc.diagnostics.ReportRemote".live]
+address = 3
+detail = 2
+kind = 1
+plugin = 4
+
+[messages."h7.svc.diagnostics.ReportRemote".retired]
+
+[messages."h7.svc.diagnostics.ReportRemote".types]
+address = "address?"
+detail = "string"
+kind = "string"
+plugin = "string?"
+
 [messages."h7.svc.exec.ExecNotAllowedDetails".live]
 program = 1
 
@@ -5030,14 +5044,22 @@ prefix = "address?"
 
 [messages."h7.svc.threads.ThreadInfo".live]
 address = 1
+cwd = 6
 head_seq = 2
+pinned = 7
+state = 5
+title = 4
 updated_ms = 3
 
 [messages."h7.svc.threads.ThreadInfo".retired]
 
 [messages."h7.svc.threads.ThreadInfo".types]
 address = "address"
+cwd = "string?"
 head_seq = "u64"
+pinned = "bool?"
+state = "tree.ThreadState?"
+title = "string?"
 updated_ms = "time"
 
 [messages."h7.svc.threads.ThreadsBadCwdDetails".live]

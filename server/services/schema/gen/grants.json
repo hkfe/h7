@@ -221,6 +221,24 @@
       },
       "params": {}
     },
+    "diagnostics": {
+      "version": "1.0.0",
+      "local": false,
+      "scopes": {
+        "report": {
+          "doc": "Tell the server what a window could not read. Only clients hold it.",
+          "basic": false,
+          "implies": [],
+          "grantable": false,
+          "sensitive": false,
+          "consent": "none",
+          "eager": false,
+          "tiers": [],
+          "methods": []
+        }
+      },
+      "params": {}
+    },
     "exec": {
       "version": "1.0.0",
       "local": false,
@@ -861,7 +879,7 @@
       "params": {}
     },
     "thread": {
-      "version": "1.6.0",
+      "version": "1.7.0",
       "local": false,
       "scopes": {
         "approve": {
@@ -956,7 +974,7 @@
       "params": {}
     },
     "threads": {
-      "version": "1.1.0",
+      "version": "1.2.0",
       "local": false,
       "scopes": {
         "create": {

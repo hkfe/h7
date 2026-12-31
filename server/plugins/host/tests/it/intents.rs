@@ -170,6 +170,38 @@ async fn an_ask_shown_in_a_window_that_goes_ends_as_declined() {
     state_is(&fx, "intents", "the decline", |s| s == "declined nil").await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_report_reaches_the_plugin_log() {
+    let (fx, _sink) = started().await;
+    let mount = "h7://you/laptop/plugin/intents/ui/panel";
+    let window = client().to_string();
+    let logged = || {
+        (fx.shared.books.log("intents").iter())
+            .any(|l| l.text.contains("unknown_ui_component: sparkline"))
+    };
+    // The incarnation may not hear windows yet: report until it does.
+    for _ in 0..500 {
+        (fx.shared.intents).reported(
+            "intents",
+            &window,
+            "unknown_ui_component",
+            "sparkline",
+            Some(mount),
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        if logged() {
+            break;
+        }
+    }
+    assert!(logged(), "{:?}", fx.shared.books.log("intents"));
+    // A plugin that is not running hears nothing.
+    fx.shared
+        .intents
+        .reported("nobody", &window, "bad_value", "UiNode", None);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(fx.shared.books.log("nobody").is_empty());
+}
+
 /// The reply intent for `request`, once one went out.
 async fn reply_for(sink: &FakeIntentSink, request: &str) -> (i::Reply, i::Target) {
     sink.until(|sent| {

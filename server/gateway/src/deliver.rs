@@ -2,8 +2,9 @@
 //! to the windows its target names: a caller token's window, every window
 //! of the owner, or the most recently active one. Each window's session
 //! writes it into its attach stream, in order. What a window says back
-//! (`intents.decline`, `intents.closed`) and the end of its session go to
-//! the [`IntentListener`], the plugin host.
+//! (`intents.decline`, `intents.closed`, `diagnostics.report` about a
+//! plugin) and the end of its session go to the [`IntentListener`], the
+//! plugin host.
 
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -34,6 +35,22 @@ pub struct Declined {
     pub count: u64,
 }
 
+/// A window could not read something a plugin sent (`diagnostics.report`,
+/// contract spec 8.4), such as a UI tree it refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reported {
+    /// The window that reported it.
+    pub client: Address,
+    /// The plugin whose output it was.
+    pub plugin: String,
+    /// The client's warning: `unknown_ui_component`, `bad_value`...
+    pub kind: String,
+    /// The name the client did not know.
+    pub detail: String,
+    /// The node it is about, if any.
+    pub address: Option<String>,
+}
+
 /// Who hears what windows say back. The plugin host sets it. Its calls
 /// run on the gateway's own tasks: hand the work on, never block.
 pub trait IntentListener: Send + Sync + 'static {
@@ -43,6 +60,9 @@ pub trait IntentListener: Send + Sync + 'static {
     fn closed(&self, client: &Address, view: i::View);
     /// A window's session ended. What only that window drew can go.
     fn ended(&self, client: &Address);
+    /// A window could not read a plugin's output: it goes to that
+    /// plugin's log. The default drops it.
+    fn reported(&self, _r: Reported) {}
 }
 
 /// The gateway's delivery state: the listener. Caller tokens live in

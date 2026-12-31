@@ -348,6 +348,7 @@ export type ErrorCode =
 	| "h7/unknown_cause"
 	| "h7/unknown_event"
 	| "h7/unknown_method"
+	| "h7/unsupported"
 	| "h7/update_failed"
 	| "h7/update_io"
 	| "h7/update_managed"
