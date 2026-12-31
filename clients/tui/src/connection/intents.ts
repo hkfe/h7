@@ -5,6 +5,14 @@
 // `reply` is a line under the input. Notes are the SDK's ToastQueue,
 // which SdkServer sends whole as a `notes` piece.
 //
+// A pick carries what intents 1.1.0 adds: each choice's group and
+// keywords, multi (ticks, answered as a list of ids), a text's pattern
+// (the App checks it before it answers) and the preview mount, which
+// hears the highlighted id through the SDK. A paged ask (one with a
+// source) is paged from its plugin first, up to PAGED_ROWS choices, and
+// then shows as a pick that filters what came; its title says when more
+// were left.
+//
 // A mount or thread an intent names may reach the replica after the intent
 // (the plugin wrote the mount, then replied): it waits for it up to
 // VIEW_WAIT_MS, then says so in this window. The TUI declines nothing
@@ -12,7 +20,25 @@
 // or no chat open for it) is done, with a line in this window saying why.
 
 import { create } from "@bufbuild/protobuf"
-import { type Ask, AskForm, type AskResult, DeclineReason, type Declined, DONE, type Done, type IntentSurface, type Note, type Reply, Tone, type View, ViewKind } from "@h7/client"
+import {
+  type Ask,
+  type AskChoice,
+  AskForm,
+  askGroups,
+  type AskPages,
+  type AskResult,
+  DeclineReason,
+  type Declined,
+  DONE,
+  type Done,
+  type IntentSurface,
+  loadAskPages,
+  type Note,
+  type Reply,
+  Tone,
+  type View,
+  ViewKind,
+} from "@h7/client"
 
 import { ReplySchema } from "@h7/client/pb/h7/svc/intents_pb"
 
@@ -21,6 +47,9 @@ import type { UiMessage } from "./port"
 
 /** How long an intent waits for the mount or thread it names to reach the replica. */
 export const VIEW_WAIT_MS = 3_000
+
+/** The most choices of a paged ask the TUI lists; the person filters them. */
+export const PAGED_ROWS = 1_000
 
 /** What the surface needs of the window's link to the server. */
 export interface IntentWindow {
@@ -126,11 +155,38 @@ export class TuiIntents implements IntentSurface {
     return this.view("close", view)
   }
 
-  ask(ask: Ask): Promise<AskResult> {
+  ask(ask: Ask, pages?: AskPages): Promise<AskResult> {
+    if (!ask.source || !pages) return this.show(ask, ask.choices)
+    return loadAskPages(pages, "", PAGED_ROWS).then(
+      (page) => {
+        // A paged ask that gave nothing has nothing to pick.
+        if (page.choices.length === 0) return this.failed(ask, "it has no choices")
+        // The TUI does not page again as the person types: it says the list is cut.
+        return this.show(page.more ? { ...ask, question: `${ask.question} (only the first ${PAGED_ROWS.toLocaleString("en")} are listed)` } : ask, page.choices)
+      },
+      (error: unknown) => this.failed(ask, error instanceof Error ? error.message : String(error)),
+    )
+  }
+
+  /** A paged ask whose choices did not come: a line says why, and it stays unanswered here. */
+  private failed(ask: Ask, why: string): AskResult {
+    this.reply(create(ReplySchema, { text: `could not list the choices of "${ask.question}": ${why}`, tone: Tone.WARN }))
+    return { cancelled: true }
+  }
+
+  private show(ask: Ask, listed: readonly AskChoice[]): Promise<AskResult> {
     const confirm = ask.form === AskForm.CONFIRM
-    const choices = confirm ? [{ id: "yes", label: "Yes", detail: undefined }, { id: "no", label: "No", detail: undefined }] : ask.choices
+    // A group's choices together, each group where its first choice is.
+    const choices = confirm ? [{ id: "yes", label: "Yes", detail: undefined }, { id: "no", label: "No", detail: undefined }] : askGroups(listed).flatMap((g) => g.choices)
     const text = !confirm && choices.length === 0
-    const options: PickOption[] = choices.map((c) => ({ label: c.label, ...(c.detail ? { description: c.detail } : {}), ...(c.id === ask.default ? { current: true } : {}) }))
+    const options: PickOption[] = choices.map((c) => ({
+      label: c.label,
+      ...(c.detail ? { description: c.detail } : {}),
+      ...(c.id === ask.default ? { current: true } : {}),
+      ...("group" in c && c.group ? { group: c.group } : {}),
+      ...("keywords" in c && c.keywords.length > 0 ? { keywords: [...c.keywords] } : {}),
+    }))
+    const preview = ask.preview?.plugin && ask.preview.mount ? { plugin: ask.preview.plugin, mount: ask.preview.mount } : undefined
     return new Promise((resolve) => {
       // Asked again with the same prompt: the older ask is cancelled, the newer one shows.
       this.asks.get(ask.prompt)?.resolve({ cancelled: true })
@@ -146,6 +202,9 @@ export class TuiIntents implements IntentSurface {
           ...(text ? { text: true } : {}),
           ...(ask.placeholder ? { placeholder: ask.placeholder } : {}),
           ...(text && ask.default ? { answer: ask.default } : {}),
+          ...(ask.form === AskForm.MULTI ? { multi: true } : {}),
+          ...(text && ask.pattern ? { pattern: ask.pattern } : {}),
+          ...(preview && !text ? { preview } : {}),
         },
       })
     })
@@ -161,14 +220,26 @@ export class TuiIntents implements IntentSurface {
     return DONE
   }
 
-  /** True when `uiId` is an ask's pick: `value` is the row chosen, `text` what was typed; neither is no answer. */
-  answered(uiId: string, value: number | null, text?: string): boolean {
+  /**
+   * True when `uiId` is an ask's pick: `value` is the row chosen, `text`
+   * what was typed, `values` the rows a multi ticked; none is no answer.
+   */
+  answered(uiId: string, value: number | null, text?: string, values?: readonly number[]): boolean {
     const asking = this.asks.get(uiId)
     if (!asking) return false
     this.asks.delete(uiId)
+    if (values !== undefined) {
+      asking.resolve({ answers: values.flatMap((i) => asking.ids[i] ?? []) })
+      return true
+    }
     const answer = text !== undefined ? text : value === null ? undefined : asking.ids[value]
     asking.resolve(answer === undefined ? { cancelled: true } : { answer })
     return true
+  }
+
+  /** The id of row `value` of the ask shown as `uiId`; undefined when it is no ask or has no such row. */
+  choiceId(uiId: string, value: number): string | undefined {
+    return this.asks.get(uiId)?.ids[value]
   }
 
   /** True when `address` is an ask's prompt. */
@@ -248,6 +319,9 @@ export class TuiIntents implements IntentSurface {
         return DONE
       case ViewKind.HELP:
         this.send(op, view, { kind: "help" })
+        return DONE
+      case ViewKind.PACK:
+        this.send(op, view, { kind: "pack" })
         return DONE
       case ViewKind.LOG: {
         const plugin = view.pluginLog ?? ""
