@@ -3098,6 +3098,16 @@ name = 1
 [messages."h7.svc.plugins.PluginDeclinedDetails".types]
 name = "string"
 
+[messages."h7.svc.plugins.PluginIncompatibleDetails".live]
+name = 1
+why = 2
+
+[messages."h7.svc.plugins.PluginIncompatibleDetails".retired]
+
+[messages."h7.svc.plugins.PluginIncompatibleDetails".types]
+name = "string"
+why = "string"
+
 [messages."h7.svc.plugins.PluginInfo".live]
 code = 7
 message = 8

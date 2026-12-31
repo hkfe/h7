@@ -96,7 +96,7 @@ export class PluginsClient {
     this.transport = transport;
   }
 
-  /** Installs a plugin from the registry, after the person agrees. Needs `plugins:manage`, isolation up to I1. Errors: h7/plugin_install, h7/plugin_declined. */
+  /** Installs a plugin from the registry, after the person agrees. Needs `plugins:manage`, isolation up to I1. Errors: h7/plugin_install, h7/plugin_declined, h7/plugin_incompatible. */
   async install(request: MessageInitShape<typeof pb.InstallRequestSchema>): Promise<pb.InstallReply> {
     const reply = await this.transport.call(SERVICE, "install", toBinary(pb.InstallRequestSchema, create(pb.InstallRequestSchema, request)));
     return fromBinary(pb.InstallReplySchema, reply);
@@ -138,7 +138,7 @@ export class PluginsClient {
     return fromBinary(pb.ReplyReplySchema, reply);
   }
 
-  /** Updates one plugin, or every registry plugin when name is empty. Needs `plugins:manage`, isolation up to I1. Errors: h7/plugin_unknown, h7/plugin_install, h7/plugin_declined. */
+  /** Updates one plugin, or every registry plugin when name is empty. Needs `plugins:manage`, isolation up to I1. Errors: h7/plugin_unknown, h7/plugin_install, h7/plugin_declined, h7/plugin_incompatible. */
   async update(request: MessageInitShape<typeof pb.UpdateRequestSchema>): Promise<pb.UpdateReply> {
     const reply = await this.transport.call(SERVICE, "update", toBinary(pb.UpdateRequestSchema, create(pb.UpdateRequestSchema, request)));
     return fromBinary(pb.UpdateReplySchema, reply);

@@ -2888,6 +2888,20 @@ The plugin's --! header lines and its plugin.toml disagree; plugin.toml wins.
 - Since: 0.6.0
 - Renamed from: `h7/header_mismatch`
 
+<a id="h7-plugin_incompatible"></a>
+
+### `h7/plugin_incompatible`
+
+setup · error · you · do not retry
+
+**The plugin does not start on this H7**
+
+The registry marks the plugin as not starting on this H7 (contract spec 9.3), or none of its builds starts on it. Search and listings leave it out; installing or updating it by name fails with the registry's reason.
+
+- Message: `{name} does not start on this H7: {why}`
+- Next: nothing was changed; /plugin remove {name} removes an installed copy
+- Since: 0.6.0
+
 <a id="h7-plugin_install"></a>
 
 ### `h7/plugin_install`
