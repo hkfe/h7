@@ -4,18 +4,25 @@ use crate::support;
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use h7_backend_contract::Approval;
 use h7_kernel::store::BoxFuture;
 use h7_kernel::{Address, Body};
 use h7_services_api::pb;
+use h7_services_api::pb::plugins::{HookAnswer, RunHookReply};
+use h7_services_api::rt::{HookInfo, ServiceError};
 use h7_store::catchup::CatchUp;
-use h7_threads::approval::gate::{ApprovalHooks, GateRequest, Narrow, OfferChoice, Verdicts};
+use h7_threads::approval::gate::{
+    ApprovalHooks, GateRequest, Narrow, NoHooks, OfferChoice, Verdicts,
+};
 use h7_threads::approval::kept::KeptRules;
 use h7_threads::approval::narrow::{ApprovalRules, RulesSource};
+use h7_threads::approval::plugins::{GateHooks, PluginHooks};
 use h7_threads::approve::tool_action;
 use h7_threads::grants::IssuedGrant;
+use h7_threads::hooks::HookChains;
 use h7_threads::kinds::tree;
 use h7_threads::msg::{Say, ThreadMsg};
 use h7_threads::session::{ToolCheck, ToolRefusal};
@@ -318,6 +325,86 @@ async fn a_plugin_hook_can_deny_but_never_allow() {
         panic!("deny")
     };
     assert!(why.contains("guard") && why.contains("no .env"), "{why}");
+    assert!(prompts(&r, &t).await.0.is_empty());
+}
+
+/// A plugin host with one `tool.check` guard that denies, counting runs.
+struct Guard(Arc<AtomicUsize>);
+
+impl HookChains for Guard {
+    fn held(&self, _point: &str) -> usize {
+        1
+    }
+    fn fail(&self, _point: &str) -> Option<String> {
+        Some("ask".into())
+    }
+    fn run(
+        &self,
+        _point: &'static HookInfo,
+        _input: Vec<u8>,
+        _deadline: Duration,
+    ) -> BoxFuture<'static, Result<RunHookReply, ServiceError>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Ok(RunHookReply {
+                answers: vec![HookAnswer {
+                    plugin: "guard".into(),
+                    out: Some(pb::thread::HookVerdictOut {
+                        verdict: pb::thread::HookVerdict::Deny as i32,
+                        reason: Some("tests are red".into()),
+                        ..Default::default()
+                    }),
+                    ms: 2,
+                    code: None,
+                    lost: false,
+                }],
+                ..Default::default()
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_second_request_for_the_same_call_reuses_the_chains_verdict() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let guard = Arc::new(PluginHooks::new(Arc::new(Guard(runs.clone()))));
+    let mut r =
+        rig_with(|d| d.with_hooks(Arc::new(GateHooks::new(Arc::new(NoHooks), guard)))).await;
+    let t = a("h7://you/laptop/thread/40");
+    r.call(&t, create("x")).await;
+    // The fake asks about tool use `tu1` each time, as a CLI asking twice
+    // about one call would.
+    for n in 1..=2 {
+        r.call(&t, say("ask:Bash")).await;
+        r.until("the deny", || {
+            r.host.seen.approvals.lock().unwrap().len() == n
+        })
+        .await;
+    }
+    for (_, approval) in r.host.seen.approvals.lock().unwrap().iter() {
+        let Approval::Deny(why) = approval else {
+            panic!("deny")
+        };
+        assert!(why.contains("guard: tests are red"), "{why}");
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 1, "tool.check ran once");
+    let CatchUp::Entries { entries, .. } = r
+        .store
+        .logs()
+        .catch_up(&t, 0, h7_kernel::genesis_hash(&t), 10_000)
+        .await
+        .unwrap()
+    else {
+        panic!("entries")
+    };
+    let hooked: Vec<pb::thread::HookedEvent> = (entries.iter())
+        .filter(|e| e.entry.kind == "thread.hooked")
+        .map(|e| pb::thread::HookedEvent::decode(e.entry.payload.as_ref()).unwrap())
+        .collect();
+    assert_eq!(hooked.len(), 1, "the chain is logged once");
+    assert_eq!(hooked[0].point, "tool.check");
+    assert_eq!(hooked[0].plugin, "guard");
+    assert_eq!(hooked[0].reason.as_deref(), Some("tests are red"));
     assert!(prompts(&r, &t).await.0.is_empty());
 }
 

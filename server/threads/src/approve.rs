@@ -441,24 +441,43 @@ impl ThreadActor {
                 };
                 let el = eligible(&kept, &self.deps.rules, &cwd, &tool, &input);
                 let off = offer(&tool, &input, self.deps.keep_rules);
-                let req = GateRequest {
-                    thread: self.me.clone(),
-                    request_id: request_id.clone(),
-                    tool: tool.clone(),
-                    input: input.clone(),
-                    cwd,
-                    agent_id: agent.clone(),
-                    tool_use_id,
-                    mode: self
-                        .state
-                        .created
-                        .as_ref()
-                        .and_then(|c| c.mode.clone())
-                        .unwrap_or_else(|| "default".into()),
-                    eligible: el.clone(),
-                    offer: off.clone(),
+                let call = tool_use_id.clone();
+                let verdicts = match call.as_deref().and_then(|id| self.decided.get(id)) {
+                    // The same call asked again: one decision per call,
+                    // so `tool.check` does not run twice.
+                    Some(kept) => kept.clone(),
+                    None => {
+                        let req = GateRequest {
+                            thread: self.me.clone(),
+                            request_id: request_id.clone(),
+                            tool: tool.clone(),
+                            input: input.clone(),
+                            cwd,
+                            agent_id: agent.clone(),
+                            tool_use_id,
+                            mode: self
+                                .state
+                                .created
+                                .as_ref()
+                                .and_then(|c| c.mode.clone())
+                                .unwrap_or_else(|| "default".into()),
+                            turn: self.state.turns,
+                            backend: (self.state.route().map(|r| r.backend.clone()))
+                                .or_else(|| self.state.created.as_ref().map(|c| c.backend.clone()))
+                                .unwrap_or_default(),
+                            eligible: el.clone(),
+                            offer: off.clone(),
+                        };
+                        let verdicts = ask_hooks(self.deps.hooks.as_ref(), req).await;
+                        for ev in verdicts.iter().flat_map(|v| v.hooked.iter()) {
+                            self.append(ctx, tk::HOOKED, ev.encode_to_vec()).await?;
+                        }
+                        if let Some(id) = call {
+                            self.decided.keep(id, verdicts.clone());
+                        }
+                        verdicts
+                    }
                 };
-                let verdicts = ask_hooks(self.deps.hooks.as_ref(), req).await;
                 match compose(&el, off, verdicts.as_ref()) {
                     Final::Allow { .. } => {
                         self.answer(Input::Approval {
@@ -550,6 +569,7 @@ impl ThreadActor {
             self.close_prompt(ctx, &id, CANCELLED, None, None).await?;
         }
         self.asks.clear();
+        self.decided.clear();
         for (_, timer) in std::mem::take(&mut self.prompt_timers) {
             timer.cancel();
         }

@@ -139,17 +139,30 @@ pub async fn run(
     point: &'static HookInfo,
     input: &impl Message,
 ) -> Hooked {
+    let deadline = Duration::from_millis(u64::from(point.deadline_ms));
+    run_within(chains, point, input, deadline, deadline + ANSWER_SLACK).await
+}
+
+/// [`run`] under `deadline`, waiting at most `wait` for the host's
+/// answer. The approval gate uses it to fit the chain inside its own
+/// deadline.
+pub async fn run_within(
+    chains: &dyn HookChains,
+    point: &'static HookInfo,
+    input: &impl Message,
+    deadline: Duration,
+    wait: Duration,
+) -> Hooked {
     if chains.held(point.name) == 0 {
         return Hooked::Skipped;
     }
-    let deadline = Duration::from_millis(u64::from(point.deadline_ms));
     let call = chains.run(point, input.encode_to_vec(), deadline);
     let failed = |e: ServiceError| {
         // The holders' own choice, else the point's.
         let fail = chains.fail(point.name);
         Hooked::Failed(e, fail_of(fail.as_deref().unwrap_or(point.fail)))
     };
-    match tokio::time::timeout(deadline + ANSWER_SLACK, call).await {
+    match tokio::time::timeout(wait, call).await {
         Ok(Ok(reply)) => Hooked::Ran(reply),
         Ok(Err(e)) => failed(e),
         Err(_) => failed(ServiceError::new(
