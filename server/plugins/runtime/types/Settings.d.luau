@@ -16,8 +16,7 @@
 -- A setting declared folder = true may also be set by a repo's
 -- .h7/config.toml, once the person accepts it: read it with Settings:For.
 -- Errors: h7/bad_argument for a key the plugin does not declare, a getter
--- of another kind, a plain getter on a setting with no value, or a For
--- folder that is not text.
+-- of another kind, or a plain getter on a setting with no value.
 
 --- The same getters (Settings:For).
 --- @since 2.0
@@ -62,10 +61,11 @@ declare extern type Settings with
 	--- The settings as a folder sees them (an absolute path): the values its
 	--- repo's .h7/config.toml [settings] sets and the person accepted, over
 	--- the plain ones. Only a setting declared folder = true takes a folder
-	--- value, never a loosens, secret or hosts one. With nil, or outside a
-	--- repo, the view reads the plain settings.
+	--- value, never a loosens, secret or hosts one. With anything but a
+	--- path (nil, or a 0.5 Session), or outside a repo, the view reads the
+	--- plain settings.
 	--- @since 2.0
-	function For(self, folder: string?): SettingsView
+	function For(self, folder: any): SettingsView
 	--- A key whose value changed, once per key, after the new values are in
 	--- place, with the layer that changed it: "global" (a save) or "folder"
 	--- (the repo's file, or the person's answer about it).

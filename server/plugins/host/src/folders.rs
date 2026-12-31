@@ -11,8 +11,9 @@
 //! What the person answered is kept in `<home>/trusted-folders.toml`, by
 //! repo root: the hash of the gated tables in canonical form (keys
 //! sorted, comments and whitespace dropped) and of `.h7/plugins.lock`,
-//! and each value accepted or declined. A file whose hash matches asks
-//! nothing. One that changed asks only for the values that changed.
+//! and each value accepted or declined. A refused value is neither: it is
+//! listed again once it could apply (its plugin installed, say). Only the
+//! values not answered as they are now are asked.
 //!
 //! The watcher looks at each folder file every [`POLL`], so a change
 //! reaches the plugins within a second.
@@ -249,9 +250,9 @@ impl Trust {
     }
 
     /// Records the person's answer to `asked` (from [`review`]) for the
-    /// folder at `root`: each id in `accepted` that is not refused is
-    /// accepted, every other one declined. Values not asked keep their
-    /// answer.
+    /// folder at `root`: each id in `accepted` is accepted, every other one
+    /// declined. A refused value is not recorded, so it is asked again once
+    /// it could apply. Values not asked keep their answer.
     pub fn record(
         &mut self,
         root: &Path,
@@ -261,8 +262,8 @@ impl Trust {
     ) {
         let a = self.folders.entry(key_of(root)).or_default();
         a.hash = p.hash.clone().unwrap_or_default();
-        for item in asked {
-            if item.refused.is_none() && accepted.contains(&item.id) {
+        for item in asked.iter().filter(|i| i.refused.is_none()) {
+            if accepted.contains(&item.id) {
                 a.declined.remove(&item.id);
                 a.accepted.insert(item.id.clone(), item.value.clone());
             } else {
@@ -273,7 +274,7 @@ impl Trust {
     }
 
     /// Notes that the folder at `root` now has `p` and nothing to ask: a
-    /// value went, or only refused values changed.
+    /// value went, or only refused values changed. Those stay unanswered.
     pub fn seen(&mut self, root: &Path, p: &Proposal) {
         let a = self.folders.entry(key_of(root)).or_default();
         a.hash = p.hash.clone().unwrap_or_default();
@@ -295,32 +296,52 @@ pub struct Item {
 }
 
 /// Why the folder may not set `id` to `value`, given the setting a plugin
-/// declares for it (`None` when no installed plugin does).
+/// declares for it (`None` when no installed plugin does). The reason may
+/// quote the value: only the pack view, which shows the value, uses it.
 pub fn refusal(id: &str, value: &toml::Value, setting: Option<&Setting>) -> Option<String> {
+    if let Some(why) = rule_refusal(id, setting) {
+        return Some(why);
+    }
+    let s = setting?;
+    validate_value(s, value)
+        .err()
+        .map(|e| format!("the value {e}"))
+}
+
+/// [`refusal`] in words that never hold the value, for the plugin log
+/// and the notice (a value could be a token).
+pub fn quiet_refusal(id: &str, value: &toml::Value, setting: Option<&Setting>) -> Option<String> {
+    if let Some(why) = rule_refusal(id, setting) {
+        return Some(why);
+    }
+    let s = setting?;
+    validate_value(s, value)
+        .is_err()
+        .then(|| format!("the value is not a valid {}", s.kind.name()))
+}
+
+/// Why the folder may not set `id` at all, whatever the value.
+fn rule_refusal(id: &str, setting: Option<&Setting>) -> Option<String> {
     if !id.contains('/') {
         return Some("a folder setting is named <plugin>/<key>".to_string());
     }
     let Some(s) = setting else {
         return Some("no installed plugin declares it".to_string());
     };
-    if let Some(why) = s.folder_refuses() {
-        return Some(why.to_string());
-    }
-    validate_value(s, value)
-        .err()
-        .map(|e| format!("the value {e}"))
+    s.folder_refuses().map(str::to_string)
 }
 
 /// What to ask the person about `p` at `root`: each value not answered as
-/// it is now, with what was answered before. Empty when the hash is the
-/// one answered, or the file sets no gated table. `setting` finds the
-/// setting a plugin declares by plugin and key.
+/// it is now, with what was answered before. A matching hash does not
+/// skip this, so a value refused before is listed again. Empty when the
+/// file sets no gated table. `setting` finds the setting a plugin
+/// declares by plugin and key.
 pub fn review(
     p: &Proposal,
     answered: Option<&Answered>,
     setting: &dyn Fn(&str, &str) -> Option<Setting>,
 ) -> Vec<Item> {
-    if p.hash.is_none() || answered.is_some_and(|a| Some(&a.hash) == p.hash.as_ref()) {
+    if p.hash.is_none() {
         return Vec::new();
     }
     let mut out = Vec::new();

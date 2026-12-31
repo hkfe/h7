@@ -16,13 +16,13 @@
 //! ([`crate::folders`]) over the values above. Only a setting declared
 //! `folder = true` that is not `loosens`, a secret or a `hosts` one takes
 //! a folder value. A value that does not check keeps the layer below and
-//! is reported once (`h7/setting_invalid`). A change to the folder file
+//! is reported once (`h7/plugin_setting_invalid`). A change to the folder file
 //! fires `Settings.Changed` with the layer `folder`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use h7_kernel::Ctx;
 use h7_plugins_runtime::rt::CoreValue;
@@ -194,17 +194,14 @@ pub fn folder_layer(
     for (key, v) in accepted {
         let id = format!("{plugin}/{key}");
         let setting = settings.iter().find(|s| s.key == key);
-        match folders::refusal(&id, &v, setting) {
-            None => {
-                if let Some(s) = setting
-                    && let Ok(checked) = validate_value(s, &v)
-                {
-                    values.insert(key, json_of(&checked));
-                }
-            }
-            Some(why) => refused.push(format!(
+        if let Some(why) = folders::quiet_refusal(&id, &v, setting) {
+            refused.push(format!(
                 ".h7/config.toml sets {id}, which is not used: {why}; the value below it holds"
-            )),
+            ));
+        } else if let Some(s) = setting
+            && let Ok(checked) = validate_value(s, &v)
+        {
+            values.insert(key, json_of(&checked));
         }
     }
     (values, refused)
@@ -253,13 +250,14 @@ impl Running {
     }
 }
 
+/// Shows a folder setting problem of a plugin to the person: the host's
+/// `note_folder`.
+pub(crate) type NoteFn = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
 /// What a change to a folder does to one running plugin.
 pub(crate) struct FolderWake {
-    pub plugin: String,
     pub inc: u64,
     pub ctx: Ctx,
-    /// The lines saying which folder values are not used.
-    pub refused: Vec<String>,
 }
 
 /// The settings of every running plugin of a node, and the folders they
@@ -270,6 +268,8 @@ pub struct SettingsBook {
     running: Mutex<BTreeMap<String, Running>>,
     /// The folders `Settings:For` or a thread named, by repo root.
     folders: Mutex<BTreeMap<PathBuf, Folder>>,
+    /// Where a problem a `Settings:For` read finds goes.
+    notes: OnceLock<NoteFn>,
 }
 
 impl SettingsBook {
@@ -279,7 +279,13 @@ impl SettingsBook {
             home,
             running: Mutex::default(),
             folders: Mutex::default(),
+            notes: OnceLock::new(),
         }
+    }
+
+    /// Sends the problems a `Settings:For` read finds to `note`.
+    pub(crate) fn set_notes(&self, note: NoteFn) {
+        let _ = self.notes.set(note);
     }
 
     pub fn home(&self) -> Option<&Path> {
@@ -351,14 +357,13 @@ impl SettingsBook {
             let Some(view) = r.views.get(root).cloned() else {
                 continue;
             };
-            let (layer, refused) = folder_layer(name, &r.settings, &folder);
+            // The host shows the refused lines (`folder_is`).
+            let (layer, _) = folder_layer(name, &r.settings, &folder);
             let new = over(&r.global, &layer);
-            if Running::set_view(&mut r.changed, &view, &new, FOLDER) || !refused.is_empty() {
+            if Running::set_view(&mut r.changed, &view, &new, FOLDER) {
                 out.push(FolderWake {
-                    plugin: name.clone(),
                     inc: r.inc,
                     ctx: r.ctx.clone(),
-                    refused,
                 });
             }
         }
@@ -382,7 +387,10 @@ impl SettingsBook {
         let folder = self.folder_or_read(&root);
         let (layer, refused) = folder_layer(name, &settings, &folder);
         for line in refused {
-            tracing::warn!(plugin = %name, "{line}");
+            match self.notes.get() {
+                Some(note) => note(name, &line),
+                None => tracing::warn!(plugin = %name, "{line}"),
+            }
         }
         let values = values_of(&settings, &over(&global, &layer));
         let mut running = self.lock();

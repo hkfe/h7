@@ -170,6 +170,49 @@ fn refused_values_are_listed_with_their_reason() {
     assert!(folders::worth_asking(&items));
     let refused: Vec<Item> = items.into_iter().filter(|i| i.refused.is_some()).collect();
     assert!(!folders::worth_asking(&refused));
+    let quiet = folders::quiet_refusal(
+        "p/count",
+        &toml::Value::String("lots".into()),
+        declared("p", "count").as_ref(),
+    )
+    .unwrap();
+    assert!(!quiet.contains("lots"), "{quiet}");
+}
+
+#[test]
+fn a_refused_value_is_asked_again_once_it_could_apply() {
+    let root = Path::new("/repo");
+    let p = folders::parse(
+        "[settings]\n\"p/model\" = \"opus\"\n\"q/model\" = \"x\"\n",
+        None,
+    );
+    let asked = folders::review(&p, None, &declared);
+    let mut trust = Trust::default();
+    let both = BTreeSet::from(["p/model".to_string(), "q/model".to_string()]);
+    trust.record(root, &p, &asked, &both);
+    let answered = trust.get(root).cloned();
+    let a = answered.as_ref().unwrap();
+    assert!(
+        !a.accepted.contains_key("q/model") && !a.declined.contains_key("q/model"),
+        "a refused value is not recorded"
+    );
+
+    // While q is not installed, the same file has nothing to ask.
+    let again = folders::review(&p, answered.as_ref(), &declared);
+    assert_eq!(ids(&again), ["q/model"]);
+    assert!(!folders::worth_asking(&again));
+
+    // Once q is installed, its value is asked, though the hash matches.
+    let with_q = |plugin: &str, key: &str| {
+        if plugin == "q" {
+            Some(string(key))
+        } else {
+            declared(plugin, key)
+        }
+    };
+    let now = folders::review(&p, answered.as_ref(), &with_q);
+    assert_eq!(ids(&now), ["q/model"]);
+    assert!(folders::worth_asking(&now));
 }
 
 #[test]
@@ -459,10 +502,9 @@ async fn a_gated_change_asks_again_with_only_the_change() {
         "[settings]\n\"repoprefs/model\" = \"haiku\"\n\"repoprefs/count\" = 5\n",
     );
     let s = in_folder_until(&h, &root, "the fall back", |s| s["model"] == "sonnet").await;
-    // The watcher looks every POLL, well inside the spec's second; the
-    // bound leaves room for a slow runner.
+    // The watcher looks every POLL, well inside the spec's second.
     assert!(
-        edited.elapsed() < Duration::from_secs(2),
+        edited.elapsed() < Duration::from_secs(1),
         "{:?}",
         edited.elapsed()
     );
@@ -481,6 +523,77 @@ async fn a_gated_change_asks_again_with_only_the_change() {
             .as_deref()
             .unwrap()
             .contains("was \"opus\"")
+    );
+}
+
+/// The `h7/plugin_setting_invalid` notices raised so far: each one's text.
+fn setting_notices(h: &support::Host) -> Vec<String> {
+    (h.notices.0.lock().unwrap().iter())
+        .filter(|n| n.code == "h7/plugin_setting_invalid")
+        .map(|n| n.detail.clone())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_value_falls_through_and_notifies() {
+    let home = tempfile::tempdir().unwrap();
+    let h = support::start_host_ui(home, &[PLUGIN], RestartPolicy::plugin(), fake_ui_sink()).await;
+    let repo = repo("[settings]\n\"repoprefs/count\" = \"lots\"\n");
+    let root = repo.path().to_path_buf();
+    // The person accepted the value before (an older plugin took text).
+    let p = folders::read(&root);
+    let key = root.to_string_lossy().replace('\\', "/");
+    let trust = Trust {
+        folders: BTreeMap::from([(
+            key,
+            Answered {
+                hash: p.hash.clone().unwrap(),
+                accepted: BTreeMap::from([(
+                    "repoprefs/count".to_string(),
+                    toml::Value::String("lots".into()),
+                )]),
+                declined: BTreeMap::new(),
+            },
+        )]),
+    };
+    trust.save(&h.home).unwrap();
+
+    // The first read keeps the value below and tells the person once.
+    let s = in_folder(&h, &root).await;
+    assert_eq!(s["count"], json!(3));
+    let shown = support::until("the notice", || {
+        Some(setting_notices(&h)).filter(|n| !n.is_empty())
+    })
+    .await;
+    assert!(shown[0].contains("repoprefs/count"), "{shown:?}");
+    assert!(!shown[0].contains("lots"), "the value is never repeated");
+    in_folder(&h, &root).await;
+    assert_eq!(setting_notices(&h).len(), 1, "shown once");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_with_only_refused_values_notifies_and_asks_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let h = support::start_host_ui(home, &[PLUGIN], RestartPolicy::plugin(), fake_ui_sink()).await;
+    let sink = fake_intent_sink();
+    h.host.set_intent_sink(sink.clone());
+    let repo = repo("[settings]\n\"repoprefs/count\" = \"lots\"\n\"absent/model\" = \"x\"\n");
+    let root = repo.path().to_path_buf();
+    h.host.open_folder(&root, None).await;
+    let shown = support::until("the notice", || {
+        Some(setting_notices(&h)).filter(|n| !n.is_empty())
+    })
+    .await;
+    assert_eq!(
+        shown.len(),
+        1,
+        "a plugin not installed is no problem: {shown:?}"
+    );
+    assert!(shown[0].contains("repoprefs/count"), "{shown:?}");
+    assert!(!shown[0].contains("lots"), "the value is never repeated");
+    assert!(
+        packs(&sink.sent()).is_empty(),
+        "nothing to accept, no pack view"
     );
 }
 

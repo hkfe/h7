@@ -470,6 +470,16 @@ impl PluginHost {
             listings: watch::Sender::new(Arc::default()),
         });
         first_use.attach(&state);
+        // A problem the first `Settings:For` read of a folder finds is
+        // shown as a folder change's is.
+        let weak = Arc::downgrade(&state);
+        shared
+            .settings
+            .set_notes(Arc::new(move |plugin: &str, line: &str| {
+                if let Some(state) = weak.upgrade() {
+                    PluginHost(state).note_folder(Some(plugin), line);
+                }
+            }));
         state.send_listings();
         state.recompute_eager();
         kernel.register_with(pattern, Arc::new(PluginFactory { shared }), cfg.policy);
@@ -669,16 +679,27 @@ impl PluginHost {
             self.note_folder(None, &format!("{}: {why}", root.display()));
         }
         for w in s.shared.settings.folder_set(root, folder.clone()) {
-            for line in &w.refused {
-                self.note_folder(Some(&w.plugin), line);
-            }
             crate::actor::wake_settings(&w.ctx, w.inc);
+        }
+        // An accepted value that does not apply is shown whether or not
+        // the plugin read the folder yet.
+        let refused: Vec<(String, Vec<String>)> = read(&s.shared.specs)
+            .iter()
+            .map(|(name, spec)| {
+                let lines = crate::settings::folder_layer(name, &spec.manifest.settings, &folder).1;
+                (name.clone(), lines)
+            })
+            .collect();
+        for (plugin, lines) in refused {
+            for line in lines {
+                self.note_folder(Some(&plugin), &line);
+            }
         }
         self.ask_pack(root, &folder, caller).await;
     }
 
     /// Shows a folder setting problem once: in the plugin's log and as an
-    /// `h7/setting_invalid` notice (class `config`).
+    /// `h7/plugin_setting_invalid` notice (class `config`).
     fn note_folder(&self, plugin: Option<&str>, line: &str) {
         let s = &self.0;
         let key = format!("{}\n{line}", plugin.unwrap_or_default());
@@ -704,6 +725,24 @@ impl PluginHost {
         ));
     }
 
+    /// Shows the refused values among `items`, never the value itself. A
+    /// value for a plugin that is not installed is not a problem: it waits.
+    fn note_refused(&self, root: &Path, items: &[folders::Item]) {
+        for it in items.iter().filter(|it| it.refused.is_some()) {
+            let installed = read(&self.0.shared.specs).contains_key(&it.plugin);
+            let setting = self.setting_of(&it.plugin, &it.key);
+            let Some(why) = folders::quiet_refusal(&it.id, &it.value, setting.as_ref()) else {
+                continue;
+            };
+            let line = format!(".h7/config.toml sets {}, which is not used: {why}", it.id);
+            if installed {
+                self.note_folder(Some(&it.plugin), &line);
+            } else if !it.id.contains('/') {
+                self.note_folder(None, &format!("{}: {line}", root.display()));
+            }
+        }
+    }
+
     /// The setting `key` of the installed plugin `plugin`.
     fn setting_of(&self, plugin: &str, key: &str) -> Option<Setting> {
         let specs = read(&self.0.shared.specs);
@@ -721,8 +760,7 @@ impl PluginHost {
     async fn ask_pack(&self, root: &Path, folder: &Folder, caller: Option<String>) {
         let s = &self.0;
         let p = &folder.proposal;
-        let answered = folder.answered.as_ref().map(|a| a.hash.as_str());
-        if p.hash.is_none() || answered == p.hash.as_deref() {
+        if p.hash.is_none() {
             return;
         }
         if lock(&s.packs).values().any(|a| a.root == root) {
@@ -732,11 +770,18 @@ impl PluginHost {
         let items = folders::review(p, folder.answered.as_ref(), &setting);
         if !folders::worth_asking(&items) {
             // Nothing the person could accept (a value went, or only
-            // refused ones changed): note the new file, so it asks nothing.
-            let (home, r, p, items) = (s.home.clone(), root.to_path_buf(), p.clone(), items);
+            // refused ones changed): show why, and note the new file. A
+            // refused value stays unanswered, so it is asked once it could
+            // apply.
+            self.note_refused(root, &items);
+            let answered = folder.answered.as_ref().map(|a| a.hash.as_str());
+            if answered == p.hash.as_deref() {
+                return;
+            }
+            let (home, r, p) = (s.home.clone(), root.to_path_buf(), p.clone());
             let saved = tokio::task::spawn_blocking(move || {
                 let mut trust = folders::Trust::load(&home);
-                trust.record(&r, &p, &items, &BTreeSet::new());
+                trust.seen(&r, &p);
                 trust.save(&home)
             })
             .await;
@@ -808,9 +853,11 @@ impl PluginHost {
         };
         let target = i::Target { caller, all: false };
         if let Err(e) = s.shared.intents.deliver(intent, target) {
-            // No window now: the prompt waits, and the next thread opened
-            // in the folder does not ask twice while it does.
+            // No window now (at startup, say): nothing waits, so the next
+            // thread opened in the folder asks again.
             tracing::info!(folder = %root.display(), error = %e.message, "the pack view found no window");
+            lock(&s.packs).remove(&id);
+            s.shared.ui.remove(&addr);
         }
     }
 

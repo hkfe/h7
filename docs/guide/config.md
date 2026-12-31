@@ -154,6 +154,7 @@ the repo:
 `[git]` and `[keys]` can only turn something off, so they apply at once.
 `[settings]` can change what a plugin does, so it applies only after you
 accept it.
+
 ## Experimental Codex sessions
 
 Codex support is experimental, and Claude Code remains the default. To use

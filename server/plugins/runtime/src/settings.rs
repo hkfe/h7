@@ -85,8 +85,8 @@ pub fn local(values: Values, folder: FolderFn) -> LocalFn {
     Arc::new(move |lua: &Lua, _generated: Option<Table>| {
         let table = lua.create_table()?;
         getters(lua, &table, "Settings", &values)?;
-        // With no folder, or one no repo layer applies to, `For` gives the
-        // plain settings.
+        // With no folder, one no repo layer applies to, or a 0.5 argument
+        // that is not a path (a Session), `For` gives the plain settings.
         let plain = view_of(lua, &values)?;
         let handle = table.to_pointer() as usize;
         let folder = Arc::clone(&folder);
@@ -94,13 +94,10 @@ pub fn local(values: Values, folder: FolderFn) -> LocalFn {
             "For",
             lua.create_function(move |lua, (this, dir): (Value, Value)| {
                 receiver(&this, handle, "Settings", "For")?;
-                let dir = match dir {
-                    Value::String(s) => s.to_str()?.to_string(),
-                    Value::Nil => return Ok(plain.clone()),
-                    _ => {
-                        return Err(bad_argument("Settings:For takes a folder's absolute path"));
-                    }
+                let Value::String(dir) = dir else {
+                    return Ok(plain.clone());
                 };
+                let dir = dir.to_str()?.to_string();
                 match folder(&dir) {
                     Some(values) => view_of(lua, &values),
                     None => Ok(plain.clone()),

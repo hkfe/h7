@@ -42,12 +42,13 @@ set it, or the value is wrong for the setting.
 H7 keeps your answer in `<home>/trusted-folders.toml`, by repo. When the
 file changes, the running plugins get the new values within a second. A
 change to `[settings]` asks again, and lists only what changed; a value
-you said no to is not asked again while it stays the same. A comment, a
-blank line, or an edit to `[git]` or `[keys]` asks nothing: those tables
-keep their own rules ([Configuration](config.md)).
+you said no to is not asked again while it stays the same. A value H7
+could not use (its plugin was not installed, say) is asked once it can
+be. A comment, a blank line, or an edit to `[git]` or `[keys]` asks
+nothing: those tables keep their own rules ([Configuration](config.md)).
 
 A value that is wrong for its setting is not used: the layer below it
-holds, and H7 says so once, with `h7/setting_invalid`.
+holds, and H7 says so once, with `h7/plugin_setting_invalid`.
 
 H7 never writes the repo's file. To stop using a value you accepted,
 remove the repo's entry from `trusted-folders.toml`; the next chat in the
