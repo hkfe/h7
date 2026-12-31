@@ -63,3 +63,25 @@ test("reset clears the warnings kept for later subscribers", () => {
   expect(late).toEqual([])
   expect(w.current()).toEqual([])
 })
+
+test("a warning goes on to the sink once, even after a reset raises it again", () => {
+  const sink = new Warnings()
+  const got = collect(sink)
+  const w = new Warnings(sink)
+  w.warn(knob)
+  w.reset()
+  w.warn(knob)
+  expect(got).toEqual([knob])
+})
+
+test("a warning about a node under plugin/<name> names the plugin", () => {
+  const w = new Warnings()
+  const mount = "h7://you/laptop/plugin/git%20tools/ui/status"
+  w.warn({ kind: "unknown_ui_component", address: mount, detail: "map" })
+  w.warn({ kind: "bad_value", address: "h7://you/laptop/plugin/usage", detail: "UiNode" })
+  w.warn({ kind: "unknown_ui_slot", address: mount, detail: "dock", plugin: "other" })
+  expect(w.current().map((x) => x.plugin)).toEqual(["git tools", "usage", "other"])
+  // Not under a plugin: none.
+  w.warn(knob)
+  expect(w.current()[3]?.plugin).toBeUndefined()
+})

@@ -369,7 +369,7 @@ export class SdkServer implements LinkedServer {
   }
 
   accents(): AccentView[] {
-    return this.trees.flatMap((t) => (t.pattern === "plugin/**" ? accents(t.replica) : []))
+    return this.trees.flatMap((t) => (t.pattern === "plugin/**" ? accents(t.replica, undefined, t.warnings) : []))
   }
 
   onMounts(handler: () => void): void {
@@ -440,8 +440,13 @@ export class SdkServer implements LinkedServer {
         await (r.type === "session.detach" ? p.detach(r.session_id) : p.close(r.session_id))
         return {}
       }
-      case "session.send":
-        return p.send({ thread: r.session_id, text: r.text, attachments: r.attachments ?? [], ...(r.send_id ? { sendId: r.send_id } : {}), ...(r.steer ? { steer: true } : {}) })
+      case "session.send": {
+        const sent = await p.send({ thread: r.session_id, text: r.text, attachments: r.attachments ?? [], ...(r.send_id ? { sendId: r.send_id } : {}), ...(r.steer ? { steer: true } : {}) })
+        // The server's answer, in the App's words: queued behind a running
+        // turn, or gone at once. 0.6 has no send_id, so nothing is a duplicate.
+        if (!r.send_id || sent.seq === undefined) return {}
+        return { send_id: r.send_id, state: sent.queued ? "queued" : "accepted" }
+      }
       case "session.chip_remove":
         return p.chipRemove(r.session_id, r.chip).then(() => ({}))
       case "session.approve":

@@ -2,17 +2,29 @@
 // Task 12). A thread is called at its own address (thread.toml); threads,
 // commands, backends and the catalog at svc/<name>. The model, mode and
 // commands lists are the catalog's, read through the SDK Catalog: a pick
-// is catalog.select, a setting catalog.set. Requests with no 0.6 service
-// say so with UNBOUND, so nothing pretends to work.
+// is catalog.select, a setting catalog.set. A port passes the server's
+// answer through, or fails: what has no 0.6 call fails with
+// h7/unsupported (contract spec 8.3), and plugin views with UNBOUND, so
+// nothing pretends to work.
 
 import { posix, win32 } from "node:path"
 
 import { fromBinary } from "@bufbuild/protobuf"
 import { Address, clearNotice, type H7Client, serviceAddress } from "@h7/client"
-import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, plugins as pluginsSvc, secrets as secretsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
+import {
+  backends as backendsSvc,
+  Codes,
+  catalog as catalogSvc,
+  commands as commandsSvc,
+  plugins as pluginsSvc,
+  secrets as secretsSvc,
+  threads as threadsSvc,
+  thread as threadSvc,
+  type Transport,
+} from "@h7/client/gen"
 import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
-import type { Chat, SendResult } from "../../model"
+import type { Chat } from "../../model"
 import { type BackendState, ServerError } from "../port"
 import type { Ports } from "./types"
 
@@ -62,6 +74,14 @@ function unbound(what: string): () => Promise<never> {
     throw new ServerError("unavailable", `${what} is not in H7 0.6.0`, false, undefined, { code: UNBOUND })
   }
 }
+
+/** The error of a request the server has no call for: it fails, never pretends (contract spec 8.3). */
+export function unsupported(what: string): ServerError {
+  return new ServerError("unavailable", `${what}: H7 0.6.0 has no call for it`, false, undefined, { code: Codes.UNSUPPORTED })
+}
+
+/** The image types thread.send reads from an image's bytes; the call carries no type. */
+export const IMAGE_TYPES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
 
 /** Runs fn over items, at most `n` at once, keeping their order. */
 async function pool<T, R>(items: readonly T[], n: number, fn: (item: T) => Promise<R>): Promise<R[]> {
@@ -156,7 +176,13 @@ export function portsOver(t: Transport): Ports {
       // limit 0 (the server default), not LIST_MAX: subagent threads are in
       // the list too, and they must not push chats out of the first LIST_MAX.
       const list = (await threads.list({ limit: 0 })).threads.filter((i) => isTopThread(i.address)).slice(0, LIST_MAX)
-      const chats = await pool(list, LIST_PARALLEL, (i) => chatOf(i.address, i.updatedMs))
+      // threads 1.2 says each thread's folder and title in the list; an
+      // older server says neither, and each thread's first entry is read.
+      const chats = await pool(list, LIST_PARALLEL, (i) =>
+        i.cwd === undefined
+          ? chatOf(i.address, i.updatedMs)
+          : Promise.resolve<Chat>({ id: i.address, title: i.title ?? "", cwd: i.cwd, updated_at: Number(i.updatedMs), pinned: i.pinned === true }),
+      )
       return chats.filter((c): c is Chat => c !== undefined && (scope === "all" || sameFolder(c.cwd, cwd)))
     },
     backends: backendStates,
@@ -166,41 +192,52 @@ export function portsOver(t: Transport): Ports {
         if (req.chatId.startsWith("h7://") && Address.tryParse(req.chatId)) return openThread(req.chatId)
         throw new ServerError("not_found", `no thread ${req.chatId} (0.5 chats arrive by the 0.5 import)`)
       }
-      // env has no 0.6 field: a thread's environment is its workspace's.
+      // threads.create has no env: a thread's environment is its workspace's.
+      if (req.env && Object.keys(req.env).length > 0) throw unsupported("a new thread's own environment variables")
       const r = await threads.create({ cwd: req.cwd, backend: req.backend ?? (await backendId()), ...(req.title ? { title: req.title } : {}) })
       return { thread: r.thread }
     },
-    // SdkServer stops following the log; 0.6 keeps no attach count.
-    detach: async () => {},
+    // 0.6 keeps no attach count: SdkServer stops following the log itself.
+    detach: async () => {
+      throw unsupported("detaching from a thread")
+    },
     close: async (address) => {
       await thread(address).close({})
     },
-    send: async (req): Promise<SendResult | Record<string, never>> => {
+    send: async (req) => {
       const th = thread(req.thread)
       // thread.steer has no images: a steer with images is sent as a normal
       // (queued) message, so the images are not lost.
-      if (req.steer && req.attachments.length === 0) await th.steer({ text: req.text })
-      // media_type has no 0.6 field: the server reads the bytes.
-      else await th.send({ text: req.text, images: req.attachments.map((a) => decodeBase64(a.data)) })
-      // 0.6 thread.send has no send_id, so the server does not dedupe a retry.
-      return req.sendId ? { send_id: req.sendId, state: "accepted", duplicate: false } : {}
+      if (req.steer && req.attachments.length === 0) {
+        await th.steer({ text: req.text })
+        return {}
+      }
+      // thread.send has no media type: the server reads it from the bytes,
+      // so a type it does not read fails here rather than being sent as another.
+      const odd = req.attachments.find((a) => !IMAGE_TYPES.has(a.media_type))
+      if (odd) throw unsupported(`an image of type ${odd.media_type}`)
+      const r = await th.send({ text: req.text, images: req.attachments.map((a) => decodeBase64(a.data)) })
+      return { seq: r.seq, ...(r.queued ? { queued: r.queued } : {}) }
     },
     chipRemove: async (address, chip) => {
       await thread(address).removeContext({ id: String(chip) })
     },
     approve: async (req) => {
-      // 0.6 has no "don't ask again" scope: `mode` switches the session's
-      // permission mode, so the App's scope is not sent, and "always" is a
-      // plain allow.
+      // "always" keeps the rule at its scope: thread.approve takes the
+      // prompt's own always:<scope> choice. One with no scope goes as it
+      // is, and the server refuses it.
+      const decision = req.decision === "always" && req.scope ? `always:${req.scope}` : req.decision
       await thread(req.thread).approve({
         requestId: req.requestId,
-        decision: req.decision === "always" ? "allow" : req.decision,
+        decision,
         ...(req.input === undefined ? {} : { editedJson: JSON.stringify(req.input) }),
         ...(req.reason ? { reason: req.reason } : {}),
       })
     },
-    // No 0.6 concept; SdkServer still sends it, so it must not fail.
-    seen: async () => {},
+    // 0.6 has no call that marks an approval as seen.
+    seen: async () => {
+      throw unsupported("marking an approval as seen")
+    },
     answer: async (address, requestId, answers) => {
       await thread(address).answerQuestion({ requestId, answers })
     },

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 
 import { create, type DescMessage, fromBinary, type MessageInitShape, toBinary } from "@bufbuild/protobuf"
 import { H7Client, newSeed, signerFromSeed } from "@h7/client"
-import type { Transport } from "@h7/client/gen"
+import { Codes, type Transport } from "@h7/client/gen"
 import * as bk from "@h7/client/pb/h7/svc/backends_pb"
 import * as cat from "@h7/client/pb/h7/svc/catalog_pb"
 import * as cmd from "@h7/client/pb/h7/svc/commands_pb"
@@ -68,7 +68,7 @@ describe("thread calls go to the thread's own address", () => {
     gw.handle("1", "send", (a) => {
       const r = fromBinary(th.SendRequestSchema, a)
       seen.push(`send ${r.text} ${r.images.map((i) => [...i].join(",")).join("|")}`)
-      return bin(th.SendReplySchema, { seq: 4n })
+      return bin(th.SendReplySchema, r.text === "later" ? { seq: 5n, queued: "q7" } : { seq: 4n })
     })
     gw.handle("1", "steer", (a) => {
       seen.push(`steer ${fromBinary(th.SteerRequestSchema, a).text}`)
@@ -101,16 +101,13 @@ describe("thread calls go to the thread's own address", () => {
     expect(await ports.open({ thread: T1, cwd: "/work" })).toEqual({ thread: T1 })
     expect(await ports.open({ chatId: T1, cwd: "/work" })).toEqual({ thread: T1 })
     expect(await ports.open({ cwd: "/work" })).toEqual({ thread: "h7://you/laptop/thread/2" })
-    expect(await ports.send({ thread: T1, text: "hi", attachments: [{ kind: "image", media_type: "image/png", data: "AQID" }], sendId: "s1" })).toEqual({
-      send_id: "s1",
-      state: "accepted",
-      duplicate: false,
-    })
-    expect(await ports.send({ thread: T1, text: "no id", attachments: [] })).toEqual({})
+    // The server's answer passes through: the entry, and the queue item when it waits.
+    expect(await ports.send({ thread: T1, text: "hi", attachments: [{ kind: "image", media_type: "image/png", data: "AQID" }], sendId: "s1" })).toEqual({ seq: 4n })
+    expect(await ports.send({ thread: T1, text: "later", attachments: [] })).toEqual({ seq: 5n, queued: "q7" })
     expect(await ports.send({ thread: T1, text: "more", attachments: [], steer: true })).toEqual({})
     // thread.steer has no images: a steer with images goes as a normal send, images kept.
     await ports.send({ thread: T1, text: "look", attachments: [{ kind: "image", media_type: "image/png", data: "AQID" }], steer: true })
-    // 0.6 mode switches the permission mode: the App's remember scope is not sent; always is allow.
+    // always keeps its scope: the prompt's always:<scope> choice.
     await ports.approve({ thread: T1, requestId: "r1", decision: "always", input: { path: "/a" }, reason: "ok", scope: "folder" })
     await ports.approve({ thread: T1, requestId: "r2", decision: "deny" })
     await ports.answer(T1, "q1", { "Which?": "A" })
@@ -128,10 +125,10 @@ describe("thread calls go to the thread's own address", () => {
       "backends",
       "create /work claude",
       "send hi 1,2,3",
-      "send no id ",
+      "send later ",
       "steer more",
       "send look 1,2,3",
-      `approve r1 allow {"path":"/a"} ok undefined`,
+      `approve r1 always:folder {"path":"/a"} ok undefined`,
       "approve r2 deny undefined undefined undefined",
       `answer q1 {"Which?":"A"}`,
       "interrupt",
@@ -324,7 +321,7 @@ describe("the send queue", () => {
 })
 
 describe("ports with no 0.6 service", () => {
-  test("viewEvent says unbound; seen and detach resolve", async () => {
+  test("viewEvent says unbound; seen and detach fail unsupported, calling nothing", async () => {
     const calls: string[] = []
     const ports = portsOver(recording(calls))
     for (const p of [ports.viewEvent({ view: "v", node: [], event: "activate", rev: 1 })]) {
@@ -336,8 +333,29 @@ describe("ports with no 0.6 service", () => {
       expect((e as ServerError).code).toBe("unavailable")
       expect((e as ServerError).details).toEqual({ code: UNBOUND })
     }
-    await ports.seen(T1, "r1")
-    await ports.detach(T1)
+    for (const p of [ports.seen(T1, "r1"), ports.detach(T1)]) {
+      const e = await p.then(
+        () => undefined,
+        (x) => x,
+      )
+      expect(e).toBeInstanceOf(ServerError)
+      expect((e as ServerError).details).toEqual({ code: Codes.UNSUPPORTED })
+    }
+    expect(calls).toEqual([])
+  })
+
+  test("what a 0.6 call cannot carry fails unsupported before it is sent", async () => {
+    const calls: string[] = []
+    const ports = portsOver(recording(calls))
+    const code = (p: Promise<unknown>) =>
+      p.then(
+        () => "ok",
+        (e: ServerError) => (e.details as { code: string }).code,
+      )
+    // threads.create has no env.
+    expect(await code(ports.open({ cwd: "/w", backend: "claude", env: { A: "1" } }))).toBe(Codes.UNSUPPORTED)
+    // thread.send reads the type from the bytes: one it does not read is not sent as another.
+    expect(await code(ports.send({ thread: T1, text: "x", attachments: [{ kind: "image", media_type: "image/heic", data: "AQID" }] }))).toBe(Codes.UNSUPPORTED)
     expect(calls).toEqual([])
   })
 })
@@ -406,6 +424,29 @@ describe("listChats", () => {
       { id: A, title: "Fix the build", cwd: "/a", updated_at: 2000, pinned: false },
       { id: B, title: "", cwd: "/b", updated_at: 1000, pinned: false },
     ])
+  })
+
+  test("threads 1.2 says the title, folder and pin in the list: no log is read", async () => {
+    const calls: string[] = []
+    const ports = portsOver(
+      scripted(
+        {
+          "threads.list": () =>
+            bin(ths.ListReplySchema, {
+              threads: [
+                { address: A, headSeq: 9n, updatedMs: 2000n, title: "Fix the build", cwd: "/a", pinned: true },
+                { address: B, headSeq: 2n, updatedMs: 1000n, cwd: "/b" },
+              ],
+            }),
+        },
+        calls,
+      ),
+    )
+    expect(await ports.listChats("/a", "all")).toEqual([
+      { id: A, title: "Fix the build", cwd: "/a", updated_at: 2000, pinned: true },
+      { id: B, title: "", cwd: "/b", updated_at: 1000, pinned: false },
+    ])
+    expect(calls).toEqual(["threads.list"])
   })
 
   test("here keeps the threads of this folder", async () => {
