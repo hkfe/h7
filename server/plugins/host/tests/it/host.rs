@@ -270,6 +270,70 @@ async fn a_vault_value_a_plugin_prints_is_stored_as_secret() {
     );
 }
 
+/// A home whose `secrets.toml` holds the values the vault fixtures raise.
+fn vault_home() -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    h7_store::atomic::write(
+        &home.path().join("secrets.toml"),
+        b"[secrets]\nA = \"fake-vault-value-3\"\nB = \"fake-vault-value-4\"\n",
+    )
+    .unwrap();
+    home
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_raised_error_keeps_its_message_and_traceback_with_vault_values_hidden() {
+    use h7_plugins_runtime::faults::Level;
+
+    let h = start_host_in(vault_home(), &["vaultraise"], RestartPolicy::plugin()).await;
+    let lines = until("raised", || {
+        let lines = h.host.log("vaultraise").unwrap();
+        (lines.iter().any(|l| l.text.starts_with("error:"))).then_some(lines)
+    })
+    .await;
+    let raised = lines.iter().find(|l| l.text.starts_with("error:")).unwrap();
+    assert_eq!(raised.level, Level::Error);
+    assert!(
+        raised
+            .text
+            .starts_with("error: src/init.luau:5 send failed with [secret]"),
+        "{lines:?}"
+    );
+    assert!(raised.text.contains("stack traceback:"), "{lines:?}");
+    assert!(
+        lines.iter().all(|l| !l.text.contains("fake-vault-value")),
+        "{lines:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_load_error_hides_vault_values_in_the_log_and_the_stop_cause() {
+    use h7_services_api::pb::plugins::StoppedEvent;
+    use prost::Message;
+
+    let h = start_host_in(vault_home(), &["vaultload"], RestartPolicy::plugin()).await;
+    let stopped = until("stopped", || {
+        h.store.last(&addr("vaultload"), "plugins.stopped")
+    })
+    .await;
+    let cause = StoppedEvent::decode(stopped.as_slice()).unwrap().cause;
+    assert!(cause.contains("connect failed with [secret]"), "{cause}");
+    let lines = h.host.log("vaultload").unwrap();
+    let load = lines
+        .iter()
+        .find(|l| l.text.starts_with("load error:"))
+        .unwrap();
+    assert!(
+        load.text.contains("connect failed with [secret]")
+            && load.text.contains("stack traceback:"),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().all(|l| !l.text.contains("fake-vault-value")),
+        "{lines:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_load_error_is_redacted_in_the_log_and_the_stop_cause() {
     use h7_services_api::pb::plugins::StoppedEvent;
