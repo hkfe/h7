@@ -210,7 +210,7 @@ impl Behaviour for CommandsActor {
                                 let caller = LetterCaller::new(
                                     ctx.clone(),
                                     letter.grant.clone(),
-                                    letter.id,
+                                    letter.trace(),
                                     pending,
                                     timeout,
                                 );

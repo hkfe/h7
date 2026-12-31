@@ -26,6 +26,7 @@ import {
   SummaryRequestSchema,
   TreeRequestSchema,
 } from "../gen/pb/h7/svc/gateway_pb.js"
+import { ReportRemoteSchema } from "../gen/pb/h7/svc/diagnostics_pb.js"
 import { ClosedRemoteSchema, DeclineRemoteSchema, type DeclineReason, type IntentSchema, type View } from "../gen/pb/h7/svc/intents_pb.js"
 import { LogEntrySchema } from "../gen/pb/log_entry_pb.js"
 import { generatedNodeTypes } from "../replica/types.js"
@@ -81,6 +82,8 @@ export class FakeGateway {
   readonly declines: { intent: string; reason: DeclineReason; detail: string; from: string }[] = []
   /** intents.closed events the windows sent, in order. */
   readonly closes: { view: View | undefined; from: string }[] = []
+  /** diagnostics.report events the windows sent, in order (a client sends them when `features` lists diagnostics.v1). */
+  readonly reports: { kind: string; detail: string; address?: string; plugin?: string; from: string }[] = []
   attaches = 0
   rules = 1
   limits: { remote: string; count: number; perSecs: number }[] = []
@@ -388,6 +391,9 @@ export class FakeGateway {
       this.declines.push({ intent: d.intent, reason: d.reason, detail: d.detail, from })
     } else if (ev.name.value === "intents.closed") {
       this.closes.push({ view: fromBinary(ClosedRemoteSchema, ev.body).view, from })
+    } else if (ev.name.value === "diagnostics.report") {
+      const r = fromBinary(ReportRemoteSchema, ev.body)
+      this.reports.push({ kind: r.kind, detail: r.detail, ...(r.address ? { address: r.address } : {}), ...(r.plugin ? { plugin: r.plugin } : {}), from })
     }
   }
 

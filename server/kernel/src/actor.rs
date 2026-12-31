@@ -54,8 +54,11 @@ pub struct Ctx {
     router: Router,
     /// The grant this incarnation's calls and stream opens carry.
     grant: Arc<RwLock<Grant>>,
-    /// The letter being handled (the cause of what the actor sends).
+    /// The letter being handled (the cause of its replies and follow-ups).
     current: Option<MsgId>,
+    /// The request the letter being handled is part of (`Letter::trace`):
+    /// the cause of the calls it leads to and of the entries it appends.
+    trace: Option<MsgId>,
     /// The incarnation's own timers (Task 7).
     pub(crate) scope: Arc<Scope>,
 }
@@ -67,13 +70,15 @@ impl Ctx {
             router,
             grant: Arc::new(RwLock::new(Grant::None)),
             current: None,
+            trace: None,
             scope: Arc::new(Scope::new()),
         }
     }
 
-    /// The cell sets it around each `handle`.
-    pub(crate) fn set_current(&mut self, id: Option<MsgId>) {
+    /// The cell sets it around each `handle`, with the letter's trace.
+    pub(crate) fn set_current(&mut self, id: Option<MsgId>, trace: Option<MsgId>) {
         self.current = id;
+        self.trace = trace;
     }
 
     pub fn addr(&self) -> &Address {
@@ -106,16 +111,25 @@ impl Ctx {
         self.current
     }
 
-    /// A letter from this actor: `call` and `stream_open` carry the grant,
-    /// and the cause is the letter being handled (spec 10.3: one trace).
-    /// Override the cause with `.caused_by(..)` (or use `follow`).
+    /// The request the letter being handled is part of, if any (contract
+    /// spec 8.5). Log entries it leads to use it as their cause.
+    pub fn trace(&self) -> Option<MsgId> {
+        self.trace
+    }
+
+    /// A letter from this actor: `call` and `stream_open` carry the grant
+    /// and the trace of the letter being handled, so one id follows a
+    /// request through every hop (spec 10.3). Other kinds are caused by the
+    /// letter being handled. Override the cause with `.caused_by(..)` (or
+    /// use `follow`).
     pub fn letter(&self, to: Address, kind: Kind, body: Body) -> Letter {
         let granted = matches!(kind, Kind::Call | Kind::StreamOpen);
         let mut letter = Envelope::new(kind, self.addr.clone(), to, body);
         if granted {
             letter = letter.with_grant(self.grant());
         }
-        if let Some(cause) = self.current {
+        let cause = if granted { self.trace } else { self.current };
+        if let Some(cause) = cause {
             letter = letter.caused_by(cause);
         }
         letter
