@@ -83,17 +83,18 @@ pub struct Catalog {
     /// options other than mode and effort, which the thread does not
     /// name back, come from it.
     moving: std::sync::Mutex<BTreeMap<String, c::SelectedEvent>>,
-    /// Where `h7/name_collision` goes; none until the server attaches it.
+    /// Where `h7/catalog_name_collision` goes; none until the server
+    /// attaches it.
     notices: std::sync::OnceLock<Arc<dyn NoticeSink>>,
-    /// The conflicts raised since they last appeared, so each is raised
-    /// once (contract spec 8.8), this run or the last.
-    raised: std::sync::Mutex<Vec<c::Conflict>>,
+    /// The names raised since the list was last empty, by kind and name,
+    /// so each is raised once (contract spec 8.8), this run or the last.
+    raised: std::sync::Mutex<BTreeSet<(i32, String)>>,
     /// The conflicts list after each merge, for `/plugin`.
     conflicts: watch::Sender<Vec<c::Conflict>>,
 }
 
-/// What a `h7/name_collision` notice says: the name, who keeps it and who
-/// lost it.
+/// What a `h7/catalog_name_collision` notice says: the name, who keeps it
+/// and who lost it.
 fn collision_detail(row: &c::Conflict) -> String {
     let what = match c::ConflictKind::try_from(row.kind) {
         Ok(c::ConflictKind::Command) => format!("the command /{}", row.name),
@@ -548,13 +549,14 @@ impl Catalog {
             named: std::sync::Mutex::new(BTreeMap::new()),
             moving: std::sync::Mutex::new(BTreeMap::new()),
             notices: std::sync::OnceLock::new(),
-            raised: std::sync::Mutex::new(Vec::new()),
+            raised: std::sync::Mutex::new(BTreeSet::new()),
             conflicts: watch::Sender::new(Vec::new()),
         })
     }
 
-    /// Raises each new conflict as `h7/name_collision` on `sink` from the
-    /// next merge on. Only the first sink is kept.
+    /// Raises each new conflict as `h7/catalog_name_collision` on `sink`
+    /// from the next merge on. Only the first sink is kept. Taking them
+    /// back clears every core notice of `<node>/svc/catalog`.
     pub fn attach_notices(&self, sink: Arc<dyn NoticeSink>) {
         let _ = self.notices.set(sink);
     }
@@ -564,29 +566,30 @@ impl Catalog {
         self.conflicts.subscribe()
     }
 
-    /// Raises `h7/name_collision` for each conflict not raised since it
-    /// last appeared. A conflict that is gone may be raised again; when
-    /// none is left, the catalog's notices are taken back.
+    /// Raises `h7/catalog_name_collision` once per kind and name. A row
+    /// whose winner or losers change is not raised again, nor is one that
+    /// goes and comes back while others are left: its notice is still
+    /// open. When none is left, every core notice of `<node>/svc/catalog`
+    /// is taken back, these and any other, and each name may be raised
+    /// again.
     fn raise(&self, now: &[c::Conflict]) {
         let Some(sink) = self.notices.get() else {
             return;
         };
         let mut raised = lock(&self.raised);
-        let had = !raised.is_empty();
-        raised.retain(|r| now.contains(r));
         if now.is_empty() {
-            if had {
+            if !raised.is_empty() {
+                raised.clear();
                 sink.recovered(&self.actor);
             }
             return;
         }
         for row in now {
-            if raised.contains(row) {
+            if !raised.insert((row.kind, row.name.clone())) {
                 continue;
             }
-            raised.push(row.clone());
             sink.notice(Notice::kernel(
-                codes::NAME_COLLISION,
+                codes::CATALOG_NAME_COLLISION,
                 self.actor.clone(),
                 collision_detail(row),
             ));
@@ -698,7 +701,11 @@ impl Catalog {
     pub async fn publish(&self) -> Result<(), ServiceError> {
         let _one = self.write.lock().await;
         let book = self.book().await?;
-        *lock(&self.raised) = book.conflicts;
+        *lock(&self.raised) = book
+            .conflicts
+            .into_iter()
+            .map(|r| (r.kind, r.name))
+            .collect();
         self.republish(&self.server()).await
     }
 

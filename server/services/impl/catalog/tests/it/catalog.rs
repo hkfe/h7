@@ -1473,7 +1473,7 @@ async fn two_plugins_with_one_command_name_give_one_conflict_and_one_notice() {
     let listed: c::ConflictsSetEvent = f.last("catalog.conflicts_set").await;
     assert_eq!(listed.conflicts, [row.clone()]);
     assert_eq!(*watched.borrow_and_update(), [row.clone()]);
-    assert_eq!(seen.codes(), ["h7/name_collision"]);
+    assert_eq!(seen.codes(), ["h7/catalog_name_collision"]);
     let detail = seen.raised.lock().unwrap()[0].detail.clone();
     assert!(
         detail.contains("/deploy") && detail.contains("plugin:zed"),
@@ -1503,6 +1503,53 @@ async fn two_plugins_with_one_command_name_give_one_conflict_and_one_notice() {
     assert!(listed.conflicts.is_empty());
     assert_eq!(seen.recovered.lock().unwrap().len(), 1);
     assert!(watched.borrow_and_update().is_empty());
+}
+
+/// A name is raised once while any conflict is left: one that goes and
+/// comes back, or gains a loser, is not raised again (contract spec 8.8).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_is_raised_once_while_conflicts_are_left() {
+    let f = fixture(Builtins::default());
+    let seen = Arc::new(Seen::default());
+    f.svc.attach_notices(seen.clone());
+    let both = || ("zed", offer(&["deploy", "ship"], Vec::new()));
+    f.svc
+        .offer_plugins(offers(vec![
+            ("alpha", offer(&["deploy", "ship"], Vec::new())),
+            both(),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(seen.codes().len(), 2, "deploy and ship");
+
+    // deploy is fixed while ship is left, then comes back.
+    f.svc
+        .offer_plugins(offers(vec![
+            ("alpha", offer(&["ship"], Vec::new())),
+            both(),
+        ]))
+        .await
+        .unwrap();
+    f.svc
+        .offer_plugins(offers(vec![
+            ("alpha", offer(&["deploy", "ship"], Vec::new())),
+            both(),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(seen.codes().len(), 2, "deploy came back: still open");
+
+    // A third plugin joins deploy: the row changes, the name does not.
+    f.svc
+        .offer_plugins(offers(vec![
+            ("alpha", offer(&["deploy", "ship"], Vec::new())),
+            ("beta", offer(&["deploy"], Vec::new())),
+            both(),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(seen.codes().len(), 2, "a new loser: still open");
+    assert!(seen.recovered.lock().unwrap().is_empty());
 }
 
 /// A default key two actions want where both act: the first in the list
@@ -1591,5 +1638,5 @@ async fn a_restart_does_not_raise_the_last_runs_conflicts_again() {
     again.offer_plugins(two(&[])).await.unwrap();
     assert!(seen.codes().is_empty(), "raised by the last run");
     again.offer_plugins(two(&["ship"])).await.unwrap();
-    assert_eq!(seen.codes(), ["h7/name_collision"], "the new one");
+    assert_eq!(seen.codes(), ["h7/catalog_name_collision"], "the new one");
 }

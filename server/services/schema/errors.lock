@@ -223,7 +223,6 @@
 "h7/model_failed" = { since = "0.5.0", retired = "0.6.0", doc = "0.5 Model API: the model call failed." }
 "h7/model_invalid" = { since = "0.5.0", retired = "0.6.0", doc = "0.5 Model API: the model request was not valid." }
 "h7/model_timeout" = { since = "0.5.0", retired = "0.6.0", doc = "0.5 Model API: the model did not answer in time." }
-"h7/name_collision" = { since = "0.6.0" }
 "h7/name_legacy" = { since = "0.6.0", renamed = "h7/manifest_name_legacy", alias_until = "0.7.0" }
 "h7/needs_migrate" = { since = "0.6.0", renamed = "h7/manifest_needs_migrate", alias_until = "0.7.0" }
 "h7/net_bad_url" = { since = "0.6.0" }

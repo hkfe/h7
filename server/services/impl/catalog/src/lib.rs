@@ -35,7 +35,7 @@
 //! Loud name collisions (contract spec 8.8): a name precedence does not
 //! settle (two plugins' commands, an id offered twice, a default key two
 //! actions want where both act) is listed in `conflicts` and raised once as
-//! `h7/name_collision` on the sink of [`Catalog::attach_notices`].
+//! `h7/catalog_name_collision` on the sink of [`Catalog::attach_notices`].
 
 mod book;
 mod derive;

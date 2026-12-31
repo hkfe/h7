@@ -311,6 +311,18 @@ severity = "warn"
 fixer = "person"
 retry = "no"
 
+[errors.catalog_name_collision]
+title = "Two sources offer one name"
+doc = "Two plugins offer a command with one name, an action or setting id is offered twice, or two actions want one default key where both act (contract spec 8.8). The merge keeps the first and lists the rest in catalog/main's conflicts; a losing command stays reachable as /<plugin>:<name>. One notice is raised per name."
+message = "two sources offer {name}"
+next = "remove or rename one of them; /plugin lists who keeps the name"
+fields = { name = { n = 1, type = "string" } }
+class = "config"
+severity = "warn"
+fixer = "person"
+retry = "no"
+once = ["name"]
+
 [nodes.Catalog]
 doc = """
 The machine's catalog, at h7://<owner>/<node>/catalog/main. The server
@@ -323,7 +335,7 @@ children = ["Provider"]
 commands = { n = 1, type = "list<Command>", visibility = "replicated", doc = "Every command, client, builtin, plugin and skill ones together, with the losers of a name listed under their prefix (see Command)." }
 settings = { n = 2, type = "list<Option>", visibility = "replicated", doc = "Every setting; clients draw one generic settings form from them." }
 actions = { n = 3, type = "list<Action>", visibility = "replicated", doc = "Every action keys bind to: the built-in client actions, then each plugin's [keys], by plugin name. Unset before 1.3." }
-conflicts = { n = 4, type = "list<Conflict>", visibility = "replicated", doc = "Every name the merge could not settle by precedence (see Conflict). Each new one is raised once as h7/name_collision. Unset before 1.6, and when there are none." }
+conflicts = { n = 4, type = "list<Conflict>", visibility = "replicated", doc = "Every name the merge could not settle by precedence (see Conflict). Each new one is raised once as h7/catalog_name_collision. Unset before 1.6, and when there are none." }
 
 [nodes.Provider]
 doc = """
