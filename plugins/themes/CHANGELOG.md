@@ -1,5 +1,9 @@
 # themes
 
+## 0.7.0
+
+- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
+
 ## 0.6.2
 
 - ember's accent is `#ff6a1f` (was `#ff8f40`), H7's orange in every client.

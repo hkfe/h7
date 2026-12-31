@@ -28,7 +28,7 @@
 //! the mounts), and a borrow held across it would panic and kill the VM.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -1020,6 +1020,17 @@ fn register(lua: &Lua, method: &str, which: Which, name: Value, run: Value) -> m
     )?;
     handle.set_readonly(true);
     Ok(handle)
+}
+
+/// The names the plugin registered handlers for: (commands, keys). The
+/// host compares them with what the manifest declares (contract spec 8.6).
+pub fn handlers(lua: &Lua) -> (BTreeSet<String>, BTreeSet<String>) {
+    let Some(ui) = state(lua) else {
+        return (BTreeSet::new(), BTreeSet::new());
+    };
+    let names =
+        |which: Which| -> BTreeSet<String> { which.of(&ui).borrow().keys().cloned().collect() };
+    (names(Which::Commands), names(Which::Keys))
 }
 
 /// Runs command `name`'s handler with `{ Args = args, Thread = thread }`

@@ -1,5 +1,9 @@
 # notifications
 
+## 0.8.0
+
+- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
+
 ## 0.7.0
 
 - Lists the scopes its calls need: `notify` `send`. H7 0.6 grants a scope that is not basic only when the plugin lists it.

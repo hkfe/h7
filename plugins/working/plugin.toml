@@ -1,6 +1,6 @@
-schema = 3
+schema = 4
 name = "working"
-version = "0.6.0"
+version = "0.7.0"
 description = "Playful words on the working line while an agent thinks"
 authors = ["h7"]
 license = "MIT"
@@ -9,7 +9,7 @@ categories = ["ui"]
 default = true
 
 [h7]
-min = "0.5.0"
+min = "0.6.0"
 
 # The words are offered from the start.
 [load]

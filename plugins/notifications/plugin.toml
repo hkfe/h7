@@ -1,6 +1,6 @@
-schema = 3
+schema = 4
 name = "notifications"
-version = "0.7.0"
+version = "0.8.0"
 description = "OS notifications when a thread needs you, finishes a long turn, or fails"
 authors = ["h7"]
 license = "MIT"
@@ -9,7 +9,7 @@ categories = ["notifications"]
 default = true
 
 [h7]
-min = "0.5.0"
+min = "0.6.0"
 
 [services]
 notify = { version = "^1.0", scopes = ["send"], why = "shows the notes on your desktop" }

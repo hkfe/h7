@@ -1,8 +1,14 @@
 # git
 
-## 0.9.1
+## 0.10.1
 
 - Specs only: they run with H7's gates. Git reads in a workspace the spec gives, and a declined consent for `gh` is expected as a refusal again. No change in behaviour.
+
+## 0.10.0
+
+- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
+- Lists the `thread` scopes `edit` (the PR follower's chip) and `send` (`auto_send`). H7 0.6 grants `thread` no scope a plugin does not list.
+- No longer lists `git` `read`: it is the service's basic scope, held by declaring `git`.
 
 ## 0.9.0
 
