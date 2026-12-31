@@ -30,6 +30,11 @@ the chat moves to another model or backend, and a fork of the chat starts
 with it. Reset it to use the value below it again (the repo's, yours or
 the default); your own value is not touched.
 
+In the TUI, the settings form opened in a chat is for that chat. Ctrl+S
+saves your own values as before; Ctrl+T saves the edits for this chat
+only (a setting no chat may set keeps its edit). Ctrl+G resets the
+selected setting's value for this chat to the global one.
+
 A client sets one with `catalog.set` and `layer = thread`, naming the
 chat. H7 keeps it in the chat's selection, beside its model, mode and
 effort.

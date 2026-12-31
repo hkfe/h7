@@ -259,8 +259,8 @@ export function portsOver(t: Transport): Ports {
     select: async (req) => {
       await catalog.select(req)
     },
-    set: async (id, value) => {
-      await catalog.set({ id, value })
+    set: async (id, value, at) => {
+      await catalog.set({ id, value, ...at })
     },
     setSecret: async (plugin, key, value) => {
       await secrets.setPlugin({ plugin, key, value })

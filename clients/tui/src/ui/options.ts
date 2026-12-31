@@ -158,7 +158,9 @@ export function optionHint(form: SettingsForm): Line {
     ? [["esc", "drop the changes"], ["ctrl+s", "save"], ["other keys", "keep editing"]]
     : open
       ? [["enter", "keep"], ["esc", "cancel"]]
-      : [["↑↓", "move"], ["enter", "change"], ["ctrl+r", "reset"], ["ctrl+s", "save"], ["esc", "close"]]
+      : form.chat !== undefined
+        ? [["↑↓", "move"], ["enter", "change"], ["ctrl+r", "reset"], ["ctrl+s", "save"], ["ctrl+t", "save for this chat"], ["ctrl+g", "reset to global"], ["esc", "close"]]
+        : [["↑↓", "move"], ["enter", "change"], ["ctrl+r", "reset"], ["ctrl+s", "save"], ["esc", "close"]]
   const out: Line = [span(" ")]
   for (const [k, label] of keys) {
     out.push(span(k, { fg: "t0", bold: true, bg: "head_bg" }))

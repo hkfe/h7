@@ -166,4 +166,33 @@ describe("the settings form", () => {
     expect(row("notes/days")).toContain("plugin:notes")
     expect(row("notes/days")).not.toContain("·")
   })
+  test("a form for one chat saves for it and resets its values to global", async () => {
+    const style = option({ id: "notes/style", kind: OptionKind.TEXT, value: "long", origin: SettingLayer.THREAD, source: "plugin:notes", layers: [{ $typeName: "h7.svc.catalog.LayerValue", layer: SettingLayer.THREAD, value: "long" }] })
+    const days = option({ id: "notes/days", kind: OptionKind.TEXT, value: "7", origin: SettingLayer.GLOBAL, source: "plugin:notes" })
+    // A form for no chat has neither key.
+    expect(new SettingsForm([style, days]).key(ctrl("g"))).toEqual({ kind: "none" })
+    const form = new SettingsForm([style, days], { chat: THREAD })
+    // The selected setting is set for this chat: reset it there.
+    expect(form.key(ctrl("g"))).toEqual({ kind: "reset_chat", id: "notes/style" })
+    expect(form.resetChat("notes/style")).toEqual({ id: "notes/style", value: "", layer: SettingLayer.THREAD, thread: THREAD })
+    // One only global has nothing to reset for this chat.
+    form.key(key("down"))
+    expect(form.key(ctrl("g"))).toEqual({ kind: "none" })
+    // Nothing edited: nothing to save.
+    expect(form.key(ctrl("t"))).toEqual({ kind: "none" })
+    form.key(key("up"))
+    form.key(key("enter"))
+    form.key(char("s"))
+    form.key(key("enter"))
+    form.key(key("down"))
+    form.key(key("enter"))
+    form.key(char("1"))
+    form.key(key("enter"))
+    expect(form.key(ctrl("t"))).toEqual({ kind: "save_chat" })
+    const sent: unknown[] = []
+    const results = await form.saveChat({ set: async (r) => sent.push(r) })
+    // Only the setting a thread may set goes, in the thread layer; the other edit is not sent.
+    expect(sent).toEqual([{ id: "notes/style", value: "longs", layer: SettingLayer.THREAD, thread: THREAD }])
+    expect(results.map((r) => r.id)).toEqual(["notes/style"])
+  })
 })
