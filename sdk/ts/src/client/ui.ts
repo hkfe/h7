@@ -61,7 +61,10 @@ export type UiComponent =
   | "form"
   | "unknown"
 
+// h7-lint: mirrors enum plugins.UiSlot: the UI checks list the slots.
 export const UI_SLOTS: readonly UiSlot[] = ["screen", "sidebar", "status", "toast", "decoration", "card"]
+// h7-lint: mirrors enum plugins.UiComponent: the UI checks list the components.
+// h7-lint: mirrors enum plugins.PanelElementKind: the component list holds its names too.
 export const UI_COMPONENTS: readonly Exclude<UiComponent, "unknown">[] = [
   "stack",
   "row",
@@ -86,7 +89,9 @@ export const UI_COMPONENTS: readonly Exclude<UiComponent, "unknown">[] = [
   "form",
 ]
 
+// h7-lint: mirrors enum intents.Tone: the UI checks list the tones.
 const TONES: ReadonlySet<string> = new Set(["normal", "dim", "accent", "ok", "warn", "error"])
+// h7-lint: mirrors enum plugins.UiMotion: the UI checks list the motions.
 const MOTIONS: ReadonlySet<string> = new Set(["spin", "pulse", "sweep", "twinkle"])
 const EVENTS: ReadonlySet<string> = new Set(["press", "toggle", "select", "change", "submit"])
 const KNOWN: ReadonlySet<string> = new Set(UI_COMPONENTS)

@@ -2588,6 +2588,7 @@ export class App {
    * them; with no such plugin a toast says so and nothing reaches the
    * agent. Clear clears the newest notice the server can clear.
    */
+  // h7-lint: mirrors ACTIONS: the thread actions, typed ActionId.
   private threadAction(action: "actions.rename_thread" | "actions.pin_thread" | "actions.fork_thread" | "actions.clear_notice") {
     if (action === "actions.clear_notice") {
       this.server
@@ -2646,6 +2647,7 @@ export class App {
    * or the server's `action` piece). An action the server did not list runs
    * nothing, as its key does nothing.
    */
+  // h7-lint: mirrors ACTIONS: the actions that open a picker or a form.
   runAction(action: ActionId) {
     if (!availableActions(this.actionCaps()).includes(action)) return
     if (action === "actions.rename_thread" || action === "actions.pin_thread" || action === "actions.fork_thread" || action === "actions.clear_notice") return this.threadAction(action)
@@ -2827,6 +2829,7 @@ export class App {
       return
     }
     const before = this.picker
+    // h7-lint: mirrors ACTIONS: the model option opens the model picker.
     if (option === "model") this.runAction("actions.pick_model")
     else {
       const catalog = this.server.catalog
@@ -3613,6 +3616,7 @@ export class App {
     }
     // ctrl+enter is never a card's answer: it steers the draft in the input into the turn the card holds.
     // The card hides the input, but a draft typed before it came is kept and is what goes.
+    // h7-lint: mirrors ACTIONS: the steer key.
     const steerKey = this.actionOf(card ? "card" : "composer", key) === "actions.steer"
     // An approval's edited input is answered with Enter, never steered.
     if (steerKey && this.editing !== undefined) return this.showToast("ctrl+enter does not answer an approval: press enter to allow it")
@@ -3644,6 +3648,7 @@ export class App {
     const files = entries ? undefined : this.mentions()
     if (files && this.mentionKey(key, files)) return
     if (this.chipKey(key)) return
+    // h7-lint: mirrors ACTIONS: the image paste key.
     if (this.actionOf("composer", key) === "actions.paste_image") return this.pasteImage()
     this.inputKey(key)
   }
@@ -3996,6 +4001,7 @@ export class App {
   }
 
   /** Keys that scroll the chat or unfold tools, whatever has the focus. False if not one. */
+  // h7-lint: mirrors ACTIONS: key dispatch names the action ids, typed ActionId.
   private scrollKey(key: Key): boolean {
     const pickerOpen = this.picker !== undefined
     const scroll = this.agentShown() !== undefined ? this.agentScroll : this.scroll
@@ -4040,6 +4046,7 @@ export class App {
     return true
   }
 
+  // h7-lint: mirrors ACTIONS: key dispatch names the action ids, typed ActionId.
   private inputKey(key: Key) {
     if (this.recentKey(key)) return
     const c = key.name === "char" ? key.char : undefined
@@ -4154,6 +4161,7 @@ export class App {
    * what to do instead. A subagent's no stops nothing else: the main turn
    * and the other subagents go on. e edits the input first.
    */
+  // h7-lint: mirrors ACTIONS: an approval card's answer keys.
   private approvalKey(key: Key, card: Approval) {
     if (card.confirm) return this.confirmKey(key, card)
     const options = approvalOptions(card)
