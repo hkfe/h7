@@ -4,7 +4,7 @@
 
 The threads on this node: create, list and read them.
 
-Version 1.2.0. Declare it under `[services]` in `plugin.toml` as `threads = "^1.2"`, then get it with `local Threads = h7:GetService("Threads")`.
+Version 1.3.0. Declare it under `[services]` in `plugin.toml` as `threads = "^1.3"`, then get it with `local Threads = h7:GetService("Threads")`.
 
 Its types are in `devtools/docs/types/services/Threads.d.luau` in the repo.
 
@@ -59,6 +59,8 @@ threads.transcript(thread, from_seq, from_hash, seq - from_seq) reads up to
 and including it, and its last entry is this one (threads:read). Sent live to subscribers only, so a subscriber misses the
 entries written while it was not subscribed. A subscriber that falls behind
 is closed with h7/svc_busy and may subscribe again.
+
+Deprecated since 3.0: use `Threads.Events` instead. Removed in 4.0.
 
 ## Errors
 

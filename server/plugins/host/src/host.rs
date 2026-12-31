@@ -414,6 +414,7 @@ impl PluginHost {
             first_use: Arc::clone(&first_use) as Arc<dyn crate::first_use::FirstUse>,
             intents: Arc::default(),
             notices: cfg.notices.clone(),
+            threads: crate::events::Threads::default(),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.
         let (home, source, keys, h7) = (cfg.home.clone(), cfg.source, cfg.keys, cfg.h7);
@@ -478,6 +479,12 @@ impl PluginHost {
     /// intent that is not part of a reply fails `h7/intent_caller_gone`.
     pub fn set_intent_sink(&self, sink: Arc<dyn crate::ui::IntentSink>) {
         self.0.shared.intents.set_sink(sink);
+    }
+
+    /// Plugins read typed thread events (`Threads.Events`) from `source`
+    /// from now on. Until it is set, they get none.
+    pub fn set_threads(&self, source: Arc<dyn crate::events::ThreadSource>) {
+        self.0.shared.threads.set(source);
     }
 
     /// What windows say back reaches the plugins through this: a decline

@@ -39,6 +39,7 @@ use h7_services_api::pb::plugin::{
     UiEventRequest,
 };
 use h7_services_api::pb::prompt::ReplyRequest;
+use h7_services_api::pb::threads::AppendedEvent;
 use h7_services_api::registry;
 use h7_services_api::rt::ServiceError;
 use h7_statetree::Value as Sv;
@@ -770,6 +771,77 @@ fn ui_event(
     })
 }
 
+/// `thread/<id>` on the fake H7's node, or a full thread address.
+fn thread_addr(node: &Address, thread: &str) -> mlua::Result<Address> {
+    let addr = match thread.strip_prefix("thread/") {
+        Some(id) => node.child("thread", id),
+        None => thread.parse::<Address>(),
+    }
+    .map_err(|e| bad(format!("{thread:?} is not a thread: {e}")))?;
+    if addr.pairs().next().map(|(k, _)| k) != Some("thread") {
+        return Err(bad(format!("{thread:?} is not a thread: use thread/<id>")));
+    }
+    Ok(addr)
+}
+
+/// The backend an entry names, as the thread deriver reads it, from the
+/// spec's body table.
+fn backend_of(kind: &str, body: &Lv) -> Option<String> {
+    let Lv::Table(t) = body else {
+        return None;
+    };
+    let text = |t: &Table, k: &str| t.raw_get::<Option<String>>(k).ok().flatten();
+    match kind {
+        "thread.created" | "thread.backend_swapped" => text(t, "Backend"),
+        "thread.route_changed" => {
+            (t.raw_get::<Option<Table>>("Route").ok().flatten()).and_then(|r| text(&r, "Backend"))
+        }
+        _ => None,
+    }
+}
+
+/// `h:Emit(thread, kind, body)` (plugin API v3 16.6): appends an entry of
+/// log kind `kind` (`tool_result` is `thread.tool_result`) to `thread`'s
+/// log, stamps `turn` and `backend` as the thread deriver would, and sends
+/// its `threads.appended`, which `Threads.Events` delivers typed. Returns
+/// the entry's seq.
+fn emit_thread(
+    lua: &Lua,
+    this: &TestRef,
+    thread: &str,
+    kind: &str,
+    body: Lv,
+) -> mlua::Result<MultiValue> {
+    let kind = h7_plugins_runtime::events::log_kind(kind);
+    let Some(info) = registry::event_by_log_kind(&kind) else {
+        return Err(bad(format!("{kind} is not a log kind")));
+    };
+    let desc = codec::message(info.message)?;
+    let backend = backend_of(&kind, &body);
+    // Always a table, as the plugin gets the body: even a one-field kind.
+    let bytes = codec::message_from_lua(&desc, body, &format!("the {kind} entry"))?;
+    let bytes = bytes.encode_to_vec();
+    this.drive(lua, async |lua, test, parts| {
+        let addr = thread_addr(&parts.node, thread)?;
+        let now = (test.node.borrow().as_ref())
+            .map(|n| n.clock.now())
+            .unwrap_or_default();
+        let (from_seq, seq) = parts.threads.append(&addr, &kind, now, bytes, backend);
+        let event = AppendedEvent {
+            thread: addr.to_string(),
+            seq,
+            kind: kind.clone(),
+            from_seq,
+            from_hash: Vec::new(),
+        };
+        let svc = (parts.node)
+            .child("svc", "threads")
+            .map_err(|e| bad(format!("svc/threads: {e}")))?;
+        let _ = parts.subs.publish(&svc, "appended", &event.encode_to_vec());
+        done(lua, seq)
+    })
+}
+
 impl TestRef {
     /// Runs `f` on the running fake H7 inside its runtime, then settles.
     fn drive<R>(
@@ -959,6 +1031,10 @@ impl UserData for TestRef {
         m.add_method(
             "Emit",
             |lua, this, (service, event, value): (String, String, Lv)| {
+                // A thread's address and a log kind: a typed thread event.
+                if service.contains('/') {
+                    return emit_thread(lua, this, &service, &event, value);
+                }
                 let key = service_key(&service)?;
                 let name = event.to_snake_case();
                 let Some(info) = registry::event(&key, &name) else {
