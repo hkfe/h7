@@ -1,6 +1,6 @@
 schema = 4
 name = "git"
-version = "0.10.0"
+version = "0.10.1"
 description = "The thread's git branch in the status line, with a dirty marker and ahead/behind counts"
 authors = ["h7"]
 license = "MIT"

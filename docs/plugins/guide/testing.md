@@ -68,7 +68,11 @@ end)
 | `h:Advance(ms)` | moves the clock on and runs every timer that comes due, in order |
 | `h:Now()` | the clock, in Unix ms |
 | `h:Calls(service?)` | every call the fake services received, oldest first: `{ Service, Method, From, Args }` |
-| `h:Refused()` | every call of yours that H7 refused: `{ To, Action, Code }` |
+| `h:Refused()` | every call of yours that H7 refused: `{ To, Action, Tool, Code }`. See [Grants and refusals](#grants-and-refusals) |
+| `h:LastRefusal()` | the last call of yours that H7 refused, or `nil` |
+| `h:ExpectRefusal(code, fn)` | runs `fn`, whose steps may see your calls refused with `code`, and returns the first such refusal |
+| `h:Workspace(path, level)` | a workspace at `path`, `"read"` or `"write"`. Without one, every workspace call is refused |
+| `h:Consent(scope, yes)` | the person's answer when your plugin asks for `scope` (`"exec:run"`). Without one, the answer is no |
 | `h:Node(path?)` | the properties of your plugin's state node, or of a node below it (a mount at `"ui/<id>"`, an accent at `"accent/<id>"`), as clients see them. `nil` when the node does not exist |
 | `h:Panel(id)` | a panel (spec 9.6), the screen mount `panel.<id>`: `{ Title, Elements }`, each element its node with `Id` and `Kind` (a button's words are its `Label`), or `nil` |
 | `h:Mount(id)` | a mount (spec 9.6) as clients see it: `{ Slot, Show, Title, Order, Target, At, Problem, Nodes }`, its nodes in pre-order (`Component`, `Text`, `Tone`, `Motion`, `Events`...), or `nil` |
@@ -92,7 +96,7 @@ Every method returns only after the plugin and the fake services have finished a
 
 ## Stubs
 
-The fakes answer nothing on their own. If no stub answers a call, the call fails with `h7/unavailable`, and the message names the stub that is missing.
+The fakes answer nothing on their own. If no stub answers a call, the spec fails at that step with `unstubbed: Usage:Days`, which names the stub that is missing. Your plugin's call fails with `h7/unavailable`.
 
 - Service and call names can be written as the schema writes them (`usage`, `days`) or as your code does (`Usage`, `Days`).
 - A value answers every call. A function gets the call's arguments as a table (`{ SinceDay = "2025-12-25" }`) and returns the answer.
@@ -103,12 +107,19 @@ The fakes answer nothing on their own. If no stub answers a call, the call fails
 
 ## Grants and refusals
 
-The fake H7 checks your plugin's grant exactly as H7 does. Your plugin can only call the services that its manifest's `[services]` table declares, and only with the scopes it declares. Calls that need a workspace are refused, because plugins have none. A refused call fails in your code with the Warden's code, it shows up in `h:Refused()`, and it never reaches a fake:
+The fake H7 applies H7's gates, with the same code as H7:
+
+- **Grants.** Your plugin can only call the services that its manifest's `[services]` table declares, with the basic scopes of each and the scopes it lists.
+- **Workspaces.** A call that needs a workspace goes through only in a folder below one the spec gives with `h:Workspace(path, "read")`. `"write"` also lets your plugin change files there, once it has write consent. Without one, the call is refused `h7/no_workspace`.
+- **Consent.** A scope that asks the person first is declined unless the spec says yes with `h:Consent("exec:run", true)`. A declined call is refused `h7/consent_needed`.
+
+A refused call fails in your code with H7's code, it shows up in `h:Refused()`, and it never reaches a fake. It also fails the spec at the step it happens in, unless the spec runs that step in `h:ExpectRefusal(code, fn)`. At least one refusal with that code must come there:
 
 ```luau-fragment
-h:Command("chats")                 -- calls History:List, which needs history's "read" scope
-expect(#h:Refused()):toBe(1)
-expect(h:Refused()[1].Action):toContain("history:read")
+local r = h:ExpectRefusal("h7/tool_not_granted", function()
+	h:Command("chats")             -- calls History:List, which needs history's "read" scope
+end)
+expect(r.Tool):toBe("history:read")
 ```
 
 ## Events

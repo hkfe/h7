@@ -10,7 +10,7 @@ Only in the test bundle, for `tests/*.spec.luau`.
 function Stub(self, service: string, call: string, answer: any): ()
 ```
 
-How a fake service answers `call` (`"Days"` or `"days"`) of `service` (`"Usage"` or `"usage"`): a value for every call, a function of the call's arguments, or H7Test.Error(...). A reply with one field is that field's value; a streaming call's answer is a list of items. A call with no stub fails with h7/unavailable.
+How a fake service answers `call` (`"Days"` or `"days"`) of `service` (`"Usage"` or `"usage"`): a value for every call, a function of the call's arguments, or H7Test.Error(...). A reply with one field is that field's value; a streaming call's answer is a list of items. A call with no stub fails the spec ("unstubbed: Usage:Days"), and the plugin's call fails with h7/unavailable.
 
 Since 2.0.
 
@@ -90,7 +90,7 @@ Since 2.0.
 function Refused(self): {H7TestRefusal}
 ```
 
-The plugin's calls that H7 refused.
+The plugin's calls that H7 refused, oldest first. Each fails the spec at the step it happens in, unless ExpectRefusal expects it.
 
 Since 2.0.
 
@@ -282,18 +282,50 @@ End the spec's window's session: the mounts only it drew go and run OnClose, and
 
 Since 3.0.
 
+### `H7TestHarness:Workspace`
+
+```luau
+function Workspace(self, path: string, level: "read" | "write"): ()
+```
+
+A workspace at path, as the person's workspace book holds one: the plugin's calls into folders below it go through. "read" lets it read there only; "write" lets it change files too, once it has the consent for a scope that writes (Consent). With none, every workspace call is refused h7/no_workspace, as in H7.
+
+Since 3.0.
+
+### `H7TestHarness:Consent`
+
+```luau
+function Consent(self, scope: string, yes: boolean): ()
+```
+
+The person's answer when the plugin asks for scope ("exec:run", "files:write"): true is yes. A scope the spec does not give is declined, and the call that asked is refused h7/consent_needed.
+
+Since 3.0.
+
+### `H7TestHarness:LastRefusal`
+
+```luau
+function LastRefusal(self): H7TestRefusal?
+```
+
+The last of the plugin's calls H7 refused, or nil.
+
+Since 3.0.
+
+### `H7TestHarness:ExpectRefusal`
+
+```luau
+function ExpectRefusal(self, code: string, fn: () -> ()): H7TestRefusal
+```
+
+Run fn, in whose steps the plugin's calls may be refused with code: those do not fail the spec, and at least one must come. Gives the first of them. Any other refusal fails the spec at its step.
+
+Since 3.0.
+
 ### `H7TestHarness.Clock`
 
 ```luau
 Clock: FakeClock
-```
-
-Since 2.0.
-
-### `H7TestHarness.Workspace`
-
-```luau
-Workspace: WorkspaceMock
 ```
 
 Since 2.0.
@@ -1212,10 +1244,10 @@ Since 2.0.
 ### `H7TestRefusal`
 
 ```luau
-export type H7TestRefusal = { To: string, Action: string, Code: string }
+export type H7TestRefusal = { To: string, Action: string, Tool: string, Code: string }
 ```
 
-A call of the plugin's that H7 refused: the grant's tool in Action.
+A call of the plugin's that H7 refused: by the Warden, by the service, or for want of consent. Tool is the tool it needed ("git:read"), Action the same as the Warden's audit names it ("tool:git:read"), To the service's address.
 
 Since 2.0.
 

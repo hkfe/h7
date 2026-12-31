@@ -1,5 +1,9 @@
 # telemetry
 
+## 0.4.1
+
+- Specs only: they run with H7's gates and give the consent for `net` `request` that a person gives when H7 asks. No change in behaviour.
+
 ## 0.4.0
 
 - Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
