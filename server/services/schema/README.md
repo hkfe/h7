@@ -379,6 +379,30 @@ The generator refuses:
 
 It emits Rust `registry::HOOKS` (every `HookInfo { key, service, name, scope, input, verdicts, combine, deadline_ms, fail, fail_choices }`, sorted by key) with `registry::hook(key)` and `registry::hook_named(name)`, a Luau verdict union per point (`<Service><Key>Verdict`, such as `ThreadToolCheckVerdict = "pass" | "ask" | { Ask: string } | { Deny: string }`), the TS `HOOKS` table and `HookPoint` type in the service's file, and a Hook points section on the service's docs page and its plugin API reference page.
 
+## Levels: `level`, `since`, `deprecated`
+
+Calls, events and hook points take four more keys (plugin API v3 spec 16.5). Each is optional; a call, event or point without them is stable. The generator checks and carries them; spec 16.5 says how `plugin check` and the registry use them.
+
+```
+[calls.complete]
+doc = "Ask the thread's backend for one completion."
+level = "internal"
+internal_for = ["h7-titles"]
+since = "3.2"
+deprecated = { since = "3.4", use = "Models.Complete", removal = "4.0" }
+```
+
+| Key | Meaning |
+|---|---|
+| `level` | `stable` (the default: every plugin may use it), `proposed` (only a dev plugin may use it) or `internal` (only the plugins `internal_for` names). |
+| `internal_for` | The plugins an `internal` one is for, by name. Required with `internal`, and only with it. |
+| `since` | The release it first appeared in, such as `3.2`. Unset, the Luau `@since` tag is the service's version. |
+| `deprecated` | `{ since, use, removal }`: the release that deprecated it, what to use instead (optional) and the release that removes it. |
+
+The generator refuses `internal` without `internal_for`, `internal_for` on a level other than `internal`, an empty or repeated plugin name, a release that is not `<major>.<minor>` or `<major>.<minor>.<patch>`, a `removal` that is not after the deprecation's `since`, a deprecation `since` before the item's own `since`, and an empty `use`.
+
+Rust `registry::METHODS`, `EVENTS` and `HOOKS` carry `level`, `internal_for`, `since` and `deprecated` (`Deprecated { since, instead, removal }`, `instead` being the schema's `use`). `grants.json` gives a call each key only when it is set. The `.d.luau` file tags each with `@proposed` or `@internal for <plugins>`, `@since` and `@deprecated`, and the docs pages add a line to its section.
+
 ## Tools and scopes
 
 Every tool a call or remote requires is `<key>:<scope>`: `<key>` is a schema service and `<scope>` a scope that service declares. Most calls require a scope of their own service, but a call may require another service's scope (`plugins.reply` requires `prompt:reply`). A service that declares no scopes yet is checked only for the key half; once it declares one, every tool naming it must name a declared scope.

@@ -11,8 +11,8 @@ use h7_errors_model::Class;
 
 use crate::emit::rust_errors::classified;
 use crate::emit::{HEADER_LINE, OutFile, first_line};
-use crate::ir::{CONTEXT_CHIP, Event, Hook, Ir, Message, Origin, Service};
-use crate::model::{CallStatus, Isolation, WorkspaceAccess};
+use crate::ir::{CONTEXT_CHIP, Event, Hook, Ir, Message, Origin, Service, Stability};
+use crate::model::{CallStatus, Isolation, Level, WorkspaceAccess};
 use crate::types::{FieldType, Scalar, TypeRef};
 
 const LUAU_KEYWORDS: &[&str] = &[
@@ -167,6 +167,40 @@ fn since(s: &Service) -> String {
         .unwrap_or_else(|_| s.version.clone())
 }
 
+/// The doc tags of a call, signal or hook point (plugin API v3 spec 16.5):
+/// `@proposed` or `@internal for <plugins>`, `@since` (the schema's own,
+/// else the service's version) and `@deprecated` with its release, what to
+/// use instead and the release that removes it.
+fn stability_tags(o: &mut String, indent: &str, s: &Service, st: &Stability) {
+    match st.level {
+        Level::Stable => {}
+        Level::Proposed => {
+            let _ = writeln!(o, "{indent}--- @proposed");
+        }
+        Level::Internal => {
+            let _ = writeln!(
+                o,
+                "{indent}--- @internal for {}",
+                st.internal_for.join(", ")
+            );
+        }
+    }
+    let since = st.since.clone().unwrap_or_else(|| since(s));
+    let _ = writeln!(o, "{indent}--- @since {since}");
+    if let Some(d) = &st.deprecated {
+        let instead = d
+            .use_
+            .as_ref()
+            .map(|u| format!(", use {u}"))
+            .unwrap_or_default();
+        let _ = writeln!(
+            o,
+            "{indent}--- @deprecated since {}{instead}; removed in {}",
+            d.since, d.removal
+        );
+    }
+}
+
 fn isolation(i: Isolation) -> &'static str {
     match i {
         Isolation::I0 => "I0",
@@ -230,6 +264,7 @@ fn body(ir: &Ir, s: &Service) -> String {
     }
     for h in &s.hooks {
         let _ = writeln!(o, "--- What a `{}` handler may answer.", h.name);
+        stability_tags(&mut o, "", s, &h.stability);
         let _ = writeln!(
             o,
             "export type {}{} = {}\n",
@@ -278,7 +313,7 @@ fn body(ir: &Ir, s: &Service) -> String {
         if c.status == CallStatus::Parked {
             o.push_str("\t--- @parked\n");
         }
-        let _ = writeln!(o, "\t--- @since {}", since(s));
+        stability_tags(&mut o, "\t", s, &c.stability);
         let params: String = req
             .fields
             .iter()
@@ -298,7 +333,7 @@ fn body(ir: &Ir, s: &Service) -> String {
         };
         doc(&mut o, "\t", &e.doc);
         o.push_str("\t--- @signal\n");
-        let _ = writeln!(o, "\t--- @since {}", since(s));
+        stability_tags(&mut o, "\t", s, &e.stability);
         let types = if m.fields.is_empty() {
             "()".to_string()
         } else {

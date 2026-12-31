@@ -136,8 +136,8 @@ fn methods_carry_their_status() {
     assert!(src.contains(
         "pub static T_FETCH: MethodInfo = MethodInfo { service: \"t\", method: \"fetch\","
     ));
-    assert!(src.contains("reply: \"h7.svc.t.FetchReply\", status: Status::Parked };"));
-    assert!(src.contains("reply: \"h7.svc.t.AddReply\", status: Status::Served };"));
+    assert!(src.contains("reply: \"h7.svc.t.FetchReply\", status: Status::Parked, level: Level::Stable, internal_for: &[], since: None, deprecated: None };"));
+    assert!(src.contains("reply: \"h7.svc.t.AddReply\", status: Status::Served, level: Level::Stable, internal_for: &[], since: None, deprecated: None };"));
 }
 
 #[test]

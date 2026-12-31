@@ -17,9 +17,11 @@ use crate::emit::dluau;
 use crate::emit::rust_grants::{methods, param_kind};
 use crate::emit::{HEADER_LINE, OutFile, first_line, log_kind, summary};
 use crate::errlock::{ErrorsLock, release};
-use crate::ir::{Area, CORE_AREA, ErrorInfo, Ir, LEGACY_TOOLS, Message, Origin, Requires, Service};
+use crate::ir::{
+    Area, CORE_AREA, ErrorInfo, Ir, LEGACY_TOOLS, Message, Origin, Requires, Service, Stability,
+};
 use crate::model::{
-    CallStatus, Coalesce, Combine, Consent, Direction, Isolation, RemoteKind, Visibility,
+    CallStatus, Coalesce, Combine, Consent, Direction, Isolation, Level, RemoteKind, Visibility,
     WorkspaceAccess,
 };
 
@@ -111,6 +113,48 @@ fn doc_section(o: &mut String, name: &str, doc: &str) {
     let doc = doc.trim();
     if !doc.is_empty() {
         let _ = writeln!(o, "{doc}\n");
+    }
+}
+
+/// `doc` with a line that marks a call, event or hook point that is not
+/// plain stable (plugin API v3 spec 16.5): its level, the release it came
+/// in when the schema says, and its deprecation. A plain one is unchanged.
+fn marked(doc: &str, st: &Stability) -> String {
+    let mut marks = Vec::new();
+    match st.level {
+        Level::Stable => {}
+        Level::Proposed => marks.push(
+            "Proposed: only a dev plugin may use it, and the registry refuses a plugin that does."
+                .to_string(),
+        ),
+        Level::Internal => marks.push(format!(
+            "Internal: only for {}.",
+            code_list(&st.internal_for)
+        )),
+    }
+    if let Some(since) = &st.since {
+        marks.push(format!("Since {since}."));
+    }
+    if let Some(d) = &st.deprecated {
+        let instead = d
+            .use_
+            .as_ref()
+            .map(|u| format!(": use `{u}` instead"))
+            .unwrap_or_default();
+        marks.push(format!(
+            "Deprecated since {}{instead}. Removed in {}.",
+            d.since, d.removal
+        ));
+    }
+    if marks.is_empty() {
+        return doc.to_string();
+    }
+    let doc = doc.trim();
+    let marks = marks.join(" ");
+    if doc.is_empty() {
+        marks
+    } else {
+        format!("{doc}\n\n{marks}")
     }
 }
 
@@ -295,7 +339,7 @@ fn service(ir: &Ir, s: &Service) -> String {
         }
         o.push('\n');
         for c in &s.calls {
-            doc_section(&mut o, &c.name, &c.doc);
+            doc_section(&mut o, &c.name, &marked(&c.doc, &c.stability));
         }
     }
     if !s.events.is_empty() {
@@ -315,7 +359,7 @@ fn service(ir: &Ir, s: &Service) -> String {
         }
         o.push('\n');
         for e in &s.events {
-            doc_section(&mut o, &e.name, &e.doc);
+            doc_section(&mut o, &e.name, &marked(&e.doc, &e.stability));
         }
         let logged: Vec<_> = s.events.iter().filter(|e| e.log).collect();
         if !logged.is_empty() {
@@ -530,7 +574,7 @@ fn hooks_section(s: &Service) -> String {
     }
     o.push('\n');
     for h in &s.hooks {
-        doc_section(&mut o, &h.name, &h.doc);
+        doc_section(&mut o, &h.name, &marked(&h.doc, &h.stability));
     }
     o
 }
@@ -1151,7 +1195,11 @@ fn reference_calls(ir: &Ir, s: &Service) -> String {
         } else {
             c.doc.clone()
         };
-        doc_section(&mut o, &c.name.to_upper_camel_case(), &doc);
+        doc_section(
+            &mut o,
+            &c.name.to_upper_camel_case(),
+            &marked(&doc, &c.stability),
+        );
     }
     o
 }
@@ -1181,7 +1229,11 @@ fn reference_signals(ir: &Ir, s: &Service) -> String {
     }
     o.push('\n');
     for e in &events {
-        doc_section(&mut o, &e.name.to_upper_camel_case(), &e.doc);
+        doc_section(
+            &mut o,
+            &e.name.to_upper_camel_case(),
+            &marked(&e.doc, &e.stability),
+        );
     }
     o
 }

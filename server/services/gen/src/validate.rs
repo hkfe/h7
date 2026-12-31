@@ -13,10 +13,10 @@ use crate::error::Diag;
 use crate::ir::{
     BACKENDS_KEY, CONTEXT_CHIP, ErrorInfo, Event, HOOK_VERDICT_ENUM, HOOK_VERDICTS, Hook, Ir,
     LEGACY_TOOLS, MAX_HOOK_DEADLINE_MS, Message, NOT_VERDICTS, Node, Origin, STRICTEST_VERDICTS,
-    Service, raise_site_fields,
+    Service, Stability, raise_site_fields,
 };
 use crate::model::{
-    Combine, Consent, Isolation, ParamKind, RemoteKind, Visibility, WorkspaceAccess,
+    Combine, Consent, Isolation, Level, ParamKind, RemoteKind, Visibility, WorkspaceAccess,
 };
 use crate::types::{Scalar, TypeRef};
 
@@ -60,6 +60,7 @@ pub fn validate(ir: &Ir) -> Vec<Diag> {
     scopes(ir, &mut d);
     tool_scopes(ir, &mut d);
     hooks(ir, &mut d);
+    levels(ir, &mut d);
     d
 }
 
@@ -1852,4 +1853,134 @@ fn backend_type(
         }
     }
     None
+}
+
+/// The level keys of every call, event and hook point (plugin API v3 spec
+/// 16.5): an `internal` one names the plugins it is for and only it has
+/// `internal_for`; `since` and the deprecation's releases are releases
+/// such as `3.2`; a deprecation removes it in a later release than the
+/// one that deprecated it, which is not older than its `since`.
+fn levels(ir: &Ir, d: &mut Vec<Diag>) {
+    for s in &ir.services {
+        let f = s.file.as_str();
+        for c in &s.calls {
+            level(f, &format!("calls.{}", c.name), "call", &c.stability, d);
+        }
+        for e in &s.events {
+            level(f, &format!("events.{}", e.name), "event", &e.stability, d);
+        }
+        for h in &s.hooks {
+            level(
+                f,
+                &format!("hooks.{}", h.key),
+                "hook point",
+                &h.stability,
+                d,
+            );
+        }
+    }
+}
+
+fn level(f: &str, at: &str, what: &str, st: &Stability, d: &mut Vec<Diag>) {
+    if st.level == Level::Internal && st.internal_for.is_empty() {
+        d.push(Diag::new(
+            f,
+            format!("{at}.internal_for"),
+            format!("an internal {what} names the plugins it is for in `internal_for`"),
+        ));
+    }
+    if st.level != Level::Internal && !st.internal_for.is_empty() {
+        d.push(Diag::new(
+            f,
+            format!("{at}.internal_for"),
+            "`internal_for` goes only with `level = \"internal\"`",
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for name in &st.internal_for {
+        if name.is_empty() {
+            d.push(Diag::new(
+                f,
+                format!("{at}.internal_for"),
+                "a plugin name is empty",
+            ));
+        } else if !seen.insert(name.as_str()) {
+            d.push(Diag::new(
+                f,
+                format!("{at}.internal_for"),
+                format!("`{name}` is listed twice"),
+            ));
+        }
+    }
+    let since = st
+        .since
+        .as_deref()
+        .and_then(|v| checked_release(f, &format!("{at}.since"), v, d));
+    let Some(dep) = &st.deprecated else {
+        return;
+    };
+    let from = checked_release(f, &format!("{at}.deprecated.since"), &dep.since, d);
+    let removal = checked_release(f, &format!("{at}.deprecated.removal"), &dep.removal, d);
+    if let (Some(from), Some(removal)) = (from, removal)
+        && removal <= from
+    {
+        d.push(Diag::new(
+            f,
+            format!("{at}.deprecated.removal"),
+            format!(
+                "`{}` is not after `{}`: a {what} is removed in a later release than the one that deprecated it",
+                dep.removal, dep.since
+            ),
+        ));
+    }
+    if let (Some(since), Some(from)) = (since, from)
+        && from < since
+    {
+        d.push(Diag::new(
+            f,
+            format!("{at}.deprecated.since"),
+            format!(
+                "`{}` is before its `since`, `{}`",
+                dep.since,
+                st.since.as_deref().unwrap_or_default()
+            ),
+        ));
+    }
+    if dep.use_.as_ref().is_some_and(String::is_empty) {
+        d.push(Diag::new(
+            f,
+            format!("{at}.deprecated.use"),
+            "`use` is empty: name what to use instead, or leave it out",
+        ));
+    }
+}
+
+/// `3.2` or `3.2.1` as numbers, with a problem for anything else.
+fn checked_release(f: &str, at: &str, v: &str, d: &mut Vec<Diag>) -> Option<(u64, u64, u64)> {
+    let found = release(v);
+    if found.is_none() {
+        d.push(Diag::new(
+            f,
+            at,
+            format!("`{v}` is not a release such as 3.2"),
+        ));
+    }
+    found
+}
+
+/// A release, `<major>.<minor>` or `<major>.<minor>.<patch>`, as numbers.
+fn release(v: &str) -> Option<(u64, u64, u64)> {
+    let parts: Vec<&str> = v.split('.').collect();
+    if !(2..=3).contains(&parts.len())
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    let n: Vec<u64> = parts
+        .iter()
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
+    Some((n[0], n[1], n.get(2).copied().unwrap_or(0)))
 }

@@ -28,6 +28,7 @@ mod generate;
 mod grants;
 mod hooks;
 mod ir;
+mod levels;
 mod lock;
 mod lock_props;
 mod schema_scopes;
