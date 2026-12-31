@@ -10,20 +10,35 @@
 //!
 //! A chain is keyed on the thread and its turn, never on a backend: the
 //! same chain runs whatever backend or model the thread's route names.
+//!
+//! The thread runs `turn.on_stop` itself (`ThreadActor::on_stop`): after
+//! a turn that completed, with nothing queued, a plugin may send the
+//! agent a new message. That spends the person's money, so it runs at
+//! most `[hooks] max_continues` times per message of the person's, and
+//! never once the thread is out of budget.
 
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use h7_errors::codes;
 use h7_kernel::store::BoxFuture;
-use h7_kernel::{ActorFault, Ctx};
+use h7_kernel::{ActorFault, Ctx, MsgId};
 use h7_services_api::pb::plugins::RunHookReply;
 use h7_services_api::pb::thread as t;
+use h7_services_api::registry;
 use h7_services_api::rt::{HookInfo, ServiceError};
-use h7_warden::Taint;
+use h7_warden::{Budgets, Charge, Taint, budget_chain};
 use prost::Message;
 
 use crate::actor::ThreadActor;
 use crate::kinds::thread as tk;
+use crate::msg::{Say, ThreadReply};
+
+/// The point the thread runs after a turn.
+pub const ON_STOP: &str = "turn.on_stop";
+
+/// The most agent text `turn.on_stop` gets: the end of the turn's.
+pub const LAST_TEXT: usize = 4096;
 
 /// How long past the chain's deadline the thread waits for the host's
 /// answer before it counts the chain as failed. The host keeps the
@@ -218,7 +233,94 @@ pub fn taint_of(hooked: &Hooked) -> Taint {
     if rewrote { Taint::PLUGIN } else { Taint::NONE }
 }
 
+/// Adds a block of agent text to `kept`, keeping only its last
+/// [`LAST_TEXT`] bytes, cut on a character boundary.
+pub fn keep_text(kept: &mut String, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if !kept.is_empty() {
+        kept.push_str("\n\n");
+    }
+    kept.push_str(text);
+    if kept.len() > LAST_TEXT {
+        let mut cut = kept.len() - LAST_TEXT;
+        while !kept.is_char_boundary(cut) {
+            cut += 1;
+        }
+        kept.drain(..cut);
+    }
+}
+
+/// Milliseconds since the epoch (0 before it).
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
 impl ThreadActor {
+    /// Runs `turn.on_stop` after a turn that completed. A `continue`
+    /// sends its message as the next turn (`SendOrigin.continue`). It
+    /// does not run once `max_continues` continues ran since the person's
+    /// last message, nor when the thread is out of budget, nor on a
+    /// spawned child, whose parent already heard it is done.
+    pub(crate) async fn on_stop(&mut self, ctx: &Ctx) -> Result<(), ActorFault> {
+        let Some(point) = registry::hook_named(ON_STOP) else {
+            return Ok(());
+        };
+        let Some(created) = &self.state.created else {
+            return Ok(());
+        };
+        if created.parent.is_some() || self.continues >= self.deps.max_continues {
+            return Ok(());
+        }
+        let chains = Arc::clone(&self.deps.chains);
+        if chains.held(ON_STOP) == 0 || !self.within_budget() {
+            return Ok(());
+        }
+        let input = t::OnStop {
+            thread: self.me.to_string(),
+            turn: self.state.turn_start,
+            status: t::TurnStatus::Completed as i32,
+            last_text: self.turn_text.clone(),
+            rounds: self.continues,
+        };
+        let chain = run(chains.as_ref(), point, &input).await;
+        self.write_hooked(ctx, point, &chain).await?;
+        let out = chain.out();
+        if out.verdict != t::HookVerdict::Continue as i32 {
+            return Ok(());
+        }
+        let Some(text) = out.text.filter(|text| !text.trim().is_empty()) else {
+            return Ok(());
+        };
+        self.continues = self.continues.saturating_add(1);
+        let say = Say {
+            text,
+            images: Vec::new(),
+        };
+        let origin = t::SendOrigin::Continue;
+        let reply = self.send_say(ctx, say, MsgId::generate(), origin).await?;
+        if let ThreadReply::Failed { code, message } = reply {
+            self.notice(code, message);
+        }
+        Ok(())
+    }
+
+    /// Whether the thread's budget, at every level, still admits a turn.
+    /// A thread with no grant has no budget to check, so it is not.
+    fn within_budget(&self) -> bool {
+        let Some(g) = &self.grant else {
+            return false;
+        };
+        let chain = budget_chain(&g.verified);
+        self.deps
+            .budgets
+            .admit(&chain, Charge::Use, now_ms())
+            .is_ok()
+    }
+
     /// Logs what `point`'s chain did as `thread.hooked` entries.
     pub async fn write_hooked(
         &mut self,

@@ -23,6 +23,7 @@ mod keeper;
 mod keeper_router;
 mod limits;
 mod narrow;
+mod on_stop;
 mod pool;
 mod queue;
 mod route_state;
