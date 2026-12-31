@@ -514,6 +514,60 @@ class IndexTest(Base):
         self.assertNotIn("run", lazy)
         self.assertEqual((lazy["optional"], lazy["conflicts"]), ({}, {}))
 
+    def test_the_index_carries_each_versions_codes(self):
+        api3 = manifest_v2("git", default=True).replace("schema = 2", "schema = 4") + textwrap.dedent(
+            """\
+            [errors.no_repo]
+            title = "Not a git repository"
+            message = "{folder} is not inside a git repository"
+            next = "open a chat in a folder inside a repository"
+            fix = "check the folder first"
+            class = "input"
+            severity = "warn"
+            fixer = "person"
+            retry = "auto"
+            fields = ["folder"]
+            replaces = ["not_repo"]
+
+            [errors.x-note]
+            title = "free"
+            """
+        )
+        self.t.plugin("git", api3)
+        api2 = '\n[errors.old]\nlevel = "warn"\nmessage = "Old {path}. Really"\nhelp = "fix {path}"\n'
+        self.t.plugin("lazy", manifest_v2("lazy") + api2)
+        common = {"since": "", "renamed_to": None, "link": None, "caller_fault": False, "retired": None}
+        self.assertEqual(
+            self.latest("git")["codes"],
+            [
+                {
+                    "code": "git/no_repo",
+                    "area": "git",
+                    "title": "Not a git repository",
+                    "message": "{folder} is not inside a git repository",
+                    "next": "open a chat in a folder inside a repository",
+                    "fix": "check the folder first",
+                    "doc": "",
+                    "class": "input",
+                    "severity": "warn",
+                    "fixer": "person",
+                    "retry": "yes",
+                    "show": "message",
+                    "fields": ["folder"],
+                    "deprecated": None,
+                    "replaces": ["not_repo"],
+                    **common,
+                }
+            ],
+        )
+        # An API 2 entry reads as plugin migrate writes it.
+        (old,) = self.latest("lazy")["codes"]
+        self.assertEqual(
+            (old["code"], old["title"], old["severity"], old["class"], old["fixer"], old["next"], old["fix"], old["fields"]),
+            ("lazy/old", "Old {path}", "warn", "plugin", "author", "fix {path}", "fix {path}", ["path"]),
+        )
+        self.assertEqual(self.latest("motion")["codes"], [])
+
     def test_release_notes_come_from_the_changelog(self):
         self.t.plugin(
             "lazy",
