@@ -81,8 +81,8 @@ pub struct Catalog {
     named: std::sync::Mutex<BTreeMap<String, t::Route>>,
     /// A pick that moved a thread, until the thread names a route: the
     /// options other than mode and effort, which the thread does not
-    /// name back, come from it.
-    moving: std::sync::Mutex<BTreeMap<String, c::SelectedEvent>>,
+    /// name back, come from it. With whether it named an account.
+    moving: std::sync::Mutex<BTreeMap<String, (c::SelectedEvent, bool)>>,
     /// The accounts of each provider ([`Catalog::name_accounts`]).
     accounts: std::sync::Mutex<BTreeMap<String, Vec<c::Account>>>,
     /// Where `h7/catalog_name_collision` goes; none until the server
@@ -169,8 +169,16 @@ fn route_of(s: &c::SelectedEvent) -> t::Route {
 /// The route to ask for. A pick that keeps the route sends it as the
 /// thread last named it: a thread on its backend's default model names
 /// none, and asking for that model by id would move it.
-fn route_for(next: &c::SelectedEvent, new_route: bool, named: Option<&t::Route>) -> t::Route {
-    match named {
+///
+/// Its account is the one the pick named, if any (empty: the default
+/// login): the thread keeps its own otherwise, whatever is known of it here.
+fn route_for(
+    next: &c::SelectedEvent,
+    new_route: bool,
+    named: Option<&t::Route>,
+    account: Option<&str>,
+) -> t::Route {
+    let route = match named {
         Some(r)
             if !new_route
                 && r.backend == next.provider
@@ -180,10 +188,14 @@ fn route_for(next: &c::SelectedEvent, new_route: bool, named: Option<&t::Route>)
             t::Route {
                 backend: r.backend.clone(),
                 model: None,
-                account: next.account.clone(),
+                account: None,
             }
         }
         _ => route_of(next),
+    };
+    t::Route {
+        account: account.map(str::to_owned),
+        ..route
     }
 }
 
@@ -229,6 +241,7 @@ struct Applied {
 /// mode goes back to the model's default mode, if it names one. Other
 /// options are only recorded. The first call the thread refuses stops the
 /// pick, with the thread's error; what it took before stays.
+#[allow(clippy::too_many_arguments)]
 async fn apply_pick(
     ctx: &CallCtx,
     thread: &Address,
@@ -237,6 +250,7 @@ async fn apply_pick(
     options: &[CatOption],
     caller: Option<&Caller>,
     named: Option<&t::Route>,
+    account: Option<&str>,
 ) -> Result<Applied, CatalogError> {
     if !ctx.allows(THREAD_CONTROL) {
         return Err(other(denied(format!(
@@ -263,10 +277,11 @@ async fn apply_pick(
         .any(|id| current.and_then(|s| s.options.get(*id)) != next.options.get(*id));
     if new_route || settings {
         let args = t::SetRouteRequest {
-            route: Some(route_for(next, new_route, named)),
+            route: Some(route_for(next, new_route, named, account)),
             mode: next.options.get(MODE).cloned(),
             effort: next.options.get(EFFORT).cloned(),
             caller: caller.cloned(),
+            keep_account: (!ctx.allows(ACCOUNTS_USE)).then_some(true),
         };
         let reply = thread_call(ctx, thread, "set_route", args.encode_to_vec()).await?;
         let reply = t::SetRouteReply::decode(reply.as_slice()).map_err(|e| {
@@ -1135,8 +1150,8 @@ impl Catalog {
         let options = resolve_selection(&model.options, kept, &req.options)?;
         // An empty account is the default login; none named keeps the
         // current one while the provider stays.
-        let account = match req.account {
-            Some(a) => Some(a).filter(|a| !a.is_empty()),
+        let account = match &req.account {
+            Some(a) => Some(a.clone()).filter(|a| !a.is_empty()),
             None if same_provider => current.and_then(|s| s.account.clone()),
             None => None,
         };
@@ -1159,12 +1174,13 @@ impl Catalog {
             &model.options,
             req.caller.as_ref(),
             named.as_ref(),
+            req.account.as_deref(),
         )
         .await?;
         if applied.routed {
             // The thread names the route back while this call still holds
             // the write lock, so its follow finds the pick here.
-            lock(&self.moving).insert(next.thread.clone(), next);
+            lock(&self.moving).insert(next.thread.clone(), (next, req.account.is_some()));
         } else {
             self.append("selected", &next, &Origin::call(ctx))
                 .await
@@ -1227,9 +1243,10 @@ impl Catalog {
         let account = route.account.filter(|a| !a.is_empty());
         // The pick that asked for this route: its other options come
         // with it. Mode and effort are the thread's to name.
-        if let Some(pick) =
-            moving.filter(|p| p.provider == provider && p.model == model && p.account == account)
-        {
+        // Which account it is on, only a pick that named one knew.
+        if let Some((pick, _)) = moving.filter(|(p, account_named)| {
+            p.provider == provider && p.model == model && (!account_named || p.account == account)
+        }) {
             let others = (pick.options.into_iter()).filter(|(id, _)| id != MODE && id != EFFORT);
             options.extend(others);
         }

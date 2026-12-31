@@ -48,7 +48,7 @@ Each returns a `Future` (a `Stream` for a stream call): `:Await()` (a Stream: `:
 | `SetEffort(effort: string)` | `Future<nil>` | `thread:control` | - |
 | `SetMode(mode: string)` | `Future<nil>` | `thread:control` | - |
 | `SetModel(model: string)` | `Future<nil>` | `thread:control` | - |
-| `SetRoute(route: ThreadRoute, mode: string?, effort: string?, caller: IntentsCaller?)` | `Future<ThreadSetRouteReply>` | `thread:control` | `h7/thread_route_unknown`, `h7/thread_route_mirrored`, `h7/thread_route_child`, `h7/thread_route_denied`, `h7/thread_route_account`, `h7/thread_closed` |
+| `SetRoute(route: ThreadRoute, mode: string?, effort: string?, caller: IntentsCaller?, keep_account: boolean?)` | `Future<ThreadSetRouteReply>` | `thread:control` | `h7/thread_route_unknown`, `h7/thread_route_mirrored`, `h7/thread_route_child`, `h7/thread_route_denied`, `h7/thread_route_account`, `h7/thread_closed` |
 | `SpawnAgent(prompt: string, backend: string?, model: string?, background: boolean)` | `Future<string>` | `thread:spawn`, tokens, spawns | - |
 | `Steer(text: string)` | `Future<nil>` | `thread:send`, tokens | `h7/thread_closed` |
 | `SwapBackend(backend: string, model: string?)` | `Future<boolean>` | `thread:control` | `h7/thread_account_needs_ok` |

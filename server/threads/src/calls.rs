@@ -438,6 +438,11 @@ impl ThreadActor {
         }
         let delivery = match self.say_checks() {
             Some(refused) => Delivery::Refused(refused),
+            // No turn to steer: a message like any other, and that one is
+            // for the account the thread moves to.
+            None if self.account_waits() && !self.state.turn_open => {
+                self.say(ctx, say, letter.trace()).await?
+            }
             None => match self.send_say(ctx, say, letter.trace()).await? {
                 Err(e) => Delivery::Refused(e),
                 Ok(()) => Delivery::Sent { seq: self.sent_seq },
@@ -727,7 +732,10 @@ impl ThreadActor {
         if let Some(refused) = self.queue_change(ctx, id, |q| q.send_now(id, rev)).await? {
             return Ok(refused);
         }
-        if !self.asked
+        if self.account_waits() {
+            // It is for the account the thread moves to: first, once there.
+            self.held = true;
+        } else if !self.asked
             && let Err(e) = self.send_next(ctx, letter.trace()).await?
         {
             return Ok(failed(self.coded_for(&letter.grant, &e)));
