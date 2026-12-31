@@ -75,7 +75,7 @@ Only Claude Code and Codex can take over a thread from each other. For any other
 
 **Your earlier conversation goes to the other provider.** After `/backend codex`, your next message sends OpenAI the conversation you had with Claude in this thread, and after `/backend claude` Anthropic gets what was said with Codex: your messages, the agent's answers, and its tool calls with a short part of their results, which can quote your files. Nothing is sent before that message. If the other provider must not see the conversation, use `--new`.
 
-A plugin that is not one of H7's own can do the same only if you approved its [`swap` scope](../plugins/api/sessions.md#scopes) when you installed it.
+A plugin that is not one of H7's own can do the same only if you approved its [`swap` scope](../archive/plugins-0.5/sessions.md#scopes) when you installed it.
 
 | Kept | Reset |
 |---|---|

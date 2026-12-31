@@ -88,6 +88,10 @@ EXTRA = {
     "devtools/docs/types/services/*": ["h7-services-gen"],
     # The errors page is generated too; emit_docs checks it is current.
     "docs/errors.md": ["h7-services-gen"],
+    # So is the plugin reference, which code_tables_are_fresh checks.
+    "docs/plugins/api/*": ["h7-services-gen"],
+    # h7-server's plugin_cmd tests check the guide's table of commands.
+    "docs/plugins/guide/first-plugin.md": ["h7-server"],
     # h7-lints scans the 0.6 core folders (no plain-string errors, no error
     # code literals); nothing depends on it, so map them to it.
     "server/kernel/*": ["h7-lints"],

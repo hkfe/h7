@@ -213,8 +213,8 @@ fn both_python_copies_are_the_same_file() {
 }
 
 /// Every committed generated file: the code tables, `grants.json`,
-/// `gate_policy.json` and the service `.d.luau` files (contract spec 7.2),
-/// with nothing missing and nothing left over.
+/// `gate_policy.json`, the service `.d.luau` files (contract spec 7.2) and
+/// the plugin reference pages, with nothing missing and nothing left over.
 #[test]
 fn code_tables_are_fresh() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
