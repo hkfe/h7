@@ -14,6 +14,7 @@ pub mod first_use;
 pub mod grant;
 pub mod hooks;
 pub mod host;
+pub mod interfaces;
 pub mod language;
 pub mod listing;
 pub mod manifest;

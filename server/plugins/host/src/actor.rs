@@ -395,6 +395,35 @@ impl PluginActor {
             .with(&self.name, |b| b.load_failed(&error, Instant::now()))
     }
 
+    /// How `Plugins:Interface` finds a provider for the plugin of manifest
+    /// `m`: among the installed plugins that provide the interface, as they
+    /// are when it is called, the one the catalog names for it
+    /// (`interfaces/<name>`), else the first by name (plugin API v3 13.2).
+    fn find_interface(&self, m: &Manifest) -> exports::FindInterface {
+        let uses = m.uses.clone();
+        let specs = Arc::clone(&self.shared.specs);
+        let books = self.shared.books.clone();
+        Arc::new(move |name: &str| {
+            let providers: BTreeMap<String, semver::Version> = {
+                let specs = specs.read().unwrap_or_else(PoisonError::into_inner);
+                (specs.iter())
+                    .filter_map(|(plugin, s)| {
+                        let version = s.manifest.provides.get(name)?;
+                        Some((plugin.clone(), version.clone()))
+                    })
+                    .collect()
+            };
+            let chosen = books.interface(name);
+            crate::interfaces::resolve(
+                crate::interfaces::INTERFACES,
+                &uses,
+                &providers,
+                chosen.as_deref(),
+                name,
+            )
+        })
+    }
+
     /// Start steps 1 to 6. `Ok(Err(s))`: stop with `s`. `Err(f)`: a kernel fault.
     async fn boot(&mut self, ctx: &Ctx) -> Result<Result<(), Stopped>, ActorFault> {
         let Some(spec) = self.spec() else {
@@ -497,7 +526,10 @@ impl PluginActor {
             ("UI", ui_fn),
             ("Input", input_fn),
             ("Tasks", tasks_fn),
-            ("Plugins", exports::plugins_local(deps)),
+            (
+                "Plugins",
+                exports::plugins_local(deps, self.find_interface(m)),
+            ),
             (
                 "Secrets",
                 h7_plugins_runtime::secrets::secrets_local(secret_settings.clone()),

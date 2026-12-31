@@ -35,6 +35,10 @@ pub struct Books {
     /// The catalog's conflicts list (contract spec 8.8), as its last merge
     /// wrote it.
     conflicts: Arc<Mutex<Vec<Conflict>>>,
+    /// The plugin the catalog names for each named interface, by
+    /// interface: the setting `interfaces/<name>`, or the default when
+    /// none is set (plugin API v3 13.2).
+    interfaces: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 /// A plugin's declared names with no handler, and handlers with no
@@ -91,6 +95,23 @@ impl Books {
             .conflicts
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = rows;
+    }
+
+    /// Keeps the catalog's interface winners, whole.
+    pub fn set_interfaces(&self, winners: BTreeMap<String, String>) {
+        *self
+            .interfaces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = winners;
+    }
+
+    /// The plugin the catalog names for interface `name`, if any.
+    pub fn interface(&self, name: &str) -> Option<String> {
+        let map = self
+            .interfaces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.get(name).cloned()
     }
 
     /// The catalog's conflicts `name` is in, as winner or loser.

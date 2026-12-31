@@ -19,6 +19,7 @@ mod hooks;
 mod host;
 mod install;
 mod intents;
+mod interfaces;
 mod language;
 mod listing;
 mod manifest_behaviour;
