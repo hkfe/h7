@@ -91,7 +91,8 @@
 ]
 "control_request|request=hook_callback" = [
     "request.callback_id", "request.tool_use_id", "request.input",
-    "request.input.hook_event_name", "request.input.tool_use_id"
+    "request.input.hook_event_name", "request.input.tool_use_id",
+    "request.input.tool_name", "request.input.tool_input"
 ]
 "control_request|tool=AskUserQuestion" = [
     "request.input.questions", "request.input.questions[]",
