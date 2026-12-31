@@ -1103,25 +1103,34 @@ impl ThreadActor {
         cause: MsgId,
         origin: SendOrigin,
     ) -> Result<Delivery, ActorFault> {
-        let (say, taint) = match self.before_send(ctx, say, origin).await? {
-            Sending::Go(say, taint) => (say, taint),
+        let (say, taint, chips) = match self.before_send(ctx, say, origin).await? {
+            Sending::Go(say, taint, chips) => (say, taint, chips),
             Sending::Held(say) => return self.hold_back(ctx, say).await,
         };
         let reply = self.send_say(ctx, say, cause, origin, taint).await?;
         Ok(match reply {
-            reply @ ThreadReply::Failed { .. } => Delivery::Refused(reply),
+            reply @ ThreadReply::Failed { .. } => {
+                self.chips_unsent(ctx, &chips).await?;
+                Delivery::Refused(reply)
+            }
             _ => Delivery::Sent { seq: self.sent_seq },
         })
     }
 
-    /// Queues a message a plugin held back and pauses the queue, so it
-    /// waits until the person sends it again.
+    /// Queues a message a plugin held back. When it is the only one
+    /// waiting, or the queue was paused already, the queue pauses, so it
+    /// waits until the person sends it again. Else the messages before
+    /// it still go: the queue runs the point again when it comes to this
+    /// one, and pauses there if the plugin still holds it back.
     pub(crate) async fn hold_back(&mut self, ctx: &Ctx, say: Say) -> Result<Delivery, ActorFault> {
+        let paused = self.state.queue.is_paused();
         let id = match self.hold(ctx, say).await? {
             Ok(id) => id,
             Err(refused) => return Ok(Delivery::Refused(refused)),
         };
-        self.pause_queue(ctx).await?;
+        if paused || self.state.queue.len() <= 1 {
+            self.pause_queue(ctx).await?;
+        }
         Ok(Delivery::Queued { id })
     }
 

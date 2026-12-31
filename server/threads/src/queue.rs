@@ -346,8 +346,8 @@ impl ThreadActor {
             }
         };
         let origin = pb::thread::SendOrigin::Queue;
-        let (say, taint) = match self.before_send(ctx, say, origin).await? {
-            Sending::Go(say, taint) => (say, taint),
+        let (say, taint, chips) = match self.before_send(ctx, say, origin).await? {
+            Sending::Go(say, taint, chips) => (say, taint, chips),
             Sending::Held(_) => {
                 queue.put_back(item);
                 self.log_queue(ctx, queue).await?;
@@ -358,6 +358,7 @@ impl ThreadActor {
         let reply = self.send_say(ctx, say, cause, origin, taint).await?;
         if let ThreadReply::Failed { code, message } = &reply {
             self.notice(code, message.clone());
+            self.chips_unsent(ctx, &chips).await?;
             queue.put_back(item);
             self.log_queue(ctx, queue).await?;
         }

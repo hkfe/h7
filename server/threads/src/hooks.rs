@@ -246,10 +246,30 @@ pub fn taint_of(hooked: &Hooked) -> Taint {
 /// What `prompt.before_send` made of a message.
 #[derive(Debug)]
 pub(crate) enum Sending {
-    /// It goes, as the chain left it, with the taint it carries.
-    Go(Say, Taint),
+    /// It goes, as the chain left it, with the taint it carries and the
+    /// ids of the chips the chain attached. A message that then fails to
+    /// go drops those chips ([`ThreadActor::chips_unsent`]), so a retry
+    /// does not attach them twice.
+    Go(Say, Taint, Vec<String>),
     /// A plugin held it back: it waits in the queue as it was.
     Held(Say),
+}
+
+/// The plugin that added each of the chain's chips, in chain order: the
+/// ones that answered `add_context` with a chip.
+fn chip_owners(hooked: &Hooked) -> Vec<String> {
+    let add = t::HookVerdict::AddContext as i32;
+    match hooked {
+        Hooked::Ran(r) => (r.answers.iter())
+            .filter(|a| {
+                a.out
+                    .as_ref()
+                    .is_some_and(|o| o.verdict == add && o.chip.is_some())
+            })
+            .map(|a| a.plugin.clone())
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// Adds a block of agent text to `kept`, keeping only its last
@@ -284,11 +304,36 @@ impl ThreadActor {
         origin: t::SendOrigin,
     ) -> Result<Sending, ActorFault> {
         let Some(point) = registry::hook_named(BEFORE_SEND) else {
-            return Ok(Sending::Go(say, Taint::NONE));
+            return Ok(Sending::Go(say, Taint::NONE, Vec::new()));
         };
+        if say.text.starts_with('/') {
+            return Ok(Sending::Go(say, Taint::NONE, Vec::new()));
+        }
         let chains = Arc::clone(&self.deps.chains);
-        if say.text.starts_with('/') || chains.held(BEFORE_SEND) == 0 {
-            return Ok(Sending::Go(say, Taint::NONE));
+        // A guard is never skipped because it has not loaded yet (plugin
+        // API v3 8.1): while the host starts, the message waits for it,
+        // up to the point's deadline. A host still starting counts as the
+        // point's `fail` choice.
+        let deadline = Duration::from_millis(u64::from(point.deadline_ms));
+        let mut late = None;
+        if chains.starting()
+            && tokio::time::timeout(deadline, chains.started())
+                .await
+                .is_err()
+        {
+            let e = ServiceError::new(
+                codes::SVC_CALL_TIMEOUT.as_str(),
+                format!("the plugin host did not start in time to run {BEFORE_SEND}"),
+                "check /plugin for a plugin that is stuck",
+            );
+            let fail = chains.fail(BEFORE_SEND);
+            late = Some(Hooked::Failed(
+                e,
+                fail_of(fail.as_deref().unwrap_or(point.fail)),
+            ));
+        }
+        if late.is_none() && chains.held(BEFORE_SEND) == 0 {
+            return Ok(Sending::Go(say, Taint::NONE, Vec::new()));
         }
         let input = t::BeforeSend {
             thread: self.me.to_string(),
@@ -304,7 +349,10 @@ impl ThreadActor {
                 .collect(),
             origin: origin as i32,
         };
-        let chain = run(chains.as_ref(), point, &input).await;
+        let chain = match late {
+            Some(late) => late,
+            None => run(chains.as_ref(), point, &input).await,
+        };
         self.write_hooked(ctx, point, &chain).await?;
         let out = chain.out();
         if out.verdict == t::HookVerdict::Block as i32 {
@@ -317,21 +365,31 @@ impl ThreadActor {
             return Ok(Sending::Held(say));
         }
         // A chip the thread refuses (no title, an unknown kind, no room
-        // left) is dropped, as `attach_context` refuses it.
-        for chip in chain.chips() {
+        // left) is dropped, as `attach_context` refuses it, and the
+        // person is told which plugin's it was.
+        let owners = chip_owners(&chain);
+        let mut attached = Vec::new();
+        for (n, chip) in chain.chips().iter().enumerate() {
             let req = t::AttachContextRequest {
                 title: chip.title.clone(),
                 kind: chip.kind.clone(),
                 body: chip.body.clone(),
             };
-            self.attach_context(ctx, req).await?;
+            match self.add_chip(ctx, req).await? {
+                Ok(id) => attached.push(id),
+                Err(e) => {
+                    let plugin = owners.get(n).map_or("a plugin", String::as_str);
+                    let why = format!("{plugin}'s chip was not attached: {}", e.message);
+                    self.notice(codes::PLUGIN_HOOK_BAD_VERDICT.as_str(), why);
+                }
+            }
         }
         if out.verdict == t::HookVerdict::Rewrite as i32
             && let Some(text) = out.text
         {
             say.text = text;
         }
-        Ok(Sending::Go(say, taint_of(&chain)))
+        Ok(Sending::Go(say, taint_of(&chain), attached))
     }
 
     /// Runs `turn.on_stop` after a turn that completed. A `continue`

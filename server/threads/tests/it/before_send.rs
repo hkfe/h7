@@ -4,10 +4,12 @@
 //! the agent, sent, queued or continued, plugins may rewrite it, add a
 //! chip to it, or hold it back in the queue. A fault passes.
 
+use crate::queue::{answer as answer_question, asking};
 use crate::settings::{call, created_on, state, turn};
 use crate::support;
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,10 +31,13 @@ use support::{Rig, a, rig_with};
 /// `turn.on_stop` when `stop` is set. It answers each `before_send` run
 /// with the next of `replies`, else with a pass, and keeps every input
 /// it got. `down` makes every run fail, as a host that does not answer.
+/// While `starting` is set the host has not run yet: nobody holds a
+/// point.
 #[derive(Default)]
 struct Host {
     holds: bool,
     down: bool,
+    starting: Arc<AtomicBool>,
     replies: Mutex<VecDeque<RunHookReply>>,
     always: Option<RunHookReply>,
     stop: Mutex<VecDeque<RunHookReply>>,
@@ -63,7 +68,9 @@ impl Host {
 impl HookChains for Host {
     fn held(&self, point: &str) -> usize {
         match point {
-            "prompt.before_send" => usize::from(self.holds),
+            "prompt.before_send" => {
+                usize::from(self.holds && !self.starting.load(Ordering::SeqCst))
+            }
             "turn.on_stop" => usize::from(!self.stop.lock().unwrap().is_empty()),
             _ => 0,
         }
@@ -71,6 +78,19 @@ impl HookChains for Host {
 
     fn fail(&self, _point: &str) -> Option<String> {
         Some("pass".into())
+    }
+
+    fn starting(&self) -> bool {
+        self.starting.load(Ordering::SeqCst)
+    }
+
+    fn started(&self) -> BoxFuture<'static, ()> {
+        let starting = Arc::clone(&self.starting);
+        Box::pin(async move {
+            while starting.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
     }
 
     fn run(
@@ -392,4 +412,126 @@ async fn the_same_plugin_works_on_every_backend() {
         assert_eq!(hooked(&r, &t).await.len(), 1, "{backend}");
     }
     assert_eq!(taints(&r), [Taint::PLUGIN.bits(); 4]);
+}
+
+/// The queue's texts, polled until it is paused (a chain's block is
+/// logged just after the chain runs).
+async fn paused_queue(r: &Rig, t: &Address) -> Vec<String> {
+    for _ in 0..500 {
+        let s = state(r, t).await;
+        if s.queue.is_paused() {
+            return s.queue.items().iter().map(|i| i.text.clone()).collect();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the queue never paused")
+}
+
+#[tokio::test]
+async fn a_blocked_steer_does_not_stop_what_was_queued_before_it() {
+    // The question's send passes, the steer is held back, the queued
+    // message passes, and the steer is held back again when its turn
+    // comes.
+    let host = Arc::new(Host::answering(vec![
+        RunHookReply::default(),
+        block("guard", "not now"),
+        RunHookReply::default(),
+        block("guard", "still not"),
+    ]));
+    let mut r = rig_on(host.clone()).await;
+    let t = a("h7://you/laptop/thread/79");
+    asking(&mut r, &t).await;
+    assert_eq!(r.call(&t, say("first")).await, ThreadReply::Accepted);
+    let steer = pb::thread::SteerRequest { text: "now".into() };
+    let _ = r.call_body(&t, call("steer", steer.encode_to_vec())).await;
+    let s = state(&r, &t).await;
+    let queued: Vec<&str> = s.queue.items().iter().map(|i| i.text.as_str()).collect();
+    assert_eq!(queued, ["first", "now"]);
+    assert!(!s.queue.is_paused(), "what was queued first still goes");
+    answer_question(&mut r, &t).await;
+    r.until("the queued message sent", || inputs(&r).len() == 2)
+        .await;
+    assert_eq!(paused_queue(&r, &t).await, ["now"]);
+    assert_eq!(inputs(&r), ["question", "first"]);
+    assert_eq!(host.inputs().len(), 4);
+}
+
+#[tokio::test]
+async fn a_message_waits_for_the_host_to_start() {
+    // A guard that has not loaded yet still holds the message back.
+    let host = Arc::new(Host {
+        holds: true,
+        replies: Mutex::new(vec![block("guard", "tests are red")].into()),
+        ..Host::default()
+    });
+    host.starting.store(true, Ordering::SeqCst);
+    let mut r = rig_on(host.clone()).await;
+    let t = a("h7://you/laptop/thread/7a");
+    created_on(&mut r, &t, "fake").await;
+    let starting = Arc::clone(&host.starting);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        starting.store(false, Ordering::SeqCst);
+    });
+    assert_eq!(r.call(&t, say("push it")).await, ThreadReply::Accepted);
+    assert!(inputs(&r).is_empty(), "the agent never got it");
+    assert_eq!(host.inputs().len(), 1, "the chain ran once the host did");
+    let s = state(&r, &t).await;
+    let queued: Vec<&str> = s.queue.items().iter().map(|i| i.text.as_str()).collect();
+    assert_eq!(queued, ["push it"]);
+}
+
+#[tokio::test]
+async fn a_message_that_fails_to_go_drops_the_chips_its_chain_added() {
+    let o = t::HookVerdictOut {
+        chip: Some(chip("git: diff", "+fixed")),
+        ..out(t::HookVerdict::AddContext)
+    };
+    let reply = RunHookReply {
+        out: Some(out(t::HookVerdict::AddContext)),
+        chips: vec![chip("git: diff", "+fixed")],
+        answers: vec![answer("differ", o)],
+    };
+    let host = Arc::new(Host::answering(vec![reply]));
+    let mut r = rig_on(host.clone()).await;
+    let t = a("h7://you/laptop/thread/7b");
+    created_on(&mut r, &t, "fake").await;
+    // The fake CLI's `gone` makes the write fail.
+    let got = r.call(&t, say("gone")).await;
+    assert!(matches!(got, ThreadReply::Failed { .. }), "{got:?}");
+    assert!(state(&r, &t).await.chips.is_empty(), "the chip went too");
+    // The next message does not carry it.
+    turn(&mut r, &t, "hi").await;
+    assert_eq!(inputs(&r), ["gone", "hi"]);
+}
+
+#[tokio::test]
+async fn a_chip_the_thread_refuses_is_told() {
+    let bad = chip("", "+fixed");
+    let o = t::HookVerdictOut {
+        chip: Some(bad.clone()),
+        ..out(t::HookVerdict::AddContext)
+    };
+    let reply = RunHookReply {
+        out: Some(out(t::HookVerdict::AddContext)),
+        chips: vec![bad],
+        answers: vec![answer("differ", o)],
+    };
+    let host = Arc::new(Host::answering(vec![reply]));
+    let mut r = rig_on(host.clone()).await;
+    let t = a("h7://you/laptop/thread/7c");
+    created_on(&mut r, &t, "fake").await;
+    turn(&mut r, &t, "review it").await;
+    assert_eq!(inputs(&r), ["review it"]);
+    assert!(
+        (r.notices.codes()).contains(&"h7/plugin_hook_bad_verdict"),
+        "{:?}",
+        r.notices.codes()
+    );
+    let notices = r.notices.0.lock().unwrap();
+    let told = notices
+        .iter()
+        .find(|n| n.code == "h7/plugin_hook_bad_verdict")
+        .unwrap();
+    assert!(told.detail.contains("differ"), "{}", told.detail);
 }
