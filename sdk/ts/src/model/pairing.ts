@@ -34,13 +34,15 @@ export type PairingLookup = (name: string, keyHex: string) => Promise<Pairing | 
 export type PairFn = (name: string, keyHex: string, want: { tools: string; isolation?: string }) => Promise<void>
 
 /**
- * The local owner's window gets every tool, `logs:read` (`/log`) and
- * `server:stop` (`h7 stop`), which `*` alone leaves out: a device paired by
- * hand with the default `*` cannot read the whole server.log or stop the
- * server. These two names never change (spec 7.1): older pairings and the
- * desktop store them.
+ * The local owner's window gets every tool, `logs:read` (`/log`),
+ * `server:stop` (`h7 stop`) and `thread:account` (moving a thread to
+ * another account), which `*` alone leaves out: a device paired by hand
+ * with the default `*` cannot read the whole server.log, stop the server or
+ * change a thread's account. The first two names never change (spec 7.1):
+ * older pairings and the desktop store them. A window paired before
+ * `thread:account` existed lacks it, so it pairs again (`lacksNamed`).
  */
-export const LOCAL_TOOLS = "*,logs:read,server:stop"
+export const LOCAL_TOOLS = "*,logs:read,server:stop,thread:account"
 
 /**
  * The local owner's window pairs at I0, as 0.5 ran: its threads may work

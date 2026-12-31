@@ -205,7 +205,7 @@ export class FileKeyStore implements KeyStore {
 /**
  * Makes the client's key when missing, and pairs it when clients.toml does
  * not list it. A pairing with `*` that lacks one of `tools`' named-only
- * tools (a window paired before `server:stop` existed), or that is not at
+ * tools (a window paired before `thread:account` existed), or that is not at
  * `isolation` (a window paired before it ran at LOCAL_ISOLATION), is
  * paired again: the server reads clients.toml again at the next link.
  */
@@ -247,7 +247,7 @@ export function debugName(window: string): string {
 }
 
 /**
- * `h7-server pair <name> <key hex> --tools *,logs:read,server:stop --isolation I0` on this home,
+ * `h7-server pair <name> <key hex> --tools *,logs:read,server:stop,thread:account --isolation I0` on this home,
  * hidden, waited for at most `timeoutMs` (a pair stuck on the home's lock
  * is killed and named).
  */

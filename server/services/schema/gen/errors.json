@@ -6241,6 +6241,26 @@
       "deprecated": null,
       "replaces": []
     },
+    "h7/thread_route_account": {
+      "area": "thread",
+      "title": "Changing the account needs thread:account",
+      "message": "moving this thread to {to} changes its account, which needs thread:account",
+      "next": "change the account from your own H7 window, or pair this device again with --tools '*,thread:account'",
+      "fix": "",
+      "doc": "A route that moves the thread to another account needs thread:account besides thread:control. The person's own H7 window holds it; no plugin or agent does, and `*` leaves it out.",
+      "class": "grant",
+      "severity": "error",
+      "fixer": "person",
+      "retry": "no",
+      "show": "message",
+      "caller_fault": false,
+      "link": null,
+      "once": [],
+      "fields": ["to"],
+      "since": "0.6.0",
+      "deprecated": null,
+      "replaces": []
+    },
     "h7/thread_route_child": {
       "area": "thread",
       "title": "A child thread keeps its parent's backend",

@@ -328,6 +328,24 @@ fn tools_allow() {
             false,
         ),
         (
+            "every tool leaves out thread:account",
+            Tools::All,
+            "thread:account",
+            false,
+        ),
+        (
+            "every tool and server:stop still leaves out thread:account",
+            Tools::from_list(["*", "logs:read", "server:stop"]),
+            "thread:account",
+            false,
+        ),
+        (
+            "every tool and thread:account allows it",
+            Tools::from_list(["*", "thread:account"]),
+            "thread:account",
+            true,
+        ),
+        (
             "every tool and logs:read still leaves out debug:tap",
             Tools::from_list(["*", "logs:read"]),
             "debug:tap",

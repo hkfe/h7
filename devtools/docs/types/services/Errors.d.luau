@@ -316,6 +316,7 @@ export type ErrorCode =
 	| "h7/thread_not_created"
 	| "h7/thread_queue_changed"
 	| "h7/thread_queue_full"
+	| "h7/thread_route_account"
 	| "h7/thread_route_child"
 	| "h7/thread_route_declined"
 	| "h7/thread_route_denied"
