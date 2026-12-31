@@ -484,7 +484,9 @@ async fn a_delta_that_does_not_fit_starts_a_new_session_with_the_full_history() 
     let sent = s.seeds().await.pop().unwrap();
     assert_eq!(sent.kind, t::SeedKind::Full as i32);
     assert!(sent.summary_seq.is_some());
-    assert!(sent.turns_left_out > 0);
+    // Some turns were not sent, and the cut covers all of them.
+    assert!(sent.turns_sent < 4, "{}", sent.turns_sent);
+    assert_eq!(sent.turns_left_out, 0);
 }
 
 #[tokio::test]
