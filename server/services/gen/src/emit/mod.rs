@@ -170,9 +170,9 @@ pub fn code_tables(ir: &crate::ir::Ir) -> Vec<OutFile> {
 }
 
 /// Every generated file committed outside `--out`, each with its path from
-/// the repository root: the code tables, `grants.json`, `gate_policy.json`
-/// and one `.d.luau` per service (contract spec 7.2). Tools outside the
-/// Rust build read them.
+/// the repository root: the code tables, `grants.json`, `gate_policy.json`,
+/// one `.d.luau` per service (contract spec 7.2) and the plugin author
+/// reference ([`docs::reference`]). Tools outside the Rust build read them.
 pub fn committed(ir: &crate::ir::Ir) -> Vec<OutFile> {
     let mut out = code_tables(ir);
     out.push(OutFile {
@@ -184,6 +184,7 @@ pub fn committed(ir: &crate::ir::Ir) -> Vec<OutFile> {
         contents: rust_grants::gate_policy_json(ir),
     });
     out.extend(dluau::services(ir));
+    out.extend(docs::reference(ir));
     out.sort_by(|a, b| a.path.cmp(&b.path));
     out
 }

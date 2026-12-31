@@ -145,7 +145,8 @@ pub fn reply_type(ir: &Ir, s: &Service, reply: &Message) -> String {
     }
 }
 
-fn param(name: &str) -> String {
+/// A call argument's name in Luau: a keyword gets a trailing `_`.
+pub fn param(name: &str) -> String {
     if LUAU_KEYWORDS.contains(&name) {
         format!("{name}_")
     } else {

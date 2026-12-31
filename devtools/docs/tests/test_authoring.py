@@ -110,8 +110,9 @@ class AuthoringTest(unittest.TestCase):
         f.write("docs/plugins/api/ui.md", "# UI\n\nDraws.\n")
         f.write("docs/plugins/api/sessions.md", "---\ntitle: Sessions\ndescription: Threads.\n---\nbody\n")
         section = authoring.load_reference(f.root)
-        self.assertEqual([p.slug for p in section.pages], ["index", "ui", "sessions", "git"])
-        git = section.pages[3]
+        # A page the order does not name comes last.
+        self.assertEqual([p.slug for p in section.pages], ["index", "ui", "git", "sessions"])
+        git = section.pages[2]
         self.assertEqual((git.title, git.url), ("Git", "/docs/plugins/api/git"))
         # The H1 is the page's title, not a second heading in its body.
         self.assertNotIn("# Git", git.body)

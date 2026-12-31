@@ -1,7 +1,11 @@
 --!strict
--- The plugin API bundle the guides in docs/plugins/guide document, as
--- devtools/apigen wrote it from apis/ until 0.6.1 removed both: the docs
--- examples check (devtools/docs/examples.py) type-checks against it.
+-- The plugin API 2 bundle of H7 0.5, as devtools/apigen wrote it from
+-- apis/ until 0.6.1 removed both. The docs examples check
+-- (devtools/docs/examples.py) type-checks the 0.5 guides' examples
+-- against it, and devtools/registry/quality.py reads its @scope tags. A
+-- guide that builds a plugin is plugin API 3: its code is checked
+-- against server/plugins/runtime/types and the generated
+-- devtools/docs/types/services instead.
 
 -- apis/_shared/Core.d.luau
 -- Shared types every service uses. Part of the generated bundle; not a service.

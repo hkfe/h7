@@ -378,10 +378,11 @@ NOT_RUN = [
     ("coverage", "staging pushes only"),
     ("ci", "GitHub bookkeeping: the flaky-test comment and the gate"),
     ("plugins", "plugins.yml's publish gates read the pull request's files and reviews"),
+    ("docs", "the guides' plugins: GitHub ci builds h7-server and runs plugin check and test on them"),
     ("sdk (the ts job's sdk steps)", "GitHub ci gates sdk/ts (scripts/check.sh); the devbox is manual-only"),
 ]
 # ci.yml jobs with no counterpart in JOBS, on purpose.
-NOT_RUN_JOBS = {"build", "coverage", "ci", "plugins"}
+NOT_RUN_JOBS = {"build", "coverage", "ci", "plugins", "docs"}
 
 
 # ---------------------------------------------------------------- ci.yml
