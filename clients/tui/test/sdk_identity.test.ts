@@ -9,6 +9,7 @@ import { FakeGateway } from "@h7/client/testing"
 
 import { ServerError } from "../src/connection/port"
 import { toServerError } from "../src/connection/sdk/errors"
+import { exitStatus } from "../src/exit"
 import {
   clientName,
   clientsFile,
@@ -325,11 +326,15 @@ test("h7 stop over the SDK: only the link closing (or an answer) is a stop", asy
   // The stop port: no 0.6 service stops the node yet.
   const unbound = await portsOver(undefined as never).stop().catch((x: unknown) => x)
   const r = await run(unbound)
-  expect(r.code).toBe(1)
+  // A coded failure exits with its class's status (error codes spec 16).
+  expect(r.code).toBe(exitStatus(UNBOUND))
+  expect(r.code).not.toBe(0)
   expect(r.text).toStartWith("h7: h7-server did not stop:")
   // A server with no stop handler, or a gateway between attaches: none is a stop.
   for (const code of ["h7/unknown_method", "h7/gateway_no_handler", "h7/gateway_not_attached", "h7/gateway_session_failed", "h7/sdk_not_attached"]) {
-    expect((await run(toServerError(new H7Error(code, `${code} said no`)))).code).toBe(1)
+    const got = (await run(toServerError(new H7Error(code, `${code} said no`)))).code
+    expect(got).toBe(exitStatus(code))
+    expect(got).not.toBe(0)
   }
   expect((await run(new Error("odd"))).code).toBe(1)
 })

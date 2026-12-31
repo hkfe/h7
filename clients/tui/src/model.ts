@@ -76,7 +76,7 @@ export type Event =
   | { "kind": "turn_ended", usage: unknown, cost_usd: number, duration_ms: number, context_used: number, context_window: number, is_error?: boolean }
   | { "kind": "status", model?: string, mode: string, effort?: string, busy: boolean }
   | { "kind": "ended", reason: string }
-  | { "kind": "notice", text: string, level: Level }
+  | { "kind": "notice", text: string, level: Level, problem?: ShownProblem }
   | { "kind": "agent", agent: Agent }
   | { "kind": "agent_event", agent_id: string, index: number, event: Event }
   | { "kind": "todos", todos: Array<Todo> }

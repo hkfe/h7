@@ -1,5 +1,6 @@
 // `h7 stop`: asks the home's H7 0.6 server to stop, over the SDK.
 
+import { failedStatus } from "../exit"
 import { linkClosed } from "./sdk/errors"
 import type { Identity } from "./sdk/identity"
 import { nothingListens, serverPath06 } from "./start"
@@ -24,11 +25,11 @@ export interface StopLink {
   close(): void
 }
 
-/** How a stop request ended: only the link closing (or an answer) is a stop. */
+/** How a stop request ended: only the link closing (or an answer) is a stop. A coded failure exits with its class's status. */
 export function stopOutcome(error: unknown): { code: number; text: string } {
   // The link closes as the server stops.
   if (linkClosed(error)) return { code: 0, text: "" }
-  return { code: 1, text: `h7: h7-server did not stop: ${(error as Error).message}` }
+  return { code: failedStatus(error), text: `h7: h7-server did not stop: ${(error as Error).message}` }
 }
 
 /**
@@ -71,7 +72,7 @@ export async function linkToStop<T>(
     // node.toml is there but no client could be made (or node.toml is bad): a 0.6 server may run that h7 cannot reach.
     const endpoint = sdk.endpointFor(home, env)
     if (await (deps.listens ?? sdk.endpointListens)(endpoint)) {
-      return { code: 1, text: `h7: an H7 0.6 server runs at ${endpoint}, but h7 cannot reach it: ${(why as Error).message}` }
+      return { code: failedStatus(why), text: `h7: an H7 0.6 server runs at ${endpoint}, but h7 cannot reach it: ${(why as Error).message}` }
     }
     return { code: 0, text: NOT_RUNNING }
   }
@@ -81,7 +82,7 @@ export async function linkToStop<T>(
     } catch (error) {
       if (sdk.refusedUnpaired(error) && i < ids.length - 1) continue
       if (nothingListens(error)) return { code: 0, text: NOT_RUNNING }
-      return { code: 1, text: `h7: cannot reach h7-server: ${(error as Error).message}` }
+      return { code: failedStatus(error), text: `h7: cannot reach h7-server: ${(error as Error).message}` }
     }
   }
   return { code: 0, text: NOT_RUNNING }

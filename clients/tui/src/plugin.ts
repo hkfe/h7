@@ -25,7 +25,7 @@ import { h7Home } from "./connection/address"
 import type { Request, UiMessage } from "./connection/port"
 import { h7Code, linkClosed } from "./connection/sdk/errors"
 import { serverPath } from "./connection/start"
-import { childStatus, fail } from "./exit"
+import { childStatus, fail, failedStatus } from "./exit"
 
 /** The ways to start Python, in the order they are tried (as in h7-server's pkg.rs). */
 export const CANDIDATES: [string, string[]][] = [
@@ -239,7 +239,7 @@ export async function runOnServer(argv: string[], deps: PluginDeps = {}): Promis
     link = await open(home, env)
   } catch (error) {
     err(`h7: cannot reach h7-server: ${(error as Error).message}`)
-    return 1
+    return failedStatus(error)
   }
   const asking = new Map<string, AbortController>()
   link.onUi((m) => {
@@ -276,11 +276,12 @@ export async function runOnServer(argv: string[], deps: PluginDeps = {}): Promis
   } catch (error) {
     if (linkClosed(error)) {
       err("h7: the link to h7-server closed before /plugin finished (did the server stop?): see server.log, or run /plugin in an H7 window")
-      return 1
+      return failedStatus(error)
     }
     const code = h7Code(error)
     err(`h7: ${(error as Error).message}${code === undefined ? "" : ` [${code}]`}`)
-    return 1
+    // A coded failure exits with its class's status (error codes spec 16).
+    return failedStatus(error)
   } finally {
     for (const stop of asking.values()) stop.abort()
     link.close()

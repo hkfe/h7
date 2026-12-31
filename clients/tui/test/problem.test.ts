@@ -3,12 +3,15 @@
 // transcript mode the key opens its view through the IntentSurface.
 
 import { expect, test } from "bun:test"
-import { create } from "@bufbuild/protobuf"
-import { H7Error, type Problem, problemOf, Tone, ViewKind } from "@h7/client"
+import { create, type MessageInitShape, toBinary } from "@bufbuild/protobuf"
+import { type ClientWarning, H7Error, type Problem, problemOf, Tone, ViewKind, Warnings } from "@h7/client"
+import { ViewSchema } from "@h7/client/pb/h7/svc/intents_pb"
 import { type ErrorClass, ProblemSchema } from "@h7/client/pb/h7/svc/problems_pb"
+import { Level, NoticeEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
 import { shownProblem } from "../src/connection/problem"
-import { TuiIntents } from "../src/connection/intents"
+import { type IntentWindow, TuiIntents } from "../src/connection/intents"
+import { logDecoders } from "../src/connection/sdk/decode"
 import type { UiMessage } from "../src/connection/port"
 import type { ShownProblem } from "../src/model"
 import { frameText, screen } from "../src/ui/screen"
@@ -154,4 +157,44 @@ test("a failed request with a retryable problem offers r, which sends it again",
   } finally {
     await w.close()
   }
+})
+
+/** A window that keeps what the surface draws. */
+function window(ui: UiMessage[]): IntentWindow {
+  return { mountAddress: () => undefined, hasThread: () => false, pickerProblem: () => undefined, pluginLog: async () => [], asked: () => {}, ui: (m) => ui.push(m) }
+}
+
+test("a thread notice with a code is drawn through present(); one without stays plain text", () => {
+  const decoders = logDecoders()
+  const entry = (init: MessageInitShape<typeof NoticeEventSchema>) =>
+    decoders.decode({ thread: "h7://o/n/thread/t1", seq: 1n, kind: "thread.notice", actor: "h7://o/n/thread/t1", timeMs: 0n, payload: toBinary(NoticeEventSchema, create(NoticeEventSchema, init)) })
+  const p = create(ProblemSchema, { code: "h7/config_invalid", message: "bad", next: "fix config.toml", class: 3 as ErrorClass, severity: 3, fixer: 1, retry: 1, show: 1, from: "server" })
+  const [coded] = entry({ level: Level.ERROR, code: "h7/config_invalid", text: "config.toml does not parse", next: "fix config.toml", problem: p })
+  expect(coded).toMatchObject({ kind: "notice", text: "config.toml does not parse [h7/config_invalid]\nfix config.toml", level: "error" })
+  expect((coded as { problem?: ShownProblem }).problem?.hints.map((h) => h.key)).toEqual(["s"])
+  const [plain] = entry({ level: Level.WARN, text: "the backend is slow" })
+  expect(plain).toEqual({ kind: "notice", text: "the backend is slow", level: "warn" })
+})
+
+test("a code this client does not know raises one unknown_code warning per code", () => {
+  const warnings = new Warnings()
+  const said: ClientWarning[] = []
+  warnings.emitted.connect((w) => void said.push(w))
+  const ui: UiMessage[] = []
+  const intents = new TuiIntents(window(ui), { warnings })
+  for (let i = 0; i < 2; i++) intents.reply({ $typeName: "h7.svc.intents.Reply", text: "odd", tone: Tone.ERROR, code: "h7/from_a_newer_server", next: "" })
+  // A thread notice from an older server with the same code: no second warning.
+  logDecoders(warnings).decode({ thread: "t", seq: 1n, kind: "thread.notice", actor: "t", timeMs: 0n, payload: toBinary(NoticeEventSchema, create(NoticeEventSchema, { level: Level.ERROR, code: "h7/from_a_newer_server", text: "odd" })) })
+  expect(said).toEqual([{ kind: "unknown_code", detail: "h7/from_a_newer_server" }])
+  expect(ui).toHaveLength(2)
+})
+
+test("a view a problem's key opens is the window's own: closing it tells the server nothing", () => {
+  const intents = new TuiIntents(window([]))
+  const settings = create(ViewSchema, { kind: ViewKind.SETTINGS })
+  intents.openOwn(settings)
+  expect(intents.closedByHand("settings")).toBeUndefined()
+  // One an intent opened is told.
+  intents.open(settings)
+  expect(intents.closedByHand("settings")).toBe(settings)
 })

@@ -3,9 +3,14 @@ import { spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { create } from "@bufbuild/protobuf"
+import { H7Error } from "@h7/client"
+import { ErrorClass, ProblemSchema } from "@h7/client/pb/h7/svc/problems_pb"
 
 import type { Request, UiMessage } from "../src/connection/port"
 import { ServerError } from "../src/connection/port"
+import { toServerError } from "../src/connection/sdk/errors"
+import { exitStatus } from "../src/exit"
 import { CANDIDATES, candidates, handlerPath, NO_PYTHON, notIn06, PLUGIN_USAGE, type PluginLink, repoTool, runPlugin } from "../src/plugin"
 
 function touch(path: string) {
@@ -141,25 +146,34 @@ test("an install's question is asked on this terminal and the answer goes to the
   expect(out).toEqual(["installed git 1.2.0"])
 })
 
-test("a refused /plugin, a server without it and no server at all exit 1 and say why", async () => {
-  const rows: { script?: Parameters<typeof fakeLink>[0]; openFails?: boolean; said: string }[] = [
+test("a refused /plugin, a server without it and no server at all exit with their status and say why", async () => {
+  // A coded failure exits with its class's status (error codes spec 16); an uncoded one with 1.
+  const rows: { script?: Parameters<typeof fakeLink>[0]; openFails?: unknown; said: string; status: number }[] = [
     {
       script: { fail: new ServerError("not_found", "no plugin named nope", false, undefined, { code: "h7/plugin_not_found" }) },
       said: "h7: no plugin named nope [h7/plugin_not_found]",
+      status: exitStatus("h7/plugin_not_found"),
     },
-    { script: { unhandled: true }, said: "h7: this h7-server has no /plugin command" },
-    { script: { fail: new ServerError("unavailable", "closed", false, undefined, { code: "h7/sdk_closed" }) }, said: "h7: the link to h7-server closed" },
-    { openFails: true, said: "h7: cannot reach h7-server: no server" },
+    {
+      // A plugin's code is in no CODES table: its class comes from the Problem.
+      script: { fail: toServerError(new H7Error("git-sync/push_denied", "git-sync may not push", { problem: create(ProblemSchema, { class: ErrorClass.GRANT }) })) },
+      said: "h7: git-sync may not push [git-sync/push_denied]",
+      status: 4,
+    },
+    { script: { unhandled: true }, said: "h7: this h7-server has no /plugin command", status: 1 },
+    { script: { fail: new ServerError("unavailable", "closed", false, undefined, { code: "h7/sdk_closed" }) }, said: "h7: the link to h7-server closed", status: 6 },
+    { openFails: new Error("no server"), said: "h7: cannot reach h7-server: no server", status: 1 },
+    { openFails: H7Error.sdk("h7/sdk_handshake", "no answer"), said: "h7: cannot reach h7-server: ", status: 6 },
   ]
   for (const row of rows) {
     const { link } = fakeLink(row.script ?? {})
     const { err, deps } = io()
     const open = row.openFails
       ? async () => {
-          throw new Error("no server")
+          throw row.openFails
         }
       : async () => link
-    expect(await runPlugin(["remove", "nope"], { H7_HOME: "/h" }, { ...deps, open })).toBe(1)
+    expect(await runPlugin(["remove", "nope"], { H7_HOME: "/h" }, { ...deps, open })).toBe(row.status)
     expect(err.join("\n")).toStartWith(row.said)
   }
 })

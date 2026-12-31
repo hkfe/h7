@@ -167,7 +167,19 @@ def py_hits(text: str) -> list[tuple[int, str]]:
         tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
     except (tokenize.TokenError, SyntaxError):
         return [(1, "not Python the lint can read")]
-    for tok in tokens:
+    # Python 3.12 and later split an f-string into FSTRING_START, its
+    # FSTRING_MIDDLE parts and FSTRING_END; older ones give one STRING.
+    fstring_start = getattr(tokenize, "FSTRING_START", None)
+    fstring_middle = getattr(tokenize, "FSTRING_MIDDLE", None)
+    for i, tok in enumerate(tokens):
+        if fstring_start is not None and tok.type == fstring_start:
+            # A triple-quoted f-string is prose.
+            if tok.string.lstrip("rRbBuUfF")[:3] in ('"""', "'''"):
+                continue
+            after = tokens[i + 1] if i + 1 < len(tokens) else None
+            if after is not None and after.type == fstring_middle and after.string.startswith("h7/"):
+                hits.append((tok.start[0], 'a "h7/ code literal: use codes.Codes'))
+            continue
         if tok.type != tokenize.STRING:
             continue
         body = tok.string.lstrip("rRbBuUfF")

@@ -404,7 +404,7 @@ export class Transcript {
         break
       }
       case "notice":
-        this.items.push({ kind: "notice", text: event.text, level: event.level })
+        this.items.push({ kind: "notice", text: event.text, level: event.level, ...(event.problem === undefined ? {} : { problem: event.problem }) })
         break
       case "turn_ended":
         this.close(now)

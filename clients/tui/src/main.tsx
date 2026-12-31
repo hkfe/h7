@@ -20,7 +20,7 @@ import { refusalText } from "./connection/refused"
 import { openSdk } from "./connection/sdk/identity"
 import { stopServer } from "./connection/stop"
 import { installCrashHandlers, isCrashing } from "./crash"
-import { crashed } from "./exit"
+import { crashed, failedStatus } from "./exit"
 import { runDev } from "./dev"
 import { rememberChat, rememberedChat } from "./dev_window"
 import { runPlugin } from "./plugin"
@@ -87,10 +87,11 @@ async function run(args: Extract<Args, { kind: "run" }>) {
   // starts is heard, and the window opens its thread again or leaves.
   client.onLost((stopped) => app.lost(stopped))
   client.onBack(() => void app.reconnected())
-  // A refusal (client parity) is shown as the SDK words it, with its next step once.
+  // A refusal (client parity) is shown as the SDK words it, with its next step once,
+  // and exits with its code's status (error codes spec 16).
   client.onGone((error) => {
     const refused = error instanceof H7Error ? refusalText(error) : undefined
-    void leave(1, refused ?? `h7: lost the connection to h7-server and could not get it back: ${error.message}`)
+    void leave(failedStatus(error), refused ?? `h7: lost the connection to h7-server and could not get it back: ${error.message}`)
   })
   const asked = args.resume ?? (args.continueNewest ? await newestChatHere(client, cwd) : undefined)
   // A dev window started again by a saved file goes back to its chat.

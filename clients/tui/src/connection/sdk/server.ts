@@ -24,6 +24,7 @@ import {
   mounts,
   noticeIdOf,
   problemOf,
+  type ProblemWarnings,
   sendUiEvent,
   type UiEvent,
   type ReplicaNode,
@@ -232,7 +233,7 @@ export class SdkServer implements LinkedServer {
         if (this.askCards.delete(prompt)) this.textPromptClosed(prompt)
       },
       ui: (m) => this.ui(m),
-    })
+    }, { warnings: client.warnings })
     this.intentHandler = new IntentHandler(client, this.intents, { name: "tui", warnings: this.intentWarnings })
     this.stops.push(() => {
       this.intentHandler.dispose()
@@ -501,7 +502,8 @@ export class SdkServer implements LinkedServer {
       case "notice.clear":
         return { cleared: await this.clearNewestNotice() }
       case "intent.open":
-        this.intents.open(r.view)
+        // A problem's key hint: this window's own view, so closing it tells the server nothing.
+        this.intents.openOwn(r.view)
         return {}
       case "intent.closed": {
         const view = this.intents.closedByHand(r.key)
@@ -1134,7 +1136,7 @@ export class SdkServer implements LinkedServer {
     if (this.notices.has(node.address) || !node.props.get("message")) return
     this.notices.add(node.address)
     const thread = threadOf(node.address)
-    this.ui({ type: "ui", ui_id: node.address, piece: noticePiece(node), ...(thread ? { session_id: thread } : {}) })
+    this.ui({ type: "ui", ui_id: node.address, piece: noticePiece(node, this.client.warnings), ...(thread ? { session_id: thread } : {}) })
   }
 
   /**
@@ -1499,14 +1501,14 @@ export function problemProp(prop: Prop | undefined): PbProblem | undefined {
   } as unknown as PbProblem
 }
 
-/** A Notice node as a notice piece: drawn through present() when it has a code (error codes spec 10.1). */
-export function noticePiece(node: ReplicaNode): Extract<UiPiece, { kind: "notice" }> {
+/** A Notice node as a notice piece: drawn through present() when it has a code (error codes spec 10.1). An unknown code warns on `warnings`. */
+export function noticePiece(node: ReplicaNode, warnings?: ProblemWarnings): Extract<UiPiece, { kind: "notice" }> {
   const p = node.props
   const next = text(p.get("next"))
   const code = text(p.get("code"))
   const message = text(p.get("message"))
   if (code) {
-    const shown = shownProblem(problemOf({ code, message, next, problem: problemProp(p.get("problem")) }))
+    const shown = shownProblem(problemOf({ code, message, next, problem: problemProp(p.get("problem")) }, warnings))
     return { kind: "notice", text: shown.text, level: shown.level, problem: shown.problem }
   }
   return { kind: "notice", text: next ? `${message}\n${next}` : message, level: level(text(p.get("level"))) }

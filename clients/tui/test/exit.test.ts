@@ -3,9 +3,12 @@
 // status through, and Ctrl+C is 130.
 
 import { expect, test } from "bun:test"
+import { create } from "@bufbuild/protobuf"
 import { Codes, H7Error } from "@h7/client"
+import { ErrorClass, ProblemSchema } from "@h7/client/pb/h7/svc/problems_pb"
 
-import { childStatus, codedLines, crashed, exitStatus, fail, INTERRUPTED } from "../src/exit"
+import { toServerError } from "../src/connection/sdk/errors"
+import { childStatus, codedLines, crashed, exitStatus, fail, failedStatus, INTERRUPTED } from "../src/exit"
 import { runUpdate } from "../src/update"
 
 test("each launcher code exits with its class's status", () => {
@@ -58,4 +61,20 @@ test("h7 update: no Python, no updater and a Python that cannot start are coded;
   expect(said.some((l) => l.endsWith(": h7/client_spawn_failed"))).toBe(true)
   expect(runUpdate([], {}, "/x/h7", { err, findPython: () => python, updater: () => "/up", spawn: () => ({ status: 3, signal: null, error: undefined }) })).toBe(3)
   expect(runUpdate([], {}, "/x/h7", { err, findPython: () => python, updater: () => "/up", spawn: () => ({ status: null, signal: "SIGINT", error: undefined }) })).toBe(130)
+})
+
+test("a coded error's class comes from the error: a plugin's code keeps its status, and no failure exits 0", () => {
+  // A plugin's code is in no CODES table: the Problem on the wire gives its class.
+  const plugin = new H7Error("git-sync/push_denied", "git-sync may not push", { problem: create(ProblemSchema, { class: ErrorClass.GRANT }), from: "server" })
+  expect(crashed(plugin).status).toBe(4)
+  expect(crashed(new Error("could not push", { cause: plugin })).status).toBe(4)
+  expect(failedStatus(toServerError(plugin))).toBe(4)
+  // An info code that ends a failed run exits 1, never 0; h7/cancelled is 130.
+  expect(exitStatus(Codes.BACKEND_SESSION_NOT_FOUND)).toBe(1)
+  expect(crashed(new H7Error(Codes.BACKEND_SESSION_NOT_FOUND, "a new chat")).status).toBe(1)
+  expect(crashed(new H7Error(Codes.CANCELLED, "stopped")).status).toBe(INTERRUPTED)
+  // A class this client does not know, and an error with no code, are 1.
+  expect(exitStatus("h7/newer", "unknown")).toBe(1)
+  expect(failedStatus(new Error("odd"))).toBe(1)
+  expect(failedStatus(toServerError(H7Error.sdk("h7/sdk_closed", "closed")))).toBe(6)
 })

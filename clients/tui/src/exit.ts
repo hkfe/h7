@@ -3,10 +3,12 @@
 // and exit with the status of the code's class. A program it runs (Python,
 // h7-server) ends the run with its own status, and 130 when Ctrl+C ended it.
 
-import { codeSpec, Codes, type ErrorClass, H7Error, isCode } from "@h7/client"
+import { codeSpec, Codes, type ErrorClass, isCode } from "@h7/client"
 import { constants } from "node:os"
 
-/** The exit status of each class: 1 for an H7 bug, 2 to 11 for the others, 0 for info. */
+import { h7Code, problemOfError } from "./connection/sdk/errors"
+
+/** The exit status of each class: 1 for an H7 bug, 2 to 11 for the others, 0 for info (a run that did what was asked). */
 export const EXIT: Readonly<Record<ErrorClass, number>> = {
   input: 2,
   grant: 4,
@@ -28,11 +30,32 @@ export const INTERRUPTED = 130
 /** The status Windows gives a program Ctrl+C ended (STATUS_CONTROL_C_EXIT). */
 const CONTROL_C_EXIT = 0xc000013a
 
-/** The status a run that ends in `code` exits with: its class's, 130 for h7/cancelled, 1 for a code this client does not know. */
-export function exitStatus(code: string): number {
+/**
+ * The status a failed run that ends in `code` exits with: the status of its
+ * class (`cls`, else the class CODES gives it), 130 for h7/cancelled. A
+ * class this client does not know is 1, and so is info: no failed run exits 0.
+ */
+export function exitStatus(code: string, cls?: string): number {
   if (isCode({ code }, Codes.CANCELLED)) return INTERRUPTED
-  const spec = codeSpec(code)
-  return spec === undefined ? 1 : EXIT[spec.class]
+  const status = (EXIT as Readonly<Record<string, number | undefined>>)[cls ?? codeSpec(code)?.class ?? "unknown"]
+  return status === undefined || status === 0 ? 1 : status
+}
+
+/** The code and class of a failure: the first coded error in its cause chain (an H7Error, or a ServerError made from one). */
+export function codedFailure(error: unknown): { code: string; class?: string; next: string } | undefined {
+  for (let e = error, depth = 0; e !== undefined && e !== null && depth < 8; e = (e as { cause?: unknown }).cause, depth++) {
+    const problem = problemOfError(e)
+    if (problem !== undefined) return { code: problem.code, class: problem.class, next: problem.next }
+    const code = h7Code(e)
+    if (code !== undefined) return { code, next: codeSpec(code)?.next ?? "" }
+  }
+  return undefined
+}
+
+/** The status a failed request exits with: its code's class's, 1 when it carries no code. */
+export function failedStatus(error: unknown): number {
+  const coded = codedFailure(error)
+  return coded === undefined ? 1 : exitStatus(coded.code, coded.class)
 }
 
 /** A failure as h7-server prints one: the message and its code, then the next step (the code's when none is given; none when it is empty). */
@@ -69,17 +92,10 @@ export function childStatus(done: Ended): number {
  */
 export function crashed(error: unknown): { lines: string[]; status: number } {
   const message = `h7: ${error instanceof Error ? error.message : String(error)}`
-  const coded = codedCause(error)
+  const coded = codedFailure(error)
   if (coded === undefined) return { lines: codedLines(message, Codes.CLIENT_CRASHED), status: exitStatus(Codes.CLIENT_CRASHED) }
   // A refusal's text already ends in its next step.
   const next = message.includes(coded.next) ? "" : coded.next
-  return { lines: codedLines(message, coded.code, next), status: exitStatus(coded.code) }
-}
-
-/** The first H7Error in an error's cause chain. */
-function codedCause(error: unknown): H7Error | undefined {
-  for (let e = error, depth = 0; e !== undefined && e !== null && depth < 8; e = (e as { cause?: unknown }).cause, depth++) {
-    if (e instanceof H7Error) return e
-  }
-  return undefined
+  // The class comes from the error (the wire's Problem), so a plugin's code or a newer server's keeps its status.
+  return { lines: codedLines(message, coded.code, next), status: exitStatus(coded.code, coded.class) }
 }

@@ -99,6 +99,14 @@ class PyTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertTrue(hits[0].startswith("packaging/h7up/core.py:1:"))
 
+    def test_an_f_string_literal_is_caught(self) -> None:
+        # Python 3.12 tokenizes an f-string apart from a plain string.
+        self.tree.write("packaging/h7up/core.py", 'x = 1\nCODE = f"h7/{name}"\nOTHER = f"{name} h7/x"\n')
+        status, hits = self.tree.run("--py")
+        self.assertEqual(status, 1)
+        self.assertEqual(len(hits), 1)
+        self.assertTrue(hits[0].startswith("packaging/h7up/core.py:2:"))
+
     def test_codes_py_tests_comments_and_docstrings_are_not(self) -> None:
         self.tree.write("packaging/h7up/codes.py", 'CODES = {"h7/update_failed": {}}\n')
         self.tree.write("packaging/h7up/tests/test_cli.py", 'self.assertIn("h7/update_failed", err)\n')
