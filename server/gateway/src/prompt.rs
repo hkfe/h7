@@ -28,6 +28,19 @@ pub enum Answer {
     Unknown,
 }
 
+/// Why an answer does not fit its prompt.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BadAnswer {
+    #[error("a multi answer is a JSON list of ids")]
+    NotAList,
+    #[error("{0:?} is not one of the prompt's choices")]
+    NotAChoice(String),
+    #[error("the prompt's pattern is not a regex H7 reads: {0}")]
+    BadPattern(String),
+    #[error("the answer does not match the pattern {0}")]
+    NoMatch(String),
+}
+
 /// Checks a client's answer against the open prompt (plugin API v3 9.1):
 /// a multi answer is a JSON list of the prompt's choices, and an answer to
 /// a prompt with a pattern matches it as a whole. A client checks both
@@ -38,19 +51,18 @@ pub fn check_answer(
     choices: &[&str],
     pattern: Option<&str>,
     answer: &str,
-) -> Result<(), String> {
+) -> Result<(), BadAnswer> {
     if form == Some(i64::from(AskForm::Multi as i32)) {
-        let ids: Vec<String> = serde_json::from_str(answer)
-            .map_err(|_| "a multi answer is a JSON list of ids".to_string())?;
+        let ids: Vec<String> = serde_json::from_str(answer).map_err(|_| BadAnswer::NotAList)?;
         if let Some(id) = ids.iter().find(|id| !choices.contains(&id.as_str())) {
-            return Err(format!("{id:?} is not one of the prompt's choices"));
+            return Err(BadAnswer::NotAChoice(id.clone()));
         }
     }
     if let Some(pattern) = pattern {
         let re = regex_lite::Regex::new(&format!("^(?:{pattern})$"))
-            .map_err(|e| format!("the prompt's pattern is not a regex H7 reads: {e}"))?;
+            .map_err(|e| BadAnswer::BadPattern(e.to_string()))?;
         if !re.is_match(answer) {
-            return Err(format!("the answer does not match the pattern {pattern}"));
+            return Err(BadAnswer::NoMatch(pattern.to_string()));
         }
     }
     Ok(())

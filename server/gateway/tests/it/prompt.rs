@@ -332,7 +332,10 @@ fn a_pattern_must_match_the_whole_answer() {
     assert!(check_answer(TEXT, &[], p, "main").is_ok());
     for off in ["Main", "main branch", ""] {
         let e = check_answer(TEXT, &[], p, off).unwrap_err();
-        assert!(e.contains("does not match the pattern"), "{off:?}: {e}");
+        assert!(
+            e.to_string().contains("does not match the pattern"),
+            "{off:?}: {e}"
+        );
     }
     assert!(check_answer(TEXT, &[], Some("a|b"), "ab").is_err());
     assert!(check_answer(TEXT, &[], None, "anything").is_ok());
@@ -350,7 +353,7 @@ fn a_multi_answer_is_a_json_list_of_choice_ids() {
     assert!(check_answer(MULTI, &choices, None, "a").is_err());
     assert!(check_answer(MULTI, &choices, None, r#"{"a":1}"#).is_err());
     let e = check_answer(MULTI, &choices, None, r#"["a","z"]"#).unwrap_err();
-    assert!(e.contains("\"z\""), "{e}");
+    assert!(e.to_string().contains("\"z\""), "{e}");
 }
 
 #[test]

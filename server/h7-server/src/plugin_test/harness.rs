@@ -1371,7 +1371,7 @@ impl UserData for TestRef {
                     prop("pattern").and_then(Sv::as_str),
                     &value,
                 ) {
-                    return failed(lua, codes::GATEWAY_BAD_REQUEST.as_str(), &e, "");
+                    return failed(lua, codes::GATEWAY_BAD_REQUEST.as_str(), &e.to_string(), "");
                 }
                 let req = ReplyRequest {
                     prompt: at.to_string(),

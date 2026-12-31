@@ -24,7 +24,7 @@ use crate::codec::{self, Inbound, Open, pb::diagnostics as d, pb::gateway as g, 
 use crate::deliver::{Declined, Reported};
 use crate::gateway::{OpenStream, Shared};
 use crate::logsub::{LogSub, check_marks};
-use crate::prompt::{Answer, check_answer};
+use crate::prompt::{Answer, BadAnswer, check_answer};
 use crate::queue::{Flush, SendQueue};
 use crate::rate::{Limiters, TokioClock};
 use crate::remotes::{RemoteCtx, from_client, rate_of, remote_id, to_client};
@@ -886,7 +886,7 @@ impl Session {
                 check_prompt_answer(&*tree, &prompt, answer)
             });
         drop(tree);
-        match r.map_err(GatewayError::BadRequest)? {
+        match r.map_err(|e| GatewayError::BadRequest(e.to_string()))? {
             Answer::Won { .. } => Ok(g::AnswerPromptRemoteReply { won: true }.encode_to_vec()),
             Answer::AlreadyAnswered => Err(GatewayError::PromptAnswered),
             Answer::Expired => Err(GatewayError::PromptExpired),
@@ -942,7 +942,11 @@ impl Drop for Session {
 
 /// Checks an answer against the Prompt node's `form`, `choices` and
 /// `pattern` ([`check_answer`]).
-fn check_prompt_answer(tree: &impl TreeRead, prompt: &Address, answer: &str) -> Result<(), String> {
+fn check_prompt_answer(
+    tree: &impl TreeRead,
+    prompt: &Address,
+    answer: &str,
+) -> Result<(), BadAnswer> {
     let form = tree.get(prompt, "form").and_then(Value::as_i64);
     let pattern = tree.get(prompt, "pattern").and_then(Value::as_str);
     let choices: Vec<&str> = match tree.get(prompt, "choices") {

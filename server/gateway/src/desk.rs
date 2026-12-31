@@ -14,7 +14,7 @@ use tokio::sync::Notify;
 use crate::codec::{encode, pb};
 use crate::gateway::Shared;
 use crate::link::LinkError;
-use crate::prompt::{Answer, OpenPrompt, PromptBook};
+use crate::prompt::{Answer, BadAnswer, OpenPrompt, PromptBook};
 
 /// How many `changes_after` slices one desk pass reads before it lets go
 /// of the read guard (review M7).
@@ -56,8 +56,8 @@ impl Desk {
         by: &Address,
         answer: String,
         now_ms: u64,
-        check: impl FnOnce(&str) -> Result<(), String>,
-    ) -> Result<Answer, String> {
+        check: impl FnOnce(&str) -> Result<(), BadAnswer>,
+    ) -> Result<Answer, BadAnswer> {
         let mut book = self.book();
         if book.takes_answer(prompt, now_ms) {
             check(&answer)?;
