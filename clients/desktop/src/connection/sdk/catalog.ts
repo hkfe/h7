@@ -42,7 +42,9 @@ export class PageCatalog extends Catalog {
    * `pick` as the server takes it: it knows a thread's provider and model
    * only from an earlier pick, so the first one names them. A later one
    * names the provider only to change it: the server keeps the one there is
-   * then, with its account, whatever this window has not heard of yet.
+   * then, with its account, whatever this window has not heard of yet. The
+   * first one asks for the same with `keepLogin`; without it the core asks
+   * the user.
    */
   named(thread: string, pick: CatalogPick): CatalogPick {
     const held = super.selection(thread)
@@ -50,11 +52,10 @@ export class PageCatalog extends Catalog {
       const { provider: _, ...rest } = pick
       return rest
     }
-    if (pick.provider !== undefined || held) return pick
-    const now = this.running(thread)
-    if (!now) return pick
+    const now = held ? undefined : this.running(thread)
+    if (!now || (pick.provider !== undefined && pick.provider !== now.provider)) return pick
     const model = pick.model ?? (now.model || undefined)
-    return { ...pick, provider: now.provider, ...(model === undefined ? {} : { model }) }
+    return { ...pick, provider: now.provider, ...(model === undefined ? {} : { model }), keepLogin: true }
   }
 
   /** From the Thread node: its backend, its model if the catalog lists it (else the provider's default), its mode and effort. */

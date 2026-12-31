@@ -25,6 +25,8 @@ export interface CatalogPick {
   provider?: string
   model?: string
   options: Record<string, string>
+  /** The provider named is the one the chat is on: the server refuses the pick if it no longer is. */
+  keepLogin?: true
 }
 
 /** Live output that is not logged (the thread service's unreliable `delta` remote). */

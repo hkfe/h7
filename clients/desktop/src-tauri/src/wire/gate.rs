@@ -412,14 +412,16 @@ fn confirm(asked: Result<Option<Question>, String>) -> Verdict {
 /// less, or another coding agent, only after the user's yes.
 fn select(payload: &[u8], asks: &Asks) -> Verdict {
     /// What a select gives: its options' values, its mode, its thread
-    /// (thread = 1), its provider (provider = 2, empty for none), and
-    /// whether it names an account (account = 5).
+    /// (thread = 1), its provider (provider = 2, empty for none), whether
+    /// it names an account (account = 5), and whether the server is to
+    /// refuse it if it changes the login (keep_login = 7).
     struct Pick<'a> {
         values: Vec<&'a str>,
         mode: Option<&'a str>,
         thread: &'a str,
         provider: &'a str,
         account: bool,
+        keeps: bool,
     }
     fn read(request: &[u8]) -> Result<Pick<'_>, pb::Bad> {
         Ok(Pick {
@@ -429,6 +431,7 @@ fn select(payload: &[u8], asks: &Asks) -> Verdict {
             provider: pb::text_at(request, 2)?,
             // Also an empty one: it names the main login.
             account: pb::fields(request)?.iter().any(|(field, _)| *field == 5),
+            keeps: pb::uint_at(request, 7)? != 0,
         })
     }
     let pick = match pb::args(payload).and_then(read) {
@@ -441,6 +444,7 @@ fn select(payload: &[u8], asks: &Asks) -> Verdict {
         thread,
         provider,
         account,
+        keeps,
     } = pick;
     if account {
         // Only `use_account` says in its dialog which one, and whose text
@@ -456,9 +460,11 @@ fn select(payload: &[u8], asks: &Asks) -> Verdict {
     };
     let looser = mode.and_then(|mode| lasting::mode(thread, mode, &named()));
     let from = asks.backend(thread);
-    // An agent named while the thread is on another, or moves to one, takes
-    // the account used there last. None named, the server keeps both.
-    if provider.is_empty() || asks.stays(thread, provider) {
+    // An agent named may be a move, to the account used there last. Which one
+    // the thread is on is not read here: the page says what this window
+    // follows, and the news of a move may be on its way. With none named, or
+    // with the promise asked for, the server refuses to change the login.
+    if provider.is_empty() || keeps {
         return looser.map_or(Verdict::Pass, Verdict::Confirm);
     }
     if looser.is_some() {
@@ -706,23 +712,10 @@ mod tests {
             let args = strings(&[(1, &thread), (2, provider), (3, "m")]);
             call_seen(kind::CALL, &to, 1, "select", &args, seen)
         };
-        // What the state tree says of its route, and of the one that waits.
-        let route = |seen: &mut Seen, prop: u64, agent: &str, account: &str| {
-            let mut value = Vec::new();
-            if !agent.is_empty() {
-                let route = strings(&[(1, agent), (3, account)]);
-                crate::wire::pb::put_bytes(&mut value, 6, &route);
-            }
-            hear(
-                &mut seen.asks,
-                &tree_value(&thread, "Thread", prop, &value),
-                now,
-            );
-        };
         let asked =
             |seen: &Seen, provider: &str| matches!(pick(seen, provider), Verdict::Confirm(_));
-        // Not known what it runs on, or only from its log, which the page
-        // may have stopped to follow: asked.
+        // Asked whatever this window heard of its agent: the page chooses
+        // what it follows, and the news of a move may be on its way.
         assert!(asked(&seen, "claude"));
         let made = [(2, "claude"), (4, "/w")];
         hear(
@@ -731,27 +724,26 @@ mod tests {
             now,
         );
         assert!(asked(&seen, "claude"));
-        assert_eq!(pick(&seen, ""), Verdict::Pass);
-        route(&mut seen, 25, "claude", "");
-        assert_eq!(pick(&seen, "claude"), Verdict::Pass);
         let Verdict::Confirm(question) = pick(&seen, "codex") else {
             panic!("not asked");
         };
         assert_eq!(question.title, "Go on with Codex in this chat?");
         assert!(question.text.contains("/w") && question.text.contains("Claude Code no longer"));
-        // On another account of it, the agent is the same; one that waits too.
-        route(&mut seen, 25, "claude", "k7fm2q9x");
-        assert!(asked(&seen, "codex") && !asked(&seen, "claude"));
-        route(&mut seen, 26, "claude", "uni0uni0");
-        assert!(asked(&seen, "codex") && !asked(&seen, "claude"));
-        // A move to another agent waits: either is a change, with an account
-        // the server picks.
-        route(&mut seen, 26, "codex", "");
-        assert!(asked(&seen, "codex") && asked(&seen, "claude"));
-        // Moved, while the page follows no log: the way back is the change.
-        route(&mut seen, 25, "codex", "");
-        route(&mut seen, 26, "", "");
-        assert!(asked(&seen, "claude") && !asked(&seen, "codex"));
+        // Not when the server keeps the login: none named, or asked to.
+        assert_eq!(pick(&seen, ""), Verdict::Pass);
+        for (keep, passes) in [(1, true), (0, false)] {
+            let mut args = strings(&[(1, &thread), (2, "claude"), (3, "m")]);
+            args.extend([7 << 3, keep]);
+            let got = call_seen(kind::CALL, &to, 1, "select", &args, &seen);
+            assert_eq!(got == Verdict::Pass, passes);
+        }
+        // The last one counts, as for the server.
+        let mut args = strings(&[(1, &thread), (2, "claude")]);
+        args.extend([7 << 3, 1, 7 << 3, 0]);
+        assert!(matches!(
+            call_seen(kind::CALL, &to, 1, "select", &args, &seen),
+            Verdict::Confirm(_)
+        ));
         // Its log names the login, for the dialog of an account.
         let to_work = strings(&[(1, "claude"), (3, "k7fm2q9x")]);
         let to_work = std::str::from_utf8(&to_work).unwrap();
@@ -761,8 +753,6 @@ mod tests {
             now,
         );
         assert_eq!(seen.asks.login(&thread), "claude.k7fm2q9x");
-        assert!(asked(&seen, "claude"), "the tree does not say so yet");
-        route(&mut seen, 25, "claude", "k7fm2q9x");
         // No pick names an account past the dialog of `use_account`: not
         // another one, not the one it is on, with a model or without.
         for account in ["uni0uni0", "k7fm2q9x"] {
