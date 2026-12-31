@@ -37,7 +37,7 @@ fn exec(vm: &mut Vm, code: &str) {
     vm.run(Entry::Event, |lua| lua.load(code).exec()).unwrap();
 }
 
-fn eval<T: mlua::FromLua>(vm: &mut Vm, code: &str) -> T {
+fn eval<T: mlua::FromLuaMulti>(vm: &mut Vm, code: &str) -> T {
     vm.run(Entry::Event, |lua| lua.load(code).eval()).unwrap()
 }
 
