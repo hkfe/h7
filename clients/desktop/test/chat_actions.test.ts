@@ -16,7 +16,7 @@ import { renames } from "../src/state/rename"
 import type { Group } from "../src/state/threads"
 import { sessionInfo, waitFor } from "./helpers"
 import { Clock, openSdkWindow } from "./page"
-import { say } from "./sdk_fakes"
+import { say, setStatus } from "./sdk_fakes"
 
 let end = () => {}
 afterEach(() => {
@@ -164,7 +164,7 @@ test("a closed chat goes under the archived ones, and is among the threads again
   expect(w.app.session.info?.session_id).toBe(w.one)
   expect([w.listed(), w.archived()]).toEqual([[w.one, w.two, w.three], []])
   await w.does(w.one, "close")
-  w.gw.set(w.one, "Thread", "status", "running", w.one)
+  setStatus(w.gw, w.one, "running")
   await waitFor(() => w.listed().includes(w.one), "the thread at work")
 })
 
@@ -205,7 +205,7 @@ test("the menu of a row: only the chat shown can be closed, and one at work says
   const items = (id: string) => actionsOf(w.app, w.row(id)).map((item) => item.id)
   expect(items(w.one)).toEqual(["rename", "pin", "fork", "close"])
   expect(items(w.two)).toEqual(["rename", "pin", "fork"])
-  w.gw.set(w.one, "Thread", "status", "running", w.one)
+  setStatus(w.gw, w.one, "running")
   await waitFor(() => w.row(w.one).mark === "working", "the work")
   expect(actionsOf(w.app, w.row(w.one)).at(-1)!.note).toContain("Stops what it is doing")
 })

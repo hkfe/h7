@@ -15,7 +15,9 @@ const own = (name: string, description: string): Command => ({ name, description
 const OWN: readonly Command[] = [
   own("clear", "Start a new chat in this thread's folder"),
   own("resume", "Open another chat"),
+  own("quit", "Close the window: the server keeps running"),
   own("model", "Choose the thread's model and effort"),
+  own("effort", "Choose how hard the model thinks"),
   own("backend", "Carry on in this chat with another coding agent"),
   own("mode", "Choose what is asked before it is done"),
   own("rename", "Rename this chat"),

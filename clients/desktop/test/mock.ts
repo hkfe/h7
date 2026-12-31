@@ -22,7 +22,7 @@ import { SdkServer } from "../src/connection/sdk/server"
 import type { CatalogPick, Decoders, Delta, Ports } from "../src/connection/sdk/types"
 import type { Agent, Chat, Event, QueueOp, SessionInfo } from "../src/model"
 import { type AskEvent, AskRules, bypassDialog, type Dialog, type DialogAnswer, Dialogs, isAsk, modeRule, type Refused } from "./core_rules"
-import { createdIn, decoders, fakeClient, fakePorts, NODE, say } from "./sdk_fakes"
+import { createdIn, decoders, fakeClient, fakePorts, NODE, say, statusProps } from "./sdk_fakes"
 
 /** What an agent does in a thread: what its log has, or a change of the thread's record. */
 export type Played = Event | { kind: "status"; model?: string; mode?: string; effort?: string; busy: boolean }
@@ -483,7 +483,7 @@ export class MockServer {
       const { cwd, model, effort, mode, pinned, title } = info
       put(id, "Thread", { cwd, backend, model, effort, mode, updated_ms: info.since_ms, pinned, title })
       put(id, "Thread", { queued: queue.map(({ rev, ...item }) => bin(QueuedMessageSchema, { ...item, rev: BigInt(rev) })), queue_paused: paused })
-      put(id, "Thread", { status: info.waiting ? "waiting" : info.busy ? "running" : info.dormant ? "dormant" : "idle" })
+      put(id, "Thread", statusProps(info.waiting ? "waiting" : info.busy ? "running" : info.dormant ? "dormant" : "idle"))
       put(`${id}/selection/current`, "Selection", { provider: backend, model: model ?? "", options: { mode, ...(effort ? { effort } : {}) } })
     })
   }

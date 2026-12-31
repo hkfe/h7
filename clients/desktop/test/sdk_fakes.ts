@@ -76,6 +76,14 @@ export function createdIn(gw: FakeGateway, thread: string, cwd: string, title = 
   folders.set(thread, cwd)
 }
 
+/** What a Thread node says of `status`, as the server writes it: the word, and what is read of it. */
+export const statusProps = (status: string) => ({ status, busy: status === "running" || status === "waiting", needs_you: status === "waiting" })
+
+/** `thread`'s status changes. */
+export function setStatus(gw: FakeGateway, thread: string, status: string): void {
+  for (const [prop, value] of Object.entries(statusProps(status))) gw.set(thread, "Thread", prop, value, thread)
+}
+
 /** Ports that record what they are asked in `calls`; with `gw`, a thread's folder is its thread.created entry's there. */
 export function fakePorts(calls: string[], gw?: FakeGateway): Ports & { delta: (d: Delta) => void } {
   let deltaFn: ((d: Delta) => void) | undefined
@@ -162,6 +170,7 @@ export async function sdkGateway(threads: readonly FakeThread[]): Promise<{ gw: 
     if (cwd !== undefined) createdIn(gw, thread, cwd, props.title)
     for (const event of events ?? []) say(gw, event, thread)
     for (const [prop, value] of Object.entries(props)) gw.set(thread, "Thread", prop, value, thread)
+    if (typeof one !== "string" && one.status !== undefined) setStatus(gw, thread, one.status)
     return thread
   })
   return { gw, threads: addresses }
