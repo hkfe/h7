@@ -12,7 +12,7 @@ use h7_kernel::Address;
 use h7_plugins_host::testing::{UiWrite, fake_ui_sink};
 use h7_plugins_host::ui::{
     ASK_WAIT_MS, Callers, MAX_ASK_WAIT_MS, MIN_ASK_WAIT_MS, UiChange, UiWriter, WRITES_PER_SECOND,
-    ask_wait_ms, check_target, mount_props, prompt_props, sender_of, stamp,
+    ask_wait_ms, check_target, mount_props, prompt_props, sender_of, stamp, stopped_reply,
 };
 use h7_plugins_runtime::outbox::{AccentOut, MountOut};
 use h7_services_api::pb::common::{Call, Reply, call::Target, reply};
@@ -411,6 +411,48 @@ fn the_host_stamps_the_sender_an_id_and_its_own_mount() {
     let mut first = mount_view(None, "status");
     stamp("git", &mut first, 1_000).unwrap();
     assert_ne!(again.id, first.id, "each id is fresh");
+}
+
+#[test]
+fn an_error_reply_gets_the_envelope_and_keeps_the_old_name() {
+    let mut it = i::Intent {
+        kind: i::IntentKind::Reply as i32,
+        reply: Some(i::Reply {
+            text: "it set a theme as it loaded".into(),
+            tone: i::Tone::Error as i32,
+            code: Some("h7/plugin_lazy_lasting".into()),
+            next: Some("load it eagerly".into()),
+            problem: None,
+        }),
+        ..i::Intent::default()
+    };
+    stamp("git", &mut it, 1).unwrap();
+    let reply = it.reply.unwrap();
+    assert_eq!(reply.code.as_deref(), Some("h7/lazy_lasting"));
+    let p = reply.problem.unwrap();
+    assert_eq!(p.code, "h7/plugin_lazy_lasting");
+    assert_eq!(p.from, "plugin:git");
+    assert_eq!(p.next, "load it eagerly");
+    // A plain reply has no envelope.
+    let mut plain = i::Intent {
+        kind: i::IntentKind::Reply as i32,
+        reply: Some(i::Reply {
+            text: "done".into(),
+            ..i::Reply::default()
+        }),
+        ..i::Intent::default()
+    };
+    stamp("git", &mut plain, 1).unwrap();
+    assert!(plain.reply.unwrap().problem.is_none());
+}
+
+#[test]
+fn a_stopped_reply_carries_the_envelope() {
+    let reply = stopped_reply("git", "r1").reply.unwrap();
+    let p = reply.problem.unwrap();
+    assert_eq!(p.code, "h7/plugin_command_unhandled");
+    assert_eq!(p.from, "plugin:git");
+    assert_eq!(p.message, "git stopped before it answered");
 }
 
 #[test]

@@ -481,9 +481,11 @@ fn check(lua: &Lua, _: MultiValue) -> mlua::Result<()> {
         queue(lua, CHECK_SIGNAL, check)?;
     }
     match failure {
+        // Raised in the plugin's VM: a renamed code shows its old name.
         Some(failure) => Err(mlua::Error::runtime(format!(
             "{}: {} (a spawned task failed and nothing awaited its Future)",
-            failure.code, failure.message
+            h7_errors::legacy_code(&failure.code),
+            failure.message
         ))),
         None => Ok(()),
     }

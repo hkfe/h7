@@ -453,7 +453,7 @@ async fn an_unknown_service_stops_with_its_own_code() {
     .await;
     assert!(
         n.detail.starts_with(
-            "hello stopped: h7/service_unknown\n  cause:  [services] nope: there is no such service"
+            "hello stopped: h7/plugin_service_unknown\n  cause:  [services] nope: there is no such service"
         ),
         "{}",
         n.detail

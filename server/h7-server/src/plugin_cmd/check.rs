@@ -217,7 +217,7 @@ pub fn fit(m: &Manifest, h7: &Version) -> Vec<Problem> {
         out.push(
             Problem::core(
                 &m.name,
-                codes::legacy::NEEDS_MIGRATE,
+                codes::MANIFEST_NEEDS_MIGRATE,
                 format!(
                     "{} is written for plugin.toml schema {}; this H7 runs schema 4",
                     m.name, m.schema
@@ -233,7 +233,7 @@ pub fn fit(m: &Manifest, h7: &Version) -> Vec<Problem> {
         out.push(
             Problem::core(
                 &m.name,
-                codes::legacy::API_MISMATCH,
+                codes::PLUGIN_API_MISMATCH,
                 format!(
                     "{} needs plugin API {}; this H7 has {PLUGIN_API}",
                     m.name, m.h7.api
@@ -249,7 +249,7 @@ pub fn fit(m: &Manifest, h7: &Version) -> Vec<Problem> {
         out.push(
             Problem::core(
                 &m.name,
-                codes::legacy::H7_TOO_OLD,
+                codes::PLUGIN_NEEDS_NEWER_H7,
                 format!("{} needs H7 {min} or newer; this is {h7}", m.name),
             )
             .with_key(vec!["h7".into(), "min".into()]),
@@ -327,8 +327,14 @@ mod fit_tests {
 
     #[test]
     fn a_floor_above_the_release_still_refuses() {
-        assert_eq!(codes(&with_min("0.6.1"), "0.6.0-dev"), ["h7/h7_too_old"]);
-        assert_eq!(codes(&with_min("0.7.0"), "0.6.0"), ["h7/h7_too_old"]);
+        assert_eq!(
+            codes(&with_min("0.6.1"), "0.6.0-dev"),
+            ["h7/plugin_needs_newer_h7"]
+        );
+        assert_eq!(
+            codes(&with_min("0.7.0"), "0.6.0"),
+            ["h7/plugin_needs_newer_h7"]
+        );
     }
 
     #[test]

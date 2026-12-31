@@ -19,7 +19,7 @@ use h7_kernel::{
     Address, Body, ChainHead, Envelope, Grant, Kernel, Kind, LogEntry, SendError, verify_chain,
 };
 use h7_placement::{NodeAdvert, PlacementMsg, placement_address};
-use h7_services_api::pb;
+use h7_services_api::{pb, problem};
 use h7_statetree::replicator::{NoticeSink as TreeNoticeSink, supervise};
 use prost::Message;
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
@@ -598,12 +598,15 @@ impl Keeper {
         self.notices += 1;
         let next = next.unwrap_or_else(|| registry().by_text(code).map_or("", |s| s.next));
         tracing::warn!(code, addr = %addr, detail = %detail, "notice");
+        let message = message_of(addr, &detail);
+        let envelope = problem::notice_problem(code, &message, next, None, problem::FROM_SERVER);
         let ev = pb::tree::NoticeEvent {
             id: format!("n{}-{}", now_ms, self.notices),
             level: "warn".into(),
-            code: code.into(),
-            message: message_of(addr, &detail),
+            code: problem::legacy_code(&envelope.code).into(),
+            message,
             next: next.into(),
+            problem: Some(envelope),
         };
         let (id, about) = (ev.id.clone(), addr.to_string());
         if let Err(e) = self.actions.record(tree::NOTICE, ev.encode_to_vec()).await {

@@ -39,12 +39,14 @@ use h7_plugins_runtime::faults::{Level, LogLine, next_step};
 use h7_plugins_runtime::rt::lazy::{Load, Trigger, plan};
 use h7_plugins_runtime::rt::{About, Budgets, Pool};
 use h7_services_api::pb::plugins::{PluginInfo, Trust};
+use h7_services_api::problem::legacy_code;
 use h7_services_host::subscribe::Subscriptions;
 use semver::Version;
 use tokio::sync::{Semaphore, oneshot, watch};
 
 use crate::actor::{
     Appended, Life, NEEDS_MIGRATE, Origin, PLUGIN_UNKNOWN, PluginFactory, PluginSpec, Shared,
+    plugin_problem,
 };
 use crate::books::{Books, PluginNotices};
 use crate::catalog;
@@ -509,9 +511,16 @@ impl PluginHost {
                 version: b.version.clone(),
                 status: "broken".into(),
                 origin: origin_str(b.origin).into(),
-                code: b.code.to_string(),
+                code: legacy_code(b.code.as_str()).to_string(),
                 message: b.message.clone(),
                 next: next_of_broken(b.code).into(),
+                problem: Some(plugin_problem(
+                    &b.name,
+                    b.code.as_str(),
+                    &b.message,
+                    next_of_broken(b.code),
+                    "",
+                )),
                 ..PluginInfo::default()
             });
         }
@@ -884,6 +893,9 @@ fn info(s: &HostState, kernel: Option<&Kernel>, spec: &PluginSpec) -> PluginInfo
             next,
         ),
     };
+    // The envelope beside the old strings (error codes spec 9.3); the old
+    // code field keeps a renamed code's old name.
+    let problem = (!code.is_empty()).then(|| plugin_problem(name, &code, &message, &next, ""));
     PluginInfo {
         name: name.clone(),
         version: spec.manifest.version.to_string(),
@@ -891,12 +903,13 @@ fn info(s: &HostState, kernel: Option<&Kernel>, spec: &PluginSpec) -> PluginInfo
         runs: spec.manifest.runs.as_str().into(),
         origin: origin_str(spec.origin).into(),
         restarts,
-        code,
+        code: legacy_code(&code).to_string(),
         message,
         next,
         retry_ms,
         refusals: refused.iter().map(crate::actor::refusal_pb).collect(),
         conflicts: s.shared.books.conflicts_of(name),
+        problem,
     }
 }
 

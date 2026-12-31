@@ -14,6 +14,7 @@ use h7_kernel::{Address, MsgId};
 use h7_services_api::errors::NoticesError;
 use h7_services_api::notices::{self, NoticesService};
 use h7_services_api::pb::{notices as n, tree};
+use h7_services_api::problem;
 use h7_services_api::rt;
 use h7_services_host::own_log::{append_event, folded};
 use h7_services_host::{CallCtx, Hosted};
@@ -96,6 +97,7 @@ pub fn apply(state: &mut n::ListReply, e: &StoredEntry) {
                     next: ev.next,
                     at_ms: e.entry.time_ms,
                     source: e.entry.actor.to_string(),
+                    problem: ev.problem,
                 });
             }
         }
@@ -163,6 +165,47 @@ fn may_clear(ctx: &CallCtx, notice: &n::Notice) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// Who raised a notice, as `Problem.from` names it.
+fn from_of(ctx: &CallCtx) -> String {
+    match ctx.plugin_name() {
+        Some(plugin) => format!("plugin:{plugin}"),
+        None => problem::FROM_SERVER.to_string(),
+    }
+}
+
+/// `req` with its envelope and old fields agreeing (error codes spec
+/// 9.3). With `problem` set, level, code, message and next come from it;
+/// the old code field keeps a renamed code's old name. Without it, a code
+/// H7's registry knows gets an envelope; another (a plugin's own) goes
+/// without one until plugin codes are read here.
+fn with_problem(ctx: &CallCtx, mut req: n::RaiseRequest) -> n::RaiseRequest {
+    match req.problem.as_mut() {
+        Some(p) => {
+            p.from = from_of(ctx);
+            p.code = problem::current_code(&p.code).to_string();
+            p.message = one_line(&p.message);
+            p.next = one_line(&p.next);
+            req.level = problem::level_of(p.severity).to_string();
+            req.code = problem::legacy_code(&p.code).to_string();
+            req.message = p.message.clone();
+            req.next = p.next.clone();
+        }
+        None if problem::known(&req.code) => {
+            let p = problem::notice_problem(
+                &req.code,
+                &one_line(&req.message),
+                &one_line(&req.next),
+                None,
+                &from_of(ctx),
+            );
+            req.code = problem::legacy_code(&p.code).to_string();
+            req.problem = Some(p);
+        }
+        None => {}
+    }
+    req
+}
+
 /// The open notices of `log`, oldest first.
 async fn open_in(store: &Store, log: &Address) -> Result<Vec<n::Notice>, rt::ServiceError> {
     let key = format!("notices/open/{log}");
@@ -209,13 +252,18 @@ impl NoticesService<CallCtx> for Notices {
         req: n::RaiseRequest,
     ) -> rt::BoxFuture<'a, Result<n::RaiseReply, NoticesError>> {
         Box::pin(async move {
+            let req = with_problem(ctx, req);
             if !matches!(req.level.as_str(), "info" | "warn" | "error") {
                 return Err(bad("level is info, warn or error"));
             }
-            if !valid_code(&req.code) {
+            let code = req
+                .problem
+                .as_ref()
+                .map_or(req.code.as_str(), |p| p.code.as_str());
+            if !valid_code(code) {
                 return Err(bad("code is area/snake_case"));
             }
-            check_area(ctx, &req.code)?;
+            check_area(ctx, code)?;
             let message = one_line(&req.message);
             if message.is_empty() {
                 return Err(bad("message is not empty"));
@@ -227,6 +275,7 @@ impl NoticesService<CallCtx> for Notices {
                 code: req.code,
                 message,
                 next: one_line(&req.next),
+                problem: req.problem,
             };
             append_event(
                 &self.store,
@@ -366,15 +415,20 @@ impl NoticeSink for NoticesSink {
         }
         let (store, log) = (Arc::clone(&self.store), self.log.clone());
         let hook = self.hook.clone();
+        let message = match one_line(&notice.detail) {
+            m if m.is_empty() => notice.code.to_owned(),
+            m => m,
+        };
+        let next = one_line(notice.next);
+        let envelope =
+            problem::notice_problem(notice.code, &message, &next, None, problem::FROM_SERVER);
         let ev = tree::NoticeEvent {
             id: MsgId::generate().to_string(),
             level: "warn".into(),
-            code: notice.code.to_owned(),
-            message: match one_line(&notice.detail) {
-                m if m.is_empty() => notice.code.to_owned(),
-                m => m,
-            },
-            next: one_line(notice.next),
+            code: problem::legacy_code(&envelope.code).to_string(),
+            message,
+            next,
+            problem: Some(envelope),
         };
         self.handle.spawn(async move {
             match append_event(&store, &log, &notice.addr, RAISED, &ev, None, 0).await {

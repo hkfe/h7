@@ -81,6 +81,29 @@ fn sample_protos_compile_with_protox() {
 }
 
 #[test]
+fn service_error_carries_the_problem_only_with_the_problems_service() {
+    let plain = proto::common();
+    assert!(
+        !plain.contains("problems"),
+        "the sample has no problems service"
+    );
+    assert!(plain.contains("  bytes details = 5;\n}\n"));
+    let text = proto::common_with(true);
+    assert!(text.contains("package h7.svc.common;\n\nimport \"h7/svc/problems.proto\";\n\n"));
+    assert!(text.contains("  h7.svc.problems.Problem problem = 6;\n}\n"));
+    // The rest is the same file.
+    assert_eq!(
+        text.replace("import \"h7/svc/problems.proto\";\n\n", "")
+            .lines()
+            .filter(|l| !["problem", "envelope", "filled through", "alias ends"]
+                .iter()
+                .any(|w| l.contains(w)))
+            .collect::<Vec<_>>(),
+        plain.lines().collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn the_payload_framing_is_numbered_as_frozen() {
     let text = proto::common();
     assert!(text.contains("message Call {\n  oneof target {\n"));

@@ -252,7 +252,7 @@ fn json(lua: &Lua, this: Value) -> mlua::Result<(Value, Value)> {
         Ok(v) => Ok((lua.to_value(&v)?, Value::Nil)),
         Err(e) => {
             let failure = Failure {
-                code: codes::legacy::JSON.to_string(),
+                code: codes::PLUGIN_JSON_INVALID.to_string(),
                 message: format!("the body is not JSON: {e}"),
                 next: String::new(),
             };

@@ -16,6 +16,9 @@ pub struct H7Error {
     message: String,
     next: Option<String>,
     source: Option<Source>,
+    /// The raise site's values by field name (error codes spec 7.3): they
+    /// fill the code's `fix` and its once key.
+    fields: Vec<(String, String)>,
 }
 
 /// A cause known only as text (a Luau traceback line, a CLI's stderr).
@@ -37,7 +40,24 @@ impl H7Error {
             message: message.into(),
             next: None,
             source: None,
+            fields: Vec::new(),
         }
+    }
+
+    /// Adds one field value; a second value for the same name replaces
+    /// the first.
+    pub fn with_field(mut self, name: impl Into<String>, value: impl Into<String>) -> H7Error {
+        let (name, value) = (name.into(), value.into());
+        match self.fields.iter_mut().find(|(k, _)| *k == name) {
+            Some(slot) => slot.1 = value,
+            None => self.fields.push((name, value)),
+        }
+        self
+    }
+
+    /// The field values, in the order they were added.
+    pub fn fields(&self) -> &[(String, String)] {
+        &self.fields
     }
 
     /// Sets the cause line from text. Replaces any source.

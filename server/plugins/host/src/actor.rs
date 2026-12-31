@@ -34,6 +34,7 @@ use h7_services_api::pb::plugin::{
 };
 use h7_services_api::pb::plugins::{self as plugins_pb, RefusedEvent, StartedEvent, StoppedEvent};
 use h7_services_api::pb::prompt::ReplyRequest;
+use h7_services_api::problem;
 use h7_services_api::rt::{self, ServiceError};
 use prost::Message;
 
@@ -56,7 +57,7 @@ use crate::workspaces::{Consents, WorkspaceFinder, WorkspaceGrants};
 /// How long a turn that left work behind waits before it runs again.
 pub const FRAME: Duration = Duration::from_millis(33);
 /// `h7/needs_migrate` (Task 5's `BUILTIN` entry).
-pub const NEEDS_MIGRATE: Code = codes::legacy::NEEDS_MIGRATE;
+pub const NEEDS_MIGRATE: Code = codes::MANIFEST_NEEDS_MIGRATE;
 /// `h7/plugin_unknown` (Task 9's schema).
 pub const PLUGIN_UNKNOWN: Code = codes::PLUGIN_UNKNOWN;
 /// `h7/plugin_ui_unknown` (`plugin.ui_event`, spec 9.6).
@@ -1424,10 +1425,17 @@ impl PluginActor {
         let restarts = self.shared.books.with(&self.name, |b| b.restarts());
         let ev = StoppedEvent {
             name: self.name.clone(),
-            code: s.code.to_string(),
+            code: problem::legacy_code(s.code.as_str()).to_string(),
             message: s.message.clone(),
             cause: s.cause.clone(),
             restarts,
+            problem: Some(plugin_problem(
+                &self.name,
+                s.code.as_str(),
+                &s.message,
+                "",
+                &s.cause,
+            )),
         };
         // A new version that failed to load cleared the old rows: the node
         // drops them before it keeps what it has at the stop.
@@ -1440,6 +1448,20 @@ impl PluginActor {
         }
         ActorFault::failed(PLUGIN_ERROR.as_str(), PluginStopped(s.message))
     }
+}
+
+/// The error codes envelope of what a plugin did (error codes spec 9.3):
+/// from `plugin:<name>`, so an `author` fixer has a plugin to name. An
+/// empty cause is no cause.
+pub fn plugin_problem(
+    plugin: &str,
+    code: &str,
+    message: &str,
+    next: &str,
+    cause: &str,
+) -> h7_services_api::pb::problems::Problem {
+    let cause = (!cause.is_empty()).then_some(cause);
+    problem::notice_problem(code, message, next, cause, &format!("plugin:{plugin}"))
 }
 
 /// The kernel drops the behaviour without a stop on a park, a panic in

@@ -145,6 +145,7 @@ fn stopped_keeps_the_version_and_shows_code_message_cause_and_restarts() {
         message: "manager stopped after 5 errors in a minute".into(),
         cause: "src/profile.luau:38 floor() got nil".into(),
         restarts: 2,
+        problem: None,
     }
     .encode_to_vec();
     let mut tx = Tx::new(&tree);
@@ -368,6 +369,7 @@ fn stopped() -> LogEntry {
         message: "manager stopped".into(),
         cause: String::new(),
         restarts: 1,
+        problem: None,
     };
     entry("plugins.stopped", e.encode_to_vec())
 }

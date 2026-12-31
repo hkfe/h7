@@ -98,7 +98,7 @@ fn plugin(root: &Path, extra_manifest: &str) -> PathBuf {
 fn layout_messages(dir: &Path) -> Vec<String> {
     check_dir(dir)
         .into_iter()
-        .filter(|p| p.code.as_str() == "h7/layout")
+        .filter(|p| p.code.as_str() == "h7/check_layout")
         .map(|p| p.message)
         .collect()
 }
@@ -148,7 +148,7 @@ fn an_oversized_source_file_is_reported_not_skipped() {
 fn lint_problems(dir: &Path) -> Vec<String> {
     check_dir(dir)
         .into_iter()
-        .filter(|p| !matches!(p.code.as_str(), "h7/layout" | "h7/docs"))
+        .filter(|p| !matches!(p.code.as_str(), "h7/check_layout" | "h7/check_docs"))
         .map(|p| format!("{} {}", p.code.as_str(), p.message))
         .collect()
 }
@@ -184,7 +184,11 @@ fn reading_a_session_field_uses_sessions() {
     let extra = "[services]\ninput = \"^2.0\"\nsessions = { version = \"^2.0\", scopes = [\"read\"] }\n\
                  [commands.go]\ndescription = \"Go\"\n";
     let dir = plugin(root.path(), extra);
-    let unused = |problems: &[String]| problems.iter().any(|p| p.starts_with("h7/service_unused"));
+    let unused = |problems: &[String]| {
+        problems
+            .iter()
+            .any(|p| p.starts_with("h7/check_service_unused"))
+    };
     let code = "--!strict\nlocal Input = h7:GetService(\"Input\")\n\
                 Input:Command({ Name = \"go\", Run = function(inv) print(inv.Session) end })\n";
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
@@ -210,7 +214,7 @@ fn a_semicolon_separates_table_fields() {
     let problems = lint_problems(&dir);
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(
-        problems[0].starts_with("h7/lazy_undeclared"),
+        problems[0].starts_with("h7/check_handler_missing"),
         "{problems:?}"
     );
 }
@@ -236,7 +240,10 @@ fn an_escaped_raw_colour_is_still_a_raw_colour() {
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
     let problems = lint_problems(&dir);
     assert_eq!(problems.len(), 1, "{problems:?}");
-    assert!(problems[0].starts_with("h7/raw_colour"), "{problems:?}");
+    assert!(
+        problems[0].starts_with("h7/check_raw_colour"),
+        "{problems:?}"
+    );
 }
 
 #[test]
@@ -341,7 +348,7 @@ fn colour_props_are_table_fields_in_a_ui_plugin() {
     let problems = lint_problems(&dir);
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(
-        problems[0].starts_with("h7/raw_colour Color = \"blue\""),
+        problems[0].starts_with("h7/check_raw_colour Color = \"blue\""),
         "{problems:?}"
     );
 }
@@ -358,10 +365,10 @@ fn only_a_single_local_binds_a_handle() {
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
     let problems: Vec<Problem> = check_dir(&dir)
         .into_iter()
-        .filter(|p| p.code.as_str() != "h7/layout")
+        .filter(|p| p.code.as_str() != "h7/check_layout")
         .collect();
     assert_eq!(problems.len(), 1, "{problems:?}");
-    assert_eq!(problems[0].code.as_str(), "h7/scope_denied");
+    assert_eq!(problems[0].code.as_str(), "h7/check_scope_missing");
     assert_eq!(problems[0].at.as_ref().map(|a| a.1), Some(5));
 }
 
@@ -377,9 +384,12 @@ fn code_in_a_backtick_string_is_linted() {
     let mut problems = lint_problems(&dir);
     problems.sort();
     assert_eq!(problems.len(), 2, "{problems:?}");
-    assert!(problems[0].starts_with("h7/scope_denied"), "{problems:?}");
     assert!(
-        problems[1].starts_with("h7/service_undeclared"),
+        problems[0].starts_with("h7/check_scope_missing"),
+        "{problems:?}"
+    );
+    assert!(
+        problems[1].starts_with("h7/plugin_service_undeclared"),
         "{problems:?}"
     );
 }
@@ -398,7 +408,7 @@ fn a_literal_with_more_after_it_is_dynamic() {
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
     let problems: Vec<String> = lint_problems(&dir)
         .into_iter()
-        .filter(|p| !p.starts_with("h7/scope_denied"))
+        .filter(|p| !p.starts_with("h7/check_scope_missing"))
         .collect();
     assert!(problems.is_empty(), "{problems:?}");
 }
@@ -427,7 +437,7 @@ fn a_huge_store_version_is_one_short_problem() {
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
     let problems: Vec<String> = lint_problems(&dir)
         .into_iter()
-        .filter(|p| p.starts_with("h7/store_migration"))
+        .filter(|p| p.starts_with("h7/check_store_migration"))
         .collect();
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(
@@ -448,14 +458,14 @@ fn a_migration_from_0_takes_in_v1_data_and_one_from_the_version_is_refused() {
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
     let problems: Vec<String> = lint_problems(&dir)
         .into_iter()
-        .filter(|p| p.starts_with("h7/store_migration"))
+        .filter(|p| p.starts_with("h7/check_store_migration"))
         .collect();
     assert!(problems.is_empty(), "{problems:?}");
     let code = code.replace("\"v1\", 0,", "\"v1\", 1,");
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
     let problems: Vec<String> = lint_problems(&dir)
         .into_iter()
-        .filter(|p| p.starts_with("h7/store_migration"))
+        .filter(|p| p.starts_with("h7/check_store_migration"))
         .collect();
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(problems[0].contains("(0 to 0)"), "{problems:?}");
@@ -502,7 +512,7 @@ fn a_hostile_file_name_prints_escaped() {
 
 #[test]
 fn a_problem_prints_its_file_escaped() {
-    let mut p = Problem::core("demo", h7_errors::codes::legacy::RAW_COLOUR, "m");
+    let mut p = Problem::core("demo", h7_errors::codes::CHECK_RAW_COLOUR, "m");
     p.at = Some(("src/a\u{1b}[2J\nb.luau".into(), 1, 2));
     let shown = p.to_string();
     assert!(
@@ -524,7 +534,7 @@ fn map_keys_or_a_mode_unlike_plugin_toml_are_a_warning() {
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
     let problems: Vec<Problem> = check_dir(&dir)
         .into_iter()
-        .filter(|p| p.code.as_str() == "h7/binding_differs")
+        .filter(|p| p.code.as_str() == "h7/check_binding_differs")
         .collect();
     assert_eq!(problems.len(), 2, "{problems:?}");
     assert!(problems.iter().all(|p| p.level.as_str() == "warn"));
@@ -545,7 +555,8 @@ fn a_declared_0_6_service_is_used_when_asked_for() {
     assert!(
         !problems
             .iter()
-            .any(|p| p.starts_with("h7/service_undeclared") || p.starts_with("h7/service_unused")),
+            .any(|p| p.starts_with("h7/plugin_service_undeclared")
+                || p.starts_with("h7/check_service_unused")),
         "{problems:?}"
     );
 }
@@ -570,10 +581,10 @@ fn a_0_6_plugin_needs_no_entry_for_its_own_tables_nor_0_5_scopes() {
         .map(|p| format!("{} {}", p.code.as_str(), p.message))
         .filter(|p| {
             [
-                "h7/service_undeclared",
-                "h7/scope_denied",
-                "h7/lazy_undeclared",
-                "h7/binding_undeclared",
+                "h7/plugin_service_undeclared",
+                "h7/check_scope_missing",
+                "h7/check_handler_missing",
+                "h7/check_binding_undeclared",
             ]
             .iter()
             .any(|c| p.starts_with(c))
@@ -593,7 +604,7 @@ fn a_schema_call_needs_a_scope_the_grant_holds_and_the_problem_names_it() {
         std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
         lint_problems(&dir)
             .into_iter()
-            .filter(|p| p.starts_with("h7/scope_denied"))
+            .filter(|p| p.starts_with("h7/check_scope_missing"))
             .collect()
     };
     let none = denied("[services]\ngit = \"^1.0\"\nplugins = \"^1.0\"\n");
@@ -636,7 +647,10 @@ fn a_raw_colour_outside_a_palette_is_still_refused_without_ui_declared() {
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
     let problems = lint_problems(&dir);
     assert_eq!(problems.len(), 1, "{problems:?}");
-    assert!(problems[0].starts_with("h7/raw_colour"), "{problems:?}");
+    assert!(
+        problems[0].starts_with("h7/check_raw_colour"),
+        "{problems:?}"
+    );
 }
 
 #[test]
@@ -650,7 +664,7 @@ fn plugins_export_needs_no_declaration() {
     assert!(
         !problems
             .iter()
-            .any(|p| p.starts_with("h7/service_undeclared")),
+            .any(|p| p.starts_with("h7/plugin_service_undeclared")),
         "{problems:?}"
     );
 }
@@ -717,7 +731,7 @@ fn commands_and_keys_match_their_handlers_both_ways() {
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
     let undeclared: Vec<(String, u32)> = check_dir(&dir)
         .into_iter()
-        .filter(|p| p.code.as_str() == "h7/binding_undeclared")
+        .filter(|p| p.code.as_str() == "h7/check_binding_undeclared")
         .map(|p| (p.level.as_str().to_string(), p.at.unwrap().1))
         .collect();
     assert_eq!(
@@ -726,7 +740,7 @@ fn commands_and_keys_match_their_handlers_both_ways() {
     );
     let missing: Vec<(String, String)> = check_dir(&dir)
         .into_iter()
-        .filter(|p| p.code.as_str() == "h7/lazy_undeclared")
+        .filter(|p| p.code.as_str() == "h7/check_handler_missing")
         .map(|p| (p.level.as_str().to_string(), p.key.join(".")))
         .collect();
     assert_eq!(

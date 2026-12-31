@@ -275,10 +275,11 @@ fn cancel(lua: &Lua, state: &Rc<FutureState>) -> mlua::Result<()> {
 }
 
 /// An H7Error: `{ code, message, next }`, with `next` only when H7 knows
-/// one (it is `string?` in Core.d.luau).
+/// one (it is `string?` in Core.d.luau). A renamed code's `code` is its
+/// old name until its alias ends (error codes spec 8.2).
 pub(crate) fn h7_error(lua: &Lua, failure: &Failure) -> mlua::Result<Value> {
     let error = lua.create_table()?;
-    error.raw_set("code", failure.code.as_str())?;
+    error.raw_set("code", h7_errors::legacy_code(&failure.code))?;
     error.raw_set("message", failure.message.as_str())?;
     if !failure.next.is_empty() {
         error.raw_set("next", failure.next.as_str())?;
