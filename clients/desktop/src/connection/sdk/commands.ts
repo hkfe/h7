@@ -9,8 +9,7 @@ const own = (name: string, description: string): Command => ({ name, description
 
 /**
  * The page's own commands (src/state/sends.ts and composer.ts run them):
- * each does what its button does. A name that is not here yet, but that the
- * terminal has, is refused as typed (`NOT_YET` in src/state/complete.ts).
+ * each does what its button does.
  */
 const OWN: readonly Command[] = [
   own("clear", "Start a new chat in this thread's folder"),
