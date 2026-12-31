@@ -52,3 +52,27 @@ test("a line edited while the completion is on its way is kept", async () => {
   await Bun.sleep(10)
   expect(w.app.composer.text()).toBe("/review mx")
 })
+
+test("Tab on an argument with nothing to complete goes to the chips, and leaves them", async () => {
+  w = await world()
+  const asked: string[] = []
+  let completes = false
+  Object.assign(w.client, {
+    completeArg: async (line: string) => {
+      asked.push(line)
+      return []
+    },
+    completesArg: () => completes,
+  })
+  w.server.attachChip(w.app.session!.session_id, { plugin: "git", title: "PR", body: "", kind: "text", sticky: false })
+  await waitFor(() => w.app.chips().length === 1, "the chip")
+  w.advance(5_000)
+  type(w.app, "/note some ")
+  press(w.app, "tab")
+  expect(w.app.chipFocus).toBe(0)
+  // In the chips, Tab moves back out even where an argument completes.
+  completes = true
+  press(w.app, "tab")
+  expect(w.app.chipFocus).toBeUndefined()
+  expect(asked).toEqual([])
+})

@@ -336,6 +336,18 @@ test("thread, path and option arguments complete in the client", () => {
   expect(router.completions("/review a b c d")).toEqual([])
 })
 
+test("canComplete says whether the argument typed has anything to complete", () => {
+  const { router } = argsRouter()
+  expect(router.canComplete("/review ")).toBe(true)
+  expect(router.canComplete("/rv main t")).toBe(true)
+  expect(router.canComplete("/git:set ")).toBe(true)
+  // A name, a command with no args, an unknown command or past the last arg: nothing.
+  expect(router.canComplete("/rev")).toBe(false)
+  expect(router.canComplete("/secret x")).toBe(false)
+  expect(router.canComplete("/nope x")).toBe(false)
+  expect(router.canComplete("/review a b c d")).toBe(false)
+})
+
 test("a choice the plugin completes asks it, by the name it knows", async () => {
   const { router, asked } = argsRouter()
   expect((await router.complete("/rv ma", "h7://you/laptop/thread/t1")).map((c) => [c.line, c.detail])).toEqual([

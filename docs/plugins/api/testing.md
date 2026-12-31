@@ -272,6 +272,16 @@ One page of a paged ask, as the spec's window asks for it: the ask's Source runs
 
 Since 3.0.
 
+### `H7TestHarness:Complete`
+
+```luau
+function Complete(self, command: string, arg: string, partial: string?, thread: string?): { { Id: string, Label: string, Detail: string? } }
+```
+
+One argument's completions, as the spec's window asks for them through plugin.complete: the completer Input:Complete registered for command runs with arg, partial (default "") and thread. A command with no completer gives none; a completer that fails raises h7/plugin_error.
+
+Since 3.0.
+
 ### `H7TestHarness:Close`
 
 ```luau

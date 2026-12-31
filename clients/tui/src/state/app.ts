@@ -3697,7 +3697,8 @@ export class App {
     if (entries && this.menuKey(key, entries)) return
     const files = entries ? undefined : this.mentions()
     if (files && this.mentionKey(key, files)) return
-    if (!entries && !files && this.argKey(key)) return
+    // Tab in the chips moves out of them, never into an argument.
+    if (!entries && !files && this.chipFocus === undefined && this.argKey(key)) return
     if (this.chipKey(key)) return
     // h7-lint: mirrors ACTIONS: the image paste key.
     if (this.actionOf("composer", key) === "actions.paste_image") return this.pasteImage()
@@ -3724,14 +3725,17 @@ export class App {
    * Tab at the end of a `/command ` line completes the argument being
    * typed (plugin API v3 10.1): to the one choice, or as far as every
    * choice agrees. A plugin's choices come from plugin.complete, so the
-   * line changes when they come, if it is still what was typed.
+   * line changes when they come, if it is still what was typed. Tab on
+   * an argument with nothing to complete goes on to the chips.
    */
   private argKey(key: Key): boolean {
     if (key.name !== "tab" || key.shift || key.ctrl || key.alt || this.editing !== undefined) return false
     const text = this.composer.text()
     const complete = this.server.completeArg?.bind(this.server)
     if (!complete || !text.startsWith("/") || !/\s/.test(text) || text.includes("\n") || this.composer.beforeCursor() !== text) return false
-    void complete(text, this.session?.session_id).then(
+    const thread = this.session?.session_id
+    if (this.server.completesArg?.(text, thread) === false) return false
+    void complete(text, thread).then(
       (found) => {
         if (this.composer.text() !== text) return
         const line = completedLine(

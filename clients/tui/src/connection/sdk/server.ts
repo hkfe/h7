@@ -284,6 +284,11 @@ export class SdkServer implements LinkedServer {
     return this.router.complete(line, thread)
   }
 
+  /** Whether the argument being typed in a `/` line has anything to complete. */
+  completesArg(line: string, thread?: string): boolean {
+    return this.router.canComplete(line, thread)
+  }
+
   /** The commands this window runs itself (/clear, /resume, /quit), for the `/` menu when the catalog does not list them. */
   localCommands(): readonly CatalogCommand[] {
     const listed = new Set(this.catalog.commands().map((c) => c.name))

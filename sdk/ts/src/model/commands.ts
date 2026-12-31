@@ -191,6 +191,21 @@ export class CommandRouter<S = unknown> {
     return choices.map((c) => ({ line: `${before}${c.id}`, value: c.id, label: c.label, detail: c.detail ?? "" }))
   }
 
+  /**
+   * Whether `prefix` ends in an argument that can complete: one of kind
+   * model, option, thread or path, a choice its plugin completes, or the
+   * choices of the command's `arg_option`. Synchronous, so a key can tell
+   * at once whether to take it.
+   */
+  canComplete(prefix: string, thread?: string): boolean {
+    const at = this.argAt(prefix, thread)
+    if (!at || "names" in at) return false
+    const { arg } = at
+    if (!arg) return true
+    if (arg.kind === ArgKind.CHOICE) return arg.complete
+    return arg.kind === ArgKind.MODEL || arg.kind === ArgKind.OPTION || arg.kind === ArgKind.THREAD || arg.kind === ArgKind.PATH
+  }
+
   /** Name completions: listed commands, not hidden, and the aliases that match what is typed. */
   private names(prefix: string, thread?: string): Completion[] {
     const m = /^\/(\S*)$/.exec(prefix)

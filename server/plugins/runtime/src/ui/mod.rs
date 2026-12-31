@@ -980,9 +980,13 @@ pub fn input_table(lua: &Lua, _generated: Option<Table>) -> mlua::Result<Table> 
 /// replaces the first.
 fn register(lua: &Lua, method: &str, which: Which, name: Value, run: Value) -> mlua::Result<Table> {
     let usage = || {
-        bad_argument(format!(
-            "Input:{method} takes a name and a function: Input:{method}(\"name\", function(inv) ... end)"
-        ))
+        bad_argument(if method == "Complete" {
+            "Input:Complete takes a command's name and a function: Input:Complete(\"name\", function(arg, partial, thread) ... end)".to_owned()
+        } else {
+            format!(
+                "Input:{method} takes a name and a function: Input:{method}(\"name\", function(inv) ... end)"
+            )
+        })
     };
     let name = match name {
         Value::String(s) => s.to_str()?.to_string(),

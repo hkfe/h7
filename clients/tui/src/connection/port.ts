@@ -216,6 +216,8 @@ export interface Server {
   localCommands?(): readonly CatalogCommand[]
   /** What the argument being typed in a `/` line completes to: each its whole line; older or fake servers have none. */
   completeArg?(line: string, thread?: string): Promise<readonly { line: string; value: string }[]>
+  /** Whether the argument being typed in a `/` line has anything to complete; without it, any can. */
+  completesArg?(line: string, thread?: string): boolean
 }
 
 /** A Server that is a live link: what main.tsx needs beyond the App's port. */

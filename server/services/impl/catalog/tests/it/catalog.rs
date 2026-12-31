@@ -1580,6 +1580,60 @@ async fn an_alias_collision_is_listed_and_the_alias_dropped() {
     }
 }
 
+/// A skill never holds an alias (contract spec 6.5, plugin API v3 10.1): a
+/// skill named like a plugin's alias loses its name to it, is listed as
+/// `<provider>:<name>` and is not a conflict. The alias runs the plugin's
+/// command in every thread.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_named_like_a_plugin_alias_is_shadowed() {
+    let f = fixture(Builtins::default());
+    f.svc
+        .offer_plugins(offers(vec![(
+            "alpha",
+            PluginOffer {
+                commands: vec![c::Command {
+                    aliases: vec!["rv".to_owned()],
+                    ..cmd("review")
+                }],
+                ..PluginOffer::default()
+            },
+        )]))
+        .await
+        .unwrap();
+    f.svc
+        .offer_provider(provider(
+            "claude",
+            vec![model("opus", true)],
+            vec![cmd("rv")],
+        ))
+        .await
+        .unwrap();
+    let merged: c::CommandsSetEvent = f.last("catalog.commands_set").await;
+    let rows: Vec<(&str, &str, Option<&str>)> = merged
+        .commands
+        .iter()
+        .filter(|c| c.source != "client")
+        .map(|c| (c.name.as_str(), c.source.as_str(), c.shadowed_by.as_deref()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("review", "plugin:alpha", None),
+            ("claude:rv", "skill:claude", Some("plugin:alpha")),
+        ]
+    );
+    let review = merged.commands.iter().find(|c| c.name == "review").unwrap();
+    assert_eq!(review.aliases, ["rv"]);
+    let listed: c::ConflictsSetEvent = f.last("catalog.conflicts_set").await;
+    assert!(listed.conflicts.is_empty());
+    assert_eq!(
+        f.svc.command_source("/rv").await.unwrap().as_deref(),
+        Some("plugin:alpha")
+    );
+    assert_eq!(f.svc.own_name("/rv").await.unwrap(), "review");
+    assert_eq!(f.svc.own_name("/claude:rv").await.unwrap(), "rv");
+}
+
 /// A name is raised once while any conflict is left: one that goes and
 /// comes back, or gains a loser, is not raised again (contract spec 8.8).
 #[tokio::test(flavor = "multi_thread")]
