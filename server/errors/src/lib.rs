@@ -10,7 +10,7 @@ mod generated;
 mod registry;
 mod render;
 
-pub use code::{Code, CodeError};
+pub use code::{Code, CodeError, PluginCode, PluginCodeError};
 pub use error::{Coded, H7Error};
 // One constant per code (`codes::WIRE_BUSY`), and one per renamed old name
 // (`codes::legacy::LIMITED`), generated from the schema.
