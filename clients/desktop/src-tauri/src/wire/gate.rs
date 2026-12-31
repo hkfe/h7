@@ -766,6 +766,7 @@ mod tests {
             ("catalog.select", "provider", 2),
             ("catalog.select", "options", 4),
             ("catalog.select", "account", 5),
+            ("catalog.select", "keep_login", 7),
             ("catalog.set", "id", 1),
             ("catalog.set", "value", 2),
             ("commands.run", "line", 1),
