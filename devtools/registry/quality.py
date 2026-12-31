@@ -84,7 +84,7 @@ SCOPES: dict[str, tuple[str, ...]] = {
     "backends": ("hooks",),
     "chat": ("read", "write"),
     "clipboard": ("read",),
-    "git": ("read", "write"),
+    "git": ("read", "write", "remote"),
     "history": ("usage", "read"),
     "plugins": ("manage",),
     "sessions": ("read", "drive", "swap", "bypass"),

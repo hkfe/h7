@@ -90,3 +90,12 @@ severity = "warn"
 fixer = "author"
 retry = "yes"
 area = "thread"
+
+[scopes.read]
+doc = "See the threads on this computer and read their logs."
+basic = true
+
+[scopes.create]
+doc = "Start new threads in your workspaces."
+implies = ["read"]
+sensitive = true

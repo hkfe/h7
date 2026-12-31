@@ -301,3 +301,11 @@ kind = { n = 1, type = "AccentKind", visibility = "replicated" }
 label = { n = 2, type = "string", visibility = "replicated" }
 colors = { n = 3, type = "list<UiColor>", visibility = "replicated" }
 words = { n = 4, type = "list<string>", visibility = "replicated" }
+
+[scopes.read]
+doc = "See the plugins and their logs."
+basic = true
+
+[scopes.manage]
+doc = "Reload, install, update and remove plugins. Only your own windows hold it."
+grantable = false

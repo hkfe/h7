@@ -35,3 +35,12 @@ class = "h7"
 severity = "error"
 fixer = "h7"
 retry = "yes"
+
+[scopes.query]
+doc = "Search the text of every thread's log."
+basic = true
+
+[scopes.admin]
+doc = "Rebuild the search index."
+implies = ["query"]
+sensitive = true

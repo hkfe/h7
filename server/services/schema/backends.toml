@@ -70,3 +70,10 @@ class = "setup"
 severity = "error"
 fixer = "person"
 retry = "no"
+
+[scopes.read]
+doc = "See the backends and their models."
+basic = true
+
+[scopes.complete]
+doc = "Ask a backend's model for short helper answers, from your token budget."

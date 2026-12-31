@@ -649,3 +649,33 @@ class = "info"
 severity = "info"
 fixer = "person"
 retry = "no"
+
+[scopes.edit]
+doc = "Rename and pin threads, and add context to the next message."
+
+[scopes.fork]
+doc = "Start a new thread that goes on from a thread's conversation."
+
+[scopes.send]
+doc = "Send messages to threads and change their queues, from your token budget."
+sensitive = true
+
+[scopes.control]
+doc = "Stop turns and change a thread's model, mode, effort or route. A mode can skip approvals."
+sensitive = true
+
+[scopes.approve]
+doc = "Answer approvals and questions in threads. A plugin that sends could approve what it asked, so no plugin holds it."
+grantable = false
+
+[scopes.init]
+doc = "Create a thread at its address. Only the threads service does this."
+grantable = false
+
+[scopes.spawn]
+doc = "Start agent threads under a thread."
+grantable = false
+
+[scopes.close]
+doc = "Close threads."
+grantable = false

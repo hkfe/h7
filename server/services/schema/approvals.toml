@@ -59,3 +59,13 @@ class = "input"
 severity = "error"
 fixer = "person"
 retry = "no"
+
+[scopes.read]
+doc = "See the rules that answer tool approvals."
+basic = true
+
+[scopes.write]
+doc = "Add deny and ask rules for tool approvals, and remove the rules it added."
+implies = ["read"]
+sensitive = true
+eager = true

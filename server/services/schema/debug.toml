@@ -33,3 +33,7 @@ requires = { tool = "debug:tap" }
 doc = "This server and the clients linked now."
 returns = { server = { n = 1, type = "ServerInfo" }, clients = { n = 2, type = "list<LinkedClient>" } }
 requires = { tool = "debug:tap" }
+
+[scopes.tap]
+doc = "Watch every envelope on the client links, for h7 debug. Only the owner's h7 debug client holds it."
+grantable = false

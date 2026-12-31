@@ -63,3 +63,7 @@ class = "setup"
 severity = "warn"
 fixer = "person"
 retry = "yes"
+
+[scopes.read]
+doc = "See tokens used by day and model, and the plugin's own budget."
+basic = true

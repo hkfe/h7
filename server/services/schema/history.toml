@@ -104,3 +104,16 @@ class = "setup"
 severity = "error"
 fixer = "person"
 retry = "yes"
+
+[scopes.usage]
+doc = "See token counts by day and model from the agent CLIs' files, without chat text."
+basic = true
+
+[scopes.read]
+doc = "Read the chats the agent CLIs stored on this computer."
+implies = ["usage"]
+
+[scopes.open]
+doc = "Open a stored chat as a new thread."
+implies = ["read"]
+sensitive = true

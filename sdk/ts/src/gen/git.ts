@@ -26,7 +26,7 @@ export class GitClient {
     return fromBinary(pb.DeleteBranchReplySchema, reply);
   }
 
-  /** Fetches a remote (default: all remotes). Needs `git:write`, workspace write, isolation up to I0. Errors: h7/git_failed, h7/git_missing. */
+  /** Fetches a remote (default: all remotes). Needs `git:remote`, workspace write, isolation up to I0. Errors: h7/git_failed, h7/git_missing. */
   async fetch(request: MessageInitShape<typeof pb.FetchRequestSchema>): Promise<pb.FetchReply> {
     const reply = await this.transport.call(SERVICE, "fetch", toBinary(pb.FetchRequestSchema, create(pb.FetchRequestSchema, request)));
     return fromBinary(pb.FetchReplySchema, reply);

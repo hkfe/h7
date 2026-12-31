@@ -219,7 +219,7 @@ fn a_plugin_without_exec_consent_is_denied_commands() {
 #[test]
 fn a_plugin_with_git_consent_fetches_and_adds_worktrees_at_i1() {
     let env = TestEnv::new();
-    let tools = ["git:write", CONSENT_GIT];
+    let tools = ["git:write", "git:remote", CONSENT_GIT];
     assert_eq!(
         admit_from(&env, "plugin/notes", &tools, "git", "fetch"),
         Ok(())

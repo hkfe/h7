@@ -80,7 +80,7 @@ returns = { fetched = { n = 1, type = "bool" } }
 # I0: a fetch runs the repository's credential helpers and ssh command,
 # which its config can point at any program. A plugin the person consented
 # for at install makes it at I1 (`consent:git`).
-requires = { tool = "git:write", workspace = "write", isolation = "I0" }
+requires = { tool = "git:remote", workspace = "write", isolation = "I0" }
 errors = ["h7/git_failed", "h7/git_missing"]
 
 [errors.git_failed]
@@ -115,3 +115,18 @@ class = "setup"
 severity = "error"
 fixer = "person"
 retry = "no"
+
+[scopes.read]
+doc = "See the status and worktrees of repositories in your workspaces."
+basic = true
+
+[scopes.write]
+doc = "Add and remove worktrees and delete branches in your workspaces."
+implies = ["read"]
+sensitive = true
+
+[scopes.remote]
+doc = "Fetch from git remotes, which runs the repository's credential helpers."
+implies = ["read"]
+sensitive = true
+consent = "first_use"

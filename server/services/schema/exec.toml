@@ -65,3 +65,11 @@ class = "limit"
 severity = "error"
 fixer = "person"
 retry = "no"
+
+[scopes.run]
+doc = "Run the programs it lists, in your workspaces."
+sensitive = true
+
+[params.programs]
+kind = "programs"
+required = true
