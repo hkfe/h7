@@ -824,6 +824,13 @@ impl ThreadActor {
         let text = if self.state.route() == Some(&ask.route) {
             format!("This thread is on {to} now, but {}: {}.", e.message, e.next)
         } else {
+            // Before the route is dropped: after a stop in between, a route
+            // that still waits keeps them, and so does this.
+            if kept {
+                let mut queue = self.state.queue.clone();
+                queue.hold_all();
+                self.log_queue(ctx, queue).await?;
+            }
             if let Some(applied) = self.state.route().cloned() {
                 self.log_requested(ctx, &applied, None, None, SERVER)
                     .await?;
@@ -834,7 +841,6 @@ impl ThreadActor {
                 e.message, e.next
             );
             if kept {
-                self.pause_queue(ctx).await?;
                 text.push_str(" The messages that wait were not sent.");
             }
             text

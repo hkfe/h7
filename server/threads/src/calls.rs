@@ -436,6 +436,11 @@ impl ThreadActor {
         if let Some(refused) = self.check_message(&say) {
             return Ok(refused);
         }
+        if self.account_waits() {
+            // Whether a turn is open is read as of now.
+            self.drain(ctx).await?;
+            self.sync_state().await?;
+        }
         let delivery = match self.say_checks() {
             Some(refused) => Delivery::Refused(refused),
             // No turn to steer: a message like any other, and that one is

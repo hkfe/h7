@@ -32,6 +32,7 @@ use h7_threads::logins::{Login, Logins};
 use h7_threads::msg::{CreateThread, ThreadMsg, ThreadReply};
 use h7_threads::payers::Payer;
 use h7_threads::pool::Prestarted;
+use h7_threads::queue::Queued;
 use h7_threads::route::Route;
 use h7_threads::session::{BackendState, HeatRequest, HotSession, SessionHost};
 use h7_threads::state::ThreadState;
@@ -1740,7 +1741,14 @@ async fn travel(trips: Vec<Trip>, gone_exits: bool, early: bool) -> Result<(), S
             s.settle().await;
         }
         let state = s.state().await;
-        let done = n > 0 && !state.handoff() && state.queue.is_empty();
+        // What was written for an account it did not get to stays, unsent.
+        let left = state.queue.items();
+        let done = n > 0 && !state.handoff() && left.iter().all(|i| i.held);
+        let spoken = s.spoken().await;
+        let went = |i: &&Queued| i.held && spoken.contains(&i.text);
+        if let Some(sent) = left.iter().find(went) {
+            return Err(format!("{:?} is held, and was sent", sent.text));
+        }
         if !check_trip(&s).await? || done {
             return Ok(());
         }

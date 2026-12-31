@@ -568,6 +568,35 @@ async fn backend_on_a_started_thread_selects_instead_of_swapping() {
 }
 
 #[tokio::test]
+async fn backend_of_the_agent_it_is_on_leaves_a_waiting_account_move() {
+    let f = moving(true, false);
+    let on = |account: Option<&str>| Route {
+        backend: "claude".into(),
+        model: None,
+        account: account.map(str::to_owned),
+    };
+    {
+        let mut thread = f.thread.lock().unwrap();
+        thread.route = Some(on(None));
+        thread.pending = Some(on(Some("work")));
+    }
+    let (_, text, done) = ran(&f, "/backend claude").await;
+    assert_eq!((text.as_str(), done.len()), ("Already on Claude Code", 0));
+    assert!(f.routes.lock().unwrap().is_empty());
+    // A move to another agent is dropped, from an added account too.
+    {
+        let mut thread = f.thread.lock().unwrap();
+        thread.route = Some(on(Some("work")));
+        thread.pending = Some(Route {
+            backend: "codex".into(),
+            ..on(None)
+        });
+    }
+    let (_, text, _) = ran(&f, "/backend claude").await;
+    assert_eq!(text, "Staying on Claude Code");
+}
+
+#[tokio::test]
 async fn backend_on_a_busy_thread_waits_for_the_turn() {
     let f = moving(true, false);
     let (_, text, done) = ran(&f, "/backend codex").await;

@@ -11,6 +11,9 @@
 //! - Paused, a turn's end sends nothing: after an interrupt, a failed turn
 //!   or a restart, so a queue does not run on by itself. `send_now` or a
 //!   new message goes on.
+//! - Held, a message goes only by `send_now`: it was written for an
+//!   account the thread did not move to (`route.rs`), and nothing else may
+//!   send it to the one the thread is on. A queue of held ones is paused.
 
 use h7_backend_contract::{Image, TurnStatus};
 use h7_kernel::{ActorFault, Ctx, Hash, MsgId};
@@ -44,6 +47,9 @@ pub struct Queued {
     pub rev: u64,
     pub text: String,
     pub images: Vec<QueuedImage>,
+    /// Only [`Queue::send_now`] sends it.
+    #[serde(default)]
+    pub held: bool,
 }
 
 /// Why a queue change was refused.
@@ -87,6 +93,7 @@ impl Queue {
                         media_type: media_type.clone(),
                     })
                     .collect(),
+                held: i.held.unwrap_or(false),
             })
             .collect();
         // Never give an id again that a listed item has.
@@ -114,6 +121,7 @@ impl Queue {
                     text: i.text.clone(),
                     hashes: i.images.iter().map(|m| m.hash.clone()).collect(),
                     media_types: i.images.iter().map(|m| m.media_type.clone()).collect(),
+                    held: i.held.then_some(true),
                 })
                 .collect(),
             paused: Some(self.paused),
@@ -146,7 +154,20 @@ impl Queue {
     }
 
     pub fn resume(&mut self) {
-        self.paused = false;
+        self.paused = self.all_held();
+    }
+
+    /// Holds every message there is, and pauses.
+    pub fn hold_all(&mut self) {
+        for item in &mut self.items {
+            item.held = true;
+        }
+        self.pause();
+    }
+
+    /// Nothing here goes by itself.
+    fn all_held(&self) -> bool {
+        !self.items.is_empty() && self.items.iter().all(|i| i.held)
     }
 
     /// Adds a message at the end and goes on sending: the item's id.
@@ -162,6 +183,7 @@ impl Queue {
             rev: 1,
             text,
             images,
+            held: false,
         });
         self.paused = false;
         Ok(id)
@@ -188,9 +210,7 @@ impl Queue {
     pub fn withdraw(&mut self, id: &str, rev: u64) -> Result<Queued, QueueRefusal> {
         let at = self.at(id, rev)?;
         let item = self.items.remove(at);
-        if self.items.is_empty() {
-            self.paused = false;
-        }
+        self.paused = !self.items.is_empty() && (self.paused || self.all_held());
         Ok(item)
     }
 
@@ -207,16 +227,21 @@ impl Queue {
     /// when no turn runs, else at this turn's end.
     pub fn send_now(&mut self, id: &str, rev: u64) -> Result<(), QueueRefusal> {
         self.move_to(id, rev, 0)?;
+        self.items[0].held = false;
         self.paused = false;
         Ok(())
     }
 
-    /// The next item to send at a turn's end: the first, unless paused.
+    /// The next item to send at a turn's end: the first that is not held,
+    /// unless paused.
     pub fn take_next(&mut self) -> Option<Queued> {
-        if self.paused || self.items.is_empty() {
+        if self.paused {
             return None;
         }
-        Some(self.items.remove(0))
+        let at = self.items.iter().position(|i| !i.held)?;
+        let item = self.items.remove(at);
+        self.paused = self.all_held();
+        Some(item)
     }
 
     /// Puts an item that could not be sent back first, and pauses.

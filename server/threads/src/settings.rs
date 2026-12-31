@@ -378,8 +378,29 @@ impl ThreadActor {
         let by = asked_by(&letter.from);
         let accounts = self.holds_accounts(letter);
         if backend == applied.backend {
-            // The same backend: only a model asked for changes; asking for
-            // the applied route clears one that waits.
+            // The same backend, whose other account waits: that move is
+            // `/account`'s to change, so only a model asked for changes it.
+            let waits = (self.state.pending_route.clone())
+                .filter(|p| p.route.backend == backend && self.account_waits());
+            if let Some(waits) = waits {
+                let Some(model) = model else {
+                    return Ok(ok(reply(false)));
+                };
+                let ask = Ask {
+                    route: Route {
+                        model: Some(model),
+                        ..waits.route
+                    },
+                    mode: waits.mode,
+                    effort: waits.effort,
+                    by,
+                    accounts,
+                };
+                let done = self.route_to(ctx, letter.trace(), ask).await?.map(|_| ());
+                return Ok(answered(done, reply(false)));
+            }
+            // Only a model asked for changes; asking for the applied route
+            // clears one that waits.
             let ask = Ask {
                 route: Route {
                     model: model.or(applied.model.clone()),
