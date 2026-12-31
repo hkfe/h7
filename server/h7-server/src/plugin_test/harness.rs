@@ -36,8 +36,8 @@ use h7_plugins_host::derive::PluginDeriver;
 use h7_plugins_runtime::error::UNAVAILABLE;
 use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugin::{
-    AskPageRequest, CommandReply, CommandRequest, InvokeReply, InvokeRequest, KeyReply, KeyRequest,
-    UiEventReply, UiEventRequest,
+    AskPageRequest, CommandReply, CommandRequest, CompleteRequest, InvokeReply, InvokeRequest,
+    KeyReply, KeyRequest, UiEventReply, UiEventRequest,
 };
 use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::registry;
@@ -1425,6 +1425,40 @@ impl UserData for TestRef {
                             let desc = codec::message("h7.svc.plugin.AskPageReply")?;
                             let t = codec::decode_to_lua(lua, &desc, &b)?;
                             done(lua, t)
+                        }
+                        Err(f) => Ok(f),
+                    }
+                })
+            },
+        );
+
+        // Completes one argument of one of the plugin's commands, as a
+        // window does through plugin.complete (plugin API v3 10.1): the
+        // choices its completer gives, `{ Id, Label, ... }` each.
+        m.add_method(
+            "Complete",
+            |lua, this, (command, arg, partial, thread): (String, String, Option<String>, Option<String>)| {
+                this.drive(lua, async |lua, test, parts| {
+                    let req = CompleteRequest {
+                        name: command.clone(),
+                        arg: arg.clone(),
+                        partial: partial.clone().unwrap_or_default(),
+                        thread: thread.clone(),
+                        caller: Some(caller(parts, i::CallerKind::Window, thread.as_deref())),
+                    }
+                    .encode_to_vec();
+                    match call_plugin(lua, test, parts, "complete", req).await? {
+                        Ok(b) => {
+                            let desc = codec::message("h7.svc.plugin.CompleteReply")?;
+                            // An empty list may decode as nil: it is an empty table.
+                            let choices = match codec::decode_to_lua(lua, &desc, &b)? {
+                                Lv::Table(t) => t.get::<Option<Table>>("Choices")?,
+                                _ => None,
+                            };
+                            match choices {
+                                Some(t) => done(lua, t),
+                                None => done(lua, lua.create_table()?),
+                            }
                         }
                         Err(f) => Ok(f),
                     }

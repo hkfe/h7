@@ -1505,6 +1505,81 @@ async fn two_plugins_with_one_command_name_give_one_conflict_and_one_notice() {
     assert!(watched.borrow_and_update().is_empty());
 }
 
+/// Aliases (plugin API v3 10.1): a name always beats an alias, and the
+/// first plugin by name keeps an alias two offer. A lost alias is dropped
+/// from its command and listed in conflicts; one that is kept runs its
+/// command, by the name its plugin knows.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_alias_collision_is_listed_and_the_alias_dropped() {
+    let f = fixture(Builtins {
+        commands: vec![cmd("help")],
+        settings: Vec::new(),
+    });
+    let aliased = |name: &str, aliases: &[&str]| c::Command {
+        aliases: aliases.iter().map(|a| (*a).to_owned()).collect(),
+        ..cmd(name)
+    };
+    f.svc
+        .offer_plugins(offers(vec![
+            (
+                "alpha",
+                PluginOffer {
+                    commands: vec![aliased("deploy", &["dp", "help", "rv"])],
+                    ..PluginOffer::default()
+                },
+            ),
+            (
+                "zed",
+                PluginOffer {
+                    commands: vec![aliased("review", &["RV", "deploy", "zr"])],
+                    ..PluginOffer::default()
+                },
+            ),
+        ]))
+        .await
+        .unwrap();
+    let merged: c::CommandsSetEvent = f.last("catalog.commands_set").await;
+    let find = |name: &str| merged.commands.iter().find(|c| c.name == name).unwrap();
+    assert_eq!(find("deploy").aliases, ["dp", "rv"]);
+    assert_eq!(find("review").aliases, ["zr"]);
+    let listed: c::ConflictsSetEvent = f.last("catalog.conflicts_set").await;
+    assert_eq!(
+        listed.conflicts,
+        [
+            conflict(
+                c::ConflictKind::Command,
+                "help",
+                "builtin",
+                &["plugin:alpha"]
+            ),
+            conflict(
+                c::ConflictKind::Command,
+                "rv",
+                "plugin:alpha",
+                &["plugin:zed"]
+            ),
+            conflict(
+                c::ConflictKind::Command,
+                "deploy",
+                "plugin:alpha",
+                &["plugin:zed"]
+            ),
+        ]
+    );
+    for (typed, source, own) in [
+        ("/dp", Some("plugin:alpha"), "deploy"),
+        ("zr", Some("plugin:zed"), "review"),
+        ("help", Some("builtin"), "help"),
+    ] {
+        assert_eq!(
+            f.svc.command_source(typed).await.unwrap().as_deref(),
+            source,
+            "{typed}"
+        );
+        assert_eq!(f.svc.own_name(typed).await.unwrap(), own, "{typed}");
+    }
+}
+
 /// A name is raised once while any conflict is left: one that goes and
 /// comes back, or gains a loser, is not raised again (contract spec 8.8).
 #[tokio::test(flavor = "multi_thread")]

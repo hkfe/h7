@@ -173,6 +173,10 @@ pub(crate) fn client_commands() -> Vec<c::Command> {
             takes_args: None,
             arg_option: None,
             shadowed_by: None,
+            args: Vec::new(),
+            aliases: Vec::new(),
+            category: None,
+            hidden: None,
         })
         .collect()
 }
@@ -193,7 +197,49 @@ fn prefix(source: &str) -> Option<&str> {
 /// `<provider>:<name>`, with `shadowed_by` the winner's source. Skills are
 /// listed per provider: two providers' skills never take a name from each
 /// other, as a client shows only those of the thread's provider.
+///
+/// Then the aliases (plugin API v3 10.1): a name always beats an alias,
+/// and of two commands with one alias the first in the list keeps it. A
+/// lost alias is dropped from its command and listed in `conflicts`.
 pub(crate) fn merged_commands(builtin: &[c::Command], book: &Book) -> Vec<c::Command> {
+    let mut out = merged_names(builtin, book);
+    settle_aliases(&mut out);
+    out
+}
+
+/// One alias a command lost: (alias, who keeps it, who lost it), each by
+/// its source.
+type LostAlias = (String, String, String);
+
+/// Drops each alias of `cmds` that a listed name, or an alias earlier in
+/// the list, already holds. Names match in any case. Returns what went.
+fn settle_aliases(cmds: &mut [c::Command]) -> Vec<LostAlias> {
+    let mut holders: BTreeMap<String, String> = cmds
+        .iter()
+        .map(|cmd| (cmd.name.to_ascii_lowercase(), cmd.source.clone()))
+        .collect();
+    let mut gone = Vec::new();
+    for cmd in cmds.iter_mut() {
+        let source = cmd.source.clone();
+        cmd.aliases.retain(|alias| {
+            let key = alias.to_ascii_lowercase();
+            match holders.get(&key) {
+                Some(winner) => {
+                    gone.push((key, winner.clone(), source.clone()));
+                    false
+                }
+                None => {
+                    holders.insert(key, source.clone());
+                    true
+                }
+            }
+        });
+    }
+    gone
+}
+
+/// The merged commands list by name, aliases not yet settled.
+fn merged_names(builtin: &[c::Command], book: &Book) -> Vec<c::Command> {
     let client = client_commands();
     let plugins = book
         .plugin_commands
@@ -361,6 +407,8 @@ fn overlap(a: &c::Action, b: &c::Action) -> bool {
 ///   the first by name keeps it. A plugin's command that loses to a client
 ///   or builtin one, or a skill that loses, is settled by precedence and is
 ///   not listed;
+/// - an alias another command's name or an earlier alias holds: it is
+///   dropped from its command;
 /// - a setting id offered twice: the second is left out;
 /// - an action id offered twice: the second is left out;
 /// - a default key two actions want where both act: the first in the
@@ -399,6 +447,11 @@ pub(crate) fn conflicts(
                 owners.insert(key, Some(&cmd.source));
             }
         }
+    }
+    // Aliases: a name beats an alias, and the first alias in the list
+    // keeps it.
+    for (alias, winner, loser) in settle_aliases(&mut merged_names(builtin, book)) {
+        lost(&mut rows, c::ConflictKind::Command, &alias, &winner, &loser);
     }
     // Settings: the merged list keeps both; the first is the one used.
     let mut ids: BTreeMap<&str, &str> = BTreeMap::new();

@@ -184,6 +184,28 @@ pub fn to_json(m: &Manifest) -> J {
                 ("description", Some(J::from(c.description.clone()))),
                 ("usage", c.usage.clone().map(J::from)),
                 ("needs_thread", c.needs_thread.map(J::from)),
+                ("category", c.category.clone().map(J::from)),
+                ("aliases", (!c.aliases.is_empty()).then(|| json!(c.aliases))),
+                ("hidden", c.hidden.map(J::from)),
+                (
+                    "args",
+                    (!c.args.is_empty()).then(|| {
+                        J::Array(
+                            c.args
+                                .iter()
+                                .map(|a| {
+                                    object(vec![
+                                        ("name", Some(J::from(a.name.clone()))),
+                                        ("kind", Some(J::from(a.kind.clone()))),
+                                        ("required", a.required.then_some(J::Bool(true))),
+                                        ("complete", a.complete.then_some(J::Bool(true))),
+                                        ("doc", a.doc.clone().map(J::from)),
+                                    ])
+                                })
+                                .collect(),
+                        )
+                    }),
+                ),
             ]);
             (k.clone(), v)
         })

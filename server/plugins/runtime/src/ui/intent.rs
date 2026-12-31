@@ -77,6 +77,13 @@ return function(f, done, query, page)
 end
 "#;
 
+/// Runs a command's completer as a task: what it returns goes to `done`.
+const COMPLETE: &str = r#"
+return function(f, done, arg, partial, thread)
+    done(f(arg, partial, thread))
+end
+"#;
+
 /// Makes a waiting method from one that returns a Future. Luau, since it
 /// yields.
 const WAIT: &str = r#"
@@ -215,6 +222,7 @@ pub(super) struct State {
     sources: RefCell<BTreeMap<CallId, Function>>,
     run: Function,
     page: Function,
+    complete: Function,
     wait: Function,
 }
 
@@ -229,6 +237,10 @@ impl State {
             sources: RefCell::default(),
             run: lua.load(RUN).set_name("=h7.intent.run").call(())?,
             page: lua.load(PAGE).set_name("=h7.intent.page").call(())?,
+            complete: lua
+                .load(COMPLETE)
+                .set_name("=h7.intent.complete")
+                .call(())?,
             wait: lua.load(WAIT).set_name("=h7.intent.wait").call(())?,
         })
     }
@@ -1296,6 +1308,157 @@ fn begin_page(
         Some(Rc::from("ask.Source")),
         on_error,
     )
+}
+
+/// What a completer returned, as choices: a list of `Choice` tables, at
+/// most [`MAX_CHOICES`]; nil for none. Err is the `h7/plugin_error` that
+/// says what is wrong with it.
+fn completions_of(value: &Value) -> Result<Vec<i::AskChoice>, AnswerError> {
+    let bad = |why: String| {
+        page_error(
+            PLUGIN_ERROR,
+            format!("the completer returned {why}"),
+            COMPLETE_NEXT,
+        )
+    };
+    let listed = match value {
+        Value::Nil => return Ok(Vec::new()),
+        Value::Table(t) => t,
+        other => {
+            return Err(bad(format!("{}, not a list of choices", other.type_name())));
+        }
+    };
+    let mut choices = Vec::new();
+    for item in listed.sequence_values::<Table>() {
+        let item = item.map_err(|_| {
+            bad("items that are not { Id, Label, Detail?, Group?, Keywords? } tables".to_owned())
+        })?;
+        choices.push(choice_of("Complete", &item).map_err(|e| bad(first_line(&e)))?);
+        if choices.len() > MAX_CHOICES {
+            return Err(bad(format!(
+                "more than {MAX_CHOICES} choices; give at most {MAX_CHOICES}"
+            )));
+        }
+    }
+    Ok(choices)
+}
+
+/// What a failed completion says next.
+const COMPLETE_NEXT: &str = "/plugin log shows what the plugin's completer did";
+
+/// Posts the answer to the incoming completion call `id`.
+fn completed(
+    lua: &Lua,
+    id: CallId,
+    result: Result<Vec<i::AskChoice>, AnswerError>,
+) -> mlua::Result<()> {
+    Outbox::post(lua, Outgoing::Completed { id, result })
+}
+
+/// What one `plugin.complete` asks for (plugin API v3 10.1).
+#[derive(Clone, Debug, Default)]
+pub struct Completing<'a> {
+    pub arg: &'a str,
+    pub partial: &'a str,
+    pub thread: Option<&'a str>,
+    pub caller: Option<i::Caller>,
+}
+
+/// Serves the incoming `plugin.complete` the host numbered `id` with
+/// `completer`, the function `Input:Complete` registered: runs it with
+/// the argument's name, what is typed of it and the thread, as a task
+/// queued for the next [`Vm::deliver`](crate::rt::Vm::deliver) that acts
+/// for the window that completes, and answers with
+/// [`Outgoing::Completed`]. A completer that raises, or returns what is
+/// not a list of choices, answers `h7/plugin_error`.
+pub(super) fn complete(
+    lua: &Lua,
+    ui: &Ui,
+    id: CallId,
+    completer: Function,
+    call: Completing<'_>,
+) -> mlua::Result<()> {
+    let out = begin_complete(lua, ui, id, completer, call);
+    if let Err(err) = &out {
+        complete_failed(lua, id, err);
+    }
+    out
+}
+
+/// Answers the incoming completion call `id` with the `h7/plugin_error`
+/// of a completion that could not start.
+pub(super) fn complete_failed(lua: &Lua, id: CallId, err: &mlua::Error) {
+    let message = format!("the completion could not start: {}", first_line(err));
+    let _ = completed(
+        lua,
+        id,
+        Err(page_error(PLUGIN_ERROR, message, COMPLETE_NEXT)),
+    );
+}
+
+fn begin_complete(
+    lua: &Lua,
+    ui: &Ui,
+    id: CallId,
+    completer: Function,
+    call: Completing<'_>,
+) -> mlua::Result<()> {
+    let once = Rc::new(Cell::new(false));
+    let done = {
+        let once = Rc::clone(&once);
+        lua.create_function(move |lua, out: MultiValue| {
+            if once.replace(true) {
+                return Ok(());
+            }
+            let first = out.into_iter().next().unwrap_or(Value::Nil);
+            completed(lua, id, completions_of(&first))
+        })?
+    };
+    let task = lua.create_thread(ui.intents.complete.clone())?;
+    let ctx = Context {
+        caller: call.caller.map(|c| Caller(Rc::new(c))),
+        inv: None,
+    };
+    adopt(lua, &task, &ctx)?;
+    let weak = lua.weak();
+    let on_error: OnError = Box::new(move |err| {
+        if once.replace(true) {
+            return;
+        }
+        if let Some(lua) = weak.try_upgrade() {
+            let message = format!("the completer failed: {}", first_line(err));
+            let _ = completed(
+                &lua,
+                id,
+                Err(page_error(PLUGIN_ERROR, message, COMPLETE_NEXT)),
+            );
+        }
+    });
+    let thread = match call.thread {
+        Some(t) => Value::String(lua.create_string(t)?),
+        None => Value::Nil,
+    };
+    let args = vec![
+        Value::Function(completer),
+        Value::Function(done),
+        Value::String(lua.create_string(call.arg)?),
+        Value::String(lua.create_string(call.partial)?),
+        thread,
+    ];
+    signal::queue(
+        lua,
+        task,
+        MultiValue::from_vec(args),
+        Entry::Call,
+        Some(Rc::from("Input.Complete")),
+        on_error,
+    )
+}
+
+/// Answers the incoming completion call `id` with no choices: the plugin
+/// registered no completer for the command.
+pub(super) fn complete_none(lua: &Lua, id: CallId) -> mlua::Result<()> {
+    completed(lua, id, Ok(Vec::new()))
 }
 
 /// How an ask ended (`Answer.Outcome`).

@@ -29,8 +29,8 @@ use h7_plugins_runtime::{bridge, exports, future, loader, tasks, ui};
 use h7_services_api::pb::common::{Call, Event, Reply, StreamClose, call::Target, reply};
 use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugin::{
-    AskPageRequest, CommandReply, CommandRequest, ExportsReply, InvokeReply, InvokeRequest,
-    KeyReply, KeyRequest, UiEventReply, UiEventRequest,
+    AskPageRequest, CommandReply, CommandRequest, CompleteRequest, ExportsReply, InvokeReply,
+    InvokeRequest, KeyReply, KeyRequest, UiEventReply, UiEventRequest,
 };
 use h7_services_api::pb::plugins::{self as plugins_pb, RefusedEvent, StartedEvent, StoppedEvent};
 use h7_services_api::pb::prompt::ReplyRequest;
@@ -1121,6 +1121,37 @@ impl PluginActor {
                             }
                             None => Err(self.not_running()),
                         },
+                    }
+                }
+                Err(e) => Err(ServiceError::bad_request(e)),
+            },
+            // One command argument's completions, from the window that
+            // types it. The pump replies when `Outgoing::Completed { id }`
+            // comes.
+            "complete" => match CompleteRequest::decode(args.as_slice()) {
+                Ok(r) => {
+                    self.remember(r.caller.as_ref());
+                    match self
+                        .job(faults, Entry::Event, |lua| Ok(Outbox::of(lua)?.next_id()))
+                        .await
+                    {
+                        Some(id) => {
+                            if let Some(l) = self.live.as_ref() {
+                                lock(&l.answers).insert(id, (letter.from.clone(), letter.id));
+                            }
+                            self.job(faults, Entry::Call, move |lua| {
+                                let call = intent::Completing {
+                                    arg: &r.arg,
+                                    partial: &r.partial,
+                                    thread: r.thread.as_deref(),
+                                    caller: r.caller,
+                                };
+                                ui::complete(lua, id, &r.name, call)
+                            })
+                            .await;
+                            return;
+                        }
+                        None => Err(self.not_running()),
                     }
                 }
                 Err(e) => Err(ServiceError::bad_request(e)),

@@ -3264,8 +3264,8 @@ end
 -- toMatchSnapshot, and these harness members: Start, Stub, Command, Key,
 -- Invoke, Emit, Advance, Now, Calls, Refused, Node, Panel, Mount, Accent,
 -- Status, Log, Notices, Reload, SetSetting, Options, Press, Change, Submit,
--- Intents, Replies, Answer, Page, Close, EndSession, Workspace, Consent,
--- LastRefusal and ExpectRefusal. The other members (windows, sessions, mocks...) were
+-- Intents, Replies, Answer, Page, Complete, Close, EndSession, Workspace,
+-- Consent, LastRefusal and ExpectRefusal. The other members (windows, sessions, mocks...) were
 -- H7 0.5's and are not in 0.6: they stay here, as the rest of this bundle's
 -- 0.5 API does, until the official plugins are ported.
 
@@ -3898,6 +3898,13 @@ declare extern type H7TestHarness with
 	--- h7/prompt_unknown; a Source that fails raises h7/plugin_error.
 	--- @since 3.0
 	function Page(self, prompt: string | H7TestIntent, query: string?, page: number?): { Choices: { { Id: string, Label: string, Detail: string? } }, More: boolean }
+	--- One argument's completions, as the spec's window asks for them
+	--- through plugin.complete: the completer Input:Complete registered for
+	--- command runs with arg, partial (default "") and thread. A command
+	--- with no completer gives none; a completer that fails raises
+	--- h7/plugin_error.
+	--- @since 3.0
+	function Complete(self, command: string, arg: string, partial: string?, thread: string?): { { Id: string, Label: string, Detail: string? } }
 	--- Close a view as the person does (esc): one of the plugin's mounts
 	--- by id ("panel.<id>" for a panel), or a View from Intents. Its
 	--- OnClose runs.

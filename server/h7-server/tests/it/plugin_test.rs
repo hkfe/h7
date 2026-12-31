@@ -84,6 +84,10 @@ fn the_window_drivers_go_through_the_real_intent_and_ui_event_paths() {
             "intents > views > closes a view as Intents gives it",
             "intents > views > drops the window's mounts when its session ends",
             "intents > views > runs the next command in a new window",
+            "intents > completion > completes a command's argument from the plugin's completer",
+            "intents > completion > gives the thread the window shows",
+            "intents > completion > completes nothing for a command with no completer",
+            "intents > completion > fails when the completer fails",
         ]
     );
 }
