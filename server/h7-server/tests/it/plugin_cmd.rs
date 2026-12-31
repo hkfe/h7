@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 
 use h7_plugins_host::manifest::Level;
 use h7_server::args::{Command, parse};
-use h7_server::plugin_cmd::{PluginCommand, check_dirs, create, migrate, pack_dir, this_h7};
+use h7_server::plugin_cmd::{
+    PluginCommand, VERBS, VERBS_BEGIN, VERBS_END, check_dirs, create, is_gone, migrate, pack_dir,
+    this_h7, verbs_markdown,
+};
 
 fn p(args: &[&str]) -> Result<Command, String> {
     parse(args.iter().map(|s| s.to_string())).map_err(|e| e.to_string())
@@ -97,6 +100,46 @@ fn a_real_publish_and_the_0_5_commands_are_usage_errors_that_say_what_to_do() {
         assert_eq!(h7_errors::Coded::code(&err), "h7/server_usage", "{old}");
         assert!(err.to_string().contains("H7 0.5"), "{old}: {err}");
     }
+}
+
+#[test]
+fn every_gone_command_says_what_to_do_instead() {
+    for v in VERBS.iter().filter(|v| v.gone) {
+        let err = if v.top {
+            p(&[v.name])
+        } else {
+            p(&["plugin", v.name])
+        }
+        .unwrap_err();
+        assert!(err.contains(v.doc), "{}: {err}", v.name);
+    }
+    assert!(p(&["plugin", "dev"]).unwrap_err().contains("[plugins] dev"));
+    for v in VERBS.iter().filter(|v| !v.gone) {
+        assert!(!is_gone(v.name, false), "{}", v.name);
+    }
+}
+
+/// The plugin guide's table of commands is [`verbs_markdown`], between
+/// its two marker lines.
+#[test]
+fn the_plugin_guide_lists_the_commands_of_the_one_table() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/plugins/guide/first-plugin.md");
+    let text = fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+    let start = text
+        .find(VERBS_BEGIN)
+        .expect("first-plugin.md has no table of commands")
+        + VERBS_BEGIN.len();
+    let len = text[start..]
+        .find(VERBS_END)
+        .expect("first-plugin.md's table of commands has no end line");
+    let want = format!("\n\n{}\n", verbs_markdown());
+    assert!(
+        text[start..start + len] == want,
+        "docs/plugins/guide/first-plugin.md: put this between the marker lines:{want}"
+    );
+    assert!(want.contains("| `h7-server plugin check [--json] [--strict] [dir...]` |"));
+    assert!(want.contains("| `h7-server plugin-check` | use h7-server plugin check |"));
 }
 
 #[test]

@@ -5,7 +5,7 @@
                     [--base BRANCH] [--head BRANCH] [--diffed] [--draft]
                     [--root DIR]
         Print `key=true|false` lines for $GITHUB_OUTPUT: one per job group
-        (rust, tui, sdk, desktop, python, index, luau, plugins,
+        (rust, tui, sdk, desktop, python, index, luau, plugins, docs,
         actionlint, build, upload, coverage), the legs (windows, macos,
         python_windows), `sync` and `full`. FILE holds the changed paths
         (or the labels), one per line. --diffed says FILE is a push's own
@@ -148,6 +148,10 @@ GROUPS = {
         "packaging/h7up/codes.py",
         "devtools/docs/types/services/*",
         "docs/errors.md",
+        # code_tables_are_fresh checks the generated plugin reference, and
+        # h7-server's tests the guide's table of plugin commands.
+        "docs/plugins/api/*",
+        "docs/plugins/guide/first-plugin.md",
     ],
     # The TUI.
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.
@@ -266,6 +270,12 @@ GROUPS = {
     "luau": [
         "server/plugins/host/src/manifest/*", "server/plugins/host/tests/manifest/*",
         "devtools/plugins/plugin-toolchain.toml",
+    ],
+    # The plugins the plugin guides build (devtools/docs/examples.py
+    # plugins), checked and tested by the h7-server that runs them.
+    "docs": [
+        "docs/plugins/guide/*", "devtools/docs/examples.py", "server/h7-server/src/plugin_cmd/*",
+        "server/h7-server/src/plugin_test/*", "server/plugins/runtime/types/*",
     ],
     # The publish gates for each changed plugins/<name>/ (plugins.yml), and
     # the gates themselves and the scope table they read (they then check
@@ -434,7 +444,7 @@ MAX_FILES = 3000
 MAX_COMPARE_FILES = 300
 
 KEYS = [
-    "rust", "tui", "sdk", "desktop", "python", "index", "luau", "plugins", "actionlint", "build",
+    "rust", "tui", "sdk", "desktop", "python", "index", "luau", "plugins", "docs", "actionlint", "build",
     "upload", "coverage", "windows", "macos", "python_windows", "sync", "draft", "build_all",
 ]
 
@@ -467,6 +477,7 @@ JOB_KEYS = {
     "python": ("python",),
     "index": ("index",),
     "plugins": ("plugins",),
+    "docs": ("docs",),
     "build": ("build",),
     "coverage": ("coverage",),
 }
@@ -570,7 +581,7 @@ def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", he
     seeded = ["plugins/registry.toml"] + [f"plugins/{name}/*" for name in defaults]
     read = seeded + [f"plugins/{name}/*" for name in read_by_rust]
     result = {}
-    for key in ["rust", "tui", "sdk", "desktop", "python", "index", "luau", "actionlint"]:
+    for key in ["rust", "tui", "sdk", "desktop", "python", "index", "luau", "docs", "actionlint"]:
         paths = GROUPS[key] + (read if key == "rust" else [])
         result[key] = full or any(matches(f, CI_ITSELF) or matches(f, paths) for f in files)
     # Per changed plugin: nothing to gate without a changed plugin path.
