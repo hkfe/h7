@@ -194,7 +194,9 @@ fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Ver
             (
                 ["gateway", "main"],
                 Target::Remote(
-                    "presence" | "gateway.presence" | "intents.closed" | "intents.decline",
+                    "presence" | "gateway.presence" | "intents.closed" | "intents.decline"
+                    // What the page could not read: a line in a log, at the server's rate.
+                    | "report" | "diagnostics.report",
                 ),
             ) => Verdict::Pass,
             _ => refuse("the app sends no other stream data"),
@@ -556,7 +558,12 @@ mod tests {
     #[test]
     fn the_attach_stream_takes_presence_and_what_became_of_a_view() {
         let gateway = "h7://ann/box/gateway/main";
-        for remote in ["gateway.presence", "intents.closed", "intents.decline"] {
+        for remote in [
+            "gateway.presence",
+            "intents.closed",
+            "intents.decline",
+            "diagnostics.report",
+        ] {
             let sent = call(kind::STREAM_CHUNK, gateway, 3, remote, &[]);
             assert_eq!(sent, Verdict::Pass, "{remote}");
         }

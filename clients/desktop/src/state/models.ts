@@ -203,6 +203,61 @@ export function pickAgent(app: App): void {
   app.models.open("agent", agentRows(catalog, now), now)
 }
 
+const same = (typed: string) => (one: { value: string; label: string }) => [one.value, one.label].some((name) => name.toLowerCase() === typed.toLowerCase())
+
+/** The effort `typed` names of `model`, by its value or label; it fails with those there are. */
+function effortNamed(model: ModelEntry | undefined, typed: string): string {
+  const efforts = (model ? effortRows(model) : []).map(({ id, label }) => ({ value: id, label }))
+  const found = efforts.find(same(typed))
+  if (found) return found.value
+  throw new Error(efforts.length > 0 ? `The effort is one of ${efforts.map(({ value }) => value).join(", ")}` : "This model has no efforts")
+}
+
+/** The model the thread shown runs on, as the catalog lists it. */
+function modelNow({ session, link: { catalog } }: App): ModelEntry | undefined {
+  const thread = session.info?.session_id
+  const now = thread === undefined ? undefined : catalog.selection(thread)
+  return now && catalog.models({ thread: thread! }).find(({ provider, id }) => provider === now.provider && id === now.model)
+}
+
+const pick = (app: App, what: string, choice: Parameters<App["link"]["select"]>[1]) => {
+  const { info } = app.session
+  if (info) void app.link.select(info.session_id, choice).catch((error: Error) => app.tells.tell(`Could not set the ${what}: ${error.message}`, "warn"))
+}
+
+/** `/model opus` or `/model opus high`: a model by its id or label, of the thread's agent first, and an effort of it. It fails with why it cannot, before anything is set. */
+export function modelTyped(app: App, words: string): () => void {
+  const { catalog } = app.link
+  const thread = app.session.info?.session_id ?? ""
+  const own = catalog.selection(thread)?.provider
+  const rows = modelRows(catalog, thread).map(({ model }) => ({ value: model.id, label: model.label, model }))
+  rows.sort((a, b) => Number(b.model.provider === own) - Number(a.model.provider === own))
+  const named = (typed: string) => rows.find(same(typed))?.model
+  const [, first, last] = /^(.*\S)\s+(\S+)$/.exec(words) ?? []
+  const whole = named(words)
+  const model = whole ?? (first === undefined ? undefined : named(first))
+  if (!model) throw new Error(rows.length > 0 ? `There is no model ${words}: /model shows the list` : "The server lists no models for this thread")
+  const options: Record<string, string> = whole ? {} : { [EFFORT]: effortNamed(model, last!) }
+  return () => pick(app, "model", { provider: model.provider, model: model.id, options })
+}
+
+/** `/effort high`. It fails with why it cannot. */
+export function effortTyped(app: App, typed: string): () => void {
+  const effort = effortNamed(modelNow(app), typed)
+  return () => pick(app, "effort", { options: { [EFFORT]: effort } })
+}
+
+/** Opens the list of the efforts of the thread's model (`/effort`). */
+export function pickEffort(app: App): void {
+  const { info } = app.session
+  if (!info) return
+  const model = modelNow(app)
+  const efforts = model ? effortRows(model) : []
+  if (efforts.length === 0) return app.tells.tell("This thread's model has no efforts", "warn")
+  const had = app.link.catalog.selection(info.session_id)?.options[EFFORT]
+  app.models.open("effort", efforts, efforts.some(({ id }) => id === had) ? had : model!.options.find(({ id }) => id === EFFORT)?.default)
+}
+
 /** Opens the list of models (`/model`). */
 export function pickModel(app: App): void {
   const { info } = app.session

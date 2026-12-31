@@ -10,7 +10,7 @@ import { FakeGateway } from "@h7/client/testing"
 import { SdkServer } from "../src/connection/sdk/server"
 import { App } from "../src/state/app"
 import { routeOf } from "../src/state/complete"
-import { agentRows, pickAgent, pickModel } from "../src/state/models"
+import { agentRows, pickAgent, pickModel, effortTyped, modelTyped, pickEffort } from "../src/state/models"
 import { waitFor } from "./helpers"
 import { decoders, fakeClient, fakePorts, NODE, noNative, T1 } from "./sdk_fakes"
 
@@ -246,7 +246,32 @@ test("/model typed opens the model list, as the button does", async () => {
   const { commands } = await app.link.request({ type: "commands.list", cwd: "/work", session_id: T1 })
   expect(commands.filter((c) => c.name === "model")).toEqual([{ name: "model", description: "Choose the thread's model and effort", source: "h7", runs: true }])
   expect(routeOf("/model", commands)).toEqual({ kind: "run", name: "model", args: "" })
-  expect(routeOf("/model opus", commands)).toEqual({ kind: "refused", why: "/model takes nothing after it" })
+})
+
+test("/model and /effort take a name, in any case, by its id or its label; a wrong one sets nothing and says why", async () => {
+  const { app, selects } = await world()
+  modelTyped(app, "Sonnet")()
+  modelTyped(app, "opus LOW")()
+  effortTyped(app, "max")()
+  await waitFor(() => selects().length === 3, "the picks")
+  const picks = selects().map((call) => JSON.parse(call.slice(call.indexOf("{"))) as { provider?: string; model?: string; options: object })
+  expect(picks.map(({ provider, model, options }) => [provider, model, options])).toEqual([
+    ["claude", "sonnet", {}],
+    ["claude", "opus", { effort: "low" }],
+    [undefined, undefined, { effort: "max" }],
+  ])
+  expect(() => modelTyped(app, "secret")).toThrow("There is no model secret")
+  expect(() => modelTyped(app, "opus huge")).toThrow("The effort is one of low, high, max")
+  expect(() => modelTyped(app, "sonnet low")).toThrow("This model has no efforts")
+  expect(() => effortTyped(app, "huge")).toThrow("The effort is one of low, high, max")
+  expect(selects()).toHaveLength(3)
+})
+
+test("/effort alone opens the efforts of the thread's model, on the one it has", async () => {
+  const { app } = await world({ effort: "low" })
+  pickEffort(app)
+  expect(shown(app)).toMatchObject({ title: "effort", current: "low", at: 0 })
+  expect(shown(app)!.rows.map((row) => row.id)).toEqual(["low", "high", "max"])
 })
 
 test("/clear, /resume and /mode typed do what their buttons do, and none asks the server", async () => {
