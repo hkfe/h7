@@ -1,0 +1,64 @@
+#:schema ./schema.json
+# The error envelope every carrier sends, and the code lookups behind
+# h7 explain and /explain (error codes spec 9).
+[service]
+name = "Problems"
+key = "problems"
+version = "1.0.0"
+doc = "The error envelope and code lookups (error codes spec 9)."
+
+[enums.ErrorClass]
+doc = "What kind of failure (error codes spec 6.2)."
+values = { input = 1, grant = 2, config = 3, setup = 4, network = 5, backend = 6, plugin = 7, state = 8, limit = 9, transient = 10, h7 = 11, info = 12 }
+
+[enums.Severity]
+doc = "How bad (error codes spec 6.3)."
+values = { info = 1, warn = 2, error = 3, fatal = 4 }
+
+[enums.Fixer]
+doc = "Who can fix it (error codes spec 6.4)."
+values = { person = 1, author = 2, h7 = 3, none = 4 }
+
+[enums.Retry]
+doc = "Whether the same request may succeed later (error codes spec 6.5)."
+values = { no = 1, yes = 2, auto = 3 }
+
+[enums.Show]
+doc = "What may reach a window (error codes spec 6.6)."
+values = { message = 1, title = 2, log = 3 }
+
+[types.Problem]
+doc = "One error or notice, as every carrier sends it."
+fields = { code = { n = 1, type = "string" }, message = { n = 2, type = "string" }, next = { n = 3, type = "string" }, fix = { n = 4, type = "string?" }, cause = { n = 5, type = "string?" }, class = { n = 6, type = "ErrorClass" }, severity = { n = 7, type = "Severity" }, fixer = { n = 8, type = "Fixer" }, retry = { n = 9, type = "Retry" }, show = { n = 10, type = "Show" }, retry_after_ms = { n = 11, type = "u64?" }, from = { n = 12, type = "string", doc = "server, plugin:<name>, backend:<id> or client." }, details = { n = 13, type = "bytes" }, count = { n = 14, type = "u32?", doc = "Occurrences folded into this one by its once key." }, cause_id = { n = 15, type = "string?", doc = "The correlation id (contract 8.5)." } }
+
+[types.CodeInfo]
+doc = "Everything the registry knows about one code."
+fields = { code = { n = 1, type = "string" }, area = { n = 2, type = "string" }, title = { n = 3, type = "string" }, message = { n = 4, type = "string" }, next = { n = 5, type = "string" }, fix = { n = 6, type = "string" }, doc = { n = 7, type = "string" }, class = { n = 8, type = "ErrorClass" }, severity = { n = 9, type = "Severity" }, fixer = { n = 10, type = "Fixer" }, retry = { n = 11, type = "Retry" }, show = { n = 12, type = "Show" }, fields = { n = 13, type = "list<string>" }, since = { n = 14, type = "string" }, deprecated = { n = 15, type = "string?" }, replaces = { n = 16, type = "list<string>" }, renamed_to = { n = 17, type = "string?", doc = "Set when the code asked for is an old name." }, link = { n = 18, type = "string?", doc = "fatal, unpaired or attach (error codes spec 6.5)." }, caller_fault = { n = 19, type = "bool" }, retired = { n = 20, type = "string?", doc = "Set when the code asked for is retired: the release that removed it." } }
+
+[scopes.read]
+doc = "Look up what an error code means."
+basic = true
+
+[calls.explain]
+doc = "One code, core or plugin. An old name answers with the new code's info and renamed_to set."
+args = { code = { n = 1, type = "string" } }
+returns = { info = { n = 1, type = "CodeInfo" } }
+requires = { tool = "problems:read" }
+errors = ["h7/problems_unknown_code"]
+
+[calls.list]
+doc = "Every code of one owner (h7 or a plugin name), or all when unset."
+args = { owner = { n = 1, type = "string?" } }
+returns = { codes = { n = 1, type = "list<CodeInfo>" } }
+requires = { tool = "problems:read" }
+
+[errors.problems_unknown_code]
+title = "No such error code"
+doc = "Neither H7 nor a loaded plugin declares this code."
+message = "{code} is not a code H7 or a loaded plugin knows"
+next = "check the spelling; h7 explain --list shows every code"
+fields = { code = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"

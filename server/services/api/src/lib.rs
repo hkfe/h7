@@ -4,10 +4,12 @@
 //! `server/services/schema` by `h7-services-gen`. Every crate that needs
 //! these types depends on this one; none generates its own copy.
 //!
-//! Hand-written beside the generated code: [`json`] (canonical JSON) and
-//! [`catalog_rules`] (the rules every catalog `Option` must follow).
+//! Hand-written beside the generated code: [`json`] (canonical JSON),
+//! [`catalog_rules`] (the rules every catalog `Option` must follow) and
+//! [`problem`] (the error codes envelope on the wire).
 
 include!(concat!(env!("OUT_DIR"), "/services.rs"));
 
 pub mod catalog_rules;
 pub mod json;
+pub mod problem;

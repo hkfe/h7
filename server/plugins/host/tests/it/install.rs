@@ -195,7 +195,7 @@ async fn a_tampered_build_is_refused_and_nothing_is_written() {
         .unwrap_err();
     assert_eq!(err.code(), "h7/plugin_install");
     assert!(
-        err.to_string().contains("h7/signature") || err.to_string().contains("sha256"),
+        err.to_string().contains("h7/registry_signature") || err.to_string().contains("sha256"),
         "{err}"
     );
     assert_eq!(yes.0.load(Ordering::SeqCst), 0, "refused before asking");

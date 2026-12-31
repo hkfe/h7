@@ -54,7 +54,7 @@ pub(crate) fn check_plugin(dir: &Path, m: &Manifest) -> Vec<Problem> {
             Ok(text) => lints.file(&rel, &text),
             Err(e) => out.push(Problem::core(
                 &m.name,
-                codes::legacy::LAYOUT,
+                codes::CHECK_LAYOUT,
                 format!("cannot read {rel} as UTF-8 text: {e}"),
             )),
         }

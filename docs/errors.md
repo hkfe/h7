@@ -3335,9 +3335,9 @@ No plugin has that name.
 
 ## problems
 
-Looking codes up: h7 explain and /explain.
+The error envelope and code lookups (error codes spec 9).
 
-Prefix: `problems_`. Owner: `server/h7-server`.
+Prefix: `problems_`. Owner: `server/services/schema/problems.toml`.
 
 <a id="h7-problems_unknown_code"></a>
 
@@ -3347,9 +3347,10 @@ input · error · you · do not retry
 
 **No such error code**
 
-h7 explain or /explain was given a code that neither H7 nor an installed plugin declares.
+Neither H7 nor a loaded plugin declares this code.
 
-- Next: check the spelling; h7 explain --list lists every code
+- Message: `{code} is not a code H7 or a loaded plugin knows`
+- Next: check the spelling; h7 explain --list shows every code
 - Since: 0.6.0
 
 ## prompt
