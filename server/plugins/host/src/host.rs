@@ -414,6 +414,7 @@ impl PluginHost {
             first_use: Arc::clone(&first_use) as Arc<dyn crate::first_use::FirstUse>,
             intents: Arc::default(),
             notices: cfg.notices.clone(),
+            hooks: Arc::default(),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.
         let (home, source, keys, h7) = (cfg.home.clone(), cfg.source, cfg.keys, cfg.h7);
@@ -478,6 +479,12 @@ impl PluginHost {
     /// intent that is not part of a reply fails `h7/intent_caller_gone`.
     pub fn set_intent_sink(&self, sink: Arc<dyn crate::ui::IntentSink>) {
         self.0.shared.intents.set_sink(sink);
+    }
+
+    /// Who holds each hook point, and the way to run one plugin's
+    /// handler (plugin API v3 8.3).
+    pub fn hooks(&self) -> Arc<crate::hooks::HookRegistry> {
+        Arc::clone(&self.0.shared.hooks)
     }
 
     /// What windows say back reaches the plugins through this: a decline
@@ -549,8 +556,11 @@ impl PluginHost {
         let books = &s.shared.books;
         let_go(&kernel, &addr, books.with(name, |b| b.halted())).await;
         books.revived(name);
+        s.shared.hooks.forget(name);
         kernel.revive(&addr);
+        let parking = s.shared.hooks.parking(name);
         kernel.park(&addr).await.map_err(HostError::Kernel)?;
+        drop(parking);
         // A stop during the park is cleared too.
         kernel.revive(&addr);
         drop(kernel);
@@ -697,12 +707,15 @@ impl PluginHost {
             let (Ok(kernel), Ok(addr)) = (s.kernel(), s.plugin_addr(name)) else {
                 continue;
             };
+            let parking = s.shared.hooks.parking(name);
             if matches!(kernel.presence(&addr), Presence::Live | Presence::Parking)
                 && let Err(e) = kernel.park(&addr).await
             {
                 tracing::warn!(plugin = %name, error = %e, "parking the old build failed");
             }
+            drop(parking);
             s.shared.books.revived(name);
+            s.shared.hooks.forget(name);
             kernel.revive(&addr);
         }
         s.recompute_eager();
@@ -759,12 +772,14 @@ impl PluginHost {
         let parks = spec.is_some() || broken.is_some();
         let kernel = s.kernel.upgrade();
         let addr = s.plugin_addr(name).ok();
+        let parking = s.shared.hooks.parking(name);
         if parks
             && let (Some(kernel), Some(addr)) = (&kernel, &addr)
             && let Err(e) = kernel.park(addr).await
         {
             tracing::warn!(plugin = %name, error = %e, "parking a removed plugin failed");
         }
+        drop(parking);
         let (state, who) = (Arc::clone(s), name.to_string());
         let removed = tokio::task::spawn_blocking(move || state.installer.remove(&who))
             .await
@@ -799,6 +814,7 @@ impl PluginHost {
             kernel.revive(addr);
         }
         s.shared.books.revived(name);
+        s.shared.hooks.forget(name);
         s.recompute_eager();
         // Its event triggers go with it.
         crate::service::retrigger(s);

@@ -361,6 +361,7 @@ pub fn start_asking(
         first_use,
         intents: Arc::default(),
         notices: plugin_notices.clone(),
+        hooks: Arc::default(),
     });
     kernel.register_with(
         AddrPattern::parse("h7://you/laptop/plugin/*", &node()).unwrap(),

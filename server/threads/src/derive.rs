@@ -55,7 +55,9 @@ use crate::seed;
 /// results, and images (routes spec 7.3). A fork counts only its own log,
 /// not what it inherited: a deriver reads one log, and the parent's value
 /// at replay would not be the one at the fork.
-pub const RULES: u32 = 14;
+/// 15: a Thread's `turn` (plugin API v3 8.5): a turn start sets it to its
+/// own seq, a turn end clears it, and so does a process gone mid-turn.
+pub const RULES: u32 = 15;
 
 /// The kinds the thread deriver handles: every `thread.*` kind plus the
 /// backend record kinds the thread, agent and workflow nodes show, both as
@@ -506,7 +508,14 @@ impl ThreadDeriver {
                     tx.set(me, "model", model);
                 }
             }
-            Fact::TurnStarted | Fact::Resumed => {
+            Fact::TurnStarted => {
+                set_status(tx, me, "running", Now::Running, entry.time_ms);
+                // The turn is known by its start's seq, whatever runs it.
+                if is_thread {
+                    tx.set(me, "turn", Value::U64(entry.seq));
+                }
+            }
+            Fact::Resumed => {
                 set_status(tx, me, "running", Now::Running, entry.time_ms);
             }
             Fact::TurnEnded {
@@ -542,6 +551,7 @@ impl ThreadDeriver {
                 }
                 if is_thread {
                     tx.set(me, "ended_reason", num(pb_turn_status(status) as i32));
+                    tx.set(me, "turn", Value::Null);
                 }
                 // Every kind shows tokens (spec 7.2 "live status, tokens and
                 // phase"); a workflow's turns are its agents' work.
@@ -843,6 +853,7 @@ impl Deriver for ThreadDeriver {
                 let turn = is(tx.get(me, "state"), running) || is(tx.get(me, "state"), waiting);
                 if is_thread && e.tier != "hot" && turn {
                     set_status(tx, me, "idle", Now::Idle, entry.time_ms);
+                    tx.set(me, "turn", Value::Null);
                 }
                 set_tier(tx, me, &e.tier);
             }

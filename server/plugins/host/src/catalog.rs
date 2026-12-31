@@ -74,6 +74,10 @@ pub enum UseError {
         scope: String,
         tiers: Vec<String>,
     },
+    #[error("[services] hooks: a hook point's scope comes from its [hooks.<point>] table")]
+    HooksListed,
+    #[error("[hooks] {key}: there is no such hook point")]
+    NoSuchHook { key: String },
 }
 
 pub const SERVICE_UNKNOWN: Code = codes::legacy::SERVICE_UNKNOWN;
@@ -87,7 +91,9 @@ impl Coded for UseError {
             UseError::Reserved => h7_plugins_runtime::error::SERVICE_UNDECLARED,
             UseError::NoSuchScope { .. }
             | UseError::NotGrantable { .. }
-            | UseError::Tier { .. } => codes::MANIFEST_INVALID,
+            | UseError::Tier { .. }
+            | UseError::HooksListed
+            | UseError::NoSuchHook { .. } => codes::MANIFEST_INVALID,
         }
     }
 
@@ -119,6 +125,12 @@ impl Coded for UseError {
             }
             UseError::Tier { key, scope, .. } => {
                 format!("remove {scope:?} from scopes for {key} in plugin.toml")
+            }
+            UseError::HooksListed => "remove hooks from [services] in plugin.toml; \
+                                      [hooks.<point>] grants each point's scope"
+                .to_string(),
+            UseError::NoSuchHook { key } => {
+                format!("remove [hooks.{key}] from plugin.toml, or update H7")
             }
         })
     }
@@ -155,7 +167,9 @@ pub fn uses(m: &Manifest, grants: &'static [ServiceGrant]) -> Result<Uses, UseEr
 /// listed scope that is not there, not grantable or not open to `tier`
 /// is an error. `<key>:subscribe` comes with the service when it has
 /// events, and the param tools (`exec:<program>`, `net:<host>`) with the
-/// scope that holds their calls.
+/// scope that holds their calls. Each `[hooks.<key>]` adds its point's
+/// scope (`hooks:check`), as a program adds `exec:<program>` (plugin API
+/// v3 8.4); a `hooks` entry under `[services]` is refused.
 pub fn uses_for(
     m: &Manifest,
     grants: &'static [ServiceGrant],
@@ -165,6 +179,9 @@ pub fn uses_for(
     for (key, decl) in &m.services {
         if key == "plugin" {
             return Err(UseError::Reserved);
+        }
+        if key == HOOKS {
+            return Err(UseError::HooksListed);
         }
         let grant = (grants.iter())
             .find(|g| g.key == *key)
@@ -201,7 +218,63 @@ pub fn uses_for(
             out.tools.insert(format!("{key}:subscribe"));
         }
     }
+    for key in m.hooks.keys() {
+        let scope = hook_scope(key, grants, tier)?;
+        out.tools.insert(format!("{HOOKS}:{}", scope.name));
+        if out.forced.is_none() && scope.eager {
+            out.forced = Some((HOOKS, scope.name));
+        }
+    }
     Ok(out)
+}
+
+/// The `[services]` key of the hook scopes (`server/services/schema/local/hooks.toml`).
+pub const HOOKS: &str = "hooks";
+
+/// The scope that the hook point with schema key `key` needs, from
+/// `grants`: `check` for `tool_check`. A scope only some tiers may hold
+/// is refused to the others, as a listed scope is.
+fn hook_scope(
+    key: &str,
+    grants: &'static [ServiceGrant],
+    tier: Option<&str>,
+) -> Result<&'static ScopeDef, UseError> {
+    let no_such = || UseError::NoSuchHook {
+        key: key.to_string(),
+    };
+    let point = registry::hook(key).ok_or_else(no_such)?;
+    let (service, name) = point.scope.split_once(':').ok_or_else(no_such)?;
+    let grant =
+        (grants.iter())
+            .find(|g| g.key == service)
+            .ok_or_else(|| UseError::NoSuchService {
+                key: service.to_string(),
+            })?;
+    let scope = grant.scope(name).ok_or_else(no_such)?;
+    if let Some(tier) = tier
+        && !scope.tiers.is_empty()
+        && !scope.tiers.contains(&tier)
+    {
+        return Err(UseError::Tier {
+            key: service.to_string(),
+            scope: name.to_string(),
+            tiers: scope.tiers.iter().map(ToString::to_string).collect(),
+        });
+    }
+    Ok(scope)
+}
+
+/// The reason the person is shown for holding `tool`: its service's
+/// `why`, or for a hook scope (`hooks:check`) the `why` of the first
+/// `[hooks.<point>]` that needs it.
+pub fn why_of(m: &Manifest, tool: &str) -> Option<String> {
+    let (key, _) = tool.split_once(':')?;
+    if key != HOOKS {
+        return m.services.get(key).and_then(|s| s.why.clone());
+    }
+    (m.hooks.iter())
+        .find(|(point, _)| registry::hook(point).is_some_and(|h| h.scope == tool))
+        .map(|(_, d)| d.why.clone())
 }
 
 /// The scopes of `grant` a plugin holds when it lists `listed`: the

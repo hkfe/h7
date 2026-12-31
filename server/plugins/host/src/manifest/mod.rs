@@ -106,6 +106,15 @@ pub struct Manifest {
     pub keys: BTreeMap<String, KeyDecl>,
     /// Schema 3: `[tools.<name>]`, the tools it gives the agent.
     pub tools: BTreeMap<String, ToolDecl>,
+    /// Plugin API 3: `[hooks.<key>]`, the hook points it uses, by schema
+    /// key (`tool_check`). Declaring one grants the point's scope.
+    pub hooks: BTreeMap<String, HookDecl>,
+    /// Plugin API 3: `[provides]`, the named interfaces it provides, by
+    /// name, with the version it gives (plugin API v3 13.2).
+    pub provides: BTreeMap<String, semver::Version>,
+    /// Plugin API 3: `[uses]`, the named interfaces it uses, by name, with
+    /// the range it takes.
+    pub uses: BTreeMap<String, semver::VersionReq>,
     /// In file order, which is the order of the settings form.
     pub settings: Vec<Setting>,
     pub errors: BTreeMap<String, ErrorDoc>,
@@ -202,6 +211,19 @@ pub struct ToolDecl {
     /// The tool's JSON Schema (`input`), an object schema; with none,
     /// `{"type": "object"}`: the tool takes no arguments.
     pub input: serde_json::Value,
+}
+
+/// A hook point the plugin uses (`[hooks.<key>]`, plugin API v3 8.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookDecl {
+    /// The reason shown at install.
+    pub why: String,
+    /// Its place in the chain within its tier: higher runs first, from
+    /// -100 to 100.
+    pub priority: i32,
+    /// What a fault or a lost holder counts as: one of the point's
+    /// `fail_choices`. `None` takes the point's `fail`.
+    pub fail: Option<String>,
 }
 
 /// What a plugin may ask for, each with the reason shown when it asks.

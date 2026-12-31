@@ -250,11 +250,30 @@ fn proxy(lua: &Lua, plugin: String) -> mlua::Result<Table> {
     Ok(table)
 }
 
+/// Finds the plugin that provides a named interface (plugin API v3 13.2)
+/// for `Plugins:Interface(name)`: its name, or the code and message to
+/// refuse with. The host decides: the interface must be under the
+/// manifest's `[uses]`, and the setting `interfaces/<name>` picks among
+/// its providers.
+pub type FindInterface =
+    Arc<dyn Fn(&str) -> Result<String, (h7_errors::Code, String)> + Send + Sync>;
+
+/// A [`FindInterface`] for a plugin that uses no interface.
+pub fn no_interfaces() -> FindInterface {
+    Arc::new(|name: &str| {
+        Err((
+            DEP_MISSING,
+            format!("{name} is not under [uses] in plugin.toml"),
+        ))
+    })
+}
+
 /// The `Plugins` table a plugin's `h7:GetService('Plugins')` returns:
 /// `Export`, `Get` for the plugins in `deps` (the manifest's
-/// `[dependencies]`) and, through `__index`, the generated `Plugins`
-/// service table when the manifest declares `plugins`.
-pub fn plugins_local(deps: BTreeSet<String>) -> LocalFn {
+/// `[dependencies]`), `Interface` for the named interfaces `find`
+/// resolves and, through `__index`, the generated `Plugins` service table
+/// when the manifest declares `plugins`.
+pub fn plugins_local(deps: BTreeSet<String>, find: FindInterface) -> LocalFn {
     let deps = Arc::new(deps);
     Arc::new(move |lua: &Lua, generated: Option<Table>| {
         let table = lua.create_table()?;
@@ -272,6 +291,16 @@ pub fn plugins_local(deps: BTreeSet<String>) -> LocalFn {
             proxy(lua, name)
         })?;
         table.raw_set("Get", get)?;
+        // `Plugins:Interface(name)`: the winning provider's exports, called
+        // as `Plugins:Get` calls a dependency's.
+        let find = Arc::clone(&find);
+        let interface = lua.create_function(
+            move |lua, (_this, name): (Value, String)| match find(&name) {
+                Ok(plugin) => proxy(lua, plugin),
+                Err((code, message)) => Err(thrown(code, message)),
+            },
+        )?;
+        table.raw_set("Interface", interface)?;
         if let Some(generated) = generated {
             let meta = lua.create_table()?;
             meta.raw_set("__index", generated)?;

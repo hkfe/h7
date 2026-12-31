@@ -1,7 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
+
+use h7_errors::codes;
 
 use h7_plugins_runtime::outbox::{BACKLOG, Outbox, Outgoing};
 use h7_plugins_runtime::rt::{Budgets, Entry, Fault, Vm, VmConfig};
@@ -12,9 +15,17 @@ fn make(deps: &[&str]) -> (Vm, tokio::sync::mpsc::Receiver<Outgoing>) {
 }
 
 fn make_with(deps: &[&str], budgets: Budgets) -> (Vm, tokio::sync::mpsc::Receiver<Outgoing>) {
+    make_found(deps, budgets, exports::no_interfaces())
+}
+
+fn make_found(
+    deps: &[&str],
+    budgets: Budgets,
+    find: exports::FindInterface,
+) -> (Vm, tokio::sync::mpsc::Receiver<Outgoing>) {
     let deps: BTreeSet<String> = deps.iter().map(|s| s.to_string()).collect();
     let locals: Vec<(&'static str, bridge::LocalFn)> =
-        vec![("Plugins", exports::plugins_local(deps))];
+        vec![("Plugins", exports::plugins_local(deps, find))];
     let config =
         VmConfig::new(budgets).with_get_service(bridge::get_service(BTreeSet::new(), locals));
     let mut vm = Vm::new("p", config).unwrap();
@@ -132,6 +143,56 @@ fn get_needs_a_dependency_and_its_calls_post_invoke() {
         .run(Entry::Event, |lua| lua.load("return F:State()").eval())
         .unwrap();
     assert_eq!(state, "done");
+}
+
+#[test]
+fn interface_calls_the_provider_the_host_finds_or_refuses_with_its_code() {
+    let find: exports::FindInterface = Arc::new(|name: &str| match name {
+        "status" => Ok("gitstatus".to_string()),
+        "picker" => Err((
+            codes::PLUGIN_EXPORT_MISSING,
+            "no installed plugin provides picker".to_string(),
+        )),
+        _ => Err((
+            codes::legacy::DEP_MISSING,
+            format!("{name} is not under [uses] in plugin.toml"),
+        )),
+    });
+    let (mut vm, mut rx) = make_found(&[], Budgets::default(), find);
+    vm.run(Entry::Event, |lua| {
+        lua.load("F = h7:GetService('Plugins'):Interface('status').Branch(1)")
+            .exec()
+    })
+    .unwrap();
+    let Outgoing::Invoke {
+        plugin, function, ..
+    } = rx.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        (plugin.as_str(), function.as_str()),
+        ("gitstatus", "Branch")
+    );
+    // A user of a missing interface gets the coded refusal.
+    let err = vm
+        .run(Entry::Event, |lua| {
+            lua.load("return h7:GetService('Plugins'):Interface('picker')")
+                .eval::<mlua::Value>()
+        })
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("h7/plugin_export_missing"),
+        "{err}"
+    );
+    let err = vm
+        .run(Entry::Event, |lua| {
+            lua.load("return h7:GetService('Plugins'):Interface('other')")
+                .eval::<mlua::Value>()
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("h7/dep_missing"), "{err}");
+    assert!(err.to_string().contains("[uses]"), "{err}");
 }
 
 #[test]
