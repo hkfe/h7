@@ -143,11 +143,6 @@ export type Handle = {
 	Remove: (self: Handle) -> (),
 }
 
---- What kind of failure an error is (error codes spec 6.2).
---- @since 3.0
-export type ErrorClass = "input" | "grant" | "config" | "setup" | "network" | "backend"
-	| "plugin" | "state" | "limit" | "transient" | "h7" | "info"
-
 --- An error value. code is "h7/<code>" for H7's own, "<plugin>/<code>" for a
 --- plugin's (declared in plugin.toml [errors]). Match a code with
 --- h7:Is(err, code), which follows renames; act on a kind of failure with
@@ -161,8 +156,11 @@ export type H7Error = {
 	--- What the plugin's author must change, when that is who fixes it.
 	--- @since 3.0
 	fix: string?,
+	--- What kind of failure it is (error codes spec 6.2): the same names
+	--- as ErrorClass in the generated Errors.d.luau.
 	--- @since 3.0
-	class: ErrorClass,
+	class: "input" | "grant" | "config" | "setup" | "network" | "backend"
+		| "plugin" | "state" | "limit" | "transient" | "h7" | "info",
 	--- @since 3.0
 	severity: "info" | "warn" | "error" | "fatal",
 	--- Who can fix it: the person, the plugin's author, H7, or nobody.

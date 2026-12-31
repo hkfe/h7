@@ -46,6 +46,10 @@ fn vm(plugin: &str) -> (Vm, Lines) {
         version: "1.0.0".into(),
         own: Arc::new(own),
         lookup: None,
+        // Dependency `dep` renamed `old` to `new`.
+        successor: Some(Arc::new(|code: &str| {
+            (code == "dep/old").then(|| "dep/new".to_string())
+        })),
     };
     let language: Language =
         Arc::new(move |lua: &mlua::Lua, h7: &Table| errors::install(lua, h7, setup.clone()));
@@ -128,6 +132,14 @@ fn h7_is_follows_a_rename() {
                 h7:Is(42, 'no_repo')",
     );
     assert!(own && bare && !not_err);
+    // Another plugin's rename, from the code layer.
+    let (dep_old_new, dep_new_old, dep_other): (bool, bool, bool) = eval(
+        &mut vm,
+        "return h7:Is({ code = 'dep/new' }, 'dep/old'), \
+                h7:Is({ code = 'dep/old' }, 'dep/new'), \
+                h7:Is({ code = 'dep/other' }, 'dep/old')",
+    );
+    assert!(dep_old_new && dep_new_old && !dep_other);
 }
 
 #[test]
@@ -149,6 +161,9 @@ fn an_undeclared_code_warns_once_for_many_calls() {
         .collect();
     assert_eq!(warned.len(), 1, "{warned:?}");
     assert!(warned[0].starts_with("h7/undeclared_code: "), "{warned:?}");
+    // Its author fixes it by declaring it.
+    let fix: String = eval(&mut vm, "return h7:Error('nope').fix");
+    assert_eq!(fix, "add it under [errors.nope] in plugin.toml");
 }
 
 #[test]
@@ -194,6 +209,53 @@ fn a_forged_table_becomes_plugin_code_foreign() {
             .iter()
             .any(|(level, l)| *level == Level::Error && l.contains("h7/git_failed: fake")),
         "{lines:?}"
+    );
+}
+
+#[test]
+fn a_made_table_recoded_to_another_owner_is_forged() {
+    let (mut vm, _) = vm("git");
+    let code: String = vm
+        .run(Entry::Event, |lua| {
+            let recoded: Value = lua
+                .load("local e = h7:Error('no_repo') e.code = 'h7/git_failed' return e")
+                .eval()?;
+            let Value::Table(t) = errors::checked(lua, recoded)? else {
+                unreachable!("a table stays a table");
+            };
+            t.get("code")
+        })
+        .unwrap();
+    assert_eq!(code, "h7/plugin_code_foreign");
+}
+
+#[test]
+fn notices_raise_takes_an_error() {
+    let (mut vm, _) = vm("git");
+    let args: Vec<String> = vm
+        .run(Entry::Event, |lua| {
+            // A stand-in for the generated Notices: it returns its arguments.
+            let generated: Table = lua
+                .load("return { Raise = function(_, ...) return { ... } end }")
+                .eval()?;
+            let notices = (errors::notices_local())(lua, Some(generated))?;
+            let raise: mlua::Function = lua
+                .load(
+                    "return function(Notices) \
+                     return Notices:Raise(h7:Error('no_repo', { folder = '/tmp' })) end",
+                )
+                .eval()?;
+            raise.call(notices)
+        })
+        .unwrap();
+    assert_eq!(
+        args,
+        [
+            "warn",
+            "git/no_repo",
+            "/tmp is not inside a git repository",
+            "open a chat in a folder inside a repository",
+        ]
     );
 }
 

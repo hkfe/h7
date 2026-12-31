@@ -296,10 +296,12 @@ once = ["folder"]
 
 `error(h7:Error("no_repo", { folder = f }))` raises one; a field missing
 from the table reads `?`. A code plugin.toml does not declare is still
-made, as class `plugin`, and the plugin log says so once per code and
-version (`h7/plugin_code_undeclared`).
+made, as class `plugin` with a fix that says to declare it, and the
+plugin log says so once per code and version (`h7/undeclared_code` for
+now; it becomes `h7/plugin_code_undeclared`).
 `h7:Is(err, "h7/git_not_repo")` matches a code, and an old name of it.
-A table the plugin writes itself with another owner's code becomes
+A table the plugin writes itself with another owner's code, or an error
+whose code it changes to one, becomes
 `h7/plugin_code_foreign`; passing an error it got through is fine.
 `inv:Fail(err)` and `Notices:Raise(err)` take an error too.
 

@@ -67,6 +67,7 @@ pub fn language(me: SelfInfo, errors: BTreeMap<String, ErrorDoc>) -> Language {
             version: me.version.clone(),
             own: Arc::clone(&errors),
             lookup: Some(crate::codes::lookup()),
+            successor: Some(crate::codes::successors()),
         };
         h7_plugins_runtime::errors::install(lua, h7, setup)
     })

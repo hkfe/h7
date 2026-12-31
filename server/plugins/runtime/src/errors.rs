@@ -2,10 +2,11 @@
 //! tables that failed calls and `h7:Error` make, `h7:Is`, and the owner
 //! rules a raised table must pass.
 //!
-//! Every table made here is kept in a weak set, so a raised table can be
-//! told from one the plugin wrote itself. A plugin may pass any error it
-//! got through unchanged; a table it wrote with another owner's code is
-//! forged and becomes `h7/plugin_code_foreign`.
+//! Every table made here is kept in a weak set with the code it was made
+//! with, so a raised table can be told from one the plugin wrote or
+//! changed itself. A plugin may pass any error it got through unchanged;
+//! a table it wrote or recoded with another owner's code is forged and
+//! becomes `h7/plugin_code_foreign`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,7 +20,7 @@ use crate::faults::Level;
 use crate::future::Failure;
 use crate::glue::{check_json_size, colon};
 
-/// The weak-keyed set of the error tables made here.
+/// The weak-keyed set of the error tables made here, each with its code.
 const MADE: &str = "h7.errors.made";
 /// The one metatable every error table shares.
 const META: &str = "h7.errors.meta";
@@ -114,6 +115,10 @@ impl CodeSpec {
 /// Finds another plugin's code in the host's code layer (spec 8.4).
 pub type Lookup = Arc<dyn Fn(&str) -> Option<Arc<CodeSpec>> + Send + Sync>;
 
+/// The code in the host's code layer that took another plugin's old code
+/// over (its `replaces` names it), if one does.
+pub type Successor = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 /// Whose a VM's error values are, and the codes its plugin declares.
 #[derive(Clone)]
 pub struct Setup {
@@ -123,6 +128,8 @@ pub struct Setup {
     pub own: Arc<BTreeMap<String, CodeSpec>>,
     /// Other plugins' codes.
     pub lookup: Option<Lookup>,
+    /// Other plugins' renames.
+    pub successor: Option<Successor>,
 }
 
 /// Sets up the VM's error values and puts `Error` and `Is` on its `h7`.
@@ -244,9 +251,12 @@ fn made(lua: &Lua) -> mlua::Result<Table> {
     Ok(set)
 }
 
-/// Whether `t` is an error table made here.
-fn is_made(lua: &Lua, t: &Table) -> mlua::Result<bool> {
-    Ok(made(lua)?.raw_get::<Option<bool>>(t)?.unwrap_or(false))
+/// Whether `t` is an error table made here that still has the code it
+/// was made with. A plugin that changes a made table's code has written
+/// its own.
+fn made_with(lua: &Lua, t: &Table, code: &str) -> mlua::Result<bool> {
+    let made: Option<String> = made(lua)?.raw_get(t)?;
+    Ok(made.as_deref() == Some(code))
 }
 
 fn build(lua: &Lua, p: Parts<'_>) -> mlua::Result<Table> {
@@ -270,7 +280,7 @@ fn build(lua: &Lua, p: Parts<'_>) -> mlua::Result<Table> {
         t.raw_set("vars", vars)?;
     }
     t.set_metatable(Some(meta(lua)?))?;
-    made(lua)?.raw_set(&t, true)?;
+    made(lua)?.raw_set(&t, p.code)?;
     Ok(t)
 }
 
@@ -339,7 +349,7 @@ fn error(lua: &Lua, code: &str, vars: Option<Table>) -> mlua::Result<Table> {
         }
     };
     let declared = setup.own.get(own);
-    let keys = declared.cloned().unwrap_or_else(CodeSpec::undeclared);
+    let keys = declared.cloned().unwrap_or_else(|| undeclared_keys(own));
     let message = match declared {
         Some(spec) => fill(&spec.message, &values),
         None => {
@@ -367,6 +377,17 @@ fn error(lua: &Lua, code: &str, vars: Option<Table>) -> mlua::Result<Table> {
             vars,
         },
     )
+}
+
+/// The keys of an undeclared code: its author fixes it by declaring it,
+/// as `h7/plugin_code_undeclared` says.
+fn undeclared_keys(name: &str) -> CodeSpec {
+    let fix = (h7_errors::global().get(codes::PLUGIN_CODE_UNDECLARED))
+        .map_or("add it under [errors.<code>] in plugin.toml", |s| s.fix);
+    CodeSpec {
+        fix: fix.replace("<code>", name),
+        ..CodeSpec::undeclared()
+    }
 }
 
 /// Says in the plugin log, once per plugin, code and version, that the
@@ -440,7 +461,8 @@ fn is(lua: &Lua, err: &Value, code: &str) -> mlua::Result<bool> {
 }
 
 /// The code `code` names now: a bare name is the plugin's own; an old
-/// name is the code that took it over.
+/// name is the code that took it over, H7's, the plugin's own or another
+/// plugin's.
 fn current(lua: &Lua, code: &str) -> String {
     let setup = setup(lua);
     let full = match &setup {
@@ -450,7 +472,9 @@ fn current(lua: &Lua, code: &str) -> String {
     if let Some(r) = h7_errors::renamed(&full).filter(|r| r.resolves()) {
         return r.new.as_str().to_string();
     }
-    if let Some(s) = &setup {
+    let Some(s) = &setup else { return full };
+    let owner = full.split_once('/').map_or("", |(owner, _)| owner);
+    if owner == s.plugin {
         let old_of = |old: &String| {
             *old == full || (!old.contains('/') && format!("{}/{old}", s.plugin) == full)
         };
@@ -461,6 +485,10 @@ fn current(lua: &Lua, code: &str) -> String {
         {
             return format!("{}/{name}", s.plugin);
         }
+    } else if owner != "h7"
+        && let Some(new) = s.successor.as_ref().and_then(|find| find(&full))
+    {
+        return new;
     }
     full
 }
@@ -485,7 +513,7 @@ pub fn checked(lua: &Lua, err: Value) -> mlua::Result<Value> {
     let Some((owner, _)) = code.split_once('/').filter(|_| valid_code(&code)) else {
         return Ok(err);
     };
-    if owner == plugin || is_made(lua, t)? {
+    if owner == plugin || made_with(lua, t, &code)? {
         return Ok(err);
     }
     let message = match t.raw_get::<Value>("message")? {

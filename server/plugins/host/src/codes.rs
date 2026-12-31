@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use h7_plugins_runtime::errors::{CodeSpec, Lookup};
+use h7_plugins_runtime::errors::{CodeSpec, Lookup, Successor};
 
 /// Every plugin's codes: plugin name, then the name after the slash.
 static LAYER: RwLock<BTreeMap<String, BTreeMap<String, Arc<CodeSpec>>>> =
@@ -43,6 +43,22 @@ pub fn get(code: &str) -> Option<Arc<CodeSpec>> {
     layer.get(owner)?.get(name).cloned()
 }
 
+/// The code that took the old plugin code `old` (`git/not_repo`) over:
+/// one of the same plugin's codes whose `replaces` names it, as
+/// `not_repo` or `git/not_repo`. None for an `h7/` code.
+pub fn successor(old: &str) -> Option<String> {
+    let (owner, name) = old.split_once('/')?;
+    if owner == "h7" {
+        return None;
+    }
+    let layer = LAYER.read().unwrap_or_else(PoisonError::into_inner);
+    let (new, _) = layer
+        .get(owner)?
+        .iter()
+        .find(|(_, spec)| (spec.replaces.iter()).any(|r| r == old || r == name))?;
+    Some(format!("{owner}/{new}"))
+}
+
 /// Every plugin code in the layer, in code order.
 pub fn list() -> Vec<(String, Arc<CodeSpec>)> {
     let layer = LAYER.read().unwrap_or_else(PoisonError::into_inner);
@@ -56,4 +72,9 @@ pub fn list() -> Vec<(String, Arc<CodeSpec>)> {
 /// [`get`], as the runtime looks another plugin's code up.
 pub fn lookup() -> Lookup {
     Arc::new(get)
+}
+
+/// [`successor`], as `h7:Is` follows another plugin's rename.
+pub fn successors() -> Successor {
+    Arc::new(successor)
 }

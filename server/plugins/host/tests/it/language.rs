@@ -104,6 +104,14 @@ fn the_code_layer_answers_for_a_loaded_plugin() {
             .iter()
             .any(|(c, _)| c == "coded-layer/push_failed")
     );
+    // Its rename, as another plugin's h7:Is follows it.
+    assert_eq!(
+        codes::successor("coded-layer/remote_missing").as_deref(),
+        Some("coded-layer/no_remote")
+    );
+    assert!(codes::successor("coded-layer/no_remote").is_none());
+    assert!(codes::successor("h7/task_failed").is_none());
     codes::clear("coded-layer");
     assert!(codes::get("coded-layer/no_remote").is_none());
+    assert!(codes::successor("coded-layer/remote_missing").is_none());
 }
