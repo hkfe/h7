@@ -25,6 +25,8 @@ afterEach(() => {
 })
 
 const FOLDER = "/work"
+/** Labels come from ids then. */
+const NO_CATALOG = { providers: () => [], models: () => [] }
 const DONE = [{ kind: "user", text: "hi" }] as Event[]
 
 async function world() {
@@ -141,10 +143,10 @@ test("a fork of a fork has all of it; what still waits there is not asked here, 
   }
   const ports = { entries: async (thread: string) => logs[thread] ?? Promise.reject(new Error("no thread")) } as unknown as Ports
   const decoders = { decode: (e: LogRecord) => (e.kind === "test.event" ? [JSON.parse(new TextDecoder().decode(e.payload)) as Event] : logDecoders().decode(e)) }
-  const before = async (from: string) => (await saidBefore(createdBy({ forkedFrom: from, fromSeq: 2n }), ports, decoders)).map((e) => ("text" in e ? e.text : e.kind))
+  const before = async (from: string) => (await saidBefore(createdBy({ forkedFrom: from, fromSeq: 2n }), ports, decoders, NO_CATALOG)).map((e) => ("text" in e ? e.text : e.kind))
   expect(await before(b)).toEqual(["first", "approval_needed", "approval_resolved", "The chat was forked here.", "second", "The chat was forked here."])
   expect(await before("h7://you/laptop/thread/gone")).toEqual(["Could not read what was said before the fork: no thread"])
-  expect(await saidBefore(createdBy({}), ports, decoders)).toEqual([])
+  expect(await saidBefore(createdBy({}), ports, decoders, NO_CATALOG)).toEqual([])
 })
 
 test("a closed chat goes under the archived ones, and is among the threads again once it is opened or works", async () => {
