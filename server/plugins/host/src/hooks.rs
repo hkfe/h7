@@ -5,12 +5,13 @@
 //! A plugin is listed for a point when its manifest declares the point
 //! (`[hooks.<key>]`, which grants the scope) and its load registered a
 //! handler (`Hooks:On`). It leaves the list when the person stops,
-//! reloads, updates or removes it. A plugin stopped by faults stays listed
+//! reloads, updates or removes it. A plugin stopped by faults or crashed
+//! (a panic, a store fault, any drop the host did not ask for) stays listed
 //! as lost: it counts as its `fail` choice on every run until the person
 //! fixes, disables or removes it, so a crashed guard's deny does not
 //! vanish. The chain runner (`run_hook`) reads [`HookRegistry::chain`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -107,6 +108,8 @@ struct Inner {
     live: BTreeMap<String, (u64, Ctx)>,
     calls: BTreeMap<u64, Pending>,
     next: u64,
+    /// Plugins the host is parking on purpose: see [`HookRegistry::parking`].
+    parking: BTreeSet<String>,
 }
 
 /// The host's hook registry. One per plugin host, shared by its actors.
@@ -156,6 +159,22 @@ impl HookRegistry {
             }
         }
         end(&mut g, plugin, inc);
+    }
+
+    /// The host is about to park `plugin` on purpose (the person stops,
+    /// reloads, updates or removes it). While the guard lives, a drop of
+    /// its behaviour lets its holders go. Any other drop leaves them lost.
+    pub fn parking(&self, plugin: &str) -> Parking<'_> {
+        self.lock().parking.insert(plugin.to_string());
+        Parking {
+            hooks: self,
+            plugin: plugin.to_string(),
+        }
+    }
+
+    /// Whether the host is parking `plugin` on purpose right now.
+    pub fn is_parking(&self, plugin: &str) -> bool {
+        self.lock().parking.contains(plugin)
     }
 
     /// The person reloaded, updated or removed `plugin`: whatever it held
@@ -237,6 +256,20 @@ impl HookRegistry {
             .get(&id)
             .is_some_and(|c| c.plugin == plugin && c.inc == inc);
         if mine { g.calls.remove(&id) } else { None }
+    }
+}
+
+/// A park the host asked for, from [`HookRegistry::parking`]. It ends
+/// when dropped.
+#[must_use = "the park counts as asked for only while this lives"]
+pub struct Parking<'a> {
+    hooks: &'a HookRegistry,
+    plugin: String,
+}
+
+impl Drop for Parking<'_> {
+    fn drop(&mut self) {
+        self.hooks.lock().parking.remove(&self.plugin);
     }
 }
 

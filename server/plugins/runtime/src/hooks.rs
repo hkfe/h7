@@ -281,22 +281,20 @@ fn input_value(lua: &Lua, info: &HookInfo, bytes: &[u8]) -> mlua::Result<Value> 
             format!("the {} input does not decode: {e}", info.name),
         )
     };
-    match (info.service, info.input) {
-        ("thread", "ToolCheck") => {
+    // `info.input` is the full message name, such as `h7.svc.thread.ToolCheck`.
+    match info.input {
+        "h7.svc.thread.ToolCheck" => {
             luau::to_lua_thread_tool_check(lua, &pb::ToolCheck::decode(bytes).map_err(bad)?)
         }
-        ("thread", "BeforeSend") => {
+        "h7.svc.thread.BeforeSend" => {
             luau::to_lua_thread_before_send(lua, &pb::BeforeSend::decode(bytes).map_err(bad)?)
         }
-        ("thread", "OnStop") => {
+        "h7.svc.thread.OnStop" => {
             luau::to_lua_thread_on_stop(lua, &pb::OnStop::decode(bytes).map_err(bad)?)
         }
-        (service, input) => Err(thrown(
+        input => Err(thrown(
             INTERNAL,
-            format!(
-                "this H7 cannot read {service}.{input}, the input of {}",
-                info.name
-            ),
+            format!("this H7 cannot read {input}, the input of {}", info.name),
         )),
     }
 }
@@ -338,12 +336,15 @@ fn verdict(lua: &Lua, info: &HookInfo, v: Value) -> Result<pb::HookVerdictOut, N
     let name = match &v {
         Value::String(s) => {
             let s = s.to_str()?.to_string();
-            if s != "pass" && s != "ask" {
-                return Err(not(format!(
-                    "{s:?}, which is not a verdict: answer \"pass\", \"ask\" or a table such as {{ Deny = reason }}"
-                )));
+            match s.as_str() {
+                "pass" => "pass",
+                "ask" => "ask",
+                _ => {
+                    return Err(not(format!(
+                        "{s:?}, which is not a verdict: answer \"pass\", \"ask\" or a table such as {{ Deny = reason }}"
+                    )));
+                }
             }
-            s
         }
         Value::Table(t) => table_verdict(lua, info, t, &mut out)?,
         other => {
@@ -353,14 +354,14 @@ fn verdict(lua: &Lua, info: &HookInfo, v: Value) -> Result<pb::HookVerdictOut, N
             )));
         }
     };
-    if !info.verdicts.contains(&name.as_str()) {
+    if !info.verdicts.contains(&name) {
         return Err(not(format!(
             "{name}, which {} does not take; it takes {}",
             info.name,
             info.verdicts.join(", ")
         )));
     }
-    let value = Value::String(lua.create_string(&name)?);
+    let value = Value::String(lua.create_string(name)?);
     out.verdict = luau::enum_from_thread_hook_verdict(lua, value, "verdict")?;
     Ok(out)
 }

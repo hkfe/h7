@@ -558,7 +558,9 @@ impl PluginHost {
         books.revived(name);
         s.shared.hooks.forget(name);
         kernel.revive(&addr);
+        let parking = s.shared.hooks.parking(name);
         kernel.park(&addr).await.map_err(HostError::Kernel)?;
+        drop(parking);
         // A stop during the park is cleared too.
         kernel.revive(&addr);
         drop(kernel);
@@ -705,11 +707,13 @@ impl PluginHost {
             let (Ok(kernel), Ok(addr)) = (s.kernel(), s.plugin_addr(name)) else {
                 continue;
             };
+            let parking = s.shared.hooks.parking(name);
             if matches!(kernel.presence(&addr), Presence::Live | Presence::Parking)
                 && let Err(e) = kernel.park(&addr).await
             {
                 tracing::warn!(plugin = %name, error = %e, "parking the old build failed");
             }
+            drop(parking);
             s.shared.books.revived(name);
             s.shared.hooks.forget(name);
             kernel.revive(&addr);
@@ -768,12 +772,14 @@ impl PluginHost {
         let parks = spec.is_some() || broken.is_some();
         let kernel = s.kernel.upgrade();
         let addr = s.plugin_addr(name).ok();
+        let parking = s.shared.hooks.parking(name);
         if parks
             && let (Some(kernel), Some(addr)) = (&kernel, &addr)
             && let Err(e) = kernel.park(addr).await
         {
             tracing::warn!(plugin = %name, error = %e, "parking a removed plugin failed");
         }
+        drop(parking);
         let (state, who) = (Arc::clone(s), name.to_string());
         let removed = tokio::task::spawn_blocking(move || state.installer.remove(&who))
             .await

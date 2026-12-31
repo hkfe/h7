@@ -80,6 +80,9 @@ fn check_refuses_an_unknown_point_a_bad_fail_a_bad_priority_and_no_why() {
     assert!(err.contains("priority is from -100 to 100"), "{err}");
     let err = manifest("[hooks.tool_check]\npriority = 1\n").unwrap_err();
     assert!(err.contains("needs why"), "{err}");
+    let err = manifest("[hooks.tool_check]\nwhy = \"\"\n").unwrap_err();
+    assert!(err.contains("why is empty: say why"), "{err}");
+    assert!(!err.contains("leave it out"), "{err}");
     let err = manifest(&format!("{DECLARED}stop = true\n")).unwrap_err();
     assert!(err.contains("stop"), "{err}");
     // Plugin API 2 has no hook points.
@@ -220,11 +223,32 @@ async fn a_guard_joins_the_chain_when_it_starts_and_leaves_when_it_stops() {
     assert_eq!(hooks.chain(CHECK), [guard_holder(false)]);
     assert!(hooks.chain("turn.on_stop").is_empty());
     // Parked (the person stopped it): it leaves the chain at once.
+    let parking = hooks.parking(GUARD);
     fx.kernel.park(&addr(GUARD)).await.unwrap();
+    drop(parking);
     until("the guard left", || {
         hooks.chain(CHECK).is_empty().then_some(())
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guard_dropped_without_an_asked_park_stays_in_the_chain_as_lost() {
+    let fx = start(&[GUARD]);
+    let hooks = fx.shared.hooks.clone();
+    fx.kernel.ensure(&addr(GUARD)).await.unwrap();
+    until("held", || (hooks.held(CHECK) == 1).then_some(())).await;
+    // The kernel drops the behaviour with no stop, as on a panic in
+    // `handle` or a store fault, and the host asked for no park.
+    fx.kernel.park(&addr(GUARD)).await.unwrap();
+    until("the guard is lost", || {
+        (hooks.chain(CHECK) == [guard_holder(true)]).then_some(())
+    })
+    .await;
+    let ran = hooks
+        .run(GUARD, CHECK, tool_check("Read", LOOK, "{}"))
+        .await;
+    assert_eq!(ran, Ran::Lost);
 }
 
 #[tokio::test(flavor = "multi_thread")]

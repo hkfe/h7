@@ -504,7 +504,7 @@ fn hooks(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
                 format!("[hooks.{key}] needs why = \"...\": the reason shown at install"),
             );
         }
-        let why = why(ck, d, &p).unwrap_or_default();
+        let why = why(ck, d, &p, true).unwrap_or_default();
         let priority = match ck.integer(d, &p, "priority") {
             None => 0,
             Some(n) if (-PRIORITY_MAX..=PRIORITY_MAX).contains(&n) => {
@@ -746,7 +746,7 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
                     }
                 }
             }
-            svc.why = why(ck, d, &p);
+            svc.why = why(ck, d, &p, false);
             for (param, kind, _) in def.params {
                 if !d.contains_key(*param) {
                     continue;
@@ -908,7 +908,7 @@ fn schema_service(
                 Err(message) => ck.bad(path_of(p, "scopes"), message),
             }
         }
-        svc.why = why(ck, d, p);
+        svc.why = why(ck, d, p, false);
         for param in grant.params {
             if !d.contains_key(param.name) {
                 continue;
@@ -987,12 +987,18 @@ fn listed_scopes(
     Ok(out)
 }
 
-/// The optional `why`, refused when empty or longer than [`WHY_MAX`].
-fn why(ck: &mut Ck<'_>, d: &Table, p: &[String]) -> Option<String> {
+/// The `why`, refused when empty or longer than [`WHY_MAX`]. `required`:
+/// the table needs one, so leaving it out is no fix.
+fn why(ck: &mut Ck<'_>, d: &Table, p: &[String], required: bool) -> Option<String> {
     let why = ck.string(d, p, "why");
     if let Some(text) = &why {
         if text.trim().is_empty() {
-            ck.bad(path_of(p, "why"), "why is empty: say why, or leave it out");
+            let fix = if required {
+                "why is empty: say why"
+            } else {
+                "why is empty: say why, or leave it out"
+            };
+            ck.bad(path_of(p, "why"), fix);
         } else if text.chars().count() > WHY_MAX {
             ck.bad(
                 path_of(p, "why"),

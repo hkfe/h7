@@ -1492,6 +1492,12 @@ impl PluginActor {
 impl Drop for PluginActor {
     fn drop(&mut self) {
         if let Some(live) = self.live.take() {
+            // Only a park the host asked for lets the hook points go. A
+            // panic, a store fault or any other drop is a crash: they stay
+            // held, lost (plugin API v3 8.3).
+            if !self.shared.hooks.is_parking(&self.name) {
+                self.shared.hooks.lose(&self.name, self.inc);
+            }
             let (ctx, replies) = self.release(live);
             for l in replies {
                 let _ = ctx.send_letter(l);

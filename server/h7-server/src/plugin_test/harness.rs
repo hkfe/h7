@@ -1031,7 +1031,7 @@ impl UserData for TestRef {
                     names.join(", ")
                 )));
             };
-            let desc = codec::message(&format!("h7.svc.{}.{}", info.service, info.input))?;
+            let desc = codec::message(info.input)?;
             let bytes = codec::encode_from_lua(&desc, input, &format!("the {point} input"))?;
             this.drive(lua, async |lua, test, parts| {
                 let plugin = test.plugin.name.clone();
