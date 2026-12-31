@@ -34,6 +34,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use h7_errors::codes;
 use h7_kernel::{Address, SendError};
 use h7_plugins_host::derive::PluginDeriver;
 use h7_plugins_host::hooks::Ran;
@@ -41,8 +42,8 @@ use h7_plugins_runtime::error::UNAVAILABLE;
 use h7_plugins_runtime::hooks::Outcome;
 use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugin::{
-    CommandReply, CommandRequest, InvokeReply, InvokeRequest, KeyReply, KeyRequest, UiEventReply,
-    UiEventRequest,
+    AskPageRequest, CommandReply, CommandRequest, InvokeReply, InvokeRequest, KeyReply, KeyRequest,
+    UiEventReply, UiEventRequest,
 };
 use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::pb::thread::HookVerdictOut;
@@ -1449,6 +1450,7 @@ impl UserData for TestRef {
         });
 
         // Answers an open ask as the prompt desk does: first answer wins.
+        // The gateway's shape check runs first, as on a real server.
         m.add_method("Answer", |lua, this, (prompt, value): (Lv, String)| {
             let prompt = prompt_of(&prompt)?;
             this.drive(lua, async |lua, test, parts| {
@@ -1459,14 +1461,30 @@ impl UserData for TestRef {
                         .child("prompt", &prompt)
                         .map_err(|e| bad(format!("prompt {prompt:?}: {e}")))?,
                 };
-                let open = parts
-                    .ui_nodes()
-                    .iter()
-                    .any(|((a, p), _)| *a == at && p == "status");
-                if !open {
+                let nodes = parts.ui_nodes();
+                let prop = |name: &str| {
+                    nodes
+                        .iter()
+                        .find(|((a, p), _)| *a == at && p == name)
+                        .map(|(_, v)| v)
+                };
+                if prop("status").is_none() {
                     return Err(bad(format!(
                         "no ask waits at {at}: it was answered, timed out or declined"
                     )));
+                }
+                let choices: Vec<&str> = match prop("choices") {
+                    Some(Sv::List(ids)) => ids.iter().filter_map(Sv::as_str).collect(),
+                    _ => Vec::new(),
+                };
+                let paged = prop("source").and_then(Sv::as_str).is_some();
+                if let Err(e) = h7_gateway::prompt::check_answer(
+                    prop("form").and_then(Sv::as_i64),
+                    (!paged).then_some(&choices[..]),
+                    prop("pattern").and_then(Sv::as_str),
+                    &value,
+                ) {
+                    return failed(lua, codes::GATEWAY_BAD_REQUEST.as_str(), &e.to_string(), "");
                 }
                 let req = ReplyRequest {
                     prompt: at.to_string(),
@@ -1486,6 +1504,45 @@ impl UserData for TestRef {
                 }
             })
         });
+
+        // One page of a paged ask, as the window that shows it asks for
+        // it through plugin.ask_page: `{ Choices, More }`. Page 1 is the
+        // first, as the plugin's Source sees it.
+        m.add_method(
+            "Page",
+            |lua, this, (prompt, query, page): (Lv, Option<String>, Option<u32>)| {
+                let prompt = prompt_of(&prompt)?;
+                let page = page.unwrap_or(1);
+                if page == 0 {
+                    return Err(bad("Page counts pages from 1"));
+                }
+                this.drive(lua, async |lua, test, parts| {
+                    let at = match prompt.parse::<Address>() {
+                        Ok(a) => a,
+                        Err(_) => parts
+                            .plugin
+                            .child("prompt", &prompt)
+                            .map_err(|e| bad(format!("prompt {prompt:?}: {e}")))?,
+                    };
+                    let req = AskPageRequest {
+                        prompt: at.to_string(),
+                        query: query.clone().unwrap_or_default(),
+                        page: page - 1,
+                        thread: None,
+                        caller: Some(caller(parts, i::CallerKind::Window, None)),
+                    }
+                    .encode_to_vec();
+                    match call_plugin(lua, test, parts, "ask_page", req).await? {
+                        Ok(b) => {
+                            let desc = codec::message("h7.svc.plugin.AskPageReply")?;
+                            let t = codec::decode_to_lua(lua, &desc, &b)?;
+                            done(lua, t)
+                        }
+                        Err(f) => Ok(f),
+                    }
+                })
+            },
+        );
 
         // The person closes a view: its OnClose runs.
         m.add_method("Close", |lua, this, view: Lv| {

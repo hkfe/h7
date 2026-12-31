@@ -11,6 +11,7 @@ fn every_plugin_actor_call_has_its_tool() {
         ("invoke", "plugin:invoke"),
         ("exports", "plugin:exports"),
         ("ui_event", "plugin:ui"),
+        ("ask_page", "plugin:ui"),
     ] {
         assert_eq!(registry::method("plugin", m).unwrap().requires.tool, tool);
     }

@@ -35,6 +35,7 @@ local METHODS = {
 	"Intents",
 	"Replies",
 	"Answer",
+	"Page",
 	"Close",
 	"EndSession",
 	"Workspace",
@@ -42,16 +43,51 @@ local METHODS = {
 	"LastRefusal",
 }
 
+-- A JSON string, as a window writes one.
+local function jsonString(s: string): string
+	local escaped = string.gsub(s, '[%c"\\]', function(c)
+		if c == '"' or c == "\\" then
+			return "\\" .. c
+		end
+		return string.format("\\u%04x", string.byte(c))
+	end)
+	return '"' .. escaped .. '"'
+end
+
+-- Steps whose arguments change on the way in. A multi's answer is a list
+-- of ids: it goes as the JSON list a window sends.
+local ARGS = {
+	Answer = function(prompt, value, ...)
+		if type(value) ~= "table" then
+			return prompt, value, ...
+		end
+		local parts = {}
+		for i, id in value do
+			if type(i) ~= "number" or type(id) ~= "string" then
+				error("Answer takes a string, or a list of ids for a multi", 3)
+			end
+			table.insert(parts, jsonString(id))
+		end
+		return prompt, "[" .. table.concat(parts, ",") .. "]", ...
+	end,
+}
+
 local Test = {}
 Test.__index = Test
 
 for _, name in METHODS do
+	local shape = ARGS[name]
 	Test[name] = function(self, ...)
 		if getmetatable(self) ~= Test then
 			error("call H7Test methods with a colon: h:" .. name .. "(...)", 2)
 		end
 		local native = self._native
-		local r = table.pack(native[name](native, ...))
+		local r
+		if shape then
+			r = table.pack(native[name](native, shape(...)))
+		else
+			r = table.pack(native[name](native, ...))
+		end
 		local _, fault = native:TakeFaults()
 		if fault then
 			error(fault, 2)

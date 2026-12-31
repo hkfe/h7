@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 //! Contract spec 5.3: the caller table and the stamping of a window's
-//! `commands.run`, `plugin.command`, `plugin.key` and `plugin.ui_event`.
+//! `commands.run`, `plugin.command`, `plugin.key`, `plugin.ui_event` and
+//! `plugin.ask_page`.
 
 use std::collections::HashSet;
 
@@ -47,9 +48,9 @@ fn args_of(env: &Envelope) -> Vec<u8> {
 /// Reads the caller back from a call's args.
 type Read = fn(&[u8]) -> Option<Caller>;
 
-/// The four stamped calls, each with a forged caller and the thread T1:
+/// The stamped calls, each with a forged caller and the thread T1:
 /// (to, method, args, how to read the caller back, its kind).
-fn four() -> Vec<(&'static str, &'static str, Vec<u8>, Read, CallerKind)> {
+fn stamped() -> Vec<(&'static str, &'static str, Vec<u8>, Read, CallerKind)> {
     vec![
         (
             COMMANDS,
@@ -103,6 +104,20 @@ fn four() -> Vec<(&'static str, &'static str, Vec<u8>, Read, CallerKind)> {
             }
             .encode_to_vec(),
             (|b: &[u8]| pb::plugin::UiEventRequest::decode(b).unwrap().caller) as Read,
+            CallerKind::Window,
+        ),
+        (
+            PLUGIN,
+            "ask_page",
+            pb::plugin::AskPageRequest {
+                prompt: format!("{PLUGIN}/prompt/ask-1"),
+                query: "fix".into(),
+                page: 1,
+                thread: Some(T1.into()),
+                caller: forged(),
+            }
+            .encode_to_vec(),
+            (|b: &[u8]| pb::plugin::AskPageRequest::decode(b).unwrap().caller) as Read,
             CallerKind::Window,
         ),
     ]
@@ -179,9 +194,9 @@ fn the_cap_drops_the_oldest() {
 }
 
 #[test]
-fn a_client_sent_caller_is_replaced_on_each_of_the_four_calls() {
+fn a_client_sent_caller_is_replaced_on_each_stamped_call() {
     let t = Callers::new();
-    for (to, method, args, read, kind) in four() {
+    for (to, method, args, read, kind) in stamped() {
         let env = stamp(&t, Some(7), call_env(CLIENT, to, method, args));
         let caller = read(&args_of(&env)).expect(method);
         assert_eq!(caller.kind, kind as i32, "{method}");
@@ -197,13 +212,13 @@ fn a_client_sent_caller_is_replaced_on_each_of_the_four_calls() {
             "{method}"
         );
     }
-    assert_eq!(t.live(7), 4, "one token per call");
+    assert_eq!(t.live(7), stamped().len(), "one token per call");
 }
 
 #[test]
 fn with_no_session_the_caller_is_cleared() {
     let t = Callers::new();
-    for (to, method, args, read, _) in four() {
+    for (to, method, args, read, _) in stamped() {
         let env = stamp(&t, None, call_env(CLIENT, to, method, args));
         assert_eq!(read(&args_of(&env)), None, "{method}");
     }
@@ -212,7 +227,7 @@ fn with_no_session_the_caller_is_cleared() {
 #[test]
 fn a_sender_that_is_not_a_client_gets_no_caller() {
     let t = Callers::new();
-    for (to, method, args, read, _) in four() {
+    for (to, method, args, read, _) in stamped() {
         let env = stamp(
             &t,
             Some(7),

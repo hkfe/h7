@@ -3264,7 +3264,7 @@ end
 -- toMatchSnapshot, and these harness members: Start, Stub, Command, Key,
 -- Invoke, Hook, Emit, Advance, Now, Calls, Refused, Node, Panel, Mount, Accent,
 -- Status, Log, Notices, Reload, SetSetting, Options, Press, Change, Submit,
--- Intents, Replies, Answer, Close, EndSession, Workspace, Consent,
+-- Intents, Replies, Answer, Page, Close, EndSession, Workspace, Consent,
 -- LastRefusal and ExpectRefusal. The other members (windows, sessions, mocks...) were
 -- H7 0.5's and are not in 0.6: they stay here, as the rest of this bundle's
 -- 0.5 API does, until the official plugins are ported.
@@ -3786,6 +3786,8 @@ export type H7TestIntent = {
 		Default: string?,
 		Placeholder: string?,
 		TimeoutMs: number?,
+		--- A paged ask: the plugin that pages its choices (Choices is empty).
+		Source: string?,
 	}?,
 	Reply: { Text: string, Tone: string, Code: string?, Next: string? }?,
 	Note: { Text: string, Tone: string, TtlMs: number, Group: string? }?,
@@ -3890,10 +3892,19 @@ declare extern type H7TestHarness with
 	function Replies(self): { H7TestReply }
 	--- Answer an open ask as the person: its prompt address, or the ask
 	--- intent from Intents. value is "yes" or "no" for a confirm, a
-	--- choice's Id for a pick, the text for a text. An ask that is not
-	--- open raises an error.
+	--- choice's Id for a pick, the text for a text, and a list of Ids for
+	--- a multi (sent as the JSON list a window sends). An ask that is not
+	--- open raises an error. An answer the server refuses, off the ask's
+	--- Pattern or not a list of its choices, raises h7/gateway_bad_request
+	--- and the ask stays open.
 	--- @since 3.0
-	function Answer(self, prompt: string | H7TestIntent, value: string): ()
+	function Answer(self, prompt: string | H7TestIntent, value: string | { string }): ()
+	--- One page of a paged ask, as the spec's window asks for it: the ask's
+	--- Source runs with query (default "") and page (default 1, the
+	--- first). An ask that is not open, or has no Source, raises
+	--- h7/prompt_unknown; a Source that fails raises h7/plugin_error.
+	--- @since 3.0
+	function Page(self, prompt: string | H7TestIntent, query: string?, page: number?): { Choices: { { Id: string, Label: string, Detail: string? } }, More: boolean }
 	--- Close a view as the person does (esc): one of the plugin's mounts
 	--- by id ("panel.<id>" for a panel), or a View from Intents. Its
 	--- OnClose runs.
