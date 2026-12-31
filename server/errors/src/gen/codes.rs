@@ -1031,6 +1031,9 @@ pub const UNKNOWN_EVENT: Code = Code::new("h7/unknown_event");
 /// `h7/unknown_method`
 pub const UNKNOWN_METHOD: Code = Code::new("h7/unknown_method");
 
+/// `h7/unsupported`
+pub const UNSUPPORTED: Code = Code::new("h7/unsupported");
+
 /// `h7/update_failed`
 pub const UPDATE_FAILED: Code = Code::new("h7/update_failed");
 

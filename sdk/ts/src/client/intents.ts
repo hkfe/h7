@@ -34,7 +34,7 @@ import {
 import { KeyReplySchema, KeyRequestSchema } from "../gen/pb/h7/svc/plugin_pb.js"
 import { Signal } from "../signal.js"
 import type { H7Client } from "./client.js"
-import type { Warnings } from "./warnings.js"
+import type { ClientWarning, Warnings } from "./warnings.js"
 
 /** The surface did what the intent asked. */
 export interface Done {
@@ -184,7 +184,7 @@ export const SEEN_INTENTS = 1024
 export interface IntentHandlerOptions {
   /** How this window names itself in a decline line ("tui"). Default: the client address's id. */
   name?: string
-  /** Where declines and unknown kinds are raised. */
+  /** Where declines and unknown kinds are raised, as well as the client's own sink (H7Client.warnings). */
   warnings?: Warnings
   /** The notes' clock (default realClock; tests pass fakeClock()). */
   clock?: Clock
@@ -272,7 +272,7 @@ export class IntentHandler {
 
   private run(i: Intent): void {
     if (!KNOWN_KINDS.has(i.kind)) {
-      this.opts.warnings?.warn({ kind: "unknown_intent", detail: enumName(IntentKindSchema, i.kind) })
+      this.warn({ kind: "unknown_intent", detail: enumName(IntentKindSchema, i.kind) })
       return this.decline(i, { declined: DeclineReason.TOO_OLD, detail: "this client does not know it" })
     }
     // A kind whose part this client cannot read: a newer server moved it.
@@ -315,13 +315,19 @@ export class IntentHandler {
     }
   }
 
+  /** Raises `w` in the handler's warnings and in the client's one sink. */
+  private warn(w: ClientWarning): void {
+    this.opts.warnings?.warn(w)
+    this.client.warnings.warn(w)
+  }
+
   /** Tells the server, raises a warning and shows a line in this window (spec 5.6). */
   private decline(i: Intent, d: Declined): void {
     const kind = enumName(IntentKindSchema, i.kind)
     if (i.id !== "") {
       this.client.transport.fire("intents", "decline", toBinary(DeclineRemoteSchema, create(DeclineRemoteSchema, { intent: i.id, reason: d.declined, detail: d.detail })), false)
     }
-    this.opts.warnings?.warn({ kind: "intent_declined", detail: `${kind}:${enumName(DeclineReasonSchema, d.declined)}` })
+    this.warn({ kind: "intent_declined", detail: `${kind}:${enumName(DeclineReasonSchema, d.declined)}` })
     this.surface.reply(create(ReplySchema, { text: errorText("h7/intent_declined", { client: this.name, kind, detail: d.detail }), tone: Tone.WARN, code: "h7/intent_declined" }))
   }
 }

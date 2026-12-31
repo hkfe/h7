@@ -156,6 +156,9 @@ pub enum Wake {
         reason: String,
         detail: String,
     },
+    /// A window could not read this plugin's output (`diagnostics.report`):
+    /// the line for its log, not yet redacted.
+    Reported(String),
     /// The person closed this plugin's mount in a window.
     ViewClosed(String),
     /// A window's session ended (its client address).
@@ -748,6 +751,13 @@ impl PluginActor {
                     });
                     let asks = self.take_asks(|_, a| a.intent == id);
                     self.end_asks(asks, AskOutcome::Declined, faults).await;
+                }
+                Wake::Reported(line) => {
+                    // The window's words: redacted before the books' lock.
+                    let line = redact(&line);
+                    self.shared
+                        .books
+                        .with(&self.name, |b| b.write(Level::Warn, &line));
                 }
                 Wake::ViewClosed(mount) => {
                     self.job(faults, Entry::Event, move |lua| {

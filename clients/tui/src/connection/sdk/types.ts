@@ -16,7 +16,6 @@ import type {
   QueueGetResult,
   QueueOp,
   Scope,
-  SendResult,
   ViewEventKind,
   ViewEventResult,
 } from "../../model"
@@ -32,6 +31,12 @@ export interface LogRecord {
   payload: Uint8Array
 }
 
+/** What thread.send said: `seq`, and `queued` when the message waits behind a running turn. A steer says nothing. */
+export interface Sent {
+  seq?: bigint
+  queued?: string
+}
+
 export interface Ports {
   listChats(cwd: string, scope: Scope): Promise<Chat[]>
   /** backends.list: every backend, whether it is on, and how to turn it on. */
@@ -40,7 +45,8 @@ export interface Ports {
   open(req: { thread?: string; chatId?: string; cwd: string; env?: Record<string, string>; backend?: string; title?: string }): Promise<{ thread: string }>
   detach(thread: string): Promise<void>
   close(thread: string): Promise<void>
-  send(req: { thread: string; text: string; attachments: Attachment[]; sendId?: string; steer?: boolean }): Promise<SendResult | Record<string, never>>
+  /** thread.send's answer: the message's entry, and its queue item when it waits; nothing for a steer. */
+  send(req: { thread: string; text: string; attachments: Attachment[]; sendId?: string; steer?: boolean }): Promise<Sent>
   chipRemove(thread: string, chip: number): Promise<void>
   approve(req: { thread: string; requestId: string; decision: Decision; input?: unknown; reason?: string; scope?: ApproveScope }): Promise<void>
   seen(thread: string, requestId: string): Promise<void>

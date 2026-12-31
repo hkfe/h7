@@ -407,13 +407,20 @@ export function mountsOn(replica: Replica, thread: string, warnings?: Warnings):
   return mounts(replica, warnings).filter((m) => (m.slot === "decoration" || m.slot === "card") && m.target === thread)
 }
 
-/** The Accent node `node`; undefined when it is not a plugin's Accent or its kind is one this client does not know. */
-export function accentOf(node: ReplicaNode): AccentView | undefined {
+/**
+ * The Accent node `node`; undefined when it is not a plugin's Accent or its
+ * kind is one this client does not know (an `unknown_enum` warning). A
+ * colour that cannot be read is left out with a `bad_value` warning.
+ */
+export function accentOf(node: ReplicaNode, warnings?: Warnings): AccentView | undefined {
   if (node.type !== "Accent") return undefined
   const m = ACCENT.exec(node.address)
   if (!m) return undefined
   const kind = enumName(AccentKindSchema, node.props.get("kind"))
-  if (kind !== "palette" && kind !== "words") return undefined
+  if (kind !== "palette" && kind !== "words") {
+    warnings?.warn({ kind: "unknown_enum", address: node.address, detail: `AccentKind:${kind ?? "(none)"}` })
+    return undefined
+  }
   const colors: Record<string, string> = {}
   for (const c of list(node.props.get("colors"))) {
     let t: string
@@ -421,7 +428,10 @@ export function accentOf(node: ReplicaNode): AccentView | undefined {
     if (c instanceof Uint8Array) {
       // A UiColor: field 1 tone, field 2 color, both strings.
       const read = readColor(c)
-      if (!read) continue
+      if (!read) {
+        warnings?.warn({ kind: "bad_value", address: node.address, detail: "UiColor" })
+        continue
+      }
       ;[t, v] = read
     } else {
       t = str(field(c, "tone"))
@@ -451,10 +461,10 @@ function readColor(b: Uint8Array): [string, string] | undefined {
 }
 
 /** Every plugin accent (of `kind`, if given), by plugin name, then id. */
-export function accents(replica: Replica, kind?: AccentView["kind"]): AccentView[] {
+export function accents(replica: Replica, kind?: AccentView["kind"], warnings?: Warnings): AccentView[] {
   return replica
     .ofType("Accent")
-    .flatMap((n) => accentOf(n) ?? [])
+    .flatMap((n) => accentOf(n, warnings) ?? [])
     .filter((a) => kind === undefined || a.kind === kind)
     .sort((a, b) => cmp(a.pluginName, b.pluginName) || cmp(a.id, b.id))
 }

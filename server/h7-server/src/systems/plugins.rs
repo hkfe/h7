@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use bytes::Bytes;
-use h7_gateway::deliver::{Declined, IntentListener};
+use h7_gateway::deliver::{Declined, IntentListener, Reported};
 use h7_gateway::gateway::Gateway;
 use h7_identity::{Level, Limits, Tools, mint};
 use h7_kernel::WorkspaceRef;
@@ -330,6 +330,13 @@ impl IntentListener for HostIntents {
     fn ended(&self, client: &h7_kernel::Address) {
         if let Some(intents) = self.0.upgrade() {
             intents.ended(client);
+        }
+    }
+
+    fn reported(&self, r: Reported) {
+        if let Some(intents) = self.0.upgrade() {
+            let client = r.client.to_string();
+            intents.reported(&r.plugin, &client, &r.kind, &r.detail, r.address.as_deref());
         }
     }
 }

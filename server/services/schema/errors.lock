@@ -431,6 +431,7 @@
 "h7/unknown_cause" = { since = "0.6.0" }
 "h7/unknown_event" = { since = "0.6.0" }
 "h7/unknown_method" = { since = "0.6.0" }
+"h7/unsupported" = { since = "0.6.0" }
 "h7/update_failed" = { since = "0.6.0" }
 "h7/update_io" = { since = "0.6.0" }
 "h7/update_managed" = { since = "0.6.0" }

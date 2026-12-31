@@ -6821,6 +6821,26 @@
       "deprecated": null,
       "replaces": []
     },
+    "h7/unsupported": {
+      "area": "core",
+      "title": "This client cannot do that with this server",
+      "message": "",
+      "next": "update H7 and the client",
+      "fix": "",
+      "doc": "A client has no server call for the request, so it fails instead of pretending it worked (contract spec 8.3).",
+      "class": "setup",
+      "severity": "error",
+      "fixer": "h7",
+      "retry": "no",
+      "show": "message",
+      "caller_fault": false,
+      "link": null,
+      "once": [],
+      "fields": [],
+      "since": "0.6.0",
+      "deprecated": null,
+      "replaces": []
+    },
     "h7/update_failed": {
       "area": "update",
       "title": "The update failed",

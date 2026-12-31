@@ -2100,6 +2100,32 @@
     }
   },
   "remotes": {
+    "diagnostics.report": {
+      "tool": "diagnostics:report",
+      "kind": "unreliable",
+      "args": {
+        "kind": {
+          "n": 1,
+          "type": "string",
+          "secret": false
+        },
+        "detail": {
+          "n": 2,
+          "type": "string",
+          "secret": false
+        },
+        "address": {
+          "n": 3,
+          "type": "address?",
+          "secret": false
+        },
+        "plugin": {
+          "n": 4,
+          "type": "string?",
+          "secret": false
+        }
+      }
+    },
     "gateway.answer_prompt": {
       "tool": "prompt:answer",
       "kind": "function",

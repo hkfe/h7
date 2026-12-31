@@ -558,7 +558,7 @@ impl ThreadActor {
 
     /// Keeps the offered rule at `scope`; a scope the offer did not name
     /// keeps nothing.
-    async fn keep(&mut self, ctx: &Ctx, ask: &OpenAsk, scope: RuleScope) {
+    pub(crate) async fn keep(&mut self, ctx: &Ctx, ask: &OpenAsk, scope: RuleScope) {
         let Some(offer) = ask.offer.as_ref().filter(|o| o.scopes.contains(&scope)) else {
             return;
         };

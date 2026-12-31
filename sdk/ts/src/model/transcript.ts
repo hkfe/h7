@@ -259,7 +259,7 @@ type Row = TranscriptRow
  */
 export class TranscriptReducer {
   readonly onChange = new Signal<void>()
-  readonly warnings = new Warnings()
+  readonly warnings: Warnings
   private list: Row[] = []
   private lastSeq = 0n
   private streamN = 0
@@ -281,7 +281,13 @@ export class TranscriptReducer {
   // A seed waits for the user message it went with.
   private heldSeed: Row | undefined
 
-  constructor(readonly thread: string) {}
+  /** `sink` gets every warning this reducer raises: pass H7Client.warnings, the one sink. */
+  constructor(
+    readonly thread: string,
+    sink?: Warnings,
+  ) {
+    this.warnings = new Warnings(sink)
+  }
 
   rows(): readonly Row[] {
     if (!this.waiting) return this.list
