@@ -48,14 +48,13 @@ use crate::actor::{
 };
 use crate::books::{Books, PluginNotices};
 use crate::catalog;
+use crate::consent::Scope;
 use crate::listing::{Listing, listing};
 use crate::manifest::{self, Manifest};
-use crate::packages::install::{
-    EXEC, EXEC_RUN, GIT, GIT_REMOTE, InstallError, Installer, WORKSPACE, WRITE,
-};
+use crate::packages::install::{InstallError, Installer, consents_of};
 use crate::packages::keys::Keys;
 use crate::packages::{Source, lockfile};
-use crate::workspaces::{AskFirst, Consents, Leave, Leaves, WorkspaceFinder};
+use crate::workspaces::{Consents, WorkspaceFinder};
 
 /// A plugin whose `plugin.toml` does not parse, or that its set refuses.
 pub const MANIFEST_INVALID: Code = codes::MANIFEST_INVALID;
@@ -523,15 +522,16 @@ impl PluginHost {
         let addr = s.plugin_addr(name)?;
         let kernel = s.kernel()?;
         // The lock again: the person may have taken their consents back.
-        let leaves = match origin {
+        let consents = match origin {
             Origin::Registry => tiers_of(&s.home)
-                .get(name)
-                .map_or_else(Leaves::default, |(_, l)| *l),
-            _ => Leaves::default(),
+                .remove(name)
+                .map(|(_, c)| c)
+                .unwrap_or_else(Consents::dev),
+            _ => Consents::dev(),
         };
         let fresh = {
             let dir = dir.clone();
-            tokio::task::spawn_blocking(move || read_one(&dir, origin, tier, leaves))
+            tokio::task::spawn_blocking(move || read_one(&dir, origin, tier, consents))
                 .await
                 .map_err(std::io::Error::other)?
         };
@@ -664,13 +664,14 @@ impl PluginHost {
                 continue;
             }
             let dir = s.home.join("plugins").join(name);
-            let (tier, leaves) = tiers
+            let (tier, consents) = tiers
                 .get(name)
-                .copied()
-                .unwrap_or((UNVERIFIED, Leaves::default()));
-            let fresh =
-                tokio::task::spawn_blocking(move || read_one(&dir, Origin::Registry, tier, leaves))
-                    .await;
+                .cloned()
+                .unwrap_or((UNVERIFIED, Consents::dev()));
+            let fresh = tokio::task::spawn_blocking(move || {
+                read_one(&dir, Origin::Registry, tier, consents)
+            })
+            .await;
             let fresh = match fresh {
                 Ok(f) => f.and_then(|spec| renamed(name, spec)),
                 Err(e) => {
@@ -943,10 +944,10 @@ pub fn trust_of(origin: Origin, tier: &str) -> Option<Trust> {
     }
 }
 
-/// The tier of each installed plugin, from its lock entry.
-/// Each installed plugin's tier, and whether the person let it change
-/// files in their workspaces (G6), from the lock.
-fn tiers_of(home: &Path) -> BTreeMap<String, (&'static str, Leaves)> {
+/// Each installed plugin's tier, and what the person agreed to for it
+/// (contract spec 7.4), from the lock. A plugin with a lock entry may be
+/// asked for the rest when it first needs it.
+fn tiers_of(home: &Path) -> BTreeMap<String, (&'static str, Consents)> {
     let lock = match lockfile::read(home) {
         Ok(lock) => lock,
         Err(e) => {
@@ -963,45 +964,22 @@ fn tiers_of(home: &Path) -> BTreeMap<String, (&'static str, Leaves)> {
                 Some("community") => "community",
                 _ => UNVERIFIED,
             };
-            let is =
-                |key: &str, value: &str| e.other.get(key).and_then(|v| v.as_str()) == Some(value);
-            let consents = Consents {
-                write: is(WORKSPACE, WRITE),
-                exec: is(EXEC, EXEC_RUN),
-                git: is(GIT, GIT_REMOTE),
-            };
-            // A default plugin was never asked at install: it is asked the
-            // first time it needs a consent, unless it said no before.
-            let default = e.source == lockfile::FROM_DEFAULTS;
-            let ask_first = AskFirst {
-                exec: default && !e.other.contains_key(EXEC),
-                git: default && !e.other.contains_key(GIT),
-            };
-            (
-                name.clone(),
-                (
-                    tier,
-                    Leaves {
-                        consents,
-                        ask_first,
-                    },
-                ),
-            )
+            (name.clone(), (tier, consents_of(e)))
         })
         .collect()
 }
 
-/// Records the person's answer to a default plugin's first-use prompt in
-/// the lock, and in the plugin's spec for its next start.
+/// Records the person's answer when `plugin` was asked for `scope` on
+/// first use, in the lock and in the plugin's spec for its next start.
 pub(crate) async fn record_first_use(
     state: &Arc<HostState>,
     plugin: &str,
-    leave: Leave,
+    scope: Scope,
     answer: crate::first_use::Answer,
 ) -> Result<(), InstallError> {
     let yes = answer == crate::first_use::Answer::Yes;
     let (st, who) = (Arc::clone(state), plugin.to_string());
-    tokio::task::spawn_blocking(move || st.installer.first_use(&who, leave, yes))
+    tokio::task::spawn_blocking(move || st.installer.first_use(&who, &scope, yes))
         .await
         .map_err(|e| InstallError::Failed {
             name: plugin.to_string(),
@@ -1009,9 +987,10 @@ pub(crate) async fn record_first_use(
         })??;
     if let Some(spec) = write(&state.shared.specs).get_mut(plugin) {
         if yes {
-            spec.consents = spec.consents.with(leave);
+            spec.consents.allow(&scope);
+        } else {
+            spec.consents.refuse(&scope);
         }
-        spec.ask_first = spec.ask_first.without(leave);
     }
     Ok(())
 }
@@ -1055,26 +1034,26 @@ fn read_all(home: &Path, dev: &[PathBuf], h7: &Version) -> std::io::Result<Found
     };
     for dir in installed_dirs(home)? {
         let folder = folder_name(&dir);
-        let (tier, leaves) = tiers
+        let (tier, consents) = tiers
             .get(&folder)
-            .copied()
-            .unwrap_or((UNVERIFIED, Leaves::default()));
+            .cloned()
+            .unwrap_or((UNVERIFIED, Consents::dev()));
         // Consent is the lock entry's, so it holds only for the plugin
         // that entry names: a folder whose manifest names another plugin
-        // reads only.
+        // is treated as a dev plugin.
         put(
-            read_one(&dir, Origin::Registry, tier, leaves).map(|mut spec| {
+            read_one(&dir, Origin::Registry, tier, consents).map(|mut spec| {
                 if spec.name != folder {
-                    spec.consents = Consents::default();
-                    spec.ask_first = AskFirst::default();
+                    spec.consents = Consents::dev();
                 }
                 spec
             }),
         );
     }
-    // A dev plugin was never installed, so never consented to: it reads.
+    // A dev plugin was never installed, so never consented to (see
+    // `Consents::dev`).
     for dir in dev {
-        put(read_one(dir, Origin::Dev, UNVERIFIED, Leaves::default()));
+        put(read_one(dir, Origin::Dev, UNVERIFIED, Consents::dev()));
     }
     // The set: API, H7 version, dependencies, conflicts, cycles.
     let origins: Vec<manifest::Origin> = specs
@@ -1136,7 +1115,7 @@ fn read_one(
     dir: &Path,
     origin: Origin,
     tier: &'static str,
-    leaves: Leaves,
+    consents: Consents,
 ) -> Result<PluginSpec, Box<Broken>> {
     let broken = |name: String, version: String, code: Code, message: String| {
         Box::new(Broken {
@@ -1184,8 +1163,7 @@ fn read_one(
         manifest: m,
         origin,
         tier,
-        consents: leaves.consents,
-        ask_first: leaves.ask_first,
+        consents,
     };
     if let Err(e) = load_of(&spec) {
         return Err(broken(

@@ -31,17 +31,16 @@ use tokio::task::JoinSet;
 
 use crate::actor::{Stamped, Wake};
 use crate::books::Books;
+use crate::consent;
 use crate::first_use::{Answer, FirstUse};
 use crate::ui::{
     ASK_GRACE, Asks, Callers, Intents, OpenAsk, Owed, UiChange, UiSink, ask_wait_ms, check_target,
     prompt_props, stamp,
 };
-use crate::workspaces::{
-    AskFirst, Leave, PLUGIN_WRITES, WorkspaceFinder, WorkspaceGrants, folder_arg,
-};
+use crate::workspaces::{PLUGIN_WRITES, WorkspaceFinder, WorkspaceGrants, folder_arg};
 
 /// A call a plugin made without a consent it needs: asked the first time
-/// for a default plugin, else refused (`first_use`).
+/// when the plugin may be asked, else refused (`first_use`).
 pub const CONSENT_NEEDED: &str = codes::CONSENT_NEEDED.as_str();
 
 /// What each letter the plugin sent waits for, by the letter's id.
@@ -105,10 +104,9 @@ pub(crate) struct PumpParts {
     pub grants: Arc<WorkspaceGrants>,
     /// The last UI wake's `seq` (see `Wake::Ui`).
     pub ui: u64,
-    /// Asks the person for a default plugin's consent (`first_use`).
+    /// Asks the person for a scope the first time the plugin needs it
+    /// (`first_use`).
     pub first_use: Arc<dyn FirstUse>,
-    /// The consents it may still be asked for.
-    pub ask_first: AskFirst,
     /// Where its intents go (contract spec 5.5).
     pub intents: Arc<Intents>,
     /// Where its asks' Prompt nodes go.
@@ -361,7 +359,7 @@ impl PumpParts {
         if matches!(info.requires.workspace, rt::Workspace::None) {
             return Ok(None);
         }
-        if PLUGIN_WRITES.contains(&(service, method)) && !self.grants.consents().write {
+        if PLUGIN_WRITES.contains(&(service, method)) && !self.grants.consents().writes() {
             let r = Refusal::ReadOnly(format!("{service}.{method}"));
             return Err((
                 r.code(),
@@ -500,10 +498,13 @@ impl PumpParts {
         format!("{} cannot address {what}", self.name)
     }
 
-    /// `out`, once it has the consents it needs. A default plugin's call
-    /// without one is held while the person is asked (the first time), and
-    /// comes back with their `answer`; any other is refused
-    /// `h7/consent_needed`.
+    /// `out`, once it has the consents it needs (contract spec 7.4). A
+    /// call into a scope that asks for consent, which the person has not
+    /// agreed to (a scope never agreed to, or a call a sensitive scope
+    /// gained since), is held while the person is asked the first time,
+    /// and comes back with their `answer`; when it may not be asked, it is
+    /// refused `h7/consent_needed`. The calls already agreed to keep going
+    /// meanwhile.
     async fn checked(&mut self, out: Outgoing, answer: Option<Answer>, held: &mut Held) {
         let call = match &out {
             Outgoing::Call {
@@ -523,33 +524,38 @@ impl PumpParts {
         let Some((id, service, method, stream)) = call else {
             return self.one(out).await;
         };
-        let Some(leave) = Leave::of_call(service, method) else {
+        // A scope its grant does not hold is the Warden's to refuse.
+        let Some(scope) =
+            consent::scope_of(service, method).filter(|s| self.grants.holds(&s.tool()))
+        else {
             return self.one(out).await;
         };
         match answer {
-            Some(Answer::Yes) => self.grants.allow(leave),
-            Some(Answer::No) => self.ask_first = self.ask_first.without(leave),
+            Some(Answer::Yes) => self.grants.allow(&scope),
+            Some(Answer::No) => self.grants.refuse(&scope),
             _ => {}
         }
-        if self.grants.consents().has(leave) {
+        let consents = self.grants.consents();
+        if consents.has(&scope, &format!("{service}.{method}")) {
             return self.one(out).await;
         }
-        if answer.is_none() && self.ask_first.may(leave) {
+        if answer.is_none() && consents.may_ask(&scope) {
             let (first_use, name, tx) = (
                 Arc::clone(&self.first_use),
                 self.name.clone(),
                 held.tx.clone(),
             );
             held.asks.spawn(async move {
-                let answer = first_use.ask(&name, leave).await;
+                let answer = first_use.ask(&name, scope).await;
                 let _ = tx.send((out, answer));
             });
             return;
         }
         let why = format!(
-            "{} needs your permission for {service}.{method}: {} It was not given",
+            "{} needs your permission for {service}.{method} ({}): {} It was not given",
             self.name,
-            leave.sentence()
+            scope.tool(),
+            scope.def.doc
         );
         if stream {
             self.failed_stream(id, CONSENT_NEEDED, why);

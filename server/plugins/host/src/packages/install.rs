@@ -26,9 +26,9 @@ use super::index::{self, Index};
 use super::keys::Keys;
 use super::resolve::{Installed, Pick, Want, plan};
 use super::{Source, lockfile, plugins_lock, tarball, verify};
-use crate::consent::{Ask, Consent};
+use crate::consent::{self, Ask, Asked, Consent, Scope};
 use crate::manifest::Manifest;
-use crate::workspaces::{Consents, Leave};
+use crate::workspaces::Consents;
 
 pub const PLUGIN_INSTALL: Code = codes::PLUGIN_INSTALL;
 pub const PLUGIN_DECLINED: Code = codes::PLUGIN_DECLINED;
@@ -102,8 +102,8 @@ fn coded(e: &impl Coded) -> String {
 struct Fetched {
     pick: Pick,
     files: Vec<(String, Vec<u8>)>,
-    /// What it would be let do beyond reading the person's workspaces.
-    consents: Consents,
+    /// The scopes it holds that are asked for at install.
+    scopes: Vec<Scope>,
 }
 
 /// What the first, read-only half of a change found.
@@ -288,42 +288,36 @@ impl Installer {
 }
 
 impl Installer {
-    /// Records the person's answer to a default plugin's first-use prompt
-    /// (`first_use`): yes as an install consent is (with write, which the
-    /// calls need), no as a refusal that holds until the plugin is reset.
+    /// Records the person's answer when a plugin was asked for `scope` on
+    /// first use: yes as an install consent is, with every call the scope
+    /// holds now; no as a refusal that holds until the plugin is reset.
     /// Blocking: call it off the async workers.
-    pub fn first_use(&self, name: &str, leave: Leave, yes: bool) -> Result<(), InstallError> {
+    pub fn first_use(&self, name: &str, scope: &Scope, yes: bool) -> Result<(), InstallError> {
         let _held = plugins_lock::exclusive(&self.home, LOCK_WAIT).map_err(|e| failed(name, e))?;
         let mut lock = self.installed().map_err(|e| failed(name, e))?;
         let Some(entry) = lock.plugins.get_mut(name) else {
             return Err(InstallError::Unknown { name: name.into() });
         };
-        let (key, value) = match leave {
-            Leave::Exec => (EXEC, EXEC_RUN),
-            Leave::Git => (GIT, GIT_REMOTE),
-        };
+        let mut c = consents_of(entry);
         if yes {
-            entry.other.insert(key.into(), value.into());
-            entry.other.insert(WORKSPACE.into(), WRITE.into());
+            c.allow(scope);
         } else {
-            entry.other.insert(key.into(), REFUSED.into());
+            c.refuse(scope);
         }
+        entry.set_consents(&c.scopes, &c.refused);
         lockfile::write(&self.home, &lock).map_err(|e| failed(name, e))
     }
 
-    /// Takes back what the person let `name` do: its lock entry says
-    /// `read` for workspaces (G6) and no longer lets it run commands or
-    /// fetch from git remotes. Blocking: call it off
-    /// the async workers.
+    /// Takes back everything the person agreed to for `name`, and every
+    /// no they said: it reads their workspaces, and is asked again the
+    /// next time it needs more. Blocking: call it off the async workers.
     pub fn read_only(&self, name: &str) -> Result<(), InstallError> {
         let _held = plugins_lock::exclusive(&self.home, LOCK_WAIT).map_err(|e| failed(name, e))?;
         let mut lock = self.installed().map_err(|e| failed(name, e))?;
         let Some(entry) = lock.plugins.get_mut(name) else {
             return Err(InstallError::Unknown { name: name.into() });
         };
-        entry.other.insert(WORKSPACE.into(), "read".into());
-        entry.other.remove(EXEC);
-        entry.other.remove(GIT);
+        entry.clear_consents();
         lockfile::write(&self.home, &lock).map_err(|e| failed(name, e))
     }
 }
@@ -472,6 +466,7 @@ fn prepare(
     };
     let mut fetched = Vec::new();
     let mut tools = BTreeSet::new();
+    let mut asked = Vec::new();
     for pick in picks {
         let name = pick.name.clone();
         own_folder(home, &lock, &name).map_err(|e| failed(&name, e))?;
@@ -481,12 +476,20 @@ fn prepare(
         let files = tarball::unpack(&gz).map_err(|e| failed(&name, e))?;
         let manifest = check_manifest(&pick, &files, h7).map_err(|e| failed(&name, e))?;
         let uses = crate::catalog::uses(&manifest).map_err(|e| failed(&name, coded(&e)))?;
-        let consents = Consents::asked(&uses);
+        let scopes: Vec<Scope> = (consent::held(&uses).into_iter())
+            .filter(Scope::at_install)
+            .collect();
+        asked.extend(scopes.iter().map(|s| Asked {
+            plugin: name.clone(),
+            tool: s.tool(),
+            doc: s.def.doc.to_string(),
+            why: manifest.services.get(s.key).and_then(|d| d.why.clone()),
+        }));
         tools.extend(uses.tools);
         fetched.push(Fetched {
             pick,
             files,
-            consents,
+            scopes,
         });
     }
     let ask = Ask {
@@ -507,9 +510,7 @@ fn prepare(
                 )
             })
             .collect(),
-        writes: asked(&fetched, |c| c.write),
-        runs: asked(&fetched, |c| c.exec),
-        git_remotes: asked(&fetched, |c| c.git),
+        scopes: asked,
     };
     Ok(Prepared {
         lock,
@@ -548,24 +549,24 @@ fn commit(
     for Fetched {
         pick,
         files,
-        consents,
+        scopes,
     } in fetched
     {
         let name = pick.name.clone();
         own_folder(home, &lock, &name).map_err(|e| fail(&name, e, &done))?;
         place(&lockfile::plugins_dir(home), &name, &files)
             .map_err(|e| fail(&name, e.to_string(), &done))?;
-        let mut entry = entry(&lock, &pick, registry, mark_explicit);
-        if consents.write {
-            entry.other.insert(WORKSPACE.into(), WRITE.into());
+        // The yes agrees to each install scope, with the calls it holds
+        // now; what the person agreed to or refused before stays.
+        let mut c = lock.plugins.get(&name).map(consents_of).unwrap_or_default();
+        for s in &scopes {
+            c.allow(s);
         }
-        if consents.exec {
-            entry.other.insert(EXEC.into(), EXEC_RUN.into());
-        }
-        if consents.git {
-            entry.other.insert(GIT.into(), GIT_REMOTE.into());
-        }
+        let entry = entry(&lock, &pick, registry, mark_explicit);
         lock.record(name.clone(), entry);
+        if let Some(e) = lock.plugins.get_mut(&name) {
+            e.set_consents(&c.scopes, &c.refused);
+        }
         lockfile::write(home, &lock).map_err(|e| fail(&name, e.to_string(), &done))?;
         done.push((name, pick.version));
     }
@@ -612,31 +613,13 @@ fn place(dir: &Path, name: &str, files: &[(String, Vec<u8>)]) -> io::Result<()> 
     Ok(())
 }
 
-/// The lock entry key that records the person let the plugin change files
-/// in their workspaces (G6): [`WRITE`], or `"read"` once they took it back.
-pub const WORKSPACE: &str = "workspace";
-pub const WRITE: &str = "write";
-/// The lock entry key that records the person let the plugin run the
-/// programs it declares (`consent:exec`): [`EXEC_RUN`]; gone once they
-/// took it back.
-pub const EXEC: &str = "exec";
-pub const EXEC_RUN: &str = "run";
-/// The lock entry key that records the person let the plugin fetch from
-/// git remotes and add worktrees (`consent:git`): [`GIT_REMOTE`]; gone
-/// once they took it back.
-pub const GIT: &str = "git";
-pub const GIT_REMOTE: &str = "remote";
-/// What [`EXEC`] or [`GIT`] says when the person said no to a default
-/// plugin's first-use prompt.
-pub const REFUSED: &str = "refused";
-
-/// The plugins of an install asked for one consent.
-fn asked(fetched: &[Fetched], which: impl Fn(Consents) -> bool) -> Vec<String> {
-    fetched
-        .iter()
-        .filter(|f| which(f.consents))
-        .map(|f| f.pick.name.clone())
-        .collect()
+/// What a lock entry says the person agreed to and refused.
+pub fn consents_of(entry: &lockfile::Entry) -> Consents {
+    Consents {
+        scopes: entry.consented(),
+        refused: entry.refused(),
+        may_ask: true,
+    }
 }
 
 /// The lock entry, as 0.5's engine wrote it (`Entry::other` keys). Only an
