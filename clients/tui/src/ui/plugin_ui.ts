@@ -57,6 +57,7 @@ function moving(text: string, style: Style, motion: UiMotion): Line {
 const glyphWidth = (m: UiMotion) => (GLYPH[m] ? 2 : 0)
 
 /** The colours a chart's series take, in turn. */
+// h7-lint: mirrors enum thread.ToolKind: chart series take the tool kinds' colours.
 const SERIES: readonly string[] = ["accent", "ok", "web", "look", "mcp", "err"]
 
 /** What drawing needs besides the tree. */

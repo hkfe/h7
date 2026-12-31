@@ -217,13 +217,13 @@ class ExtraTest(unittest.TestCase):
                 "devtools/fake-claude/src/main.rs",
                 ["fake-claude", "h7-backend-claude", "h7-backend-codex"],
             ),
-            ("plugins/motion/init.luau", ["h7-plugins-host"]),
+            ("plugins/motion/init.luau", ["h7-lints", "h7-plugins-host"]),
             ("packaging/h7pkg/core.py", []),
             ("devtools/qa/fixtures/semver.json", ["h7-plugins-host"]),
             ("devtools/qa/fixtures/session.jsonl", ["h7-plugins-host"]),
             ("devtools/drift/reads.toml", ["h7-backend-claude"]),
             ("server/services/schema/thread.toml", ["h7-lints", "h7-services-gen"]),
-            ("sdk/ts/src/gen/index.ts", ["h7-services-gen"]),
+            ("sdk/ts/src/gen/index.ts", ["h7-lints", "h7-services-gen"]),
             ("packaging/h7up/codes.py", ["h7-services-gen"]),
             ("packaging/h7pkg/codes.py", ["h7-services-gen"]),
             ("devtools/docs/types/services/Errors.d.luau", ["h7-services-gen"]),
@@ -235,8 +235,8 @@ class ExtraTest(unittest.TestCase):
             ("server/threads/Cargo.toml", ["h7-lints"]),
             ("server/h7-server/src/main.rs", ["h7-lints"]),
             ("sdk/ts/src/errors.ts", ["h7-lints"]),
-            ("sdk/ts/src/address.ts", []),
-            ("clients/tui/src/main.tsx", []),
+            ("sdk/ts/src/address.ts", ["h7-lints"]),
+            ("clients/tui/src/main.tsx", ["h7-lints"]),
         ]:
             self.assertEqual(affected.affected(LEAVES, [path]), expected, path)
 

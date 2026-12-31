@@ -262,6 +262,7 @@ export function textStyle(p: Props, color?: ViewColor): Style | undefined {
   return Object.keys(out).length > 0 ? out : undefined
 }
 
+// h7-lint: mirrors enum plugins.UiMotion: the anim kinds share some motion names.
 const ANIM_KINDS: ReadonlySet<string> = new Set<AnimKind>(["spin", "pulse", "sweep", "fade", "tween"])
 
 /** An anim from a plugin, field by field: a field of the wrong type or a colour that is not a token is dropped; an unknown kind drops the anim. */

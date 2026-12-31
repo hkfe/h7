@@ -27,10 +27,13 @@ import type { BackendState, UiMessage } from "../port"
 export const THREADS_VIEW = "h7:threads"
 export const PLAN_VIEW = "h7:plan"
 /** The TUI's own keys for the two lists, bound through `keymap` with the plugins' (SdkServer). */
+// h7-lint: mirrors ACTIONS: the TUI's own keys for the two lists.
 export const LIST_KEYS: Readonly<Record<"actions.threads" | "actions.plan", readonly string[]>> = { "actions.threads": ["ctrl+b"], "actions.plan": ["ctrl+t"] }
 
 /** The action ids that open each list; also what Esc in a subagent opened from it sends back. */
+// h7-lint: mirrors ACTIONS: the action that opens the threads list.
 export const THREADS_KEYS: ReadonlySet<string> = new Set(["actions.threads", THREADS_VIEW])
+// h7-lint: mirrors ACTIONS: the action that opens the plan.
 export const PLAN_KEYS: ReadonlySet<string> = new Set(["actions.plan", PLAN_VIEW])
 
 const THREAD_COLUMNS: Column[] = [
