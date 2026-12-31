@@ -512,7 +512,9 @@ fn prepare(
         verify(keys, &name, &pick.version, &pick.build, &gz).map_err(|e| failed(&name, e))?;
         let files = tarball::unpack(&gz).map_err(|e| failed(&name, e))?;
         let manifest = check_manifest(&pick, &files, h7).map_err(|e| failed(&name, e))?;
-        let uses = crate::catalog::uses(&manifest).map_err(|e| failed(&name, coded(&e)))?;
+        let tier = Some(pick.build.tier.as_str());
+        let uses = crate::catalog::uses_for(&manifest, h7_services_api::registry::GRANTS, tier)
+            .map_err(|e| failed(&name, coded(&e)))?;
         let scopes: Vec<Scope> = (consent::held(&uses).into_iter())
             .filter(Scope::at_install)
             .collect();

@@ -1,5 +1,9 @@
 # worktrees
 
+## 0.8.0
+
+- Lists the scopes its calls need: `files` `write`, `exec` `run`, `threads` `create`. H7 0.6 grants a scope that is not basic only when the plugin lists it.
+
 ## 0.7.0
 
 - `/wt`'s notes are H7 notes (`UI:Notify`) instead of toast mounts: they show in the window that ran it, a newer one replacing the older.

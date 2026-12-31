@@ -13,12 +13,14 @@
 //! - Write, only once the person agreed to a scope that holds a call that
 //!   writes there (contract spec 7.4): git's writes, files writes,
 //!   `exec.run`, and `threads.create` in a workspace (its schema asks only
-//!   for read, so the host refuses it here without consent).
-//! - The calls whose schema is I0 (owner decision, 28 Dec): `exec.run`
-//!   (`consent:exec`), `git.fetch` and `git.add_worktree` (`consent:git`),
-//!   only once the person agreed to their scope. The workspace grant then
-//!   names the consent tool, and the service host lets a plugin make them
-//!   at I1 (`h7_services_host::I1_WITH_CONSENT`).
+//!   for read, but its scope asks for consent, so the host refuses it here
+//!   without; `catalog::writes_in_workspace`).
+//! - The calls whose schema is I0 in a scope that asks for consent (owner
+//!   decision, 28 Dec): `exec.run` (`consent:exec`), `git.fetch` and
+//!   `git.add_worktree` (`consent:git`), only once the person agreed to
+//!   their scope. The workspace grant then names the consent tool, and the
+//!   service host lets a plugin make them at I1
+//!   (`h7_services_host::consent_tool`, from the schema's `GRANTS`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -30,9 +32,9 @@ use h7_identity::{GrantError, Keypair, Tools, WorkspaceScope, mint};
 use h7_kernel::{Grant, WorkspaceRef};
 
 use h7_services_api::{registry, rt};
-use h7_services_host::I1_WITH_CONSENT;
+use h7_services_host::consent_tool;
 
-use crate::catalog::Uses;
+use crate::catalog::{Uses, writes_in_workspace};
 use crate::consent::{self, Scope};
 use crate::grant::limits;
 
@@ -77,10 +79,6 @@ pub const FOLDER_ARGS: &[(&str, &str, u32)] = &[
     ("workspace", "describe", 1),
     ("workspace", "find_up", 1),
 ];
-
-/// Calls a plugin makes only with write consent though their schema asks
-/// for read: a new thread works in the folder (G6).
-pub const PLUGIN_WRITES: &[(&str, &str)] = &[("threads", "create")];
 
 /// What the person agreed to for one plugin (contract spec 7.4): each
 /// scope it holds that asks for consent, with the calls the scope held
@@ -170,14 +168,10 @@ impl Consents {
     }
 
     /// Whether the person let it change files in their workspaces (G6):
-    /// they agreed to a call that writes there, or to a [`PLUGIN_WRITES`]
-    /// call.
+    /// they agreed to a call that writes there ([`writes_in_workspace`]).
     pub fn writes(&self) -> bool {
-        registry::METHODS.iter().any(|m| {
-            let write = matches!(m.requires.workspace, rt::Workspace::Write)
-                || PLUGIN_WRITES.contains(&(m.service, m.method));
-            write && self.agreed(m.service, m.method)
-        })
+        (registry::METHODS.iter())
+            .any(|m| writes_in_workspace(m.service, m.method) && self.agreed(m.service, m.method))
     }
 
     /// Whether the person agreed to `service.method`.
@@ -189,9 +183,9 @@ impl Consents {
     /// The consent tools a workspace grant names: the I0 calls the person
     /// agreed to, which the service host then admits at I1.
     fn tools(&self) -> BTreeSet<&'static str> {
-        (I1_WITH_CONSENT.iter())
-            .filter(|(key, method, _)| self.agreed(key, method))
-            .map(|(_, _, tool)| *tool)
+        (registry::METHODS.iter())
+            .filter(|m| self.agreed(m.service, m.method))
+            .filter_map(|m| consent_tool(m.service, m.method))
             .collect()
     }
 }
@@ -202,11 +196,7 @@ fn reaches(call: &str) -> bool {
     let Some((service, method)) = call.split_once('.') else {
         return false;
     };
-    let write = registry::method(service, method)
-        .is_some_and(|m| matches!(m.requires.workspace, rt::Workspace::Write));
-    write
-        || PLUGIN_WRITES.contains(&(service, method))
-        || (I1_WITH_CONSENT.iter()).any(|(k, m, _)| *k == service && *m == method)
+    writes_in_workspace(service, method) || consent_tool(service, method).is_some()
 }
 
 /// A scope's calls, owned.

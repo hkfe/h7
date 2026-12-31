@@ -68,6 +68,8 @@ export {
   type ProviderEntry,
   type Selection,
   type SelectionLabels,
+  settingId,
+  settingKey,
   type Where,
 } from "./client/catalog.js"
 export { decodeCommand, type DecodedOption, decodeOption } from "./client/option.js"

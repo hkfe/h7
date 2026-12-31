@@ -25,10 +25,11 @@
 //! (`skill:<provider>`). The first command with a name keeps it, so between
 //! plugins the first by name wins. A plugin command or skill that loses
 //! its name is still listed, as `<plugin>:<name>` or `<provider>:<name>`
-//! with `shadowed_by` set. Skills are listed per provider. Settings merge
-//! first-wins (builtin, then plugins by name), and so do actions: the
-//! schema's client actions, then each plugin's `<plugin>.<name>` actions by
-//! plugin name.
+//! with `shadowed_by` set. Skills are listed per provider. Settings are
+//! builtin, then plugins by name; a plugin's setting is listed as
+//! `<plugin>/<key>` (contract spec 8.8), so no two sources share an id.
+//! Actions merge first-wins: the schema's client actions, then each
+//! plugin's `<plugin>.<name>` actions by plugin name.
 
 mod book;
 mod derive;
@@ -38,6 +39,6 @@ mod settings;
 pub use derive::{CatalogDeriver, KINDS, RULES};
 pub use service::{AppendHook, Builtins, Catalog, LOG_ID, PluginOffer, builtin_actions};
 pub use settings::{
-    PluginSettings, SEED_FILL, SEED_FILL_DEFAULT, SEED_FILL_RANGE, TomlSettings, seed_fill,
-    valid_plugin,
+    PluginSettings, SEED_FILL, SEED_FILL_DEFAULT, SEED_FILL_RANGE, TomlSettings, local_key,
+    seed_fill, setting_id, valid_plugin,
 };
