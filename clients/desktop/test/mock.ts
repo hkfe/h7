@@ -496,7 +496,7 @@ export class MockServer {
     }
     const labels: Record<string, string> = { claude: "Claude Code", codex: "Codex CLI" }
     for (const [id, models] of Object.entries(MODELS)) {
-      set(`${main}/provider/${id}`, "Provider", { label: labels[id], enabled: true })
+      set(`${main}/provider/${id}`, "Provider", { label: labels[id], enabled: true, takes_over: true })
       Object.entries(models).forEach(([model, help], order) => this.model(id, model, help, order))
     }
     set(main, "Catalog", { commands: COMMANDS.map((one) => bin(CommandSchema, one)) })
