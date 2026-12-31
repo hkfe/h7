@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 
-import { type ClientWarning, Warnings } from "../src/client/warnings"
+import { type ClientWarning, Warnings, WARNINGS_KEPT } from "../src/client/warnings"
 
 function collect(w: Warnings): ClientWarning[] {
   const got: ClientWarning[] = []
@@ -84,4 +84,14 @@ test("a warning about a node under plugin/<name> names the plugin", () => {
   // Not under a plugin: none.
   w.warn(knob)
   expect(w.current()[3]?.plugin).toBeUndefined()
+})
+
+test("a Warnings keeps at most WARNINGS_KEPT; the oldest is forgotten and can fire again", () => {
+  const w = new Warnings()
+  const got = collect(w)
+  for (let i = 0; i <= WARNINGS_KEPT; i++) w.warn({ ...knob, detail: `k${i}` })
+  expect(w.current().length).toBe(WARNINGS_KEPT)
+  expect(w.current()[0]?.detail).toBe("k1")
+  w.warn({ ...knob, detail: "k0" })
+  expect(got.length).toBe(WARNINGS_KEPT + 2)
 })

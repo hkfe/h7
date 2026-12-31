@@ -224,9 +224,9 @@ export function portsOver(t: Transport): Ports {
     },
     approve: async (req) => {
       // "always" keeps the rule at its scope: thread.approve takes the
-      // prompt's own always:<scope> choice. One with no scope goes as it
-      // is, and the server refuses it.
-      const decision = req.decision === "always" && req.scope ? `always:${req.scope}` : req.decision
+      // prompt's own always:<scope> choice. The App leaves the scope out
+      // when it is the session.
+      const decision = req.decision === "always" ? `always:${req.scope ?? "session"}` : req.decision
       await thread(req.thread).approve({
         requestId: req.requestId,
         decision,

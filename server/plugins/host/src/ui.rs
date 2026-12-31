@@ -531,8 +531,9 @@ impl Intents {
 
     /// Window `client` could not read `plugin`'s output
     /// (`diagnostics.report`, contract spec 8.4): a line in the plugin's
-    /// log, so its author sees what a window could not draw. Only a
-    /// running plugin hears it.
+    /// log, so its author sees what a window could not draw. A plugin
+    /// that is not running has no log to write: the line goes to
+    /// server.log instead.
     pub fn reported(
         &self,
         plugin: &str,
@@ -544,7 +545,9 @@ impl Intents {
         let at = address.map(|a| format!(" at {a}")).unwrap_or_default();
         let line =
             format!("window {client} could not read this plugin's output{at}: {kind}: {detail}");
-        self.wake(plugin, Wake::Reported(line));
+        if !self.wake(plugin, Wake::Reported(line)) {
+            tracing::warn!(%plugin, %client, %kind, %detail, address = ?address, "a window could not read the output of a plugin that is not running");
+        }
     }
 
     /// The person closed `view` in a window (`intents.closed`): a mount's

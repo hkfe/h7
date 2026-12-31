@@ -50,6 +50,9 @@ export interface ClientWarning {
   readonly detail: string
 }
 
+/** The distinct warnings one Warnings keeps. Past it, the oldest is forgotten and can fire again. */
+export const WARNINGS_KEPT = 1000
+
 const PLUGIN = /^h7:\/\/[^/]+\/[^/]+\/plugin\/([^/]+)(\/|$)/
 
 /** The plugin an address is under (h7://o/n/plugin/<name>/...), if any. */
@@ -63,7 +66,7 @@ export class Warnings {
   readonly emitted = new Signal<ClientWarning>()
 
   private readonly seen = new Set<string>()
-  private readonly raised: ClientWarning[] = []
+  private readonly raised: { key: string; w: ClientWarning }[] = []
 
   /** `sink` gets every warning this one raises: H7Client.warnings, the one sink. */
   constructor(private readonly sink?: Warnings) {}
@@ -75,14 +78,15 @@ export class Warnings {
     this.seen.add(key)
     const plugin = w.plugin ?? pluginOf(w.address)
     const full = plugin === undefined || w.plugin !== undefined ? w : { ...w, plugin }
-    this.raised.push(full)
+    this.raised.push({ key, w: full })
+    if (this.raised.length > WARNINGS_KEPT) this.seen.delete(this.raised.shift()!.key)
     this.emitted.fire(full)
     this.sink?.warn(full)
   }
 
-  /** Every distinct warning raised so far, oldest first. */
+  /** The distinct warnings raised so far (at most WARNINGS_KEPT), oldest first. */
   current(): readonly ClientWarning[] {
-    return [...this.raised]
+    return this.raised.map((r) => r.w)
   }
 
   /**
@@ -92,7 +96,7 @@ export class Warnings {
    */
   connect(fn: (w: ClientWarning) => void): () => void {
     const stop = this.emitted.connect(fn)
-    for (const w of [...this.raised]) {
+    for (const w of this.current()) {
       try {
         fn(w)
       } catch (e) {

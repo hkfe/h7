@@ -109,6 +109,8 @@ describe("thread calls go to the thread's own address", () => {
     await ports.send({ thread: T1, text: "look", attachments: [{ kind: "image", media_type: "image/png", data: "AQID" }], steer: true })
     // always keeps its scope: the prompt's always:<scope> choice.
     await ports.approve({ thread: T1, requestId: "r1", decision: "always", input: { path: "/a" }, reason: "ok", scope: "folder" })
+    // No scope is the session: the App leaves it out.
+    await ports.approve({ thread: T1, requestId: "r3", decision: "always" })
     await ports.approve({ thread: T1, requestId: "r2", decision: "deny" })
     await ports.answer(T1, "q1", { "Which?": "A" })
     await ports.interrupt(T1)
@@ -129,6 +131,7 @@ describe("thread calls go to the thread's own address", () => {
       "steer more",
       "send look 1,2,3",
       `approve r1 always:folder {"path":"/a"} ok undefined`,
+      "approve r3 always:session undefined undefined undefined",
       "approve r2 deny undefined undefined undefined",
       `answer q1 {"Which?":"A"}`,
       "interrupt",

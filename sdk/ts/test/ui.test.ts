@@ -167,6 +167,19 @@ test("a refused UI tree goes to the server with diagnostics.report, naming its p
   expect(gw.reports).toEqual([{ kind: "unknown_ui_component", detail: "99", address: M1, plugin: "git", from: ME.toString() }])
 })
 
+test("diagnostics.report goes once per plugin, kind and detail, and at most 30 a minute", async () => {
+  const { gw, c } = await setup((gw) => (gw.features = ["diagnostics.v1"]))
+  // One bad tree: the same name at many nodes is one report.
+  for (let i = 0; i < 5; i++) c.warnings.warn({ kind: "unknown_node", address: `${GIT}/n/${i}`, detail: "Map" })
+  for (let i = 0; i < 50; i++) c.warnings.warn({ kind: "bad_value", address: `${GIT}/n/${i}`, detail: `UiNode${i}` })
+  for (let i = 0; i < 100 && gw.reports.length < 30; i++) await new Promise((r) => setTimeout(r, 5))
+  await new Promise((r) => setTimeout(r, 20))
+  expect(gw.reports.length).toBe(30)
+  expect(gw.reports.filter((r) => r.detail === "Map").length).toBe(1)
+  // The rest stay in the sink.
+  expect(c.warnings.current().length).toBe(55)
+})
+
 test("a server without diagnostics is told nothing", async () => {
   const { gw, c, sub } = await setup((gw) => mount(gw, M1, UiSlot.SCREEN, { nodes: [node({ path: "", depth: 0, component: 99 as C })] }))
   mountOf(sub.replica.node(M1)!, sub.warnings)

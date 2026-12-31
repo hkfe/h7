@@ -84,6 +84,17 @@ test("session.send says what the server said: queued behind a turn, or gone at o
   expect(await server.request({ type: "session.send", session_id: T1, text: "now" })).toEqual({})
 })
 
+test("session.detach drops the thread here and calls nothing; approvals.seen is not claimed", async () => {
+  const { server, ports, calls } = await setup()
+  ports.detach = async () => {
+    throw new Error("detach called")
+  }
+  expect(server.caps).not.toContain("approvals.seen")
+  await server.request({ type: "session.open", cwd: "/work" })
+  expect(await server.request({ type: "session.detach", session_id: T1 })).toEqual({})
+  expect(calls).toEqual(["open /work"])
+})
+
 test("sessions come from Thread nodes, with a rev per change", async () => {
   const { gw, server, sessions } = await setup()
   gw.set(T1, "Thread", "title", "one", T1)

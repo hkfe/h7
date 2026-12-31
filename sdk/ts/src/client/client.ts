@@ -53,6 +53,10 @@ const UNREF_CLOCK: Clock = {
 }
 /** The capability of a server that takes diagnostics.report. */
 const DIAGNOSTICS = "diagnostics.v1"
+/** At most this many diagnostics.report a minute: one bad tree can raise a warning per node. */
+const REPORTS_PER_MINUTE = 30
+/** The (plugin, kind, detail) reports kept to send each once. Past it, they start again. */
+const REPORTS_KEPT = 1000
 /** Attach refusals that no retry fixes: the client closes and fires gone. */
 const ATTACH_FATAL: ReadonlySet<string> = new Set([...FATAL_CODES, "h7/denied", "h7/client_unpaired"])
 
@@ -134,6 +138,9 @@ export class H7Client {
    */
   readonly warnings = new Warnings()
   private caps: Capabilities = Capabilities.from([])
+  // diagnostics.report: what was sent, and when this minute's count began.
+  private readonly reported = new Set<string>()
+  private reportMinute = { start: 0, sent: 0 }
   // The hello reply's list and the attach's (AttachInfo.features); caps is both.
   private offered: readonly string[] = []
   private features: readonly string[] = []
@@ -305,10 +312,19 @@ export class H7Client {
   /**
    * Tells the server what this client could not read (diagnostics.report):
    * a warning about a plugin's output goes to that plugin's log. A server
-   * without the service is told nothing.
+   * without the service is told nothing. Each (plugin, kind, detail) goes
+   * once, and at most REPORTS_PER_MINUTE a minute: the rest stay in the sink.
    */
   private report(w: ClientWarning): void {
     if (this.closing || !this.caps.has(DIAGNOSTICS)) return
+    const key = JSON.stringify([w.plugin ?? null, w.kind, w.detail])
+    if (this.reported.has(key)) return
+    const now = this.clock.now()
+    if (now - this.reportMinute.start >= 60_000) this.reportMinute = { start: now, sent: 0 }
+    if (this.reportMinute.sent >= REPORTS_PER_MINUTE) return
+    this.reportMinute.sent++
+    if (this.reported.size >= REPORTS_KEPT) this.reported.clear()
+    this.reported.add(key)
     const args = { kind: w.kind, detail: w.detail, ...(w.address ? { address: w.address } : {}), ...(w.plugin ? { plugin: w.plugin } : {}) }
     try {
       this.transport.fire("diagnostics", "report", toBinary(ReportRemoteSchema, create(ReportRemoteSchema, args)), false)
