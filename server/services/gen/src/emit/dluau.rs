@@ -11,7 +11,7 @@ use h7_errors_model::Class;
 
 use crate::emit::rust_errors::classified;
 use crate::emit::{HEADER_LINE, OutFile, first_line};
-use crate::ir::{Event, Ir, Message, Origin, Service};
+use crate::ir::{CONTEXT_CHIP, Event, Hook, Ir, Message, Origin, Service};
 use crate::model::{CallStatus, Isolation, WorkspaceAccess};
 use crate::types::{FieldType, Scalar, TypeRef};
 
@@ -177,6 +177,26 @@ fn isolation(i: Isolation) -> &'static str {
     }
 }
 
+/// A hook point's verdicts as one Luau union (plugin API v3 spec 8.4):
+/// `"pass"`, `"ask"` or `{ Ask = reason }`, an `add_context` chip, and a
+/// reason or text for every other verdict.
+pub fn verdict_union(s: &Service, h: &Hook) -> String {
+    let mut arms = Vec::new();
+    for v in &h.verdicts {
+        let tag = v.to_upper_camel_case();
+        match v.as_str() {
+            "pass" => arms.push("\"pass\"".to_string()),
+            "ask" => {
+                arms.push("\"ask\"".to_string());
+                arms.push(format!("{{ {tag}: string }}"));
+            }
+            "add_context" => arms.push(format!("{{ {tag}: {}{CONTEXT_CHIP} }}", s.name)),
+            _ => arms.push(format!("{{ {tag}: string }}")),
+        }
+    }
+    arms.join(" | ")
+}
+
 fn body(ir: &Ir, s: &Service) -> String {
     let mut o = String::new();
     let _ = writeln!(o, "-- {} {}: {}\n", s.name, s.version, first_line(&s.doc));
@@ -207,6 +227,16 @@ fn body(ir: &Ir, s: &Service) -> String {
             );
         }
         o.push_str("}\n\n");
+    }
+    for h in &s.hooks {
+        let _ = writeln!(o, "--- What a `{}` handler may answer.", h.name);
+        let _ = writeln!(
+            o,
+            "export type {}{} = {}\n",
+            s.name,
+            h.verdict_type(),
+            verdict_union(s, h)
+        );
     }
     let events = plugin_events(ir, s);
     if s.calls.is_empty() && events.is_empty() {
