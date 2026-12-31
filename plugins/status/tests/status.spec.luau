@@ -4,8 +4,8 @@
 -- before. Then the arithmetic, without a window.
 local Parts = require("../src/parts")
 
-local T1 = "thread/t1"
-local T2 = "thread/t2"
+local T1 = "h7://you/laptop/thread/t1"
+local T2 = "h7://you/laptop/thread/t2"
 
 -- What a mount's text nodes say, in order, two cells apart as a client draws a Row.
 local function said(h: any, thread: string): string?
@@ -126,6 +126,29 @@ describe("status on H7", function()
 		h:Start()
 		h:Advance(0)
 		expect(said(h, T1)):toBe("5h 97%")
+	end)
+
+	it("does not read back a thread listed as closed", function()
+		local h = world()
+		h:Stub("Threads", "List", { { Address = T1, HeadSeq = 2, UpdatedMs = 0, State = "closed" } })
+		h:Start()
+		h:Advance(0)
+		for _, c in h:Calls("Threads") do
+			expect(c.Method).never:toMatch("^[Tt]ranscript$")
+		end
+		expect(h:Mount(Parts.id(T1))):toBeNil()
+	end)
+
+	it("makes room for a new thread by taking down the oldest segment", function()
+		local h = world()
+		h:Start()
+		for i = 1, 49 do
+			h:Emit("h7://you/laptop/thread/n" .. i, "turn_ended", turnEnded(0, 0, 0.1))
+			h:Advance(0)
+		end
+		expect(said(h, "h7://you/laptop/thread/n1")):toBeNil()
+		expect(said(h, "h7://you/laptop/thread/n2")):toBe("$0.10")
+		expect(said(h, "h7://you/laptop/thread/n49")):toBe("$0.10")
 	end)
 
 	it("takes a closed thread's segment down", function()

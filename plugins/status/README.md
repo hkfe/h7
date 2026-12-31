@@ -3,10 +3,8 @@
 Each thread's context, cost and usage limits in the status line:
 
 ```
-────── 21% · $1.84 · 5h 42% · week 18%
+━───── 21%  $1.84  5h 42%  week 18%
 ```
-
-![The status line](assets/status.png)
 
 - how full the context is after the last turn, or `12k context` when the
   backend did not say of how much;

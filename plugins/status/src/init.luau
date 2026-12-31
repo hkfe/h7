@@ -18,7 +18,8 @@ local Threads = h7:GetService("Threads")
 local Json = require("./json")
 local Parts = require("./parts")
 
--- A plugin holds at most 64 mounts: the newest threads get a segment.
+-- A plugin holds at most 64 mounts: past this, the segment drawn least
+-- recently goes to make room.
 local MAX_SEGMENTS = 48
 -- Log entries read back per page.
 local PAGE = 500
@@ -32,6 +33,9 @@ local reading: { [string]: boolean } = {}
 -- thread -> the line its segment shows now.
 local shown: { [string]: string } = {}
 local shownCount = 0
+-- thread -> when its segment was last drawn, counted in draws.
+local drawnAt: { [string]: number } = {}
+local draws = 0
 
 local WANTED: { [string]: boolean } = {}
 for _, kind in Parts.KINDS do
@@ -56,7 +60,21 @@ local function hide(thread: string)
 	if shown[thread] then
 		UI:Unmount(Parts.id(thread))
 		shown[thread] = nil
+		drawnAt[thread] = nil
 		shownCount -= 1
+	end
+end
+
+-- Takes down the segment drawn least recently.
+local function evict()
+	local oldest: string? = nil
+	for thread, at in drawnAt do
+		if oldest == nil or at < drawnAt[oldest] then
+			oldest = thread
+		end
+	end
+	if oldest then
+		hide(oldest)
 	end
 end
 
@@ -72,12 +90,14 @@ local function draw(thread: string)
 		table.insert(words, piece.Tone .. ":" .. piece.Text)
 	end
 	local key = table.concat(words, "\0")
+	draws += 1
+	drawnAt[thread] = draws
 	if shown[thread] == key then
 		return
 	end
 	if not shown[thread] then
 		if shownCount >= MAX_SEGMENTS then
-			return
+			evict()
 		end
 		shownCount += 1
 	end
@@ -204,6 +224,9 @@ Tasks:Spawn(function()
 		return
 	end
 	for _, info in list or {} do
-		readBack(info.Address)
+		-- A closed thread never draws again.
+		if info.State ~= "closed" then
+			readBack(info.Address)
+		end
 	end
 end)
