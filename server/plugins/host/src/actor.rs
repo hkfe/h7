@@ -507,8 +507,8 @@ impl PluginActor {
         let s = &self.shared;
         // A test harness answers for the person (`first_use::install`): a
         // dev plugin there has agreed to nothing and is asked each consent.
-        let answers = crate::first_use::of(ctx.addr());
-        let consents = if answers.is_some() && spec.origin == Origin::Dev {
+        let tester = crate::first_use::of(ctx.addr());
+        let consents = if tester.is_some() && spec.origin == Origin::Dev {
             Consents {
                 may_ask: true,
                 ..Consents::default()
@@ -536,7 +536,7 @@ impl PluginActor {
             workspaces: Arc::clone(&self.shared.workspaces),
             grants: Arc::new(grants),
             ui: 0,
-            first_use: answers.unwrap_or_else(|| Arc::clone(&self.shared.first_use)),
+            first_use: tester.unwrap_or_else(|| Arc::clone(&self.shared.first_use)),
             intents: Arc::clone(&self.shared.intents),
             ui_sink: Arc::clone(&self.shared.ui),
             callers: callers.clone(),
