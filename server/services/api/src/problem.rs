@@ -247,7 +247,7 @@ pub fn to_wire(e: rt::ServiceError) -> pb::common::ServiceError {
         next: problem.next.clone(),
         cause: e.cause,
         details: e.details,
-        problem: Some(problem),
+        problem: Some(Box::new(problem)),
     }
 }
 

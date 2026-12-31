@@ -119,6 +119,8 @@ fn prost_from(ir: &Ir, fds: FileDescriptorSet) -> Result<Vec<(String, String)>, 
     prost_build::Config::new()
         .out_dir(out.path())
         .btree_map(["."])
+        // Boxed, so a failed call stays small (clippy's result_large_err).
+        .boxed([".h7.svc.common.ServiceError.problem"])
         .skip_debug(secret.iter().map(|m| format!(".{}", m.full)))
         .compile_fds(fds)
         .map_err(|e| GenError::Proto(e.to_string()))?;
