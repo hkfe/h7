@@ -110,6 +110,26 @@ test("settings, the keys, the panels and another thread open, and close", async 
   await waitFor(() => w.gw.closes.length === 1, "told")
 })
 
+test("a plugin's log opens over the thread, and is read anew each time", async () => {
+  await window_()
+  let lines = "info started"
+  w.ports.runCommand = async ({ name, args }) => {
+    if (lines === "") throw new Error("no such plugin")
+    return { handled: true, text: `${name} ${args}\n${lines}` }
+  }
+  const view = { kind: ViewKind.LOG, pluginLog: "demo" }
+  send({ kind: IntentKind.OPEN, view })
+  await waitFor(() => w.text(".plugin-log").includes("info started"), "the log")
+  expect(w.text(".plugin-log")).toStartWith("plugin log demo")
+  send({ kind: IntentKind.CLOSE, view })
+  await waitFor(() => !w.has(".panel"), "it closed")
+  lines = ""
+  send({ kind: IntentKind.OPEN, view })
+  await waitFor(() => w.text(".panel").includes("Could not read it: no such plugin"), "why not")
+  w.press("Escape")
+  await waitFor(() => w.gw.closes.length === 1, "told")
+})
+
 test("a list that cannot open here says why, and a view this app does not know is declined", async () => {
   await window_()
   send({ kind: IntentKind.OPEN, view: { kind: ViewKind.PICKER, option: "colour" } })
@@ -186,5 +206,5 @@ test("a line the server leaves to the agent is not taken as run", async () => {
   const { RunReplySchema } = await import("@h7/client/pb/h7/svc/commands_pb")
   const answer = toBinary(RunReplySchema, make(RunReplySchema, { reply: { outcome: Outcome.SEND_TO_AGENT, message: "/gone" } }))
   const ports = portsOver({ call: async () => answer } as never)
-  expect(await ports.runCommand({ cwd: "/", name: "gone", args: "" })).toEqual({ handled: false })
+  expect(await ports.runCommand({ cwd: "/", name: "gone", args: "" })).toEqual({ handled: false, send: "/gone" })
 })

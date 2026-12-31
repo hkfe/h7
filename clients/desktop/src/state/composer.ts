@@ -436,7 +436,7 @@ export class Composer {
       this.put(EMPTY)
       if (await this.startIn(cwd, EMPTY)) void pickAccount(app, route.args)
     } else {
-      if (!route.plugin) app.pickChat?.()
+      if (!route.plugin) route.name === "quit" ? app.quit() : app.pickChat?.()
       else if (!(await this.runs(route.name, route.args, cwd))) return true
       this.remember({ draft, kept: false })
       if (this.draft === draft) this.put(EMPTY)
@@ -447,8 +447,9 @@ export class Composer {
   /** Runs a plugin's command without a thread. False if it did not: the words stay. */
   private async runs(name: string, args: string, cwd: string): Promise<boolean> {
     try {
-      const { handled } = await this.app.link.request({ type: "command.run", cwd, name, args })
-      if (!handled) this.say(`No plugin has /${name} any more`, "error")
+      const { handled, send } = await this.app.link.request({ type: "command.run", cwd, name, args })
+      if (send !== undefined) this.say(`/${name} is for an agent: write a message first`, "warn")
+      else if (!handled) this.say(`No plugin has /${name} any more`, "error")
       return handled
     } catch (error) {
       this.say(`/${name} failed: ${(error as Error).message}`, "error")

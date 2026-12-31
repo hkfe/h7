@@ -14,6 +14,7 @@ pub mod home;
 pub mod identity;
 pub mod lasting;
 pub mod launch;
+pub mod modes;
 pub mod pb;
 pub mod relay;
 mod settings;

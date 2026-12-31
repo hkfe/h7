@@ -8,13 +8,12 @@ use std::fmt::Write as _;
 
 use crate::dialogs::Question;
 use crate::quote::{inline, quoted};
+use crate::wire::modes::{BYPASS, NO_APPROVALS};
 use crate::wire::pb::{self, Value};
 
 /// How much a dialog shows of a value, and of a name, in characters.
 const ROOM: usize = 1500;
 const NAME: usize = 80;
-
-const NO_APPROVALS: &str = "bypasspermissions";
 
 /// What may change without a dialog, by source and id: what is drawn, and
 /// when H7 tells the user something. None is a text, runs a program or
@@ -47,6 +46,8 @@ struct Setting {
     kind: u64,
     /// Each choice's value and label.
     choices: Vec<(String, String)>,
+    /// The values among them that ask for nothing (`Risk` bypass).
+    unguarded: Vec<String>,
     value: String,
     default: String,
     source: String,
@@ -55,13 +56,16 @@ struct Setting {
 }
 
 impl Setting {
-    /// id = 1, label = 2, kind = 4, choices = 5 (value = 1, label = 2),
-    /// value = 6, default = 7, source = 10, list = 11, secret = 12.
+    /// id = 1, label = 2, kind = 4, choices = 5 (value = 1, label = 2,
+    /// risk = 4), value = 6, default = 7, source = 10, list = 11, secret = 12.
     fn read(buf: &[u8]) -> Result<Setting, pb::Bad> {
         let text = |n| pb::text_at(buf, n).map(str::to_owned);
-        let mut choices = Vec::new();
+        let (mut choices, mut unguarded) = (Vec::new(), Vec::new());
         for (field, value) in pb::fields(buf)? {
             if let (5, Value::Bytes(choice)) = (field, value) {
+                if pb::uint_at(choice, 4)? >= BYPASS {
+                    unguarded.push(pb::text_at(choice, 1)?.to_owned());
+                }
                 choices.push((
                     pb::text_at(choice, 1)?.to_owned(),
                     pb::text_at(choice, 2)?.to_owned(),
@@ -73,6 +77,7 @@ impl Setting {
             label: text(2)?,
             kind: pb::uint_at(buf, 4)?,
             choices,
+            unguarded,
             value: text(6)?,
             default: text(7)?,
             source: text(10)?,
@@ -144,7 +149,11 @@ impl Settings {
             ("", Some(one)) => one.default.as_str(),
             (value, _) => value,
         };
-        if after.to_ascii_lowercase().contains(NO_APPROVALS) {
+        let marked = known.is_some_and(|one| {
+            let is = |value: &str| one.unguarded.iter().any(|v| v.eq_ignore_ascii_case(value));
+            after.split('\n').any(is)
+        });
+        if marked || after.to_ascii_lowercase().contains(NO_APPROVALS) {
             return Err("the app never sets the mode without approvals".into());
         }
         if known.is_some_and(|one| one.secret) {

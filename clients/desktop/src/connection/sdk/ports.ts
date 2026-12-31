@@ -313,7 +313,7 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
           client: { kind: "desktop", name: info.name, version: info.version, os: platformName(), arch: "" },
         })
         // Not a command of the server's after all.
-        if (forAgent(reply)) return { handled: false }
+        if (reply && forAgent(reply)) return { handled: false, ...(reply.message ? { send: reply.message } : {}) }
         return { handled: true, ...(text ? { text } : {}), ...(reply ? { reply } : {}) }
       } catch (e) {
         // Neither a built-in nor a plugin's: the App sends the line to the thread.

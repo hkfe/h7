@@ -4,7 +4,7 @@
 // does not have yet reads as empty.
 
 import { fromBinary } from "@bufbuild/protobuf"
-import type { LogEntry, Prop, ReplicaNode } from "@h7/client"
+import type { LogEntry, Prop, ReplicaNode, ThreadRow } from "@h7/client"
 import { QueuedMessageSchema } from "@h7/client/pb/h7/svc/tree_pb"
 
 import type { Level, Queued, SessionInfo, UiPiece } from "../../model"
@@ -32,7 +32,8 @@ export interface Known {
   account?: string
 }
 
-export function sessionInfo(node: ReplicaNode, rev: number, attached: number, known: Known = {}): SessionInfo {
+/** `row`: the thread as the SDK reads it (SdkServer.threadRow), by the server's typed properties. */
+export function sessionInfo(node: ReplicaNode, row: Pick<ThreadRow, "state" | "busy" | "needsYou" | "heat">, rev: number, attached: number, known: Known = {}): SessionInfo {
   const p = node.props
   const status = text(p.get("status"))
   const info: SessionInfo = {
@@ -43,10 +44,12 @@ export function sessionInfo(node: ReplicaNode, rev: number, attached: number, kn
     cwd: known.cwd ?? text(p.get("cwd")),
     mode: known.mode ?? (text(p.get("mode")) || "default"),
     // A turn that waits for an answer is still a turn: Stop ends it, and so does a plain no.
-    busy: status === "running" || status === "waiting",
-    waiting: status === "waiting",
+    busy: row.state === "running" || row.state === "waiting",
+    waiting: row.needsYou,
     attached_clients: attached,
   }
+  // Its turn is over, and a subagent of it still works.
+  if (row.busy && !info.busy) info.works = true
   // A thread is its own chat: the Recent list (listChats) names it by its address.
   info.chat_id = opt(p.get("chat_id")) ?? node.address
   const backend = loginFrom(p) ?? ""
@@ -58,7 +61,9 @@ export function sessionInfo(node: ReplicaNode, rev: number, attached: number, kn
   if (known.effort) info.effort = known.effort
   const since = num(p.get("updated_ms"))
   if (since) info.since_ms = since
-  if (status === "idle" || status === "dormant") info.dormant = status === "dormant"
+  // A parked thread (an older server's dormant one) runs nothing.
+  if (row.heat === "parked" || status === "dormant") info.dormant = true
+  else if (status === "idle") info.dormant = false
   const queued = queuedOf(node)
   if (queued.length > 0) info.queued = queued
   return info

@@ -176,6 +176,12 @@ pub fn zoom(window: WebviewWindow, percent: u32) -> Result<(), OpenError> {
     (window.set_zoom(factor(percent)?)).map_err(|e| OpenError::failed(e.to_string()))
 }
 
+/// `/quit`: closes the window as its own button does. The server runs on.
+#[tauri::command]
+pub fn close_window(window: WebviewWindow) -> Result<(), OpenError> {
+    window.close().map_err(|e| OpenError::failed(e.to_string()))
+}
+
 /// The user's first name, for the sidebar; "" when it is not known. It is
 /// neither logged nor sent on.
 #[tauri::command]

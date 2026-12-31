@@ -16,6 +16,7 @@ use std::time::Instant;
 use crate::dialogs::GUARD;
 use crate::wire::accounts::Accounts;
 use crate::wire::commands::PluginCommands;
+use crate::wire::modes::Modes;
 use crate::wire::pb::{self, Value, kind};
 use crate::wire::settings::Settings;
 
@@ -52,12 +53,12 @@ const CHOICES: u64 = 2;
 const TITLE: u64 = 1;
 const STATUS: u64 = 2;
 const MODE: u64 = 18;
+const BUSY: u64 = 22;
 const COMMANDS: u64 = 1;
 const SETTINGS: u64 = 2;
 const ACTIONS: u64 = 3;
-
-/// The mode that asks for nothing.
-const NO_APPROVALS: &str = "bypasspermissions";
+const MODEL: &str = "Model";
+const OPTIONS: u64 = 3;
 
 /// Said when the answer is to nothing heard of, or no more.
 pub const GONE: &str = "nothing waits for this answer: it was answered or withdrawn";
@@ -72,12 +73,16 @@ pub struct Asks {
     prompts: HashMap<String, Prompt>,
     /// Each thread's title, by its address.
     titles: HashMap<String, String>,
-    /// The threads the tree says run without approvals, by address: also
-    /// one whose log this window does not follow, or that another client
-    /// moved to another backend.
-    unasked: HashSet<String>,
-    /// The threads the tree says run a turn or wait for an answer.
+    /// The mode the tree says each thread is in, by address: also of one
+    /// whose log this window does not follow, or that another client moved
+    /// to another backend.
+    in_mode: HashMap<String, String>,
+    /// What the modes of the listed models allow.
+    modes: Modes,
+    /// The threads the tree says run a turn or wait for an answer, and
+    /// those it says are busy: also one whose subagent works on.
     working: HashSet<String>,
+    busy: HashSet<String>,
     /// The key actions of plugins the catalog lists.
     actions: crate::wire::commands::PluginActions,
     /// The settings it lists.
@@ -192,10 +197,6 @@ impl Thread {
             self.heard.retain(|id, _| open.contains(id));
         }
     }
-
-    fn without_approvals(&self) -> bool {
-        self.mode.eq_ignore_ascii_case(NO_APPROVALS)
-    }
 }
 
 impl Asks {
@@ -303,13 +304,29 @@ impl Asks {
                             self.working.remove(address);
                         }
                     }
+                    // `Value.flag` is 1.
+                    (1, THREAD) if prop == BUSY => {
+                        let value = pb::bytes_at(node, 4).unwrap_or_default();
+                        if pb::uint_at(value, 1).unwrap_or_default() != 0 {
+                            self.busy.insert(address.to_owned());
+                        } else {
+                            self.busy.remove(address);
+                        }
+                    }
                     (1, THREAD) if prop == MODE => {
-                        if text().eq_ignore_ascii_case(NO_APPROVALS) {
-                            self.unasked.insert(address.to_owned());
-                        } else if self.unasked.remove(address) && !self.without_approvals(address) {
+                        let was = self.without_approvals(address);
+                        if self.in_mode.len() >= MOST && !self.in_mode.contains_key(address) {
+                            self.in_mode.clear();
+                        }
+                        self.in_mode.insert(address.to_owned(), text());
+                        if was && !self.without_approvals(address) {
                             left.push(address.to_owned());
                         }
                     }
+                    (1, MODEL) if prop == OPTIONS => {
+                        (self.modes).hear(address, pb::bytes_at(node, 4).unwrap_or_default());
+                    }
+                    (2, MODEL) => self.modes.forget(address),
                     (1, CATALOG) if prop == COMMANDS => {
                         (self.commands).hear(pb::bytes_at(node, 4).unwrap_or_default());
                     }
@@ -329,8 +346,9 @@ impl Asks {
                     }
                     (2, THREAD) => {
                         self.titles.remove(address);
-                        self.unasked.remove(address);
+                        self.in_mode.remove(address);
                         self.working.remove(address);
+                        self.busy.remove(address);
                     }
                     _ => {}
                 }
@@ -386,8 +404,12 @@ impl Asks {
     /// Whether `thread` runs without approvals, as its log or the tree says.
     /// The two come apart for a moment: either is enough to ask the user.
     pub fn without_approvals(&self, thread: &str) -> bool {
-        self.unasked.contains(thread)
-            || (self.threads.get(thread)).is_some_and(Thread::without_approvals)
+        let told = self.threads.get(thread).map(|t| &t.mode);
+        (told.into_iter().chain(self.in_mode.get(thread))).any(|mode| self.modes.bypass(mode))
+    }
+
+    pub fn modes(&self) -> &Modes {
+        &self.modes
     }
 
     pub fn settings(&self) -> &Settings {
@@ -402,9 +424,10 @@ impl Asks {
         &self.commands
     }
 
-    /// The threads that run a turn or wait for an answer, by address.
+    /// The threads that run a turn, wait for an answer or have a subagent at
+    /// work, by address.
     pub fn working(&self) -> Vec<&str> {
-        let mut all: Vec<&str> = self.working.iter().map(String::as_str).collect();
+        let mut all: Vec<&str> = (self.working.union(&self.busy).map(String::as_str)).collect();
         all.sort_unstable();
         all
     }

@@ -74,7 +74,8 @@ const HERE: Readonly<Record<string, "none" | "some">> = {
   unpin: "none",
   fork: "some",
   rename: "some",
-  model: "none",
+  model: "some",
+  effort: "some",
   // What it does to the thread is said, and asked, in its list only.
   backend: "none",
   account: "some",
@@ -82,18 +83,16 @@ const HERE: Readonly<Record<string, "none" | "some">> = {
   plugin: "some",
   plugins: "some",
   help: "none",
+  quit: "none",
   version: "none",
   log: "some",
 }
 
-/** What the terminal has and the page does not yet. The server lists none of them, so typed they would go to the agent as words. */
-const NOT_YET: ReadonlySet<string> = new Set(["effort"])
+/** What needs no thread. */
+const AT_HOME: ReadonlySet<string> = new Set(["resume", "account", "quit"])
 
 /** Commands H7 runs itself; the others go to the agent. */
 const ours = (command: Command) => command.source === "h7"
-
-/** Those that work on the home screen: `/resume` needs no thread, and `/account` starts one, as the model's button does. */
-const AT_HOME: ReadonlySet<string> = new Set(["resume", "account"])
 
 /** Whether the menu has `command`: of H7's own only what works here, and on the `home` screen only what does there. */
 const offered = (command: Command, home: boolean) => !ours(command) || (Object.hasOwn(HERE, command.name) && (!home || AT_HOME.has(command.name)))
@@ -168,7 +167,6 @@ export function parseCommand(text: string): { name: string; args: string } | und
 export function routeOf(text: string, commands: readonly Command[], home = false): Route {
   const parsed = parseCommand(text)
   const runs = parsed && commands.find((command) => command.runs && command.name === parsed.name)
-  if (parsed && !runs && NOT_YET.has(parsed.name)) return { kind: "refused", why: `/${parsed.name} is not in the app yet: it runs in the terminal window` }
   // The server runs a plugin's command, with or without a thread.
   if (parsed && runs?.source === "plugin") return { kind: "run", ...parsed, plugin: true }
   if (!parsed || !runs || !ours(runs)) return { kind: "send" }

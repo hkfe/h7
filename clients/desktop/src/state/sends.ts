@@ -11,7 +11,7 @@ import { pickAccount } from "./accounts"
 import type { App } from "./app"
 import { attachmentsOf, type Draft, type Message, messageOf, type Picture, tooBig } from "./attachments"
 import { parseCommand, routeOf } from "./complete"
-import { pickAgent, pickModel } from "./models"
+import { effortTyped, modelTyped, pickAgent, pickEffort, pickModel } from "./models"
 import { label } from "./threads"
 import { Watch } from "./watch"
 
@@ -152,6 +152,7 @@ export class Sends {
     const { id, session, message } = f.one
     const { session_id, cwd } = session
     const { text, pictures } = message
+    let words = text
     try {
       if (this.closed.has(session_id)) throw new Error("it was closed")
       if (text.startsWith("/")) {
@@ -167,10 +168,12 @@ export class Sends {
             if (this.app.session.info?.session_id === session_id) own()
             return
           }
-          const { handled } = await link.request({ type: "command.run", session_id, cwd, name, args })
+          const { handled, send } = await link.request({ type: "command.run", session_id, cwd, name, args })
           if (handled) return this.forget(f)
+          // What it has for the agent goes in its place.
+          if (send !== undefined) words = send
           // Turned off since it was listed: as words, `/wt rm old` would have the agent do it.
-          if (route.plugin) throw new Error(`its plugin has no /${name} any more`)
+          else if (route.plugin) throw new Error(`its plugin has no /${name} any more`)
         }
       }
     } catch (error) {
@@ -178,9 +181,11 @@ export class Sends {
       return void this.failed(f, error as Failure, false)
     }
     f.before = new Set(this.queued(session_id).map((item) => item.id))
+    // The row, and what is looked for in the queue, are what the server gets; the draft stays as typed.
+    if (words !== text) f.one = { ...f.one, message: { ...message, text: words } }
     this.become(f, "asked")
     const attachments = attachmentsOf(pictures)
-    void link.request({ type: "session.send", session_id, text, ...(attachments.length > 0 ? { attachments } : {}), send_id: id, ...(steer ? { steer } : {}) }).then(
+    void link.request({ type: "session.send", session_id, text: words, ...(attachments.length > 0 ? { attachments } : {}), send_id: id, ...(steer ? { steer } : {}) }).then(
       (result) => this.answered(f, result),
       (error: Failure) => this.failed(f, error, true),
     )
@@ -192,7 +197,9 @@ export class Sends {
     if (name === "clear") return () => app.newThread(cwd)
     if (name === "resume") return () => app.pickChat?.()
     if (name === "backend") return () => pickAgent(app)
-    if (name === "model") return () => pickModel(app)
+    if (name === "model") return args === "" ? () => pickModel(app) : modelTyped(app, args)
+    if (name === "effort") return args === "" ? () => pickEffort(app) : effortTyped(app, args)
+    if (name === "quit") return () => app.quit()
     if (name === "account") return () => void pickAccount(app, args)
     if (name === "rename" && args === "") return () => app.renameAsked.changed()
     if (name !== "mode") return undefined

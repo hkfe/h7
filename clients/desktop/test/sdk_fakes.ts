@@ -8,7 +8,7 @@
 import { create, toBinary } from "@bufbuild/protobuf"
 import { Address, type DialFn, H7Client, newSeed, signerFromSeed } from "@h7/client"
 import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
-import { PromptClosedEventSchema, PromptOpenEventSchema } from "@h7/client/pb/h7/svc/tree_pb"
+import { PromptClosedEventSchema, PromptOpenEventSchema, ThreadState } from "@h7/client/pb/h7/svc/tree_pb"
 import { FakeGateway } from "@h7/client/testing"
 
 import type { Native } from "../src/connection/native"
@@ -74,6 +74,15 @@ export function createdIn(gw: FakeGateway, thread: string, cwd: string, title = 
   const folders = created.get(gw) ?? new Map<string, string>()
   created.set(gw, folders)
   folders.set(thread, cwd)
+}
+
+/** What a Thread node says of `status`, as the server writes it: the word, and what is read of it. */
+export const statusProps = (status: string) => ({ status, state: STATES[status] ?? ThreadState.IDLE, busy: status === "running" || status === "waiting", needs_you: status === "waiting" })
+const STATES: Record<string, ThreadState> = { running: ThreadState.RUNNING, waiting: ThreadState.WAITING }
+
+/** `thread`'s status changes. */
+export function setStatus(gw: FakeGateway, thread: string, status: string): void {
+  for (const [prop, value] of Object.entries(statusProps(status))) gw.set(thread, "Thread", prop, value, thread)
 }
 
 /** Ports that record what they are asked in `calls`; with `gw`, a thread's folder is its thread.created entry's there. */
@@ -169,6 +178,7 @@ export async function sdkGateway(threads: readonly FakeThread[]): Promise<{ gw: 
     if (cwd !== undefined) createdIn(gw, thread, cwd, props.title)
     for (const event of events ?? []) say(gw, event, thread)
     for (const [prop, value] of Object.entries(props)) gw.set(thread, "Thread", prop, value, thread)
+    if (typeof one !== "string" && one.status !== undefined) setStatus(gw, thread, one.status)
     return thread
   })
   return { gw, threads: addresses }

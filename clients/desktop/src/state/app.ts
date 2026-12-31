@@ -213,6 +213,13 @@ export class App {
     if (this.session.problem) throw new Error(this.session.problem)
   }
 
+  /** `/quit`: closes the window. A browser that shows the page has a button of its own. */
+  quit() {
+    const no = (why: string) => this.tells.tell(`Could not close the window: ${why}`, "warn")
+    if (this.native.closeWindow) void this.native.closeWindow().catch((error: Error) => no(error.message))
+    else no("close it as any other")
+  }
+
   /** The home screen, to write the first message of a new thread in `cwd`; none: in the folder of the thread shown. */
   newThread(cwd = this.session.info?.cwd) {
     if (cwd !== undefined) this.folders.choose(cwd)

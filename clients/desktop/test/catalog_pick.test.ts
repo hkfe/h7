@@ -10,7 +10,7 @@ import { FakeGateway } from "@h7/client/testing"
 import { SdkServer } from "../src/connection/sdk/server"
 import { App } from "../src/state/app"
 import { routeOf } from "../src/state/complete"
-import { agentRows, pickAgent, pickModel } from "../src/state/models"
+import { agentRows, pickAgent, pickModel, effortTyped, modelTyped, pickEffort } from "../src/state/models"
 import { waitFor } from "./helpers"
 import { decoders, fakeClient, fakePorts, NODE, noNative, T1 } from "./sdk_fakes"
 
@@ -183,8 +183,8 @@ test("the modes are the model's mode Option, never the one without approvals; on
   expect(app.asks.modes()).toEqual({
     current: "plan",
     choices: [
-      { value: "default", label: "DEFAULT", help: "default help" },
-      { value: "plan", label: "PLAN", help: "plan help" },
+      { value: "default", label: "DEFAULT", help: "default help", asks: false },
+      { value: "plan", label: "PLAN", help: "plan help", asks: false },
     ],
   })
   app.asks.setMode("bypassPermissions")
@@ -247,7 +247,32 @@ test("/model typed opens the model list, as the button does", async () => {
   const { commands } = await app.link.request({ type: "commands.list", cwd: "/work", session_id: T1 })
   expect(commands.filter((c) => c.name === "model")).toEqual([{ name: "model", description: "Choose the thread's model and effort", source: "h7", runs: true }])
   expect(routeOf("/model", commands)).toEqual({ kind: "run", name: "model", args: "" })
-  expect(routeOf("/model opus", commands)).toEqual({ kind: "refused", why: "/model takes nothing after it" })
+})
+
+test("/model and /effort take a name, in any case, by its id or its label; a wrong one sets nothing and says why", async () => {
+  const { app, selects } = await world()
+  modelTyped(app, "Sonnet")()
+  modelTyped(app, "opus LOW")()
+  effortTyped(app, "max")()
+  await waitFor(() => selects().length === 3, "the picks")
+  const picks = selects().map((call) => JSON.parse(call.slice(call.indexOf("{"))) as { provider?: string; model?: string; options: object })
+  expect(picks.map(({ provider, model, options }) => [provider, model, options])).toEqual([
+    ["claude", "sonnet", {}],
+    ["claude", "opus", { effort: "low" }],
+    [undefined, undefined, { effort: "max" }],
+  ])
+  expect(() => modelTyped(app, "secret")).toThrow("There is no model secret")
+  expect(() => modelTyped(app, "opus huge")).toThrow("The effort is one of low, high, max")
+  expect(() => modelTyped(app, "sonnet low")).toThrow("This model has no efforts")
+  expect(() => effortTyped(app, "huge")).toThrow("The effort is one of low, high, max")
+  expect(selects()).toHaveLength(3)
+})
+
+test("/effort alone opens the efforts of the thread's model, on the one it has", async () => {
+  const { app } = await world({ effort: "low" })
+  pickEffort(app)
+  expect(shown(app)).toMatchObject({ title: "effort", current: "low", at: 0 })
+  expect(shown(app)!.rows.map((row) => row.id)).toEqual(["low", "high", "max"])
 })
 
 test("/clear, /resume and /mode typed do what their buttons do, and none asks the server", async () => {
@@ -294,7 +319,8 @@ async function agents(enabled: boolean, listed = true) {
   const provider = (id: string, props: Record<string, unknown>) => {
     for (const [prop, value] of Object.entries(props)) made.gw.set(`${CATALOG}/provider/${id}`, "Provider", prop, value as never)
   }
-  provider("codex", { label: "Codex", order: 1, enabled, ...(enabled ? {} : { reason: "set codex = true" }) })
+  provider("claude", { takes_over: true })
+  provider("codex", { label: "Codex", order: 1, takes_over: true, enabled, ...(enabled ? {} : { reason: "set codex = true" }) })
   if (listed) for (const [prop, value] of Object.entries({ label: "GPT", help: "", order: 0, default: true, options: [] })) made.gw.set(`${CATALOG}/provider/codex/model/gpt`, "Model", prop, value as never)
   provider("api", { label: "Some API", order: 2, enabled: true })
   await waitFor(() => made.app.link.catalog.providers().length === 3, "the agents")
@@ -332,6 +358,29 @@ test("the agent in use chosen again changes nothing, and one that is off says ho
   expect(selects()).toEqual([])
   expect(app.models.list).toBeUndefined()
   expect(agentRows(app.link.catalog, "claude").map(({ id }) => id)).toEqual(["claude", "codex"])
+})
+
+test("a chat on an agent that takes none over goes to one that does, and one alone has no list", async () => {
+  const { gw, app } = await agents(true)
+  gw.set(`${T1}/selection/current`, "Selection", "provider", "api", T1)
+  await waitFor(() => app.link.catalog.selection(T1)?.provider === "api", "the agent")
+  pickAgent(app)
+  expect(shown(app)!.rows.map(({ id }) => id)).toEqual(["claude", "codex", "api"])
+  app.models.close()
+  for (const id of ["claude", "codex"]) gw.set(`${CATALOG}/provider/${id}`, "Provider", "takes_over", false)
+  await waitFor(() => !app.link.catalog.takesOver("codex"), "the news")
+  pickAgent(app)
+  expect(shown(app)).toBeUndefined()
+  expect(app.tells.now?.text).toBe("No other agent here can take this chat over")
+})
+
+test("a mode that asks for nothing is not offered, whatever its agent calls it, and one that asks less says it is asked about", async () => {
+  const { gw, app } = await world()
+  const modes = [["ask", 1], ["autoEdit", 2], ["yolo", 3]] as const
+  gw.set(`${CLAUDE}/model/opus`, "Model", "options", [option({ id: "mode", label: "Mode", choices: modes.map(([value, risk]) => ({ value, label: value, help: "", risk })), default: "ask" })])
+  await waitFor(() => app.asks.modes().choices[0]?.value === "ask", "the modes")
+  expect(app.asks.modes().choices.map(({ value, asks }) => [value, asks])).toEqual([["ask", false], ["autoEdit", true]])
+  expect(() => app.asks.modeNamed("yolo")).toThrow("The mode is one of ask, autoEdit")
 })
 
 test("a chat on another agent names it, and again none once it is back", async () => {
