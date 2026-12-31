@@ -360,6 +360,7 @@ pub fn start_asking(
         settings: Arc::default(),
         first_use,
         intents: Arc::default(),
+        notices: plugin_notices.clone(),
     });
     kernel.register_with(
         AddrPattern::parse("h7://you/laptop/plugin/*", &node()).unwrap(),
