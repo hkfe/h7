@@ -102,6 +102,34 @@ Input:Command("branch", function(inv)
 	Said:Set(a.Outcome .. " " .. tostring(a.Value))
 end)
 
+-- 5,000 worktrees, too many to list in the ask: its Source pages them,
+-- 100 at a time, keeping those whose name has the query.
+local WORKTREES = {}
+for n = 1, 5000 do
+	WORKTREES[n] = `wt-{n}`
+end
+
+Input:Command("worktree", function(inv)
+	local a = inv:Ask({
+		Form = "pick",
+		Question = "Open which worktree?",
+		Source = function(query, page)
+			local found = {}
+			for _, name in WORKTREES do
+				if query == "" or string.find(name, query, 1, true) then
+					table.insert(found, name)
+				end
+			end
+			local choices = {}
+			for n = (page - 1) * 100 + 1, math.min(page * 100, #found) do
+				table.insert(choices, { Id = found[n], Label = found[n] })
+			end
+			return { Choices = choices, More = page * 100 < #found }
+		end,
+	})
+	Said:Set(a.Outcome .. " " .. tostring(a.Value))
+end)
+
 Input:Key("jump", function()
 	return "jumped"
 end)

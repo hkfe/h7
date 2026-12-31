@@ -941,7 +941,7 @@ impl Drop for Session {
 }
 
 /// Checks an answer against the Prompt node's `form`, `choices` and
-/// `pattern` ([`check_answer`]).
+/// `pattern` ([`check_answer`]). A paged ask's ids are not in the node.
 fn check_prompt_answer(
     tree: &impl TreeRead,
     prompt: &Address,
@@ -953,5 +953,6 @@ fn check_prompt_answer(
         Some(Value::List(ids)) => ids.iter().filter_map(Value::as_str).collect(),
         _ => Vec::new(),
     };
-    check_answer(form, &choices, pattern, answer)
+    let paged = tree.get(prompt, "source").and_then(Value::as_str).is_some();
+    check_answer(form, (!paged).then_some(&choices[..]), pattern, answer)
 }

@@ -588,6 +588,37 @@ fn a_multi_asks_prompt_node_lists_each_id() {
 }
 
 #[test]
+fn a_paged_ask_names_its_plugin_and_lists_no_choices() {
+    let mut it = i::Intent {
+        kind: i::IntentKind::Ask as i32,
+        ask: Some(i::Ask {
+            form: i::AskForm::Pick as i32,
+            question: "Which worktree?".into(),
+            source: Some("manager".into()),
+            ..Default::default()
+        }),
+        ..i::Intent::default()
+    };
+    stamp("git", &mut it, 1).unwrap();
+    let ask = it.ask.unwrap();
+    assert_eq!(
+        ask.source.as_deref(),
+        Some("git"),
+        "a plugin pages its own asks"
+    );
+    let props = prompt_props(&ask, None, 9);
+    assert_eq!(*prop(&props, "source"), Value::Str("git".into()));
+    assert_eq!(*prop(&props, "choices"), Value::List(Vec::new()));
+    assert_eq!(*prop(&props, "choices_detail"), Value::List(Vec::new()));
+
+    let plain = i::Ask {
+        form: i::AskForm::Pick as i32,
+        ..Default::default()
+    };
+    assert_eq!(*prop(&prompt_props(&plain, None, 9), "source"), Value::Null);
+}
+
+#[test]
 fn a_mount_drawn_by_one_window_names_it() {
     let mut m = *mount("x").unwrap();
     m.client = "h7://you/laptop/client/c1".into();

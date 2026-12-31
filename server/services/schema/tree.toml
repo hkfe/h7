@@ -242,6 +242,7 @@ client = { n = 8, type = "address?", visibility = "replicated", doc = "The windo
 choices_detail = { n = 9, type = "list<intents.AskChoice>", visibility = "replicated", doc = "A pick's answers with ids and details; empty when choices says it all." }
 state = { n = 10, type = "PromptState?", visibility = "replicated", doc = "Where the prompt is. Replaces status." }
 pattern = { n = 11, type = "string?", visibility = "replicated", doc = "A text ask's regex: the gateway refuses an answer the whole of which does not match." }
+source = { n = 12, type = "string?", visibility = "replicated", doc = "A paged ask: the plugin whose plugin.ask_page gives the choices. choices is then empty, and the gateway does not check ids against it." }
 
 [nodes.Presence]
 doc = "A connected client: live session state, never logged."

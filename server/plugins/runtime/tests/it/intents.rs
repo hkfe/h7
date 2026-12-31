@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use h7_plugins_runtime::bridge;
-use h7_plugins_runtime::outbox::{MountOut, Outbox, Outgoing};
+use h7_plugins_runtime::outbox::{AnswerError, MountOut, Outbox, Outgoing};
 use h7_plugins_runtime::rt::{Budgets, Entry, Fault, Vm, VmConfig};
 use h7_plugins_runtime::ui::intent::{self, AskOutcome, Call};
 use h7_plugins_runtime::ui::{self, Acted};
@@ -515,7 +515,7 @@ fn a_pick_needs_choices_and_sends_them() {
         })
         .unwrap_err()
         .to_string();
-    assert!(err.contains("a pick needs Choices"), "{err}");
+    assert!(err.contains("a pick needs Choices or a Source"), "{err}");
     load(
         &mut vm,
         r#"
@@ -740,7 +740,7 @@ fn a_multi_answer_that_is_not_a_json_list_is_not_ok() {
 #[test]
 fn a_multi_needs_choices_and_only_picks_have_them() {
     let err = ask_error(r#"UI:Ask({ Form = "multi", Question = "Which?" })"#);
-    assert!(err.contains("a multi needs Choices"), "{err}");
+    assert!(err.contains("a multi needs Choices or a Source"), "{err}");
     let err = ask_error(
         r#"UI:Ask({ Form = "text", Question = "Name?", Choices = { { Id = "a", Label = "A" } } })"#,
     );
@@ -828,4 +828,166 @@ fn who_names_who_may_answer() {
     assert!(err.contains("Who is any or caller"), "{err}");
     let err = ask_error(r#"UI:Ask({ Form = "confirm", Question = "Sure?", Who = "caller" })"#);
     assert!(err.contains("needs a caller"), "{err}");
+}
+
+/// A pick whose Source pages `count` items named `item-<n>`, `size` a page,
+/// keeping those whose name has the query.
+fn paged_src(count: usize, size: usize) -> String {
+    format!(
+        r#"{{ Form = "pick", Question = "Which?", Source = function(query, page)
+            local found = {{}}
+            for n = 1, {count} do
+                local name = "item-" .. n
+                if query == "" or string.find(name, query, 1, true) then
+                    table.insert(found, name)
+                end
+            end
+            local choices = {{}}
+            for n = (page - 1) * {size} + 1, math.min(page * {size}, #found) do
+                table.insert(choices, {{ Id = found[n], Label = found[n] }})
+            end
+            return {{ Choices = choices, More = page * {size} < #found }}
+        end }}"#
+    )
+}
+
+/// Pages ask `ask` as call `id`, runs the Source, and gives its answer.
+fn page_of(
+    vm: &mut Vm,
+    rx: &mut Rx,
+    id: u64,
+    ask: u64,
+    query: &str,
+    page: u32,
+) -> Result<intent::Page, AnswerError> {
+    let query = query.to_string();
+    vm.run(Entry::Call, move |lua| {
+        intent::page(lua, id, ask, &query, page, Some(caller("t1")))
+    })
+    .unwrap();
+    deliver_all(vm);
+    let mut out = None;
+    while let Ok(o) = rx.try_recv() {
+        if let Outgoing::Page { id: got, result } = o {
+            assert_eq!(got, id);
+            out = Some(result);
+        }
+    }
+    out.expect("a page")
+}
+
+#[test]
+fn a_paged_ask_sends_no_choices_and_pages_its_source() {
+    let (mut vm, mut rx, id, ask) = ask_in_handler(&paged_src(5_000, 100));
+    assert!(ask.choices.is_empty(), "the Prompt stays small");
+    assert_eq!(
+        ask.source.as_deref(),
+        Some(""),
+        "the host stamps the plugin"
+    );
+
+    let first = page_of(&mut vm, &mut rx, 900, id, "", 0).unwrap();
+    assert_eq!(first.choices.len(), 100);
+    assert_eq!(first.choices[0].id, "item-1");
+    assert!(first.more);
+    let last = page_of(&mut vm, &mut rx, 901, id, "", 49).unwrap();
+    assert_eq!(last.choices[99].id, "item-5000");
+    assert!(!last.more);
+    let found = page_of(&mut vm, &mut rx, 902, id, "item-4999", 0).unwrap();
+    assert_eq!(found.choices.len(), 1);
+    assert!(!found.more);
+
+    vm.run(Entry::Event, move |lua| {
+        intent::answered(lua, id, AskOutcome::Answered, Some("item-4999".into()))
+    })
+    .unwrap();
+    deliver_all(&mut vm);
+    assert_eq!(eval::<String>(&mut vm, "return Got.Value"), "item-4999");
+    let gone = page_of(&mut vm, &mut rx, 903, id, "", 0).unwrap_err();
+    assert_eq!(gone.code, "h7/prompt_unknown", "{gone:?}");
+}
+
+#[test]
+fn a_page_holds_at_most_the_inline_limit() {
+    let (mut vm, mut rx, id, _) =
+        ask_in_handler(&paged_src(intent::MAX_CHOICES + 1, intent::MAX_CHOICES + 1));
+    let e = page_of(&mut vm, &mut rx, 900, id, "", 0).unwrap_err();
+    assert_eq!(e.code, "h7/plugin_error", "{e:?}");
+    assert!(e.message.contains("at most 200"), "{e:?}");
+}
+
+#[test]
+fn a_source_that_fails_or_returns_no_page_answers_plugin_error() {
+    for src in [
+        r#"{ Form = "multi", Question = "Which?", Source = function() error("boom") end }"#,
+        r#"{ Form = "pick", Question = "Which?", Source = function() return 1 end }"#,
+        r#"{ Form = "pick", Question = "Which?", Source = function() return { Choices = { 1 } } end }"#,
+    ] {
+        let (mut vm, mut rx, id, _) = ask_in_handler(src);
+        let e = page_of(&mut vm, &mut rx, 900, id, "", 0).unwrap_err();
+        assert_eq!(e.code, "h7/plugin_error", "{src}: {e:?}");
+    }
+}
+
+#[test]
+fn a_long_inline_list_is_refused_and_names_source() {
+    let list = |n: usize| {
+        (0..n)
+            .map(|i| format!("{{ Id = \"c{i}\", Label = \"C\" }}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let (_vm, _rx, _, ask) = ask_in_handler(&format!(
+        r#"{{ Form = "pick", Question = "Which?", Choices = {{ {} }} }}"#,
+        list(intent::MAX_CHOICES)
+    ));
+    assert_eq!(ask.choices.len(), 200);
+    let err = ask_error(&format!(
+        r#"UI:Ask({{ Form = "pick", Question = "Which?", Choices = {{ {} }} }})"#,
+        list(intent::MAX_CHOICES + 1)
+    ));
+    assert!(err.contains("h7/bad_argument"), "{err}");
+    assert!(err.contains("Source"), "{err}");
+}
+
+#[test]
+fn a_source_is_for_a_pick_or_a_multi_without_choices() {
+    let err = ask_error(
+        r#"UI:Ask({ Form = "text", Question = "Name?", Source = function() return {} end })"#,
+    );
+    assert!(err.contains("only a pick or a multi has a Source"), "{err}");
+    let err = ask_error(
+        r#"UI:Ask({ Form = "pick", Question = "Which?", Choices = { { Id = "a", Label = "A" } }, Source = function() return {} end })"#,
+    );
+    assert!(err.contains("Choices or a Source, not both"), "{err}");
+    let err = ask_error(r#"UI:Ask({ Form = "pick", Question = "Which?", Source = "list" })"#);
+    assert!(err.contains("AskSpec.Source"), "{err}");
+}
+
+#[test]
+fn a_source_acts_for_the_window_that_pages() {
+    let (mut vm, mut rx, id, _) = ask_in_handler(
+        r#"{ Form = "pick", Question = "Which?", Source = function()
+            UI:Notify("paging")
+            return { Choices = { { Id = "a", Label = "A" } } }
+        end }"#,
+    );
+    vm.run(Entry::Call, move |lua| {
+        intent::page(lua, 900, id, "", 0, Some(caller("t2")))
+    })
+    .unwrap();
+    deliver_all(&mut vm);
+    let mut note = None;
+    let mut page = None;
+    while let Ok(o) = rx.try_recv() {
+        match o {
+            Outgoing::Emit { intent, target } => note = Some((*intent, target)),
+            Outgoing::Page { result, .. } => page = Some(result),
+            _ => {}
+        }
+    }
+    let (note, target) = note.expect("a note");
+    assert_eq!(kind(&note), i::IntentKind::Notify);
+    assert_eq!(target, to("t2"));
+    assert_eq!(page.expect("a page").unwrap().choices.len(), 1);
 }
