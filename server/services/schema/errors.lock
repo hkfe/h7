@@ -256,6 +256,7 @@
 "h7/placement_stale" = { since = "0.6.0" }
 "h7/placement_unknown_node" = { since = "0.6.0" }
 "h7/plugin_api_mismatch" = { since = "0.6.0" }
+"h7/plugin_api_old" = { since = "0.6.0" }
 "h7/plugin_call_failed" = { since = "0.6.0" }
 "h7/plugin_code_foreign" = { since = "0.6.0" }
 "h7/plugin_code_undeclared" = { since = "0.6.0" }

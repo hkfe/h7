@@ -611,6 +611,9 @@ pub const PLACEMENT_UNKNOWN_NODE: Code = Code::new("h7/placement_unknown_node");
 /// `h7/plugin_api_mismatch`
 pub const PLUGIN_API_MISMATCH: Code = Code::new("h7/plugin_api_mismatch");
 
+/// `h7/plugin_api_old`
+pub const PLUGIN_API_OLD: Code = Code::new("h7/plugin_api_old");
+
 /// `h7/plugin_call_failed`
 pub const PLUGIN_CALL_FAILED: Code = Code::new("h7/plugin_call_failed");
 
