@@ -96,6 +96,34 @@ async fn a_folder_plugin_stays_asleep_until_a_matching_thread_opens() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn two_entries_at_once_wake_the_plugin_once() {
+    let plugins = tempfile::tempdir().unwrap();
+    let dir = plugin(
+        plugins.path(),
+        "twice",
+        "[load]\non = [\"folder:**/h7*\"]\n",
+    );
+    let h = start_host_dirs(
+        tempfile::tempdir().unwrap(),
+        vec![dir],
+        RestartPolicy::plugin(),
+    )
+    .await;
+    // Like thread.created and thread.session_started in the same folder.
+    let folder = Path::new("/home/me/h7-ui");
+    let (a, b) = tokio::join!(h.host.opened(folder), h.host.opened(folder));
+    assert_eq!(a.len() + b.len(), 1, "{a:?} {b:?}");
+    until("it started", || {
+        (status(&h, "twice").as_deref() == Some("running")).then_some(())
+    })
+    .await;
+    let causes: Vec<String> = (log(&h, "twice").into_iter())
+        .filter(|t| t.starts_with("loaded by"))
+        .collect();
+    assert_eq!(causes, ["loaded by folder:**/h7*"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_file_plugin_wakes_when_a_thread_opens_in_a_folder_with_the_file() {
     let plugins = tempfile::tempdir().unwrap();
     let dir = plugin(

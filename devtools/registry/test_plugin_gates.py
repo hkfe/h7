@@ -252,11 +252,20 @@ class TestsGateTest(Base):
 
 
 class EagerWarningTest(Base):
-    def eager(self, load):
+    def eager(self, load, schema=4):
         self.head.good("hello")
         manifest = self.head.root / "plugins/hello/plugin.toml"
-        manifest.write_text(manifest.read_text(encoding="utf-8") + "\n[load]\n" + load, encoding="utf-8")
+        text = manifest.read_text(encoding="utf-8").replace("schema = 3\n", f"schema = {schema}\n", 1)
+        manifest.write_text(text + "\n[load]\n" + load, encoding="utf-8")
         return self.result("hello")
+
+    def test_schema_3_eager_is_told_to_move_to_schema_4_first(self):
+        result = self.eager("eager = true\n", schema=3)
+        self.assertEqual(result.problems, [])
+        self.assertEqual(len(result.warnings), 1)
+        self.assertIn("schema 4", result.warnings[0])
+        self.assertIn("schema 3", result.warnings[0])
+        self.assertEqual(self.eager("eager = false\n", schema=3).warnings, [])
 
     def test_eager_without_eager_why_is_a_warning_not_a_problem(self):
         result = self.eager("eager = true\n")

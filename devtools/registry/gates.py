@@ -59,6 +59,8 @@ Warnings name what a plugin should fix but do not fail the gates:
 
 - eager: `[load] eager = true` without `eager_why` (plugin API v3 12).
   A plugin that loads at start says why; most plugins need no `[load]`.
+  A schema 3 manifest is told to move to schema 4 first: only schema 4
+  has `eager_why`.
 
 Scopes, their sensitivity and tiers, and the params' token tiers come
 from the generated server/services/schema/gen/grants.json of the base,
@@ -340,6 +342,14 @@ def load_warnings(manifest: dict) -> list[str]:
     load = manifest.get("load")
     if not isinstance(load, dict) or load.get("eager") is not True:
         return []
+    schema = manifest.get("schema", 1)
+    if isinstance(schema, int) and schema < 4:
+        # eager_why is a schema 4 key: schema 3 refuses it.
+        return [
+            f"eager: [load] eager = true in a schema {schema} manifest: move it to schema 4 "
+            "and add eager_why to say why it loads at start, "
+            "or drop eager and let its commands, keys and tools load it"
+        ]
     why = load.get("eager_why")
     if isinstance(why, str) and why.strip():
         return []

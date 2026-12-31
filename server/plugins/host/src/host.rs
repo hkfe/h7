@@ -209,6 +209,9 @@ pub(crate) struct HostState {
     pub svc_ctx: Mutex<Option<Ctx>>,
     /// The restarter's pending wakes: one per plugin.
     pub waking: Mutex<HashSet<String>>,
+    /// The plugins a `folder:` or `file:` trigger is waking now: one wake
+    /// per plugin, however many thread entries fire it at once.
+    pub opening: Mutex<HashSet<String>>,
     /// Held by `reload`, `adopt` and `forget` for their whole run.
     pub manage: tokio::sync::Mutex<()>,
     /// One permit per manage call in flight (`MANAGE_SLOTS`).
@@ -219,6 +222,31 @@ pub(crate) struct HostState {
     /// The plugins' catalog listings, sent again on every change of the
     /// specs (start, reload, install, update, remove).
     pub listings: watch::Sender<Listings>,
+}
+
+/// A claim on waking one plugin from `PluginHost::opened`, let go when
+/// dropped.
+struct Opening<'a> {
+    state: &'a HostState,
+    name: String,
+}
+
+impl<'a> Opening<'a> {
+    /// None while another claim on `name` is held.
+    fn claim(state: &'a HostState, name: &str) -> Option<Self> {
+        lock(&state.opening)
+            .insert(name.to_string())
+            .then(|| Opening {
+                state,
+                name: name.to_string(),
+            })
+    }
+}
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        lock(&self.state.opening).remove(&self.name);
+    }
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -484,6 +512,7 @@ impl PluginHost {
             asks: Arc::default(),
             svc_ctx: Mutex::default(),
             waking: Mutex::default(),
+            opening: Mutex::default(),
             manage: tokio::sync::Mutex::new(()),
             slots: Arc::new(Semaphore::new(MANAGE_SLOTS)),
             ready: AtomicBool::new(false),
@@ -737,6 +766,13 @@ impl PluginHost {
         .unwrap_or_default();
         let mut woke = Vec::new();
         for (name, trigger) in fired {
+            // Another entry may be waking it, or has woken it already.
+            let Some(_claim) = Opening::claim(&self.0, &name) else {
+                continue;
+            };
+            if !self.0.waits(&name) {
+                continue;
+            }
             let line = format!("loaded by {}", Cause::Trigger(trigger));
             self.0
                 .shared
@@ -807,9 +843,11 @@ impl PluginHost {
         s.recompute_eager();
         crate::service::retrigger(s);
         for name in names {
-            if s.is_eager(name)
-                && let Err(e) = self.ensure_plugin(name).await
-            {
+            if !s.is_eager(name) {
+                continue;
+            }
+            s.note_start(name);
+            if let Err(e) = self.ensure_plugin(name).await {
                 tracing::warn!(plugin = %name, error = %e, "starting an installed plugin failed");
             }
         }
