@@ -30,6 +30,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use h7_errors::codes;
 use h7_kernel::{Address, SendError};
 use h7_plugins_host::derive::PluginDeriver;
 use h7_plugins_runtime::error::UNAVAILABLE;
@@ -1337,6 +1338,7 @@ impl UserData for TestRef {
         });
 
         // Answers an open ask as the prompt desk does: first answer wins.
+        // The gateway's shape check runs first, as on a real server.
         m.add_method("Answer", |lua, this, (prompt, value): (Lv, String)| {
             let prompt = prompt_of(&prompt)?;
             this.drive(lua, async |lua, test, parts| {
@@ -1347,14 +1349,29 @@ impl UserData for TestRef {
                         .child("prompt", &prompt)
                         .map_err(|e| bad(format!("prompt {prompt:?}: {e}")))?,
                 };
-                let open = parts
-                    .ui_nodes()
-                    .iter()
-                    .any(|((a, p), _)| *a == at && p == "status");
-                if !open {
+                let nodes = parts.ui_nodes();
+                let prop = |name: &str| {
+                    nodes
+                        .iter()
+                        .find(|((a, p), _)| *a == at && p == name)
+                        .map(|(_, v)| v)
+                };
+                if prop("status").is_none() {
                     return Err(bad(format!(
                         "no ask waits at {at}: it was answered, timed out or declined"
                     )));
+                }
+                let choices: Vec<&str> = match prop("choices") {
+                    Some(Sv::List(ids)) => ids.iter().filter_map(Sv::as_str).collect(),
+                    _ => Vec::new(),
+                };
+                if let Err(e) = h7_gateway::prompt::check_answer(
+                    prop("form").and_then(Sv::as_i64),
+                    &choices,
+                    prop("pattern").and_then(Sv::as_str),
+                    &value,
+                ) {
+                    return failed(lua, codes::GATEWAY_BAD_REQUEST.as_str(), &e.to_string(), "");
                 }
                 let req = ReplyRequest {
                     prompt: at.to_string(),

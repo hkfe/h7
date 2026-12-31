@@ -255,10 +255,10 @@ Since 3.0.
 ### `H7TestHarness:Answer`
 
 ```luau
-function Answer(self, prompt: string | H7TestIntent, value: string): ()
+function Answer(self, prompt: string | H7TestIntent, value: string | { string }): ()
 ```
 
-Answer an open ask as the person: its prompt address, or the ask intent from Intents. value is "yes" or "no" for a confirm, a choice's Id for a pick, the text for a text. An ask that is not open raises an error.
+Answer an open ask as the person: its prompt address, or the ask intent from Intents. value is "yes" or "no" for a confirm, a choice's Id for a pick, the text for a text, and a list of Ids for a multi (sent as the JSON list a window sends). An ask that is not open raises an error. An answer the server refuses, off the ask's Pattern or not a list of its choices, raises h7/gateway_bad_request and the ask stays open.
 
 Since 3.0.
 
