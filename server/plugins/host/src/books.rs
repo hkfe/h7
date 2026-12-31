@@ -39,8 +39,11 @@ pub struct Books {
     conflicts: Arc<Mutex<Vec<Conflict>>>,
     /// Each plugin's hook faults: the version they are of, and a row per
     /// point.
-    hook_faults: Arc<Mutex<BTreeMap<String, (String, BTreeMap<String, HookFaults>)>>>,
+    hook_faults: Arc<Mutex<BTreeMap<String, PluginHookFaults>>>,
 }
+
+/// One plugin's hook faults: the version they are of, and a row per point.
+type PluginHookFaults = (String, BTreeMap<String, HookFaults>);
 
 /// The faults of one plugin version's hook at one point (plugin API v3
 /// 8.3). Each counts as the plugin's `fail` choice.

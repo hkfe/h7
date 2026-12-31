@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use h7_errors::{Code, codes};
-use h7_kernel::notice::{Notice, NoticeSink};
+use h7_kernel::notice::Notice;
 use h7_kernel::{Body, Ctx};
 use h7_plugins_runtime::hooks::Outcome;
 use h7_plugins_runtime::scrub::redact;
