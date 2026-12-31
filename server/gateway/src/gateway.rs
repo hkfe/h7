@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bytes::Bytes;
 use h7_errors::codes;
-use h7_kernel::{Address, Envelope, Kind};
+use h7_kernel::{Address, Envelope, Kind, MsgId};
 use h7_services_api::{pb, registry};
 use h7_statetree::replicator::{NoticeSink, Replicator, supervise};
 use h7_statetree::schema::NodeTypes;
@@ -28,6 +28,52 @@ use crate::link::{ClientLink, Outbound, ServerLink};
 use crate::logsub::LogFilter;
 use crate::remotes::{RemoteServices, remote_id, to_client};
 use crate::session::{Session, SessionMsg};
+
+/// A gateway stream as `h7 debug` names it (contract spec 8.5): what a
+/// client opened and on what, so a chunk read mid-stream still says which
+/// subscription it is part of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenStream {
+    /// `attach`, `tree`, `summary` or `log`.
+    pub kind: &'static str,
+    /// What it follows: the pattern of a tree or summary, the thread of a
+    /// log, the window's name for attach.
+    pub target: String,
+    /// The version the client named in its attach; attach only.
+    pub client_version: Option<String>,
+}
+
+/// The gateway streams open now, by client and open id. Opens and closes
+/// are rare, so one lock is enough.
+#[derive(Debug, Default)]
+pub struct StreamBook(Mutex<HashMap<(Address, MsgId), OpenStream>>);
+
+impl StreamBook {
+    /// The stream `client` opened with `open`, while it is open.
+    pub fn get(&self, client: &Address, open: MsgId) -> Option<OpenStream> {
+        lock(&self.0).get(&(client.clone(), open)).cloned()
+    }
+
+    /// The version `client` named when it attached, while its attach
+    /// stream is open.
+    pub fn client_version(&self, client: &Address) -> Option<String> {
+        lock(&self.0)
+            .iter()
+            .find(|((c, _), s)| c == client && s.kind == "attach")
+            .and_then(|(_, s)| s.client_version.clone())
+    }
+
+    /// A session opened a stream. Only the gateway's sessions write the
+    /// book; tests fill one by hand.
+    pub fn open(&self, client: &Address, open: MsgId, stream: OpenStream) {
+        lock(&self.0).insert((client.clone(), open), stream);
+    }
+
+    /// The stream closed.
+    pub fn close(&self, client: &Address, open: MsgId) {
+        lock(&self.0).remove(&(client.clone(), open));
+    }
+}
 
 /// Unix milliseconds: grant expiry and prompt deadlines.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -86,6 +132,7 @@ pub(crate) struct Shared {
     pub(crate) desk: Desk,
     pub(crate) callers: Callers,
     pub(crate) delivery: Delivery,
+    pub(crate) streams: Arc<StreamBook>,
     sessions: Mutex<HashMap<Address, Handle>>,
     stats: Mutex<GatewayStats>,
     next_id: AtomicU64,
@@ -166,6 +213,7 @@ impl Gateway {
                 desk: Desk::new(decided_cap),
                 callers: Callers::new(),
                 delivery: Delivery::default(),
+                streams: Arc::default(),
                 sessions: Mutex::new(HashMap::new()),
                 stats: Mutex::new(GatewayStats::default()),
                 next_id: AtomicU64::new(1),
@@ -374,6 +422,11 @@ impl Gateway {
 
     pub fn sessions(&self) -> usize {
         lock(&self.shared.sessions).len()
+    }
+
+    /// The streams clients have open now, for `h7 debug`.
+    pub fn streams(&self) -> Arc<StreamBook> {
+        self.shared.streams.clone()
     }
 
     pub fn open_prompts(&self) -> usize {

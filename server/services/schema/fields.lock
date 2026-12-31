@@ -1150,6 +1150,7 @@ clients = "list<LinkedClient>"
 
 [messages."h7.svc.debug.LinkedClient".live]
 address = 1
+client_version = 7
 features = 4
 kind = 2
 link = 5
@@ -1160,6 +1161,7 @@ version = 3
 
 [messages."h7.svc.debug.LinkedClient".types]
 address = "address"
+client_version = "string?"
 features = "list<string>"
 kind = "string"
 link = "u64?"

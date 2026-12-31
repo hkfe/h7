@@ -339,7 +339,7 @@ impl ConfigService<CallCtx> for Configuration {
                 rev: req.rev,
                 log: ctx.service().clone(),
                 actor: ctx.caller().clone(),
-                cause: ctx.msg_id(),
+                cause: ctx.trace(),
                 taint: ctx.taint().bits(),
                 subs: self.subs.clone(),
             };

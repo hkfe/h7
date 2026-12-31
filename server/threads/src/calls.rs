@@ -262,11 +262,11 @@ impl ThreadActor {
                 Err(e) => Ok(bad_request(e)),
             },
             "set_mode" => match pb::thread::SetModeRequest::decode(args) {
-                Ok(req) => self.set_mode(ctx, letter.id, &req.mode).await,
+                Ok(req) => self.set_mode(ctx, letter.trace(), &req.mode).await,
                 Err(e) => Ok(bad_request(e)),
             },
             "set_effort" => match pb::thread::SetEffortRequest::decode(args) {
-                Ok(req) => self.set_effort(ctx, letter.id, &req.effort).await,
+                Ok(req) => self.set_effort(ctx, letter.trace(), &req.effort).await,
                 Err(e) => Ok(bad_request(e)),
             },
             "swap_backend" => match pb::thread::SwapBackendRequest::decode(args) {
@@ -398,7 +398,7 @@ impl ThreadActor {
         if let Some(refused) = self.check_message(&say) {
             return Ok(refused);
         }
-        let delivery = self.say(ctx, say, letter.id).await?;
+        let delivery = self.say(ctx, say, letter.trace()).await?;
         Ok(self.delivered(delivery, |seq, queued| {
             pb::thread::SendReply { seq, queued }.encode_to_vec()
         }))
@@ -422,7 +422,7 @@ impl ThreadActor {
         }
         let delivery = match self.say_checks() {
             Some(refused) => Delivery::Refused(refused),
-            None => match self.send_say(ctx, say, letter.id).await? {
+            None => match self.send_say(ctx, say, letter.trace()).await? {
                 reply @ ThreadReply::Failed { .. } => Delivery::Refused(reply),
                 _ => Delivery::Sent { seq: self.sent_seq },
             },
@@ -471,7 +471,7 @@ impl ThreadActor {
         }
         self.pause_queue(ctx).await?;
         if let Some(hot) = &self.hot
-            && let Err(e) = hot.send(Input::Interrupt, Some(letter.id)).await
+            && let Err(e) = hot.send(Input::Interrupt, Some(letter.trace())).await
         {
             return Ok(failed(coded(&ThreadError::Session {
                 addr: self.me.clone(),
@@ -679,7 +679,8 @@ impl ThreadActor {
             return Ok(refused);
         }
         if !self.asked
-            && let ThreadReply::Failed { code, message } = self.send_next(ctx, letter.id).await?
+            && let ThreadReply::Failed { code, message } =
+                self.send_next(ctx, letter.trace()).await?
         {
             return Ok(failed(rt::ServiceError::new(
                 code,

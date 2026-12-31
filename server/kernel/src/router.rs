@@ -240,6 +240,43 @@ impl Shared {
     }
 }
 
+/// What a route tap does once the router knows how a letter it saw went:
+/// delivered, or the error the sender gets.
+pub type RouteSeen = Box<dyn FnOnce(Result<(), &SendError>) + Send>;
+
+/// A tap on the router, for `h7 debug` (contract spec 8.5): it sees each
+/// letter before it goes and returns what to do with its outcome, or
+/// `None` to let it pass unseen. It runs on the sender's task, so it must
+/// be quick.
+pub type RouteTap = Arc<dyn Fn(&Letter) -> Option<RouteSeen> + Send + Sync>;
+
+static TAP_ON: AtomicBool = AtomicBool::new(false);
+static TAP: RwLock<Option<RouteTap>> = RwLock::new(None);
+
+/// Sets (or, with `None`, clears) the tap every router in this process
+/// shows its letters to. One per process: the server's debug service sets
+/// it while a tap asks for plugin traffic. Off, it costs one atomic load a
+/// letter.
+pub fn set_route_tap(tap: Option<RouteTap>) {
+    let on = tap.is_some();
+    *TAP.write().unwrap_or_else(PoisonError::into_inner) = tap;
+    TAP_ON.store(on, Ordering::Release);
+}
+
+/// Whether a route tap is set.
+pub fn route_tap_on() -> bool {
+    TAP_ON.load(Ordering::Acquire)
+}
+
+/// Shows `letter` to the tap, if one is set.
+fn tap_seen(letter: &Letter) -> Option<RouteSeen> {
+    if !route_tap_on() {
+        return None;
+    }
+    let tap = TAP.read().unwrap_or_else(PoisonError::into_inner).clone()?;
+    tap(letter)
+}
+
 /// Sends letters by address. Cheap to clone.
 #[derive(Clone)]
 pub struct Router {
@@ -249,14 +286,24 @@ pub struct Router {
 impl Router {
     /// Delivers a letter from a local sender.
     pub fn send(&self, letter: Letter) -> Result<(), SendError> {
-        self.deliver(letter, None)
+        let seen = tap_seen(&letter);
+        let sent = self.deliver(letter, None);
+        if let Some(seen) = seen {
+            seen(sent.as_ref().map(|_| ()));
+        }
+        sent
     }
 
     /// Delivers a letter that came over link `link` from node key `peer`
     /// (Plan 3 calls this after its own dedupe). This is the Warden pass:
     /// the caller must not check the envelope itself as well.
     pub fn send_remote(&self, letter: Letter, link: u64, peer: [u8; 32]) -> Result<(), SendError> {
-        self.deliver(letter, Some((link, peer)))
+        let seen = tap_seen(&letter);
+        let sent = self.deliver(letter, Some((link, peer)));
+        if let Some(seen) = seen {
+            seen(sent.as_ref().map(|_| ()));
+        }
+        sent
     }
 
     /// The gate (spec 2.5). A refusal drops the letter.

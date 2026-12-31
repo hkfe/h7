@@ -430,6 +430,29 @@ pub fn record(kernel: &Kernel, at: &str, reply_ok: Vec<u8>) -> Arc<Mutex<Vec<Vec
     seen
 }
 
+/// Like [`record`], keeping each call's cause instead of its bytes.
+pub fn record_causes(
+    kernel: &Kernel,
+    at: &str,
+    reply_ok: Vec<u8>,
+) -> Arc<Mutex<Vec<Option<MsgId>>>> {
+    let seen: Arc<Mutex<Vec<Option<MsgId>>>> = Arc::default();
+    let log = seen.clone();
+    let f: Handler = Arc::new(move |ctx, letter| {
+        if letter.kind != Kind::Call {
+            return;
+        }
+        log.lock().unwrap().push(letter.cause);
+        let _ = ctx.reply(
+            &letter,
+            Body::wire(rt::reply(Ok(reply_ok.clone())).encode_to_vec()),
+        );
+    });
+    let at: Address = at.parse().unwrap();
+    kernel.register(AddrPattern::exact(&at), Arc::new(StandFactory(f)));
+    seen
+}
+
 /// Each call a stand-in got, with the grant it came under.
 pub type Seen = Arc<Mutex<Vec<(Vec<u8>, Grant)>>>;
 
