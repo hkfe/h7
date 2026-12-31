@@ -5,7 +5,6 @@
 // composer. The registry check (unknown ids, a key bound twice) is the
 // client package's `bindKeys`; the TUI adds no lookup of its own.
 
-// h7-lint: mirrors ACTIONS: the TUI's default keys name the generated action ids.
 import { type ActionId, availableActions, bindKeys, Capabilities, type CapabilitySet, type KeyBindings } from "@h7/client"
 import { CAPABILITIES } from "@h7/client/gen"
 
@@ -16,6 +15,7 @@ export type KeyMode = "composer" | "card"
 const PASTE_IMAGE = process.platform === "win32" ? ["alt+v", "ctrl+v"] : ["ctrl+v", "alt+v"]
 
 /** Keys that do the same in every mode. An action's first key is the one the shortcuts box shows. */
+// h7-lint: mirrors ACTIONS: the TUI's default keys name the action ids.
 const GLOBAL: Partial<Record<ActionId, string[]>> = {
   "actions.recent_chats": ["ctrl+r"],
   "actions.next_waiting_thread": ["ctrl+n"],
@@ -33,6 +33,7 @@ const GLOBAL: Partial<Record<ActionId, string[]>> = {
  * `?`, `y`) are actions only where the mode says so; see `actionFor`.
  * ctrl+enter steers in both modes: it is never a card's answer.
  */
+// h7-lint: mirrors ACTIONS: the TUI's default keys name the action ids.
 export const DEFAULT_KEYS: Record<KeyMode, Partial<Record<ActionId, string[]>>> = {
   composer: {
     "actions.send": ["enter"],

@@ -10,7 +10,6 @@
 //   default                 opus 5.5 · ────── 8% · $0.02 · 2/5 tasks  ctrl+t   │   ...
 
 
-// h7-lint: mirrors ACTIONS: the status line reads the pick actions' options.
 import { PICK_OPTIONS } from "@h7/client"
 
 import type { App } from "../state/app"
@@ -186,9 +185,11 @@ export function usageSegment(app: App): Line | undefined {
 }
 
 /** The mode option the status line names: the one `actions.pick_mode` opens. */
+// h7-lint: mirrors ACTIONS: the option the pick action opens.
 const MODE_OPTION = PICK_OPTIONS["actions.pick_mode"] ?? ""
 
 /** The effort option named after the model: the one `actions.pick_effort` opens. */
+// h7-lint: mirrors ACTIONS: the option the pick action opens.
 const EFFORT_OPTION = PICK_OPTIONS["actions.pick_effort"] ?? ""
 
 /** The context meter's cells. */

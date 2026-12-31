@@ -17,7 +17,6 @@
 //   `rebuilt` reads the new list from the Catalog, keeps the filter and the
 //   highlight when still offered, and gives nothing when the option is gone.
 
-// h7-lint: mirrors ACTIONS: each pick action opens one picker.
 import type { MessageInitShape } from "@bufbuild/protobuf"
 
 import { asH7, type H7Error } from "../errors.js"
@@ -48,6 +47,7 @@ export type PickTarget =
  * and [actions.pick_mode] in server/services/schema/actions.toml, generated into
  * ACTIONS) so Rust, TS and Luau share one source, then read it from there.
  */
+// h7-lint: mirrors ACTIONS: the option each pick action opens.
 export const PICK_OPTIONS: Readonly<Partial<Record<ActionId, string>>> = { "actions.pick_effort": "effort", "actions.pick_mode": "mode" }
 
 /**
@@ -61,6 +61,7 @@ export const PICK_OPTIONS: Readonly<Partial<Record<ActionId, string>>> = { "acti
  * nothing (for example actions.pick_mode on a model with no mode option).
  */
 export function pickTargetFor(action: ActionId, thread: string): PickTarget | undefined {
+  // h7-lint: mirrors ACTIONS: the model pick action.
   if (action === "actions.pick_model") return { kind: "model", thread }
   const id = PICK_OPTIONS[action]
   return id === undefined ? undefined : { kind: "option", thread, id }

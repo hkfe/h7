@@ -2,7 +2,6 @@
 // screen, mount that takes keys, palette and words, with its plugin on the
 // right. A screen opened from it is drawn by `./mounts`.
 
-// h7-lint: mirrors ACTIONS: the panels title is the action's label.
 import { actionInfo } from "@h7/client"
 import type { UiBrowser } from "../state/browser"
 import { type Line, type Style, clip, cutTo, fill, span, width } from "../view/text"
@@ -56,6 +55,7 @@ export function browserScreen(input: BrowserInput, columns: number, rows: number
     ]),
   ]
   const room = Math.max(0, rows - hint.length)
+  // h7-lint: mirrors ACTIONS: the title is the action's label.
   const title = cutTo(actionInfo("actions.open_panels").label, Math.max(1, columns - 2))
   const top: Line[] = [[span(` ${title}`, TITLE)], [span("─".repeat(columns), { fg: "hair" })], []]
   const list = listLines(input, columns)

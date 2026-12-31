@@ -18,15 +18,22 @@
 //! three or more value names of one enum. One common word such as `"run"`
 //! does not.
 //!
-//! A file that mirrors a generated source on purpose opts out of that
-//! source's findings with one comment naming it:
+//! Code that mirrors a generated source on purpose opts out of that
+//! source's findings with a comment naming it:
 //! `// h7-lint: mirrors ACTIONS`, `mirrors SERVER_COMMANDS`,
-//! `mirrors plugin <name>` or `mirrors enum <service key>.<Enum>`. An
-//! opt-out that names no source, or that covers nothing, fails too.
+//! `mirrors plugin <name>` or `mirrors enum <service key>.<Enum>`. The
+//! comment covers its own line when code shares it. Else it covers the
+//! next line of code and, when that line leaves a bracket open, the lines
+//! up to the one that closes it: one statement, object or function, never
+//! the whole file. An opt-out that names no source, or that covers
+//! nothing, fails too.
 //!
 //! Known limits: a name built at run time (`` `/${name}` ``) is not seen,
 //! nor is an enum list split over several arrays. A `/` right after `)`
-//! is read as a division, so a regex literal there is misread.
+//! is read as a division, so a regex literal there is misread. CI runs
+//! the lint for a change to the schema, the client sources or a plugin
+//! Rust reads, not for one to another plugin's manifest alone (plugins
+//! have their own gates): a key added there is checked at the next run.
 
 use crate::support;
 
@@ -36,7 +43,7 @@ use std::path::{Path, PathBuf};
 use h7_services_gen::{ir, load, validate};
 use support::repo_root;
 
-/// The comment that opts a file out of one source's findings.
+/// The comment that opts the code after it out of one source's findings.
 const OPT_OUT: &str = "h7-lint:";
 
 /// The names the schema owns, each with the source a file names to opt
@@ -417,13 +424,17 @@ fn check(text: &str, facts: &Facts) -> (Vec<Finding>, Vec<(usize, String)>) {
 
     let sources = facts.sources();
     let mut problems = Vec::new();
-    let mut opted: Vec<(usize, String)> = Vec::new();
+    // (comment line, source, first and last line covered).
+    let mut opted: Vec<(usize, String, usize, usize)> = Vec::new();
     for (line, body) in &comments {
         let Some(rest) = body.trim().strip_prefix(OPT_OUT) else {
             continue;
         };
         match opt_out_source(rest) {
-            Some(source) if sources.contains(source.as_str()) => opted.push((*line, source)),
+            Some(source) if sources.contains(source.as_str()) => {
+                let (from, to) = reach(&toks, *line);
+                opted.push((*line, source, from, to));
+            }
             Some(source) => problems.push((
                 *line,
                 format!("`{OPT_OUT} mirrors {source}` names no generated source"),
@@ -437,17 +448,49 @@ fn check(text: &str, facts: &Facts) -> (Vec<Finding>, Vec<(usize, String)>) {
             )),
         }
     }
-    for (line, source) in &opted {
-        if !found.iter().any(|(_, s, _)| s == source) {
+    let covers = |(line, source, _): &Finding, (_, o, from, to): &(usize, String, usize, usize)| {
+        source == o && (*from..=*to).contains(line)
+    };
+    for opt in &opted {
+        if !found.iter().any(|f| covers(f, opt)) {
+            let (line, source, _, _) = opt;
             problems.push((
                 *line,
                 format!("`{OPT_OUT} mirrors {source}` covers nothing here; delete it"),
             ));
         }
     }
-    found.retain(|(_, s, _)| !opted.iter().any(|(_, o)| o == s));
+    found.retain(|f| !opted.iter().any(|o| covers(f, o)));
     problems.sort();
     (found, problems)
+}
+
+/// The lines an opt-out comment on `line` covers, first and last: its own
+/// line when a token shares it; else the next line with a token and, when
+/// that line leaves a bracket open, every line up to the one that closes
+/// it. Nothing (an empty range) when no code follows.
+fn reach(toks: &[(Tok, usize)], line: usize) -> (usize, usize) {
+    if toks.iter().any(|(_, l)| *l == line) {
+        return (line, line);
+    }
+    let Some(first) = toks.iter().position(|(_, l)| *l > line) else {
+        return (line + 1, line);
+    };
+    let start = toks[first].1;
+    let mut end = start;
+    let mut depth = 0i64;
+    for (tok, l) in &toks[first..] {
+        if *l > end && depth <= 0 {
+            break;
+        }
+        end = *l;
+        match tok {
+            Tok::P('(' | '[' | '{') => depth += 1,
+            Tok::P(')' | ']' | '}') => depth -= 1,
+            _ => {}
+        }
+    }
+    (start, end)
 }
 
 /// The source an opt-out comment's text (after `h7-lint:`) names, or
@@ -635,6 +678,16 @@ const CASES: &[FactCase] = &[
         &[(3, "SERVER_COMMANDS")],
     ),
     (
+        "an opt-out covers the next statement, not the rest of the file",
+        "// h7-lint: mirrors ACTIONS\nconst k = {\n  \"actions.send\": 1,\n}\nrun(\"actions.quit\")\n",
+        &[(5, "ACTIONS")],
+    ),
+    (
+        "an opt-out after code covers that line only",
+        "const k = \"actions.send\" // h7-lint: mirrors ACTIONS\nrun(\"actions.quit\")\n",
+        &[(2, "ACTIONS")],
+    ),
+    (
         "an enum opt-out names the enum",
         "/** h7-lint: mirrors enum thread.ToolKind: the tool colours */\nconst C = [\"run\", \"edit\", \"look\"]\n",
         &[],
@@ -680,4 +733,11 @@ fn a_bad_or_stale_opt_out_fails() {
         assert_eq!(lines, want, "{text:?}: {problems:?}");
         assert!(found.is_empty(), "{text:?}: {found:?}");
     }
+    // An opt-out whose finding is a statement further on covers nothing,
+    // and the finding stands.
+    let text = "// h7-lint: mirrors ACTIONS\nconst a = 1\nrun(\"actions.send\")\n";
+    let (found, problems) = check(text, &facts);
+    let lines: Vec<usize> = problems.iter().map(|(l, _)| *l).collect();
+    assert_eq!(lines, [1], "{problems:?}");
+    assert_eq!(found.len(), 1, "{found:?}");
 }

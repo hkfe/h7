@@ -9,7 +9,6 @@
 // the focus in view. Nothing here sends anything or keeps state: what is
 // typed, the list row picked and the focus come in `UiLook`.
 
-// h7-lint: mirrors enum thread.ToolKind: chart series take the tool kinds' colours.
 import { type DecodedOption, knownOptionKind, type MountView, type UiMotion, type UiNodeView, type UiTone } from "@h7/client"
 import type { Anim } from "../model"
 import { box } from "./box"
@@ -58,6 +57,7 @@ function moving(text: string, style: Style, motion: UiMotion): Line {
 const glyphWidth = (m: UiMotion) => (GLYPH[m] ? 2 : 0)
 
 /** The colours a chart's series take, in turn. */
+// h7-lint: mirrors enum thread.ToolKind: chart series take the tool kinds' colours.
 const SERIES: readonly string[] = ["accent", "ok", "web", "look", "mcp", "err"]
 
 /** What drawing needs besides the tree. */
