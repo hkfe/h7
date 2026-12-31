@@ -302,6 +302,17 @@ A `/` command a window runs itself, because it only changes the window: `/clear`
 
 The generator refuses a name that is not snake_case, one a server built-in command has (`/help`, `/model` and the rest in `SERVER_COMMANDS`, `validate.rs`; `/quit` stays both for one release), one another service already declares, one without a label, and an action no service declares. It emits Rust `registry::CLIENT_COMMANDS` (every `ClientCommandInfo { name, service, label, doc, action }`, sorted by name) with `registry::client_command(name)`, the TS `CLIENT_COMMANDS` table and `ClientCommand` type (`ts/actions.ts`), and a Client commands section on the service's docs page. The catalog lists them in `catalog/main.commands` with the source `client`, ahead of every other command. The set lives in `actions.toml`.
 
+## `[reserved]`
+
+The keys H7 keeps for itself (plugin API v3 spec 10.2). One file has it: `actions.toml`.
+
+| Key | Meaning |
+|---|---|
+| `core` | Keys H7 uses in every mode (`ctrl+c`). No action takes one. |
+| `input` | Keys the composer, the cards and the lists answer to (`enter`). With any plain character, only a plugin's own surface takes one. |
+
+Each is one key as the keymap writes it: lower case, no spaces, no `<leader>`, not a plain character, and listed once. The generator refuses any other, and a second file with `[reserved]`. It emits Rust `registry::RESERVED_CORE_KEYS` and `registry::RESERVED_INPUT_KEYS` with `registry::key_reserved(first, surface)` and `registry::reserved_start(chord, surface)`, the TS `RESERVED_KEYS` (`ts/actions.ts`), and a Reserved keys section on the service's docs page. `h7 plugin check` warns about a plugin key that starts with one, the catalog leaves out a person's `[keys]` chord that does (`h7/key_reserved`), and `@h7/client`'s keymap drops it.
+
 ## `[scopes.<name>]`
 
 A scope is a part of the service a plugin may be granted (spec 7.1). Its tool is `<key>:<name>`, and it holds every call and remote whose `requires.tool` is that tool. Names are snake_case. The example file above declares three: `read` (basic, holds `notes.list`), `write` (holds `notes.add`, and includes `read`) and `drafting` (holds the remote `drafting`, whose default tool is `notes:drafting`).

@@ -11,7 +11,7 @@ use h7_services_host::testing::{FakeOutbound, TestEnv, unary};
 use h7_services_host::{CallCtx, Hosted};
 use h7_store::frame::StoredEntry;
 use h7_store::store::Store;
-use h7_svc_catalog::{Builtins, Catalog, PluginOffer, TomlSettings};
+use h7_svc_catalog::{Builtins, Catalog, KeyBindings, PluginOffer, TomlSettings};
 use prost::Message;
 
 struct Fixture {
@@ -1639,4 +1639,150 @@ async fn a_restart_does_not_raise_the_last_runs_conflicts_again() {
     assert!(seen.codes().is_empty(), "raised by the last run");
     again.offer_plugins(two(&["ship"])).await.unwrap();
     assert_eq!(seen.codes(), ["h7/catalog_name_collision"], "the new one");
+}
+
+/// A fixture whose catalog lays `keys` over the actions' defaults.
+fn keyed(keys: KeyBindings) -> Fixture {
+    let Fixture {
+        env,
+        store,
+        svc,
+        out,
+    } = fixture(Builtins::default());
+    Fixture {
+        env,
+        store,
+        svc: svc.with_keys(keys),
+        out,
+    }
+}
+
+fn user(binds: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
+    binds
+        .iter()
+        .map(|(id, chords)| {
+            let chords = chords.iter().map(|c| (*c).to_owned()).collect();
+            ((*id).to_owned(), chords)
+        })
+        .collect()
+}
+
+/// Plugin API v3 spec 10.2: config.toml [keys] rebinds or unbinds an
+/// action, and a folder's .h7/config.toml may only unbind. Which-key reads
+/// who set the keys from keys_from.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_persons_keys_replace_the_defaults_and_say_who_set_them() {
+    let f = keyed(KeyBindings {
+        user: user(&[
+            ("actions.threads", &["<leader>t"]),
+            ("notes.open", &["ctrl+g", "<leader>n"]),
+            ("actions.plan", &[]),
+            ("todo.open", &["f2"]),
+        ]),
+        folder: vec!["todo.open".to_owned()],
+    });
+    f.svc
+        .offer_plugins(offers(vec![
+            (
+                "notes",
+                PluginOffer {
+                    actions: vec![action("notes.open", &["ctrl+b"])],
+                    ..PluginOffer::default()
+                },
+            ),
+            (
+                "todo",
+                PluginOffer {
+                    actions: vec![action("todo.open", &["ctrl+e"])],
+                    ..PluginOffer::default()
+                },
+            ),
+        ]))
+        .await
+        .unwrap();
+    let merged: c::ActionsSetEvent = f.last("catalog.actions_set").await;
+    let row = |id: &str| {
+        let a = merged
+            .actions
+            .iter()
+            .find(|a| a.id == id)
+            .unwrap_or_else(|| panic!("{id} is listed"));
+        (a.keys.clone(), a.keys_from.clone(), a.source.clone())
+    };
+    let user = Some("user".to_owned());
+    assert_eq!(
+        row("actions.threads"),
+        (
+            vec!["<leader>t".to_owned()],
+            user.clone(),
+            "builtin".to_owned()
+        )
+    );
+    assert_eq!(
+        row("notes.open"),
+        (
+            vec!["ctrl+g".to_owned(), "<leader>n".to_owned()],
+            user.clone(),
+            "plugin:notes".to_owned()
+        )
+    );
+    assert_eq!(
+        row("actions.plan"),
+        (Vec::new(), user, "builtin".to_owned()),
+        "[] unbinds"
+    );
+    assert_eq!(
+        row("todo.open"),
+        (
+            Vec::new(),
+            Some("folder".to_owned()),
+            "plugin:todo".to_owned()
+        ),
+        "a folder's unbind wins"
+    );
+    let defaults = merged
+        .actions
+        .iter()
+        .find(|a| a.id == "actions.recent_chats")
+        .unwrap();
+    assert_eq!(defaults.keys_from, None, "an action nobody rebound");
+    // ctrl+b went back to nobody: no key conflict is left.
+    assert_eq!(f.count("catalog.conflicts_set").await, 0);
+}
+
+/// A chord that starts with a key H7 keeps is left out (h7/key_reserved);
+/// the action keeps its other chords. In its own surface a plugin's action
+/// may take the input keys.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_persons_chord_on_a_reserved_key_is_refused() {
+    let f = keyed(KeyBindings {
+        user: user(&[
+            ("notes.open", &["ctrl+c", "ctrl+g", "enter x", "j"]),
+            ("notes.pane", &["enter", "ctrl+w"]),
+        ]),
+        folder: Vec::new(),
+    });
+    let mut pane = action("notes.pane", &[]);
+    pane.mode = c::ActionMode::Surface as i32;
+    f.svc
+        .offer_plugins(offers(vec![(
+            "notes",
+            PluginOffer {
+                actions: vec![action("notes.open", &[]), pane],
+                ..PluginOffer::default()
+            },
+        )]))
+        .await
+        .unwrap();
+    let merged: c::ActionsSetEvent = f.last("catalog.actions_set").await;
+    let keys = |id: &str| {
+        merged
+            .actions
+            .iter()
+            .find(|a| a.id == id)
+            .map(|a| a.keys.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(keys("notes.open"), ["ctrl+g"]);
+    assert_eq!(keys("notes.pane"), ["enter"]);
 }

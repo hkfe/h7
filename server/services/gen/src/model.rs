@@ -37,6 +37,7 @@ pub struct SchemaFile {
     pub actions: BTreeMap<String, ActionDef>,
     #[serde(default)]
     pub client_commands: BTreeMap<String, ClientCommandDef>,
+    pub reserved: Option<ReservedDef>,
     #[serde(default)]
     pub scopes: BTreeMap<String, ScopeDef>,
     #[serde(default)]
@@ -218,6 +219,23 @@ pub struct ClientCommandDef {
     /// Required: the id of the client action it runs (`actions.quit`).
     #[serde(default)]
     pub action: String,
+}
+
+/// `[reserved]`: the keys H7 keeps for itself (plugin API v3 spec 10.2).
+/// One file has it. `h7 plugin check` warns about a plugin key that starts
+/// with one, the catalog refuses a person's `[keys]` chord that does, and
+/// `@h7/client`'s keymap drops it.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReservedDef {
+    /// Keys H7 uses in every mode, written as the keymap writes them
+    /// (`ctrl+c`). No action takes one.
+    #[serde(default)]
+    pub core: Vec<String>,
+    /// Keys the composer, the cards and the lists answer to (`enter`).
+    /// With any plain character, only a plugin's own surface takes one.
+    #[serde(default)]
+    pub input: Vec<String>,
 }
 
 /// `[area]`: an area of error codes that belongs to no service (error codes

@@ -24,7 +24,8 @@ use prost::Message;
 use tokio::sync::{Mutex, watch};
 
 use crate::book::{
-    Book, apply, conflicts, merged_actions, merged_commands, merged_settings, own_name,
+    Book, apply, bound_actions, conflicts, merged_actions, merged_commands, merged_settings,
+    own_name,
 };
 use crate::settings::{PluginSettings, local_key, out_of_range, valid_plugin};
 
@@ -43,6 +44,19 @@ pub type AppendHook = Arc<dyn Fn(&Address) + Send + Sync>;
 pub struct Builtins {
     pub commands: Vec<c::Command>,
     pub settings: Vec<CatOption>,
+}
+
+/// The person's own keys (plugin API v3 spec 10.2), laid over every
+/// action's default keys. A chord that starts with a key H7 keeps is left
+/// out and logged as `h7/key_reserved`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeyBindings {
+    /// `config.toml` `[keys]`: each action id's chords. An empty list
+    /// unbinds the action.
+    pub user: BTreeMap<String, Vec<String>>,
+    /// The action ids a folder's `.h7/config.toml` `[keys]` unbinds. They
+    /// win over `user`: a folder may only turn keys off.
+    pub folder: Vec<String>,
 }
 
 /// What one plugin's manifest offers (spec 9.5): its commands, its
@@ -65,6 +79,8 @@ pub struct Catalog {
     settings: Vec<CatOption>,
     /// The built-in client actions, from the schema's action registry.
     actions: Vec<c::Action>,
+    /// The person's own keys, applied to the merged actions list.
+    keys: KeyBindings,
     files: Arc<dyn PluginSettings>,
     hook: Option<AppendHook>,
     /// One write at a time, from reading the book to its last entry, so two
@@ -337,6 +353,7 @@ pub fn builtin_actions() -> Vec<c::Action> {
             keys: a.keys.iter().map(|k| (*k).to_owned()).collect(),
             mode: ActionMode::Global as i32,
             source: "builtin".to_owned(),
+            keys_from: None,
         })
         .collect()
 }
@@ -570,6 +587,7 @@ impl Catalog {
             commands,
             settings,
             actions: builtin_actions(),
+            keys: KeyBindings::default(),
             files,
             hook,
             write: Mutex::new(()),
@@ -581,6 +599,14 @@ impl Catalog {
             raised: std::sync::Mutex::new(BTreeSet::new()),
             conflicts: watch::Sender::new(Vec::new()),
         })
+    }
+
+    /// The catalog with the person's own keys laid over the actions'
+    /// defaults, from the next merge on.
+    #[must_use]
+    pub fn with_keys(mut self, keys: KeyBindings) -> Catalog {
+        self.keys = keys;
+        self
     }
 
     /// Raises each new conflict as `h7/catalog_name_collision` on `sink`
@@ -703,12 +729,18 @@ impl Catalog {
                 .await?;
         }
         let settings = self.settings_of(&book).await?;
-        let found = conflicts(&self.commands, &self.actions, &settings, &book);
+        let found = conflicts(&self.commands, &self.actions, &settings, &book, &self.keys);
         if settings != book.settings {
             self.append("settings_set", &c::SettingsSetEvent { settings }, origin)
                 .await?;
         }
-        let actions = merged_actions(&self.actions, &book);
+        let (actions, refused) = bound_actions(merged_actions(&self.actions, &book), &self.keys);
+        for (id, chord, key) in refused {
+            tracing::warn!(
+                code = %codes::KEY_RESERVED,
+                "config.toml [keys] binds {id} to {chord:?}, which starts with {key}, a key H7 keeps; that chord is left out"
+            );
+        }
         if actions != book.actions {
             self.append("actions_set", &c::ActionsSetEvent { actions }, origin)
                 .await?;
