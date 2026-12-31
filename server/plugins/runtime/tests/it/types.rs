@@ -64,6 +64,28 @@ fn an_addressed_service_has_its_at_type() {
     }
 }
 
+/// The author reference says how to get each service, so it keeps its
+/// own copy of `bridge::ADDRESSED`; the two must match.
+#[test]
+fn the_reference_knows_the_addressed_services() {
+    let names: Vec<&str> = ADDRESSED.iter().map(|(n, _)| *n).collect();
+    assert_eq!(h7_services_gen::emit::docs::ADDRESSED, names.as_slice());
+}
+
+/// Each runtime types file the author reference names declares the
+/// service's table.
+#[test]
+fn the_reference_names_runtime_types_that_declare_the_service() {
+    let types = Path::new(env!("CARGO_MANIFEST_DIR")).join("types");
+    for (name, file) in h7_services_gen::emit::docs::RUNTIME_TYPES {
+        let text = std::fs::read_to_string(types.join(format!("{file}.d.luau"))).unwrap();
+        assert!(
+            text.contains(&format!("declare extern type {name} with")),
+            "{file}.d.luau does not declare {name}"
+        );
+    }
+}
+
 fn generated(name: &str) -> String {
     let schema = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../services/schema");
     let ir = h7_services_gen::build::load_checked(&schema, &schema.join("fields.lock")).unwrap();

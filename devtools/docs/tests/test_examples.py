@@ -141,6 +141,127 @@ class ExtractTest(unittest.TestCase):
         self.assertFalse((out / "stale.luau").exists())
 
 
+PLUGIN_PAGE = """A plugin.
+
+```toml
+# plugin.toml
+schema = 4
+name = "tally"
+version = "0.2.0"
+description = "Counts"
+
+[commands.tally]
+description = "Adds one"
+
+[keys.jump]
+description = "Jumps"
+```
+
+```luau
+--!strict
+-- src/init.luau
+local Input = h7:GetService("Input")
+```
+
+```luau
+--!strict
+-- tests/tally.spec.luau
+expect(1):toBe(1)
+```
+"""
+
+
+class PluginPageTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        self.guide = self.root / "docs" / "plugins" / "guide"
+        self.guide.mkdir(parents=True)
+        (self.guide / "tally.md").write_text(PLUGIN_PAGE, encoding="utf-8")
+        (self.guide / "x.md").write_text(PAGE, encoding="utf-8")
+
+    def test_a_page_with_a_manifest_block_builds_a_plugin(self):
+        [plugin] = examples.plugins(self.root)
+        self.assertEqual(plugin.source, "docs/plugins/guide/tally.md")
+        self.assertTrue(plugin.manifest.startswith("# plugin.toml\nschema = 4\n"))
+        self.assertEqual(sorted(plugin.files), ["src/init.luau", "tests/tally.spec.luau"])
+        self.assertEqual(plugin.files["src/init.luau"], '--!strict\n-- src/init.luau\nlocal Input = h7:GetService("Input")\n')
+        # Its blocks are plugin API 3; the other page's are not.
+        by_page = {(e.source, e.plugin) for e in examples.find(self.root)}
+        self.assertEqual(by_page, {("docs/plugins/guide/tally.md", True), ("docs/plugins/guide/x.md", False)})
+
+    def test_a_plugin_pages_luau_block_names_its_file(self):
+        (self.guide / "tally.md").write_text(PLUGIN_PAGE.replace("-- src/init.luau\n", ""), encoding="utf-8")
+        with self.assertRaisesRegex(examples.ExamplesError, r"tally\.md:\d+: .*names its file on line 2"):
+            examples.plugins(self.root)
+
+    def test_a_file_named_twice_fails(self):
+        (self.guide / "tally.md").write_text(PLUGIN_PAGE.replace("tests/tally.spec.luau", "src/init.luau"), encoding="utf-8")
+        with self.assertRaisesRegex(examples.ExamplesError, r"src/init\.luau is on this page twice"):
+            examples.plugins(self.root)
+
+    @unittest.skipIf(sys.version_info < (3, 11), "needs tomllib")
+    def test_the_folder_has_what_plugin_check_asks_for(self):
+        out = self.root / "out"
+        [folder] = examples.write_plugins(self.root, out)
+        self.assertEqual(folder, out / "tally")
+        files = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
+        self.assertEqual(files, ["CHANGELOG.md", "README.md", "plugin.toml", "src/init.luau", "tests/tally.spec.luau"])
+        readme = (folder / "README.md").read_text(encoding="utf-8")
+        self.assertIn("- `/tally`\n", readme)
+        self.assertIn("- `jump`\n", readme)
+        self.assertIn("## 0.2.0\n", (folder / "CHANGELOG.md").read_text(encoding="utf-8"))
+
+    @unittest.skipIf(sys.version_info < (3, 11), "needs tomllib")
+    def test_a_ui_plugin_gets_a_screenshot_and_its_manifests_name(self):
+        page = PLUGIN_PAGE.replace('description = "Counts"\n', 'description = "Counts"\n\n[services]\nui = "^3.0"\n')
+        (self.guide / "tally.md").unlink()
+        (self.guide / "counter.md").write_text(page, encoding="utf-8")
+        out = self.root / "out"
+        [folder] = examples.write_plugins(self.root, out)
+        self.assertEqual(folder, out / "tally")
+        png = (folder / "assets" / "screenshot.png").read_bytes()
+        self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+
+
+class Api3BundleTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        self.runtime = self.root / examples.RUNTIME_TYPES
+        self.services = self.root / examples.SERVICE_TYPES
+        self.runtime.mkdir(parents=True)
+        self.services.mkdir(parents=True)
+
+    def write(self, folder, name, text):
+        (folder / name).write_text(text, encoding="utf-8")
+
+    def test_runtime_types_wrap_the_generated_ones(self):
+        self.write(self.runtime, "Core.d.luau", "-- core\n")
+        self.write(self.runtime, "Global.d.luau", "-- global\n")
+        self.write(self.runtime, "Net.d.luau", "-- runtime net\n")
+        self.write(self.services, "Git.d.luau", "declare extern type Git with\nend\n")
+        net = "export type NetReply = {}\n\ndeclare extern type Net with\n\tfunction Request(self): ()\nend\n"
+        self.write(self.services, "Net.d.luau", net)
+        text = examples.api3_bundle(self.root)
+        self.assertEqual(
+            text,
+            "\n".join(
+                [
+                    "-- core\n",
+                    # The generated types stay; the runtime's Net replaces its declaration.
+                    "declare extern type Git with\nend\n",
+                    "export type NetReply = {}\n\n",
+                    "-- runtime net\n",
+                    "-- global\n",
+                ]
+            ),
+        )
+
+    def test_none_without_the_runtime_types(self):
+        self.assertIsNone(examples.api3_bundle(self.root))
+
+
 class CommandTest(unittest.TestCase):
     def setUp(self):
         self.tools = Path("t")
@@ -174,6 +295,23 @@ class CommandTest(unittest.TestCase):
                     "--definitions=@h7test=h7-test.d.luau",
                     "s.luau",
                 ],
+            ],
+        )
+
+    def test_a_plugin_pages_code_is_checked_against_api_3_and_its_specs_parsed(self):
+        written = [
+            examples.Written(Path("a.luau"), examples.Example("p.md", 1, "x()\n")),
+            examples.Written(Path("p.luau"), examples.Example("q.md", 1, "--!strict\n-- src/init.luau\n", plugin=True)),
+            examples.Written(Path("ps.luau"), examples.Example("q.md", 5, "--!strict\n-- tests/q.spec.luau\n", plugin=True)),
+        ]
+        bundle = (Path("h7.d.luau"), Path("h7-test.d.luau"))
+        cmds = examples.commands(self.tools, bundle, written, Path("h7-api3.d.luau"))
+        self.assertEqual(
+            cmds,
+            [
+                [self.compile, "--null", "a.luau", "p.luau", "ps.luau"],
+                [self.lsp, "analyze", "--platform=standard", "--definitions=@h7=h7.d.luau", "a.luau"],
+                [self.lsp, "analyze", "--platform=standard", "--definitions=@h7=h7-api3.d.luau", "p.luau"],
             ],
         )
 
@@ -231,6 +369,11 @@ class ToolsTest(unittest.TestCase):
 
 
 class RepoTest(unittest.TestCase):
+    def test_the_first_plugin_guide_builds_a_plugin_api_3_plugin(self):
+        [plugin] = [p for p in examples.plugins(ROOT) if p.source == "docs/plugins/guide/first-plugin.md"]
+        self.assertIn("schema = 4\n", plugin.manifest)
+        self.assertEqual(sorted(plugin.files), ["src/init.luau", "tests/tally.spec.luau"])
+
     def test_the_code_guides_have_examples(self):
         sources = {e.source for e in examples.find(ROOT)}
         for slug in ["first-plugin", "reactive-ui", "testing"]:

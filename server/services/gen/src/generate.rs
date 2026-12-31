@@ -37,6 +37,12 @@ pub const OUTPUT_DIRS: &[&str] = &["proto", "luau", "ts", "docs", "rust"];
 /// generated files ([`crate::emit::committed`]).
 pub const COMMITTED_DIRS: &[&str] = &["server/services/schema/gen", "devtools/docs/types/services"];
 
+/// The folders, from the repository root, where committed generated files
+/// sit beside hand-written ones. Only a file that starts with
+/// [`docs::REFERENCE_MARK`] is the generator's, so only such a file can be
+/// left over.
+pub const SHARED_DIRS: &[&str] = &[docs::REFERENCE_DIR];
+
 const USAGE: &str = "usage: h7-services-gen --schema <dir> --lock <file> (--out <dir> | --errors-page <file>) [--write-lock] [--check] [--no-luau]";
 
 /// Every generated file, sorted by path.
@@ -134,24 +140,39 @@ fn errors_page(ir: &Ir, fields_lock: &Path, path: &Path, check: bool) -> Result<
 /// "<path> is missing", "<path> cannot be read: <why>" or "<path> is not
 /// generated any more".
 pub fn stale(out: &Path, files: &[OutFile]) -> Result<Vec<String>, GenError> {
-    stale_in(out, files, OUTPUT_DIRS)
+    stale_in(out, files, OUTPUT_DIRS, &[])
 }
 
 /// [`stale`] for the committed files ([`crate::emit::committed`]) under the
-/// repository root `root`, so a stale `grants.json`, `gate_policy.json` or
-/// `.d.luau` fails the freshness test.
+/// repository root `root`, so a stale `grants.json`, `gate_policy.json`,
+/// `.d.luau` or reference page fails the freshness test.
 pub fn stale_committed(root: &Path, files: &[OutFile]) -> Result<Vec<String>, GenError> {
-    stale_in(root, files, COMMITTED_DIRS)
+    stale_in(root, files, COMMITTED_DIRS, SHARED_DIRS)
 }
 
-/// The files in [`COMMITTED_DIRS`] under `root` that `files` no longer
-/// holds, by path from `root`.
+/// The generated files in [`COMMITTED_DIRS`] and [`SHARED_DIRS`] under
+/// `root` that `files` no longer holds, by path from `root`.
 pub fn leftovers(root: &Path, files: &[OutFile]) -> Result<Vec<String>, GenError> {
     let wanted: BTreeSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
     let mut out = Vec::new();
-    for dir in COMMITTED_DIRS {
+    for rel in owned(root, COMMITTED_DIRS, SHARED_DIRS)? {
+        if !wanted.contains(rel.as_str()) {
+            out.push(rel);
+        }
+    }
+    Ok(out)
+}
+
+/// Every file under `root` in `dirs`, and every generated one in `shared`,
+/// by path from `root`.
+fn owned(root: &Path, dirs: &[&str], shared: &[&str]) -> Result<Vec<String>, GenError> {
+    let mut out = Vec::new();
+    for dir in dirs {
+        out.extend(walk(&root.join(dir), dir)?);
+    }
+    for dir in shared {
         for rel in walk(&root.join(dir), dir)? {
-            if !wanted.contains(rel.as_str()) {
+            if generated(&root.join(&rel)) {
                 out.push(rel);
             }
         }
@@ -159,7 +180,17 @@ pub fn leftovers(root: &Path, files: &[OutFile]) -> Result<Vec<String>, GenError
     Ok(out)
 }
 
-fn stale_in(out: &Path, files: &[OutFile], dirs: &[&str]) -> Result<Vec<String>, GenError> {
+/// Whether the file at `path` starts with the reference pages' header.
+fn generated(path: &Path) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|t| t.starts_with(docs::REFERENCE_MARK))
+}
+
+fn stale_in(
+    out: &Path,
+    files: &[OutFile],
+    dirs: &[&str],
+    shared: &[&str],
+) -> Result<Vec<String>, GenError> {
     let mut bad = Vec::new();
     for f in files {
         match std::fs::read_to_string(out.join(&f.path)) {
@@ -172,11 +203,9 @@ fn stale_in(out: &Path, files: &[OutFile], dirs: &[&str]) -> Result<Vec<String>,
         }
     }
     let wanted: BTreeSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
-    for dir in dirs {
-        for rel in walk(&out.join(dir), dir)? {
-            if !wanted.contains(rel.as_str()) {
-                bad.push(format!("{rel} is not generated any more"));
-            }
+    for rel in owned(out, dirs, shared)? {
+        if !wanted.contains(rel.as_str()) {
+            bad.push(format!("{rel} is not generated any more"));
         }
     }
     Ok(bad)

@@ -70,8 +70,8 @@ PATHS = [
     ("devtools/h7-snap/fonts/OFL.txt", {"rust"}),
     ("devtools/h7-snap/publish.py", {"python", "rust"}),
     ("devtools/h7-snap/tests/corpus/wide.snap", {"rust", "tui"}),
-    ("server/plugins/host/src/manifest/parse/v3.rs", {"index", "luau", "rust"}),
-    ("server/plugins/host/src/manifest/services.rs", {"index", "luau", "python", "rust"}),
+    ("server/plugins/host/src/manifest/parse/v3.rs", {"docs", "index", "luau", "rust"}),
+    ("server/plugins/host/src/manifest/services.rs", {"docs", "index", "luau", "python", "rust"}),
     ("server/plugins/host/tests/manifest/fixtures/types/core.d.luau", {"luau", "rust"}),
     ("devtools/manifest/src/main.rs", {"index", "rust"}),
     ("server/backends/claude/tests/fixtures/text.jsonl", {"python", "rust"}),
@@ -88,7 +88,14 @@ PATHS = [
     ("server/services/schema/gen/grants.json", {"plugins", "rust", "sdk"}),
     # The plugin API reference pages and the frozen bundle the guides check against.
     ("clients/tui/src/view/components.ts", {"tui"}),
-    ("docs/plugins/api/tasks.md", {"python"}),
+    ("docs/plugins/api/tasks.md", {"python", "rust"}),
+    # The plugin guides build plugins that CI checks and tests.
+    ("docs/plugins/guide/testing.md", {"docs", "python"}),
+    ("docs/plugins/guide/first-plugin.md", {"docs", "python", "rust"}),
+    ("devtools/docs/examples.py", {"docs", "python"}),
+    # The plugin host and runtime decide whether a guide's plugin passes.
+    ("server/plugins/host/src/grant.rs", {"docs", "rust"}),
+    ("server/plugins/runtime/src/bridge.rs", {"docs", "rust"}),
     ("devtools/docs/types/h7.d.luau", {"python"}),
     ("docs/plugins/api.md", {"python"}),
     # Python tools and what their tests read.
@@ -215,7 +222,7 @@ class PlanTest(unittest.TestCase):
     def test_ci_itself_runs_every_test_job_but_not_the_build(self):
         self.assertEqual(
             runs([".github/workflows/ci.yml"]),
-            {"rust", "tui", "sdk", "desktop", "python", "index", "luau", "actionlint"},
+            {"rust", "tui", "sdk", "desktop", "python", "index", "luau", "docs", "actionlint"},
         )
 
     def test_a_proto_or_schema_change_plans_the_sdk(self):

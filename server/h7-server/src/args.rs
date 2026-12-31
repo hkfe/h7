@@ -122,7 +122,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, ServerE
         },
         "plugin" => Ok(Command::Plugin(crate::plugin_cmd::parse(rest)?)),
         // The 0.5 server's commands: say what replaced them.
-        old @ ("plugin-check" | "plugin-test" | "plugin-migrate" | "seed") => Err(usage(format!(
+        old if crate::plugin_cmd::is_gone(old, true) => Err(usage(format!(
             "{old} was an H7 0.5 command: {}",
             crate::plugin_cmd::gone(old)
         ))),

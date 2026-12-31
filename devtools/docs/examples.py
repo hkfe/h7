@@ -3,6 +3,7 @@
 example type-checks in CI).
 
     python3 devtools/docs/examples.py extract --out DIR
+    python3 devtools/docs/examples.py plugins --out DIR    (Python 3.11+)
     python3 devtools/docs/examples.py fetch --dest DIR     (Python 3.11+)
     python3 devtools/docs/examples.py selftest --tools DIR
     python3 devtools/docs/examples.py check --tools DIR
@@ -17,6 +18,16 @@ The blocks in docs/plugins/guide/*.md (not the apigen reference pages):
 - ```luau-fragment is a few lines out of a file. It is wrapped in a
   function and parsed, not type-checked (its names come from elsewhere).
 - ```lua is real Lua (a Neovim config), and is skipped.
+
+A page with a ```toml block whose first line is `# plugin.toml` builds a
+plugin: that block is its manifest, and each ```luau block names its file
+on line 2 (`-- src/init.luau`, `-- tests/tally.spec.luau`). `plugins`
+writes one folder per such page, with a README.md and CHANGELOG.md made
+from the manifest, and prints each folder. CI runs `h7-server plugin
+check --strict` and `plugin test` on them (ci.yml, the docs job). A
+plugin page is plugin API 3: `check` type-checks its code against the
+API 3 types (`api3_bundle`: the runtime's types and the generated service
+types) and only parses its specs, which the docs job runs.
 
 `check` first runs `selftest`: luau-compile on a good file and on one
 that does not parse, then luau-lsp against a stand-in definitions file,
@@ -61,6 +72,14 @@ _SPEC = re.compile(r"^--\s*tests/[\w./-]+\.spec\.luau\s*$")
 STRICT = "--!strict"
 _REQUIRE = re.compile(r"""\brequire\(\s*["'](\.\.?/[^"']+)["']\s*\)""")
 FILE, FRAGMENT = "luau", "luau-fragment"
+# The first line of a plugin page's manifest block.
+MANIFEST = "# plugin.toml"
+# Line 2 of a plugin page's ```luau block: the file it is.
+_FILE_NAME = re.compile(r"^--\s*((?:src|tests)/[\w./-]+\.luau)\s*$")
+# The plugin API 3 types: the runtime's own, then the generated ones.
+RUNTIME_TYPES = "server/plugins/runtime/types"
+SERVICE_TYPES = "devtools/docs/types/services"
+_DECLARE = re.compile(r"^declare extern type (\w+) with\n.*?^end\n", re.S | re.M)
 
 
 class ExamplesError(Exception):
@@ -73,6 +92,14 @@ class Example:
     line: int  # the first line of code
     code: str
     kind: str = FILE  # FILE or FRAGMENT
+    plugin: bool = False  # on a plugin page: plugin API 3
+
+    @property
+    def file(self) -> Optional[str]:
+        """The path its line 2 names (`src/init.luau`), if any."""
+        lines = self.code.split("\n")
+        m = _FILE_NAME.match(lines[1]) if self.kind == FILE and len(lines) > 1 else None
+        return m.group(1) if m else None
 
     @property
     def spec(self) -> bool:
@@ -86,37 +113,164 @@ class Written:
     example: Example
 
 
+def blocks(rel: str, text: str) -> List[Tuple[str, int, str]]:
+    """Every fenced block of a page: (language, its first code line, code)."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    out = []
+    i = 0
+    while i < len(lines):
+        fence = _FENCE.match(lines[i].strip())
+        if not fence:
+            i += 1
+            continue
+        opened = i + 1
+        start = i + 1
+        i = start
+        while i < len(lines) and lines[i].strip() != "```":
+            i += 1
+        if i == len(lines):
+            raise ExamplesError(f"{rel}:{opened}: this ``` fence is never closed")
+        out.append((fence.group(1), start + 1, "".join(line + "\n" for line in lines[start:i])))
+        i += 1
+    return out
+
+
+def is_manifest(lang: str, code: str) -> bool:
+    return lang == "toml" and code.split("\n", 1)[0].rstrip() == MANIFEST
+
+
+def pages(root: Path) -> List[Tuple[str, List[Tuple[str, int, str]]]]:
+    return [
+        (f"{folder}/{path.name}", blocks(f"{folder}/{path.name}", path.read_text(encoding="utf-8")))
+        for folder in FOLDERS
+        for path in sorted((root / folder).glob("*.md"))
+    ]
+
+
 def find(root: Path) -> List[Example]:
     found = []
-    for folder in FOLDERS:
-        for path in sorted((root / folder).glob("*.md")):
-            rel = f"{folder}/{path.name}"
-            lines = path.read_text(encoding="utf-8").replace("\r\n", "\n").split("\n")
-            i = 0
-            while i < len(lines):
-                fence = _FENCE.match(lines[i].strip())
-                if not fence:
-                    i += 1
-                    continue
-                opened = i + 1
-                start = i + 1
-                i = start
-                while i < len(lines) and lines[i].strip() != "```":
-                    i += 1
-                if i == len(lines):
-                    raise ExamplesError(f"{rel}:{opened}: this ``` fence is never closed")
-                if fence.group(1) in (FILE, FRAGMENT):
-                    code = "".join(line + "\n" for line in lines[start:i])
-                    if fence.group(1) == FILE and code.split("\n", 1)[0].rstrip() != STRICT:
-                        # `h7 plugin check` refuses a file without it on line 1
-                        # (h7-manifest check/strict.rs), so a copied block would too.
-                        raise ExamplesError(
-                            f"{rel}:{start + 1}: a ```luau block is a whole file, so its first line must be {STRICT}"
-                            " (a spec's marker goes on line 2)"
-                        )
-                    found.append(Example(rel, start + 1, code, fence.group(1)))
-                i += 1
+    for rel, page in pages(root):
+        plugin = any(is_manifest(lang, code) for lang, _, code in page)
+        for lang, line, code in page:
+            if lang not in (FILE, FRAGMENT):
+                continue
+            if lang == FILE and code.split("\n", 1)[0].rstrip() != STRICT:
+                # `h7 plugin check` refuses a file without it on line 1
+                # (h7-manifest check/strict.rs), so a copied block would too.
+                raise ExamplesError(
+                    f"{rel}:{line}: a ```luau block is a whole file, so its first line must be {STRICT}"
+                    " (a spec's marker goes on line 2)"
+                )
+            found.append(Example(rel, line, code, lang, plugin))
     return found
+
+
+@dataclass
+class Plugin:
+    source: str  # "docs/plugins/guide/first-plugin.md"
+    manifest: str
+    files: Dict[str, str]  # "src/init.luau": its code
+
+
+def plugins(root: Path) -> List[Plugin]:
+    """The plugin each plugin page builds."""
+    out = []
+    for rel, page in pages(root):
+        manifests = [code for lang, _, code in page if is_manifest(lang, code)]
+        if not manifests:
+            continue
+        if len(manifests) > 1:
+            raise ExamplesError(f"{rel}: a page builds one plugin, so it has one {MANIFEST} block")
+        files: Dict[str, str] = {}
+        for lang, line, code in page:
+            if lang != FILE:
+                continue
+            example = Example(rel, line, code, lang, True)
+            name = example.file
+            if name is None:
+                raise ExamplesError(
+                    f"{rel}:{example.line}: a plugin page's ```luau block names its file on line 2,"
+                    " such as -- src/init.luau"
+                )
+            if name in files:
+                raise ExamplesError(f"{rel}:{example.line}: {name} is on this page twice")
+            files[name] = example.code
+        out.append(Plugin(rel, manifests[0], files))
+    return out
+
+
+def readme(manifest: dict) -> str:
+    """A README.md that names every command, key and setting, as
+    `plugin check` asks."""
+    lines = [f"# {manifest.get('name', 'plugin')}", "", str(manifest.get("description", "")), ""]
+    lines += [f"- `/{name}`" for name in manifest.get("commands", {})]
+    lines += [f"- `{name}`" for name in manifest.get("keys", {})]
+    lines += [f"- `{name}`" for name in manifest.get("settings", {})]
+    return "\n".join(lines) + "\n"
+
+
+def screenshot() -> bytes:
+    """A 1x1 grey PNG. `plugin check` wants a screenshot from a plugin
+    that uses UI, and a guide's plugin has none of its own."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    header = struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0)
+    pixels = zlib.compress(b"\x00\x80")
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", pixels) + chunk(b"IEND", b"")
+
+
+def write_plugins(root: Path, out: Path) -> List[Path]:
+    """A folder per plugin page under `out`, named after its manifest's
+    name, as `plugin check` asks."""
+    import tomllib
+
+    if out.exists():
+        shutil.rmtree(out)
+    written = []
+    for plugin in plugins(root):
+        manifest = tomllib.loads(plugin.manifest)
+        folder = out / str(manifest.get("name", Path(plugin.source).stem))
+        files = dict(plugin.files)
+        files["plugin.toml"] = plugin.manifest
+        files["README.md"] = readme(manifest)
+        files["CHANGELOG.md"] = f"# Changelog\n\n## {manifest.get('version', '0.1.0')}\n\n- First version.\n"
+        for name, text in files.items():
+            path = folder / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        if "ui" in manifest.get("services", {}):
+            (folder / "assets").mkdir(exist_ok=True)
+            (folder / "assets" / "screenshot.png").write_bytes(screenshot())
+        written.append(folder)
+    return written
+
+
+def api3_bundle(root: Path) -> Optional[str]:
+    """The plugin API 3 types as one definitions file: the runtime's Core,
+    the generated service types, the runtime's other types, then its
+    Global. A runtime file replaces the generated `declare extern type` of
+    its name (its Net takes a Secret header) and keeps the generated types
+    beside it. None without them."""
+    runtime, services = root / RUNTIME_TYPES, root / SERVICE_TYPES
+    own = {p.name: p for p in runtime.glob("*.d.luau")} if runtime.is_dir() else {}
+    if "Core.d.luau" not in own or "Global.d.luau" not in own or not services.is_dir():
+        return None
+    parts = [own["Core.d.luau"].read_text(encoding="utf-8")]
+    for path in sorted(services.glob("*.d.luau")):
+        text = path.read_text(encoding="utf-8")
+        if path.name in own:
+            name = path.name[: -len(".d.luau")]
+            text = _DECLARE.sub(lambda m: "" if m.group(1) == name else m.group(0), text)
+        parts.append(text)
+    parts += [own[n].read_text(encoding="utf-8") for n in sorted(own) if n not in ("Core.d.luau", "Global.d.luau")]
+    parts.append(own["Global.d.luau"].read_text(encoding="utf-8"))
+    return "\n".join(parts)
 
 
 def stub_requires(path: Path, code: str, out: Path) -> None:
@@ -178,20 +332,25 @@ def lsp(tools: Path, definitions: Sequence[Tuple[str, Path]], files: Sequence[Pa
     )
 
 
-def commands(tools: Path, defs: Optional[Tuple[Path, Path]], written: Sequence[Written]) -> List[List[str]]:
+def commands(
+    tools: Path, defs: Optional[Tuple[Path, Path]], written: Sequence[Written], api3: Optional[Path] = None
+) -> List[List[str]]:
     """luau-compile over every example, then (with the bundle) luau-lsp
     over the plugin code and over the specs, which also get the test
-    globals."""
+    globals. A plugin page's code is checked against `api3` instead; its
+    specs are only parsed."""
     out = [[str(tools / exe("luau-compile")), "--null"] + [str(w.path) for w in written]]
-    if defs is None:
-        return out
     whole = [w for w in written if w.example.kind == FILE]
-    code = [w.path for w in whole if not w.example.spec]
-    specs = [w.path for w in whole if w.example.spec]
-    if code:
-        out.append(lsp(tools, [("h7", defs[0])], code))
-    if specs:
-        out.append(lsp(tools, [("h7", defs[0]), ("h7test", defs[1])], specs))
+    if defs is not None:
+        code = [w.path for w in whole if not w.example.spec and not w.example.plugin]
+        specs = [w.path for w in whole if w.example.spec and not w.example.plugin]
+        if code:
+            out.append(lsp(tools, [("h7", defs[0])], code))
+        if specs:
+            out.append(lsp(tools, [("h7", defs[0]), ("h7test", defs[1])], specs))
+    plugin_code = [w.path for w in whole if w.example.plugin and not w.example.spec]
+    if api3 is not None and plugin_code:
+        out.append(lsp(tools, [("h7", api3)], plugin_code))
     return out
 
 
@@ -283,9 +442,15 @@ def check(root: Path, tools: Path) -> int:
             print(f"examples: no author bundle in {BUNDLE} yet: parsing {len(written)} examples only")
         else:
             print(f"examples: parsing {len(written)} examples, then type-checking the whole files against {BUNDLE}")
+        api3 = None
+        text = api3_bundle(root)
+        if text is not None:
+            api3 = work / "h7-api3.d.luau"
+            api3.write_text(text, encoding="utf-8")
+            print(f"examples: plugin pages' code is type-checked against {RUNTIME_TYPES} and {SERVICE_TYPES}")
         # Run every command, so a plugin code failure still type-checks the specs.
         failed = False
-        for cmd in commands(tools, defs, written):
+        for cmd in commands(tools, defs, written, api3):
             ok, output = run(cmd, work)
             print(output, end="")
             failed = failed or not ok
@@ -350,6 +515,8 @@ def main(argv=None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("extract", help="write each example to a file")
     p.add_argument("--out", required=True)
+    p = sub.add_parser("plugins", help="write the plugin each plugin page builds, and print its folder")
+    p.add_argument("--out", required=True)
     p = sub.add_parser("fetch", help="download the pinned luau-compile and luau-lsp")
     p.add_argument("--dest", required=True)
     p.add_argument("--platform", default=host_platform(), help="a key in devtools/plugins/plugin-toolchain.toml (default: this machine's)")
@@ -366,6 +533,18 @@ def main(argv=None) -> int:
             print(f"examples: {e}", file=sys.stderr)
             return 1
         print(f"examples: wrote {len(written)} files to {args.out}")
+        return 0
+    if args.cmd == "plugins":
+        try:
+            folders = write_plugins(root, Path(args.out))
+        except ExamplesError as e:
+            print(f"examples: {e}", file=sys.stderr)
+            return 1
+        if not folders:
+            print(f"examples: no {MANIFEST} block in {', '.join(FOLDERS)}", file=sys.stderr)
+            return 1
+        for folder in folders:
+            print(folder)
         return 0
     if args.cmd == "fetch":
         return fetch(root, Path(args.dest), args.platform)
