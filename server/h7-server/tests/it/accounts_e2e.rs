@@ -6,12 +6,14 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use h7_accounts::AccountsFile;
 use h7_identity::{KeyKind, Keypair};
 use h7_kernel::Address;
 use h7_server::node::NodeName;
+use h7_services_api::pb::catalog as c;
+use h7_services_api::pb::common::{Reply, reply::Result as ReplyResult};
 use h7_services_api::pb::thread as t;
 use h7_services_api::pb::threads as th;
 use prost::Message;
@@ -178,6 +180,92 @@ async fn a_paired_window_makes_a_thread_chats_and_moves_it_there_and_back() {
     // Main goes on in its own chat, and gets only what it missed.
     assert!(ran[2].args.contains(&"--resume".to_owned()), "{ran:?}");
     assert!(!said(2, "APPLE") && said(2, "BANANA") && said(2, "CHERRY"));
+}
+
+/// fake-claude's answer to who asks for its models.
+const MODELS: &str = r#"{"initialize":{"models":[
+{"value":"opus","displayName":"Opus","supportsEffort":true,"supportedEffortLevels":["low","high"]},
+{"value":"sonnet","displayName":"Sonnet","supportsEffort":true,"supportedEffortLevels":["low","high"]}
+],"commands":[]}}"#;
+
+/// A pick that names no account never leaves the one a new thread started
+/// on, through the real catalog.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pick_in_a_thread_on_the_default_account_leaves_it_there() {
+    let m = Machine::new();
+    m.sign_in_main("claude");
+    m.run(&["add", "claude", "Work"], "n\ny\n").ok();
+    m.run(&["default", "work"], "").ok();
+    m.claude_talks();
+    // The server asks for the models in its home as it starts.
+    fs::write(m.home().join("fake-claude.control.json"), MODELS).unwrap();
+    let project = m.user().join("project");
+    fs::create_dir_all(&project).unwrap();
+
+    let key = || Keypair::from_seed(KeyKind::Client, &[41; 32]);
+    let hex = key().public().to_hex();
+    m.pair(&[&["tui-1", &hex][..], &WINDOW].concat());
+    let pipe = endpoint(&m.home());
+    let _serving = m.serve(&pipe);
+    let node = NodeName::load_or_create(&m.home()).unwrap();
+    let node = node.address().unwrap();
+    let me = node.child("client", "tui-1").unwrap();
+    let client = Client::connect(&pipe, me, key()).await.unwrap();
+    client.attach(&node.child("gateway", "main").unwrap()).await;
+
+    let threads = node.child("svc", "threads").unwrap();
+    let create = th::CreateRequest {
+        title: None,
+        backend: "claude".into(),
+        model: None,
+        cwd: project.display().to_string(),
+    };
+    let args = create.encode_to_vec();
+    let made: th::CreateReply = answered(&client, &threads, "create", args).await;
+    let at: Address = made.thread.parse().unwrap();
+    let on = || async {
+        let got: t::AccountReply = answered(&client, &at, "account", Vec::new()).await;
+        got.account
+    };
+    let work = AccountsFile::new(&m.home()).read().unwrap();
+    let work = work.of("claude").next().unwrap().id.to_string();
+    assert_eq!(on().await, work);
+    let catalog = node.child("svc", "catalog").unwrap();
+    let pick = |model: Option<&str>, option: Option<(&str, &str)>, account: Option<&str>| {
+        let options = option.map(|(id, value)| (id.to_owned(), value.to_owned()));
+        c::SelectRequest {
+            thread: at.to_string(),
+            provider: Some("claude".into()),
+            model: model.map(Into::into),
+            options: options.into_iter().collect(),
+            account: account.map(Into::into),
+            caller: None,
+        }
+        .encode_to_vec()
+    };
+    // Refused until the server has the models.
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let args = pick(Some("opus"), None, None);
+        let answer = client.call(&catalog, "select", args).await;
+        match Reply::decode(answer.payload.as_ref()).unwrap().result {
+            Some(ReplyResult::Ok(_)) => break,
+            other => assert!(Instant::now() < end, "no models: {other:?}"),
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(on().await, work);
+    for args in [
+        pick(Some("sonnet"), None, None),
+        pick(None, Some(("effort", "high")), None),
+        pick(None, Some(("mode", "plan")), None),
+    ] {
+        let _: c::SelectReply = answered(&client, &catalog, "select", args).await;
+        assert_eq!(on().await, work);
+    }
+    let args = pick(None, None, Some(""));
+    let _: c::SelectReply = answered(&client, &catalog, "select", args).await;
+    assert_eq!(on().await, "claude", "an empty account names Main");
 }
 
 /// What the real program prints when its login was revoked.

@@ -116,6 +116,7 @@ The first answer after a move uses more than usual, because the conversation is 
 - **The account you move to gets the conversation.** If it belongs to an organization, its admins may be able to read it. Claude Code may also keep notes from it for later threads in that project.
 - **Agents run as you.** An agent with a shell can read every account's folder, as it can read your usual login today, and can run `h7 account`. H7 shows a notice when the accounts change, but it is not a wall. For a wall, use separate users of the computer, or containers.
 - **Other devices cannot change accounts** unless you pair them for it: `h7-server pair <name> <key> --tools '*,accounts:use'`. Plugins never can.
+- **On Windows, who else can read a login depends on the folder it is in.** H7 sets no rights of its own there. The usual place, in your user folder, is closed to other normal users; if you choose another folder, check that it is too.
 - **H7 keeps no password, token or email address.** `accounts.toml` in the H7 home has the names, the folders and what you agreed to.
 
 ## Your provider's terms

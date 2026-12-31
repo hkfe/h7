@@ -241,6 +241,7 @@ struct Applied {
 /// mode goes back to the model's default mode, if it names one. Other
 /// options are only recorded. The first call the thread refuses stops the
 /// pick, with the thread's error; what it took before stays.
+#[allow(clippy::too_many_arguments)]
 async fn apply_pick(
     ctx: &CallCtx,
     thread: &Address,

@@ -531,7 +531,17 @@ async fn a_pick_that_keeps_the_account_needs_only_thread_control() {
     assert_eq!(sent.keep_account, Some(true));
     // Back to the default login is another account too.
     let got = f
-        .call::<c::SelectReply>(&f.ctx(out), "select", select_account(""))
+        .call::<c::SelectReply>(&f.ctx(out.clone()), "select", select_account(""))
         .await;
     assert_eq!(got.unwrap_err().code, "h7/thread_route_account");
+    // Who may change it names it, though the name is empty.
+    let tools = ["catalog:select", "thread:control", "accounts:use"];
+    f.select(&f.ctx_with(out.clone(), &tools), select_account(""))
+        .await;
+    let calls = self::calls(&out);
+    let Some((_, Some(sent))) = calls.last() else {
+        panic!("a set_route: {calls:?}")
+    };
+    assert_eq!(sent.route.as_ref().unwrap().account.as_deref(), Some(""));
+    assert_eq!(sent.keep_account, None);
 }
