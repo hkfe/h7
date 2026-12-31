@@ -96,8 +96,9 @@ const fn is_valid(text: &str) -> bool {
 
 /// A plugin's own error code, `<plugin>/<name>` (plugin API v3 spec 7.3):
 /// made at run time from what the plugin's manifest declares, so its
-/// strings are owned. The plugin is lower-case letters, digits and `-`,
-/// and never `h7`; the name is lower-case letters, digits and `_`.
+/// strings are owned. The plugin is a plugin's name (a lower-case letter,
+/// then up to 39 lower-case letters, digits and `-`), and never `h7`; the
+/// name is lower-case letters, digits and `_`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PluginCode {
     /// The whole code; the plugin is the part before `/`.
@@ -125,7 +126,8 @@ impl PluginCode {
             text: text.to_string(),
         };
         let (plugin, name) = text.split_once('/').ok_or_else(bad)?;
-        let plugin_ok = !plugin.is_empty()
+        let plugin_ok = plugin.len() <= 40
+            && plugin.starts_with(|c: char| c.is_ascii_lowercase())
             && plugin != "h7"
             && (plugin.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
         let name_ok = !name.is_empty()

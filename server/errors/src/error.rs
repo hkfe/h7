@@ -4,7 +4,7 @@ use std::error::Error as StdError;
 use std::fmt;
 
 use crate::render::render_parts;
-use crate::{Class, Code, PluginCode, Retry, codes};
+use crate::{Class, Code, PluginCode, Retry, Show, codes};
 
 type Source = Box<dyn StdError + Send + Sync + 'static>;
 
@@ -15,19 +15,30 @@ type Source = Box<dyn StdError + Send + Sync + 'static>;
 pub struct H7Error {
     /// Set when a plugin raised its own code; `code` is then
     /// `h7/plugin_error`.
-    plugin: Option<Raised>,
+    plugin: Option<Box<Raised>>,
     code: Code,
     message: String,
     next: Option<String>,
     source: Option<Source>,
 }
 
-/// A plugin's own code and the class keys its manifest gives it.
+/// A plugin's own code and the keys its manifest gives it.
 #[derive(Debug)]
 struct Raised {
     code: PluginCode,
-    class: Class,
-    retry: Retry,
+    keys: PluginKeys,
+}
+
+/// The keys a plugin's manifest gives one of its codes (plugin API v3
+/// spec 7.4): how to treat it, and what may be shown of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginKeys {
+    pub class: Class,
+    pub retry: Retry,
+    /// Whether the message may be shown, or only the title.
+    pub show: Show,
+    /// A short, fixed line, always safe to show.
+    pub title: String,
 }
 
 /// A cause known only as text (a Luau traceback line, a CLI's stderr).
@@ -53,16 +64,11 @@ impl H7Error {
         }
     }
 
-    /// An error a plugin raised with its own code, classified as its
-    /// manifest declares the code (plugin API v3 spec 7.4).
-    pub fn plugin(
-        code: PluginCode,
-        class: Class,
-        retry: Retry,
-        message: impl Into<String>,
-    ) -> H7Error {
+    /// An error a plugin raised with its own code, with the keys its
+    /// manifest declares for the code (plugin API v3 spec 7.4).
+    pub fn plugin(code: PluginCode, keys: PluginKeys, message: impl Into<String>) -> H7Error {
         let mut out = H7Error::new(codes::PLUGIN_ERROR, message);
-        out.plugin = Some(Raised { code, class, retry });
+        out.plugin = Some(Box::new(Raised { code, keys }));
         out
     }
 
@@ -83,8 +89,10 @@ impl H7Error {
         self
     }
 
-    /// The `h7/` code; `h7/plugin_error` for a plugin's own code, which
-    /// [`H7Error::code_text`] and [`H7Error::plugin_code`] give.
+    /// The `h7/` code. For a plugin's own code it is `h7/plugin_error`,
+    /// whose registry keys (a crashed plugin) are not the plugin's: code
+    /// that words or classes an error must check [`H7Error::plugin_keys`]
+    /// first, and show [`H7Error::code_text`].
     pub fn code(&self) -> Code {
         self.code
     }
@@ -102,10 +110,10 @@ impl H7Error {
         self.plugin.as_ref().map(|p| &p.code)
     }
 
-    /// The class and retry a plugin's manifest gives its own code. None
-    /// for an `h7/` code, whose keys are in the registry.
-    pub fn plugin_class(&self) -> Option<(Class, Retry)> {
-        self.plugin.as_ref().map(|p| (p.class, p.retry))
+    /// The keys a plugin's manifest gives its own code. None for an `h7/`
+    /// code, whose keys are in the registry.
+    pub fn plugin_keys(&self) -> Option<&PluginKeys> {
+        self.plugin.as_ref().map(|p| &p.keys)
     }
 
     pub fn message(&self) -> &str {
