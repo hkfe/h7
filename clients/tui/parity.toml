@@ -505,6 +505,7 @@
 "prop:tree.Thread.tier" = "gap until 2027-03-31: no conformance scenario yet"
 "prop:tree.Thread.title" = "supported: thread.busy"
 "prop:tree.Thread.tokens" = "gap until 2027-03-31: no conformance scenario yet"
+"prop:tree.Thread.turn" = "no: for plugins: the plugin host stamps each ThreadEvent with it; the TUI shows state and busy, not the running turn's seq"
 "prop:tree.Thread.updated_ms" = "supported: thread.busy"
 "prop:tree.Workflow.name" = "gap until 2027-03-31: no conformance scenario yet"
 "prop:tree.Workflow.phase" = "gap until 2027-03-31: no conformance scenario yet"
