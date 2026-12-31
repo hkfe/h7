@@ -24,8 +24,8 @@ use prost::Message;
 use tokio::sync::{Mutex, watch};
 
 use crate::book::{
-    Book, apply, bound_actions, conflicts, merged_actions, merged_commands, merged_settings,
-    own_name,
+    Book, Refused, apply, bound_actions, conflicts, merged_actions, merged_commands,
+    merged_settings, own_name,
 };
 use crate::settings::{PluginSettings, local_key, out_of_range, valid_plugin};
 
@@ -48,7 +48,7 @@ pub struct Builtins {
 
 /// The person's own keys (plugin API v3 spec 10.2), laid over every
 /// action's default keys. A chord that starts with a key H7 keeps is left
-/// out and logged as `h7/key_reserved`.
+/// out and raised once as `h7/config_key_reserved`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct KeyBindings {
     /// `config.toml` `[keys]`: each action id's chords. An empty list
@@ -106,6 +106,10 @@ pub struct Catalog {
     /// The names raised since the list was last empty, by kind and name,
     /// so each is raised once (contract spec 8.8), this run or the last.
     raised: std::sync::Mutex<BTreeSet<(i32, String)>>,
+    /// The person's `[keys]` chords left out, by action id and chord, and
+    /// whether the sink has their `h7/config_key_reserved` notice. Each is
+    /// logged once and raised once.
+    refused: std::sync::Mutex<BTreeMap<(String, String), bool>>,
     /// The conflicts list after each merge, for `/plugin`.
     conflicts: watch::Sender<Vec<c::Conflict>>,
 }
@@ -597,6 +601,7 @@ impl Catalog {
             moving: std::sync::Mutex::new(BTreeMap::new()),
             notices: std::sync::OnceLock::new(),
             raised: std::sync::Mutex::new(BTreeSet::new()),
+            refused: std::sync::Mutex::new(BTreeMap::new()),
             conflicts: watch::Sender::new(Vec::new()),
         })
     }
@@ -637,6 +642,10 @@ impl Catalog {
             if !raised.is_empty() {
                 raised.clear();
                 sink.recovered(&self.actor);
+                // That took back the refused chords' notices too.
+                for shown in lock(&self.refused).values_mut() {
+                    *shown = false;
+                }
             }
             return;
         }
@@ -649,6 +658,31 @@ impl Catalog {
                 self.actor.clone(),
                 collision_detail(row),
             ));
+        }
+    }
+
+    /// Logs each refused chord the first time it is seen and raises it as
+    /// `h7/config_key_reserved` once the sink is attached. A chord already
+    /// raised is not raised again on the next merge.
+    fn refuse(&self, now: Vec<Refused>) {
+        let sink = self.notices.get().and_then(Weak::upgrade);
+        let mut refused = lock(&self.refused);
+        for (id, chord, key) in now {
+            let detail = format!(
+                "config.toml [keys] binds {id} to {chord:?}, which starts with {key}, a key H7 keeps; that chord is left out"
+            );
+            let shown = refused.entry((id, chord)).or_insert_with(|| {
+                tracing::warn!(code = %codes::CONFIG_KEY_RESERVED, "{detail}");
+                false
+            });
+            if let (Some(sink), false) = (&sink, *shown) {
+                *shown = true;
+                sink.notice(Notice::kernel(
+                    codes::CONFIG_KEY_RESERVED,
+                    self.actor.clone(),
+                    detail,
+                ));
+            }
         }
     }
 
@@ -735,12 +769,6 @@ impl Catalog {
                 .await?;
         }
         let (actions, refused) = bound_actions(merged_actions(&self.actions, &book), &self.keys);
-        for (id, chord, key) in refused {
-            tracing::warn!(
-                code = %codes::KEY_RESERVED,
-                "config.toml [keys] binds {id} to {chord:?}, which starts with {key}, a key H7 keeps; that chord is left out"
-            );
-        }
         if actions != book.actions {
             self.append("actions_set", &c::ActionsSetEvent { actions }, origin)
                 .await?;
@@ -752,6 +780,7 @@ impl Catalog {
             self.append("conflicts_set", &ev, origin).await?;
         }
         self.raise(&found);
+        self.refuse(refused);
         self.conflicts.send_replace(found);
         Ok(())
     }

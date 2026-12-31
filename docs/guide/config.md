@@ -134,12 +134,12 @@ leader.
 
 H7 0.6 read neither table before this release. It now checks both and lays
 your `[keys]` over the plugins' default keys; the TUI's own keys, such as
-Ctrl+B and Ctrl+T, and the leader do not move yet, and `/r` does not run
-`/review` yet.
+Ctrl+B and Ctrl+T, and the leader do not move yet, a folder's unbinds are
+not applied yet, and `/r` does not run `/review` yet.
 
 Some keys are H7's and no action can take them. A chord in `[keys]` that
-starts with one is left out with `h7/key_reserved`, and the action keeps its
-other keys. The list is generated from `[reserved]` in the schema's
+starts with one is left out, H7 shows `h7/config_key_reserved` once for it,
+and the action keeps its other keys. The list is generated from `[reserved]` in the schema's
 `actions.toml`:
 
 <!-- reserved-keys: generated from [reserved] in server/services/schema/actions.toml; clients/tui/test/keymap_parity.test.ts checks it -->

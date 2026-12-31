@@ -1750,7 +1750,7 @@ async fn the_persons_keys_replace_the_defaults_and_say_who_set_them() {
     assert_eq!(f.count("catalog.conflicts_set").await, 0);
 }
 
-/// A chord that starts with a key H7 keeps is left out (h7/key_reserved);
+/// A chord that starts with a key H7 keeps is left out (h7/config_key_reserved);
 /// the action keeps its other chords. In its own surface a plugin's action
 /// may take the input keys.
 #[tokio::test(flavor = "multi_thread")]
@@ -1762,16 +1762,16 @@ async fn a_persons_chord_on_a_reserved_key_is_refused() {
         ]),
         folder: Vec::new(),
     });
+    let seen = Arc::new(Seen::default());
+    f.svc.attach_notices(seen.clone());
     let mut pane = action("notes.pane", &[]);
     pane.mode = c::ActionMode::Surface as i32;
+    let notes = PluginOffer {
+        actions: vec![action("notes.open", &[]), pane],
+        ..PluginOffer::default()
+    };
     f.svc
-        .offer_plugins(offers(vec![(
-            "notes",
-            PluginOffer {
-                actions: vec![action("notes.open", &[]), pane],
-                ..PluginOffer::default()
-            },
-        )]))
+        .offer_plugins(offers(vec![("notes", notes.clone())]))
         .await
         .unwrap();
     let merged: c::ActionsSetEvent = f.last("catalog.actions_set").await;
@@ -1785,4 +1785,28 @@ async fn a_persons_chord_on_a_reserved_key_is_refused() {
     };
     assert_eq!(keys("notes.open"), ["ctrl+g"]);
     assert_eq!(keys("notes.pane"), ["enter"]);
+    // Each refused chord is shown to the person once.
+    assert_eq!(seen.codes(), ["h7/config_key_reserved"; 4]);
+    let details: Vec<String> = seen
+        .raised
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|n| n.detail.clone())
+        .collect();
+    assert!(
+        details
+            .iter()
+            .any(|d| d.contains("notes.pane") && d.contains("ctrl+w")),
+        "{details:?}"
+    );
+
+    // Another merge with the same keys: no new notice.
+    let mut more = notes;
+    more.commands = vec![cmd("jot")];
+    f.svc
+        .offer_plugins(offers(vec![("notes", more)]))
+        .await
+        .unwrap();
+    assert_eq!(seen.codes().len(), 4, "raised once");
 }

@@ -11,7 +11,7 @@ the one list of keys H7 keeps for itself."""
 
 # The keys H7 keeps (plugin API v3 spec 10.2). `h7 plugin check` warns
 # about a plugin key that starts with one, the catalog refuses a person's
-# [keys] chord that does (h7/key_reserved), and @h7/client's keymap drops
+# [keys] chord that does (h7/config_key_reserved), and @h7/client's keymap drops
 # it. The TUI answers every one of them itself.
 [reserved]
 # Quit, copy, chats, the thread that needs you, new line, the pager,

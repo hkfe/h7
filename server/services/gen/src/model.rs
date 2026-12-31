@@ -223,8 +223,8 @@ pub struct ClientCommandDef {
 
 /// `[reserved]`: the keys H7 keeps for itself (plugin API v3 spec 10.2).
 /// One file has it. `h7 plugin check` warns about a plugin key that starts
-/// with one, the catalog refuses a person's `[keys]` chord that does, and
-/// `@h7/client`'s keymap drops it.
+/// with one, the catalog refuses a person's `[keys]` chord that does
+/// (`h7/config_key_reserved`), and `@h7/client`'s keymap drops it.
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReservedDef {
