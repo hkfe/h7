@@ -215,12 +215,13 @@ fn every_service_has_a_committed_d_luau_and_a_parked_call_is_tagged() {
     let ir = schema();
     let committed = dluau::services(&ir);
     let paths: Vec<&str> = committed.iter().map(|f| f.path.as_str()).collect();
+    // One file per service, in the schema's order.
     assert_eq!(
         paths,
         [
-            "devtools/docs/types/services/T.d.luau",
+            "devtools/docs/types/services/UI.d.luau",
             "devtools/docs/types/services/P.d.luau",
-            "devtools/docs/types/services/UI.d.luau"
+            "devtools/docs/types/services/T.d.luau"
         ]
     );
     let out = dluau::emit(&ir);
