@@ -93,7 +93,7 @@ fn a_cleared_key_is_heard_again_and_a_full_book_only_counts() {
 #[test]
 fn who_hears_follows_the_fixer_and_who_asked() {
     use Fixer::{Author, H7, Nobody, Person};
-    let h = |fixer, severity, retry, asked| heard(fixer, severity, retry, asked);
+    let h = heard;
     let asked = h(Person, Severity::Error, Retry::No, true);
     assert!(
         asked.reply && !asked.notice && !asked.folds,

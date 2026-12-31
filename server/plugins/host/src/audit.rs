@@ -77,12 +77,15 @@ fn plugin_of(from: &str) -> Option<String> {
 /// What the plugin's author changes so the Warden lets `tool` through,
 /// for a refusal with `code`: the scope the grant lacks, read from the
 /// schema's grants (`registry::GRANTS`), or else the `fix` the spec
-/// gives (error codes spec 11.2).
+/// gives (error codes spec 11.2). A tool the schema does not know is
+/// still named, so the fix never points back at the log line itself.
 pub fn refusal_fix(tool: &str, code: &str) -> String {
-    let scope = (codes::TOOL_NOT_GRANTED == code)
-        .then(|| scope_fix(tool))
-        .flatten();
-    scope.unwrap_or_else(|| spec_fix(code))
+    if codes::TOOL_NOT_GRANTED != code {
+        return spec_fix(code);
+    }
+    scope_fix(tool).unwrap_or_else(|| {
+        format!("declare the service that needs {tool} in [services] in plugin.toml")
+    })
 }
 
 /// The fix the spec gives for a refusal with `code`: the code's own `fix`
@@ -90,7 +93,6 @@ pub fn refusal_fix(tool: &str, code: &str) -> String {
 fn spec_fix(code: &str) -> String {
     let registry = h7_errors::global();
     let own = (registry.by_text(code))
-        .filter(|_| codes::TOOL_NOT_GRANTED != code)
         .map(|s| if s.fix.is_empty() { s.next } else { s.fix })
         .filter(|fix| !fix.is_empty());
     own.or_else(|| registry.get(codes::PLUGIN_REFUSED).map(|s| s.fix))
@@ -299,8 +301,12 @@ mod tests {
         );
         assert_eq!(
             refusal_fix("h7:unknown", TOOL_NOT_GRANTED),
-            "declare the scope the call needs in [services] in plugin.toml; the plugin log and /plugin name it",
-            "an unknown service: the fix of h7/plugin_refused's spec"
+            "declare the service that needs h7:unknown in [services] in plugin.toml",
+            "an unknown service: the fix still names the tool"
+        );
+        assert_eq!(
+            refusal_fix("nocolon", TOOL_NOT_GRANTED),
+            "declare the service that needs nocolon in [services] in plugin.toml"
         );
         assert_eq!(
             refusal_fix("git:read", "h7/read_only"),

@@ -156,8 +156,11 @@ fn fold(open: &mut Vec<OpenNotice>, entry: &LogEntry) {
     match entry.kind.as_str() {
         tree::NOTICE => {
             if let Ok(n) = pb::tree::NoticeEvent::decode(entry.payload.as_ref()) {
-                let about = about(&n.message).to_owned();
-                open.push(OpenNotice { id: n.id, about });
+                // A once key's id raised again is the same notice.
+                if open.iter().all(|one| one.id != n.id) {
+                    let about = about(&n.message).to_owned();
+                    open.push(OpenNotice { id: n.id, about });
+                }
             }
         }
         tree::NOTICE_CLEARED => {
@@ -355,6 +358,8 @@ enum KeeperIn {
         addr: Address,
         detail: String,
         next: Option<&'static str>,
+        /// A once key's id (error codes spec 11.2); None makes a fresh one.
+        id: Option<String>,
     },
     /// The address works again.
     Recovered(Address),
@@ -387,6 +392,7 @@ impl NoticeSink for KeeperHandle {
             addr: n.addr,
             detail: n.detail,
             next: Some(n.next),
+            id: n.id,
         };
         if self.tx.send(msg).is_err() {
             tracing::warn!(
@@ -410,6 +416,7 @@ impl TreeNoticeSink for KeeperHandle {
             addr: self.home.clone(),
             detail: message,
             next: None,
+            id: None,
         };
         if self.tx.send(msg).is_err() {
             tracing::warn!(code, "the limits keeper has ended; notice not recorded");
@@ -574,7 +581,8 @@ impl Keeper {
         }
     }
 
-    /// Records a `tree.notice`, once per code and address per window.
+    /// Records a `tree.notice`, once per code and address per window. A
+    /// notice with a once key's `id` updates the open one with that id.
     async fn notice(
         &mut self,
         now_ms: u64,
@@ -582,6 +590,7 @@ impl Keeper {
         addr: &Address,
         detail: String,
         next: Option<&'static str>,
+        id: Option<String>,
     ) {
         let key = (code, addr.to_string());
         let window = millis(self.cfg.notice_window);
@@ -599,7 +608,7 @@ impl Keeper {
         let next = next.unwrap_or_else(|| registry().by_text(code).map_or("", |s| s.next));
         tracing::warn!(code, addr = %addr, detail = %detail, "notice");
         let ev = pb::tree::NoticeEvent {
-            id: format!("n{}-{}", now_ms, self.notices),
+            id: id.unwrap_or_else(|| format!("n{}-{}", now_ms, self.notices)),
             level: "warn".into(),
             code: code.into(),
             message: message_of(addr, &detail),
@@ -608,7 +617,9 @@ impl Keeper {
         let (id, about) = (ev.id.clone(), addr.to_string());
         if let Err(e) = self.actions.record(tree::NOTICE, ev.encode_to_vec()).await {
             tracing::warn!(code, error = %e, "notice not recorded");
-        } else if let Some(open) = &mut self.open {
+        } else if let Some(open) = &mut self.open
+            && open.iter().all(|one| one.id != id)
+        {
             open.push(OpenNotice { id, about });
         }
     }
@@ -640,8 +651,8 @@ impl Keeper {
     /// A notice the keeper raises about the home node.
     async fn own_notice(&mut self, now_ms: u64, code: &'static str, detail: String) {
         let home = self.home.clone();
-        self.notice(now_ms, code, &home, detail, Some(codes::next_step(code)))
-            .await;
+        let next = Some(codes::next_step(code));
+        self.notice(now_ms, code, &home, detail, next, None).await;
     }
 
     /// One pass: fold what the handles sent, measure, cool and park, raise
@@ -658,7 +669,8 @@ impl Keeper {
                     addr,
                     detail,
                     next,
-                } => self.notice(now_ms, code, &addr, detail, next).await,
+                    id,
+                } => self.notice(now_ms, code, &addr, detail, next, id).await,
                 KeeperIn::Recovered(addr) => self.recovered(&addr).await,
             }
         }

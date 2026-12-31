@@ -28,8 +28,9 @@
 //!   plugin's own lines. The host redacts before it takes the books'
 //!   lock ([`Fault::redacted`]), as the scrubber runs Luau: the book gets
 //!   text that is already redacted. An error line keeps its message and
-//!   Luau traceback, up to [`ERROR_CHARS`] characters; other
-//!   lines keep [`LINE_CHARS`]. Control characters become spaces, so a
+//!   Luau traceback, up to [`ERROR_CHARS`] characters, as does a
+//!   problem's line and its fix and next; other lines keep
+//!   [`LINE_CHARS`]. Control characters become spaces, so a
 //!   line never moves a terminal's cursor.
 //! - Problems are loud once (error codes spec 11.2): each once key
 //!   ([`OnceKey`]: the code, its `once` fields and the plugin's version)
@@ -434,10 +435,10 @@ impl FaultBook {
             let level = level_of(p.severity);
             self.push(level, &head(&p, 1), usize::MAX);
             if !p.fix.is_empty() {
-                self.push(level, &format!("  fix:    {}", p.fix), LINE_CHARS);
+                self.push(level, &format!("  fix:    {}", p.fix), ERROR_CHARS);
             }
             if !p.next.is_empty() {
-                self.push(level, &format!("  next:   {}", p.next), LINE_CHARS);
+                self.push(level, &format!("  next:   {}", p.next), ERROR_CHARS);
             }
             return seen;
         }
@@ -612,10 +613,10 @@ pub fn level_of(severity: Severity) -> Level {
 }
 
 /// The first line of a problem in the plugin's log (error codes spec
-/// 11.3): its code and message, cut to [`LINE_CHARS`], then `(xN)` when
+/// 11.3): its code and message, cut to [`ERROR_CHARS`], then `(xN)` when
 /// it happened more than once. The level is the line's own.
 pub fn head(p: &Problem, count: u64) -> String {
-    let text: String = clean(&format!("{} {}", p.code, p.message), LINE_CHARS);
+    let text: String = clean(&format!("{} {}", p.code, p.message), ERROR_CHARS);
     if count > 1 {
         format!("{text} (x{count})")
     } else {
