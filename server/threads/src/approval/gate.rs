@@ -22,7 +22,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use h7_backend_contract::Approval;
+use h7_backend_contract::{Approval, Reach};
 use h7_kernel::Address;
 use h7_kernel::store::BoxFuture;
 use h7_services_api::pb::thread::HookedEvent;
@@ -188,6 +188,21 @@ pub trait ApprovalHooks: Send + Sync + 'static {
     /// Asks every hook about `req`. The gate stops waiting after
     /// `deadline`, so a future that never ends makes the request ask.
     fn decide(&self, req: GateRequest, deadline: Duration) -> BoxFuture<'static, Verdicts>;
+    /// Whether a plugin holds `tool.check`, lost ones included. Such a
+    /// guard sees only the tool calls that reach the gate, so a backend
+    /// that asks about some of them leaves it blind to the rest (plugin
+    /// API v3 8.6). Must be quick.
+    fn guarded(&self) -> bool {
+        false
+    }
+}
+
+/// Whether a thread owes the person the `h7/thread_hook_coverage` notice:
+/// a plugin holds `tool.check`, the thread's backend lets H7 see only the
+/// tool calls it asks about, and the thread has not said so yet. It is
+/// said once per thread, whatever backends it moves between.
+pub fn coverage_gap(guarded: bool, tool_check: Reach, told: bool) -> bool {
+    guarded && tool_check != Reach::All && !told
 }
 
 /// No plugin hooks (tests, and servers without the plugin host).

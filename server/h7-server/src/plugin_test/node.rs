@@ -1027,6 +1027,8 @@ impl Node {
             ui: ui.clone(),
             // The spec's workspaces: with none, workspace calls are refused.
             workspaces: gates.workspaces,
+            // A spec has no threads: Hooks:Coverage finds none.
+            coverage: Arc::new(h7_plugins_runtime::hooks::NoCoverage),
         };
         let host = PluginHost::start(&kernel, cfg).await?;
         let windows = Arc::new(Windows::new(node.clone()));

@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::ThreadError;
 use crate::approval::rules::Rule;
 use crate::budgets::Restored;
+use crate::codes::THREAD_HOOK_COVERAGE;
 use crate::facts::{Fact, RecordFacts};
 use crate::kinds::{backend, thread, tree};
 use crate::msg::{CreateThread, ForkOf, ThreadInfo, ThreadKind, Tier};
@@ -167,6 +168,10 @@ pub struct ThreadState {
     /// The highest chip id given so far.
     #[serde(default)]
     pub chip_seq: u64,
+    /// The thread said once that a guard cannot see every tool call
+    /// (`h7/thread_hook_coverage`, plugin API v3 8.6).
+    #[serde(default)]
+    pub coverage_told: bool,
 }
 
 /// `thread.handoff` after a message that the backend did not take.
@@ -319,6 +324,7 @@ impl ThreadState {
             waiting: VecDeque::new(),
             answering: None,
             unheard: None,
+            coverage_told: false,
         }
     }
 
@@ -371,10 +377,10 @@ impl ThreadState {
                 Err(_) => false,
             },
             backend::stored::NOTICE => pb::thread::NoticeEvent::decode(payload)
-                .map(|e| {
-                    if e.code.as_deref() == Some(SESSION_NOT_FOUND) {
-                        self.earlier_lost();
-                    }
+                .map(|e| match e.code.as_deref() {
+                    Some(SESSION_NOT_FOUND) => self.earlier_lost(),
+                    Some(THREAD_HOOK_COVERAGE) => self.coverage_told = true,
+                    _ => {}
                 })
                 .is_ok(),
             thread::CONTEXT_ATTACHED => pb::thread::ContextAttachedEvent::decode(payload)

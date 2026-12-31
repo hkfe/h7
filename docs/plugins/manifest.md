@@ -57,6 +57,12 @@ unknown point, a `fail` the point does not take, a `Hooks:On` with no
 declaration and a declaration with no `Hooks:On`. The points are listed in
 [`api/hooks.md`](api/hooks.md) and [`api/thread.md`](api/thread.md).
 
+`tool.check` sees every tool call on Claude and the API backend, but only
+the calls Codex and ACP agents ask about. A thread on such a backend says
+so once (`h7/thread_hook_coverage`). `Hooks:Coverage(thread)` lists what
+each point sees on the thread's backend now, as `{ Point, Reach }` with
+`Reach` `all` or `asked`, so a guard can report the gap in its `health()`.
+
 `h7 plugin new <name> [--with ui,tools,storage] [--dir PATH]` makes a
 schema-3 plugin that passes the check: a command, a key action and a
 setting, plus a status bar segment, a tool the agent can call, or a

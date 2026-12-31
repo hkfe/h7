@@ -30,7 +30,7 @@ use prost::Message;
 use tokio::sync::mpsc;
 
 use crate::ThreadError;
-use crate::approval::gate::{ApprovalHooks, Decided};
+use crate::approval::gate::{ApprovalHooks, Decided, coverage_gap};
 use crate::approval::kept::{KeptRules, RULES_FILE, SharedRules};
 use crate::approval::plugins::GateHooks;
 use crate::budgets::LogBudgets;
@@ -1209,6 +1209,7 @@ impl ThreadActor {
         if alone {
             self.tell(ctx, COMMAND_ALONE.into()).await?;
         }
+        self.tell_coverage(ctx).await?;
         Ok(ThreadReply::Accepted)
     }
 
@@ -1471,6 +1472,43 @@ impl ThreadActor {
         if child.is_none() {
             self.notice(code, text);
         }
+        Ok(())
+    }
+
+    /// Says once per thread that a guard cannot see every tool call
+    /// (`h7/thread_hook_coverage`, plugin API v3 8.6): a plugin holds
+    /// `tool.check`, and the backend the thread runs on lets H7 see only
+    /// the calls it asks about. It is read again with each message, so a
+    /// move to another backend is caught before its turn runs. The chain
+    /// is the same on every backend: nothing registers again.
+    pub(crate) async fn tell_coverage(&mut self, ctx: &Ctx) -> Result<(), ActorFault> {
+        let backend = self.state.created.as_ref().map(|c| c.backend.clone());
+        let Some(manifest) = backend.and_then(|b| self.deps.host.manifest(&b)) else {
+            return Ok(());
+        };
+        let (guarded, told) = (self.deps.hooks.guarded(), self.state.coverage_told);
+        if !coverage_gap(guarded, manifest.hooks.tool_check, told) {
+            return Ok(());
+        }
+        let code = codes::THREAD_HOOK_COVERAGE;
+        let text = format!(
+            "tool.check sees only the tools {} asks about in this mode",
+            manifest.backend.name
+        );
+        let ev = pb::thread::NoticeEvent {
+            level: pb::thread::Level::Warn as i32,
+            code: Some(code.into()),
+            text: text.clone(),
+            cause: None,
+            next: Some(codes::next_step(code).into()),
+        };
+        self.append(
+            ctx,
+            crate::kinds::backend::stored::NOTICE,
+            ev.encode_to_vec(),
+        )
+        .await?;
+        self.notice(code, text);
         Ok(())
     }
 
