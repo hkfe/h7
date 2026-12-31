@@ -672,6 +672,29 @@ fn string_of(what: &str, name: &str, value: Value) -> mlua::Result<String> {
     }
 }
 
+/// The reply `inv:Fail(err)` sends for the error table `err`: its message,
+/// code and next step.
+fn failed_with(err: &Table) -> mlua::Result<i::Reply> {
+    let text = |key: &str| -> mlua::Result<Option<String>> {
+        Ok(match err.raw_get::<Value>(key)? {
+            Value::String(s) => Some(s.to_string_lossy()),
+            _ => None,
+        })
+    };
+    let Some(code) = text("code")? else {
+        return Err(bad_argument(
+            "inv:Fail takes text or an error value with a code",
+        ));
+    };
+    let message = text("message")?.unwrap_or_else(|| code.clone());
+    Ok(i::Reply {
+        text: clip(&message),
+        tone: i::Tone::Error as i32,
+        code: Some(code),
+        next: text("next")?.filter(|n| !n.is_empty()),
+    })
+}
+
 fn text_of(what: &str, name: &str, text: String) -> mlua::Result<String> {
     if text.len() > MAX_TEXT {
         return Err(bad_argument(format!(
@@ -1052,16 +1075,23 @@ fn invocation(
             "Fail",
             lua.create_function(move |lua, (this, text): (Value, Value)| {
                 receiver(&this, at, "Invocation", "Fail")?;
-                let text = text_of(
-                    "inv:Fail",
-                    "the text",
-                    string_of("inv:Fail", "the text", text)?,
-                )?;
-                let reply = i::Reply {
-                    text,
-                    tone: i::Tone::Error as i32,
-                    code: None,
-                    next: None,
+                let reply = match text {
+                    // An H7Error answers with its code and next step
+                    // (error codes spec 8.2).
+                    Value::Table(_) => match crate::errors::checked(lua, text)? {
+                        Value::Table(err) => failed_with(&err)?,
+                        _ => return Err(bad_argument("inv:Fail takes text or an error value")),
+                    },
+                    text => i::Reply {
+                        text: text_of(
+                            "inv:Fail",
+                            "the text",
+                            string_of("inv:Fail", "the text", text)?,
+                        )?,
+                        tone: i::Tone::Error as i32,
+                        code: None,
+                        next: None,
+                    },
                 };
                 match &ctx.inv {
                     Some(inv) => settle(lua, inv, Some(reply), true),

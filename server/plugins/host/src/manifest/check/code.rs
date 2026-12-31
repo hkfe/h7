@@ -48,7 +48,7 @@ use super::api::{
 use super::lex::{Tok, Token, lex};
 use crate::catalog;
 use crate::manifest::parse::services;
-use crate::manifest::problem::{Level, Problem};
+use crate::manifest::problem::{Problem, Severity};
 use crate::manifest::settings::{Kind, Setting};
 use crate::manifest::{Manifest, Service};
 
@@ -110,7 +110,7 @@ pub(crate) struct Lints<'a> {
     /// out: another check reports it.
     tools: BTreeMap<String, BTreeSet<String>>,
     /// The level of a parked capability's problem on this H7.
-    parked: Level,
+    parked: Severity,
     /// The scopes the code's calls need that the grant does not hold, by
     /// service key: what `plugin migrate` adds.
     missing: BTreeMap<String, BTreeSet<String>>,
@@ -651,7 +651,14 @@ impl<'a> Lints<'a> {
                 if f.first_table(i + 2).and_then(|t| f.field(t, "Mode"))
                     == Some(Some(BYPASS_MODE.into())) =>
             {
-                self.scope(f, i + 1, "sessions", "Agents:Start", "bypass", Level::Error);
+                self.scope(
+                    f,
+                    i + 1,
+                    "sessions",
+                    "Agents:Start",
+                    "bypass",
+                    Severity::Error,
+                );
             }
             // A palette accent (spec 9.6) is where a 0.6 plugin's raw
             // colours belong, as Theme:Register was for 0.5.
@@ -664,7 +671,15 @@ impl<'a> Lints<'a> {
 
     /// Checks that `svc` (by name in code) is declared with `scope`. A
     /// declared service needed for a scope counts as used.
-    fn scope(&mut self, f: &File<'_>, i: usize, svc: &str, what: &str, scope: &str, level: Level) {
+    fn scope(
+        &mut self,
+        f: &File<'_>,
+        i: usize,
+        svc: &str,
+        what: &str,
+        scope: &str,
+        level: Severity,
+    ) {
         let Some(def) = services::by_name(svc).or_else(|| services::by_key(svc)) else {
             return;
         };
@@ -715,7 +730,7 @@ impl<'a> Lints<'a> {
         } else {
             *scope
         };
-        self.scope(f, i + 1, key, &format!(":{method}"), scope, Level::Warn);
+        self.scope(f, i + 1, key, &format!(":{method}"), scope, Severity::Warn);
     }
 
     /// `Settings:<getter>("key")` at `i`.
@@ -936,8 +951,8 @@ impl<'a> Lints<'a> {
             // A command or key with no handler does nothing when the person
             // uses it. Tools are parked, so one is only a warning.
             let level = match kind {
-                Binding::Command | Binding::Key => Level::Error,
-                Binding::Tool => Level::Warn,
+                Binding::Command | Binding::Key => Severity::Error,
+                Binding::Tool => Severity::Warn,
             };
             for name in declared.into_iter().filter(|n| !registered.contains(n)) {
                 let message = format!(

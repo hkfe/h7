@@ -11,7 +11,12 @@
 //! - a listed scope plugin API 3 does not have is dropped;
 //! - `scopes` gains each scope the code's static calls need
 //!   (`manifest::scopes_to_add`), and a service the calls need but
-//!   `[services]` leaves out is added.
+//!   `[services]` leaves out is added;
+//! - each `[errors.<code>]` takes plugin API 3's keys (error codes spec
+//!   8.1): `level` becomes `severity`, `help` becomes `next` and `fix`, the
+//!   holes become `fields`, and `title`, `class = "plugin"`, `fixer =
+//!   "author"` and `retry = "no"` are added. The report lists each code,
+//!   so the author can pick a better class.
 //!
 //! A 0.5 service with no plugin API 3 service is left as it is, and the
 //! report says to remove it and its calls. A second run changes nothing.
@@ -65,6 +70,7 @@ pub fn migrate(dir: &Path) -> Result<Migrated, PluginCmdError> {
     // First the schema, the floor and the ranges; then, with a manifest
     // that reads as plugin API 3, the scopes its code calls for.
     let mut text = Edit::new(&before).apply(&BTreeMap::new(), &mut out);
+    text = errors_to_api3(&text, &mut out);
     match manifest::parse(&text, "plugin.toml") {
         Ok(m) => {
             let add = manifest::scopes_to_add(dir, &m);
@@ -539,6 +545,170 @@ fn plan(found: &Found, add: Option<&BTreeSet<String>>, out: &mut Migrated) -> Op
     })
 }
 
+/// The `[errors.<code>]` tables of `text` with plugin API 3's keys (error
+/// codes spec 8.1). A table already in those keys is left as it is, and
+/// so is an inline `[errors]` entry, which the report lists.
+fn errors_to_api3(text: &str, out: &mut Migrated) -> String {
+    let Ok(table) = text.parse::<toml::Table>() else {
+        return text.to_string();
+    };
+    let Some(errors) = table.get("errors").and_then(Value::as_table) else {
+        return text.to_string();
+    };
+    let mut edit = Edit::new(text);
+    let mut inserts: Vec<(usize, Vec<String>)> = Vec::new();
+    // The `[errors.<code>]` table open now: its code, its keys, the line
+    // after its last key, and the `fix` line its `help` gives.
+    let mut open: Option<(String, &toml::Table, usize, Option<String>)> = None;
+    let mut tables = BTreeSet::new();
+    let mut touched = false;
+    let n = edit.lines.len();
+    for i in 0..=n {
+        let head = if i < n {
+            header(&edit.lines[i])
+        } else {
+            Some(String::new())
+        };
+        if let Some(name) = head {
+            if let Some((code, e, end, fix)) = open.take() {
+                finish_error(&code, e, end, fix, &mut inserts, out);
+            }
+            if let Some(code) = name.strip_prefix("errors.")
+                && !code.starts_with("x-")
+                && let Some(e) = errors.get(code).and_then(Value::as_table)
+            {
+                tables.insert(code.to_string());
+                open = Some((code.to_string(), e, i + 1, None));
+            }
+            continue;
+        }
+        let Some((code, e, end, fix)) = open.as_mut() else {
+            continue;
+        };
+        let line = edit.lines[i].clone();
+        let t = line.trim_start();
+        if !t.is_empty() && !t.starts_with('#') {
+            *end = i + 1;
+        }
+        let Some(key) = line_key(&line) else {
+            continue;
+        };
+        let renamed = match key.as_str() {
+            "level" if !e.contains_key("severity") => rename_key(&line, "level", "severity"),
+            "help" if !e.contains_key("next") && entry(&line).is_some() => {
+                rename_key(&line, "help", "next")
+            }
+            "level" | "help" => {
+                by_hand(out, &format!("[errors.{code}] {key}"));
+                continue;
+            }
+            _ => continue,
+        };
+        let Some(renamed) = renamed else {
+            by_hand(out, &format!("[errors.{code}] {key}"));
+            continue;
+        };
+        edit.lines[i] = renamed;
+        touched = true;
+        if key == "help" {
+            if !e.contains_key("fix") {
+                *fix = rename_key(&line, "help", "fix");
+            }
+            out.changed
+                .push(format!("[errors.{code}] help is next and fix"));
+        } else {
+            out.changed
+                .push(format!("[errors.{code}] level is severity"));
+        }
+    }
+    for code in errors.keys() {
+        if !code.starts_with("x-") && !tables.contains(code) {
+            note(
+                &mut out.todo,
+                format!(
+                    "[errors] {code}: write it as an [errors.{code}] table with plugin API 3's keys"
+                ),
+            );
+        }
+    }
+    if inserts.is_empty() && !touched {
+        return text.to_string();
+    }
+    // Later lines first, so the earlier indexes still hold.
+    inserts.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    for (at, lines) in inserts {
+        let at = at.min(edit.lines.len());
+        for line in lines.into_iter().rev() {
+            edit.lines.insert(at, line);
+        }
+    }
+    let mut text = edit.lines.join(edit.eol);
+    if edit.trailing {
+        text.push_str(edit.eol);
+    }
+    text
+}
+
+/// The keys an API 2 `[errors.<code>]` table lacks in plugin API 3, put
+/// after its last key: `fix` (its `help`), `title` (the message's first
+/// sentence), the holes as `fields`, and `class`, `fixer` and `retry`
+/// with values that are valid and safe. A table with `class` and neither
+/// `level` nor `help` is already API 3's.
+fn finish_error(
+    code: &str,
+    e: &toml::Table,
+    end: usize,
+    fix: Option<String>,
+    inserts: &mut Vec<(usize, Vec<String>)>,
+    out: &mut Migrated,
+) {
+    if e.contains_key("class") && !e.contains_key("level") && !e.contains_key("help") {
+        return;
+    }
+    let text = |key: &str| e.get(key).and_then(Value::as_str).unwrap_or_default();
+    let (message, help) = (text("message"), text("help"));
+    let mut add: Vec<String> = fix.into_iter().collect();
+    if !e.contains_key("title") && !message.is_empty() {
+        let title = Value::String(manifest::first_sentence(message));
+        add.push(format!("title = {title}"));
+    }
+    if !e.contains_key("fields") {
+        let fields = manifest::api2_error(manifest::Severity::Error, message, help).fields;
+        if !fields.is_empty() {
+            add.push(format!("fields = {}", render(&fields)));
+        }
+    }
+    // API 2's level was error unless it said otherwise.
+    if !e.contains_key("severity") && !e.contains_key("level") {
+        add.push("severity = \"error\"".to_string());
+    }
+    for (key, value) in [("class", "plugin"), ("fixer", "author"), ("retry", "no")] {
+        if !e.contains_key(key) {
+            add.push(format!("{key} = \"{value}\""));
+        }
+    }
+    if help.is_empty() && !e.contains_key("fix") {
+        note(
+            &mut out.todo,
+            format!("[errors.{code}]: add fix, what the plugin's author must change"),
+        );
+    }
+    if !add.is_empty() {
+        inserts.push((end, add));
+    }
+    out.changed.push(format!(
+        "[errors.{code}]: class = \"plugin\", fixed by its author; pick a better class if one fits"
+    ));
+}
+
+/// `line` with its key `old` renamed to `new`, its value and any comment
+/// kept.
+fn rename_key(line: &str, old: &str, new: &str) -> Option<String> {
+    let end = key_at(line, 0, old)?;
+    let start = end - old.len();
+    Some(format!("{}{new}{}", &line[..start], &line[end..]))
+}
+
 /// Notes that `key` is left to the author: migrate could not read or
 /// edit its line.
 fn by_hand(out: &mut Migrated, key: &str) {
@@ -806,6 +976,37 @@ mod tests {
             "{:?}",
             out.todo
         );
+    }
+
+    #[test]
+    fn api_2_errors_take_plugin_api_3_keys_with_the_default_class() {
+        let text = "schema = 4\nname = \"git-sync\"\n\n[errors.no_remote]\nlevel = \"warn\" # loud\n\
+                    message = \"No remote named {remote}. The push was skipped.\"\n\
+                    help = \"add the remote with git remote add\"\n\n[errors.x-note]\nlevel = 1\n";
+        let mut out = Migrated::default();
+        let after = errors_to_api3(text, &mut out);
+        assert_eq!(
+            after,
+            "schema = 4\nname = \"git-sync\"\n\n[errors.no_remote]\nseverity = \"warn\" # loud\n\
+             message = \"No remote named {remote}. The push was skipped.\"\n\
+             next = \"add the remote with git remote add\"\n\
+             fix = \"add the remote with git remote add\"\n\
+             title = \"No remote named {remote}\"\nfields = [\"remote\"]\n\
+             class = \"plugin\"\nfixer = \"author\"\nretry = \"no\"\n\n\
+             [errors.x-note]\nlevel = 1\n"
+        );
+        assert!(
+            out.changed
+                .iter()
+                .any(|c| c.starts_with("[errors.no_remote]: class")),
+            "{:?}",
+            out.changed
+        );
+        assert!(out.todo.is_empty(), "{:?}", out.todo);
+        // A second run changes nothing.
+        let mut again = Migrated::default();
+        assert_eq!(errors_to_api3(&after, &mut again), after);
+        assert!(again.changed.is_empty(), "{:?}", again.changed);
     }
 
     #[test]

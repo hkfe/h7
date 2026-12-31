@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use h7_errors::codes;
+use h7_errors::{Class, ErrorDecl, Fixer, Link, Retry, Severity, Show, Word, codes};
 use h7_services_api::registry;
 use h7_services_api::rt::{ParamKind, ServiceGrant};
 use toml::{Table, Value};
@@ -21,6 +21,7 @@ use super::services::{self, Param};
 use super::v2::{QUOTA_DEFAULT, QUOTA_MAX, commands, errors, header, relations, settings};
 use super::{blank, check_name};
 use crate::manifest::hosts::{normalize_host, parse_size};
+use crate::manifest::problem::{ErrorDoc, valid_local_code};
 use crate::manifest::{
     Exports, KeyDecl, Manifest, Runs, Service, Storage, Store, StoreType, ToolDecl,
 };
@@ -251,7 +252,11 @@ pub(super) fn v3(ck: &mut Ck<'_>, api3: bool) -> Option<Manifest> {
             );
         }
     }
-    errors(ck, t, &mut m, true);
+    if api3 {
+        api3_errors(ck, t, &mut m);
+    } else {
+        errors(ck, t, &mut m, true);
+    }
     exports(ck, t, &mut m);
     storage(ck, t, &mut m);
     name.map(|_| m)
@@ -1119,6 +1124,162 @@ fn check_trigger(trigger: &str, m: &Manifest) -> Result<(), String> {
             TRIGGERS.join(", ")
         )),
     }
+}
+
+/// The keys of a schema-4 `[errors.<code>]` (error codes spec 8.1), and
+/// API 2's two, which are refused with what replaced them.
+/// `caller_fault` and `link` are read so the rules can refuse them.
+const ERROR_KEYS: &[&str] = &[
+    "title",
+    "message",
+    "next",
+    "fix",
+    "doc",
+    "class",
+    "severity",
+    "fixer",
+    "retry",
+    "show",
+    "fields",
+    "once",
+    "replaces",
+    "deprecated",
+    "caller_fault",
+    "link",
+    "level",
+    "help",
+];
+
+/// `[errors]` in schema 4 (plugin API 3, error codes spec 8.1): each code
+/// takes the core keys and passes the rules of spec 6.7. `x-` keys are
+/// free and declare nothing.
+fn api3_errors(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
+    let Some(errors) = ck.table(t, &[], "errors") else {
+        return;
+    };
+    for (code, v) in errors {
+        if code.starts_with("x-") {
+            continue;
+        }
+        let p = path!["errors", code];
+        if !valid_local_code(code) {
+            ck.bad(
+                p,
+                format!("{code:?} is not an error code: lowercase letters, digits and _"),
+            );
+            continue;
+        }
+        let Some(e) = v.as_table() else {
+            ck.bad(p, "an error is a table: [errors.<code>] title = \"...\"");
+            continue;
+        };
+        let full = format!("{}/{code}", m.name);
+        if let Some(doc) = api3_error(ck, e, &p, &full) {
+            m.errors.insert(code.clone(), doc);
+        }
+    }
+}
+
+/// One schema-4 `[errors.<code>]`; `full` is `<plugin>/<code>`. None when
+/// a required key is missing or a value does not read.
+fn api3_error(ck: &mut Ck<'_>, e: &Table, p: &[String], full: &str) -> Option<ErrorDoc> {
+    ck.only(e, p, ERROR_KEYS);
+    for (old, new) in [
+        ("level", "severity"),
+        ("help", "next (the person's step) and fix (the author's)"),
+    ] {
+        if e.contains_key(old) {
+            ck.bad(
+                path_of(p, old),
+                format!(
+                    "plugin API 3 writes {new} instead of {old}; h7 plugin migrate rewrites it"
+                ),
+            );
+        }
+    }
+    let title = ck.required_string(e, p, "title");
+    let message = ck.required_string(e, p, "message");
+    let class = word::<Class>(ck, e, p, "class", true);
+    let severity = word::<Severity>(ck, e, p, "severity", true);
+    let fixer = word(ck, e, p, "fixer", false).unwrap_or(Fixer::Author);
+    // H7 never retries a plugin's call for it (error codes spec 21, risk 6).
+    let retry = match word(ck, e, p, "retry", false).unwrap_or(Retry::No) {
+        Retry::Auto => Retry::Yes,
+        retry => retry,
+    };
+    let show = word(ck, e, p, "show", false).unwrap_or(Show::Message);
+    let link = word::<Link>(ck, e, p, "link", false);
+    let caller_fault = ck.boolean(e, p, "caller_fault").unwrap_or(false);
+    let next = ck.string(e, p, "next").unwrap_or_default();
+    let fix = ck.string(e, p, "fix").unwrap_or_default();
+    let doc = ck.string(e, p, "doc").unwrap_or_default();
+    let fields = ck.strings(e, p, "fields", false).unwrap_or_default();
+    let once = ck.strings(e, p, "once", false).unwrap_or_default();
+    let replaces = ck.strings(e, p, "replaces", false).unwrap_or_default();
+    let deprecated = ck.version(e, p, "deprecated").map(|v| v.to_string());
+    let (title, message, class, severity) = (title?, message?, class?, severity?);
+    if next.trim().is_empty() && !matches!(fixer, Fixer::Author | Fixer::Nobody) {
+        ck.bad(
+            path_of(p, "next"),
+            "next is required unless fixer is author or none: what the person can do now",
+        );
+    }
+    let field_refs: Vec<&str> = fields.iter().map(String::as_str).collect();
+    let once_refs: Vec<&str> = once.iter().map(String::as_str).collect();
+    let decl = ErrorDecl {
+        code: full,
+        area: full.split_once('/').map_or(full, |(owner, _)| owner),
+        class,
+        severity,
+        fixer,
+        retry,
+        show,
+        caller_fault,
+        link,
+        message: &message,
+        next: &next,
+        fix: &fix,
+        fields: &field_refs,
+        once: &once_refs,
+    };
+    for broken in h7_errors::rules::check(&decl) {
+        ck.bad(path_of(p, broken.key), broken.message);
+    }
+    Some(ErrorDoc {
+        title,
+        message,
+        next,
+        fix,
+        doc,
+        class,
+        severity,
+        fixer,
+        retry,
+        show,
+        fields,
+        once,
+        replaces,
+        deprecated,
+    })
+}
+
+/// A key whose value is one of the words `W` takes; with `required`, a
+/// missing key is a problem too.
+fn word<W: Word>(ck: &mut Ck<'_>, e: &Table, p: &[String], key: &str, required: bool) -> Option<W> {
+    let text = if required {
+        ck.required_string(e, p, key)?
+    } else {
+        ck.string(e, p, key)?
+    };
+    let found = W::from_word(&text);
+    if found.is_none() {
+        let words: Vec<&str> = W::all().iter().map(|w| w.word()).collect();
+        ck.bad(
+            path_of(p, key),
+            format!("{key} {text:?} is not one of {}", words.join(", ")),
+        );
+    }
+    found
 }
 
 /// `[exports] version`: the version of what it exports.

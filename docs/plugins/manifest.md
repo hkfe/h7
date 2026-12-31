@@ -263,23 +263,50 @@ request with `h7/net_too_large`.
 ### Errors
 
 A plugin declares its error codes under `[errors.<code>]` (`<code>`:
-lowercase letters, digits and `_`), shown as `<plugin>/<code>`. H7's own
-codes are `h7/<code>`, listed in `server/plugins/host/src/manifest/core_errors.toml`.
+lowercase letters, digits and `_`), shown as `<plugin>/<code>`, with the
+plugin's name as written (`git-sync/no_remote`). H7's own codes are
+`h7/<code>`; `h7 explain --list h7` lists them.
 
-Each has a `level` (`info`, `warn` or `error`), a `message` and a `help`.
-`{name}` in the message or help is filled from the call's `vars`.
+In plugin API 3 (`schema = 4`) each code takes the keys of H7's own
+(error codes spec 8.1):
 
-- `ctx.problem(code, vars?)` shows the problem (`<plugin>/<code>: message
-  help`) at its level, records it, and returns it as an error value.
-- `h7.fail(code, vars?)` does the same, then raises that value, so
-  `pcall` gets `err.code`.
-- `vars.message` replaces the catalog's message for that one call.
+```toml
+[errors.no_repo]
+title = "Not a git repository"
+message = "{folder} is not inside a git repository"
+next = "open a chat in a folder inside a repository"
+fix = "check the folder before calling Git:Status"
+class = "input"
+severity = "warn"
+fixer = "person"
+fields = ["folder"]
+once = ["folder"]
+```
 
-A code that is not declared still shows, as a warning with `vars.message`
-or the code. In a development build, or for a project folder's plugin,
-H7 also says `h7/undeclared_code` once per code. Each plugin shows at most
-5 problems every 10 s; the rest are only recorded. The last 50 are kept,
-across reloads, for its health page.
+- `title`, `message`, `class` and `severity` are required. `severity` is
+  `info`, `warn` or `error`, never `fatal`.
+- `fixer` is `person`, `author` (the default) or `none`. `next` is
+  required unless it is `author` or `none`; `fix` is required for
+  `author`.
+- `retry` is `no` (the default) or `yes`; `auto` reads as `yes`.
+- Every `{hole}` in `message`, `next` and `fix` is a name in `fields`,
+  and so is every name in `once`.
+- `show`, `doc`, `replaces` and `deprecated` are optional.
+  `caller_fault` and `link` are H7's only.
+
+`error(h7:Error("no_repo", { folder = f }))` raises one; a field missing
+from the table reads `?`. A code plugin.toml does not declare is still
+made, as class `plugin`, and the plugin log says so once per code and
+version (`h7/plugin_code_undeclared`).
+`h7:Is(err, "h7/git_not_repo")` matches a code, and an old name of it.
+A table the plugin writes itself with another owner's code becomes
+`h7/plugin_code_foreign`; passing an error it got through is fine.
+`inv:Fail(err)` and `Notices:Raise(err)` take an error too.
+
+`h7-server plugin migrate` rewrites plugin API 2's `level`, `message`
+and `help`: `level` becomes `severity`, `help` becomes `next` and `fix`,
+and it adds `title`, `fields`, `class = "plugin"`, `fixer = "author"` and
+`retry = "no"`. Pick a better class where one fits.
 
 ### Health
 
