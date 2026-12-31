@@ -414,6 +414,7 @@ impl PluginHost {
             first_use: Arc::clone(&first_use) as Arc<dyn crate::first_use::FirstUse>,
             intents: Arc::default(),
             notices: cfg.notices.clone(),
+            hooks: Arc::default(),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.
         let (home, source, keys, h7) = (cfg.home.clone(), cfg.source, cfg.keys, cfg.h7);
@@ -478,6 +479,12 @@ impl PluginHost {
     /// intent that is not part of a reply fails `h7/intent_caller_gone`.
     pub fn set_intent_sink(&self, sink: Arc<dyn crate::ui::IntentSink>) {
         self.0.shared.intents.set_sink(sink);
+    }
+
+    /// Who holds each hook point, and the way to run one plugin's
+    /// handler (plugin API v3 8.3).
+    pub fn hooks(&self) -> Arc<crate::hooks::HookRegistry> {
+        Arc::clone(&self.0.shared.hooks)
     }
 
     /// What windows say back reaches the plugins through this: a decline
@@ -549,6 +556,7 @@ impl PluginHost {
         let books = &s.shared.books;
         let_go(&kernel, &addr, books.with(name, |b| b.halted())).await;
         books.revived(name);
+        s.shared.hooks.forget(name);
         kernel.revive(&addr);
         kernel.park(&addr).await.map_err(HostError::Kernel)?;
         // A stop during the park is cleared too.
@@ -703,6 +711,7 @@ impl PluginHost {
                 tracing::warn!(plugin = %name, error = %e, "parking the old build failed");
             }
             s.shared.books.revived(name);
+            s.shared.hooks.forget(name);
             kernel.revive(&addr);
         }
         s.recompute_eager();
@@ -799,6 +808,7 @@ impl PluginHost {
             kernel.revive(addr);
         }
         s.shared.books.revived(name);
+        s.shared.hooks.forget(name);
         s.recompute_eager();
         // Its event triggers go with it.
         crate::service::retrigger(s);

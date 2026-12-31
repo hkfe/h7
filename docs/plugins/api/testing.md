@@ -44,6 +44,16 @@ Call one of the plugin's exports (Plugins:Export) and return its result.
 
 Since 2.0.
 
+### `H7TestHarness:Hook`
+
+```luau
+function Hook(self, point: string, input: { [string]: any }): any
+```
+
+Run the plugin's handler for a hook point (tool.check) with the point's input, as a chain would, and return its verdict in the shape the handler returns it: "pass", "ask" or a table such as { Deny = reason } or { Ask = reason, Offer = { "thread" } }. A fault fails with its code.
+
+Since 3.1.
+
 ### `H7TestHarness:Emit`
 
 ```luau

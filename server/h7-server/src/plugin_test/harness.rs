@@ -12,6 +12,10 @@
 //! and `Replies`; the spec answers asks, closes views and ends the
 //! window's session as the person would.
 //!
+//! `Hook(point, input)` runs the plugin's handler for a hook point
+//! through the host's registry, as a chain would, and returns its verdict
+//! in the shape the handler returns it (plugin API v3 16.6).
+//!
 //! Every method settles before it returns: the plugin and the fake
 //! services have done all they can at the current time. A method that
 //! the plugin or H7 refuses returns `(false, H7Error)` to the Luau
@@ -32,13 +36,16 @@ use std::time::Duration;
 
 use h7_kernel::{Address, SendError};
 use h7_plugins_host::derive::PluginDeriver;
+use h7_plugins_host::hooks::Ran;
 use h7_plugins_runtime::error::UNAVAILABLE;
+use h7_plugins_runtime::hooks::Outcome;
 use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugin::{
     CommandReply, CommandRequest, InvokeReply, InvokeRequest, KeyReply, KeyRequest, UiEventReply,
     UiEventRequest,
 };
 use h7_services_api::pb::prompt::ReplyRequest;
+use h7_services_api::pb::thread::HookVerdictOut;
 use h7_services_api::registry;
 use h7_services_api::rt::ServiceError;
 use h7_statetree::Value as Sv;
@@ -401,6 +408,66 @@ async fn settle(lua: &Lua, test: &Test, parts: &Parts) -> mlua::Result<()> {
         "the plugin was still busy after {} rounds: does it keep sending without waiting for time to pass?",
         max_rounds()
     )))
+}
+
+/// Runs the plugin's handler for `point` with `input` through the host's
+/// hook registry, answering service calls meanwhile (a handler may wait
+/// on one).
+async fn run_hook(
+    lua: &Lua,
+    test: &Test,
+    parts: &Parts,
+    point: &str,
+    input: Vec<u8>,
+) -> mlua::Result<Ran> {
+    let hooks = parts.host.hooks();
+    let run = hooks.run(&test.plugin.name, point, input);
+    tokio::pin!(run);
+    loop {
+        serve(lua, test, parts)?;
+        tokio::select! {
+            r = &mut run => return Ok(r),
+            () = parts.fakes.notify.notified() => {}
+        }
+    }
+}
+
+/// A hook verdict in the shape a handler returns it: `"pass"` or `"ask"`
+/// alone, else a table such as `{ Deny = reason }`, with `Offer` when the
+/// verdict shapes the approval card's offer.
+fn verdict_value(lua: &Lua, v: &HookVerdictOut) -> mlua::Result<Lv> {
+    let name = h7_services_api::luau::enum_str_thread_hook_verdict(v.verdict);
+    let bare = v.reason.is_none() && v.text.is_none() && v.chip.is_none() && v.offer.is_none();
+    if bare && matches!(name, "pass" | "ask") {
+        return Ok(Lv::String(lua.create_string(name)?));
+    }
+    let t = lua.create_table()?;
+    let key = name.to_upper_camel_case();
+    match name {
+        "pass" => t.raw_set(key, true)?,
+        "ask" | "deny" | "block" => t.raw_set(key, v.reason.clone().unwrap_or_default())?,
+        "rewrite" | "continue" => t.raw_set(key, v.text.clone().unwrap_or_default())?,
+        "add_context" => {
+            let chip = v.chip.clone().unwrap_or_default();
+            t.raw_set(
+                key,
+                h7_services_api::luau::to_lua_thread_context_chip(lua, &chip)?,
+            )?;
+        }
+        other => {
+            return Err(bad(format!(
+                "the handler answered {other}, which is no verdict"
+            )));
+        }
+    }
+    if let Some(offer) = &v.offer {
+        if offer.suppress {
+            t.raw_set("Offer", "none")?;
+        } else {
+            t.raw_set("Offer", lua.create_sequence_from(offer.scopes.clone())?)?;
+        }
+    }
+    Ok(Lv::Table(t))
 }
 
 /// Calls the plugin service of the plugin under test, then settles.
@@ -955,6 +1022,51 @@ impl UserData for TestRef {
                 })
             },
         );
+
+        m.add_method("Hook", |lua, this, (point, input): (String, Lv)| {
+            let Some(info) = registry::hook_named(&point) else {
+                let names: Vec<&str> = registry::HOOKS.iter().map(|h| h.name).collect();
+                return Err(bad(format!(
+                    "there is no hook point {point:?}; the points are {}",
+                    names.join(", ")
+                )));
+            };
+            let desc = codec::message(&format!("h7.svc.{}.{}", info.service, info.input))?;
+            let bytes = codec::encode_from_lua(&desc, input, &format!("the {point} input"))?;
+            this.drive(lua, async |lua, test, parts| {
+                let plugin = test.plugin.name.clone();
+                match run_hook(lua, test, parts, info.name, bytes.clone()).await? {
+                    Ran::Outcome(Outcome::Verdict(v)) => done(lua, verdict_value(lua, &v)?),
+                    Ran::Outcome(Outcome::Fault { code, why }) => failed(
+                        lua,
+                        code.as_str(),
+                        &why,
+                        "the plugin's log (h:Log()) shows what it did",
+                    ),
+                    Ran::Outcome(Outcome::NoHandler) => failed(
+                        lua,
+                        UNAVAILABLE.as_str(),
+                        &format!("{plugin} has no handler for {point}"),
+                        &format!("call Hooks:On({point:?}, fn) as the plugin loads"),
+                    ),
+                    Ran::Lost => failed(
+                        lua,
+                        h7_errors::codes::PLUGIN_ERROR.as_str(),
+                        &format!("{plugin} was stopped by faults: it counts as its fail choice"),
+                        "h:Log() shows why it stopped",
+                    ),
+                    Ran::Stopped => failed(
+                        lua,
+                        UNAVAILABLE.as_str(),
+                        &format!("{plugin} does not hold {point}"),
+                        &format!(
+                            "declare [hooks.{}] in plugin.toml and call Hooks:On({point:?}, fn) as the plugin loads",
+                            info.key
+                        ),
+                    ),
+                }
+            })
+        });
 
         m.add_method(
             "Emit",
