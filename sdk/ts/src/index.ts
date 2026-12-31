@@ -152,11 +152,28 @@ export {
   NOTE_MAX_TTL_MS,
   NOTE_TTL_MS,
   patternProblem,
+  type PickerHost,
   PREVIEW_EVENT,
   SEEN_INTENTS,
   type Toast,
   ToastQueue,
 } from "./client/intents.js"
+// The replaceable picker (plugin API v3 9.3): a plugin draws pick and multi asks, the window answers.
+export {
+  askShown,
+  PICKER_CLIENT,
+  PICKER_DRAW_MS,
+  PICKER_MOUNT,
+  PICKER_SETTING,
+  type PickerChoice,
+  pickerChoice,
+  type PickerEventKind,
+  type PickerFault,
+  type PickerFeed,
+  pickerPlugin,
+  ProvidedPicker,
+  providerDraws,
+} from "./model/picker.js"
 // Presentation policy (contract spec 6.4): which mounts and toasts a window draws now.
 export {
   forWindow,

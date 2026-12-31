@@ -226,6 +226,12 @@ export type MountSpec = {
 	--- window that draws it ends (the mount then goes).
 	--- @since 2.0
 	OnClose: (() -> ())?,
+	--- A picker provider's mount (the interface picker 1.0) hears the ask
+	--- a window shows here: "ask_shown", "ask_query" or "ask_highlight",
+	--- with the event as the interface types it. The mount draws again
+	--- after it. It draws only: no call answers the ask.
+	--- @since 3.0
+	OnAsk: ((kind: string, event: { [string]: any }) -> ())?,
 	--- Builds the tree. It runs again when a value it read changes; what
 	--- it makes in `scope` lives until the next render. nil takes the
 	--- mount down until it returns a node again. A tree has at most 2048

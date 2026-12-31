@@ -202,6 +202,39 @@ async fn a_window_report_reaches_the_plugin_log() {
     assert!(fx.shared.books.log("nobody").is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picker_fault_a_window_reports_counts_against_the_plugin() {
+    let (fx, _sink) = started().await;
+    let prompt = "h7://you/laptop/plugin/other/prompt/1";
+    let window = client().to_string();
+    let logged = || {
+        (fx.shared.books.log("intents").iter()).any(|l| {
+            l.text
+                .contains("drew its own picker at h7://you/laptop/plugin/other/prompt/1: this plugin's picker did not draw within 500 ms")
+        })
+    };
+    // The incarnation may not hear windows yet: report until it does.
+    for _ in 0..500 {
+        (fx.shared.intents).reported(
+            "intents",
+            &window,
+            h7_plugins_host::ui::PICKER_FAULT,
+            "slow",
+            Some(prompt),
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        if logged() {
+            break;
+        }
+    }
+    assert!(logged(), "{:?}", fx.shared.books.log("intents"));
+    // It is a fault, as an error the plugin raised: an error line.
+    let line = (fx.shared.books.log("intents").into_iter())
+        .find(|l| l.text.contains("drew its own picker"))
+        .unwrap();
+    assert_eq!(line.level, h7_plugins_runtime::faults::Level::Error);
+}
+
 /// The reply intent for `request`, once one went out.
 async fn reply_for(sink: &FakeIntentSink, request: &str) -> (i::Reply, i::Target) {
     sink.until(|sent| {

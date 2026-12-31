@@ -253,6 +253,19 @@ impl IntentSink for NoWindows {
 /// `broadcast` lands with schema scopes (contract part c).
 pub const BROADCAST_TIERS: &[&str] = &["official"];
 
+/// The `diagnostics.report` kind a window sends when the picker provider
+/// it fed faulted or did not draw in time, and it drew its own picker
+/// (plugin API v3 9.3). It counts as a fault of that plugin.
+pub const PICKER_FAULT: &str = "picker_fault";
+
+/// What a picker fault's detail says, for the plugin's log.
+fn picker_fault_text(detail: &str) -> &'static str {
+    match detail {
+        "slow" => "did not draw within 500 ms",
+        _ => "failed",
+    }
+}
+
 /// How many caller tokens a plugin incarnation remembers; the oldest go.
 pub const MAX_CALLERS: usize = 1024;
 
@@ -555,7 +568,8 @@ impl Intents {
     /// (`diagnostics.report`, contract spec 8.4): a line in the plugin's
     /// log, so its author sees what a window could not draw. A plugin
     /// that is not running has no log to write: the line goes to
-    /// server.log instead.
+    /// server.log instead. A [`PICKER_FAULT`] counts as a fault of the
+    /// plugin, as an error it raised would.
     pub fn reported(
         &self,
         plugin: &str,
@@ -565,6 +579,16 @@ impl Intents {
         address: Option<&str>,
     ) {
         let at = address.map(|a| format!(" at {a}")).unwrap_or_default();
+        if kind == PICKER_FAULT {
+            let line = format!(
+                "window {client} drew its own picker{at}: this plugin's picker {}",
+                picker_fault_text(detail)
+            );
+            if !self.wake(plugin, Wake::Fault(line)) {
+                tracing::warn!(%plugin, %client, %detail, "a picker provider that is not running faulted");
+            }
+            return;
+        }
         let line =
             format!("window {client} could not read this plugin's output{at}: {kind}: {detail}");
         if !self.wake(plugin, Wake::Reported(line)) {

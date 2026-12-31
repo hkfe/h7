@@ -22,6 +22,7 @@ import { Signal } from "../signal.js"
  * - `key_conflict`: two actions want one key where both act (contract spec 5.7). The detail is the key.
  * - `unknown_enum`: an enum value this client does not know (contract spec 6.1); a generated `decode<Enum>` reads it as `unknown`. The detail is `<Enum>:<value>`.
  * - `unknown_log_kind`: a log entry kind this client does not know (contract spec 6.4); the transcript shows it as a fallback row. The detail is the kind.
+ * - `picker_fault`: the picker provider the window fed failed (`fault`) or drew nothing within 500 ms (`slow`), and the window drew its own picker (plugin API v3 9.3). The server counts it as a fault of that plugin. The detail is `fault` or `slow`.
  */
 export type ClientWarningKind =
   | "unknown_option_kind"
@@ -35,6 +36,7 @@ export type ClientWarningKind =
   | "key_conflict"
   | "unknown_enum"
   | "unknown_log_kind"
+  | "picker_fault"
 
 export interface ClientWarning {
   readonly kind: ClientWarningKind

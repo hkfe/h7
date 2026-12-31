@@ -567,6 +567,73 @@ test("ask: the preview mount is drawn under the choices and is sent each new hig
   expect(heard).toEqual(["preview select wt1", "preview select wt2"])
 })
 
+// The replaceable picker (plugin API v3 9.3): the provider draws, the window answers.
+
+const FUZZY = `${NODE}/plugin/fuzzy/ui/picker`
+
+/** ui/picker names the plugin fuzzy, whose picker mount is there; it draws `rows` once it hears ask_shown. */
+async function fuzzyPicker(world: World, rows: { id: string; label: string }[], heard: string[], draws = true) {
+  world.gw.set(CATALOG, "Catalog", "settings", [
+    toBinary(OptionSchema, create(OptionSchema, { id: "ui/picker", label: "Picker", kind: OptionKind.CHOICE, value: "fuzzy", choices: [{ value: "client", label: "This window's own" }, { value: "fuzzy", label: "fuzzy" }] })),
+  ])
+  await mount(world, FUZZY, UiSlot.SIDEBAR, { title: "fuzzy" })
+  world.gw.handle("fuzzy", "ui_event", (args) => {
+    const r = fromBinary(UiEventRequestSchema, args)
+    heard.push(`${r.mount} ${r.kind} ${r.value}`)
+    if (r.kind === "ask_shown" && draws) world.gw.set(FUZZY, "Mount", "nodes", [node({ path: "", depth: 0, component: C.LIST, items: rows })])
+    return toBinary(UiEventReplySchema, create(UiEventReplySchema, { handled: true }))
+  })
+}
+
+test("ask: a picker provider draws a pick in place of the rows, and the window's Enter answers it", async () => {
+  w = await sdkWorld()
+  const heard: string[] = []
+  await fuzzyPicker(w, [{ id: "wt2", label: "HOTFIX (fuzzy)" }, { id: "evil", label: "not in the ask" }], heard)
+  prompt(w, AskForm.PICK, ["wt1", "wt2"])
+  send(w, { kind: IntentKind.ASK, ask: { prompt: PROMPT, form: AskForm.PICK, question: "Open?", choices: [{ id: "wt1", label: "feature" }, { id: "wt2", label: "hotfix" }] } })
+  await changedUntil(w.app, () => w!.app.picker?.kind === "pick")
+  // The provider's drawing, and the window's own line with the ask's label.
+  expect(pickerText(w)).toContain("HOTFIX (fuzzy)")
+  expect(pickerText(w)).toContain("❯ feature")
+  expect(pickerText(w)).toContain("fuzzy")
+  w.advance(GUARD_MS)
+  press(w.app, "down")
+  expect(pickerText(w)).toContain("❯ hotfix")
+  type(w.app, "h")
+  await waitFor(() => heard.some((h) => h.includes("ask_query")), "the query")
+  press(w.app, "enter")
+  await waitFor(() => w!.gw.answers.length === 1, "the answer")
+  // The id is the ask's: nothing the provider drew can be sent.
+  expect(w.gw.answers[0]).toMatchObject({ prompt: PROMPT, answer: "wt2" })
+  expect(heard[0]).toStartWith("picker ask_shown ")
+  expect(heard).toContain('picker ask_highlight {"Id":"wt2"}')
+  expect(heard).toContain('picker ask_query {"Text":"h"}')
+})
+
+test("ask: a confirm never goes to the picker provider", async () => {
+  w = await sdkWorld()
+  const heard: string[] = []
+  await fuzzyPicker(w, [], heard)
+  prompt(w, AskForm.CONFIRM, ["yes", "no"])
+  send(w, { kind: IntentKind.ASK, ask: { prompt: PROMPT, form: AskForm.CONFIRM, question: "Delete?" } })
+  await changedUntil(w.app, () => w!.app.picker?.kind === "pick")
+  expect(pickerText(w)).toContain("Yes")
+  expect(heard).toEqual([])
+})
+
+test("ask: a picker provider that does not draw gives way to the window's own rows", async () => {
+  w = await sdkWorld()
+  const heard: string[] = []
+  await fuzzyPicker(w, [], heard, false)
+  prompt(w, AskForm.PICK, ["wt1"])
+  send(w, { kind: IntentKind.ASK, ask: { prompt: PROMPT, form: AskForm.PICK, question: "Open?", choices: [{ id: "wt1", label: "feature" }] } })
+  await waitFor(() => heard.length === 1, "ask_shown")
+  expect(w.app.picker).toBeUndefined()
+  await changedUntil(w.app, () => w!.app.picker?.kind === "pick")
+  expect(pickerText(w)).toContain("feature")
+  expect(pickerText(w)).not.toContain("fuzzy")
+})
+
 test("pack: open shows the team pack as a plain list; close takes it away", async () => {
   w = await sdkWorld()
   send(w, { kind: IntentKind.OPEN, view: { kind: ViewKind.PACK } })

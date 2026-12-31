@@ -297,7 +297,8 @@ pub(crate) fn merged_settings(
     let builtin = builtin
         .iter()
         .map(|o| with_value(o.clone(), book.values.get(&o.id)))
-        .chain(interface_options(providers, book));
+        .chain(interface_options(providers, book))
+        .chain(picker_option(providers, book));
     let plugins = book.plugin_options.iter().flat_map(|(name, p)| {
         let values = plugin_values.get(name).unwrap_or(&none);
         p.options.iter().map(move |o| {
@@ -366,6 +367,45 @@ fn interface_options(providers: &Providers, book: &Book) -> Vec<CatOption> {
             with_value(o, book.values.get(&id))
         })
         .collect()
+}
+
+/// The builtin setting that picks who draws pick and multi asks (plugin
+/// API v3 9.3): the window's own picker, or a plugin that provides the
+/// interface `picker`.
+pub(crate) const PICKER_SETTING: &str = "ui/picker";
+
+/// `ui/picker`'s value for the window's own picker, its default.
+pub(crate) const PICKER_CLIENT: &str = "client";
+
+/// `ui/picker`, once a plugin provides `picker`: its choices the window's
+/// own picker and each provider by name.
+fn picker_option(providers: &Providers, book: &Book) -> Option<CatOption> {
+    let plugins = providers.get("picker").filter(|p| !p.is_empty())?;
+    let own = c::Choice {
+        value: PICKER_CLIENT.to_owned(),
+        label: "This window's own".to_owned(),
+        ..c::Choice::default()
+    };
+    let o = CatOption {
+        id: PICKER_SETTING.to_owned(),
+        label: "Picker".to_owned(),
+        help: "Who draws a question's choices. A plugin only draws them: \
+               you still answer in the window."
+            .to_owned(),
+        kind: c::OptionKind::Choice as i32,
+        choices: std::iter::once(own)
+            .chain(plugins.iter().map(|p| c::Choice {
+                value: p.clone(),
+                label: p.clone(),
+                ..c::Choice::default()
+            }))
+            .collect(),
+        default: Some(PICKER_CLIENT.to_owned()),
+        enabled: true,
+        source: "builtin".to_owned(),
+        ..Default::default()
+    };
+    Some(with_value(o, book.values.get(PICKER_SETTING)))
 }
 
 /// Adds `loser` to the conflict over `name` that `winner` keeps, or starts

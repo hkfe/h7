@@ -22,6 +22,7 @@ import {
   type MountView,
   mounts,
   noticeIdOf,
+  pickerPlugin,
   sendUiEvent,
   type UiEvent,
   type ReplicaNode,
@@ -232,7 +233,15 @@ export class SdkServer implements LinkedServer {
       },
       ui: (m) => this.ui(m),
     })
-    this.intentHandler = new IntentHandler(client, this.intents, { name: "tui", warnings: this.intentWarnings })
+    this.intentHandler = new IntentHandler(client, this.intents, {
+      name: "tui",
+      warnings: this.intentWarnings,
+      // The plugin the setting ui/picker names draws pick and multi asks (plugin API v3 9.3).
+      picker: {
+        provider: () => pickerPlugin(this.catalog.settings()),
+        watch: (plugin, mount, drew) => this.watchMount(plugin, mount, drew),
+      },
+    })
     this.stops.push(() => {
       this.intentHandler.dispose()
       this.intents.dispose()
@@ -364,6 +373,19 @@ export class SdkServer implements LinkedServer {
   }
 
   /** The plugins' UI mounts, from the plugins' tree; warnings go where the tree's do. */
+  /** Calls `drew` each time `plugin`'s mount `id` draws (its node changes in the replica); returns its stop. */
+  private watchMount(plugin: string, id: string, drew: () => void): () => void {
+    const stops = this.trees
+      .filter((t) => t.pattern === "plugin/**")
+      .map((t) =>
+        t.replica.changed.connect((c) => {
+          const at = this.mounts().find((m) => m.pluginName === plugin && m.id === id)?.address
+          if (at !== undefined && c.changed.has(at)) drew()
+        }),
+      )
+    return () => stops.forEach((stop) => stop())
+  }
+
   mounts(): MountView[] {
     return this.trees.flatMap((t) => (t.pattern === "plugin/**" ? mounts(t.replica, t.warnings) : []))
   }
@@ -511,8 +533,13 @@ export class SdkServer implements LinkedServer {
         if (r.value === null) return {}
         return this.replyPrompt(r.ui_id, r.value)
       }
+      case "ui.query": {
+        // An ask's picker provider hears what is typed.
+        this.intentHandler.query(r.ui_id, r.text)
+        return {}
+      }
       case "ui.highlight": {
-        // An ask's preview hears the highlighted choice's id.
+        // An ask's preview and its picker provider hear the highlighted choice's id.
         const id = this.intents.choiceId(r.ui_id, r.value)
         if (id !== undefined) void this.intentHandler.highlight(r.ui_id, id)
         return {}

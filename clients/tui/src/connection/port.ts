@@ -80,8 +80,10 @@ export interface Results {
   "commands.list": CommandsListResult
   "command.run": CommandRunResult
   "ui.reply": Record<string, never>
-  /** The highlight of an ask's pick moved: its preview hears it. */
+  /** The highlight of an ask's pick moved: its preview and its picker provider hear it. */
   "ui.highlight": Record<string, never>
+  /** The filter of an ask's pick changed: its picker provider hears it. */
+  "ui.query": Record<string, never>
   "ui.form.reply": Record<string, never>
   "ui.load": UiLoadResult
   "ui.key": UiKeyResult

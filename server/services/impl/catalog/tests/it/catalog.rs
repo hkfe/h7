@@ -895,6 +895,48 @@ async fn two_providers_of_an_interface_get_a_setting_that_picks_the_winner() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picker_provider_is_offered_in_ui_picker_and_the_window_draws_by_default() {
+    let f = fixture(Builtins::default());
+    f.svc
+        .offer_plugins(offers(vec![
+            ("fuzzy", provides("picker")),
+            ("solo", provides("status")),
+        ]))
+        .await
+        .unwrap();
+    let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
+    let pick = s
+        .settings
+        .iter()
+        .find(|o| o.id == "ui/picker")
+        .expect("ui/picker once a plugin provides picker");
+    assert_eq!(pick.source, "builtin");
+    assert_eq!(pick.default.as_deref(), Some("client"));
+    assert_eq!(pick.value, None);
+    let choices: Vec<&str> = pick.choices.iter().map(|c| c.value.as_str()).collect();
+    assert_eq!(choices, ["client", "fuzzy"]);
+    // Only picker has one.
+    assert!(
+        s.settings
+            .iter()
+            .filter(|o| o.id.starts_with("ui/"))
+            .count()
+            == 1
+    );
+
+    // The person picks the plugin; a value that is no choice is refused.
+    let t = f.thread();
+    let set = |value: &str| c::SetRequest {
+        id: "ui/picker".into(),
+        value: value.into(),
+    };
+    f.call(&t, "set", set("fuzzy")).await.unwrap();
+    let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
+    assert_eq!(value_of(&s.settings, "ui/picker"), Some("fuzzy"));
+    assert!(f.call(&t, "set", set("nobody")).await.is_err());
+}
+
 fn offers(list: Vec<(&str, PluginOffer)>) -> BTreeMap<String, PluginOffer> {
     list.into_iter().map(|(n, o)| (n.to_string(), o)).collect()
 }

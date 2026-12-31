@@ -162,6 +162,10 @@ pub enum Wake {
     /// A window could not read this plugin's output (`diagnostics.report`):
     /// the line for its log, not yet redacted.
     Reported(String),
+    /// A window drew its own picker because this plugin's faulted or was
+    /// slow (`ui::PICKER_FAULT`): a fault, counted like an error it
+    /// raised. The line for its log, not yet redacted.
+    Fault(String),
     /// The person closed this plugin's mount in a window.
     ViewClosed(String),
     /// A window's session ended (its client address).
@@ -846,6 +850,7 @@ impl PluginActor {
                         .books
                         .with(&self.name, |b| b.write(Level::Warn, &line));
                 }
+                Wake::Fault(line) => faults.push(Fault::Error(redact(&line))),
                 Wake::ViewClosed(mount) => {
                     self.job(faults, Entry::Event, move |lua| {
                         ui::closed(lua, &mount).map(|_| ())
