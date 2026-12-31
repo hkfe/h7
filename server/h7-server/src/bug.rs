@@ -345,17 +345,19 @@ fn backend_versions(programs: &BTreeMap<String, PathBuf>) -> String {
 /// the records are left out: an issue is public, and GitHub refuses a
 /// body over 65,536 characters.
 fn live_sections(path: &Path, issue: bool) -> Vec<Section> {
-    let live = std::fs::read(path)
-        .map_err(|e| e.to_string())
-        .and_then(|bytes| serde_json::from_slice::<Live>(&bytes).map_err(|e| e.to_string()));
-    let live = match live {
+    let unread = |e: &dyn std::fmt::Display| {
+        vec![Section {
+            title: LIVE,
+            body: format!("what h7 bug got from the server does not read: {e}"),
+        }]
+    };
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) => return unread(&e),
+    };
+    let live = match serde_json::from_slice::<Live>(&bytes) {
         Ok(live) => live,
-        Err(e) => {
-            return vec![Section {
-                title: LIVE,
-                body: format!("what h7 bug got from the server does not read: {e}"),
-            }];
-        }
+        Err(e) => return unread(&e),
     };
     let mut server = live.server.join("\n");
     if issue && live.records.is_some() {
