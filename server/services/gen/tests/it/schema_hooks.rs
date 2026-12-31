@@ -179,3 +179,31 @@ fn each_point_has_a_docs_row() {
         assert!(page.contains(row), "{row} in {page}");
     }
 }
+
+/// Spec 8.4: a plugin declares a point as `[hooks.<key>]` and reaches the
+/// service as `h7.Hooks`; a `hooks` entry under `[services]` is refused.
+#[test]
+fn the_hooks_pages_say_how_a_plugin_declares_a_point() {
+    let ir = real();
+    let pages = docs::reference(&ir);
+    let page = file(&pages, "docs/plugins/api/hooks.md");
+    assert!(
+        page.contains("Declare each point you use as `[hooks.<key>]` instead"),
+        "{page}"
+    );
+    assert!(page.contains("`local Hooks = h7.Hooks`"), "{page}");
+    assert!(
+        page.contains("declaring the point under `[hooks]`"),
+        "{page}"
+    );
+    assert!(!page.contains("hooks = \"^"), "{page}");
+    assert!(!page.contains("GetService(\"Hooks\")"), "{page}");
+    let index = file(&pages, "docs/plugins/api/index.md");
+    assert!(
+        index.contains("Hooks is the one exception: never list it under `[services]`."),
+        "{index}"
+    );
+    let files = docs::emit(&ir);
+    let service = file(&files, "docs/hooks.md");
+    assert!(service.contains("Luau: `h7.Hooks`."), "{service}");
+}
