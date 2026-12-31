@@ -17,7 +17,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use h7_plugins_host::manifest::{self, Level, Manifest};
+use h7_plugins_host::manifest::{self, Manifest, Severity};
 use h7_plugins_host::packages::{index, keys, tarball};
 use sha2::{Digest, Sha256};
 
@@ -120,7 +120,7 @@ fn default_out_from(here: &Path, dir: &Path) -> PathBuf {
 pub fn pack_dir(dir: &Path) -> Result<Packed, PluginCmdError> {
     let (files, build) = pack_files(dir)?;
     let errors: Vec<String> = (manifest::check_dir(dir).into_iter())
-        .filter(|p| p.level == Level::Error)
+        .filter(|p| p.level == Severity::Error)
         .map(|p| p.to_string())
         .collect();
     if !errors.is_empty() {

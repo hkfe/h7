@@ -95,7 +95,7 @@ fn strict_errors(dir: &Path) -> Vec<Problem> {
     checked[0]
         .problems
         .iter()
-        .filter(|p| p.level == manifest::Level::Error)
+        .filter(|p| p.level == manifest::Severity::Error)
         .cloned()
         .collect()
 }

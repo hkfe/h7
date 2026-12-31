@@ -7,6 +7,7 @@ pub mod audit;
 pub mod books;
 pub mod catalog;
 pub mod clock;
+pub mod codes;
 pub mod consent;
 pub mod derive;
 pub mod first_use;

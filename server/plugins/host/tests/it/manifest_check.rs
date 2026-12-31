@@ -781,11 +781,11 @@ fn a_parked_call_and_a_tools_table_warn_on_this_h7() {
 
 #[test]
 fn a_parked_capability_is_an_error_from_the_version_that_refuses_it() {
-    use h7_plugins_host::manifest::{Level, PARKED_REFUSES_FROM, parked_level};
+    use h7_plugins_host::manifest::{PARKED_REFUSES_FROM, Severity, parked_level};
     let v = |s: &str| semver::Version::parse(s).unwrap();
     assert_eq!(PARKED_REFUSES_FROM, v("0.7.0"));
-    assert_eq!(parked_level(&v("0.6.0-dev")), Level::Warn);
-    assert_eq!(parked_level(&v("0.6.5")), Level::Warn);
-    assert_eq!(parked_level(&v("0.7.0-dev")), Level::Error);
-    assert_eq!(parked_level(&v("0.7.1")), Level::Error);
+    assert_eq!(parked_level(&v("0.6.0-dev")), Severity::Warn);
+    assert_eq!(parked_level(&v("0.6.5")), Severity::Warn);
+    assert_eq!(parked_level(&v("0.7.0-dev")), Severity::Error);
+    assert_eq!(parked_level(&v("0.7.1")), Severity::Error);
 }

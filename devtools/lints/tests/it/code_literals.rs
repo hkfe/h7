@@ -183,8 +183,6 @@ struct Gone {
 /// Still there until the task named deletes it. When it goes, its entry
 /// here goes too, and the test then keeps it out.
 const NOT_YET_DELETED: &[&str] = &[
-    // Error codes plan E-11 (the plugin host reads `h7_errors::global()`).
-    "core_errors.toml",
     // Error codes plan E-9 (`H7Error.sdk` reads the generated `CODES`).
     "SDK_ERRORS",
 ];

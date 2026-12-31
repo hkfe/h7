@@ -498,7 +498,10 @@ impl PluginActor {
                 h7_plugins_runtime::settings::local(Arc::clone(&values)),
             ),
             ("Log", h7_plugins_runtime::log::local()),
+            ("Notices", h7_plugins_runtime::errors::notices_local()),
         ];
+        // Its codes, for `h7 explain` and for the plugins it hands errors.
+        crate::codes::fill(&m.name, &m.errors);
         let mut me = SelfInfo::of(m, spec.origin == Origin::Dev, &uses);
         me.tier = spec.tier;
         let config = VmConfig::new(budgets)

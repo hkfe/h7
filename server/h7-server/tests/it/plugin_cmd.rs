@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use h7_plugins_host::manifest::Level;
+use h7_plugins_host::manifest::Severity;
 use h7_server::args::{Command, parse};
 use h7_server::plugin_cmd::{
     PluginCommand, VERBS, VERBS_BEGIN, VERBS_END, check_dirs, create, is_gone, migrate, pack_dir,
@@ -174,7 +174,7 @@ fn a_plugin_this_h7_cannot_start_is_a_warning_unless_strict() {
         .filter(|p| p.code.as_str() == "h7/service_unknown")
         .collect();
     assert_eq!(unknown.len(), 1, "{:?}", lax.problems);
-    assert_eq!(unknown[0].level, Level::Warn);
+    assert_eq!(unknown[0].level, Severity::Warn);
     let strict = &check_dirs(std::slice::from_ref(&dir), true, &this_h7())[0];
     assert!(strict.failed(), "{:?}", strict.problems);
 }
@@ -210,7 +210,7 @@ fn a_plugin_api_2_folder_is_refused_with_the_migrate_step() {
         .filter(|p| p.code.as_str() == "h7/plugin_api_old")
         .collect();
     assert_eq!(old.len(), 1, "{:?}", strict.problems);
-    assert_eq!(old[0].level, Level::Error);
+    assert_eq!(old[0].level, Severity::Error);
     assert!(
         old[0].message.contains("h7-server plugin migrate"),
         "{}",
