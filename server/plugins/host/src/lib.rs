@@ -17,6 +17,7 @@ pub mod listing;
 pub mod manifest;
 pub mod packages;
 pub mod pump;
+pub mod redact;
 pub mod secrets;
 pub mod service;
 pub mod settings;

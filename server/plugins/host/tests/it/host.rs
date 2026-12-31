@@ -239,6 +239,38 @@ async fn print_and_warn_reach_the_plugin_log_redacted() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_vault_value_a_plugin_prints_is_stored_as_secret() {
+    use h7_plugins_runtime::faults::Level;
+
+    let home = tempfile::tempdir().unwrap();
+    h7_store::atomic::write(
+        &home.path().join("secrets.toml"),
+        b"[secrets]\nVAULT = \"fake-vault-value-1\"\n[plugins.other]\nkey = \"fake-plugin-key-2\"\n",
+    )
+    .unwrap();
+    let h = start_host_in(home, &["vaultprint"], RestartPolicy::plugin()).await;
+    let lines = until("logged", || {
+        let lines = h.host.log("vaultprint").unwrap();
+        (lines.iter().any(|l| l.text.starts_with("plugin key"))).then_some(lines)
+    })
+    .await;
+    let said = |start: &str| lines.iter().find(|l| l.text.starts_with(start)).unwrap();
+    let printed = said("vault");
+    assert_eq!(
+        (printed.level, printed.text.as_str()),
+        (Level::Info, "vault [secret] here")
+    );
+    let logged = said("plugin key");
+    assert_eq!(
+        (logged.level, logged.text.as_str()),
+        (
+            Level::Error,
+            r#"plugin key [secret] failed {"step":"send"}"#
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_load_error_is_redacted_in_the_log_and_the_stop_cause() {
     use h7_services_api::pb::plugins::StoppedEvent;
     use prost::Message;
