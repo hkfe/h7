@@ -341,7 +341,7 @@ An error a call hands back is a table with `code`, `message`, `next`,
 about the kind of failure, and `h7:Is` when you care about one code:
 
 ```luau-fragment
-local _, err = Git:Status(folder):Await()
+local _, err = Git:Worktrees(folder):Await()
 if err and h7:Is(err, "h7/git_not_repo") then
 	return "not a repository"
 elseif err and err.retry == "yes" then
