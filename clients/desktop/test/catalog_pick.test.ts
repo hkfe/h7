@@ -182,8 +182,8 @@ test("the modes are the model's mode Option, never the one without approvals; on
   expect(app.asks.modes()).toEqual({
     current: "plan",
     choices: [
-      { value: "default", label: "DEFAULT", help: "default help" },
-      { value: "plan", label: "PLAN", help: "plan help" },
+      { value: "default", label: "DEFAULT", help: "default help", asks: false },
+      { value: "plan", label: "PLAN", help: "plan help", asks: false },
     ],
   })
   app.asks.setMode("bypassPermissions")
@@ -318,7 +318,8 @@ async function agents(enabled: boolean, listed = true) {
   const provider = (id: string, props: Record<string, unknown>) => {
     for (const [prop, value] of Object.entries(props)) made.gw.set(`${CATALOG}/provider/${id}`, "Provider", prop, value as never)
   }
-  provider("codex", { label: "Codex", order: 1, enabled, ...(enabled ? {} : { reason: "set codex = true" }) })
+  provider("claude", { takes_over: true })
+  provider("codex", { label: "Codex", order: 1, takes_over: true, enabled, ...(enabled ? {} : { reason: "set codex = true" }) })
   if (listed) for (const [prop, value] of Object.entries({ label: "GPT", help: "", order: 0, default: true, options: [] })) made.gw.set(`${CATALOG}/provider/codex/model/gpt`, "Model", prop, value as never)
   provider("api", { label: "Some API", order: 2, enabled: true })
   await waitFor(() => made.app.link.catalog.providers().length === 3, "the agents")
@@ -356,6 +357,29 @@ test("the agent in use chosen again changes nothing, and one that is off says ho
   expect(selects()).toEqual([])
   expect(app.models.list).toBeUndefined()
   expect(agentRows(app.link.catalog, "claude").map(({ id }) => id)).toEqual(["claude", "codex"])
+})
+
+test("a chat on an agent that takes none over goes to one that does, and one alone has no list", async () => {
+  const { gw, app } = await agents(true)
+  gw.set(`${T1}/selection/current`, "Selection", "provider", "api", T1)
+  await waitFor(() => app.link.catalog.selection(T1)?.provider === "api", "the agent")
+  pickAgent(app)
+  expect(shown(app)!.rows.map(({ id }) => id)).toEqual(["claude", "codex", "api"])
+  app.models.close()
+  for (const id of ["claude", "codex"]) gw.set(`${CATALOG}/provider/${id}`, "Provider", "takes_over", false)
+  await waitFor(() => !app.link.catalog.takesOver("codex"), "the news")
+  pickAgent(app)
+  expect(shown(app)).toBeUndefined()
+  expect(app.tells.now?.text).toBe("No other agent here can take this chat over")
+})
+
+test("a mode that asks for nothing is not offered, whatever its agent calls it, and one that asks less says it is asked about", async () => {
+  const { gw, app } = await world()
+  const modes = [["ask", 1], ["autoEdit", 2], ["yolo", 3]] as const
+  gw.set(`${CLAUDE}/model/opus`, "Model", "options", [option({ id: "mode", label: "Mode", choices: modes.map(([value, risk]) => ({ value, label: value, help: "", risk })), default: "ask" })])
+  await waitFor(() => app.asks.modes().choices[0]?.value === "ask", "the modes")
+  expect(app.asks.modes().choices.map(({ value, asks }) => [value, asks])).toEqual([["ask", false], ["autoEdit", true]])
+  expect(() => app.asks.modeNamed("yolo")).toThrow("The mode is one of ask, autoEdit")
 })
 
 test("a chat on another agent names it, and again none once it is back", async () => {
