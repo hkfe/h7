@@ -59,12 +59,16 @@ use crate::workspaces::{Consents, WorkspaceFinder};
 /// A plugin whose `plugin.toml` does not parse, or that its set refuses.
 pub const MANIFEST_INVALID: Code = codes::MANIFEST_INVALID;
 
-/// The plugin API this host runs (`check_set`'s `api`): schema 3 is `^2`.
-pub const PLUGIN_API: Version = Version::new(2, 0, 0);
+/// The plugin API this host runs (`check_set`'s `api`): schema 4 is `^3`.
+/// A schema 3 manifest is plugin API 2, refused with `h7/plugin_api_old`
+/// (contract spec 7.7).
+pub const PLUGIN_API: Version = Version::new(3, 0, 0);
 
 /// `Notice::next` of a broken plugin's notice.
 const BROKEN_NEXT: &str = "fix plugin.toml, then /plugin reload";
 const MIGRATE_NEXT: &str = "run h7 plugin migrate, then /plugin reload";
+/// `Notice::next` of a plugin API 2 plugin (`h7/plugin_api_old`).
+const API_OLD_NEXT: &str = "run h7-server plugin migrate on its folder, then /plugin reload";
 
 /// How often the restarter looks at the eager plugins.
 const SCAN: Duration = Duration::from_millis(200);
@@ -921,7 +925,9 @@ fn notice_broken(notices: &PluginNotices, node: &Address, b: &Broken) {
 }
 
 fn next_of_broken(code: Code) -> &'static str {
-    if code == NEEDS_MIGRATE {
+    if code == codes::PLUGIN_API_OLD {
+        API_OLD_NEXT
+    } else if code == NEEDS_MIGRATE {
         MIGRATE_NEXT
     } else {
         BROKEN_NEXT
@@ -1087,6 +1093,9 @@ fn read_all(home: &Path, dev: &[PathBuf], h7: &Version) -> std::io::Result<Found
             .or(problems.first());
         let (code, message) = match first {
             Some(p) if p.code.as_str() == DEP_MISSING.as_str() => (DEP_MISSING, p.message.clone()),
+            Some(p) if p.code.as_str() == codes::PLUGIN_API_OLD.as_str() => {
+                (codes::PLUGIN_API_OLD, p.message.clone())
+            }
             Some(p) => (MANIFEST_INVALID, format!("{}: {}", p.code, p.message)),
             None => (MANIFEST_INVALID, "its plugin set refused it".to_string()),
         };
@@ -1155,7 +1164,7 @@ fn read_one(
     };
     if m.schema < 3 {
         let message = format!(
-            "{} is written for plugin.toml schema {}; this H7 runs schema 3",
+            "{} is written for plugin.toml schema {}; this H7 runs schema 4",
             m.name, m.schema
         );
         return Err(broken(
@@ -1163,6 +1172,14 @@ fn read_one(
             m.version.to_string(),
             NEEDS_MIGRATE,
             message,
+        ));
+    }
+    if let Some(p) = manifest::api_old(&m) {
+        return Err(broken(
+            m.name.clone(),
+            m.version.to_string(),
+            codes::PLUGIN_API_OLD,
+            p.message,
         ));
     }
     let spec = PluginSpec {

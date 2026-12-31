@@ -358,6 +358,13 @@ impl PluginActor {
                 format!("plugin.toml schema {}", m.schema),
             )));
         }
+        if let Some(p) = crate::manifest::api_old(m) {
+            return Ok(Err(self.decided(
+                codes::PLUGIN_API_OLD,
+                format!("{} needs h7-server plugin migrate", self.name),
+                p.message,
+            )));
+        }
         // A registry plugin is held to its tier's scopes; a dev folder is
         // the person's own.
         let tier = (spec.origin == Origin::Registry).then_some(spec.tier);

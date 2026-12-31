@@ -111,6 +111,9 @@ pub(crate) struct Lints<'a> {
     tools: BTreeMap<String, BTreeSet<String>>,
     /// The level of a parked capability's problem on this H7.
     parked: Level,
+    /// The scopes the code's calls need that the grant does not hold, by
+    /// service key: what `plugin migrate` adds.
+    missing: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// One file's tokens and the names bound in it.
@@ -400,7 +403,14 @@ impl<'a> Lints<'a> {
             migrations: BTreeSet::new(),
             tools: held_tools(m),
             parked: super::parked_level(&super::this_h7()),
+            missing: BTreeMap::new(),
         }
+    }
+
+    /// The scopes the files read so far call for that the grant does not
+    /// hold, by service key.
+    pub(crate) fn missing_scopes(&self) -> BTreeMap<String, BTreeSet<String>> {
+        self.missing.clone()
     }
 
     fn at(&mut self, f: &File<'_>, i: usize, code: Code, message: String) -> &mut Problem {
@@ -570,6 +580,7 @@ impl<'a> Lints<'a> {
         }
         let message = match catalog::scope_of_tool(tool) {
             Some(scope) if scope.grantable => {
+                (self.missing.entry(owner.to_string()).or_default()).insert(scope.name.to_string());
                 format!(
                     "{name}:{member} needs scope {:?} of {owner}; add scopes = [\"{}\"] to {owner} in [services]",
                     scope.name, scope.name

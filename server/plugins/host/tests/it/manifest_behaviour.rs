@@ -254,10 +254,10 @@ fn api_and_h7_versions() {
 }
 
 #[test]
-fn a_schema_3_plugin_for_another_api_blocks_only_what_requires_it() {
-    // Schema 3 sets the API by its schema: this runtime (API 1) refuses it.
+fn a_schema_4_plugin_for_another_api_blocks_only_what_requires_it() {
+    // Schema 4 sets the API by its schema: this runtime (API 1) refuses it.
     let newer = parse(
-        "schema = 3\nname = \"newer\"\nversion = \"2.0.0\"\ndescription = \"t\"\n",
+        "schema = 4\nname = \"newer\"\nversion = \"2.0.0\"\ndescription = \"t\"\n",
         "plugin.toml",
     )
     .unwrap();
@@ -282,6 +282,30 @@ fn a_schema_3_plugin_for_another_api_blocks_only_what_requires_it() {
     );
     assert_eq!(codes(&check, "required"), ["h7/dep_blocked"]);
     assert_eq!(check.order, ["optional"]);
+}
+
+#[test]
+fn a_plugin_api_2_manifest_is_refused_with_the_migrate_step() {
+    // Schema 3 is plugin API 2: an API 3 runtime refuses it, and says how
+    // to move it (contract spec 7.7).
+    let old = parse(
+        "schema = 3\nname = \"old\"\nversion = \"1.0.0\"\ndescription = \"t\"\n",
+        "plugin.toml",
+    )
+    .unwrap();
+    let check = check_set(
+        &[(&old, &Origin::Home)],
+        &semver::Version::new(3, 0, 0),
+        &h7(),
+    );
+    assert_eq!(codes(&check, "old"), ["h7/plugin_api_old"]);
+    let p = &check.blocked["old"][0];
+    assert_eq!(p.key, ["schema"]);
+    assert!(
+        p.message.contains("h7-server plugin migrate"),
+        "{}",
+        p.message
+    );
 }
 
 #[test]

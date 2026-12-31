@@ -98,7 +98,7 @@ pub fn fit(m: &Manifest, h7: &Version) -> Vec<Problem> {
                 &m.name,
                 codes::legacy::NEEDS_MIGRATE,
                 format!(
-                    "{} is written for plugin.toml schema {}; this H7 runs schema 3",
+                    "{} is written for plugin.toml schema {}; this H7 runs schema 4",
                     m.name, m.schema
                 ),
             )
@@ -106,7 +106,9 @@ pub fn fit(m: &Manifest, h7: &Version) -> Vec<Problem> {
         );
         return out;
     }
-    if !m.h7.api.matches(&PLUGIN_API) {
+    if let Some(old) = manifest::api_old(m) {
+        out.push(old);
+    } else if !m.h7.api.matches(&PLUGIN_API) {
         out.push(
             Problem::core(
                 &m.name,
@@ -182,7 +184,7 @@ mod fit_tests {
 
     fn with_min(min: &str) -> Manifest {
         let text = format!(
-            "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"t\"\n\n[h7]\nmin = \"{min}\"\n"
+            "schema = 4\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"t\"\n\n[h7]\nmin = \"{min}\"\n"
         );
         manifest::parse(&text, "plugin.toml").expect("a valid plugin.toml")
     }
@@ -207,6 +209,20 @@ mod fit_tests {
         assert_eq!(codes(&with_min("0.6.1"), "0.6.0-dev"), ["h7/h7_too_old"]);
         assert_eq!(codes(&with_min("0.7.0"), "0.6.0"), ["h7/h7_too_old"]);
     }
+
+    #[test]
+    fn a_plugin_api_2_manifest_is_refused_with_the_migrate_step() {
+        let text = "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"t\"\n";
+        let m = manifest::parse(text, "plugin.toml").expect("schema 3 still reads");
+        let h7 = Version::parse("0.6.0-dev").unwrap();
+        let problems = fit(&m, &h7);
+        let got: Vec<&str> = problems.iter().map(|p| p.code.as_str()).collect();
+        assert_eq!(got, ["h7/plugin_api_old"]);
+        assert!(
+            problems[0].message.contains("plugin migrate"),
+            "{problems:?}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -220,8 +236,8 @@ mod parked_tests {
         for sub in ["src", "tests", "assets"] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
-        let manifest = "schema = 3\nname = \"demo\"\nversion = \"0.1.0\"\ndescription = \"d\"\n\
-                        [services]\ntools = \"^2.0\"\n\
+        let manifest = "schema = 4\nname = \"demo\"\nversion = \"0.1.0\"\ndescription = \"d\"\n\
+                        [services]\ntools = \"^1.0\"\n\
                         [tools.status]\ndescription = \"The status\"\n";
         std::fs::write(dir.join("plugin.toml"), manifest).unwrap();
         std::fs::write(dir.join("README.md"), "# demo\n").unwrap();

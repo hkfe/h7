@@ -45,7 +45,9 @@ pub fn check_set(
         .collect();
 
     for (name, m) in &plugins {
-        if no_api.contains(name) {
+        if let Some(p) = no_api.contains(name).then(|| api_old(m)).flatten() {
+            block(name, p);
+        } else if no_api.contains(name) {
             // Schema 3 has no [h7] api: its schema sets the API.
             let key = if m.schema >= 3 {
                 vec!["schema".into()]
@@ -219,6 +221,24 @@ pub fn check_set(
 /// development build meets its own version's floor.
 pub fn cmp_release(a: &semver::Version, b: &semver::Version) -> std::cmp::Ordering {
     (a.major, a.minor, a.patch).cmp(&(b.major, b.minor, b.patch))
+}
+
+/// Why this H7 refuses `m` as plugin API 2 (contract spec 7.7): its
+/// manifest says `schema = 3`. The problem names `plugin migrate`, which
+/// moves it to schema 4. `None` for any other schema.
+pub fn api_old(m: &Manifest) -> Option<Problem> {
+    (m.schema == 3).then(|| {
+        Problem::core(
+            &m.name,
+            codes::PLUGIN_API_OLD,
+            format!(
+                "{} is written for plugin API 2 (schema = 3); this H7 starts plugin API 3 \
+                 (schema = 4): run h7-server plugin migrate on its folder",
+                m.name
+            ),
+        )
+        .with_key(vec!["schema".into()])
+    })
 }
 
 /// The groups of plugins that need each other in a cycle (strongly
