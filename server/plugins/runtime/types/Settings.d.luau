@@ -77,7 +77,7 @@ declare extern type Settings with
 	--- h7:// address), as that thread sees it (see For).
 	--- Errors: h7/bad_argument for a key the plugin does not declare, or a
 	--- thread that is not an address.
-	--- @since 3.0
+	--- @since 3.2
 	function Get(self, key: string, thread: string?): ReadValue<any>
 	--- A key whose value changed, once per key, after the new values are in
 	--- place, with the layer that changed it: "global" (a save), "folder"

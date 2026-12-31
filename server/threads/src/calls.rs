@@ -817,9 +817,6 @@ impl ThreadActor {
             session,
             behind: self.state.behind(),
         };
-        // Before the fork can name its route, so it starts with this
-        // thread's setting values.
-        self.deps.follower.forked(&self.me, &child);
         let out = ctx.letter(
             child.clone(),
             Kind::Call,
@@ -833,6 +830,9 @@ impl ThreadActor {
                 codes::next_step(codes::THREAD_NO_REPLY),
             )));
         }
+        // The fork starts with this thread's setting values. Only once the
+        // letter is sent, so a fork that never starts leaves nothing behind.
+        self.deps.follower.forked(&self.me, &child);
         // Only the sender and the id are needed to answer the call.
         let mut call = Envelope::new(
             Kind::Call,

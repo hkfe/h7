@@ -1147,6 +1147,7 @@ impl Catalog {
             self.append("selected", &next, &Origin::call(ctx))
                 .await
                 .map_err(other)?;
+            lock(&self.forks).remove(&next.thread);
         }
         Ok(applied)
     }
@@ -1206,11 +1207,14 @@ impl Catalog {
         options.extend(self.carried(&book, &key, current));
         let account = route.account.filter(|a| !a.is_empty());
         // The pick that asked for this route: its other options come
-        // with it. Mode and effort are the thread's to name.
+        // with it. Mode and effort are the thread's to name, and so are its
+        // own setting values: a set while the pick waited is newer.
         if let Some(pick) =
             moving.filter(|p| p.provider == provider && p.model == model && p.account == account)
         {
-            let others = (pick.options.into_iter()).filter(|(id, _)| id != MODE && id != EFFORT);
+            let own = thread_values(&book.settings, &pick.options);
+            let others = (pick.options.into_iter())
+                .filter(|(id, _)| id != MODE && id != EFFORT && !own.contains_key(id));
             options.extend(others);
         }
         for (id, value) in [(MODE, req.mode), (EFFORT, req.effort)] {
@@ -1230,12 +1234,13 @@ impl Catalog {
                 .await
                 .map_err(other)?;
         }
+        lock(&self.forks).remove(&next.thread);
         Ok(())
     }
 
     /// The thread setting values a thread keeps in its next Selection: its
     /// current ones, or for a fork with no Selection yet those it forked
-    /// with.
+    /// with. A fork's stay in memory until its first Selection is written.
     fn carried(
         &self,
         book: &Book,
@@ -1244,7 +1249,7 @@ impl Catalog {
     ) -> BTreeMap<String, String> {
         match current {
             Some(s) => thread_values(&book.settings, &s.options),
-            None => lock(&self.forks).remove(thread).unwrap_or_default(),
+            None => lock(&self.forks).get(thread).cloned().unwrap_or_default(),
         }
     }
 
@@ -1305,6 +1310,11 @@ impl Catalog {
                 "{raw:?} is not a thread address: {e}"
             )))
         })?;
+        if !ctx.allows(THREAD_CONTROL) {
+            return Err(other(denied(format!(
+                "a set changes {thread}'s settings, which needs {THREAD_CONTROL}"
+            ))));
+        }
         let Some(current) = book.selections.get(&thread.to_string()) else {
             return Err(CatalogError::CatalogDisabled {
                 id: req.id.clone(),

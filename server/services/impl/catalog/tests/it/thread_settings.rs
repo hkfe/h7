@@ -124,17 +124,21 @@ fn set(id: &str, value: &str, l: Option<SettingLayer>, thread: Option<&str>) -> 
 
 impl Fixture {
     fn person(&self) -> CallCtx {
+        self.caller(&["catalog:set", "thread:control"])
+    }
+
+    fn caller(&self, grants: &[&str]) -> CallCtx {
         let out = FakeOutbound::answering(|_, _, _| Ok(Vec::new()));
-        self.env.ctx_out(
-            "thread/t9",
-            self.env.limits(Level::I1, &["catalog:set"], false),
-            out,
-        )
+        self.env
+            .ctx_out("thread/t9", self.env.limits(Level::I1, grants, false), out)
     }
 
     async fn set(&self, req: c::SetRequest) -> Result<(), String> {
-        let ctx = self.person();
-        unary(self.svc.dispatch(&ctx, "set", &req.encode_to_vec()))
+        self.set_as(&self.person(), req).await
+    }
+
+    async fn set_as(&self, ctx: &CallCtx, req: c::SetRequest) -> Result<(), String> {
+        unary(self.svc.dispatch(ctx, "set", &req.encode_to_vec()))
             .await
             .map(|_| ())
             .map_err(|e| e.code)
@@ -224,6 +228,25 @@ async fn only_a_setting_that_allows_it_is_set_for_a_thread() {
         .await;
     assert_eq!(got.unwrap_err(), "h7/catalog_bad_value");
     assert_eq!(f.options(T1).await.get(STYLE), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_value_needs_thread_control() {
+    let f = fixture().await;
+    f.follow(T1, "opus").await;
+    // catalog:set alone sets the global value, never a thread's.
+    let plugin = f.caller(&["catalog:set"]);
+    let got = f
+        .set_as(
+            &plugin,
+            set(STYLE, "long", Some(SettingLayer::Thread), Some(T1)),
+        )
+        .await;
+    assert_eq!(got.unwrap_err(), "h7/denied");
+    assert_eq!(f.options(T1).await.get(STYLE), None);
+    f.set_as(&plugin, set(STYLE, "long", None, None))
+        .await
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
