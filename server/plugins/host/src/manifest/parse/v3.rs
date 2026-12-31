@@ -65,6 +65,11 @@ const REPLACED: &[(&str, &str)] = &[
     ),
 ];
 
+/// Top-level keys kept for features this H7 does not have (plugin API v3
+/// spec 18.3). A manifest that uses one is refused, so the name stays
+/// free and no plugin ships a key that does nothing.
+const RESERVED_KEYS: &[&str] = &["triggers", "shell_hooks", "mcp_servers", "import", "bridge"];
+
 /// Schema-2 keys inside a table that schema 3 dropped, and what to write
 /// instead: (table, key, hint).
 const REPLACED_KEYS: &[(&str, &str, &str)] = &[
@@ -186,10 +191,20 @@ pub(super) fn v3(ck: &mut Ck<'_>, api3: bool) -> Option<Manifest> {
     let t = &ck.doc.table;
     let mut known = TOP.to_vec();
     known.extend(REPLACED.iter().map(|(k, _)| *k));
+    known.extend(RESERVED_KEYS);
     ck.only(t, &[], &known);
     for (key, why) in REPLACED {
         if t.contains_key(*key) {
             ck.bad(path![*key], *why);
+        }
+    }
+    for key in RESERVED_KEYS {
+        if t.contains_key(*key) {
+            ck.refuse(
+                codes::MANIFEST_RESERVED,
+                path![*key],
+                format!("[{key}] is not in this H7: remove it; the name is kept for a later H7"),
+            );
         }
     }
     let mut name = check_name(ck, false);

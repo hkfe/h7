@@ -37,6 +37,20 @@ impl Ck<'_> {
         self.problems.push(p);
     }
 
+    /// An error with its own code, where [`Ck::bad`] gives
+    /// `h7/manifest_invalid`.
+    pub(super) fn refuse(&mut self, code: Code, key: Vec<String>, message: impl Into<String>) {
+        if self.problems.len() >= MAX_PROBLEMS {
+            return;
+        }
+        let at = self.doc.at(&key);
+        let mut p = Problem::core(&self.plugin, code, message)
+            .with_key(key)
+            .with_level(Severity::Error);
+        p.at = at;
+        self.problems.push(p);
+    }
+
     pub(super) fn warn(&mut self, code: Code, key: Vec<String>, message: impl Into<String>) {
         let at = self.doc.at(&key);
         let mut p = Problem::core(&self.plugin, code, message)
