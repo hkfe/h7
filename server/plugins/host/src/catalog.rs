@@ -232,7 +232,8 @@ pub fn held(
         }
         if let Some(tier) = tier
             && !scope.tiers.is_empty()
-            && !scope.tiers.iter().any(|t| *t == tier)
+            && !scope.tiers.contains(&tier)
+            && !implied_by_other(grant, listed, name)
         {
             return Err(UseError::Tier {
                 key: key.to_string(),
@@ -258,6 +259,33 @@ pub fn held(
         i += 1;
     }
     Ok(out)
+}
+
+/// Whether a scope in `listed` other than `name` implies `name`, directly
+/// or through other scopes. A parsed manifest lists implied scopes too,
+/// and only the ones the author wrote are checked against the tier.
+fn implied_by_other(grant: &ServiceGrant, listed: &[String], name: &str) -> bool {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut todo: Vec<&str> = (listed.iter())
+        .filter(|s| *s != name)
+        .filter_map(|s| grant.scope(s))
+        .flat_map(|s| s.implies.iter().copied())
+        .collect();
+    while let Some(s) = todo.pop() {
+        if s == name {
+            return true;
+        }
+        if !seen.contains(&s) {
+            seen.push(s);
+            todo.extend(
+                grant
+                    .scope(s)
+                    .into_iter()
+                    .flat_map(|d| d.implies.iter().copied()),
+            );
+        }
+    }
+    false
 }
 
 /// The param tools a plugin holding `held` gets: `<key>:<program>` for

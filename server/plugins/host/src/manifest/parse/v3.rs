@@ -737,9 +737,10 @@ fn schema_service(
     m.services.insert(key.to_string(), svc);
 }
 
-/// `scopes` with every scope they imply, sorted. `Err` names the first one
-/// that is not a scope of the service, or that no plugin may hold, with
-/// the scopes a plugin may list.
+/// `scopes` with every scope they imply, sorted. `Err` names the first
+/// listed one that is not a scope of the service, or that no plugin may
+/// hold, with the scopes a plugin may list. An implied scope no plugin may
+/// hold is left out, as `catalog::held` does.
 // h7-lint: allow(plain-error) the text is the Problem message
 fn listed_scopes(
     grant: &ServiceGrant,
@@ -752,10 +753,9 @@ fn listed_scopes(
     } else {
         format!("the scopes of {name} are {}", choices.join(", "))
     };
-    let mut out: Vec<String> = Vec::new();
-    let mut todo: Vec<String> = scopes.to_vec();
-    while let Some(s) = todo.pop() {
-        let Some(scope) = grant.scope(&s) else {
+    let mut todo: Vec<String> = Vec::new();
+    for s in scopes {
+        let Some(scope) = grant.scope(s) else {
             // h7-lint: allow(plain-error) the text is the Problem message
             return Err(format!("{s:?} is not a scope of {name}; {said}"));
         };
@@ -763,6 +763,13 @@ fn listed_scopes(
             // h7-lint: allow(plain-error) the text is the Problem message
             return Err(format!("no plugin may hold {name} scope {s:?}; {said}"));
         }
+        todo.push(s.clone());
+    }
+    let mut out: Vec<String> = Vec::new();
+    while let Some(s) = todo.pop() {
+        let Some(scope) = grant.scope(&s).filter(|scope| scope.grantable) else {
+            continue;
+        };
         if !out.contains(&s) {
             todo.extend(scope.implies.iter().map(|i| (*i).to_string()));
             out.push(s);
