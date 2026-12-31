@@ -107,8 +107,10 @@ export class FakeGateway {
   holdLogs = false
   /** The grant's life, from attach or a grant call. */
   grantTtlMs = 3_600_000
-  /** How many of the next grant calls fail (h7/gateway_grant). */
+  /** How many of the next grant calls fail (h7/gateway_grant, or failGrantsWith). */
   failGrants = 0
+  /** A code the failed grant calls answer with in place of h7/gateway_grant. */
+  failGrantsWith = ""
   /** Grant calls answered, failed ones too. */
   grants = 0
   private readonly nodes = new Map<string, { type: string; props: Map<string, { value: Prop; src?: string }> }>()
@@ -265,6 +267,7 @@ export class FakeGateway {
       this.grants++
       if (this.failGrants > 0) {
         this.failGrants--
+        if (this.failGrantsWith) return this.fail(env, this.failGrantsWith, "the grant call failed")
         return this.refuse(env, GATEWAY_REFUSALS.grant, "the keyring is locked")
       }
       return this.ok(env, toBinary(GrantReplySchema, create(GrantReplySchema, { grant: Uint8Array.of(9, this.grants), expiresMs: BigInt(this.clock.now() + this.grantTtlMs) })))

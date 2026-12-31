@@ -112,8 +112,7 @@ EXTRA = {
     # Plan 11b: the import-rules lint (imports.rs) also covers these.
     "server/threads/*": ["h7-lints"],
     "server/h7-server/*": ["h7-lints"],
-    # h7-lints checks SDK_ERRORS stays deleted (spec 7.5). It lives here
-    # until error codes plan E-9 removes it.
+    # h7-lints checks SDK_ERRORS stays deleted (spec 7.5).
     "sdk/ts/src/errors.ts": ["h7-lints"],
 }
 

@@ -4,7 +4,7 @@
 import { link, mkdir, open, readFile, unlink } from "node:fs/promises"
 import { dirname, join } from "node:path"
 
-import { H7Error, SDK_ERRORS } from "../errors.js"
+import { H7Error, sdkMessage } from "../errors.js"
 import { randomBytes } from "../msgid.js"
 import { newSeed, type Signer, signerFromSeed, toHex } from "../wire/keys.js"
 
@@ -29,7 +29,7 @@ export function clientKeyPath(home: string, name: string): string {
 
 /** An sdk_key error's detail without the code's own message in front (signerFromSeed already adds it). */
 function keyDetail(e: H7Error): string {
-  const prefix = `${SDK_ERRORS["h7/sdk_key"].message}: `
+  const prefix = `${sdkMessage("h7/sdk_key")}: `
   return e.code === "h7/sdk_key" && e.message.startsWith(prefix) ? e.message.slice(prefix.length) : e.message
 }
 

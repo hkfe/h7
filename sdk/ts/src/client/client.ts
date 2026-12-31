@@ -30,11 +30,12 @@ import { type Mark, markFromPb, markToPb, Replica } from "../replica/replica.js"
 import { generatedNodeTypes, type NodeTypes } from "../replica/types.js"
 import { Signal } from "../signal.js"
 import { type WireConfig, wireConfig } from "../wire/config.js"
-import { Dialer, type DialFn, FATAL_CODES, type LinkStatus } from "../wire/dialer.js"
+import { Dialer, type DialFn, type LinkStatus } from "../wire/dialer.js"
 import type { ExpectedServer } from "../wire/handshake.js"
 import type { Signer } from "../wire/keys.js"
 import { dialWs } from "../wire/ws.js"
 import { Capabilities } from "./caps.js"
+import { ATTACH_FATAL } from "./problems.js"
 import { Rpc, type StreamHandle } from "./rpc.js"
 import { LogSub, SummarySub, TreeSub } from "./streams.js"
 import { type ClientWarning, Warnings } from "./warnings.js"
@@ -57,8 +58,6 @@ const DIAGNOSTICS = "diagnostics.v1"
 const REPORTS_PER_MINUTE = 30
 /** The (plugin, kind, detail) reports kept to send each once. Past it, they start again. */
 const REPORTS_KEPT = 1000
-/** Attach refusals that no retry fixes: the client closes and fires gone. */
-const ATTACH_FATAL: ReadonlySet<string> = new Set([...FATAL_CODES, "h7/denied", "h7/client_unpaired"])
 
 /** @internal The client's timers; tests shorten them. */
 export interface ClientTiming {
@@ -66,14 +65,16 @@ export interface ClientTiming {
   renewBeforeMs: number
   /** Renewals at least this far apart, so a server clock behind ours cannot make them spin. */
   renewMinMs: number
-  /** First wait after a failed renewal, doubling up to retryMaxMs. */
+  /** First wait after a failed renewal the server says may succeed later, when it names none; doubling up to retryMaxMs. */
   renewRetryMs: number
   /** First wait before a refused or ended attach is tried again, doubling up to retryMaxMs. */
   attachRetryMs: number
   retryMaxMs: number
 }
 
-const TIMING: ClientTiming = { renewBeforeMs: 60_000, renewMinMs: 30_000, renewRetryMs: 5_000, attachRetryMs: 1_000, retryMaxMs: 60_000 }
+const TIMING: ClientTiming = { renewBeforeMs: 60_000, renewMinMs: 30_000, renewRetryMs: 1_000, attachRetryMs: 1_000, retryMaxMs: 60_000 }
+/** A failed renewal is tried again at most this many times (error codes spec 6.5). */
+const RENEW_RETRIES = 3
 
 export interface ConnectOptions {
   endpoint: string
@@ -152,6 +153,7 @@ export class H7Client {
   private renewTimer: Timer | undefined
   private grantExpiresAt = 0
   private renewRetry: number
+  private renewRetries = 0
   private readonly timing: ClientTiming
   private readonly clock: Clock
   // The renewal's timer: unref'd on the real clock, so a forgotten client cannot park the process.
@@ -191,6 +193,7 @@ export class H7Client {
       node: opts.client.nodeAddress(),
       gen: this.dialer.gen,
       clock: this.clock,
+      warnings: this.warnings,
       ...(opts.addressOf ? { addressOf: opts.addressOf } : {}),
     })
     this.transport = rpc
@@ -520,7 +523,8 @@ export class H7Client {
         if (ev.log.live) s.sub.isLive = true
         s.sub.batches.fire({ reset: ev.log.reset, live: ev.log.live, entries, ...(s.sub.headMark ? { head: s.sub.headMark } : {}) })
       } else if (ev.failure) {
-        this.subFailed(s, new H7Error(ev.failure.code, ev.failure.message, { next: ev.failure.next, retryAfterMs: Number(ev.failure.retryAfterMs) }))
+        const f = ev.failure
+        this.subFailed(s, new H7Error(f.code, f.message, { next: f.next, retryAfterMs: Number(f.retryAfterMs), problem: f.problem, from: "server", warnings: this.warnings }))
       }
     }
     const err = await h.ended
@@ -543,6 +547,7 @@ export class H7Client {
     if (expiresMs === 0n || this.closing) return
     this.grantExpiresAt = Number(expiresMs)
     this.renewRetry = this.timing.renewRetryMs
+    this.renewRetries = 0
     // At least renewMinMs apart, so a server clock behind ours cannot make it spin.
     this.armRenew(Math.max(this.timing.renewMinMs, this.grantExpiresAt - this.clock.now() - this.timing.renewBeforeMs))
   }
@@ -553,16 +558,24 @@ export class H7Client {
     this.renewTimer = this.renewClock.setTimer(() => void this.renewNow(), Math.min(wait, MAX_TIMEOUT_MS))
   }
 
-  /** A scheduled renewal; a failure fires failures and tries again with backoff, kept before the expiry. */
+  /**
+   * A scheduled renewal; a failure fires failures. Only a failure with retry
+   * yes is tried again (error codes spec 6.5): at most 3 times, waits
+   * doubling from its retry_after_ms or renewRetryMs, kept before the expiry.
+   * A dropped link needs no retry here: the next attach brings a new grant.
+   */
   private async renewNow(): Promise<void> {
     if (this.closing) return
     try {
       await this.renewGrant()
     } catch (e) {
       if (this.closing) return
-      this.failures.fire(failureOf(asH7(e)))
-      let wait = this.renewRetry
-      this.renewRetry = Math.min(this.renewRetry * 2, this.timing.retryMaxMs)
+      const err = asH7(e)
+      this.failures.fire(failureOf(err))
+      if (err.retry !== "yes" || this.renewRetries >= RENEW_RETRIES) return
+      this.renewRetries++
+      let wait = this.renewRetries === 1 && err.retryAfterMs ? err.retryAfterMs : this.renewRetry
+      this.renewRetry = Math.min(wait * 2, this.timing.retryMaxMs)
       const left = this.grantExpiresAt - this.clock.now()
       if (left > 0) wait = Math.max(1, Math.min(wait, Math.floor(left / 2)))
       this.armRenew(wait)

@@ -9,7 +9,7 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf"
 import type { Address } from "../address.js"
 import { type Clock, realClock, type Timer } from "../clock.js"
 import { type Envelope, envelope, type Kind } from "../envelope.js"
-import { H7Error } from "../errors.js"
+import { H7Error, type ProblemWarnings } from "../errors.js"
 import { idHex, type MsgIdGen } from "../msgid.js"
 import { AsyncQueue } from "../queue.js"
 import { Signal } from "../signal.js"
@@ -37,6 +37,8 @@ export interface RpcOptions {
   withdraw?: (ids: ReadonlySet<string>) => void
   /** The busy waits' and the limit windows' time (default realClock). */
   clock?: Clock
+  /** Where a server error with a code this client does not know is reported (H7Client.warnings). */
+  warnings?: ProblemWarnings
 }
 
 export interface StreamHandle {
@@ -50,7 +52,8 @@ export function serviceAddress(node: Address, service: string): Address {
   return service === "gateway" ? node.child("gateway", "main") : node.child("svc", service)
 }
 
-export function fromServiceError(e: ServiceError | undefined): H7Error {
+/** A server's error as an H7Error, classified by its Problem, else by CODES (an unknown code warns on `warnings`). */
+export function fromServiceError(e: ServiceError | undefined, warnings?: ProblemWarnings): H7Error {
   if (!e) return H7Error.sdk("h7/sdk_decode", "an error with no body")
   let retryAfterMs: number | undefined
   if (e.code === "h7/busy" && e.details.length > 0) {
@@ -60,7 +63,15 @@ export function fromServiceError(e: ServiceError | undefined): H7Error {
       // Not a gateway.Busy: the default wait applies.
     }
   }
-  return new H7Error(e.code, e.message, { next: e.next, cause: e.cause, details: e.details, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) })
+  return new H7Error(e.code, e.message, {
+    next: e.next,
+    cause: e.cause,
+    details: e.details,
+    ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+    problem: e.problem,
+    from: "server",
+    ...(warnings ? { warnings } : {}),
+  })
 }
 
 /** An invoke that waits in a limit's queue; `wake` is set while it sleeps. */
@@ -249,7 +260,7 @@ export class Rpc implements Transport {
         try {
           const r = fromBinary(ReplySchema, env.payload)
           if (r.result.case === "ok") pending.resolve(r.result.value)
-          else pending.reject(fromServiceError(r.result.value))
+          else pending.reject(fromServiceError(r.result.value, this.o.warnings))
         } catch (e) {
           pending.reject(H7Error.sdk("h7/sdk_decode", (e as Error).message))
         }
@@ -264,7 +275,7 @@ export class Rpc implements Transport {
           if (r.result.case === "ok") {
             s.queue.push(r.result.value)
           } else {
-            s.end(fromServiceError(r.result.value))
+            s.end(fromServiceError(r.result.value, this.o.warnings))
           }
         } catch (e) {
           s.end(H7Error.sdk("h7/sdk_decode", (e as Error).message))
@@ -276,7 +287,7 @@ export class Rpc implements Transport {
         if (!s) return true
         try {
           const c = fromBinary(StreamCloseSchema, env.payload)
-          s.end(c.error ? fromServiceError(c.error) : undefined)
+          s.end(c.error ? fromServiceError(c.error, this.o.warnings) : undefined)
         } catch (e) {
           s.end(H7Error.sdk("h7/sdk_decode", (e as Error).message))
         }

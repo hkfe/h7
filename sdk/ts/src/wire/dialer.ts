@@ -6,6 +6,7 @@
 import type { Address } from "../address.js"
 import { type Clock, realClock, type Timer } from "../clock.js"
 import type { Envelope } from "../envelope.js"
+import { FATAL_CODES } from "../client/problems.js"
 import { asH7, H7Error, serverText } from "../errors.js"
 import { MsgIdGen } from "../msgid.js"
 import { Signal } from "../signal.js"
@@ -38,20 +39,8 @@ export interface DialerOptions {
   maxRedials?: number
 }
 
-/** Refusals that never get better by redialing with the same key and version. */
-export const FATAL_CODES: ReadonlySet<string> = new Set([
-  "h7/wire_not_admitted",
-  "h7/wire_refused",
-  "h7/wire_version",
-  "h7/wire_feature_missing",
-  "h7/wire_bad_key",
-  "h7/wire_bad_proof",
-  "h7/wire_peer_key",
-  "h7/sdk_refused",
-  "h7/sdk_wrong_server",
-  // Not a refusal: the node's key is missing from the home, which no redial adds.
-  "h7/sdk_node_key",
-])
+/** Refusals that never get better by redialing with the same key and version (built from each code's link key). */
+export { FATAL_CODES }
 
 /**
  * What a client shows when the link ends for good: the error's message and,
