@@ -391,7 +391,7 @@ pub fn plugins_local(deps: BTreeSet<String>, find: FindInterface) -> LocalFn {
         )?;
         table.raw_set("Interface", interface)?;
         let stale =
-            lua.create_function(|lua, (_this, value): (Value, AnyUserData)| stale_of(lua, &value))?;
+            lua.create_function(|lua, (_this, value): (Value, Value)| stale_of(lua, &value))?;
         table.raw_set("Stale", stale)?;
         if let Some(generated) = generated {
             let meta = lua.create_table()?;
@@ -408,7 +408,8 @@ pub fn plugins_local(deps: BTreeSet<String>, find: FindInterface) -> LocalFn {
 /// restart) does nothing.
 ///
 /// A live value's answer settles the Future with its mirror, and a
-/// mirror's own call brings it the change (or makes it stale).
+/// mirror's own call brings it the change (or makes it stale). No mirror
+/// is made for a Future that no longer waits.
 pub fn answered(lua: &Lua, id: CallId, result: Result<String, Failure>) -> mlua::Result<()> {
     let exported = exported(lua)?;
     let mirror_call = exported.watches.borrow_mut().remove(&id);
@@ -419,6 +420,9 @@ pub fn answered(lua: &Lua, id: CallId, result: Result<String, Failure>) -> mlua:
     if let (Some(key), Ok(text)) = (call, &result)
         && let Some(live) = text.strip_prefix(LIVE)
     {
+        if !future::waits(lua, id) {
+            return Ok(());
+        }
         let value = match mirrored(lua, &exported, key, live) {
             Ok(mirror) => Ok(Value::UserData(mirror)),
             Err(failure) => Err(failure),
@@ -607,23 +611,38 @@ fn watched(lua: &Lua, id: CallId, name: &str, live: &Rc<Live>, args: &str) -> ml
     }
 }
 
+/// Why a live value cannot be sent now.
+enum Unsent {
+    /// Reading it threw this.
+    Unread(String),
+    /// It holds a value that cannot be copied.
+    Uncopied(CopyError),
+}
+
 /// The live value's answer now: `@live <seq> <json>`, or why it cannot
-/// be copied.
-fn current(lua: &Lua, name: &str, live: &Live) -> Result<String, AnswerError> {
-    let read = lua
+/// be sent.
+fn snapshot(lua: &Lua, live: &Live) -> Result<String, Unsent> {
+    let value = lua
         .registry_value::<AnyUserData>(&live.value)
-        .and_then(|ud| ud.call_method::<Value>("Get", ()));
-    let value = match read {
-        Ok(value) => value,
-        Err(err) => {
-            let message = format!("{name} could not be read: {}", cause_of(&err.to_string()));
-            return Err(refused(CALL_FAILED, message, LOG));
-        }
+        .and_then(|ud| ud.call_method::<Value>("Get", ()))
+        .map_err(|err| Unsent::Unread(cause_of(&err.to_string())))?;
+    let json = copy_of(&value).map_err(Unsent::Uncopied)?;
+    Ok(format!("{LIVE}{} {json}", live.seq.get()))
+}
+
+/// The answer for a call to the live value `name`.
+fn current(lua: &Lua, name: &str, live: &Live) -> Result<String, AnswerError> {
+    snapshot(lua, live).map_err(|why| refusal(name, &why))
+}
+
+/// The refusal a caller of the live value `name` gets when it cannot be
+/// sent.
+fn refusal(name: &str, why: &Unsent) -> AnswerError {
+    let message = match why {
+        Unsent::Unread(cause) => format!("{name} could not be read: {cause}"),
+        Unsent::Uncopied(why) => format!("{name} holds {why}"),
     };
-    match copy_of(&value) {
-        Ok(json) => Ok(format!("{LIVE}{} {json}", live.seq.get())),
-        Err(why) => Err(refused(CALL_FAILED, format!("{name} holds {why}"), LOG)),
-    }
+    refused(CALL_FAILED, message, LOG)
 }
 
 /// Connects the live value's `Changed`, once: each change counts, and
@@ -645,14 +664,21 @@ fn hook(lua: &Lua, name: &str, live: &Rc<Live>) -> mlua::Result<()> {
         if waiting.is_empty() {
             return Ok(());
         }
-        let now = current(lua, &name, &live);
+        let now = snapshot(lua, &live);
+        let sent = match &now {
+            Ok(text) => Ok(text.clone()),
+            Err(why) => Err(refusal(&name, why)),
+        };
         for id in waiting {
-            answer(lua, id, now.clone())?;
+            answer(lua, id, sent.clone())?;
         }
-        // A value that cannot be copied is the provider's fault.
+        // A value that cannot be sent is the provider's fault.
         match now {
             Ok(_) => Ok(()),
-            Err(e) => Err(bad_argument(format!("Plugins:Export: {}", e.message))),
+            Err(Unsent::Unread(cause)) => Err(bad_argument(format!(
+                "{name} could not be read after a change: {cause}"
+            ))),
+            Err(Unsent::Uncopied(why)) => Err(bad_argument(format!("{name} changed to {why}"))),
         }
     })?;
     signal.connect_host(lua, on_change, "export")?;
@@ -690,7 +716,9 @@ fn mirrored(
         });
         Rc::clone(mirror)
     };
-    apply(&mirror, seq, json);
+    // A call's answer is the value now, so the mirror takes it whatever
+    // its seq: the provider may have restarted, counting from 1 again.
+    show(&mirror, seq, json);
     *mirror.stale.borrow_mut() = None;
     let proxy = reactive::proxy(lua, &mirror.core).map_err(|err| {
         Vm::note(lua, &err);
@@ -748,7 +776,9 @@ fn changed(
         went_stale(&mirror, failure);
         return Ok(());
     };
-    apply(&mirror, seq, json);
+    // Only one wait is out, and the provider answers it early only when
+    // its seq differs: after a restart that may be a lower one.
+    show(&mirror, seq, json);
     let armed = Outbox::of(lua).and_then(|outbox| {
         let id = outbox.next_id();
         Outbox::post(
@@ -785,14 +815,10 @@ pub fn fired(lua: &Lua, id: CallId) -> mlua::Result<()> {
     Ok(())
 }
 
-/// Shows change `seq` in the mirror, unless it shows a later one. A
-/// stale mirror takes any: its provider may have restarted, counting
-/// from 1 again.
-fn apply(mirror: &Mirror, seq: u64, json: serde_json::Value) {
-    if mirror.stale.borrow().is_some() || seq >= mirror.seq.get() {
-        mirror.core.set(json);
-        mirror.seq.set(seq);
-    }
+/// Shows change `seq` in the mirror.
+fn show(mirror: &Mirror, seq: u64, json: serde_json::Value) {
+    mirror.core.set(json);
+    mirror.seq.set(seq);
 }
 
 /// The mirror keeps its last value and stops following.
@@ -822,7 +848,12 @@ fn failure_of(err: &mlua::Error) -> Failure {
 
 /// `Plugins:Stale(mirror)`: why the mirror stopped following its value,
 /// as an H7Error, or nil while it follows.
-fn stale_of(lua: &Lua, value: &AnyUserData) -> mlua::Result<Value> {
+fn stale_of(lua: &Lua, value: &Value) -> mlua::Result<Value> {
+    let Value::UserData(value) = value else {
+        return Err(bad_argument(
+            "Plugins:Stale: not a mirror of another plugin's live value",
+        ));
+    };
     let exported = exported(lua)?;
     let mirrors: Vec<Rc<Mirror>> = exported.mirrors.borrow().values().cloned().collect();
     for mirror in mirrors {

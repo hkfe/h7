@@ -366,15 +366,82 @@ fn the_provider_stopping_makes_the_mirror_stale_until_it_is_called_again() {
 }
 
 #[test]
+fn a_mirror_takes_a_restarted_providers_lower_seq() {
+    let (mut prov, mut prx, mut cons, mut crx) = live_pair();
+    mirror(&mut prov, &mut prx, &mut cons, &mut crx);
+    let (watch, args) = next_invoke(&mut crx);
+    assert_eq!(serve_now(&mut prov, &mut prx, watch, &args), None);
+    prov.run(Entry::Event, |lua| lua.load("V:Set('dev')").exec())
+        .unwrap();
+    prov.deliver();
+    let answer = answer_of(&mut prx, watch).unwrap();
+    cons.run(Entry::Event, |lua| {
+        exports::answered(lua, watch, answer.map_err(|code| failure(&code)))
+    })
+    .unwrap();
+    let Outgoing::Timer { id: timer, .. } = crx.try_recv().unwrap() else {
+        panic!()
+    };
+    // The provider restarts during the gap, so nothing is in flight and
+    // the mirror is not stale. The new one counts from 1 again.
+    let (mut prov, mut prx, _, _) = live_pair();
+    prov.run(Entry::Event, |lua| lua.load("V:Set('next')").exec())
+        .unwrap();
+    cons.run(Entry::Event, |lua| exports::fired(lua, timer))
+        .unwrap();
+    let (watch, args) = next_invoke(&mut crx);
+    assert_eq!(args, "[2]");
+    let answer = serve_now(&mut prov, &mut prx, watch, &args).unwrap();
+    assert!(
+        answer.as_ref().unwrap().starts_with("@live 1 "),
+        "{answer:?}"
+    );
+    cons.run(Entry::Event, |lua| {
+        exports::answered(lua, watch, answer.map_err(|code| failure(&code)))
+    })
+    .unwrap();
+    assert_eq!(read(&mut cons, "return M:Get()"), "next");
+    let Outgoing::Timer { id: timer, .. } = crx.try_recv().unwrap() else {
+        panic!()
+    };
+    cons.run(Entry::Event, |lua| exports::fired(lua, timer))
+        .unwrap();
+    let (_, args) = next_invoke(&mut crx);
+    assert_eq!(args, "[1]", "it now waits on the new provider");
+}
+
+#[test]
+fn a_cancelled_call_makes_no_mirror() {
+    let (mut prov, mut prx, mut cons, mut crx) = live_pair();
+    cons.run(Entry::Event, |lua| {
+        lua.load("F = h7:GetService('Plugins'):Get('prov').Branch() F:Cancel()")
+            .exec()
+    })
+    .unwrap();
+    let (id, args) = next_invoke(&mut crx);
+    let answer = serve_now(&mut prov, &mut prx, id, &args).unwrap();
+    cons.run(Entry::Event, |lua| {
+        exports::answered(lua, id, answer.map_err(|code| failure(&code)))
+    })
+    .unwrap();
+    cons.deliver();
+    assert!(crx.try_recv().is_err(), "no mirror asks for changes");
+}
+
+#[test]
 fn stale_takes_only_a_mirror() {
     let (mut vm, _rx) = make(&[]);
-    let err = vm
-        .run(Entry::Event, |lua| {
-            lua.load("h7:GetService('Plugins'):Stale(h7.Root:Value(1))")
-                .exec()
-        })
-        .unwrap_err();
-    assert!(err.to_string().contains("h7/bad_argument"), "{err}");
+    for code in [
+        "h7:GetService('Plugins'):Stale(h7.Root:Value(1))",
+        "h7:GetService('Plugins'):Stale(nil)",
+        "h7:GetService('Plugins'):Stale({})",
+        "h7:GetService('Plugins').Stale(h7.Root:Value(1))",
+    ] {
+        let err = vm
+            .run(Entry::Event, |lua| lua.load(code).exec())
+            .unwrap_err();
+        assert!(err.to_string().contains("h7/bad_argument"), "{code}: {err}");
+    }
 }
 
 #[test]
