@@ -336,10 +336,10 @@ fn permission_tool(tool_call: &Value) -> (String, Value) {
     (name, Value::Object(input))
 }
 
-/// An edit's first location as its `file_path`, when its input has none,
-/// so its view and rules see the file.
+/// An edit's or a read's first location as its `file_path`, when its
+/// input has none, so its view (`ToolView.paths`) and rules see the file.
 fn add_path(input: &mut Map<String, Value>, name: &str, tool_call: &Value) {
-    if name != "Edit" {
+    if name != "Edit" && name != "Read" {
         return;
     }
     if let Some(path) = tool_call["locations"][0]["path"].as_str() {
@@ -465,6 +465,16 @@ mod tests {
             "rawInput": {"file_path": "/w/kept.rs"}}));
         assert_eq!(name, "Edit");
         assert_eq!(input["file_path"], "/w/kept.rs");
+    }
+
+    #[test]
+    fn a_read_names_its_first_location() {
+        let (name, input) = permission_tool(&json!({"toolCallId": "t7", "kind": "read",
+            "title": "Read a.rs", "locations": [{"path": "/w/a.rs"}]}));
+        assert_eq!(name, "Read");
+        assert_eq!(input["file_path"], "/w/a.rs");
+        let view = h7_backend_contract::ToolView::of(&name, &input, std::path::Path::new("/w"));
+        assert_eq!(view.paths, ["/w/a.rs"]);
     }
 
     #[test]
