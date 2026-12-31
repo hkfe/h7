@@ -4,7 +4,7 @@
 use serde_json::{Map, Value as J, json};
 
 use crate::manifest::settings::{Kind, Setting};
-use crate::manifest::{Listed, Manifest, StoreType};
+use crate::manifest::{ErrorDoc, Listed, Manifest, StoreType};
 
 pub(crate) fn toml_to_json(v: &toml::Value) -> J {
     match v {
@@ -208,12 +208,7 @@ pub fn to_json(m: &Manifest) -> J {
         .map(|s| (s.key.clone(), setting_json(s, m.schema)))
         .collect();
     let errors: Map<String, J> = (m.errors.iter())
-        .map(|(k, e)| {
-            (
-                k.clone(),
-                json!({"level": e.level.as_str(), "message": e.message, "help": e.help}),
-            )
-        })
+        .map(|(k, e)| (k.clone(), error_json(e, m.schema)))
         .collect();
     let events: Map<String, J> = (m.events.iter())
         .map(|(k, e)| {
@@ -390,4 +385,30 @@ pub fn index_entry(m: &Manifest) -> Result<J, String> {
         "settings": m.settings.len(),
         "errors": m.errors.len(),
     }))
+}
+
+/// One `[errors.<code>]`: schema 4's keys (error codes spec 8.1), or the
+/// API 2 form it was written in.
+fn error_json(e: &ErrorDoc, schema: u32) -> J {
+    if schema < 4 {
+        return json!({"level": e.severity.as_str(), "message": e.message, "help": e.next});
+    }
+    let text = |t: &str| (!t.is_empty()).then(|| J::from(t));
+    let list = |l: &[String]| (!l.is_empty()).then(|| json!(l));
+    object(vec![
+        ("title", Some(J::from(e.title.clone()))),
+        ("message", Some(J::from(e.message.clone()))),
+        ("next", text(&e.next)),
+        ("fix", text(&e.fix)),
+        ("doc", text(&e.doc)),
+        ("class", Some(J::from(e.class.as_str()))),
+        ("severity", Some(J::from(e.severity.as_str()))),
+        ("fixer", Some(J::from(e.fixer.as_str()))),
+        ("retry", Some(J::from(e.retry.as_str()))),
+        ("show", Some(J::from(e.show.as_str()))),
+        ("fields", list(&e.fields)),
+        ("once", list(&e.once)),
+        ("replaces", list(&e.replaces)),
+        ("deprecated", e.deprecated.clone().map(J::from)),
+    ])
 }

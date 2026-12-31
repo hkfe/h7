@@ -44,14 +44,18 @@ const CLEARED: &str = "tree.notice_cleared";
 /// Only core callers raise codes in this area.
 const CORE_AREA: &str = "h7";
 
-/// `^[a-z0-9_]+/[a-z0-9_]+$`.
+/// `<owner>/<name>`: the owner is `h7` or a plugin's name, as written
+/// (lowercase letters, digits and dashes); the name is lowercase letters,
+/// digits and `_` (error codes spec 5.1). Through 0.6.x the owner may also
+/// hold `_`, the old form of a dashed name (spec 18.2).
 pub fn valid_code(code: &str) -> bool {
-    let part = |s: &str| {
+    let part = |s: &str, dash: bool| {
         !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            && s.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || (dash && b == b'-')
+            })
     };
-    matches!(code.split_once('/'), Some((area, name)) if part(area) && part(name))
+    matches!(code.split_once('/'), Some((owner, name)) if part(owner, true) && part(name, false))
 }
 
 /// One line, as 0.5's `one_line`: every run of whitespace (line breaks,
@@ -116,45 +120,51 @@ fn bad(why: &str) -> NoticesError {
     }
 }
 
-/// The code area of a plugin: its name with `-` as `_` (plugin names allow
-/// dashes, code areas do not), so plugin `git-sync` raises `git_sync/...`.
-fn plugin_area(plugin: &str) -> String {
-    plugin.replace('-', "_")
-}
-
 fn code_area(code: &str) -> &str {
     code.split_once('/').map_or(code, |(area, _)| area)
 }
 
-/// The schema's area rule: a plugin raises codes in its own area (see
-/// [`plugin_area`]); only core callers (I0, not a plugin) raise `h7/...`
-/// codes. Other callers (agent threads, clients) may raise any other area,
-/// a plugin's included: the schema forbids them only `h7/`, and the
+/// Whether `owner` is plugin `plugin`'s owner: its name as written, or,
+/// through 0.6.x, the old form with `-` as `_` (`git_sync` for
+/// `git-sync`, error codes spec 18.2).
+fn owns(plugin: &str, owner: &str) -> bool {
+    owner == plugin || (plugin.contains('-') && owner == plugin.replace('-', "_"))
+}
+
+/// The schema's owner rule, and the code to keep: a plugin raises codes
+/// it owns, under its own name as written (error codes spec 5.1); an old
+/// underscore owner from a dashed plugin is rewritten to the dash form.
+/// Only core callers (I0, not a plugin) raise `h7/...` codes. Other
+/// callers (agent threads, clients) may raise any other owner, a
+/// plugin's included: the schema forbids them only `h7/`, and the
 /// notice's `source` names who raised it.
-fn check_area(ctx: &CallCtx, code: &str) -> Result<(), NoticesError> {
-    let area = code_area(code);
+fn check_owner(ctx: &CallCtx, code: String) -> Result<String, NoticesError> {
+    let area = code_area(&code);
     match ctx.plugin_name() {
-        Some(plugin) if area != plugin_area(plugin) => Err(bad(&format!(
-            "a plugin raises codes in its own area: {}/...",
-            plugin_area(plugin)
-        ))),
-        Some(_) => Ok(()),
+        Some(plugin) if !owns(plugin, area) => {
+            Err(bad(&format!("a plugin raises codes it owns: {plugin}/...")))
+        }
+        Some(plugin) if area != plugin => {
+            let name = code.split_once('/').map_or("", |(_, name)| name);
+            Ok(format!("{plugin}/{name}"))
+        }
+        Some(_) => Ok(code),
         None if area == CORE_AREA && ctx.runs_as() != Level::I0 => {
             Err(bad("only core raises h7/ codes"))
         }
-        None => Ok(()),
+        None => Ok(code),
     }
 }
 
-/// Whether `ctx` may clear `notice`: a plugin clears only notices in its own
-/// code area raised at or below its own address, so it cannot hide the
-/// kernel's `h7/...` notices about itself; any other caller holding
+/// Whether `ctx` may clear `notice`: a plugin clears only notices it owns
+/// raised at or below its own address, so it cannot hide the kernel's
+/// `h7/...` notices about itself; any other caller holding
 /// `notices:clear` clears any.
 fn may_clear(ctx: &CallCtx, notice: &n::Notice) -> bool {
     let Some(plugin) = ctx.plugin_name() else {
         return true;
     };
-    if code_area(&notice.code) != plugin_area(plugin) {
+    if !owns(plugin, code_area(&notice.code)) {
         return false;
     }
     let own = ctx.caller().to_string();
@@ -256,14 +266,14 @@ impl NoticesService<CallCtx> for Notices {
             if !matches!(req.level.as_str(), "info" | "warn" | "error") {
                 return Err(bad("level is info, warn or error"));
             }
-            let code = req
-                .problem
-                .as_ref()
-                .map_or(req.code.as_str(), |p| p.code.as_str());
-            if !valid_code(code) {
-                return Err(bad("code is area/snake_case"));
+            // The envelope's code is the current name; the old field may
+            // keep a renamed code's old name.
+            let current = (req.problem.as_ref()).map_or(req.code.as_str(), |p| p.code.as_str());
+            if !valid_code(current) {
+                return Err(bad("code is owner/snake_case"));
             }
-            check_area(ctx, code)?;
+            check_owner(ctx, current.to_string())?;
+            let code = check_owner(ctx, req.code)?;
             let message = one_line(&req.message);
             if message.is_empty() {
                 return Err(bad("message is not empty"));
@@ -272,7 +282,7 @@ impl NoticesService<CallCtx> for Notices {
             let ev = tree::NoticeEvent {
                 id: id.clone(),
                 level: req.level,
-                code: req.code,
+                code,
                 message,
                 next: one_line(&req.next),
                 problem: req.problem,
@@ -511,10 +521,12 @@ mod tests {
     }
 
     #[test]
-    fn plugin_areas_map_dashes() {
-        assert_eq!(plugin_area("git-sync"), "git_sync");
-        assert_eq!(plugin_area("notes"), "notes");
-        assert_eq!(code_area("git_sync/x"), "git_sync");
+    fn a_plugin_owns_its_name_and_the_old_underscore_form() {
+        assert!(owns("git-sync", "git-sync") && owns("git-sync", "git_sync"));
+        assert!(owns("notes", "notes") && !owns("notes", "other"));
+        // Only a dashed name has an old form.
+        assert!(!owns("git_sync", "git-sync"));
+        assert_eq!(code_area("git-sync/x"), "git-sync");
     }
 
     #[tokio::test(flavor = "multi_thread")]

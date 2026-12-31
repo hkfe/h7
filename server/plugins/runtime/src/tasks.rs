@@ -22,6 +22,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 
 use crate::error::{CANCELLED, INTERNAL, TASK_FAILED, TOO_MANY, bad_argument, thrown};
+use crate::errors::valid_code;
 use crate::future::{self, Failure, Future};
 use crate::outbox::{CallId, Outbox, Outgoing};
 use crate::rt::signal::{self, OnError};
@@ -438,7 +439,7 @@ fn done(lua: &Lua, (id, packed): (CallId, Table)) -> mlua::Result<()> {
     let answer = if ok {
         Ok(first)
     } else {
-        Err(failure_of(&first))
+        Err(failure_of(&crate::errors::checked(lua, first)?))
     };
     ended(lua, id, answer, true)
 }
@@ -587,18 +588,6 @@ fn split_code(text: &str) -> Option<(&str, &str)> {
     valid_code(code).then_some((code, rest))
 }
 
-/// `owner/name`: owner `[a-z0-9-]+`, name `[a-z0-9_]+`.
-fn valid_code(code: &str) -> bool {
-    let Some((owner, name)) = code.split_once('/') else {
-        return false;
-    };
-    let owner_ok = !owner.is_empty()
-        && (owner.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-    let name_ok = !name.is_empty()
-        && (name.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
-    owner_ok && name_ok
-}
-
 /// The `Tasks` table (a `bridge::LocalFn` body). `Tasks` is not a schema
 /// service, so `generated` is always `None`. Sets up the VM's books the
 /// first time; the bridge calls it with no app data borrowed.
@@ -725,17 +714,6 @@ mod tests {
         assert_eq!(f.message, "Tasks:Delay: ms is a number");
         let f = failure_from_text("C:\\p\\init.luau:3: x/y: z\nstack traceback:\n...");
         assert_eq!((f.code.as_str(), f.message.as_str()), ("x/y", "z"));
-    }
-
-    #[test]
-    fn a_code_is_owner_slash_name() {
-        assert!(valid_code("h7/too_many"));
-        assert!(valid_code("my-plugin/bad_2"));
-        assert!(!valid_code("h7/"));
-        assert!(!valid_code("/x"));
-        assert!(!valid_code("Demo/x"));
-        assert!(!valid_code("src/init.luau"));
-        assert!(!valid_code("plain"));
     }
 
     #[test]

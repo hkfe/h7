@@ -5,6 +5,7 @@
 pub mod bridge;
 pub mod entry_tap;
 pub mod error;
+pub mod errors;
 pub mod exports;
 pub mod fault;
 pub mod faults;

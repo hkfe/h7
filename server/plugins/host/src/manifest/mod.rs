@@ -45,7 +45,7 @@ pub use parse::{
     valid_name,
 };
 pub use problem::{
-    Code, ErrorDoc, Fix, Level, Problem, core_error, core_errors, printable, valid_local_code,
+    Code, ErrorDoc, Fix, Problem, Severity, api2_error, first_sentence, printable, valid_local_code,
 };
 pub use set::{SetCheck, api_old, check_set, cmp_release};
 pub use settings::{

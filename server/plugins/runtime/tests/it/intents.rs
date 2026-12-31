@@ -612,6 +612,26 @@ fn a_mount_made_in_a_handler_is_drawn_by_the_callers_window() {
 }
 
 #[test]
+fn fail_takes_an_error() {
+    let (mut vm, _rx) = vm();
+    load(
+        &mut vm,
+        r#"
+        Input:Command("coded", function(inv)
+            inv:Fail({ code = "git/no_repo", message = "not a repo", next = "open one" })
+        end)
+    "#,
+    );
+    let reply = command(&mut vm, "coded", call(None, None)).unwrap();
+    let r = (reply.intents.iter())
+        .find_map(|it| it.reply.clone())
+        .expect("a reply");
+    assert_eq!((r.text.as_str(), r.tone()), ("not a repo", i::Tone::Error));
+    assert_eq!(r.code.as_deref(), Some("git/no_repo"));
+    assert_eq!(r.next.as_deref(), Some("open one"));
+}
+
+#[test]
 fn reply_and_fail_answer_once() {
     let (mut vm, _rx) = vm();
     load(

@@ -22,7 +22,7 @@ use h7_services_gen::ir;
 use h7_services_gen::load;
 use h7_services_gen::lock;
 use h7_services_gen::model::{
-    CallDef, CallStatus, Coalesce, Direction, EnumDef, ErrorDef, EventDef, Field, Isolation,
+    CallDef, CallStatus, Coalesce, Direction, EnumDef, ErrorDef, EventDef, Field, Isolation, Level,
     NodeDef, Prop, RemoteDef, RemoteKind, Requires, SchemaFile, ServiceHeader, TypeDef, Visibility,
     WorkspaceAccess,
 };
@@ -524,6 +524,10 @@ fn calls(keys: Vec<String>) -> impl Strategy<Value = BTreeMap<String, CallDef>> 
                     stream,
                     vault,
                     status: CallStatus::Served,
+                    level: Level::Stable,
+                    internal_for: Vec::new(),
+                    since: None,
+                    deprecated: None,
                 },
             ),
         0..4,
@@ -540,6 +544,10 @@ fn events(keys: Vec<String>) -> impl Strategy<Value = BTreeMap<String, EventDef>
                 visibility,
                 log,
                 summary: None,
+                level: Level::Stable,
+                internal_for: Vec::new(),
+                since: None,
+                deprecated: None,
             },
         ),
         0..3,

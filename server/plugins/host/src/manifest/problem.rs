@@ -1,41 +1,11 @@
-//! Problems: what is wrong with a plugin, with a code, a level and where.
+//! Problems: what is wrong with a plugin, with a code, a severity and
+//! where.
 
-use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::OnceLock;
 
-/// How bad a problem is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Level {
-    Info,
-    Warn,
-    Error,
-}
-
-impl Level {
-    pub fn parse(text: &str) -> Option<Level> {
-        match text {
-            "info" => Some(Level::Info),
-            "warn" => Some(Level::Warn),
-            "error" => Some(Level::Error),
-            _ => None,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Level::Info => "info",
-            Level::Warn => "warn",
-            Level::Error => "error",
-        }
-    }
-}
-
-impl fmt::Display for Level {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
+pub use h7_errors::Severity;
+// A declared code's keys: `[errors.<code>]` in a manifest.
+pub use h7_plugins_runtime::errors::CodeSpec as ErrorDoc;
 
 /// A problem code: `h7/<code>` for H7's own, `<plugin>/<code>` for a
 /// plugin's. Matches `^[a-z0-9-]+/[a-z0-9_]+$`.
@@ -78,6 +48,43 @@ pub fn valid_local_code(code: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
+/// An API 2 `[errors.<code>]` (`level`, `message`, `help`) as `h7-server
+/// plugin migrate` writes it (error codes spec 8.1): class `plugin`, its
+/// author fixes it, `help` is both next and fix, the holes are its fields,
+/// and the title is the message's first sentence.
+pub fn api2_error(severity: Severity, message: &str, help: &str) -> ErrorDoc {
+    let mut fields: Vec<String> = Vec::new();
+    for text in [message, help] {
+        for name in h7_errors::rules::holes(text).unwrap_or_default() {
+            if !fields.iter().any(|f| f == name) {
+                fields.push(name.to_string());
+            }
+        }
+    }
+    ErrorDoc {
+        title: first_sentence(message),
+        message: message.to_string(),
+        next: help.to_string(),
+        fix: help.to_string(),
+        doc: String::new(),
+        class: h7_errors::Class::Plugin,
+        severity,
+        fixer: h7_errors::Fixer::Author,
+        retry: h7_errors::Retry::No,
+        show: h7_errors::Show::Message,
+        fields,
+        once: Vec::new(),
+        replaces: Vec::new(),
+        deprecated: None,
+    }
+}
+
+/// The text up to its first full stop, without it.
+pub fn first_sentence(text: &str) -> String {
+    let end = text.find(". ").unwrap_or(text.len());
+    text[..end].trim_end_matches('.').to_string()
+}
+
 /// A one-key repair the manager can offer for a problem.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fix {
@@ -94,7 +101,7 @@ pub struct Problem {
     /// The plugin's name (or the folder's, when the name is unknown).
     pub plugin: String,
     pub code: Code,
-    pub level: Level,
+    pub level: Severity,
     pub message: String,
     /// The TOML key path of what is wrong, one item per key (an array item
     /// is its index). Empty when the problem is not about one key.
@@ -105,17 +112,13 @@ pub struct Problem {
 }
 
 impl Problem {
-    /// A problem with one of H7's codes, at the catalog's level.
+    /// A problem with one of H7's codes, at the registry's severity. A
+    /// problem never ends H7, so `fatal` reads as `error`.
     pub fn core(plugin: &str, code: h7_errors::Code, message: impl Into<String>) -> Problem {
-        // The catalog is keyed by the name after `h7/`.
-        let local = code.as_str().split_once('/').map_or("", |(_, name)| name);
-        // A renamed code keeps the level its old name has there.
-        let level = core_error(local)
-            .or_else(|| {
-                let spec = h7_errors::global().get(code)?;
-                (spec.replaces.iter()).find_map(|old| core_error(old.strip_prefix("h7/")?))
-            })
-            .map_or(Level::Error, |e| e.level);
+        let level = match h7_errors::global().get(code).map(|s| s.severity) {
+            Some(Severity::Fatal) | None => Severity::Error,
+            Some(severity) => severity,
+        };
         Problem {
             plugin: plugin.to_string(),
             code: Code::core(code),
@@ -132,7 +135,7 @@ impl Problem {
         self
     }
 
-    pub fn with_level(mut self, level: Level) -> Problem {
+    pub fn with_level(mut self, level: Severity) -> Problem {
         self.level = level;
         self
     }
@@ -160,49 +163,6 @@ impl fmt::Display for Problem {
         }
         Ok(())
     }
-}
-
-/// What an error code means: `[errors.<code>]` in a manifest, or an entry
-/// of H7's own catalog.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ErrorDoc {
-    pub level: Level,
-    pub message: String,
-    pub help: String,
-}
-
-/// H7's own error catalog, `core_errors.toml`, by code (without `h7/`).
-pub fn core_errors() -> &'static BTreeMap<String, ErrorDoc> {
-    static CATALOG: OnceLock<BTreeMap<String, ErrorDoc>> = OnceLock::new();
-    CATALOG.get_or_init(|| {
-        let table: toml::Table =
-            toml::from_str(include_str!("core_errors.toml")).unwrap_or_default();
-        let text = |v: &toml::Value, key: &str| {
-            v.get(key)
-                .and_then(toml::Value::as_str)
-                .unwrap_or_default()
-                .to_string()
-        };
-        (table.iter())
-            .map(|(code, v)| {
-                let level = v
-                    .get("level")
-                    .and_then(toml::Value::as_str)
-                    .and_then(Level::parse);
-                let doc = ErrorDoc {
-                    level: level.unwrap_or(Level::Error),
-                    message: text(v, "message"),
-                    help: text(v, "help"),
-                };
-                (code.clone(), doc)
-            })
-            .collect()
-    })
-}
-
-/// One code of H7's catalog, without `h7/`.
-pub fn core_error(code: &str) -> Option<&'static ErrorDoc> {
-    core_errors().get(code)
 }
 
 /// Text with control characters escaped, so a manifest's keys or a file

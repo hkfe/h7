@@ -57,8 +57,11 @@ fn plugin_notes(env: &TestEnv) -> CallCtx {
 }
 
 #[test]
-fn codes_are_area_slash_name() {
+fn codes_are_owner_slash_name() {
     assert!(valid_code("h7/disk_full") && valid_code("notes/sync_failed") && valid_code("a1/b_2"));
+    // The owner is a plugin's name as written, dashes and all.
+    assert!(valid_code("git-sync/no_remote") && valid_code("git_sync/no_remote"));
+    assert!(!valid_code("git-sync/no-remote") && !valid_code("Git-sync/x"));
     assert!(!valid_code("h7") && !valid_code("H7/x") && !valid_code("h7/x/y") && !valid_code("/x"));
     assert!(!valid_code("h7/") && !valid_code("h7/X") && !valid_code("h7/a-b") && !valid_code(""));
 }
@@ -439,11 +442,19 @@ async fn wait_quiet(store: &h7_store::store::Store, log: &h7_kernel::Address) ->
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn dashed_plugin_raises_in_its_underscored_area() {
+async fn a_dashed_plugin_raises_under_its_name() {
     let env = TestEnv::new();
     let svc = Notices::new(env.store());
     let plugin = env.ctx("plugin/git-sync", env.limits(Level::I1, &["*"], false));
-    let own = raise(&svc, &plugin, "git_sync/x").await.unwrap();
+    let own = raise(&svc, &plugin, "git-sync/x").await.unwrap();
+    // Through 0.6.x the old underscore owner is taken and rewritten.
+    let old = raise(&svc, &plugin, "git_sync/y").await.unwrap();
+    let core = env.i0(&["*"]);
+    let mut codes: Vec<String> = (list(&svc, &core, None).await.into_iter())
+        .map(|x| x.code)
+        .collect();
+    codes.sort();
+    assert_eq!(codes, ["git-sync/x", "git-sync/y"]);
     assert_eq!(
         raise(&svc, &plugin, "other/x").await.unwrap_err(),
         "h7/notices_bad_notice"
@@ -452,12 +463,14 @@ async fn dashed_plugin_raises_in_its_underscored_area() {
         raise(&svc, &plugin, "h7/x").await.unwrap_err(),
         "h7/notices_bad_notice"
     );
-    assert!(
-        call::<n::ClearReply>(&svc, &plugin, "clear", n::ClearRequest { id: own.id })
-            .await
-            .unwrap()
-            .cleared
-    );
+    for id in [own.id, old.id] {
+        assert!(
+            call::<n::ClearReply>(&svc, &plugin, "clear", n::ClearRequest { id })
+                .await
+                .unwrap()
+                .cleared
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -9,9 +9,9 @@ use std::fmt::Write as _;
 
 use crate::emit::HEADER_LINE;
 use crate::emit::json_errors::text;
-use crate::ir::{Ir, LEGACY_TOOLS, Message, Service, package};
+use crate::ir::{Ir, LEGACY_TOOLS, Message, Service, Stability, package};
 use crate::model::{
-    CallStatus, Consent, Direction, Isolation, ParamKind, RemoteKind, WorkspaceAccess,
+    CallStatus, Consent, Direction, Isolation, Level, ParamKind, RemoteKind, WorkspaceAccess,
 };
 
 /// Where `grants.json` goes, from the repository root.
@@ -273,7 +273,7 @@ pub fn grants_json(ir: &Ir) -> String {
     let mut calls = Vec::new();
     for s in by_key(ir) {
         for c in &s.calls {
-            let fields = obj(vec![
+            let mut fields = vec![
                 ("tool", J::Str(c.requires.tool.clone())),
                 (
                     "workspace",
@@ -284,7 +284,9 @@ pub fn grants_json(ir: &Ir) -> String {
                     J::Str(isolation(c.requires.isolation).to_string()),
                 ),
                 ("status", J::Str(status(c.status).to_string())),
-            ]);
+            ];
+            fields.extend(stability(&c.stability));
+            let fields = obj(fields);
             calls.push((format!("{}.{}", s.key, c.name), fields));
         }
     }
@@ -294,6 +296,33 @@ pub fn grants_json(ir: &Ir) -> String {
         ("methods", J::Obj(calls)),
         ("legacy_tools", J::List(legacy)),
     ])
+}
+
+/// A call's level keys (plugin API v3 spec 16.5), each only when set, so
+/// a plain stable call has none: `level` (`proposed` or `internal`),
+/// `internal_for`, `since` and `deprecated` (`since`, `use`, `removal`).
+fn stability(st: &Stability) -> Vec<(&'static str, J)> {
+    let mut out = Vec::new();
+    match st.level {
+        Level::Stable => {}
+        Level::Proposed => out.push(("level", J::Str("proposed".to_string()))),
+        Level::Internal => out.push(("level", J::Str("internal".to_string()))),
+    }
+    if !st.internal_for.is_empty() {
+        out.push(("internal_for", strings(&st.internal_for)));
+    }
+    if let Some(since) = &st.since {
+        out.push(("since", J::Str(since.clone())));
+    }
+    if let Some(d) = &st.deprecated {
+        let mut keys = vec![("since", J::Str(d.since.clone()))];
+        if let Some(u) = &d.use_ {
+            keys.push(("use", J::Str(u.clone())));
+        }
+        keys.push(("removal", J::Str(d.removal.clone())));
+        out.push(("deprecated", obj(keys)));
+    }
+    out
 }
 
 /// A message's fields by name: number, type as the schema writes it, and
