@@ -590,7 +590,8 @@ impl ThreadActor {
         payload: Vec<u8>,
     ) -> Result<(), ActorFault> {
         let entry = NewEntry::new(self.me.clone(), kind, Bytes::from(payload));
-        let entry = match ctx.current() {
+        // The request's id, so `h7 debug --cause` finds what it led to.
+        let entry = match ctx.trace() {
             Some(cause) => entry.caused_by(cause),
             None => entry,
         };

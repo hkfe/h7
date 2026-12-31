@@ -492,6 +492,7 @@ impl Session {
         let ctx = RemoteCtx {
             client: self.client.clone(),
             grant,
+            cause: reply_to,
         };
         self.calls.spawn(async move {
             let result = match svc.dispatch(&ctx, info.remote, &args) {

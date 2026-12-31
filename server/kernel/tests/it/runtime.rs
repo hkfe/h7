@@ -298,6 +298,28 @@ async fn actor_letters_carry_the_grant_and_the_cause() {
     );
 }
 
+/// Contract spec 8.5: a call that is part of a request passes the
+/// request's id on, so one id follows it through every hop.
+#[tokio::test(start_paused = true)]
+async fn a_call_made_for_a_request_carries_the_requests_id() {
+    let gate = fake_gate();
+    let k = Kernel::start(KernelConfig::new(fake_store(), gate.clone())).unwrap();
+    register_threads(&k, Arc::new(AtomicU64::new(0)));
+    let request = MsgId::generate();
+    let forward = call(
+        &thread(1),
+        TestMsg::Forward {
+            to: thread(2),
+            text: "hop".into(),
+        },
+    )
+    .caused_by(request);
+    k.router().send(forward).unwrap();
+    gate.wait_seen(2).await;
+    let seen: Vec<_> = gate.seen().into_iter().map(|s| (s.to, s.cause)).collect();
+    assert_eq!(seen[1], (thread(2), Some(request)));
+}
+
 #[tokio::test(start_paused = true)]
 async fn unregister_removes_the_route() {
     let (fx, _) = start(8);
