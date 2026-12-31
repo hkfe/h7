@@ -56,6 +56,34 @@ async fn an_unregistered_address_has_no_route() {
     assert_eq!(fx.kernel.stats().live, 0);
 }
 
+/// `h7 debug` sees the router: each letter before it goes, then how it
+/// went. The tap is process-wide; nextest runs each test in its own process.
+#[tokio::test(start_paused = true)]
+async fn the_route_tap_sees_each_letter_and_how_it_went() {
+    use h7_kernel::router::{RouteSeen, RouteTap, set_route_tap};
+    use std::sync::Mutex;
+    let (fx, _) = start(8);
+    let seen: Arc<Mutex<Vec<(Address, bool)>>> = Arc::default();
+    let log = seen.clone();
+    let tap: RouteTap = Arc::new(move |l: &Letter| {
+        let (to, log) = (l.to.clone(), log.clone());
+        let done: RouteSeen = Box::new(move |r: Result<(), &SendError>| {
+            log.lock().unwrap().push((to, r.is_ok()));
+        });
+        Some(done)
+    });
+    set_route_tap(Some(tap));
+    let t = thread(1);
+    append_ok(&fx.kernel, &t, "m1").await;
+    let p = a("h7://t/n/plugin/x");
+    assert!(send(&fx.kernel, &p, TestMsg::Panic).is_err());
+    set_route_tap(None);
+    assert!(!h7_kernel::router::route_tap_on());
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen.contains(&(t, true)), "{seen:?}");
+    assert!(seen.contains(&(p, false)), "{seen:?}");
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_full_mailbox_answers_busy_and_hands_the_letter_back() {
     let (fx, _) = start(2);

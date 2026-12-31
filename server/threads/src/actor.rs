@@ -1727,7 +1727,7 @@ impl ThreadActor {
                 self.on_create(ctx, create, Some(of), &letter.from, &letter.grant)
                     .await?
             }
-            ThreadMsg::Say(s) => self.on_say(ctx, s, letter.id).await?,
+            ThreadMsg::Say(s) => self.on_say(ctx, s, letter.trace()).await?,
             ThreadMsg::Interrupt | ThreadMsg::Cool if self.state.created.is_none() => {
                 ThreadReply::failed(&ThreadError::NotCreated {
                     addr: self.me.clone(),
@@ -1736,7 +1736,7 @@ impl ThreadActor {
             ThreadMsg::Interrupt => {
                 self.pause_queue(ctx).await?;
                 if let Some(hot) = &self.hot
-                    && let Err(e) = hot.send(Input::Interrupt, Some(letter.id)).await
+                    && let Err(e) = hot.send(Input::Interrupt, Some(letter.trace())).await
                 {
                     self.notice(codes::THREAD_SESSION_FAILED, e.to_string());
                 }
