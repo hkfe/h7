@@ -169,7 +169,8 @@ jobs:
       # against the plugin's own grant, for every plugin under plugins/.
       - name: Check equals start
         if: ${{ !cancelled() && steps.present.outputs.dirs != '' }}
-        run: cargo test --locked -p h7-server --test it -- check_equals_start::
+        run: |
+          cargo test --locked -p h7-server --test it -- check_equals_start::
 
   review:
     needs: gates
