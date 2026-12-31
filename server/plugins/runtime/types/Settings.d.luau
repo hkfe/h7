@@ -14,7 +14,10 @@
 -- Maybe getter (MaybeBool, MaybeNumber, MaybeString, MaybeList). A Maybe
 -- getter reads any setting of its kind. A secret is never read here.
 -- A setting declared folder = true may also be set by a repo's
--- .h7/config.toml, once the person accepts it: read it with Settings:For.
+-- .h7/config.toml, once the person accepts it, and one declared
+-- thread = true by the person for one thread: read them with Settings:For
+-- or Settings:Get. A value resolves thread, then folder, then global, then
+-- the default.
 -- Errors: h7/bad_argument for a key the plugin does not declare, a getter
 -- of another kind, or a plain getter on a setting with no value.
 
@@ -29,6 +32,7 @@ export type SettingsView = {
 	MaybeString: (self: SettingsView, key: string) -> ReadValue<string?>,
 	List: (self: SettingsView, key: string) -> ReadValue<{ string }>,
 	MaybeList: (self: SettingsView, key: string) -> ReadValue<{ string }?>,
+	Get: (self: SettingsView, key: string) -> ReadValue<any>,
 }
 
 declare extern type Settings with
@@ -58,18 +62,30 @@ declare extern type Settings with
 	--- set to an empty list.
 	--- @since 2.0
 	function MaybeList(self, key: string): ReadValue<{ string }?>
-	--- The settings as a folder sees them (an absolute path): the values its
-	--- repo's .h7/config.toml [settings] sets and the person accepted, over
-	--- the plain ones. Only a setting declared folder = true takes a folder
-	--- value, never a loosens, secret or hosts one. With anything but a
-	--- path (nil, or a 0.5 Session), or outside a repo, the view reads the
-	--- plain settings.
+	--- The settings as a folder or a thread sees them. A folder (an absolute
+	--- path) reads the values its repo's .h7/config.toml [settings] sets
+	--- and the person accepted, over the plain ones. Only a setting
+	--- declared folder = true takes a folder value, never a loosens, secret
+	--- or hosts one. A thread (its h7:// address) reads the values the
+	--- person set for that thread over its folder's: only a setting
+	--- declared thread = true takes a thread value. With anything else
+	--- (nil, or a 0.5 Session), or outside a repo, the view reads the plain
+	--- settings.
 	--- @since 2.0
-	function For(self, folder: any): SettingsView
+	function For(self, place: any): SettingsView
+	--- One setting of any kind, live: nil while unset. With a thread (its
+	--- h7:// address), as that thread sees it (see For).
+	--- Errors: h7/bad_argument for a key the plugin does not declare, or a
+	--- thread that is not an address.
+	--- @since 3.0
+	function Get(self, key: string, thread: string?): ReadValue<any>
 	--- A key whose value changed, once per key, after the new values are in
-	--- place, with the layer that changed it: "global" (a save) or "folder"
-	--- (the repo's file, or the person's answer about it).
+	--- place, with the layer that changed it: "global" (a save), "folder"
+	--- (the repo's file, the person's answer about it, or a thread's move
+	--- to another folder) or "thread" (a value set for one thread). The
+	--- third value is the thread whose view changed, nil for the plain
+	--- values or a folder's.
 	--- @signal
 	--- @since 2.0
-	Changed: Signal<string, string>
+	Changed: Signal<string, string, string?>
 end

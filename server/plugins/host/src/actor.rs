@@ -497,7 +497,7 @@ impl PluginActor {
                 "Settings",
                 h7_plugins_runtime::settings::local(
                     Arc::clone(&values),
-                    self.shared.settings.folder_fn(&self.name, self.inc),
+                    self.shared.settings.view_fn(&self.name, self.inc),
                 ),
             ),
             ("Log", h7_plugins_runtime::log::local()),

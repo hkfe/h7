@@ -190,7 +190,8 @@ set to `""` reads as unset.
 
 Plugin API 3 adds three layer keys. `folder = true` lets a repo's
 `.h7/config.toml` set the setting for its folder, once the person accepts
-it; `Settings:For(folder)` reads it. `thread = true` lets a chat set it.
+it; `Settings:For(folder)` reads it. `thread = true` lets a chat set it;
+`Settings:For(thread)` and `Settings:Get(key, thread)` read it.
 `loosens = true` marks a setting that widens what the plugin does; a
 folder never sets it, nor a secret or a setting with `hosts`, so `folder`
 cannot go with any of them. See [Settings](../guide/settings.md).

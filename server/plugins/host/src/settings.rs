@@ -18,6 +18,14 @@
 //! a folder value. A value that does not check keeps the layer below and
 //! is reported once (`h7/plugin_setting_invalid`). A change to the folder file
 //! fires `Settings.Changed` with the layer `folder`.
+//!
+//! The thread layer (spec 11.2): `Settings:For(thread)` reads the values
+//! the thread sets for itself (its Selection.options, under
+//! `<plugin>/<key>`) over its folder's, over the global ones. Only a
+//! setting declared `thread = true` that is not a secret takes a thread
+//! value. The server tells the book each thread's folder and values
+//! ([`SettingsBook::threads_are`]); a change fires `Settings.Changed` with
+//! the layer `thread` and the thread.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -26,7 +34,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use h7_kernel::Ctx;
 use h7_plugins_runtime::rt::CoreValue;
-use h7_plugins_runtime::settings::{Declared, FolderFn, Getter, Values};
+use h7_plugins_runtime::settings::{Declared, Getter, Values, ViewFn};
 use serde_json::Value as Json;
 
 use crate::folders::{self, Answered, Proposal};
@@ -36,6 +44,12 @@ use crate::manifest::{Kind, Manifest, Setting, effective_settings, validate_valu
 pub const GLOBAL: &str = "global";
 /// See [`GLOBAL`].
 pub const FOLDER: &str = "folder";
+/// See [`GLOBAL`].
+pub const THREAD: &str = "thread";
+
+/// A key that changed, the layer that changed it, and the thread whose
+/// view it changed in (none for the plain values or a folder view).
+pub type Change = (String, &'static str, Option<String>);
 
 /// The largest settings file read, in bytes (the config service's limit).
 pub const MAX_SETTINGS: u64 = 1 << 20;
@@ -207,6 +221,69 @@ pub fn folder_layer(
     (values, refused)
 }
 
+/// What the server knows of one thread: the repo root of its folder, and
+/// the setting values it sets for itself, by catalog id
+/// (`<plugin>/<key>`), as the catalog keeps them (text).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ThreadInfo {
+    pub root: Option<PathBuf>,
+    pub values: BTreeMap<String, String>,
+}
+
+/// `text`, a catalog value, as the TOML value of a setting of `kind`: a
+/// list holds one item per line. `None` when it is not one.
+fn toml_of_text(kind: &Kind, text: &str) -> Option<toml::Value> {
+    Some(match kind {
+        Kind::Bool => toml::Value::Boolean(text.parse().ok()?),
+        Kind::Int { .. } => toml::Value::Integer(text.trim().parse().ok()?),
+        Kind::Float { .. } => toml::Value::Float(text.trim().parse().ok()?),
+        Kind::List { item, .. } => toml::Value::Array(if text.is_empty() {
+            Vec::new()
+        } else {
+            (text.split('\n'))
+                .map(|t| toml_of_text(item, t))
+                .collect::<Option<Vec<_>>>()?
+        }),
+        Kind::String { .. } | Kind::Enum { .. } | Kind::Path { .. } | Kind::Model => {
+            toml::Value::String(text.to_string())
+        }
+    })
+}
+
+/// The thread layer of a plugin whose settings are `settings`: each value
+/// the thread sets that a thread may set, by key. Each value that does not
+/// check gives one line saying why, never the value.
+pub fn thread_layer(
+    plugin: &str,
+    settings: &[Setting],
+    thread: &ThreadInfo,
+) -> (BTreeMap<String, Json>, Vec<String>) {
+    let mut values = BTreeMap::new();
+    let mut refused = Vec::new();
+    let prefix = format!("{plugin}/");
+    for (id, text) in &thread.values {
+        let Some(key) = id.strip_prefix(&prefix) else {
+            continue;
+        };
+        let Some(s) = settings.iter().find(|s| s.key == key) else {
+            continue;
+        };
+        if !s.thread || s.secret {
+            continue;
+        }
+        match toml_of_text(&s.kind, text).map(|v| validate_value(s, &v)) {
+            Some(Ok(checked)) => {
+                values.insert(key.to_string(), json_of(&checked));
+            }
+            _ => refused.push(format!(
+                "the thread sets {id} to a value that is not a valid {}; the value below it holds",
+                s.kind.name()
+            )),
+        }
+    }
+    (values, refused)
+}
+
 /// `global` with `layer` over it.
 fn over(global: &BTreeMap<String, Json>, layer: &BTreeMap<String, Json>) -> BTreeMap<String, Json> {
     let mut out = global.clone();
@@ -225,28 +302,49 @@ struct Running {
     global: BTreeMap<String, Json>,
     /// The views `Settings:For` gave, by repo root.
     views: BTreeMap<PathBuf, Values>,
+    /// The views `Settings:For(thread)` gave, by thread address.
+    thread_views: BTreeMap<String, Values>,
     /// Keys changed since the incarnation last fired `Settings.Changed`,
-    /// with the layer that changed them.
-    changed: BTreeSet<(String, &'static str)>,
+    /// with the layer that changed them and the thread.
+    changed: BTreeSet<Change>,
 }
 
 impl Running {
     /// Sets `view`'s values to `new`, noting each key that changed in
-    /// `layer`; true when one did.
+    /// `layer` (for `thread`); true when one did.
     fn set_view(
-        changed: &mut BTreeSet<(String, &'static str)>,
+        changed: &mut BTreeSet<Change>,
         view: &Values,
         new: &BTreeMap<String, Json>,
         layer: &'static str,
+        thread: Option<&str>,
     ) -> bool {
         let mut any = false;
         for (k, d) in view.iter() {
             if d.value.set(new.get(k).cloned().unwrap_or(Json::Null)) {
-                changed.insert((k.clone(), layer));
+                changed.insert((k.clone(), layer, thread.map(str::to_string)));
                 any = true;
             }
         }
         any
+    }
+
+    /// The values `name` reads in `thread`: the thread's over its
+    /// folder's over the global ones.
+    fn thread_values(
+        &self,
+        name: &str,
+        thread: Option<&ThreadInfo>,
+        folders: &BTreeMap<PathBuf, Folder>,
+    ) -> BTreeMap<String, Json> {
+        let folder = (thread.and_then(|t| t.root.as_ref()))
+            .and_then(|root| folders.get(root))
+            .map(|f| folder_layer(name, &self.settings, f).0)
+            .unwrap_or_default();
+        let own = thread
+            .map(|t| thread_layer(name, &self.settings, t).0)
+            .unwrap_or_default();
+        over(&over(&self.global, &folder), &own)
     }
 }
 
@@ -268,6 +366,8 @@ pub struct SettingsBook {
     running: Mutex<BTreeMap<String, Running>>,
     /// The folders `Settings:For` or a thread named, by repo root.
     folders: Mutex<BTreeMap<PathBuf, Folder>>,
+    /// Each thread's folder and own values, by thread address.
+    threads: Mutex<BTreeMap<String, ThreadInfo>>,
     /// Where a problem a `Settings:For` read finds goes.
     notes: OnceLock<NoteFn>,
 }
@@ -279,6 +379,7 @@ impl SettingsBook {
             home,
             running: Mutex::default(),
             folders: Mutex::default(),
+            threads: Mutex::default(),
             notes: OnceLock::new(),
         }
     }
@@ -314,6 +415,7 @@ impl SettingsBook {
                 settings: Arc::new(m.settings.clone()),
                 global: loaded.values.clone(),
                 views: BTreeMap::new(),
+                thread_views: BTreeMap::new(),
                 changed: BTreeSet::new(),
             },
         );
@@ -321,6 +423,18 @@ impl SettingsBook {
 
     fn lock_folders(&self) -> MutexGuard<'_, BTreeMap<PathBuf, Folder>> {
         self.folders.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock_threads(&self) -> MutexGuard<'_, BTreeMap<String, ThreadInfo>> {
+        self.threads.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Shows a problem a read finds to the person, once per line.
+    fn note(&self, name: &str, line: &str) {
+        match self.notes.get() {
+            Some(note) => note(name, line),
+            None => tracing::warn!(plugin = %name, "{line}"),
+        }
     }
 
     /// The repo roots of the folders known.
@@ -360,7 +474,29 @@ impl SettingsBook {
             // The host shows the refused lines (`folder_is`).
             let (layer, _) = folder_layer(name, &r.settings, &folder);
             let new = over(&r.global, &layer);
-            if Running::set_view(&mut r.changed, &view, &new, FOLDER) {
+            if Running::set_view(&mut r.changed, &view, &new, FOLDER, None) {
+                out.push(FolderWake {
+                    inc: r.inc,
+                    ctx: r.ctx.clone(),
+                });
+            }
+        }
+        drop(running);
+        // A thread in that folder reads it under its own values.
+        let folders = self.lock_folders().clone();
+        let threads = self.lock_threads().clone();
+        let mut running = self.lock();
+        for (name, r) in running.iter_mut() {
+            let views: Vec<(String, Values)> = (r.thread_views.iter())
+                .filter(|(t, _)| threads.get(*t).and_then(|i| i.root.as_deref()) == Some(root))
+                .map(|(t, v)| (t.clone(), Arc::clone(v)))
+                .collect();
+            let mut any = false;
+            for (thread, view) in views {
+                let new = r.thread_values(name, threads.get(&thread), &folders);
+                any |= Running::set_view(&mut r.changed, &view, &new, FOLDER, Some(&thread));
+            }
+            if any && !out.iter().any(|w| w.inc == r.inc) {
                 out.push(FolderWake {
                     inc: r.inc,
                     ctx: r.ctx.clone(),
@@ -368,6 +504,86 @@ impl SettingsBook {
             }
         }
         out
+    }
+
+    /// Each thread's folder and own values now, by thread address: the
+    /// running plugins' thread views take them. A thread left out is gone.
+    /// Returns the plugins to wake.
+    pub(crate) fn threads_are(&self, now: BTreeMap<String, ThreadInfo>) -> Vec<FolderWake> {
+        let before = std::mem::replace(&mut *self.lock_threads(), now.clone());
+        // A thread's new folder is read once, as `Settings:For` reads it.
+        for root in now.values().filter_map(|t| t.root.as_ref()) {
+            let _ = self.folder_or_read(root);
+        }
+        let folders = self.lock_folders().clone();
+        let mut out = Vec::new();
+        let mut notes = Vec::new();
+        let mut running = self.lock();
+        for (name, r) in running.iter_mut() {
+            r.thread_views.retain(|t, _| now.contains_key(t));
+            let views: Vec<(String, Values)> = (r.thread_views.iter())
+                .filter(|(t, _)| before.get(*t) != now.get(*t))
+                .map(|(t, v)| (t.clone(), Arc::clone(v)))
+                .collect();
+            let mut any = false;
+            for (thread, view) in views {
+                let info = now.get(&thread);
+                if let Some(info) = info {
+                    let refused = thread_layer(name, &r.settings, info).1;
+                    notes.extend(refused.into_iter().map(|l| (name.clone(), l)));
+                }
+                let layer = match (before.get(&thread), info) {
+                    (Some(b), Some(n)) if b.root != n.root => FOLDER,
+                    _ => THREAD,
+                };
+                let new = r.thread_values(name, info, &folders);
+                any |= Running::set_view(&mut r.changed, &view, &new, layer, Some(&thread));
+            }
+            if any {
+                out.push(FolderWake {
+                    inc: r.inc,
+                    ctx: r.ctx.clone(),
+                });
+            }
+        }
+        drop(running);
+        for (name, line) in notes {
+            self.note(&name, &line);
+        }
+        out
+    }
+
+    /// The values incarnation `inc` of `name` reads in `thread` (an
+    /// address): the thread's own values over its folder's over the
+    /// global ones. A thread the server has not told of yet reads the
+    /// global values until it does. `None` when `name` is not running.
+    pub fn thread_view(&self, name: &str, inc: u64, thread: &str) -> Option<Values> {
+        {
+            let running = self.lock();
+            let r = running.get(name).filter(|r| r.inc == inc)?;
+            if let Some(v) = r.thread_views.get(thread) {
+                return Some(Arc::clone(v));
+            }
+        }
+        let info = self.lock_threads().get(thread).cloned();
+        if let Some(root) = info.as_ref().and_then(|t| t.root.clone()) {
+            let _ = self.folder_or_read(&root);
+        }
+        let folders = self.lock_folders().clone();
+        let mut running = self.lock();
+        let r = running.get_mut(name).filter(|r| r.inc == inc)?;
+        let new = r.thread_values(name, info.as_ref(), &folders);
+        let refused = info
+            .as_ref()
+            .map(|t| thread_layer(name, &r.settings, t).1)
+            .unwrap_or_default();
+        let values = values_of(&r.settings, &new);
+        let view = Arc::clone(r.thread_views.entry(thread.to_string()).or_insert(values));
+        drop(running);
+        for line in refused {
+            self.note(name, &line);
+        }
+        Some(view)
     }
 
     /// The values incarnation `inc` of `name` reads in the folder `dir`:
@@ -387,10 +603,7 @@ impl SettingsBook {
         let folder = self.folder_or_read(&root);
         let (layer, refused) = folder_layer(name, &settings, &folder);
         for line in refused {
-            match self.notes.get() {
-                Some(note) => note(name, &line),
-                None => tracing::warn!(plugin = %name, "{line}"),
-            }
+            self.note(name, &line);
         }
         let values = values_of(&settings, &over(&global, &layer));
         let mut running = self.lock();
@@ -398,11 +611,19 @@ impl SettingsBook {
         Some(Arc::clone(r.views.entry(root).or_insert(values)))
     }
 
-    /// `Settings:For` for incarnation `inc` of `name`.
-    pub(crate) fn folder_fn(self: &Arc<Self>, name: &str, inc: u64) -> FolderFn {
+    /// `Settings:For` for incarnation `inc` of `name`: a thread address
+    /// (`h7://...`) gives the thread's view, anything else is a folder.
+    pub(crate) fn view_fn(self: &Arc<Self>, name: &str, inc: u64) -> ViewFn {
         let book = Arc::downgrade(self);
         let name = name.to_string();
-        Arc::new(move |dir: &str| book.upgrade()?.view(&name, inc, Path::new(dir)))
+        Arc::new(move |place: &str| {
+            let book = book.upgrade()?;
+            if place.starts_with("h7://") {
+                book.thread_view(&name, inc, place)
+            } else {
+                book.view(&name, inc, Path::new(place))
+            }
+        })
     }
 
     /// Forgets incarnation `inc` of `name`; a later one is kept.
@@ -434,7 +655,7 @@ impl SettingsBook {
         let mut running = self.lock();
         let r = running.get_mut(name)?;
         let values = Arc::clone(&r.values);
-        let mut any = Running::set_view(&mut r.changed, &values, new, GLOBAL);
+        let mut any = Running::set_view(&mut r.changed, &values, new, GLOBAL, None);
         r.global = new.clone();
         // Each folder view keeps the folder's values over the new ones.
         let views: Vec<(PathBuf, Values)> = r
@@ -447,14 +668,23 @@ impl SettingsBook {
                 .get(&root)
                 .map(|f| folder_layer(name, &r.settings, f).0)
                 .unwrap_or_default();
-            any |= Running::set_view(&mut r.changed, &view, &over(new, &layer), GLOBAL);
+            any |= Running::set_view(&mut r.changed, &view, &over(new, &layer), GLOBAL, None);
+        }
+        // Each thread view keeps its thread's and folder's values over them.
+        let threads = self.lock_threads().clone();
+        let views: Vec<(String, Values)> = (r.thread_views.iter())
+            .map(|(t, v)| (t.clone(), Arc::clone(v)))
+            .collect();
+        for (thread, view) in views {
+            let new = r.thread_values(name, threads.get(&thread), &folders);
+            any |= Running::set_view(&mut r.changed, &view, &new, GLOBAL, Some(&thread));
         }
         any.then(|| (r.inc, r.ctx.clone()))
     }
 
     /// The keys changed since incarnation `inc` of `name` last asked, with
-    /// the layer that changed each.
-    pub(crate) fn take_changed(&self, name: &str, inc: u64) -> Vec<(String, &'static str)> {
+    /// the layer that changed each and the thread.
+    pub(crate) fn take_changed(&self, name: &str, inc: u64) -> Vec<Change> {
         let mut running = self.lock();
         match running.get_mut(name) {
             Some(r) if r.inc == inc => std::mem::take(&mut r.changed).into_iter().collect(),
