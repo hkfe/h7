@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test"
-import { create, toBinary } from "@bufbuild/protobuf"
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf"
 import { H7Error } from "@h7/client"
-import { CommandSchema } from "@h7/client/pb/h7/svc/catalog_pb"
+import { ArgKind, CommandSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 import { RunReplySchema } from "@h7/client/pb/h7/svc/commands_pb"
+import { CompleteReplySchema, CompleteRequestSchema } from "@h7/client/pb/h7/svc/plugin_pb"
 import { IntentKind, IntentSchema, Outcome, Tone } from "@h7/client/pb/h7/svc/intents_pb"
 import { QueuedMessageSchema } from "@h7/client/pb/h7/svc/tree_pb"
 import { FakeGateway } from "@h7/client/testing"
@@ -476,6 +477,21 @@ test("the window lists its own commands for the menu only while the catalog does
   const clear = toBinary(CommandSchema, create(CommandSchema, { name: "clear", description: "New chat", source: "client" }))
   gw.set(`${NODE}/catalog/main`, "Catalog", "commands", [clear])
   await waitFor(() => server.localCommands().length === 2, "clear in the catalog")
+})
+
+test("a plugin command's argument completes through plugin.complete at its plugin", async () => {
+  const { gw, server } = await setup()
+  const asked: string[] = []
+  gw.handle("git", "complete", (args) => {
+    const req = fromBinary(CompleteRequestSchema, args)
+    asked.push(`${req.name} ${req.arg} ${req.partial} ${req.thread ?? ""}`)
+    return toBinary(CompleteReplySchema, create(CompleteReplySchema, { choices: [{ id: "main", label: "main" }, { id: "master", label: "master" }] }))
+  })
+  const review = create(CommandSchema, { name: "review", description: "Review", source: "plugin:git", args: [{ name: "target", kind: ArgKind.CHOICE, complete: true }] })
+  gw.set(`${NODE}/catalog/main`, "Catalog", "commands", [toBinary(CommandSchema, review)])
+  await waitFor(() => server.catalog.commands().some((c) => c.name === "review"), "review in the catalog")
+  expect((await server.completeArg("/review ma", T1)).map((c) => c.line)).toEqual(["/review main", "/review master"])
+  expect(asked).toEqual([`review target ma ${T1}`])
 })
 
 test("recent chats show the title and pin their Thread node has now", async () => {

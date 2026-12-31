@@ -19,9 +19,11 @@ import {
   accents,
   CLIENT_COMMANDS,
   CommandRouter,
+  type Completion,
   type MountView,
   mounts,
   noticeIdOf,
+  pluginCompleter,
   sendUiEvent,
   type UiEvent,
   type ReplicaNode,
@@ -42,6 +44,7 @@ import { type Action as CatalogAction, ActionSchema, CommandSchema } from "@h7/c
 import { AskChoiceSchema } from "@h7/client/pb/h7/svc/intents_pb"
 
 import { boundActions, linkCaps } from "../../input/actions"
+import { filesIn } from "../../input/attach"
 import type { Agent, AgentState, Chat, Chip, Event, KeyBinding, Level, UiPiece, QueueGetResult, QueueOp, SessionInfo, SessionResult, Todo } from "../../model"
 import { entrySeqs } from "../../view/transcript"
 import type { Attached, BackendState, CatalogCommand, CatalogPick, ChipsMessage, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, ThreadUsage, UiMessage } from "../port"
@@ -250,6 +253,13 @@ export class SdkServer implements LinkedServer {
         const backend = this.node(thread)?.props.get("backend")
         return typeof backend === "string" ? backend : undefined
       },
+      // Command arguments (plugin API v3 10.1): a plugin's choices through plugin.complete, threads and files from what this window holds.
+      complete: pluginCompleter(client),
+      threads: () => this.sessions().map((s) => ({ id: s.session_id, label: s.title?.trim() || s.cwd || s.session_id })),
+      paths: (partial, thread) => {
+        const cwd = thread ? this.sessions().find((s) => s.session_id === thread)?.cwd : undefined
+        return cwd ? filesIn(cwd).filter((f) => f.startsWith(partial)).slice(0, 50) : []
+      },
     })
     for (const t of this.trees) {
       this.stops.push(t.replica.changed.connect((c) => this.treeChanged(c)))
@@ -267,6 +277,11 @@ export class SdkServer implements LinkedServer {
         for (const fn of this.goneFns) fn(e)
       }),
     )
+  }
+
+  /** What a typed command's argument completes to (plugin API v3 10.1), a plugin's own choices included. */
+  completeArg(line: string, thread?: string): Promise<Completion[]> {
+    return this.router.complete(line, thread)
   }
 
   /** The commands this window runs itself (/clear, /resume, /quit), for the `/` menu when the catalog does not list them. */

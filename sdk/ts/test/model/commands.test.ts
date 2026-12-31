@@ -3,6 +3,7 @@ import { afterEach, expect, test } from "bun:test"
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf"
 import {
   Address,
+  ArgKind,
   Catalog,
   CLIENT_COMMANDS,
   CommandRouter,
@@ -16,6 +17,7 @@ import {
   newSeed,
   OptionKind,
   Outcome,
+  pluginCompleter,
   serviceAddress,
   signerFromSeed,
   ViewKind,
@@ -24,7 +26,8 @@ import { FakeGateway } from "@h7/client/testing"
 
 import { CommandsClient } from "../../src/gen/commands.js"
 import { RunReplySchema, RunRequestSchema } from "../../src/gen/pb/h7/svc/commands_pb.js"
-import { CommandReplySchema } from "../../src/gen/pb/h7/svc/intents_pb.js"
+import { AskChoiceSchema, CommandReplySchema } from "../../src/gen/pb/h7/svc/intents_pb.js"
+import { CompleteReplySchema, CompleteRequestSchema } from "../../src/gen/pb/h7/svc/plugin_pb.js"
 import { apply, CATALOG, choiceOption, commandBytes, model, newReplica, optionBytes, provider, selection, set, THREAD } from "../support/catalog"
 
 const NODE = Address.parse("h7://you/laptop")
@@ -261,3 +264,141 @@ test("a command written as a dict reads its usage, arg_option and flags", () => 
   ])
   expect(new Catalog(r).commands()[0]).toMatchObject({ usage: "/effort [effort]", needsThread: true, takesArgs: true, argOption: "effort", shadowedBy: "client" })
 })
+
+/** A catalog with plugin commands that declare args (plugin API v3 10.1), and a router over it. */
+function argsRouter(complete?: Parameters<typeof pluginCompleter>[0]) {
+  const r = newReplica()
+  apply(r, [
+    set(CATALOG, "Catalog", "commands", [
+      commandBytes({
+        name: "review",
+        description: "Review a branch",
+        source: "plugin:git",
+        aliases: ["rv"],
+        category: "git",
+        args: [
+          { name: "target", kind: ArgKind.CHOICE, required: true, complete: true },
+          { name: "into", kind: ArgKind.THREAD },
+          { name: "file", kind: ArgKind.PATH },
+        ],
+      }),
+      commandBytes({ name: "git:set", description: "Set one", source: "plugin:git", shadowedBy: "builtin", args: [{ name: "key", kind: ArgKind.OPTION }, { name: "value", kind: ArgKind.CHOICE, complete: true }] }),
+      commandBytes({ name: "secret", description: "Not in the menu", source: "plugin:git", hidden: true }),
+    ]),
+    set(CATALOG, "Catalog", "settings", [optionBytes({ id: "git/remote", label: "Remote", kind: OptionKind.TEXT, source: "plugin:git" })]),
+  ])
+  const asked: unknown[] = []
+  const router = new CommandRouter(
+    { run: async () => create(RunReplySchema) },
+    {
+      send: async () => undefined,
+      intents: { handle: () => create(CommandReplySchema) },
+      catalog: new Catalog(r),
+      threads: () => [
+        { id: "h7://you/laptop/thread/t1", label: "Fix the build" },
+        { id: "h7://you/laptop/thread/t2", label: "Docs" },
+      ],
+      paths: (partial) => ["src/main.rs", "src/lib.rs", "README.md"].filter((p) => p.startsWith(partial)),
+      ...(complete
+        ? { complete: pluginCompleter(complete) }
+        : {
+            complete: async (plugin, ask) => {
+              asked.push({ plugin, ...ask })
+              return [create(AskChoiceSchema, { id: "main", label: "main", detail: "the default branch" }), create(AskChoiceSchema, { id: "next", label: "next" })]
+            },
+          }),
+    },
+  )
+  return { router, asked }
+}
+
+test("a hidden command is left out of completion; an alias completes as its command", () => {
+  const { router } = argsRouter()
+  expect(lineOf(router.completions("/"))).not.toContain("/secret")
+  expect(lineOf(router.completions("/se"))).toEqual([])
+  expect(lineOf(router.completions("/r"))).toContain("/review ")
+  expect(lineOf(router.completions("/rv"))).toEqual(["/rv "])
+  expect(lineOf(router.completions("/rv x h7://you/laptop/thread/t"))).toEqual(["/rv x h7://you/laptop/thread/t1", "/rv x h7://you/laptop/thread/t2"])
+})
+
+test("thread, path and option arguments complete in the client", () => {
+  const { router } = argsRouter()
+  expect(router.completions("/review main ").map((c) => [c.value, c.label])).toEqual([
+    ["h7://you/laptop/thread/t1", "Fix the build"],
+    ["h7://you/laptop/thread/t2", "Docs"],
+  ])
+  // Matched by label too.
+  expect(lineOf(router.completions("/review main do"))).toEqual(["/review main h7://you/laptop/thread/t2"])
+  expect(lineOf(router.completions("/review main t1 src/m"))).toEqual(["/review main t1 src/main.rs"])
+  expect(lineOf(router.completions("/git:set "))).toEqual(["/git:set git/remote"])
+  // A choice the plugin completes gives nothing without asking it; past the last arg, nothing.
+  expect(router.completions("/review ")).toEqual([])
+  expect(router.completions("/review a b c d")).toEqual([])
+})
+
+test("a choice the plugin completes asks it, by the name it knows", async () => {
+  const { router, asked } = argsRouter()
+  expect((await router.complete("/rv ma", "h7://you/laptop/thread/t1")).map((c) => [c.line, c.detail])).toEqual([
+    ["/rv main", "the default branch"],
+    ["/rv next", ""],
+  ])
+  await router.complete("/git:set git/remote o")
+  expect(asked).toEqual([
+    { plugin: "git", name: "review", arg: "target", partial: "ma", thread: "h7://you/laptop/thread/t1" },
+    { plugin: "git", name: "set", arg: "value", partial: "o" },
+  ])
+  // Any other argument completes as completions does.
+  expect(lineOf(await router.complete("/review main t2 R"))).toEqual(["/review main t2 README.md"])
+})
+
+test("pluginCompleter calls plugin.complete at the plugin's address", async () => {
+  const gw = await FakeGateway.create(NODE)
+  const c = await H7Client.connect({
+    endpoint: "mem:",
+    client: ME,
+    signer: await signerFromSeed(newSeed()),
+    dial: gw.dial,
+    addressOf: (service) => (service.startsWith("h7://") ? Address.parse(service) : serviceAddress(NODE, service)),
+  })
+  open.push(c)
+  const got: string[] = []
+  gw.handle("git", "complete", (args) => {
+    const req = fromBinary(CompleteRequestSchema, args)
+    got.push(`${req.name} ${req.arg} ${req.partial}`)
+    return toBinary(CompleteReplySchema, create(CompleteReplySchema, { choices: [{ id: "main", label: "main" }] }))
+  })
+  const { router } = argsRouter(c)
+  expect(lineOf(await router.complete("/review m"))).toEqual(["/review main"])
+  expect(got).toEqual(["review target m"])
+  // A plugin that fails completes nothing.
+  gw.handle("git", "complete", () => {
+    throw new H7Error("h7/plugin_stopped", "stopped")
+  })
+  expect(await router.complete("/review m")).toEqual([])
+})
+
+test("a command written as a dict reads its args, aliases, category and hidden", () => {
+  const r = newReplica()
+  apply(r, [
+    set(CATALOG, "Catalog", "commands", [
+      {
+        name: "review",
+        description: "Review",
+        args_hint: "",
+        source: "plugin:git",
+        category: "git",
+        hidden: true,
+        aliases: ["rv", 3],
+        args: [{ name: "target", kind: "choice", required: true, complete: true, doc: "A branch" }, { name: "into", kind: "THREAD" }, { name: "odd", kind: "later" }],
+      },
+    ]),
+  ])
+  const cmd = new Catalog(r).commands()[0]!
+  expect(cmd).toMatchObject({ category: "git", hidden: true, aliases: ["rv"] })
+  expect(cmd.args.map((a) => [a.name, a.kind, a.required, a.complete, a.doc])).toEqual([
+    ["target", ArgKind.CHOICE, true, true, "A branch"],
+    ["into", ArgKind.THREAD, undefined, undefined, ""],
+    ["odd", ArgKind.TEXT, undefined, undefined, ""],
+  ])
+})
+

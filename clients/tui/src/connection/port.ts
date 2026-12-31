@@ -214,6 +214,8 @@ export interface Server {
   openBackends?(thread: string): void
   /** The commands the window runs itself, listed before the catalog's; older or fake servers have none. */
   localCommands?(): readonly CatalogCommand[]
+  /** What the argument being typed in a `/` line completes to: each its whole line; older or fake servers have none. */
+  completeArg?(line: string, thread?: string): Promise<readonly { line: string; value: string }[]>
 }
 
 /** A Server that is a live link: what main.tsx needs beyond the App's port. */
