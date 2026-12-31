@@ -30,7 +30,7 @@ export interface Known {
 }
 
 /** `row`: the thread as the SDK reads it (SdkServer.threadRow), by the server's typed properties. */
-export function sessionInfo(node: ReplicaNode, row: Pick<ThreadRow, "busy" | "needsYou" | "heat">, rev: number, attached: number, known: Known = {}): SessionInfo {
+export function sessionInfo(node: ReplicaNode, row: Pick<ThreadRow, "state" | "busy" | "needsYou" | "heat">, rev: number, attached: number, known: Known = {}): SessionInfo {
   const p = node.props
   const status = text(p.get("status"))
   const info: SessionInfo = {
@@ -41,10 +41,12 @@ export function sessionInfo(node: ReplicaNode, row: Pick<ThreadRow, "busy" | "ne
     cwd: known.cwd ?? text(p.get("cwd")),
     mode: known.mode ?? (text(p.get("mode")) || "default"),
     // A turn that waits for an answer is still a turn: Stop ends it, and so does a plain no.
-    busy: row.busy,
+    busy: row.state === "running" || row.state === "waiting",
     waiting: row.needsYou,
     attached_clients: attached,
   }
+  // Its turn is over, and a subagent of it still works.
+  if (row.busy && !info.busy) info.works = true
   // A thread is its own chat: the Recent list (listChats) names it by its address.
   info.chat_id = opt(p.get("chat_id")) ?? node.address
   const backend = text(p.get("backend"))

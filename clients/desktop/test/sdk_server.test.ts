@@ -350,6 +350,19 @@ test("a live thread's record has its folder from its first entry, its address as
   expect(all[0]).toMatchObject({ session_id: T1, cwd: "/work/one", chat_id: T1, busy: true, waiting: true })
 })
 
+test("a thread whose turn is over works on while a subagent does: its record has no open turn, and says so", async () => {
+  const { gw, server } = await setup()
+  gw.set(T1, "Thread", "title", "one", T1)
+  setStatus(gw, T1, "idle")
+  gw.set(T1, "Thread", "busy", true, T1)
+  const record = async () => (await server.request({ type: "sessions.list" })).sessions[0]!
+  await waitFor(() => server.threadRow(T1)?.busy === true, "the work")
+  expect(await record()).toMatchObject({ busy: false, works: true })
+  gw.set(T1, "Thread", "busy", false, T1)
+  await waitFor(() => server.threadRow(T1)?.busy === false, "its end")
+  expect((await record()).works).toBeUndefined()
+})
+
 test("a thread made by session.open is in the folder it was made in", async () => {
   const { gw, server } = await setup({ ports: (p) => (p.folder = async () => undefined) })
   gw.set(T1, "Thread", "title", "new", T1)

@@ -8,7 +8,7 @@
 import { create, toBinary } from "@bufbuild/protobuf"
 import { Address, type DialFn, H7Client, newSeed, signerFromSeed } from "@h7/client"
 import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
-import { PromptClosedEventSchema, PromptOpenEventSchema } from "@h7/client/pb/h7/svc/tree_pb"
+import { PromptClosedEventSchema, PromptOpenEventSchema, ThreadState } from "@h7/client/pb/h7/svc/tree_pb"
 import { FakeGateway } from "@h7/client/testing"
 
 import type { Native } from "../src/connection/native"
@@ -77,7 +77,8 @@ export function createdIn(gw: FakeGateway, thread: string, cwd: string, title = 
 }
 
 /** What a Thread node says of `status`, as the server writes it: the word, and what is read of it. */
-export const statusProps = (status: string) => ({ status, busy: status === "running" || status === "waiting", needs_you: status === "waiting" })
+export const statusProps = (status: string) => ({ status, state: STATES[status] ?? ThreadState.IDLE, busy: status === "running" || status === "waiting", needs_you: status === "waiting" })
+const STATES: Record<string, ThreadState> = { running: ThreadState.RUNNING, waiting: ThreadState.WAITING }
 
 /** `thread`'s status changes. */
 export function setStatus(gw: FakeGateway, thread: string, status: string): void {
