@@ -31,6 +31,7 @@ pub mod settings;
 pub mod signals;
 pub mod spawnq;
 pub mod state;
+pub mod summarize;
 pub mod system;
 pub mod tier;
 

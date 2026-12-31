@@ -10,8 +10,10 @@
 //! another backend or account cools the outgoing session and logs
 //! `route_changed`; the reducer then marks the seed due. The thread tells
 //! the catalog after each, so `Selection` follows (`RouteFollower`).
+//! Before a switch cools the outgoing session, the full seed is planned
+//! and a summary made when it does not fit (6.3 step 2, `summarize.rs`).
 //! `route.before_change` and `route.after_change` come with the plugin
-//! hooks, and the seed plan of 6.3 step 2 with the summary turn.
+//! hooks.
 
 use h7_backend_contract::EffortWhen;
 use h7_backend_runtime::Input;
@@ -511,11 +513,13 @@ impl ThreadActor {
         (mode, effort)
     }
 
-    /// Applies `ask` now (spec 6.3 steps 1, 3, 4 and 6). A change of model
+    /// Applies `ask` now (spec 6.3 steps 1 to 4 and 6). A change of model
     /// goes on in the same native session: live when the backend takes it
     /// live, else the next message restarts the session, resuming it. A
-    /// switch cools the outgoing session, keeps its warm state by its
-    /// route, and logs `route_changed`; the reducer marks the seed due.
+    /// switch plans the seed and has the outgoing model summarize what
+    /// does not fit, then cools the outgoing session, keeps its warm state
+    /// by its route, and logs `route_changed`; the reducer marks the seed
+    /// due.
     pub(crate) async fn apply_route(
         &mut self,
         ctx: &Ctx,
@@ -559,6 +563,8 @@ impl ThreadActor {
             );
             return Ok(refused.map_or(Ok(()), Err));
         }
+        // Step 2, while the outgoing session can still write a summary.
+        self.plan_seed(ctx, from, &ask.route).await?;
         if self.hot.is_some() {
             self.cool(ctx, "route").await?;
             if let Some(why) = self.unsaved.take() {

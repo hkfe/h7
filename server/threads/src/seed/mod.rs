@@ -8,15 +8,17 @@
 //! - [`render`]: turns from entries, what each entry becomes (7.4), the
 //!   fill order (7.3).
 //! - [`frame`]: the `<h7-history>` frame and its two intros (7.5).
+//! - [`summary`]: the overflow summary's prompts and checks (8).
 //!
 //! The thread actor reads the log, sends the seed and logs `seed_sent`
 //! (`ThreadActor::send_say`, routes spec 7.2). [`Catalog`] gives the
 //! target's limits, and [`cut_text`] the summary when a full seed does
-//! not fit and no model wrote one.
+//! not fit and no model wrote one (`summarize.rs` runs the makers).
 
 pub mod budget;
 pub mod frame;
 pub mod render;
+pub mod summary;
 
 use std::path::Path;
 
@@ -30,7 +32,7 @@ use prost::Message;
 use crate::kinds::backend::stored;
 use crate::kinds::thread as tk;
 
-pub use render::{Input, delta_fits, estimate, plan, render};
+pub use render::{Input, covered, delta_fits, estimate, old_part, plan, render};
 
 /// A thread route: backend, model, account.
 pub type Route = pb::thread::Route;
