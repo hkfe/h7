@@ -30,7 +30,7 @@ Each returns a `Future` (a `Stream` for a stream call): `:Await()` (a Stream: `:
 | Call | Returns | Needs | Errors |
 |---|---|---|---|
 | `FollowRoute(thread: string, route: ThreadRoute, mode: string?, effort: string?)` | `Future<nil>` | `catalog:follow`, isolation up to I0 | - |
-| `Select(thread: string, provider: string?, model: string?, options: { [string]: string }, account: string?, caller: IntentsCaller?)` | `Future<CatalogSelectReply>` | `catalog:select` | `h7/catalog_unknown_option`, `h7/catalog_bad_value`, `h7/catalog_disabled` |
+| `Select(thread: string, provider: string?, model: string?, options: { [string]: string }, account: string?, caller: IntentsCaller?, keep_login: boolean?)` | `Future<CatalogSelectReply>` | `catalog:select` | `h7/catalog_unknown_option`, `h7/catalog_bad_value`, `h7/catalog_disabled` |
 | `Set(id: string, value: string)` | `Future<nil>` | `catalog:set` | `h7/catalog_unknown_option`, `h7/catalog_bad_value`, `h7/catalog_disabled` |
 | `SetPluginActions(actions: { CatalogAction })` | `Future<nil>` | `catalog:plugin` | `h7/catalog_bad_value` |
 | `SetPluginCommands(commands: { CatalogCommand })` | `Future<nil>` | `catalog:plugin` | `h7/catalog_bad_value` |

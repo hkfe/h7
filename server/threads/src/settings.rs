@@ -170,6 +170,7 @@ impl ThreadActor {
             effort,
             by: asked_by(&letter.from),
             accounts: self.holds_accounts(letter),
+            keep_login: false,
         };
         let done = self.route_to(ctx, letter.trace(), ask).await?.map(|_| ());
         Ok(answered(done, pb::thread::SetModelReply {}.encode_to_vec()))
@@ -395,6 +396,7 @@ impl ThreadActor {
                     effort: waits.effort,
                     by,
                     accounts,
+                    keep_login: false,
                 };
                 let done = self.route_to(ctx, letter.trace(), ask).await?.map(|_| ());
                 return Ok(answered(done, reply(false)));
@@ -410,6 +412,7 @@ impl ThreadActor {
                 effort: None,
                 by,
                 accounts,
+                keep_login: false,
             };
             let done = self.route_to(ctx, letter.trace(), ask).await?.map(|_| ());
             return Ok(answered(done, reply(false)));
@@ -456,6 +459,7 @@ impl ThreadActor {
             effort: None,
             by,
             accounts,
+            keep_login: false,
         };
         Ok(match self.route_to(ctx, letter.trace(), ask).await? {
             Ok(moved) => ok(reply(moved != Moved::Same)),

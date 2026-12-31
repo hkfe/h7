@@ -131,7 +131,7 @@ context_window = { n = 8, type = "u32?", doc = "Its context window in tokens, wh
 
 [calls.select]
 doc = "Picks a thread's provider, model, account and model options. Omitted parts keep their current value. In options, an empty string clears that option, so the model's default applies again. A change of provider, model or account moves the thread with thread.set_route."
-args = { thread = { n = 1, type = "address" }, provider = { n = 2, type = "string?" }, model = { n = 3, type = "string?" }, options = { n = 4, type = "map<string, string>" }, account = { n = 5, type = "string?", doc = "The provider's account; unset keeps the current one." }, caller = { n = 6, type = "intents.Caller?", doc = "Stamped by the gateway; a client-sent value is replaced." } }
+args = { thread = { n = 1, type = "address" }, provider = { n = 2, type = "string?" }, model = { n = 3, type = "string?" }, options = { n = 4, type = "map<string, string>" }, account = { n = 5, type = "string?", doc = "The provider's account; unset keeps the current one." }, caller = { n = 6, type = "intents.Caller?", doc = "Stamped by the gateway; a client-sent value is replaced." }, keep_login = { n = 7, type = "bool?", doc = "Refuse the pick if the thread now runs on, or waits for, another login than the provider's it names. A pick that names neither provider nor account always keeps the login." } }
 returns = { pending = { n = 1, type = "bool?", doc = "True when the route waits for the thread's turn to end. Unset reads as false." }, asked = { n = 2, type = "bool?", doc = "True when a hook asked the person to confirm; the answer decides later. Unset reads as false." } }
 requires = { tool = "catalog:select" }
 errors = ["h7/catalog_unknown_option", "h7/catalog_bad_value", "h7/catalog_disabled"]

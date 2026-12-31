@@ -4700,6 +4700,20 @@ The thread's queue holds as many messages as it takes.
 - Next: wait for the queue to send some, or withdraw one
 - Since: 0.6.0
 
+<a id="h7-thread_queue_held"></a>
+
+### `h7/thread_queue_held`
+
+grant · error · you · do not retry
+
+**The message is held for another account**
+
+The message was written for an account the thread was to move to, and the move failed. Only the person sends it from another one: that needs accounts:use besides thread:send.
+
+- Message: `queued message {id} was written for another account, so sending it needs accounts:use`
+- Next: send it from your own H7 window, or withdraw it
+- Since: 0.6.0
+
 <a id="h7-thread_route_account"></a>
 
 ### `h7/thread_route_account`
@@ -4712,6 +4726,20 @@ A route that moves the thread to another account needs accounts:use besides thre
 
 - Message: `moving this thread to {to} changes its account, which needs accounts:use`
 - Next: change the account from your own H7 window, or pair this device again with --tools '*,accounts:use'
+- Since: 0.6.0
+
+<a id="h7-thread_route_changed"></a>
+
+### `h7/thread_route_changed`
+
+state · warn · nobody · try again later
+
+**The thread moved meanwhile**
+
+The pick was made for the login the thread ran on before. It is refused, so that it does not move the thread back.
+
+- Message: `this thread now goes on with {on}, so the pick for {to} was not made`
+- Next: read the thread's route again and pick on it
 - Since: 0.6.0
 
 <a id="h7-thread_route_child"></a>

@@ -487,6 +487,7 @@ impl ThreadActor {
             effort: None,
             by: asked_by(&letter.from),
             accounts: true,
+            keep_login: false,
         };
         Ok(match self.route_to(ctx, letter.id, ask).await? {
             Ok(moved) => done(moved == Moved::Now, moved == Moved::Waits, Vec::new()),

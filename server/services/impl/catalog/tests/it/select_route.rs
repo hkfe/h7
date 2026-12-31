@@ -122,6 +122,7 @@ fn select(
             .collect(),
         account: None,
         caller: None,
+        keep_login: None,
     }
 }
 
@@ -529,6 +530,8 @@ async fn a_pick_that_keeps_the_account_needs_only_thread_control() {
     // its own. This caller may not change it.
     assert_eq!(sent.route, Some(route("claude", "haiku")));
     assert_eq!(sent.keep_account, Some(true));
+    // Nor does it name an agent, so the thread keeps its login.
+    assert_eq!(sent.keep_login, Some(true));
     // Back to the default login is another account too.
     let got = f
         .call::<c::SelectReply>(&f.ctx(out.clone()), "select", select_account(""))
@@ -544,4 +547,18 @@ async fn a_pick_that_keeps_the_account_needs_only_thread_control() {
     };
     assert_eq!(sent.route.as_ref().unwrap().account.as_deref(), Some(""));
     assert_eq!(sent.keep_account, None);
+    assert_eq!(sent.keep_login, None);
+    // Naming the agent is a word on the login, unless the caller says not.
+    for keep_login in [None, Some(true)] {
+        let req = c::SelectRequest {
+            keep_login,
+            ..select(Some("claude"), Some("haiku"), &[])
+        };
+        f.select(&f.ctx_with(out.clone(), &tools), req).await;
+        let calls = self::calls(&out);
+        let Some((_, Some(sent))) = calls.last() else {
+            panic!("a set_route: {calls:?}")
+        };
+        assert_eq!(sent.keep_login, keep_login);
+    }
 }

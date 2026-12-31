@@ -157,10 +157,12 @@ impl Queue {
         self.paused = self.all_held();
     }
 
-    /// Holds every message there is, and pauses.
+    /// Holds every message there is, and pauses. A call that saw one
+    /// before is late: it meant the other account.
     pub fn hold_all(&mut self) {
         for item in &mut self.items {
             item.held = true;
+            item.rev = item.rev.saturating_add(1);
         }
         self.pause();
     }

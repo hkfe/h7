@@ -734,6 +734,13 @@ impl ThreadActor {
         id: &str,
         rev: u64,
     ) -> Result<Option<Body>, ActorFault> {
+        let held = (self.state.queue.items().iter()).any(|i| i.id == id && i.held);
+        if held && !self.holds_accounts(letter) {
+            return Ok(failed(rt::ServiceError::from(SvcError::ThreadQueueHeld {
+                thread: self.me.to_string(),
+                id: id.to_owned(),
+            })));
+        }
         if let Some(refused) = self.queue_change(ctx, id, |q| q.send_now(id, rev)).await? {
             return Ok(refused);
         }

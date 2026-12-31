@@ -240,6 +240,7 @@ async fn a_pick_in_a_thread_on_the_default_account_leaves_it_there() {
             options: options.into_iter().collect(),
             account: account.map(Into::into),
             caller: None,
+            keep_login: None,
         }
         .encode_to_vec()
     };

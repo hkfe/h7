@@ -60,7 +60,7 @@ The first time text would go from one account to another, H7 asks. After the que
 | Approvals for a folder, or everywhere | still apply, on every account |
 | Images in earlier messages | not sent along |
 
-A thread that is working moves when it is done: when no turn, waiting message, open approval, open question or working subagent is left. Until then, choosing the account it is on takes the move back. If the move cannot be made, the messages you wrote for it stay in the queue. They are sent only when you send them yourself. An agent that another thread started cannot move. It stays on its account when the thread that started it moves.
+A thread that is working moves when it is done: when no turn, waiting message, open approval, open question or working subagent is left. Until then, choosing the account it is on takes the move back. If the move cannot be made, the messages you wrote for it stay in the queue. Only you can send them, with "send now"; no plugin can. An agent that another thread started cannot move. It stays on its account when the thread that started it moves.
 
 If the provider cannot reopen a chat, H7 says so and suggests `/account fresh`. It does not start over by itself, because sending the whole conversation again uses more of your plan.
 

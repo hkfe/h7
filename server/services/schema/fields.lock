@@ -849,6 +849,7 @@ pending = "bool?"
 [messages."h7.svc.catalog.SelectRequest".live]
 account = 5
 caller = 6
+keep_login = 7
 model = 3
 options = 4
 provider = 2
@@ -859,6 +860,7 @@ thread = 1
 [messages."h7.svc.catalog.SelectRequest".types]
 account = "string?"
 caller = "intents.Caller?"
+keep_login = "bool?"
 model = "string?"
 options = "map<string, string>"
 provider = "string?"
@@ -4822,6 +4824,7 @@ pending = "bool"
 caller = 4
 effort = 3
 keep_account = 5
+keep_login = 6
 mode = 2
 route = 1
 
@@ -4831,6 +4834,7 @@ route = 1
 caller = "intents.Caller?"
 effort = "string?"
 keep_account = "bool?"
+keep_login = "bool?"
 mode = "string?"
 route = "Route"
 
@@ -5002,12 +5006,32 @@ thread = 1
 max = "u32"
 thread = "string"
 
+[messages."h7.svc.thread.ThreadQueueHeldDetails".live]
+id = 2
+thread = 1
+
+[messages."h7.svc.thread.ThreadQueueHeldDetails".retired]
+
+[messages."h7.svc.thread.ThreadQueueHeldDetails".types]
+id = "string"
+thread = "string"
+
 [messages."h7.svc.thread.ThreadRouteAccountDetails".live]
 to = 1
 
 [messages."h7.svc.thread.ThreadRouteAccountDetails".retired]
 
 [messages."h7.svc.thread.ThreadRouteAccountDetails".types]
+to = "string"
+
+[messages."h7.svc.thread.ThreadRouteChangedDetails".live]
+on = 1
+to = 2
+
+[messages."h7.svc.thread.ThreadRouteChangedDetails".retired]
+
+[messages."h7.svc.thread.ThreadRouteChangedDetails".types]
+on = "string"
 to = "string"
 
 [messages."h7.svc.thread.ThreadRouteDeclinedDetails".live]

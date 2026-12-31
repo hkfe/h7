@@ -169,10 +169,10 @@ requires = { tool = "accounts:read" }
 
 [calls.set_route]
 doc = "Runs the thread on another backend, model or account. While the thread is busy the route waits (pending) and applies when it is not. Asking for the applied route clears a pending one. Clients reach this through catalog.select."
-args = { route = { n = 1, type = "Route" }, mode = { n = 2, type = "string?", doc = "The mode to run with on the new route; unset keeps today's carry rule." }, effort = { n = 3, type = "string?", doc = "The effort on the new route; unset is the target's default." }, caller = { n = 4, type = "intents.Caller?", doc = "Stamped by the gateway; a client-sent value is replaced." }, keep_account = { n = 5, type = "bool?", doc = "Refuse a route that changes the thread's account, whatever the caller holds. The catalog asks so for a caller without accounts:use." } }
+args = { route = { n = 1, type = "Route" }, mode = { n = 2, type = "string?", doc = "The mode to run with on the new route; unset keeps today's carry rule." }, effort = { n = 3, type = "string?", doc = "The effort on the new route; unset is the target's default." }, caller = { n = 4, type = "intents.Caller?", doc = "Stamped by the gateway; a client-sent value is replaced." }, keep_account = { n = 5, type = "bool?", doc = "Refuse a route that changes the thread's account, whatever the caller holds. The catalog asks so for a caller without accounts:use." }, keep_login = { n = 6, type = "bool?", doc = "Refuse a route on another login than the one the thread runs on or waits for, also one of another backend: the caller did not mean to change it." } }
 returns = { changed = { n = 1, type = "bool" }, pending = { n = 2, type = "bool" }, asked = { n = 3, type = "bool", doc = "A hook asked the person to confirm; the answer decides later." } }
 requires = { tool = "thread:control" }
-errors = ["h7/thread_route_unknown", "h7/thread_route_mirrored", "h7/thread_route_child", "h7/thread_route_denied", "h7/thread_route_account", "h7/thread_closed"]
+errors = ["h7/thread_route_unknown", "h7/thread_route_mirrored", "h7/thread_route_child", "h7/thread_route_denied", "h7/thread_route_account", "h7/thread_route_changed", "h7/thread_closed"]
 
 [calls.rename]
 doc = "Renames the thread. The title is one line; an empty one is h7/bad_argument."
@@ -208,11 +208,11 @@ requires = { tool = "thread:send" }
 errors = ["h7/thread_queue_changed"]
 
 [calls.queue_send_now]
-doc = "Sends a queued message now: at once when no turn runs, else first at this turn's end. A paused queue goes on sending."
+doc = "Sends a queued message now: at once when no turn runs, else first at this turn's end. A paused queue goes on sending. A held message, written for an account the thread could not move to, needs accounts:use too."
 args = { id = { n = 1, type = "string" }, rev = { n = 2, type = "u64" } }
 returns = {}
 requires = { tool = "thread:send", tokens = true }
-errors = ["h7/thread_queue_changed", "h7/thread_closed"]
+errors = ["h7/thread_queue_changed", "h7/thread_queue_held", "h7/thread_closed"]
 
 [calls.fork]
 doc = "Starts a new thread that continues this one's conversation, up to an entry (unset: all of it). The new thread forks the backend's session on its first message; a backend that cannot fork, a thread with no session yet, or an entry before the newest is refused with h7/thread_cannot_fork."
@@ -688,6 +688,28 @@ class = "state"
 severity = "error"
 fixer = "person"
 retry = "no"
+
+[errors.thread_queue_held]
+title = "The message is held for another account"
+doc = "The message was written for an account the thread was to move to, and the move failed. Only the person sends it from another one: that needs accounts:use besides thread:send."
+message = "queued message {id} was written for another account, so sending it needs accounts:use"
+next = "send it from your own H7 window, or withdraw it"
+fields = { thread = { n = 1, type = "string" }, id = { n = 2, type = "string" } }
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.thread_route_changed]
+title = "The thread moved meanwhile"
+doc = "The pick was made for the login the thread ran on before. It is refused, so that it does not move the thread back."
+message = "this thread now goes on with {on}, so the pick for {to} was not made"
+next = "read the thread's route again and pick on it"
+fields = { on = { n = 1, type = "string" }, to = { n = 2, type = "string" } }
+class = "state"
+severity = "warn"
+fixer = "none"
+retry = "yes"
 
 [errors.thread_route_account]
 title = "Changing the account needs accounts:use"
