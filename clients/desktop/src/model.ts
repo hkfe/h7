@@ -26,11 +26,14 @@ export type Event =
   | { "kind": "todos", todos: Array<Todo> }
   | { "kind": "goal", condition: string, state: GoalState, reason?: string }
   | { "kind": "route", key: string, tone: RouteTone, text: string, body?: string, gone?: boolean }
+  | { "kind": "origin", id: string, name: string }
 
 /**
  * A row about what the chat runs on (src/connection/sdk/routes.ts): it moved
  * (`route`), it moves when the turn ends (`pending`), the history a message
- * carried (`seed`), or a summary (`summary`, its text as `body`).
+ * carried (`seed`), or a summary (`summary`, its text as `body`). A text's
+ * `origin` is the id of what wrote it, and the `origin` event what that is
+ * called: again when it gets another name.
  */
 export type RouteTone = "route" | "pending" | "seed" | "summary"
 

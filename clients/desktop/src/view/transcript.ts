@@ -34,7 +34,7 @@ export type Item = Base &
         /** The sources of the context chips that went with it, as tags under it. */
         context?: string[]
       }
-    /** `origin`: what wrote it ("Codex, GPT-6.3"); `by`: the same, where the chat says it above the answer. */
+    /** `origin`: the id of what wrote it; `by`: its name ("Codex, GPT-6.3"), where the chat says it above the answer. */
     | { kind: "assistant"; text: string; done: boolean; origin?: string; by?: string }
     | {
         kind: "thinking"
@@ -138,8 +138,9 @@ export class Transcript {
   /** The rows of what the chat runs on, by key, and the move that waits: that one is no item, it stands after all of them. */
   private routes = new Map<string, ItemOf<"route">>()
   private waiting: Block | undefined
-  /** All that wrote an answer here. Who wrote which is said once they are two. */
-  private origins = new Set<string>()
+  /** The names of all that wrote an answer here, by id. Who wrote which is said once they are two. */
+  private origins = new Map<string, string>()
+  private wrote = new Set<string>()
 
   private groups: Group[] = []
   /** What `blocks()` gave last, while it is still so. */
@@ -223,11 +224,15 @@ export class Transcript {
           const { writing } = this
           writing.text = event.text
           this.finishWriting()
-          this.wrote(writing, event.origin)
-        } else this.wrote(this.push({ kind: "assistant", text: event.text, done: true }), event.origin)
+          this.credit(writing, event.origin)
+        } else this.credit(this.push({ kind: "assistant", text: event.text, done: true }), event.origin)
         break
       case "route":
         this.route(event)
+        break
+      case "origin":
+        this.origins.set(event.id, event.name)
+        this.creditAll()
         break
       case "tool_call":
         this.settle(now)
@@ -433,28 +438,47 @@ export class Transcript {
     this.group(item)
   }
 
-  /** `origin` wrote the answer. With a second one in the chat, those before it say theirs too. */
-  private wrote(item: ItemOf<"assistant">, origin: string | undefined) {
+  private nameOf(origin: string): string {
+    return this.origins.get(origin) ?? origin
+  }
+
+  /** `origin` wrote the answer. */
+  private credit(item: ItemOf<"assistant">, origin: string | undefined) {
     if (origin === undefined) return
     item.origin = origin
-    const known = this.origins.size
-    this.origins.add(origin)
-    if (this.origins.size < 2) return
-    const from = known < 2 ? 0 : this.items.lastIndexOf(item)
-    // Who wrote the answer before, in the same turn; none after a message or a move.
+    const fresh = !this.wrote.has(origin)
+    this.wrote.add(origin)
+    // With a second one in the chat, those before it say theirs too.
+    if (fresh) this.creditAll()
+    else if (this.many()) this.creditFrom(this.items.lastIndexOf(item))
+  }
+
+  private many(): boolean {
+    return new Set(Array.from(this.wrote, (origin) => this.nameOf(origin))).size > 1
+  }
+
+  private creditAll() {
+    if (this.wrote.size > 1) this.creditFrom(0)
+  }
+
+  /** Says over each answer from item `from` on who wrote it, unless that one wrote the answer before it in the same turn. */
+  private creditFrom(from: number) {
+    const many = this.many()
     let before: string | undefined
     for (let i = from - 1; i >= 0; i--) {
       const each = this.items[i]!
       if (each.kind === "user" || each.kind === "route") break
       if (each.kind !== "assistant" || each.origin === undefined) continue
-      before = each.origin
+      before = this.nameOf(each.origin)
       break
     }
-    for (const each of this.items.slice(from)) {
+    for (let i = from; i < this.items.length; i++) {
+      const each = this.items[i]!
       if (each.kind === "user" || each.kind === "route") before = undefined
       if (each.kind !== "assistant" || each.origin === undefined) continue
-      const by = each.origin === before ? undefined : each.origin
-      before = each.origin
+      const name = this.nameOf(each.origin)
+      const by = many && name !== before ? name : undefined
+      before = name
       if (each.by === by) continue
       each.by = by
       this.touched.add(each)

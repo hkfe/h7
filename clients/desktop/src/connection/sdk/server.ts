@@ -469,6 +469,8 @@ export class SdkServer implements ServerLink {
 
   /** A selection changed in the catalog: its thread's mode may have. */
   private selectionChanged(c: Changes): void {
+    const names = c.full || [...c.changed, ...c.removed].some((address) => address.includes("/catalog/"))
+    if (names) for (const [thread, open] of this.open) if (open.answered) for (const event of open.routes.renamed()) this.emit({ type: "event", session_id: thread, seq: open.seq, event })
     const threads = new Set<string>()
     for (const address of c.changed) {
       const thread = threadOf(address)

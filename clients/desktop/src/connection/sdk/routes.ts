@@ -5,7 +5,7 @@
 // (clients/tui/src/connection/sdk/server.ts).
 
 import { create } from "@bufbuild/protobuf"
-import { type RouteCatalog, routeLabel, routeRowText, TranscriptReducer, type TranscriptRow } from "@h7/client"
+import { type RouteCatalog, routeLabel, type RouteRef, routeRowText, TranscriptReducer, type TranscriptRow } from "@h7/client"
 import { LogEntrySchema } from "@h7/client/pb/log_entry_pb"
 
 import type { Event } from "../../model"
@@ -22,6 +22,8 @@ export class RouteRows {
   private reducer: TranscriptReducer
   /** The rows told, by key, as they were last. */
   private told = new Map<string, string>()
+  /** All that wrote an answer, by id, each with the name told of it. */
+  private origins = new Map<string, { route: RouteRef; name: string }>()
   private sumsUp = false
 
   constructor(
@@ -40,7 +42,20 @@ export class RouteRows {
   reset(): void {
     this.reducer = new TranscriptReducer(this.thread)
     this.told.clear()
+    this.origins.clear()
     this.sumsUp = false
+  }
+
+  /** The catalog changed: what is called something else now. A chat can be open before the catalog came. */
+  renamed(): Event[] {
+    const out: Event[] = []
+    for (const [id, origin] of this.origins) {
+      const name = routeLabel(origin.route, this.catalog, this.thread)
+      if (name === origin.name) continue
+      origin.name = name
+      out.push({ kind: "origin", id, name })
+    }
+    return [...out, ...this.changed(this.reducer.rows())]
   }
 
   /** The events of `entry`: the decoded ones, each answer with who wrote it, then the rows it changed. */
@@ -54,8 +69,13 @@ export class RouteRows {
     if (kind === "thread.turn_started") this.sumsUp = own?.kind === "summary"
     else if (kind === "thread.turn_ended") this.sumsUp = false
     if (own?.kind === "message" && own.role === "agent" && own.origin) {
-      const origin = routeLabel(own.origin, this.catalog, this.thread)
-      return decoded.map((event) => (event.kind === "text" ? { ...event, origin } : event))
+      const { origin: route } = own
+      const origin = [route.backend, route.model ?? "", route.account ?? ""].join("|")
+      const said = decoded.map((event) => (event.kind === "text" ? { ...event, origin } : event))
+      if (this.origins.has(origin)) return said
+      const name = routeLabel(route, this.catalog, this.thread)
+      this.origins.set(origin, { route, name })
+      return [{ kind: "origin", id: origin, name }, ...said]
     }
     return ROWS.has(kind) ? [...decoded, ...this.changed(rows)] : decoded
   }

@@ -651,12 +651,14 @@ if (process.platform === "darwin") {
     test("who wrote an answer stands over it, a summary opens where it is, and the move that waits comes last", async () => {
       const { get, until } = await open("thread=live")
       await get(`[
-        { kind: "text", text: "First.", origin: "Claude, Opus" },
+        { kind: "origin", id: "claude", name: "Claude, Opus" },
+        { kind: "origin", id: "codex", name: "Codex, GPT-6.3" },
+        { kind: "text", text: "First.", origin: "claude" },
         { kind: "route", key: "a", tone: "summary", text: "Claude summarized turn 1 for Codex", body: "Goal: ship it." },
         { kind: "route", key: "b", tone: "route", text: "Now on Codex, GPT-6.3" },
         { kind: "route", key: "c", tone: "pending", text: "Next: Claude, Opus, after this turn" },
         { kind: "user", text: "Go on." },
-        { kind: "text", text: "Second.", origin: "Codex, GPT-6.3" },
+        { kind: "text", text: "Second.", origin: "codex" },
       ].forEach((event) => mock.play("live", event))`)
       await until(`document.querySelectorAll(".answer-by").length === 2`)
       await get(`press($('.route[data-tone="summary"] .thought-line'))`)

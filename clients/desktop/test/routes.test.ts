@@ -107,6 +107,31 @@ test("a summary is one row: nothing its turn says or does is in the chat, but wh
   expect(rowsNow.add({ ...all[0]!, seq: 99n, kind: "thread.approval_needed" }, [ask, { kind: "text", text: "x" }])).toEqual([ask])
 })
 
+test("names that come late, as the catalog does, are set right in the rows there are", () => {
+  let known: unknown[] = []
+  const late = { providers: () => (known.length ? CATALOG.providers() : []), models: (of?: object) => (known.length ? CATALOG.models(of) : []) } as typeof CATALOG
+  const rows = new RouteRows(T1, late)
+  const transcript = new Transcript()
+  const take = (events: Event[]) => events.forEach((event) => transcript.apply(event))
+  const all = records(recorded("switch"))
+  for (const record of all.slice(0, -2)) take(rows.add(record, logDecoders().decode(record)))
+  expect(said(transcript)).toContain("route: Now on codex, gpt-6.3")
+  known = [1]
+  take(rows.renamed())
+  expect(rows.renamed()).toEqual([])
+  for (const record of all.slice(-2)) take(rows.add(record, logDecoders().decode(record)))
+  expect(said(transcript)).toEqual(said(played(recorded("switch"))))
+})
+
+test("two ids with one name are one writer", () => {
+  const transcript = new Transcript()
+  const text = (origin: string): Event => ({ kind: "text", text: origin, origin })
+  for (const event of [text("claude"), text("claude|opus")]) transcript.apply(event)
+  expect(said(transcript)).toEqual(["claude | claude", "claude|opus | claude|opus"])
+  for (const id of ["claude", "claude|opus"]) transcript.apply({ kind: "origin", id, name: "Claude, Opus" })
+  expect(said(transcript)).toEqual(["claude", "claude|opus"])
+})
+
 test("the rows have the same keys live and after a replay", () => {
   for (const name of ["switch", "pending", "summary"]) {
     const keys = (live: boolean) => played(recorded(name), live).blocks().map((block) => block.key)
