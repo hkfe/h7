@@ -1,5 +1,9 @@
 # notifications
 
+## 0.8.1
+
+- Matches `h7/threads_bad_position` with `h7:Is`, which follows renames. No change in behaviour.
+
 ## 0.8.0
 
 - Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
