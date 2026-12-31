@@ -47,7 +47,7 @@ doc = "One page of a paged ask's choices (plugin API v3 9.1): the plugin's Sourc
 args = { prompt = { n = 1, type = "address", doc = "The ask's Prompt node." }, query = { n = 2, type = "string", doc = "What the person typed; empty for all." }, page = { n = 3, type = "u32", doc = "Which page, from 0." }, thread = { n = 4, type = "address?", doc = "The thread the client shows, if any." }, caller = { n = 5, type = "intents.Caller?", doc = "The window that pages, stamped by the gateway; the Source's UI defaults to it." } }
 returns = { choices = { n = 1, type = "list<intents.AskChoice>", doc = "At most 200." }, more = { n = 2, type = "bool", doc = "A next page has more." } }
 requires = { tool = "plugin:ui" }
-errors = ["h7/plugin_stopped", "h7/prompt_unknown", "h7/plugin_error"]
+errors = ["h7/plugin_stopped", "h7/prompt_unknown"]
 
 [calls.reply]
 doc = "The prompt desk's answer to one of the plugin's asks (prompt.reply, contract spec 5.4): the first answer settles it, and its live Prompt node goes."
