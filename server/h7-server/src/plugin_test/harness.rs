@@ -16,11 +16,18 @@
 //! services have done all they can at the current time. A method that
 //! the plugin or H7 refuses returns `(false, H7Error)` to the Luau
 //! wrapper in `h7test.luau`, which raises the error at the spec's line.
+//!
+//! The gates are production's (contract spec 7.8): the spec gives the
+//! workspaces (`Workspace`) and the consents (`Consent`; any other is
+//! declined). Each step is strict: a call of the plugin's that H7 refused,
+//! or that no stub answers, fails the spec at that step, unless the spec
+//! runs the step in `ExpectRefusal` with the refusal's code.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use h7_kernel::{Address, SendError};
@@ -37,12 +44,15 @@ use h7_services_api::rt::ServiceError;
 use h7_statetree::Value as Sv;
 use h7_statetree::derive::{Deriver, Op, Tx};
 use h7_statetree::traits::TreeRead;
-use heck::ToSnakeCase;
+use heck::{ToSnakeCase, ToUpperCamelCase};
 use mlua::{Lua, LuaSerdeExt, MultiValue, Table, UserData, UserDataMethods, Value as Lv};
 use prost::Message;
 
 use super::codec;
-use super::node::{Answer, Incoming, Node, Parts, answer_of, lock, max_rounds, yields};
+use super::node::{
+    Answer, Gates, Incoming, Node, Parts, Refused, SpecConsents, SpecWorkspaces, answer_of, lock,
+    max_rounds, yields,
+};
 
 /// The named registry value holding the metatable of `H7Test.Error`.
 pub(crate) const ERROR_MT: &str = "h7test.error";
@@ -66,6 +76,22 @@ pub(crate) struct Test {
     busy: Cell<bool>,
     /// Request ids given so far, for replies that come later.
     requests: Cell<u64>,
+    /// The spec's workspaces (`Workspace`).
+    workspaces: Arc<SpecWorkspaces>,
+    /// The spec's answers to consent questions (`Consent`).
+    consents: SpecConsents,
+    /// How many of the plugin's refusals the steps have judged.
+    judged: Cell<usize>,
+    /// While `ExpectRefusal` runs: the code it lets through.
+    expecting: RefCell<Option<Expecting>>,
+    /// What failed the spec and was not raised yet.
+    faults: RefCell<Vec<String>>,
+}
+
+/// An `ExpectRefusal` under way.
+struct Expecting {
+    code: String,
+    came: Vec<Refused>,
 }
 
 /// The `H7Test`s a spec made; the runner stops them after each case.
@@ -118,7 +144,37 @@ impl Test {
             node: RefCell::default(),
             busy: Cell::new(false),
             requests: Cell::new(0),
+            workspaces: Arc::default(),
+            consents: Arc::default(),
+            judged: Cell::new(0),
+            expecting: RefCell::default(),
+            faults: RefCell::default(),
         })
+    }
+
+    /// The faults not raised yet, oldest first; they are raised once.
+    pub(crate) fn take_faults(&self) -> Vec<String> {
+        std::mem::take(&mut *self.faults.borrow_mut())
+    }
+
+    /// Judges the plugin's refusals since the last step: one the running
+    /// `ExpectRefusal` expects is kept for it, any other is a fault.
+    fn judge(&self, parts: &Parts) {
+        let refused = parts.refused();
+        let from = self.judged.replace(refused.len()).min(refused.len());
+        let mut expecting = self.expecting.borrow_mut();
+        for r in &refused[from..] {
+            match expecting.as_mut() {
+                Some(e) if e.code == r.code => e.came.push(r.clone()),
+                _ => self.faults.borrow_mut().push(format!(
+                    "refused {code}: the plugin needed {tool} at {to}. \
+                     h:ExpectRefusal(\"{code}\", fn) runs a step that expects it",
+                    code = r.code,
+                    tool = r.tool,
+                    to = r.to,
+                )),
+            }
+        }
     }
 
     /// A fresh request id for a command or key run.
@@ -246,6 +302,12 @@ fn run_stub(
         .get(&(inc.key.clone(), inc.method.clone()))
         .cloned();
     let Some(stub) = stub else {
+        let service =
+            h7_plugins_host::catalog::by_key(&inc.key).map_or(inc.key.as_str(), |d| d.name);
+        let method = inc.method.to_upper_camel_case();
+        test.faults.borrow_mut().push(format!(
+            "unstubbed: {service}:{method}. h:Stub(\"{service}\", \"{method}\", value) answers it"
+        ));
         return Ok(Err(ServiceError::new(
             UNAVAILABLE.as_str(),
             format!("no stub for {}.{} in this test", inc.key, inc.method),
@@ -735,6 +797,7 @@ impl TestRef {
             Ok(r)
         });
         test.busy.set(false);
+        test.judge(parts);
         out
     }
 
@@ -783,13 +846,19 @@ impl UserData for TestRef {
                 return Err(bad("the H7Test has started already"));
             }
             let settings = test.settings.borrow().clone();
+            let gates = Gates {
+                workspaces: Arc::clone(&test.workspaces),
+                consents: Arc::clone(&test.consents),
+            };
             let node = Node::start(
                 &test.plugin.dir,
                 &test.plugin.name,
                 test.start_ms,
                 &settings,
+                gates,
             )
             .map_err(|e| bad(chain(&e)))?;
+            test.judged.set(0);
             *test.node.borrow_mut() = Some(node);
             this.drive(lua, async |_, _, _| Ok(()))?;
             done(lua, ())
@@ -974,14 +1043,92 @@ impl UserData for TestRef {
             this.read(|_, parts| {
                 let out = lua.create_table()?;
                 for r in parts.refused() {
-                    let t = lua.create_table()?;
-                    t.raw_set("To", r.to)?;
-                    t.raw_set("Action", r.action)?;
-                    t.raw_set("Code", r.code)?;
-                    out.raw_push(t)?;
+                    out.raw_push(refusal_table(lua, &r)?)?;
                 }
                 done(lua, out)
             })
+        });
+
+        // The last of the plugin's calls H7 refused, or nil.
+        m.add_method("LastRefusal", |lua, this, ()| {
+            this.read(|_, parts| {
+                let refused = parts.refused();
+                match refused.last() {
+                    Some(r) => done(lua, refusal_table(lua, r)?),
+                    None => done(lua, Lv::Nil),
+                }
+            })
+        });
+
+        // A workspace at `path`: "read", or "write" where the plugin may
+        // change files once it has write consent.
+        m.add_method("Workspace", |lua, this, (path, level): (String, String)| {
+            let write = match level.as_str() {
+                "read" => false,
+                "write" => true,
+                other => {
+                    return Err(bad(format!(
+                        "Workspace takes \"read\" or \"write\", got {other:?}"
+                    )));
+                }
+            };
+            if path.is_empty() {
+                return Err(bad("Workspace needs a folder, such as \"/work/app\""));
+            }
+            this.0
+                .workspaces
+                .set(PathBuf::from(path), write)
+                .map_err(|e| bad(format!("Workspace: {e}")))?;
+            done(lua, ())
+        });
+
+        // The person's answer when the plugin asks for `scope`
+        // (`exec:run`): yes or declined, the default.
+        m.add_method("Consent", |lua, this, (scope, yes): (String, bool)| {
+            let usage = || {
+                bad(format!(
+                    "Consent takes a scope that asks for consent, such as \"exec:run\", got {scope:?}"
+                ))
+            };
+            let (service, name) = scope.split_once(':').ok_or_else(usage)?;
+            let tool = format!("{}:{name}", service_key(service)?);
+            if h7_plugins_host::consent::scope(&tool).is_none() {
+                return Err(usage());
+            }
+            lock(&this.0.consents).insert(tool, yes);
+            done(lua, ())
+        });
+
+        // `ExpectRefusal` begins: refusals with `code` do not fail the spec.
+        m.add_method("ExpectBegin", |lua, this, code: String| {
+            let mut expecting = this.0.expecting.borrow_mut();
+            if expecting.is_some() {
+                return Err(bad("ExpectRefusal runs one at a time: it does not nest"));
+            }
+            *expecting = Some(Expecting {
+                code,
+                came: Vec::new(),
+            });
+            done(lua, ())
+        });
+
+        // `ExpectRefusal` ends: the first refusal it let through, or nil.
+        m.add_method("ExpectEnd", |lua, this, ()| {
+            let ended = this.0.expecting.borrow_mut().take();
+            match ended.and_then(|e| e.came.into_iter().next()) {
+                Some(r) => done(lua, refusal_table(lua, &r)?),
+                None => done(lua, Lv::Nil),
+            }
+        });
+
+        // What failed the spec since the last step, or nil.
+        m.add_method("TakeFaults", |lua, this, ()| {
+            let faults = this.0.take_faults();
+            if faults.is_empty() {
+                done(lua, Lv::Nil)
+            } else {
+                done(lua, faults.join("\n"))
+            }
         });
 
         m.add_method("Node", |lua, this, path: Option<String>| {
@@ -1259,6 +1406,16 @@ impl UserData for TestRef {
             })
         });
     }
+}
+
+/// A refusal as a spec reads it: `{ Code, Tool, Action, To }`.
+fn refusal_table(lua: &Lua, r: &Refused) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.raw_set("Code", r.code.as_str())?;
+    t.raw_set("Tool", r.tool.as_str())?;
+    t.raw_set("Action", r.action.as_str())?;
+    t.raw_set("To", r.to.as_str())?;
+    Ok(t)
 }
 
 /// The `H7Test` table specs use: the Luau wrapper over the native methods.

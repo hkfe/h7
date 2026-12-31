@@ -4,6 +4,7 @@ local Tasks = h7:GetService("Tasks")
 local Usage = h7:GetService("Usage")
 local History = h7:GetService("History")
 local Approvals = h7:GetService("Approvals")
+local Files = h7:GetService("Files")
 local Settings = h7:GetService("Settings")
 local Fmt = require("./fmt")
 
@@ -69,6 +70,24 @@ Input:Command("chats", function()
 	Tasks:Spawn(function()
 		local _, e = History:List():Await()
 		Said:Set(if e then "refused: " .. tostring(e.code) else "listed")
+	end)
+end)
+
+Input:Command("stat", function(inv)
+	Tasks:Spawn(function()
+		local found, e = Files:Exists(inv.Args):Await()
+		if e then
+			Said:Set("refused: " .. tostring(e.code))
+		else
+			Said:Set(if found and found.Exists then "found" else "missing")
+		end
+	end)
+end)
+
+Input:Command("save", function(inv)
+	Tasks:Spawn(function()
+		local _, e = Files:Write(inv.Args, buffer.fromstring("x"), true):Await()
+		Said:Set(if e then "refused: " .. tostring(e.code) else "saved")
 	end)
 end)
 

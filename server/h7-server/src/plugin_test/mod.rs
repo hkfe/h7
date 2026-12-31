@@ -7,6 +7,9 @@
 //! and `svc/plugins`, the Warden as the gate, fake schema services the
 //! spec stubs, and a clock that moves only when the spec says. A run
 //! never touches the network, the person's home, or the system clock.
+//! The gates are production's: the spec gives the workspaces and the
+//! consents, and a refusal or a call no stub answers fails the spec
+//! unless it says it expects it (contract spec 7.8).
 //!
 //! See `docs/plugins/testing.md` for the spec API.
 
@@ -219,10 +222,18 @@ fn run_cases(
     let names: Vec<String> = cases.call(filter)?;
     let run: Function = runner.get("run")?;
     for (i, case) in names.into_iter().enumerate() {
-        let failure: Option<String> = match run.call(i + 1) {
+        let mut failure: Option<String> = match run.call(i + 1) {
             Ok(f) => f,
             Err(e) => Some(clean(&e)),
         };
+        // A fault no step raised (the spec caught the step's own error)
+        // still fails the case.
+        if failure.is_none() {
+            let left: Vec<String> = made.borrow().iter().flat_map(|t| t.take_faults()).collect();
+            if !left.is_empty() {
+                failure = Some(left.join("\n"));
+            }
+        }
         stop_all(made);
         report.push(format!("{name} > {case}"), failure);
     }

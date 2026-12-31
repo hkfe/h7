@@ -3264,7 +3264,8 @@ end
 -- toMatchSnapshot, and these harness members: Start, Stub, Command, Key,
 -- Invoke, Emit, Advance, Now, Calls, Refused, Node, Panel, Mount, Accent,
 -- Status, Log, Notices, Reload, SetSetting, Options, Press, Change, Submit,
--- Intents, Replies, Answer, Close and EndSession. The other members (windows, sessions, mocks...) were
+-- Intents, Replies, Answer, Close, EndSession, Workspace, Consent,
+-- LastRefusal and ExpectRefusal. The other members (windows, sessions, mocks...) were
 -- H7 0.5's and are not in 0.6: they stay here, as the rest of this bundle's
 -- 0.5 API does, until the official plugins are ported.
 
@@ -3681,9 +3682,12 @@ export type H7TestError = { code: string, message: string, next: string }
 --- @since 2.0
 export type H7TestCall = { Service: string, Method: string, From: string, Args: { [string]: any } }
 
---- A call of the plugin's that H7 refused: the grant's tool in Action.
+--- A call of the plugin's that H7 refused: by the Warden, by the service,
+--- or for want of consent. Tool is the tool it needed ("git:read"), Action
+--- the same as the Warden's audit names it ("tool:git:read"), To the
+--- service's address.
 --- @since 2.0
-export type H7TestRefusal = { To: string, Action: string, Code: string }
+export type H7TestRefusal = { To: string, Action: string, Tool: string, Code: string }
 
 --- A notice H7 raised about the plugin.
 --- @since 2.0
@@ -3795,7 +3799,8 @@ declare extern type H7TestHarness with
 	--- (`"Usage"` or `"usage"`): a value for every call, a function of the
 	--- call's arguments, or H7Test.Error(...). A reply with one field is that
 	--- field's value; a streaming call's answer is a list of items. A call
-	--- with no stub fails with h7/unavailable.
+	--- with no stub fails the spec ("unstubbed: Usage:Days"), and the
+	--- plugin's call fails with h7/unavailable.
 	--- @since 2.0
 	function Stub(self, service: string, call: string, answer: any): ()
 	--- Run a plugin command as a person would: whether a handler ran.
@@ -3820,7 +3825,8 @@ declare extern type H7TestHarness with
 	--- The calls the fake services got (of one service, if named), oldest first.
 	--- @since 2.0
 	function Calls(self, service: string?): { H7TestCall }
-	--- The plugin's calls that H7 refused.
+	--- The plugin's calls that H7 refused, oldest first. Each fails the
+	--- spec at the step it happens in, unless ExpectRefusal expects it.
 	--- @since 2.0
 	function Refused(self): { H7TestRefusal }
 	--- The properties of the plugin's state node, or of one below it
@@ -3891,10 +3897,28 @@ declare extern type H7TestHarness with
 	--- key or UI event comes from a new window.
 	--- @since 3.0
 	function EndSession(self): ()
+	--- A workspace at path, as the person's workspace book holds one: the
+	--- plugin's calls into folders below it go through. "read" lets it
+	--- read there only; "write" lets it change files too, once it has the
+	--- consent for a scope that writes (Consent). With none, every
+	--- workspace call is refused h7/no_workspace, as in H7.
+	--- @since 3.0
+	function Workspace(self, path: string, level: "read" | "write"): ()
+	--- The person's answer when the plugin asks for scope ("exec:run",
+	--- "files:write"): true is yes. A scope the spec does not give is
+	--- declined, and the call that asked is refused h7/consent_needed.
+	--- @since 3.0
+	function Consent(self, scope: string, yes: boolean): ()
+	--- The last of the plugin's calls H7 refused, or nil.
+	--- @since 3.0
+	function LastRefusal(self): H7TestRefusal?
+	--- Run fn, in whose steps the plugin's calls may be refused with code:
+	--- those do not fail the spec, and at least one must come. Gives the
+	--- first of them. Any other refusal fails the spec at its step.
+	--- @since 3.0
+	function ExpectRefusal(self, code: string, fn: () -> ()): H7TestRefusal
 	--- @since 2.0
 	Clock: FakeClock
-	--- @since 2.0
-	Workspace: WorkspaceMock
 	--- @since 2.0
 	Model: ModelMock
 	--- @since 2.0
