@@ -65,6 +65,20 @@ impl ThreadActor {
         Ok(())
     }
 
+    /// Whether a move from the applied route to `to` needs a summary: the
+    /// full seed does not fit and no stored summary's tail does.
+    pub(crate) async fn needs_summary(&self, to: &Route) -> Result<bool, ActorFault> {
+        let Some(entries) = self.history().await? else {
+            return Ok(false);
+        };
+        let known = self.deps.follower.catalog().await;
+        let manifest = self.deps.host.manifest(&to.backend);
+        let target = known.target(&to.to_pb(), manifest.as_ref());
+        let summaries = seed::summaries(&entries);
+        let plan = seed::plan(&entries, &target, &summaries);
+        Ok(matches!(plan, seed::Plan::NeedsSummary { .. }))
+    }
+
     /// Makes a summary of every entry up to `input.up_to` for its target
     /// and logs it as `context_summary`. `turn`: the outgoing session is
     /// the applied one and may write it in a summary turn.
@@ -95,12 +109,13 @@ impl ThreadActor {
                 prior_seq: prior.map(|s| s.seq),
                 for_route: Some(input.target.route.clone()),
             },
+            // The cut rolls in the prior summary too (8.1).
             None => t::ContextSummaryEvent {
-                text: seed::cut_text(input.entries, input.up_to),
+                text: seed::rolled_cut(input.entries, prior.as_ref(), input.up_to),
                 covers_to_seq: input.up_to,
                 maker: t::SummaryMaker::Cut as i32,
                 made_by: None,
-                prior_seq: None,
+                prior_seq: prior.map(|s| s.seq),
                 for_route: Some(input.target.route.clone()),
             },
         };

@@ -251,7 +251,12 @@ pub const CUT_FIRST_CHARS: usize = 4_000;
 /// many turns up to `up_to` are not included, the first message, the
 /// files those turns changed and the tools they used.
 pub fn cut_text(entries: &[Entry], up_to: u64) -> String {
-    let left = entries.iter().filter(|e| e.seq <= up_to);
+    cut_between(entries, None, up_to)
+}
+
+/// The cut of the entries after `after` up to `up_to`.
+fn cut_between(entries: &[Entry], after: Option<u64>, up_to: u64) -> String {
+    let left = (entries.iter()).filter(|e| after.is_none_or(|a| e.seq > a) && e.seq <= up_to);
     let mut turns = 0usize;
     let mut first = None;
     let mut files = BTreeSet::new();
@@ -300,6 +305,17 @@ pub fn cut_text(entries: &[Entry], up_to: u64) -> String {
         out.push_str(&list(tools));
     }
     out
+}
+
+/// The cut when a summary already stands for the start (routes spec
+/// 8.1): the prior summary's text, then the cut of the turns after it up
+/// to `up_to`. With no prior, the plain cut.
+pub fn rolled_cut(entries: &[Entry], prior: Option<&Summary>, up_to: u64) -> String {
+    let Some(prior) = prior else {
+        return cut_text(entries, up_to);
+    };
+    let after = cut_between(entries, Some(prior.covers_to_seq), up_to);
+    format!("{}\n\nAfter that summary: {after}", prior.text.trim_end())
 }
 
 /// The summaries among `entries`, oldest first.

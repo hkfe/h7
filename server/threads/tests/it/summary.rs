@@ -58,6 +58,10 @@ struct World {
     replies: VecDeque<String>,
     /// A summary turn calls a tool before it answers.
     tool: bool,
+    /// A mode switched to whose `mode_changed` is not logged yet: as a
+    /// real backend's, it comes later (the next turn's start, or the
+    /// session's end).
+    unlogged: Option<String>,
 }
 
 /// `claude` and `codex`, each with a `default` and a `plan` mode.
@@ -150,6 +154,15 @@ impl Session {
         self.log("thread.session_started", ev).await;
     }
 
+    /// Logs the mode switched to last, once.
+    async fn echo(&self) {
+        let mode = self.world.lock().unwrap().unlogged.take();
+        if let Some(mode) = mode {
+            let ev = t::ModeChangedEvent { mode };
+            self.log("thread.mode_changed", ev).await;
+        }
+    }
+
     async fn emit(&self, body: EventBody) {
         let e = BackendEvent { agent: None, body };
         let _ = self.tap.send(SessionEvent::Backend(e)).await;
@@ -195,6 +208,7 @@ impl Session {
             (w.tool, reply.unwrap_or_else(|| good(&self.start.backend)))
         };
         self.name().await;
+        self.echo().await;
         let started = t::TurnStartedEvent {
             route: None,
             purpose: Some(t::TurnPurpose::Summary as i32),
@@ -226,7 +240,9 @@ impl HotSession for Session {
                 Input::User { text, .. } => self.user(text).await,
                 Input::SetMode { mode } => {
                     let backend = self.start.backend.clone();
-                    self.world.lock().unwrap().modes.push((backend, mode));
+                    let mut w = self.world.lock().unwrap();
+                    w.modes.push((backend, mode.clone()));
+                    w.unlogged = Some(mode);
                 }
                 Input::Approval { approval, .. } => {
                     self.world.lock().unwrap().approvals.push(approval);
@@ -253,7 +269,10 @@ impl HotSession for Session {
             ..RunEnd::default()
         };
         let warm = WarmState::new(self.start.clone(), end, MirrorState::default(), 1);
-        Box::pin(async move { Ok(warm) })
+        Box::pin(async move {
+            self.echo().await;
+            Ok(warm)
+        })
     }
 }
 
@@ -392,6 +411,18 @@ impl Shop {
                 .unwrap()
                 .swapped
         );
+        // A switch that needs a summary is answered first and applies
+        // right after: a later call waits for it.
+        let info = self.rig.call(&at, ThreadMsg::Status).await;
+        assert!(matches!(info, ThreadReply::Info(_)), "{info:?}");
+    }
+
+    /// The `route_changed` entries, oldest first.
+    async fn changes(&self) -> Vec<t::RouteChangedEvent> {
+        (self.entries().await.into_iter())
+            .filter(|(_, k, _)| k == "thread.route_changed")
+            .map(|(_, _, p)| t::RouteChangedEvent::decode(p.as_slice()).unwrap())
+            .collect()
     }
 
     async fn cool(&mut self) {
@@ -469,6 +500,59 @@ async fn a_summary_turn_runs_read_only_and_its_tool_calls_are_denied() {
     assert!(why.contains(SUMMARY_TURN), "{why}");
     drop(w);
     assert!(s.helper_asks().is_empty());
+}
+
+#[tokio::test]
+async fn the_target_keeps_the_mode_from_before_the_summary_turn() {
+    let mut s = shop(&["claude"]).await;
+    s.long(0, 4).await;
+    s.swap("codex").await;
+    assert_eq!(s.world().prompts.len(), 1);
+    // The summary turn's read-only mode is logged, and the switch back
+    // only when the session ends: the target never carries it.
+    let modes: Vec<String> = (s.entries().await.into_iter())
+        .filter(|(_, k, _)| k == "thread.mode_changed")
+        .map(|(_, _, p)| t::ModeChangedEvent::decode(p.as_slice()).unwrap().mode)
+        .collect();
+    assert_eq!(modes, ["plan", "default"]);
+    let changes = s.changes().await;
+    let [change] = &changes[..] else {
+        panic!("one route_changed: {changes:?}");
+    };
+    assert_eq!(change.route.clone().unwrap().backend, "codex");
+    assert_eq!(change.mode, None);
+    assert_eq!(state(&s.rig, &s.at).await.mode, None);
+}
+
+#[tokio::test]
+async fn a_switch_that_needs_a_summary_answers_before_it_runs() {
+    let mut s = shop(&["claude"]).await;
+    s.long(0, 4).await;
+    let args = t::SetRouteRequest {
+        route: Some(Route::new("codex", None).to_pb()),
+        ..Default::default()
+    };
+    let at = s.at.clone();
+    let body = s
+        .rig
+        .call_body(&at, call("set_route", args.encode_to_vec()))
+        .await;
+    let reply = pb::common::Reply::decode(body.as_wire().unwrap().as_ref()).unwrap();
+    let Some(pb::common::reply::Result::Ok(bytes)) = reply.result else {
+        panic!("set_route failed: {reply:?}");
+    };
+    let got = t::SetRouteReply::decode(bytes.as_slice()).unwrap();
+    assert!(got.changed && got.pending, "{got:?}");
+    // It applies right after the answer, with its summary.
+    let info = s.rig.call(&at, ThreadMsg::Status).await;
+    assert!(matches!(info, ThreadReply::Info(_)), "{info:?}");
+    assert_eq!(
+        s.only_summary().await.maker,
+        maker(t::SummaryMaker::OutgoingSession)
+    );
+    let st = state(&s.rig, &s.at).await;
+    assert_eq!(st.route().unwrap().backend, "codex");
+    assert!(st.pending_route.is_none());
 }
 
 #[tokio::test]
@@ -621,6 +705,44 @@ async fn a_new_summary_rolls_in_the_prior_one() {
     assert_eq!(second.for_route.clone().unwrap().backend, "claude");
     let by: Vec<String> = (s.world().prompts.iter()).map(|(b, _)| b.clone()).collect();
     assert_eq!(by, ["claude", "codex"]);
+}
+
+#[tokio::test]
+async fn a_cut_rolls_in_the_prior_summary() {
+    let mut s = shop(&[]).await;
+    // Claude writes the first summary; Codex's reply does not count and
+    // it has no helper, so H7 cuts.
+    s.world().replies.push_back(good("claude"));
+    s.world().replies.push_back(String::new());
+    s.long(0, 4).await;
+    s.swap("codex").await;
+    s.long(4, 7).await;
+    s.swap("claude").await;
+    let all = s.summaries().await;
+    let [(first_seq, first), (_, cut)] = &all[..] else {
+        panic!("two summaries: {all:?}");
+    };
+    assert_eq!(first.maker, maker(t::SummaryMaker::OutgoingSession));
+    assert_eq!(cut.maker, maker(t::SummaryMaker::Cut));
+    assert_eq!(cut.prior_seq, Some(*first_seq));
+    assert!(cut.covers_to_seq > first.covers_to_seq);
+    let (before, after) = cut
+        .text
+        .split_once("\n\nAfter that summary: ")
+        .expect("the prior summary, then the cut");
+    assert_eq!(before, first.text.trim_end());
+    assert!(after.contains("earlier turn"), "{after}");
+    // Only the turns after the prior summary are cut.
+    assert!(!after.contains("m0 x"), "{after}");
+}
+
+#[test]
+fn a_rolled_cut_without_a_prior_is_the_plain_cut() {
+    let entries = [entry(1, Body::User { text: "one".into() })];
+    assert_eq!(
+        seed::rolled_cut(&entries, None, 1),
+        seed::cut_text(&entries, 1)
+    );
 }
 
 #[tokio::test]

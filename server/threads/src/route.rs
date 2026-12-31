@@ -12,6 +12,8 @@
 //! the catalog after each, so `Selection` follows (`RouteFollower`).
 //! Before a switch cools the outgoing session, the full seed is planned
 //! and a summary made when it does not fit (6.3 step 2, `summarize.rs`).
+//! A switch that needs one waits as `route_requested` too, so the call
+//! is answered before the summary runs.
 //! `route.before_change` and `route.after_change` come with the plugin
 //! hooks.
 
@@ -343,7 +345,12 @@ impl ThreadActor {
             .is_none_or(|m| m.capabilities.model_live);
         // A model the running session takes live goes now, mid-turn too.
         let now = kind == t::RouteChange::Model && self.hot.is_some() && live;
-        if !now && self.busy() {
+        // A switch that needs a summary first waits too: the summary can
+        // take minutes, longer than a caller waits for this answer. The
+        // call is answered, then `settle_route` applies it (routes spec
+        // 15.5), and the row shows the route that waits meanwhile.
+        let slow = kind != t::RouteChange::Model && self.needs_summary(&ask.route).await?;
+        if slow || (!now && self.busy()) {
             let (mode, effort) = self.settings_for(&applied, &ask);
             self.log_requested(
                 ctx,
@@ -563,6 +570,9 @@ impl ThreadActor {
             );
             return Ok(refused.map_or(Ok(()), Err));
         }
+        // The mode and effort from before the summary turn: it runs in
+        // the read-only mode, and the switch back may not be logged yet.
+        let (mode, effort) = self.settings_for(from, &ask);
         // Step 2, while the outgoing session can still write a summary.
         self.plan_seed(ctx, from, &ask.route).await?;
         if self.hot.is_some() {
@@ -581,7 +591,6 @@ impl ThreadActor {
         }
         self.warm = self.parked.remove(&ask.route.key());
         self.relaunch = false;
-        let (mode, effort) = self.settings_for(from, &ask);
         self.log_changed(ctx, &ask.route, from, kind, &ask.by, mode, effort)
             .await?;
         self.follow(
