@@ -737,14 +737,10 @@ async fn the_fallback_runs_once() {
     let lost = "echo 'no such chat' >&2; exit 1";
     let (_engine, mut events) = start(sh_or(lost, lost));
     let all = rest(&mut events).await;
-    // Each process tells its lost chat; only the second exit is an error.
+    // Each process tells its lost chat, in place of its exit.
     assert_eq!(
         coded(&bodies(&all)),
-        [
-            contract::SESSION_NOT_FOUND,
-            contract::SESSION_NOT_FOUND,
-            codes::EXITED
-        ],
+        [contract::SESSION_NOT_FOUND, contract::SESSION_NOT_FOUND],
         "{all:?}"
     );
     assert!(
@@ -766,7 +762,7 @@ async fn without_a_fallback_a_lost_chat_ends_the_session() {
     let all = rest(&mut events).await;
     assert_eq!(
         coded(&bodies(&all)),
-        [contract::SESSION_NOT_FOUND, codes::EXITED],
+        [contract::SESSION_NOT_FOUND],
         "{all:?}"
     );
 }
