@@ -14,6 +14,7 @@ mod catalog;
 mod derive;
 mod first_use;
 mod grant;
+mod handlers;
 mod host;
 mod install;
 mod intents;

@@ -4,7 +4,9 @@
 //! import writes them here ([`merge_into`]), and every start moves any such
 //! table still in a 0.6 `config.toml` here once ([`move_out_of_config`]),
 //! leaving a comment where it was. A value already in `settings.toml`
-//! always wins. Values are never logged: they can hold tokens.
+//! always wins. Values are never logged: they can hold tokens. The
+//! catalog lists a moved key as `<name>/<key>` (contract spec 8.8), so
+//! `[plugins.dispatch] model` becomes the setting `dispatch/model`.
 
 use std::path::{Path, PathBuf};
 
@@ -49,6 +51,8 @@ pub struct Merged {
     pub added: usize,
     /// Keys `settings.toml` had already: its value was kept.
     pub kept: usize,
+    /// The keys written, in order.
+    pub keys: Vec<String>,
 }
 
 /// Why [`merge_into`] wrote nothing. Never quotes the file: settings can
@@ -88,6 +92,7 @@ pub fn merge_into(home: &Path, plugin: &str, values: &toml::Table) -> Result<Mer
         } else {
             current.insert(key.clone(), value.clone());
             merged.added += 1;
+            merged.keys.push(key.clone());
         }
     }
     if merged.added > 0 {
@@ -106,6 +111,9 @@ pub struct Moved {
     /// Plugins whose `[plugins.<name>]` table went to their `settings.toml`
     /// and out of `config.toml`.
     pub moved: Vec<String>,
+    /// The setting ids written to a `settings.toml`, as the catalog lists
+    /// them: `<name>/<key>`. A key the file had already is not here.
+    pub ids: Vec<String>,
     /// What stayed in `config.toml`, and why (one line each, no values).
     pub left: Vec<String>,
 }
@@ -152,7 +160,11 @@ pub fn move_out_of_config(home: &Path) -> Moved {
             continue;
         }
         match merge_into(home, name, values) {
-            Ok(_) => out.moved.push(name.clone()),
+            Ok(m) => {
+                out.moved.push(name.clone());
+                out.ids
+                    .extend(m.keys.iter().map(|k| h7_svc_catalog::setting_id(name, k)));
+            }
             Err(e) => out.left.push(format!("config.toml: [plugins.{name}]: {e}")),
         }
     }

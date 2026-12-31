@@ -56,6 +56,34 @@ async fn an_unregistered_address_has_no_route() {
     assert_eq!(fx.kernel.stats().live, 0);
 }
 
+/// `h7 debug` sees the router: each letter before it goes, then how it
+/// went. The tap is process-wide; nextest runs each test in its own process.
+#[tokio::test(start_paused = true)]
+async fn the_route_tap_sees_each_letter_and_how_it_went() {
+    use h7_kernel::router::{RouteSeen, RouteTap, set_route_tap};
+    use std::sync::Mutex;
+    let (fx, _) = start(8);
+    let seen: Arc<Mutex<Vec<(Address, bool)>>> = Arc::default();
+    let log = seen.clone();
+    let tap: RouteTap = Arc::new(move |l: &Letter| {
+        let (to, log) = (l.to.clone(), log.clone());
+        let done: RouteSeen = Box::new(move |r: Result<(), &SendError>| {
+            log.lock().unwrap().push((to, r.is_ok()));
+        });
+        Some(done)
+    });
+    set_route_tap(Some(tap));
+    let t = thread(1);
+    append_ok(&fx.kernel, &t, "m1").await;
+    let p = a("h7://t/n/plugin/x");
+    assert!(send(&fx.kernel, &p, TestMsg::Panic).is_err());
+    set_route_tap(None);
+    assert!(!h7_kernel::router::route_tap_on());
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen.contains(&(t, true)), "{seen:?}");
+    assert!(seen.contains(&(p, false)), "{seen:?}");
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_full_mailbox_answers_busy_and_hands_the_letter_back() {
     let (fx, _) = start(2);
@@ -268,6 +296,28 @@ async fn actor_letters_carry_the_grant_and_the_cause() {
         (Kind::Call, thread(2), Some(id), true),
         "the cause is the letter being handled (spec 10.3); a call carries the incarnation's grant"
     );
+}
+
+/// Contract spec 8.5: a call that is part of a request passes the
+/// request's id on, so one id follows it through every hop.
+#[tokio::test(start_paused = true)]
+async fn a_call_made_for_a_request_carries_the_requests_id() {
+    let gate = fake_gate();
+    let k = Kernel::start(KernelConfig::new(fake_store(), gate.clone())).unwrap();
+    register_threads(&k, Arc::new(AtomicU64::new(0)));
+    let request = MsgId::generate();
+    let forward = call(
+        &thread(1),
+        TestMsg::Forward {
+            to: thread(2),
+            text: "hop".into(),
+        },
+    )
+    .caused_by(request);
+    k.router().send(forward).unwrap();
+    gate.wait_seen(2).await;
+    let seen: Vec<_> = gate.seen().into_iter().map(|s| (s.to, s.cause)).collect();
+    assert_eq!(seen[1], (thread(2), Some(request)));
 }
 
 #[tokio::test(start_paused = true)]

@@ -97,6 +97,8 @@ pub async fn run<C: Caller + ?Sized>(
             Ok(crate::builtin::from_plugin(r))
         }
         (true, None) => Ok(crate::builtin::show(String::new())),
+        // Declared with no handler (contract spec 8.6): the code says so,
+        // and the plugin's log and notice name it.
         (false, _) => Err(CommandsError::Other(
             PluginError::PluginCommandUnhandled {
                 name: plugin.to_string(),

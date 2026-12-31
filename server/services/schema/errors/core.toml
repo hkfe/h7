@@ -83,3 +83,12 @@ class = "info"
 severity = "info"
 fixer = "none"
 retry = "no"
+
+[errors.unsupported]
+title = "This client cannot do that with this server"
+next = "update H7 and the client"
+doc = "A client has no server call for the request, so it fails instead of pretending it worked (contract spec 8.3)."
+class = "setup"
+severity = "error"
+fixer = "h7"
+retry = "no"

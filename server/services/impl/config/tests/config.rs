@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use h7_config::Host;
 use h7_identity::Level;
-use h7_kernel::Hash;
+use h7_kernel::{Hash, MsgId};
 use h7_services_api::pb::config as c;
 use h7_services_host::own_log::read_all;
 use h7_services_host::testing::{TestEnv, unary};
@@ -239,10 +239,15 @@ async fn the_saved_event_names_plugin_rev_cause_and_caller() {
     let env = TestEnv::new();
     let store = env.store();
     let svc = Configuration::new(load(&env), env.home(), store.clone());
-    let ctx = env.ctx(
-        "plugin/notes",
-        env.limits(Level::I0, &["config:write"], false),
-    );
+    // A save through commands is part of the client's request: its entry
+    // names that request, not the hop's own letter.
+    let request = MsgId::generate();
+    let ctx = env
+        .ctx(
+            "plugin/notes",
+            env.limits(Level::I0, &["config:write"], false),
+        )
+        .with_trace(request);
     let saved: c::SavePluginSettingsReply = call(
         &svc,
         &ctx,
@@ -259,7 +264,8 @@ async fn the_saved_event_names_plugin_rev_cause_and_caller() {
         (ev.plugin.as_str(), ev.rev.as_str()),
         ("notes", saved.rev.as_str())
     );
-    assert_eq!(entry.cause, Some(ctx.msg_id()));
+    assert_eq!(entry.cause, Some(request));
+    assert_ne!(request, ctx.msg_id());
     assert_eq!(&entry.actor, ctx.caller());
     assert_eq!(entry.taint, ctx.taint().bits());
     assert_ne!(entry.taint, 0, "a plugin's write carries PLUGIN");

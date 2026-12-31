@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 
-import { Catalog, modelIdOf, modelSegment, type Where } from "../src/client/catalog"
+import { Catalog, modelIdOf, modelSegment, settingId, settingKey, type Where } from "../src/client/catalog"
 import { Warnings } from "../src/client/warnings"
 import { OptionKind } from "../src/gen/pb/h7/svc/catalog_pb"
 import {
@@ -375,4 +375,14 @@ test("model ids encode to address segments and back, as the server does", () => 
     expect(modelIdOf(segment)).toBe(id)
   }
   for (const bad of ["a~5b", "a~5", "a~61", "~FF", "a[b", "."]) expect(modelIdOf(bad)).toBeUndefined()
+})
+
+test("a plugin setting is <plugin>/<key>, and its plugin knows it by the key", () => {
+  expect(["autotitle", "dispatch", "worktrees"].map((p) => settingId(p, "model"))).toEqual(["autotitle/model", "dispatch/model", "worktrees/model"])
+  expect(settingKey({ id: "dispatch/model", source: "plugin:dispatch" })).toBe("model")
+  expect(settingKey({ id: "notes/a/b", source: "plugin:notes" })).toBe("a/b")
+  // Not its own, or not a plugin's.
+  expect(settingKey({ id: "dispatch/model", source: "plugin:dispatch-2" })).toBeUndefined()
+  expect(settingKey({ id: "dispatch/", source: "plugin:dispatch" })).toBeUndefined()
+  expect(settingKey({ id: "seed_fill", source: "builtin" })).toBeUndefined()
 })

@@ -22,6 +22,18 @@ severity = "error"
 fixer = "author"
 retry = "no"
 
+[errors.plugin_refused]
+title = "A plugin made a call its manifest does not allow"
+message = "{plugin} was refused {tool}"
+next = "update the plugin, or tell its author: /plugin log shows the fix"
+fix = "declare the scope the call needs in [services] in plugin.toml; the plugin log and /plugin name it"
+doc = "The Warden refused a call against the plugin's own grant: a fault of its manifest, not of the moment. The plugin log gets the first in full, the plugin's /plugin row counts the rest, and one notice is raised per plugin, tool and plugin version."
+class = "grant"
+severity = "warn"
+fixer = "author"
+retry = "no"
+once = ["plugin", "tool"]
+
 [errors.plugin_folder]
 title = "A plugin folder cannot be packed or made"
 next = "check the folder and its files, then try again"

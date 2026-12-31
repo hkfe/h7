@@ -37,7 +37,7 @@ export function galleryNodes() {
     n({ path: "4", depth: 1, component: C.TABLE, columns: ["Job", "Runner", "Time"], rows: [{ cells: ["lint", "linux-1", "12s"] }, { cells: ["unit", "linux-2", "2m 40s"] }, { cells: ["e2e", "windows-1", "4m 01s"] }] }),
     n({ path: "5", depth: 1, component: C.MARKDOWN, text: "**Note:** deploys run after `main` is green. See the *runbook*." }),
     n({ path: "6", depth: 1, component: C.CODE, language: "ts", text: "const ok = await deploy(\"staging\")\nif (!ok) throw new Error(\"failed\")" }),
-    n({ path: "7", depth: 1, component: C.FORM, options: ["demo.region", "demo.notify"], submit: "Save", events: ["submit"] }),
+    n({ path: "7", depth: 1, component: C.FORM, options: ["region", "notify"], submit: "Save", events: ["submit"] }),
     n({ path: "8", depth: 1, component: C.SCROLL }),
     n({ path: "8.0", depth: 2, component: C.TEXT, text: "Scroll content." }),
     n({ path: "9", depth: 1, component: 42 as C, fallback: "A heat map (needs a newer h7)." }),
@@ -52,7 +52,7 @@ const opt = (id: string, label: string, kind: OptionKind, value: string, choices
 
 /** The gallery: a screen mount with every component, and the catalog settings its form names. */
 export function setGallery(set: (node: string, type: string, prop: string, value: Prop) => void, show = UiShow.LISTED) {
-  set(CATALOG, "Catalog", "settings", [opt("demo.region", "Region", OptionKind.CHOICE, "eu-west", ["eu-west", "us-east"]), opt("demo.notify", "Notify on fail", OptionKind.TOGGLE, "true")])
+  set(CATALOG, "Catalog", "settings", [opt("demo/region", "Region", OptionKind.CHOICE, "eu-west", ["eu-west", "us-east"]), opt("demo/notify", "Notify on fail", OptionKind.TOGGLE, "true")])
   set(GALLERY, "Mount", "slot", UiSlot.SCREEN)
   set(GALLERY, "Mount", "show", show)
   set(GALLERY, "Mount", "title", "Deploys")

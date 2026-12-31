@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use h7_gateway::codec::{GatewayClassify, encode, pb};
-use h7_gateway::deliver::{Declined, IntentListener};
+use h7_gateway::deliver::{Declined, IntentListener, Reported};
 use h7_gateway::gateway::{Gateway, GatewayDeps};
 use h7_gateway::grants::{ClientGrants, gateway_limits};
 use h7_gateway::kinds::{TreeKinds, node_types};
@@ -64,6 +64,7 @@ struct Heard {
     declined: Mutex<Vec<Declined>>,
     closed: Mutex<Vec<(Address, i::View)>>,
     ended: Mutex<Vec<Address>>,
+    reported: Mutex<Vec<Reported>>,
 }
 
 impl IntentListener for Heard {
@@ -75,6 +76,9 @@ impl IntentListener for Heard {
     }
     fn ended(&self, client: &Address) {
         self.ended.lock().unwrap().push(client.clone());
+    }
+    fn reported(&self, r: Reported) {
+        self.reported.lock().unwrap().push(r);
     }
 }
 
@@ -457,6 +461,44 @@ async fn a_decline_reaches_the_sender_and_is_counted() {
     assert_eq!(got[1].from, None);
     assert_eq!(got[1].count, 2);
     assert_eq!(h.gw.stats().declined, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_report_about_a_plugin_reaches_the_host() {
+    let h = harness();
+    let mine = h.attach(CLIENT).await;
+    let mount = "h7://you/laptop/plugin/manager/ui/panel";
+    let refused = pb::diagnostics::ReportRemote {
+        kind: "unknown_ui_component".into(),
+        detail: "sparkline".into(),
+        address: Some(mount.into()),
+        plugin: Some("manager".into()),
+    };
+    // Not about a plugin: it goes to server.log, not to the host.
+    let other = pb::diagnostics::ReportRemote {
+        kind: "unknown_enum".into(),
+        detail: "ThreadState:7".into(),
+        address: None,
+        plugin: None,
+    };
+    h.chunk(CLIENT, mine, "diagnostics.report", other.encode_to_vec());
+    h.chunk(CLIENT, mine, "diagnostics.report", refused.encode_to_vec());
+    let got = until("the report", || {
+        h.heard.reported.lock().unwrap().first().cloned()
+    })
+    .await;
+    assert_eq!(
+        got,
+        Reported {
+            client: a(CLIENT),
+            plugin: "manager".into(),
+            kind: "unknown_ui_component".into(),
+            detail: "sparkline".into(),
+            address: Some(mount.into()),
+        }
+    );
+    settle().await;
+    assert_eq!(h.heard.reported.lock().unwrap().len(), 1);
 }
 
 #[tokio::test(start_paused = true)]

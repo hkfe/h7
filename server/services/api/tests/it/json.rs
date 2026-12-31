@@ -85,3 +85,42 @@ fn errors_carry_codec_codes() {
     };
     assert_eq!(descriptors.code(), codes::CODEC_DESCRIPTORS);
 }
+
+#[test]
+fn a_secret_field_prints_hidden_at_any_depth() {
+    let child = pb::sample::Item {
+        id: "inner".into(),
+        ..Default::default()
+    };
+    let item = pb::sample::Item {
+        id: "outer".into(),
+        children: vec![child],
+        ..Default::default()
+    };
+    let secret = |m: &str, f: &str| m == "h7.svc.sample.Item" && f == "id";
+    let text = json()
+        .redacted("h7.svc.sample.Item", &item.encode_to_vec(), &secret)
+        .unwrap();
+    assert!(!text.contains("outer") && !text.contains("inner"), "{text}");
+    assert_eq!(text.matches(r#""id":"[secret]""#).count(), 2, "{text}");
+    let unset = json().redacted("h7.svc.sample.Item", &[], &secret).unwrap();
+    assert!(
+        unset.starts_with(r#"{"id":"","#),
+        "an unset field shows unset: {unset}"
+    );
+}
+
+/// A state-tree property reads through the `<Type>Node` message that
+/// declares it: a list of messages by their type, an enum by its names.
+#[test]
+fn a_node_property_names_its_message_and_enum_values() {
+    let real = Json::services().unwrap();
+    assert_eq!(
+        real.prop_message("Mount", 7).as_deref(),
+        Some("h7.svc.plugins.UiNode")
+    );
+    assert_eq!(real.prop_message("Mount", 3), None, "title is a string");
+    assert_eq!(real.prop_enum("Mount", 1, 2).as_deref(), Some("sidebar"));
+    assert_eq!(real.prop_enum("Mount", 1, 99), None);
+    assert_eq!(real.prop_message("NoSuchType", 1), None);
+}

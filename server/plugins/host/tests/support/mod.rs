@@ -360,6 +360,7 @@ pub fn start_asking(
         settings: Arc::default(),
         first_use,
         intents: Arc::default(),
+        notices: plugin_notices.clone(),
     });
     kernel.register_with(
         AddrPattern::parse("h7://you/laptop/plugin/*", &node()).unwrap(),
@@ -419,6 +420,29 @@ pub fn record(kernel: &Kernel, at: &str, reply_ok: Vec<u8>) -> Arc<Mutex<Vec<Vec
         if let Body::Wire(b) = &letter.payload {
             log.lock().unwrap().push(b.to_vec());
         }
+        let _ = ctx.reply(
+            &letter,
+            Body::wire(rt::reply(Ok(reply_ok.clone())).encode_to_vec()),
+        );
+    });
+    let at: Address = at.parse().unwrap();
+    kernel.register(AddrPattern::exact(&at), Arc::new(StandFactory(f)));
+    seen
+}
+
+/// Like [`record`], keeping each call's cause instead of its bytes.
+pub fn record_causes(
+    kernel: &Kernel,
+    at: &str,
+    reply_ok: Vec<u8>,
+) -> Arc<Mutex<Vec<Option<MsgId>>>> {
+    let seen: Arc<Mutex<Vec<Option<MsgId>>>> = Arc::default();
+    let log = seen.clone();
+    let f: Handler = Arc::new(move |ctx, letter| {
+        if letter.kind != Kind::Call {
+            return;
+        }
+        log.lock().unwrap().push(letter.cause);
         let _ = ctx.reply(
             &letter,
             Body::wire(rt::reply(Ok(reply_ok.clone())).encode_to_vec()),
