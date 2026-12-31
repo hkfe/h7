@@ -32,6 +32,7 @@ use h7_identity::{GrantError, Keypair, Tools, WorkspaceScope, mint};
 use h7_kernel::{Grant, WorkspaceRef};
 
 use h7_services_api::{registry, rt};
+use h7_services_host::consent_tool;
 
 use crate::catalog::{Uses, writes_in_workspace};
 use crate::consent::{self, Scope};
@@ -184,7 +185,7 @@ impl Consents {
     fn tools(&self) -> BTreeSet<&'static str> {
         (registry::METHODS.iter())
             .filter(|m| self.agreed(m.service, m.method))
-            .filter_map(|m| h7_services_host::consent_tool(m.service, m.method))
+            .filter_map(|m| consent_tool(m.service, m.method))
             .collect()
     }
 }
@@ -195,8 +196,7 @@ fn reaches(call: &str) -> bool {
     let Some((service, method)) = call.split_once('.') else {
         return false;
     };
-    writes_in_workspace(service, method)
-        || h7_services_host::consent_tool(service, method).is_some()
+    writes_in_workspace(service, method) || consent_tool(service, method).is_some()
 }
 
 /// A scope's calls, owned.
