@@ -77,6 +77,20 @@ pub fn scopes_to_add(dir: &Path, m: &Manifest) -> BTreeMap<String, BTreeSet<Stri
     lints.missing_scopes()
 }
 
+/// The schema calls the code of the plugin in `dir` (manifest `m`) names
+/// on a schema service's handle, as `(service, call)`: the calls the check
+/// judges against the grant. The test that holds the check to the host
+/// makes each of them once (`check_equals_start` in h7-server).
+pub fn static_calls(dir: &Path, m: &Manifest) -> BTreeSet<(&'static str, &'static str)> {
+    let mut lints = code::Lints::new(m);
+    for (rel, path) in sources(dir) {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            lints.file(&rel, &text);
+        }
+    }
+    lints.calls()
+}
+
 /// The plain `src/*.luau` files the lints read, sorted: `(relative path,
 /// path)`. A file over [`layout::MAX_SOURCE`] or with a name outside
 /// [`layout::module_name`] is left out; the layout check reports it.
