@@ -20,7 +20,7 @@ use h7_kernel::{
 };
 use h7_plugins_host::actor::{Origin, PluginFactory, PluginSpec, Shared};
 use h7_plugins_host::books::{Books, PluginNotices};
-use h7_plugins_host::workspaces::WorkspaceFinder;
+use h7_plugins_host::workspaces::{Consents, WorkspaceFinder};
 use h7_plugins_runtime::rt::{About, Budgets, Pool};
 use h7_services_api::pb::common::{Call, Event, call::Target, event};
 use h7_services_api::{registry, rt};
@@ -264,7 +264,8 @@ impl WorkspaceFinder for OneWorkspace {
     }
 }
 
-/// `start` with the node's workspaces and the plugins' write consent.
+/// `start` with the node's workspaces and, with `write`, the person's
+/// consent to every scope; without it, what a dev plugin may do.
 pub fn start_opts(
     names: &[&str],
     check: Check,
@@ -272,27 +273,30 @@ pub fn start_opts(
     workspaces: Arc<dyn WorkspaceFinder>,
     write: bool,
 ) -> Fx {
+    let consents = if write {
+        Consents::all()
+    } else {
+        Consents::dev()
+    };
     start_asking(
         names,
         check,
         grant_lifetime,
         workspaces,
-        write,
+        consents,
         Arc::new(h7_plugins_host::first_use::NoFirstUse),
-        h7_plugins_host::workspaces::AskFirst::default(),
     )
 }
 
-/// `start_opts` with who asks for a default plugin's consent the first
-/// time it needs it, and what the plugins may still be asked for.
+/// `start_opts` with what the person agreed to (and whether they may be
+/// asked for the rest), and who asks them on first use.
 pub fn start_asking(
     names: &[&str],
     check: Check,
     grant_lifetime: Duration,
     workspaces: Arc<dyn WorkspaceFinder>,
-    write: bool,
+    consents: Consents,
     first_use: Arc<dyn h7_plugins_host::first_use::FirstUse>,
-    ask_first: h7_plugins_host::workspaces::AskFirst,
 ) -> Fx {
     let key = Arc::new(Keypair::generate(KeyKind::Node).unwrap());
     let gate: Arc<dyn Gate<Body>> = match check {
@@ -324,11 +328,7 @@ pub fn start_asking(
                 manifest,
                 origin: Origin::Dev,
                 tier: "unverified",
-                consents: h7_plugins_host::workspaces::Consents {
-                    write,
-                    ..Default::default()
-                },
-                ask_first,
+                consents: consents.clone(),
             },
         );
     }
