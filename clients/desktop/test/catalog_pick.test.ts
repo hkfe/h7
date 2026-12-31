@@ -395,6 +395,5 @@ test("a chat on another account of an agent has the agent's lists, and says that
   await waitFor(() => app.threads.get(T1)?.backend?.name === "Claude (another account)", "the agent's name")
   expect(app.link.catalog!.selection(T1)).toMatchObject({ provider: "claude", model: "opus" })
   pickAgent(app)
-  expect(app.models.list!.rows.map(({ id }) => id)).toEqual(["claude"])
-  expect(app.models.list!.current).toBe("claude")
+  expect(app.tells.now?.text).toBe("No other agent here can take this chat over")
 })
