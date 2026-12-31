@@ -50,7 +50,12 @@ describe("the Plugins panel", function()
 		expect(Rows.problem(old)):toBe(
 			"status: does not start on this H7: uses the 0.5 sessions API · /plugin remove status"
 		)
-		expect(Rows.incompatible(plugin("bad", "broken", "h7/plugin_error"))):toBe(false)
+		local bad = plugin("bad", "broken", "h7/plugin_error")
+		expect(Rows.incompatible(bad)):toBe(false)
+		-- Reading the log would start it: no log button.
+		expect(Rows.hasLog(old)):toBe(false)
+		expect(Rows.hasLog(bad)):toBe(true)
+		expect(Rows.hasLog(plugin("ok", "running"))):toBe(false)
 		-- The reason alone, as the host may give it.
 		old.Message = "replaced by the threads list in clients"
 		expect(Rows.problem(old)):toBe(

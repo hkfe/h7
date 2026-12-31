@@ -45,6 +45,12 @@ function M.isProblem(p: PluginsPluginInfo): boolean
 	return statusOf(p).Rank <= PROBLEM_RANK or p.Code ~= ""
 end
 
+--- True when the panel gives the plugin a log button: a problem that may
+--- start. A plugin that does not start on this H7 gets none.
+function M.hasLog(p: PluginsPluginInfo): boolean
+	return M.isProblem(p) and not M.incompatible(p)
+end
+
 --- The plugins in panel order: problems first, then by name.
 function M.sorted(list: { PluginsPluginInfo }): { PluginsPluginInfo }
 	local out = table.clone(list)

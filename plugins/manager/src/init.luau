@@ -62,11 +62,10 @@ local function draw()
 				Rows = rows,
 			})
 		end
-		-- A log button for each problem, then "Read again". A plugin that
-		-- does not start on this H7 gets none: reading the log revives.
+		-- A log button for each problem, then "Read again".
 		local buttons = 0
 		for _, p in list do
-			if Rows.isProblem(p) and not Rows.incompatible(p) and buttons < 8 then
+			if Rows.hasLog(p) and buttons < 8 then
 				buttons += 1
 				add({
 					Id = "log-" .. p.Name,
