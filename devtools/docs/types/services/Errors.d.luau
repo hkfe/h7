@@ -231,6 +231,7 @@ export type ErrorCode =
 	| "h7/plugin_not_async"
 	| "h7/plugin_overrun"
 	| "h7/plugin_problems"
+	| "h7/plugin_refused"
 	| "h7/plugin_runs_parked"
 	| "h7/plugin_service_undeclared"
 	| "h7/plugin_service_unknown"
