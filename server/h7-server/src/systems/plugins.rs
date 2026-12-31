@@ -162,6 +162,8 @@ impl PluginsSystem {
             return Err(ServerError::start("the plugin host", Misuse::NoNotices));
         };
         notices.attach(ctx.kernel);
+        // The catalog raises its name collisions through the same sink.
+        let sink: Arc<dyn NoticeSink> = notices.clone();
         // The services attach the bus when they register; attach it here too,
         // so a node with no hosted service still sends plugin events.
         self.subs.attach(ctx.kernel.router());
@@ -235,7 +237,10 @@ impl PluginsSystem {
             .services
             .as_ref()
             .and_then(|s| s.catalog())
-            .map(|catalog| tokio::spawn(feed_catalog(host.listings(), catalog)));
+            .map(|catalog| {
+                catalog.attach_notices(sink);
+                tokio::spawn(feed_catalog(host.listings(), catalog, self.books.clone()))
+            });
         let watch = (!self.dev.is_empty()).then(|| dev_watch::spawn(&host, self.dev.clone()));
         let mut running = self.running();
         running.host = Some(host);
@@ -357,15 +362,36 @@ fn offers(listings: &Listings) -> BTreeMap<String, PluginOffer> {
 
 /// Offers the host's listings to the catalog now and after each change,
 /// until the host is gone. A failed offer is logged; the next change
-/// offers every plugin again.
-async fn feed_catalog(mut listings: watch::Receiver<Listings>, catalog: Arc<Catalog>) {
+/// offers every plugin again. The catalog's conflicts go to the plugins'
+/// books after each merge, for `/plugin` (contract spec 8.8).
+async fn feed_catalog(
+    mut listings: watch::Receiver<Listings>,
+    catalog: Arc<Catalog>,
+    books: Books,
+) {
+    let mut conflicts = catalog.conflicts();
+    let mut offer = true;
     loop {
-        let now = offers(&listings.borrow_and_update());
-        if let Err(e) = catalog.offer_plugins(now).await {
-            tracing::warn!(code = %e.code, "the plugins' commands, settings and keys were not listed: {}", e.message);
+        if offer {
+            let now = offers(&listings.borrow_and_update());
+            if let Err(e) = catalog.offer_plugins(now).await {
+                tracing::warn!(code = %e.code, "the plugins' commands, settings and keys were not listed: {}", e.message);
+            }
         }
-        if listings.changed().await.is_err() {
-            return;
+        tokio::select! {
+            changed = listings.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                offer = true;
+            }
+            changed = conflicts.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                books.set_conflicts(conflicts.borrow_and_update().clone());
+                offer = false;
+            }
         }
     }
 }

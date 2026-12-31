@@ -2,7 +2,7 @@
 [service]
 name = "Catalog"
 key = "catalog"
-version = "1.5.0"
+version = "1.6.0"
 doc = """
 What a person can pick: providers, models, their options, commands, settings
 and the actions keys bind to.
@@ -17,6 +17,10 @@ values = { choice = 1, toggle = 2, text = 3, number = 4 }
 [enums.ActionMode]
 doc = "Where an Action's keys act: everywhere, in the composer, in the transcript, or only in its plugin's own surface."
 values = { global = 1, composer = 2, transcript = 3, surface = 4 }
+
+[enums.ConflictKind]
+doc = "What two sources offered under one name: a command, a setting, an action id or a default key."
+values = { command = 1, setting = 2, action = 3, key = 4 }
 
 [enums.Risk]
 doc = """
@@ -91,6 +95,20 @@ doc = { n = 3, type = "string", doc = "One line on what it does; may be empty." 
 keys = { n = 4, type = "list<string>", doc = "Its default keys (ctrl+b, or a chord such as <leader>g s); empty for none." }
 mode = { n = 5, type = "ActionMode", doc = "Where its keys act. Built-in actions are global; each client places its own keys." }
 source = { n = 6, type = "string", doc = "Who offers it: builtin or plugin:<name>." }
+
+[types.Conflict]
+doc = """
+A name two sources offer that the precedence of Command does not settle
+(contract spec 8.8): two plugins' commands, a setting or action id offered
+twice, or a default key two actions want where both act. The winner keeps
+it; each loser's command is still listed under its prefix, but a losing
+setting, action or key is left out."""
+
+[types.Conflict.fields]
+name = { n = 1, type = "string", doc = "The name: a command without its slash, a setting or action id, or a key such as ctrl+b." }
+kind = { n = 2, type = "ConflictKind", doc = "What the name is." }
+winner = { n = 3, type = "string", doc = "Who keeps it: a source (builtin, plugin:<name>) for a command, setting or action; an action id for a key." }
+losers = { n = 4, type = "list<string>", doc = "Who lost it, in merge order, named as winner is." }
 
 [types.Account]
 doc = "One login of a provider, made with the backend's own tool and named in the server's config."
@@ -204,6 +222,15 @@ visibility = "replicated"
 log = true
 fields = { actions = { n = 1, type = "list<Action>" } }
 
+[events.conflicts_set]
+doc = """
+The conflicts list changed. It holds the whole list, never a partial
+change. The catalog service writes it to its own service log after a
+merge, from which the replicator rebuilds catalog/main.conflicts."""
+visibility = "replicated"
+log = true
+fields = { conflicts = { n = 1, type = "list<Conflict>" } }
+
 [events.provider_set]
 doc = """
 A provider's whole entry changed: its state, every model and every command.
@@ -296,6 +323,7 @@ children = ["Provider"]
 commands = { n = 1, type = "list<Command>", visibility = "replicated", doc = "Every command, client, builtin, plugin and skill ones together, with the losers of a name listed under their prefix (see Command)." }
 settings = { n = 2, type = "list<Option>", visibility = "replicated", doc = "Every setting; clients draw one generic settings form from them." }
 actions = { n = 3, type = "list<Action>", visibility = "replicated", doc = "Every action keys bind to: the built-in client actions, then each plugin's [keys], by plugin name. Unset before 1.3." }
+conflicts = { n = 4, type = "list<Conflict>", visibility = "replicated", doc = "Every name the merge could not settle by precedence (see Conflict). Each new one is raised once as h7/name_collision. Unset before 1.6, and when there are none." }
 
 [nodes.Provider]
 doc = """

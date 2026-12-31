@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use h7_errors::codes;
+use h7_kernel::notice::{Notice, NoticeSink};
 use h7_kernel::{Address, MsgId};
 use h7_services_api::catalog::{self, CatalogService};
 use h7_services_api::catalog_rules::{
@@ -20,9 +21,11 @@ use h7_services_host::own_log::{append_event, folded};
 use h7_services_host::{CallCtx, Hosted, bad_argument, denied, internal};
 use h7_store::store::Store;
 use prost::Message;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 
-use crate::book::{Book, apply, merged_actions, merged_commands, merged_settings, own_name};
+use crate::book::{
+    Book, apply, conflicts, merged_actions, merged_commands, merged_settings, own_name,
+};
 use crate::settings::{PluginSettings, local_key, out_of_range, valid_plugin};
 
 /// The catalog's id: its log and node are at `<node>/catalog/main`.
@@ -80,6 +83,31 @@ pub struct Catalog {
     /// options other than mode and effort, which the thread does not
     /// name back, come from it.
     moving: std::sync::Mutex<BTreeMap<String, c::SelectedEvent>>,
+    /// Where `h7/name_collision` goes; none until the server attaches it.
+    notices: std::sync::OnceLock<Arc<dyn NoticeSink>>,
+    /// The conflicts raised since they last appeared, so each is raised
+    /// once (contract spec 8.8), this run or the last.
+    raised: std::sync::Mutex<Vec<c::Conflict>>,
+    /// The conflicts list after each merge, for `/plugin`.
+    conflicts: watch::Sender<Vec<c::Conflict>>,
+}
+
+/// What a `h7/name_collision` notice says: the name, who keeps it and who
+/// lost it.
+fn collision_detail(row: &c::Conflict) -> String {
+    let what = match c::ConflictKind::try_from(row.kind) {
+        Ok(c::ConflictKind::Command) => format!("the command /{}", row.name),
+        Ok(c::ConflictKind::Setting) => format!("the setting {}", row.name),
+        Ok(c::ConflictKind::Action) => format!("the action {}", row.name),
+        Ok(c::ConflictKind::Key) => format!("the key {}", row.name),
+        _ => row.name.clone(),
+    };
+    format!(
+        "{what} is offered by {} and {}: {} keeps it",
+        row.winner,
+        row.losers.join(", "),
+        row.winner
+    )
 }
 
 /// Who a write is for: the call's cause, taint and caller, or the server.
@@ -519,7 +547,50 @@ impl Catalog {
             reported: std::sync::Mutex::new(BTreeMap::new()),
             named: std::sync::Mutex::new(BTreeMap::new()),
             moving: std::sync::Mutex::new(BTreeMap::new()),
+            notices: std::sync::OnceLock::new(),
+            raised: std::sync::Mutex::new(Vec::new()),
+            conflicts: watch::Sender::new(Vec::new()),
         })
+    }
+
+    /// Raises each new conflict as `h7/name_collision` on `sink` from the
+    /// next merge on. Only the first sink is kept.
+    pub fn attach_notices(&self, sink: Arc<dyn NoticeSink>) {
+        let _ = self.notices.set(sink);
+    }
+
+    /// The conflicts list, after each merge (contract spec 8.8).
+    pub fn conflicts(&self) -> watch::Receiver<Vec<c::Conflict>> {
+        self.conflicts.subscribe()
+    }
+
+    /// Raises `h7/name_collision` for each conflict not raised since it
+    /// last appeared. A conflict that is gone may be raised again; when
+    /// none is left, the catalog's notices are taken back.
+    fn raise(&self, now: &[c::Conflict]) {
+        let Some(sink) = self.notices.get() else {
+            return;
+        };
+        let mut raised = lock(&self.raised);
+        let had = !raised.is_empty();
+        raised.retain(|r| now.contains(r));
+        if now.is_empty() {
+            if had {
+                sink.recovered(&self.actor);
+            }
+            return;
+        }
+        for row in now {
+            if raised.contains(row) {
+                continue;
+            }
+            raised.push(row.clone());
+            sink.notice(Notice::kernel(
+                codes::NAME_COLLISION,
+                self.actor.clone(),
+                collision_detail(row),
+            ));
+        }
     }
 
     /// `<node>/catalog/main`: the log to follow and the node it shapes.
@@ -599,6 +670,7 @@ impl Catalog {
                 .await?;
         }
         let settings = self.settings_of(&book).await?;
+        let found = conflicts(&self.commands, &self.actions, &settings, &book);
         if settings != book.settings {
             self.append("settings_set", &c::SettingsSetEvent { settings }, origin)
                 .await?;
@@ -608,13 +680,25 @@ impl Catalog {
             self.append("actions_set", &c::ActionsSetEvent { actions }, origin)
                 .await?;
         }
+        if found != book.conflicts {
+            let ev = c::ConflictsSetEvent {
+                conflicts: found.clone(),
+            };
+            self.append("conflicts_set", &ev, origin).await?;
+        }
+        self.raise(&found);
+        self.conflicts.send_replace(found);
         Ok(())
     }
 
     /// Writes the merged lists if they differ from the last ones written:
     /// call it when the server starts (the builtins may have changed).
+    /// The conflicts the last run listed were raised then, and their
+    /// notices are still open: they are not raised again.
     pub async fn publish(&self) -> Result<(), ServiceError> {
         let _one = self.write.lock().await;
+        let book = self.book().await?;
+        *lock(&self.raised) = book.conflicts;
         self.republish(&self.server()).await
     }
 
