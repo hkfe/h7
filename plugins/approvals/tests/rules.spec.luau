@@ -13,6 +13,15 @@ describe("the lists", function()
 		expect(r.Pattern):toBe("**/.env")
 	end)
 
+	it("splits kind rules and plugin tools the same way", function()
+		local r = Rules.parse("run(git push*)", "ask") :: Rules.Rule
+		expect(r.Tool):toBe("run")
+		expect(r.Pattern):toBe("git push*")
+		r = Rules.parse("github.create_issue", "deny") :: Rules.Rule
+		expect(r.Tool):toBe("github.create_issue")
+		expect(r.Pattern):toBe("*")
+	end)
+
 	it("reads a bare tool as every call of it", function()
 		expect((Rules.parse("WebFetch", "ask") :: Rules.Rule).Pattern):toBe("*")
 		expect((Rules.parse("Bash()", "ask") :: Rules.Rule).Pattern):toBe("*")

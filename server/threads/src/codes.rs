@@ -16,6 +16,7 @@ pub const THREAD_COOL_FAILED: &str = c::THREAD_COOL_FAILED.as_str();
 pub const THREAD_GRANT_FAILED: &str = c::THREAD_GRANT_FAILED.as_str();
 pub const APPROVAL_DENIED: &str = c::APPROVAL_DENIED.as_str();
 pub const RULE_INVALID: &str = c::RULE_INVALID.as_str();
+pub const RULE_BACKEND_BOUND: &str = c::RULE_BACKEND_BOUND.as_str();
 pub const RULE_SAVE_FAILED: &str = c::RULE_SAVE_FAILED.as_str();
 pub const SPAWN_REFUSED: &str = c::SPAWN_REFUSED.as_str();
 pub const HELPER_TIMEOUT: &str = c::legacy::HELPER_TIMEOUT.as_str();
@@ -30,7 +31,7 @@ pub const APPROVAL_TIMED_OUT: &str = c::APPROVAL_TIMED_OUT.as_str();
 /// next step).
 pub const ISOLATION_FELL_BACK: &str = c::ISOLATION_FELL_BACK.as_str();
 
-pub const ALL: [&str; 20] = [
+pub const ALL: [&str; 21] = [
     THREAD_NOT_CREATED,
     THREAD_EXISTS,
     THREAD_BAD_MESSAGE,
@@ -40,6 +41,7 @@ pub const ALL: [&str; 20] = [
     THREAD_GRANT_FAILED,
     APPROVAL_DENIED,
     RULE_INVALID,
+    RULE_BACKEND_BOUND,
     RULE_SAVE_FAILED,
     SPAWN_REFUSED,
     HELPER_TIMEOUT,
@@ -79,6 +81,9 @@ pub fn next_step(code: &str) -> &'static str {
         THREAD_GRANT_FAILED => "restart the server; if it stays, h7 log shows why the grant failed",
         APPROVAL_DENIED => "change the plugin rule that denied it, or run the tool yourself",
         RULE_INVALID => "fix the rule in config.toml [approvals] allow; h7 log shows which",
+        RULE_BACKEND_BOUND => {
+            "write the rule as a kind rule, such as run(git push*) or edit(**/.env)"
+        }
         RULE_SAVE_FAILED => {
             "the approval still counts for this session; check the disk, then approve again"
         }
