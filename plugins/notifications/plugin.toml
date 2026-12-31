@@ -1,6 +1,6 @@
 schema = 3
 name = "notifications"
-version = "0.6.0"
+version = "0.7.0"
 description = "OS notifications when a thread needs you, finishes a long turn, or fails"
 authors = ["h7"]
 license = "MIT"
@@ -12,7 +12,7 @@ default = true
 min = "0.5.0"
 
 [services]
-notify = { version = "^1.0", why = "shows the notes on your desktop" }
+notify = { version = "^1.0", scopes = ["send"], why = "shows the notes on your desktop" }
 threads = { version = "^1.1", why = "hears when a thread finishes, fails, stops or waits for you, and reads that entry" }
 
 # It listens from the start: a thread can need you at any time.

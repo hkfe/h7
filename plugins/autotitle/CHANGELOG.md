@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.0
+
+- Lists the scopes its calls need: `storage` `write`, `backends` `complete`. H7 0.6 grants a scope that is not basic only when the plugin lists it.
+
 ## 0.6.0
 
 - Runs on H7 0.6: it hears the threads' log entries, reads them with `threads.transcript`, asks the helper model with `backends.complete`, and renames the thread at its own address.
