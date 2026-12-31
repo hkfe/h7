@@ -1,6 +1,7 @@
 //! `h7-server plugin check`: every problem of each plugin folder, and
 //! whether this H7 can start it.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use h7_errors::{Coded, codes};
@@ -10,6 +11,9 @@ use h7_plugins_host::manifest::{self, Level, Manifest, Problem};
 use semver::Version;
 
 use crate::term::Term;
+
+// `REGISTRY_COMMANDS`, from build.rs.
+include!(concat!(env!("OUT_DIR"), "/registry_commands.rs"));
 
 /// One folder's problems.
 #[derive(Debug)]
@@ -54,11 +58,12 @@ impl Checked {
     }
 }
 
-/// Checks each folder. `strict`: a plugin this H7 (`h7`) cannot start is
-/// an error; otherwise a warning, since the registry also serves older
-/// H7s.
+/// Checks each folder. `strict`: a plugin this H7 (`h7`) cannot start, or
+/// a command name it shares, is an error; otherwise a warning, since the
+/// registry also serves older H7s.
 pub fn check_dirs(dirs: &[PathBuf], strict: bool, h7: &Version) -> Vec<Checked> {
-    dirs.iter()
+    let mut checked: Vec<Checked> = dirs
+        .iter()
         .map(|dir| {
             // `.` is named by the folder it is, as the manifest names it.
             let dir = super::pack::resolved(dir).unwrap_or_else(|_| dir.clone());
@@ -67,7 +72,123 @@ pub fn check_dirs(dirs: &[PathBuf], strict: bool, h7: &Version) -> Vec<Checked> 
                 dir,
             }
         })
-        .collect()
+        .collect();
+    let manifests: Vec<Option<Manifest>> = checked
+        .iter()
+        .map(|c| manifest::parse_dir(&c.dir).ok())
+        .collect();
+    let level = if strict { Level::Error } else { Level::Warn };
+    let found = collisions(&manifests, REGISTRY_COMMANDS, level);
+    for (c, found) in checked.iter_mut().zip(found) {
+        c.problems.extend(found);
+    }
+    checked
+}
+
+/// The command names each plugin shares (contract spec 8.8): a client
+/// command (`/clear`), a built-in one (`/model`), another plugin's among
+/// those checked together, or a registry plugin's (`registry`, as
+/// (plugin, command)). A registry plugin that is also checked counts as
+/// checked, so CI's run over every registry plugin flags each clash once.
+/// Between two plugins the first by name keeps the name, as the catalog
+/// merges them, so the other is flagged; a checked plugin that keeps a
+/// name a registry plugin also has is flagged too, as the two clash when
+/// both are installed. One list per manifest, in order.
+pub fn collisions(
+    manifests: &[Option<Manifest>],
+    registry: &[(&str, &str)],
+    level: Level,
+) -> Vec<Vec<Problem>> {
+    let mut out: Vec<Vec<Problem>> = vec![Vec::new(); manifests.len()];
+    let client = |n: &str| {
+        h7_services_api::registry::CLIENT_COMMANDS
+            .iter()
+            .any(|c| c.name.eq_ignore_ascii_case(n))
+    };
+    let builtin = |n: &str| {
+        h7_commands::COMMANDS
+            .iter()
+            .any(|c| c.name.eq_ignore_ascii_case(n))
+    };
+    // Each command name, lowercased: the plugins that declare it, by
+    // name, with their place in `manifests` (none for a registry plugin).
+    let mut owners: BTreeMap<String, Vec<(&str, Option<usize>)>> = BTreeMap::new();
+    for (i, m) in manifests.iter().enumerate() {
+        let Some(m) = m else { continue };
+        for name in m.commands.keys() {
+            let flag = |why: String| {
+                Problem::core(&m.name, codes::CATALOG_NAME_COLLISION, why)
+                    .with_key(vec!["commands".into(), name.clone()])
+                    .with_level(level)
+            };
+            if client(name) {
+                out[i].push(flag(format!(
+                    "/{name} is a client command: a window runs it itself, so this one is only reached as /{}:{name}; rename it",
+                    m.name
+                )));
+            } else if builtin(name) {
+                out[i].push(flag(format!(
+                    "/{name} is an H7 command, so this one is only reached as /{}:{name}; rename it",
+                    m.name
+                )));
+            } else {
+                owners
+                    .entry(name.to_ascii_lowercase())
+                    .or_default()
+                    .push((m.name.as_str(), Some(i)));
+            }
+        }
+    }
+    let checked = |plugin: &str| manifests.iter().flatten().any(|m| m.name == plugin);
+    for &(plugin, name) in registry {
+        if checked(plugin) {
+            continue;
+        }
+        if let Some(plugins) = owners.get_mut(&name.to_ascii_lowercase()) {
+            plugins.push((plugin, None));
+        }
+    }
+    for (name, mut plugins) in owners {
+        plugins.sort();
+        plugins.dedup_by(|a, b| a.0 == b.0);
+        let Some(((winner, first), rest)) = plugins.split_first() else {
+            continue;
+        };
+        let flag = |plugin: &str, why: String| {
+            Problem::core(plugin, codes::CATALOG_NAME_COLLISION, why)
+                .with_key(vec!["commands".into(), name.clone()])
+                .with_level(level)
+        };
+        for (plugin, i) in rest {
+            let Some(i) = *i else { continue };
+            out[i].push(flag(
+                plugin,
+                format!(
+                    "/{name} is also {winner}'s command, which keeps it, so this one is only reached as /{plugin}:{name}; rename it"
+                ),
+            ));
+        }
+        // A checked plugin keeps the name, but a registry plugin has it too.
+        if let Some(i) = *first {
+            let theirs: Vec<&str> = rest
+                .iter()
+                .filter(|(_, at)| at.is_none())
+                .map(|(p, _)| *p)
+                .collect();
+            if !theirs.is_empty() {
+                let reached: Vec<String> = theirs.iter().map(|p| format!("/{p}:{name}")).collect();
+                out[i].push(flag(
+                    winner,
+                    format!(
+                        "/{name} is also a command of {} in the registry: where both are installed, this one keeps it and theirs is only reached as {}; rename it",
+                        theirs.join(", "),
+                        reached.join(", ")
+                    ),
+                ));
+            }
+        }
+    }
+    out
 }
 
 fn check_one(dir: &Path, strict: bool, h7: &Version) -> Vec<Problem> {
@@ -252,6 +373,115 @@ mod parked_tests {
     #[test]
     fn the_switch_is_one_version() {
         assert_eq!(manifest::PARKED_REFUSES_FROM, Version::new(0, 7, 0));
+    }
+}
+
+#[cfg(test)]
+mod collision_tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+    use super::*;
+
+    fn with_commands(name: &str, commands: &[&str]) -> Option<Manifest> {
+        let mut text =
+            format!("schema = 3\nname = \"{name}\"\nversion = \"1.0.0\"\ndescription = \"t\"\n");
+        for c in commands {
+            text.push_str(&format!("\n[commands.{c}]\ndescription = \"does {c}\"\n"));
+        }
+        Some(manifest::parse(&text, "plugin.toml").expect("a valid plugin.toml"))
+    }
+
+    fn flagged(found: &[Problem]) -> Vec<(&str, &str, Level)> {
+        found
+            .iter()
+            .map(|p| (p.code.as_str(), p.key[1].as_str(), p.level))
+            .collect()
+    }
+
+    #[test]
+    fn a_plugin_command_named_clear_or_model_is_flagged() {
+        let found = collisions(
+            &[with_commands("p", &["clear", "model", "own"])],
+            &[],
+            Level::Error,
+        );
+        assert_eq!(
+            flagged(&found[0]),
+            [
+                ("h7/catalog_name_collision", "clear", Level::Error),
+                ("h7/catalog_name_collision", "model", Level::Error),
+            ]
+        );
+        assert!(
+            found[0][0].message.contains("/p:clear"),
+            "{}",
+            found[0][0].message
+        );
+    }
+
+    #[test]
+    fn of_two_plugins_with_one_command_the_later_by_name_is_flagged() {
+        let found = collisions(
+            &[
+                with_commands("zed", &["deploy"]),
+                None,
+                with_commands("alpha", &["deploy", "ship"]),
+            ],
+            &[],
+            Level::Warn,
+        );
+        assert_eq!(
+            flagged(&found[0]),
+            [("h7/catalog_name_collision", "deploy", Level::Warn)]
+        );
+        assert!(
+            found[0][0].message.contains("alpha's command"),
+            "{}",
+            found[0][0].message
+        );
+        assert!(found[1].is_empty());
+        assert!(found[2].is_empty(), "alpha keeps it");
+    }
+
+    #[test]
+    fn a_command_a_registry_plugin_also_has_is_flagged() {
+        let registry = [("fork", "fork"), ("worktrees", "wt")];
+        let found = collisions(
+            &[
+                with_commands("zed", &["fork"]),
+                with_commands("alpha", &["wt", "own"]),
+            ],
+            &registry,
+            Level::Error,
+        );
+        assert_eq!(
+            flagged(&found[0]),
+            [("h7/catalog_name_collision", "fork", Level::Error)]
+        );
+        assert!(
+            found[0][0].message.contains("fork's command"),
+            "{}",
+            found[0][0].message
+        );
+        // alpha keeps /wt over worktrees, but the two still clash.
+        assert_eq!(
+            flagged(&found[1]),
+            [("h7/catalog_name_collision", "wt", Level::Error)]
+        );
+        assert!(
+            found[1][0].message.contains("/worktrees:wt"),
+            "{}",
+            found[1][0].message
+        );
+    }
+
+    #[test]
+    fn a_registry_plugin_that_is_checked_counts_as_checked() {
+        let found = collisions(
+            &[with_commands("fork", &["fork"])],
+            &[("fork", "fork")],
+            Level::Error,
+        );
+        assert!(found[0].is_empty(), "{:?}", found[0]);
     }
 }
 

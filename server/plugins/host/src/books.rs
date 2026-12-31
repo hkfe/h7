@@ -12,6 +12,7 @@ use h7_kernel::{Address, Kernel, Presence};
 use h7_plugins_runtime::error::PLUGIN_ERROR;
 use h7_plugins_runtime::faults::{FaultBook, Level, LogLine, Stopped, next_step};
 use h7_plugins_runtime::rt::Print;
+use h7_services_api::pb::catalog::{Conflict, ConflictKind};
 
 /// `Notice::next` is `&'static str`; the exact next step is in the detail.
 pub const NOTICE_NEXT: &str = "it restarts by itself, or /plugin reload · /plugin log";
@@ -24,15 +25,79 @@ const HOLD_WAIT: Duration = Duration::from_secs(1);
 /// Every plugin's fault book, by name. The plugin host's own lock: held
 /// for in-memory bookkeeping only, never across an `.await`.
 #[derive(Clone, Default)]
-pub struct Books(Arc<Mutex<BTreeMap<String, FaultBook>>>);
+pub struct Books {
+    books: Arc<Mutex<BTreeMap<String, FaultBook>>>,
+    /// What each plugin's last load found wrong between its declared
+    /// commands and keys and its handlers (contract spec 8.6).
+    unhandled: Arc<Mutex<BTreeMap<String, Unhandled>>>,
+    /// The catalog's conflicts list (contract spec 8.8), as its last merge
+    /// wrote it.
+    conflicts: Arc<Mutex<Vec<Conflict>>>,
+}
+
+/// A plugin's declared names with no handler, and handlers with no
+/// declaration, as one load of one version found them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unhandled {
+    pub version: String,
+    /// One line per name, in a fixed order.
+    pub problems: Vec<String>,
+}
 
 impl Books {
     /// Runs `f` on `name`'s book, which is made on first use.
     pub fn with<R>(&self, name: &str, f: impl FnOnce(&mut FaultBook) -> R) -> R {
-        let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut map = self.books.lock().unwrap_or_else(PoisonError::into_inner);
         f(map
             .entry(name.to_string())
             .or_insert_with(|| FaultBook::new(name)))
+    }
+
+    /// Keeps what `name`'s load found. True when it is new: no earlier
+    /// load of this version found the same, so it is raised. A load that
+    /// found nothing clears it.
+    pub fn set_unhandled(&self, name: &str, found: Option<Unhandled>) -> bool {
+        let mut map = self
+            .unhandled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match found {
+            None => {
+                map.remove(name);
+                false
+            }
+            Some(u) if map.get(name) == Some(&u) => false,
+            Some(u) => {
+                map.insert(name.to_string(), u);
+                true
+            }
+        }
+    }
+
+    /// What `name`'s last load found wrong with its handlers, if anything.
+    pub fn unhandled(&self, name: &str) -> Option<Unhandled> {
+        let map = self
+            .unhandled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.get(name).cloned()
+    }
+
+    /// Keeps the catalog's conflicts list, whole.
+    pub fn set_conflicts(&self, rows: Vec<Conflict>) {
+        *self
+            .conflicts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = rows;
+    }
+
+    /// The catalog's conflicts `name` is in, as winner or loser.
+    pub fn conflicts_of(&self, name: &str) -> Vec<Conflict> {
+        let rows = self
+            .conflicts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        rows.iter().filter(|r| involves(r, name)).cloned().collect()
     }
 
     pub fn log(&self, name: &str) -> Vec<LogLine> {
@@ -50,6 +115,21 @@ impl Books {
             books.with(&name, |b| b.write(level, text));
         })
     }
+}
+
+/// Whether plugin `name` is in `row`: by its source `plugin:<name>`, or for
+/// a key by its actions, whose ids are `<name>.<action>`.
+fn involves(row: &Conflict, name: &str) -> bool {
+    let source = format!("plugin:{name}");
+    let action = format!("{name}.");
+    let is = |who: &String| {
+        if row.kind == ConflictKind::Key as i32 {
+            who.starts_with(&action)
+        } else {
+            *who == source
+        }
+    };
+    is(&row.winner) || row.losers.iter().any(is)
 }
 
 /// The kernel's notice sink for a node that runs plugins. Plugin stops
@@ -229,5 +309,38 @@ mod tests {
             parked.contains("it stays stopped until /plugin reload crash"),
             "{parked}"
         );
+    }
+
+    fn row(kind: ConflictKind, name: &str, winner: &str, losers: &[&str]) -> Conflict {
+        Conflict {
+            name: name.into(),
+            kind: kind as i32,
+            winner: winner.into(),
+            losers: losers.iter().map(|l| (*l).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_plugin_sees_the_conflicts_it_wins_or_loses() {
+        let books = Books::default();
+        let deploy = row(
+            ConflictKind::Command,
+            "deploy",
+            "plugin:alpha",
+            &["plugin:zed"],
+        );
+        let key = row(
+            ConflictKind::Key,
+            "ctrl+b",
+            "actions.threads",
+            &["notes.open"],
+        );
+        books.set_conflicts(vec![deploy.clone(), key.clone()]);
+        assert_eq!(books.conflicts_of("alpha"), std::slice::from_ref(&deploy));
+        assert_eq!(books.conflicts_of("zed"), [deploy]);
+        assert_eq!(books.conflicts_of("notes"), [key]);
+        assert!(books.conflicts_of("note").is_empty(), "by whole name");
+        books.set_conflicts(Vec::new());
+        assert!(books.conflicts_of("alpha").is_empty());
     }
 }

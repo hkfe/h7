@@ -144,7 +144,7 @@ impl CellState {
             Some(hook) => hook(&letter),
             None => Span::none(),
         };
-        self.ctx.set_current(Some(letter.id));
+        self.ctx.set_current(Some(letter.id), Some(letter.trace()));
         let failed = match self.behaviour.as_mut() {
             None => Some(String::from("the behaviour was not running")),
             Some(behaviour) => {
@@ -159,7 +159,7 @@ impl CellState {
                 }
             }
         };
-        self.ctx.set_current(None);
+        self.ctx.set_current(None, None);
         failed
     }
 

@@ -236,6 +236,19 @@ The call names a method or remote the service does not declare, often a client n
 - Caller's fault: whoever sent the request fixes it.
 - Since: 0.6.0
 
+<a id="h7-unsupported"></a>
+
+### `h7/unsupported`
+
+setup · error · H7 · do not retry
+
+**This client cannot do that with this server**
+
+A client has no server call for the request, so it fails instead of pretending it worked (contract spec 8.3).
+
+- Next: update H7 and the client
+- Since: 0.6.0
+
 ## activity
 
 Shows what you do in H7 on your Discord profile.
@@ -701,6 +714,20 @@ The option cannot be changed now.
 
 - Message: `{id} is unavailable: {reason}`
 - Next: pick another option, or fix what the reason names
+- Since: 0.6.0
+
+<a id="h7-catalog_name_collision"></a>
+
+### `h7/catalog_name_collision`
+
+config · warn · you · do not retry
+
+**Two sources offer one name**
+
+Two plugins offer a command with one name, an action or setting id is offered twice, or two actions want one default key where both act (contract spec 8.8). The merge keeps the first and lists the rest in catalog/main's conflicts; a losing command stays reachable as /&lt;plugin>:&lt;name>. One notice is raised per name.
+
+- Message: `two sources offer {name}`
+- Next: remove or rename one of them; /plugin lists who keeps the name
 - Since: 0.6.0
 
 <a id="h7-catalog_unknown_option"></a>
@@ -3045,6 +3072,21 @@ h7-server plugin check found error-level problems in a plugin folder, or pack re
 
 - Next: fix the problems listed; h7-server plugin check &lt;folder> lists every one
 - Fix: fix the problems listed; h7-server plugin check &lt;folder> lists every one
+- Since: 0.6.0
+
+<a id="h7-plugin_refused"></a>
+
+### `h7/plugin_refused`
+
+grant · warn · plugin author · do not retry
+
+**A plugin made a call its manifest does not allow**
+
+The Warden refused a call against the plugin's own grant: a fault of its manifest, not of the moment. The plugin log gets the first in full, the plugin's /plugin row counts the rest, and one notice is raised per plugin, tool and plugin version.
+
+- Message: `{plugin} was refused {tool}`
+- Next: update the plugin, or tell its author: /plugin log shows the fix
+- Fix: declare the scope the call needs in [services] in plugin.toml; the plugin log and /plugin name it
 - Since: 0.6.0
 
 <a id="h7-plugin_runs_parked"></a>

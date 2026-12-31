@@ -8,7 +8,7 @@
 [service]
 name = "Thread"
 key = "thread"
-version = "1.6.0"
+version = "1.7.0"
 doc = "One thread: messages, turns, tools, approvals, subagents."
 
 [enums.TurnStatus]
@@ -195,7 +195,7 @@ requires = { tool = "thread:fork" }
 errors = ["h7/thread_cannot_fork"]
 
 [calls.approve]
-doc = "Answers an approval the backend asked for."
+doc = "Answers an approval the backend asked for. decision is allow, deny, or one of the always:<scope> choices the approval's prompt offers, which also keeps the rule at that scope."
 returns = {}
 requires = { tool = "thread:approve" }
 errors = ["h7/thread_no_request"]
