@@ -12,7 +12,7 @@ They run inside the plugin runtime.
 |---|---|---|
 | [Input](input.md) | 3.0.0 | The plugin's commands and keys. Runs inside the plugin runtime. |
 | [Log](log.md) | 3.0.0 | The plugin's own log. Runs inside the plugin runtime. |
-| [Settings](settings.md) | 3.0.0 | The plugin's own settings. Runs inside the plugin runtime. |
+| [Settings](settings.md) | 3.1.0 | The plugin's own settings: global, then a folder's accepted [settings], then the default. Runs inside the plugin runtime. |
 | [Tasks](tasks.md) | 3.0.0 | Timers and waits. Runs inside the plugin runtime. |
 | [Theme](theme.md) | 3.0.0 | The active palette and motion. Runs inside the plugin runtime. |
 | [UI](ui.md) | 3.0.0 | The plugin's own UI: mounts, panels, palettes, views, asks and toasts. Runs inside the plugin runtime. |

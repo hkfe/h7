@@ -134,5 +134,7 @@ export type IntentsView = {
 	Option: string?,
 	--- log: the plugin whose log to show.
 	PluginLog: string?,
+	--- pack: the Prompt node that lists what a folder proposes. Its choices_detail is every value, a refused one with its reason as detail and its id left out of choices. The answer is a multi answer: the ids accepted.
+	Prompt: string?,
 }
 

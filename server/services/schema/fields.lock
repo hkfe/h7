@@ -2514,6 +2514,7 @@ mount = 3
 option = 5
 plugin = 2
 plugin_log = 6
+prompt = 7
 thread = 4
 
 [messages."h7.svc.intents.View".retired]
@@ -2524,6 +2525,7 @@ mount = "string?"
 option = "string?"
 plugin = "string?"
 plugin_log = "string?"
+prompt = "address?"
 thread = "address?"
 
 [messages."h7.svc.limits.ChangedEvent".live]
