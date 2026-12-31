@@ -13,6 +13,8 @@ table per plugin::
     default = true           # H7 ships and seeds it; official only
     verified = false         # a maintainer checked the publisher; community only
     h7 = "<0.6.0"            # the H7 versions every build runs on, when not all
+    incompatible = "0.6.0"   # the first H7 it does not start on; not on a default
+    reason = "the reason"    # why, shown when someone names it; needs incompatible
     [plugins.git.yanked]
     "0.3.0" = "the reason"
 
@@ -23,17 +25,21 @@ table per plugin::
 has no entry or an entry no folder, when a folder's ``plugin.toml`` is
 missing or named for another folder, when a manifest's own ``default``
 disagrees with the registry's (manifests still carry it), when a default
-requires a plugin that is not a default, or when a default's own version is
-yanked.
+requires a plugin that is not a default, when a default's own version is
+yanked, or when an ``h7`` range allows the version ``incompatible`` names.
 
 ``build`` checks, then writes the index (``plugins/marketplace.json`` unless
 ``--out`` names another path). Each plugin has its tier (``verified`` for
-a verified community plugin), default, yanked versions, ``h7`` when
-registry.toml sets one, ``latest`` (the
+a verified community plugin), ``trust`` (the ``Trust`` of the plugins
+schema: ``official``, or ``community`` for a verified or other community
+plugin), default, yanked versions, ``h7`` when registry.toml sets one,
+``incompatible`` and ``reason`` when it sets them, ``latest`` (the
 folder's version) and ``versions``: one entry per version with every key
 its author's ``plugin.toml`` sets (schema 1's keys in their schema-2
-form), the release notes from its changelog, its files and content hash
-(the hash ``h7-server`` seeds with). The signature fields stay null until
+form), ``starts_on`` (the H7 versions the build starts on: its
+manifest's ``[h7] min``, the registry's ``h7`` and below
+``incompatible``), the release notes from its changelog, its files and
+content hash (the hash ``h7-server`` seeds with). The signature fields stay null until
 publishing signs them (M9.3), and the provenance fields (``attestation``,
 the id of the build's GitHub build attestation, and ``commit``, the commit
 it was packed from) until publishing records them (design spec 17.8). The
@@ -86,7 +92,7 @@ REGISTRY = f"{PLUGINS}/registry.toml"
 #: The index's format: 1 and 2 were 0.4's v1 indexes.
 FORMAT = 3
 TIERS = ("official", "community")
-KEYS = {"tier", "default", "verified", "yanked", "removed", "h7"}
+KEYS = {"tier", "default", "verified", "yanked", "removed", "h7", "incompatible", "reason"}
 #: Names h7.adam.lol/plugins uses for its own pages (devtools/docs/h7docs/library.py).
 RESERVED = {"index", "category"}
 #: Manifest keys the index does not copy: the name is the index's key and
@@ -137,6 +143,7 @@ def read_registry(root: Path) -> tuple[dict, set[str], list[str]]:
         found += [f"{where} unknown key {key}" for key in sorted(set(entry) - KEYS)]
         if "h7" in entry:
             found += h7_problems(where, entry["h7"], entry.get("default") is True)
+        found += incompatible_problems(where, entry)
         if entry.get("default") is True and tier == "community":
             found.append(f"{where} a default must be official")
         if entry.get("verified") is True and tier == "official":
@@ -166,6 +173,61 @@ def h7_problems(where: str, h7, default: bool) -> list[str]:
     except semver.SemverError as e:
         return [f'{where} h7 "{h7}" is not an H7 version range: {e}']
     return [f"{where} a default ships with every H7, so it has no h7 range"] if default else []
+
+
+def incompatible_problems(where: str, entry: dict) -> list[str]:
+    """What is wrong with an entry's ``incompatible`` and ``reason``: the
+    first H7 version it does not start on, with a reason; not on a
+    default, and not inside the entry's own ``h7`` range."""
+    if "incompatible" not in entry:
+        return [f"{where} reason is only for an incompatible plugin"] if "reason" in entry else []
+    version = entry["incompatible"]
+    found = []
+    if not isinstance(version, str) or not core.VERSION.match(version):
+        found.append(f"{where} incompatible is not an H7 version (MAJOR.MINOR.PATCH)")
+    reason = entry.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        found.append(f"{where} incompatible needs a reason")
+    if entry.get("default") is True:
+        found.append(f"{where} a default starts on every H7 it ships with, so it is not incompatible")
+    if not found and isinstance(entry.get("h7"), str):
+        try:
+            allows = semver.Req.parse(entry["h7"]).matches(semver.Version.parse(version))
+        except semver.SemverError:
+            allows = False  # h7_problems reports it
+        if allows:
+            found.append(f'{where} h7 "{entry["h7"]}" allows {version}, which incompatible says it does not start on')
+    return found
+
+
+def starts_on(manifest: dict, registry: dict) -> str:
+    """The H7 versions a plugin's build starts on: from its ``[h7] min``,
+    the registry's ``h7`` and below its ``incompatible``, as one range."""
+    parts = []
+    h7 = manifest.get("h7")
+    minimum = h7.get("min") if isinstance(h7, dict) else manifest.get("min_h7")
+    if isinstance(minimum, str):
+        parts.append(f">={minimum}")
+    if isinstance(registry.get("h7"), str):
+        parts.append(registry["h7"])
+    if isinstance(registry.get("incompatible"), str):
+        parts.append(f"<{registry['incompatible']}")
+    comparators = []
+    for part in parts:
+        try:
+            req = semver.Req.parse(part)
+        except semver.SemverError:
+            continue
+        for comparator in req.comparators:
+            if str(comparator) not in comparators:
+                comparators.append(str(comparator))
+    return ", ".join(comparators) or "*"
+
+
+def trust(registry: dict) -> str:
+    """The plugins schema's ``Trust`` of a registry build: official, or
+    community (a verified community plugin is still community)."""
+    return "official" if registry["tier"] == "official" else "community"
 
 
 def removed(root: Path) -> dict[str, str]:
@@ -327,13 +389,17 @@ def entry(folder: Path, manifest: dict, registry: dict) -> dict:
     default = registry.get("default", False)
     found = {
         "tier": tier,
+        "trust": trust(registry),
         "default": default,
         "yanked": dict(registry.get("yanked", {})),
         "latest": version,
         "versions": {version: version_entry(folder, manifest, default)},
     }
-    if "h7" in registry:
-        found["h7"] = registry["h7"]
+    # Per build (contract spec 9.3): each build has its own `[h7] min`.
+    found["versions"][version]["starts_on"] = starts_on(manifest, registry)
+    for key in ("h7", "incompatible", "reason"):
+        if key in registry:
+            found[key] = registry[key]
     return found
 
 

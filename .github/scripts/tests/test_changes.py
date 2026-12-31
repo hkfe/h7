@@ -84,6 +84,8 @@ PATHS = [
     ("devtools/registry/gates.py", {"index", "plugins", "python"}),
     (".github/workflows/plugins.yml", {"actionlint", "plugins"}),
     ("devtools/registry/fixture/plugins/hello/src/init.luau", {"index", "plugins", "python"}),
+    # The scope table the gates read: they check the registry against it.
+    ("server/services/schema/gen/grants.json", {"plugins", "rust", "sdk"}),
     # The plugin API reference pages and the frozen bundle the guides check against.
     ("clients/tui/src/view/components.ts", {"tui"}),
     ("docs/plugins/api/tasks.md", {"python"}),

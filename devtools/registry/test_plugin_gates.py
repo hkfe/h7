@@ -86,6 +86,26 @@ class Tree:
         else:
             path.write_text(data, encoding="utf-8")
 
+    def grants(self, services):
+        """Writes grants.json with `services`: {key: {scope: {flags}}}, and
+        params as {key: {"params": {...}}} under the "params" scope name."""
+        table = {}
+        for key, scopes in services.items():
+            scopes = dict(scopes)
+            params = scopes.pop("params", {})
+            table[key] = {
+                "version": "1.0.0",
+                "local": False,
+                "scopes": {
+                    name: {"basic": False, "implies": [], "grantable": True, "sensitive": False, "tiers": [], **flags}
+                    for name, flags in scopes.items()
+                },
+                "params": params,
+            }
+        path = self.root / gates.GRANTS
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"services": table}), encoding="utf-8")
+
     def good(self, name, version="1.0.0", services=""):
         self.write(f"{name}/plugin.toml", GOOD_MANIFEST.format(name=name, version=version, services=services))
         self.write(f"{name}/src/init.luau", "--!strict\nreturn {}\n")
@@ -244,10 +264,10 @@ class SemverTest(Base):
         self.assertIn("hello: semver: version one is not semver", self.problems("hello")[0])
 
     def test_an_unparsable_base_version_fails_closed(self):
-        # Without a base the bump rules (a new powerful service needs a
+        # Without a base the bump rules (a new sensitive scope needs a
         # major bump) cannot be checked, so the gate does not pass.
         self.base.good("hello", "old")
-        self.head.good("hello", "1.0.1", 'exec = { version = "^1.0" }')
+        self.head.good("hello", "1.0.1", 'exec = { version = "^1.0", scopes = ["run"] }')
         problems = self.problems("hello")
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("hello: semver: the base version old is not semver", problems[0])
@@ -284,32 +304,62 @@ class SemverTest(Base):
         self.head.good("hello", "1.0.1", 'git = { version = "^2.1", scopes = ["read"], why = "b" }')
         self.assertEqual(self.problems("hello"), [])
 
-    def test_a_new_powerful_service_needs_a_major_bump(self):
+    def test_a_new_sensitive_scope_needs_a_major_bump(self):
+        # exec run is sensitive in the repo's grants.json.
         self.base.good("hello", "1.2.0")
-        self.head.good("hello", "1.3.0", 'exec = { version = "^2.0", programs = ["gh"] }')
+        exec_run = 'exec = { version = "^1.0", scopes = ["run"], programs = ["gh"] }'
+        self.head.good("hello", "1.3.0", exec_run)
         self.assertEqual(
             self.problems("hello"),
-            ["hello: semver: new powerful service exec: 1.3.0 needs at least 2.0.0"],
+            ["hello: semver: new sensitive scope exec.run: 1.3.0 needs at least 2.0.0"],
         )
-        self.head.good("hello", "2.0.0", 'exec = { version = "^2.0", programs = ["gh"] }')
+        self.head.good("hello", "2.0.0", exec_run)
         self.assertEqual(self.problems("hello"), [])
+
+    def test_a_listed_sensitive_scope_of_a_held_service_needs_a_major_bump(self):
+        self.base.good("hello", "1.2.0", 'git = { version = "^1.0" }')
+        self.head.good("hello", "1.3.0", 'git = { version = "^1.0", scopes = ["write"] }')
+        self.assertEqual(
+            self.problems("hello"),
+            ["hello: semver: new sensitive scope git.write: 1.3.0 needs at least 2.0.0"],
+        )
+
+    def test_basic_scopes_are_not_sensitive(self):
+        # git with no scopes holds read, its basic scope; exec with no
+        # scopes holds nothing (default-deny, contract spec 7.3).
+        self.base.good("hello", "1.2.0")
+        self.head.good("hello", "1.3.0", 'git = { version = "^1.0" }\nexec = { version = "^1.0", programs = ["gh"] }')
+        self.assertEqual(self.problems("hello"), [])
+
+    def test_implied_scopes_count(self):
+        self.base.grants({"vault": {"open": {"implies": ["peek"]}, "peek": {"sensitive": True}}})
+        self.base.good("hello", "1.2.0")
+        self.head.good("hello", "1.3.0", 'vault = { version = "^1.0", scopes = ["open"] }')
+        self.assertEqual(
+            self.problems("hello"),
+            ["hello: semver: new sensitive scope vault.peek: 1.3.0 needs at least 2.0.0"],
+        )
 
     def test_below_1_0_the_breaking_bump_is_the_minor(self):
         # Cargo's rule, as service ranges use: ^0.3 does not take 0.4.
         self.base.good("hello", "0.3.1")
-        self.head.good("hello", "0.4.0", 'exec = { version = "^2.0", programs = ["gh"] }')
+        self.head.good("hello", "0.4.0", 'exec = { version = "^1.0", scopes = ["run"], programs = ["gh"] }')
         self.assertEqual(self.problems("hello"), [])
 
-    @staticmethod
-    def api(tree, key, sensitivity):
-        svc = tree.root / "apis" / key
-        svc.mkdir(parents=True, exist_ok=True)
-        (svc / "service.toml").write_text(f'key = "{key}"\nsensitivity = "{sensitivity}"\n', encoding="utf-8")
-
-    def test_only_an_official_plugin_may_declare_plugins_manage(self):
-        manage = 'plugins = { version = "^2.0", scopes = ["manage"] }'
-        for name in ("mgr", "com", "ver"):
+    def test_no_plugin_may_hold_a_scope_that_is_not_grantable(self):
+        manage = 'plugins = { version = "^1.0", scopes = ["manage"] }'
+        for name in ("mgr", "com"):
             self.head.good(name, "1.0.0", manage)
+        self.head.registry('[plugins.mgr]\ntier = "official"\n[plugins.com]\ntier = "community"\n')
+        self.head.codeowners("/plugins/ @hkfe\n/plugins/com/ @someone\n")
+        self.assertEqual(self.problems("mgr"), ["mgr: scopes: the manage scope of plugins is not open to plugins"])
+        self.assertEqual(self.problems("com"), ["com: scopes: the manage scope of plugins is not open to plugins"])
+
+    def test_a_tiered_scope_is_only_for_its_tiers(self):
+        self.base.grants({"vault": {"admin": {"tiers": ["official"]}}})
+        admin = 'vault = { version = "^1.0", scopes = ["admin"] }'
+        for name in ("mgr", "com", "ver"):
+            self.head.good(name, "1.0.0", admin)
         self.head.registry(
             """
             [plugins.mgr]
@@ -325,44 +375,44 @@ class SemverTest(Base):
         self.assertEqual(self.problems("mgr"), [])
         self.assertEqual(
             self.problems("com"),
-            ["com: tiers: the manage scope of plugins is only for official plugins, and com is community"],
+            ["com: scopes: the admin scope of vault is only for official plugins, and com is community"],
         )
         self.assertEqual(
             self.problems("ver"),
-            ["ver: tiers: the manage scope of plugins is only for official plugins, and ver is verified"],
+            ["ver: scopes: the admin scope of vault is only for official plugins, and ver is verified"],
         )
 
-    def test_the_tiers_come_from_the_base_apis_when_present(self):
-        svc = self.base.root / "apis" / "plugins"
-        svc.mkdir(parents=True)
-        (svc / "service.toml").write_text('key = "plugins"\n[scopes.manage]\ntiers = ["official", "verified"]\n', encoding="utf-8")
-        self.head.good("ver", "1.0.0", 'plugins = { version = "^2.0", scopes = ["manage"] }')
+    def test_the_tiers_come_from_the_base_grants(self):
+        self.base.grants({"vault": {"admin": {"tiers": ["official", "verified"]}}})
+        self.head.grants({"vault": {"admin": {"tiers": ["official"]}}})
+        self.head.good("ver", "1.0.0", 'vault = { version = "^1.0", scopes = ["admin"] }')
         self.head.registry('[plugins.ver]\ntier = "community"\nverified = true\n')
         self.head.codeowners("/plugins/ @hkfe\n/plugins/ver/ @someone\n")
         self.assertEqual(self.problems("ver"), [])
 
-    def test_powerful_comes_from_the_base_apis_when_present(self):
-        self.api(self.base, "net", "powerful")
+    def test_sensitive_comes_from_the_base_grants(self):
+        self.base.grants({"net": {"request": {"basic": True, "sensitive": True}}})
         self.base.good("hello", "1.0.0")
-        self.head.good("hello", "1.1.0", 'net = { version = "^2.0", hosts = ["a.example"] }')
+        self.head.good("hello", "1.1.0", 'net = { version = "^1.0", hosts = ["a.example"] }')
         self.assertEqual(
             self.problems("hello"),
-            ["hello: semver: new powerful service net: 1.1.0 needs at least 2.0.0"],
+            ["hello: semver: new sensitive scope net.request: 1.1.0 needs at least 2.0.0"],
         )
 
     def test_a_change_cannot_lower_a_sensitivity_for_itself(self):
-        self.api(self.base, "exec", "powerful")
-        self.api(self.head, "exec", "normal")
+        self.base.grants({"exec": {"run": {"sensitive": True}}})
+        self.head.grants({"exec": {"run": {"sensitive": False}}})
         self.base.good("hello", "1.2.0")
-        self.head.good("hello", "1.3.0", 'exec = { version = "^2.0", programs = ["gh"] }')
+        self.head.good("hello", "1.3.0", 'exec = { version = "^1.0", scopes = ["run"], programs = ["gh"] }')
         self.assertEqual(
             self.problems("hello"),
-            ["hello: semver: new powerful service exec: 1.3.0 needs at least 2.0.0"],
+            ["hello: semver: new sensitive scope exec.run: 1.3.0 needs at least 2.0.0"],
         )
 
-    def test_schema_1_and_2_powerful_names_stay_with_apis(self):
-        self.api(self.base, "exec", "powerful")
-        self.assertEqual(gates.powerful(self.base.root), {"exec", "run", "bypass", "guard"})
+    def test_a_base_without_grants_uses_the_checkouts(self):
+        self.assertFalse((self.base.root / gates.GRANTS).exists())
+        self.assertEqual(gates.grants(self.base.root), gates.grants(ROOT))
+        self.assertTrue(gates.grants(ROOT)["exec"]["scopes"]["run"]["sensitive"])
 
     def test_schema_1_and_2_permissions_count_as_services(self):
         self.base.write("old/plugin.toml", 'name = "old"\nversion = "0.1.0"\npermissions = ["run"]\nrun = ["git"]\n')
@@ -415,9 +465,10 @@ class AgentToolsTest(Base):
 class ReviewTest(Base):
     def test_a_new_service_or_scope_needs_review(self):
         self.base.good("hello", "1.0.0", 'git = { version = "^2.0", scopes = ["read"] }')
+        # git write is sensitive: a breaking bump.
         self.head.good(
             "hello",
-            "1.1.0",
+            "2.0.0",
             'git = { version = "^2.0", scopes = ["read", "write"] }\nnet = { version = "^2.0", hosts = ["a.example"] }',
         )
         result = self.result("hello")
@@ -455,7 +506,7 @@ class CodeownersTest(Base):
 
 
 class TokensTest(Base):
-    FS = 'fs = { version = "^2.0", read = ["$workspace"], write = ["$home/.config/hello"] }'
+    FS = 'files = { version = "^1.0", read = ["$workspace"], write = ["$home/.config/hello"] }'
 
     def test_a_community_plugin_may_not_declare_home_paths(self):
         self.head.good("hello", services=self.FS)
@@ -463,14 +514,14 @@ class TokensTest(Base):
         self.head.codeowners("/plugins/ @hkfe\n/plugins/hello/ @someone\n")
         self.assertEqual(
             self.problems("hello"),
-            ["hello: tokens: fs write lists $home/.config/hello, but a community plugin may not use $home"],
+            ["hello: tokens: files write lists $home/.config/hello, but a community plugin may not use $home"],
         )
 
     def test_a_plugin_with_no_entry_publishes_as_community(self):
         self.head.good("hello", services=self.FS)
         self.assertEqual(
             self.problems("hello"),
-            ["hello: tokens: fs write lists $home/.config/hello, but a community plugin may not use $home"],
+            ["hello: tokens: files write lists $home/.config/hello, but a community plugin may not use $home"],
         )
 
     def test_verified_and_official_plugins_may(self):
@@ -489,28 +540,58 @@ class TokensTest(Base):
         self.head.registry('[plugins.hello]\ntier = "official"\n')
         self.assertEqual(
             self.problems("hello"),
-            ["hello: tokens: fs write lists $home/.config/hello, but a community plugin may not use $home"],
+            ["hello: tokens: files write lists $home/.config/hello, but a community plugin may not use $home"],
         )
 
-    def test_the_limits_come_from_the_base_apis(self):
-        svc = self.base.root / "apis" / "fs"
-        svc.mkdir(parents=True)
-        (svc / "service.toml").write_text(
-            'key = "fs"\n[params.read]\ntype = "paths"\ntoken_tiers = { "$home" = ["official"] }\n'
-            '[params.write]\ntype = "paths"\n',
-            encoding="utf-8",
-        )
-        self.assertEqual(gates.token_tiers(self.base.root), {"fs": {"read": {"$home": ["official"]}}})
-        self.head.good("hello", services='fs = { version = "^2.0", read = ["$home"], write = ["$home"] }')
+    def test_the_limits_come_from_the_base_grants(self):
+        params = {
+            "read": {"kind": "paths", "token_tiers": {"$home": ["official"]}},
+            "write": {"kind": "paths", "token_tiers": {}},
+        }
+        self.base.grants({"files": {"params": params}})
+        self.assertEqual(gates.token_tiers(gates.grants(self.base.root)), {"files": {"read": {"$home": ["official"]}}})
+        self.head.good("hello", services='files = { version = "^1.0", read = ["$home"], write = ["$home"] }')
         self.head.registry('[plugins.hello]\ntier = "community"\nverified = true\n')
         self.head.codeowners("/plugins/ @hkfe\n/plugins/hello/ @someone\n")
         self.assertEqual(
             self.problems("hello"),
-            ["hello: tokens: fs read lists $home, but a verified plugin may not use $home"],
+            ["hello: tokens: files read lists $home, but a verified plugin may not use $home"],
         )
 
-    def test_the_repo_apis_match_the_fallback(self):
-        self.assertEqual(gates.token_tiers(ROOT), gates.TOKEN_TIERS)
+    def test_the_repo_grants_limit_home_paths(self):
+        # Spec 9.2: $home in files read or write needs Verified or Official.
+        home = {"$home": ["official", "verified", "unverified"]}
+        self.assertEqual(gates.token_tiers(gates.grants(ROOT)), {"files": {"read": home, "write": home}})
+
+
+class StartsTest(Base):
+    def test_incompatible_and_removed_plugins_need_not_start(self):
+        for name in ("git", "old", "gone"):
+            self.head.good(name)
+        self.head.registry(
+            """
+            [plugins.git]
+            tier = "official"
+            [plugins.old]
+            tier = "official"
+            incompatible = "0.6.0"
+            reason = "uses the 0.5 sessions API"
+            [plugins.gone]
+            removed = "merged into git"
+            [plugins.ghost]
+            tier = "official"
+            """
+        )
+        self.assertEqual(gates.starts(self.head.root), ["git"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(gates.main(["starts", "--root", str(self.head.root)]), 0)
+        self.assertEqual(out.getvalue(), "plugins/git\n")
+
+    def test_the_repo_leaves_out_the_six_0_5_plugins(self):
+        found = set(gates.starts(ROOT))
+        self.assertTrue(found)
+        self.assertFalse(found & {"agents", "backend", "groups", "models", "status", "thinking"})
 
 
 class ApprovedTest(unittest.TestCase):
@@ -600,7 +681,13 @@ class MainTest(Base):
         self.assertEqual(outputs.read_text(encoding="utf-8"), "root=.\nnames=a b\n")
 
     def test_a_change_to_the_gates_checks_the_fixture(self):
-        for path in ("devtools/registry/gates.py", ".github/workflows/plugins.yml", "devtools/registry/fixture/plugins/hello/src/init.luau"):
+        for path in (
+            "devtools/registry/gates.py",
+            ".github/workflows/plugins.yml",
+            "devtools/registry/fixture/plugins/hello/src/init.luau",
+            "server/services/schema/gen/grants.json",
+            "plugins/registry.toml",
+        ):
             self.assertEqual(gates.targets([path, "server/x.rs"]), (gates.FIXTURE, ["hello"]), path)
         # A changed plugin is checked instead of the fixture.
         self.assertEqual(gates.targets(["devtools/registry/gates.py", "plugins/git/init.luau"]), (".", ["git"]))
