@@ -1,6 +1,7 @@
 --!strict
--- /wt on the 0.6 harness. Its fake H7 has no workspaces, so Git is refused
--- there: these cases check what /wt says and that it keeps running.
+-- /wt on the 0.6 harness, with H7's gates. The spec gives no workspace, so
+-- Git is refused h7/no_workspace: these cases check what /wt says and that
+-- it keeps running.
 
 local T1 = "h7://you/laptop/thread/t1"
 
@@ -48,9 +49,12 @@ describe("/wt on H7", function()
 			},
 		})
 		h:Start()
-		h:Command("wt", "new feat/x", T1)
+		local refused = h:ExpectRefusal("h7/no_workspace", function()
+			h:Command("wt", "new feat/x", T1)
+		end)
 		expect(h:Calls("Threads")[1].Args.Thread):toBe(T1)
-		expect(h:Refused()[1].Action):toContain("git")
+		expect(refused.Tool):toBe("git:read")
+		expect(#h:Calls("Git")):toBe(0)
 		expect(noteText(h)):toContain("wt:")
 		expect(h:Status().Status):toBe("running")
 	end)

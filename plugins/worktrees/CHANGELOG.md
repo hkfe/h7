@@ -1,5 +1,9 @@
 # worktrees
 
+## 0.9.1
+
+- Specs only: they run with H7's gates, and expect Git's `h7/no_workspace` refusal where the spec gives no workspace. No change in behaviour.
+
 ## 0.9.0
 
 - Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
