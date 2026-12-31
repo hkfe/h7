@@ -81,7 +81,11 @@ pub(crate) const SERVICES: &[Def] = &[
     def(
         "git",
         "Git",
-        &[("read", &[], false), ("write", &["read"], false)],
+        &[
+            ("read", &[], false),
+            ("write", &["read"], false),
+            ("remote", &["read"], false),
+        ],
         &[],
     ),
     def(

@@ -359,7 +359,7 @@ options = { n = 3, type = "map<string, string>", visibility = "replicated", doc 
 account = { n = 4, type = "string?", visibility = "replicated", doc = "The picked account; unset is the provider's default login." }
 
 [scopes.select]
-doc = "Pick a thread's provider, model, account and options, including a mode that skips approvals."
+doc = "Pick a thread's provider, model and options, including a mode that skips approvals."
 sensitive = true
 
 [scopes.set]
