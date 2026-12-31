@@ -1,7 +1,7 @@
 //! The catalog service's calls and the server's own inputs (providers).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use h7_errors::codes;
 use h7_kernel::notice::{Notice, NoticeSink};
@@ -84,8 +84,9 @@ pub struct Catalog {
     /// name back, come from it.
     moving: std::sync::Mutex<BTreeMap<String, c::SelectedEvent>>,
     /// Where `h7/catalog_name_collision` goes; none until the server
-    /// attaches it.
-    notices: std::sync::OnceLock<Arc<dyn NoticeSink>>,
+    /// attaches it. Weak: the sink's chain holds the store and the
+    /// keeper, so a strong handle here would keep them open after stop.
+    notices: std::sync::OnceLock<Weak<dyn NoticeSink>>,
     /// The names raised since the list was last empty, by kind and name,
     /// so each is raised once (contract spec 8.8), this run or the last.
     raised: std::sync::Mutex<BTreeSet<(i32, String)>>,
@@ -556,9 +557,10 @@ impl Catalog {
 
     /// Raises each new conflict as `h7/catalog_name_collision` on `sink`
     /// from the next merge on. Only the first sink is kept. Taking them
-    /// back clears every core notice of `<node>/svc/catalog`.
+    /// back clears every core notice of `<node>/svc/catalog`. The catalog
+    /// holds it weakly: once the sink is gone, nothing is raised.
     pub fn attach_notices(&self, sink: Arc<dyn NoticeSink>) {
-        let _ = self.notices.set(sink);
+        let _ = self.notices.set(Arc::downgrade(&sink));
     }
 
     /// The conflicts list, after each merge (contract spec 8.8).
@@ -573,7 +575,7 @@ impl Catalog {
     /// is taken back, these and any other, and each name may be raised
     /// again.
     fn raise(&self, now: &[c::Conflict]) {
-        let Some(sink) = self.notices.get() else {
+        let Some(sink) = self.notices.get().and_then(Weak::upgrade) else {
             return;
         };
         let mut raised = lock(&self.raised);

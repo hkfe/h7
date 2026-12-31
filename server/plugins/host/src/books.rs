@@ -336,7 +336,7 @@ mod tests {
             &["notes.open"],
         );
         books.set_conflicts(vec![deploy.clone(), key.clone()]);
-        assert_eq!(books.conflicts_of("alpha"), [deploy.clone()]);
+        assert_eq!(books.conflicts_of("alpha"), std::slice::from_ref(&deploy));
         assert_eq!(books.conflicts_of("zed"), [deploy]);
         assert_eq!(books.conflicts_of("notes"), [key]);
         assert!(books.conflicts_of("note").is_empty(), "by whole name");

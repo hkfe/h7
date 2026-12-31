@@ -162,7 +162,7 @@ pub fn collisions(
         for (plugin, i) in rest {
             let Some(i) = *i else { continue };
             out[i].push(flag(
-                *plugin,
+                plugin,
                 format!(
                     "/{name} is also {winner}'s command, which keeps it, so this one is only reached as /{plugin}:{name}; rename it"
                 ),
@@ -178,7 +178,7 @@ pub fn collisions(
             if !theirs.is_empty() {
                 let reached: Vec<String> = theirs.iter().map(|p| format!("/{p}:{name}")).collect();
                 out[i].push(flag(
-                    *winner,
+                    winner,
                     format!(
                         "/{name} is also a command of {} in the registry: where both are installed, this one keeps it and theirs is only reached as {}; rename it",
                         theirs.join(", "),
