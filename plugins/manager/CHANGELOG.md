@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.0
+
+- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
+
 ## 0.9.0
 
 - A plugin that does not start on this H7 (`h7/plugin_incompatible`) shows as "does not start on this H7" with the registry's reason and `/plugin remove`. It gets no log button, since reading its log would start it.

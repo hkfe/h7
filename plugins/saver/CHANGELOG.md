@@ -1,5 +1,9 @@
 # saver
 
+## 0.7.0
+
+- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
+
 ## 0.6.2
 
 - Its specs pass on the 0.6 harness (`expect(x).never`). No change in behaviour.

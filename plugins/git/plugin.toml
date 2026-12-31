@@ -1,6 +1,6 @@
-schema = 3
+schema = 4
 name = "git"
-version = "0.9.0"
+version = "0.10.0"
 description = "The thread's git branch in the status line, with a dirty marker and ahead/behind counts"
 authors = ["h7"]
 license = "MIT"
@@ -9,14 +9,14 @@ categories = ["git", "status"]
 default = true
 
 [h7]
-min = "0.5.0"
+min = "0.6.0"
 
 [services]
-git = { version = "^1.0", scopes = ["read"], why = "shows the branch of each thread's folder and whether it has changes" }
+git = { version = "^1.0", why = "shows the branch of each thread's folder and whether it has changes" }
 threads = { version = "^1.1", why = "finds each thread's folder, and hears threads start and close" }
 # The PR follower (off until you turn it on with follow_pr).
 exec = { version = "^1.0", scopes = ["run"], programs = ["gh"], why = "PR follower (off until you turn it on): reads the branch's pull request, its checks, logs and comments with gh" }
-thread = { version = "^1.0", why = "PR follower (off until you turn it on): attaches what it found to your next message as a chip, and with auto_send sends it" }
+thread = { version = "^1.0", scopes = ["edit", "send"], why = "PR follower (off until you turn it on): attaches what it found to your next message as a chip, and with auto_send sends it" }
 notify = { version = "^1.0", scopes = ["send"], why = "PR follower (off until you turn it on): tells you when a check fails, a conflict starts or someone comments" }
 storage = { version = "^1.0", scopes = ["write"], why = "PR follower (off until you turn it on): remembers what each thread has seen of its PR" }
 
