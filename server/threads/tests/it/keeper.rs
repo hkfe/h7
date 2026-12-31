@@ -179,6 +179,7 @@ fn notice(code: &'static str) -> Notice {
         addr: a("h7://you/laptop/thread/9"),
         detail: "it broke".into(),
         next: "retry",
+        id: None,
     }
 }
 

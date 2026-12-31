@@ -31,19 +31,26 @@
 //!   Luau traceback, up to [`ERROR_CHARS`] characters; other
 //!   lines keep [`LINE_CHARS`]. Control characters become spaces, so a
 //!   line never moves a terminal's cursor.
-//! - A call the Warden refused is one line per tool and code, with the
-//!   fix ([`FaultBook::refused`]); repeats are only counted, with the
-//!   first and last time. The rows belong to one plugin version
-//!   ([`FaultBook::refusals_of`]); the host writes them to the plugin's
-//!   node and raises one notice per row ([`FaultBook::take_refusals`]).
+//! - Problems are loud once (error codes spec 11.2): each once key
+//!   ([`OnceKey`]: the code, its `once` fields and the plugin's version)
+//!   reaches the log once, as spec 11.3's line and its details
+//!   ([`FaultBook::problem`]). Repeats are only counted, with the first
+//!   and last time, and the line shows the count (`(x3)`). A revive
+//!   forgets every key; a new version needs no reset, as the version is
+//!   in the key ([`FaultBook::refusals_of`] drops the old version's).
+//! - A call the Warden refused is the problem `h7/plugin_refused`, one
+//!   per tool ([`FaultBook::refused`]). The host writes the rows to the
+//!   plugin's node and raises one notice per row
+//!   ([`FaultBook::take_refusals`]), its id the once key's.
 //!
 //! Fault times are passed in, so a test can move the clock; log lines are
 //! stamped with the wall clock.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime};
 
-use h7_errors::Code;
+use h7_errors::once::{OnceBook, OnceKey, Seen};
+use h7_errors::{Code, Severity, codes};
 
 use crate::error::PLUGIN_ERROR;
 use crate::fault::Fault;
@@ -61,18 +68,30 @@ pub const LOG_LINES: usize = 200;
 pub const LINE_CHARS: usize = 200;
 /// Characters kept of an error's log line: all the scrubber read.
 pub const ERROR_CHARS: usize = REDACT_BYTES;
-/// Refused (tool, code) pairs kept per plugin. Past it, a new pair is
-/// only counted, apart, and never logged.
-pub const REFUSALS_KEPT: usize = 64;
-/// How long server.log waits before it hears again of a refused pair
-/// whose count grew.
-pub const REFUSAL_SUMMARY_MS: u64 = 5 * 60 * 1000;
+/// Once keys kept per plugin. Past it, a new key is only counted, apart,
+/// and never logged.
+pub const PROBLEMS_KEPT: usize = 64;
 
-/// The calls the Warden refused a plugin for one tool and code, since
-/// its last revive.
+/// One problem as the plugin's log shows it (error codes spec 11.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub code: String,
+    /// The log line's level.
+    pub severity: Severity,
+    /// The filled message.
+    pub message: String,
+    /// What the plugin's author changes; empty when there is nothing.
+    pub fix: String,
+    /// What the person can do now; empty when there is nothing.
+    pub next: String,
+}
+
+/// The calls the Warden refused a plugin for one tool, since its last
+/// revive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
     pub tool: String,
+    /// The Warden's code for the first refusal.
     pub code: String,
     /// What the author changes in plugin.toml so the call is let through.
     pub fix: String,
@@ -80,18 +99,8 @@ pub struct Refusal {
     /// Wall-clock milliseconds of the first and the last refusal.
     pub first_ms: u64,
     pub last_ms: u64,
-}
-
-/// What one refusal asks of the host.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Refused {
-    /// The first of its pair: server.log gets it in full.
-    First,
-    /// The count grew and the last summary is [`REFUSAL_SUMMARY_MS`] old:
-    /// server.log gets one line with the count.
-    Summary(u64),
-    /// Only counted.
-    Counted,
+    /// The once key's id: the id of its notice.
+    pub once: String,
 }
 
 /// What the host writes after refusals: every row, for the plugin's
@@ -102,14 +111,16 @@ pub struct RefusalsDue {
     pub notice: Vec<Refusal>,
 }
 
-/// One refused pair and what the host has said of it.
+/// One once key's problem and what the host has said of it.
 #[derive(Debug, Clone)]
 struct Kept {
-    row: Refusal,
+    problem: Problem,
+    /// The refused tool and the Warden's code, for a refusal.
+    refused: Option<(String, String)>,
     /// Raised as a notice since the last start.
     noticed: bool,
-    /// When server.log last heard of it.
-    summary_ms: u64,
+    /// Its first line, counted among every line ever written to the log.
+    line: u64,
 }
 
 /// What the host does after a fault.
@@ -180,18 +191,19 @@ pub struct FaultBook {
     /// twice.
     halted: bool,
     log: VecDeque<LogLine>,
+    /// The lines ever written to [`Self::log`].
+    written: u64,
     /// The last lines of [`Self::log`] that [`FaultBook::take_new`] has
     /// not taken yet.
     unread: usize,
     /// Errors and timeouts since the book was made.
     totals: (u64, u64),
-    /// Calls the Warden refused since the last revive, by (tool, code).
-    refusals: BTreeMap<(String, String), Kept>,
-    /// Refusals of pairs past [`REFUSALS_KEPT`].
-    refusals_over: u64,
-    /// The plugin version the refusals are of.
-    refusals_version: String,
-    /// The rows changed since [`FaultBook::take_refusals`] last took them.
+    /// The problems since the last revive, by once key.
+    problems: OnceBook<Kept>,
+    /// The plugin version loaded last: the version in its once keys.
+    version: String,
+    /// The refusal rows changed since [`FaultBook::take_refusals`] last
+    /// took them.
     refusals_changed: bool,
 }
 
@@ -207,11 +219,11 @@ impl FaultBook {
             last: None,
             halted: false,
             log: VecDeque::new(),
+            written: 0,
             unread: 0,
             totals: (0, 0),
-            refusals: BTreeMap::new(),
-            refusals_over: 0,
-            refusals_version: String::new(),
+            problems: OnceBook::new(PROBLEMS_KEPT),
+            version: String::new(),
             refusals_changed: false,
         }
     }
@@ -350,84 +362,150 @@ impl FaultBook {
         self.errors.clear();
         self.timeouts = 0;
         self.halted = false;
-        for k in self.refusals.values_mut() {
+        for k in self.problems.values_mut() {
             k.noticed = false;
         }
-        self.refusals_changed = !self.refusals.is_empty();
+        self.refusals_changed = self.has_refusals();
         self.write(Level::Info, "started");
     }
 
-    /// `/plugin reload` or `/plugin log`: the stops count from 0 again,
-    /// and a refusal is logged again the next time it happens.
+    /// `/plugin reload`, `/plugin log` or a consent change: the stops
+    /// count from 0 again, and every problem is logged again the next
+    /// time it happens (error codes spec 11.2).
     pub fn revived(&mut self) {
         self.restarts = 0;
         self.last = None;
-        self.clear_refusals();
+        self.refusals_changed |= self.has_refusals();
+        self.problems.clear();
         self.write(Level::Info, "revived");
     }
 
-    fn clear_refusals(&mut self) {
-        self.refusals_changed |= !self.refusals.is_empty();
-        self.refusals.clear();
-        self.refusals_over = 0;
+    fn has_refusals(&self) -> bool {
+        (self.problems.iter()).any(|(_, _, k)| k.refused.is_some())
     }
 
-    /// The plugin's version, at each load: another version's refusals
-    /// are another plugin's, so they start over.
+    /// The plugin's version, at each load: the version in its once keys.
+    /// Another version's problems are another plugin's, so its keys go.
     pub fn refusals_of(&mut self, version: &str) {
-        if self.refusals_version != version {
-            self.clear_refusals();
-            self.refusals_version = version.to_string();
+        if self.version != version {
+            self.refusals_changed |= self.has_refusals();
+            self.problems.retain(|k| k.version() == version);
+            self.version = version.to_string();
         }
+    }
+
+    /// The once key of `code` raised by this plugin's version, with the
+    /// values `field` gives for the fields its `once` names.
+    pub fn key(
+        &self,
+        code: &str,
+        once: &[&str],
+        field: impl Fn(&str) -> Option<String>,
+    ) -> OnceKey {
+        OnceKey::new(code, once, field, &self.version)
+    }
+
+    /// A problem with `key` at `now_ms`. The first time since the last
+    /// revive, the log gets spec 11.3's line for `problem()` and its
+    /// details; after that it is only counted, and the line shows the
+    /// count.
+    pub fn problem(
+        &mut self,
+        key: &OnceKey,
+        problem: impl FnOnce() -> Problem,
+        now_ms: u64,
+    ) -> Seen {
+        self.note(key, now_ms, |line| Kept {
+            problem: problem(),
+            refused: None,
+            noticed: false,
+            line,
+        })
+    }
+
+    fn note(&mut self, key: &OnceKey, now_ms: u64, kept: impl FnOnce(u64) -> Kept) -> Seen {
+        let line = self.written;
+        let seen = self.problems.record(key, now_ms, || kept(line));
+        let Some((count, k)) = self.problems.get(key) else {
+            return seen;
+        };
+        if seen == Seen::First {
+            let p = k.problem.clone();
+            let level = level_of(p.severity);
+            self.push(level, &head(&p, 1), usize::MAX);
+            if !p.fix.is_empty() {
+                self.push(level, &format!("  fix:    {}", p.fix), LINE_CHARS);
+            }
+            if !p.next.is_empty() {
+                self.push(level, &format!("  next:   {}", p.next), LINE_CHARS);
+            }
+            return seen;
+        }
+        // The first line shows the count, while it is still in the log.
+        let first = self.written - self.log.len() as u64;
+        if let Some(i) = k.line.checked_sub(first)
+            && let Some(l) = usize::try_from(i).ok().and_then(|i| self.log.get_mut(i))
+        {
+            l.text = head(&k.problem, count.count);
+        }
+        seen
     }
 
     /// The Warden refused a call of the plugin's at `now_ms`: `tool`
-    /// (`git:read`) with `code` (`h7/tool_not_granted`). The first time
-    /// for a tool and code since the last revive, the log gets one line
-    /// with `fix`; after that it is only counted.
-    pub fn refused(&mut self, tool: &str, code: &str, fix: &str, now_ms: u64) -> Refused {
-        let key = (tool.to_string(), code.to_string());
-        if let Some(k) = self.refusals.get_mut(&key) {
-            let r = &mut k.row;
-            r.count += 1;
-            r.last_ms = r.last_ms.max(now_ms);
-            if now_ms.saturating_sub(k.summary_ms) < REFUSAL_SUMMARY_MS {
-                return Refused::Counted;
-            }
-            k.summary_ms = now_ms;
-            self.refusals_changed = true;
-            return Refused::Summary(r.count);
-        }
-        if self.refusals.len() >= REFUSALS_KEPT {
-            self.refusals_over += 1;
-            return Refused::Counted;
-        }
-        let row = Refusal {
-            tool: tool.to_string(),
-            code: code.to_string(),
-            fix: fix.to_string(),
-            count: 1,
-            first_ms: now_ms,
-            last_ms: now_ms,
-        };
-        self.refusals.insert(
-            key,
-            Kept {
-                row,
-                noticed: false,
-                summary_ms: now_ms,
+    /// (`git:read`) with `code` (`h7/tool_not_granted`). It is the problem
+    /// `h7/plugin_refused`, whose once key is the plugin and the tool:
+    /// the first time since the last revive, the log gets its line with
+    /// `fix`; after that it is only counted.
+    pub fn refused(&mut self, tool: &str, code: &str, fix: &str, now_ms: u64) -> Seen {
+        let refused = codes::PLUGIN_REFUSED;
+        let spec = h7_errors::global().get(refused);
+        let once = spec.map_or(&["plugin", "tool"] as &[&str], |s| s.once);
+        let name = self.name.clone();
+        let key = self.key(refused.as_str(), once, |f| match f {
+            "plugin" => Some(name.clone()),
+            "tool" => Some(tool.to_string()),
+            _ => None,
+        });
+        let args = [("plugin", name.as_str()), ("tool", tool)];
+        let seen = self.note(&key, now_ms, |line| Kept {
+            problem: Problem {
+                code: refused.as_str().to_string(),
+                severity: spec.map_or(Severity::Warn, |s| s.severity),
+                message: spec.map_or_else(
+                    || format!("{name} was refused {tool}"),
+                    |s| s.message_with(&args),
+                ),
+                fix: fix.to_string(),
+                next: spec.map(|s| s.next_with(&args)).unwrap_or_default(),
             },
-        );
-        self.refusals_changed = true;
-        self.write(Level::Error, &format!("refused {tool} ({code}): {fix}"));
-        Refused::First
+            refused: Some((tool.to_string(), code.to_string())),
+            noticed: false,
+            line,
+        });
+        if seen != Seen::Counted {
+            self.refusals_changed = true;
+        }
+        seen
     }
 
-    /// The calls refused since the last revive, a row for each pair kept,
-    /// and the times for pairs past [`REFUSALS_KEPT`].
+    /// The calls refused since the last revive, a row for each tool kept,
+    /// and the problems past [`PROBLEMS_KEPT`].
     pub fn refusals(&self) -> (Vec<Refusal>, u64) {
-        let kept = (self.refusals.values()).map(|k| k.row.clone()).collect();
-        (kept, self.refusals_over)
+        let kept = (self.problems.iter())
+            .filter_map(|(key, count, k)| {
+                let (tool, code) = k.refused.as_ref()?;
+                Some(Refusal {
+                    tool: tool.clone(),
+                    code: code.clone(),
+                    fix: k.problem.fix.clone(),
+                    count: count.count,
+                    first_ms: count.first_ms,
+                    last_ms: count.last_ms,
+                    once: key.id(),
+                })
+            })
+            .collect();
+        (kept, self.problems.over())
     }
 
     /// What changed since the last call: every row, and the rows to raise
@@ -436,17 +514,19 @@ impl FaultBook {
         if !std::mem::take(&mut self.refusals_changed) {
             return None;
         }
-        let mut notice = Vec::new();
-        for k in self.refusals.values_mut() {
-            if !k.noticed {
+        let mut due = Vec::new();
+        for (key, _, k) in self.problems.iter_mut() {
+            if k.refused.is_some() && !k.noticed {
                 k.noticed = true;
-                notice.push(k.row.clone());
+                due.push(key.id());
             }
         }
-        Some(RefusalsDue {
-            rows: self.refusals().0,
-            notice,
-        })
+        let rows = self.refusals().0;
+        let notice = (rows.iter())
+            .filter(|r| due.contains(&r.once))
+            .cloned()
+            .collect();
+        Some(RefusalsDue { rows, notice })
     }
 
     fn stop(&mut self, message: String, cause: String) -> Stopped {
@@ -493,11 +573,9 @@ impl FaultBook {
         self.log.push_back(LogLine {
             at: SystemTime::now(),
             level,
-            text: (text.chars())
-                .map(|c| if c.is_control() { ' ' } else { c })
-                .take(max)
-                .collect(),
+            text: clean(text, max),
         });
+        self.written += 1;
         self.unread = (self.unread + 1).min(self.log.len());
     }
 
@@ -512,6 +590,36 @@ impl FaultBook {
     /// The last [`LOG_LINES`] lines, oldest first.
     pub fn log(&self) -> &VecDeque<LogLine> {
         &self.log
+    }
+}
+
+/// `text` with control characters (a newline, an escape) as spaces, cut
+/// to `max` characters.
+fn clean(text: &str, max: usize) -> String {
+    (text.chars())
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(max)
+        .collect()
+}
+
+/// The log level of a problem's severity (error codes spec 6.3).
+pub fn level_of(severity: Severity) -> Level {
+    match severity {
+        Severity::Info => Level::Info,
+        Severity::Warn => Level::Warn,
+        Severity::Error | Severity::Fatal => Level::Error,
+    }
+}
+
+/// The first line of a problem in the plugin's log (error codes spec
+/// 11.3): its code and message, cut to [`LINE_CHARS`], then `(xN)` when
+/// it happened more than once. The level is the line's own.
+pub fn head(p: &Problem, count: u64) -> String {
+    let text: String = clean(&format!("{} {}", p.code, p.message), LINE_CHARS);
+    if count > 1 {
+        format!("{text} (x{count})")
+    } else {
+        text
     }
 }
 

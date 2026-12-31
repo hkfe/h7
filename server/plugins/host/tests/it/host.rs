@@ -7,6 +7,7 @@ use crate::support;
 
 use std::path::Path;
 
+use h7_errors::once::Seen;
 use h7_kernel::Presence;
 use h7_kernel::budget::RestartPolicy;
 use h7_plugins_host::actor::Origin;
@@ -146,6 +147,34 @@ async fn reload_revives_a_stopped_plugin_and_its_hold_starts_over() {
         h.host.reload("nope").await,
         Err(HostError::Unknown(_))
     ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_problem_is_heard_again_after_a_reload_and_for_a_new_version() {
+    let h = start_host(&["hello"], RestartPolicy::plugin()).await;
+    until("started", || {
+        h.store.last(&addr("hello"), "plugins.started")
+    })
+    .await;
+    let refuse = || {
+        h.books.with("hello", |b| {
+            b.refused("git:read", "h7/tool_not_granted", "declare git", 0)
+        })
+    };
+    assert_eq!(refuse(), Seen::First);
+    assert_eq!(refuse(), Seen::Counted, "loud once");
+    h.host.reload("hello").await.unwrap();
+    assert_eq!(refuse(), Seen::First, "a reload revives it: heard again");
+    let heads = (h.books.log("hello").into_iter())
+        .filter(|l| {
+            l.text
+                .starts_with("h7/plugin_refused hello was refused git:read")
+        })
+        .count();
+    assert_eq!(heads, 2);
+    // The version is in the key: another version's first is heard.
+    h.books.with("hello", |b| b.refusals_of("1.1.0"));
+    assert_eq!(refuse(), Seen::First);
 }
 
 #[tokio::test(flavor = "multi_thread")]

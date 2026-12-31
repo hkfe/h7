@@ -7,6 +7,7 @@ mod error;
 // `gen` is a reserved word in edition 2024.
 #[path = "gen/mod.rs"]
 mod generated;
+pub mod once;
 mod registry;
 mod render;
 

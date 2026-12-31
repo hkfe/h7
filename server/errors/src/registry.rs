@@ -71,35 +71,46 @@ pub struct Retired {
     pub doc: &'static str,
 }
 
+/// `text` with each `{key}` replaced by its value, in one pass: a value
+/// is never filled again, and a hole with no value stays as written.
+fn fill(text: &str, args: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let value = after.find('}').and_then(|close| {
+            let key = &after[..close];
+            args.iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| (*v, close))
+        });
+        match value {
+            Some((value, close)) => {
+                out.push_str(value);
+                rest = &after[close + 1..];
+            }
+            None => {
+                out.push('{');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 impl ErrorSpec {
     /// `next` with each `{key}` replaced by its value, in one pass: a
     /// value is never filled again, and a hole with no value stays as
     /// written.
     pub fn next_with(&self, args: &[(&str, &str)]) -> String {
-        let mut out = String::with_capacity(self.next.len());
-        let mut rest = self.next;
-        while let Some(open) = rest.find('{') {
-            out.push_str(&rest[..open]);
-            let after = &rest[open + 1..];
-            let value = after.find('}').and_then(|close| {
-                let key = &after[..close];
-                args.iter()
-                    .find(|(k, _)| *k == key)
-                    .map(|(_, v)| (*v, close))
-            });
-            match value {
-                Some((value, close)) => {
-                    out.push_str(value);
-                    rest = &after[close + 1..];
-                }
-                None => {
-                    out.push('{');
-                    rest = after;
-                }
-            }
-        }
-        out.push_str(rest);
-        out
+        fill(self.next, args)
+    }
+
+    /// `message`, filled as [`ErrorSpec::next_with`] fills `next`.
+    pub fn message_with(&self, args: &[(&str, &str)]) -> String {
+        fill(self.message, args)
     }
 
     /// An error with this code and its filled next step.
