@@ -1,5 +1,9 @@
 # git
 
+## 0.9.1
+
+- Specs only: they run with H7's gates. Git reads in a workspace the spec gives, and a declined consent for `gh` is expected as a refusal again. No change in behaviour.
+
 ## 0.9.0
 
 - Lists the scopes its calls need: `exec` `run`, `notify` `send`, `storage` `write`. H7 0.6 grants a scope that is not basic only when the plugin lists it.

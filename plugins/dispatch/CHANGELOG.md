@@ -1,5 +1,9 @@
 # dispatch
 
+## 0.8.1
+
+- Specs only: they run with H7's gates, and a declined consent for `git` is expected as a refusal again. No change in behaviour.
+
 ## 0.8.0
 
 - Lists the scopes its calls need: `files` `write`, `git` `remote`, `threads` `create`, `backends` `complete`, `exec` `run`, `storage` `write`. H7 0.6 grants a scope that is not basic only when the plugin lists it.
