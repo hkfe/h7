@@ -12,7 +12,9 @@
 //!       "description": "...",
 //!       "categories": ["git"],
 //!       "yanked": ["1.0.1"],
-//!       "incompatible": { "from": "0.7.0", "reason": "uses the 0.6 sessions API" },
+//!       "incompatible": "0.7.0",
+//!       "reason": "uses the 0.6 sessions API",
+//!       "starts_on": ">=0.5.0, <0.7.0",
 //!       "versions": {
 //!         "1.2.0": {
 //!           "tier": "official",
@@ -30,11 +32,12 @@
 //!             "tools": { "status": { "read_only": true } } } } } } } }
 //! ```
 //!
-//! `incompatible` and `starts_on` are optional (contract spec 9.3). A
-//! plugin marked incompatible from an H7 does not start on that H7 or a
-//! newer one; a build starts only on the H7 versions its `starts_on`
-//! names. Search, listings and installs leave out what does not start
-//! ([`Index::listed`], [`Index::refusal`]).
+//! `incompatible`, `reason` and both `starts_on` are optional (contract
+//! spec 9.3). A plugin marked incompatible from an H7 does not start on
+//! that H7 or a newer one; `reason` says why. The plugin's `starts_on` is
+//! the H7 versions its newest build starts on; a build's own `starts_on`
+//! wins over it. Search, listings and installs leave out what does not
+//! start ([`Index::listed`], [`Index::refusal`]).
 //!
 //! The tarball is `builds/<sha256>.tar.gz` beside the index.
 //! `marketplace.json.sig` is `{ "key": "<id>", "signature": "<hex>" }`.
@@ -79,36 +82,23 @@ pub struct Plugin {
     /// Versions that must not be installed.
     #[serde(default)]
     pub yanked: Vec<Version>,
-    /// The registry marked it as not starting from an H7 on.
+    /// The first H7 it does not start on, when the registry marks it.
     #[serde(default)]
-    pub incompatible: Option<Incompatible>,
+    pub incompatible: Option<Version>,
+    /// Why it is incompatible, in one line, for search, install and the
+    /// Plugins panel.
+    #[serde(default, deserialize_with = "one_line")]
+    pub reason: String,
+    /// The H7 versions its newest build starts on. None: the builds
+    /// decide alone.
+    #[serde(default)]
+    pub starts_on: Option<VersionReq>,
     pub versions: BTreeMap<Version, Build>,
 }
 
-/// Why a plugin does not start from an H7 on, as the registry says it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(from = "RawIncompatible")]
-pub struct Incompatible {
-    /// The first H7 it does not start on.
-    pub from: Version,
-    /// One line, for search, install and the Plugins panel.
-    pub reason: String,
-}
-
-#[derive(Deserialize)]
-struct RawIncompatible {
-    from: Version,
-    #[serde(default)]
-    reason: String,
-}
-
-impl From<RawIncompatible> for Incompatible {
-    fn from(raw: RawIncompatible) -> Incompatible {
-        Incompatible {
-            from: raw.from,
-            reason: printable(&raw.reason),
-        }
-    }
+/// The plugin's own text, with control characters escaped.
+fn one_line<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    String::deserialize(d).map(|s| printable(&s))
 }
 
 /// One signed build.
@@ -121,8 +111,8 @@ pub struct Build {
     /// The H7 versions it runs on.
     #[serde(default = "any")]
     pub h7: VersionReq,
-    /// The H7 versions it starts on, when the registry says. None: `h7`
-    /// decides alone.
+    /// The H7 versions it starts on, when the registry says. None: the
+    /// plugin's `starts_on` for its newest build, else `h7` alone.
     #[serde(default)]
     pub starts_on: Option<VersionReq>,
     #[serde(default)]
@@ -155,35 +145,33 @@ fn release(h7: &Version) -> Version {
     Version::new(h7.major, h7.minor, h7.patch)
 }
 
-impl Build {
-    /// Whether this build starts on `h7`, by its `starts_on`.
-    pub fn starts(&self, h7: &Version) -> bool {
-        (self.starts_on.as_ref()).is_none_or(|r| r.matches(&release(h7)))
-    }
-}
-
 impl Plugin {
+    /// Whether its build `version` starts on `h7`: by the build's own
+    /// `starts_on`, else, for the newest build, by the plugin's.
+    pub fn starts(&self, version: &Version, build: &Build, h7: &Version) -> bool {
+        let newest = self.versions.keys().next_back() == Some(version);
+        let range =
+            (build.starts_on.as_ref()).or_else(|| self.starts_on.as_ref().filter(|_| newest));
+        range.is_none_or(|r| r.matches(&release(h7)))
+    }
+
     /// Why it does not start on `h7`, or None when it does: the
     /// registry's reason when it is marked incompatible, else when every
     /// build it offers names other H7 versions in `starts_on`.
     pub fn refusal(&self, h7: &Version) -> Option<String> {
-        if let Some(i) = (self.incompatible.as_ref())
-            .filter(|i| crate::manifest::cmp_release(h7, &i.from).is_ge())
+        if let Some(from) = (self.incompatible.as_ref())
+            .filter(|from| crate::manifest::cmp_release(h7, from).is_ge())
         {
-            return Some(if i.reason.is_empty() {
-                format!(
-                    "the registry marks it as not starting on H7 {} or newer",
-                    i.from
-                )
+            return Some(if self.reason.is_empty() {
+                format!("the registry marks it as not starting on H7 {from} or newer")
             } else {
-                i.reason.clone()
+                self.reason.clone()
             });
         }
-        let offered: Vec<&Build> = (self.versions.iter())
+        let offered: Vec<(&Version, &Build)> = (self.versions.iter())
             .filter(|(v, _)| !self.yanked.contains(v))
-            .map(|(_, b)| b)
             .collect();
-        if !offered.is_empty() && !offered.iter().any(|b| b.starts(h7)) {
+        if !offered.is_empty() && !offered.iter().any(|(v, b)| self.starts(v, b, h7)) {
             return Some(format!("no build of it starts on H7 {h7}"));
         }
         None
@@ -289,7 +277,7 @@ impl Index {
         }
         let wanted = |v: &Version| req.matches(v) && also.iter().all(|r| r.matches(v));
         let candidates: Vec<(&Version, &Build)> = (plugin.versions.iter().rev())
-            .filter(|(v, b)| !plugin.yanked.contains(v) && wanted(v) && b.starts(h7))
+            .filter(|(v, b)| !plugin.yanked.contains(v) && wanted(v) && plugin.starts(v, b, h7))
             .collect();
         let on = release(h7);
         if let Some(found) = candidates.iter().find(|(_, b)| b.h7.matches(&on)) {
@@ -489,7 +477,8 @@ mod tests {
     fn a_plugin_marked_incompatible_is_not_listed_and_says_why() {
         let i = index(&format!(
             r#"{{"format": 3, "plugins": {{
-                "old": {{"incompatible": {{"from": "0.6.0", "reason": "uses the 0.5 sessions API"}},
+                "old": {{"incompatible": "0.6.0", "reason": "uses the 0.5 sessions API",
+                         "starts_on": "<0.6.0",
                          "versions": {{"1.0.0": {b}}}}},
                 "new": {{"versions": {{"1.0.0": {b}}}}} }} }}"#,
             b = build("*")
@@ -544,9 +533,28 @@ mod tests {
     }
 
     #[test]
+    fn the_plugins_starts_on_is_its_newest_builds() {
+        let i = index(&format!(
+            r#"{{"format": 3, "plugins": {{
+                "a": {{"starts_on": ">=0.7.0", "versions": {{"1.0.0": {b}, "1.1.0": {b} }} }},
+                "b": {{"starts_on": ">=0.7.0", "versions": {{"1.0.0": {b} }} }} }} }}"#,
+            b = build("*")
+        ));
+        let h7 = Version::new(0, 6, 0);
+        // The older build has no starts_on of its own: `h7` decides.
+        let (v, _) = i.newest("a", &VersionReq::STAR, &[], &h7).unwrap();
+        assert_eq!(v, &Version::new(1, 0, 0));
+        assert_eq!(
+            i.refusal("b", &h7).as_deref(),
+            Some("no build of it starts on H7 0.6.0")
+        );
+        assert_eq!(i.refusal("b", &Version::new(0, 7, 0)), None);
+    }
+
+    #[test]
     fn an_incompatible_reason_is_made_printable() {
         let i = index(&format!(
-            r#"{{"format": 3, "plugins": {{"a": {{"incompatible": {{"from": "0.6.0", "reason": "old\nrow"}},
+            r#"{{"format": 3, "plugins": {{"a": {{"incompatible": "0.6.0", "reason": "old\nrow",
                 "versions": {{"1.0.0": {} }} }} }} }}"#,
             build("*")
         ));
