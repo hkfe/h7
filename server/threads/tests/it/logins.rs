@@ -1353,13 +1353,9 @@ async fn without_added_accounts_a_swap_asks_nothing() {
     let mut s = shop(&home, "agent").await;
     s.say("one").await.unwrap();
     assert!(s.swap("other").await.unwrap());
-    assert_eq!(
-        s.notices().await,
-        [
-            "This thread is on The other now. Your next message also sends the conversation so \
-          far to The other's provider."
-        ]
-    );
+    // The route in the log says it; only accounts add words.
+    assert!(s.notices().await.is_empty());
+    assert_eq!(s.on().await, "other");
 }
 
 #[tokio::test]

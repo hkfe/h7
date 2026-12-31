@@ -156,7 +156,8 @@ pub struct ThreadState {
     #[serde(default)]
     pub seed_due: Option<SeedDue>,
     /// What the next message carries, once the actor logged it
-    /// (`thread.handoff`).
+    /// (`thread.seed_sent`, or `thread.handoff` in older logs and for a
+    /// command that goes alone).
     #[serde(default)]
     pub carries: Option<Carries>,
     /// The messages no turn has started for yet, oldest first.
@@ -769,21 +770,26 @@ impl ThreadState {
         true
     }
 
-    /// `thread.seed_sent`: the target's session has the history up to
-    /// `to_seq`, and no seed is due for it any more.
+    /// `thread.seed_sent`: the next message carries the seed. A delta is
+    /// what the earlier session missed, a full seed the whole history.
+    /// The seed is paid, and its session synced, once a turn of a message
+    /// that had it completes (`heard`): a turn can fail, or
+    /// its process die, and then the next message carries it again.
     fn seed_sent(&mut self, e: &pb::thread::SeedSentEvent) -> bool {
         let Some(route) = e.route.as_ref().map(Route::of) else {
             return false;
         };
-        if let Some(n) = self.native.get_mut(&route.key()) {
-            n.synced_to = e.to_seq;
-        }
         if self
             .seed_due
             .as_ref()
             .is_some_and(|d| d.route.same_session(&route))
         {
-            self.seed_due = None;
+            let delta = e.kind == pb::thread::SeedKind::Delta as i32;
+            self.carries = Some(if delta {
+                Carries::Missed
+            } else {
+                Carries::Whole
+            });
         }
         true
     }

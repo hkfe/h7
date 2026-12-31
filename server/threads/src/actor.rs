@@ -1,15 +1,15 @@
 //! The thread actor (spec 7.2 to 7.4): one per thread address, at any
 //! depth, owning one backend session. Its state is a fold of its log.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use h7_accounts::{Shield, is_main};
-use h7_backend_contract::codes::LOGIN_REFUSED;
-use h7_backend_contract::{BackendEvent, EventBody, TurnStatus};
+use h7_backend_contract::codes::{LOGIN_REFUSED, SESSION_NOT_FOUND};
+use h7_backend_contract::{BackendEvent, EventBody, Image, TurnStatus};
 use h7_backend_runtime::hot::Children;
 use h7_backend_runtime::login::SignedIn;
 use h7_backend_runtime::warm::WarmState;
@@ -22,7 +22,7 @@ use h7_kernel::{
     MsgId, Timer,
 };
 use h7_services_api::{pb, rt};
-use h7_store::blob::BlobSpace;
+use h7_store::blob::{BlobSpace, BlobStore};
 use h7_store::catchup::CatchUp;
 use h7_store::log::Appended;
 use h7_store::store::Store;
@@ -41,6 +41,7 @@ use crate::grants::{IssuedGrant, NodeGrants, check_create};
 use crate::kinds::thread as tk;
 use crate::msg::{CreateThread, ForkOf, Say, ThreadKind, ThreadMsg, ThreadReply};
 use crate::route::{NoFollower, Route, RouteFollower};
+use crate::seed;
 use crate::session::{
     GrantTools, HeatRequest, HotSession, SessionHost, TAP_CAPACITY, TAP_TICK, ToolCheck,
 };
@@ -74,6 +75,9 @@ pub struct ThreadDeps {
     pub isolation: Isolation,
     pub spawn_queue: usize,
     pub grace: Duration,
+    /// How long a send waits for a resumed session to say whether it
+    /// opened the chat asked for (`OPEN_WAIT`).
+    pub open_wait: Duration,
     pub keep_rules: bool,
     /// How long an approval prompt stays open before it denies (spec 9.3
     /// "with a timeout"; `[approvals] prompt_timeout_s`).
@@ -113,6 +117,7 @@ impl ThreadDeps {
             },
             spawn_queue: 1024,
             grace: Duration::from_secs(5),
+            open_wait: OPEN_WAIT,
             keep_rules: true,
             prompt_timeout: crate::approval::kept::ApprovalsConfig::DEFAULT_PROMPT_TIMEOUT,
             stops: Arc::new(Stops::default()),
@@ -166,6 +171,10 @@ impl ThreadDeps {
     }
     pub fn with_grace(mut self, grace: Duration) -> Self {
         self.grace = grace;
+        self
+    }
+    pub fn with_open_wait(mut self, wait: Duration) -> Self {
+        self.open_wait = wait;
         self
     }
     pub fn with_prompt_timeout(mut self, timeout: Duration) -> Self {
@@ -289,12 +298,9 @@ fn decode_snapshot(bytes: &[u8]) -> Option<SnapshotParts<'_>> {
     ))
 }
 
-/// A part of a thread's conversation (`ThreadActor::said`).
-struct Part {
-    turns: Vec<crate::handoff::Turn>,
-    /// The thread this one was forked from, and the entry it was forked at.
-    forked_from: Option<(Address, u64)>,
-}
+/// One thread's log as the seed reads it (`ThreadActor::read_log`), and
+/// the thread it was forked from with the entry it was forked at.
+type LogPart = (Vec<seed::Entry>, Option<(Address, u64)>);
 
 /// What became of a message (`ThreadActor::say`).
 #[derive(Debug)]
@@ -320,6 +326,13 @@ pub struct ThreadActor {
     /// Memory only: after a restart the log's session ids still resume.
     pub(crate) parked: BTreeMap<String, WarmState>,
     pub(crate) tap: Option<mpsc::Receiver<SessionEvent>>,
+    /// Events read from the tap while a send waited for its session to
+    /// say whether it opened the chat asked for (`opened`): the next
+    /// drain or cool takes them first.
+    early: VecDeque<SessionEvent>,
+    /// The hot session went on from an earlier one (a resume or a fork),
+    /// so it holds part of the history.
+    went_on: bool,
     pub(crate) ticker: Option<Timer>,
     /// Open approvals and questions: prompt id to backend request (Task 14).
     pub(crate) asks: BTreeMap<String, crate::approve::OpenAsk>,
@@ -378,6 +391,13 @@ pub struct ThreadActor {
 const COMMAND_ALONE: &str = "This command was sent without the earlier conversation: your next \
      ordinary message brings it along.";
 
+/// How long a send waits for a resumed session to say whether it opened
+/// the chat asked for (routes spec 7.2 step 2). A CLI that says so only
+/// with its first reply (Claude, when its chat is there) is not waited
+/// for past this: the delta goes, and if the chat turns out lost the seed
+/// stays due.
+pub const OPEN_WAIT: Duration = Duration::from_secs(3);
+
 /// Whether `text` is a slash command: `/`, a name of letters, digits, `_`,
 /// `-`, `:` and `.`, then white space or the end (0.5's rule).
 /// `/usr/lib is broken` is an ordinary message.
@@ -394,6 +414,59 @@ fn is_command(text: &str) -> bool {
 
 fn fault(code: &'static str, e: impl std::error::Error + Send + Sync + 'static) -> ActorFault {
     ActorFault::failed(code, e)
+}
+
+/// The blob of a hash as the log keeps it; `None` for one of the wrong
+/// length.
+fn blob_hash(hash: &[u8]) -> Option<Hash> {
+    <[u8; 32]>::try_from(hash).ok().map(Hash)
+}
+
+/// Fills each image's size from its blob, for the seed's 20 MB cap.
+fn sized(blobs: &BlobStore, entries: &mut [seed::Entry]) {
+    for e in entries {
+        let seed::Body::Images(list) = &mut e.body else {
+            continue;
+        };
+        for image in list {
+            if let Some(Ok(Some(bytes))) = blob_hash(&image.hash).map(|h| blobs.get(&h)) {
+                image.bytes = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+            }
+        }
+    }
+}
+
+/// An image of a seed as the session takes it; `None` when its blob is
+/// gone.
+fn image_of(blobs: &BlobStore, image: &seed::Image) -> Option<Image> {
+    let bytes = blobs.get(&blob_hash(&image.hash)?).ok()??;
+    Some(Image {
+        media_type: image.media_type.clone(),
+        data: String::from_utf8(bytes).ok()?,
+    })
+}
+
+/// The seed of a history with no turn to send (a thread that moved
+/// before anything was said, or back with nothing missed): no text, and
+/// a `seed_sent` that says so.
+fn empty_seed(entries: &[seed::Entry], target: &seed::Target, since: Option<u64>) -> seed::Seed {
+    let to_seq = entries.last().map_or(0, |e| e.seq);
+    let kind = if since.is_some() {
+        pb::thread::SeedKind::Delta
+    } else {
+        pb::thread::SeedKind::Full
+    };
+    seed::Seed {
+        text: String::new(),
+        images: Vec::new(),
+        sent: pb::thread::SeedSentEvent {
+            kind: kind as i32,
+            route: Some(target.route.clone()),
+            from_seq: to_seq,
+            to_seq,
+            ..Default::default()
+        },
+    }
 }
 
 /// The store still answers `Fork` or `Ahead` after a replay from genesis.
@@ -449,6 +522,8 @@ impl ThreadActor {
             warm: None,
             parked: BTreeMap::new(),
             tap: None,
+            early: VecDeque::new(),
+            went_on: false,
             ticker: None,
             asks: BTreeMap::new(),
             prompt_timers: BTreeMap::new(),
@@ -649,7 +724,10 @@ impl ThreadActor {
         Arc::new(ThreadChildren::new(self.opened.clone()))
     }
 
-    async fn heat(&mut self, ctx: &Ctx) -> Result<(), ThreadError> {
+    /// Starts the session. `resume` false: a new native session, never
+    /// the earlier one, for a seed that brings the whole history (routes
+    /// spec 7.2 step 1).
+    async fn heat(&mut self, ctx: &Ctx, resume: bool) -> Result<(), ThreadError> {
         if self.hot.is_some() {
             return Ok(());
         }
@@ -666,7 +744,7 @@ impl ThreadActor {
         // The warm state comes from the last snapshot (usually the last
         // cool). After a crash while hot the log can name a newer session;
         // the log wins, so a warm state for another session is dropped.
-        let resume = self.state.resume().map(str::to_owned);
+        let resume = self.state.resume().map(str::to_owned).filter(|_| resume);
         if let (Some(w), Some(id)) = (&self.warm, &resume)
             && w.session_id.as_ref() != Some(id)
         {
@@ -706,6 +784,7 @@ impl ThreadActor {
             start.mode = Some(mode);
         }
         start.effort = self.state.effort.clone();
+        let went_on = start.resume.is_some();
         let (tx, rx) = mpsc::channel(TAP_CAPACITY);
         // A clone: a failed heat must not lose the warm state.
         let req = HeatRequest {
@@ -723,6 +802,8 @@ impl ThreadActor {
         self.deps.stops.started(&self.me, session.life());
         self.hot = Some(session);
         self.tap = Some(rx);
+        self.early.clear();
+        self.went_on = went_on;
         self.arm_drain(ctx);
         if let Err(e) = self.set_tier(ctx, "hot", "message").await {
             // The log does not say hot, so the process must not run: stop
@@ -765,6 +846,7 @@ impl ThreadActor {
             t.cancel();
         }
         self.tap = None;
+        self.early.clear();
         self.stop_hot().await;
     }
 
@@ -813,7 +895,9 @@ impl ThreadActor {
         // hold a cool open. Asks read here are denied at once (`gate`).
         self.cooling = true;
         for _ in 0..TAP_CAPACITY {
-            let Some(ev) = self.tap.as_mut().and_then(|rx| rx.try_recv().ok()) else {
+            let read = self.early.pop_front();
+            let Some(ev) = read.or_else(|| self.tap.as_mut().and_then(|rx| rx.try_recv().ok()))
+            else {
                 break;
             };
             match ev {
@@ -835,6 +919,7 @@ impl ThreadActor {
         }
         self.cooling = false;
         self.tap = None;
+        self.early.clear();
         // Subagents opened since the last drain still get their thread.
         self.open_mirrored(ctx).await?;
         // A turn that ended on what was read here still reports, and so does
@@ -1069,39 +1154,84 @@ impl ThreadActor {
         // The chips go before the text; they go once the session has it.
         let (chips, text) = self.take_chips(&say.text);
         let mut say = Say { text, ..say };
-        // Until a turn on a backend the thread moved to completes, each
-        // message there carries the conversation so far (or, back in its
-        // earlier chat, what it missed since): the turn of the one before
-        // can fail. A command would no longer be one: it goes alone.
-        let mut carries = None;
-        if self.state.handoff() {
-            let since = self.state.handoff_since();
-            let Some(handoff) = self.handoff_text(since).await? else {
-                return Ok(Err(ThreadError::BadMessage {
-                    addr: self.me.clone(),
-                    what: "the conversation before this message cannot be read",
-                }));
+        // A thread that moved to another native session owes it the
+        // conversation (routes spec 7.2): the next message carries it as
+        // a seed, and so does each one after it until a turn that had it
+        // completes, as a turn can fail. A command would no longer be
+        // one: it goes alone, and the next message brings the seed.
+        let owed = self.state.handoff();
+        let alone = owed && self.takes_command(&say.text);
+        let mut seeding = None;
+        if owed
+            && !alone
+            && let Some(route) = self.state.route().cloned()
+        {
+            let known = self.deps.follower.catalog().await;
+            let manifest = self.deps.host.manifest(&route.backend);
+            let target = known.target(&route.to_pb(), manifest.as_ref());
+            // Step 1: go on in the earlier session only when what it
+            // missed fits uncut. Else a new session takes the whole
+            // history, so a full seed never lands in a session that holds
+            // part of it.
+            let resume = match self.state.handoff_since() {
+                None => true,
+                Some(since) => match self.history().await? {
+                    Some(entries) => seed::delta_fits(&entries, &target, since),
+                    None => return Ok(Err(self.unreadable())),
+                },
             };
-            carries = Some(match (&handoff, since) {
-                (Some(_), _) if self.takes_command(&say.text) => Carries::Nothing,
-                (_, Some(_)) => Carries::Missed,
-                (_, None) => Carries::Whole,
-            });
-            if carries != Some(Carries::Nothing)
-                && let Some(handoff) = handoff
-            {
-                say.text = format!("{}{}", handoff.text, say.text);
-            }
+            seeding = Some((known, target, resume));
         }
-        if let Err(e) = self.heat(ctx).await {
+        let resume = seeding.as_ref().is_none_or(|(_, _, resume)| *resume);
+        // A session that went on from an earlier chat holds part of the
+        // history: a full seed goes to a new one.
+        if !resume && self.hot.is_some() && self.went_on {
+            self.cool(ctx, "seed").await?;
+        }
+        let heated = self.hot.is_none();
+        if let Err(e) = self.heat(ctx, resume).await {
             return Ok(Err(e));
+        }
+        // Step 2: whether the session opened the chat a delta needs.
+        let delta = seeding.is_some() && resume && self.state.handoff_since().is_some();
+        let opened = if heated && delta && self.went_on {
+            self.opened().await
+        } else {
+            None
+        };
+        let mut seeded = None;
+        if let Some((known, target, resume)) = seeding {
+            // Step 3: the seed is built after the heat, so a resume that
+            // did not open never leaves the new session with only a
+            // delta. One that fails later (a CLI that says so only with
+            // its first reply) leaves the seed due, and the next message
+            // brings the whole history. It is built before this message's
+            // images are logged, so they are not history.
+            self.sync_state().await?;
+            let resumed = resume && opened != Some(false);
+            let since = self.state.handoff_since().filter(|_| resumed);
+            let built = self.build_seed(ctx, &known, &target, since).await?;
+            let Some((history, images)) = built else {
+                return Ok(Err(self.unreadable()));
+            };
+            seeded = Some((history, images, since));
         }
         if let Err(e) = self.store_images(ctx, &say).await {
             return Ok(Err(e));
         }
-        if let Some(carries) = carries {
-            self.log_handoff(ctx, carries.as_str()).await?;
-            self.returning |= carries == Carries::Missed;
+        if let Some((history, mut images, since)) = seeded {
+            // No account gets to read where the others' folders are.
+            let history_text = self.deps.no_folders(history.text);
+            say.text = format!("{history_text}{}", say.text);
+            // The seed's images go before the person's own.
+            images.append(&mut say.images);
+            say.images = images;
+            // Step 4: logged just before the message it goes with.
+            self.append(ctx, tk::SEED_SENT, history.sent.encode_to_vec())
+                .await?;
+            self.returning |= since.is_some();
+        } else if alone {
+            self.log_carries(ctx, Carries::Nothing.as_str()).await?;
         }
         let before = (self.state.head_seq, self.state.head_hash);
         let input = Input::User {
@@ -1120,7 +1250,7 @@ impl ThreadActor {
                 source: ThreadError::source_of(e),
             };
             if self.user_message_after(before.0, before.1).await != 0 {
-                self.log_handoff(ctx, REFUSED).await?;
+                self.log_carries(ctx, REFUSED).await?;
             }
             // It took nothing and runs nothing: end it, so that the next
             // message gets a new process.
@@ -1138,7 +1268,7 @@ impl ThreadActor {
             thread: self.me.clone(),
             busy: true,
         });
-        if carries == Some(Carries::Nothing) {
+        if alone {
             self.tell(ctx, COMMAND_ALONE.into()).await?;
         }
         Ok(Ok(()))
@@ -1268,7 +1398,119 @@ impl ThreadActor {
         Ok(true)
     }
 
-    async fn log_handoff(&mut self, ctx: &Ctx, carries: &str) -> Result<(), ActorFault> {
+    /// Whether the session just heated with a resume opened that chat
+    /// (routes spec 7.2 step 2). The main agent's `Started` says so, and
+    /// a lost chat's notice says no. `None` when nothing says so within
+    /// `open_wait`, or the session ends first. What is read here waits in
+    /// `early` for the next drain.
+    async fn opened(&mut self) -> Option<bool> {
+        let deadline = tokio::time::Instant::now() + self.deps.open_wait;
+        let rx = self.tap.as_mut()?;
+        loop {
+            let Ok(Some(ev)) = tokio::time::timeout_at(deadline, rx.recv()).await else {
+                return None;
+            };
+            let said = match &ev {
+                SessionEvent::Backend(BackendEvent { agent: None, body }) => match body {
+                    EventBody::Started { resumed, .. } => Some(*resumed),
+                    EventBody::Notice {
+                        code: Some(code), ..
+                    } if code.as_str() == SESSION_NOT_FOUND => Some(Some(false)),
+                    _ => None,
+                },
+                SessionEvent::Exited { .. } => Some(None),
+                SessionEvent::Backend(_) => None,
+            };
+            self.early.push_back(ev);
+            if let Some(said) = said {
+                return said;
+            }
+        }
+    }
+
+    /// The answer when the conversation a seed needs cannot be read.
+    fn unreadable(&self) -> ThreadError {
+        ThreadError::BadMessage {
+            addr: self.me.clone(),
+            what: "the conversation before this message cannot be read",
+        }
+    }
+
+    /// The seed for the next message on `target` (routes spec 7.3): a
+    /// delta of every entry after `since`, else the full history. A full
+    /// seed that does not fit takes the latest summary whose tail fits,
+    /// or a new `cut` one (8.3), logged first. Also the images it
+    /// attaches. `None`: the log cannot be read.
+    async fn build_seed(
+        &mut self,
+        ctx: &Ctx,
+        known: &seed::Catalog,
+        target: &seed::Target,
+        since: Option<u64>,
+    ) -> Result<Option<(seed::Seed, Vec<Image>)>, ActorFault> {
+        let Some(mut entries) = self.history().await? else {
+            return Ok(None);
+        };
+        let mut summary = None;
+        if since.is_none() {
+            let summaries = seed::summaries(&entries);
+            match seed::plan(&entries, target, &summaries) {
+                seed::Plan::Fits | seed::Plan::Capped => {}
+                seed::Plan::WithSummary(at) => {
+                    summary = summaries.into_iter().find(|s| s.seq == at);
+                }
+                seed::Plan::NeedsSummary { up_to } => {
+                    let ev = pb::thread::ContextSummaryEvent {
+                        text: seed::cut_text(&entries, up_to),
+                        covers_to_seq: up_to,
+                        maker: pb::thread::SummaryMaker::Cut as i32,
+                        made_by: None,
+                        prior_seq: None,
+                        for_route: Some(target.route.clone()),
+                    };
+                    self.append(ctx, tk::CONTEXT_SUMMARY, ev.encode_to_vec())
+                        .await?;
+                    let Some(again) = self.history().await? else {
+                        return Ok(None);
+                    };
+                    entries = again;
+                    summary = seed::summaries(&entries).pop();
+                }
+            }
+        }
+        let blobs = self.image_blobs(target.images);
+        if let Some(blobs) = &blobs {
+            sized(blobs, &mut entries);
+        }
+        let label = |r: &seed::Route| known.label(r);
+        let input = seed::Input {
+            entries: &entries,
+            target,
+            since,
+            summary: summary.as_ref(),
+            label: &label,
+        };
+        let built = seed::render(&input).unwrap_or_else(|| empty_seed(&entries, target, since));
+        let images = match &blobs {
+            Some(blobs) => (built.images.iter())
+                .filter_map(|i| image_of(blobs, i))
+                .collect(),
+            None => Vec::new(),
+        };
+        Ok(Some((built, images)))
+    }
+
+    /// Where `store_images` keeps the person's images, when the target
+    /// takes images and the store opens it.
+    fn image_blobs(&self, images: bool) -> Option<Arc<BlobStore>> {
+        if !images {
+            return None;
+        }
+        let cwd = self.state.created.as_ref()?.cwd.clone();
+        self.deps.store.blobs(&BlobSpace::Imported(cwd)).ok()
+    }
+
+    async fn log_carries(&mut self, ctx: &Ctx, carries: &str) -> Result<(), ActorFault> {
         let ev = pb::thread::HandoffEvent {
             carries: carries.to_owned(),
         };
@@ -1425,52 +1667,37 @@ impl ThreadActor {
         .await
     }
 
-    /// The swap handoff (`handoff.rs`) from this thread's log: the
-    /// person's messages, the agent's texts and its tool calls and
-    /// results, in turns; back in an earlier chat, only those after the
-    /// entry `since`. A fork's conversation begins in the thread it was
-    /// forked from. The outer `None`: that thread cannot be read.
-    pub(crate) async fn handoff_text(
-        &self,
-        since: Option<u64>,
-    ) -> Result<Option<Option<crate::handoff::Handoff>>, ActorFault> {
-        use crate::handoff::{Reader, Turn};
-        let Some(own) = self.said(&self.me, since.unwrap_or(0), u64::MAX).await? else {
+    /// The thread's log as the seed reads it, oldest first (routes spec
+    /// 7.1). A fork's conversation begins in the thread it was forked
+    /// from: those entries come first, at seq 0, so no seq of this log
+    /// names them, and a cut never ends among them (`seed::plan`). Their
+    /// summaries go: what they cover is counted in the parent's seqs.
+    /// `None`: a log cannot be read.
+    pub(crate) async fn history(&self) -> Result<Option<Vec<seed::Entry>>, ActorFault> {
+        let Some((mut entries, mut parent)) = self.read_log(&self.me, u64::MAX).await? else {
             return Ok(None);
         };
-        let mut parent = own.forked_from.filter(|_| since.is_none());
-        let mut parts = vec![own.turns];
         while let Some((thread, last)) = parent {
             // A fork is newer than its parent, so this ends.
-            let Some(part) = self.said(&thread, 0, last).await? else {
+            let Some((mut earlier, next)) = self.read_log(&thread, last).await? else {
                 return Ok(None);
             };
-            parts.push(part.turns);
-            parent = part.forked_from;
+            for e in &mut earlier {
+                e.seq = 0;
+                if matches!(e.body, seed::Body::Summary(_)) {
+                    e.body = seed::Body::Other;
+                }
+            }
+            earlier.append(&mut entries);
+            entries = earlier;
+            parent = next;
         }
-        let turns: Vec<Turn> = parts.into_iter().rev().flatten().collect();
-        let reader = if since.is_some() {
-            Reader::Returning
-        } else {
-            Reader::New
-        };
-        let handoff = crate::handoff::build(&turns, reader).map(|mut h| {
-            h.text = self.deps.no_folders(h.text);
-            h
-        });
-        Ok(Some(handoff))
+        Ok(Some(entries))
     }
 
-    /// What the log of `thread` says after the entry `since`, up to `last`;
-    /// `None` when there is no such log.
-    async fn said(
-        &self,
-        thread: &Address,
-        since: u64,
-        last: u64,
-    ) -> Result<Option<Part>, ActorFault> {
-        use crate::handoff::{Line, Turn};
-        use crate::kinds::backend::stored;
+    /// The log of `thread` up to the entry `last`; `None` when there is
+    /// no such log.
+    async fn read_log(&self, thread: &Address, last: u64) -> Result<Option<LogPart>, ActorFault> {
         let cwd = self
             .state
             .created
@@ -1478,15 +1705,7 @@ impl ThreadActor {
             .map(|c| c.cwd.clone())
             .unwrap_or_default();
         let mut forked_from = None;
-        let mut turns: Vec<Turn> = Vec::new();
-        let push = |turns: &mut Vec<Turn>, line: Line| {
-            if turns.is_empty() {
-                turns.push(Turn::default());
-            }
-            if let Some(t) = turns.last_mut() {
-                t.lines.push(line);
-            }
-        };
+        let mut entries = Vec::new();
         let (mut seq, mut hash) = (0, h7_kernel::genesis_hash(thread));
         loop {
             let got = self
@@ -1496,10 +1715,10 @@ impl ThreadActor {
                 .catch_up(thread, seq, hash, 512)
                 .await
                 .map_err(|e| fault(codes::THREAD_STATE, e))?;
-            let CatchUp::Entries { entries, more } = got else {
+            let CatchUp::Entries { entries: got, more } = got else {
                 return Ok(None);
             };
-            for item in entries.iter().take_while(|e| e.entry.seq <= last) {
+            for item in got.iter().take_while(|e| e.entry.seq <= last) {
                 let payload = item.entry.payload.as_ref();
                 if item.entry.kind == tk::CREATED
                     && let Ok(e) = pb::thread::CreatedEvent::decode(payload)
@@ -1507,60 +1726,17 @@ impl ThreadActor {
                     let from = e.forked_from.and_then(|t| t.parse::<Address>().ok());
                     forked_from = from.zip(e.from_seq);
                 }
-                if item.entry.seq <= since {
-                    continue;
-                }
-                match item.entry.kind.as_str() {
-                    stored::USER_MESSAGE => {
-                        if let Ok(e) = pb::thread::UserMessageEvent::decode(payload) {
-                            turns.push(Turn {
-                                user: Some(e.text),
-                                lines: Vec::new(),
-                            });
-                        }
-                    }
-                    stored::TEXT => {
-                        if let Ok(e) = pb::thread::TextEvent::decode(payload)
-                            && !e.text.is_empty()
-                        {
-                            push(&mut turns, Line::Agent(e.text));
-                        }
-                    }
-                    stored::TOOL_CALL => {
-                        if let Ok(e) = pb::thread::ToolCallEvent::decode(payload) {
-                            let summary = match e.view {
-                                Some(v) if !v.summary.is_empty() => v.summary,
-                                _ => {
-                                    let input = serde_json::from_str(&e.input_json)
-                                        .unwrap_or(serde_json::Value::Null);
-                                    h7_backend_contract::ToolView::of(&e.name, &input, &cwd).summary
-                                }
-                            };
-                            push(&mut turns, Line::Tool(summary));
-                        }
-                    }
-                    stored::TOOL_RESULT => {
-                        if let Ok(e) = pb::thread::ToolResultEvent::decode(payload) {
-                            push(
-                                &mut turns,
-                                Line::Result {
-                                    ok: !e.is_error,
-                                    output: e.output,
-                                },
-                            );
-                        }
-                    }
-                    _ => {}
-                }
+                let kind = item.entry.kind.as_str();
+                entries.push(seed::Entry::from_log(item.entry.seq, kind, payload, &cwd));
             }
-            if let Some(end) = entries.last() {
+            if let Some(end) = got.last() {
                 (seq, hash) = (end.entry.seq, end.hash);
             }
-            if !more || entries.is_empty() || seq >= last {
+            if !more || got.is_empty() || seq >= last {
                 break;
             }
         }
-        Ok((seq > 0).then_some(Part { turns, forked_from }))
+        Ok((seq > 0).then_some((entries, forked_from)))
     }
 
     /// Reads the tap: turn ends charge budgets, exits go warm, asks go to
@@ -1568,7 +1744,7 @@ impl ThreadActor {
     pub(crate) async fn drain(&mut self, ctx: &Ctx) -> Result<(), ActorFault> {
         // Before the tap is read, so it runs even when the tap is empty.
         self.open_mirrored(ctx).await?;
-        let mut events = Vec::new();
+        let mut events: Vec<SessionEvent> = self.early.drain(..).collect();
         if let Some(rx) = self.tap.as_mut() {
             while let Ok(ev) = rx.try_recv() {
                 events.push(ev);

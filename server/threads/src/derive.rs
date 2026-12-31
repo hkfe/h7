@@ -6,6 +6,7 @@
 //! (a Thread's `busy` and `needs_you` read its agents and prompts).
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use h7_backend_contract::{SubagentKind, SubagentStatus, TurnStatus};
@@ -21,6 +22,7 @@ use crate::kinds::backend::stored;
 use crate::kinds::{backend, limits, thread, tree};
 use crate::msg::ThreadKind;
 use crate::route::Route;
+use crate::seed;
 
 /// The rules number of both derivers; bump it when what they derive changes.
 /// 2: the backend records as the server stores them (`thread.<record>`).
@@ -47,16 +49,22 @@ use crate::route::Route;
 /// 13: a Thread's `route` and `pending_route` (routes spec 6.5): `backend`
 /// and `model` mirror the applied route, `mode` and `effort` the applied
 /// settings, from `thread.route_changed` too; `thread.route_requested`
-/// sets or clears the pending route. A Thread on an added account has it in
-/// its route.
-pub const RULES: u32 = 13;
+/// sets or clears the pending route.
+/// 14: a Thread's `history_tokens`, H7's estimate of its history as a
+/// seed, from the person's messages, the agent's texts, tool calls and
+/// results, and images (routes spec 7.3). A fork counts only its own log,
+/// not what it inherited: a deriver reads one log, and the parent's value
+/// at replay would not be the one at the fork.
+/// 15: a Thread on an added account has it in its route, and a new session
+/// on the same route keeps the name of the default model.
+pub const RULES: u32 = 15;
 
 /// The kinds the thread deriver handles: every `thread.*` kind plus the
 /// backend record kinds the thread, agent and workflow nodes show, both as
 /// the server stores them (`backend::stored`) and as the JSON test codec
 /// names them, and the tree's prompt and notice kinds, whose typed props it
 /// adds to the gateway's nodes.
-pub const THREAD_KINDS: [&str; 51] = [
+pub const THREAD_KINDS: [&str; 54] = [
     thread::CREATED,
     thread::TITLED,
     thread::RENAMED,
@@ -108,6 +116,9 @@ pub const THREAD_KINDS: [&str; 51] = [
     stored::AGENT_USAGE,
     stored::MODE_CHANGED,
     stored::TOOL_CALL,
+    stored::USER_MESSAGE,
+    stored::TEXT,
+    stored::TOOL_RESULT,
 ];
 
 const LIMITS_KINDS: [&str; 1] = [limits::CHANGED];
@@ -413,6 +424,35 @@ fn fact_moves_flags(fact: &Fact) -> bool {
     )
 }
 
+/// The kinds a seed carries, as the server stores them: each adds its
+/// estimate to a Thread's `history_tokens`.
+const SEEDED: [&str; 5] = [
+    stored::USER_MESSAGE,
+    stored::TEXT,
+    stored::TOOL_CALL,
+    stored::TOOL_RESULT,
+    thread::IMAGES,
+];
+
+/// Adds what `entry` adds to a seed of the whole history to the Thread's
+/// `history_tokens` (routes spec 7.3). A tool call's path is shown
+/// relative to the Thread's `cwd`, as the seed shows it.
+fn add_history(me: &Address, entry: &LogEntry, tx: &mut Tx<'_>) {
+    let cwd = match tx.get(me, "cwd") {
+        Some(Value::Str(cwd)) => PathBuf::from(cwd),
+        _ => PathBuf::new(),
+    };
+    let e = seed::Entry::from_log(entry.seq, entry.kind.as_str(), entry.payload.as_ref(), &cwd);
+    let tokens = seed::estimate(&e);
+    if tokens > 0 {
+        tx.add(
+            me,
+            "history_tokens",
+            i64::try_from(tokens).unwrap_or(i64::MAX),
+        );
+    }
+}
+
 /// A Thread's `route` prop, as a `thread.Route` message.
 fn route_value(route: &Route) -> Value {
     Value::Bytes(route.to_pb().encode_to_vec().into())
@@ -630,6 +670,9 @@ impl Deriver for ThreadDeriver {
         let kind = entry.kind.as_str();
         let is_thread = ThreadKind::of(me) == Some(ThreadKind::Thread);
         let bytes = entry.payload.as_ref();
+        if is_thread && SEEDED.contains(&kind) {
+            add_history(me, entry, tx);
+        }
         match kind {
             thread::CREATED => {
                 let e = pb::thread::CreatedEvent::decode(bytes).map_err(|e| bad(kind, e))?;
@@ -863,7 +906,11 @@ impl Deriver for ThreadDeriver {
                     tx.set(&child(me, "notice", &e.id)?, "tone", num(tone as i32));
                 }
             }
-            thread::RULE_ADDED | thread::IMAGES => {}
+            thread::RULE_ADDED
+            | thread::IMAGES
+            | stored::USER_MESSAGE
+            | stored::TEXT
+            | stored::TOOL_RESULT => {}
             _ => {
                 // Backend records the facts seam cannot read carry nothing
                 // for the tree; they never fail the deriver.

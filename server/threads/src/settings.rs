@@ -21,10 +21,10 @@
 //!   while the thread is busy, and `swap_backend` answers `swapped` for it
 //!   too, so a caller does not go on to set a model on the old backend.
 //!   The next message to a backend the thread moved to carries the
-//!   conversation so far (`handoff.rs`); a backend it was on before goes
-//!   on in its earlier chat and gets only what it missed. A `thread.notice`
-//!   says which, in 0.5's words. A backend that is off is refused with how
-//!   to turn it on.
+//!   conversation as a seed (`seed/`, routes spec 7.2); a backend it was
+//!   on before goes on in its earlier chat and gets only what it missed,
+//!   when that fits. A backend that is off is refused with how to turn it
+//!   on.
 //!
 //!   It names a provider, never an account: a provider with accounts goes
 //!   on with the login the thread was on last there, and one the thread

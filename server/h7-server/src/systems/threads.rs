@@ -40,6 +40,7 @@ use h7_threads::logins::Logins;
 use h7_threads::msg::ThreadKind;
 use h7_threads::pool::{PoolConfig, ProcessPool};
 use h7_threads::route::{Route, RouteFollower};
+use h7_threads::seed;
 use h7_threads::signals::{AppendHook, NotifyingStore};
 use h7_threads::system::{KeeperSlot, ReplicatorHook, SystemConfig, SystemGrant, ThreadSystem};
 use h7_warden::{Action, Classify, Paths, Vault};
@@ -244,7 +245,12 @@ fn node_grants(core: &Core) -> Result<NodeGrants, ServerError> {
 /// catalog's write lock while it waits for the thread, so the writes run
 /// on their own task. One task takes them in the order they were sent, so
 /// a newer route never loses to an older one.
-struct CatalogFollower(tokio::sync::mpsc::UnboundedSender<Followed>);
+/// It reads the catalog for a seed's limits on the thread's own task:
+/// those reads take no lock.
+struct CatalogFollower {
+    tx: tokio::sync::mpsc::UnboundedSender<Followed>,
+    services: Weak<ServicesSystem>,
+}
 
 /// What a thread told the catalog.
 enum Followed {
@@ -261,6 +267,7 @@ impl CatalogFollower {
     /// last thread that holds the follower.
     fn start(services: Weak<ServicesSystem>) -> CatalogFollower {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Followed>();
+        let reads = services.clone();
         tokio::spawn(async move {
             while let Some(followed) = rx.recv().await {
                 let Some(catalog) = services.upgrade().and_then(|s| s.catalog()) else {
@@ -283,7 +290,10 @@ impl CatalogFollower {
                 }
             }
         });
-        CatalogFollower(tx)
+        CatalogFollower {
+            tx,
+            services: reads,
+        }
     }
 }
 
@@ -302,14 +312,33 @@ impl RouteFollower for CatalogFollower {
             effort,
         };
         // Closed only when the server stops.
-        let _ = self.0.send(Followed::Route(req));
+        let _ = self.tx.send(Followed::Route(req));
     }
 
     fn window(&self, _: &Address, route: &Route, window: u64) {
-        let _ = self.0.send(Followed::Window {
+        let _ = self.tx.send(Followed::Window {
             route: route.clone(),
             window,
         });
+    }
+
+    fn catalog(&self) -> BoxFuture<'_, seed::Catalog> {
+        Box::pin(async move {
+            let Some(catalog) = self.services.upgrade().and_then(|s| s.catalog()) else {
+                return seed::Catalog::default();
+            };
+            let providers = match catalog.providers().await {
+                Ok(providers) => providers,
+                Err(e) => {
+                    tracing::warn!(code = %e.code, "a seed goes without the catalog's windows: {}", e.message);
+                    Vec::new()
+                }
+            };
+            seed::Catalog {
+                providers,
+                fill: catalog.seed_fill().await.ok(),
+            }
+        })
     }
 }
 

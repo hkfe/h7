@@ -14,10 +14,10 @@ use prost::Message;
 use crate::ThreadError;
 use crate::account::Refused;
 use crate::actor::ThreadActor;
-use crate::handoff;
 use crate::kinds::thread as tk;
 use crate::msg::Tier;
 use crate::route::{PERSON, Route};
+use crate::seed;
 use crate::settings::bad;
 use crate::state::{ChildInfo, UNSAVED};
 use crate::stops::LeftOpen;
@@ -154,7 +154,15 @@ impl ThreadActor {
                     .map(|n| n.synced_to)
             }
         };
-        Ok(self.handoff_text(since).await?.is_none_or(|h| h.is_some()))
+        Ok(self.to_send(since).await?.unwrap_or(true))
+    }
+
+    /// Whether the thread has a conversation to send, after the entry
+    /// `since` if given; `None` when it cannot be read.
+    pub(crate) async fn to_send(&self, since: Option<u64>) -> Result<Option<bool>, ActorFault> {
+        let after = |e: &seed::Entry| since.is_none_or(|s| e.seq > s);
+        let entries = self.history().await?;
+        Ok(entries.map(|all| all.iter().any(|e| after(e) && seed::estimate(e) > 0)))
     }
 
     /// Logs a new session on the route the thread is on: the one it had
@@ -201,7 +209,7 @@ impl ThreadActor {
             return Ok(Err(e.into()));
         }
         // Everything goes there again.
-        let hands = self.handoff_text(None).await?.is_none_or(|h| h.is_some());
+        let hands = self.to_send(None).await?.unwrap_or(true);
         if let Err(why) = self.ask_or_accept(&login, hands, &accepted).await {
             return Ok(Err(why));
         }
@@ -209,8 +217,10 @@ impl ThreadActor {
             return Ok(Err(Refused::Cannot(left.to_string())));
         }
         self.start_over(ctx, PERSON).await?;
-        let handed = self.handoff_text(None).await?.flatten().map(|h| h.left_out);
-        let text = handoff::fresh_notice(&self.backend_name(), handed);
+        let mut text = format!("This thread starts a new chat on {}.", self.backend_name());
+        if self.to_send(None).await?.unwrap_or(false) {
+            text.push_str(" Your next message also sends the conversation so far.");
+        }
         self.tell(ctx, text).await?;
         self.snapshot(true).await;
         Ok(Ok(()))
@@ -274,4 +284,20 @@ impl ThreadActor {
             n => Some(format!("{n} agents of this thread stay on {name}.")),
         }
     }
+}
+
+/// What the user is told when the thread moves to the account `to`:
+/// whether it goes on in its earlier chat, and whether the next message
+/// sends the conversation (or what was missed) there.
+pub(crate) fn moved_notice(to: &str, returning: bool, handed: bool) -> String {
+    let what = match (returning, handed) {
+        (true, true) => {
+            " It goes on in its earlier chat, and your next message also sends what it missed \
+             since then to that account."
+        }
+        (true, false) => " It goes on in its earlier chat and missed nothing since.",
+        (false, true) => " Your next message also sends the conversation so far to that account.",
+        (false, false) => "",
+    };
+    format!("This thread is on {to} now.{what}")
 }

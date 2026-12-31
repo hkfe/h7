@@ -15,6 +15,7 @@
 
 use h7_backend_contract::EffortWhen;
 use h7_backend_runtime::Input;
+use h7_kernel::store::BoxFuture;
 use h7_kernel::{ActorFault, Address, Body, Ctx, Letter, MsgId};
 use h7_services_api::errors::ThreadError as SvcError;
 use h7_services_api::pb::thread as t;
@@ -235,6 +236,14 @@ pub trait RouteFollower: Send + Sync {
     /// A turn on `route` ran with a context window of `window` tokens, so
     /// a model the catalog knows no window for takes it (routes spec 7.3).
     fn window(&self, _thread: &Address, _route: &Route, _window: u64) {}
+
+    /// What the catalog says of its providers, for a seed: labels, each
+    /// model's window and images, and `seed_fill` (routes spec 7.3). It
+    /// reads the catalog and never waits for its write lock. Empty when
+    /// there is no catalog.
+    fn catalog(&self) -> BoxFuture<'_, crate::seed::Catalog> {
+        Box::pin(async { crate::seed::Catalog::default() })
+    }
 }
 
 /// Tells nobody: a server without a catalog, and tests.
@@ -460,7 +469,7 @@ impl ThreadActor {
         if switch && let Err(e) = self.may_move(route).await? {
             return Ok(Err(e));
         }
-        if switch && self.handoff_text(None).await?.is_none() {
+        if switch && self.history().await?.is_none() {
             return Ok(Err(bad(
                 "the thread this one was forked from cannot be read, so its conversation \
                  cannot move",
@@ -634,22 +643,18 @@ impl ThreadActor {
         self.login_refused = false;
         self.log_changed(ctx, &ask.route, from, kind, &ask.by, mode, effort)
             .await?;
-        // 0.5's notice: where the thread goes on, and that the next
-        // message sends the conversation (or what was missed) to the new
-        // backend's provider.
-        let since = self.state.handoff_since();
-        let handed = self.handoff_text(since).await?.flatten();
-        let handed = handed.map(|h| h.left_out);
-        let name = self.backend_name();
-        let receiver = match from.account.is_some() || ask.route.account.is_some() {
-            true => "that account".to_owned(),
-            false => format!("{name}'s provider"),
-        };
-        let mut text = crate::handoff::notice_for(&name, &receiver, since.is_some(), handed);
-        for line in also {
-            text = format!("{text} {line}");
+        // Another agent shows in the route itself. Another account also
+        // tells who gets the conversation.
+        if from.account.is_some() || ask.route.account.is_some() {
+            let since = self.state.handoff_since();
+            let handed = self.to_send(since).await?.unwrap_or(false);
+            let mut text =
+                crate::moves::moved_notice(&self.backend_name(), since.is_some(), handed);
+            for line in also {
+                text = format!("{text} {line}");
+            }
+            self.tell(ctx, text).await?;
         }
-        self.tell(ctx, text).await?;
         self.follow(
             &ask.route,
             self.state.mode.clone(),

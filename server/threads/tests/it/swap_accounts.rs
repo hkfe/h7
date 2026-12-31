@@ -11,7 +11,7 @@ use bytes::Bytes;
 use h7_accounts::{AccountsFile, Around, NewAccount, is_main};
 use h7_backend_contract::codes::SESSION_NOT_FOUND;
 use h7_backend_contract::{BackendEvent, BackendManifest, EventBody, TurnStatus};
-use h7_backend_runtime::handoff::{CLOSE, OPEN, without_frame};
+use h7_backend_runtime::handoff::{HISTORY_CLOSE, HISTORY_OPEN, without_frame};
 use h7_backend_runtime::mirror::MirrorState;
 use h7_backend_runtime::warm::WarmState;
 use h7_backend_runtime::{
@@ -76,6 +76,8 @@ struct Chats {
     unsaved: Option<String>,
     /// What broke a rule of the accounts, if anything.
     broke: Vec<String>,
+    /// The backends' `[seed] max_bytes`: the largest seed they take.
+    seed_bytes: Option<u64>,
 }
 
 /// The store of the thread actors, which can refuse every write.
@@ -149,18 +151,26 @@ impl SessionHost for Agents {
     }
 
     fn manifest(&self, backend: &str) -> Option<BackendManifest> {
-        if let Some((host, _)) = &self.accounts {
-            return host.manifest(backend);
-        }
         let mode = |mode| format!("[[modes]]\nid = \"{mode}\"\nname = \"{mode}\"\n\n");
         let modes: String = ["default", "acceptEdits", "plan"].map(mode).concat();
+        let seed = match self.chats.lock().unwrap().seed_bytes {
+            Some(max) => format!("[seed]\nreserve_tokens = 1000\nmax_bytes = {max}\n\n"),
+            None => String::new(),
+        };
+        let id = backend.split('.').next().unwrap();
         let text = format!(
-            "[backend]\nid = \"{backend}\"\nname = \"{backend}\"\nkind = \"cli\"\n\
+            "[backend]\nid = \"{id}\"\nname = \"{id}\"\nkind = \"cli\"\n\
              protocol = \"fake-json\"\n\n[capabilities]\nresume = true\nfork = true\n\
-             mode_live = true\nmodel_live = true\ncommands = {}\n\n{modes}",
-            backend == "claude"
+             mode_live = true\nmodel_live = true\ncommands = {}\n\n{seed}{modes}",
+            id == "claude"
         );
-        Some(BackendManifest::parse(&text).unwrap())
+        let own = BackendManifest::parse(&text).unwrap();
+        let Some((host, _)) = &self.accounts else {
+            return Some(own);
+        };
+        let mut manifest = host.manifest(backend)?;
+        manifest.seed = own.seed.or(manifest.seed);
+        Some(manifest)
     }
 
     fn backend_state(&self, backend: &str) -> BackendState {
@@ -1002,8 +1012,8 @@ impl Shop {
 
 /// The conversation as the backend last got it, before the message.
 fn led_before<'a>(chat: &'a str, message: &str) -> &'a str {
-    let (_, lead) = chat.rsplit_once(OPEN).expect("a handoff");
-    let (lead, after) = lead.split_once(CLOSE).expect("its end");
+    let (_, lead) = chat.rsplit_once(HISTORY_OPEN).expect("a handoff");
+    let (lead, after) = lead.split_once(HISTORY_CLOSE).expect("its end");
     assert_eq!(after.matches(message).count(), 2, "said and answered once");
     lead
 }
@@ -2040,7 +2050,7 @@ async fn many_a_longer_list_asks_again() {
     assert_eq!(again.needs_ok.len(), 2);
 }
 
-/// Many missed messages of a usual size: what is cut is named.
+/// Many missed messages of a usual size: what is cut is named to the agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn many_a_long_absence_is_cut_and_said() {
     let (acc, ids) = five();
@@ -2053,12 +2063,11 @@ async fn many_a_long_absence_is_cut_and_said() {
         }
     }
     go(&mut s, &ids[0]).await;
-    let notice = s.notices().await.pop().unwrap();
-    eprintln!("{notice}");
-    assert!(notice.contains("Left out: "), "{notice}");
+    s.chats.lock().unwrap().seed_bytes = Some(60_000);
     s.say("m900!").await;
     let chat = s.current_chat().await;
-    assert!(chat.contains("turns left out]"));
+    // What it missed does not fit: a new chat, with a cut at its start.
+    assert!(chat.contains("earlier turns are not included."), "{chat}");
     assert!(chat.contains("m44!"));
 }
 

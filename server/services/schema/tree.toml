@@ -136,7 +136,7 @@ ended_reason = { n = 24, type = "thread.TurnStatus?", visibility = "replicated",
 # applied route; catalog.Selection holds the latest route asked for.
 route = { n = 25, type = "thread.Route?", visibility = "replicated", doc = "The applied route: what runs the thread's turns now." }
 pending_route = { n = 26, type = "thread.Route?", visibility = "replicated", doc = "The route waiting for the turn to end. Unset when none waits." }
-history_tokens = { n = 27, type = "u64?", visibility = "replicated", doc = "H7's estimate of the whole history as a seed, so a picker can say how much a move sends." }
+history_tokens = { n = 27, type = "u64?", visibility = "replicated", doc = "H7's estimate of the whole history as a seed, so a picker can say how much a move sends. A fork counts only its own log: the seed also sends what it inherited." }
 
 [nodes.Context]
 doc = "A context chip the thread's next message takes (thread.attach_context)."

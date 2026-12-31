@@ -625,7 +625,7 @@ fn an_agents_tool_call_counts_and_becomes_its_action() {
 }
 
 #[test]
-fn a_threads_own_tool_call_sets_nothing() {
+fn a_threads_own_tool_call_only_adds_to_its_history() {
     let d = ThreadDeriver::new(Arc::new(SchemaFacts));
     let call = pb::thread::ToolCallEvent {
         id: "t1".into(),
@@ -638,7 +638,13 @@ fn a_threads_own_tool_call_sets_nothing() {
         stored::TOOL_CALL,
         call.encode_to_vec(),
     );
-    assert!(m.is_empty(), "{m:?}");
+    // No tool counts or action on a Thread: only its seed estimate grows.
+    let thread = "h7://you/laptop/thread/1";
+    assert_eq!(m.len(), 1, "{m:?}");
+    assert!(
+        matches!(get(&m, thread, "history_tokens"), Some(Value::I64(n)) if *n > 0),
+        "{m:?}"
+    );
 }
 
 #[test]
