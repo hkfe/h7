@@ -610,7 +610,13 @@ async fn backend<C: Caller + ?Sized>(
     };
     let waits = from.pending.as_ref().map(|r| r.backend.as_str());
     if !new && from.backend == to.id {
-        if let (Some(_), Some(route)) = (waits, &from.route) {
+        // Another account of this agent is no other agent: `/account` is
+        // where that move is changed, so it goes on.
+        let moves = match (&from.pending, &from.route) {
+            (Some(to), Some(on)) => to.backend != on.backend || to.account == on.account,
+            _ => false,
+        };
+        if let (true, Some(route)) = (moves, &from.route) {
             // A move to another agent waits: asking for the route the
             // thread runs drops it (routes spec 6.2 step 2).
             set_route(thread, route.clone(), caller).await?;

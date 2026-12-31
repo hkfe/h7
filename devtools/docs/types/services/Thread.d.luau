@@ -52,13 +52,14 @@ export type ThreadQuestionOption = {
 	Description: string,
 }
 
---- One queued message as the queue record keeps it: what the Thread node shows (tree.QueuedMessage) and its images, stored as blobs by hash.
+--- One queued message as the queue record keeps it: what the Thread node shows (tree.QueuedMessage) and its images, stored as blobs by hash. held: it was written for an account the thread did not move to, so only queue_send_now sends it.
 export type ThreadQueueItem = {
 	Id: string,
 	Rev: number,
 	Text: string,
 	Hashes: { buffer },
 	MediaTypes: { string },
+	Held: boolean?,
 }
 
 --- What runs a thread's turns. Unset model: the backend's default. Unset account: the backend's default login; in set_route, the account the thread has, and an empty one is the default login.

@@ -1513,6 +1513,10 @@ async fn what_was_written_for_an_account_stays_when_the_move_fails() {
         panic!("a child")
     };
     assert_eq!(s.use_account(id, &[]).await.unwrap(), yes(false));
+    // The agent it is on, asked for again, is no word on the account.
+    assert_eq!(s.swap("agent").await, Ok(false));
+    let waits = s.state(&s.at).await.pending_route.unwrap();
+    assert_eq!(waits.route.login(), id);
     s.send("for work").await.unwrap();
     // No turn runs that it could go into.
     let steer = t::SteerRequest {
@@ -1549,8 +1553,23 @@ async fn what_was_written_for_an_account_stays_when_the_move_fails() {
         last.ends_with("The messages that wait were not sent."),
         "{last}"
     );
-    let got = home.seen.lock().unwrap().got.clone();
+    // Nor do they go with what is written next, for the account it is on.
+    let _ = s.send("for the first").await;
+    s.rig.call(&at, ThreadMsg::Status).await;
+    let went = || home.seen.lock().unwrap().got.clone();
+    for _ in 0..500 {
+        if went().iter().any(|m| m.1.contains("for the first")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    s.rig.call(&at, ThreadMsg::Status).await;
+    let got = went();
+    assert!(got.iter().any(|m| m.1.contains("for the first")), "{got:?}");
     assert!(got.iter().all(|m| !m.1.contains("for work")), "{got:?}");
+    let left = s.state(&at).await.queue.to_event();
+    assert_eq!(left.items.len(), 2);
+    assert!(left.items.iter().all(|i| i.held == Some(true)));
 }
 
 #[tokio::test]

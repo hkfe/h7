@@ -27,7 +27,7 @@ use prost::Message;
 use tokio::sync::mpsc;
 
 /// How long `first` waits for an answer (R7: a cold devbox).
-const ANSWER_POLLS: usize = 500;
+const ANSWER_POLLS: usize = 3000;
 
 /// The socket goes in `<dir>/run`, which the pipe transport makes 0700:
 /// a tempdir itself is 0755 on Linux and the transport refuses it.

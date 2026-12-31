@@ -52,8 +52,8 @@ doc = "What runs a thread's turns. Unset model: the backend's default. Unset acc
 fields = { backend = { n = 1, type = "string" }, model = { n = 2, type = "string?" }, account = { n = 3, type = "string?" } }
 
 [types.QueueItem]
-doc = "One queued message as the queue record keeps it: what the Thread node shows (tree.QueuedMessage) and its images, stored as blobs by hash."
-fields = { id = { n = 1, type = "string" }, rev = { n = 2, type = "u64" }, text = { n = 3, type = "string" }, hashes = { n = 4, type = "list<bytes>" }, media_types = { n = 5, type = "list<string>" } }
+doc = "One queued message as the queue record keeps it: what the Thread node shows (tree.QueuedMessage) and its images, stored as blobs by hash. held: it was written for an account the thread did not move to, so only queue_send_now sends it."
+fields = { id = { n = 1, type = "string" }, rev = { n = 2, type = "u64" }, text = { n = 3, type = "string" }, hashes = { n = 4, type = "list<bytes>" }, media_types = { n = 5, type = "list<string>" }, held = { n = 6, type = "bool?" } }
 
 [types.ToolView]
 doc = "One tool call in a few words, the same for every backend: Run cargo test, Read src/lib.rs. Paths inside the thread's folder are relative to it."

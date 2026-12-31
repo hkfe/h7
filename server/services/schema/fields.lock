@@ -4548,6 +4548,7 @@ paused = "bool?"
 
 [messages."h7.svc.thread.QueueItem".live]
 hashes = 4
+held = 6
 id = 1
 media_types = 5
 rev = 2
@@ -4557,6 +4558,7 @@ text = 3
 
 [messages."h7.svc.thread.QueueItem".types]
 hashes = "list<bytes>"
+held = "bool?"
 id = "string"
 media_types = "list<string>"
 rev = "u64"

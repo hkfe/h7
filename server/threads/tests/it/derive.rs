@@ -518,6 +518,7 @@ fn a_queue_record_sets_the_whole_queue_on_a_thread_only() {
         text: text.into(),
         hashes: vec![vec![1; 32]; images],
         media_types: vec!["image/png".into(); images],
+        held: None,
     };
     // (items, paused) -> the shown list, paused
     let cases = [
