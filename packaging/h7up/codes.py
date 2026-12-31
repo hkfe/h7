@@ -4364,6 +4364,26 @@ CODES = {
         "deprecated": None,
         "replaces": ["h7/header_mismatch"]
     },
+    "h7/plugin_incompatible": {
+        "area": "plugin",
+        "title": "The plugin does not start on this H7",
+        "message": "{name} does not start on this H7: {why}",
+        "next": "nothing was changed; /plugin remove {name} removes an installed copy",
+        "fix": "",
+        "doc": "The registry marks the plugin as not starting on this H7 (contract spec 9.3), or none of its builds starts on it. Search and listings leave it out; installing or updating it by name fails with the registry's reason.",
+        "class": "setup",
+        "severity": "error",
+        "fixer": "person",
+        "retry": "no",
+        "show": "message",
+        "caller_fault": False,
+        "link": None,
+        "once": [],
+        "fields": ["name", "why"],
+        "since": "0.6.0",
+        "deprecated": None,
+        "replaces": []
+    },
     "h7/plugin_install": {
         "area": "plugin",
         "title": "A plugin could not be installed",
