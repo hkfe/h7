@@ -12,6 +12,7 @@ pub mod consent;
 pub mod derive;
 pub mod first_use;
 pub mod grant;
+pub mod hooks;
 pub mod host;
 pub mod language;
 pub mod listing;
