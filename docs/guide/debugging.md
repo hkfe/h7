@@ -22,7 +22,7 @@ The server logs at `info`. To log more, stop it with `h7 stop` and start H7 agai
 /log h7/plugin_stopped  only the records that name that code
 ```
 
-Most H7 errors carry a code such as `h7/plugin_stopped`: `/log` with the code finds the records that name it.
+Most H7 errors carry a code such as `h7/plugin_stopped`: `/log` with the code finds the records that name it. `h7 explain <error>` says what a code means, who can fix it and what to do next, with no server running; a bare name such as `h7 explain plugin_stopped` works too. [Error codes](../errors.md) lists every code.
 
 ## A plugin does nothing, or stopped
 
@@ -33,17 +33,35 @@ Most H7 errors carry a code such as `h7/plugin_stopped`: `/log` with the code fi
 /plugin reload <name>   read its files again and start it
 ```
 
-`/manager` opens the Plugins panel: every plugin, its problems and its log. From a shell, `h7 plugin list` and `h7 plugin log <name>` do the same.
+`/plugin` also lists, under a plugin, each tool H7 refused it with its count and the scope it lacks, and each name it shares with another plugin and who keeps it. `/manager` opens the Plugins panel: every plugin, its problems and its log. From a shell, `h7 plugin list` and `h7 plugin log <name>` do the same.
 
 A plugin that raises 5 errors in a minute, or runs over its time 3 times, stops. H7 starts it again after 30 seconds, then 2 minutes, then 10 minutes. After that it waits for `/plugin reload <name>` (or `/plugin log <name>`). Its log says why: the error's text and the Luau stack.
 
 ## A plugin call was refused
 
-When a plugin calls a service it did not ask for, H7 refuses the call. The refusal goes into the plugin's log once per tool and code, with the fix: for example `h7/tool_not_granted` for `git:read`, and `declare scopes = ["read"] for git in [services] in plugin.toml`. `server.log` gets the first one only. Later refusals of the same call are counted, not logged again.
+When a plugin calls a service it did not ask for, H7 refuses the call. The refusal goes into the plugin's log once per tool and code, with the fix: for example `h7/tool_not_granted` for `git:read`, and `declare scopes = ["read"] for git in [services] in plugin.toml`. `server.log` gets the first one in full, then one summary line per plugin and tool every 5 minutes while the count grows.
+
+`/plugin` and the Plugins panel show each refused tool under the plugin, with its count and the fix, such as `refused git:read x300: declare git in [services] in plugin.toml`. H7 shows one notice (`h7/plugin_refused`) per plugin, tool and plugin version, so a new version that still makes the call says so again.
 
 If it is your plugin, add what the line says to `plugin.toml` and reload it. If it is not, update the plugin or tell its author.
 
-From 0.6.0, `/plugin` and the Plugins panel show each refused tool with its count, and H7 shows one notice per plugin, tool and plugin version.
+## My plugin's command does nothing
+
+You run `/deploy` and nothing happens: no reply, no error. Look in this order.
+
+```commands
+/plugin                          a refused tool under the plugin, a name it lost, its last error code
+/plugin log <name>               its prints, its errors with the Luau stack, and the calls H7 refused it
+h7 debug --kind plugin           the command's entry, its time, and each call it made and how it ended
+```
+
+- **A `refused` row** under the plugin means a call the command needs was refused: see [A plugin call was refused](#a-plugin-call-was-refused).
+- **A `name collision` row** that names another source as keeping it means yours never runs. Rename it, or remove the other plugin.
+- **`h7/plugin_command_unhandled`** means the command is declared in `plugin.toml` but the plugin registered no handler for it, or the other way round. Check the name in `[commands]` against the one the code registers.
+- **An error in the log** has its text and stack: fix it, then `/plugin reload <name>`.
+- **Nothing in any of these** means the command ran and chose to do nothing. Add a `print` to its handler and run it again.
+
+`h7 debug --kind plugin` shows only what happens from now on: start it, then run the command again. From 0.6.0, `--since 5m` adds the last 5 minutes from the server's memory.
 
 ## What the server and the clients are saying
 
@@ -66,14 +84,19 @@ h7 debug state                    the server and its links
 
 State updates (a thread's status, the catalog, plugin UI) show as the nodes they change, such as `thread/3 status="running"`. `--type '*gateway.tree'` picks them.
 
+```commands
+h7 debug --cause <id>             one request, at every hop
+```
+
+Each record of a request names its id: `--cause` with that id follows it from the client's call through the services, plugins and backend it reached to the log entries it led to. With `--kind plugin`, a plugin's calls to services and their refusals show too.
+
 From 0.6.0:
 
 ```commands
 h7 debug --since 5m               the last 5 minutes too, from the server's memory
-h7 debug --cause <id>             one request, at every hop
 ```
 
-The server keeps the last 10 minutes of debug records in memory, redacted, so `--since` shows what happened before you started watching. With `--kind plugin`, a plugin's calls to services and their refusals show too.
+The server keeps the last 10 minutes of debug records in memory, redacted, so `--since` shows what happened before you started watching.
 
 ## Reporting a bug
 
