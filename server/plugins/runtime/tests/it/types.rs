@@ -3,7 +3,9 @@
 use std::path::Path;
 
 use h7_plugins_runtime::bridge::ADDRESSED;
-use h7_plugins_runtime::types::{CORE_D_LUAU, GLOBAL_D_LUAU, NET_D_LUAU, SECRETS_D_LUAU};
+use h7_plugins_runtime::types::{
+    CORE_D_LUAU, GLOBAL_D_LUAU, LOG_D_LUAU, NET_D_LUAU, SECRETS_D_LUAU,
+};
 
 #[test]
 fn core_declares_stream_and_the_error_next_step() {
@@ -122,5 +124,14 @@ fn the_plugin_secrets_declares_get_redact_and_names_in_and_core_declares_secret(
             )),
             "{name}"
         );
+    }
+}
+
+#[test]
+fn the_plugin_log_declares_info_warn_and_error() {
+    assert!(GLOBAL_D_LUAU.contains("function GetService(self, name: \"Log\"): Log"));
+    for method in ["Info", "Warn", "Error"] {
+        let line = format!("function {method}(self, message: string, fields: JsonObject?): ()");
+        assert!(LOG_D_LUAU.lines().any(|l| l.trim() == line), "{line}");
     }
 }

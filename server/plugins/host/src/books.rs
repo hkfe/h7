@@ -13,6 +13,8 @@ use h7_plugins_runtime::error::PLUGIN_ERROR;
 use h7_plugins_runtime::faults::{FaultBook, Level, LogLine, Stopped, next_step};
 use h7_plugins_runtime::rt::Print;
 
+use crate::redact::LogRedact;
+
 /// `Notice::next` is `&'static str`; the exact next step is in the detail.
 pub const NOTICE_NEXT: &str = "it restarts by itself, or /plugin reload · /plugin log";
 
@@ -43,11 +45,14 @@ impl Books {
         self.with(name, FaultBook::revived);
     }
 
-    /// Where `name`'s `print` and `warn` lines go: its log.
-    pub fn print_to(&self, name: &str) -> Print {
+    /// Where `name`'s `print`, `warn` and `Log` lines go: its log, with
+    /// every known vault value hidden by `redact` first. The values are
+    /// read before the books' lock is taken.
+    pub fn print_to(&self, name: &str, redact: LogRedact) -> Print {
         let (books, name) = (self.clone(), name.to_string());
         Arc::new(move |level: Level, text: &str| {
-            books.with(&name, |b| b.write(level, text));
+            let text = redact.line(text);
+            books.with(&name, |b| b.write_plugin(level, &text));
         })
     }
 }
