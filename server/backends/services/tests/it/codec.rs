@@ -821,6 +821,24 @@ fn agent_entries_carry_the_route_that_wrote_them_and_a_turn_start_its_route() {
 }
 
 #[test]
+fn a_summary_turn_starts_with_its_route_and_purpose_summary() {
+    use pb::thread as t;
+    let codec = SchemaCodec::new();
+    let b = codec
+        .encode_on(
+            kinds::TURN_STARTED,
+            &RecordBody::SummaryTurn,
+            std::path::Path::new("/w"),
+            &work_route(),
+        )
+        .unwrap();
+    let ev = t::TurnStartedEvent::decode(b.as_ref()).unwrap();
+    assert_eq!(ev.purpose, Some(t::TurnPurpose::Summary as i32));
+    assert_eq!(ev.route.unwrap().backend, "codex");
+    assert_eq!(codec.kind(kinds::TURN_STARTED), "thread.turn_started");
+}
+
+#[test]
 fn entries_that_are_not_an_agents_are_written_as_before() {
     let codec = SchemaCodec::new();
     let r = work_route();
