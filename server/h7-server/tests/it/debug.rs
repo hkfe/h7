@@ -14,8 +14,14 @@ use h7_server::serve::Server;
 use h7_services_api::pb::commands::ListRequest;
 use h7_services_api::pb::common::{Reply, reply::Result as ReplyResult};
 use h7_services_api::pb::debug::{
-    ClientsReply, ClientsRequest, Record, StateReply, StateRequest, TapReply, TapRequest,
+    ClientsReply, ClientsRequest, Record, Ring, SinceReply, SinceRequest, StateReply, StateRequest,
+    TapReply, TapRequest,
 };
+use h7_services_api::pb::thread as t;
+use h7_services_api::pb::threads as th;
+use h7_services_host::own_log::read_all;
+use h7_store::StoreConfig;
+use h7_store::store::Store;
 use prost::Message;
 use support::{Client, endpoint};
 
@@ -160,5 +166,114 @@ async fn only_a_debug_tap_client_taps_and_it_sees_the_other_clients_calls() {
     assert_eq!(info.pid, std::process::id());
     assert_eq!(info.tappers, [me.to_string()]);
     assert_eq!(state.clients.len(), 2);
+
+    // The replay ring kept the window's call, and says how far back it holds.
+    let mut replayed = (None, Vec::new());
+    for _ in 0..POLLS {
+        replayed = since(&tapper, &svc).await;
+        if seen(&replayed.1) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let (ring, kept) = replayed;
+    assert!(
+        seen(&kept),
+        "the ring never kept the window's call: {kept:?}"
+    );
+    let ring = ring.expect("the first reply says what the ring holds");
+    assert_eq!(ring.keep_ms, 10 * 60 * 1000);
+    assert!(ring.from.is_some_and(|from| from > 0), "{ring:?}");
+    assert!(
+        kept.iter().all(|r| r.client != me.to_string()),
+        "the ring gave the caller its own link: {kept:?}"
+    );
     server.stop().await;
+}
+
+/// `debug.since` for all the ring holds: what it holds, then its records.
+async fn since(tapper: &Client, svc: &Address) -> (Option<Ring>, Vec<Record>) {
+    let open = tapper
+        .send(
+            Kind::StreamOpen,
+            svc,
+            "since",
+            SinceRequest::default().encode_to_vec(),
+        )
+        .await;
+    let mut ring = None;
+    let mut records = Vec::new();
+    for _ in 0..POLLS {
+        let answers = tapper.answers(open);
+        if answers.iter().any(|e| e.kind == Kind::StreamClose) {
+            for e in answers.iter().filter(|e| e.kind == Kind::StreamChunk) {
+                let ReplyResult::Ok(bytes) = reply(&e.payload) else {
+                    panic!("debug.since failed: {e:?}")
+                };
+                let got = SinceReply::decode(bytes.as_slice()).unwrap();
+                ring = ring.or(got.ring);
+                records.extend(got.record);
+            }
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    (ring, records)
+}
+
+/// Contract spec 8.5: one request's id is the cause at every hop it takes
+/// in a recorded run. `threads.create` goes client, threads service,
+/// thread; `send` goes client, thread, backend. Each entry it leads to
+/// names the client's call, which `h7 debug --cause` follows.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_requests_id_is_the_cause_at_every_hop() {
+    let chat = support::engines::fake_chat_factory("claude");
+    let (home, server, client) = support::paired_server_on(43, vec![chat]).await;
+    let threads = server.node.child("svc", "threads").unwrap();
+
+    let create = th::CreateRequest {
+        title: Some("hops".into()),
+        backend: "claude".into(),
+        model: None,
+        cwd: home.path().display().to_string(),
+    };
+    let made = client
+        .call(&threads, "create", create.encode_to_vec())
+        .await;
+    let created_by = made.cause.unwrap();
+    let ReplyResult::Ok(bytes) = reply(&made.payload) else {
+        panic!("threads.create failed: {made:?}")
+    };
+    let thread: Address = th::CreateReply::decode(bytes.as_slice())
+        .unwrap()
+        .thread
+        .parse()
+        .unwrap();
+
+    let send = t::SendRequest {
+        text: "hi".into(),
+        images: vec![],
+    };
+    let sent = client.call(&thread, "send", send.encode_to_vec()).await;
+    let sent_by = sent.cause.unwrap();
+    assert!(
+        matches!(reply(&sent.payload), ReplyResult::Ok(_)),
+        "{sent:?}"
+    );
+    crate::thread_calls::until_logged(&client, &threads, &thread, "thread.text", "echo: hi").await;
+    server.stop().await;
+
+    let store = Store::open(StoreConfig::new(home.path())).unwrap();
+    let log = read_all(&store, &thread, 10_000).await.unwrap();
+    let cause_of = |kind: &str| {
+        log.iter()
+            .find(|e| e.entry.kind == kind)
+            .map(|e| e.entry.cause)
+            .unwrap_or_else(|| panic!("no {kind} in the log"))
+    };
+    // The thread's own entry, from the threads service's call.
+    assert_eq!(cause_of("thread.created"), Some(created_by));
+    // The backend's entries, from the thread's input.
+    assert_eq!(cause_of("thread.user_message"), Some(sent_by));
+    assert_eq!(cause_of("thread.text"), Some(sent_by));
 }

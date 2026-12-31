@@ -1,8 +1,11 @@
-//! Refusals are loud once (design rule P8). When the Warden refuses a
-//! call a plugin sent, the plugin's log gets one line per tool and code,
-//! with the fix to make ([`fix_for`]), and the audit sink after this one
-//! (server.log) sees only that first refusal. Repeats are counted in the
-//! plugin's book ([`FaultBook::refusals`]) until the next revive.
+//! Refusals are loud once (design rule P8, contract spec 8.1). When the
+//! Warden refuses a call a plugin sent, the plugin's log gets one line per
+//! tool and code, with the fix to make ([`fix_for`]), and the audit sink
+//! after this one (server.log) sees only that first refusal in full.
+//! Repeats are counted in the plugin's book ([`FaultBook::refusals`])
+//! until the next revive, and server.log gets one summary line per pair
+//! every 5 minutes while the count grows. The plugin's actor writes the
+//! rows to its node and raises `h7/plugin_refused` once per row.
 //!
 //! [`FaultBook::refusals`]: h7_plugins_runtime::faults::FaultBook::refusals
 
@@ -10,6 +13,7 @@ use std::sync::Arc;
 
 use h7_errors::codes;
 use h7_kernel::Address;
+use h7_plugins_runtime::faults::Refused;
 use h7_warden::{AuditEntry, AuditSink, Decision};
 
 use h7_services_api::{registry, rt};
@@ -41,9 +45,21 @@ impl AuditSink for PluginAudit {
         // `tool:git:read` is the Warden's label for the tool `git:read`.
         let tool = e.action.strip_prefix("tool:").unwrap_or(&e.action);
         let fix = fix_for(tool, code);
-        let first = self.books.with(&plugin, |b| b.refused(tool, code, &fix));
-        if first {
-            self.inner.record(e);
+        let now = e.time_ms;
+        match self
+            .books
+            .with(&plugin, |b| b.refused(tool, code, &fix, now))
+        {
+            Refused::First => self.inner.record(e),
+            Refused::Summary(count) => tracing::warn!(
+                target: "h7::audit",
+                code,
+                plugin = %plugin,
+                tool,
+                count,
+                "refused again: {count} times since the last revive"
+            ),
+            Refused::Counted => {}
         }
     }
 }
@@ -150,12 +166,34 @@ mod tests {
         );
         assert_eq!(seen.0.lock().unwrap().len(), 1, "server.log has it once");
         let (kept, over) = books.with("git", |b| b.refusals());
+        let rows: Vec<_> = (kept.iter())
+            .map(|r| (r.tool.as_str(), r.code.as_str(), r.count))
+            .collect();
         assert_eq!(
-            kept,
-            vec![("git:read".to_string(), TOOL_NOT_GRANTED.to_string(), 5_u64)],
+            rows,
+            [("git:read", TOOL_NOT_GRANTED, 5)],
             "the repeats are counted"
         );
         assert_eq!(over, 0);
+    }
+
+    #[test]
+    fn three_hundred_refusals_are_one_full_line_and_one_notice() {
+        let seen = Arc::new(Seen::default());
+        let books = Books::default();
+        let audit = PluginAudit::new(seen.clone(), books.clone());
+        for _ in 0..300 {
+            audit.record(entry(GIT, "tool:git:write", REFUSED));
+        }
+        assert_eq!(seen.0.lock().unwrap().len(), 1, "server.log has it once");
+        let due = books.with("git", |b| b.take_refusals()).unwrap();
+        assert_eq!(due.notice.len(), 1);
+        let r = &due.rows[0];
+        assert_eq!((r.tool.as_str(), r.count), ("git:write", 300));
+        assert_eq!(
+            r.fix, "declare scopes = [\"write\"] for git in [services] in plugin.toml",
+            "the hint names the scope to add"
+        );
     }
 
     #[test]

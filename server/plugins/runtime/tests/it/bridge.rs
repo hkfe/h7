@@ -216,8 +216,8 @@ fn awaiting_outside_a_task_says_not_async() {
 
 #[test]
 fn a_full_outbox_makes_calls_wait_not_fail() {
-    // vm_with's outbox holds 16 items: 4 event subscriptions (one per
-    // Plugins event) and 12 calls; the other 8 calls wait in the backlog.
+    // vm_with's outbox holds 16 items: 5 event subscriptions (one per
+    // Plugins event) and 11 calls; the other 9 calls wait in the backlog.
     let (mut vm, mut rx) = vm_with(&["Plugins"], vec![]);
     vm.run(Entry::Event, |lua| {
         lua.load("FS = {} for i = 1, 20 do FS[i] = h7:GetService('Plugins'):List() end")
@@ -240,7 +240,7 @@ fn a_full_outbox_makes_calls_wait_not_fail() {
     while rx.try_recv().is_ok() {
         late += 1;
     }
-    assert_eq!(late, 8);
+    assert_eq!(late, 9);
     vm.run(Entry::Event, |lua| {
         future::settle(
             lua,
@@ -348,6 +348,10 @@ fn a_declared_services_events_are_subscribed_once_and_fire_their_signals() {
             Outgoing::Subscribe {
                 service: "plugins",
                 event: "panel_set"
+            },
+            Outgoing::Subscribe {
+                service: "plugins",
+                event: "refused"
             },
             Outgoing::Subscribe {
                 service: "plugins",

@@ -23,6 +23,7 @@ import {
   SummaryRequestSchema,
   TreeRequestSchema,
 } from "../gen/pb/h7/svc/gateway_pb.js"
+import { ReportRemoteSchema } from "../gen/pb/h7/svc/diagnostics_pb.js"
 import type { Intent } from "../gen/pb/h7/svc/intents_pb.js"
 import { LogEntrySchema } from "../gen/pb/log_entry_pb.js"
 import { type Mark, markFromPb, markToPb, Replica } from "../replica/replica.js"
@@ -36,7 +37,7 @@ import { dialWs } from "../wire/ws.js"
 import { Capabilities } from "./caps.js"
 import { Rpc, type StreamHandle } from "./rpc.js"
 import { LogSub, SummarySub, TreeSub } from "./streams.js"
-import { Warnings } from "./warnings.js"
+import { type ClientWarning, Warnings } from "./warnings.js"
 
 export const SDK_VERSION = "0.6.0-dev"
 /** setTimeout fires at once for a longer delay (Bun and Node). */
@@ -50,6 +51,12 @@ const UNREF_CLOCK: Clock = {
     return { cancel: () => clearTimeout(t) }
   },
 }
+/** The capability of a server that takes diagnostics.report. */
+const DIAGNOSTICS = "diagnostics.v1"
+/** At most this many diagnostics.report a minute: one bad tree can raise a warning per node. */
+const REPORTS_PER_MINUTE = 30
+/** The (plugin, kind, detail) reports kept to send each once. Past it, they start again. */
+const REPORTS_KEPT = 1000
 /** Attach refusals that no retry fixes: the client closes and fires gone. */
 const ATTACH_FATAL: ReadonlySet<string> = new Set([...FATAL_CODES, "h7/denied", "h7/client_unpaired"])
 
@@ -122,7 +129,18 @@ export class H7Client {
   readonly types: NodeTypes = generatedNodeTypes()
   /** Fires with the server's capabilities on each connection and attach (a redial may reach a newer server). */
   readonly capabilitiesChanged = new Signal<Capabilities>()
+  /**
+   * The one sink for what this client could not read (contract spec 8.4):
+   * each tree sub's warnings, a frame or log entry that does not decode,
+   * and whatever a model or handler built on this client raises. Each
+   * distinct warning fires once per client and goes to the server with
+   * diagnostics.report, when the server has it.
+   */
+  readonly warnings = new Warnings()
   private caps: Capabilities = Capabilities.from([])
+  // diagnostics.report: what was sent, and when this minute's count began.
+  private readonly reported = new Set<string>()
+  private reportMinute = { start: 0, sent: 0 }
   // The hello reply's list and the attach's (AttachInfo.features); caps is both.
   private offered: readonly string[] = []
   private features: readonly string[] = []
@@ -194,6 +212,7 @@ export class H7Client {
     })
     // The dialer gave up (redials used up, or a refusal no redial fixes, such as a newer server's wire version).
     this.dialer.gone.connect((e) => void this.shutdown(e))
+    this.warnings.emitted.connect((w) => this.report(w))
   }
 
   static async connect(opts: ConnectOptions): Promise<H7Client> {
@@ -257,7 +276,8 @@ export class H7Client {
 
   tree(pattern: string): TreeSub {
     // Each sub has its own Warnings: a full resync of one replica resets only its own.
-    const warnings = new Warnings()
+    // Each passes its warnings on to the client's sink.
+    const warnings = new Warnings(this.warnings)
     const entry: Sub = { kind: "tree", sub: new TreeSub(pattern, new Replica(this.types, warnings), warnings, () => this.drop(entry)) }
     this.add(entry)
     return entry.sub
@@ -286,6 +306,30 @@ export class H7Client {
     } catch (e) {
       if (e instanceof H7Error && PROMPT_CLOSED.has(e.code)) return { won: false, code: e.code, message: e.message, next: e.next }
       throw e
+    }
+  }
+
+  /**
+   * Tells the server what this client could not read (diagnostics.report):
+   * a warning about a plugin's output goes to that plugin's log. A server
+   * without the service is told nothing. Each (plugin, kind, detail) goes
+   * once, and at most REPORTS_PER_MINUTE a minute: the rest stay in the sink.
+   */
+  private report(w: ClientWarning): void {
+    if (this.closing || !this.caps.has(DIAGNOSTICS)) return
+    const key = JSON.stringify([w.plugin ?? null, w.kind, w.detail])
+    if (this.reported.has(key)) return
+    const now = this.clock.now()
+    if (now - this.reportMinute.start >= 60_000) this.reportMinute = { start: now, sent: 0 }
+    if (this.reportMinute.sent >= REPORTS_PER_MINUTE) return
+    this.reportMinute.sent++
+    if (this.reported.size >= REPORTS_KEPT) this.reported.clear()
+    this.reported.add(key)
+    const args = { kind: w.kind, detail: w.detail, ...(w.address ? { address: w.address } : {}), ...(w.plugin ? { plugin: w.plugin } : {}) }
+    try {
+      this.transport.fire("diagnostics", "report", toBinary(ReportRemoteSchema, create(ReportRemoteSchema, args)), false)
+    } catch {
+      // Closed, or too many events wait for an attach: the warning stays in the sink.
     }
   }
 
@@ -416,6 +460,7 @@ export class H7Client {
     try {
       return fromBinary(ServerEventSchema, item)
     } catch {
+      this.warnings.warn({ kind: "bad_value", detail: "ServerEvent" })
       return undefined
     }
   }
@@ -467,6 +512,7 @@ export class H7Client {
           try {
             return [fromBinary(LogEntrySchema, b)]
           } catch {
+            this.warnings.warn({ kind: "bad_value", address: s.sub.thread, detail: "LogEntry" })
             return []
           }
         })

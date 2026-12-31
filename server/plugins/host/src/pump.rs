@@ -49,16 +49,19 @@ pub(crate) type Pending = Arc<Mutex<HashMap<MsgId, Waiting>>>;
 pub(crate) type Answers = Arc<Mutex<HashMap<CallId, (Address, MsgId)>>>;
 
 /// Each entry names the address the letter went to: only a letter from
-/// that address settles it (review M3).
+/// that address settles it (review M3). A call or stream keeps the
+/// request it is part of, so the job its answer wakes is part of it too.
 #[derive(Debug, Clone)]
 pub(crate) enum Waiting {
     Call {
         id: CallId,
         to: Address,
+        trace: Option<MsgId>,
     },
     Stream {
         id: CallId,
         to: Address,
+        trace: Option<MsgId>,
     },
     Invoke {
         id: CallId,
@@ -79,6 +82,14 @@ impl Waiting {
             | Waiting::Stream { to, .. }
             | Waiting::Invoke { to, .. }
             | Waiting::Events { to, .. } => to,
+        }
+    }
+
+    /// The request a call or stream is part of.
+    pub(crate) fn trace(&self) -> Option<MsgId> {
+        match self {
+            Waiting::Call { trace, .. } | Waiting::Stream { trace, .. } => *trace,
+            Waiting::Invoke { .. } | Waiting::Events { .. } => None,
         }
     }
 
@@ -578,7 +589,11 @@ impl PumpParts {
                 method,
                 request,
                 at,
+                trace,
             } => {
+                // Caused by the request the plugin's job was part of
+                // (contract spec 8.5), so `h7 debug --cause` follows it here.
+                let trace = trace.map(MsgId::from_u128);
                 let to = match call_addr(&self.ctx, service, at.as_deref()) {
                     Ok(to) => to,
                     Err((code, why)) => return self.failed(id, code, why),
@@ -592,12 +607,12 @@ impl PumpParts {
                     Kind::Call,
                     to.clone(),
                     call_body(method, request),
-                    None,
+                    trace,
                 );
                 if let Some(g) = grant {
                     l = l.with_grant(g);
                 }
-                if let Err(e) = self.send(l, Some(Waiting::Call { id, to })).await {
+                if let Err(e) = self.send(l, Some(Waiting::Call { id, to, trace })).await {
                     self.failed(id, code_of(&e), e.to_string());
                 }
             }
@@ -607,7 +622,9 @@ impl PumpParts {
                 method,
                 request,
                 at,
+                trace,
             } => {
+                let trace = trace.map(MsgId::from_u128);
                 let to = match call_addr(&self.ctx, service, at.as_deref()) {
                     Ok(to) => to,
                     Err((code, why)) => return self.failed_stream(id, code, why),
@@ -621,12 +638,12 @@ impl PumpParts {
                     Kind::StreamOpen,
                     to.clone(),
                     call_body(method, request),
-                    None,
+                    trace,
                 );
                 if let Some(g) = grant {
                     l = l.with_grant(g);
                 }
-                if let Err(e) = self.send(l, Some(Waiting::Stream { id, to })).await {
+                if let Err(e) = self.send(l, Some(Waiting::Stream { id, to, trace })).await {
                     self.failed(id, code_of(&e), e.to_string());
                 }
             }

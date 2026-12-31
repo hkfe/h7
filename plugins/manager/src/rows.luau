@@ -40,9 +40,51 @@ local function reasonOf(p: PluginsPluginInfo): string
 	return if at then string.sub(p.Message, at + #INCOMPATIBLE_PREFIX) else p.Message
 end
 
---- True when the plugin is not working as it should.
-function M.isProblem(p: PluginsPluginInfo): boolean
+-- The calls the Warden refused it; an older H7 sends none.
+local function refusalsOf(p: PluginsPluginInfo): { PluginsRefusal }
+	return p.Refusals or {}
+end
+
+-- Stopped, broken or with an error code.
+local function troubled(p: PluginsPluginInfo): boolean
 	return statusOf(p).Rank <= PROBLEM_RANK or p.Code ~= ""
+end
+
+--- True when the plugin is not working as it should, or the Warden
+--- refused it calls.
+function M.isProblem(p: PluginsPluginInfo): boolean
+	return troubled(p) or #refusalsOf(p) > 0
+end
+
+--- One line per tool the Warden refused the plugin: "refused git:write
+--- x312: declare scopes = ...", the author's fix last.
+function M.refusals(p: PluginsPluginInfo): { string }
+	local out = {}
+	for _, r in refusalsOf(p) do
+		table.insert(out, `{p.Name}: refused {r.Tool} x{r.Count}: {r.ScopeHint}`)
+	end
+	return out
+end
+
+-- How each kind of name reads in a conflict line.
+local KINDS: { [string]: string } = {
+	command = "command /",
+	setting = "setting ",
+	action = "action ",
+	key = "key ",
+}
+
+--- One line per name the plugin shares with another source (contract
+--- spec 8.8): "zed: name collision (command /deploy): plugin:alpha keeps
+--- it, not plugin:zed". An older H7 sends none.
+function M.conflicts(p: PluginsPluginInfo): { string }
+	local out = {}
+	for _, c in p.Conflicts or {} do
+		local what = (KINDS[c.Kind] or "") .. c.Name
+		local losers = table.concat(c.Losers, ", ")
+		table.insert(out, `{p.Name}: name collision ({what}): {c.Winner} keeps it, not {losers}`)
+	end
+	return out
 end
 
 --- True when the panel gives the plugin a log button: a problem that may
@@ -75,8 +117,12 @@ function M.row(p: PluginsPluginInfo): { string }
 	}
 end
 
---- What is wrong with a plugin and what to do, in one line.
-function M.problem(p: PluginsPluginInfo): string
+--- What is wrong with a plugin and what to do, in one line; nil when
+--- only its refusals are (`M.refusals`).
+function M.problem(p: PluginsPluginInfo): string?
+	if not troubled(p) then
+		return nil
+	end
 	if M.incompatible(p) then
 		local reason = reasonOf(p)
 		local text = p.Name .. ": " .. INCOMPATIBLE.Label

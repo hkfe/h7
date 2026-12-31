@@ -848,7 +848,10 @@ pub fn unhandled(
 /// `plugins.list`'s line for a plugin that has a spec.
 fn info(s: &HostState, kernel: Option<&Kernel>, spec: &PluginSpec) -> PluginInfo {
     let name = &spec.name;
-    let (restarts, last) = s.shared.books.with(name, |b| (b.restarts(), b.last_stop()));
+    let (restarts, last, refused) = s
+        .shared
+        .books
+        .with(name, |b| (b.restarts(), b.last_stop(), b.refusals().0));
     let presence = match (kernel, s.plugin_addr(name)) {
         (Some(k), Ok(addr)) => k.presence(&addr),
         _ => Presence::Parked,
@@ -892,6 +895,8 @@ fn info(s: &HostState, kernel: Option<&Kernel>, spec: &PluginSpec) -> PluginInfo
         message,
         next,
         retry_ms,
+        refusals: refused.iter().map(crate::actor::refusal_pb).collect(),
+        conflicts: s.shared.books.conflicts_of(name),
     }
 }
 

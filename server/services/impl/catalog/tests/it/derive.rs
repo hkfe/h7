@@ -236,6 +236,67 @@ fn the_actions_list_is_written_whole_to_catalog_main() {
     assert_eq!(back, actions);
 }
 
+/// A tree where catalog/main holds a conflicts list.
+struct WithConflicts(Value);
+
+impl TreeRead for WithConflicts {
+    fn get(&self, _addr: &Address, prop: &str) -> Option<&Value> {
+        (prop == "conflicts").then_some(&self.0)
+    }
+
+    fn exists(&self, _addr: &Address) -> bool {
+        true
+    }
+}
+
+#[test]
+fn the_conflicts_list_is_written_whole_and_none_unsets_it() {
+    let row = c::Conflict {
+        name: "deploy".into(),
+        kind: c::ConflictKind::Command as i32,
+        winner: "plugin:alpha".into(),
+        losers: vec!["plugin:zed".into()],
+    };
+    let ev = c::ConflictsSetEvent {
+        conflicts: vec![row.clone()],
+    };
+    let ops = derive(&catalog(), "catalog.conflicts_set", &ev).unwrap();
+    let listed = Value::List(vec![Value::Bytes(row.encode_to_vec().into())]);
+    assert_eq!(
+        ops,
+        [set(
+            "h7://you/laptop/catalog/main",
+            "conflicts",
+            listed.clone()
+        )]
+    );
+
+    let none = c::ConflictsSetEvent::default();
+    assert!(
+        derive(&catalog(), "catalog.conflicts_set", &none)
+            .unwrap()
+            .is_empty(),
+        "nothing to unset"
+    );
+    let tree = WithConflicts(listed);
+    let mut tx = Tx::new(&tree);
+    CatalogDeriver
+        .derive(
+            &catalog(),
+            &entry("catalog.conflicts_set", none.encode_to_vec()),
+            &mut tx,
+        )
+        .unwrap();
+    assert_eq!(
+        tx.into_ops(),
+        [set(
+            "h7://you/laptop/catalog/main",
+            "conflicts",
+            Value::Null
+        )]
+    );
+}
+
 #[test]
 fn a_selection_goes_to_the_threads_selection_node() {
     let s = c::SelectedEvent {

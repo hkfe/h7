@@ -9,6 +9,7 @@ export const CAPABILITIES = [
   "commands.v1",
   "config.v1",
   "debug.v1",
+  "diagnostics.v1",
   "exec.v1",
   "files.v1",
   "gateway.v1",

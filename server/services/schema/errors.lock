@@ -61,6 +61,7 @@
 "h7/cancelled" = { since = "0.6.0" }
 "h7/catalog_bad_value" = { since = "0.6.0" }
 "h7/catalog_disabled" = { since = "0.6.0" }
+"h7/catalog_name_collision" = { since = "0.6.0" }
 "h7/catalog_unknown_option" = { since = "0.6.0" }
 "h7/check_binding_differs" = { since = "0.6.0" }
 "h7/check_binding_undeclared" = { since = "0.6.0" }
@@ -285,6 +286,7 @@
 "h7/plugin_not_async" = { since = "0.6.0" }
 "h7/plugin_overrun" = { since = "0.6.0" }
 "h7/plugin_problems" = { since = "0.6.0" }
+"h7/plugin_refused" = { since = "0.6.0" }
 "h7/plugin_runs_parked" = { since = "0.6.0" }
 "h7/plugin_service_undeclared" = { since = "0.6.0" }
 "h7/plugin_service_unknown" = { since = "0.6.0" }
@@ -432,6 +434,7 @@
 "h7/unknown_cause" = { since = "0.6.0" }
 "h7/unknown_event" = { since = "0.6.0" }
 "h7/unknown_method" = { since = "0.6.0" }
+"h7/unsupported" = { since = "0.6.0" }
 "h7/update_failed" = { since = "0.6.0" }
 "h7/update_io" = { since = "0.6.0" }
 "h7/update_managed" = { since = "0.6.0" }

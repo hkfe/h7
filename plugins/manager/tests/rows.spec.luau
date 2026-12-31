@@ -14,6 +14,8 @@ local function plugin(name: string, status: string, code: string?): PluginsPlugi
 		Message = if code then "repeated errors" else "",
 		Next = if code then "/plugin reload " .. name else "",
 		RetryMs = nil,
+		Refusals = {},
+		Conflicts = {},
 	}
 end
 
@@ -38,6 +40,44 @@ describe("the Plugins panel", function()
 		expect(Rows.problem(bad)):toBe("bad: repeated errors (h7/plugin_error) · /plugin reload bad")
 		expect(Rows.row(bad)[3]):toBe("broken")
 		expect(Rows.row(bad)[5]):toBe("3")
+	end)
+
+	it("lists what the Warden refused a running plugin, with the author's fix", function()
+		local git = plugin("git", "running")
+		expect(Rows.problem(git)):toBe(nil)
+		git.Refusals = {
+			{
+				Tool = "git:write",
+				Code = "h7/tool_not_granted",
+				Count = 312,
+				ScopeHint = 'declare scopes = ["write"] for git in [services] in plugin.toml',
+				FirstMs = 1,
+				LastMs = 2,
+			},
+		}
+		expect(Rows.isProblem(git)):toBe(true)
+		expect(Rows.hasLog(git)):toBe(true)
+		-- Running is no problem in itself: only the refusal lines show.
+		expect(Rows.problem(git)):toBe(nil)
+		local lines = Rows.refusals(git)
+		expect(#lines):toBe(1)
+		expect(lines[1]):toBe('git: refused git:write x312: declare scopes = ["write"] for git in [services] in plugin.toml')
+		expect(#Rows.refusals(plugin("ok", "running"))):toBe(0)
+	end)
+
+	it("lists the names a plugin shares with another source", function()
+		local zed = plugin("zed", "running")
+		zed.Conflicts = {
+			{ Name = "deploy", Kind = "command", Winner = "plugin:alpha", Losers = { "plugin:zed" } },
+			{ Name = "ctrl+b", Kind = "key", Winner = "actions.threads", Losers = { "zed.open", "todo.open" } },
+		}
+		local lines = Rows.conflicts(zed)
+		expect(#lines):toBe(2)
+		expect(lines[1]):toBe("zed: name collision (command /deploy): plugin:alpha keeps it, not plugin:zed")
+		expect(lines[2]):toBe("zed: name collision (key ctrl+b): actions.threads keeps it, not zed.open, todo.open")
+		-- A collision alone is no problem of the plugin: no log button.
+		expect(Rows.isProblem(zed)):toBe(false)
+		expect(#Rows.conflicts(plugin("ok", "running"))):toBe(0)
 	end)
 
 	it("shows a plugin that does not start on this H7 with the registry's reason and no start", function()
