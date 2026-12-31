@@ -512,14 +512,7 @@ fn tools_asked(r: &Record) -> Vec<Vec<String>> {
 
 /// A scope's calls, as the lock records them.
 fn calls_of(tool: &str) -> serde_json::Value {
-    consent::scope(tool)
-        .unwrap()
-        .def
-        .methods
-        .iter()
-        .copied()
-        .collect::<Vec<_>>()
-        .into()
+    consent::scope(tool).unwrap().def.methods.to_vec().into()
 }
 
 #[tokio::test]
