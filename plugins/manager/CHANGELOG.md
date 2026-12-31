@@ -3,6 +3,7 @@
 ## 0.10.0
 
 - The panel lists each call the Warden refused a plugin, with how many times and the fix its author makes in `plugin.toml`. A plugin with refusals gets a log button.
+- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
 
 ## 0.9.0
 

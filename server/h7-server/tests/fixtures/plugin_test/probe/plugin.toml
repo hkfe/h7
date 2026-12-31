@@ -1,4 +1,4 @@
-schema = 3
+schema = 4
 name = "probe"
 version = "1.0.0"
 description = "The plugin test harness's own fixture"

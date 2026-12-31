@@ -57,7 +57,7 @@ impl Consent for Squat {
 
 fn plugin_toml(name: &str, version: &str, deps: &str) -> String {
     format!(
-        "schema = 3\nname = \"{name}\"\nversion = \"{version}\"\ndescription = \"d\"\n[dependencies]\n{deps}"
+        "schema = 4\nname = \"{name}\"\nversion = \"{version}\"\ndescription = \"d\"\n[dependencies]\n{deps}"
     )
 }
 
@@ -557,7 +557,7 @@ fn with_services(name: &str, services: &str) -> [(&'static str, String); 2] {
         (
             "plugin.toml",
             format!(
-                "schema = 3\nname = \"{name}\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{services}"
+                "schema = 4\nname = \"{name}\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{services}"
             ),
         ),
         ("src/init.luau", String::new()),

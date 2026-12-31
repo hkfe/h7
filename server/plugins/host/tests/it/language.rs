@@ -8,7 +8,7 @@ use h7_plugins_runtime::rt::{Budgets, Entry, Vm, VmConfig};
 #[test]
 fn h7_self_array_and_error_are_filled() {
     let m = parse(
-        "schema = 3\nname = \"p\"\nversion = \"1.2.0\"\ndescription = \"d\"\n[errors.not_found]\nmessage = \"no {what}\"\n[errors.n]\nmessage = \"n={n}\"\n",
+        "schema = 4\nname = \"p\"\nversion = \"1.2.0\"\ndescription = \"d\"\n[errors.not_found]\nmessage = \"no {what}\"\n[errors.n]\nmessage = \"n={n}\"\n",
         "plugin.toml",
     )
     .unwrap();

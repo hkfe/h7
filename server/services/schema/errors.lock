@@ -75,7 +75,9 @@
 "h7/check_key_reserved" = { since = "0.6.0" }
 "h7/check_layout" = { since = "0.6.0" }
 "h7/check_lint" = { since = "0.6.0" }
+"h7/check_method_unknown" = { since = "0.6.0" }
 "h7/check_mode_reserved" = { since = "0.6.0" }
+"h7/check_parked" = { since = "0.6.0" }
 "h7/check_raw_colour" = { since = "0.6.0" }
 "h7/check_scope_missing" = { since = "0.6.0" }
 "h7/check_service_unused" = { since = "0.6.0" }
@@ -254,6 +256,7 @@
 "h7/placement_stale" = { since = "0.6.0" }
 "h7/placement_unknown_node" = { since = "0.6.0" }
 "h7/plugin_api_mismatch" = { since = "0.6.0" }
+"h7/plugin_api_old" = { since = "0.6.0" }
 "h7/plugin_call_failed" = { since = "0.6.0" }
 "h7/plugin_code_foreign" = { since = "0.6.0" }
 "h7/plugin_code_undeclared" = { since = "0.6.0" }

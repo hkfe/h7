@@ -199,8 +199,14 @@ pub const CHECK_LAYOUT: Code = Code::new("h7/check_layout");
 /// `h7/check_lint`
 pub const CHECK_LINT: Code = Code::new("h7/check_lint");
 
+/// `h7/check_method_unknown`
+pub const CHECK_METHOD_UNKNOWN: Code = Code::new("h7/check_method_unknown");
+
 /// `h7/check_mode_reserved`
 pub const CHECK_MODE_RESERVED: Code = Code::new("h7/check_mode_reserved");
+
+/// `h7/check_parked`
+pub const CHECK_PARKED: Code = Code::new("h7/check_parked");
 
 /// `h7/check_raw_colour`
 pub const CHECK_RAW_COLOUR: Code = Code::new("h7/check_raw_colour");
@@ -604,6 +610,9 @@ pub const PLACEMENT_UNKNOWN_NODE: Code = Code::new("h7/placement_unknown_node");
 
 /// `h7/plugin_api_mismatch`
 pub const PLUGIN_API_MISMATCH: Code = Code::new("h7/plugin_api_mismatch");
+
+/// `h7/plugin_api_old`
+pub const PLUGIN_API_OLD: Code = Code::new("h7/plugin_api_old");
 
 /// `h7/plugin_call_failed`
 pub const PLUGIN_CALL_FAILED: Code = Code::new("h7/plugin_call_failed");

@@ -1,4 +1,4 @@
-schema = 3
+schema = 4
 name = "intents"
 version = "1.0.0"
 description = "The plugin test harness's fixture for intents and UI events"

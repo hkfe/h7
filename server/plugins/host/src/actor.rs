@@ -388,8 +388,18 @@ impl PluginActor {
         if m.schema < 3 {
             return Ok(Err(self.decided(
                 NEEDS_MIGRATE,
-                format!("{} needs h7 plugin migrate", self.name),
+                format!(
+                    "{} needs H7 0.5's h7 plugin migrate, then h7-server plugin migrate",
+                    self.name
+                ),
                 format!("plugin.toml schema {}", m.schema),
+            )));
+        }
+        if let Some(p) = crate::manifest::api_old(m) {
+            return Ok(Err(self.decided(
+                codes::PLUGIN_API_OLD,
+                format!("{} needs h7-server plugin migrate", self.name),
+                p.message,
             )));
         }
         // A registry plugin is held to its tier's scopes; a dev folder is

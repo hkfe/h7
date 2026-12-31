@@ -1,4 +1,4 @@
-schema = 3
+schema = 4
 name = "untested"
 version = "1.0.0"
 description = "A plugin with no specs, for the harness's tests"

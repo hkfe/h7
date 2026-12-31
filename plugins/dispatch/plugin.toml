@@ -1,6 +1,6 @@
-schema = 3
+schema = 4
 name = "dispatch"
-version = "0.8.0"
+version = "0.9.0"
 description = "/dispatch <what went wrong>: files an Automated Internal Dispatch issue on hkfe/h7 and has a local agent fix it, with a note when done"
 authors = ["h7"]
 license = "MIT"
@@ -9,7 +9,7 @@ categories = ["git", "workflow"]
 default = true
 
 [h7]
-min = "0.5.0"
+min = "0.6.0"
 
 [services]
 backends = { version = "^1.0", scopes = ["complete"], why = "writes the issue's title and summary from your report" }
@@ -17,7 +17,7 @@ exec = { version = "^1.0", scopes = ["run"], programs = ["gh", "git"], why = "fi
 git = { version = "^1.0", scopes = ["write", "remote"], why = "makes the agent's worktree from the fetched base, and removes it once its pull request is merged or closed" }
 files = { version = "^1.0", scopes = ["write"], why = "keeps .worktrees/ out of git status with a .gitignore inside it" }
 threads = { version = "^1.1", scopes = ["create"], why = "reads the thread you report from (its folder and recent events) and the agent's run, and starts the agent's thread" }
-thread = { version = "^1.0", why = "gives the agent its instructions, and sets its permission mode" }
+thread = { version = "^1.0", scopes = ["control", "send"], why = "gives the agent its instructions, and sets its permission mode" }
 storage = { version = "^1.0", scopes = ["write"], why = "keeps the last 20 dispatches for /dispatch status" }
 
 # Loaded at start: it hears the agents' turns end, and cleans up finished
