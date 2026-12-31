@@ -26,6 +26,16 @@ pub(crate) const OBJECT_METHODS: &[(&str, &str, &str)] = &[
     ("SwitchBackend", "windows", "drive"),
 ];
 
+/// Members the runtime adds to a schema service's handle beside its
+/// calls, by service key: `Plugins:Export` and `Plugins:Get`
+/// (`h7_plugins_runtime::exports`), `Secrets:Get`, and 0.5's `Net:Get` and
+/// `Net:Post` (`h7_plugins_runtime::secrets`). Keep it in step with them.
+pub(crate) const RUNTIME_MEMBERS: &[(&str, &[&str])] = &[
+    ("net", &["Get", "Post"]),
+    ("plugins", &["Export", "Get"]),
+    ("secrets", &["Get"]),
+];
+
 /// The scope `Session:SetMode` needs for this mode.
 pub(crate) const BYPASS_MODE: &str = "bypassPermissions";
 
@@ -123,6 +133,20 @@ mod tests {
                 panic!("{key}")
             };
             assert!(def.scope_names().contains(scope), "{method}");
+        }
+    }
+
+    #[test]
+    fn every_runtime_member_is_beside_a_schema_service_and_none_is_a_call() {
+        use h7_services_api::registry::METHODS;
+        for (key, members) in RUNTIME_MEMBERS {
+            assert!(crate::catalog::by_key(key).is_some(), "{key}");
+            for member in *members {
+                let call = METHODS
+                    .iter()
+                    .any(|m| m.service == *key && m.method.eq_ignore_ascii_case(member));
+                assert!(!call, "{key}:{member} is a call of the schema");
+            }
         }
     }
 

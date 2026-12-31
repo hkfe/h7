@@ -49,6 +49,26 @@ fixer = "author"
 retry = "no"
 replaces = ["h7/scope_denied"]
 
+[errors.check_method_unknown]
+title = "The plugin calls something its service does not have"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "call one of the service's calls the problem lists; a thread's calls go through Thread:At(address)"
+doc = "The plugin calls Handle:Method on a service handle, and the service has no such call (Git:Statuss)."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+
+[errors.check_parked]
+title = "The plugin uses something H7 has not switched on yet"
+next = "nothing to do for now: the plugin starts, and the parked part does nothing yet"
+fix = "remove the parked call or the [tools] table, or keep it until H7 switches it on"
+doc = "The plugin calls a parked call or declares [tools]. Parked parts are in the types but not active, so they do nothing yet. It is a warning before H7 0.7.0 and an error from it on (PARKED_REFUSES_FROM)."
+class = "plugin"
+severity = "warn"
+fixer = "author"
+retry = "no"
+
 [errors.check_setting_getter]
 title = "The plugin reads a setting it does not declare"
 next = "fix the plugin, then run h7 plugin check again"
@@ -97,9 +117,9 @@ replaces = ["h7/binding_undeclared"]
 title = "A plugin declares a command, key or tool it does not register"
 next = "fix the plugin, then run h7 plugin check again"
 fix = "register it when the plugin loads, or remove it from plugin.toml"
-doc = "The plugin declares a command, key or tool its code does not register."
+doc = "The plugin declares a command, key or tool its code does not register. A command or key with no handler is an error; a tool is a warning while plugin tools are parked."
 class = "plugin"
-severity = "warn"
+severity = "error"
 fixer = "author"
 retry = "no"
 replaces = ["h7/lazy_undeclared"]
