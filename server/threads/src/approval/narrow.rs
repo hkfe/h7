@@ -185,7 +185,7 @@ pub fn rule_tool(tool: &str) -> RuleTool {
         return RuleTool::Kinds(kinds);
     }
     if let Some((_, kinds)) = NAME_KINDS.iter().find(|(name, _)| *name == tool) {
-        return RuleTool::Kinds(*kinds);
+        return RuleTool::Kinds(kinds);
     }
     RuleTool::Name(plugin_tool(tool).unwrap_or_else(|| tool.to_string()))
 }
