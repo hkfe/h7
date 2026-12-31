@@ -3544,6 +3544,26 @@ CODES = {
         "deprecated": None,
         "replaces": ["h7/needs_migrate"]
     },
+    "h7/manifest_reserved": {
+        "area": "manifest",
+        "title": "A plugin's plugin.toml uses a key kept for a later H7",
+        "message": "",
+        "next": "update the plugin, or tell its author; h7 plugin check <folder> names the key",
+        "fix": "remove the key the problem names: the feature is not in this H7",
+        "doc": "[triggers], [shell_hooks], [mcp_servers], [import] and [bridge] are kept for features this H7 does not have. A manifest that uses one is refused, so it never ships a key that does nothing.",
+        "class": "plugin",
+        "severity": "error",
+        "fixer": "author",
+        "retry": "no",
+        "show": "message",
+        "caller_fault": False,
+        "link": None,
+        "once": [],
+        "fields": [],
+        "since": "0.6.0",
+        "deprecated": None,
+        "replaces": []
+    },
     "h7/net_bad_url": {
         "area": "net",
         "title": "Not an http or https URL",
