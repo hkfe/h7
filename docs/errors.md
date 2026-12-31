@@ -236,6 +236,19 @@ The call names a method or remote the service does not declare, often a client n
 - Caller's fault: whoever sent the request fixes it.
 - Since: 0.6.0
 
+<a id="h7-unsupported"></a>
+
+### `h7/unsupported`
+
+setup · error · H7 · do not retry
+
+**This client cannot do that with this server**
+
+A client has no server call for the request, so it fails instead of pretending it worked (contract spec 8.3).
+
+- Next: update H7 and the client
+- Since: 0.6.0
+
 ## activity
 
 Shows what you do in H7 on your Discord profile.
