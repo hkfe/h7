@@ -27,6 +27,7 @@ export const KINDS = {
   "approvals.rule_removed": { service: "approvals", event: "rule_removed", schema: pb_approvals.RuleRemovedEventSchema, summary: "A rule was removed: {id}" },
   "catalog.actions_set": { service: "catalog", event: "actions_set", schema: pb_catalog.ActionsSetEventSchema, summary: "The actions list changed" },
   "catalog.commands_set": { service: "catalog", event: "commands_set", schema: pb_catalog.CommandsSetEventSchema, summary: "The commands list changed" },
+  "catalog.conflicts_set": { service: "catalog", event: "conflicts_set", schema: pb_catalog.ConflictsSetEventSchema, summary: "The conflicts list changed" },
   "catalog.settings_set": { service: "catalog", event: "settings_set", schema: pb_catalog.SettingsSetEventSchema, summary: "The settings list changed" },
   "config.plugin_settings_saved": { service: "config", event: "plugin_settings_saved", schema: pb_config.PluginSettingsSavedEventSchema, summary: "A plugin's settings changed (0.5 Settings.Changed): {plugin}, {rev}" },
   "limits.changed": { service: "limits", event: "changed", schema: pb_limits.ChangedEventSchema, summary: "The limits keeper's numbers changed (at most once a second): {hot}, {warm}" },

@@ -1021,6 +1021,26 @@
       "deprecated": null,
       "replaces": []
     },
+    "h7/catalog_name_collision": {
+      "area": "catalog",
+      "title": "Two sources offer one name",
+      "message": "two sources offer {name}",
+      "next": "remove or rename one of them; /plugin lists who keeps the name",
+      "fix": "",
+      "doc": "Two plugins offer a command with one name, an action or setting id is offered twice, or two actions want one default key where both act (contract spec 8.8). The merge keeps the first and lists the rest in catalog/main's conflicts; a losing command stays reachable as /<plugin>:<name>. One notice is raised per name.",
+      "class": "config",
+      "severity": "warn",
+      "fixer": "person",
+      "retry": "no",
+      "show": "message",
+      "caller_fault": false,
+      "link": null,
+      "once": ["name"],
+      "fields": ["name"],
+      "since": "0.6.0",
+      "deprecated": null,
+      "replaces": []
+    },
     "h7/catalog_unknown_option": {
       "area": "catalog",
       "title": "No such option",
