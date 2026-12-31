@@ -205,30 +205,45 @@ fn first_line(message: &str) -> String {
 
 /// `err` worded for a model (plugin API v3 spec 7.3): what failed, its
 /// code, and what the model should do, chosen by the code's class and
-/// retry in the installed registry. A code the registry does not know is
-/// treated as a bug in H7, as clients treat it.
+/// retry in the installed registry, or in the plugin's manifest for a
+/// plugin's own code. A code the registry does not know is treated as a
+/// bug in H7, as clients treat it.
 pub fn model_text(err: &H7Error) -> String {
+    if let Some(k) = err.plugin_keys() {
+        return worded(err, k.class, k.retry, Some((k.show, &k.title)));
+    }
     model_words(err, h7_errors::global().get(err.code()))
 }
 
 /// [`model_text`] with the code's spec given, for tests.
 pub fn model_words(err: &H7Error, spec: Option<&ErrorSpec>) -> String {
     let (class, retry) = spec.map_or((Class::H7, Retry::No), |s| (s.class, s.retry));
+    worded(err, class, retry, spec.map(|s| (s.show, s.title)))
+}
+
+/// `err` worded for a model as an error of `class` and `retry`; `shown`
+/// is the code's `show` and title, when its keys are known.
+fn worded(err: &H7Error, class: Class, retry: Retry, shown: Option<(Show, &str)>) -> String {
     // A code whose message may hold text H7 cannot vet shows its title,
     // to a model as to a window (error codes spec 6.6).
-    let what = match spec {
-        Some(s) if s.show != Show::Message || err.message().trim().is_empty() => s.title,
-        // With no spec and no message, say something rather than nothing.
-        None if err.message().trim().is_empty() => "An error",
+    let what = match shown {
+        Some((show, title)) if show != Show::Message || err.message().trim().is_empty() => title,
         _ => err.message(),
+    };
+    // With no message and no title, say something rather than nothing.
+    let what = if what.trim().is_empty() {
+        "An error"
+    } else {
+        what
     };
     let line = what.lines().next().unwrap_or_default().trim_end();
     let what = first_line(line.trim_end_matches('.'));
     let advice = model_advice(class, retry);
+    let code = err.code_text();
     if advice.is_empty() {
-        format!("{what}: {}.", err.code())
+        format!("{what}: {code}.")
     } else {
-        format!("{what}: {}. {advice}", err.code())
+        format!("{what}: {code}. {advice}")
     }
 }
 
@@ -415,6 +430,8 @@ impl Hosted for Tools {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
     use super::*;
 
     #[test]
@@ -518,6 +535,85 @@ mod tests {
         for (code, message, want) in cases {
             let err = H7Error::new(code, message).with_next("a step written for people");
             assert_eq!(model_text(&err), want, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_plugin_code_is_worded_by_its_manifest_class() {
+        use h7_errors::{PluginCode, PluginKeys};
+        let raised =
+            |text: &str, class: Class, retry: Retry, show: Show, title: &str, message: &str| {
+                let keys = PluginKeys {
+                    class,
+                    retry,
+                    show,
+                    title: title.to_string(),
+                };
+                H7Error::plugin(PluginCode::parse(text).unwrap(), keys, message)
+            };
+        let cases = [
+            (
+                raised(
+                    "github/rate_limited",
+                    Class::Network,
+                    Retry::Yes,
+                    Show::Message,
+                    "GitHub is busy",
+                    "GitHub said to wait 30 s",
+                ),
+                "GitHub said to wait 30 s: github/rate_limited. Try again later.",
+            ),
+            (
+                raised(
+                    "git/no_repo",
+                    Class::Input,
+                    Retry::No,
+                    Show::Message,
+                    "Not a repo",
+                    "not a repo",
+                ),
+                "not a repo: git/no_repo. The call was not valid; change it before you call again.",
+            ),
+            // A code shown by its title never shows its message.
+            (
+                raised(
+                    "mail/send_failed",
+                    Class::Backend,
+                    Retry::No,
+                    Show::Title,
+                    "The mail server refused the message",
+                    "rejected: token sk-123 expired",
+                ),
+                "The mail server refused the message: mail/send_failed. The backend failed; tell the person.",
+            ),
+            // A blank message falls back to the title.
+            (
+                raised(
+                    "notes/broken",
+                    Class::Plugin,
+                    Retry::No,
+                    Show::Message,
+                    "Notes broke",
+                    " ",
+                ),
+                "Notes broke: notes/broken. This tool is broken; tell the person.",
+            ),
+            // With no title either, it says something.
+            (
+                raised(
+                    "notes/blank",
+                    Class::Plugin,
+                    Retry::No,
+                    Show::Message,
+                    "",
+                    " ",
+                ),
+                "An error: notes/blank. This tool is broken; tell the person.",
+            ),
+        ];
+        for (err, want) in cases {
+            let err = err.with_next("a step written for people");
+            assert_eq!(model_text(&err), want);
         }
     }
 
