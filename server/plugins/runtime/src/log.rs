@@ -8,7 +8,11 @@
 //!   vault value before it stores the line, and cuts it to [`LINE_BYTES`].
 //! - A plugin writes at most [`LINES_PER_MINUTE`] lines a minute. Past
 //!   that, lines are only counted; the first line of the next minute is
-//!   "dropped N lines" at warn, then the line itself.
+//!   "dropped N lines" at warn, then the line itself. Both count toward
+//!   the new minute. The count waits for that next line: a plugin that
+//!   goes quiet, or whose VM is dropped, never writes it.
+//! - `Log`'s message is text or an error value (`H7Error`), which writes
+//!   as "<code>: <message>", then its `fix` when it has one.
 //! - `Log`'s optional fields go after the message as JSON. A field named
 //!   in `registry::SECRET_FIELDS`, at any depth, shows as `[secret]`.
 
@@ -92,6 +96,10 @@ impl Sink {
                 return;
             }
             rate.written += 1;
+            // The "dropped" line is one of this minute's lines too.
+            if dropped > 0 && rate.written < LINES_PER_MINUTE {
+                rate.written += 1;
+            }
             dropped
         };
         if dropped > 0 {
@@ -127,7 +135,8 @@ pub fn cut(text: &str, max: usize) -> &str {
 }
 
 /// The local `Log` service: `Info`, `Warn` and `Error`, each
-/// `(message, fields?)`, to the same sink as `print`.
+/// `(message, fields?)`, to the same sink as `print`. The message is text
+/// or an error value.
 pub fn local() -> LocalFn {
     Arc::new(|lua: &Lua, _generated: Option<Table>| {
         let table = lua.create_table()?;
@@ -158,9 +167,17 @@ pub fn local() -> LocalFn {
 fn line_of(method: &str, message: Option<Value>, fields: Option<Value>) -> mlua::Result<String> {
     let mut text = match message {
         Some(Value::String(s)) => s.to_string_lossy(),
+        Some(Value::Table(t)) => match error_line(&t) {
+            Some(text) => text,
+            None => {
+                return Err(bad_argument(format!(
+                    "Log:{method} takes an error value with a code and a message"
+                )));
+            }
+        },
         _ => {
             return Err(bad_argument(format!(
-                "Log:{method} takes the message as a string"
+                "Log:{method} takes the message as a string or an error value"
             )));
         }
     };
@@ -180,6 +197,22 @@ fn line_of(method: &str, message: Option<Value>, fields: Option<Value>) -> mlua:
         }
     }
     Ok(text)
+}
+
+/// An error value (`H7Error`, error codes spec 8.2) as "<code>: <message>",
+/// then "; fix: <fix>" when it has a fix. None when `code` or `message`
+/// is not text.
+fn error_line(err: &Table) -> Option<String> {
+    let text = |key: &str| match err.raw_get::<Value>(key) {
+        Ok(Value::String(s)) => Some(s.to_string_lossy()),
+        _ => None,
+    };
+    let mut line = format!("{}: {}", text("code")?, text("message")?);
+    if let Some(fix) = text("fix") {
+        line.push_str("; fix: ");
+        line.push_str(&fix);
+    }
+    Some(line)
 }
 
 /// Every field named in `registry::SECRET_FIELDS`, at any depth, becomes

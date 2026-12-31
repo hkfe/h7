@@ -448,7 +448,7 @@ impl<'a> Lints<'a> {
             self.used.insert(def.key);
             return;
         }
-        // UI, Settings, Tasks and Input are the runtime's own tables on
+        // UI, Settings, Tasks, Input and Log are the runtime's own tables on
         // 0.6 (catalog::LOCAL_KEYS): every plugin has them, declared or not.
         // So is Plugins' Export and Get (the plugin's own exports and its
         // dependencies'); only its generated calls need it declared.

@@ -116,10 +116,44 @@ fn log_writes_at_its_level_with_its_fields() {
 }
 
 #[test]
+fn log_writes_an_error_value_as_its_code_message_and_fix() {
+    let (mut vm, lines) = printing_vm();
+    vm.exec(
+        Entry::Load,
+        "init.luau",
+        r#"
+        local Log = h7:GetService("Log")
+        Log:Error({ code = "p/no_repo", message = "no repo here", fix = "run git init" })
+        Log:Warn({ code = "h7/denied", message = "denied" }, { step = "push" })
+        "#,
+    )
+    .unwrap();
+    let lines = lines.lock().unwrap();
+    assert_eq!(
+        lines[0],
+        (
+            Level::Error,
+            "p/no_repo: no repo here; fix: run git init".to_string()
+        )
+    );
+    assert_eq!(
+        lines[1],
+        (
+            Level::Warn,
+            r#"h7/denied: denied {"step":"push"}"#.to_string()
+        )
+    );
+}
+
+#[test]
 fn log_refuses_a_bad_message_or_fields_and_a_dot_call() {
     let (mut vm, lines) = printing_vm();
     for (source, says) in [
         (r#"h7:GetService("Log"):Info(5)"#, "message as a string"),
+        (
+            r#"h7:GetService("Log"):Info({ code = "x" })"#,
+            "a code and a message",
+        ),
         (r#"h7:GetService("Log"):Info("x", 5)"#, "fields as a table"),
         (
             r#"h7:GetService("Log"):Info("x", { f = function() end })"#,

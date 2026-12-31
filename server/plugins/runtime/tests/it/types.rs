@@ -131,7 +131,8 @@ fn the_plugin_secrets_declares_get_redact_and_names_in_and_core_declares_secret(
 fn the_plugin_log_declares_info_warn_and_error() {
     assert!(GLOBAL_D_LUAU.contains("function GetService(self, name: \"Log\"): Log"));
     for method in ["Info", "Warn", "Error"] {
-        let line = format!("function {method}(self, message: string, fields: JsonObject?): ()");
+        let line =
+            format!("function {method}(self, message: string | H7Error, fields: JsonObject?): ()");
         assert!(LOG_D_LUAU.lines().any(|l| l.trim() == line), "{line}");
     }
 }
