@@ -34,6 +34,8 @@ export interface IntentWindow {
   pluginLog(plugin: string): Promise<string[]>
   /** An ask for the prompt at `prompt` came to this window: it pops up here, not as a card in its chat. */
   asked(prompt: string): void
+  /** A pack view (plugin API v3 spec 11.3) for the Prompt at `prompt`: shown here, or taken away on close. */
+  pack(prompt: string, op: IntentOp): void
   ui(message: UiMessage): void
 }
 
@@ -248,6 +250,9 @@ export class TuiIntents implements IntentSurface {
         return DONE
       case ViewKind.HELP:
         this.send(op, view, { kind: "help" })
+        return DONE
+      case ViewKind.PACK:
+        this.window.pack(view.prompt ?? "", op)
         return DONE
       case ViewKind.LOG: {
         const plugin = view.pluginLog ?? ""

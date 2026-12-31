@@ -16,6 +16,7 @@ H7 keeps its data in `~/.h7` (`%USERPROFILE%\.h7` on Windows), or in `H7_HOME`:
 | `server.lock` | held by the running server |
 | `logs/server.log` | the server's log ([Debugging](debugging.md)) |
 | `plugins/` | your installed plugins and their `lock.json` |
+| `trusted-folders.toml` | what you accepted of each repo's `.h7/config.toml` `[settings]` ([Settings](settings.md)) |
 
 Each H7 home has its own server, so a second home is a second, separate H7:
 
@@ -138,6 +139,21 @@ is bound to that key.
 Idle keys, such as the screensaver's, are not actions: `[keys]` cannot move
 or unbind them. To turn the screensaver off, leave its plugin off with
 `[plugins] disabled = ["saver"]`.
+
+## A repo's .h7/config.toml
+
+A repo can hold its own `.h7/config.toml`. H7 reads it for each chat in
+the repo:
+
+| Table | What it does | Asks you first |
+| --- | --- | --- |
+| `[git]` | `coauthor = false` turns the co-author line off | no |
+| `[keys]` | `[]` unbinds a key; nothing else | no |
+| `[settings]` | sets plugin settings for the folder | yes, once per change ([Settings](settings.md)) |
+
+`[git]` and `[keys]` can only turn something off, so they apply at once.
+`[settings]` can change what a plugin does, so it applies only after you
+accept it.
 ## Experimental Codex sessions
 
 Codex support is experimental, and Claude Code remains the default. To use

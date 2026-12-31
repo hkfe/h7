@@ -203,7 +203,7 @@
 "enum:intents.ViewKind.help" = "supported: view.help"
 "enum:intents.ViewKind.log" = "supported: view.log"
 "enum:intents.ViewKind.mount" = "supported: view.mount"
-"enum:intents.ViewKind.pack" = "gap until 2027-03-31: intents 1.1.0 client side (plugin API v3 V1.9b)"
+"enum:intents.ViewKind.pack" = "gap until 2027-03-31: drawn as the list and one pick (all, one or none) until multi picks land (V1.9b); no conformance scenario yet"
 "enum:intents.ViewKind.picker" = "supported: view.picker"
 "enum:intents.ViewKind.plugins" = "supported: view.plugins"
 "enum:intents.ViewKind.settings" = "supported: view.settings"

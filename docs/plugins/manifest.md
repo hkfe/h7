@@ -188,6 +188,13 @@ And for every type: `default` (required unless `optional = true`),
 `deprecated` and `renamed_from`. An optional `string`, `path` or `model`
 set to `""` reads as unset.
 
+Plugin API 3 adds three layer keys. `folder = true` lets a repo's
+`.h7/config.toml` set the setting for its folder, once the person accepts
+it; `Settings:For(folder)` reads it. `thread = true` lets a chat set it.
+`loosens = true` marks a setting that widens what the plugin does; a
+folder never sets it, nor a secret or a setting with `hosts`, so `folder`
+cannot go with any of them. See [Settings](../guide/settings.md).
+
 The values live in one place: `<home>/plugins/<name>/settings.toml`, one
 `key = value` line per setting (H7 0.5 kept them in `config.toml` under
 `[plugins.<name>]`; H7 0.6 moves such a table into the plugin's
