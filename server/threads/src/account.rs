@@ -119,7 +119,7 @@ fn refused(why: AccountsError) -> ThreadError {
 
 /// What the user must be asked before a login gets text.
 #[derive(Default)]
-struct Questions {
+pub(crate) struct Questions {
     /// Logins whose text would go there without an agreement.
     from: Vec<String>,
     /// Settings that can make somebody else pay.
@@ -177,30 +177,47 @@ impl ThreadActor {
         Ok(Questions { from, payers })
     }
 
-    /// Records what the user accepted, once that is everything. Otherwise
-    /// the whole list, to ask. `hands`: the next message brings text of the
+    /// Somebody else signed in on the thread's login between the checks of a
+    /// message and the start of its process.
+    pub(crate) fn login_changed(&self) -> ThreadError {
+        ThreadError::NeedsOk {
+            why: format!(
+                "Somebody signed in on {} again just now. Nothing was sent.",
+                self.login_name(&self.state.login())
+            ),
+            how: "send it again".into(),
+        }
+    }
+
+    /// What the user accepted, once that is everything. Otherwise the whole
+    /// list, to ask. `hands`: the next message brings text of the
     /// conversation there.
-    pub(crate) async fn ask_or_accept(
+    pub(crate) async fn accepted(
         &self,
         to: &str,
         hands: bool,
         accepted: &[String],
-    ) -> Result<(), Refused> {
+    ) -> Result<Questions, Refused> {
         let seen = match hands {
             true => self.seen().await?,
             false => BTreeSet::new(),
         };
         let asked = self.questions(&seen, to).await?;
         let list = asked.list();
-        if list.is_empty() {
-            return Ok(());
+        match list.iter().all(|q| accepted.contains(q)) {
+            true => Ok(asked),
+            false => Err(Refused::Ask(list)),
+        }
+    }
+
+    /// Records it. Whether it was anything.
+    pub(crate) async fn save(&self, to: &str, asked: Questions) -> Result<bool, ThreadError> {
+        if asked.list().is_empty() {
+            return Ok(false);
         }
         let Some(logins) = self.deps.host.logins() else {
-            return Ok(());
+            return Ok(false);
         };
-        if !list.iter().all(|q| accepted.contains(q)) {
-            return Err(Refused::Ask(list));
-        }
         let target = to.to_owned();
         let saved = logins.update(move |accounts| {
             for from in &asked.from {
@@ -211,7 +228,8 @@ impl ThreadActor {
             }
             Ok(())
         });
-        saved.await.map_err(|e| self.login_error(e).into())
+        saved.await.map_err(|e| self.login_error(e))?;
+        Ok(true)
     }
 
     /// Whether the login `to` can be used, before a move: its folder, that
@@ -374,8 +392,8 @@ impl ThreadActor {
             return Ok(Err(crate::calls::coded(&e)));
         }
         let hands = self.hands_over(&login).await?;
-        let why = match self.ask_or_accept(&login, hands, &[]).await {
-            Ok(()) => return Ok(Ok(())),
+        let why = match self.accepted(&login, hands, &[]).await {
+            Ok(_) => return Ok(Ok(())),
             Err(why) => why,
         };
         let (code, message) = match why {
@@ -449,11 +467,15 @@ impl ThreadActor {
         }
         // The user's answer is kept first; the move itself then asks nothing.
         let hands = self.hands_over(&login).await?;
-        match self.ask_or_accept(&login, hands, &req.accepted).await {
-            Ok(()) => {}
+        let agreed = match self.accepted(&login, hands, &req.accepted).await {
+            Ok(agreed) => agreed,
             Err(Refused::Ask(list)) => return Ok(done(false, false, list)),
             Err(why) => return Ok(failed(self.cannot_move(why))),
-        }
+        };
+        let agreed = match self.save(&login, agreed).await {
+            Ok(saved) => saved,
+            Err(e) => return Ok(failed(self.cannot_move(e.into()))),
+        };
         let mut route = Route::on_login(&login, model);
         // A chosen model stays with its provider.
         if route.model.is_none() && route.backend == on.backend {
@@ -464,10 +486,20 @@ impl ThreadActor {
             mode: None,
             effort: None,
             by: asked_by(&letter.from),
+            accounts: true,
         };
         Ok(match self.route_to(ctx, letter.id, ask).await? {
             Ok(moved) => done(moved == Moved::Now, moved == Moved::Waits, Vec::new()),
-            Err(e) => failed(e),
+            Err(mut e) => {
+                if agreed {
+                    e.next = format!(
+                        "the thread stays where it is, but what you agreed to is saved: h7 \
+                         account agreed. {}",
+                        e.next
+                    );
+                }
+                failed(e)
+            }
         })
     }
 

@@ -5,12 +5,17 @@
 
 use crate::support;
 
+use std::path::Path;
+
 use h7_kernel::Presence;
 use h7_kernel::budget::RestartPolicy;
 use h7_plugins_host::actor::Origin;
+use h7_plugins_host::consent;
 use h7_plugins_host::host::{HostError, trust_of};
+use h7_plugins_host::packages::lockfile;
+use h7_plugins_host::workspaces::Consents;
 use h7_services_api::pb::plugins::Trust;
-use support::{addr, quick_policy, start_host, until};
+use support::{addr, fixture, quick_policy, start_host, start_host_in, until};
 
 fn stops(h: &support::Host, name: &str) -> usize {
     h.store
@@ -234,6 +239,102 @@ async fn print_and_warn_reach_the_plugin_log_redacted() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_vault_value_a_plugin_prints_is_stored_as_secret() {
+    use h7_plugins_runtime::faults::Level;
+
+    let home = tempfile::tempdir().unwrap();
+    h7_store::atomic::write(
+        &home.path().join("secrets.toml"),
+        b"[secrets]\nVAULT = \"fake-vault-value-1\"\n[plugins.other]\nkey = \"fake-plugin-key-2\"\n",
+    )
+    .unwrap();
+    let h = start_host_in(home, &["vaultprint"], RestartPolicy::plugin()).await;
+    let lines = until("logged", || {
+        let lines = h.host.log("vaultprint").unwrap();
+        (lines.iter().any(|l| l.text.starts_with("plugin key"))).then_some(lines)
+    })
+    .await;
+    let said = |start: &str| lines.iter().find(|l| l.text.starts_with(start)).unwrap();
+    let printed = said("vault");
+    assert_eq!(
+        (printed.level, printed.text.as_str()),
+        (Level::Info, "vault [secret] here")
+    );
+    let logged = said("plugin key");
+    assert_eq!(
+        (logged.level, logged.text.as_str()),
+        (
+            Level::Error,
+            r#"plugin key [secret] failed {"step":"send"}"#
+        )
+    );
+}
+
+/// A home whose `secrets.toml` holds the values the vault fixtures raise.
+fn vault_home() -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    h7_store::atomic::write(
+        &home.path().join("secrets.toml"),
+        b"[secrets]\nA = \"fake-vault-value-3\"\nB = \"fake-vault-value-4\"\n",
+    )
+    .unwrap();
+    home
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_raised_error_keeps_its_message_and_traceback_with_vault_values_hidden() {
+    use h7_plugins_runtime::faults::Level;
+
+    let h = start_host_in(vault_home(), &["vaultraise"], RestartPolicy::plugin()).await;
+    let lines = until("raised", || {
+        let lines = h.host.log("vaultraise").unwrap();
+        (lines.iter().any(|l| l.text.starts_with("error:"))).then_some(lines)
+    })
+    .await;
+    let raised = lines.iter().find(|l| l.text.starts_with("error:")).unwrap();
+    assert_eq!(raised.level, Level::Error);
+    assert!(
+        raised
+            .text
+            .starts_with("error: src/init.luau:5 send failed with [secret]"),
+        "{lines:?}"
+    );
+    assert!(raised.text.contains("stack traceback:"), "{lines:?}");
+    assert!(
+        lines.iter().all(|l| !l.text.contains("fake-vault-value")),
+        "{lines:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_load_error_hides_vault_values_in_the_log_and_the_stop_cause() {
+    use h7_services_api::pb::plugins::StoppedEvent;
+    use prost::Message;
+
+    let h = start_host_in(vault_home(), &["vaultload"], RestartPolicy::plugin()).await;
+    let stopped = until("stopped", || {
+        h.store.last(&addr("vaultload"), "plugins.stopped")
+    })
+    .await;
+    let cause = StoppedEvent::decode(stopped.as_slice()).unwrap().cause;
+    assert!(cause.contains("connect failed with [secret]"), "{cause}");
+    let lines = h.host.log("vaultload").unwrap();
+    let load = lines
+        .iter()
+        .find(|l| l.text.starts_with("load error:"))
+        .unwrap();
+    assert!(
+        load.text.contains("connect failed with [secret]")
+            && load.text.contains("stack traceback:"),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().all(|l| !l.text.contains("fake-vault-value")),
+        "{lines:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_load_error_is_redacted_in_the_log_and_the_stop_cause() {
     use h7_services_api::pb::plugins::StoppedEvent;
     use prost::Message;
@@ -269,4 +370,57 @@ fn trust_goes_by_the_install_source_and_the_index_tier() {
         Some(Trust::Community)
     );
     assert_eq!(trust_of(Origin::Registry, "unverified"), None);
+}
+
+/// Copies the fixture `name` into `<home>/plugins/<folder>`, with no lock
+/// entry.
+fn installed_folder(home: &Path, folder: &str, name: &str) {
+    let dir = home.join("plugins").join(folder);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    for file in ["plugin.toml", "src/init.luau"] {
+        std::fs::copy(fixture(name).join(file), dir.join(file)).unwrap();
+    }
+}
+
+/// Nothing agreed to, and nowhere to keep an answer: a call under any
+/// consent scope is refused `h7/consent_needed` without asking.
+fn agreed_to_nothing(c: &Consents) {
+    assert_eq!(c, &Consents::default());
+    let send = consent::scope("thread:send").unwrap();
+    assert!(!c.has(&send, "thread.send"));
+    assert!(!c.may_ask(&send));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_installed_folder_the_lock_does_not_name_agreed_to_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    installed_folder(home.path(), "hello", "hello");
+    let h = start_host_in(home, &[], RestartPolicy::plugin()).await;
+    let spec = h.host.spec("hello").expect("hello is listed");
+    assert_eq!(spec.origin, Origin::Registry);
+    agreed_to_nothing(&spec.consents);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_whose_manifest_names_another_plugin_agreed_to_nothing() {
+    // The lock names the folder `renamed` and agreed to `thread:send` for
+    // it; the manifest inside names `hello`.
+    let home = tempfile::tempdir().unwrap();
+    installed_folder(home.path(), "renamed", "hello");
+    let mut entry = lockfile::Entry {
+        version: "1.0.0".into(),
+        hash: String::new(),
+        source: lockfile::FROM_DEFAULTS.into(),
+        requires: Vec::new(),
+        other: Default::default(),
+    };
+    let mut agreed = Consents::default();
+    agreed.allow(&consent::scope("thread:send").unwrap());
+    entry.set_consents(&agreed.scopes, &agreed.refused);
+    let mut lock = lockfile::read(home.path()).unwrap();
+    lock.plugins.insert("renamed".into(), entry);
+    lockfile::write(home.path(), &lock).unwrap();
+    let h = start_host_in(home, &[], RestartPolicy::plugin()).await;
+    let spec = h.host.spec("hello").expect("hello is listed");
+    agreed_to_nothing(&spec.consents);
 }

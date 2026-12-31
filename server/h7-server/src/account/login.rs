@@ -201,7 +201,7 @@ impl App {
         let book = h7_svc_workspace::WorkspaceBook::open(&self.home, "o", "n")
             .map_err(|e| ServerError::start("the list of workspaces", e))?;
         let workspaces = book.entries().into_iter().map(|(_, root)| root).collect();
-        let defaults = self.agents.all().filter_map(|a| a.usual_folder()).collect();
+        let defaults = self.agents.all().flat_map(|a| a.main_folders()).collect();
         Ok((workspaces, defaults))
     }
 
@@ -235,7 +235,15 @@ impl App {
         if accounts.get(&who.id).is_some_and(|a| !a.unsure) {
             return self.sign_in(who, login, SAME);
         }
-        // It was never confirmed, or the last answer was no.
+        if accounts.get(&who.id).is_some_and(|a| a.confirmed) {
+            println!(
+                "The last login on {} was not confirmed. Its chats and what you agreed to\n\
+                 belong to the account you confirmed before that.",
+                who.name
+            );
+            return self.sign_in(who, login, CONFIRMED);
+        }
+        // Nobody was ever confirmed there.
         println!(
             "If {0} was in use before, sign in with the same account again. If you say yes to\n\
              another one, each thread on {0} starts a new chat with your next message there,\n\
@@ -245,15 +253,19 @@ impl App {
         self.sign_in(who, login, "Is this the account you want as")
     }
 
-    /// Runs the login of an added account. `question` is [`SAME`], or the
-    /// start of one that ends in the name.
+    /// Runs the login of an added account. `question` is [`SAME`],
+    /// [`CONFIRMED`], or the start of one that ends in the name.
     fn sign_in(&self, who: &Who, login: &[String], question: &str) -> Result<(), ServerError> {
+        let accounts = self.read()?;
+        accounts.with_folder(&who.id)?;
+        let lock = self.login_lock()?;
+        // Another terminal may have changed the list while this one waited.
+        // The folder stays the account's while the lock is held.
         let accounts = self.read()?;
         accounts.with_folder(&who.id)?.check_writable()?;
         let place = self.place(who, &accounts)?;
         let main = self.agents.who(who.agent, &accounts, who.agent.id());
         let main_before = self.signed_in(&main, &accounts);
-        let lock = self.login_lock()?;
         // From here on nothing runs on the account until the answer.
         let count = self.file.update(|a| a.begin_login(&who.id))?;
         self.terminal.parting(Some(unsigned(who)));
@@ -264,6 +276,7 @@ impl App {
         }
         drop(lock);
         let same = question == SAME;
+        let mut known = same || question == CONFIRMED;
         if matches!(after, After::No) {
             println!("{}", unsigned(who));
             if same {
@@ -272,12 +285,21 @@ impl App {
             return Err(ServerError::Said);
         }
         self.terminal.parting(Some(not_ready(who)));
-        let yes = if same {
+        let new = |start: &str| self.terminal.yes(&format!("{start} {}?", who.name), false);
+        let mut yes = if known {
             self.terminal.yes(question, false)
         } else {
-            self.terminal
-                .yes(&format!("{question} {}?", who.name), false)
+            new(question)
         };
+        if !yes && question == CONFIRMED {
+            println!(
+                "Then each thread on {0} starts a new chat with your next message there, which\n\
+                 also sends the conversation so far to this account.",
+                who.name
+            );
+            known = false;
+            yes = new("Use this account from now on as");
+        }
         if !yes {
             if same {
                 println!(
@@ -290,11 +312,11 @@ impl App {
             }
             return Err(ServerError::Said);
         }
-        // Only [`SAME`] says that it is the person from before.
+        // Only [`SAME`] and [`CONFIRMED`] say it is the person from before.
         let forgot = self.file.update(|a| {
             a.end_login(&who.id, count)?;
             // With the first login nothing hangs on it yet.
-            Ok(!same && count > 1 && a.forget_agreed(&who.id))
+            Ok(!known && count > 1 && a.forget_agreed(&who.id))
         })?;
         self.terminal.parting(None);
         if forgot {
@@ -341,11 +363,13 @@ impl App {
         accounts: &Accounts,
         login: &[String],
     ) -> Result<(), ServerError> {
-        let place = self.place(who, accounts)?;
+        // Refused before it waits for another login.
+        self.place(who, accounts)?;
         std::fs::create_dir_all(&self.home)
             .map_err(|e| ServerError::start("the home folder", e))?;
         self.check_program(&who.agent)?;
         let lock = self.login_lock()?;
+        let place = self.place(who, &self.read()?)?;
         let after = self.run_login(who, &place, login);
         drop(lock);
         if matches!(after, After::No) {
@@ -448,7 +472,7 @@ impl App {
     }
 
     /// Waits while another terminal signs in.
-    fn login_lock(&self) -> Result<File, ServerError> {
+    pub(super) fn login_lock(&self) -> Result<File, ServerError> {
         let failed = |e: io::Error| ServerError::Account(AccountsError::NotSaved(e));
         let mut options = OpenOptions::new();
         options.create(true).truncate(false).write(true);
@@ -493,6 +517,9 @@ impl App {
 }
 
 const SAME: &str = "Is this the same account as before?";
+
+/// The same after a login that was not confirmed: "before" could mean that one.
+const CONFIRMED: &str = "Is this the account you confirmed?";
 
 /// The environment of an added account in `folder`.
 pub(super) fn place_in(agent: &Agent, folder: PathBuf) -> Result<Place, ServerError> {

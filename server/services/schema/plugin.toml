@@ -81,3 +81,18 @@ class = "plugin"
 severity = "error"
 fixer = "author"
 retry = "no"
+
+[scopes.command]
+doc = "Run a plugin's commands."
+
+[scopes.key]
+doc = "Run a plugin's key actions."
+
+[scopes.ui]
+doc = "Use the inputs of a plugin's panels and views."
+
+[scopes.invoke]
+doc = "Call a plugin's exported functions."
+
+[scopes.exports]
+doc = "See a plugin's exports."

@@ -95,3 +95,11 @@ severity = "error"
 fixer = "author"
 retry = "no"
 caller_fault = true
+
+[scopes.read]
+doc = "Read the plugin's own stored data."
+basic = true
+
+[scopes.write]
+doc = "Change the plugin's own stored data."
+implies = ["read"]

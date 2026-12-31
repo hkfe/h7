@@ -34,6 +34,8 @@ use h7_services_host::{
 };
 use h7_statetree::derive::Derivers;
 use h7_statetree::replicator::Replicator;
+use h7_statetree::traits::TreeRead;
+use h7_statetree::value::Value;
 use h7_svc_catalog::{AppendHook, Builtins, Catalog, CatalogDeriver, PluginSettings, TomlSettings};
 use h7_svc_workspace::WorkspaceBook;
 use h7_threads::budgets::LogBudgets;
@@ -137,6 +139,37 @@ fn tells(replicator: Arc<OnceLock<Replicator>>) -> AppendHook {
             r.appended(log);
         }
     })
+}
+
+/// The threads service's summary fields, from each Thread node of the
+/// state tree (contract spec 8.3). Before the spine made the replicator,
+/// there are none.
+struct TreeSummaries(Arc<OnceLock<Replicator>>);
+
+impl h7_svc_threads::Summaries for TreeSummaries {
+    fn summary(&self, thread: &str) -> Option<h7_svc_threads::Summary> {
+        let addr: Address = thread.parse().ok()?;
+        let tree = self.0.get()?.read();
+        if !tree.exists(&addr) {
+            return None;
+        }
+        let text = |prop: &str| match tree.get(&addr, prop) {
+            Some(Value::Str(s)) => Some(s.clone()),
+            _ => None,
+        };
+        Some(h7_svc_threads::Summary {
+            title: text("title"),
+            state: match tree.get(&addr, "state") {
+                Some(Value::I64(n)) => i32::try_from(*n).ok(),
+                _ => None,
+            },
+            cwd: text("cwd"),
+            pinned: match tree.get(&addr, "pinned") {
+                Some(Value::Bool(b)) => Some(*b),
+                _ => None,
+            },
+        })
+    }
 }
 
 /// Schema services with calls that another part of the server answers,
@@ -261,8 +294,10 @@ pub fn tools_of(key: &str) -> &'static [&'static str] {
     match key {
         "threads" => &["thread:init"],
         // A thread's pick (`catalog.select`) is applied through the
-        // thread's own set_route, set_mode and set_effort.
-        "catalog" => &["thread:control"],
+        // thread's own set_route, set_mode and set_effort. A pick of
+        // another account needs accounts:use too: the catalog checks its
+        // caller holds it before it asks the thread.
+        "catalog" => &["thread:control", "accounts:use"],
         _ => &[],
     }
 }
@@ -424,7 +459,8 @@ impl ServicesSystem {
         }));
         let limits_feed = Follower::new(at.node.clone(), store.clone(), plan_limits.clone());
         let threads = h7_svc_threads::Threads::new(store.clone())
-            .map_err(|e| ServerError::start("the threads service", e))?;
+            .map_err(|e| ServerError::start("the threads service", e))?
+            .with_summaries(Arc::new(TreeSummaries(replicator.clone())));
         let mut backends = h7_backend_services::catalog(&backend_manifests()?);
         // Each entry says whether config.toml turns it on (as in 0.5).
         let switches = crate::backend_switch::Switches::read(at.home);
@@ -781,7 +817,7 @@ mod tests {
     #[test]
     fn only_threads_and_the_catalog_call_out() {
         assert_eq!(tools_of("threads"), &["thread:init"]);
-        assert_eq!(tools_of("catalog"), &["thread:control"]);
+        assert_eq!(tools_of("catalog"), &["thread:control", "accounts:use"]);
         for key in ["files", "search", "notices", "backends", "unknown"] {
             assert!(tools_of(key).is_empty(), "{key}");
         }

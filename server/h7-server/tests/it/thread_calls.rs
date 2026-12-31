@@ -147,7 +147,7 @@ pub async fn transcript(
 
 /// Waits until the thread's log has an entry of `kind` whose JSON holds
 /// `text`.
-async fn until_logged(
+pub(crate) async fn until_logged(
     client: &Client,
     threads: &Address,
     thread: &Address,

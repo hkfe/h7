@@ -65,6 +65,8 @@ test("a stale pairing is paired again, and one narrowed by hand stays", async ()
   const cases: [Pairing, PairReason | undefined][] = [
     // Paired before server:stop or accounts:use existed.
     [{ tools: ["*", "logs:read"], isolation: "I0" }, "lacks_tools"],
+    // Paired before accounts:use existed.
+    [{ tools: ["*", "logs:read", "server:stop"], isolation: "I0" }, "lacks_tools"],
     // Paired at the server's default level before the window ran at I0.
     [{ tools: ["*", "logs:read", "server:stop"], isolation: "I0" }, "lacks_tools"],
     [{ tools: ["*", "logs:read", "server:stop", "accounts:use"], isolation: "I1" }, "isolation"],

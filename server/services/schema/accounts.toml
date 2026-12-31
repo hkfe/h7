@@ -38,6 +38,15 @@ doc = "Records that a conversation may move from one account to another, in this
 args = { from = { n = 1, type = "string" }, to = { n = 2, type = "string" }, on = { n = 3, type = "bool" } }
 requires = { tool = "accounts:use" }
 
+[scopes.read]
+doc = "See which accounts the person is signed in to, and what they are called."
+basic = true
+
+[scopes.use]
+doc = "Choose which account a thread or a new thread runs on, which decides whose login and plan pays. Only the person's own windows hold it: no plugin or agent does, and `*` leaves it out."
+sensitive = true
+grantable = false
+
 [events.changed]
 doc = "The accounts, a default, an agreement or a login's state changed: read the list again."
 visibility = "replicated"

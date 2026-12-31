@@ -47,9 +47,10 @@ fn what_was_agreed_does_not_pass_to_another_person() {
         .unwrap();
     // Somebody else signed in: the user says so, H7 says what that means.
     m.run(&["login", "work"], "n\n").fails();
-    // The same login again, and "yes, this is the account I want".
-    let ran = m.run(&["login", "work"], "y\n").ok();
-    ran.never_says("same account as before?");
+    // The other one stays: not the confirmed one, but the one to use.
+    let ran = m.run(&["login", "work"], "n\ny\n").ok();
+    ran.never_says("same account as before?")
+        .says("Is this the account you confirmed?");
     let now = accounts(&m);
     assert!(now.all()[0].ready);
     assert!(
@@ -64,9 +65,16 @@ fn what_was_agreed_does_not_pass_to_another_person() {
     m.run(&["login", "work"], "y\n").ok();
     assert!(accounts(&m).has_agreed("claude", &id));
     assert_eq!(accounts(&m).person(&id), 1);
-    // Nobody answered.
+    // Nobody answered, then the confirmed account came back: it keeps its
+    // chats and agreements.
     m.run(&["login", "work"], "").fails();
-    m.run(&["login", "work"], "y\n").ok().says("asks again");
+    m.run(&["login", "work"], "n\nn\n").fails();
+    let ran = m.run(&["login", "work"], "y\n").ok();
+    ran.never_says("asks again");
+    assert!(accounts(&m).has_agreed("claude", &id));
+    assert_eq!(accounts(&m).person(&id), 1);
+    m.run(&["login", "work"], "n\n").fails();
+    m.run(&["login", "work"], "n\ny\n").ok().says("asks again");
     assert!(!accounts(&m).has_agreed("claude", &id));
 }
 

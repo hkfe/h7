@@ -45,6 +45,22 @@ impl<'a> Agent<'a> {
         let folder = self.table.default_folder.as_ref()?;
         Some(std::env::home_dir()?.join(folder))
     }
+
+    /// Every folder the main login may be in: the usual one, and for each
+    /// other variable an account gets, its usual folder and the one this
+    /// process has.
+    pub(super) fn main_folders(&self) -> Vec<PathBuf> {
+        let home = std::env::home_dir();
+        let usual = self.table.default_env.values();
+        let usual = usual.filter_map(|folder| Some(home.as_ref()?.join(folder)));
+        let here = self.table.set_env.keys().filter_map(std::env::var_os);
+        let here = here.map(PathBuf::from).filter(|p| p.is_absolute());
+        self.usual_folder()
+            .into_iter()
+            .chain(usual)
+            .chain(here)
+            .collect()
+    }
 }
 
 /// A login: `id` is an account's id, or the provider's own for Main.

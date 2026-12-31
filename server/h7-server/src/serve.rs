@@ -361,6 +361,8 @@ impl Server {
         .map_err(|e| ServerError::start("the gateway", e))?;
         self.desk_task = Some(gateway.spawn());
         self.gateway = Some(gateway.clone());
+        // `h7 debug` names a gateway stream's chunks from what was opened.
+        self.debug.set_streams(Some(gateway.streams()));
         let to_gateway = Arc::new(ToGateway::new(
             core.warden.clone(),
             grants,

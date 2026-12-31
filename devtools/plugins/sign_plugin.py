@@ -432,7 +432,8 @@ def verify_dir(folder: Path, keys: dict[str, Key]) -> list[str]:
 
 
 # The 0.6 host's local tables: a manifest may still list them, and the host
-# accepts any version (server/plugins/host/src/catalog.rs LOCAL_KEYS).
+# accepts any version (the local services in server/services/schema/local/;
+# catalog::uses does not check their range).
 LOCAL_KEYS = ("input", "tasks", "ui")
 # What an H7 offers for a local key: any requirement matches it.
 ANY_VERSION = "*"
@@ -1122,6 +1123,14 @@ def publish(
         plugin["yanked"] = sorted(listed, key=semver.Version.parse)
         if not plugin["yanked"]:
             del plugin["yanked"]
+        # The first H7 it does not start on, and why (contract spec 9.3),
+        # as build_index.py writes them. H7 hides it from that H7 on.
+        for key in ("incompatible", "reason"):
+            value = entry.get(key) if entry is not None and "incompatible" in entry else None
+            if isinstance(value, str):
+                plugin[key] = value
+            else:
+                plugin.pop(key, None)
     _raise_floors(index)
     _narrow(index, plugins)
     _check_published(index, report)

@@ -4,7 +4,7 @@ use h7_services_api::pb::{thread as t, threads as th};
 use h7_services_host::Hosted;
 use h7_services_host::testing::{FakeOutbound, TestEnv, collect, unary};
 use h7_store::log::NewEntry;
-use h7_svc_threads::Threads;
+use h7_svc_threads::{Summaries, Summary, Threads};
 use h7_warden::{PathAccess, Paths};
 use prost::Message;
 
@@ -467,4 +467,103 @@ async fn the_position_before_an_entry_reads_exactly_that_entry() {
             .collect();
         assert_eq!(got, [(seq, kind.to_owned())]);
     }
+}
+
+/// The summaries of one thread, by address.
+struct OneSummary(String);
+
+impl Summaries for OneSummary {
+    fn summary(&self, thread: &str) -> Option<Summary> {
+        (thread == self.0).then(|| Summary {
+            title: Some("Fix the build".into()),
+            state: Some(h7_services_api::pb::tree::ThreadState::Waiting as i32),
+            cwd: Some("/work".into()),
+            pinned: Some(true),
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn list_and_get_carry_the_summary_fields() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let (one, two) = (env.addr("thread/one"), env.addr("thread/two"));
+    for thread in [&one, &two] {
+        store
+            .logs()
+            .append(
+                thread,
+                NewEntry::new(
+                    thread.clone(),
+                    "thread.text",
+                    t::TextEvent {
+                        text: "hi".into(),
+                        origin: None,
+                    }
+                    .encode_to_vec(),
+                ),
+            )
+            .await
+            .unwrap();
+        store.logs().flush(thread).await.unwrap();
+    }
+    let svc = Threads::new(store.clone())
+        .unwrap()
+        .with_summaries(std::sync::Arc::new(OneSummary(one.to_string())));
+    let ctx = env.i1(&["threads:read"]);
+    let list = th::ListReply::decode(
+        unary(
+            svc.dispatch(
+                &ctx,
+                "list",
+                &th::ListRequest {
+                    prefix: None,
+                    limit: 10,
+                }
+                .encode_to_vec(),
+            ),
+        )
+        .await
+        .unwrap()
+        .as_slice(),
+    )
+    .unwrap();
+    let of = |addr: &h7_kernel::Address| {
+        list.threads
+            .iter()
+            .find(|i| i.address == addr.to_string())
+            .cloned()
+            .unwrap()
+    };
+    let summed = of(&one);
+    assert_eq!(summed.title.as_deref(), Some("Fix the build"));
+    assert_eq!(
+        summed.state,
+        Some(h7_services_api::pb::tree::ThreadState::Waiting as i32)
+    );
+    assert_eq!(summed.cwd.as_deref(), Some("/work"));
+    assert_eq!(summed.pinned, Some(true));
+    // A thread with no node yet leaves every summary field unset.
+    let bare = of(&two);
+    assert_eq!(
+        (bare.title, bare.state, bare.cwd, bare.pinned),
+        (None, None, None, None)
+    );
+    let got = th::GetReply::decode(
+        unary(
+            svc.dispatch(
+                &ctx,
+                "get",
+                &th::GetRequest {
+                    thread: one.to_string(),
+                }
+                .encode_to_vec(),
+            ),
+        )
+        .await
+        .unwrap()
+        .as_slice(),
+    )
+    .unwrap();
+    assert_eq!(got.info.unwrap().title.as_deref(), Some("Fix the build"));
 }

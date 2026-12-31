@@ -22,12 +22,15 @@ args = { name = { n = 1, type = "string" }, description = { n = 2, type = "strin
 returns = { registered = { n = 1, type = "bool" } }
 requires = { tool = "tools:register" }
 errors = ["h7/tools_bad_tool", "h7/tools_taken"]
+# Plugin tools are not active in 0.6 (spec 7.6).
+status = "parked"
 
 [calls.unregister]
 doc = "Removes a tool the caller owns."
 args = { name = { n = 1, type = "string" } }
 returns = { removed = { n = 1, type = "bool" } }
 requires = { tool = "tools:register" }
+status = "parked"
 
 [calls.invoke]
 doc = "Runs a tool with JSON input."
@@ -35,6 +38,7 @@ args = { name = { n = 1, type = "string" }, input_json = { n = 2, type = "string
 returns = { output = { n = 1, type = "string" }, is_error = { n = 2, type = "bool" } }
 requires = { tool = "tools:invoke" }
 errors = ["h7/tools_unknown", "h7/tools_failed"]
+status = "parked"
 
 [events.tool_registered]
 doc = "A tool was registered."
@@ -95,3 +99,15 @@ class = "plugin"
 severity = "error"
 fixer = "author"
 retry = "no"
+
+[scopes.read]
+doc = "See the tools plugins offer to agents."
+basic = true
+
+[scopes.invoke]
+doc = "Run tools that plugins offer. Not active in 0.6."
+implies = ["read"]
+
+[scopes.register]
+doc = "Offer tools to agents. Not active in 0.6."
+implies = ["read"]

@@ -1,19 +1,29 @@
 //! Markdown docs: an index, one page per service (its calls, events,
 //! remotes, nodes, actions, types and errors) and every permission, all
-//! under `--out`. The reference page of every error code is apart: it is
-//! committed at `docs/errors.md` (error codes spec 13), and
-//! `--errors-page` writes it. Generated from the same IR as the code, so
-//! they cannot drift.
+//! under `--out`. Two outputs are committed instead. The reference page of
+//! every error code is at `docs/errors.md` (error codes spec 13), and
+//! `--errors-page` writes it. The plugin author reference ([`reference`]),
+//! an index and a page per service a plugin can use, is under
+//! `docs/plugins/api`. Generated from the same IR as the code, so they
+//! cannot drift.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use h7_errors_model::{Class, Fixer, Retry, Severity, Show, Word};
+use heck::ToUpperCamelCase;
 
+use crate::emit::dluau;
+use crate::emit::rust_grants::{methods, param_kind};
 use crate::emit::{HEADER_LINE, OutFile, first_line, log_kind, summary};
 use crate::errlock::{ErrorsLock, release};
-use crate::ir::{Area, CORE_AREA, ErrorInfo, Ir, Message, Origin, Requires, Service};
-use crate::model::{Coalesce, Direction, Isolation, RemoteKind, Visibility, WorkspaceAccess};
+use crate::ir::{
+    Area, CORE_AREA, ErrorInfo, Ir, LEGACY_TOOLS, Message, Origin, Requires, Service, Stability,
+};
+use crate::model::{
+    CallStatus, Coalesce, Combine, Consent, Direction, Isolation, Level, RemoteKind, Visibility,
+    WorkspaceAccess,
+};
 
 pub fn emit(ir: &Ir) -> Vec<OutFile> {
     let mut out = vec![OutFile {
@@ -106,6 +116,48 @@ fn doc_section(o: &mut String, name: &str, doc: &str) {
     }
 }
 
+/// `doc` with a line that marks a call, event or hook point that is not
+/// plain stable (plugin API v3 spec 16.5): its level, the release it came
+/// in when the schema says, and its deprecation. A plain one is unchanged.
+fn marked(doc: &str, st: &Stability) -> String {
+    let mut marks = Vec::new();
+    match st.level {
+        Level::Stable => {}
+        Level::Proposed => marks.push(
+            "Proposed: only a dev plugin may use it, and the registry refuses a plugin that does."
+                .to_string(),
+        ),
+        Level::Internal => marks.push(format!(
+            "Internal: only for {}.",
+            code_list(&st.internal_for)
+        )),
+    }
+    if let Some(since) = &st.since {
+        marks.push(format!("Since {since}."));
+    }
+    if let Some(d) = &st.deprecated {
+        let instead = d
+            .use_
+            .as_ref()
+            .map(|u| format!(": use `{u}` instead"))
+            .unwrap_or_default();
+        marks.push(format!(
+            "Deprecated since {}{instead}. Removed in {}.",
+            d.since, d.removal
+        ));
+    }
+    if marks.is_empty() {
+        return doc.to_string();
+    }
+    let doc = doc.trim();
+    let marks = marks.join(" ");
+    if doc.is_empty() {
+        marks
+    } else {
+        format!("{doc}\n\n{marks}")
+    }
+}
+
 /// Who may call, by isolation level: `any` for I4, else `up to I<n>`.
 fn isolation(i: Isolation) -> String {
     if i == Isolation::I4 {
@@ -113,6 +165,120 @@ fn isolation(i: Isolation) -> String {
     } else {
         format!("up to {i:?}")
     }
+}
+
+/// `a, b` in backticks, or `-` for none.
+fn code_list(items: &[String]) -> String {
+    if items.is_empty() {
+        return "-".to_string();
+    }
+    items
+        .iter()
+        .map(|i| format!("`{i}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The Permissions section of a service page (contract spec 7.1): each
+/// scope, what it allows and the calls it holds, then its params and the
+/// legacy tools its calls need. Empty for a service with none of them.
+fn scopes(ir: &Ir, s: &Service) -> String {
+    let mut legacy: Vec<(String, Vec<String>)> = Vec::new();
+    for tool in LEGACY_TOOLS {
+        let calls: Vec<String> = s
+            .calls
+            .iter()
+            .filter(|c| c.requires.tool == *tool)
+            .map(|c| format!("{}.{}", s.key, c.name))
+            .collect();
+        if !calls.is_empty() {
+            legacy.push(((*tool).to_string(), calls));
+        }
+    }
+    if s.scopes.is_empty() && s.params.is_empty() && legacy.is_empty() {
+        return String::new();
+    }
+    let mut o = String::from(
+        "## Permissions\n\nA plugin that declares this service gets its basic scopes, and any other it lists in `scopes = [...]`. A scope's tool is `<key>:<scope>`.\n\n",
+    );
+    if !s.scopes.is_empty() {
+        o.push_str("| Scope | Allows | Granted | Consent | Includes | Calls |\n|---|---|---|---|---|---|\n");
+        for sc in &s.scopes {
+            let mut granted = if !sc.grantable {
+                "never".to_string()
+            } else if sc.basic {
+                "basic".to_string()
+            } else {
+                "when listed".to_string()
+            };
+            if sc.grantable && !sc.tiers.is_empty() {
+                let _ = write!(granted, " (tiers: {})", sc.tiers.join(", "));
+            }
+            if sc.eager {
+                granted.push_str("; loads the plugin at start");
+            }
+            let mut consent = match sc.consent {
+                Consent::None => "none",
+                Consent::Install => "at install",
+                Consent::FirstUse => "on first use",
+            }
+            .to_string();
+            if sc.sensitive {
+                consent.push_str("; asked again when an update adds calls");
+            }
+            let includes: Vec<String> = sc
+                .implies
+                .iter()
+                .map(|i| format!("{}:{i}", s.key))
+                .collect();
+            let _ = writeln!(
+                o,
+                "| `{}:{}` | {} | {granted} | {consent} | {} | {} |",
+                s.key,
+                sc.name,
+                cell(&sc.doc),
+                code_list(&includes),
+                code_list(&methods(ir, &s.key, &sc.name))
+            );
+        }
+        o.push('\n');
+    }
+    if !s.params.is_empty() {
+        o.push_str("| Parameter | Kind | Required | Values | Tokens only some tiers may use |\n|---|---|---|---|---|\n");
+        for p in &s.params {
+            let tokens = p
+                .token_tiers
+                .iter()
+                .map(|(token, tiers)| format!("`{token}`: {}", tiers.join(", ")))
+                .collect::<Vec<_>>();
+            let tokens = if tokens.is_empty() {
+                "-".to_string()
+            } else {
+                tokens.join("; ")
+            };
+            let _ = writeln!(
+                o,
+                "| `{}` | {} | {} | {} | {tokens} |",
+                p.name,
+                param_kind(p.kind),
+                yes(p.required),
+                code_list(&p.values)
+            );
+        }
+        o.push('\n');
+    }
+    if !legacy.is_empty() {
+        let tools = legacy
+            .iter()
+            .map(|(tool, calls)| format!("`{tool}` ({})", code_list(calls)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            o,
+            "Legacy tools, kept by name for paired clients and never granted to a plugin (contract spec 7.1): {tools}.\n"
+        );
+    }
+    o
 }
 
 fn index(ir: &Ir) -> String {
@@ -142,6 +308,7 @@ fn service(ir: &Ir, s: &Service) -> String {
         "Luau: `h7:GetService(\"{}\")`. Protobuf package: `h7.svc.{}`. Schema file: `{}`.\n",
         s.name, s.key, s.file
     );
+    o.push_str(&scopes(ir, s));
     if !s.calls.is_empty() {
         o.push_str(
             "## Calls\n\n| Call | Arguments | Returns | Needs | Errors |\n|---|---|---|---|---|\n",
@@ -172,7 +339,7 @@ fn service(ir: &Ir, s: &Service) -> String {
         }
         o.push('\n');
         for c in &s.calls {
-            doc_section(&mut o, &c.name, &c.doc);
+            doc_section(&mut o, &c.name, &marked(&c.doc, &c.stability));
         }
     }
     if !s.events.is_empty() {
@@ -192,7 +359,7 @@ fn service(ir: &Ir, s: &Service) -> String {
         }
         o.push('\n');
         for e in &s.events {
-            doc_section(&mut o, &e.name, &e.doc);
+            doc_section(&mut o, &e.name, &marked(&e.doc, &e.stability));
         }
         let logged: Vec<_> = s.events.iter().filter(|e| e.log).collect();
         if !logged.is_empty() {
@@ -243,6 +410,7 @@ fn service(ir: &Ir, s: &Service) -> String {
             doc_section(&mut o, &r.name, &r.doc);
         }
     }
+    o.push_str(&hooks_section(s));
     if !s.nodes.is_empty() {
         o.push_str("## State tree\n\n| Node | Path | Visibility | Properties | Children |\n|---|---|---|---|---|\n");
         for n in &s.nodes {
@@ -346,30 +514,101 @@ fn service(ir: &Ir, s: &Service) -> String {
             o.push('\n');
         }
     }
-    let errs = s.errors(ir);
-    if !errs.is_empty() {
-        o.push_str("## Errors\n\nBesides the built-in ones on the error codes page, `docs/errors.md` in the repo.\n\n| Code | Message | Cause | Next step | Details |\n|---|---|---|---|---|\n");
-        for e in errs {
-            let details = e
-                .details
-                .as_ref()
-                .zip(e.service.as_deref())
-                .and_then(|(d, k)| {
-                    let owner = ir.service(k)?;
-                    Some(fields_text(owner, owner.message(d)?))
-                })
-                .unwrap_or_else(|| "-".to_string());
-            let _ = writeln!(
-                o,
-                "| `{}` | {} | {} | {} | {details} |",
-                e.code,
-                cell(&e.message),
-                cell(&e.doc),
-                cell(&e.next)
-            );
+    o.push_str(&errors_section(ir, s));
+    o
+}
+
+/// What a combine rule does, in one sentence.
+fn combine_meaning(c: Combine) -> &'static str {
+    match c {
+        Combine::Strictest => {
+            "deny wins over ask, and ask over pass; the chain stops at the first deny"
         }
-        o.push('\n');
+        Combine::Sequence => "each hook sees the last one's output",
+        Combine::First => "the first verdict other than pass wins",
     }
+}
+
+fn combine_word(c: Combine) -> &'static str {
+    match c {
+        Combine::Strictest => "strictest",
+        Combine::Sequence => "sequence",
+        Combine::First => "first",
+    }
+}
+
+/// The Hook points section of a service page (plugin API v3 spec 8.1):
+/// each point, its scope, input, verdicts, deadline and fault rule.
+/// Empty for a service with none.
+fn hooks_section(s: &Service) -> String {
+    if s.hooks.is_empty() {
+        return String::new();
+    }
+    let mut o = String::from(
+        "## Hook points\n\nA plugin declares a point under `[hooks.<key>]` in `plugin.toml`, which grants its scope, and handles it with `Hooks:On(name, fn)`. A fault (an error, a timeout or a verdict the point does not allow) counts as the point's fault verdict, or the one the plugin picks.\n\n| Point | Key | Scope | Input | Verdicts | Chain | Deadline | On a fault |\n|---|---|---|---|---|---|---|---|\n",
+    );
+    for h in &s.hooks {
+        let _ = writeln!(
+            o,
+            "| `{}` | `{}` | `{}` | `{}` | {} | {} | {} ms | `{}`; a plugin may pick {} |",
+            h.name,
+            h.key,
+            h.scope,
+            h.input,
+            code_list(&h.verdicts),
+            combine_word(h.combine),
+            h.deadline_ms,
+            h.fail,
+            code_list(&h.fail_choices)
+        );
+    }
+    o.push('\n');
+    let mut combines: Vec<Combine> = Vec::new();
+    for h in &s.hooks {
+        if !combines.contains(&h.combine) {
+            combines.push(h.combine);
+        }
+    }
+    for c in combines {
+        let _ = writeln!(o, "- **{}**: {}.", combine_word(c), combine_meaning(c));
+    }
+    o.push('\n');
+    for h in &s.hooks {
+        doc_section(&mut o, &h.name, &marked(&h.doc, &h.stability));
+    }
+    o
+}
+
+/// The Errors section of a service page: the codes its calls declare.
+/// Empty for a service with none.
+fn errors_section(ir: &Ir, s: &Service) -> String {
+    let errs = s.errors(ir);
+    if errs.is_empty() {
+        return String::new();
+    }
+    let mut o = String::from(
+        "## Errors\n\nBesides the built-in ones on the error codes page, `docs/errors.md` in the repo.\n\n| Code | Message | Cause | Next step | Details |\n|---|---|---|---|---|\n",
+    );
+    for e in errs {
+        let details = e
+            .details
+            .as_ref()
+            .zip(e.service.as_deref())
+            .and_then(|(d, k)| {
+                let owner = ir.service(k)?;
+                Some(fields_text(owner, owner.message(d)?))
+            })
+            .unwrap_or_else(|| "-".to_string());
+        let _ = writeln!(
+            o,
+            "| `{}` | {} | {} | {} | {details} |",
+            e.code,
+            cell(&e.message),
+            cell(&e.doc),
+            cell(&e.next)
+        );
+    }
+    o.push('\n');
     o
 }
 
@@ -746,6 +985,255 @@ fn permissions(ir: &Ir) -> String {
                 isolation(r.isolation)
             );
         }
+    }
+    o
+}
+
+/// Where the plugin author reference is committed, from the repository
+/// root. The folder also holds hand-written pages (`testing.md`).
+pub const REFERENCE_DIR: &str = "docs/plugins/api";
+
+/// How every reference page starts, so the freshness check can tell the
+/// generator's pages in [`REFERENCE_DIR`] from the hand-written ones.
+pub const REFERENCE_MARK: &str = "<!-- @generated by h7-services-gen";
+
+/// The service H7 calls a plugin through. `h7:GetService` never hands it
+/// out: its calls are the host's, made to the plugin.
+const HOST_ONLY: &str = "Plugin";
+
+/// Services `h7:GetService` hands out at one actor's address, by name: the
+/// plugin runtime's `bridge::ADDRESSED`. Its tests check the two match.
+pub const ADDRESSED: &[&str] = &["Thread"];
+
+/// Services whose plugin table the plugin runtime writes, by name, with
+/// the file under `server/plugins/runtime/types` that types it. The plugin
+/// runtime's tests check each file declares the service.
+pub const RUNTIME_TYPES: &[(&str, &str)] = &[
+    ("Input", "UI"),
+    ("Net", "Net"),
+    ("Secrets", "Secrets"),
+    ("Settings", "Settings"),
+    ("Tasks", "Tasks"),
+    ("UI", "UI"),
+];
+
+/// Whether a plugin can use the service: a runtime-local one, or one
+/// `h7:GetService` hands out (the rule of its generated overloads) with a
+/// scope a plugin may hold or a signal it can connect to.
+fn for_plugins(ir: &Ir, s: &Service) -> bool {
+    if s.local {
+        return true;
+    }
+    if s.name == HOST_ONLY {
+        return false;
+    }
+    let events = !dluau::plugin_events(ir, s).is_empty();
+    let handed_out = !s.calls.is_empty() || events;
+    handed_out && (events || s.scopes.iter().any(|sc| sc.grantable))
+}
+
+/// The plugin author reference: an index, and a page per service a plugin
+/// can use with its scopes, consent, calls, parked calls, signals and
+/// errors. Committed under [`REFERENCE_DIR`], each path from the
+/// repository root.
+pub fn reference(ir: &Ir) -> Vec<OutFile> {
+    let mut services: Vec<&Service> = ir.services.iter().filter(|s| for_plugins(ir, s)).collect();
+    services.sort_by(|a, b| a.key.cmp(&b.key));
+    let mut out = vec![OutFile {
+        path: format!("{REFERENCE_DIR}/index.md"),
+        contents: reference_index(&services),
+    }];
+    for s in services {
+        out.push(OutFile {
+            path: format!("{REFERENCE_DIR}/{}.md", s.key),
+            contents: reference_page(ir, s),
+        });
+    }
+    out
+}
+
+fn reference_head(from: &str, title: &str) -> String {
+    format!("{REFERENCE_MARK} from {from}. Do not edit. -->\n\n# {title}\n\n")
+}
+
+fn reference_index(services: &[&Service]) -> String {
+    let mut o = reference_head("server/services/schema", "Plugin API reference");
+    o.push_str("Every service a plugin can use. Declare it under `[services]` in `plugin.toml`, then get it with `h7:GetService(name)`. Each page says what the service does, the scopes a plugin can hold for it and what they ask the person, its calls and its errors.\n\n");
+    for local in [true, false] {
+        let rows: Vec<&&Service> = services.iter().filter(|s| s.local == local).collect();
+        if rows.is_empty() {
+            continue;
+        }
+        if local {
+            o.push_str("## Runtime services\n\nThey run inside the plugin runtime.\n\n");
+        } else {
+            o.push_str("## H7 services\n\nTheir calls go to H7, and each needs a scope, listed under Permissions on its page.\n\n");
+        }
+        o.push_str("| Service | Version | What it does |\n|---|---|---|\n");
+        for s in rows {
+            let _ = writeln!(
+                o,
+                "| [{}]({}.md) | {} | {} |",
+                s.name,
+                s.key,
+                s.version,
+                cell(first_line(&s.doc))
+            );
+        }
+        o.push('\n');
+    }
+    o.push_str("[The test harness](testing.md) runs a plugin's specs. The pages of H7 0.5's plugin API are in `docs/archive/plugins-0.5` in the repo.\n");
+    o
+}
+
+/// The range a plugin declares for the service as it is now: `^<major>.<minor>`.
+fn range(s: &Service) -> String {
+    semver::Version::parse(&s.version).map_or_else(
+        |_| s.version.clone(),
+        |v| format!("^{}.{}", v.major, v.minor),
+    )
+}
+
+fn reference_page(ir: &Ir, s: &Service) -> String {
+    let mut o = reference_head(&format!("server/services/schema/{}", s.file), &s.name);
+    let _ = writeln!(o, "{}\n", s.doc.trim());
+    let get = if ADDRESSED.contains(&s.name.as_str()) {
+        format!(
+            "get one {key} with `local {name} = h7:GetService(\"{name}\"):At({key})`, where `{key}` is its address. The calls below are on that table",
+            name = s.name,
+            key = s.key
+        )
+    } else {
+        format!(
+            "get it with `local {name} = h7:GetService(\"{name}\")`",
+            name = s.name
+        )
+    };
+    let _ = writeln!(
+        o,
+        "Version {}. Declare it under `[services]` in `plugin.toml` as `{} = \"{}\"`, then {get}.\n",
+        s.version,
+        s.key,
+        range(s)
+    );
+    let runtime = RUNTIME_TYPES
+        .iter()
+        .find(|(name, _)| *name == s.name)
+        .map(|(_, file)| *file);
+    if s.local {
+        o.push_str("It runs inside the plugin runtime.");
+        if let Some(file) = runtime {
+            let _ = write!(
+                o,
+                " Its functions and types are in `server/plugins/runtime/types/{file}.d.luau` in the repo."
+            );
+        }
+        o.push_str("\n\n");
+    } else if let Some(file) = runtime {
+        let _ = writeln!(
+            o,
+            "The plugin runtime writes its table, so its types are in `server/plugins/runtime/types/{file}.d.luau` in the repo and can differ from the calls below.\n"
+        );
+    } else {
+        let _ = writeln!(
+            o,
+            "Its types are in `devtools/docs/types/services/{}.d.luau` in the repo.\n",
+            s.name
+        );
+    }
+    o.push_str(&scopes(ir, s));
+    o.push_str(&reference_calls(ir, s));
+    o.push_str(&reference_signals(ir, s));
+    o.push_str(&hooks_section(s));
+    o.push_str(&errors_section(ir, s));
+    o
+}
+
+/// The Calls section of a reference page, as Luau sees them. Empty for a
+/// service with none.
+fn reference_calls(ir: &Ir, s: &Service) -> String {
+    if s.calls.is_empty() {
+        return String::new();
+    }
+    let mut o = String::from(
+        "## Calls\n\nEach returns a `Future` (a `Stream` for a stream call): `:Await()` (a Stream: `:Next()`) gives the value and an error.\n\n| Call | Returns | Needs | Errors |\n|---|---|---|---|\n",
+    );
+    let mut parked = false;
+    for c in &s.calls {
+        let (Some(req), Some(rep)) = (s.message(&c.request), s.message(&c.reply)) else {
+            continue;
+        };
+        let args = req
+            .fields
+            .iter()
+            .map(|f| format!("{}: {}", dluau::param(&f.name), dluau::luau_type(ir, &f.ty)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let wrap = if c.stream { "Stream" } else { "Future" };
+        let mark = if c.status == CallStatus::Parked {
+            parked = true;
+            " (parked)"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            o,
+            "| {}{mark} | {} | {} | {} |",
+            cell(&format!("`{}({args})`", c.name.to_upper_camel_case())),
+            cell(&format!("`{wrap}<{}>`", dluau::reply_type(ir, s, rep))),
+            needs(&c.requires),
+            code_list(&c.errors)
+        );
+    }
+    o.push('\n');
+    if parked {
+        o.push_str("A parked call is in the types but does nothing yet in this H7. `plugin check` warns about a call to it (`h7/check_parked`).\n\n");
+    }
+    for c in &s.calls {
+        let doc = if c.status == CallStatus::Parked {
+            format!("Parked. {}", c.doc.trim())
+        } else {
+            c.doc.clone()
+        };
+        doc_section(
+            &mut o,
+            &c.name.to_upper_camel_case(),
+            &marked(&doc, &c.stability),
+        );
+    }
+    o
+}
+
+/// The Signals section of a reference page: the events a plugin can
+/// connect to. Empty for a service with none.
+fn reference_signals(ir: &Ir, s: &Service) -> String {
+    let events = dluau::plugin_events(ir, s);
+    if events.is_empty() {
+        return String::new();
+    }
+    let mut o = String::from("## Signals\n\n| Signal | Carries |\n|---|---|\n");
+    for e in &events {
+        let Some(m) = s.message(&e.message) else {
+            continue;
+        };
+        let carries = if m.fields.is_empty() {
+            "-".to_string()
+        } else {
+            m.fields
+                .iter()
+                .map(|f| format!("`{}: {}`", f.name, dluau::luau_type(ir, &f.ty)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let _ = writeln!(o, "| `{}` | {carries} |", e.name.to_upper_camel_case());
+    }
+    o.push('\n');
+    for e in &events {
+        doc_section(
+            &mut o,
+            &e.name.to_upper_camel_case(),
+            &marked(&e.doc, &e.stability),
+        );
     }
     o
 }

@@ -302,6 +302,36 @@ class FolderLayoutTest(Case):
         lines = self.ok("install", "shiny", *here, env={"H7_VERSION": "0.5.3-rc.1"})
         self.assertEqual(lines[-1], "installed shiny 1.2.0")
 
+    def test_a_plugin_marked_incompatible_is_not_searched_and_info_says_why(self):
+        text = (self.folder / "registry.toml").read_text(encoding="utf-8")
+        text = text.replace(
+            "verified = true\n", 'verified = true\nincompatible = "0.6.0"\nreason = "uses the 0.5 sessions API"\n'
+        )
+        (self.folder / "registry.toml").write_text(text, encoding="utf-8")
+        here = ["--registry", str(self.folder)]
+        names = [line.split()[0] for line in self.ok("search", *here, env={"H7_VERSION": "0.6.0-dev"})]
+        self.assertEqual(names, ["motion", "sparkle"])
+        self.assertIn(
+            "  starts:      no, not on this H7 0.6.0: uses the 0.5 sessions API",
+            self.ok("info", "shiny", *here, env={"H7_VERSION": "0.6.0"}),
+        )
+        # An older H7 still finds it.
+        names = [line.split()[0] for line in self.ok("search", *here, env={"H7_VERSION": "0.5.3"})]
+        self.assertEqual(names, ["motion", "shiny", "sparkle"])
+        self.assertNotIn("starts:", "\n".join(self.ok("info", "shiny", *here, env={"H7_VERSION": "0.5.3"})))
+
+    def test_index_v2_carries_incompatible(self):
+        build = {"hash": "0" * 64, "files": ["init.lua"]}
+        plugin = {"incompatible": "0.6.0", "reason": "old", "latest": "1.0.0", "versions": {"1.0.0": {"builds": [build]}}}
+        entry = core.flatten_v2({"plugins": {"old": plugin}})["old"]
+        self.assertEqual(core.refusal(entry, "0.6.1"), "old")
+        self.assertIsNone(core.refusal(entry, "0.5.9"))
+        self.assertIsNone(core.refusal(entry, "dev"))
+        self.assertEqual(
+            core.refusal({"incompatible": "0.6.0"}, "0.6.0"),
+            "the registry marks it as not starting on H7 0.6.0 or newer",
+        )
+
     def test_an_h7_that_is_not_a_version_does_not_refuse_one(self):
         text = (self.folder / "registry.toml").read_text(encoding="utf-8")
         text = text.replace("verified = true\n", 'verified = true\nh7 = "<0.6.0"\n')

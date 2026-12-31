@@ -34,6 +34,7 @@ mod set_route;
 mod settings;
 mod spawnq;
 mod state;
+mod summary;
 mod swap;
 mod swap_accounts;
 mod system;

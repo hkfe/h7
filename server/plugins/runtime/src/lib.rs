@@ -5,12 +5,14 @@
 pub mod bridge;
 pub mod entry_tap;
 pub mod error;
+pub mod errors;
 pub mod exports;
 pub mod fault;
 pub mod faults;
 pub mod future;
 pub mod glue;
 pub mod loader;
+pub mod log;
 pub mod net05;
 pub mod outbox;
 pub mod rt;

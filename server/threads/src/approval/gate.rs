@@ -24,6 +24,10 @@ use super::rules::Rule;
 /// How long the gate waits for plugin hooks before it asks the user.
 pub const GATE_DEADLINE: Duration = Duration::from_millis(250);
 
+/// Why the gate denies every tool call of a summary turn (routes spec
+/// 8.2): the agent writes a summary and runs nothing.
+pub const SUMMARY_TURN: &str = "summary turn: no tools";
+
 /// Where a rule lives. Session: the thread's log (`thread.rule_added`).
 /// Folder and Global: `<H7_HOME>/threads/rules.json`. Config: the home
 /// `config.toml` `[approvals] allow`.

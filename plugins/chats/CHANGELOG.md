@@ -1,5 +1,10 @@
 # chats
 
+## 0.8.0
+
+- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
+- Lists the `thread` scope `edit`, which renaming and pinning need. H7 0.6 grants `thread` no scope a plugin does not list.
+
 ## 0.7.0
 
 - `/rename`, `/pin` and `/unpin` answer in the window that ran them, as the command's reply, instead of a toast in every window.

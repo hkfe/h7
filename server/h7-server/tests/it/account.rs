@@ -242,9 +242,10 @@ fn a_new_login_needs_the_same_person_and_stops_the_account_meanwhile() {
     ran.says("Then Work must not go on")
         .says("add this one under a new name");
     assert!(!m.one().ready);
-    // Now there is no confirmed account to be the same as.
+    // "Before" could mean the one that was not confirmed.
     let ran = m.run(&["login", "work"], "y\n").ok();
-    ran.never_says("same account as before?");
+    ran.never_says("same account as before?")
+        .says("Is this the account you confirmed? [y/N]");
     assert!(m.one().ready);
 }
 
@@ -374,7 +375,7 @@ fn what_h7_cannot_add_is_refused_before_anything_runs() {
 
 #[test]
 fn a_chosen_folder_must_be_free() {
-    let m = Machine::new();
+    let mut m = Machine::new();
     let user = m.user();
     let project = user.join("project");
     for dir in [&user.join(".claude"), &user.join(".codex"), &project] {
@@ -385,12 +386,23 @@ fn a_chosen_folder_must_be_free() {
     fs::write(m.home().join("workspaces.toml"), book).unwrap();
     let inside = project.join("login");
     fs::create_dir_all(&inside).unwrap();
+    let profiles = user.join(".config");
+    fs::create_dir_all(profiles.join("anthropic")).unwrap();
+    let moved = user.join("moved");
+    fs::create_dir_all(moved.join("anthropic")).unwrap();
+    let here = moved.join("anthropic");
+    m.set("ANTHROPIC_CONFIG_DIR", here.to_str().unwrap());
     for (folder, why) in [
         (PathBuf::from("relative"), "absolute"),
         (user.join("nowhere"), "does not exist"),
         (user.join(".claude"), "usual login"),
         // Another provider's.
         (user.join(".codex"), "usual login"),
+        // Main's profiles are in `anthropic` there, as an account's would be.
+        (profiles.clone(), "usual login"),
+        (profiles.join("anthropic"), "usual login"),
+        // The same where a variable of this shell puts them.
+        (moved.clone(), "usual login"),
         (inside, "inside a workspace"),
         (m.home(), "H7's own folder"),
     ] {

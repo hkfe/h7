@@ -148,8 +148,10 @@ impl Drop for Leash {
 /// The first [`ANSWER_MAX`] bytes of `pipe`, as text.
 async fn some_of(pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> std::io::Result<String> {
     let mut said = Vec::new();
-    if let Some(pipe) = pipe {
-        pipe.take(ANSWER_MAX).read_to_end(&mut said).await?;
+    if let Some(mut pipe) = pipe {
+        (&mut pipe).take(ANSWER_MAX).read_to_end(&mut said).await?;
+        // The rest too: a program that cannot write on would never end.
+        tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await?;
     }
     Ok(String::from_utf8_lossy(&said).into_owned())
 }

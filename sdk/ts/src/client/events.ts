@@ -11,7 +11,7 @@ import type { Transport } from "../gen/transport.js"
 export const RESUBSCRIBE_MS = 1_000
 
 /** Ends after which the subscription is opened again, and how long after. */
-const AGAIN: Readonly<Record<string, number>> = { "h7/sdk_reconnected": 0, "h7/svc_busy": RESUBSCRIBE_MS }
+const AGAIN: Readonly<Record<string, number>> = { "h7/sdk_reconnected": 0, "h7/svc_busy": RESUBSCRIBE_MS, "h7/actor_cold": RESUBSCRIBE_MS }
 
 /**
  * Runs `fn` for each `event` of `service`, also over a reconnect. Events sent

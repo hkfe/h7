@@ -783,6 +783,10 @@ impl HotSession for LiveSession {
         Box::pin(self.session.send(input, cause))
     }
 
+    fn send_summary(&self, prompt: String) -> BoxFuture<'_, Result<(), EngineError>> {
+        Box::pin(self.session.send_summary(prompt))
+    }
+
     fn stop(
         self: Box<Self>,
         grace: Duration,

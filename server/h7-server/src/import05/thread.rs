@@ -233,6 +233,7 @@ fn record_kind(body: &RecordBody) -> Option<&'static str> {
         RecordBody::UserMessage { .. } => kinds::USER_MESSAGE,
         RecordBody::Approval { .. } => kinds::APPROVAL,
         RecordBody::Answer { .. } => kinds::ANSWER,
+        RecordBody::SummaryTurn => kinds::TURN_STARTED,
     })
 }
 

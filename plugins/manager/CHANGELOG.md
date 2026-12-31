@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.12.0
+
+- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
+
+## 0.11.0
+
+- The panel lists each name a plugin shares with another source (two plugins' commands, an action or setting id, a default key): who keeps it and who does not.
+
+## 0.10.0
+
+- The panel lists each call the Warden refused a plugin, with how many times and the fix its author makes in `plugin.toml`. A plugin with refusals gets a log button.
+
+## 0.9.0
+
+- A plugin that does not start on this H7 (`h7/plugin_incompatible`) shows as "does not start on this H7" with the registry's reason and `/plugin remove`. It gets no log button, since reading its log would start it.
+
 ## 0.8.0
 
 - `/manager` opens the Plugins panel in the window that ran it, also after you closed it.

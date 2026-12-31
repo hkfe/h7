@@ -349,7 +349,7 @@ fn colour_props_are_table_fields_in_a_ui_plugin() {
 #[test]
 fn only_a_single_local_binds_a_handle() {
     let root = tempfile::tempdir().unwrap();
-    let dir = plugin(root.path(), "[services]\ngit = \"^2.0\"\nchat = \"^2.0\"\n");
+    let dir = plugin(root.path(), "[services]\ngit = \"^1.0\"\nchat = \"^2.0\"\n");
     let code = "--!strict\n\
                 local Git, Chat = h7:GetService(\"Git\"), h7:GetService(\"Chat\")\n\
                 Chat:AddWorktree(\"x\")\n\
@@ -366,51 +366,9 @@ fn only_a_single_local_binds_a_handle() {
 }
 
 #[test]
-fn chat_reads_need_the_read_scope() {
-    let root = tempfile::tempdir().unwrap();
-    let dir = plugin(root.path(), "[services]\nchat = \"^2.0\"\n");
-    let code = "--!strict\nlocal Chat = h7:GetService(\"Chat\")\n\
-                local _ = Chat:Get(\"x\")\n\
-                Chat.Changed:Connect(function() end)\n\
-                local function f(s: any) return Chat:Of(s) end\n\
-                local _ = f\n";
-    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
-    let mut denied: Vec<String> = lint_problems(&dir)
-        .into_iter()
-        .filter(|p| p.starts_with("h7/scope_denied"))
-        .collect();
-    denied.sort();
-    assert_eq!(
-        denied,
-        [
-            "h7/scope_denied Chat:Changed needs Chat scope \"read\"; add it to [services] chat",
-            "h7/scope_denied Chat:Get needs Chat scope \"read\"; add it to [services] chat",
-            "h7/scope_denied Chat:Of needs Chat scope \"read\"; add it to [services] chat",
-        ]
-    );
-    // Read covers them; write implies read.
-    for scopes in ["read", "write"] {
-        let manifest = format!("chat = {{ version = \"^2.0\", scopes = [\"{scopes}\"] }}\n");
-        let toml = std::fs::read_to_string(dir.join("plugin.toml")).unwrap();
-        let toml = toml.replace("chat = \"^2.0\"\n", &manifest);
-        std::fs::write(dir.join("plugin.toml"), &toml).unwrap();
-        let problems = lint_problems(&dir);
-        assert!(
-            !problems.iter().any(|p| p.starts_with("h7/scope_denied")),
-            "{scopes}: {problems:?}"
-        );
-        std::fs::write(
-            dir.join("plugin.toml"),
-            toml.replace(&manifest, "chat = \"^2.0\"\n"),
-        )
-        .unwrap();
-    }
-}
-
-#[test]
 fn code_in_a_backtick_string_is_linted() {
     let root = tempfile::tempdir().unwrap();
-    let dir = plugin(root.path(), "[services]\ngit = \"^2.0\"\nchat = \"^2.0\"\n");
+    let dir = plugin(root.path(), "[services]\ngit = \"^1.0\"\nchat = \"^2.0\"\n");
     let code = "--!strict\nlocal Git = h7:GetService(\"Git\")\n\
                 local a = `{Git:AddWorktree(\"x\")}`\n\
                 local b = `{h7:GetService(\"Chat\")} {h7:GetService(\"Notify\")}`\n\
@@ -625,6 +583,36 @@ fn a_0_6_plugin_needs_no_entry_for_its_own_tables_nor_0_5_scopes() {
 }
 
 #[test]
+fn a_schema_call_needs_a_scope_the_grant_holds_and_the_problem_names_it() {
+    let root = tempfile::tempdir().unwrap();
+    let code = "--!strict\nlocal Git = h7:GetService(\"Git\")\nlocal _ = Git:Status(\"/p\")\n\
+                local _ = Git:AddWorktree(\"/p\", \"b\", \"/w\")\n\
+                local _ = h7:GetService(\"Plugins\"):Install(\"x\")\n";
+    let denied = |services: &str| -> Vec<String> {
+        let dir = plugin(root.path(), services);
+        std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+        lint_problems(&dir)
+            .into_iter()
+            .filter(|p| p.starts_with("h7/scope_denied"))
+            .collect()
+    };
+    let none = denied("[services]\ngit = \"^1.0\"\nplugins = \"^1.0\"\n");
+    assert_eq!(none.len(), 2, "{none:?}");
+    assert!(
+        none[0].contains("Git:AddWorktree needs scope \"write\" of git"),
+        "{none:?}"
+    );
+    assert!(
+        none[1].contains("Plugins:Install needs plugins:manage, which no plugin may hold"),
+        "{none:?}"
+    );
+    let write = denied(
+        "[services]\ngit = { version = \"^1.0\", scopes = [\"write\"] }\nplugins = \"^1.0\"\n",
+    );
+    assert_eq!(write.len(), 1, "{write:?}");
+}
+
+#[test]
 fn the_0_6_local_tables_need_no_declaring_and_a_palette_holds_raw_colours() {
     let root = tempfile::tempdir().unwrap();
     let dir = plugin(root.path(), "");
@@ -665,4 +653,139 @@ fn plugins_export_needs_no_declaration() {
             .any(|p| p.starts_with("h7/service_undeclared")),
         "{problems:?}"
     );
+}
+
+/// The problems of `dir` with `code`, as `<level> <message>`.
+fn coded(dir: &Path, code: &str) -> Vec<String> {
+    check_dir(dir)
+        .into_iter()
+        .filter(|p| p.code.as_str() == code)
+        .map(|p| format!("{} {}", p.level.as_str(), p.message))
+        .collect()
+}
+
+#[test]
+fn a_call_the_service_does_not_have_fails_and_the_problem_lists_its_calls() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "[services]\ngit = \"^1.0\"\n");
+    let code = "--!strict\nlocal Git = h7:GetService(\"Git\")\n\
+                local _ = Git:Statuss(\"/p\")\nlocal _ = Git:Status(\"/p\")\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let unknown = coded(&dir, "h7/check_method_unknown");
+    assert_eq!(unknown.len(), 1, "{unknown:?}");
+    assert!(
+        unknown[0].starts_with("error Git:Statuss is not a call of Git; its calls are ")
+            && unknown[0].contains("Status, Watch, Worktrees"),
+        "{unknown:?}"
+    );
+}
+
+#[test]
+fn members_the_runtime_adds_are_calls_and_a_thread_is_reached_through_at() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(
+        root.path(),
+        "[services]\nplugins = \"^1.0\"\nthread = \"^1.0\"\n",
+    );
+    let code = "--!strict\nlocal Plugins = h7:GetService(\"Plugins\")\n\
+                Plugins:Export({ Ease = function(x: number) return x end })\n\
+                local _ = Plugins:Get(\"other\")\n\
+                local Thread = h7:GetService(\"Thread\")\n\
+                local _ = Thread:At(\"h7://you/laptop/thread/t1\")\n\
+                Thread:Rename(\"notes\")\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let unknown = coded(&dir, "h7/check_method_unknown");
+    assert_eq!(
+        unknown,
+        ["error Thread calls go to one actor: call Thread:At(address):Rename(..)"]
+    );
+}
+
+#[test]
+fn commands_and_keys_match_their_handlers_both_ways() {
+    let root = tempfile::tempdir().unwrap();
+    let extra = "[commands.go]\ndescription = \"Go\"\n\
+                 [commands.wt]\ndescription = \"No handler\"\n\
+                 [keys.next]\nkeys = [\"ctrl+k\"]\ndescription = \"Next\"\n\
+                 [keys.prev]\nkeys = [\"ctrl+p\"]\ndescription = \"No handler\"\n";
+    let dir = plugin(root.path(), extra);
+    let code = "--!strict\nlocal Input = h7:GetService(\"Input\")\n\
+                Input:Command(\"go\", function() end)\n\
+                Input:Key(\"next\", function() end)\n\
+                Input:Command(\"ghost\", function() end)\n\
+                Input:Key(\"jump\", function() end)\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let undeclared: Vec<(String, u32)> = check_dir(&dir)
+        .into_iter()
+        .filter(|p| p.code.as_str() == "h7/binding_undeclared")
+        .map(|p| (p.level.as_str().to_string(), p.at.unwrap().1))
+        .collect();
+    assert_eq!(
+        undeclared,
+        [("error".to_string(), 5), ("error".to_string(), 6)]
+    );
+    let missing: Vec<(String, String)> = check_dir(&dir)
+        .into_iter()
+        .filter(|p| p.code.as_str() == "h7/lazy_undeclared")
+        .map(|p| (p.level.as_str().to_string(), p.key.join(".")))
+        .collect();
+    assert_eq!(
+        missing,
+        [
+            ("error".to_string(), "commands.wt".to_string()),
+            ("error".to_string(), "keys.prev".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn a_parked_call_and_a_tools_table_warn_on_this_h7() {
+    let root = tempfile::tempdir().unwrap();
+    let extra = "[services]\ntools = { version = \"^1.0\", scopes = [\"register\"] }\n\
+                 [tools.status]\ndescription = \"The status\"\n";
+    let dir = plugin(root.path(), extra);
+    let code = "--!strict\nlocal Tools = h7:GetService(\"Tools\")\n\
+                local _ = Tools:Register(\"status\", \"The status\", \"{}\")\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems = check_dir(&dir);
+    // The 0.6 handle's Register names the tool, so it is neither missing
+    // nor undeclared.
+    let bindings: Vec<&str> = (problems.iter())
+        .map(|p| p.code.as_str())
+        .filter(|c| c.contains("undeclared") || c.contains("handler_missing"))
+        .collect();
+    assert!(bindings.is_empty(), "{problems:?}");
+    let parked: Vec<(String, String)> = problems
+        .into_iter()
+        .filter(|p| p.code.as_str() == "h7/check_parked")
+        .map(|p| (p.level.as_str().to_string(), p.message))
+        .collect();
+    assert_eq!(parked.len(), 2, "{parked:?}");
+    assert!(
+        parked.iter().all(|(level, _)| level == "warn"),
+        "{parked:?}"
+    );
+    assert!(
+        parked[0]
+            .1
+            .starts_with("Tools:Register is not active in this H7 yet"),
+        "{parked:?}"
+    );
+    assert!(
+        parked[1]
+            .1
+            .starts_with("plugin tools are not active in 0.6"),
+        "{parked:?}"
+    );
+}
+
+#[test]
+fn a_parked_capability_is_an_error_from_the_version_that_refuses_it() {
+    use h7_plugins_host::manifest::{PARKED_REFUSES_FROM, Severity, parked_level};
+    let v = |s: &str| semver::Version::parse(s).unwrap();
+    assert_eq!(PARKED_REFUSES_FROM, v("0.7.0"));
+    assert_eq!(parked_level(&v("0.6.0-dev")), Severity::Warn);
+    assert_eq!(parked_level(&v("0.6.5")), Severity::Warn);
+    assert_eq!(parked_level(&v("0.7.0-dev")), Severity::Error);
+    assert_eq!(parked_level(&v("0.7.1")), Severity::Error);
 }

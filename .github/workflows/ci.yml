@@ -70,6 +70,7 @@ jobs:
       index: ${{ steps.plan.outputs.index }}
       luau: ${{ steps.plan.outputs.luau }}
       plugins: ${{ steps.plan.outputs.plugins }}
+      docs: ${{ steps.plan.outputs.docs }}
       sdk: ${{ steps.plan.outputs.sdk }}
       actionlint: ${{ steps.plan.outputs.actionlint }}
       build: ${{ steps.plan.outputs.build }}
@@ -942,6 +943,37 @@ jobs:
       # The review job labels the pull request `needs-review`.
       pull-requests: write
 
+  # The plugins the plugin guides build (devtools/docs/examples.py plugins:
+  # a guide's plugin.toml block and the luau blocks that name their files)
+  # pass `plugin check --strict` and `plugin test` on this commit's
+  # h7-server, so a guide cannot drift from the plugin API.
+  docs:
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: ./.github/actions/rust
+      - name: Build h7-server
+        run: cargo build --locked -p h7-server
+      - name: The guides' plugins pass check and test
+        run: |
+          set -euo pipefail
+          python devtools/docs/examples.py plugins --out "$RUNNER_TEMP/guide-plugins" > "$RUNNER_TEMP/guide-plugins.txt"
+          cat "$RUNNER_TEMP/guide-plugins.txt"
+          while read -r dir; do
+            echo "::group::$dir"
+            target/debug/h7-server plugin check --strict "$dir"
+            target/debug/h7-server plugin test "$dir"
+            echo "::endgroup::"
+          done < "$RUNNER_TEMP/guide-plugins.txt"
+
   # The release archives for every target (build.yml): on pull requests only
   # when a build input changed or it is labelled `build` or `preview`
   # (which also uploads them), always on pushes and in the merge queue.
@@ -1019,7 +1051,7 @@ jobs:
   # first reports flaky tests.
   ci:
     name: ci
-    needs: [changes, rust, ts, desktop, python, lint, index, plugins, build, coverage]
+    needs: [changes, rust, ts, desktop, python, lint, index, plugins, docs, build, coverage]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10

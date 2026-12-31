@@ -5,6 +5,8 @@
 --
 --   Plugins            running 12 · lazy 3 · broken 1
 --   my-weather: repeated errors (h7/plugin_error) · /plugin reload my-weather
+--   my-weather: refused net:api.example.com x312: list "api.example.com" in hosts ...
+--   zed: name collision (command /deploy): plugin:alpha keeps it, not plugin:zed
 --   Name    Version  Status   Origin    Restarts
 --
 -- Installing, updating, removing and reloading stay with /plugin, which
@@ -40,8 +42,15 @@ local function draw()
 		add({ Id = "summary", Kind = "text", Text = if #list == 0 then "No plugins." else Rows.summary(list) })
 		local problems = {}
 		for _, p in list do
-			if Rows.isProblem(p) then
-				table.insert(problems, { Label = p.Name, Detail = Rows.problem(p) })
+			local problem = Rows.problem(p)
+			if problem then
+				table.insert(problems, { Label = p.Name, Detail = problem })
+			end
+			for _, line in Rows.refusals(p) do
+				table.insert(problems, { Label = p.Name, Detail = line })
+			end
+			for _, line in Rows.conflicts(p) do
+				table.insert(problems, { Label = p.Name, Detail = line })
 			end
 		end
 		if #problems > 0 then
@@ -65,7 +74,7 @@ local function draw()
 		-- A log button for each problem, then "Read again".
 		local buttons = 0
 		for _, p in list do
-			if Rows.isProblem(p) and buttons < 8 then
+			if Rows.hasLog(p) and buttons < 8 then
 				buttons += 1
 				add({
 					Id = "log-" .. p.Name,

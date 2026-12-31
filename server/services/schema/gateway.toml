@@ -251,3 +251,19 @@ args = { focus = { n = 1, type = "address?" }, typing = { n = 2, type = "bool" }
 requires = { tool = "gateway:presence" }
 rate = "10/s"
 coalesce = "latest"
+
+[scopes.attach]
+doc = "Open a client session. Only clients hold it."
+grantable = false
+
+[scopes.read]
+doc = "Follow the state tree and thread logs as a client. Only clients hold it."
+grantable = false
+
+[scopes.presence]
+doc = "Say where a client is looking and whether its person is typing. Only clients hold it."
+grantable = false
+
+[scopes.deliver]
+doc = "Send intents to windows. Only the server does this."
+grantable = false

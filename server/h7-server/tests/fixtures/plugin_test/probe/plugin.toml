@@ -1,4 +1,4 @@
-schema = 3
+schema = 4
 name = "probe"
 version = "1.0.0"
 description = "The plugin test harness's own fixture"
@@ -12,6 +12,8 @@ usage = { version = "^1" }
 approvals = { version = "^1" }
 # Not "read": History:List is refused.
 history = { version = "^1", scopes = ["usage"] }
+# "write" asks for consent: the spec gives it or not.
+files = { version = "^1", scopes = ["write"] }
 
 [load]
 eager = true

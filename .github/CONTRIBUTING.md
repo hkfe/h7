@@ -320,6 +320,7 @@ cancelled one fails it.
 | a crate under `server/` or `devtools/`, `rust-toolchain.toml`, `.cargo/` (with `clippy.toml`), `.config/nextest.toml` | rust |
 | a `Cargo.toml` or `Cargo.lock` change | rust, every crate |
 | `clients/tui/` | tui |
+| `clients/tui/src/`, `sdk/ts/src/` (h7-lints' `client_facts.rs` reads them; only `h7-lints` is tested) | rust too |
 | `clients/desktop/` | desktop (`src-tauri/Cargo.lock`: python too) |
 | `Cargo.toml`, `rust-toolchain.toml`, `.cargo/` (with `clippy.toml`; what the desktop's Rust core builds with), `Cargo.lock`, `server/*/Cargo.toml` (its installers name their licences) | desktop too |
 | `clients/desktop/test/fixtures/golden/` (recorded 0.5 event streams the desktop's transcript test reads) | desktop |

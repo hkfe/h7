@@ -24,7 +24,7 @@ fn capability_calls_need_their_tool_grant() {
         ("git", "remove_worktree", "git:write"),
         ("git", "prune_worktrees", "git:write"),
         ("git", "delete_branch", "git:write"),
-        ("git", "fetch", "git:write"),
+        ("git", "fetch", "git:remote"),
         ("exec", "run", "exec:run"),
         ("exec", "has", "exec:run"),
         ("net", "request", "net:request"),

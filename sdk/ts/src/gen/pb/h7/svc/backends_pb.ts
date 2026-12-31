@@ -440,7 +440,7 @@ export const BackendsUnknownDetailsSchema: GenMessage<BackendsUnknownDetails> = 
  */
 export const Backends: GenService<{
   /**
-   * One helper completion, queued behind the helper limit (spec 10.1). thread is the thread the text is from: the call runs on that thread's account. Once an account was added, a call that belongs to no thread is refused.
+   * One helper completion, queued behind the helper limit (spec 10.1). thread is the thread the text is from: the call runs on that thread's account. H7 cannot see where a caller has its text from: a plugin that names a thread must send no other thread's text. Once an account was added, a call that belongs to no thread is refused.
    *
    * @generated from rpc h7.svc.backends.Backends.Complete
    */

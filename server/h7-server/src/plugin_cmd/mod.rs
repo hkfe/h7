@@ -7,6 +7,7 @@
 //! h7-server plugin publish [dir] --dry-run [--out <dir>]
 //! h7-server plugin new <name> [--dir <parent>]
 //! h7-server plugin test [dir] [--json] [-k <text>]
+//! h7-server plugin migrate [dir] [--json]
 //! ```
 //!
 //! `check` is the manifest, layout, lint and docs check of
@@ -14,20 +15,24 @@
 //! the plugin (its plugin API, H7 version and `[services]`). `pack` and
 //! `publish --dry-run` write the registry build exactly as 0.5 did (same
 //! layout rules, same bytes), so published hashes stay valid. `test` runs
-//! the plugin's specs on the plugin host (`crate::plugin_test`). Installing,
+//! the plugin's specs on the plugin host (`crate::plugin_test`). `migrate`
+//! moves a plugin API 2 folder (`schema = 3`) to plugin API 3. Installing,
 //! updating and removing are the `plugins` service's (`/plugin` in a
 //! client), not commands here.
 
 mod check;
+mod migrate;
 mod new;
 mod pack;
 
+use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use h7_errors::{Code, Coded};
 
 pub use check::{Checked, check_dirs, fit};
+pub use migrate::{API3_SINCE, Migrated, migrate};
 pub use new::create;
 pub use pack::{Packed, index_entry, pack_dir};
 
@@ -52,7 +57,10 @@ pub const USAGE: &str = "\
                                          install removed defaults again (all without names)
   h7-server plugin test [dir] [--json] [-k <text>]
                                          run the plugin's tests/*.spec.luau against a fake H7
-                                         (-k: only the cases whose name contains the text)";
+                                         (-k: only the cases whose name contains the text)
+  h7-server plugin migrate [dir] [--json]
+                                         move a plugin API 2 folder (schema = 3) to plugin API 3:
+                                         rewrites plugin.toml and lists what is left to do";
 
 /// The plugin codes, each also in `h7_errors::BUILTIN`.
 pub mod codes {
@@ -89,6 +97,11 @@ pub enum PluginCommand {
         dir: PathBuf,
         json: bool,
         filter: Option<String>,
+    },
+    /// Moves a plugin API 2 folder to plugin API 3.
+    Migrate {
+        dir: PathBuf,
+        json: bool,
     },
     /// The embedded default plugins, and which ones this H7 holds back.
     Defaults {
@@ -134,6 +147,8 @@ pub enum PluginCmdError {
     TestsFailed { failed: usize, total: usize },
     #[error("the plugin tests cannot run")]
     Tests(#[from] crate::plugin_test::TestError),
+    #[error("{} cannot be migrated: {why}", dir.display())]
+    Migrate { dir: PathBuf, why: String },
 }
 
 impl PluginCmdError {
@@ -157,7 +172,8 @@ impl Coded for PluginCmdError {
         match self {
             PluginCmdError::CheckFailed { .. }
             | PluginCmdError::Problems { .. }
-            | PluginCmdError::TestsFailed { .. } => codes::PLUGIN_PROBLEMS,
+            | PluginCmdError::TestsFailed { .. }
+            | PluginCmdError::Migrate { .. } => codes::PLUGIN_PROBLEMS,
             _ => codes::PLUGIN_FOLDER,
         }
     }
@@ -189,6 +205,9 @@ impl Coded for PluginCmdError {
                 "run h7-server plugin check on the folder, then try again".into()
             }
             PluginCmdError::Taken { .. } => "pick another name, or --dir another folder".into(),
+            PluginCmdError::Migrate { .. } => {
+                "migrate takes a plugin.toml that reads as TOML and says schema = 3".into()
+            }
             PluginCmdError::Build { .. }
             | PluginCmdError::Read { .. }
             | PluginCmdError::Write { .. } => {
@@ -328,27 +347,182 @@ pub fn parse(words: &[String]) -> Result<PluginCommand, ServerError> {
             }
             _ => Err(usage("plugin defaults takes only --json")),
         },
-        "migrate" | "consent" | "dev" | "play" | "tools" | "install" | "update" => Err(usage(
-            format!("plugin {verb} is not in H7 0.6 ({})", gone(verb)),
-        )),
+        "migrate" => {
+            let (mut dir, mut json) = (None, false);
+            for w in rest {
+                match w.as_str() {
+                    "--json" => json = true,
+                    flag if flag.starts_with('-') => {
+                        return Err(usage(format!("plugin migrate: unknown flag {flag}")));
+                    }
+                    d if dir.is_none() => dir = Some(PathBuf::from(d)),
+                    extra => return Err(usage(format!("unexpected argument {extra}"))),
+                }
+            }
+            let dir = dir.unwrap_or_else(|| PathBuf::from("."));
+            Ok(PluginCommand::Migrate { dir, json })
+        }
+        old if is_gone(old, false) => Err(usage(format!(
+            "plugin {old} is not in H7 0.6 ({})",
+            gone(old)
+        ))),
         other => Err(usage(format!("unknown plugin command {other}"))),
     }
 }
 
+/// One plugin authoring command, here or gone: a row of [`VERBS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Verb {
+    /// The word typed: `check` for `h7-server plugin check`, or a whole
+    /// command of H7 0.5's server such as `plugin-check`.
+    pub name: &'static str,
+    /// A command of its own (`h7-server <name>`), not one of `plugin`'s.
+    pub top: bool,
+    /// Its arguments, as the usage shows them.
+    pub args: &'static str,
+    /// What it does. For a gone command, what to do instead.
+    pub doc: &'static str,
+    /// Not in H7 0.6.
+    pub gone: bool,
+}
+
+const fn here(name: &'static str, args: &'static str, doc: &'static str) -> Verb {
+    Verb {
+        name,
+        top: false,
+        args,
+        doc,
+        gone: false,
+    }
+}
+
+const fn gone_verb(name: &'static str, top: bool, doc: &'static str) -> Verb {
+    Verb {
+        name,
+        top,
+        args: "",
+        doc,
+        gone: true,
+    }
+}
+
+const INSTALL: &str =
+    "install and update with /plugin in a client; the server asks before it installs";
+
+/// Every plugin authoring command H7 0.6 has, and every 0.5 one it does
+/// not. The one table: [`gone`] answers from it, and [`verbs_markdown`]
+/// writes it into the plugin guide.
+pub const VERBS: &[Verb] = &[
+    here(
+        "new",
+        "<name> [--dir <parent>]",
+        "a new plugin folder that passes plugin check",
+    ),
+    here(
+        "check",
+        "[--json] [--strict] [dir...]",
+        "checks the manifest, layout, docs, scopes and calls, and whether this H7 can start it (--strict: a plugin this H7 cannot start is an error)",
+    ),
+    here(
+        "test",
+        "[dir] [--json] [-k <text>]",
+        "runs tests/*.spec.luau against a fake H7 (-k: only the cases whose name contains the text)",
+    ),
+    here(
+        "migrate",
+        "[dir] [--json]",
+        "moves a plugin API 2 folder (schema = 3) to plugin API 3 and lists what is left to do",
+    ),
+    here(
+        "pack",
+        "[dir] [--out <dir>] [--json]",
+        "the registry build of a plugin folder",
+    ),
+    here(
+        "publish",
+        "[dir] --dry-run [--out <dir>]",
+        "the build and the unsigned marketplace.json CI makes for it; you publish by pull request",
+    ),
+    here(
+        "defaults",
+        "[--json] | --reset [--home <dir>] [name...]",
+        "the default plugins this H7 ships, or installs removed ones again",
+    ),
+    gone_verb("install", false, INSTALL),
+    gone_verb("update", false, INSTALL),
+    gone_verb("consent", false, INSTALL),
+    gone_verb(
+        "dev",
+        false,
+        "list the folder under [plugins] dev in config.toml: H7 loads it and reloads it on save",
+    ),
+    gone_verb(
+        "play",
+        false,
+        "run h7-server plugin test, or load the folder as a dev folder",
+    ),
+    gone_verb(
+        "tools",
+        false,
+        "H7 0.6 installs no Luau tools; plugin check skips the type, style and lint stages",
+    ),
+    gone_verb("plugin-check", true, "use h7-server plugin check"),
+    gone_verb("plugin-test", true, "use h7-server plugin test"),
+    gone_verb("plugin-migrate", true, "use h7-server plugin migrate"),
+    gone_verb(
+        "seed",
+        true,
+        "default plugins install when the server starts",
+    ),
+];
+
+/// Whether `name` is a gone 0.5 command: one of `plugin`'s, or with `top`
+/// a command of its own.
+pub fn is_gone(name: &str, top: bool) -> bool {
+    VERBS
+        .iter()
+        .any(|v| v.gone && v.top == top && v.name == name)
+}
+
 /// Why a 0.5 plugin command is not here, and what to do instead.
 pub fn gone(verb: &str) -> &'static str {
-    match verb {
-        "plugin-check" => "use h7-server plugin check",
-        "plugin-test" => "use h7-server plugin test",
-        "migrate" | "plugin-migrate" => {
-            "every official plugin is schema 3 already; H7 0.5's h7 plugin migrate ports an old one"
+    VERBS
+        .iter()
+        .find(|v| v.gone && v.name == verb)
+        .map_or("it ran on the 0.5 server", |v| v.doc)
+}
+
+/// The line before [`verbs_markdown`] in the plugin guide
+/// (`docs/plugins/guide/first-plugin.md`).
+pub const VERBS_BEGIN: &str =
+    "<!-- plugin commands: written from VERBS in server/h7-server/src/plugin_cmd/mod.rs -->";
+/// The line after it.
+pub const VERBS_END: &str = "<!-- end of plugin commands -->";
+
+/// [`VERBS`] as the plugin guide shows them: the commands, then what
+/// replaced the 0.5 ones.
+pub fn verbs_markdown() -> String {
+    let words = |v: &Verb| {
+        let cmd = if v.top {
+            format!("h7-server {}", v.name)
+        } else {
+            format!("h7-server plugin {}", v.name)
+        };
+        if v.args.is_empty() {
+            cmd
+        } else {
+            format!("{cmd} {}", v.args)
         }
-        "install" | "update" | "consent" => {
-            "install and update with /plugin in a client; the server asks before it installs"
-        }
-        "seed" => "default plugins install when the server starts",
-        _ => "it ran on the 0.5 server",
+    };
+    let mut o = String::from("| Command | What it does |\n|---|---|\n");
+    for v in VERBS.iter().filter(|v| !v.gone) {
+        let _ = writeln!(o, "| `{}` | {} |", words(v).replace('|', "\\|"), v.doc);
     }
+    o.push_str("\nThese H7 0.5 commands are gone:\n\n| Command | Instead |\n|---|---|\n");
+    for v in VERBS.iter().filter(|v| v.gone) {
+        let _ = writeln!(o, "| `{}` | {} |", words(v), v.doc);
+    }
+    o
 }
 
 /// Runs one `plugin` command.
@@ -506,6 +680,47 @@ pub fn run(cmd: PluginCommand) -> Result<(), ServerError> {
                 t.ok(&created, &format!("Created {}", dir.display()), "")
             );
             let check = format!("h7-server plugin check {}", dir.display());
+            if t.rich {
+                println!();
+            }
+            println!("{}", t.next(&format!("next: {check}"), "Next: ", &check));
+            Ok(())
+        }
+        PluginCommand::Migrate { dir, json } => {
+            let dir = pack::resolved(&dir).unwrap_or(dir);
+            let done = migrate(&dir)?;
+            if json {
+                let shown = serde_json::json!({
+                    "dir": done.dir,
+                    "changed": done.changed,
+                    "todo": done.todo,
+                });
+                println!("{shown}");
+                return Ok(());
+            }
+            let shown = done.dir.display().to_string();
+            if done.changed.is_empty() {
+                println!(
+                    "{}",
+                    t.ok(
+                        &format!("{shown}: nothing to change"),
+                        &shown,
+                        "nothing to change"
+                    )
+                );
+            } else {
+                let n = done.changed.len();
+                let said = format!("{n} change{}", if n == 1 { "" } else { "s" });
+                println!("{}", t.ok(&format!("{shown}: {said}"), &shown, &said));
+            }
+            for c in &done.changed {
+                println!("{}", t.detail(&format!("  changed: {c}"), c));
+            }
+            for todo in &done.todo {
+                let line = format!("to do: {todo}");
+                println!("{}", t.detail(&format!("  {line}"), &line));
+            }
+            let check = format!("h7-server plugin check --strict {}", done.dir.display());
             if t.rich {
                 println!();
             }

@@ -42,3 +42,10 @@ class = "input"
 severity = "error"
 fixer = "person"
 retry = "no"
+
+[scopes.read]
+doc = "See whether Discord is connected."
+basic = true
+
+[scopes.set]
+doc = "Show and clear an activity on your Discord profile."

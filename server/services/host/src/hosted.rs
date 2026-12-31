@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use h7_identity::{CONSENT_EXEC, CONSENT_GIT, Level, Limits, VerifiedGrant};
+use h7_identity::{Level, Limits, NAMED_ONLY_TOOLS, VerifiedGrant};
 use h7_kernel::Letter;
 use h7_services_api::registry;
 use h7_services_api::rt::{self, Dispatched, ServiceError};
@@ -77,26 +77,34 @@ pub fn check_requires(
     Ok(())
 }
 
-/// Calls whose schema is I0 that a plugin at I1 may make when its grant
-/// names the tool beside them (owner decision, 28 Dec): the person said
-/// so when they installed it. `*` never covers these tools
-/// (`h7_identity::NAMED_ONLY_TOOLS`), and only a caller at a plugin's
-/// address (`h7://.../plugin/<name>` or below) gets this: the user's own
-/// threads and clients keep the schema's ceiling. The call still checks
-/// its own tool and workspace, and its paths stay in the grant's
-/// workspace.
-pub const I1_WITH_CONSENT: &[(&str, &str, &str)] = &[
-    ("exec", "run", CONSENT_EXEC),
-    ("git", "add_worktree", CONSENT_GIT),
-    ("git", "fetch", CONSENT_GIT),
-];
-
-/// The consent tool that lets a plugin make `key.method` at I1, if any.
+/// The consent tool that lets a plugin make `key.method` at I1, if any
+/// (owner decision, 28 Dec), from the schema's `GRANTS`: the call's schema
+/// is I0, and the scope that holds it is grantable and asks for consent
+/// (`consent = "install"` or `"first_use"`). The tool is
+/// `consent:<service>` of the scope's service, and only one that `*`
+/// never covers counts (`h7_identity::NAMED_ONLY_TOOLS`): `consent:exec`
+/// and `consent:git`. So a plugin holds a consented scope only when the
+/// person said yes, at install or at first use. Only a caller at a
+/// plugin's address (`h7://.../plugin/<name>` or below) gets this: the
+/// user's own threads and clients keep the schema's ceiling. The call
+/// still checks its own tool and workspace, and its paths stay in the
+/// grant's workspace.
 pub fn consent_tool(key: &str, method: &str) -> Option<&'static str> {
-    I1_WITH_CONSENT
-        .iter()
-        .find(|(k, m, _)| *k == key && *m == method)
-        .map(|(_, _, tool)| *tool)
+    let info = registry::method(key, method)?;
+    if info.requires.isolation != rt::Isolation::I0 {
+        return None;
+    }
+    let (service, scope) = info.requires.tool.split_once(':')?;
+    let scope = registry::grant(service)?.scope(scope)?;
+    let held = scope.methods.iter().any(|m| {
+        m.split_once('.')
+            .is_some_and(|(k, name)| k == key && name == method)
+    });
+    if !held || !scope.grantable || matches!(scope.consent, rt::Consent::None) {
+        return None;
+    }
+    let tool = format!("consent:{service}");
+    NAMED_ONLY_TOOLS.iter().copied().find(|t| *t == tool)
 }
 
 /// What [`check_requires`] holds `key.method` to for this caller: the

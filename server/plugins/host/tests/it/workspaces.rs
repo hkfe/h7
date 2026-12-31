@@ -13,8 +13,9 @@ use std::time::Duration;
 use h7_identity::{KeyKind, Keypair, TrustedIssuers, verify};
 use h7_kernel::{Body, Envelope, Grant, Kind, Letter, WorkspaceRef};
 use h7_plugins_host::catalog::Uses;
+use h7_plugins_host::consent;
 use h7_plugins_host::grant::GRANT_LIFETIME;
-use h7_plugins_host::workspaces::{FOLDER_ARGS, WorkspaceGrants, folder_arg};
+use h7_plugins_host::workspaces::{Consents, FOLDER_ARGS, WorkspaceGrants, folder_arg};
 use h7_services_api::pb::common::{Call, Reply, call::Target, reply};
 use h7_services_api::pb::plugin::{CommandRequest, InvokeReply, InvokeRequest};
 use h7_services_api::registry::METHODS;
@@ -165,9 +166,10 @@ fn a_workspace_grant_is_read_only_without_consent_and_renewed_at_half_life() {
     let proj: WorkspaceRef = PROJ.parse().unwrap();
     let life = Duration::from_secs(100);
     for write in [false, true] {
-        let consents = h7_plugins_host::workspaces::Consents {
-            write,
-            ..Default::default()
+        let consents = if write {
+            Consents::all()
+        } else {
+            Consents::default()
         };
         let grants = WorkspaceGrants::new(key.clone(), "you", Uses::default(), 3, life, consents);
         let Grant::Token(first) = grants.grant(&proj, 1_000).unwrap() else {
@@ -228,6 +230,8 @@ async fn a_folder_outside_every_workspace_keeps_the_plugins_grant_with_no_worksp
 
 #[tokio::test(flavor = "multi_thread")]
 async fn creating_a_thread_in_a_workspace_without_write_consent_is_refused() {
+    // `threads:create` asks for consent: a plugin that may not be asked
+    // is refused before the call leaves it.
     let fx = start(false);
     let seen = support::record_grants(&fx.kernel, "h7://you/laptop/svc/threads", Vec::new());
     fx.kernel.ensure(&addr("ws")).await.unwrap();
@@ -235,7 +239,7 @@ async fn creating_a_thread_in_a_workspace_without_write_consent_is_refused() {
         .router()
         .send(command("create", &inside()))
         .unwrap();
-    state_is(&fx, "failed h7/read_only").await;
+    state_is(&fx, "failed h7/consent_needed").await;
     assert!(seen.lock().unwrap().is_empty(), "nothing left the plugin");
 }
 
@@ -259,4 +263,65 @@ async fn with_write_consent_a_new_thread_gets_a_writable_workspace_grant() {
     let ws = limits_of(&fx, &grant).workspace.expect("a workspace");
     assert!(!ws.read_only);
     state_is(&fx, "answered").await;
+}
+
+fn uses(tools: &[&str]) -> Uses {
+    Uses {
+        tools: tools.iter().map(|t| t.to_string()).collect(),
+        ..Uses::default()
+    }
+}
+
+#[test]
+fn only_scopes_that_ask_for_consent_are_pending() {
+    // `git:read` is basic: nothing to agree to.
+    assert!(consent::scope("git:read").is_none());
+    let uses = uses(&["git:read", "git:subscribe", "git:write"]);
+    let mut c = Consents {
+        may_ask: true,
+        ..Consents::default()
+    };
+    let pending = c.pending(&uses);
+    assert_eq!(pending.len(), 1);
+    let (write, calls) = &pending[0];
+    assert_eq!(write.tool(), "git:write");
+    assert_eq!(calls.as_slice(), write.def.methods);
+    c.allow(write);
+    assert!(c.pending(&uses).is_empty());
+}
+
+#[test]
+fn a_call_a_sensitive_scope_gained_since_the_yes_is_pending_alone() {
+    // The lock agreed to `git:write` before this H7's schema gave it one
+    // of its calls: only that call waits, the others keep going.
+    let write = consent::scope("git:write").unwrap();
+    assert!(write.def.sensitive && write.def.methods.len() > 1);
+    let mut c = Consents::default();
+    c.allow(&write);
+    let (gained, kept) = (write.def.methods[0], write.def.methods[1]);
+    c.scopes.get_mut("git:write").unwrap().remove(gained);
+    assert!(!c.has(&write, gained));
+    assert!(c.has(&write, kept));
+    let pending = c.pending(&uses(&["git:read", "git:write"]));
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].1, [gained]);
+}
+
+#[test]
+fn a_dev_plugin_may_not_write_run_or_fetch_and_is_never_asked() {
+    let dev = Consents::dev();
+    assert!(!dev.writes());
+    assert!(!dev.may_ask);
+    for tool in [
+        "git:write",
+        "git:remote",
+        "files:write",
+        "exec:run",
+        "threads:create",
+    ] {
+        assert!(!dev.scopes.contains_key(tool), "{tool}");
+    }
+    let send = consent::scope("thread:send").unwrap();
+    assert!(dev.has(&send, "thread.send"));
+    assert!(Consents::all().writes());
 }

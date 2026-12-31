@@ -46,6 +46,8 @@ use tokio::sync::mpsc;
 /// What the fake programs saw and keep on their disks.
 #[derive(Default)]
 struct Seen {
+    /// Runs while the next program starts.
+    starting: Option<Box<dyn FnOnce() + Send>>,
     starts: Vec<SessionStart>,
     /// The folder each session was made in; `None` is the main login's.
     sessions: BTreeMap<String, Option<String>>,
@@ -161,6 +163,10 @@ impl EngineFactory for Program {
 
     fn start(&self, start: &SessionStart) -> BoxFuture<'static, Result<Prestarted, ThreadError>> {
         let folder = start.env.get("AGENT_HOME").cloned().flatten();
+        let starting = self.seen.lock().unwrap().starting.take();
+        if let Some(starting) = starting {
+            starting();
+        }
         let mut seen = self.seen.lock().unwrap();
         seen.starts.push(start.clone());
         let id = match &start.resume {
@@ -1040,12 +1046,17 @@ impl Shop {
         self.use_as(&["*", "accounts:use"], req).await
     }
 
+    /// As `/backend` typed in the person's own window.
     async fn swap(&mut self, backend: &str) -> Answer<bool> {
+        let grant = self.grant(&["thread:control", "accounts:use"]);
+        self.swap_as(grant, backend).await
+    }
+
+    async fn swap_as(&mut self, grant: Grant, backend: &str) -> Answer<bool> {
         let req = t::SwapBackendRequest {
             backend: backend.into(),
             model: None,
         };
-        let grant = self.grant(&["thread:control"]);
         let bytes = self.ask_as(grant, "swap_backend", req).await?;
         Ok(t::SwapBackendReply::decode(bytes.as_slice())
             .unwrap()
@@ -1329,7 +1340,11 @@ async fn a_swap_goes_back_to_the_last_account_and_chooses_none() {
     );
     s.use_account(club, &[]).await.unwrap();
     s.say("two").await.unwrap();
-    // Back on Work, not Main, and only with the user's word.
+    // Back on Work, not Main, and only with the user's word. A plugin that
+    // may change backends does not get there.
+    let plugin = s.grant(&["thread:control"]);
+    let e = s.swap_as(plugin, "agent").await.unwrap_err();
+    assert_eq!(e.code, "h7/thread_route_account");
     let e = s.swap("agent").await.unwrap_err();
     assert_eq!(e.code, "h7/thread_account_needs_ok");
     assert_eq!(e.next, "type /account agent Work");
@@ -2608,6 +2623,40 @@ async fn a_thread_on_a_login_that_became_somebody_elses_asks_again() {
     assert_eq!(home.last_start().resume, None);
     let got = home.seen.lock().unwrap().got.last().unwrap().1.clone();
     assert!(got.contains("User: secret of Main\n"), "{got}");
+}
+
+/// The login changes hands between the checks of a message and the end of
+/// the program's start.
+#[tokio::test]
+async fn a_login_that_changes_hands_under_a_message_gets_nothing() {
+    let home = home();
+    let work = home.add("agent", "Work");
+    let work = work.id.as_str();
+    let mut s = shop(&home, "agent").await;
+    s.say("secret of Main").await.unwrap();
+    s.use_account(work, &["agent"]).await.unwrap();
+    s.say("two").await.unwrap();
+    s.restart().await;
+
+    let (file, id) = (home.file.clone(), work.to_owned());
+    let another = move || {
+        let count = file.update(|a| a.begin_login(&id)).unwrap();
+        let end = |a: &mut h7_accounts::Accounts| {
+            a.end_login(&id, count)?;
+            Ok(a.forget_agreed(&id))
+        };
+        assert!(file.update(end).unwrap());
+    };
+    home.seen.lock().unwrap().starting = Some(Box::new(another));
+    let got = home.seen.lock().unwrap().got.len();
+    let e = s.say("three").await.unwrap_err();
+    assert_eq!(e.code, "h7/thread_account_needs_ok", "{e:?}");
+    // Nor on the next try: that person was never agreed to.
+    assert!(s.say("three").await.is_err());
+    assert_eq!(home.seen.lock().unwrap().got.len(), got, "nothing was sent");
+    s.use_account(work, &["agent"]).await.unwrap();
+    s.say("four").await.unwrap();
+    assert_eq!(home.last_start().resume, None, "a chat of their own");
 }
 
 /// The command `/account work` before any message there.

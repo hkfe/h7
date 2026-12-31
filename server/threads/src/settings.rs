@@ -169,8 +169,9 @@ impl ThreadActor {
             mode,
             effort,
             by: asked_by(&letter.from),
+            accounts: self.holds_accounts(letter),
         };
-        let done = self.route_to(ctx, letter.id, ask).await?.map(|_| ());
+        let done = self.route_to(ctx, letter.trace(), ask).await?.map(|_| ());
         Ok(answered(done, pb::thread::SetModelReply {}.encode_to_vec()))
     }
 
@@ -375,6 +376,7 @@ impl ThreadActor {
         };
         let reply = |swapped| pb::thread::SwapBackendReply { swapped }.encode_to_vec();
         let by = asked_by(&letter.from);
+        let accounts = self.holds_accounts(letter);
         if backend == applied.backend {
             // The same backend: only a model asked for changes; asking for
             // the applied route clears one that waits.
@@ -386,8 +388,9 @@ impl ThreadActor {
                 mode: None,
                 effort: None,
                 by,
+                accounts,
             };
-            let done = self.route_to(ctx, letter.id, ask).await?.map(|_| ());
+            let done = self.route_to(ctx, letter.trace(), ask).await?.map(|_| ());
             return Ok(answered(done, reply(false)));
         }
         // `thread:control` is enough for this call: an account is chosen
@@ -431,8 +434,9 @@ impl ThreadActor {
             mode: None,
             effort: None,
             by,
+            accounts,
         };
-        Ok(match self.route_to(ctx, letter.id, ask).await? {
+        Ok(match self.route_to(ctx, letter.trace(), ask).await? {
             Ok(moved) => ok(reply(moved != Moved::Same)),
             Err(e) => failed(e),
         })

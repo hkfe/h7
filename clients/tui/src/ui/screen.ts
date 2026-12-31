@@ -76,6 +76,7 @@ const ACCENT: Style = { fg: "accent" }
 
 /** The settings form, the whole window: its rows, an open choice list over them, its keys line at the bottom. */
 function settingsScreen(form: SettingsForm, columns: number, rows: number): Screen {
+  // h7-lint: mirrors ACTIONS: the title is the action's label.
   const { lines, hint, cursor, overlay } = optionScreen(form, actionInfo("actions.open_settings").label, columns, rows)
   const chat = lines.slice(0, Math.max(0, rows - hint.length))
   while (chat.length < rows - hint.length) chat.push([])

@@ -8,7 +8,7 @@
 [service]
 name = "Thread"
 key = "thread"
-version = "1.6.0"
+version = "1.7.0"
 doc = "One thread: messages, turns, tools, approvals, subagents."
 
 [enums.TurnStatus]
@@ -172,7 +172,7 @@ doc = "Runs the thread on another backend, model or account. While the thread is
 args = { route = { n = 1, type = "Route" }, mode = { n = 2, type = "string?", doc = "The mode to run with on the new route; unset keeps today's carry rule." }, effort = { n = 3, type = "string?", doc = "The effort on the new route; unset is the target's default." }, caller = { n = 4, type = "intents.Caller?", doc = "Stamped by the gateway; a client-sent value is replaced." } }
 returns = { changed = { n = 1, type = "bool" }, pending = { n = 2, type = "bool" }, asked = { n = 3, type = "bool", doc = "A hook asked the person to confirm; the answer decides later." } }
 requires = { tool = "thread:control" }
-errors = ["h7/thread_route_unknown", "h7/thread_route_mirrored", "h7/thread_route_child", "h7/thread_route_denied", "h7/thread_closed"]
+errors = ["h7/thread_route_unknown", "h7/thread_route_mirrored", "h7/thread_route_child", "h7/thread_route_denied", "h7/thread_route_account", "h7/thread_closed"]
 
 [calls.rename]
 doc = "Renames the thread. The title is one line; an empty one is h7/bad_argument."
@@ -222,7 +222,7 @@ requires = { tool = "thread:fork" }
 errors = ["h7/thread_cannot_fork"]
 
 [calls.approve]
-doc = "Answers an approval the backend asked for."
+doc = "Answers an approval the backend asked for. decision is allow, deny, or one of the always:<scope> choices the approval's prompt offers, which also keeps the rule at that scope."
 returns = {}
 requires = { tool = "thread:approve" }
 errors = ["h7/thread_no_request"]
@@ -689,6 +689,17 @@ severity = "error"
 fixer = "person"
 retry = "no"
 
+[errors.thread_route_account]
+title = "Changing the account needs accounts:use"
+doc = "A route that moves the thread to another account needs accounts:use besides thread:control. The person's own H7 window holds it; no plugin or agent does, and `*` leaves it out."
+message = "moving this thread to {to} changes its account, which needs accounts:use"
+next = "change the account from your own H7 window, or pair this device again with --tools '*,accounts:use'"
+fields = { to = { n = 1, type = "string" } }
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
+
 [errors.thread_route_denied]
 title = "A plugin held back the move"
 doc = "A plugin's route.before_change hook held the change back."
@@ -710,3 +721,33 @@ class = "info"
 severity = "info"
 fixer = "person"
 retry = "no"
+
+[scopes.edit]
+doc = "Rename and pin threads, and add context to the next message."
+
+[scopes.fork]
+doc = "Start a new thread that goes on from a thread's conversation."
+
+[scopes.send]
+doc = "Send messages to threads and change their queues, from your token budget."
+sensitive = true
+
+[scopes.control]
+doc = "Stop turns and change a thread's model, mode, effort or route. A mode can skip approvals. Changing the account also needs accounts:use."
+sensitive = true
+
+[scopes.approve]
+doc = "Answer approvals and questions in threads. A plugin that sends could approve what it asked, so no plugin holds it."
+grantable = false
+
+[scopes.init]
+doc = "Create a thread at its address. Only the threads service does this."
+grantable = false
+
+[scopes.spawn]
+doc = "Start agent threads under a thread."
+grantable = false
+
+[scopes.close]
+doc = "Close threads."
+grantable = false

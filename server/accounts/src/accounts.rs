@@ -71,6 +71,10 @@ pub struct Account {
     /// same as before" would not say who.
     #[serde(default, skip_serializing_if = "is_false")]
     pub unsure: bool,
+    /// Somebody was confirmed at some time: the chats and the agreements are
+    /// theirs, also while a later login is not confirmed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub confirmed: bool,
     /// Counts logins and changes of folder: a process that started under
     /// another count has another login.
     #[serde(default)]
@@ -522,6 +526,7 @@ impl Accounts {
             made_by_h7,
             ready: false,
             unsure: true,
+            confirmed: false,
             login: 0,
             person: 0,
             removed: false,
@@ -559,6 +564,7 @@ impl Accounts {
     /// [`Self::end_login`]. Returns the count to end it with.
     pub fn begin_login(&mut self, id: &str) -> Result<u32> {
         let account = self.added(id, "sign in again on")?;
+        account.confirmed |= account.ready;
         account.ready = false;
         account.unsure = true;
         account.login = account.login.wrapping_add(1);
@@ -582,6 +588,7 @@ impl Accounts {
         }
         account.ready = true;
         account.unsure = false;
+        account.confirmed = true;
         Ok(())
     }
 

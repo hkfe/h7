@@ -237,6 +237,19 @@ The call names a method or remote the service does not declare, often a client n
 - Caller's fault: whoever sent the request fixes it.
 - Since: 0.6.0
 
+<a id="h7-unsupported"></a>
+
+### `h7/unsupported`
+
+setup · error · H7 · do not retry
+
+**This client cannot do that with this server**
+
+A client has no server call for the request, so it fails instead of pretending it worked (contract spec 8.3).
+
+- Next: update H7 and the client
+- Since: 0.6.0
+
 ## account
 
 Accounts: several logins of one provider, and the list they are in.
@@ -879,6 +892,20 @@ The option cannot be changed now.
 - Next: pick another option, or fix what the reason names
 - Since: 0.6.0
 
+<a id="h7-catalog_name_collision"></a>
+
+### `h7/catalog_name_collision`
+
+config · warn · you · do not retry
+
+**Two sources offer one name**
+
+Two plugins offer a command with one name, an action or setting id is offered twice, or two actions want one default key where both act (contract spec 8.8). The merge keeps the first and lists the rest in catalog/main's conflicts; a losing command stays reachable as /&lt;plugin>:&lt;name>. One notice is raised per name.
+
+- Message: `two sources offer {name}`
+- Next: remove or rename one of them; /plugin lists who keeps the name
+- Since: 0.6.0
+
 <a id="h7-catalog_unknown_option"></a>
 
 ### `h7/catalog_unknown_option`
@@ -1037,7 +1064,7 @@ plugin · warn · plugin author · do not retry
 
 **A plugin declares a command, key or tool it does not register**
 
-The plugin declares a command, key or tool its code does not register.
+The plugin declares a command, key or tool its code does not register. A command or key with no handler is an error; a tool is a warning while plugin tools are parked.
 
 - Next: fix the plugin, then run h7 plugin check again
 - Fix: register it when the plugin loads, or remove it from plugin.toml
@@ -1089,6 +1116,20 @@ selene, with H7's standard library, found a problem in the plugin's Luau.
 - Since: 0.6.0
 - Renamed from: `h7/lint`
 
+<a id="h7-check_method_unknown"></a>
+
+### `h7/check_method_unknown`
+
+plugin · error · plugin author · do not retry
+
+**The plugin calls something its service does not have**
+
+The plugin calls Handle:Method on a service handle, and the service has no such call (Git:Statuss).
+
+- Next: fix the plugin, then run h7 plugin check again
+- Fix: call one of the service's calls the problem lists; a thread's calls go through Thread:At(address)
+- Since: 0.6.0
+
 <a id="h7-check_mode_reserved"></a>
 
 ### `h7/check_mode_reserved`
@@ -1103,6 +1144,20 @@ A [keys.&lt;action>] mode is composer or transcript, which plugin API 2.0 resolv
 - Fix: use mode = "global" (or "surface") for now: composer and transcript keys come in a later minor version
 - Since: 0.6.0
 - Renamed from: `h7/mode_reserved`
+
+<a id="h7-check_parked"></a>
+
+### `h7/check_parked`
+
+plugin · warn · plugin author · do not retry
+
+**The plugin uses something H7 has not switched on yet**
+
+The plugin calls a parked call or declares [tools]. Parked parts are in the types but not active, so they do nothing yet. It is a warning before H7 0.7.0 and an error from it on (PARKED_REFUSES_FROM).
+
+- Next: nothing to do for now: the plugin starts, and the parked part does nothing yet
+- Fix: remove the parked call or the [tools] table, or keep it until H7 switches it on
+- Since: 0.6.0
 
 <a id="h7-check_raw_colour"></a>
 
@@ -2432,6 +2487,20 @@ The plugin's manifest is schema 1 or 2 (plugin API v1); H7 loads only schema 3 p
 - Since: 0.6.0
 - Renamed from: `h7/needs_migrate`
 
+<a id="h7-manifest_reserved"></a>
+
+### `h7/manifest_reserved`
+
+plugin · error · plugin author · do not retry
+
+**A plugin's plugin.toml uses a key kept for a later H7**
+
+[triggers], [shell_hooks], [mcp_servers], [import] and [bridge] are kept for features this H7 does not have. A manifest that uses one is refused, so it never ships a key that does nothing.
+
+- Next: update the plugin, or tell its author; h7 plugin check &lt;folder> names the key
+- Fix: remove the key the problem names: the feature is not in this H7
+- Since: 0.6.0
+
 ## net
 
 HTTP requests to allowed hosts.
@@ -2790,6 +2859,20 @@ The plugin needs a plugin API this H7 does not have.
 - Since: 0.6.0
 - Renamed from: `h7/api_mismatch`
 
+<a id="h7-plugin_api_old"></a>
+
+### `h7/plugin_api_old`
+
+plugin · error · plugin author · do not retry
+
+**The plugin is written for plugin API 2, which this H7 no longer starts**
+
+The plugin's manifest says schema = 3, which is plugin API 2. This H7 starts plugin API 3 (schema = 4) only. h7-server plugin migrate sets schema = 4, moves [h7] min and the service ranges to this H7, and adds the scopes the code's calls need.
+
+- Next: update the plugin, or tell its author to run h7-server plugin migrate on it
+- Fix: run h7-server plugin migrate &lt;folder>, then h7-server plugin check --strict &lt;folder>
+- Since: 0.6.0
+
 <a id="h7-plugin_call_failed"></a>
 
 ### `h7/plugin_call_failed`
@@ -3064,6 +3147,20 @@ The plugin's --! header lines and its plugin.toml disagree; plugin.toml wins.
 - Since: 0.6.0
 - Renamed from: `h7/header_mismatch`
 
+<a id="h7-plugin_incompatible"></a>
+
+### `h7/plugin_incompatible`
+
+setup · error · you · do not retry
+
+**The plugin does not start on this H7**
+
+The registry marks the plugin as not starting on this H7 (contract spec 9.3), or none of its builds starts on it. Search and listings leave it out; installing or updating it by name fails with the registry's reason.
+
+- Message: `{name} does not start on this H7: {why}`
+- Next: nothing was changed; /plugin remove {name} removes an installed copy
+- Since: 0.6.0
+
 <a id="h7-plugin_install"></a>
 
 ### `h7/plugin_install`
@@ -3179,6 +3276,21 @@ h7-server plugin check found error-level problems in a plugin folder, or pack re
 
 - Next: fix the problems listed; h7-server plugin check &lt;folder> lists every one
 - Fix: fix the problems listed; h7-server plugin check &lt;folder> lists every one
+- Since: 0.6.0
+
+<a id="h7-plugin_refused"></a>
+
+### `h7/plugin_refused`
+
+grant · warn · plugin author · do not retry
+
+**A plugin made a call its manifest does not allow**
+
+The Warden refused a call against the plugin's own grant: a fault of its manifest, not of the moment. The plugin log gets the first in full, the plugin's /plugin row counts the rest, and one notice is raised per plugin, tool and plugin version.
+
+- Message: `{plugin} was refused {tool}`
+- Next: update the plugin, or tell its author: /plugin log shows the fix
+- Fix: declare the scope the call needs in [services] in plugin.toml; the plugin log and /plugin name it
 - Since: 0.6.0
 
 <a id="h7-plugin_runs_parked"></a>
@@ -4586,6 +4698,20 @@ The thread's queue holds as many messages as it takes.
 
 - Message: `{thread} has {max} messages waiting already`
 - Next: wait for the queue to send some, or withdraw one
+- Since: 0.6.0
+
+<a id="h7-thread_route_account"></a>
+
+### `h7/thread_route_account`
+
+grant · error · you · do not retry
+
+**Changing the account needs accounts:use**
+
+A route that moves the thread to another account needs accounts:use besides thread:control. The person's own H7 window holds it; no plugin or agent does, and `*` leaves it out.
+
+- Message: `moving this thread to {to} changes its account, which needs accounts:use`
+- Next: change the account from your own H7 window, or pair this device again with --tools '*,accounts:use'
 - Since: 0.6.0
 
 <a id="h7-thread_route_child"></a>

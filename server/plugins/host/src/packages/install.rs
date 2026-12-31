@@ -26,14 +26,16 @@ use super::index::{self, Index};
 use super::keys::Keys;
 use super::resolve::{Installed, Pick, Want, plan};
 use super::{Source, lockfile, plugins_lock, tarball, verify};
-use crate::consent::{Ask, Consent};
+use crate::consent::{self, Ask, Asked, Consent, Scope};
 use crate::manifest::Manifest;
-use crate::workspaces::{Consents, Leave};
+use crate::workspaces::Consents;
 
 pub const PLUGIN_INSTALL: Code = codes::PLUGIN_INSTALL;
 pub const PLUGIN_DECLINED: Code = codes::PLUGIN_DECLINED;
 /// No such plugin. The plugin actor (Task 14) re-exports this one.
 pub const PLUGIN_UNKNOWN: Code = codes::PLUGIN_UNKNOWN;
+/// The registry says the plugin does not start on this H7.
+pub const PLUGIN_INCOMPATIBLE: Code = codes::PLUGIN_INCOMPATIBLE;
 
 /// How long a command waits for another one to end.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
@@ -58,6 +60,10 @@ pub enum InstallError {
     #[error("no plugin is named {name}")]
     // h7-lint: allow(plain-error) a coded variant (h7/plugin_unknown): the field is the plugin's name
     Unknown { name: String },
+    /// The registry marks it as not starting on this H7; `why` is the
+    /// registry's reason.
+    #[error("{name} does not start on this H7: {why}")]
+    Incompatible { name: String, why: String },
 }
 
 impl Coded for InstallError {
@@ -66,6 +72,7 @@ impl Coded for InstallError {
             InstallError::Failed { .. } | InstallError::Partial { .. } => PLUGIN_INSTALL,
             InstallError::Declined { .. } => PLUGIN_DECLINED,
             InstallError::Unknown { .. } => PLUGIN_UNKNOWN,
+            InstallError::Incompatible { .. } => PLUGIN_INCOMPATIBLE,
         }
     }
 
@@ -81,6 +88,9 @@ impl Coded for InstallError {
             InstallError::Declined { name } => format!("/plugin install {name} asks again"),
             InstallError::Unknown { .. } => {
                 "check the name; /plugin list shows what is installed".into()
+            }
+            InstallError::Incompatible { name, .. } => {
+                format!("nothing was changed; /plugin remove {name} removes an installed copy")
             }
         })
     }
@@ -102,8 +112,8 @@ fn coded(e: &impl Coded) -> String {
 struct Fetched {
     pick: Pick,
     files: Vec<(String, Vec<u8>)>,
-    /// What it would be let do beyond reading the person's workspaces.
-    consents: Consents,
+    /// The scopes it holds that are asked for at install.
+    scopes: Vec<Scope>,
 }
 
 /// What the first, read-only half of a change found.
@@ -158,7 +168,7 @@ impl Installer {
             req: req.clone(),
             upgrade: true,
         }];
-        self.apply(name, wants, true, consent).await
+        self.apply(name, wants, true, false, consent).await
     }
 
     /// Updates `name`, or every plugin asked for that is not pinned; the
@@ -190,17 +200,23 @@ impl Installer {
                 upgrade: true,
             })
             .collect();
-        let done = self.apply(label, wants, false, consent).await?;
+        // Updating everything passes over a plugin that no longer starts
+        // on this H7; naming one says why.
+        let done = self
+            .apply(label, wants, false, name.is_none(), consent)
+            .await?;
         Ok(done.into_iter().map(|(n, _)| n).collect())
     }
 
     /// Resolve, fetch and check every build, ask once, then place each
-    /// build, dependencies first.
+    /// build, dependencies first. With `pass_over`, a plugin the registry
+    /// says does not start on this H7 is left out, not refused.
     async fn apply(
         &self,
         label: &str,
         wants: Vec<Want>,
         mark_explicit: bool,
+        pass_over: bool,
         consent: &dyn Consent,
     ) -> Result<Vec<(String, Version)>, InstallError> {
         let home = self.home.clone();
@@ -211,7 +227,16 @@ impl Installer {
         // Downloads take up to a minute each: off the async workers.
         let (held, prepared) = tokio::task::spawn_blocking(move || {
             let held = plugins_lock::exclusive(&home, LOCK_WAIT).map_err(|e| failed(&who, e))?;
-            let prepared = prepare(&home, &*source, &keys, &h7, &who, &wants, mark_explicit)?;
+            let prepared = prepare(
+                &home,
+                &*source,
+                &keys,
+                &h7,
+                &who,
+                wants,
+                mark_explicit,
+                pass_over,
+            )?;
             Ok::<_, InstallError>((held, prepared))
         })
         .await
@@ -288,42 +313,36 @@ impl Installer {
 }
 
 impl Installer {
-    /// Records the person's answer to a default plugin's first-use prompt
-    /// (`first_use`): yes as an install consent is (with write, which the
-    /// calls need), no as a refusal that holds until the plugin is reset.
+    /// Records the person's answer when a plugin was asked for `scope` on
+    /// first use: yes as an install consent is, with every call the scope
+    /// holds now; no as a refusal that holds until the plugin is reset.
     /// Blocking: call it off the async workers.
-    pub fn first_use(&self, name: &str, leave: Leave, yes: bool) -> Result<(), InstallError> {
+    pub fn first_use(&self, name: &str, scope: &Scope, yes: bool) -> Result<(), InstallError> {
         let _held = plugins_lock::exclusive(&self.home, LOCK_WAIT).map_err(|e| failed(name, e))?;
         let mut lock = self.installed().map_err(|e| failed(name, e))?;
         let Some(entry) = lock.plugins.get_mut(name) else {
             return Err(InstallError::Unknown { name: name.into() });
         };
-        let (key, value) = match leave {
-            Leave::Exec => (EXEC, EXEC_RUN),
-            Leave::Git => (GIT, GIT_REMOTE),
-        };
+        let mut c = consents_of(entry);
         if yes {
-            entry.other.insert(key.into(), value.into());
-            entry.other.insert(WORKSPACE.into(), WRITE.into());
+            c.allow(scope);
         } else {
-            entry.other.insert(key.into(), REFUSED.into());
+            c.refuse(scope);
         }
+        entry.set_consents(&c.scopes, &c.refused);
         lockfile::write(&self.home, &lock).map_err(|e| failed(name, e))
     }
 
-    /// Takes back what the person let `name` do: its lock entry says
-    /// `read` for workspaces (G6) and no longer lets it run commands or
-    /// fetch from git remotes. Blocking: call it off
-    /// the async workers.
+    /// Takes back everything the person agreed to for `name`, and every
+    /// no they said: it reads their workspaces, and is asked again the
+    /// next time it needs more. Blocking: call it off the async workers.
     pub fn read_only(&self, name: &str) -> Result<(), InstallError> {
         let _held = plugins_lock::exclusive(&self.home, LOCK_WAIT).map_err(|e| failed(name, e))?;
         let mut lock = self.installed().map_err(|e| failed(name, e))?;
         let Some(entry) = lock.plugins.get_mut(name) else {
             return Err(InstallError::Unknown { name: name.into() });
         };
-        entry.other.insert(WORKSPACE.into(), "read".into());
-        entry.other.remove(EXEC);
-        entry.other.remove(GIT);
+        entry.clear_consents();
         lockfile::write(&self.home, &lock).map_err(|e| failed(name, e))
     }
 }
@@ -419,14 +438,16 @@ fn read_index(source: &dyn Source, keys: &Keys) -> Result<Index, String> {
 
 /// The read-only half, under the plugins lock: the verified index, the
 /// plan, and every build fetched, verified, unpacked and checked.
+#[allow(clippy::too_many_arguments)]
 fn prepare(
     home: &Path,
     source: &dyn Source,
     keys: &Keys,
     h7: &Version,
     label: &str,
-    wants: &[Want],
+    mut wants: Vec<Want>,
     mark_explicit: bool,
+    pass_over: bool,
 ) -> Result<Prepared, InstallError> {
     let index = read_index(source, keys).map_err(|e| failed(label, e))?;
     let mut lock = lockfile::read(home).map_err(|e| failed(label, e))?;
@@ -440,6 +461,16 @@ fn prepare(
             name: w.name.clone(),
         });
     }
+    // What does not start on this H7 is never installed: the registry's
+    // reason says why.
+    if pass_over {
+        wants.retain(|w| index.refusal(&w.name, h7).is_none());
+    } else if let Some((name, why)) =
+        (wants.iter()).find_map(|w| Some((w.name.clone(), index.refusal(&w.name, h7)?)))
+    {
+        return Err(InstallError::Incompatible { name, why });
+    }
+    let wants = wants.as_slice();
     let installed = installed_map(&lock);
     let picks: Vec<Pick> = (plan(&index, &installed, wants, h7).map_err(|e| failed(label, e))?)
         .into_iter()
@@ -472,6 +503,7 @@ fn prepare(
     };
     let mut fetched = Vec::new();
     let mut tools = BTreeSet::new();
+    let mut asked = Vec::new();
     for pick in picks {
         let name = pick.name.clone();
         own_folder(home, &lock, &name).map_err(|e| failed(&name, e))?;
@@ -480,13 +512,23 @@ fn prepare(
         verify(keys, &name, &pick.version, &pick.build, &gz).map_err(|e| failed(&name, e))?;
         let files = tarball::unpack(&gz).map_err(|e| failed(&name, e))?;
         let manifest = check_manifest(&pick, &files, h7).map_err(|e| failed(&name, e))?;
-        let uses = crate::catalog::uses(&manifest).map_err(|e| failed(&name, coded(&e)))?;
-        let consents = Consents::asked(&uses);
+        let tier = Some(pick.build.tier.as_str());
+        let uses = crate::catalog::uses_for(&manifest, h7_services_api::registry::GRANTS, tier)
+            .map_err(|e| failed(&name, coded(&e)))?;
+        let scopes: Vec<Scope> = (consent::held(&uses).into_iter())
+            .filter(Scope::at_install)
+            .collect();
+        asked.extend(scopes.iter().map(|s| Asked {
+            plugin: name.clone(),
+            tool: s.tool(),
+            doc: s.def.doc.to_string(),
+            why: manifest.services.get(s.key).and_then(|d| d.why.clone()),
+        }));
         tools.extend(uses.tools);
         fetched.push(Fetched {
             pick,
             files,
-            consents,
+            scopes,
         });
     }
     let ask = Ask {
@@ -507,9 +549,7 @@ fn prepare(
                 )
             })
             .collect(),
-        writes: asked(&fetched, |c| c.write),
-        runs: asked(&fetched, |c| c.exec),
-        git_remotes: asked(&fetched, |c| c.git),
+        scopes: asked,
     };
     Ok(Prepared {
         lock,
@@ -548,24 +588,24 @@ fn commit(
     for Fetched {
         pick,
         files,
-        consents,
+        scopes,
     } in fetched
     {
         let name = pick.name.clone();
         own_folder(home, &lock, &name).map_err(|e| fail(&name, e, &done))?;
         place(&lockfile::plugins_dir(home), &name, &files)
             .map_err(|e| fail(&name, e.to_string(), &done))?;
-        let mut entry = entry(&lock, &pick, registry, mark_explicit);
-        if consents.write {
-            entry.other.insert(WORKSPACE.into(), WRITE.into());
+        // The yes agrees to each install scope, with the calls it holds
+        // now; what the person agreed to or refused before stays.
+        let mut c = lock.plugins.get(&name).map(consents_of).unwrap_or_default();
+        for s in &scopes {
+            c.allow(s);
         }
-        if consents.exec {
-            entry.other.insert(EXEC.into(), EXEC_RUN.into());
-        }
-        if consents.git {
-            entry.other.insert(GIT.into(), GIT_REMOTE.into());
-        }
+        let entry = entry(&lock, &pick, registry, mark_explicit);
         lock.record(name.clone(), entry);
+        if let Some(e) = lock.plugins.get_mut(&name) {
+            e.set_consents(&c.scopes, &c.refused);
+        }
         lockfile::write(home, &lock).map_err(|e| fail(&name, e.to_string(), &done))?;
         done.push((name, pick.version));
     }
@@ -612,31 +652,13 @@ fn place(dir: &Path, name: &str, files: &[(String, Vec<u8>)]) -> io::Result<()> 
     Ok(())
 }
 
-/// The lock entry key that records the person let the plugin change files
-/// in their workspaces (G6): [`WRITE`], or `"read"` once they took it back.
-pub const WORKSPACE: &str = "workspace";
-pub const WRITE: &str = "write";
-/// The lock entry key that records the person let the plugin run the
-/// programs it declares (`consent:exec`): [`EXEC_RUN`]; gone once they
-/// took it back.
-pub const EXEC: &str = "exec";
-pub const EXEC_RUN: &str = "run";
-/// The lock entry key that records the person let the plugin fetch from
-/// git remotes and add worktrees (`consent:git`): [`GIT_REMOTE`]; gone
-/// once they took it back.
-pub const GIT: &str = "git";
-pub const GIT_REMOTE: &str = "remote";
-/// What [`EXEC`] or [`GIT`] says when the person said no to a default
-/// plugin's first-use prompt.
-pub const REFUSED: &str = "refused";
-
-/// The plugins of an install asked for one consent.
-fn asked(fetched: &[Fetched], which: impl Fn(Consents) -> bool) -> Vec<String> {
-    fetched
-        .iter()
-        .filter(|f| which(f.consents))
-        .map(|f| f.pick.name.clone())
-        .collect()
+/// What a lock entry says the person agreed to and refused.
+pub fn consents_of(entry: &lockfile::Entry) -> Consents {
+    Consents {
+        scopes: entry.consented(),
+        refused: entry.refused(),
+        may_ask: true,
+    }
 }
 
 /// The lock entry, as 0.5's engine wrote it (`Entry::other` keys). Only an
@@ -667,7 +689,7 @@ fn entry(lock: &lockfile::Lock, p: &Pick, registry: &str, mark_explicit: bool) -
 }
 
 /// 0.5's `check_manifest`, minus the consent tier check and the v1 branch:
-/// the build is the plugin the index says, for plugin API v2, for this H7.
+/// the build is the plugin the index says, for plugin API 3, for this H7.
 // h7-lint: allow(plain-error) the text is the reason; callers code it as InstallError::Failed (h7/plugin_install)
 fn check_manifest(p: &Pick, files: &[(String, Vec<u8>)], h7: &Version) -> Result<Manifest, String> {
     let what = format!("{} {}", p.name, p.version);
@@ -692,9 +714,11 @@ fn check_manifest(p: &Pick, files: &[(String, Vec<u8>)], h7: &Version) -> Result
     }
     if m.schema < 3 {
         // h7-lint: allow(plain-error) the text is the reason; check_manifest's caller codes it
-        return Err(format!(
-            "{what}: needs plugin API v2 (plugin.toml schema 3)"
-        ));
+        return Err(format!("{what}: needs plugin API 3 (plugin.toml schema 4)"));
+    }
+    if let Some(old) = crate::manifest::api_old(&m) {
+        // h7-lint: allow(plain-error) the text is the reason; check_manifest's caller codes it
+        return Err(format!("{what}: {}", old.message));
     }
     // As the host decides: 0.6.0-dev meets a floor of 0.6.0.
     if let Some(min) =
@@ -731,7 +755,7 @@ mod check_manifest_tests {
 
     fn check(min: &str, h7: &str) -> Result<Manifest, String> {
         let text = format!(
-            "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"t\"\n\n[h7]\nmin = \"{min}\"\n"
+            "schema = 4\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"t\"\n\n[h7]\nmin = \"{min}\"\n"
         );
         let files = vec![("plugin.toml".to_string(), text.into_bytes())];
         check_manifest(&pick(), &files, &Version::parse(h7).unwrap())
@@ -742,6 +766,15 @@ mod check_manifest_tests {
         assert!(check("0.6.0", "0.6.0-dev").is_ok());
         assert!(check("0.6.0", "0.6.0").is_ok());
         assert!(check("0.5.0", "0.6.0-dev").is_ok());
+    }
+
+    #[test]
+    fn a_plugin_api_2_build_is_refused_with_the_migrate_step() {
+        let text = "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"t\"\n";
+        let files = vec![("plugin.toml".to_string(), text.as_bytes().to_vec())];
+        let e = check_manifest(&pick(), &files, &Version::parse("0.6.0-dev").unwrap()).unwrap_err();
+        assert!(e.contains("plugin API 2"), "{e}");
+        assert!(e.contains("plugin migrate"), "{e}");
     }
 
     #[test]

@@ -14,7 +14,7 @@ export class BackendsClient {
     this.transport = transport;
   }
 
-  /** One helper completion, queued behind the helper limit (spec 10.1). thread is the thread the text is from: the call runs on that thread's account. Once an account was added, a call that belongs to no thread is refused. Needs `backends:complete`, tokens. Errors: h7/backends_unknown, h7/backends_no_helper. */
+  /** One helper completion, queued behind the helper limit (spec 10.1). thread is the thread the text is from: the call runs on that thread's account. H7 cannot see where a caller has its text from: a plugin that names a thread must send no other thread's text. Once an account was added, a call that belongs to no thread is refused. Needs `backends:complete`, tokens. Errors: h7/backends_unknown, h7/backends_no_helper. */
   async complete(request: MessageInitShape<typeof pb.CompleteRequestSchema>): Promise<pb.CompleteReply> {
     const reply = await this.transport.call(SERVICE, "complete", toBinary(pb.CompleteRequestSchema, create(pb.CompleteRequestSchema, request)));
     return fromBinary(pb.CompleteReplySchema, reply);

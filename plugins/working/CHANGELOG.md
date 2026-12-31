@@ -1,5 +1,9 @@
 # working
 
+## 0.7.0
+
+- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
+
 ## 0.6.0
 
 - Runs on H7 0.6: the words are a words accent (`UI:Words`) that you pick in your client, which sets the pace.

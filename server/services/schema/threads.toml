@@ -4,12 +4,12 @@
 [service]
 name = "Threads"
 key = "threads"
-version = "1.1.0"
+version = "1.2.0"
 doc = "The threads on this node: create, list and read them."
 
 [types.ThreadInfo]
-doc = "A thread as the store index knows it."
-fields = { address = { n = 1, type = "address" }, head_seq = { n = 2, type = "u64" }, updated_ms = { n = 3, type = "time" } }
+doc = "A thread as the store index knows it, with what its Thread node says, so a client lists chats without reading their logs. Each summary field is unset when the node has no value, and before 1.2."
+fields = { address = { n = 1, type = "address" }, head_seq = { n = 2, type = "u64" }, updated_ms = { n = 3, type = "time" }, title = { n = 4, type = "string?" }, state = { n = 5, type = "tree.ThreadState?" }, cwd = { n = 6, type = "string?" }, pinned = { n = 7, type = "bool?" } }
 
 [types.TranscriptEntry]
 doc = "One log entry. json is its canonical JSON (empty for an unknown kind); hash continues the next page; cause is the message id (hex) that led to it; taint is its h7_warden::Taint bits (spec 6 entry format)."
@@ -90,3 +90,12 @@ severity = "warn"
 fixer = "author"
 retry = "yes"
 area = "thread"
+
+[scopes.read]
+doc = "See the threads on this computer and read their logs."
+basic = true
+
+[scopes.create]
+doc = "Start new threads in your workspaces."
+implies = ["read"]
+sensitive = true

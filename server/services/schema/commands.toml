@@ -104,3 +104,10 @@ class = "state"
 severity = "warn"
 fixer = "person"
 retry = "yes"
+
+[scopes.list]
+doc = "List the built-in commands. Deprecated: read the catalog's commands list; removed at 0.7."
+basic = true
+
+[scopes.run]
+doc = "Run built-in commands such as /plugin reload. Each command also needs its own tool."

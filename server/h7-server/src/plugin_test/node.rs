@@ -11,6 +11,12 @@
 //! The spec is the person's window too ([`Windows`]): commands, keys and
 //! UI events carry its caller, the plugin's intents come to it, and the
 //! spec answers asks as the prompt desk (contract spec 5).
+//!
+//! The gates are production's (contract spec 7.8): the plugin's grant is
+//! the host's, from `catalog::uses`; its workspace calls find the spec's
+//! workspaces ([`SpecWorkspaces`]) or none; and the spec answers its
+//! consent questions ([`SpecAnswers`]), declining every scope it did not
+//! give with `h:Consent`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -25,26 +31,32 @@ use h7_kernel::notice::{Notice, NoticeSink};
 use h7_kernel::store::{ActorStore, BoxFuture, NewEntry, Since, StoreFault};
 use h7_kernel::{
     ActorFault, AddrPattern, Address, Behaviour, Body, ChainHead, Ctx, Envelope, Factory, Grant,
-    Kernel, KernelConfig, Kind, Letter, LogEntry, MsgId, Presence, entry_hash,
+    Kernel, KernelConfig, Kind, Letter, LogEntry, MsgId, Presence, WorkspaceError, WorkspaceRef,
+    entry_hash,
 };
 use h7_plugins_host::books::{Books, PluginNotices};
+use h7_plugins_host::catalog::writes_in_workspace;
 use h7_plugins_host::clock::{ClockGuard, PluginClock};
+use h7_plugins_host::consent::{self, Scope};
+use h7_plugins_host::first_use::{self, FirstUse, FirstUseGuard};
 use h7_plugins_host::grant::GRANT_LIFETIME;
 use h7_plugins_host::host::{PluginHost, PluginHostConfig};
 use h7_plugins_host::packages::Folder;
 use h7_plugins_host::packages::keys::Keys;
+use h7_plugins_host::pump::CONSENT_NEEDED;
 use h7_plugins_host::ui::{CALLER_GONE, IntentSink, UiSink};
+use h7_plugins_host::workspaces::{WorkspaceFinder, folder_arg};
 use h7_plugins_runtime::rt::{About, Budgets};
 use h7_services_api::pb::common::{Call, Reply, call::Target, reply};
 use h7_services_api::pb::intents as i;
 use h7_services_api::registry;
 use h7_services_api::rt::{self as srt, ServiceError};
 use h7_services_host::subscribe::{SUBSCRIBE, Subscriptions};
-use h7_services_host::{HostClassify, admit_call, admit_subscribe, now_ms};
+use h7_services_host::{HostClassify, admit_call, admit_subscribe, now_ms, refused};
 use h7_statetree::Value as Sv;
 use h7_warden::{
-    Action, AuditEntry, AuditSink, Classify, Decision, MemoryBudgets, StaticWorkspaces, Warden,
-    WardenConfig, WardenGate,
+    Action, AuditEntry, AuditSink, Classify, Decision, MemoryBudgets, Refusal, StaticWorkspaces,
+    Warden, WardenConfig, WardenGate,
 };
 use prost::Message;
 use tokio::sync::{Notify, oneshot};
@@ -220,13 +232,123 @@ impl ActorStore for MemLog {
     }
 }
 
-/// A letter the Warden or a fake refused.
+/// A call of the plugin's that H7 refused: the Warden, a fake service's
+/// admission, or the host for want of consent.
 #[derive(Clone, Debug)]
 pub(crate) struct Refused {
     pub from: String,
     pub to: String,
+    /// As the Warden's audit names it: `tool:git:read`.
     pub action: String,
+    /// The tool it needed (`git:read`), or the action when it named none.
+    pub tool: String,
     pub code: String,
+}
+
+impl Refused {
+    fn new(from: String, to: String, tool: &str, code: &str) -> Refused {
+        Refused {
+            from,
+            to,
+            action: format!("tool:{tool}"),
+            tool: tool.to_string(),
+            code: code.to_string(),
+        }
+    }
+}
+
+/// The spec's answers to consent questions (`h:Consent`), by scope tool
+/// (`exec:run`): true is yes. A scope not there is declined.
+pub(crate) type SpecConsents = Arc<Mutex<BTreeMap<String, bool>>>;
+
+/// Answers the plugin's consent questions for the person, from the
+/// spec's [`SpecConsents`]. A scope the spec gave is a yes. Any other is
+/// declined: the call is refused `h7/consent_needed` and kept as a
+/// refusal. Nothing is recorded, so the next call asks again, and a
+/// later `h:Consent(scope, true)` holds from then on.
+struct SpecAnswers {
+    node: Address,
+    consents: SpecConsents,
+    refused: Arc<Mutex<Vec<Refused>>>,
+}
+
+impl FirstUse for SpecAnswers {
+    fn ask<'a>(
+        &'a self,
+        plugin: &'a str,
+        scope: Scope,
+    ) -> consent::BoxFuture<'a, first_use::Answer> {
+        let tool = scope.tool();
+        let yes = lock(&self.consents).get(&tool).copied().unwrap_or(false);
+        if !yes {
+            let at = |kind: &str, id: &str| {
+                (self.node.child(kind, id))
+                    .map(|a| a.to_string())
+                    .unwrap_or_default()
+            };
+            lock(&self.refused).push(Refused::new(
+                at("plugin", plugin),
+                at("svc", scope.key),
+                &tool,
+                CONSENT_NEEDED,
+            ));
+        }
+        Box::pin(async move {
+            if yes {
+                first_use::Answer::Yes
+            } else {
+                first_use::Answer::Unanswered
+            }
+        })
+    }
+}
+
+/// One workspace of the spec's: its folder, its handle and whether the
+/// plugin may change files there.
+#[derive(Clone, Debug)]
+pub(crate) struct SpecWorkspace {
+    pub root: PathBuf,
+    pub handle: WorkspaceRef,
+    pub write: bool,
+}
+
+/// The spec's workspaces (`h:Workspace`), found as the server's workspace
+/// book finds them: the deepest folder that holds the path. With none,
+/// every workspace call is refused `h7/no_workspace`, as in production.
+#[derive(Default)]
+pub(crate) struct SpecWorkspaces(Mutex<Vec<SpecWorkspace>>);
+
+impl SpecWorkspaces {
+    /// Adds the workspace at `root`, or changes whether it is writable.
+    pub(crate) fn set(&self, root: PathBuf, write: bool) -> Result<(), WorkspaceError> {
+        let mut all = lock(&self.0);
+        if let Some(w) = all.iter_mut().find(|w| w.root == root) {
+            w.write = write;
+            return Ok(());
+        }
+        let handle = format!("ws://you/spec/ws-{}", all.len() + 1).parse::<WorkspaceRef>()?;
+        all.push(SpecWorkspace {
+            root,
+            handle,
+            write,
+        });
+        Ok(())
+    }
+
+    /// The workspace that holds `path`, the deepest when they nest.
+    fn holding(&self, path: &Path) -> Option<SpecWorkspace> {
+        lock(&self.0)
+            .iter()
+            .filter(|w| path.starts_with(&w.root))
+            .max_by_key(|w| w.root.components().count())
+            .cloned()
+    }
+}
+
+impl WorkspaceFinder for SpecWorkspaces {
+    fn find(&self, path: &Path) -> Option<WorkspaceRef> {
+        self.holding(path).map(|w| w.handle)
+    }
 }
 
 /// Writes `<home>/plugins/<name>/settings.toml`.
@@ -245,10 +367,14 @@ struct RefusalAudit(Arc<Mutex<Vec<Refused>>>);
 impl AuditSink for RefusalAudit {
     fn record(&self, e: AuditEntry) {
         if let Decision::Refused { code } = e.decision {
+            let tool = (e.action.strip_prefix("tool:"))
+                .unwrap_or(&e.action)
+                .to_string();
             lock(&self.0).push(Refused {
                 from: e.from,
                 to: e.to,
                 action: e.action,
+                tool,
                 code: code.to_string(),
             });
         }
@@ -457,9 +583,27 @@ pub(crate) struct Fakes {
     warden: Arc<Warden>,
     subs: Arc<Subscriptions>,
     refused: Arc<Mutex<Vec<Refused>>>,
+    workspaces: Arc<SpecWorkspaces>,
     pub inbox: Mutex<VecDeque<Incoming>>,
     pub calls: Mutex<Vec<Seen>>,
     pub notify: Notify,
+}
+
+impl Fakes {
+    /// A call that writes in a workspace the spec made read-only
+    /// (`h:Workspace(path, "read")`), refused as a read-only grant is.
+    fn read_only(&self, key: &str, method: &str, args: &[u8]) -> Option<ServiceError> {
+        if !writes_in_workspace(key, method) {
+            return None;
+        }
+        let folder = folder_arg(key, method, args)?;
+        let ws = self.workspaces.holding(Path::new(&folder))?;
+        if ws.write {
+            return None;
+        }
+        let tool = registry::method(key, method)?.requires.tool;
+        Some(refused(&Refusal::ReadOnly(tool.to_string())))
+    }
 }
 
 struct FakeService {
@@ -468,13 +612,19 @@ struct FakeService {
 }
 
 impl FakeService {
-    fn refuse(&self, ctx: &Ctx, letter: &Letter, stream: bool, e: ServiceError) {
-        lock(&self.fakes.refused).push(Refused {
-            from: letter.from.to_string(),
-            to: letter.to.to_string(),
-            action: format!("service:{}", self.key),
-            code: e.code.clone(),
-        });
+    /// Refuses a call needing `tool` (`""` when it named no call).
+    fn refuse(&self, ctx: &Ctx, letter: &Letter, stream: bool, tool: &str, e: ServiceError) {
+        let tool = if tool.is_empty() {
+            format!("{}:?", self.key)
+        } else {
+            tool.to_string()
+        };
+        lock(&self.fakes.refused).push(Refused::new(
+            letter.from.to_string(),
+            letter.to.to_string(),
+            &tool,
+            &e.code,
+        ));
         let _ = if stream {
             ctx.follow(
                 letter.from.clone(),
@@ -501,7 +651,7 @@ impl FakeService {
                 }) = call
                 else {
                     let e = ServiceError::bad_request("not a schema call");
-                    return self.refuse(ctx, &letter, stream, e);
+                    return self.refuse(ctx, &letter, stream, "", e);
                 };
                 let key = self.key.as_str();
                 if stream && method == SUBSCRIBE && registry::method(key, &method).is_none() {
@@ -511,14 +661,21 @@ impl FakeService {
                                 .subs
                                 .add(ctx.addr(), &event, letter.from.clone(), letter.id)
                         }
-                        Err(e) => self.refuse(ctx, &letter, true, e),
+                        Err(e) => {
+                            let tool = h7_services_host::subscribe::tool(key);
+                            self.refuse(ctx, &letter, true, &tool, e);
+                        }
                     }
                     return;
                 }
+                let tool = registry::method(key, &method).map_or("", |m| m.requires.tool);
                 if let Err(e) =
                     admit_call(&self.fakes.warden, &letter, key, &method, stream, now_ms())
                 {
-                    return self.refuse(ctx, &letter, stream, e);
+                    return self.refuse(ctx, &letter, stream, tool, e);
+                }
+                if let Some(e) = self.fakes.read_only(key, &method, &args) {
+                    return self.refuse(ctx, &letter, stream, tool, e);
                 }
                 lock(&self.fakes.calls).push(Seen {
                     key: self.key.clone(),
@@ -658,6 +815,7 @@ pub(crate) struct Parts {
     notices: Arc<NoticeLog>,
     ui: Arc<TreeUi>,
     _clock: ClockGuard,
+    _answers: FirstUseGuard,
     _home: tempfile::TempDir,
 }
 
@@ -690,6 +848,13 @@ impl Drop for Node {
     }
 }
 
+/// The spec's side of the production gates: its workspaces and its
+/// answers to consent questions, shared with the running fake H7.
+pub(crate) struct Gates {
+    pub workspaces: Arc<SpecWorkspaces>,
+    pub consents: SpecConsents,
+}
+
 /// A reply the spec waits for, or why it never came.
 pub(crate) enum Answer {
     Ok(Vec<u8>),
@@ -697,15 +862,15 @@ pub(crate) enum Answer {
 }
 
 impl Node {
-    /// Starts a fake H7 whose one dev plugin is `dir` (named `name`), with
-    /// the clock at `now` (Unix ms).
     /// Starts a fake H7 running the plugin in `dir`, its clock at `now`
-    /// (Unix ms) and `settings` saved in its settings file.
+    /// (Unix ms), `settings` saved in its settings file, and the spec's
+    /// workspaces and consents as its gates.
     pub(crate) fn start(
         dir: &Path,
         name: &str,
         now: u64,
         settings: &toml::Table,
+        gates: Gates,
     ) -> Result<Node, NodeError> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -724,7 +889,7 @@ impl Node {
             clock: Arc::clone(&clock),
             name: name.to_string(),
         };
-        let parts = rt.block_on(Self::boot(dir.to_path_buf(), name, clock, settings));
+        let parts = rt.block_on(Self::boot(dir.to_path_buf(), name, clock, settings, gates));
         node.rt = Some(rt);
         node.parts = Some(parts?);
         Ok(node)
@@ -735,6 +900,7 @@ impl Node {
         name: &str,
         clock: Arc<TestClock>,
         settings: &toml::Table,
+        gates: Gates,
     ) -> Result<Parts, NodeError> {
         let home = tempfile::tempdir().map_err(NodeError::Home)?;
         let n = NODES.fetch_add(1, Ordering::Relaxed);
@@ -792,6 +958,7 @@ impl Node {
             warden: Arc::clone(&warden),
             subs: Arc::clone(&subs),
             refused: Arc::clone(&refused),
+            workspaces: Arc::clone(&gates.workspaces),
             inbox: Mutex::default(),
             calls: Mutex::default(),
             notify: Notify::new(),
@@ -815,6 +982,14 @@ impl Node {
         }
         let plugin_clock: Arc<dyn PluginClock> = clock.clone();
         let guard = h7_plugins_host::clock::install(&node, plugin_clock);
+        let answers = first_use::install(
+            &node,
+            Arc::new(SpecAnswers {
+                node: node.clone(),
+                consents: gates.consents,
+                refused: Arc::clone(&refused),
+            }),
+        );
         let registry = home.path().join("registry");
         std::fs::create_dir_all(home.path().join("plugins")).map_err(NodeError::Home)?;
         if !settings.is_empty() {
@@ -850,8 +1025,8 @@ impl Node {
             policy: RestartPolicy::plugin(),
             grant_lifetime: GRANT_LIFETIME,
             ui: ui.clone(),
-            // A spec's fake H7 has no workspaces: workspace calls are refused.
-            workspaces: Arc::new(h7_plugins_host::workspaces::NoWorkspaces),
+            // The spec's workspaces: with none, workspace calls are refused.
+            workspaces: gates.workspaces,
         };
         let host = PluginHost::start(&kernel, cfg).await?;
         let windows = Arc::new(Windows::new(node.clone()));
@@ -876,6 +1051,7 @@ impl Node {
             notices,
             ui,
             _clock: guard,
+            _answers: answers,
             _home: home,
         })
     }

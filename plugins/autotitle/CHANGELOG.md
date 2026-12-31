@@ -1,8 +1,17 @@
 # Changelog
 
-## 0.6.1
+## 0.8.1
 
 - The model call says which chat it is for: with several accounts of one agent, a chat's text goes only to the account the chat is on.
+
+## 0.8.0
+
+- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
+- Lists the `thread` scope `edit`, which renaming a chat needs. H7 0.6 grants `thread` no scope a plugin does not list.
+
+## 0.7.0
+
+- Lists the scopes its calls need: `storage` `write`, `backends` `complete`. H7 0.6 grants a scope that is not basic only when the plugin lists it.
 
 ## 0.6.0
 

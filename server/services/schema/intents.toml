@@ -115,3 +115,11 @@ class = "plugin"
 severity = "error"
 fixer = "author"
 retry = "no"
+
+[scopes.decline]
+doc = "Say that a window could not do an intent. Only clients hold it."
+grantable = false
+
+[scopes.closed]
+doc = "Say that the person closed a view a plugin opened. Only clients hold it."
+grantable = false

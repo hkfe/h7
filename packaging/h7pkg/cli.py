@@ -205,7 +205,7 @@ def command(args, home: core.Home, registry, version, server, env=None) -> tuple
         if command == "info":
             if len(names) != 1:
                 return fail(Codes.USAGE, "usage: h7 plugin info <name>")
-            return 0, core.info(names[0], registry(), home)
+            return 0, core.info(names[0], registry(), home, version)
         if command == "install":
             if not names:
                 return fail(Codes.USAGE, "usage: h7 plugin install <name>...")

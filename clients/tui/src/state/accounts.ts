@@ -7,7 +7,7 @@
 
 import type { Account, LimitsEvent } from "../connection/port"
 import type { Key } from "../input/key"
-import { timeOfDay } from "../view/text"
+import { timeAhead } from "../view/text"
 import { Picker } from "./picker"
 
 /** What a login is called when the server's list does not have it. An id is never shown. */
@@ -273,7 +273,7 @@ export function askWords(
   text.push(...settings)
   const l = ask.limits
   if (l?.limited && (l.resets_at_ms === undefined || l.resets_at_ms > now)) {
-    text.push(`${target} has reached its limit${l.resets_at_ms === undefined ? "" : ` until ${timeOfDay(l.resets_at_ms)}`}.`)
+    text.push(`${target} has reached its limit${l.resets_at_ms === undefined ? "" : ` until ${timeAhead(l.resets_at_ms, now)}`}.`)
   }
   const whole = `${named(provider)} (${target})`
   if (login === ask.to) return { title: `Go on with ${whole}?`, text, yes: "Go on", no: "Not now" }

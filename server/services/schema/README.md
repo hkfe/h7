@@ -335,11 +335,81 @@ A list a plugin declares next to the service, such as `hosts = [...]` for `net` 
 | `values` | The values it may hold. Required for `enum-list`, and only there. |
 | `token_tiers` | Paths only: tokens only some tiers may use, with those tiers, as `{ "$home" = ["official"] }`. |
 
+## `[hooks.<key>]`
+
+A hook point (plugin API v3 spec 8.1): a fixed moment where plugins act as one ordered chain, such as `tool.check` before a tool runs. It lives in the file of the thing it guards. A plugin's manifest names it by its key (`[hooks.tool_check]`), which grants its scope; Luau names it by its dotted `name`. Keys are snake_case, and no two services share a key or a name.
+
+For example (it needs a `HookVerdict` enum, a `ToolCheck` type and a `hooks:check` scope beside it, so it has no `toml` tag and the README's example test leaves it out):
+
+```
+[hooks.tool_check]
+name = "tool.check"
+doc = "Before a tool runs: a plugin may stop it or make H7 ask the person first."
+scope = "hooks:check"
+input = "ToolCheck"
+verdicts = ["pass", "ask", "deny"]
+combine = "strictest"
+deadline_ms = 250
+fail = "ask"
+fail_choices = ["ask", "deny"]
+```
+
+| Key | Meaning |
+|---|---|
+| `name` | Required. Its public name in Luau and docs: snake_case parts joined by dots. |
+| `doc` | Required. What a plugin may do there. |
+| `scope` | Required. The scope a plugin must hold, `<key>:<scope>`, declared by that service. |
+| `input` | Required. What a handler gets: a type in the same file. |
+| `verdicts` | Required. What a handler may answer: values of the file's `HookVerdict` enum, each one H7 runs (`pass`, `ask`, `deny`, `rewrite`, `add_context`, `block`, `continue`). |
+| `combine` | Required. `strictest` (deny over ask over pass; the chain stops at the first deny), `sequence` (each hook sees the last one's output) or `first` (the first verdict other than pass wins). |
+| `deadline_ms` | Required. One deadline for the whole chain, 1 to 5000. |
+| `fail` | Required. What a fault (an error, a timeout or a bad verdict) or a lost holder counts as, by default. |
+| `fail_choices` | Required. What a plugin may pick instead with `fail = ...` in its manifest. |
+
+The generator refuses:
+
+- a `HookVerdict` value named `allow`, `approve` or `accept`, in a file with a hook point: a plugin never answers allow;
+- a verdict that is not a value of the file's `HookVerdict`, or not one H7 runs, and `add_context` in a file without a `ContextChip` type (the verdict carries one);
+- a `strictest` point that lists anything but `pass`, `ask` and `deny`;
+- a `fail` or `fail_choices` value that is not one of the point's verdicts, and on a `strictest` point, `pass` in either: a fault never lets a request through;
+- a `deadline_ms` of 0 or above 5000;
+- a `scope` that is not a declared `<key>:<scope>`;
+- an `input` that is not a type in the same file, or that holds a type of the `backends` service at any depth (plugin API v3 spec 5.2);
+- a hook point in a local service, or in a file without `[service]`.
+
+It emits Rust `registry::HOOKS` (every `HookInfo { key, service, name, scope, input, verdicts, combine, deadline_ms, fail, fail_choices }`, sorted by key) with `registry::hook(key)` and `registry::hook_named(name)`, a Luau verdict union per point (`<Service><Key>Verdict`, such as `ThreadToolCheckVerdict = "pass" | "ask" | { Ask: string } | { Deny: string }`), the TS `HOOKS` table and `HookPoint` type in the service's file, and a Hook points section on the service's docs page and its plugin API reference page.
+
+## Levels: `level`, `since`, `deprecated`
+
+Calls, events and hook points take four more keys (plugin API v3 spec 16.5). Each is optional; a call, event or point without them is stable. The generator checks and carries them; spec 16.5 says how `plugin check` and the registry use them.
+
+```
+[calls.complete]
+doc = "Ask the thread's backend for one completion."
+level = "internal"
+internal_for = ["h7-titles"]
+since = "3.2"
+deprecated = { since = "3.4", use = "Models.Complete", removal = "4.0" }
+```
+
+| Key | Meaning |
+|---|---|
+| `level` | `stable` (the default: every plugin may use it), `proposed` (only a dev plugin may use it) or `internal` (only the plugins `internal_for` names). |
+| `internal_for` | The plugins an `internal` one is for, by name. Required with `internal`, and only with it. |
+| `since` | The release it first appeared in, such as `3.2`. Unset, the Luau `@since` tag is the service's version. |
+| `deprecated` | `{ since, use, removal }`: the release that deprecated it, what to use instead (optional) and the release that removes it. |
+
+The generator refuses `internal` without `internal_for`, `internal_for` on a level other than `internal`, an empty or repeated plugin name, a release that is not `<major>.<minor>` or `<major>.<minor>.<patch>`, a `removal` that is not after the deprecation's `since`, a deprecation `since` before the item's own `since`, and an empty `use`.
+
+Rust `registry::METHODS`, `EVENTS` and `HOOKS` carry `level`, `internal_for`, `since` and `deprecated` (`Deprecated { since, instead, removal }`, `instead` being the schema's `use`). `grants.json` gives a call each key only when it is set. The `.d.luau` file tags each with `@proposed` or `@internal for <plugins>`, `@since` and `@deprecated`, and the docs pages add a line to its section.
+
 ## Tools and scopes
 
 Every tool a call or remote requires is `<key>:<scope>`: `<key>` is a schema service and `<scope>` a scope that service declares. Most calls require a scope of their own service, but a call may require another service's scope (`plugins.reply` requires `prompt:reply`). A service that declares no scopes yet is checked only for the key half; once it declares one, every tool naming it must name a declared scope.
 
 The only exceptions are the legacy tools, listed by name in the generator's `LEGACY_TOOLS` (`server/services/gen/src/ir.rs`): `logs:read` and `server:stop`. Paired clients store these names, so they keep them. Neither is grantable to a plugin.
+
+The generator writes the scopes and params of every service, local ones too, three ways: `registry::GRANTS` in the Rust build (a scope's `methods` are the `<service>.<call>` names that require its tool), `server/services/schema/gen/grants.json` with the same data and each call's tool, workspace, isolation and `status`, and `server/services/schema/gen/gate_policy.json`, the served wire calls and client-sent remotes with their tools and argument field numbers, for a client that checks what its embedded web page sends. Each service also gets a committed `devtools/docs/types/services/<Name>.d.luau`, where a parked call carries `@parked`, and a Permissions section on its docs page. The `regen` label rewrites the committed files, and `code_tables_are_fresh` fails when one is stale, missing or no longer generated.
 
 ## Local services
 
@@ -385,4 +455,4 @@ and commit the schema and the lock together. `--check` compares `<dir>` with fre
 
 A type `Item` is message `Item`; call `get` makes `GetRequest`/`GetReply`; event `renamed` makes `RenamedEvent`; remote `typing` makes `TypingRemote` (and `TypingRemoteReply` for a function); node `Board` makes `BoardNode` and `BoardView`; error `missing` with fields makes `MissingDetails`. Two of these may not collide. None of them, and no enum, may take the service's own name (the Protobuf service uses it), and no enum value may be named `unspecified` (the generated value 0).
 
-Other generated names must be unique too, so the generator refuses a schema where two of these collide: the PascalCase names of a service's calls and events (members of its Luau table); the TS client members of a service (`transport`, `constructor`, each call in lowerCamelCase, `on<Event>` for replicated events, `invoke<Remote>`, `fire<Remote>`, `listen<Remote>`); the registry statics `<KEY>_<CALL>`, `<KEY>_EVENT_<EVENT>`, `<KEY>_REMOTE_<REMOTE>` and `<KEY>_NODE_<NODE>` across all services; and the flat Luau type names `<Service><Name>` across all services.
+Other generated names must be unique too, so the generator refuses a schema where two of these collide: the PascalCase names of a service's calls and events (members of its Luau table); the TS client members of a service (`transport`, `constructor`, each call in lowerCamelCase, `on<Event>` for replicated events, `invoke<Remote>`, `fire<Remote>`, `listen<Remote>`); the registry statics `<KEY>_<CALL>`, `<KEY>_EVENT_<EVENT>`, `<KEY>_REMOTE_<REMOTE>` and `<KEY>_NODE_<NODE>` across all services; and the flat Luau type names `<Service><Name>` across all services, a hook point's `<Service><Key>Verdict` among them.

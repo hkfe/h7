@@ -1,6 +1,6 @@
-schema = 3
+schema = 4
 name = "manager"
-version = "0.8.0"
+version = "0.12.0"
 description = "The Plugins panel: every plugin, its state, its problems and its log"
 authors = ["h7"]
 license = "MIT"
@@ -9,7 +9,7 @@ categories = ["plugins"]
 default = true
 
 [h7]
-min = "0.5.0"
+min = "0.6.0"
 
 [services]
 plugins = { version = "^1.0", why = "lists every plugin, its state and its log" }

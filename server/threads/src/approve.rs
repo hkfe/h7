@@ -17,7 +17,9 @@ use serde_json::Value;
 
 use crate::ThreadError;
 use crate::actor::{SelfMsg, ThreadActor};
-use crate::approval::gate::{Final, GateRequest, Offer, RuleScope, ask_hooks, compose};
+use crate::approval::gate::{
+    Final, GateRequest, Offer, RuleScope, SUMMARY_TURN, ask_hooks, compose,
+};
 use crate::approval::kept::{KeptRules, eligible, offer};
 use crate::approval::logins::{Touch, touches};
 use crate::approval::rules::{PATCH, Rule};
@@ -379,12 +381,18 @@ impl ThreadActor {
         agent: Option<String>,
         body: EventBody,
     ) -> Result<(), ActorFault> {
-        if self.cooling {
+        if self.cooling || self.summarizing {
             // The session is stopping: a prompt would only be cancelled a
-            // moment later (and flash on every client), so answer now.
+            // moment later (and flash on every client), so answer now. A
+            // summary turn runs no tool and asks the person nothing.
+            let reason = if self.summarizing {
+                SUMMARY_TURN
+            } else {
+                "the session is stopping"
+            };
             match body {
                 EventBody::ApprovalNeeded { request_id, .. } => {
-                    let why = format!("{}: the session is stopping", codes::APPROVAL_DENIED);
+                    let why = format!("{}: {reason}", codes::APPROVAL_DENIED);
                     self.answer(Input::Approval {
                         request_id,
                         approval: Approval::Deny(why),
@@ -574,7 +582,7 @@ impl ThreadActor {
 
     /// Keeps the offered rule at `scope`; a scope the offer did not name
     /// keeps nothing.
-    async fn keep(&mut self, ctx: &Ctx, ask: &OpenAsk, scope: RuleScope) {
+    pub(crate) async fn keep(&mut self, ctx: &Ctx, ask: &OpenAsk, scope: RuleScope) {
         let Some(offer) = ask.offer.as_ref().filter(|o| o.scopes.contains(&scope)) else {
             return;
         };

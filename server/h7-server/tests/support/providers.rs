@@ -85,7 +85,7 @@ case "$*" in
   case "$mode" in
   login-fails) echo "no login" >&2; exit 1 ;;
   login-lies) echo "Login successful."; exit 0 ;;
-  login-waits) echo "waiting for the browser"; exec sleep 60 ;;
+  login-waits) echo "waiting for the browser"; exec sleep 20 ;;
   login-takes-main) rm "$HOME/@DEFAULT/@FILE" ;;
   esac
   mkdir -p "$folder" && echo "@MARKER" > "$folder/@FILE"

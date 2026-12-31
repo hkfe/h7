@@ -23,7 +23,8 @@ use prost::Message;
 
 use crate::ThreadError;
 use crate::actor::{Delivery, ThreadActor};
-use crate::approve::{ALLOW, DENY, Said};
+use crate::approval::gate::RuleScope;
+use crate::approve::{ALLOW, ALWAYS, DENY, Said};
 use crate::codes;
 use crate::grants::now_secs;
 use crate::kinds::thread as tk;
@@ -265,11 +266,11 @@ impl ThreadActor {
                 Err(e) => Ok(bad_request(e)),
             },
             "set_mode" => match pb::thread::SetModeRequest::decode(args) {
-                Ok(req) => self.set_mode(ctx, letter.id, &req.mode).await,
+                Ok(req) => self.set_mode(ctx, letter.trace(), &req.mode).await,
                 Err(e) => Ok(bad_request(e)),
             },
             "set_effort" => match pb::thread::SetEffortRequest::decode(args) {
-                Ok(req) => self.set_effort(ctx, letter.id, &req.effort).await,
+                Ok(req) => self.set_effort(ctx, letter.trace(), &req.effort).await,
                 Err(e) => Ok(bad_request(e)),
             },
             "swap_backend" => match pb::thread::SwapBackendRequest::decode(args) {
@@ -413,7 +414,7 @@ impl ThreadActor {
         if let Some(refused) = self.check_message(&say) {
             return Ok(refused);
         }
-        let delivery = self.say(ctx, say, letter.id).await?;
+        let delivery = self.say(ctx, say, letter.trace()).await?;
         Ok(self.delivered(&letter.grant, delivery, |seq, queued| {
             pb::thread::SendReply { seq, queued }.encode_to_vec()
         }))
@@ -437,7 +438,7 @@ impl ThreadActor {
         }
         let delivery = match self.say_checks() {
             Some(refused) => Delivery::Refused(refused),
-            None => match self.send_say(ctx, say, letter.id).await? {
+            None => match self.send_say(ctx, say, letter.trace()).await? {
                 Err(e) => Delivery::Refused(e),
                 Ok(()) => Delivery::Sent { seq: self.sent_seq },
             },
@@ -501,7 +502,7 @@ impl ThreadActor {
         }
         self.pause_queue(ctx).await?;
         if let Some(hot) = &self.hot
-            && let Err(e) = hot.send(Input::Interrupt, Some(letter.id)).await
+            && let Err(e) = hot.send(Input::Interrupt, Some(letter.trace())).await
         {
             return Ok(failed(coded(&ThreadError::Session {
                 addr: self.me.clone(),
@@ -551,9 +552,10 @@ impl ThreadActor {
     }
 
     /// `thread.approve`: `allow` (with `edited_json`, that input instead,
-    /// which the Warden checks like the agent's own) or `deny`. It never
-    /// keeps a rule or changes the mode: those are the prompt's `always:`
-    /// answers and the catalog's.
+    /// which the Warden checks like the agent's own), `deny`, or one of the
+    /// `always:<scope>` choices the approval's prompt offers, which allows
+    /// and keeps the rule as the prompt's answer would. It never changes
+    /// the mode: that is the catalog's.
     async fn approve_call(
         &mut self,
         ctx: &Ctx,
@@ -572,6 +574,7 @@ impl ThreadActor {
         let Some((id, ask)) = self.open_ask(&req.request_id, false) else {
             return Ok(Self::no_request(req.request_id));
         };
+        let mut kept = None;
         let approval = match (req.decision.as_str(), req.edited_json.as_deref()) {
             (ALLOW, None) => Approval::Allow,
             (ALLOW, Some(edited)) => {
@@ -594,13 +597,29 @@ impl ThreadActor {
                 Some(reason) => reason,
                 None => format!("{}: denied by {}", codes::APPROVAL_DENIED, letter.from),
             }),
+            (d, None) if d.starts_with(ALWAYS) => {
+                let offered = (d.strip_prefix(ALWAYS))
+                    .and_then(RuleScope::parse)
+                    .filter(|s| ask.offer.as_ref().is_some_and(|o| o.scopes.contains(s)));
+                let Some(scope) = offered else {
+                    return Ok(bad_argument(
+                        "this approval does not offer that always scope",
+                        "answer allow, deny, or an always: choice its prompt lists",
+                    ));
+                };
+                kept = Some(scope);
+                Approval::Allow
+            }
             _ => {
                 return Ok(bad_argument(
-                    "decision is allow or deny",
+                    "decision is allow, deny or always:<scope>",
                     "answer allow or deny",
                 ));
             }
         };
+        if let Some(scope) = kept {
+            self.keep(ctx, &ask, scope).await;
+        }
         let allows = !matches!(approval, Approval::Deny(_));
         let said = Said {
             answer: Some(req.decision),
@@ -709,7 +728,7 @@ impl ThreadActor {
             return Ok(refused);
         }
         if !self.asked
-            && let Err(e) = self.send_next(ctx, letter.id).await?
+            && let Err(e) = self.send_next(ctx, letter.trace()).await?
         {
             return Ok(failed(self.coded_for(&letter.grant, &e)));
         }

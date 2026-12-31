@@ -8,14 +8,17 @@
 //! bounds how many run at once); [`ask`] bounds one run by its timeout and
 //! stops the CLI's whole process tree however the call ends.
 
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use h7_warden::Vault;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+use crate::BoxFuture;
 use crate::codes;
 use crate::io_tap::{self, IoStream};
 use crate::launch::{self, LaunchSpec, SpawnError};
@@ -186,6 +189,88 @@ pub async fn run(
     let mut answer = cli.answer(&stdout)?;
     answer.text = cut(&answer.text, ask.max_tokens);
     Ok(answer)
+}
+
+/// The helper CLIs a server runs, by backend id. A thread asks the one
+/// of the backend it moves away from for a summary when that backend's
+/// session cannot write one (routes spec 8.3, `outgoing_helper`).
+pub trait Helpers: Send + Sync + 'static {
+    /// Whether `backend` answers helper calls (it has a [`HelperCli`]).
+    fn has(&self, backend: &str) -> bool;
+
+    /// Asks `backend`'s CLI once. An empty `ask.model` is its small one.
+    fn ask<'a>(
+        &'a self,
+        backend: &'a str,
+        ask: &'a HelperAsk,
+    ) -> BoxFuture<'a, Result<HelperAnswer, HelperError>>;
+}
+
+/// No backend answers helper calls.
+pub struct NoHelpers;
+
+impl Helpers for NoHelpers {
+    fn has(&self, _backend: &str) -> bool {
+        false
+    }
+
+    fn ask<'a>(
+        &'a self,
+        _backend: &'a str,
+        _ask: &'a HelperAsk,
+    ) -> BoxFuture<'a, Result<HelperAnswer, HelperError>> {
+        Box::pin(async { Err(HelperError::NoAnswer("no helper CLI".into())) })
+    }
+}
+
+/// Each backend's CLI, run once per call in `cwd` with the vault's
+/// secrets and stopped after `timeout`.
+pub struct CliHelpers {
+    clis: BTreeMap<String, Arc<dyn HelperCli>>,
+    vault: Arc<Vault>,
+    cwd: PathBuf,
+    timeout: Duration,
+}
+
+impl CliHelpers {
+    pub fn new(vault: Arc<Vault>, cwd: PathBuf, timeout: Duration) -> CliHelpers {
+        CliHelpers {
+            clis: BTreeMap::new(),
+            vault,
+            cwd,
+            timeout,
+        }
+    }
+
+    pub fn with(mut self, backend: impl Into<String>, cli: Arc<dyn HelperCli>) -> CliHelpers {
+        self.clis.insert(backend.into(), cli);
+        self
+    }
+}
+
+impl Helpers for CliHelpers {
+    fn has(&self, backend: &str) -> bool {
+        self.clis.contains_key(backend)
+    }
+
+    fn ask<'a>(
+        &'a self,
+        backend: &'a str,
+        ask: &'a HelperAsk,
+    ) -> BoxFuture<'a, Result<HelperAnswer, HelperError>> {
+        Box::pin(async move {
+            let Some(cli) = self.clis.get(backend) else {
+                return Err(HelperError::NoAnswer(format!(
+                    "{backend} has no helper CLI"
+                )));
+            };
+            let mut ask = ask.clone();
+            if ask.model.is_empty() {
+                ask.model = cli.small_model().to_owned();
+            }
+            crate::helper::ask(cli.as_ref(), &ask, &self.cwd, &self.vault, self.timeout).await
+        })
+    }
 }
 
 /// About `max_tokens` of `text`, at four characters a token.

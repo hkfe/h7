@@ -855,6 +855,7 @@ def flatten_v2(index: dict) -> dict[str, dict]:
             entry["default"] = True
         if isinstance(plugin.get("h7"), str):
             entry["h7"] = plugin["h7"]
+        copy_incompatible(plugin, entry)
         if isinstance(version.get("notes"), str):
             entry["notes"] = version["notes"]
         out[name] = entry
@@ -1158,6 +1159,7 @@ def source_index(
             entry["default"] = True
         if isinstance(meta.get("h7"), str):
             entry["h7"] = meta["h7"]
+        copy_incompatible(meta, entry)
         plugins[name] = entry
     return {"format": INDEX_FORMAT, "plugins": plugins}
 
@@ -1174,6 +1176,33 @@ def runs_on(entry: dict, h7_version: str | None) -> bool:
         return semver.Req.parse(req).matches(semver.Version.parse(f"{v.major}.{v.minor}.{v.patch}"))
     except semver.SemverError:
         return False
+
+
+def copy_incompatible(source: dict, entry: dict) -> None:
+    """Copies the registry's ``incompatible`` (the first H7 a plugin does
+    not start on) and its ``reason`` into an index entry."""
+    if isinstance(source.get("incompatible"), str):
+        entry["incompatible"] = source["incompatible"]
+        if isinstance(source.get("reason"), str):
+            entry["reason"] = source["reason"]
+
+
+def refusal(entry: dict, h7_version: str | None) -> str | None:
+    """Why the entry does not start on this H7, or None when it does: the
+    registry marks it ``incompatible`` from this H7 or an older one. An H7
+    that is not a version is not refused, as with ``min_h7``. A
+    pre-release counts as its release, as in the server."""
+    first = entry.get("incompatible")
+    if not isinstance(first, str):
+        return None
+    try:
+        v = semver.Version.parse(h7_version or "")
+        if semver.Version.parse(f"{v.major}.{v.minor}.{v.patch}") < semver.Version.parse(first):
+            return None
+    except (semver.SemverError, TypeError):
+        return None
+    reason = entry.get("reason")
+    return reason if isinstance(reason, str) and reason else f"the registry marks it as not starting on H7 {first} or newer"
 
 
 def built_for(entry: dict) -> str:
@@ -2209,13 +2238,16 @@ def listing(home: Home, env: dict[str, str] | None = None) -> list[str]:
 def search(query: str, registry: Registry, home: Home, h7_version: str | None = None) -> list[str]:
     """One line a matching plugin. One that does not run on this H7 (its
     registry ``h7`` range, such as a plugin for H7 0.5) says which H7 it
-    is for."""
+    is for. One the registry marks as not starting on this H7 is left
+    out; ``info`` says why."""
     installed = home.installed()
     query = query.lower()
     lines = []
     for name, entry in sorted(registry.plugins().items()):
         text = f"{name} {entry.get('description', '')}".lower()
         if query and query not in text:
+            continue
+        if refusal(entry, h7_version) is not None:
             continue
         mark = "  [default]" if entry.get("default") else ""
         mark += "  [installed]" if name in installed else ""
@@ -2263,7 +2295,7 @@ def available(registry: Registry, home: Home) -> list[str]:
     return lines
 
 
-def info(name: str, registry: Registry, home: Home) -> list[str]:
+def info(name: str, registry: Registry, home: Home, h7_version: str | None = None) -> list[str]:
     entry = registry.plugins().get(name)
     local = home.lock["plugins"].get(name)
     if entry is None and local is None:
@@ -2277,6 +2309,7 @@ def info(name: str, registry: Registry, home: Home) -> list[str]:
             f"  requires:    {', '.join(entry.get('requires', [])) or '-'}",
             f"  min h7:      {entry.get('min_h7', '-')}",
             *([f"  for:         {built_for(entry)} (H7 {entry['h7']})"] if entry.get("h7") else []),
+            *([f"  starts:      no, not on this H7 {h7_version}: {why}"] if (why := refusal(entry, h7_version)) else []),
             f"  default:     {'yes: H7 ships it' if entry.get('default') else 'no'}",
             f"  files:       {', '.join(entry['files'])}",
             f"  hash:        {entry['hash'] or '- (known once downloaded)'}",

@@ -48,6 +48,10 @@ pub struct Accounts {
     /// `folder_env` is not set.
     #[serde(default)]
     pub default_folder: Option<String>,
+    /// Where the main login has what `set_env` moves, while those variables
+    /// are not set: paths with `/` in the user's home, by variable.
+    #[serde(default)]
+    pub default_env: BTreeMap<String, String>,
     /// Arguments of `login` that H7 does not pass on: they keep a login
     /// outside the account's folder.
     #[serde(default)]
@@ -185,6 +189,13 @@ impl Accounts {
             .is_some_and(|f| !is_file_name(f))
         {
             return bad("default_folder must name a folder in the user's home".to_owned());
+        }
+        for (name, folder) in &self.default_env {
+            if !self.set_env.contains_key(name) || !folder.split('/').all(is_file_name) {
+                return bad(format!(
+                    "default_env {name} must be in set_env and name a folder in the user's home"
+                ));
+            }
         }
         if let Some(notes) = &self.notes
             && !is_file_name(&notes.file)

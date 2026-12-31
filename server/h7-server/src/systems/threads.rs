@@ -15,6 +15,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use h7_backend_runtime::helper::{CliHelpers, Helpers, NoHelpers};
 use h7_errors::{Coded, H7Error};
 use h7_identity::{KeyKind, KeyStore, Keyring, TrustedIssuers};
 use h7_kernel::notice::NoticeSink;
@@ -202,6 +203,20 @@ impl AppendHook for Hooks {
         }
     }
 }
+
+/// The helper CLIs a thread's overflow summary may come from (routes
+/// spec 8.3), run in the H7 home with the vault's secrets: Claude Code's.
+/// Codex gets one with Plugin API v3 V5.6; ACP agents have none.
+pub fn summary_helpers(vault: Arc<Vault>, home: &Path) -> Result<Arc<dyn Helpers>, ServerError> {
+    let claude = h7_backend_claude::ClaudeBackend::new()
+        .map_err(|e| ServerError::start("the claude backend", e))?;
+    let helpers = CliHelpers::new(vault, home.to_path_buf(), SUMMARY_HELPER_TIMEOUT)
+        .with("claude", Arc::new(claude));
+    Ok(Arc::new(helpers))
+}
+
+/// How long one helper call of an overflow summary may run.
+pub const SUMMARY_HELPER_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// `<home>/secrets.toml` when it exists, else an empty vault.
 pub fn vault(home: &Path) -> Result<Vault, ServerError> {
@@ -451,9 +466,15 @@ impl System for ThreadsSystem {
             host = host.with_logins(logins);
             // Only the backends `config.toml` turns on (Claude Code always).
             let switches = Switches::read(&core.home);
-            let built = match &self.engines {
-                Some(fakes) => fakes.clone(),
-                None => engines(Arc::new(vault(&core.home)?), Some(&core.home))?,
+            // A summary the outgoing session cannot write comes from its
+            // helper CLI (routes spec 8.3). Fake engines run no real CLI.
+            let (built, helper_clis) = match &self.engines {
+                Some(fakes) => (fakes.clone(), Arc::new(NoHelpers) as Arc<dyn Helpers>),
+                None => {
+                    let secrets = Arc::new(vault(&core.home)?);
+                    let clis = summary_helpers(secrets.clone(), &core.home)?;
+                    (engines(secrets, Some(&core.home))?, clis)
+                }
             };
             for engine in built {
                 let id = engine.manifest().backend.id.clone();
@@ -482,6 +503,7 @@ impl System for ThreadsSystem {
             )
             .with_facts(Arc::new(h7_threads::facts::SchemaFacts))
             .with_budgets(self.budgets.clone())
+            .with_helpers(helper_clis)
             .with_isolation(self.isolation)
             .with_tools(Arc::new(WardenTools::new(core.warden.clone())))
             .with_shield(super::logins::shield(&core.home));

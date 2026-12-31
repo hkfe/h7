@@ -30,14 +30,6 @@ mod parse;
 mod problem;
 pub mod services;
 mod set;
-/// The services `[services]` may declare: written by devtools/apigen from
-/// apis/ until 0.6.1, by hand since (`gen` is a reserved word in Rust 2024,
-/// hence the path). Named
-/// apart from [`services`], the hand-written `[permissions]` table it
-/// replaces (plan M1.3), while both are in the tree.
-#[path = "gen/services.rs"]
-#[rustfmt::skip]
-pub mod v2_services;
 mod settings;
 pub mod types_gen;
 
@@ -46,15 +38,16 @@ use std::path::{Path, PathBuf};
 
 use h7_errors::codes;
 
+pub use check::{PARKED_REFUSES_FROM, parked_level, scopes_to_add, static_calls};
 pub use json::{index_entry, to_json};
 pub use parse::{
     header_separator, interface_name, lazy_lasting, parse, parse_dir, parse_loose, program_name,
     valid_name,
 };
 pub use problem::{
-    Code, ErrorDoc, Fix, Level, Problem, core_error, core_errors, printable, valid_local_code,
+    Code, ErrorDoc, Fix, Problem, Severity, api2_error, first_sentence, printable, valid_local_code,
 };
-pub use set::{SetCheck, check_set, cmp_release};
+pub use set::{SetCheck, api_old, check_set, cmp_release};
 pub use settings::{
     Effective, Kind, Pattern, Setting, did_you_mean, effective_settings, validate_value,
 };

@@ -14,7 +14,7 @@ doc = "Runs programs the grant allows."
 doc = "Runs program with args in cwd (default: the workspace folder); kills it after timeout_ms (default 60000)."
 returns = { code = { n = 1, type = "i32?" }, stdout = { n = 2, type = "bytes" }, stderr = { n = 3, type = "bytes" }, truncated = { n = 4, type = "bool" } }
 # I0; a plugin the person consented for at install makes it at I1
-# (`consent:exec`, h7_services_host::I1_WITH_CONSENT), jailed to its workspace.
+# (`consent:exec`, h7_services_host::consent_tool), jailed to its workspace.
 requires = { tool = "exec:run", workspace = "write", isolation = "I0" }
 errors = ["h7/exec_not_allowed", "h7/exec_not_found", "h7/exec_timed_out"]
 
@@ -65,3 +65,11 @@ class = "limit"
 severity = "error"
 fixer = "person"
 retry = "no"
+
+[scopes.run]
+doc = "Run the programs it lists, in your workspaces."
+sensitive = true
+
+[params.programs]
+kind = "programs"
+required = true

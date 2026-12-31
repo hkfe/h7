@@ -13,7 +13,16 @@ name: Plugins
 #   0.6 plugin host's manifest, layout, lint and docs check; a plugin this
 #   H7 cannot start is a warning, since the registry also serves 0.5 H7s).
 #   Then `h7-server plugin test` runs each plugin's tests/*.spec.luau on
-#   the 0.6 plugin host, against a fake H7 (120 s per plugin).
+#   the 0.6 plugin host, against a fake H7 (120 s per plugin). Last,
+#   `h7-server plugin check --strict` runs on every plugin of
+#   plugins/registry.toml not marked incompatible (`gates.py starts`):
+#   each must start on this H7 (contract spec 9.3). It runs here whenever
+#   the steps above do, and on every release pull request in
+#   release-checks.yml, which also covers a server change that breaks a
+#   registry plugin. Then h7-server's check_equals_start test runs every
+#   plugin under plugins/ twice: `check --strict`, and a start in the
+#   harness that makes each call the check found once. Check passes
+#   exactly when the grant refuses none of them (contract spec 7, 9.3).
 # review: on a first publish, a new service or a new scope, labels the
 #   pull request `needs-review` and fails until a maintainer (the
 #   `/plugins/` owners in .github/CODEOWNERS) approves its head commit
@@ -21,6 +30,7 @@ name: Plugins
 #   approving, re-run this job.
 #
 # A change to the gates (gates.py, this file, devtools/registry/fixture/)
+# or to what they read (plugins/registry.toml, the schema's grants.json)
 # that touches no plugin checks the fixture plugin instead, so every step
 # runs on the pull request that changes it.
 #
@@ -61,8 +71,8 @@ jobs:
           python devtools/registry/gates.py changed --files "$RUNNER_TEMP/files" \
             --outputs "$GITHUB_OUTPUT" > "$RUNNER_TEMP/names"
           echo "Plugins to gate: $(tr '\n' ' ' < "$RUNNER_TEMP/names")"
-      # The base branch's plugins/: what the semver and review gates
-      # compare against.
+      # The base branch's plugins/ and grants.json: what the semver and
+      # review gates compare against, and the scopes they read.
       - name: The base's plugins
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -70,9 +80,11 @@ jobs:
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$BASE"
           mkdir -p "$RUNNER_TEMP/base"
-          if git cat-file -e "$BASE:plugins" 2>/dev/null; then
-            git archive "$BASE" plugins | tar -x -C "$RUNNER_TEMP/base"
-          fi
+          for path in plugins server/services/schema/gen/grants.json; do
+            if git cat-file -e "$BASE:$path" 2>/dev/null; then
+              git archive "$BASE" "$path" | tar -x -C "$RUNNER_TEMP/base"
+            fi
+          done
       - name: Tests, docs, screenshots, semver, changelog, CODEOWNERS
         id: gates
         env:
@@ -138,6 +150,27 @@ jobs:
             echo "::endgroup::"
           done
           exit "$failed"
+      # Every registry plugin not marked incompatible starts on this H7.
+      - name: h7-server plugin check --strict on the registry
+        if: ${{ !cancelled() && steps.present.outputs.dirs != '' }}
+        env:
+          H7_HOME: ${{ runner.temp }}/h7-home
+        run: |
+          set -euo pipefail
+          # A file, not a process substitution, so a failure stops here.
+          python devtools/registry/gates.py starts > "$RUNNER_TEMP/starts"
+          if [ ! -s "$RUNNER_TEMP/starts" ]; then
+            echo "::error::gates.py starts listed no registry plugin, so the strict check would cover nothing."
+            exit 1
+          fi
+          mapfile -t dirs < "$RUNNER_TEMP/starts"
+          target/debug/h7-server plugin check --strict "${dirs[@]}"
+      # What the strict check passes, the host starts with no call refused
+      # against the plugin's own grant, for every plugin under plugins/.
+      - name: Check equals start
+        if: ${{ !cancelled() && steps.present.outputs.dirs != '' }}
+        run: |
+          cargo test --locked -p h7-server --test it -- check_equals_start::
 
   review:
     needs: gates

@@ -37,6 +37,8 @@ type Env = BTreeMap<String, Option<String>>;
 struct Launches {
     logins: Arc<HelperLogins>,
     made: Mutex<Vec<Env>>,
+    /// What happens while the next call waits for its slot.
+    meanwhile: Mutex<Option<rt::BoxFuture<'static, ()>>>,
 }
 
 impl Helper for Launches {
@@ -53,6 +55,10 @@ impl Helper for Launches {
         _req: b::CompleteRequest,
     ) -> rt::BoxFuture<'a, Result<b::CompleteReply, BackendsError>> {
         Box::pin(async move {
+            let meanwhile = self.meanwhile.lock().unwrap().take();
+            if let Some(meanwhile) = meanwhile {
+                meanwhile.await;
+            }
             let program = std::env::current_exe().unwrap();
             let mut spec = LaunchSpec::new(program, std::env::temp_dir());
             spec.env
@@ -100,6 +106,7 @@ impl Setup {
         let launches = Arc::new(Launches {
             logins: logins.clone(),
             made: Mutex::default(),
+            meanwhile: Mutex::default(),
         });
         let catalog = h7_backend_services::catalog(&backend_manifests().unwrap());
         let helper = launches.clone() as Arc<dyn Helper>;
@@ -211,6 +218,9 @@ async fn a_call_for_a_thread_on_an_account_gets_that_accounts_environment() {
     assert_eq!(env["ANTHROPIC_NEW_THING"], None);
     assert!(!env.contains_key("PATH"));
     assert_eq!(env["MAX_THINKING_TOKENS"].as_deref(), Some("0"));
+    // A model the account lacks is an error, as in a session.
+    let fallback = "CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK";
+    assert_eq!(env[fallback].as_deref(), Some("1"));
 
     let env = at.call(Some("thread/main")).await.unwrap();
     assert_eq!(folder_of(&env), None);
@@ -278,6 +288,52 @@ async fn an_account_that_cannot_be_used_starts_nothing() {
 
     std::fs::remove_file(at.file.path()).unwrap();
     assert_eq!(at.refused(thread).await, "h7/account_unknown");
+}
+
+/// A call can wait for its slot while the user takes an agreement back,
+/// signs in as somebody else, or moves the thread.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_changed_while_a_call_waited_counts() {
+    let at = Setup::new(&[]);
+    let (work, _) = at.account("Work");
+    let (lab, _) = at.account("Lab");
+    let thread = Some("thread/1");
+    at.created("thread/1", "claude").await;
+    let said = t::UserMessageEvent {
+        text: "secret of Main".into(),
+        ..Default::default()
+    };
+    at.log("thread/1", "thread.user_message", said.encode_to_vec())
+        .await;
+    at.moved("thread/1", "claude", &work).await;
+    at.file.update(|l| l.agree("claude", &work)).unwrap();
+    assert!(at.call(thread).await.is_ok());
+
+    let (file, id) = (at.file.clone(), work.clone());
+    *at.launches.meanwhile.lock().unwrap() = Some(Box::pin(async move {
+        let new_person = |l: &mut h7_accounts::Accounts| {
+            let count = l.begin_login(&id)?;
+            l.end_login(&id, count)?;
+            Ok(l.forget_agreed(&id))
+        };
+        file.update(new_person).unwrap();
+    }));
+    assert_eq!(at.refused(thread).await, "h7/thread_account_needs_ok");
+
+    at.created("thread/2", &lab).await;
+    let (store, to) = (at.store.clone(), at.env.addr("thread/2"));
+    let ev = t::BackendSwappedEvent {
+        from: lab.clone(),
+        backend: "claude".into(),
+        ..Default::default()
+    };
+    *at.launches.meanwhile.lock().unwrap() = Some(Box::pin(async move {
+        let entry = NewEntry::new(to.clone(), "thread.backend_swapped", ev.encode_to_vec());
+        store.logs().append(&to, entry).await.unwrap();
+    }));
+    let moved = at.refused(Some("thread/2")).await;
+    assert_eq!(moved, "h7/backends_no_helper");
+    assert!(at.call(Some("thread/2")).await.is_ok());
 }
 
 #[tokio::test(flavor = "multi_thread")]

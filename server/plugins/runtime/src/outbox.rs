@@ -20,6 +20,10 @@ use crate::error::{INTERNAL, PLUGIN_FLOOD, thrown};
 /// A request's id, unique within one plugin.
 pub type CallId = u64;
 
+/// The request a VM job is part of: the host's message id, as a number
+/// (contract spec 8.5). The runtime only carries it.
+pub type Trace = u128;
+
 /// Items a plugin's outbox holds before `send` hands one back.
 pub const OUTBOX: usize = 1024;
 
@@ -42,20 +46,23 @@ pub enum Outgoing {
     /// A unary call to a schema service: `request` is the encoded `<Call>Request`.
     /// `at` is None for the service's actor at `<node>/svc/<key>`, else the
     /// address of the one actor it goes to (`Thread:At(thread)`).
+    /// `trace` is the request of the job that made it (`set_trace`).
     Call {
         id: CallId,
         service: &'static str,
         method: &'static str,
         request: Vec<u8>,
         at: Option<String>,
+        trace: Option<Trace>,
     },
-    /// A stream call; `at` as for `Call`.
+    /// A stream call; `at` and `trace` as for `Call`.
     Open {
         id: CallId,
         service: &'static str,
         method: &'static str,
         request: Vec<u8>,
         at: Option<String>,
+        trace: Option<Trace>,
     },
     /// Close the stream `id` early.
     Close { id: CallId },
@@ -143,6 +150,21 @@ pub struct AccentOut {
     pub colors: Vec<UiColor>,
     /// words: the working-line words.
     pub words: Vec<String>,
+}
+
+/// The request the running job is part of (app data).
+struct Current(Option<Trace>);
+
+/// Sets the request the next calls this VM makes are part of. The host
+/// sets it around each job and clears it after, so a call made later, by
+/// a task the job left waiting, carries the trace of the job that wakes it.
+pub fn set_trace(lua: &mlua::Lua, trace: Option<Trace>) {
+    lua.set_app_data(Current(trace));
+}
+
+/// The request the running job is part of, if the host set one.
+pub fn trace(lua: &mlua::Lua) -> Option<Trace> {
+    lua.app_data_ref::<Current>().and_then(|c| c.0)
 }
 
 enum Offer {

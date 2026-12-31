@@ -107,11 +107,11 @@ const TYPING_MS = 2_000
 const INFORMS = new Set(["view.size", "view.resync", "clipboard.reply"])
 
 /**
- * What the App may use: presence reports (`window.state`, `view`), tool
- * output as appended text (`output.delta`) and `session.seen`
- * (`approvals.seen`).
+ * What the App may use: presence reports (`window.state`, `view`) and tool
+ * output as appended text (`output.delta`). 0.6 has no call that marks an
+ * approval as seen, so `approvals.seen` is not claimed.
  */
-const CAPS = ["window.state", "view", "output.delta", "approvals.seen"]
+const CAPS = ["window.state", "view", "output.delta"]
 
 /** A thread's log this window follows. */
 interface Open {
@@ -451,7 +451,7 @@ export class SdkServer implements LinkedServer {
   }
 
   accents(): AccentView[] {
-    return this.trees.flatMap((t) => (t.pattern === "plugin/**" ? accents(t.replica) : []))
+    return this.trees.flatMap((t) => (t.pattern === "plugin/**" ? accents(t.replica, undefined, t.warnings) : []))
   }
 
   onMounts(handler: () => void): void {
@@ -519,11 +519,18 @@ export class SdkServer implements LinkedServer {
         // An open of the thread still on its way fails (see openSession).
         this.closedAt.set(r.session_id, ++this.closes)
         this.drop(r.session_id, `${r.session_id} was closed while it opened`)
-        await (r.type === "session.detach" ? p.detach(r.session_id) : p.close(r.session_id))
+        // 0.6 keeps no attach count, so dropping the thread here is the
+        // whole of a detach. Only a close calls the server.
+        if (r.type === "session.close") await p.close(r.session_id)
         return {}
       }
-      case "session.send":
-        return p.send({ thread: r.session_id, text: r.text, attachments: r.attachments ?? [], ...(r.send_id ? { sendId: r.send_id } : {}), ...(r.steer ? { steer: true } : {}) })
+      case "session.send": {
+        const sent = await p.send({ thread: r.session_id, text: r.text, attachments: r.attachments ?? [], ...(r.send_id ? { sendId: r.send_id } : {}), ...(r.steer ? { steer: true } : {}) })
+        // The server's answer, in the App's words: queued behind a running
+        // turn, or gone at once. 0.6 has no send_id, so nothing is a duplicate.
+        if (!r.send_id || sent.seq === undefined) return {}
+        return { send_id: r.send_id, state: sent.queued ? "queued" : "accepted" }
+      }
       case "session.chip_remove":
         return p.chipRemove(r.session_id, r.chip).then(() => ({}))
       case "session.approve":

@@ -77,6 +77,16 @@ impl HelperLogins {
     /// may start then.
     pub async fn place(&self, login: &Login, spec: LaunchSpec) -> Result<LaunchSpec, ServiceError> {
         let id = login.id().to_owned();
+        if let Some(thread) = login.thread() {
+            let on = self.read_login(thread).await?;
+            if on.as_deref() != Some(login.id()) {
+                return Err(ServiceError::new(
+                    h7_errors::codes::BACKENDS_NO_HELPER.as_str(),
+                    "the thread moved to another account while the call waited",
+                    "try again",
+                ));
+            }
+        }
         let manifest = self
             .backends
             .get(login.backend())
@@ -94,7 +104,7 @@ impl HelperLogins {
         let mut start = SessionStart::new(login.id(), &spec.cwd);
         start.env = spec.env;
         start.secrets = spec.secrets;
-        let (start, _) = start
+        let (mut start, _) = start
             .on_account(&manifest, &account.folder, self.logins.inherited())
             .map_err(|e| {
                 ServiceError::new(
@@ -103,6 +113,11 @@ impl HelperLogins {
                     "see /account",
                 )
             })?;
+        // A helper always names its model.
+        let table = manifest.accounts.iter();
+        for (name, value) in table.flat_map(|t| &t.model_env) {
+            start.env.insert(name.clone(), Some(value.clone()));
+        }
         Ok(LaunchSpec {
             env: start.env,
             secrets: start.secrets,

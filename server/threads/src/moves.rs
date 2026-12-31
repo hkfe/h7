@@ -210,11 +210,16 @@ impl ThreadActor {
         }
         // Everything goes there again.
         let hands = self.to_send(None).await?.unwrap_or(true);
-        if let Err(why) = self.ask_or_accept(&login, hands, &accepted).await {
-            return Ok(Err(why));
-        }
+        let agreed = match self.accepted(&login, hands, &accepted).await {
+            Ok(agreed) => agreed,
+            Err(why) => return Ok(Err(why)),
+        };
         if let Err(left) = self.stop_to_move(ctx).await {
             return Ok(Err(Refused::Cannot(left.to_string())));
+        }
+        // Only now: nothing is agreed to by a new chat that never starts.
+        if let Err(e) = self.save(&login, agreed).await {
+            return Ok(Err(e.into()));
         }
         self.start_over(ctx, PERSON).await?;
         let mut text = format!("This thread starts a new chat on {}.", self.backend_name());

@@ -48,24 +48,30 @@ use crate::actor::{
 };
 use crate::books::{Books, PluginNotices};
 use crate::catalog;
+use crate::consent::Scope;
 use crate::listing::{Listing, listing};
 use crate::manifest::{self, Manifest};
-use crate::packages::install::{
-    EXEC, EXEC_RUN, GIT, GIT_REMOTE, InstallError, Installer, WORKSPACE, WRITE,
-};
+use crate::packages::install::{InstallError, Installer, consents_of};
 use crate::packages::keys::Keys;
 use crate::packages::{Source, lockfile};
-use crate::workspaces::{AskFirst, Consents, Leave, Leaves, WorkspaceFinder};
+use crate::workspaces::{Consents, WorkspaceFinder};
 
 /// A plugin whose `plugin.toml` does not parse, or that its set refuses.
 pub const MANIFEST_INVALID: Code = codes::MANIFEST_INVALID;
 
-/// The plugin API this host runs (`check_set`'s `api`): schema 3 is `^2`.
-pub const PLUGIN_API: Version = Version::new(2, 0, 0);
+/// The plugin API this host runs (`check_set`'s `api`): schema 4 is `^3`.
+/// A schema 3 manifest is plugin API 2, refused with `h7/plugin_api_old`
+/// (contract spec 7.7).
+pub const PLUGIN_API: Version = Version::new(3, 0, 0);
 
 /// `Notice::next` of a broken plugin's notice.
 const BROKEN_NEXT: &str = "fix plugin.toml, then /plugin reload";
-const MIGRATE_NEXT: &str = "run h7 plugin migrate, then /plugin reload";
+const MIGRATE_NEXT: &str =
+    "move it to schema 3 with H7 0.5's h7 plugin migrate, then run h7-server plugin migrate";
+/// `Notice::next` of a plugin API 2 plugin (`h7/plugin_api_old`).
+const API_OLD_NEXT: &str = "run h7-server plugin migrate on its folder, then /plugin reload";
+/// `Notice::next` of a plugin whose handlers and declarations differ.
+pub const UNHANDLED_NEXT: &str = "tell the plugin's author; /plugin log names each command and key";
 
 /// How often the restarter looks at the eager plugins.
 const SCAN: Duration = Duration::from_millis(200);
@@ -407,6 +413,7 @@ impl PluginHost {
             settings: Arc::new(crate::settings::SettingsBook::new(Some(cfg.home.clone()))),
             first_use: Arc::clone(&first_use) as Arc<dyn crate::first_use::FirstUse>,
             intents: Arc::default(),
+            notices: cfg.notices.clone(),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.
         let (home, source, keys, h7) = (cfg.home.clone(), cfg.source, cfg.keys, cfg.h7);
@@ -523,15 +530,17 @@ impl PluginHost {
         let addr = s.plugin_addr(name)?;
         let kernel = s.kernel()?;
         // The lock again: the person may have taken their consents back.
-        let leaves = match origin {
+        // An installed folder the lock does not name agreed to nothing.
+        let consents = match origin {
             Origin::Registry => tiers_of(&s.home)
-                .get(name)
-                .map_or_else(Leaves::default, |(_, l)| *l),
-            _ => Leaves::default(),
+                .remove(name)
+                .map(|(_, c)| c)
+                .unwrap_or_default(),
+            _ => Consents::dev(),
         };
         let fresh = {
             let dir = dir.clone();
-            tokio::task::spawn_blocking(move || read_one(&dir, origin, tier, leaves))
+            tokio::task::spawn_blocking(move || read_one(&dir, origin, tier, consents))
                 .await
                 .map_err(std::io::Error::other)?
         };
@@ -640,6 +649,11 @@ impl PluginHost {
         &self.0.node
     }
 
+    /// `name`'s loaded spec, with what it agreed to.
+    pub fn spec(&self, name: &str) -> Option<PluginSpec> {
+        self.0.spec(name)
+    }
+
     /// Wakes `name` and waits for its start. Its own failure to start is
     /// its stop (the kernel holds it), not an error of the host.
     pub(crate) async fn ensure_plugin(&self, name: &str) -> Result<(), HostError> {
@@ -664,13 +678,14 @@ impl PluginHost {
                 continue;
             }
             let dir = s.home.join("plugins").join(name);
-            let (tier, leaves) = tiers
+            let (tier, consents) = tiers
                 .get(name)
-                .copied()
-                .unwrap_or((UNVERIFIED, Leaves::default()));
-            let fresh =
-                tokio::task::spawn_blocking(move || read_one(&dir, Origin::Registry, tier, leaves))
-                    .await;
+                .cloned()
+                .unwrap_or((UNVERIFIED, Consents::default()));
+            let fresh = tokio::task::spawn_blocking(move || {
+                read_one(&dir, Origin::Registry, tier, consents)
+            })
+            .await;
             let fresh = match fresh {
                 Ok(f) => f.and_then(|spec| renamed(name, spec)),
                 Err(e) => {
@@ -779,6 +794,7 @@ impl PluginHost {
         if !parks {
             return Ok(());
         }
+        crate::codes::clear(name);
         if let (Some(kernel), Some(addr)) = (&kernel, &addr) {
             kernel.revive(addr);
         }
@@ -790,10 +806,53 @@ impl PluginHost {
     }
 }
 
+/// What a loaded plugin's handlers and its manifest disagree on
+/// (contract spec 8.6): a declared command or key with no handler, and a
+/// handler with no declaration, which is not listed or bound. Empty when they
+/// agree. `commands` and `keys` are the names it registered handlers for.
+pub fn unhandled(
+    m: &Manifest,
+    commands: &BTreeSet<String>,
+    keys: &BTreeSet<String>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for (table, call, unlisted, declared, registered) in [
+        (
+            "commands",
+            "Input:Command",
+            "it is not listed or reachable as /",
+            m.commands.keys().collect::<BTreeSet<_>>(),
+            commands,
+        ),
+        (
+            "keys",
+            "Input:Key",
+            "no key is bound to ",
+            m.keys.keys().collect(),
+            keys,
+        ),
+    ] {
+        for name in declared.iter().filter(|n| !registered.contains(**n)) {
+            out.push(format!(
+                "[{table}.{name}] is declared but has no handler: {call}(\"{name}\", ...) was never called"
+            ));
+        }
+        for name in registered.iter().filter(|n| !declared.contains(n)) {
+            out.push(format!(
+                "{call}(\"{name}\") has no [{table}.{name}] in plugin.toml, so {unlisted}{name}"
+            ));
+        }
+    }
+    out
+}
+
 /// `plugins.list`'s line for a plugin that has a spec.
 fn info(s: &HostState, kernel: Option<&Kernel>, spec: &PluginSpec) -> PluginInfo {
     let name = &spec.name;
-    let (restarts, last) = s.shared.books.with(name, |b| (b.restarts(), b.last_stop()));
+    let (restarts, last, refused) = s
+        .shared
+        .books
+        .with(name, |b| (b.restarts(), b.last_stop(), b.refusals().0));
     let presence = match (kernel, s.plugin_addr(name)) {
         (Some(k), Ok(addr)) => k.presence(&addr),
         _ => Presence::Parked,
@@ -810,6 +869,22 @@ fn info(s: &HostState, kernel: Option<&Kernel>, spec: &PluginSpec) -> PluginInfo
         Presence::Cold { retry_after: None } => ("parked", next_step(name, None), None),
         Presence::Parked => ("waiting", String::new(), None),
     };
+    // A running plugin shows what its handlers lack (contract spec 8.6);
+    // a stopped one, why it stopped.
+    let (code, message, next) = match s.shared.books.unhandled(name) {
+        Some(u) if status == "running" => (
+            codes::PLUGIN_COMMAND_UNHANDLED.to_string(),
+            unhandled_message(name, &u.problems),
+            UNHANDLED_NEXT.to_string(),
+        ),
+        _ => (
+            last.as_ref()
+                .map(|l| l.code.to_string())
+                .unwrap_or_default(),
+            last.map(|l| l.message).unwrap_or_default(),
+            next,
+        ),
+    };
     PluginInfo {
         name: name.clone(),
         version: spec.manifest.version.to_string(),
@@ -817,13 +892,22 @@ fn info(s: &HostState, kernel: Option<&Kernel>, spec: &PluginSpec) -> PluginInfo
         runs: spec.manifest.runs.as_str().into(),
         origin: origin_str(spec.origin).into(),
         restarts,
-        code: last
-            .as_ref()
-            .map(|l| l.code.to_string())
-            .unwrap_or_default(),
-        message: last.map(|l| l.message).unwrap_or_default(),
+        code,
+        message,
         next,
         retry_ms,
+        refusals: refused.iter().map(crate::actor::refusal_pb).collect(),
+        conflicts: s.shared.books.conflicts_of(name),
+    }
+}
+
+/// One line for what a plugin's handlers lack: the first problem, and
+/// how many more `/plugin log` has.
+pub fn unhandled_message(name: &str, problems: &[String]) -> String {
+    let first = problems.first().map(String::as_str).unwrap_or_default();
+    match problems.len() {
+        0 | 1 => format!("{name}: {first}"),
+        n => format!("{name}: {first} (and {} more)", n - 1),
     }
 }
 
@@ -914,7 +998,9 @@ fn notice_broken(notices: &PluginNotices, node: &Address, b: &Broken) {
 }
 
 fn next_of_broken(code: Code) -> &'static str {
-    if code == NEEDS_MIGRATE {
+    if code == codes::PLUGIN_API_OLD {
+        API_OLD_NEXT
+    } else if code == NEEDS_MIGRATE {
         MIGRATE_NEXT
     } else {
         BROKEN_NEXT
@@ -943,10 +1029,10 @@ pub fn trust_of(origin: Origin, tier: &str) -> Option<Trust> {
     }
 }
 
-/// The tier of each installed plugin, from its lock entry.
-/// Each installed plugin's tier, and whether the person let it change
-/// files in their workspaces (G6), from the lock.
-fn tiers_of(home: &Path) -> BTreeMap<String, (&'static str, Leaves)> {
+/// Each installed plugin's tier, and what the person agreed to for it
+/// (contract spec 7.4), from the lock. A plugin with a lock entry may be
+/// asked for the rest when it first needs it.
+fn tiers_of(home: &Path) -> BTreeMap<String, (&'static str, Consents)> {
     let lock = match lockfile::read(home) {
         Ok(lock) => lock,
         Err(e) => {
@@ -963,45 +1049,22 @@ fn tiers_of(home: &Path) -> BTreeMap<String, (&'static str, Leaves)> {
                 Some("community") => "community",
                 _ => UNVERIFIED,
             };
-            let is =
-                |key: &str, value: &str| e.other.get(key).and_then(|v| v.as_str()) == Some(value);
-            let consents = Consents {
-                write: is(WORKSPACE, WRITE),
-                exec: is(EXEC, EXEC_RUN),
-                git: is(GIT, GIT_REMOTE),
-            };
-            // A default plugin was never asked at install: it is asked the
-            // first time it needs a consent, unless it said no before.
-            let default = e.source == lockfile::FROM_DEFAULTS;
-            let ask_first = AskFirst {
-                exec: default && !e.other.contains_key(EXEC),
-                git: default && !e.other.contains_key(GIT),
-            };
-            (
-                name.clone(),
-                (
-                    tier,
-                    Leaves {
-                        consents,
-                        ask_first,
-                    },
-                ),
-            )
+            (name.clone(), (tier, consents_of(e)))
         })
         .collect()
 }
 
-/// Records the person's answer to a default plugin's first-use prompt in
-/// the lock, and in the plugin's spec for its next start.
+/// Records the person's answer when `plugin` was asked for `scope` on
+/// first use, in the lock and in the plugin's spec for its next start.
 pub(crate) async fn record_first_use(
     state: &Arc<HostState>,
     plugin: &str,
-    leave: Leave,
+    scope: Scope,
     answer: crate::first_use::Answer,
 ) -> Result<(), InstallError> {
     let yes = answer == crate::first_use::Answer::Yes;
     let (st, who) = (Arc::clone(state), plugin.to_string());
-    tokio::task::spawn_blocking(move || st.installer.first_use(&who, leave, yes))
+    tokio::task::spawn_blocking(move || st.installer.first_use(&who, &scope, yes))
         .await
         .map_err(|e| InstallError::Failed {
             name: plugin.to_string(),
@@ -1009,9 +1072,10 @@ pub(crate) async fn record_first_use(
         })??;
     if let Some(spec) = write(&state.shared.specs).get_mut(plugin) {
         if yes {
-            spec.consents = spec.consents.with(leave);
+            spec.consents.allow(&scope);
+        } else {
+            spec.consents.refuse(&scope);
         }
-        spec.ask_first = spec.ask_first.without(leave);
     }
     Ok(())
 }
@@ -1055,26 +1119,28 @@ fn read_all(home: &Path, dev: &[PathBuf], h7: &Version) -> std::io::Result<Found
     };
     for dir in installed_dirs(home)? {
         let folder = folder_name(&dir);
-        let (tier, leaves) = tiers
+        // An installed folder the lock does not name agreed to nothing and
+        // has nowhere to keep an answer: every consent scope is refused.
+        let (tier, consents) = tiers
             .get(&folder)
-            .copied()
-            .unwrap_or((UNVERIFIED, Leaves::default()));
+            .cloned()
+            .unwrap_or((UNVERIFIED, Consents::default()));
         // Consent is the lock entry's, so it holds only for the plugin
         // that entry names: a folder whose manifest names another plugin
-        // reads only.
+        // agreed to nothing either.
         put(
-            read_one(&dir, Origin::Registry, tier, leaves).map(|mut spec| {
+            read_one(&dir, Origin::Registry, tier, consents).map(|mut spec| {
                 if spec.name != folder {
                     spec.consents = Consents::default();
-                    spec.ask_first = AskFirst::default();
                 }
                 spec
             }),
         );
     }
-    // A dev plugin was never installed, so never consented to: it reads.
+    // A dev plugin was never installed, so never consented to (see
+    // `Consents::dev`).
     for dir in dev {
-        put(read_one(dir, Origin::Dev, UNVERIFIED, Leaves::default()));
+        put(read_one(dir, Origin::Dev, UNVERIFIED, Consents::dev()));
     }
     // The set: API, H7 version, dependencies, conflicts, cycles.
     let origins: Vec<manifest::Origin> = specs
@@ -1096,10 +1162,13 @@ fn read_all(home: &Path, dev: &[PathBuf], h7: &Version) -> std::io::Result<Found
         };
         let first = problems
             .iter()
-            .find(|p| p.level == manifest::Level::Error)
+            .find(|p| p.level == manifest::Severity::Error)
             .or(problems.first());
         let (code, message) = match first {
             Some(p) if p.code.as_str() == DEP_MISSING.as_str() => (DEP_MISSING, p.message.clone()),
+            Some(p) if p.code.as_str() == codes::PLUGIN_API_OLD.as_str() => {
+                (codes::PLUGIN_API_OLD, p.message.clone())
+            }
             Some(p) => (MANIFEST_INVALID, format!("{}: {}", p.code, p.message)),
             None => (MANIFEST_INVALID, "its plugin set refused it".to_string()),
         };
@@ -1136,7 +1205,7 @@ fn read_one(
     dir: &Path,
     origin: Origin,
     tier: &'static str,
-    leaves: Leaves,
+    consents: Consents,
 ) -> Result<PluginSpec, Box<Broken>> {
     let broken = |name: String, version: String, code: Code, message: String| {
         Box::new(Broken {
@@ -1159,7 +1228,7 @@ fn read_one(
                 .unwrap_or_else(|| folder_name(dir));
             let message = problems
                 .iter()
-                .find(|p| p.level == manifest::Level::Error)
+                .find(|p| p.level == manifest::Severity::Error)
                 .or(problems.first())
                 .map(|p| p.message.clone())
                 .unwrap_or_else(|| "plugin.toml cannot be read".to_string());
@@ -1168,7 +1237,7 @@ fn read_one(
     };
     if m.schema < 3 {
         let message = format!(
-            "{} is written for plugin.toml schema {}; this H7 runs schema 3",
+            "{} is written for plugin.toml schema {}; this H7 runs schema 4",
             m.name, m.schema
         );
         return Err(broken(
@@ -1178,14 +1247,21 @@ fn read_one(
             message,
         ));
     }
+    if let Some(p) = manifest::api_old(&m) {
+        return Err(broken(
+            m.name.clone(),
+            m.version.to_string(),
+            codes::PLUGIN_API_OLD,
+            p.message,
+        ));
+    }
     let spec = PluginSpec {
         name: m.name.clone(),
         dir: dir.to_path_buf(),
         manifest: m,
         origin,
         tier,
-        consents: leaves.consents,
-        ask_first: leaves.ask_first,
+        consents,
     };
     if let Err(e) = load_of(&spec) {
         return Err(broken(
@@ -1234,7 +1310,7 @@ fn load_of(spec: &PluginSpec) -> Result<Load, String> {
 /// in 0.6.0 fires (`file:`, `folder:`, `row:`, `tool:`; decision 12).
 fn eager_by_manifest(spec: &PluginSpec) -> bool {
     let m = &spec.manifest;
-    let forced = match catalog::uses(m) {
+    let forced = match catalog::uses(m, h7_services_api::registry::GRANTS) {
         Ok(u) => u.forced,
         Err(_) => return true,
     };

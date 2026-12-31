@@ -1,6 +1,6 @@
-schema = 3
+schema = 4
 name = "usage"
-version = "0.8.0"
+version = "0.9.1"
 description = "/usage [days]: tokens and costs by day and model, from your stored chats and H7's threads"
 authors = ["h7"]
 license = "MIT"
@@ -9,10 +9,10 @@ categories = ["insight"]
 default = true
 
 [h7]
-min = "0.5.0"
+min = "0.6.0"
 
 [services]
-history = { version = "^1.0", scopes = ["usage"], why = "reads token counts of your stored chats (no text)" }
+history = { version = "^1.0", why = "reads token counts of your stored chats (no text)" }
 usage = { version = "^1.0", why = "reads the tokens and costs the agents reported for H7's threads" }
 
 # The panel is there from the start; nothing is read until asked.

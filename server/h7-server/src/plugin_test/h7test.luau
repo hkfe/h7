@@ -1,7 +1,9 @@
 --!nocheck
 -- `H7Test` as specs see it. Each method calls the native one, which
 -- answers `(true, ...)` or `(false, err)`; a failure is raised here, at
--- the spec's own line, as `{ code, message, next }`.
+-- the spec's own line, as `{ code, message, next }`. What failed the
+-- spec during the step (a refusal it did not expect, a call no stub
+-- answers) is raised here too, as text.
 
 local new, errorMt = ...
 
@@ -34,6 +36,9 @@ local METHODS = {
 	"Answer",
 	"Close",
 	"EndSession",
+	"Workspace",
+	"Consent",
+	"LastRefusal",
 }
 
 local Test = {}
@@ -46,11 +51,45 @@ for _, name in METHODS do
 		end
 		local native = self._native
 		local r = table.pack(native[name](native, ...))
+		local _, fault = native:TakeFaults()
+		if fault then
+			error(fault, 2)
+		end
 		if r[1] then
 			return table.unpack(r, 2, r.n)
 		end
 		error(setmetatable(r[2], errorMt), 2)
 	end
+end
+
+--- Runs `fn`, whose steps may see the plugin's calls refused with `code`:
+--- those do not fail the spec, and at least one must come. Gives the
+--- first, `{ Code, Tool, Action, To }`.
+function Test.ExpectRefusal(self, code: string, fn: () -> ())
+	if getmetatable(self) ~= Test then
+		error("call H7Test methods with a colon: h:ExpectRefusal(...)", 2)
+	end
+	if type(code) ~= "string" then
+		error("ExpectRefusal needs a code, such as h7/consent_needed", 2)
+	end
+	if type(fn) ~= "function" then
+		error("ExpectRefusal needs a function that runs the steps", 2)
+	end
+	local native = self._native
+	local began = table.pack(native:ExpectBegin(code))
+	if not began[1] then
+		error(setmetatable(began[2], errorMt), 2)
+	end
+	local ok, err = pcall(fn)
+	local ended = table.pack(native:ExpectEnd())
+	if not ok then
+		error(err, 0)
+	end
+	local first = ended[2]
+	if first == nil then
+		error("expected the plugin's calls to be refused " .. code .. ", and none was", 2)
+	end
+	return first
 end
 
 local H7Test = {}

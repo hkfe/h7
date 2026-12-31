@@ -30,8 +30,15 @@ impl Answered {
 }
 
 /// Calls to other actors, through the router (whose gate is the Warden).
+/// `cause` is the request the call is part of (contract spec 8.5).
 pub trait Outbound: Send + Sync + 'static {
-    fn call<'a>(&'a self, to: Address, method: &'a str, args: Vec<u8>) -> BoxFuture<'a, Answered>;
+    fn call<'a>(
+        &'a self,
+        to: Address,
+        method: &'a str,
+        args: Vec<u8>,
+        cause: Option<MsgId>,
+    ) -> BoxFuture<'a, Answered>;
 }
 
 /// For a service run without a kernel: every call fails with a code.
@@ -43,6 +50,7 @@ impl Outbound for NoOutbound {
         to: Address,
         _method: &'a str,
         _args: Vec<u8>,
+        _cause: Option<MsgId>,
     ) -> BoxFuture<'a, Answered> {
         Box::pin(async move {
             Answered::clean(Err(ServiceError::new(
@@ -63,6 +71,9 @@ pub struct CallCtx {
     grant: Arc<VerifiedGrant>,
     runs_as: Level,
     msg_id: MsgId,
+    /// The request this call is part of (`Letter::trace`): the cause of
+    /// the entries it appends and of the calls it makes.
+    trace: MsgId,
     now_ms: u64,
     warden: Arc<Warden>,
     outbound: Arc<dyn Outbound>,
@@ -95,6 +106,7 @@ impl CallCtx {
             grant,
             runs_as,
             msg_id,
+            trace: msg_id,
             now_ms,
             warden,
             outbound,
@@ -144,6 +156,17 @@ impl CallCtx {
         self.msg_id
     }
 
+    /// The request this call is part of; the call's own id when it starts one.
+    pub fn trace(&self) -> MsgId {
+        self.trace
+    }
+
+    /// Sets the request this call is part of (the host sets it from the letter).
+    pub fn with_trace(mut self, trace: MsgId) -> CallCtx {
+        self.trace = trace;
+        self
+    }
+
     pub fn now_ms(&self) -> u64 {
         self.now_ms
     }
@@ -190,8 +213,8 @@ impl CallCtx {
         self.resolve_one(".", false)
     }
 
-    /// Calls a method of the actor at `to` with the service's own grant.
-    /// The answer's taint is added to this call's (a failed answer too: it
+    /// Calls a method of the actor at `to` with the service's own grant,
+    /// as part of this call's request. The answer's taint is added to this call's (a failed answer too: it
     /// may quote what the callee read).
     pub async fn call(
         &self,
@@ -199,7 +222,7 @@ impl CallCtx {
         method: &str,
         args: Vec<u8>,
     ) -> Result<Vec<u8>, ServiceError> {
-        let answered = self.outbound.call(to, method, args).await;
+        let answered = self.outbound.call(to, method, args, Some(self.trace)).await;
         self.mark(answered.taint);
         answered.result
     }

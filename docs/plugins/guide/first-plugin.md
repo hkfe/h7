@@ -1,76 +1,63 @@
 ---
 title: Your first plugin
 order: 1
-description: Make a plugin with a command and a status segment, test it, and run it in H7.
+description: Make a plugin with a command that replies, asks and notes, test it, and run it in H7.
 ---
 
-> On H7 0.6 a plugin shows things with `UI:Mount` in a slot (`status`, `toast`, `sidebar` and more), not with `UI:Segment` or `UI:Toast`: see [Reactive UI](reactive-ui.md) and [Migrating](migrating.md) (From the 0.5 UI). This walkthrough still shows the 0.5 calls, and moves to 0.6 with the 0.6 test harness.
-
-This guide builds `turns`: a `/turns` command that says how many turns the current thread has finished, and a status segment that shows the same count. It takes about ten minutes.
+This guide builds `tally`: a `/tally` command that counts. `/tally` adds one and replies with the count. `/tally reset` asks you first, then starts again from 0. Every tenth count shows a short note. It is plugin API 3, the API of H7 0.6, and takes about ten minutes.
 
 ## Make the folder
 
 ```
-h7 plugin new turns --with ui
-cd turns
+h7-server plugin new tally
+cd tally
 ```
 
-This writes the fixed layout. `h7 plugin check` refuses any other file, so you never have to guess where things go:
+This writes the fixed layout. `plugin check` refuses any other file, so you never have to guess where things go:
 
 ```
-turns/
+tally/
   plugin.toml            the manifest
   src/init.luau          the entry point
   src/greet.luau         a module the starter code uses
-  tests/turns.spec.luau  at least one spec
+  tests/tally.spec.luau  at least one spec
   README.md              what it does, its commands, keys and settings
   CHANGELOG.md           an entry per version
-  assets/                screenshots (a plugin with UI needs one to publish)
-  .luaurc  .vscode/      editor settings, never packaged
+  .luaurc                editor settings, never packaged
   .gitignore             leaves out out/, where builds go
 ```
 
-The scaffold is a small working plugin that says hello. This guide replaces `plugin.toml`, `src/init.luau` and `tests/turns.spec.luau` with the files below, and nothing uses `src/greet.luau` after that, so delete it.
+The scaffold is a small working plugin that says hello. This guide replaces `plugin.toml`, `src/init.luau` and `tests/tally.spec.luau` with the files below. Nothing uses `src/greet.luau` after that, so delete it.
 
 ## The manifest
 
-`plugin.toml` says who the plugin is and which services it uses. Each service is a permission: H7 lists them before you install a plugin, and a call to a service the manifest does not declare fails with `h7/service_undeclared`.
+`plugin.toml` says who the plugin is and which services it uses.
 
 ```toml
-schema = 3
-name = "turns"
+# plugin.toml
+schema = 4
+name = "tally"
 version = "0.1.0"
-description = "Counts the turns each thread has finished"
-authors = ["you"]
-license = "MIT"
-categories = ["status"]
+description = "Counts with /tally, and asks before it starts again"
 
 [h7]
-min = "0.5.0"
+min = "0.6.0"
 
 [services]
-ui = "^2.0"
-input = "^2.0"
-sessions = { version = "^2.0", scopes = ["read"], why = "counts each thread's turns" }
-storage = "^2.0"
+input = "^3.0"
+ui = "^3.0"
 
 [load]
-eager = true
+on = ["command:tally"]
 
-[commands.turns]
-description = "How many turns this thread has finished"
-
-[storage.stores.turns]
-scope = "thread"
-version = 1
-record = true
-schema = { count = "number" }
+[commands.tally]
+description = "Adds one to the tally: /tally, or /tally reset to start again"
 ```
 
-- `[services]` asks for a version range per service. `sessions` needs the `read` scope to see threads, and `why` is shown in the install prompt.
-- `[load] eager = true` loads it at start, because a status segment is always on screen. A plugin without one can be lazy instead: `on = ["command:turns"]` loads it the first time someone runs `/turns`.
-- Commands are declared in the manifest, so `/` lists `/turns` before the plugin has loaded.
-- The store keeps one count per thread, so it survives a restart. A thread store is keyed by the thread's chat, so a new thread has no value until its agent starts: `Get` and `Watch` read nil, and a write gives `false` and `h7/store_no_chat`. The [Storage reference](../api/storage.md) lists every key of `[storage.stores.<name>]` and the errors.
+- `schema = 4` is plugin API 3. H7 0.6 refuses `schema = 3` (plugin API 2): `h7-server plugin migrate` moves such a folder over.
+- `[services]` asks for a version range per service. Each service a plugin declares gives it that service's basic scopes. A scope that changes something, such as `git`'s `write`, must be listed: `git = { version = "^1.0", scopes = ["write"], why = "adds worktrees" }`. H7 shows `why` when it asks you to agree. The [API reference](../api/index.md) lists every service, its scopes and what each one asks.
+- `input` and `ui` run inside the plugin, so their basic scopes are all this plugin needs.
+- `[load] on` loads the plugin the first time someone runs `/tally`. Commands are declared in the manifest, so `/` lists `/tally` before the plugin has loaded.
 
 ## The code
 
@@ -78,108 +65,170 @@ schema = { count = "number" }
 
 ```luau
 --!strict
-local UI = h7:GetService("UI")
+-- src/init.luau
 local Input = h7:GetService("Input")
-local Sessions = h7:GetService("Sessions")
-local Storage = h7:GetService("Storage")
+local UI = h7:GetService("UI")
 
-type Count = { count: number }
-local turns = Storage:GetRecord<<Count>>("turns")
+local count = 0
 
-local function label(count: number): string
-	return if count == 1 then "1 turn" else `{count} turns`
+local function said(n: number): string
+	return `{n} so far`
 end
 
--- Each finished turn adds one to its thread's count.
-Sessions.TurnEnded:Connect(function(session: Session, _result: TurnResult)
-	turns:Update(session, function(old: Count?): Count?
-		return { count = (if old then old.count else 0) + 1 }
-	end)
-end)
-
-Input:Command({
-	Name = "turns",
-	Description = "How many turns this thread has finished",
-	Run = function(inv: Invocation)
-		if not inv.Session then
-			UI:Toast(inv.Window, "No thread in this window")
-			return
+-- The handler's return value is its reply, in the window that ran it.
+Input:Command("tally", function(inv: Invocation): ReplySpec
+	if inv.Args == "" then
+		count += 1
+		if count % 10 == 0 then
+			-- A short note that goes away on its own.
+			UI:Notify(`The tally reached {count}`, { Tone = "ok" })
 		end
-		local found = turns:Get(inv.Session)
-		UI:Toast(inv.Window, label(if found then found.count else 0))
-	end,
-})
-
--- The status line's right side: the count for the window's thread. It
--- follows the window when it switches threads, and each new turn.
-UI:Segment({
-	Id = "count",
-	Bar = "status",
-	Order = 50,
-	Render = function(scope: Scope, win: Window): Rendered
-		local text = scope:Computed(function(use: Use): string
-			local session = use(win.Session)
-			if not session then
-				return ""
-			end
-			local found = use(turns:Watch(session))
-			return if found then label(found.count) else ""
-		end)
-		return UI.Text({ Text = text, Color = "t2" })
-	end,
-})
+		return said(count)
+	end
+	if inv.Args ~= "reset" then
+		return { Text = "/tally takes nothing, or reset", Tone = "warn" }
+	end
+	-- Ask waits for the answer, so this reply comes after it.
+	local answer = inv:Ask({ Form = "confirm", Question = `Start again from 0? The tally is {count}.` })
+	if not answer.Ok then
+		return `Kept at {count}`
+	end
+	count = 0
+	return { Text = "Started again from 0", Tone = "ok" }
+end)
 ```
 
-The segment's `Render` runs once per window. After that, `text` recomputes on its own whenever something it read with `use` changes, and only the changed text goes to the client. [Reactive UI](reactive-ui.md) explains how.
+A plugin answers the person with intents. H7 sends each one to the window that ran the command, and each client shows it its own way:
+
+| Want | Use |
+|---|---|
+| Answer the person who ran your command | the handler's return value, or `inv:Reply` from a task that runs later |
+| A short, passing note | `UI:Notify` |
+| Something that stays until it is resolved | `Notices:Raise` |
+| A question you need answered | `inv:Ask` or `UI:Ask` |
+| Show one of your views | `inv:Open("panel.<id>")` or `UI:Open` |
+
+The count lives in the plugin, so a reload starts it at 0. The [Storage service](../api/storage.md) keeps data across restarts.
 
 ## A test
 
-Specs run headless in a harness that fakes every service. `tests/turns.spec.luau`:
+Specs run headless against a fake H7. They call the plugin as a window would, and read back what it sent. `tests/tally.spec.luau`:
 
 ```luau
 --!strict
--- tests/turns.spec.luau
-describe("turns", function()
-	it("counts finished turns per thread", function()
+-- tests/tally.spec.luau
+local function lastReply(h: any): any
+	local replies = h:Replies()
+	return replies[#replies]
+end
+
+local function sent(h: any, kind: string): { any }
+	local found = {}
+	for _, intent in h:Intents() do
+		if intent.Kind == kind then
+			table.insert(found, intent)
+		end
+	end
+	return found
+end
+
+describe("/tally", function()
+	it("adds one each time and replies to the window", function()
 		local h = H7Test.new()
-		local a = h:Session({ Cwd = "/repo" })
-		local win = h:Window({ Session = a })
 		h:Start()
-		expect(win:Bar("status")):toBe("")
-
-		h:Fire("Sessions.TurnEnded", a, { IsError = false, Interrupted = false })
-		h:Fire("Sessions.TurnEnded", a, { IsError = false, Interrupted = false })
-		expect(win:Bar("status")):toBe("2 turns")
-
-		win:Command("/turns")
-		expect(win.Toasts[1]):toBe("2 turns")
+		h:Command("tally")
+		h:Command("tally")
+		local reply = lastReply(h)
+		expect(reply.Text):toBe("2 so far")
+		expect(reply.To):toBe("window")
 	end)
 
-	it("keeps the count after a restart", function()
+	it("notes every tenth count", function()
 		local h = H7Test.new()
-		local a = h:Session({ Cwd = "/repo" })
-		local win = h:Window({ Session = a })
 		h:Start()
-		h:Fire("Sessions.TurnEnded", a, { IsError = false, Interrupted = false })
-		h:Restart()
-		expect(win:Bar("status")):toBe("1 turn")
+		for _ = 1, 10 do
+			h:Command("tally")
+		end
+		local notes = sent(h, "notify")
+		expect(#notes):toBe(1)
+		expect(notes[1].Note.Text):toBe("The tally reached 10")
+	end)
+
+	it("asks before it starts again", function()
+		local h = H7Test.new()
+		h:Start()
+		h:Command("tally")
+		h:Command("tally", "reset")
+		local ask = sent(h, "ask")[1]
+		expect(ask.Ask.Question):toBe("Start again from 0? The tally is 1.")
+		h:Answer(ask, "yes")
+		expect(lastReply(h).Text):toBe("Started again from 0")
+		h:Command("tally")
+		expect(lastReply(h).Text):toBe("1 so far")
+	end)
+
+	it("keeps the count when the answer is no", function()
+		local h = H7Test.new()
+		h:Start()
+		h:Command("tally")
+		h:Command("tally", "reset")
+		h:Answer(sent(h, "ask")[1], "no")
+		expect(lastReply(h).Text):toBe("Kept at 1")
+	end)
+
+	it("says what it takes", function()
+		local h = H7Test.new()
+		h:Start()
+		h:Command("tally", "twice")
+		expect(lastReply(h).Tone):toBe("warn")
 	end)
 end)
 ```
 
-[Testing](testing.md) covers the harness: fake sessions, windows, the clock and the mocks.
+[Testing](testing.md) covers the harness.
 
 ## Check, test and try it
 
 ```
-h7 plugin check          types, style, lint and the manifest
-h7 plugin test           runs tests/*.spec.luau
-h7 plugin play           a sandboxed H7 with this plugin and a fake Claude
-h7 plugin dev .          loads it into your own H7, reloading on save
+h7-server plugin check --strict
+h7-server plugin test
 ```
 
-`h7 plugin check` is strict: every file starts with `--!strict` and must have no type errors. It uses the Luau tools in `~/.h7/tools` and installs them there the first time (pinned versions, checked against the hashes H7 ships). On a machine without network, `h7 plugin tools --offline <dir>` installs them from their release archives; until then the check fails its type, style and lint stages and says so. `h7 plugin check --no-fetch` downloads nothing and skips those stages with a warning. Set up your editor with [Editors](editors.md) to see the same errors as you type.
+`plugin check` reads the manifest and the code together. It finds each call your code makes, such as `Git:AddWorktree`, and checks the call exists and that a scope you hold allows it. When one does not, it names the scope to add. `--strict` also fails a plugin this H7 cannot start.
 
-When it does nothing, `/plugin log turns` shows its `print` lines, its errors and any call H7 refused it, with the fix. [Debugging](../../guide/debugging.md) has the other commands.
+To try it in your own H7, list the folder under `[plugins] dev` in `config.toml`: H7 loads it and reloads it each time you save. [The dev loop](dev-loop.md) explains how.
+
+When it does nothing, `/plugin log tally` shows its `print` lines, its errors and any call H7 refused it, with the fix, and `/plugin` lists each refused tool under the plugin with its count. From 0.6.0, `h7 debug --kind plugin --since 5m` shows its entries and the calls it made in the last 5 minutes. [Debugging](../../guide/debugging.md#my-plugin-s-command-does-nothing) walks through it.
 
 When it works, [Publishing](publishing.md) puts it in the library.
+
+## Every plugin command
+
+<!-- plugin commands: written from VERBS in server/h7-server/src/plugin_cmd/mod.rs -->
+
+| Command | What it does |
+|---|---|
+| `h7-server plugin new <name> [--dir <parent>]` | a new plugin folder that passes plugin check |
+| `h7-server plugin check [--json] [--strict] [dir...]` | checks the manifest, layout, docs, scopes and calls, and whether this H7 can start it (--strict: a plugin this H7 cannot start is an error) |
+| `h7-server plugin test [dir] [--json] [-k <text>]` | runs tests/*.spec.luau against a fake H7 (-k: only the cases whose name contains the text) |
+| `h7-server plugin migrate [dir] [--json]` | moves a plugin API 2 folder (schema = 3) to plugin API 3 and lists what is left to do |
+| `h7-server plugin pack [dir] [--out <dir>] [--json]` | the registry build of a plugin folder |
+| `h7-server plugin publish [dir] --dry-run [--out <dir>]` | the build and the unsigned marketplace.json CI makes for it; you publish by pull request |
+| `h7-server plugin defaults [--json] \| --reset [--home <dir>] [name...]` | the default plugins this H7 ships, or installs removed ones again |
+
+These H7 0.5 commands are gone:
+
+| Command | Instead |
+|---|---|
+| `h7-server plugin install` | install and update with /plugin in a client; the server asks before it installs |
+| `h7-server plugin update` | install and update with /plugin in a client; the server asks before it installs |
+| `h7-server plugin consent` | install and update with /plugin in a client; the server asks before it installs |
+| `h7-server plugin dev` | list the folder under [plugins] dev in config.toml: H7 loads it and reloads it on save |
+| `h7-server plugin play` | run h7-server plugin test, or load the folder as a dev folder |
+| `h7-server plugin tools` | H7 0.6 installs no Luau tools; plugin check skips the type, style and lint stages |
+| `h7-server plugin-check` | use h7-server plugin check |
+| `h7-server plugin-test` | use h7-server plugin test |
+| `h7-server plugin-migrate` | use h7-server plugin migrate |
+| `h7-server seed` | default plugins install when the server starts |
+
+<!-- end of plugin commands -->

@@ -145,9 +145,13 @@ fn methods(out: &FakeOutbound) -> Vec<String> {
 
 impl Fixture {
     fn ctx(&self, out: Arc<FakeOutbound>) -> CallCtx {
-        let tools = ["catalog:select", "catalog:set", "thread:control"];
+        self.ctx_with(out, &["catalog:select", "catalog:set", "thread:control"])
+    }
+
+    /// A caller holding `tools`.
+    fn ctx_with(&self, out: Arc<FakeOutbound>, tools: &[&str]) -> CallCtx {
         self.env
-            .ctx_out("thread/t1", self.env.limits(Level::I1, &tools, false), out)
+            .ctx_out("thread/t1", self.env.limits(Level::I1, tools, false), out)
     }
 
     async fn call<R: Message + Default>(
@@ -446,4 +450,89 @@ async fn a_model_takes_the_window_its_last_turn_ran_with() {
         .await
         .unwrap();
     assert_eq!(window(&f.provider("codex").await, "gpt"), Some(1_000));
+}
+
+/// `select` of `account` on the provider the thread runs.
+fn select_account(account: &str) -> c::SelectRequest {
+    c::SelectRequest {
+        account: Some(account.into()),
+        ..select(None, None, &[])
+    }
+}
+
+/// Changing a thread's account needs accounts:use besides
+/// thread:control (owner decision, 31 Dec): a plugin or agent with
+/// thread:control is refused before the thread is asked, and the
+/// person's window, which names accounts:use, is not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pick_of_another_account_needs_thread_account() {
+    let f = fixture(Builtins::default()).await;
+    f.follow(route("claude", "opus"), None, None).await;
+    let before = f.selected().await.len();
+    let out = answering(reply(true, false, false));
+    let got = f
+        .call::<c::SelectReply>(&f.ctx(out.clone()), "select", select_account("work"))
+        .await;
+    let e = got.unwrap_err();
+    assert_eq!(e.code, "h7/thread_route_account");
+    assert!(e.message.contains("accounts:use"), "{}", e.message);
+    assert!(methods(&out).is_empty(), "the thread is not asked");
+    assert_eq!(f.selected().await.len(), before);
+
+    // A wildcard grant leaves it out too.
+    let got = f
+        .call::<c::SelectReply>(
+            &f.ctx_with(out.clone(), &["*"]),
+            "select",
+            select_account("work"),
+        )
+        .await;
+    assert_eq!(got.unwrap_err().code, "h7/thread_route_account");
+    assert!(methods(&out).is_empty());
+
+    let tools = ["catalog:select", "thread:control", "accounts:use"];
+    let got = f
+        .select(&f.ctx_with(out.clone(), &tools), select_account("work"))
+        .await;
+    assert_eq!(got.pending, Some(false));
+    let calls = calls(&out);
+    let [(_, Some(sent))] = calls.as_slice() else {
+        panic!("one set_route: {calls:?}")
+    };
+    let want = t::Route {
+        account: Some("work".into()),
+        ..route("claude", "opus")
+    };
+    assert_eq!(sent.route, Some(want));
+}
+
+/// A pick of a model or options keeps the account, so thread:control
+/// alone is enough, also for a thread on an account.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pick_that_keeps_the_account_needs_only_thread_control() {
+    let f = fixture(Builtins::default()).await;
+    let on_work = t::Route {
+        account: Some("work".into()),
+        ..route("claude", "opus")
+    };
+    f.follow(on_work, None, None).await;
+    let out = answering(reply(true, false, false));
+    let got = f
+        .select(&f.ctx(out.clone()), select(None, Some("haiku"), &[]))
+        .await;
+    assert_eq!(got.pending, Some(false));
+    let calls = calls(&out);
+    let [(_, Some(sent))] = calls.as_slice() else {
+        panic!("one set_route: {calls:?}")
+    };
+    let want = t::Route {
+        account: Some("work".into()),
+        ..route("claude", "haiku")
+    };
+    assert_eq!(sent.route, Some(want));
+    // Back to the default login is another account too.
+    let got = f
+        .call::<c::SelectReply>(&f.ctx(out), "select", select_account(""))
+        .await;
+    assert_eq!(got.unwrap_err().code, "h7/thread_route_account");
 }

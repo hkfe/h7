@@ -26,7 +26,7 @@ use plugins::{PluginSecrets, Unusable};
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
-pub use redact::{MIN_REDACT, redact_with};
+pub use redact::{MIN_REDACT, hide_with, redact_with};
 
 /// The secrets service over one vault file.
 pub struct Secrets {
@@ -178,6 +178,22 @@ pub fn plugin_value(
 pub fn plugin_keys(file: &Path, plugin: &str) -> Result<Vec<String>, SecretsError> {
     load(file)?;
     Ok(plugin_tables_lenient(file)?.keys(plugin))
+}
+
+/// Every value in `file` (`<home>/secrets.toml`), the vault's and each
+/// plugin's, in zeroed buffers: what a plugin's log hides
+/// ([`hide_with`]). Named `<name>` and `plugins.<plugin>.<key>`; a missing
+/// file has none. The caller drops them as soon as the text is hidden.
+pub fn known_values(file: &Path) -> Result<Vec<(String, Zeroizing<String>)>, SecretsError> {
+    let mut out = values(file)?;
+    for (plugin, keys) in plugin_tables_lenient(file)?.0 {
+        for (key, value) in keys {
+            if !value.is_empty() {
+                out.push((format!("plugins.{plugin}.{key}"), value));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The plugin tables for reading: a file that also holds something a

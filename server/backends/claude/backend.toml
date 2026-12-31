@@ -156,6 +156,9 @@ keep_env = ["CLAUDE_CODE_USE_POWERSHELL_TOOL"]
 [accounts.set_env]
 ANTHROPIC_CONFIG_DIR = "<folder>/anthropic"
 
+[accounts.default_env]
+ANTHROPIC_CONFIG_DIR = ".config/anthropic"
+
 # A model the account's plan lacks is an error, not another model.
 [accounts.model_env]
 CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK = "1"

@@ -196,6 +196,9 @@ pub const CATALOG_BAD_VALUE: Code = Code::new("h7/catalog_bad_value");
 /// `h7/catalog_disabled`
 pub const CATALOG_DISABLED: Code = Code::new("h7/catalog_disabled");
 
+/// `h7/catalog_name_collision`
+pub const CATALOG_NAME_COLLISION: Code = Code::new("h7/catalog_name_collision");
+
 /// `h7/catalog_unknown_option`
 pub const CATALOG_UNKNOWN_OPTION: Code = Code::new("h7/catalog_unknown_option");
 
@@ -238,8 +241,14 @@ pub const CHECK_LAYOUT: Code = Code::new("h7/check_layout");
 /// `h7/check_lint`
 pub const CHECK_LINT: Code = Code::new("h7/check_lint");
 
+/// `h7/check_method_unknown`
+pub const CHECK_METHOD_UNKNOWN: Code = Code::new("h7/check_method_unknown");
+
 /// `h7/check_mode_reserved`
 pub const CHECK_MODE_RESERVED: Code = Code::new("h7/check_mode_reserved");
+
+/// `h7/check_parked`
+pub const CHECK_PARKED: Code = Code::new("h7/check_parked");
 
 /// `h7/check_raw_colour`
 pub const CHECK_RAW_COLOUR: Code = Code::new("h7/check_raw_colour");
@@ -565,6 +574,9 @@ pub const MANIFEST_NAME_LEGACY: Code = Code::new("h7/manifest_name_legacy");
 /// `h7/manifest_needs_migrate`
 pub const MANIFEST_NEEDS_MIGRATE: Code = Code::new("h7/manifest_needs_migrate");
 
+/// `h7/manifest_reserved`
+pub const MANIFEST_RESERVED: Code = Code::new("h7/manifest_reserved");
+
 /// `h7/net_bad_url`
 pub const NET_BAD_URL: Code = Code::new("h7/net_bad_url");
 
@@ -644,6 +656,9 @@ pub const PLACEMENT_UNKNOWN_NODE: Code = Code::new("h7/placement_unknown_node");
 /// `h7/plugin_api_mismatch`
 pub const PLUGIN_API_MISMATCH: Code = Code::new("h7/plugin_api_mismatch");
 
+/// `h7/plugin_api_old`
+pub const PLUGIN_API_OLD: Code = Code::new("h7/plugin_api_old");
+
 /// `h7/plugin_call_failed`
 pub const PLUGIN_CALL_FAILED: Code = Code::new("h7/plugin_call_failed");
 
@@ -701,6 +716,9 @@ pub const PLUGIN_FOLDER: Code = Code::new("h7/plugin_folder");
 /// `h7/plugin_header_mismatch`
 pub const PLUGIN_HEADER_MISMATCH: Code = Code::new("h7/plugin_header_mismatch");
 
+/// `h7/plugin_incompatible`
+pub const PLUGIN_INCOMPATIBLE: Code = Code::new("h7/plugin_incompatible");
+
 /// `h7/plugin_install`
 pub const PLUGIN_INSTALL: Code = Code::new("h7/plugin_install");
 
@@ -724,6 +742,9 @@ pub const PLUGIN_OVERRUN: Code = Code::new("h7/plugin_overrun");
 
 /// `h7/plugin_problems`
 pub const PLUGIN_PROBLEMS: Code = Code::new("h7/plugin_problems");
+
+/// `h7/plugin_refused`
+pub const PLUGIN_REFUSED: Code = Code::new("h7/plugin_refused");
 
 /// `h7/plugin_runs_parked`
 pub const PLUGIN_RUNS_PARKED: Code = Code::new("h7/plugin_runs_parked");
@@ -980,6 +1001,9 @@ pub const THREAD_QUEUE_CHANGED: Code = Code::new("h7/thread_queue_changed");
 /// `h7/thread_queue_full`
 pub const THREAD_QUEUE_FULL: Code = Code::new("h7/thread_queue_full");
 
+/// `h7/thread_route_account`
+pub const THREAD_ROUTE_ACCOUNT: Code = Code::new("h7/thread_route_account");
+
 /// `h7/thread_route_child`
 pub const THREAD_ROUTE_CHILD: Code = Code::new("h7/thread_route_child");
 
@@ -1072,6 +1096,9 @@ pub const UNKNOWN_EVENT: Code = Code::new("h7/unknown_event");
 
 /// `h7/unknown_method`
 pub const UNKNOWN_METHOD: Code = Code::new("h7/unknown_method");
+
+/// `h7/unsupported`
+pub const UNSUPPORTED: Code = Code::new("h7/unsupported");
 
 /// `h7/update_failed`
 pub const UPDATE_FAILED: Code = Code::new("h7/update_failed");

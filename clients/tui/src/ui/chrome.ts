@@ -16,7 +16,7 @@ import type { App } from "../state/app"
 import { statusSegments, toneStyle } from "./mounts"
 import { measure, renderView } from "../view/node"
 import type { Bar } from "../view/store"
-import { type Line, type Span, type Style, clip, cutTo, plain, span, timeOfDay, width } from "../view/text"
+import { type Line, type Span, type Style, clip, cutTo, plain, span, timeAhead, width } from "../view/text"
 
 /** `text` without control characters, at most 64 characters. */
 function clipText(text: string): string {
@@ -175,7 +175,7 @@ function share(label: string, used: number): Span[] {
 export function usageSegment(app: App): Line | undefined {
   const l = app.limitsNow()
   if (!l) return undefined
-  if (l.limited) return [span("limited", ERR), ...(l.resetsAtMs ? [span(" · resets ", T3), span(timeOfDay(l.resetsAtMs), T2)] : [])]
+  if (l.limited) return [span("limited", ERR), ...(l.resetsAtMs ? [span(" · resets ", T3), span(timeAhead(l.resetsAtMs, app.now()), T2)] : [])]
   if (l.paidExtra) return [span("paid extra usage", T2)]
   const parts: Span[][] = []
   if (l.session !== undefined) parts.push(share("5h", l.session))
@@ -194,9 +194,11 @@ export function accountSpan(app: App): Span | undefined {
 }
 
 /** The mode option the status line names: the one `actions.pick_mode` opens. */
+// h7-lint: mirrors ACTIONS: the option the pick action opens.
 const MODE_OPTION = PICK_OPTIONS["actions.pick_mode"] ?? ""
 
 /** The effort option named after the model: the one `actions.pick_effort` opens. */
+// h7-lint: mirrors ACTIONS: the option the pick action opens.
 const EFFORT_OPTION = PICK_OPTIONS["actions.pick_effort"] ?? ""
 
 /** The context meter's cells. */

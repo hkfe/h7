@@ -36,7 +36,7 @@
     "load.on": [
       "command:wt",
       "key:demo.threads",
-      "event:Sessions.TurnEnded",
+      "event:thread.turn_ended",
       "file:Cargo.toml",
       "folder:**/h7*",
       "row:tool:agent"

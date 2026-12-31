@@ -74,6 +74,7 @@
 "h7/cancelled" = { since = "0.6.0" }
 "h7/catalog_bad_value" = { since = "0.6.0" }
 "h7/catalog_disabled" = { since = "0.6.0" }
+"h7/catalog_name_collision" = { since = "0.6.0" }
 "h7/catalog_unknown_option" = { since = "0.6.0" }
 "h7/check_binding_differs" = { since = "0.6.0" }
 "h7/check_binding_undeclared" = { since = "0.6.0" }
@@ -88,7 +89,9 @@
 "h7/check_key_reserved" = { since = "0.6.0" }
 "h7/check_layout" = { since = "0.6.0" }
 "h7/check_lint" = { since = "0.6.0" }
+"h7/check_method_unknown" = { since = "0.6.0" }
 "h7/check_mode_reserved" = { since = "0.6.0" }
+"h7/check_parked" = { since = "0.6.0" }
 "h7/check_raw_colour" = { since = "0.6.0" }
 "h7/check_scope_missing" = { since = "0.6.0" }
 "h7/check_service_unused" = { since = "0.6.0" }
@@ -232,6 +235,7 @@
 "h7/manifest_invalid" = { since = "0.6.0" }
 "h7/manifest_name_legacy" = { since = "0.6.0" }
 "h7/manifest_needs_migrate" = { since = "0.6.0" }
+"h7/manifest_reserved" = { since = "0.6.0" }
 "h7/mode_reserved" = { since = "0.6.0", renamed = "h7/check_mode_reserved", alias_until = "0.7.0" }
 "h7/model_failed" = { since = "0.5.0", retired = "0.6.0", doc = "0.5 Model API: the model call failed." }
 "h7/model_invalid" = { since = "0.5.0", retired = "0.6.0", doc = "0.5 Model API: the model request was not valid." }
@@ -267,6 +271,7 @@
 "h7/placement_stale" = { since = "0.6.0" }
 "h7/placement_unknown_node" = { since = "0.6.0" }
 "h7/plugin_api_mismatch" = { since = "0.6.0" }
+"h7/plugin_api_old" = { since = "0.6.0" }
 "h7/plugin_call_failed" = { since = "0.6.0" }
 "h7/plugin_code_foreign" = { since = "0.6.0" }
 "h7/plugin_code_undeclared" = { since = "0.6.0" }
@@ -286,6 +291,7 @@
 "h7/plugin_flood" = { since = "0.6.0" }
 "h7/plugin_folder" = { since = "0.6.0" }
 "h7/plugin_header_mismatch" = { since = "0.6.0" }
+"h7/plugin_incompatible" = { since = "0.6.0" }
 "h7/plugin_install" = { since = "0.6.0" }
 "h7/plugin_json_invalid" = { since = "0.6.0" }
 "h7/plugin_lazy_lasting" = { since = "0.6.0" }
@@ -294,6 +300,7 @@
 "h7/plugin_not_async" = { since = "0.6.0" }
 "h7/plugin_overrun" = { since = "0.6.0" }
 "h7/plugin_problems" = { since = "0.6.0" }
+"h7/plugin_refused" = { since = "0.6.0" }
 "h7/plugin_runs_parked" = { since = "0.6.0" }
 "h7/plugin_service_undeclared" = { since = "0.6.0" }
 "h7/plugin_service_unknown" = { since = "0.6.0" }
@@ -405,6 +412,7 @@
 "h7/thread_not_stopped" = { since = "0.6.0" }
 "h7/thread_queue_changed" = { since = "0.6.0" }
 "h7/thread_queue_full" = { since = "0.6.0" }
+"h7/thread_route_account" = { since = "0.6.0" }
 "h7/thread_route_child" = { since = "0.6.0" }
 "h7/thread_route_declined" = { since = "0.6.0" }
 "h7/thread_route_denied" = { since = "0.6.0" }
@@ -445,6 +453,7 @@
 "h7/unknown_cause" = { since = "0.6.0" }
 "h7/unknown_event" = { since = "0.6.0" }
 "h7/unknown_method" = { since = "0.6.0" }
+"h7/unsupported" = { since = "0.6.0" }
 "h7/update_failed" = { since = "0.6.0" }
 "h7/update_io" = { since = "0.6.0" }
 "h7/update_managed" = { since = "0.6.0" }

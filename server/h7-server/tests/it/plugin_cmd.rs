@@ -5,16 +5,20 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use h7_plugins_host::manifest::Level;
+use h7_plugins_host::manifest::Severity;
 use h7_server::args::{Command, parse};
-use h7_server::plugin_cmd::{PluginCommand, check_dirs, create, pack_dir, this_h7};
+use h7_server::plugin_cmd::{
+    PluginCommand, VERBS, VERBS_BEGIN, VERBS_END, check_dirs, create, is_gone, migrate, pack_dir,
+    this_h7, verbs_markdown,
+};
 
 fn p(args: &[&str]) -> Result<Command, String> {
     parse(args.iter().map(|s| s.to_string())).map_err(|e| e.to_string())
 }
 
-/// A schema-3 plugin folder that asks for `services` (TOML lines).
-fn plugin(parent: &Path, name: &str, services: &str) -> PathBuf {
+/// A plugin folder of `schema` (4 is plugin API 3) that asks for
+/// `services` (TOML lines).
+fn plugin(parent: &Path, name: &str, schema: u32, services: &str) -> PathBuf {
     let dir = parent.join(name);
     let write = |rel: &str, text: &str| {
         let path = dir.join(rel);
@@ -24,7 +28,7 @@ fn plugin(parent: &Path, name: &str, services: &str) -> PathBuf {
     write(
         "plugin.toml",
         &format!(
-            "schema = 3\nname = \"{name}\"\nversion = \"1.0.0\"\ndescription = \"a test plugin\"\n\
+            "schema = {schema}\nname = \"{name}\"\nversion = \"1.0.0\"\ndescription = \"a test plugin\"\n\
              [services]\n{services}\n[load]\neager = true\n"
         ),
     );
@@ -99,6 +103,46 @@ fn a_real_publish_and_the_0_5_commands_are_usage_errors_that_say_what_to_do() {
 }
 
 #[test]
+fn every_gone_command_says_what_to_do_instead() {
+    for v in VERBS.iter().filter(|v| v.gone) {
+        let err = if v.top {
+            p(&[v.name])
+        } else {
+            p(&["plugin", v.name])
+        }
+        .unwrap_err();
+        assert!(err.contains(v.doc), "{}: {err}", v.name);
+    }
+    assert!(p(&["plugin", "dev"]).unwrap_err().contains("[plugins] dev"));
+    for v in VERBS.iter().filter(|v| !v.gone) {
+        assert!(!is_gone(v.name, false), "{}", v.name);
+    }
+}
+
+/// The plugin guide's table of commands is [`verbs_markdown`], between
+/// its two marker lines.
+#[test]
+fn the_plugin_guide_lists_the_commands_of_the_one_table() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/plugins/guide/first-plugin.md");
+    let text = fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+    let start = text
+        .find(VERBS_BEGIN)
+        .expect("first-plugin.md has no table of commands")
+        + VERBS_BEGIN.len();
+    let len = text[start..]
+        .find(VERBS_END)
+        .expect("first-plugin.md's table of commands has no end line");
+    let want = format!("\n\n{}\n", verbs_markdown());
+    assert!(
+        text[start..start + len] == want,
+        "docs/plugins/guide/first-plugin.md: put this between the marker lines:{want}"
+    );
+    assert!(want.contains("| `h7-server plugin check [--json] [--strict] [dir...]` |"));
+    assert!(want.contains("| `h7-server plugin-check` | use h7-server plugin check |"));
+}
+
+#[test]
 fn a_new_plugin_checks_clean_starts_on_this_h7_and_packs() {
     let temp = tempfile::tempdir().unwrap();
     let dir = create("hello-there", temp.path()).unwrap();
@@ -121,15 +165,16 @@ fn a_new_plugin_passes_its_own_tests() {
 #[test]
 fn a_plugin_this_h7_cannot_start_is_a_warning_unless_strict() {
     let temp = tempfile::tempdir().unwrap();
-    // `sessions` was a 0.5 service; 0.6 has none by that name.
-    let dir = plugin(temp.path(), "old", "sessions = \"^2.0\"");
+    // `sessions` was a 0.5 service; 0.6 has none by that name. Schema 3
+    // still reads it.
+    let dir = plugin(temp.path(), "old", 3, "sessions = \"^2.0\"");
     let lax = &check_dirs(std::slice::from_ref(&dir), false, &this_h7())[0];
     assert!(!lax.failed(), "{:?}", lax.problems);
     let unknown: Vec<_> = (lax.problems.iter())
         .filter(|p| p.code.as_str() == "h7/service_unknown")
         .collect();
     assert_eq!(unknown.len(), 1, "{:?}", lax.problems);
-    assert_eq!(unknown[0].level, Level::Warn);
+    assert_eq!(unknown[0].level, Severity::Warn);
     let strict = &check_dirs(std::slice::from_ref(&dir), true, &this_h7())[0];
     assert!(strict.failed(), "{:?}", strict.problems);
 }
@@ -137,7 +182,7 @@ fn a_plugin_this_h7_cannot_start_is_a_warning_unless_strict() {
 #[test]
 fn a_plugin_that_fits_this_h7_has_no_fit_problem() {
     let temp = tempfile::tempdir().unwrap();
-    let dir = plugin(temp.path(), "fits", "plugins = \"^1.0\"");
+    let dir = plugin(temp.path(), "fits", 4, "plugins = \"^1.0\"");
     let checked = &check_dirs(std::slice::from_ref(&dir), true, &this_h7())[0];
     assert!(!checked.failed(), "{:?}", checked.problems);
 }
@@ -154,4 +199,113 @@ fn defaults_reset_takes_names_and_a_home() {
         Ok(Command::Plugin(PluginCommand::ResetDefaults { home: None, names })) if names.is_empty()
     ));
     assert!(p(&["plugin", "defaults", "--reset", "--force"]).is_err());
+}
+
+#[test]
+fn a_plugin_api_2_folder_is_refused_with_the_migrate_step() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = plugin(temp.path(), "two", 3, "plugins = \"^1.0\"");
+    let strict = &check_dirs(std::slice::from_ref(&dir), true, &this_h7())[0];
+    let old: Vec<_> = (strict.problems.iter())
+        .filter(|p| p.code.as_str() == "h7/plugin_api_old")
+        .collect();
+    assert_eq!(old.len(), 1, "{:?}", strict.problems);
+    assert_eq!(old[0].level, Severity::Error);
+    assert!(
+        old[0].message.contains("h7-server plugin migrate"),
+        "{}",
+        old[0].message
+    );
+}
+
+#[test]
+fn migrate_parses() {
+    assert_eq!(
+        p(&["plugin", "migrate", "plugins/x", "--json"]),
+        Ok(Command::Plugin(PluginCommand::Migrate {
+            dir: PathBuf::from("plugins/x"),
+            json: true,
+        }))
+    );
+    assert_eq!(
+        p(&["plugin", "migrate"]),
+        Ok(Command::Plugin(PluginCommand::Migrate {
+            dir: PathBuf::from("."),
+            json: false,
+        }))
+    );
+    assert!(p(&["plugin", "migrate", "--nope"]).is_err());
+}
+
+/// What `plugin new` makes, written back as plugin API 2 (0.5 ranges, no
+/// floor, no scopes): the shape `migrate` takes.
+fn api_2_plugin(parent: &Path, name: &str) -> PathBuf {
+    let dir = create(name, parent).unwrap();
+    let old = format!(
+        "schema = 3\nname = \"{name}\"\nversion = \"0.1.0\"\n\
+         description = \"Says hello: a plugin made by h7-server plugin new\"\n\n\
+         [services]\n# the command\ninput = \"^2.0\"\n\
+         notices = {{ version = \"^1.0\", why = \"says hello in a notice\" }}\n\n\
+         [load]\non = [\"command:{name}\"]\n\n\
+         [commands.{name}]\ndescription = \"Says hello\"\n"
+    );
+    fs::write(dir.join("plugin.toml"), old).unwrap();
+    dir
+}
+
+#[test]
+fn a_migrated_plugin_api_2_folder_passes_the_strict_check() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = api_2_plugin(temp.path(), "greeter");
+    let before = &check_dirs(std::slice::from_ref(&dir), true, &this_h7())[0];
+    assert!(before.failed(), "{:?}", before.problems);
+
+    let done = migrate(&dir).unwrap();
+    assert!(done.todo.is_empty(), "{:?}", done.todo);
+    let text = fs::read_to_string(dir.join("plugin.toml")).unwrap();
+    assert!(text.starts_with("schema = 4\n"), "{text}");
+    assert!(text.contains("[h7]\nmin = \"0.6.0\"\n"), "{text}");
+    assert!(text.contains("# the command\ninput = \"^3.0\"\n"), "{text}");
+    // Notices:Raise needs the raise scope, which is not basic.
+    assert!(
+        text.contains(
+            "notices = { version = \"^1.0\", scopes = [\"raise\"], why = \"says hello in a notice\" }"
+        ),
+        "{text}"
+    );
+    let after = &check_dirs(std::slice::from_ref(&dir), true, &this_h7())[0];
+    assert!(!after.failed(), "{:?}", after.problems);
+
+    // A second run changes nothing.
+    let again = migrate(&dir).unwrap();
+    assert!(again.changed.is_empty(), "{:?}", again.changed);
+    assert_eq!(fs::read_to_string(dir.join("plugin.toml")).unwrap(), text);
+}
+
+#[test]
+fn migrate_lists_a_0_5_service_it_cannot_move() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = plugin(temp.path(), "old", 3, "sessions = \"^2.0\"");
+    let done = migrate(&dir).unwrap();
+    assert!(
+        done.todo
+            .iter()
+            .any(|t| t.starts_with("sessions: a 0.5 service")),
+        "{:?}",
+        done.todo
+    );
+    let text = fs::read_to_string(dir.join("plugin.toml")).unwrap();
+    assert!(text.contains("schema = 4\n"), "{text}");
+    assert!(text.contains("sessions = \"^2.0\""), "{text}");
+}
+
+#[test]
+fn migrate_refuses_what_is_not_plugin_api_2() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("one");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("plugin.toml"), "name = \"one\"\n").unwrap();
+    let err = migrate(&dir).unwrap_err();
+    assert_eq!(h7_errors::Coded::code(&err), "h7/plugin_problems");
+    assert!(err.to_string().contains("schema 1"), "{err}");
 }

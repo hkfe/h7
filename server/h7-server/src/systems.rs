@@ -341,6 +341,11 @@ mod tests {
             vault: false,
             request: "",
             reply: "",
+            status: rt::Status::Served,
+            level: rt::Level::Stable,
+            internal_for: &[],
+            since: None,
+            deprecated: None,
         }
     }
 

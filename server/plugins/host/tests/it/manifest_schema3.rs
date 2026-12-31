@@ -111,9 +111,15 @@ fn an_empty_required_parameter_says_it_is_needed() {
 }
 
 #[test]
-fn signals_and_row_kinds_are_listed() {
+fn events_and_row_kinds_are_listed() {
     let on = &["load", "on", "0"];
-    assert!(said("[load]\non = [\"event:Sessions.Get\"]\n", on).contains("TurnEnded"));
+    // Events come from the schema (registry::EVENTS): 0.5's Sessions
+    // signals are gone.
+    assert!(said("[load]\non = [\"event:plugins.nope\"]\n", on).contains("started"));
+    assert!(
+        said("[load]\non = [\"event:Sessions.TurnEnded\"]\n", on)
+            .contains("not a service with events")
+    );
     // A 0.6 schema event is a trigger too (the plugin host subscribes).
     assert!(read("[load]\non = [\"event:plugins.started\"]\n").is_ok());
     assert!(read("[load]\non = [\"event:Plugins.Started\"]\n").is_ok());
@@ -397,4 +403,41 @@ fn schema_2_keeps_a_command_to_its_description() {
             .any(|p| p.key == ["commands", "wt", "usage"]),
         "{problems:?}"
     );
+}
+
+/// Plugin API v3 spec 18.3: these keys are kept for later features, so a
+/// manifest that uses one is refused with its own code, at the key.
+#[test]
+fn a_reserved_key_is_refused_with_its_code() {
+    for schema in [3, 4] {
+        let head = HEAD.replace("schema = 3", &format!("schema = {schema}"));
+        for key in ["triggers", "shell_hooks", "mcp_servers", "import", "bridge"] {
+            let text = format!("{head}[{key}]\nx = 1\n");
+            let problems = parse(&text, "plugin.toml").unwrap_err();
+            let at: Vec<_> = problems.iter().filter(|p| p.key == [key]).collect();
+            assert_eq!(at.len(), 1, "schema {schema}, {key}: {problems:?}");
+            let p = at[0];
+            assert_eq!(p.code.as_str(), "h7/manifest_reserved", "{key}");
+            assert_eq!(p.level.as_str(), "error", "{key}");
+            assert!(p.message.contains(&format!("[{key}]")), "{}", p.message);
+            assert!(p.message.contains("not in this H7"), "{}", p.message);
+        }
+    }
+    // A plain value is refused too, not only a table.
+    let problems = read("import = \"x\"\n").unwrap_err();
+    assert!(
+        (problems.iter()).any(|p| p.key == ["import"] && p.code.as_str() == "h7/manifest_reserved"),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn a_manifest_without_reserved_keys_reads_as_before() {
+    for schema in [3, 4] {
+        let text = HEAD.replace("schema = 3", &format!("schema = {schema}"));
+        let m = parse(&text, "plugin.toml").unwrap();
+        assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    }
+    // An `x-` key of the same name is still free.
+    assert!(read("[x-triggers]\na = 1\n").is_ok());
 }

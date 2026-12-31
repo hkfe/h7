@@ -309,13 +309,14 @@ fn reaper(
         // At once: whatever the CLI left running dies before its process
         // group id could be reused by an unrelated process.
         tree.kill();
-        // A wait that failed says nothing about the process.
-        let ended = status.is_ok();
-        if ended && !replaced {
+        // Also after a wait that failed: there is no such child any more, or
+        // it was killed just now. Nobody would be told of its end later.
+        let _ = child.start_kill();
+        let ended = status.ok();
+        if !replaced {
             over.send_replace(true);
         }
-        let alone = tx.send(status.ok()).is_err();
-        if ended && alone {
+        if tx.send(ended).is_err() {
             over.send_replace(true);
         }
     });

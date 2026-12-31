@@ -27,6 +27,8 @@ export const THREAD_PATTERNS: readonly string[] = ["thread/*", "thread/*/selecti
 /** What the models need of the client (H7Client is one). */
 export interface TreeSource {
   tree(pattern: string): TreeSub
+  /** The client's one warnings sink (H7Client.warnings): a model passes its warnings on to it. */
+  readonly warnings?: Warnings
 }
 
 /** What a thread has used. Each is unset until a turn reported it. */
@@ -163,7 +165,7 @@ export function threadRow(node: ReplicaNode, warnings: Warnings, selection?: Rep
 export class ThreadsModel {
   readonly onChange = new Signal<readonly string[]>()
   /** What the model did not understand (an enum value this client does not know). */
-  readonly warnings = new Warnings()
+  readonly warnings: Warnings
   private readonly subs: TreeSub[]
   private readonly stops: (() => void)[] = []
 
@@ -172,6 +174,7 @@ export class ThreadsModel {
     source: TreeSource,
     private readonly opts: { catalog?: RouteCatalog & Partial<Pick<Catalog, "changed">> } = {},
   ) {
+    this.warnings = new Warnings(source.warnings)
     this.subs = THREAD_PATTERNS.map((p) => source.tree(p))
     for (const sub of this.subs) this.stops.push(sub.replica.changed.connect((c) => this.changed(c.full ? this.threads.nodes().map((n) => n.address) : [...c.changed, ...c.removed])))
     const labels = opts.catalog?.changed

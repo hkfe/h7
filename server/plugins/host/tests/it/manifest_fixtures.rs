@@ -177,14 +177,26 @@ fn semver_cases_match_the_python_installer() {
     }
 }
 
-/// Every plugin of the registry reads, and so does the folder of each
-/// default setting: a default always checks against its own setting.
+/// Every plugin of the registry that starts on this H7 reads, and so does
+/// the folder of each default setting: a default always checks against its
+/// own setting. One marked incompatible in plugins/registry.toml is left
+/// out: it is built on 0.5's services (`event:Sessions.TurnEnded`).
 #[test]
 fn every_registry_plugin_reads_and_its_defaults_check() {
     let registry = repo().join("plugins");
+    let data: toml::Table =
+        toml::from_str(&std::fs::read_to_string(registry.join("registry.toml")).unwrap()).unwrap();
+    let incompatible = |name: &str| {
+        data["plugins"]
+            .get(name)
+            .is_some_and(|p| p.get("incompatible").is_some())
+    };
     let mut seen = 0;
     for entry in std::fs::read_dir(&registry).unwrap() {
         let path = entry.unwrap().path();
+        if incompatible(&path.file_name().unwrap().to_string_lossy()) {
+            continue;
+        }
         // A v1 plugin has init.luau at its top, a ported one in src/.
         if !path.join("init.luau").is_file() && !path.join("src").join("init.luau").is_file() {
             continue;

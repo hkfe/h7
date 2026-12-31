@@ -350,6 +350,24 @@ fn tools_allow() {
             false,
         ),
         (
+            "every tool leaves out accounts:use",
+            Tools::All,
+            "accounts:use",
+            false,
+        ),
+        (
+            "every tool and server:stop still leaves out accounts:use",
+            Tools::from_list(["*", "logs:read", "server:stop"]),
+            "accounts:use",
+            false,
+        ),
+        (
+            "every tool and accounts:use allows it",
+            Tools::from_list(["*", "accounts:use"]),
+            "accounts:use",
+            true,
+        ),
+        (
             "every tool and logs:read still leaves out debug:tap",
             Tools::from_list(["*", "logs:read"]),
             "debug:tap",

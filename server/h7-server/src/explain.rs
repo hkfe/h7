@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 
 use h7_errors::{ErrorSpec, Fixer, H7Error, Retired, Retry, codes};
-use h7_plugins_host::manifest::{self, ErrorDoc, Level};
+use h7_plugins_host::manifest::{self, ErrorDoc};
 use h7_plugins_host::packages::lockfile;
 use serde::Serialize;
 
@@ -305,60 +305,31 @@ fn installed(home: &Path, owner: &str) -> Vec<CodeInfo> {
         .collect()
 }
 
-/// A plugin code's info. Until manifests declare the class keys, a code
-/// reads as `h7-server plugin migrate` would write it (error codes spec
-/// 8.1): class `plugin`, its author fixes it, `help` is both next and fix,
-/// and the title is the message's first sentence.
+/// A plugin code's info, from its manifest's keys. An API 2 code reads
+/// as `h7-server plugin migrate` writes it (error codes spec 8.1).
 fn plugin_info(plugin: &str, name: &str, doc: &ErrorDoc) -> CodeInfo {
-    let severity = match doc.level {
-        Level::Info => "info",
-        Level::Warn => "warn",
-        Level::Error => "error",
-    };
     CodeInfo {
         code: format!("{plugin}/{name}"),
         area: plugin.to_string(),
-        title: first_sentence(&doc.message),
+        title: doc.title.clone(),
         message: doc.message.clone(),
-        next: doc.help.clone(),
-        fix: doc.help.clone(),
-        doc: String::new(),
-        class: Some(h7_errors::Class::Plugin.as_str().to_string()),
-        severity: Some(severity.to_string()),
-        fixer: Some(Fixer::Author.as_str().to_string()),
-        retry: Some(Retry::No.as_str().to_string()),
-        show: Some(h7_errors::Show::Message.as_str().to_string()),
-        fields: holes(&doc.message),
+        next: doc.next.clone(),
+        fix: doc.fix.clone(),
+        doc: doc.doc.clone(),
+        class: Some(doc.class.as_str().to_string()),
+        severity: Some(doc.severity.as_str().to_string()),
+        fixer: Some(doc.fixer.as_str().to_string()),
+        retry: Some(doc.retry.as_str().to_string()),
+        show: Some(doc.show.as_str().to_string()),
+        fields: doc.fields.clone(),
         since: String::new(),
-        deprecated: None,
-        replaces: Vec::new(),
+        deprecated: doc.deprecated.clone(),
+        replaces: doc.replaces.clone(),
         renamed_to: None,
         link: None,
         caller_fault: false,
         retired: None,
     }
-}
-
-/// The text up to its first full stop, without it.
-fn first_sentence(text: &str) -> String {
-    let end = text.find(". ").unwrap_or(text.len());
-    text[..end].trim_end_matches('.').to_string()
-}
-
-/// The `{name}` holes of a template, each once, in order.
-fn holes(template: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut rest = template;
-    while let Some(open) = rest.find('{') {
-        let after = &rest[open + 1..];
-        let Some(close) = after.find('}') else { break };
-        let name = &after[..close];
-        if !name.is_empty() && !out.iter().any(|h| h == name) {
-            out.push(name.to_string());
-        }
-        rest = &after[close + 1..];
-    }
-    out
 }
 
 /// `h7/problems_unknown_code` for `asked`, naming up to three near codes.
@@ -561,12 +532,6 @@ mod tests {
     }
 
     #[test]
-    fn holes_are_named_once_in_order() {
-        assert_eq!(holes("{a} and {b} then {a}"), vec!["a", "b"]);
-        assert_eq!(holes("no holes"), Vec::<String>::new());
-    }
-
-    #[test]
     fn wrap_breaks_between_words() {
         assert_eq!(wrap("aa bb cc", 5), vec!["aa bb", "cc"]);
         assert_eq!(wrap("one\ntwo", 80), vec!["one", "two"]);
@@ -580,11 +545,5 @@ mod tests {
         assert_eq!(out.lines().count(), 4, "{out:?}");
         assert!(out.lines().all(|l| l == l.trim_end()), "{out:?}");
         assert!(out.lines().nth(2) == Some(""), "{out:?}");
-    }
-
-    #[test]
-    fn the_title_is_the_first_sentence() {
-        assert_eq!(first_sentence("No repo here. Open one."), "No repo here");
-        assert_eq!(first_sentence("Just this."), "Just this");
     }
 }

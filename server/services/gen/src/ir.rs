@@ -11,8 +11,9 @@ use crate::errlock::ErrorsLock;
 use crate::error::Diag;
 use crate::load::ERRORS_DIR;
 use crate::model::{
-    CallStatus, Coalesce, Consent, Direction, ErrorDef, Fields, Isolation, ParamKind, Props,
-    RemoteKind, Requires as RawRequires, SchemaFile, ServiceHeader, Visibility, WorkspaceAccess,
+    CallStatus, Coalesce, Combine, Consent, Deprecation, Direction, ErrorDef, Fields, Isolation,
+    Level, ParamKind, Props, RemoteKind, Requires as RawRequires, SchemaFile, ServiceHeader,
+    Visibility, WorkspaceAccess,
 };
 use crate::types::{FieldType, Per, Rate, TypeRef, parse_rate, parse_type};
 
@@ -110,6 +111,92 @@ pub struct Service {
     pub scopes: Vec<Scope>,
     /// Sorted by name.
     pub params: Vec<Param>,
+    /// Hook points, sorted by key.
+    pub hooks: Vec<Hook>,
+}
+
+/// The enum whose values a hook point's verdicts name, in the point's file.
+pub const HOOK_VERDICT_ENUM: &str = "HookVerdict";
+
+/// Every verdict H7 runs, in `HookVerdict` order (plugin API v3 spec 8.1).
+pub const HOOK_VERDICTS: &[&str] = &[
+    "pass",
+    "ask",
+    "deny",
+    "rewrite",
+    "add_context",
+    "block",
+    "continue",
+];
+
+/// The only verdicts a `strictest` point may list.
+pub const STRICTEST_VERDICTS: &[&str] = &["pass", "ask", "deny"];
+
+/// Names no hook verdict may have: a plugin never answers allow (rule R2).
+pub const NOT_VERDICTS: &[&str] = &["allow", "approve", "accept"];
+
+/// The longest deadline a hook point's chain may have.
+pub const MAX_HOOK_DEADLINE_MS: u32 = 5_000;
+
+/// The type an `add_context` verdict carries, in the point's file.
+pub const CONTEXT_CHIP: &str = "ContextChip";
+
+/// The service of the backends. A hook input holds none of its types
+/// (plugin API v3 spec 5.2).
+pub const BACKENDS_KEY: &str = "backends";
+
+/// A hook point: `[hooks.<key>]` (plugin API v3 spec 8.1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hook {
+    /// The schema key a manifest names it by: `tool_check`.
+    pub key: String,
+    /// The dotted name Luau and docs use: `tool.check`.
+    pub name: String,
+    pub doc: String,
+    /// The scope a plugin must hold, `<key>:<scope>`.
+    pub scope: String,
+    /// The input type's name in this service.
+    pub input: String,
+    /// Values of this service's `HookVerdict`, in the order written.
+    pub verdicts: Vec<String>,
+    pub combine: Combine,
+    pub deadline_ms: u32,
+    pub fail: String,
+    pub fail_choices: Vec<String>,
+    pub stability: Stability,
+}
+
+/// How settled a call, event or hook point is (plugin API v3 spec 16.5),
+/// as the schema writes it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Stability {
+    pub level: Level,
+    /// The plugins an `internal` one is for, by name.
+    pub internal_for: Vec<String>,
+    /// The release it first appeared in, when the schema says.
+    pub since: Option<String>,
+    pub deprecated: Option<Deprecation>,
+}
+
+impl Stability {
+    fn of(
+        level: Level,
+        internal_for: &[String],
+        since: Option<&String>,
+        deprecated: Option<&Deprecation>,
+    ) -> Self {
+        let trim = |s: &String| s.trim().to_string();
+        Self {
+            level,
+            internal_for: internal_for.iter().map(trim).collect(),
+            since: since.map(trim),
+            deprecated: deprecated.map(|d| Deprecation {
+                since: d.since.trim().to_string(),
+                use_: d.use_.as_ref().map(trim),
+                removal: d.removal.trim().to_string(),
+            }),
+        }
+    }
 }
 
 /// A scope: `[scopes.<name>]`, its defaults filled in.
@@ -254,6 +341,7 @@ pub struct Call {
     pub stream: bool,
     pub vault: bool,
     pub status: CallStatus,
+    pub stability: Stability,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -265,6 +353,7 @@ pub struct Event {
     pub log: bool,
     /// Its `summary` override, as written.
     pub summary: Option<String>,
+    pub stability: Stability,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -483,6 +572,27 @@ impl Ir {
     }
 }
 
+impl Hook {
+    /// The name of its verdict type: `ToolCheckVerdict` for `tool_check`.
+    /// Luau prefixes the service's name.
+    pub fn verdict_type(&self) -> String {
+        format!("{}Verdict", self.key.to_upper_camel_case())
+    }
+}
+
+impl Ir {
+    /// Every hook point of every service, as (service, point), sorted by key.
+    pub fn hooks(&self) -> Vec<(&Service, &Hook)> {
+        let mut out: Vec<(&Service, &Hook)> = self
+            .services
+            .iter()
+            .flat_map(|s| s.hooks.iter().map(move |h| (s, h)))
+            .collect();
+        out.sort_by(|a, b| a.1.key.cmp(&b.1.key));
+        out
+    }
+}
+
 impl Service {
     /// Its feature capability, `<key>.v<major>`, the major taken from its
     /// semver `version` (validation refuses a version that is not semver).
@@ -562,6 +672,7 @@ pub fn lower(files: &[(String, SchemaFile)]) -> Result<Ir, Vec<Diag>> {
                     ("client_commands", f.client_commands.is_empty()),
                     ("scopes", f.scopes.is_empty()),
                     ("params", f.params.is_empty()),
+                    ("hooks", f.hooks.is_empty()),
                 ];
                 for (table, empty) in tables {
                     if !empty {
@@ -660,6 +771,7 @@ fn lower_area_file(
         ("client_commands", f.client_commands.is_empty()),
         ("scopes", f.scopes.is_empty()),
         ("params", f.params.is_empty()),
+        ("hooks", f.hooks.is_empty()),
     ];
     for (table, empty) in tables {
         if !empty {
@@ -884,6 +996,7 @@ fn lower_service(
         local: h.local,
         scopes: Vec::new(),
         params: Vec::new(),
+        hooks: Vec::new(),
     };
     for (name, sc) in &f.scopes {
         if sc.sensitive && sc.consent == Some(Consent::None) {
@@ -988,6 +1101,12 @@ fn lower_service(
             stream: c.stream,
             vault: c.vault,
             status: c.status,
+            stability: Stability::of(
+                c.level,
+                &c.internal_for,
+                c.since.as_ref(),
+                c.deprecated.as_ref(),
+            ),
         });
     }
     for (name, e) in &f.events {
@@ -1014,6 +1133,12 @@ fn lower_service(
             visibility: e.visibility,
             log: e.log,
             summary: e.summary.clone(),
+            stability: Stability::of(
+                e.level,
+                &e.internal_for,
+                e.since.as_ref(),
+                e.deprecated.as_ref(),
+            ),
         });
     }
     for (name, r) in &f.remotes {
@@ -1134,6 +1259,26 @@ fn lower_service(
             label: prose(&a.label),
             doc: prose(&a.doc),
             keys: a.keys.clone(),
+        });
+    }
+    for (key, h) in &f.hooks {
+        s.hooks.push(Hook {
+            key: key.clone(),
+            name: h.name.trim().to_string(),
+            doc: prose(&h.doc),
+            scope: h.scope.trim().to_string(),
+            input: h.input.trim().to_string(),
+            verdicts: h.verdicts.clone(),
+            combine: h.combine,
+            deadline_ms: h.deadline_ms,
+            fail: h.fail.clone(),
+            fail_choices: h.fail_choices.clone(),
+            stability: Stability::of(
+                h.level,
+                &h.internal_for,
+                h.since.as_ref(),
+                h.deprecated.as_ref(),
+            ),
         });
     }
     for (name, c) in &f.client_commands {

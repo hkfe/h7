@@ -714,6 +714,32 @@ pub fn plan(entries: &[Entry], target: &Target, summaries: &[Summary]) -> Plan {
     }
 }
 
+/// The last turn a summary of every entry up to `up_to` covers: its
+/// number and what its person's message says (without its chips). `None`
+/// when it covers no turn.
+pub fn covered(entries: &[Entry], up_to: u64) -> Option<(u32, String)> {
+    let turns = turns(entries, None);
+    let last = turns.iter().rev().find(|t| t.first_seq <= up_to)?;
+    let said = last.user.as_deref().map(|u| chips(u).1.to_owned());
+    Some((last.n, said.unwrap_or_default()))
+}
+
+/// The turns a summary of every entry up to `up_to` stands for, after
+/// the entry `after` (a prior summary's end), each as its seed block
+/// uncut: what a helper reads (routes spec 8.3).
+pub fn old_part(
+    entries: &[Entry],
+    after: Option<u64>,
+    up_to: u64,
+    label: &dyn Fn(&Route) -> String,
+) -> Vec<String> {
+    turns(entries, None)
+        .iter()
+        .filter(|t| t.first_seq <= up_to && after.is_none_or(|a| t.last_seq > a))
+        .map(|t| turn_block(t, None, &vec![false; t.images.len()], label))
+        .collect()
+}
+
 /// The range of turn numbers in `numbers`.
 fn span(numbers: impl Iterator<Item = u32>) -> String {
     let all: Vec<u32> = numbers.collect();

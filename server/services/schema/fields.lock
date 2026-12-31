@@ -502,9 +502,18 @@ reason = 2
 id = "string"
 reason = "string"
 
+[messages."h7.svc.catalog.CatalogNameCollisionDetails".live]
+name = 1
+
+[messages."h7.svc.catalog.CatalogNameCollisionDetails".retired]
+
+[messages."h7.svc.catalog.CatalogNameCollisionDetails".types]
+name = "string"
+
 [messages."h7.svc.catalog.CatalogNode".live]
 actions = 3
 commands = 1
+conflicts = 4
 settings = 2
 
 [messages."h7.svc.catalog.CatalogNode".retired]
@@ -512,6 +521,7 @@ settings = 2
 [messages."h7.svc.catalog.CatalogNode".types]
 actions = "list<Action>"
 commands = "list<Command>"
+conflicts = "list<Conflict>"
 settings = "list<Option>"
 
 [messages."h7.svc.catalog.CatalogUnknownOptionDetails".live]
@@ -525,6 +535,7 @@ id = "string"
 [messages."h7.svc.catalog.CatalogView".live]
 actions = 3
 commands = 1
+conflicts = 4
 settings = 2
 
 [messages."h7.svc.catalog.CatalogView".retired]
@@ -532,6 +543,7 @@ settings = 2
 [messages."h7.svc.catalog.CatalogView".types]
 actions = "list<Action>"
 commands = "list<Command>"
+conflicts = "list<Conflict>"
 settings = "list<Option>"
 
 [messages."h7.svc.catalog.Choice".live]
@@ -579,6 +591,28 @@ commands = 1
 
 [messages."h7.svc.catalog.CommandsSetEvent".types]
 commands = "list<Command>"
+
+[messages."h7.svc.catalog.Conflict".live]
+kind = 2
+losers = 4
+name = 1
+winner = 3
+
+[messages."h7.svc.catalog.Conflict".retired]
+
+[messages."h7.svc.catalog.Conflict".types]
+kind = "ConflictKind"
+losers = "list<string>"
+name = "string"
+winner = "string"
+
+[messages."h7.svc.catalog.ConflictsSetEvent".live]
+conflicts = 1
+
+[messages."h7.svc.catalog.ConflictsSetEvent".retired]
+
+[messages."h7.svc.catalog.ConflictsSetEvent".types]
+conflicts = "list<Conflict>"
 
 [messages."h7.svc.catalog.FollowRouteReply".live]
 
@@ -1236,6 +1270,7 @@ clients = "list<LinkedClient>"
 
 [messages."h7.svc.debug.LinkedClient".live]
 address = 1
+client_version = 7
 features = 4
 kind = 2
 link = 5
@@ -1246,6 +1281,7 @@ version = 3
 
 [messages."h7.svc.debug.LinkedClient".types]
 address = "address"
+client_version = "string?"
 features = "list<string>"
 kind = "string"
 link = "u64?"
@@ -1272,6 +1308,24 @@ link = "u64?"
 name = "string"
 thread = "address?"
 
+[messages."h7.svc.debug.Ring".live]
+bytes = 3
+from = 1
+keep_ms = 4
+lost = 6
+max_bytes = 5
+records = 2
+
+[messages."h7.svc.debug.Ring".retired]
+
+[messages."h7.svc.debug.Ring".types]
+bytes = "u64"
+from = "time?"
+keep_ms = "u64"
+lost = "u64"
+max_bytes = "u64"
+records = "u64"
+
 [messages."h7.svc.debug.ServerInfo".live]
 home = 4
 node = 5
@@ -1289,6 +1343,28 @@ pid = "u32"
 started = "time"
 tappers = "list<string>"
 version = "string"
+
+[messages."h7.svc.debug.SinceReply".live]
+record = 2
+ring = 1
+
+[messages."h7.svc.debug.SinceReply".retired]
+
+[messages."h7.svc.debug.SinceReply".types]
+record = "Record?"
+ring = "Ring?"
+
+[messages."h7.svc.debug.SinceRequest".live]
+include_self = 2
+kinds = 3
+ms = 1
+
+[messages."h7.svc.debug.SinceRequest".retired]
+
+[messages."h7.svc.debug.SinceRequest".types]
+include_self = "bool?"
+kinds = "list<string>"
+ms = "u64"
 
 [messages."h7.svc.debug.StateReply".live]
 clients = 2
@@ -1323,6 +1399,20 @@ logs = 1
 include_self = "bool?"
 kinds = "list<string>"
 logs = "bool"
+
+[messages."h7.svc.diagnostics.ReportRemote".live]
+address = 3
+detail = 2
+kind = 1
+plugin = 4
+
+[messages."h7.svc.diagnostics.ReportRemote".retired]
+
+[messages."h7.svc.diagnostics.ReportRemote".types]
+address = "address?"
+detail = "string"
+kind = "string"
+plugin = "string?"
 
 [messages."h7.svc.exec.ExecNotAllowedDetails".live]
 program = 1
@@ -3184,12 +3274,24 @@ name = 1
 [messages."h7.svc.plugins.PluginDeclinedDetails".types]
 name = "string"
 
+[messages."h7.svc.plugins.PluginIncompatibleDetails".live]
+name = 1
+why = 2
+
+[messages."h7.svc.plugins.PluginIncompatibleDetails".retired]
+
+[messages."h7.svc.plugins.PluginIncompatibleDetails".types]
+name = "string"
+why = "string"
+
 [messages."h7.svc.plugins.PluginInfo".live]
 code = 7
+conflicts = 12
 message = 8
 name = 1
 next = 9
 origin = 5
+refusals = 11
 restarts = 6
 retry_ms = 10
 runs = 4
@@ -3200,10 +3302,12 @@ version = 2
 
 [messages."h7.svc.plugins.PluginInfo".types]
 code = "string"
+conflicts = "list<catalog.Conflict>"
 message = "string"
 name = "string"
 next = "string"
 origin = "string"
+refusals = "list<Refusal>"
 restarts = "u32"
 retry_ms = "u64?"
 runs = "string"
@@ -3225,6 +3329,7 @@ capability = 10
 cause = 7
 code = 5
 message = 6
+refusals = 11
 restarts = 4
 runs = 3
 state = 8
@@ -3239,6 +3344,7 @@ capability = "string?"
 cause = "string"
 code = "string"
 message = "string"
+refusals = "list<Refusal>"
 restarts = "u32"
 runs = "string"
 state = "PluginState?"
@@ -3259,6 +3365,7 @@ capability = 10
 cause = 7
 code = 5
 message = 6
+refusals = 11
 restarts = 4
 runs = 3
 state = 8
@@ -3273,6 +3380,7 @@ capability = "string?"
 cause = "string"
 code = "string"
 message = "string"
+refusals = "list<Refusal>"
 restarts = "u32"
 runs = "string"
 state = "PluginState?"
@@ -3291,6 +3399,34 @@ name = 1
 
 [messages."h7.svc.plugins.ReadOnlyRequest".types]
 name = "string"
+
+[messages."h7.svc.plugins.Refusal".live]
+code = 2
+count = 3
+first_ms = 5
+last_ms = 6
+scope_hint = 4
+tool = 1
+
+[messages."h7.svc.plugins.Refusal".retired]
+
+[messages."h7.svc.plugins.Refusal".types]
+code = "string"
+count = "u64"
+first_ms = "u64"
+last_ms = "u64"
+scope_hint = "string"
+tool = "string"
+
+[messages."h7.svc.plugins.RefusedEvent".live]
+name = 1
+refusals = 2
+
+[messages."h7.svc.plugins.RefusedEvent".retired]
+
+[messages."h7.svc.plugins.RefusedEvent".types]
+name = "string"
+refusals = "list<Refusal>"
 
 [messages."h7.svc.plugins.ReloadReply".live]
 
@@ -4862,6 +4998,14 @@ thread = 1
 max = "u32"
 thread = "string"
 
+[messages."h7.svc.thread.ThreadRouteAccountDetails".live]
+to = 1
+
+[messages."h7.svc.thread.ThreadRouteAccountDetails".retired]
+
+[messages."h7.svc.thread.ThreadRouteAccountDetails".types]
+to = "string"
+
 [messages."h7.svc.thread.ThreadRouteDeclinedDetails".live]
 to = 1
 
@@ -5118,14 +5262,22 @@ prefix = "address?"
 
 [messages."h7.svc.threads.ThreadInfo".live]
 address = 1
+cwd = 6
 head_seq = 2
+pinned = 7
+state = 5
+title = 4
 updated_ms = 3
 
 [messages."h7.svc.threads.ThreadInfo".retired]
 
 [messages."h7.svc.threads.ThreadInfo".types]
 address = "address"
+cwd = "string?"
 head_seq = "u64"
+pinned = "bool?"
+state = "tree.ThreadState?"
+title = "string?"
 updated_ms = "time"
 
 [messages."h7.svc.threads.ThreadsBadCwdDetails".live]
@@ -6259,6 +6411,14 @@ surface = 4
 transcript = 3
 
 [enums."h7.svc.catalog.ActionMode".retired]
+
+[enums."h7.svc.catalog.ConflictKind".live]
+action = 3
+command = 1
+key = 4
+setting = 2
+
+[enums."h7.svc.catalog.ConflictKind".retired]
 
 [enums."h7.svc.catalog.OptionKind".live]
 choice = 1

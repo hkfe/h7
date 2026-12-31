@@ -144,13 +144,34 @@ export type Handle = {
 }
 
 --- An error value. code is "h7/<code>" for H7's own, "<plugin>/<code>" for a
---- plugin's (declared in plugin.toml [errors]).
+--- plugin's (declared in plugin.toml [errors]). Match a code with
+--- h7:Is(err, code), which follows renames; act on a kind of failure with
+--- class and retry.
 --- @since 2.0
 export type H7Error = {
 	code: string,
 	message: string,
 	--- What to do about it, when H7 knows.
 	next: string?,
+	--- What the plugin's author must change, when that is who fixes it.
+	--- @since 3.0
+	fix: string?,
+	--- What kind of failure it is (error codes spec 6.2): the same names
+	--- as ErrorClass in the generated Errors.d.luau.
+	--- @since 3.0
+	class: "input" | "grant" | "config" | "setup" | "network" | "backend"
+		| "plugin" | "state" | "limit" | "transient" | "h7" | "info",
+	--- @since 3.0
+	severity: "info" | "warn" | "error" | "fatal",
+	--- Who can fix it: the person, the plugin's author, H7, or nobody.
+	--- @since 3.0
+	fixer: "person" | "author" | "h7" | "none",
+	--- "yes": the same call may work later; "auto": H7 already retries.
+	--- @since 3.0
+	retry: "no" | "yes" | "auto",
+	--- How long to wait before a retry, when known.
+	--- @since 3.0
+	retryAfterMs: number?,
 	vars: { [string]: any }?,
 }
 

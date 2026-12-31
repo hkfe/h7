@@ -81,7 +81,11 @@ pub(crate) const SERVICES: &[Def] = &[
     def(
         "git",
         "Git",
-        &[("read", &[], false), ("write", &["read"], false)],
+        &[
+            ("read", &[], false),
+            ("write", &["read"], false),
+            ("remote", &["read"], false),
+        ],
         &[],
     ),
     def(
@@ -124,45 +128,6 @@ pub(crate) const SERVICES: &[Def] = &[
     def("windows", "Windows", &[("drive", &[], false)], &[]),
     def("workspace", "Workspace", &[], &[]),
 ];
-
-/// The signals on each service, by its name in code (the `Signal` members
-/// of `declare class <Service>` in its `.d.luau`), for `event:` triggers.
-pub(crate) const SIGNALS: &[(&str, &[&str])] = &[
-    (
-        "Agents",
-        &["SubagentStarted", "SubagentFinished", "BackgroundEnded"],
-    ),
-    ("Approvals", &["Requested", "Resolved"]),
-    ("Backends", &["Hook"]),
-    ("Chat", &["Changed"]),
-    (
-        "Sessions",
-        &[
-            "Opened",
-            "Closed",
-            "UserSent",
-            "TurnStarted",
-            "TurnEnded",
-            "ToolCalled",
-            "ToolFinished",
-            "TextFinished",
-            "ThinkingFinished",
-            "Notice",
-            "Ended",
-        ],
-    ),
-    ("Settings", &["Changed"]),
-    ("Tools", &["Called"]),
-    ("Windows", &["Opened", "Closed"]),
-];
-
-/// The signals of the service named `name` in code; empty for none.
-pub(crate) fn signals(name: &str) -> &'static [&'static str] {
-    SIGNALS
-        .iter()
-        .find(|(n, _)| *n == name)
-        .map_or(&[], |(_, s)| s)
-}
 
 /// The service with this `[services]` key.
 pub(crate) fn by_key(key: &str) -> Option<&'static Def> {
@@ -228,9 +193,6 @@ mod tests {
             }
         }
         assert_eq!(SERVICES.len(), 27);
-        for (name, _) in SIGNALS {
-            assert!(by_name(name).is_some(), "{name}");
-        }
     }
 
     #[test]

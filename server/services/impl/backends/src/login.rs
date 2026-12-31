@@ -32,21 +32,31 @@ pub trait Logins: Send + Sync + 'static {
 /// The one login a helper call may start a process on. Only the `backends`
 /// service makes one, so a [`Helper`] cannot run a call the rule refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Login(String);
+pub struct Login {
+    id: String,
+    thread: Option<Address>,
+}
 
 impl Login {
+    /// The thread the login was taken from. The call may wait before it
+    /// runs: whether the thread is still on the login, and its text may
+    /// still go there, is asked again then.
+    pub fn thread(&self) -> Option<&Address> {
+        self.thread.as_ref()
+    }
+
     /// The backend's id (its main login), or an added account's.
     pub fn id(&self) -> &str {
-        &self.0
+        &self.id
     }
 
     /// The backend's id, whichever login it is.
     pub fn backend(&self) -> &str {
-        backend_of(&self.0).unwrap_or(&self.0)
+        backend_of(&self.id).unwrap_or(&self.id)
     }
 
     pub fn is_main(&self) -> bool {
-        is_main(&self.0)
+        is_main(&self.id)
     }
 }
 
@@ -110,7 +120,10 @@ pub(crate) async fn pick(
             )
         })?;
         if asked.map_or_else(|| helper.answers(own), |asked| asked == own) {
-            return Ok(Login(on));
+            return Ok(Login {
+                id: on,
+                thread: Some(thread.clone()),
+            });
         }
         // Also when the list says there are none: somebody deleted it.
         added = !is_main(&on);
@@ -129,7 +142,8 @@ pub(crate) async fn pick(
             ),
         });
     }
-    Ok(Login(
-        asked.unwrap_or_else(|| helper.default_backend()).to_owned(),
-    ))
+    Ok(Login {
+        id: asked.unwrap_or_else(|| helper.default_backend()).to_owned(),
+        thread: None,
+    })
 }

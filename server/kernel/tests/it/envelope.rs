@@ -39,6 +39,29 @@ fn new_fills_defaults() {
     assert_eq!(e.grant, Grant::Ref(3));
 }
 
+/// One id follows a request: a call it led to passes it on, and an answer
+/// is its own (its cause names the call it answers).
+#[test]
+fn a_trace_is_the_request_a_call_came_from() {
+    let client = a("h7://you/laptop/client/tui-1");
+    let commands = a("h7://you/laptop/svc/commands");
+    let first = Envelope::new(Kind::Call, client.clone(), commands.clone(), ());
+    assert_eq!(first.trace(), first.id, "a request starts its own trace");
+    let on = Envelope::new(
+        Kind::Call,
+        commands.clone(),
+        a("h7://you/laptop/thread/3"),
+        (),
+    )
+    .caused_by(first.trace());
+    assert_eq!(on.trace(), first.id);
+    let open =
+        Envelope::new(Kind::StreamOpen, commands.clone(), client.clone(), ()).caused_by(on.trace());
+    assert_eq!(open.trace(), first.id);
+    let reply = Envelope::new(Kind::Reply, commands, client, ()).caused_by(first.id);
+    assert_eq!(reply.trace(), reply.id);
+}
+
 #[test]
 fn map_payload_keeps_header() {
     let e = Envelope::new(

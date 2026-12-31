@@ -11,7 +11,7 @@ import { AccountAsk, AccountPicker, askWords, choices, oneLogin, rowSays, shownA
 import { GUARD_MS } from "../src/state/app"
 import { statusLine } from "../src/ui/chrome"
 import { frame, frameText, screen } from "../src/ui/screen"
-import { plain, span, width } from "../src/view/text"
+import { plain, span, timeAhead, width } from "../src/view/text"
 import { hasText, press, type, waitFor } from "./helpers"
 import { handled, account, say, sdkWorld, T1 } from "./sdk_fakes"
 
@@ -449,6 +449,15 @@ describe("the question", () => {
     await waitFor(() => ask(world) !== undefined, "the question")
     expect(words(world)).toContain("Work has reached its limit.")
     expect(words(world)).not.toContain("Spare")
+  })
+
+  test("a limit that ends on another day says which", () => {
+    const now = new Date(2026, 11, 31, 12, 0).getTime()
+    const at = (day: number, hour: number) => timeAhead(new Date(2026, 11, day, hour, 5).getTime(), now)
+    expect(at(31, 14)).toBe("14:05")
+    expect(at(32, 2)).toBe("Fri 02:05")
+    expect(at(37, 23)).toBe("Wed 23:05")
+    expect(at(38, 14)).toBe("7 Jan 14:05")
   })
 
   const said = (needsOk: string[], accounts = ACCOUNTS, login = "claude", to = WORK, limits?: ConstructorParameters<typeof AccountAsk>[3]) =>

@@ -19,9 +19,9 @@ use tokio::task::{AbortHandle, JoinError, JoinSet};
 use tokio::time::Instant;
 
 use crate::GatewayError;
-use crate::codec::{self, Inbound, Open, pb::gateway as g, pb::intents as i};
-use crate::deliver::Declined;
-use crate::gateway::Shared;
+use crate::codec::{self, Inbound, Open, pb::diagnostics as d, pb::gateway as g, pb::intents as i};
+use crate::deliver::{Declined, Reported};
+use crate::gateway::{OpenStream, Shared};
 use crate::logsub::{LogSub, check_marks};
 use crate::prompt::Answer;
 use crate::queue::{Flush, SendQueue};
@@ -266,9 +266,20 @@ impl Session {
         let _ = self.send_checked(Kind::Reply, cause, codec::encode(&rt::reply(result)));
     }
 
+    /// Names a stream it opened for `h7 debug`, until it closes.
+    fn book(&self, id: MsgId, kind: &'static str, target: String, client_version: Option<String>) {
+        let stream = OpenStream {
+            kind,
+            target,
+            client_version,
+        };
+        self.shared.streams.open(&self.client, id, stream);
+    }
+
     /// Forgets a subscription (the client cancelled it, or its sends are
     /// refused). Ending the attach stream removes the client's presence.
     fn close_local(&mut self, id: MsgId) {
+        self.shared.streams.close(&self.client, id);
         self.trees.remove(&id);
         self.summaries.remove(&id);
         self.logs.remove(&id);
@@ -481,6 +492,7 @@ impl Session {
         let ctx = RemoteCtx {
             client: self.client.clone(),
             grant,
+            cause: reply_to,
         };
         self.calls.spawn(async move {
             let result = match svc.dispatch(&ctx, info.remote, &args) {
@@ -514,6 +526,10 @@ impl Session {
         }
         if info.service == "intents" {
             self.intent_remote(info, &args);
+            return;
+        }
+        if info.service == "diagnostics" && info.remote == "report" {
+            self.report(&args);
             return;
         }
         if let Err(e) = self.spawn_remote(info, args, None, None) {
@@ -605,6 +621,31 @@ impl Session {
         }
     }
 
+    /// `diagnostics.report`: what this window could not read. A report
+    /// about a plugin's output goes to that plugin's log; any other to
+    /// server.log.
+    fn report(&mut self, args: &Bytes) {
+        let Ok(r) = d::ReportRemote::decode(args.clone()) else {
+            return self.attach_failure(&GatewayError::BadRequest("report".into()));
+        };
+        match r.plugin.filter(|p| !p.is_empty()) {
+            Some(plugin) => {
+                if let Some(l) = self.shared.delivery.listener() {
+                    l.reported(Reported {
+                        client: self.client.clone(),
+                        plugin,
+                        kind: r.kind,
+                        detail: r.detail,
+                        address: r.address,
+                    });
+                }
+            }
+            None => {
+                tracing::warn!(client = %self.client, kind = %r.kind, detail = %r.detail, address = ?r.address, "a window could not read what the server sent");
+            }
+        }
+    }
+
     async fn handle(&mut self, msg: SessionMsg) {
         match msg {
             SessionMsg::ToClient(env) => self.queue.push(*env),
@@ -666,6 +707,8 @@ impl Session {
                         Err(e) => return self.close_stream(id, &e),
                     };
                 self.attach = Some((id, adm.grant.clone()));
+                let version = Some(a.client_version.clone()).filter(|v| !v.is_empty());
+                self.book(id, "attach", a.name.clone(), version);
                 let rep = &shared.replicator;
                 let _ = rep.set_ephemeral(&self.client, "name", Value::Str(a.name));
                 let _ = rep.set_ephemeral(&self.client, "seen_ms", Value::Time(now));
@@ -693,6 +736,7 @@ impl Session {
                 self.close_stream(id, &GatewayError::TooManySubs(cfg.max_subs));
             }
             Open::Tree(t) => {
+                self.book(id, "tree", t.pattern.to_string(), None);
                 let ok = check_marks(&*shared.source, &t.marks).await;
                 let rules = shared.replicator.rules();
                 let valid = |th: &Address, m: &Mark| ok.contains(&(th.clone(), *m));
@@ -704,6 +748,7 @@ impl Session {
                 self.tree_dirty = true;
             }
             Open::Summary { pattern, every } => {
+                self.book(id, "summary", pattern.to_string(), None);
                 self.summaries.insert(
                     id,
                     SummarySub {
@@ -715,6 +760,7 @@ impl Session {
                 );
             }
             Open::Log { thread, from } => {
+                self.book(id, "log", thread.to_string(), None);
                 let mut signal = shared.replicator.log_signal(&thread);
                 let wake = self.log_wake_tx.clone();
                 let watcher = tokio::spawn(async move {
@@ -869,6 +915,21 @@ impl Session {
                 h7_errors::codes::GATEWAY_SESSION_FAILED,
                 self.client
             )),
+        }
+    }
+}
+
+/// A session that ends (its client left, or it failed) forgets the
+/// streams it named for `h7 debug`.
+impl Drop for Session {
+    fn drop(&mut self) {
+        let ids = self
+            .trees
+            .keys()
+            .chain(self.summaries.keys())
+            .chain(self.logs.keys());
+        for id in ids.chain(self.attach.as_ref().map(|(id, _)| id)) {
+            self.shared.streams.close(&self.client, *id);
         }
     }
 }

@@ -11,8 +11,9 @@ library only (Python 3.9).
   the marks a client without colour draws (Badge's `[dev]`, a button's
   `[Save]`, the cursor and the selected tab).
 - **The reference:** `docs/plugins/api/<service>.md`, at
-  `/docs/plugins/api/<service>` (apigen wrote them from `apis/` until
-  0.6.1). A page's title is its front matter `title` or else its first
+  `/docs/plugins/api/<service>`. h7-services-gen writes them and their
+  index from the service schema; `testing.md` is written by hand. A page's
+  title is its front matter `title` or else its first
   `# ` line, after a leading `<!-- @generated ... -->` comment, which is
   dropped. `index.md` is the section's index page; without one a list of
   the pages is. The order is SERVICE_ORDER, then the file name. Without
@@ -105,14 +106,12 @@ def gallery_page(root: Path) -> Optional[Page]:
     )
 
 
-#: The reference pages' order: the service sets of the old `apis/apis.toml`
-#: (core, capability, plugin, power, extra).
+#: The reference pages' order in the site's menu: the runtime services,
+#: then the H7 services most plugins use. The rest follow by name.
 SERVICE_ORDER = [
-    "ui", "input", "theme", "sessions", "chat", "settings", "storage",
-    "net", "exec", "fs", "secrets", "notify", "presence", "clipboard",
-    "plugins", "tasks", "log",
-    "agents", "approvals", "history", "model",
-    "tools", "prompt", "workspace", "git", "backends", "windows",
+    "ui", "input", "theme", "settings", "storage", "tasks", "log",
+    "thread", "threads", "notices", "notify", "net", "exec", "files", "secrets",
+    "git", "workspace", "history", "usage",
 ]
 
 

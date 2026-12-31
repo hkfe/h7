@@ -1,4 +1,4 @@
-schema = 3
+schema = 4
 name = "failing"
 version = "1.0.0"
 description = "A plugin whose specs fail, for the harness's tests"

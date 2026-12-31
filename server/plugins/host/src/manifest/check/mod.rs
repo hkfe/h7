@@ -10,12 +10,36 @@ mod layout;
 mod lex;
 mod strict;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use h7_errors::codes;
+use semver::Version;
 
 use crate::manifest::Manifest;
-use crate::manifest::problem::Problem;
+use crate::manifest::problem::{Problem, Severity};
+
+/// From this H7 on, a parked capability (a parked call, a `[tools]`
+/// table) fails the check; before it, it is a warning (contract spec 7.6,
+/// decision 13).
+pub const PARKED_REFUSES_FROM: Version = Version::new(0, 7, 0);
+
+/// How a parked capability shows on H7 `h7`: a warning before
+/// [`PARKED_REFUSES_FROM`], an error from it on. A `-dev` build counts as
+/// its release.
+pub fn parked_level(h7: &Version) -> Severity {
+    if crate::manifest::cmp_release(h7, &PARKED_REFUSES_FROM).is_lt() {
+        Severity::Warn
+    } else {
+        Severity::Error
+    }
+}
+
+/// This build's H7 version.
+fn this_h7() -> Version {
+    // The workspace version is always semver; Cargo refuses anything else.
+    Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or(Version::new(0, 0, 0))
+}
 
 /// Every layout, lint and docs problem of the schema-3 plugin in `dir`, whose
 /// manifest is `m`. Code problems name files relative to `dir`
@@ -37,6 +61,34 @@ pub(crate) fn check_plugin(dir: &Path, m: &Manifest) -> Vec<Problem> {
     }
     out.extend(lints.finish());
     out
+}
+
+/// The scopes the code of the plugin in `dir` (manifest `m`) calls for
+/// that its `[services]` does not list, by service key. `h7-server plugin
+/// migrate` adds them (contract spec 7.7). Only static calls on a schema
+/// service's handle count, as in the check.
+pub fn scopes_to_add(dir: &Path, m: &Manifest) -> BTreeMap<String, BTreeSet<String>> {
+    let mut lints = code::Lints::new(m);
+    for (rel, path) in sources(dir) {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            lints.file(&rel, &text);
+        }
+    }
+    lints.missing_scopes()
+}
+
+/// The schema calls the code of the plugin in `dir` (manifest `m`) names
+/// on a schema service's handle, as `(service, call)`: the calls the check
+/// judges against the grant. The test that holds the check to the host
+/// makes each of them once (`check_equals_start` in h7-server).
+pub fn static_calls(dir: &Path, m: &Manifest) -> BTreeSet<(&'static str, &'static str)> {
+    let mut lints = code::Lints::new(m);
+    for (rel, path) in sources(dir) {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            lints.file(&rel, &text);
+        }
+    }
+    lints.calls()
 }
 
 /// The plain `src/*.luau` files the lints read, sorted: `(relative path,

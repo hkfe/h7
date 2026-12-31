@@ -36,3 +36,6 @@ severity = "error"
 fixer = "author"
 retry = "no"
 caller_fault = true
+
+[scopes.send]
+doc = "Show notifications from the operating system."

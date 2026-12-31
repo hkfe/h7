@@ -37,7 +37,7 @@ returns = { label = { n = 1, type = "string" } }
 requires = { tool = "backends:read" }
 
 [calls.complete]
-doc = "One helper completion, queued behind the helper limit (spec 10.1). thread is the thread the text is from: the call runs on that thread's account. Once an account was added, a call that belongs to no thread is refused."
+doc = "One helper completion, queued behind the helper limit (spec 10.1). thread is the thread the text is from: the call runs on that thread's account. H7 cannot see where a caller has its text from: a plugin that names a thread must send no other thread's text. Once an account was added, a call that belongs to no thread is refused."
 returns = { text = { n = 1, type = "string" }, input_tokens = { n = 2, type = "u64" }, output_tokens = { n = 3, type = "u64" } }
 requires = { tool = "backends:complete", tokens = true }
 errors = ["h7/backends_unknown", "h7/backends_no_helper"]
@@ -71,3 +71,10 @@ class = "setup"
 severity = "error"
 fixer = "person"
 retry = "no"
+
+[scopes.read]
+doc = "See the backends and their models."
+basic = true
+
+[scopes.complete]
+doc = "Ask a backend's model for short helper answers, from your token budget."

@@ -52,6 +52,8 @@ impl App {
     pub(super) fn folder(&self, who: &[String], folder: &Path) -> Result<(), ServerError> {
         let (_, who) = self.who(who)?;
         let (workspaces, defaults) = self.around(true)?;
+        // Not under a login that is running in the old one.
+        let lock = self.login_lock()?;
         let account = self.file.update(|a| {
             let around = Around {
                 workspaces: &workspaces,
@@ -60,6 +62,7 @@ impl App {
             a.set_folder(&who.id, folder, &around)?;
             a.with_folder(&who.id).cloned()
         })?;
+        drop(lock);
         println!(
             "{} is in this folder now:\n  {}\nIt needs a new login: one that was copied must \
              not be used in two places.",

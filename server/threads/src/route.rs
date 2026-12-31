@@ -10,8 +10,17 @@
 //! another backend or account cools the outgoing session and logs
 //! `route_changed`; the reducer then marks the seed due. The thread tells
 //! the catalog after each, so `Selection` follows (`RouteFollower`).
+//! Before a switch cools the outgoing session, the full seed is planned
+//! and a summary made when it does not fit (6.3 step 2, `summarize.rs`).
+//! A switch that needs one waits as `route_requested` too, so the call
+//! is answered before the summary runs.
 //! `route.before_change` and `route.after_change` come with the plugin
-//! hooks, and the seed plan of 6.3 step 2 with the summary turn.
+//! hooks.
+//!
+//! A route that changes the thread's account needs `accounts:use`
+//! besides `thread:control` (owner decision, 31 Dec): the account decides
+//! whose login and plan pays. Only the person's own windows hold it; it is
+//! named-only, so no plugin, agent or `*` device does.
 
 use h7_backend_contract::EffortWhen;
 use h7_backend_runtime::Input;
@@ -262,6 +271,9 @@ pub struct Ask {
     /// Unset: the target's default.
     pub effort: Option<String>,
     pub by: String,
+    /// The caller holds `accounts:use`, so the route may change the
+    /// thread's account.
+    pub accounts: bool,
 }
 
 /// What a route request did.
@@ -299,22 +311,10 @@ impl ThreadActor {
             model: trimmed(route.model),
             account: trimmed(route.account),
         };
-        // An account is a person's choice: a plugin or an agent has no
-        // `accounts:use`. Another backend, named without one, takes the
-        // login last used there.
+        // Another backend, named without an account, takes the login last
+        // used there.
         let on = self.state.route();
         let elsewhere = on.is_some_and(|on| on.backend != route.backend);
-        let account = match on.filter(|on| on.backend == route.backend) {
-            Some(on) => on.account != route.account,
-            None => route.account.is_some(),
-        };
-        if account && !self.may_use_accounts(&letter.grant) {
-            return Ok(failed(ServiceError::new(
-                h7_errors::codes::TOOL_NOT_GRANTED.as_str(),
-                "This device may not change accounts.",
-                "type /account in a window on the computer H7 runs on",
-            )));
-        }
         let mut route = route;
         if elsewhere && route.account.is_none() {
             route.account = match self.last_login(&route.backend).await {
@@ -327,8 +327,9 @@ impl ThreadActor {
             mode: trimmed(req.mode),
             effort: trimmed(req.effort),
             by: asked_by(&letter.from),
+            accounts: self.holds_accounts(letter),
         };
-        Ok(match self.route_to(ctx, letter.id, ask).await? {
+        Ok(match self.route_to(ctx, letter.trace(), ask).await? {
             Ok(moved) => ok(t::SetRouteReply {
                 changed: moved != Moved::Same,
                 pending: moved == Moved::Waits,
@@ -350,6 +351,12 @@ impl ThreadActor {
         // What the session said since the last drain counts.
         self.drain(ctx).await?;
         self.sync_state().await?;
+        if !ask.accounts && self.moves_account(&ask.route) {
+            return Ok(Err(SvcError::ThreadRouteAccount {
+                to: ask.route.label(),
+            }
+            .into()));
+        }
         let applied = match self.route_check(&ask.route).await? {
             Ok(applied) => applied,
             Err(e) => return Ok(Err(e)),
@@ -388,7 +395,12 @@ impl ThreadActor {
         let live = self.takes_model_live(&applied);
         // A model the running session takes live goes now, mid-turn too.
         let now = kind == t::RouteChange::Model && self.hot.is_some() && live;
-        if !now && self.move_waits(&applied, &ask.route) {
+        // A switch that needs a summary first waits too: the summary can
+        // take minutes, longer than a caller waits for this answer. The
+        // call is answered, then `settle_route` applies it (routes spec
+        // 15.5), and the row shows the route that waits meanwhile.
+        let slow = kind != t::RouteChange::Model && self.needs_summary(&ask.route).await?;
+        if slow || (!now && self.move_waits(&applied, &ask.route)) {
             let (mode, effort) = self.settings_for(&applied, &ask);
             self.log_requested(
                 ctx,
@@ -405,6 +417,22 @@ impl ThreadActor {
             .apply_route(ctx, cause, &applied, ask)
             .await?
             .map(|()| Moved::Now))
+    }
+
+    /// Whether the caller of `letter` holds `accounts:use`: its grant
+    /// verifies and names it (`*` does not cover it).
+    pub(crate) fn holds_accounts(&self, letter: &Letter) -> bool {
+        self.may_use_accounts(&letter.grant)
+    }
+
+    /// Whether `to` runs on another account than the thread runs now, and
+    /// than the route that waits names. A route that waits was already
+    /// allowed, so a model picked on top of it changes no account.
+    fn moves_account(&self, to: &Route) -> bool {
+        let to = to.account.as_deref();
+        let now = self.state.route().and_then(|r| r.account.as_deref());
+        let waits = (self.state.pending_route.as_ref()).map(|p| p.route.account.as_deref());
+        to != now && waits != Some(to)
     }
 
     /// Whether the thread may move to `route`: open, not a mirrored
@@ -468,6 +496,14 @@ impl ThreadActor {
         // conversation only once they agreed to that (`account.rs`).
         if switch && let Err(e) = self.may_move(route).await? {
             return Ok(Err(e));
+        }
+        if let Some(account) = &route.account
+            && self.deps.host.logins().is_none()
+        {
+            return Ok(Err(unknown(format!(
+                "{} has no account {account} configured",
+                route.backend
+            ))));
         }
         if switch && self.history().await?.is_none() {
             return Ok(Err(bad(
@@ -583,11 +619,13 @@ impl ThreadActor {
         (mode, effort)
     }
 
-    /// Applies `ask` now (spec 6.3 steps 1, 3, 4 and 6). A change of model
+    /// Applies `ask` now (spec 6.3 steps 1 to 4 and 6). A change of model
     /// goes on in the same native session: live when the backend takes it
     /// live, else the next message restarts the session, resuming it. A
-    /// switch cools the outgoing session, keeps its warm state by its
-    /// route, and logs `route_changed`; the reducer marks the seed due.
+    /// switch plans the seed and has the outgoing model summarize what
+    /// does not fit, then cools the outgoing session, keeps its warm state
+    /// by its route, and logs `route_changed`; the reducer marks the seed
+    /// due.
     pub(crate) async fn apply_route(
         &mut self,
         ctx: &Ctx,
@@ -620,13 +658,22 @@ impl ThreadActor {
             // Only the running session can still refuse a mode or
             // effort now.
             let refused = self.settings_now(ctx, cause, &ask).await?;
-            self.follow(
-                &ask.route,
-                self.state.mode.clone(),
-                self.state.effort.clone(),
-            );
+            // A mode sent to the running session is logged only once the
+            // backend reports it, so the state still has the old one: the
+            // catalog hears the mode and effort just applied, as on the
+            // same route, or its Selection keeps the mode from before.
+            let (mode, effort) = match &refused {
+                None => self.settings_for(from, &ask),
+                Some(_) => (self.state.mode.clone(), self.state.effort.clone()),
+            };
+            self.follow(&ask.route, mode, effort);
             return Ok(refused.map_or(Ok(()), Err));
         }
+        // The mode and effort from before the summary turn: it runs in
+        // the read-only mode, and the switch back may not be logged yet.
+        let (mode, effort) = self.settings_for(from, &ask);
+        // Step 2, while the outgoing session can still write a summary.
+        self.plan_seed(ctx, from, &ask.route).await?;
         if let Err(left) = self.stop_to_move(ctx).await {
             return Ok(Err(self.left_open(left)));
         }
@@ -637,7 +684,6 @@ impl ThreadActor {
         }
         self.warm = self.parked.remove(&ask.route.key());
         self.relaunch = false;
-        let (mode, effort) = self.settings_for(from, &ask);
         let also = self.moved_accounts(from, &ask.route, mode.as_deref()).await;
         self.returning = false;
         self.login_refused = false;
@@ -713,6 +759,8 @@ impl ThreadActor {
                 mode: p.mode,
                 effort: p.effort,
                 by: p.by.unwrap_or_else(|| SERVER.to_owned()),
+                // Its account was checked when it was asked for.
+                accounts: true,
             };
             let done = match self.route_check(&ask.route).await? {
                 // The backend moved there by itself: nothing waits.

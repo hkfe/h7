@@ -12,6 +12,14 @@
 //! written. The log is scrubbed whole (its last [`LOG_READ`] bytes), then
 //! cut to its tail (a key's first line may be further up).
 //!
+//! `h7 bug` (clients/tui/src/bug.ts) asks the running server first and
+//! hands what it said over with `--live <file>`: the server's version and
+//! its clients (Live server), and, only when the person said yes in a
+//! terminal, the server's replay ring, redacted (Debug records, its last
+//! [`RECORDS_READ`] bytes; contract spec 8.5). Both are scrubbed as the
+//! rest is. Without `--live` the report has neither. With `--issue` the
+//! report is filed in public, so it never has the records.
+//!
 //! 0.6 writes a server panic into `server.log` (Plan 11a), not a crash
 //! record: `--with-log` reports it. The records in `<home>/crashes` are
 //! the TUI's (`tui-<id>.json`, clients/tui/src/crash.ts).
@@ -45,6 +53,12 @@ use crate::scrub::{ScrubError, Scrubber};
 
 /// The log's section.
 const LOG: &str = "Server log";
+/// What the running server said, from `--live`.
+const LIVE: &str = "Live server";
+/// The replay ring's records, from `--live`.
+const RECORDS: &str = "Debug records";
+/// The most of the ring's records a report keeps, the newest.
+pub const RECORDS_READ: usize = 4 << 20;
 
 /// Lines of `server.log` `--with-log` adds.
 pub const LOG_LINES: usize = 300;
@@ -116,6 +130,23 @@ pub struct BugOptions {
     pub with_log: bool,
     pub out: Option<PathBuf>,
     pub issue: bool,
+    /// What `h7 bug` got from the running server ([`Live`]).
+    pub live: Option<PathBuf>,
+}
+
+/// What `h7 bug` hands over with `--live`: lines it built from the
+/// running server's answers, nothing else.
+#[derive(Debug, Default, Deserialize)]
+pub struct Live {
+    /// The server and its clients, one line each.
+    #[serde(default)]
+    pub server: Vec<String>,
+    /// How far back the replay ring held; unset when no records came.
+    #[serde(default)]
+    pub ring: Option<String>,
+    /// One redacted record a line; unset when none were attached.
+    #[serde(default)]
+    pub records: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -131,6 +162,7 @@ pub struct Report {
     pub redactions: BTreeMap<&'static str, usize>,
 }
 
+/// `--live <file>` is left out: it is h7's own handoff, not the person's.
 pub const USAGE: &str =
     "usage: h7 bug [--list] [--crash <id>] [--with-log] [--out <file>] [--issue] [--home <dir>]";
 
@@ -150,6 +182,7 @@ pub fn parse(args: &[String]) -> Result<BugOptions, ServerError> {
             "--crash" => opts.crash = Some(args.next().ok_or_else(usage)?.clone()),
             "--out" => opts.out = Some(PathBuf::from(args.next().ok_or_else(usage)?)),
             "--home" => opts.home = Some(PathBuf::from(args.next().ok_or_else(usage)?)),
+            "--live" => opts.live = Some(PathBuf::from(args.next().ok_or_else(usage)?)),
             _ => return Err(usage()),
         }
     }
@@ -238,6 +271,9 @@ pub fn collect(home: &Path, opts: &BugOptions, versions: String) -> Result<Repor
         title: "Config keys",
         body: config_keys(home),
     });
+    if let Some(path) = &opts.live {
+        sections.extend(live_sections(path, opts.issue));
+    }
     if opts.with_log {
         sections.push(Section {
             title: LOG,
@@ -309,6 +345,73 @@ fn backend_versions(programs: &BTreeMap<String, PathBuf>) -> String {
         text.push_str(&format!("{} {said}\n", manifest.backend.id));
     }
     text
+}
+
+/// The sections of what `h7 bug` got from the running server: Live
+/// server, and Debug records only when they were attached. With `issue`
+/// the records are left out: an issue is public, and GitHub refuses a
+/// body over 65,536 characters.
+fn live_sections(path: &Path, issue: bool) -> Vec<Section> {
+    let unread = |e: &dyn std::fmt::Display| {
+        vec![Section {
+            title: LIVE,
+            body: format!("what h7 bug got from the server does not read: {e}"),
+        }]
+    };
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) => return unread(&e),
+    };
+    let live = match serde_json::from_slice::<Live>(&bytes) {
+        Ok(live) => live,
+        Err(e) => return unread(&e),
+    };
+    let mut server = live.server.join("\n");
+    if issue && live.records.is_some() {
+        server.push_str("\ndebug records: left out, as --issue files the report in public");
+        return vec![Section {
+            title: LIVE,
+            body: server,
+        }];
+    }
+    let Some(records) = live.records else {
+        server.push_str("\ndebug records: not attached");
+        return vec![Section {
+            title: LIVE,
+            body: server,
+        }];
+    };
+    // The newest records that fit, oldest of them first.
+    let mut size = 0;
+    let from = records
+        .iter()
+        .rposition(|line| {
+            size += line.len() + 1;
+            size > RECORDS_READ
+        })
+        .map_or(0, |at| at + 1);
+    let kept = records.len() - from;
+    let mut body = records[from..].join("\n");
+    let mut said: Vec<String> = live.ring.into_iter().collect();
+    if kept < records.len() {
+        said.push(format!("the newest {kept} of {} records", records.len()));
+    }
+    if !said.is_empty() {
+        server.push_str(&format!("\ndebug records: {}", said.join("; ")));
+    }
+    if body.is_empty() {
+        body = "none".into();
+    }
+    vec![
+        Section {
+            title: LIVE,
+            body: server,
+        },
+        Section {
+            title: RECORDS,
+            body,
+        },
+    ]
 }
 
 fn crash_text(c: &Crash) -> String {
@@ -837,8 +940,11 @@ mod tests {
             "--issue",
             "--home",
             "h",
+            "--live",
+            "l.json",
         ]))
         .unwrap();
+        assert_eq!(opts.live, Some(PathBuf::from("l.json")));
         assert_eq!(opts.crash.as_deref(), Some("x"));
         assert!(opts.with_log && opts.issue && !opts.list);
         assert_eq!(opts.out, Some(PathBuf::from("r.md")));
@@ -1066,6 +1172,95 @@ mod tests {
             titles(&with_log),
             ["Versions", "Crash", "Plugins", "Config keys", LOG]
         );
+    }
+
+    #[test]
+    fn what_the_server_said_is_reported_and_its_records_only_when_attached() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("live.json");
+        let opts = BugOptions {
+            live: Some(file.clone()),
+            ..BugOptions::default()
+        };
+        let report = |live: serde_json::Value| {
+            std::fs::write(&file, live.to_string()).unwrap();
+            collect(temp.path(), &opts, String::new()).unwrap().sections
+        };
+
+        // No consent: the server's lines, no record.
+        let said = report(serde_json::json!({ "server": ["h7-server 0.6.0-dev"] }));
+        let titles: Vec<_> = said.iter().map(|s| s.title).collect();
+        assert_eq!(
+            titles,
+            ["Versions", "Crash", "Plugins", "Config keys", LIVE]
+        );
+        assert_eq!(
+            said[4].body,
+            "h7-server 0.6.0-dev\ndebug records: not attached"
+        );
+
+        // Consent: the records, the newest that fit.
+        let records: Vec<String> = (0..3).map(|i| format!("{{\"at\":{i}}}")).collect();
+        let said = report(serde_json::json!({
+            "server": ["h7-server 0.6.0-dev"],
+            "ring": "the replay ring holds 3 records",
+            "records": records,
+        }));
+        assert_eq!(said[5].title, RECORDS);
+        assert_eq!(said[5].body, records.join("\n"));
+        assert!(
+            said[4]
+                .body
+                .ends_with("debug records: the replay ring holds 3 records")
+        );
+        let big = "x".repeat(RECORDS_READ / 2);
+        let said = report(serde_json::json!({ "server": [], "records": [&big, &big, "last"] }));
+        assert_eq!(said[5].body, format!("{big}\nlast"));
+        assert!(
+            said[4].body.contains("the newest 2 of 3 records"),
+            "{}",
+            said[4].body
+        );
+
+        // A file that does not read is said, and nothing else.
+        std::fs::write(&file, "not json").unwrap();
+        let said = collect(temp.path(), &opts, String::new()).unwrap().sections;
+        assert_eq!(said.len(), 5);
+        assert!(
+            said[4]
+                .body
+                .starts_with("what h7 bug got from the server does not read")
+        );
+    }
+
+    #[test]
+    fn an_issue_never_has_the_records_and_fits_on_github() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("live.json");
+        let big = "x".repeat(RECORDS_READ / 2);
+        std::fs::write(
+            &file,
+            serde_json::json!({
+                "server": ["h7-server 0.6.0-dev"],
+                "ring": "the replay ring holds 3 records",
+                "records": [&big, &big, "last"],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let opts = BugOptions {
+            live: Some(file),
+            issue: true,
+            ..BugOptions::default()
+        };
+        let report = collect(temp.path(), &opts, String::new()).unwrap();
+        assert!(report.sections.iter().all(|s| s.title != RECORDS));
+        assert!(
+            report.sections[4]
+                .body
+                .ends_with("debug records: left out, as --issue files the report in public")
+        );
+        assert!(render_markdown(&report).chars().count() < 65_536);
     }
 
     #[test]

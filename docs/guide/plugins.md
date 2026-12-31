@@ -28,7 +28,7 @@ H7's own look and its everyday tools are fifteen plugins. They ship inside `h7-s
 | `working` | playful words on the working line while an agent thinks |
 | `worktrees` | `/wt` starts a thread in its own git worktree, lists worktrees and their threads, and removes finished worktrees |
 
-Other official plugins, such as `agents`, `backend`, `groups`, `models`, `status` and `thinking`, are in the library.
+Other official plugins, such as `discord`, are in the library.
 
 H7 never overwrites your edits: a new H7 updates only the defaults you have not changed. `h7 plugin remove saver` removes one for good; `h7 plugin reset-defaults [name...]` brings removed or outdated ones back (`--force` replaces your edits too). To leave one off without removing it, use `[plugins] disabled` in [config.toml](config.md).
 

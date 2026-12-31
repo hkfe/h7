@@ -22,6 +22,26 @@ pub const PAGE: u32 = 200;
 pub struct Threads {
     store: Arc<Store>,
     json: Arc<Json>,
+    summaries: Option<Arc<dyn Summaries>>,
+}
+
+/// What a thread's node in the state tree says of it, for `threads.list`
+/// and `threads.get` (contract spec 8.3). A field is `None` when the node
+/// has no value for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Summary {
+    pub title: Option<String>,
+    /// A `tree.ThreadState` value.
+    pub state: Option<i32>,
+    pub cwd: Option<String>,
+    pub pinned: Option<bool>,
+}
+
+/// Reads a thread's summary. The server gives the state tree's; with none,
+/// the summary fields stay unset and a client reads the logs as before.
+pub trait Summaries: Send + Sync + 'static {
+    /// `None` when the tree has no node for `thread` yet.
+    fn summary(&self, thread: &str) -> Option<Summary>;
 }
 
 impl Threads {
@@ -29,7 +49,30 @@ impl Threads {
         Ok(Threads {
             store,
             json: Arc::new(Json::services()?),
+            summaries: None,
         })
+    }
+
+    /// Fills each thread's summary fields from `summaries`.
+    #[must_use]
+    pub fn with_summaries(mut self, summaries: Arc<dyn Summaries>) -> Threads {
+        self.summaries = Some(summaries);
+        self
+    }
+
+    fn info(&self, row: h7_store::index::ThreadRow) -> th::ThreadInfo {
+        let s = (self.summaries.as_ref())
+            .and_then(|s| s.summary(&row.address))
+            .unwrap_or_default();
+        th::ThreadInfo {
+            address: row.address,
+            head_seq: row.head_seq,
+            updated_ms: row.updated_ms,
+            title: s.title,
+            state: s.state,
+            cwd: s.cwd,
+            pinned: s.pinned,
+        }
     }
 }
 
@@ -53,14 +96,6 @@ fn own(ctx: &CallCtx, thread: &str) -> Result<Address, ThreadsError> {
         return Err(other(denied(format!("{addr} is not on this node"))));
     }
     Ok(addr)
-}
-
-fn info(row: h7_store::index::ThreadRow) -> th::ThreadInfo {
-    th::ThreadInfo {
-        address: row.address,
-        head_seq: row.head_seq,
-        updated_ms: row.updated_ms,
-    }
 }
 
 fn store_err(e: &h7_store::error::StoreError) -> ThreadsError {
@@ -139,7 +174,7 @@ impl ThreadsService<CallCtx> for Threads {
                 .threads_under(&prefix, limit)
                 .map_err(|e| store_err(&e))?;
             Ok(th::ListReply {
-                threads: rows.into_iter().map(info).collect(),
+                threads: rows.into_iter().map(|r| self.info(r)).collect(),
             })
         })
     }
@@ -157,7 +192,7 @@ impl ThreadsService<CallCtx> for Threads {
                 .thread(&addr.to_string())
                 .map_err(|e| store_err(&e))?;
             Ok(th::GetReply {
-                info: row.map(info),
+                info: row.map(|r| self.info(r)),
             })
         })
     }

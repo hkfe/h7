@@ -133,6 +133,8 @@ struct Pumped {
 struct Cmd {
     input: Input,
     cause: Option<MsgId>,
+    /// A message that asks for a summary turn (`send_summary`).
+    summary: bool,
     /// `true` when the input is durable (or records nothing).
     done: oneshot::Sender<bool>,
 }
@@ -199,10 +201,33 @@ impl BackendSession {
     /// An input that could not be recorded (the log failed, or the recorder
     /// is gone) is not sent: [`EngineError::Unrecorded`].
     pub async fn send(&self, input: Input, cause: Option<MsgId>) -> Result<(), EngineError> {
+        self.send_cmd(input, cause, false).await
+    }
+
+    /// Sends `prompt` as a summary turn (routes spec 8.2). The prompt is
+    /// not logged as the person's message, the turn's start is logged
+    /// with purpose `summary`, and the agent's text in that turn is not
+    /// logged: the thread logs it as a `context_summary`. The tap still
+    /// gets every event.
+    pub async fn send_summary(&self, prompt: String) -> Result<(), EngineError> {
+        let input = Input::User {
+            text: prompt,
+            images: Vec::new(),
+        };
+        self.send_cmd(input, None, true).await
+    }
+
+    async fn send_cmd(
+        &self,
+        input: Input,
+        cause: Option<MsgId>,
+        summary: bool,
+    ) -> Result<(), EngineError> {
         let (done, recorded) = oneshot::channel();
         let cmd = Cmd {
             input: input.clone(),
             cause,
+            summary,
             done,
         };
         let durable = match self.cmds.send(cmd).await {
@@ -282,6 +307,18 @@ struct Pump {
     /// Which thread asked each open approval or question.
     asked: HashMap<String, Address>,
     cmds_open: bool,
+    /// Where a summary turn stands (`send_summary`).
+    summary: SummaryTurn,
+}
+
+/// Where a summary turn stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SummaryTurn {
+    None,
+    /// Its prompt went to the engine; the next turn is the summary turn.
+    Asked,
+    /// It runs: the agent's text is not logged.
+    Running,
 }
 
 impl Pump {
@@ -328,6 +365,7 @@ impl Pump {
             turn: None,
             asked: HashMap::new(),
             cmds_open: true,
+            summary: SummaryTurn::None,
         }
     }
 
@@ -432,10 +470,21 @@ impl Pump {
                 {
                     self.recorder.set_model(model);
                 }
+                let main = event.agent.is_none();
+                let started = main && matches!(event.body, EventBody::TurnStarted);
+                let ended = main && matches!(event.body, EventBody::TurnEnded { .. });
+                if started && self.summary == SummaryTurn::Asked {
+                    self.summary = SummaryTurn::Running;
+                }
                 let routed = self.mirror.route(event);
                 let cause = self.turn;
                 for one in routed {
-                    self.record(one, cause).await;
+                    if let Some(one) = self.summary_record(one, started) {
+                        self.record(one, cause).await;
+                    }
+                }
+                if ended {
+                    self.summary = SummaryTurn::None;
                 }
             }
             SessionEvent::Exited { code, expected, .. } => {
@@ -486,8 +535,37 @@ impl Pump {
         });
     }
 
+    /// What a summary turn records of `one`: its start with purpose
+    /// `summary`, and none of the agent's text, which the thread logs as
+    /// the summary. Anything else as it is.
+    fn summary_record(&self, one: Routed, started: bool) -> Option<Routed> {
+        if self.summary != SummaryTurn::Running {
+            return Some(one);
+        }
+        match one {
+            Routed::Log(mut r) if r.thread == self.root => {
+                if started && matches!(r.body, RecordBody::Event(EventBody::TurnStarted)) {
+                    r.body = RecordBody::SummaryTurn;
+                } else if matches!(r.body, RecordBody::Event(EventBody::Text { .. })) {
+                    return None;
+                }
+                Some(Routed::Log(r))
+            }
+            Routed::Live { thread, body } => match body {
+                EventBody::TextDelta { .. } if thread == self.root => None,
+                body => Some(Routed::Live { thread, body }),
+            },
+            one => Some(one),
+        }
+    }
+
     async fn command(&mut self, cmd: Cmd) {
-        let Cmd { input, cause, done } = cmd;
+        let Cmd {
+            input,
+            cause,
+            summary,
+            done,
+        } = cmd;
         let gated = matches!(input, Input::Approval { .. } | Input::Answer { .. });
         if gated
             && self.error.is_none()
@@ -497,7 +575,21 @@ impl Pump {
             self.fail(e);
         }
         let routed = match input {
+            // H7's own prompt is not the person's message: the turn's
+            // start says what it is.
+            Input::User { .. } if summary => {
+                if self.queued.len() >= QUEUED_MAX {
+                    self.queued.remove(0);
+                }
+                self.queued.push(cause);
+                self.summary = SummaryTurn::Asked;
+                Vec::new()
+            }
             Input::User { text, images } => {
+                // A summary prompt whose turn never started is over.
+                if self.summary == SummaryTurn::Asked {
+                    self.summary = SummaryTurn::None;
+                }
                 if self.queued.len() >= QUEUED_MAX {
                     self.queued.remove(0);
                 }

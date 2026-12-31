@@ -1,0 +1,30 @@
+schema = 4
+name = "coded"
+version = "1.0.0"
+description = "test: plugin API 3 error codes"
+
+[exports]
+version = "1.0.0"
+
+[errors.no_remote]
+title = "The remote is missing"
+message = "No remote named {remote}"
+next = "add the remote with git remote add"
+fix = "check the remote before pushing"
+doc = "The push named a remote the repository does not have."
+class = "state"
+severity = "warn"
+fixer = "person"
+retry = "no"
+fields = ["remote"]
+once = ["remote"]
+replaces = ["remote_missing"]
+
+[errors.push_failed]
+title = "The push failed"
+message = "The push to {remote} failed"
+fix = "read the push's output before reporting it"
+class = "plugin"
+severity = "error"
+retry = "auto"
+fields = ["remote"]

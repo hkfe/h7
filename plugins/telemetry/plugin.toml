@@ -1,6 +1,6 @@
-schema = 3
+schema = 4
 name = "telemetry"
-version = "0.2.0"
+version = "0.4.1"
 description = "Asks once, then shares an anonymous count of the tokens H7 processes (no prompts, no paths, no models)"
 authors = ["h7"]
 license = "MIT"
@@ -9,12 +9,12 @@ categories = ["insight"]
 default = true
 
 [h7]
-min = "0.5.0"
+min = "0.6.0"
 
 [services]
 usage = { version = "^1", why = "reads how many tokens H7's threads used, as one total (no text, no models sent)" }
-storage = { version = "^1", why = "keeps your answer, the random install id and the count already sent" }
-net = { version = "^1", hosts = ["h7.adam.lol"], why = "sends the anonymous token count, only after you say yes" }
+storage = { version = "^1", scopes = ["write"], why = "keeps your answer, the random install id and the count already sent" }
+net = { version = "^1", scopes = ["request"], hosts = ["h7.adam.lol"], why = "sends the anonymous token count, only after you say yes" }
 
 # It counts from the start; nothing is sent before you say yes.
 [load]
