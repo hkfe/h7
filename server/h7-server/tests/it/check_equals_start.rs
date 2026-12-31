@@ -13,6 +13,8 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use h7_errors::codes;
 use h7_plugins_host::catalog;
@@ -24,6 +26,10 @@ use heck::ToUpperCamelCase;
 
 /// The command the probe's code runs its calls from.
 const PROBE_COMMAND: &str = "h7probe";
+
+/// How long one plugin's scripted run may take. A run that takes longer
+/// is reported by name, so a hang fails the test instead of the job.
+const RUN_LIMIT: Duration = Duration::from_secs(60);
 
 /// How the scripted run of a plugin went.
 #[derive(Debug, PartialEq)]
@@ -278,6 +284,25 @@ fn scripted_run(dir: &Path) -> Run {
     );
 }
 
+/// The scripted run of the plugin in `dir`, or `None` when it does not
+/// finish within `RUN_LIMIT`. The run goes on in its thread, which the
+/// test's process ends. A run that panics panics here.
+fn scripted_run_limited(dir: &Path) -> Option<Run> {
+    let (tx, rx) = mpsc::channel();
+    let at = dir.to_path_buf();
+    let thread = std::thread::spawn(move || {
+        let _ = tx.send(scripted_run(&at));
+    });
+    match rx.recv_timeout(RUN_LIMIT) {
+        Ok(run) => Some(run),
+        Err(mpsc::RecvTimeoutError::Timeout) => None,
+        Err(mpsc::RecvTimeoutError::Disconnected) => match thread.join() {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(()) => unreachable!("the run sends before it ends"),
+        },
+    }
+}
+
 fn codes_of(problems: &[Problem]) -> String {
     let shown: Vec<String> = problems
         .iter()
@@ -294,9 +319,17 @@ fn the_strict_check_passes_exactly_the_plugins_that_start_with_no_refusal() {
     let mut probed = 0;
     for dir in &plugins {
         let errors = strict_errors(dir);
-        let run = scripted_run(dir);
-        let starts_clean = run == Run::Started { denied: Vec::new() };
         let name = dir.file_name().unwrap().to_string_lossy();
+        let Some(run) = scripted_run_limited(dir) else {
+            let made: Vec<String> = calls(dir).iter().map(|(s, c)| format!("{s}:{c}")).collect();
+            wrong.push(format!(
+                "{name}: the scripted run did not finish in {} s (calls: {})",
+                RUN_LIMIT.as_secs(),
+                made.join(" ")
+            ));
+            continue;
+        };
+        let starts_clean = run == Run::Started { denied: Vec::new() };
         match (errors.is_empty(), starts_clean) {
             (true, false) => wrong.push(format!("{name}: check --strict passes, but {run}")),
             (false, true) => wrong.push(format!(
