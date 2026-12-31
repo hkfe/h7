@@ -1,11 +1,14 @@
-schema = 3
+schema = 4
 name = "hello"
-version = "0.3.0"
+version = "0.4.0"
 description = "/hello <name>: says hello (the publish gates' fixture)"
 authors = ["h7"]
 
+[h7]
+min = "0.6.0"
+
 [services]
-input = "^2.0"
+input = "^3.0"
 notices = { version = "^1.0", scopes = ["raise"], why = "says hello in a notice" }
 
 [load]
