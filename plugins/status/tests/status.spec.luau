@@ -146,6 +146,10 @@ describe("status on H7", function()
 			h:Emit("h7://you/laptop/thread/n" .. i, "turn_ended", turnEnded(0, 0, 0.1))
 			h:Advance(0)
 		end
+		-- A plugin's UI writes go out 10 a second: let the waiting ones out.
+		for _ = 1, 10 do
+			h:Advance(1000)
+		end
 		expect(said(h, "h7://you/laptop/thread/n1")):toBeNil()
 		expect(said(h, "h7://you/laptop/thread/n2")):toBe("$0.10")
 		expect(said(h, "h7://you/laptop/thread/n49")):toBe("$0.10")
