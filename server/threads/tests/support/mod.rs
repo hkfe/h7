@@ -346,8 +346,9 @@ impl HotSession for FakeSession {
             match input {
                 Input::User { text, images } => {
                     self.seen.inputs.lock().unwrap().push(text.clone());
-                    if text == "gone" {
-                        // The write to the CLI fails: no turn starts.
+                    if text == "gone" || text.ends_with("</context>\n\ngone") {
+                        // The write to the CLI fails: no turn starts. Chips
+                        // go before the text.
                         return Err(EngineError::Gone);
                     }
                     // As Plan 6B's session does: the message is logged

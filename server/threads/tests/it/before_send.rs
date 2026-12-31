@@ -502,7 +502,8 @@ async fn a_message_that_fails_to_go_drops_the_chips_its_chain_added() {
     assert!(state(&r, &t).await.chips.is_empty(), "the chip went too");
     // The next message does not carry it.
     turn(&mut r, &t, "hi").await;
-    assert_eq!(inputs(&r), ["gone", "hi"]);
+    let sent = "<context source=\"git: diff\">\n+fixed\n</context>\n\ngone";
+    assert_eq!(inputs(&r), [sent, "hi"]);
 }
 
 #[tokio::test]
