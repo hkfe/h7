@@ -1392,6 +1392,167 @@ async fn a_new_thread_starts_on_the_default_and_stays_there() {
     assert_eq!(s.kinds().await, Vec::<String>::new());
 }
 
+impl Shop {
+    /// `set_route` to `backend` as `catalog.select` asks for it.
+    async fn route_as(
+        &mut self,
+        tools: &[&str],
+        backend: &str,
+        account: Option<&str>,
+        keep_account: bool,
+    ) -> Answer<t::SetRouteReply> {
+        let grant = self.grant(tools);
+        let req = t::SetRouteRequest {
+            route: Some(t::Route {
+                backend: backend.into(),
+                model: None,
+                account: account.map(Into::into),
+            }),
+            keep_account: keep_account.then_some(true),
+            ..Default::default()
+        };
+        let bytes = self.ask_as(grant, "set_route", req).await?;
+        Ok(t::SetRouteReply::decode(bytes.as_slice()).unwrap())
+    }
+
+    /// Lets the agent `child` end, which keeps a move waiting.
+    async fn child_ends(&mut self, child: &Address) {
+        let say = ThreadMsg::Say(h7_threads::msg::Say {
+            text: "hi".into(),
+            images: vec![],
+        });
+        self.rig.call(child, say).await;
+        for _ in 0..500 {
+            if self.kinds().await.iter().any(|k| k == "thread.child_done") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the agent never ended");
+    }
+}
+
+/// What the person's own window holds.
+const WINDOW: [&str; 2] = ["thread:control", "accounts:use"];
+
+/// A model, a mode or an effort picked in a new thread names no account.
+#[tokio::test]
+async fn a_route_that_names_no_account_keeps_the_threads_own() {
+    let home = home();
+    let work = home.add("agent", "Work");
+    let work = work.id.as_str();
+    home.file.update(|a| a.set_default(work)).unwrap();
+    let mut s = shop(&home, "agent").await;
+    let got = s.route_as(&WINDOW, "agent", None, false).await.unwrap();
+    assert!(!got.changed);
+    assert_eq!(s.on().await, work);
+    // Only its name, an empty one, chooses the main login.
+    s.route_as(&WINDOW, "agent", Some(""), false).await.unwrap();
+    assert_eq!(s.on().await, "agent");
+}
+
+/// The thread fills in the login last used on a backend, so it is the one
+/// that checks it.
+#[tokio::test]
+async fn nobody_without_the_right_gets_an_account_by_naming_its_backend() {
+    let home = home();
+    let club = home.add("other", "Club");
+    let club = club.id.as_str();
+    let mut s = shop(&home, "agent").await;
+    s.use_account(club, &[]).await.unwrap();
+    s.use_account("agent", &[]).await.unwrap();
+    // The catalog asks with its own grant for a caller without the right.
+    let refused = [(&WINDOW[..], true), (&["thread:control"][..], false)];
+    for (tools, keep) in refused {
+        let e = s.route_as(tools, "other", None, keep).await.unwrap_err();
+        assert_eq!(e.code, "h7/thread_route_account", "{tools:?}");
+        assert_eq!(s.on().await, "agent");
+    }
+    s.route_as(&WINDOW, "other", None, false).await.unwrap();
+    assert_eq!(s.on().await, club);
+}
+
+#[tokio::test]
+async fn nobody_else_takes_back_or_turns_a_move_that_waits() {
+    let home = home();
+    let work = home.add("agent", "Work");
+    let work = work.id.as_str();
+    let mut s = shop(&home, work).await;
+    let ThreadReply::Spawned { child, .. } = s.spawn("x", "agent").await else {
+        panic!("a child")
+    };
+    // The person goes to the other backend's main login.
+    let got = s.route_as(&WINDOW, "other", Some(""), false).await;
+    assert!(got.unwrap().pending);
+    for (backend, account) in [
+        ("agent", None),
+        ("agent", Some("")),
+        ("agent", Some(work.split_once('.').unwrap().1)),
+    ] {
+        let got = s.route_as(&["thread:control"], backend, account, false);
+        assert_eq!(
+            got.await.unwrap_err().code,
+            "h7/thread_route_account",
+            "{account:?}"
+        );
+    }
+    // The person names no account: the one the thread is on, not Main.
+    s.route_as(&WINDOW, "agent", None, false).await.unwrap();
+    s.child_ends(&child).await;
+    s.moved_to(work).await;
+    assert!(s.state(&s.at).await.pending_route.is_none());
+}
+
+#[tokio::test]
+async fn what_was_written_for_an_account_stays_when_the_move_fails() {
+    let home = home();
+    let work = home.add("agent", "Work");
+    let id = work.id.as_str();
+    let mut s = shop(&home, "agent").await;
+    let ThreadReply::Spawned { child, .. } = s.spawn("x", "agent").await else {
+        panic!("a child")
+    };
+    assert_eq!(s.use_account(id, &[]).await.unwrap(), yes(false));
+    s.send("for work").await.unwrap();
+    // No turn runs that it could go into.
+    let steer = t::SteerRequest {
+        text: "also for work".into(),
+    };
+    let grant = s.rig.grant.clone();
+    s.ask_as(grant.clone(), "steer", steer).await.unwrap();
+    let queue = s.state(&s.at).await.queue.clone();
+    let item = queue.to_event().items.last().unwrap().clone();
+    let now = t::QueueSendNowRequest {
+        id: item.id,
+        rev: item.rev,
+    };
+    s.ask_as(grant, "queue_send_now", now).await.unwrap();
+    home.file.update(|a| a.remove(id)).unwrap();
+    s.child_ends(&child).await;
+    let at = s.at.clone();
+    for _ in 0..500 {
+        s.rig.call(&at, ThreadMsg::Status).await;
+        if s.state(&at).await.pending_route.is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    s.rig.call(&at, ThreadMsg::Status).await;
+    let state = s.state(&at).await;
+    assert_eq!(state.login(), "agent");
+    assert!(state.queue.is_paused());
+    assert_eq!(state.queue.to_event().items.len(), 2);
+    let notices = s.notices().await;
+    let last = notices.last().unwrap();
+    assert!(last.contains("did not happen"), "{last}");
+    assert!(
+        last.ends_with("The messages that wait were not sent."),
+        "{last}"
+    );
+    let got = home.seen.lock().unwrap().got.clone();
+    assert!(got.iter().all(|m| !m.1.contains("for work")), "{got:?}");
+}
+
 #[tokio::test]
 async fn a_fork_is_on_the_threads_account_with_its_sources() {
     let home = home();

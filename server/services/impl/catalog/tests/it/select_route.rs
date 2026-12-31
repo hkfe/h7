@@ -525,11 +525,10 @@ async fn a_pick_that_keeps_the_account_needs_only_thread_control() {
     let [(_, Some(sent))] = calls.as_slice() else {
         panic!("one set_route: {calls:?}")
     };
-    let want = t::Route {
-        account: Some("work".into()),
-        ..route("claude", "haiku")
-    };
-    assert_eq!(sent.route, Some(want));
+    // The pick names no account, so nor does the route: the thread keeps
+    // its own. This caller may not change it.
+    assert_eq!(sent.route, Some(route("claude", "haiku")));
+    assert_eq!(sent.keep_account, Some(true));
     // Back to the default login is another account too.
     let got = f
         .call::<c::SelectReply>(&f.ctx(out), "select", select_account(""))

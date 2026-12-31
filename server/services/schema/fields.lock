@@ -4819,6 +4819,7 @@ pending = "bool"
 [messages."h7.svc.thread.SetRouteRequest".live]
 caller = 4
 effort = 3
+keep_account = 5
 mode = 2
 route = 1
 
@@ -4827,6 +4828,7 @@ route = 1
 [messages."h7.svc.thread.SetRouteRequest".types]
 caller = "intents.Caller?"
 effort = "string?"
+keep_account = "bool?"
 mode = "string?"
 route = "Route"
 

@@ -61,7 +61,7 @@ export type ThreadQueueItem = {
 	MediaTypes: { string },
 }
 
---- What runs a thread's turns. Unset model: the backend's default. Unset account: the backend's default login.
+--- What runs a thread's turns. Unset model: the backend's default. Unset account: the backend's default login; in set_route, the account the thread has, and an empty one is the default login.
 export type ThreadRoute = {
 	Backend: string,
 	Model: string?,
@@ -214,7 +214,7 @@ declare extern type Thread with
 	--- @error h7/thread_route_account
 	--- @error h7/thread_closed
 	--- @since 1.7
-	function SetRoute(self, route: ThreadRoute, mode: string?, effort: string?, caller: IntentsCaller?): Future<ThreadSetRouteReply>
+	function SetRoute(self, route: ThreadRoute, mode: string?, effort: string?, caller: IntentsCaller?, keep_account: boolean?): Future<ThreadSetRouteReply>
 	--- Starts a child thread (an agent) under this thread.
 	--- @tool thread:spawn
 	--- @tokens

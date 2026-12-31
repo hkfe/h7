@@ -677,6 +677,7 @@ async fn set_route<C: Caller + ?Sized>(
         mode: None,
         effort: None,
         caller: None,
+        keep_account: None,
     };
     let bytes = caller
         .call_thread(thread, "set_route", req.encode_to_vec())

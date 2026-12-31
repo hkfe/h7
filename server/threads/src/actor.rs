@@ -1090,6 +1090,12 @@ impl ThreadActor {
             Err(e) => return Ok(ThreadReply::failed(&e)),
         };
         self.append(ctx, tk::CREATED, payload).await?;
+        // On an added account from the start: a pick that comes later is
+        // checked against it.
+        let on = crate::route::Route::on_login(&c.backend, c.model.clone());
+        if on.account.is_some() && !c.mirrored {
+            self.follow(&on, c.mode.clone(), None);
+        }
         self.grant_up(ctx);
         // A mirrored subagent has its parent's level: the parent told.
         if !c.mirrored

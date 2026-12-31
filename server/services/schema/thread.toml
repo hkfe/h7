@@ -48,7 +48,7 @@ doc = "Who wrote a context summary."
 values = { outgoing_session = 1, outgoing_helper = 2, cut = 3 }
 
 [types.Route]
-doc = "What runs a thread's turns. Unset model: the backend's default. Unset account: the backend's default login."
+doc = "What runs a thread's turns. Unset model: the backend's default. Unset account: the backend's default login; in set_route, the account the thread has, and an empty one is the default login."
 fields = { backend = { n = 1, type = "string" }, model = { n = 2, type = "string?" }, account = { n = 3, type = "string?" } }
 
 [types.QueueItem]
@@ -169,7 +169,7 @@ requires = { tool = "accounts:read" }
 
 [calls.set_route]
 doc = "Runs the thread on another backend, model or account. While the thread is busy the route waits (pending) and applies when it is not. Asking for the applied route clears a pending one. Clients reach this through catalog.select."
-args = { route = { n = 1, type = "Route" }, mode = { n = 2, type = "string?", doc = "The mode to run with on the new route; unset keeps today's carry rule." }, effort = { n = 3, type = "string?", doc = "The effort on the new route; unset is the target's default." }, caller = { n = 4, type = "intents.Caller?", doc = "Stamped by the gateway; a client-sent value is replaced." } }
+args = { route = { n = 1, type = "Route" }, mode = { n = 2, type = "string?", doc = "The mode to run with on the new route; unset keeps today's carry rule." }, effort = { n = 3, type = "string?", doc = "The effort on the new route; unset is the target's default." }, caller = { n = 4, type = "intents.Caller?", doc = "Stamped by the gateway; a client-sent value is replaced." }, keep_account = { n = 5, type = "bool?", doc = "Refuse a route that changes the thread's account, whatever the caller holds. The catalog asks so for a caller without accounts:use." } }
 returns = { changed = { n = 1, type = "bool" }, pending = { n = 2, type = "bool" }, asked = { n = 3, type = "bool", doc = "A hook asked the person to confirm; the answer decides later." } }
 requires = { tool = "thread:control" }
 errors = ["h7/thread_route_unknown", "h7/thread_route_mirrored", "h7/thread_route_child", "h7/thread_route_denied", "h7/thread_route_account", "h7/thread_closed"]

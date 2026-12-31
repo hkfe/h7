@@ -1942,6 +1942,11 @@
           "n": 4,
           "type": "intents.Caller?",
           "secret": false
+        },
+        "keep_account": {
+          "n": 5,
+          "type": "bool?",
+          "secret": false
         }
       }
     },
