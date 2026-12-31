@@ -49,7 +49,7 @@ afterEach(async () => {
 
 /** A surface that records each ask and the picker it came with. */
 class Recorder implements IntentSurface {
-  readonly asks: { question: string; picker?: ProvidedPicker }[] = []
+  readonly asks: { question: string; pages?: AskPages; picker?: ProvidedPicker }[] = []
   readonly replies: Reply[] = []
   askWith: Promise<AskResult> = new Promise(() => {})
 
@@ -62,8 +62,8 @@ class Recorder implements IntentSurface {
   close(_: View): Done {
     return DONE
   }
-  ask(ask: Ask, _pages?: AskPages, picker?: ProvidedPicker): Promise<AskResult> | Declined {
-    this.asks.push({ question: ask.question, ...(picker ? { picker } : {}) })
+  ask(ask: Ask, pages?: AskPages, picker?: ProvidedPicker): Promise<AskResult> | Declined {
+    this.asks.push({ question: ask.question, ...(pages ? { pages } : {}), ...(picker ? { picker } : {}) })
     return this.askWith
   }
   reply(reply: Reply): Done {
@@ -78,6 +78,7 @@ class Recorder implements IntentSurface {
 /**
  * A client whose ui/picker names `provider`. The fake provider `fuzzy`
  * hears each ui_event; `draw()` stands for its mount drawing in the replica.
+ * As the server, it sends a tree only when it changed (`fuzzy.same`).
  */
 async function setup(provider: string | null = "fuzzy") {
   const gw = await FakeGateway.create(NODE)
@@ -94,15 +95,16 @@ async function setup(provider: string | null = "fuzzy") {
   const clock = fakeClock()
   const watchers = new Set<() => void>()
   const heard: string[] = []
-  const fuzzy = { drawOnShow: true, fail: false }
+  const fuzzy = { drawOnShow: true, fail: false, same: false, drawn: false }
   gw.handle("fuzzy", "ui_event", (args) => {
     const r = fromBinary(UiEventRequestSchema, args)
     heard.push(`${r.mount} ${r.kind} ${r.value}`)
     if (fuzzy.fail) throw Object.assign(new Error("fuzzy: OnAsk failed"), { code: "h7/plugin_error" })
-    if (r.kind === "ask_shown" && fuzzy.drawOnShow) queueMicrotask(() => draw())
+    if (r.kind === "ask_shown" && fuzzy.drawOnShow && !fuzzy.same) queueMicrotask(() => draw())
     return toBinary(UiEventReplySchema, create(UiEventReplySchema, { handled: true }))
   })
   const draw = () => {
+    fuzzy.drawn = true
     for (const w of [...watchers]) w()
   }
   const handler = new IntentHandler(c, surface, {
@@ -115,6 +117,10 @@ async function setup(provider: string | null = "fuzzy") {
         expect([plugin, mount]).toEqual(["fuzzy", "picker"])
         watchers.add(drew)
         return () => void watchers.delete(drew)
+      },
+      drawn: (plugin, mount) => {
+        expect([plugin, mount]).toEqual(["fuzzy", "picker"])
+        return fuzzy.drawn
       },
     },
   })
@@ -164,6 +170,21 @@ test("a provider draws a pick and the window's confirm answers it", async () => 
   await settle()
   await settle()
   expect(gw.answers.map((a) => [a.prompt, a.answer])).toEqual([[P, "b"]])
+})
+
+test("a provider that draws the same tree for the next ask (nothing is sent) still draws it", async () => {
+  const { gw, c, surface, warnings, clock, heard, fuzzy } = await setup()
+  await push(gw, c, { id: "d1", kind: IntentKind.ASK, from: "plugin:git", ask: pick() })
+  expect(surface.asks.map((a) => a.picker?.plugin)).toEqual(["fuzzy"])
+  // The same choices again: the tree is the same, so no change comes.
+  fuzzy.same = true
+  const P2 = `${THREAD}/prompt/p2`
+  await push(gw, c, { id: "d2", kind: IntentKind.ASK, from: "plugin:git", ask: { ...pick(), prompt: P2 } })
+  clock.advance(PICKER_DRAW_MS)
+  await settle()
+  expect(heard.filter((h) => h.includes("ask_shown"))).toHaveLength(2)
+  expect(surface.asks.map((a) => a.picker?.plugin)).toEqual(["fuzzy", "fuzzy"])
+  expect(warnings.current().filter((w) => w.kind === "picker_fault")).toEqual([])
 })
 
 test("an id the provider drew that is not in the ask is never sent", async () => {
@@ -233,24 +254,33 @@ test("a provider that faults gives way at once; one that faults after it drew fa
   expect(warnings.current().map((w) => [w.kind, w.address, w.detail])).toContainEqual(["picker_fault", P2, "fault"])
 })
 
-test("a paged ask's provider gets the pages the window got, and only their ids are sent", async () => {
+test("a paged ask's provider gets the rows the window lists, and only their ids are sent", async () => {
   const { gw, c, surface, handler, heard } = await setup()
+  let paged = 0
   gw.handle("git", "ask_page", (args) => {
     const r = fromBinary(AskPageRequestSchema, args)
+    paged++
     const ids = ["item-1", "item-2", "item-3"].filter((id) => id.includes(r.query))
-    return toBinary(AskPageReplySchema, create(AskPageReplySchema, { choices: ids.map(choice), more: false }))
+    return toBinary(AskPageReplySchema, create(AskPageReplySchema, { choices: ids.map(choice), more: true }))
   })
   gw.set(P, "Prompt", "question", "Which?", THREAD)
   let answer: (r: AskResult) => void = () => {}
   surface.askWith = new Promise((resolve) => (answer = resolve))
   await push(gw, c, { id: "p1", kind: IntentKind.ASK, from: "plugin:git", ask: pick(AskForm.PICK, { source: "git" }) })
   await settle()
-  expect(heard[0]).toBe(`picker ask_shown {"Prompt":"${P}","Form":"pick","Question":"Which?","Source":"git"}`)
-  expect(heard[1]).toBe('picker ask_query {"Text":"","Choices":[{"Id":"item-1","Label":"ITEM-1"},{"Id":"item-2","Label":"ITEM-2"},{"Id":"item-3","Label":"ITEM-3"}],"More":false}')
+  expect(heard).toEqual([`picker ask_shown {"Prompt":"${P}","Form":"pick","Question":"Which?","Source":"git"}`])
+  // The window pages, then hands the provider what it lists.
+  const shown = surface.asks[0]!
+  const page = await shown.pages!.page("", 0)
+  shown.picker!.listed(page.choices, page.more)
+  await settle()
+  expect(heard[1]).toBe('picker ask_query {"Text":"","Choices":[{"Id":"item-1","Label":"ITEM-1"},{"Id":"item-2","Label":"ITEM-2"},{"Id":"item-3","Label":"ITEM-3"}],"More":true}')
+  // Typing filters in the window and the provider alike: no paging per key.
   handler.query(P, "3")
   await settle()
   await settle()
-  expect(heard[2]).toBe('picker ask_query {"Text":"3","Choices":[{"Id":"item-3","Label":"ITEM-3"}],"More":false}')
+  expect(heard[2]).toBe('picker ask_query {"Text":"3"}')
+  expect(paged).toBe(1)
   answer({ answer: "item-3" })
   await settle()
   await settle()

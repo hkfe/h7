@@ -167,6 +167,8 @@ export class TuiIntents implements IntentSurface {
       (page) => {
         // A paged ask that gave nothing has nothing to pick.
         if (page.choices.length === 0) return this.failed(ask, "it has no choices")
+        // The provider draws the rows this window lists, and no others.
+        picker?.listed(page.choices, page.more)
         // The TUI does not page again as the person types: it says the list is cut.
         return this.show(page.more ? { ...ask, question: `${ask.question} (only the first ${PAGED_ROWS.toLocaleString("en")} are listed)` } : ask, page.choices, picker)
       },

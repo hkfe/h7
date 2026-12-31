@@ -13,6 +13,8 @@ use std::time::Duration;
 
 use h7_kernel::Address;
 use h7_plugins_host::testing::{FakeIntentSink, UiWrite, fake_intent_sink};
+use h7_plugins_host::ui::PICKER_FAULT;
+use h7_plugins_runtime::faults::Level;
 use h7_services_api::pb::common::{Call, Reply, call::Target, reply};
 use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugin::{CommandReply, CommandRequest};
@@ -203,36 +205,56 @@ async fn a_window_report_reaches_the_plugin_log() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_picker_fault_a_window_reports_counts_against_the_plugin() {
-    let (fx, _sink) = started().await;
-    let prompt = "h7://you/laptop/plugin/other/prompt/1";
+async fn a_slow_picker_counts_once_per_open_ask_shown_in_the_window() {
+    let (fx, sink) = started().await;
+    let prompt = ask(&fx, &sink).await.to_string();
     let window = client().to_string();
-    let logged = || {
-        (fx.shared.books.log("intents").iter()).any(|l| {
-            l.text
-                .contains("drew its own picker at h7://you/laptop/plugin/other/prompt/1: this plugin's picker did not draw within 500 ms")
-        })
+    let report = |from: &str, detail: &str, at: &str| {
+        (fx.shared.intents).reported("intents", from, PICKER_FAULT, detail, Some(at));
     };
-    // The incarnation may not hear windows yet: report until it does.
+    let lines = |level: Level| {
+        (fx.shared.books.log("intents").iter())
+            .filter(|l| l.text.contains("drew its own picker") && l.level == level)
+            .count()
+    };
+    // An error the provider raised was counted when it ran: a log line.
+    report(&window, "fault", &prompt);
+    // No open ask there, or one shown in another window: a log line.
+    report(&window, "slow", "h7://you/laptop/plugin/other/prompt/1");
+    report("h7://you/laptop/client/c2", "slow", &prompt);
+    // One window, or many, reporting the same ask again and again: it
+    // counts once, so reports alone cannot stop the plugin.
+    for _ in 0..10 {
+        report(&window, "slow", &prompt);
+    }
     for _ in 0..500 {
-        (fx.shared.intents).reported(
-            "intents",
-            &window,
-            h7_plugins_host::ui::PICKER_FAULT,
-            "slow",
-            Some(prompt),
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        if logged() {
+        if lines(Level::Error) + lines(Level::Warn) >= 13 {
             break;
         }
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert!(logged(), "{:?}", fx.shared.books.log("intents"));
-    // It is a fault, as an error the plugin raised: an error line.
-    let line = (fx.shared.books.log("intents").into_iter())
-        .find(|l| l.text.contains("drew its own picker"))
+    assert_eq!(
+        lines(Level::Error),
+        1,
+        "{:?}",
+        fx.shared.books.log("intents")
+    );
+    assert_eq!(
+        lines(Level::Warn),
+        12,
+        "{:?}",
+        fx.shared.books.log("intents")
+    );
+    let counted = (fx.shared.books.log("intents").into_iter())
+        .find(|l| l.level == Level::Error && l.text.contains("drew its own picker"))
         .unwrap();
-    assert_eq!(line.level, h7_plugins_runtime::faults::Level::Error);
+    assert!(
+        counted.text.contains("did not draw within 500 ms"),
+        "{}",
+        counted.text
+    );
+    // Still running: its export answers.
+    state_is(&fx, "intents", "running", |s| !s.is_empty()).await;
 }
 
 /// The reply intent for `request`, once one went out.

@@ -55,6 +55,8 @@ The setting `interfaces/<name>` picks the one used. It is offered once a
 second plugin provides the interface, with each provider as a choice. With
 no value, the first provider by name is used. The others are listed in the
 catalog's conflicts under the setting's id, so `/plugin` shows them.
+The picker has no `interfaces/picker`: `ui/picker` lists every provider
+(see below).
 
 ## The picker
 
@@ -75,7 +77,7 @@ feeds it through `plugin.ui_event`, and `OnAsk(kind, event)` hears:
 | Kind | Event | When |
 |---|---|---|
 | `ask_shown` | `PickerShown`: `Prompt`, `Form`, `Question`, and `Choices` or, for a paged ask, `Source` | The window shows the ask |
-| `ask_query` | `PickerQuery`: `Text`; for a paged ask, the `Choices` and `More` the window paged for it | The person typed in the filter |
+| `ask_query` | `PickerQuery`: `Text`, what the person typed in the filter. For a paged ask, the window also sends, once, the `Choices` it lists and `More` when more were left, with empty `Text` | The person typed, or the window listed a paged ask's choices |
 | `ask_highlight` | `PickerHighlight`: `Id` | The window's highlight moved |
 
 ```luau
@@ -108,6 +110,9 @@ line it shows for the choice uses the ask's own label. An id the provider
 made up is never sent.
 
 When the provider's `OnAsk` fails, or the mount does not draw within
-500 ms of `ask_shown`, the window draws its own picker for that ask. The
-window reports it, and it counts as a fault of the provider, once per
-window and reason.
+500 ms of `ask_shown`, the window draws its own picker for that ask. A
+mount that was already drawn when it heard `ask_shown` counts as drawn,
+since the same tree is not sent again. The window reports it. An error in
+`OnAsk` is counted once, when it is raised. A slow draw counts as a fault
+of the provider once per ask, however many windows report it, and only
+for an open ask shown in the window that reports it.

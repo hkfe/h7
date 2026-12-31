@@ -577,6 +577,11 @@ async function fuzzyPicker(world: World, rows: { id: string; label: string }[], 
     toBinary(OptionSchema, create(OptionSchema, { id: "ui/picker", label: "Picker", kind: OptionKind.CHOICE, value: "fuzzy", choices: [{ value: "client", label: "This window's own" }, { value: "fuzzy", label: "fuzzy" }] })),
   ])
   await mount(world, FUZZY, UiSlot.SIDEBAR, { title: "fuzzy" })
+  if (!draws) {
+    // Nothing drawn yet: a mount with a tree already counts as drawn.
+    world.gw.set(FUZZY, "Mount", "nodes", [])
+    await changedUntil(world.app, () => world.app.uiMounts().some((m) => m.address === FUZZY && m.root === undefined))
+  }
   world.gw.handle("fuzzy", "ui_event", (args) => {
     const r = fromBinary(UiEventRequestSchema, args)
     heard.push(`${r.mount} ${r.kind} ${r.value}`)
@@ -591,7 +596,7 @@ test("ask: a picker provider draws a pick in place of the rows, and the window's
   await fuzzyPicker(w, [{ id: "wt2", label: "HOTFIX (fuzzy)" }, { id: "evil", label: "not in the ask" }], heard)
   prompt(w, AskForm.PICK, ["wt1", "wt2"])
   send(w, { kind: IntentKind.ASK, ask: { prompt: PROMPT, form: AskForm.PICK, question: "Open?", choices: [{ id: "wt1", label: "feature" }, { id: "wt2", label: "hotfix" }] } })
-  await changedUntil(w.app, () => w!.app.picker?.kind === "pick")
+  await changedUntil(w.app, () => w!.app.picker?.kind === "pick" && pickerText(w!).includes("HOTFIX (fuzzy)"))
   // The provider's drawing, and the window's own line with the ask's label.
   expect(pickerText(w)).toContain("HOTFIX (fuzzy)")
   expect(pickerText(w)).toContain("❯ feature")

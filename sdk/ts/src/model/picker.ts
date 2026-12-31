@@ -10,7 +10,6 @@
 // PICKER_DRAW_MS, gives way to the window's own picker.
 
 import type { Clock, Timer } from "../clock.js"
-import type { AskPage } from "../client/intents.js"
 import { type Ask, type AskChoice, AskForm } from "../gen/pb/h7/svc/intents_pb.js"
 import { Signal } from "../signal.js"
 
@@ -85,15 +84,16 @@ export interface PickerFeed {
   send(kind: PickerEventKind, event: object): Promise<boolean>
   /** Calls `drew` each time the provider's picker mount draws; returns its stop. */
   watch(drew: () => void): () => void
-  /** One page of a paged ask's choices, for its query. */
-  page?(query: string, page: number): Promise<AskPage>
+  /** Whether the provider's picker mount has a tree now. */
+  drawn(): boolean
 }
 
 /**
  * One ask a provider draws. `start` sends ask_shown and waits for the
  * first draw. Then the window feeds it what is typed (`query`) and where
- * the highlight is (`highlight`). A fault after that fires `fellBack`
- * once, and nothing more is sent: the window draws its own picker.
+ * the highlight is (`highlight`), and for a paged ask the choices it
+ * listed (`listed`). A fault after that fires `fellBack` once, and
+ * nothing more is sent: the window draws its own picker.
  */
 export class ProvidedPicker {
   /** Fires once when the provider fails after it drew. */
@@ -113,7 +113,13 @@ export class ProvidedPicker {
     return PICKER_MOUNT
   }
 
-  /** Sends ask_shown: true once the provider drew, else why the window draws its own picker. */
+  /**
+   * Sends ask_shown: true once the provider drew, else why the window draws
+   * its own picker. The server sends a mount only when its tree changed, so
+   * a provider that heard ask_shown and draws the same tree as before (the
+   * same choices again, or another window's ask) sends nothing: a mount
+   * already drawn when it heard it counts as drawn.
+   */
   start(): Promise<true | PickerFault> {
     return new Promise((resolve) => {
       let timer: Timer | undefined
@@ -129,22 +135,25 @@ export class ProvidedPicker {
       this.feed.send("ask_shown", askShown(this.ask)).then(
         (heard) => {
           if (!heard) return settle("fault")
-          // A paged ask's first page goes with an empty query.
-          if (this.ask.source) this.query("")
+          if (this.feed.drawn()) settle(true)
         },
         () => settle("fault"),
       )
     })
   }
 
-  /** The person typed in the window's filter. A paged ask sends the pages that came. */
+  /** The person typed in the window's filter. */
   query(text: string): void {
-    if (this.done) return
-    if (!this.ask.source || !this.feed.page) return this.sendOrFall("ask_query", { Text: text })
-    this.feed.page(text, 0).then(
-      (page) => this.sendOrFall("ask_query", { Text: text, Choices: page.choices.map(pickerChoice), More: page.more }),
-      () => this.sendOrFall("ask_query", { Text: text, Choices: [], More: false }),
-    )
+    this.sendOrFall("ask_query", { Text: text })
+  }
+
+  /**
+   * The choices the window lists for a paged ask, the ones it moves over
+   * and answers from, and whether more were left. The provider draws
+   * these, so it never shows a row the window cannot reach.
+   */
+  listed(choices: readonly AskChoice[], more: boolean): void {
+    this.sendOrFall("ask_query", { Text: "", Choices: choices.map(pickerChoice), More: more })
   }
 
   /** The window's highlight moved to choice `id`. */

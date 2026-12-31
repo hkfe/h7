@@ -255,8 +255,15 @@ pub const BROADCAST_TIERS: &[&str] = &["official"];
 
 /// The `diagnostics.report` kind a window sends when the picker provider
 /// it fed faulted or did not draw in time, and it drew its own picker
-/// (plugin API v3 9.3). It counts as a fault of that plugin.
+/// (plugin API v3 9.3). A slow draw of an open ask counts as a fault of
+/// that plugin, once per ask ([`Intents::reported`]).
 pub const PICKER_FAULT: &str = "picker_fault";
+
+/// The mount interface a picker provider declares (`[provides] picker`).
+pub const PICKER: &str = "picker";
+
+/// How many asks the host remembers a picker fault for; the oldest go.
+pub const PICKER_FAULTS_KEPT: usize = 1024;
 
 /// What a picker fault's detail says, for the plugin's log.
 fn picker_fault_text(detail: &str) -> &'static str {
@@ -482,8 +489,11 @@ pub fn prompt_props(
 /// that hear what windows say back.
 pub struct Intents {
     sink: RwLock<Arc<dyn IntentSink>>,
-    /// Each running plugin's incarnation and context, to wake it.
-    running: Mutex<BTreeMap<String, (u64, Ctx)>>,
+    /// Each running plugin's incarnation and context, to wake it, and its
+    /// open asks.
+    running: Mutex<BTreeMap<String, (u64, Ctx, Asks)>>,
+    /// The asks a picker fault was counted for, as (provider, prompt).
+    picker_faults: Mutex<VecDeque<(String, String)>>,
     /// How long a pending reply may take, in ms ([`REPLY_WAIT`]).
     reply_wait_ms: AtomicU64,
 }
@@ -493,6 +503,7 @@ impl Default for Intents {
         Intents {
             sink: RwLock::new(Arc::new(NoWindows)),
             running: Mutex::default(),
+            picker_faults: Mutex::default(),
             reply_wait_ms: AtomicU64::new(
                 u64::try_from(REPLY_WAIT.as_millis()).unwrap_or(u64::MAX),
             ),
@@ -523,26 +534,28 @@ impl Intents {
     }
 
     /// Incarnation `inc` of `plugin` runs: it hears what windows say back.
-    pub(crate) fn started(&self, plugin: &str, inc: u64, ctx: Ctx) {
-        self.lock_running().insert(plugin.to_string(), (inc, ctx));
+    /// `asks` are its open asks.
+    pub(crate) fn started(&self, plugin: &str, inc: u64, ctx: Ctx, asks: Asks) {
+        self.lock_running()
+            .insert(plugin.to_string(), (inc, ctx, asks));
     }
 
     /// Incarnation `inc` of `plugin` stopped. A newer one keeps its place.
     pub(crate) fn stopped(&self, plugin: &str, inc: u64) {
         let mut running = self.lock_running();
-        if running.get(plugin).is_some_and(|(i, _)| *i == inc) {
+        if running.get(plugin).is_some_and(|(i, _, _)| *i == inc) {
             running.remove(plugin);
         }
     }
 
-    fn lock_running(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, (u64, Ctx)>> {
+    fn lock_running(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, (u64, Ctx, Asks)>> {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Wakes `plugin`'s running incarnation with `wake`. False when it is
     /// not running.
     fn wake(&self, plugin: &str, wake: Wake) -> bool {
-        let Some((inc, ctx)) = self.lock_running().get(plugin).cloned() else {
+        let Some((inc, ctx, _)) = self.lock_running().get(plugin).cloned() else {
             return false;
         };
         let _ = ctx.timer_after(Duration::ZERO, Body::local(Stamped { inc, wake }));
@@ -568,8 +581,8 @@ impl Intents {
     /// (`diagnostics.report`, contract spec 8.4): a line in the plugin's
     /// log, so its author sees what a window could not draw. A plugin
     /// that is not running has no log to write: the line goes to
-    /// server.log instead. A [`PICKER_FAULT`] counts as a fault of the
-    /// plugin, as an error it raised would.
+    /// server.log instead. A [`PICKER_FAULT`] may count as a fault of the
+    /// plugin (see `picker_fault`).
     pub fn reported(
         &self,
         plugin: &str,
@@ -578,22 +591,76 @@ impl Intents {
         detail: &str,
         address: Option<&str>,
     ) {
-        let at = address.map(|a| format!(" at {a}")).unwrap_or_default();
         if kind == PICKER_FAULT {
-            let line = format!(
-                "window {client} drew its own picker{at}: this plugin's picker {}",
-                picker_fault_text(detail)
-            );
-            if !self.wake(plugin, Wake::Fault(line)) {
-                tracing::warn!(%plugin, %client, %detail, "a picker provider that is not running faulted");
-            }
-            return;
+            return self.picker_fault(plugin, client, detail, address);
         }
+        let at = address.map(|a| format!(" at {a}")).unwrap_or_default();
         let line =
             format!("window {client} could not read this plugin's output{at}: {kind}: {detail}");
         if !self.wake(plugin, Wake::Reported(line)) {
             tracing::warn!(%plugin, %client, %kind, %detail, address = ?address, "a window could not read the output of a plugin that is not running");
         }
+    }
+
+    /// Window `client` drew its own picker in place of `plugin`'s for the
+    /// ask at `address`. Only a slow draw counts as a fault: an error the
+    /// provider's OnAsk raised was counted when it ran. It counts only for
+    /// an ask that is open and shown in that window, and once per ask,
+    /// however many windows report it. The plugin's actor counts it only
+    /// if the plugin provides `picker`. Anything else is a log line.
+    fn picker_fault(&self, plugin: &str, client: &str, detail: &str, address: Option<&str>) {
+        let at = address.map(|a| format!(" at {a}")).unwrap_or_default();
+        let line = format!(
+            "window {client} drew its own picker{at}: this plugin's picker {}",
+            picker_fault_text(detail)
+        );
+        let counts = detail == "slow"
+            && address.is_some_and(|a| self.shown(a, client) && self.first_fault(plugin, a));
+        let wake = if counts {
+            Wake::Fault(line)
+        } else {
+            Wake::Reported(line)
+        };
+        if !self.wake(plugin, wake) {
+            tracing::warn!(%plugin, %client, %detail, "a window reported the picker of a plugin that is not running");
+        }
+    }
+
+    /// Whether `prompt` is an open ask of a running plugin, shown in window
+    /// `client` (or in any window).
+    fn shown(&self, prompt: &str, client: &str) -> bool {
+        let Ok(addr) = prompt.parse::<Address>() else {
+            return false;
+        };
+        let (Some("prompt"), Some(id)) = (addr.kind(), addr.id()) else {
+            return false;
+        };
+        let asker = addr.parent();
+        let Some(asker) = asker.as_ref().and_then(|p| p.id()) else {
+            return false;
+        };
+        let Some((_, _, asks)) = self.lock_running().get(asker).cloned() else {
+            return false;
+        };
+        let asks = asks.lock().unwrap_or_else(PoisonError::into_inner);
+        asks.get(id)
+            .is_some_and(|a| a.addr == addr && a.client.as_deref().is_none_or(|c| c == client))
+    }
+
+    /// True the first time `plugin` is blamed for the ask at `prompt`.
+    fn first_fault(&self, plugin: &str, prompt: &str) -> bool {
+        let mut seen = self
+            .picker_faults
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if seen.iter().any(|(p, a)| p == plugin && a == prompt) {
+            return false;
+        }
+        if seen.len() >= PICKER_FAULTS_KEPT {
+            seen.pop_front();
+        }
+        seen.push_back((plugin.to_string(), prompt.to_string()));
+        true
     }
 
     /// The person closed `view` in a window (`intents.closed`): a mount's

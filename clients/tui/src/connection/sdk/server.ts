@@ -240,6 +240,7 @@ export class SdkServer implements LinkedServer {
       picker: {
         provider: () => pickerPlugin(this.catalog.settings()),
         watch: (plugin, mount, drew) => this.watchMount(plugin, mount, drew),
+        drawn: (plugin, mount) => this.mountDrawn(plugin, mount),
       },
     })
     this.stops.push(() => {
@@ -372,20 +373,31 @@ export class SdkServer implements LinkedServer {
     return threadRow(node, this.threadWarnings, this.catalogTree.replica.node(`${thread}/selection/current`), this.catalog)
   }
 
-  /** The plugins' UI mounts, from the plugins' tree; warnings go where the tree's do. */
+  /** The address of `plugin`'s mount `id`: plugin/<name>/ui/<id> under this node. */
+  private mountAddress(plugin: string, id: string): string {
+    return this.client.node.child("plugin", plugin).child("ui", id).toString()
+  }
+
   /** Calls `drew` each time `plugin`'s mount `id` draws (its node changes in the replica); returns its stop. */
   private watchMount(plugin: string, id: string, drew: () => void): () => void {
+    const at = this.mountAddress(plugin, id)
     const stops = this.trees
       .filter((t) => t.pattern === "plugin/**")
       .map((t) =>
         t.replica.changed.connect((c) => {
-          const at = this.mounts().find((m) => m.pluginName === plugin && m.id === id)?.address
-          if (at !== undefined && c.changed.has(at)) drew()
+          if (c.changed.has(at)) drew()
         }),
       )
     return () => stops.forEach((stop) => stop())
   }
 
+  /** Whether `plugin`'s mount `id` has a tree in the replica now. */
+  private mountDrawn(plugin: string, id: string): boolean {
+    const at = this.mountAddress(plugin, id)
+    return this.mounts().some((m) => m.address === at && m.root !== undefined)
+  }
+
+  /** The plugins' UI mounts, from the plugins' tree; warnings go where the tree's do. */
   mounts(): MountView[] {
     return this.trees.flatMap((t) => (t.pattern === "plugin/**" ? mounts(t.replica, t.warnings) : []))
   }

@@ -339,12 +339,19 @@ pub(crate) fn interface_winners(providers: &Providers, book: &Book) -> BTreeMap<
         .collect()
 }
 
+/// Whether the setting `interfaces/<name>` picks among the providers of
+/// interface `name`. Not for `picker`: `ui/picker` picks who draws, the
+/// window's own picker among them, so one setting decides.
+fn picked_by_interface_setting(name: &str) -> bool {
+    name != PICKER_INTERFACE
+}
+
 /// One builtin choice per interface that more than one plugin provides:
 /// the setting `interfaces/<name>`, its choices the providers, by default
-/// the first by name.
+/// the first by name. The picker has `ui/picker` instead.
 fn interface_options(providers: &Providers, book: &Book) -> Vec<CatOption> {
     (providers.iter())
-        .filter(|(_, plugins)| plugins.len() > 1)
+        .filter(|(name, plugins)| plugins.len() > 1 && picked_by_interface_setting(name))
         .map(|(name, plugins)| {
             let id = interface_setting(name);
             let o = CatOption {
@@ -374,13 +381,16 @@ fn interface_options(providers: &Providers, book: &Book) -> Vec<CatOption> {
 /// interface `picker`.
 pub(crate) const PICKER_SETTING: &str = "ui/picker";
 
+/// The mount interface whose providers draw pick and multi asks.
+const PICKER_INTERFACE: &str = "picker";
+
 /// `ui/picker`'s value for the window's own picker, its default.
 pub(crate) const PICKER_CLIENT: &str = "client";
 
 /// `ui/picker`, once a plugin provides `picker`: its choices the window's
 /// own picker and each provider by name.
 fn picker_option(providers: &Providers, book: &Book) -> Option<CatOption> {
-    let plugins = providers.get("picker").filter(|p| !p.is_empty())?;
+    let plugins = providers.get(PICKER_INTERFACE).filter(|p| !p.is_empty())?;
     let own = c::Choice {
         value: PICKER_CLIENT.to_owned(),
         label: "This window's own".to_owned(),
@@ -538,7 +548,9 @@ pub(crate) fn conflicts(
         }
     }
     // Interfaces: the setting's choice, or the first by name, is used.
-    for (name, plugins) in providers.iter().filter(|(_, p)| p.len() > 1) {
+    // The picker's providers are choices of ui/picker, not a conflict.
+    let shared = (providers.iter()).filter(|(n, p)| p.len() > 1 && picked_by_interface_setting(n));
+    for (name, plugins) in shared {
         let Some(winner) = interface_winner(name, plugins, book) else {
             continue;
         };

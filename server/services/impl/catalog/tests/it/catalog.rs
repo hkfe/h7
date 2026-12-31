@@ -814,9 +814,9 @@ async fn two_providers_of_an_interface_get_a_setting_that_picks_the_winner() {
     let mut winners = f.svc.interfaces();
     f.svc
         .offer_plugins(offers(vec![
-            ("zed", provides("picker")),
-            ("alpha", provides("picker")),
-            ("solo", provides("status")),
+            ("zed", provides("search")),
+            ("alpha", provides("search")),
+            ("solo", provides("theme")),
         ]))
         .await
         .unwrap();
@@ -824,27 +824,27 @@ async fn two_providers_of_an_interface_get_a_setting_that_picks_the_winner() {
     assert_eq!(
         winners.borrow_and_update().clone(),
         BTreeMap::from([
-            ("picker".to_string(), "alpha".to_string()),
-            ("status".to_string(), "solo".to_string()),
+            ("search".to_string(), "alpha".to_string()),
+            ("theme".to_string(), "solo".to_string()),
         ])
     );
     let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
     let pick = s
         .settings
         .iter()
-        .find(|o| o.id == "interfaces/picker")
-        .expect("a setting for picker");
+        .find(|o| o.id == "interfaces/search")
+        .expect("a setting for search");
     assert_eq!(pick.source, "builtin");
     assert_eq!(pick.default.as_deref(), Some("alpha"));
     let choices: Vec<&str> = pick.choices.iter().map(|c| c.value.as_str()).collect();
     assert_eq!(choices, ["alpha", "zed"]);
     // One provider needs no setting.
-    assert!(s.settings.iter().all(|o| o.id != "interfaces/status"));
+    assert!(s.settings.iter().all(|o| o.id != "interfaces/theme"));
     let listed: c::ConflictsSetEvent = f.last("catalog.conflicts_set").await;
     assert_eq!(
         listed.conflicts,
         [c::Conflict {
-            name: "interfaces/picker".into(),
+            name: "interfaces/search".into(),
             kind: c::ConflictKind::Setting as i32,
             winner: "plugin:alpha".into(),
             losers: vec!["plugin:zed".into()],
@@ -855,20 +855,20 @@ async fn two_providers_of_an_interface_get_a_setting_that_picks_the_winner() {
     assert_eq!(seen.codes(), ["h7/catalog_name_collision"]);
     assert_eq!(
         seen.raised.lock().unwrap()[0].detail,
-        "plugin:alpha and plugin:zed both provide picker: the setting interfaces/picker picks plugin:alpha"
+        "plugin:alpha and plugin:zed both provide search: the setting interfaces/search picks plugin:alpha"
     );
 
     // The setting picks the other.
     let t = f.thread();
     let set = c::SetRequest {
-        id: "interfaces/picker".into(),
+        id: "interfaces/search".into(),
         value: "zed".into(),
     };
     f.call(&t, "set", set).await.unwrap();
     assert_eq!(
         winners
             .borrow_and_update()
-            .get("picker")
+            .get("search")
             .map(String::as_str),
         Some("zed")
     );
@@ -876,20 +876,20 @@ async fn two_providers_of_an_interface_get_a_setting_that_picks_the_winner() {
     assert_eq!(listed.conflicts[0].winner, "plugin:zed");
     assert_eq!(listed.conflicts[0].losers, ["plugin:alpha"]);
     let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
-    assert_eq!(value_of(&s.settings, "interfaces/picker"), Some("zed"));
+    assert_eq!(value_of(&s.settings, "interfaces/search"), Some("zed"));
 
     // A value naming a plugin that no longer provides it falls back.
     f.svc
         .offer_plugins(offers(vec![
-            ("alpha", provides("picker")),
-            ("other", provides("picker")),
+            ("alpha", provides("search")),
+            ("other", provides("search")),
         ]))
         .await
         .unwrap();
     assert_eq!(
         winners
             .borrow_and_update()
-            .get("picker")
+            .get("search")
             .map(String::as_str),
         Some("alpha")
     );
@@ -935,6 +935,31 @@ async fn a_picker_provider_is_offered_in_ui_picker_and_the_window_draws_by_defau
     let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
     assert_eq!(value_of(&s.settings, "ui/picker"), Some("fuzzy"));
     assert!(f.call(&t, "set", set("nobody")).await.is_err());
+
+    // A second provider is one more choice of ui/picker: no
+    // interfaces/picker setting, and no conflict, so one switch decides.
+    f.svc
+        .offer_plugins(offers(vec![
+            ("fuzzy", provides("picker")),
+            ("alpha", provides("picker")),
+        ]))
+        .await
+        .unwrap();
+    let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
+    let offered: Vec<&str> = (s.settings.iter())
+        .filter(|o| o.id.contains("picker"))
+        .map(|o| o.id.as_str())
+        .collect();
+    assert_eq!(offered, ["ui/picker"]);
+    let pick = s.settings.iter().find(|o| o.id == "ui/picker").unwrap();
+    let choices: Vec<&str> = pick.choices.iter().map(|c| c.value.as_str()).collect();
+    assert_eq!(choices, ["client", "alpha", "fuzzy"]);
+    let listed: c::ConflictsSetEvent = f.last("catalog.conflicts_set").await;
+    assert!(
+        listed.conflicts.iter().all(|c| !c.name.contains("picker")),
+        "{:?}",
+        listed.conflicts
+    );
 }
 
 fn offers(list: Vec<(&str, PluginOffer)>) -> BTreeMap<String, PluginOffer> {

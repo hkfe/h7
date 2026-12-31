@@ -204,8 +204,10 @@ export interface IntentSurface {
    * With `picker`, the provider's picker mount draws the choices in place
    * of the window's own rows (it drew once already): the window still
    * moves and confirms, and tells it what is typed and highlighted
-   * (IntentHandler.query and highlight). When `picker.fellBack` fires, the
-   * window draws its own rows from then on.
+   * (IntentHandler.query and highlight). For a paged ask, the window
+   * hands it the choices it listed (`picker.listed`), so both show the
+   * same rows. When `picker.fellBack` fires, the window draws its own rows
+   * from then on.
    */
   ask(ask: Ask, pages?: AskPages, picker?: ProvidedPicker): Promise<AskResult> | Declined
   /** Text for whoever ran a command or pressed a key, in this window. */
@@ -332,6 +334,8 @@ export interface PickerHost {
   provider(): string | undefined
   /** Calls `drew` each time `plugin`'s mount `mount` draws in the replica; returns its stop. */
   watch(plugin: string, mount: string, drew: () => void): () => void
+  /** Whether `plugin`'s mount `mount` has a tree in the replica now. */
+  drawn(plugin: string, mount: string): boolean
 }
 
 export interface IntentHandlerOptions {
@@ -555,7 +559,7 @@ export class IntentHandler {
       {
         send: (kind, event) => this.uiEvent(plugin, PICKER_MOUNT, "", kind, JSON.stringify(event)),
         watch: (drew) => host.watch(plugin, PICKER_MOUNT, drew),
-        ...(pages ? { page: (query: string, page: number) => pages.page(query, page) } : {}),
+        drawn: () => host.drawn(plugin, PICKER_MOUNT),
       },
       this.clock,
     )
