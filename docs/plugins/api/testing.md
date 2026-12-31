@@ -262,6 +262,16 @@ Answer an open ask as the person: its prompt address, or the ask intent from Int
 
 Since 3.0.
 
+### `H7TestHarness:Page`
+
+```luau
+function Page(self, prompt: string | H7TestIntent, query: string?, page: number?): { Choices: { { Id: string, Label: string, Detail: string? } }, More: boolean }
+```
+
+One page of a paged ask, as the spec's window asks for it: the ask's Source runs with query (default "") and page (default 1, the first). An ask that is not open, or has no Source, raises h7/prompt_unknown; a Source that fails raises h7/plugin_error.
+
+Since 3.0.
+
 ### `H7TestHarness:Close`
 
 ```luau

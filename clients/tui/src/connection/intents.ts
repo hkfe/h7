@@ -10,7 +10,8 @@
 // (the App checks it before it answers) and the preview mount, which
 // hears the highlighted id through the SDK. A paged ask (one with a
 // source) is paged from its plugin first, up to PAGED_ROWS choices, and
-// then shows as a pick that filters what came.
+// then shows as a pick that filters what came; its title says when more
+// were left.
 //
 // A mount or thread an intent names may reach the replica after the intent
 // (the plugin wrote the mount, then replied): it waits for it up to
@@ -160,7 +161,8 @@ export class TuiIntents implements IntentSurface {
       (page) => {
         // A paged ask that gave nothing has nothing to pick.
         if (page.choices.length === 0) return this.failed(ask, "it has no choices")
-        return this.show(ask, page.choices)
+        // The TUI does not page again as the person types: it says the list is cut.
+        return this.show(page.more ? { ...ask, question: `${ask.question} (only the first ${PAGED_ROWS.toLocaleString("en")} are listed)` } : ask, page.choices)
       },
       (error: unknown) => this.failed(ask, error instanceof Error ? error.message : String(error)),
     )

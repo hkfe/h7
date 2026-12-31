@@ -1420,7 +1420,7 @@ impl UserData for TestRef {
                         caller: Some(caller(parts, i::CallerKind::Window, None)),
                     }
                     .encode_to_vec();
-                    match ask_plugin(lua, test, parts, "ask_page", req).await? {
+                    match call_plugin(lua, test, parts, "ask_page", req).await? {
                         Ok(b) => {
                             let desc = codec::message("h7.svc.plugin.AskPageReply")?;
                             let t = codec::decode_to_lua(lua, &desc, &b)?;

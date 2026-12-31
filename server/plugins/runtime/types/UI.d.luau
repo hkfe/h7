@@ -375,8 +375,9 @@ export type AskSpec = {
 	Choices: { Choice }?,
 	--- pick and multi only, instead of Choices: gives one page of the
 	--- choices for what the person typed (empty for all). Page 1 is the
-	--- first. The window asks for pages as the person types and scrolls,
-	--- so the list can be as long as it needs. It may wait.
+	--- first. A window asks for pages from the first, with an empty query,
+	--- until one has no More or it has listed enough; the TUI lists up to
+	--- 1,000 and says when more are left. It may wait.
 	--- @since 3.0
 	Source: ((query: string, page: number) -> AskPage)?,
 	Default: string?,
