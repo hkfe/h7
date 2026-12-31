@@ -1479,7 +1479,7 @@ impl ThreadActor {
     /// (`h7/thread_hook_coverage`, plugin API v3 8.6): a plugin holds
     /// `tool.check`, and the backend the thread runs on lets H7 see only
     /// the calls it asks about. It is read again with each message, so a
-    /// move to another backend is caught before its turn runs. The chain
+    /// move to another backend is caught at the next message. The chain
     /// is the same on every backend: nothing registers again.
     pub(crate) async fn tell_coverage(&mut self, ctx: &Ctx) -> Result<(), ActorFault> {
         let backend = self.state.created.as_ref().map(|c| c.backend.clone());
