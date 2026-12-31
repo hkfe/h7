@@ -36,6 +36,7 @@ import { type AskOf, type Keeps, Rules } from "./rules"
 import { Sends } from "./sends"
 import { entrySeqs } from "../../view/transcript"
 import { READ_ONLY } from "../read_only"
+import { RouteRows } from "./routes"
 import { isThreadCommand, runThreadCommand } from "./thread_commands"
 import type { CatalogPick, Decoders, Ports } from "./types"
 
@@ -68,6 +69,7 @@ interface Open {
   /** The open answered (the log went live). */
   answered: boolean
   asked: Asked
+  routes: RouteRows
   /** Another `session.open` of the thread while this one waits: the same answer. */
   join: (attached?: Attached) => Promise<SessionResult>
   /** Closes the log; an open still waiting fails with `why`. */
@@ -188,6 +190,7 @@ export class SdkServer implements ServerLink {
     this.stops.push(client.waiting.connect((n) => this.prompts.waitingChanged(n)))
     this.stops.push(
       ports.onDelta((d) => {
+        if (this.open.get(d.thread)?.routes.folding) return
         const event: Event =
           d.kind === "tool_output" ? { kind: "tool_output", id: d.id ?? "", text: d.text } : { kind: d.kind === "text" ? "text_delta" : "thinking_delta", text: d.text }
         this.emit({ type: "event", session_id: d.thread, seq: this.open.get(d.thread)?.seq ?? 0, event })
@@ -544,6 +547,7 @@ export class SdkServer implements ServerLink {
       seq: 0,
       answered: false,
       asked: new Asked(),
+      routes: new RouteRows(thread, this.catalog),
       join: (a) => new Promise<SessionResult>((resolve, reject) => waiters.push({ resolve, reject, ...(a ? { attached: a } : {}) })),
       stop: () => {},
     }
@@ -616,12 +620,13 @@ export class SdkServer implements ServerLink {
       if (b.reset && !entry.answered) {
         transcript.length = users.length = 0
         entry.asked.reset()
+        entry.routes.reset()
       }
       for (const e of b.entries) {
         entry.seq = Number(e.seq)
         if (e.kind === "thread.created" && !entry.answered) {
           reading = true
-          void saidBefore(e.payload, this.ports, this.decoders).then((events) => {
+          void saidBefore(e.payload, this.ports, this.decoders, this.catalog).then((events) => {
             before = events
             reading = false
             answer()
@@ -629,7 +634,7 @@ export class SdkServer implements ServerLink {
         }
         const record = toRecord(thread, e)
         this.facts.logged(record)
-        const events = entry.asked.take(record, this.decoders.decode(record)).map((event) => (entry.answered ? this.sends.stamp(thread, event) : this.sends.stampAgain(thread, event, entry.seq)))
+        const events = entry.asked.take(record, entry.routes.add(record, this.decoders.decode(record))).map((event) => (entry.answered ? this.sends.stamp(thread, event) : this.sends.stampAgain(thread, event, entry.seq)))
         for (const event of events) entrySeqs.set(event, entry.seq)
         this.live.heard(thread, e)
         if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event })

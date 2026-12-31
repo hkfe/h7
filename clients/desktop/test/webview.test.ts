@@ -648,6 +648,25 @@ if (process.platform === "darwin") {
       return opened
     }
 
+    test("who wrote an answer stands over it, a summary opens where it is, and the move that waits comes last", async () => {
+      const { get, until } = await open("thread=live")
+      await get(`[
+        { kind: "text", text: "First.", origin: "Claude, Opus" },
+        { kind: "route", key: "a", tone: "summary", text: "Claude summarized turn 1 for Codex", body: "Goal: ship it." },
+        { kind: "route", key: "b", tone: "route", text: "Now on Codex, GPT-6.3" },
+        { kind: "route", key: "c", tone: "pending", text: "Next: Claude, Opus, after this turn" },
+        { kind: "user", text: "Go on." },
+        { kind: "text", text: "Second.", origin: "Codex, GPT-6.3" },
+      ].forEach((event) => mock.play("live", event))`)
+      await until(`document.querySelectorAll(".answer-by").length === 2`)
+      await get(`press($('.route[data-tone="summary"] .thought-line'))`)
+      await until(`$('.route[data-tone="summary"] .thought-text')`)
+      expect(await get(`[...document.querySelectorAll(".answer-by")].map((by) => by.getBoundingClientRect().bottom <= by.parentElement.querySelector(".md").getBoundingClientRect().top)`)).toEqual([true, true])
+      const tops = await get<number[]>(`[".answer-by", '[data-tone="summary"] .thought-line', '[data-tone="summary"] .thought-text', '[data-tone="route"]', '[data-tone="pending"]'].map((each) => $(each).getBoundingClientRect().top)`)
+      expect(tops).toEqual([...tops].sort((a, b) => a - b))
+      expect(await get(`[...document.querySelectorAll(".transcript article")].at(-1).textContent`)).toContain("Next: Claude, Opus")
+    })
+
     test("the times over it stand clear of each other, of the day and of now, in every window and range, all day long", async () => {
       for (const width of [1440, 1200, 1000, 760, 640]) {
         for (const live of [true, false]) {

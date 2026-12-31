@@ -9,7 +9,7 @@
 
 import { atOnce, type Pace } from "../state/pace"
 import { Watch } from "../state/watch"
-import type { Event, Level } from "../model"
+import type { Event, Level, RouteTone } from "../model"
 import { type Tool, running, serverCut } from "./tools"
 
 interface Base {
@@ -17,7 +17,7 @@ interface Base {
    * Its name, the same after a replay: `tool:<call id>`, and `user:<n>`,
    * `assistant:<n>`, `thinking:<n>`, `notice:<n>` counted from 1 among the
    * server's items of that kind; `own:<n>` for the window's. Given when the
-   * item is made and never changed, but for a thought: it is `cut:<n>`, and
+   * item is made and never changed (`route:<its row>` for a move), but for a thought: it is `cut:<n>`, and
    * not counted, until the whole of it came, as a replay lacks one cut off
    * short. A call id that comes twice gets `~2`.
    */
@@ -34,7 +34,8 @@ export type Item = Base &
         /** The sources of the context chips that went with it, as tags under it. */
         context?: string[]
       }
-    | { kind: "assistant"; text: string; done: boolean }
+    /** `origin`: what wrote it ("Codex, GPT-6.3"); `by`: the same, where the chat says it above the answer. */
+    | { kind: "assistant"; text: string; done: boolean; origin?: string; by?: string }
     | {
         kind: "thinking"
         text: string
@@ -49,6 +50,8 @@ export type Item = Base &
     | { kind: "tool"; tool: Tool }
     /** `id`: the server's, for one that goes when the server takes it back. */
     | { kind: "notice"; text: string; level: Level; id?: string }
+    /** What the chat runs on (see RouteTone); a summary opens to its text. */
+    | { kind: "route"; tone: RouteTone; text: string; body?: string }
   )
 
 export type ItemOf<K extends Item["kind"]> = Extract<Item, { kind: K }>
@@ -132,6 +135,12 @@ export class Transcript {
   /** The answer a thought cut off: it goes when that thought is whole, as it does from the server's log. */
   private cutOff: ItemOf<"assistant"> | undefined
 
+  /** The rows of what the chat runs on, by key, and the move that waits: that one is no item, it stands after all of them. */
+  private routes = new Map<string, ItemOf<"route">>()
+  private waiting: Block | undefined
+  /** All that wrote an answer here. Who wrote which is said once they are two. */
+  private origins = new Set<string>()
+
   private groups: Group[] = []
   /** What `blocks()` gave last, while it is still so. */
   private list: readonly Block[] | undefined
@@ -211,9 +220,14 @@ export class Transcript {
         this.finishThinking(now)
         // It takes the place of what streamed, also when a notice came between.
         if (this.writing) {
-          this.writing.text = event.text
+          const { writing } = this
+          writing.text = event.text
           this.finishWriting()
-        } else this.push({ kind: "assistant", text: event.text, done: true })
+          this.wrote(writing, event.origin)
+        } else this.wrote(this.push({ kind: "assistant", text: event.text, done: true }), event.origin)
+        break
+      case "route":
+        this.route(event)
         break
       case "tool_call":
         this.settle(now)
@@ -275,7 +289,7 @@ export class Transcript {
 
   /** The blocks that draw something, top to bottom (not a thought still streaming). */
   blocks(): readonly Block[] {
-    return (this.list ??= this.groups.filter((g) => draws(g.items[0]!)).map(blockOf))
+    return (this.list ??= [...this.groups.filter((g) => draws(g.items[0]!)).map(blockOf), ...(this.waiting ? [this.waiting] : [])])
   }
 
   /** The server's last item: the window's own notices after it are not part of the chat's flow. */
@@ -395,6 +409,56 @@ export class Transcript {
     }
     this.group(item)
     return item
+  }
+
+  /** A row of what the chat runs on: a new one, or one there is with other words. */
+  private route({ key: row, tone, text, body, gone }: Extract<Event, { kind: "route" }>) {
+    const key = `route:${row}`
+    if (gone || tone === "pending") {
+      const waits = this.waiting?.key === key
+      if (gone && !waits) return
+      this.waiting = gone ? undefined : { key, folded: false, items: [{ key, watch: new Watch(), kind: "route", tone, text }] }
+      return this.move()
+    }
+    const known = this.routes.get(key)
+    if (known) {
+      Object.assign(known, { tone, text, body })
+      this.touched.add(known)
+      return
+    }
+    const item: ItemOf<"route"> = { key, watch: new Watch(), kind: "route", tone, text, ...(body === undefined ? {} : { body }) }
+    this.routes.set(key, item)
+    this.items.push(item)
+    this.last = item
+    this.group(item)
+  }
+
+  /** `origin` wrote the answer. With a second one in the chat, those before it say theirs too. */
+  private wrote(item: ItemOf<"assistant">, origin: string | undefined) {
+    if (origin === undefined) return
+    item.origin = origin
+    const known = this.origins.size
+    this.origins.add(origin)
+    if (this.origins.size < 2) return
+    const from = known < 2 ? 0 : this.items.lastIndexOf(item)
+    // Who wrote the answer before, in the same turn; none after a message or a move.
+    let before: string | undefined
+    for (let i = from - 1; i >= 0; i--) {
+      const each = this.items[i]!
+      if (each.kind === "user" || each.kind === "route") break
+      if (each.kind !== "assistant" || each.origin === undefined) continue
+      before = each.origin
+      break
+    }
+    for (const each of this.items.slice(from)) {
+      if (each.kind === "user" || each.kind === "route") before = undefined
+      if (each.kind !== "assistant" || each.origin === undefined) continue
+      const by = each.origin === before ? undefined : each.origin
+      before = each.origin
+      if (each.by === by) continue
+      each.by = by
+      this.touched.add(each)
+    }
   }
 
   /** Another key for the item of a block of its own. */
