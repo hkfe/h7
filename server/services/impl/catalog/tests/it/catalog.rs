@@ -1471,8 +1471,8 @@ async fn two_plugins_with_one_command_name_give_one_conflict_and_one_notice() {
         &["plugin:zed"],
     );
     let listed: c::ConflictsSetEvent = f.last("catalog.conflicts_set").await;
-    assert_eq!(listed.conflicts, [row.clone()]);
-    assert_eq!(*watched.borrow_and_update(), [row.clone()]);
+    assert_eq!(listed.conflicts, std::slice::from_ref(&row));
+    assert_eq!(*watched.borrow_and_update(), std::slice::from_ref(&row));
     assert_eq!(seen.codes(), ["h7/catalog_name_collision"]);
     let detail = seen.raised.lock().unwrap()[0].detail.clone();
     assert!(
