@@ -28,6 +28,9 @@ use who::Agents;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountOptions {
     pub home: Option<PathBuf>,
+    /// Wait for Enter at the end: the window closes with the command, as
+    /// one the desktop app opened does.
+    pub stay: bool,
     pub command: AccountCommand,
 }
 
@@ -37,7 +40,8 @@ pub enum AccountCommand {
     Help,
     Add {
         provider: String,
-        name: String,
+        /// None: the command asks for it.
+        name: Option<String>,
         folder: Option<PathBuf>,
         /// Only say what would run.
         print: bool,
@@ -82,7 +86,7 @@ pub enum AccountCommand {
 
 pub const USAGE: &str = "\
 usage: h7 account <command> [--home <dir>]
-  add <provider> <name> [--folder <path>] [--print] [-- <login arguments>]
+  add <provider> [<name>] [--folder <path>] [--print] [-- <login arguments>]
                                     add a login of your own and sign in
   login [<provider>] <name> [--print] [-- <login arguments>]
                                     sign in again
@@ -94,7 +98,8 @@ usage: h7 account <command> [--home <dir>]
   main <provider>                   accept the usual login this shell has
   agreed [--forget <from> <to>]     what you agreed may be sent where
   remove [<provider>] <name>        forget a login; its folder stays
-<provider> is claude or codex. The usual login is called main.";
+<provider> is claude or codex. The usual login is called main.
+With --stay, add and login wait for Enter at the end.";
 
 fn usage(why: &str) -> ServerError {
     ServerError::Usage(format!("{why}\n{USAGE}"))
@@ -103,7 +108,7 @@ fn usage(why: &str) -> ServerError {
 /// The words after `account`.
 pub fn parse(args: &[String]) -> Result<AccountOptions, ServerError> {
     let (mut words, mut home, mut folder) = (Vec::new(), None, None);
-    let (mut print, mut forget, mut login) = (false, false, None);
+    let (mut print, mut stay, mut forget, mut login) = (false, false, false, None);
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         let mut value = || {
@@ -114,10 +119,12 @@ pub fn parse(args: &[String]) -> Result<AccountOptions, ServerError> {
             "--home" => home = Some(value()?),
             "--folder" => folder = Some(value()?),
             "--print" => print = true,
+            "--stay" => stay = true,
             "--forget" => forget = true,
             "--help" | "-h" => {
                 return Ok(AccountOptions {
                     home,
+                    stay: false,
                     command: AccountCommand::Help,
                 });
             }
@@ -129,8 +136,8 @@ pub fn parse(args: &[String]) -> Result<AccountOptions, ServerError> {
     let command = words.first().map_or("help", String::as_str).to_owned();
     let words = words.get(1..).unwrap_or_default().to_vec();
     let signs_in = matches!(command.as_str(), "add" | "login");
-    if (print || login.is_some()) && !signs_in {
-        return Err(usage("--print and -- go with add and login"));
+    if (print || stay || login.is_some()) && !signs_in {
+        return Err(usage("--print, --stay and -- go with add and login"));
     }
     if folder.is_some() && command != "add" {
         return Err(usage("--folder goes with add"));
@@ -143,7 +150,14 @@ pub fn parse(args: &[String]) -> Result<AccountOptions, ServerError> {
         ("help", _) => AccountCommand::Help,
         ("add", [provider, name]) => AccountCommand::Add {
             provider: provider.clone(),
-            name: name.clone(),
+            name: Some(name.clone()),
+            folder,
+            print,
+            login,
+        },
+        ("add", [provider]) if !print => AccountCommand::Add {
+            provider: provider.clone(),
+            name: None,
             folder,
             print,
             login,
@@ -182,7 +196,11 @@ pub fn parse(args: &[String]) -> Result<AccountOptions, ServerError> {
         ) => return Err(usage(&format!("{command} got the wrong number of words"))),
         (other, _) => return Err(usage(&format!("unknown account command {other}"))),
     };
-    Ok(AccountOptions { home, command })
+    Ok(AccountOptions {
+        home,
+        stay,
+        command,
+    })
 }
 
 /// What every command works with.
@@ -205,6 +223,22 @@ fn absolute(path: &Path) -> PathBuf {
 }
 
 pub fn run(opts: AccountOptions) -> Result<(), ServerError> {
+    if !opts.stay {
+        return run_now(opts);
+    }
+    let done = run_now(opts).map_err(|e| {
+        match e {
+            ServerError::Said => {}
+            ServerError::Coded(e) => crate::tell(&e),
+            other => crate::tell(&other.into()),
+        }
+        ServerError::Said
+    });
+    terminal::line("\nPress Enter to close this window.");
+    done
+}
+
+fn run_now(opts: AccountOptions) -> Result<(), ServerError> {
     use AccountCommand as C;
     if opts.command == C::Help {
         println!("{USAGE}");
@@ -238,7 +272,7 @@ pub fn run(opts: AccountOptions) -> Result<(), ServerError> {
         } => {
             let new = login::New {
                 provider: &provider,
-                name: &name,
+                name: name.as_deref(),
                 folder: folder.as_deref(),
                 login: &login,
             };

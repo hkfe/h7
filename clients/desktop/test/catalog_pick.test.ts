@@ -343,7 +343,7 @@ test("a chat on another agent names it, and again none once it is back", async (
 
 test("a chat on another account of an agent has the agent's lists, and says that it is another account without its id", async () => {
   const { app } = await world(undefined, { backend: "claude.k7fm2q9x", model: "opus" })
-  await waitFor(() => app.threads.get(T1)?.backend?.name === "Claude (another account)", "the agent's name")
+  await waitFor(() => app.threads.get(T1)?.backend?.name === "Claude (unknown account)", "the agent's name")
   expect(app.link.catalog!.selection(T1)).toMatchObject({ provider: "claude", model: "opus" })
   pickAgent(app)
   expect(app.models.list!.rows.map(({ id }) => id)).toEqual(["claude"])

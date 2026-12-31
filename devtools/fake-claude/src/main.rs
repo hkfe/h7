@@ -63,6 +63,10 @@
 //!
 //! Its `--version` prints one that H7 supports, and writes no file.
 //!
+//! Its `auth status` says that it is signed in, and writes no file, with
+//! `fake-claude.signed-in` in the folder `CLAUDE_CONFIG_DIR` names. Without
+//! that file it is a launch like any other, which tells H7 nothing.
+//!
 //! Its `--help` also lists `--forward-subagent-text` when
 //! `FAKE_CLAUDE_FORWARD_SUBAGENT_TEXT=1`, and the names of the `CLAUDE*`
 //! variables it was given (as `--env-<name>` options). Other launches write
@@ -653,6 +657,15 @@ fn claude_vars() -> Vec<String> {
     names
 }
 
+/// Whether the login folder it was given says that it is signed in.
+fn signed_in() -> bool {
+    std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|dir| {
+        std::path::Path::new(&dir)
+            .join("fake-claude.signed-in")
+            .exists()
+    })
+}
+
 /// Whether it takes `--resume-session-at`: with `FAKE_CLAUDE_FORK_AT=1` or
 /// `fake-claude.fork-at` in the folder it runs in, unless this copy is
 /// named `old-claude`.
@@ -678,6 +691,10 @@ fn main() {
     // Asked its version, as H7 does before it starts a CLI.
     if args == ["--version"] {
         emit(VERSION);
+        return;
+    }
+    if args.starts_with(&["auth".into(), "status".into()]) && signed_in() {
+        emit(r#"{"loggedIn": true, "authMethod": "claude.ai"}"#);
         return;
     }
     // Asked what it can do: it answers, and writes only who was asked.

@@ -184,6 +184,31 @@ test("a notice the server takes back leaves the chat, also of a chat opened agai
   await waitFor(() => said().length === 1, "the other gone")
 })
 
+test("what the server keeps twice shows once, as the one that can be cleared, whichever comes first", async () => {
+  const w = await world(0)
+  const texts = () => w.app.session.notices.map(({ text, id }) => [text, id])
+  const both = (n: number, message: string) => {
+    const [service, limits] = [`${NODE}/svc/notices/notice/n${n}`, `${NODE}/limits/main/notice/n${n}`]
+    for (const at of [service, limits]) w.gw.set(at, "Notice", "code", "h7/account_list_changed")
+    return { service: () => raise(w.gw, service, message), limits: () => raise(w.gw, limits, `${NODE}/svc/accounts: ${message}`), at: service, twin: limits }
+  }
+  const shown = (message: string) => `${message} [h7/account_list_changed]`
+  const one = both(1, "an account was added")
+  one.limits()
+  await waitFor(() => texts().length === 1, "the first")
+  one.service()
+  await waitFor(() => texts()[0]?.[1] === one.at, "the one that can be cleared")
+  expect(texts()).toEqual([[shown("an account was added"), one.at]])
+  const two = both(2, "the default was changed")
+  two.service()
+  two.limits()
+  await waitFor(() => texts().length === 2, "the second")
+  // Only in the limits, or of a part that says something else: it shows.
+  raise(w.gw, `${NODE}/limits/main/notice/n3`, `${NODE}/svc/exec: the default was changed`)
+  await waitFor(() => texts().length === 3, "one of its own")
+  expect(texts().slice(0, 2)).toEqual([[shown("an account was added"), one.at], [shown("the default was changed"), two.at]])
+})
+
 test("one that comes again with other words changes in place", async () => {
   const w = await world()
   const transcript = w.app.session.page!.transcript

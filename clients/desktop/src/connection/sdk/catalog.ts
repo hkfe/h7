@@ -2,14 +2,28 @@
 // something was picked for it; before that its Thread node says what it runs
 // on, so a new chat has its lists and marks from the start.
 
-import { Catalog, type Replica, type Selection } from "@h7/client"
+import { Catalog, loginOf, type Prop, type Replica, routeFromProp, type Selection } from "@h7/client"
 
 import type { CatalogPick } from "./types"
 
 type Thread = Parameters<Catalog["selection"]>[0]
 
+/** What a login is called when the server's list does not have it. An id is never shown. */
+export const UNKNOWN_ACCOUNT = "unknown account"
+
+/** Whether `login` is its provider's main one. */
+export const isMain = (login: string): boolean => !login.includes(".")
+
 /** The provider of a thread's backend: `claude.k7fm2q9x`, another account, is one of `claude`'s, whose lists it has. */
 export const providerOf = (backend: string): string => backend.split(".", 1)[0]!
+
+/** The login a Thread node's properties say it runs on: its `route` names the account, its `backend` only the provider. */
+export function loginFrom(props: { get(name: string): Prop | undefined } | undefined): string | undefined {
+  const route = routeFromProp(props?.get("route"))
+  if (route) return loginOf(route)
+  const backend = props?.get("backend")
+  return typeof backend === "string" && backend !== "" ? backend : undefined
+}
 
 export class PageCatalog extends Catalog {
   constructor(

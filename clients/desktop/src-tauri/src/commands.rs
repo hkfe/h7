@@ -17,6 +17,7 @@ use crate::drafts::{Draft, Drafts};
 use crate::error::OpenError;
 use crate::files::Listed;
 use crate::folders::Folders;
+use crate::sign_in::SignIn;
 use crate::wire::{self, relay::Relay};
 
 #[derive(Serialize)]
@@ -181,6 +182,13 @@ pub fn zoom(window: WebviewWindow, percent: u32) -> Result<(), OpenError> {
 pub async fn account_name() -> String {
     // The system may ask a directory server for it.
     (tauri::async_runtime::spawn_blocking(account::first_name).await).unwrap_or_default()
+}
+
+/// Asks, then opens a terminal window where the user adds an account of
+/// `provider`. False if they said no.
+#[tauri::command]
+pub async fn add_account(sign_in: State<'_, SignIn>, provider: String) -> Result<bool, OpenError> {
+    sign_in.add(&provider).await.map_err(OpenError::failed)
 }
 
 /// The page's report under `--smoke`; does nothing otherwise.

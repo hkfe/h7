@@ -120,6 +120,15 @@ test("a list that cannot open here says why, and a view this app does not know i
   await waitFor(() => w.gw.declines.length === 1, "declined")
 })
 
+test("no plugin opens the list of accounts: only the user changes the account", async () => {
+  await window_()
+  for (const option of ["account", "accounts", "login"]) {
+    send({ kind: IntentKind.OPEN, view: { kind: ViewKind.PICKER, option } })
+    await waitFor(() => w.app.tells.now?.text === `Could not open the list of ${option}: this chat has none`, "the words")
+    expect(w.app.models.list).toBeUndefined()
+  }
+})
+
 test("an ask shows in this window, and its answer is the choice's id", async () => {
   await window_()
   const prompt = `${T1}/prompt/ask-1`

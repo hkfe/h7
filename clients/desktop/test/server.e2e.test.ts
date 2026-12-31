@@ -94,6 +94,17 @@ class Stage {
     writeFileSync(join(this.home, "config.toml"), `[backends.claude]\nprogram = ${JSON.stringify(fake)}\n`)
   }
 
+  /** A second login of Claude Code called Work, both signed in; before the server starts. Returns its folder. */
+  work(id: string): string {
+    const folder = join(this.home, "accounts", id)
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, ".h7-account"), id)
+    for (const login of [this.claude, folder]) writeFileSync(join(login, "fake-claude.signed-in"), "")
+    const q = JSON.stringify
+    writeFileSync(join(this.home, "accounts.toml"), `version = 1\nhome = ${q(realpathSync.native(this.home))}\n[main]\nclaude = ${q(this.claude)}\n[[account]]\nid = ${q(id)}\nname = "Work"\nfolder = ${q(realpathSync.native(folder))}\nmade_by_h7 = true\nready = true\nlogin = 1\n`)
+    return folder
+  }
+
   /** Starts the server and waits until it listens. */
   start(): Promise<void> {
     this.starting ??= (async () => {
@@ -838,6 +849,58 @@ staged("a plugin's command runs in its plugin, and what H7's own say shows; neit
   await enter(app, "/usage")
   await until(() => page()?.pluginName === "usage", "the panel again")
   expect(stage.got()).toEqual(["first"])
+})
+
+staged("a chat moves to another account and back, only when it is chosen and agreed to", async (stage) => {
+  const work = "claude.k7fm2q9x"
+  const folder = stage.work(work)
+  stage.answers(6)
+  const app = await home(stage)
+  const turn = async (text: string, replies: number) => {
+    await enter(app, text)
+    await until(() => settled(app) && said(app, "assistant").length === replies, `the reply to ${text}`)
+  }
+  // On the home screen it starts the thread, and nothing is said in it.
+  await enter(app, "/account")
+  await until(() => app.models.list?.title === "account", "the list of a new thread")
+  expect(app.tells.now).toBeUndefined()
+  app.models.close()
+  const begun = app.session.info!.session_id
+  await turn("the first", 1)
+  const thread = app.session.info!.session_id
+  expect(thread).toBe(begun)
+  const asked: string[][] = []
+  const { link } = app
+  const use = link.useAccount.bind(link)
+  link.useAccount = async (id, to, accepted) => {
+    asked.push([to, ...accepted])
+    // The reply shows a moment before the server's turn is over: until then it moves nothing.
+    for (;;) {
+      try {
+        return await use(id, to, accepted)
+      } catch (error) {
+        if (!(error as Error).message.includes("A turn is running")) throw error
+        await Bun.sleep(50)
+      }
+    }
+  }
+  await enter(app, "/account")
+  await until(() => app.models.list?.title === "account", "the list")
+  expect(app.models.list!.rows.map(({ id, label }) => [id, label])).toEqual([["claude", "Main"], [work, "Work"]])
+  expect(link.loginOf(thread)).toBe("claude")
+  await app.models.choose(work)
+  expect(app.tells.now).toBeUndefined()
+  await until(() => link.loginOf(thread) === work, "the move")
+  // Main's words go to Work only with a call that says so.
+  expect(asked).toEqual([[work], [work, "claude"]])
+  await until(() => app.threads.get(thread)?.backend?.name.endsWith("(Work)") === true, "the account's name")
+  expect(existsSync(join(folder, "projects"))).toBe(false)
+  await turn("the second", 2)
+  expect(existsSync(join(folder, "projects"))).toBe(true)
+  await enter(app, "/account MAIN")
+  await until(() => link.loginOf(thread) === "claude", "the move back")
+  await turn("the third", 3)
+  expect(stage.got().filter((text) => text.includes("the third"))).toHaveLength(1)
 })
 
 staged("a plugin's key runs in its plugin, and its answer shows in the chat", async (stage) => {

@@ -7,6 +7,7 @@
 import { isStored, READ_ONLY } from "../connection/read_only"
 import type { EventMessage, Results, SessionsChangedMessage } from "../connection/messages"
 import type { Command, Event, Queued, SessionInfo } from "../model"
+import { pickAccount } from "./accounts"
 import type { App } from "./app"
 import { attachmentsOf, type Draft, type Message, messageOf, type Picture, tooBig } from "./attachments"
 import { parseCommand, routeOf } from "./complete"
@@ -192,6 +193,7 @@ export class Sends {
     if (name === "resume") return () => app.pickChat?.()
     if (name === "backend") return () => pickAgent(app)
     if (name === "model") return () => pickModel(app)
+    if (name === "account") return () => void pickAccount(app, args)
     if (name === "rename" && args === "") return () => app.renameAsked.changed()
     if (name !== "mode") return undefined
     if (args === "") return () => app.modeAsked.changed()

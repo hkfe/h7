@@ -101,15 +101,19 @@ fn allowed(at: &[&str], target: Target<'_>) -> bool {
         (["svc", "catalog"], Target::Method(m)) => matches!(m, "select" | "set"),
         // Stored only, never read back.
         (["svc", "secrets"], Target::Method(m)) => m == "set_plugin",
+        // The lists the picker shows, and that they changed. Nothing here
+        // changes an account.
+        (["svc", "accounts"], Target::Method(m)) => matches!(m, "list" | "check" | "subscribe"),
         // The user has read a notice.
         (["svc", "notices"], Target::Method(m)) => m == "clear",
         // Of a whole chat only, never of a subagent. A name or a pin is
         // changed back as easily, and a fork is a new thread that does
         // nothing before its first message: any chat's, followed or not. A subagent's log is
         // followed too, to be read: nothing closes it.
-        (["thread", _], Target::Method("swap_backend" | "rename" | "pin" | "fork" | "close")) => {
-            true
-        }
+        (
+            ["thread", _],
+            Target::Method("swap_backend" | "use_account" | "rename" | "pin" | "fork" | "close"),
+        ) => true,
         // Only a whole chat has context chips and a queue.
         (["thread", _], Target::Method("remove_context")) => true,
         (["thread", _], Target::Method(m)) if m.starts_with("queue_") => matches!(
@@ -315,6 +319,13 @@ fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Ver
             let from = seen.asks.backend(env.to);
             Verdict::Confirm(lasting::agent(env.to, from, to, &named(env.to)))
         }),
+        (["thread", _], Target::Method("use_account")) => Ok(match pb::args(env.payload) {
+            Err(pb::Bad(why)) => refuse(format!("an unreadable account: {why}")),
+            Ok(args) => {
+                let from = seen.asks.login(env.to);
+                (seen.asks.accounts()).check(args, env.to, from, &named(env.to))
+            }
+        }),
         (["thread", _, _, ..], Target::Method("close")) => {
             Ok(refuse("the app closes only a whole chat, never a subagent"))
         }
@@ -401,12 +412,14 @@ fn confirm(asked: Result<Option<Question>, String>) -> Verdict {
 /// less, or another coding agent, only after the user's yes.
 fn select(payload: &[u8], asks: &Asks) -> Verdict {
     /// What a select gives: its options' values, its mode, its thread
-    /// (thread = 1) and its provider (provider = 2, empty for none).
+    /// (thread = 1), its provider (provider = 2, empty for none), and
+    /// whether it names an account (account = 5).
     struct Pick<'a> {
         values: Vec<&'a str>,
         mode: Option<&'a str>,
         thread: &'a str,
         provider: &'a str,
+        account: bool,
     }
     fn read(request: &[u8]) -> Result<Pick<'_>, pb::Bad> {
         Ok(Pick {
@@ -414,6 +427,7 @@ fn select(payload: &[u8], asks: &Asks) -> Verdict {
             mode: pb::select_option(request, MODE)?,
             thread: pb::text_at(request, 1)?,
             provider: pb::text_at(request, 2)?,
+            account: !pb::bytes_at(request, 5)?.is_empty(),
         })
     }
     let pick = match pb::args(payload).and_then(read) {
@@ -425,7 +439,13 @@ fn select(payload: &[u8], asks: &Asks) -> Verdict {
         mode,
         thread,
         provider,
+        account,
     } = pick;
+    if account {
+        // Only `use_account` says in its dialog which one, and whose text
+        // goes there.
+        return refuse("the app changes a chat's account only with /account");
+    }
     if values.iter().any(|v| v.eq_ignore_ascii_case(NO_APPROVALS)) {
         return refuse("the app never sets the mode without approvals");
     }
@@ -729,6 +749,24 @@ mod tests {
         assert!(matches!(claude, Verdict::Confirm(_)) && codex == Verdict::Pass);
         let (claude, codex) = moved(&[(1, "claude"), (3, "k7fm2q9x")]);
         assert!(matches!(codex, Verdict::Confirm(_)) && claude == Verdict::Pass);
+        assert_eq!(seen.asks.login(&thread), "claude.k7fm2q9x");
+        // No pick names an account past the dialog of `use_account`: not
+        // another one, not the one it is on, with a model or without.
+        for account in ["uni0uni0", "k7fm2q9x"] {
+            for model in ["", "opus"] {
+                let named = [
+                    (1, thread.as_str()),
+                    (2, "claude"),
+                    (3, model),
+                    (5, account),
+                ];
+                let args = strings(&named);
+                assert!(matches!(
+                    call_seen(kind::CALL, &to, 1, "select", &args, &seen),
+                    Verdict::Refuse(_)
+                ));
+            }
+        }
         // Not with a looser mode in the same call.
         let mut args = strings(&[(1, &thread), (2, "codex")]);
         let mode = strings(&[(1, "mode"), (2, "auto")]);
@@ -870,6 +908,52 @@ mod tests {
         };
         assert!(matches!(swap("thread/7"), Verdict::Confirm(q) if q.title.contains("Codex")));
         assert!(matches!(swap("thread/7/agent/a1"), Verdict::Refuse(_)));
+    }
+
+    #[test]
+    fn a_chat_goes_to_another_account_only_after_the_user_s_yes() {
+        use crate::wire::accounts::tests::{WORK, args, listed};
+        let list = listed(&[
+            ("claude", "claude", "Main", false),
+            (WORK, "claude", "Work", false),
+        ]);
+        let hears = |from: &str| {
+            let mut seen = Seen::default();
+            let id = [7; 16];
+            let reply = pb::encode(&pb::Out {
+                ver: 1,
+                kind: kind::REPLY,
+                id: &id,
+                from,
+                to: "h7://ann/box/client/desktop",
+                cause: &id,
+                payload: &list,
+            });
+            hear(&mut seen.asks, &reply, Instant::now());
+            seen
+        };
+        let seen = hears(&format!("{NODE}/svc/accounts"));
+        let ask = |to: &str, seen: &Seen| {
+            let to = format!("{NODE}/{to}");
+            call_seen(kind::CALL, &to, 1, "use_account", &args(WORK, &[]), seen)
+        };
+        assert!(matches!(ask("thread/7", &seen), Verdict::Confirm(q) if q.title.contains("Work")));
+        assert!(matches!(
+            ask("thread/7/agent/a1", &seen),
+            Verdict::Refuse(_)
+        ));
+        // A list from anywhere else is none.
+        let other = hears(&format!("{NODE}/plugin/evil"));
+        assert!(matches!(ask("thread/7", &other), Verdict::Refuse(_)));
+        for name in ["list", "check", "subscribe"] {
+            assert_eq!(method("svc/accounts", name), Verdict::Pass, "{name}");
+        }
+        for name in ["agree", "set_default"] {
+            assert!(
+                matches!(method("svc/accounts", name), Verdict::Refuse(_)),
+                "{name}"
+            );
+        }
     }
 
     #[test]

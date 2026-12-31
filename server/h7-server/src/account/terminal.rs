@@ -64,6 +64,20 @@ fn leave(parting: Option<&str>) -> ! {
     std::process::exit(INTERRUPTED)
 }
 
+/// Asks for a line. None: no terminal, or one that was closed.
+pub(super) fn line(question: &str) -> Option<String> {
+    print!("{question} ");
+    let _ = io::stdout().flush();
+    let mut answer = String::new();
+    match io::stdin().lock().read_line(&mut answer) {
+        Ok(1..) => Some(answer.trim().to_owned()),
+        Ok(0) | Err(_) => {
+            println!();
+            None
+        }
+    }
+}
+
 pub(super) struct Terminal {
     runtime: tokio::runtime::Runtime,
     shared: Arc<Shared>,
@@ -146,17 +160,11 @@ impl Terminal {
     /// Asks a yes-or-no question; Enter alone is `enter`. No terminal, or
     /// one that was closed, is a no.
     pub(super) fn yes(&self, question: &str, enter: bool) -> bool {
-        print!("{question} {} ", if enter { "[Y/n]" } else { "[y/N]" });
-        let _ = io::stdout().flush();
-        let mut answer = String::new();
-        match io::stdin().lock().read_line(&mut answer) {
-            Ok(1..) => {}
-            Ok(0) | Err(_) => {
-                println!();
-                return false;
-            }
-        }
-        match answer.trim().to_lowercase().as_str() {
+        let question = format!("{question} {}", if enter { "[Y/n]" } else { "[y/N]" });
+        let Some(answer) = line(&question) else {
+            return false;
+        };
+        match answer.to_lowercase().as_str() {
             "" => enter,
             "y" | "yes" => true,
             _ => false,

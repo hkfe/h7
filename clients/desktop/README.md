@@ -110,7 +110,8 @@ H7's. When the server cannot make one, as when the chat's folder is gone, the
 chat can only be read.
 
 A thread or chat on another coding agent than Claude Code has that agent's
-name beside its title there. An open thread's agent stands under the message
+name beside its title there, and one on an added account the account's name too,
+as in "Claude Code (Work)". An open thread's agent stands under the message
 box, Claude Code too.
 
 While a thread's subagents work, a sidebar on the right lists them, the agents
@@ -224,10 +225,16 @@ whole.
 
 **`/`** has the coding agent's commands and those of H7 that work here
 (`HERE` in `src/state/complete.ts`): `/clear`, `/resume`, `/pin`, `/unpin`,
-`/fork`, `/rename`, `/model`, `/backend`, `/mode`, `/plugin`, `/plugins`,
+`/fork`, `/rename`, `/model`, `/backend`, `/account`, `/mode`, `/plugin`, `/plugins`,
 `/help`, `/version` and `/log`. Alone, `/model`, `/rename` and `/backend` open
 their list or field; the choice in the list of `/backend`, which takes no words
-here, asks in a system dialog. `/mode` opens the list at the foot of the window,
+here, asks in a system dialog. `/account` lists the accounts of the chat's agent, on
+the home screen of the thread it starts there
+(`src/state/accounts.ts`), and `/account work` chooses one of them: each move
+asks in a system dialog (`src-tauri/src/wire/accounts.rs`), and nothing in the
+app moves a chat by itself. **Add an account** under that list opens a terminal
+window, where the user names the account and its provider's own program does the
+login (`src-tauri/src/sign_in.rs`). The default is set in the terminal. `/mode` opens the list at the foot of the window,
 and `/mode plan` sets the mode as that list does: never bypass mode. `/plugin`
 and `/plugins` alone, `list` and `log` say what they do in the terminal.
 What changes which plugins H7 runs stays in the terminal window, and so do the
@@ -373,6 +380,10 @@ The page's other commands are these:
 - `zoom`: sizes the window's contents, from 80 to 200 percent.
 - `account_name`: the first name of the account on this computer, for the
   sidebar; it is sent to no server and not logged.
+- `add_account`: says in a system dialog how a login goes and where the
+  password is typed and, after a yes, opens a terminal window with
+  `h7-server account add` for `claude` or `codex`, and nothing else the page
+  says.
 - `drafts_load`, `drafts_keep`: this window's unsent drafts on disk, by a plain
   name each: at most 200, 64 MiB in all, and no other file. Those of windows
   that are gone are taken over up to that; the rest wait for a later window.

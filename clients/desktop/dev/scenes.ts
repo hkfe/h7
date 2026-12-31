@@ -585,6 +585,7 @@ export function systemOf(): Native {
     pickFolder: async () => `${HOME}/picked`,
     listFiles: async () => ({ files: FILES, more: false }),
     accountName: async () => "Ultan",
+    addAccount: async () => true,
   }
 }
 

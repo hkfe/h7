@@ -4,7 +4,7 @@
 
 import type { Catalog } from "@h7/client"
 
-import type { ApproveScope } from "../model"
+import type { Account, ApproveScope } from "../model"
 import type { Attached, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "./messages"
 import type { PluginUiLink } from "./plugin_ui"
 import type { IntentLink } from "./intents"
@@ -38,6 +38,16 @@ export interface ServerLink {
   select(thread: string, pick: CatalogPick): Promise<void>
   /** A thread goes on with another coding agent. */
   swapAgent(thread: string, to: string): Promise<void>
+  /** The accounts as they were read last; undefined until then. */
+  readonly accounts: readonly Account[] | undefined
+  /** `accounts` was read again. */
+  onAccounts(handler: () => void): void
+  /** Reads the accounts now; `check` asks that provider's program first whether each login is saved, which takes a while. */
+  readAccounts(check?: string): Promise<readonly Account[]>
+  /** The login a thread is on: an account's id, or its backend's own. */
+  loginOf(thread: string): string | undefined
+  /** Moves a thread to an account; the core asks the user first. With `needsOk` nothing changed: the user must agree to all of it, given back as `accepted`. `pending`: the thread works, and moves when its turn ends. */
+  useAccount(thread: string, to: string, accepted: readonly string[]): Promise<{ moved: boolean; needsOk: readonly string[]; pending?: boolean }>
   /** Where "don't ask again" may be kept for an ask of `thread`; it changes with the thread's prompts (`onUi`). */
   keeps(thread: string, ask: AskOf): Keeps | undefined
   /** Allows the ask of `prompt` (`Keeps.prompt`) and keeps its rule at `scope`. */

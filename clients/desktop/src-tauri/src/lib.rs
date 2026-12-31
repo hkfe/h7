@@ -12,5 +12,6 @@ pub mod files;
 pub mod folders;
 mod quote;
 mod search_path;
+pub mod sign_in;
 pub mod start;
 pub mod wire;

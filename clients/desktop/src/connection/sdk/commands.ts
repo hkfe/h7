@@ -17,6 +17,7 @@ const OWN: readonly Command[] = [
   own("resume", "Open another chat"),
   own("model", "Choose the thread's model and effort"),
   own("backend", "Carry on in this chat with another coding agent"),
+  own("account", "Carry on in this chat with another account of the same agent"),
   own("mode", "Choose what is asked before it is done"),
   own("rename", "Rename this chat"),
   own("pin", "Pin this chat to the top of the lists"),

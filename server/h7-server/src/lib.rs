@@ -120,6 +120,13 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
     }
 }
 
+/// Says in the terminal why a command failed.
+pub fn tell(e: &h7_errors::H7Error) {
+    h7_trace::report(e);
+    // A red cross and "Error" first on a terminal; plain text otherwise.
+    eprintln!("{}", term::Term::stderr().error(&e.render()));
+}
+
 /// The exit status for a failed command. `explain` of a code nobody knows
 /// exits 2, as an input error does (error codes spec 12); every other
 /// failure still exits 1.

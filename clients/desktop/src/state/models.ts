@@ -7,6 +7,7 @@
 
 import { type Catalog, type ModelEntry, OptionKind } from "@h7/client"
 
+import { accountRows, moveTo } from "./accounts"
 import type { App } from "./app"
 import { Watch } from "./watch"
 
@@ -17,7 +18,7 @@ const EFFORT = "effort"
 const PAGE = 10
 
 /** What a list is of. */
-export type Title = "model" | "effort" | "agent"
+export type Title = "model" | "effort" | "agent" | "account"
 
 /** The agents a thread can go on with in place; the server moves a thread to no other. */
 const IN_PLACE = ["claude", "codex"]
@@ -93,12 +94,25 @@ export class ModelPicker {
 
   constructor(private readonly app: App) {
     app.session.watch.on(() => this.follow())
+    app.link.onAccounts(() => this.accountsChanged())
   }
 
   /** Closes the list once another thread was asked for or shows, or a subagent's page, which has no model to choose. */
   private follow() {
     const { info, viewing, switching } = this.app.session
     if (info?.session_id !== this.thread || viewing !== undefined || switching !== undefined) this.close()
+  }
+
+  /** The accounts were read again while their list is open: the rows say it, and the one selected stays so. */
+  private accountsChanged() {
+    const { list, thread } = this
+    const { accounts } = this.app.link
+    const login = thread === undefined ? undefined : this.app.link.loginOf(thread)
+    if (list?.title !== "account" || this.chosen || accounts === undefined || login === undefined) return
+    const rows = accountRows(accounts, login)
+    const at = rows.findIndex(({ id }) => id === list.rows[list.at]?.id)
+    // Gone: nothing is selected, so Enter takes no other in its place.
+    this.show({ ...list, rows, current: login, at })
   }
 
   /** What a key does to the list; false when the list leaves it to the window. */
@@ -161,6 +175,12 @@ export class ModelPicker {
     try {
       const { catalog } = link
       if (thread === undefined) throw new Error("the list has changed")
+      if (title === "account") {
+        // Also the one it is on: somebody else may have signed in there since.
+        await moveTo(this.app, thread, id)
+        if (still()) this.close()
+        return
+      }
       if (title === "agent") {
         const now = catalog.selection(thread)?.provider ?? ""
         const agent = agentRows(catalog, now).find((one) => one.id === id)
