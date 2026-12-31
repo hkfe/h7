@@ -12,6 +12,7 @@ use h7_services_api::rt::{self, Coalesce, Dispatched, RemoteInfo, RemoteKind};
 use h7_statetree::Value;
 use h7_statetree::image::Mark;
 use h7_statetree::summary::{Summary, summarize};
+use h7_statetree::traits::TreeRead;
 use h7_warden::{Admitted, Checked};
 use prost::Message;
 use tokio::sync::mpsc;
@@ -23,7 +24,7 @@ use crate::codec::{self, Inbound, Open, pb::diagnostics as d, pb::gateway as g, 
 use crate::deliver::{Declined, Reported};
 use crate::gateway::{OpenStream, Shared};
 use crate::logsub::{LogSub, check_marks};
-use crate::prompt::Answer;
+use crate::prompt::{Answer, check_answer};
 use crate::queue::{Flush, SendQueue};
 use crate::rate::{Limiters, TokioClock};
 use crate::remotes::{RemoteCtx, from_client, rate_of, remote_id, to_client};
@@ -876,6 +877,7 @@ impl Session {
             .prompt
             .parse()
             .map_err(|_| GatewayError::PromptUnknown(a.prompt.clone()))?;
+        self.check_answer(&prompt, &a.answer)?;
         match self
             .shared
             .desk
@@ -886,6 +888,19 @@ impl Session {
             Answer::Expired => Err(GatewayError::PromptExpired),
             Answer::Unknown => Err(GatewayError::PromptUnknown(prompt.to_string())),
         }
+    }
+
+    /// Refuses an answer the open prompt cannot take ([`check_answer`]):
+    /// the prompt stays open for a right one.
+    fn check_answer(&self, prompt: &Address, answer: &str) -> Result<(), GatewayError> {
+        let tree = self.shared.replicator.read();
+        let form = tree.get(prompt, "form").and_then(Value::as_i64);
+        let pattern = tree.get(prompt, "pattern").and_then(Value::as_str);
+        let choices: Vec<&str> = match tree.get(prompt, "choices") {
+            Some(Value::List(ids)) => ids.iter().filter_map(Value::as_str).collect(),
+            _ => Vec::new(),
+        };
+        check_answer(form, &choices, pattern, answer).map_err(GatewayError::BadRequest)
     }
 
     fn call_done(&mut self, done: Result<CallResult, JoinError>) {

@@ -422,6 +422,35 @@ fn another_plugins_mount_is_not_yours() {
     assert!(stamp("git", &mut own, 1).is_ok());
 }
 
+fn previewed(plugin: Option<&str>) -> i::Intent {
+    i::Intent {
+        kind: i::IntentKind::Ask as i32,
+        ask: Some(i::Ask {
+            form: i::AskForm::Pick as i32,
+            preview: Some(i::View {
+                kind: i::ViewKind::Mount as i32,
+                plugin: plugin.map(String::from),
+                mount: Some("preview".into()),
+                ..i::View::default()
+            }),
+            ..i::Ask::default()
+        }),
+        ..i::Intent::default()
+    }
+}
+
+#[test]
+fn an_asks_preview_is_the_plugins_own_mount() {
+    let mut it = previewed(None);
+    stamp("git", &mut it, 1).unwrap();
+    let preview = it.ask.unwrap().preview.unwrap();
+    assert_eq!(preview.plugin.as_deref(), Some("git"), "filled in");
+    assert_eq!(preview.mount.as_deref(), Some("preview"));
+    let mut it = previewed(Some("manager"));
+    let e = stamp("git", &mut it, 1).unwrap_err();
+    assert_eq!(e.code, "h7/intent_not_yours", "{e:?}");
+}
+
 #[test]
 fn an_ask_waits_within_bounds() {
     let ask = |ms: Option<u64>| i::Ask {
@@ -475,12 +504,13 @@ fn an_asks_prompt_node_carries_form_client_and_choices() {
             i::AskChoice {
                 id: "a".into(),
                 label: "A".into(),
-                detail: None,
+                ..Default::default()
             },
             i::AskChoice {
                 id: "b".into(),
                 label: "B".into(),
                 detail: Some("the second".into()),
+                ..Default::default()
             },
         ],
         ..Default::default()
@@ -495,6 +525,66 @@ fn an_asks_prompt_node_carries_form_client_and_choices() {
         panic!("{props:?}")
     };
     assert_eq!(detail.len(), 2);
+}
+
+#[test]
+fn a_text_asks_prompt_node_carries_its_pattern() {
+    let text = i::Ask {
+        form: i::AskForm::Text as i32,
+        question: "Branch?".into(),
+        pattern: Some("[a-z]+".into()),
+        ..Default::default()
+    };
+    let props = prompt_props(&text, None, 9);
+    assert_eq!(*prop(&props, "pattern"), Value::Str("[a-z]+".into()));
+    assert_eq!(*prop(&props, "choices"), Value::List(Vec::new()));
+    let plain = i::Ask {
+        form: i::AskForm::Text as i32,
+        ..Default::default()
+    };
+    assert_eq!(
+        *prop(&prompt_props(&plain, None, 9), "pattern"),
+        Value::Null
+    );
+}
+
+#[test]
+fn a_multi_asks_prompt_node_lists_each_id() {
+    let multi = i::Ask {
+        form: i::AskForm::Multi as i32,
+        question: "Which ones?".into(),
+        choices: vec![
+            i::AskChoice {
+                id: "a".into(),
+                label: "A".into(),
+                group: Some("first".into()),
+                ..Default::default()
+            },
+            i::AskChoice {
+                id: "b".into(),
+                label: "B".into(),
+                keywords: vec!["bee".into()],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let props = prompt_props(&multi, None, 9);
+    assert_eq!(
+        *prop(&props, "choices"),
+        Value::List(vec![Value::Str("a".into()), Value::Str("b".into())])
+    );
+    assert_eq!(*prop(&props, "form"), Value::I64(i::AskForm::Multi as i64));
+    let Value::List(detail) = prop(&props, "choices_detail") else {
+        panic!("{props:?}")
+    };
+    let Value::Bytes(second) = &detail[1] else {
+        panic!("{detail:?}")
+    };
+    assert_eq!(
+        i::AskChoice::decode(second.clone()).unwrap().keywords,
+        ["bee"]
+    );
 }
 
 #[test]

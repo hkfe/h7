@@ -3883,10 +3883,11 @@ declare extern type H7TestHarness with
 	function Replies(self): { H7TestReply }
 	--- Answer an open ask as the person: its prompt address, or the ask
 	--- intent from Intents. value is "yes" or "no" for a confirm, a
-	--- choice's Id for a pick, the text for a text. An ask that is not
+	--- choice's Id for a pick, the text for a text, and a list of Ids for
+	--- a multi (sent as the JSON list a window sends). An ask that is not
 	--- open raises an error.
 	--- @since 3.0
-	function Answer(self, prompt: string | H7TestIntent, value: string): ()
+	function Answer(self, prompt: string | H7TestIntent, value: string | { string }): ()
 	--- Close a view as the person does (esc): one of the plugin's mounts
 	--- by id ("panel.<id>" for a panel), or a View from Intents. Its
 	--- OnClose runs.

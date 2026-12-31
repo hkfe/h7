@@ -124,6 +124,16 @@ describe("asks", function()
 		end):toThrow("no ask waits")
 	end)
 
+	it("answers a multi with a list of ids", function()
+		h:Command("multi")
+		local ask = h:Intents()[1]
+		expect(ask.Ask.Form):toBe("multi")
+		expect(ask.Ask.Choices[1].Group):toBe("first")
+		expect(ask.Ask.Choices[2].Keywords[1]):toBe("bee")
+		h:Answer(ask, { "a", "b" })
+		expect(h:Invoke("Said")):toBe('answered true a+b ["a","b"]')
+	end)
+
 	it("ends an ask as declined when its window's session ends", function()
 		h:Command("ask")
 		h:EndSession()

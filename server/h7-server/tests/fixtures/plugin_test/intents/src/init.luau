@@ -79,6 +79,19 @@ Input:Command("ask", function(inv)
 	Said:Set(a.Outcome .. " " .. tostring(a.Value))
 end)
 
+-- Asks for any number of choices; Said says what came back.
+Input:Command("multi", function(inv)
+	local a = inv:Ask({
+		Form = "multi",
+		Question = "Which ones?",
+		Choices = {
+			{ Id = "a", Label = "A", Group = "first" },
+			{ Id = "b", Label = "B", Keywords = { "bee" } },
+		},
+	})
+	Said:Set(`{a.Outcome} {a.Ok} {table.concat(a.Values or {}, "+")} {a.Value}`)
+end)
+
 Input:Key("jump", function()
 	return "jumped"
 end)

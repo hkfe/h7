@@ -54,6 +54,10 @@ pub const MAX_KEPT: usize = 64;
 pub const MAX_TEXT: usize = 4096;
 /// How many answers a pick offers.
 pub const MAX_CHOICES: usize = 64;
+/// How many keywords one choice carries.
+pub const MAX_KEYWORDS: usize = 16;
+/// The longest pattern a text ask names, in bytes.
+pub const MAX_PATTERN: usize = 512;
 /// The longest a note shows, in ms (`Note.ttl_ms`).
 pub const MAX_TTL_MS: u32 = 60_000;
 
@@ -885,6 +889,66 @@ impl NoteOpts {
     }
 }
 
+/// One `AskChoice` table: `{ Id, Label, Detail?, Group?, Keywords? }`.
+fn choice_of(what: &str, item: &Table) -> mlua::Result<i::AskChoice> {
+    let keywords: Option<Vec<String>> = field(item, "AskChoice", "Keywords")?;
+    let keywords = keywords.unwrap_or_default();
+    if keywords.len() > MAX_KEYWORDS {
+        return Err(bad_argument(format!(
+            "{what}: a choice has at most {MAX_KEYWORDS} Keywords"
+        )));
+    }
+    Ok(i::AskChoice {
+        id: field(item, "AskChoice", "Id")?,
+        label: field(item, "AskChoice", "Label")?,
+        detail: field(item, "AskChoice", "Detail")?,
+        group: field::<Option<String>>(item, "AskChoice", "Group")?.filter(|g| !g.is_empty()),
+        keywords,
+    })
+}
+
+/// A `Preview`: the id of one of the plugin's own mounts. The host fills
+/// in the plugin.
+fn preview_of(what: &str, id: String) -> mlua::Result<i::View> {
+    if id.contains('/') {
+        return Err(thrown(
+            INTENT_NOT_YOURS,
+            format!("{what}: Preview {id:?} names another plugin's mount; a preview is your own"),
+        ));
+    }
+    if !valid_id(&id) || id == "." || id == ".." {
+        return Err(bad_argument(format!(
+            "{what}: Preview is a mount id of this plugin, got {id:?}"
+        )));
+    }
+    Ok(i::View {
+        kind: i::ViewKind::Mount as i32,
+        mount: Some(id),
+        ..i::View::default()
+    })
+}
+
+/// The regex a text answer must match as a whole, as the server checks it.
+pub fn whole_match(pattern: &str) -> Result<regex_lite::Regex, regex_lite::Error> {
+    regex_lite::Regex::new(&format!("^(?:{pattern})$"))
+}
+
+/// A `Pattern`: a regex the server can read, at most [`MAX_PATTERN`] bytes.
+fn pattern_of(what: &str, pattern: String) -> mlua::Result<String> {
+    if pattern.len() > MAX_PATTERN {
+        return Err(bad_argument(format!(
+            "{what}: Pattern is at most {MAX_PATTERN} bytes, got {}",
+            pattern.len()
+        )));
+    }
+    if let Err(e) = whole_match(&pattern) {
+        return Err(bad_argument(format!(
+            "{what}: Pattern is not a regex H7 reads: {e}"
+        )));
+    }
+    Ok(pattern)
+}
+
 /// Opens an ask and returns the Future its answer settles.
 fn begin_ask(
     lua: &Lua,
@@ -902,13 +966,15 @@ fn begin_ask(
     let form = match form_name.as_str() {
         "confirm" => i::AskForm::Confirm,
         "pick" => i::AskForm::Pick,
+        "multi" => i::AskForm::Multi,
         "text" => i::AskForm::Text,
         other => {
             return Err(bad_argument(format!(
-                "{what}: Form is confirm, pick or text, got {other:?}"
+                "{what}: Form is confirm, pick, multi or text, got {other:?}"
             )));
         }
     };
+    let picks = matches!(form, i::AskForm::Pick | i::AskForm::Multi);
     let question: String = field(&spec, "AskSpec", "Question")?;
     let question = text_of(what, "Question", question)?;
     let listed: Option<Table> = field(&spec, "AskSpec", "Choices")?;
@@ -917,31 +983,51 @@ fn begin_ask(
         for item in listed.sequence_values::<Table>() {
             let item = item.map_err(|_| {
                 bad_argument(format!(
-                    "{what}: Choices holds {{ Id, Label, Detail? }} tables"
+                    "{what}: Choices holds {{ Id, Label, Detail?, Group?, Keywords? }} tables"
                 ))
             })?;
-            choices.push(i::AskChoice {
-                id: field(&item, "AskChoice", "Id")?,
-                label: field(&item, "AskChoice", "Label")?,
-                detail: field(&item, "AskChoice", "Detail")?,
-            });
+            choices.push(choice_of(what, &item)?);
         }
     }
-    match form {
-        i::AskForm::Pick if choices.is_empty() => {
-            return Err(bad_argument(format!("{what}: a pick needs Choices")));
-        }
-        i::AskForm::Pick => {}
-        _ if !choices.is_empty() => {
-            return Err(bad_argument(format!("{what}: only a pick has Choices")));
-        }
-        _ => {}
+    if picks && choices.is_empty() {
+        return Err(bad_argument(format!("{what}: a {form_name} needs Choices")));
+    }
+    if !picks && !choices.is_empty() {
+        return Err(bad_argument(format!(
+            "{what}: only a pick or a multi has Choices"
+        )));
     }
     if choices.len() > MAX_CHOICES {
         return Err(bad_argument(format!(
-            "{what}: a pick offers at most {MAX_CHOICES} choices"
+            "{what}: a {form_name} offers at most {MAX_CHOICES} choices"
         )));
     }
+    let preview = match field::<Option<String>>(&spec, "AskSpec", "Preview")? {
+        None => None,
+        Some(_) if !picks => {
+            return Err(bad_argument(format!(
+                "{what}: only a pick or a multi has a Preview"
+            )));
+        }
+        Some(id) => Some(preview_of(what, id)?),
+    };
+    let pattern = match field::<Option<String>>(&spec, "AskSpec", "Pattern")? {
+        None => None,
+        Some(_) if form != i::AskForm::Text => {
+            return Err(bad_argument(format!("{what}: only a text has a Pattern")));
+        }
+        Some(p) => Some(pattern_of(what, p)?),
+    };
+    let who = match field::<Option<String>>(&spec, "AskSpec", "Who")?.as_deref() {
+        None => None,
+        Some("any") => Some(i::AskWho::Any),
+        Some("caller") => Some(i::AskWho::Caller),
+        Some(other) => {
+            return Err(bad_argument(format!(
+                "{what}: Who is any or caller, got {other:?}"
+            )));
+        }
+    };
     let timeout_ms = match field::<Option<f64>>(&spec, "AskSpec", "TimeoutMs")? {
         None => None,
         Some(ms) if ms.is_finite() && ms > 0.0 => Some(ms.round() as u64),
@@ -956,6 +1042,11 @@ fn begin_ask(
         _ => ctx.caller.as_ref().and_then(Caller::client),
     };
     let (target, _) = target_of(lua, ctx, to, what, false)?;
+    if who == Some(i::AskWho::Caller) && target.caller.is_none() {
+        return Err(bad_argument(format!(
+            "{what}: Who = \"caller\" needs a caller: ask from a handler, or pass one"
+        )));
+    }
     let ui = state(lua).ok_or_else(|| thrown(PLUGIN_ERROR, "the UI state is gone"))?;
     if ui.intents.asks.borrow().len() >= MAX_ASKS {
         return Err(thrown(
@@ -974,6 +1065,9 @@ fn begin_ask(
             default: field(&spec, "AskSpec", "Default")?,
             placeholder: field(&spec, "AskSpec", "Placeholder")?,
             timeout_ms,
+            preview,
+            pattern,
+            who: who.map(|w| w as i32),
         }),
         ..intent(i::IntentKind::Ask)
     };
@@ -1014,8 +1108,10 @@ impl AskOutcome {
     }
 }
 
-/// Ask `id` ended: its waiting code gets `{ Ok, Value, Outcome }`. A
-/// confirm is Ok only for "yes". An id no ask waits on does nothing.
+/// Ask `id` ended: its waiting code gets `{ Ok, Value, Values, Outcome }`.
+/// A confirm is Ok only for "yes". A multi's Value is a JSON list of ids,
+/// and Values the same list as a table; one that is not such a list is not
+/// Ok. An id no ask waits on does nothing.
 pub fn answered(
     lua: &Lua,
     id: CallId,
@@ -1026,10 +1122,22 @@ pub fn answered(
     let Some(form) = form else {
         return Ok(());
     };
+    let multi = form == i::AskForm::Multi as i32;
+    let values = if multi {
+        value
+            .as_deref()
+            .and_then(|v| serde_json::from_str::<Vec<String>>(v).ok())
+    } else {
+        None
+    };
     let ok = outcome == AskOutcome::Answered
-        && (form != i::AskForm::Confirm as i32 || value.as_deref() == Some("yes"));
+        && (form != i::AskForm::Confirm as i32 || value.as_deref() == Some("yes"))
+        && (!multi || values.is_some());
     let answer = lua.create_table()?;
     answer.raw_set("Ok", ok)?;
+    if let Some(values) = values {
+        answer.raw_set("Values", lua.create_sequence_from(values)?)?;
+    }
     if let Some(value) = value {
         answer.raw_set("Value", value)?;
     }

@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use h7_kernel::Address;
+use h7_services_api::pb::intents::AskForm;
 
 /// A prompt node the tree shows as open, waiting for an answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +26,34 @@ pub enum Answer {
     Expired,
     /// No such open prompt here.
     Unknown,
+}
+
+/// Checks a client's answer against the open prompt (plugin API v3 9.1):
+/// a multi answer is a JSON list of the prompt's choices, and an answer to
+/// a prompt with a pattern matches it as a whole. A client checks both
+/// before it sends, so an answer refused here came from one that did not.
+/// `form` and `pattern` are the Prompt node's props; `choices` its ids.
+pub fn check_answer(
+    form: Option<i64>,
+    choices: &[&str],
+    pattern: Option<&str>,
+    answer: &str,
+) -> Result<(), String> {
+    if form == Some(i64::from(AskForm::Multi as i32)) {
+        let ids: Vec<String> = serde_json::from_str(answer)
+            .map_err(|_| "a multi answer is a JSON list of ids".to_string())?;
+        if let Some(id) = ids.iter().find(|id| !choices.contains(&id.as_str())) {
+            return Err(format!("{id:?} is not one of the prompt's choices"));
+        }
+    }
+    if let Some(pattern) = pattern {
+        let re = regex_lite::Regex::new(&format!("^(?:{pattern})$"))
+            .map_err(|e| format!("the prompt's pattern is not a regex H7 reads: {e}"))?;
+        if !re.is_match(answer) {
+            return Err(format!("the answer does not match the pattern {pattern}"));
+        }
+    }
+    Ok(())
 }
 
 /// A decision waiting to be sent to the prompt's owner.

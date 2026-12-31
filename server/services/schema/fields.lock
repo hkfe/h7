@@ -2342,11 +2342,13 @@ question = 3
 timeout_ms = 7
 
 [messages."h7.svc.intents.Ask".retired]
+if_away = 12
 
 [messages."h7.svc.intents.Ask".types]
 choices = "list<AskChoice>"
 default = "string?"
 form = "AskForm"
+if_away = "AskIfAway?"
 placeholder = "string?"
 prompt = "address"
 question = "string"

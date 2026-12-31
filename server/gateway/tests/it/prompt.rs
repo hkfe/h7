@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use h7_gateway::prompt::{Answer, Decided, OpenPrompt, PromptBook};
+use h7_gateway::codec::pb::intents::AskForm;
+use h7_gateway::prompt::{Answer, Decided, OpenPrompt, PromptBook, check_answer};
 use h7_kernel::Address;
 
 fn a(s: &str) -> Address {
@@ -320,4 +321,41 @@ fn many_close_cycles_keep_the_cap_working() {
         Answer::Unknown,
         "the oldest live decision goes first"
     );
+}
+
+const TEXT: Option<i64> = Some(AskForm::Text as i64);
+const MULTI: Option<i64> = Some(AskForm::Multi as i64);
+
+#[test]
+fn a_pattern_must_match_the_whole_answer() {
+    let p = Some("[a-z]+");
+    assert!(check_answer(TEXT, &[], p, "main").is_ok());
+    for off in ["Main", "main branch", ""] {
+        let e = check_answer(TEXT, &[], p, off).unwrap_err();
+        assert!(e.contains("does not match the pattern"), "{off:?}: {e}");
+    }
+    assert!(check_answer(TEXT, &[], Some("a|b"), "ab").is_err());
+    assert!(check_answer(TEXT, &[], None, "anything").is_ok());
+    assert!(
+        check_answer(TEXT, &[], Some("("), "x").is_err(),
+        "a bad pattern fails closed"
+    );
+}
+
+#[test]
+fn a_multi_answer_is_a_json_list_of_choice_ids() {
+    let choices = ["a", "b"];
+    assert!(check_answer(MULTI, &choices, None, r#"["a","b"]"#).is_ok());
+    assert!(check_answer(MULTI, &choices, None, "[]").is_ok());
+    assert!(check_answer(MULTI, &choices, None, "a").is_err());
+    assert!(check_answer(MULTI, &choices, None, r#"{"a":1}"#).is_err());
+    let e = check_answer(MULTI, &choices, None, r#"["a","z"]"#).unwrap_err();
+    assert!(e.contains("\"z\""), "{e}");
+}
+
+#[test]
+fn other_prompts_take_any_answer() {
+    assert!(check_answer(None, &["yes"], None, "allow").is_ok());
+    let pick = Some(AskForm::Pick as i64);
+    assert!(check_answer(pick, &["a"], None, "zzz").is_ok());
 }
