@@ -385,17 +385,16 @@ async fn a_swap_moves_the_thread_and_its_first_message_there_carries_the_convers
         ("turn", None, Some("gpt"), Some("default"), None)
     );
     let sent = r.host.seen.inputs.lock().unwrap().last().cloned().unwrap();
-    assert!(sent.starts_with("<h7-handoff>\n"), "{sent}");
+    assert!(sent.starts_with("<h7-history turns="), "{sent}");
+    assert!(
+        sent.contains("This is the earlier part of this conversation"),
+        "{sent}"
+    );
     assert!(sent.contains("User: fix the parser"), "{sent}");
     assert!(sent.contains("Agent: done: the parser is fixed"), "{sent}");
-    assert!(sent.ends_with("</h7-handoff>\n\nnow the tests"), "{sent}");
-    assert_eq!(
-        notices(&r, &t).await,
-        [
-            "This thread is on turn now. Your next message also sends the conversation so far to \
-          turn's provider."
-        ]
-    );
+    assert!(sent.ends_with("</h7-history>\n\nnow the tests"), "{sent}");
+    // The log says what moved (`route_changed`, `seed_sent`): no notice.
+    assert!(notices(&r, &t).await.is_empty());
 }
 
 /// Writes what a session records when it starts, and of one tool call.
@@ -464,30 +463,19 @@ async fn a_swap_back_resumes_the_earlier_chat_and_hands_only_what_it_missed() {
     assert_eq!(last_start(&r).resume.as_deref(), Some("s-launch"));
     let sent = r.host.seen.inputs.lock().unwrap().last().cloned().unwrap();
     assert!(
-        sent.contains("You worked on this conversation earlier"),
+        sent.contains("Since your last reply in this thread"),
         "{sent}"
     );
     assert!(sent.contains("User: now the tests"), "{sent}");
     assert!(sent.contains("User: add a test"), "{sent}");
-    assert!(sent.contains("Tool: Run cargo test"), "{sent}");
-    assert!(
-        sent.contains("Result: failed, error[E0425]: cannot find value\n"),
-        "{sent}"
-    );
+    assert!(sent.contains("[run] cargo test"), "{sent}");
+    assert!(sent.contains("error[E0425]: cannot find value"), "{sent}");
     assert!(
         !sent.contains("fix the parser"),
         "it saw that already: {sent}"
     );
-    assert!(sent.ends_with("</h7-handoff>\n\ngo on"), "{sent}");
-    assert_eq!(
-        notices(&r, &t).await,
-        [
-            "This thread is on turn now. Your next message also sends the conversation so far \
-             to turn's provider.",
-            "This thread is on launch now. It goes on in its earlier chat, and your next \
-             message also sends what it missed since then to launch's provider.",
-        ]
-    );
+    assert!(sent.ends_with("</h7-history>\n\ngo on"), "{sent}");
+    assert!(notices(&r, &t).await.is_empty());
     // Settled again: the chat it went on in is its current one.
     session_started(&r, &t, "s-launch").await;
     let s = state(&r, &t).await;
@@ -511,10 +499,11 @@ async fn a_swap_back_with_nothing_said_since_hands_nothing() {
     turn(&mut r, &t, "two").await;
     assert_eq!(last_start(&r).resume.as_deref(), Some("s-launch"));
     assert_eq!(r.host.seen.inputs.lock().unwrap().last().unwrap(), "two");
-    assert_eq!(
-        notices(&r, &t).await.last().unwrap(),
-        "This thread is on launch now. It goes on in its earlier chat and missed nothing since."
-    );
+    assert!(notices(&r, &t).await.is_empty());
+    // An empty delta still settles what was owed.
+    let kinds = r.kinds(&t).await;
+    assert!(kinds.contains(&tk::SEED_SENT.to_string()), "{kinds:?}");
+    assert_eq!(state(&r, &t).await.seed_due, None);
 }
 
 #[tokio::test]

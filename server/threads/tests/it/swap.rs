@@ -14,7 +14,7 @@ use bytes::Bytes;
 use h7_backend_contract::codes::SESSION_NOT_FOUND;
 use h7_backend_contract::{BackendEvent, BackendManifest, EventBody, TurnStatus};
 use h7_backend_runtime::codec::{CodecError, EntryCodec};
-use h7_backend_runtime::handoff::{CLOSE, OPEN, without_frame};
+use h7_backend_runtime::handoff::{HISTORY_CLOSE, HISTORY_OPEN, without_frame};
 use h7_backend_runtime::mirror::{MirrorState, RecordBody};
 use h7_backend_runtime::warm::WarmState;
 use h7_backend_runtime::{
@@ -27,7 +27,6 @@ use h7_services_api::pb::thread as t;
 use h7_store::catchup::CatchUp;
 use h7_threads::ThreadError;
 use h7_threads::facts::SchemaFacts;
-use h7_threads::handoff::MAX_CHARS;
 use h7_threads::host::{BackendHost, EngineFactory};
 use h7_threads::msg::{CreateThread, ThreadMsg};
 use h7_threads::pool::Prestarted;
@@ -67,6 +66,8 @@ struct Chats {
     refused: BTreeSet<String>,
     /// Why the next stop cannot save the end of the conversation.
     unsaved: Option<String>,
+    /// The backends' `[seed] max_bytes`: the largest seed they take.
+    seed_bytes: Option<u64>,
 }
 
 /// The store of the thread actors, which can refuse every write.
@@ -137,10 +138,14 @@ impl SessionHost for Agents {
     fn manifest(&self, backend: &str) -> Option<BackendManifest> {
         let mode = |mode| format!("[[modes]]\nid = \"{mode}\"\nname = \"{mode}\"\n\n");
         let modes: String = ["default", "acceptEdits", "plan"].map(mode).concat();
+        let seed = match self.chats.lock().unwrap().seed_bytes {
+            Some(max) => format!("[seed]\nreserve_tokens = 1000\nmax_bytes = {max}\n\n"),
+            None => String::new(),
+        };
         let text = format!(
             "[backend]\nid = \"{backend}\"\nname = \"{backend}\"\nkind = \"cli\"\n\
              protocol = \"fake-json\"\n\n[capabilities]\nresume = true\nfork = true\n\
-             mode_live = true\nmodel_live = true\ncommands = {}\n\n{modes}",
+             mode_live = true\nmodel_live = true\ncommands = {}\n\n{seed}{modes}",
             backend == "claude"
         );
         Some(BackendManifest::parse(&text).unwrap())
@@ -776,7 +781,7 @@ async fn the_next_message_brings_the_conversation_to_the_new_backend() {
     let start = s.last_start();
     assert_eq!((start.backend.as_str(), start.resume), ("codex", None));
     let chat = s.chat("codex-2");
-    assert!(chat.starts_with(OPEN), "{chat}");
+    assert!(chat.starts_with(HISTORY_OPEN), "{chat}");
     assert!(chat.contains("User: one\n") && chat.contains("Agent: re[one]\n"));
     assert_eq!(s.on().await, ("codex".into(), false));
     // Settled: the next message goes alone.
@@ -787,8 +792,8 @@ async fn the_next_message_brings_the_conversation_to_the_new_backend() {
 
 /// The conversation as the backend last got it, before the message.
 fn led_before<'a>(chat: &'a str, message: &str) -> &'a str {
-    let (_, lead) = chat.rsplit_once(OPEN).expect("a handoff");
-    let (lead, after) = lead.split_once(CLOSE).expect("its end");
+    let (_, lead) = chat.rsplit_once(HISTORY_OPEN).expect("a handoff");
+    let (lead, after) = lead.split_once(HISTORY_CLOSE).expect("its end");
     assert_eq!(after.matches(message).count(), 2, "said and answered once");
     lead
 }
@@ -1031,7 +1036,7 @@ async fn the_real_session_has_a_message_in_the_log_and_in_the_handoff_once() {
         (&got[1], "apricot", "blueberry"),
         (&got[2], "blueberry", "cherry"),
     ] {
-        let (lead, after) = whole.split_once(CLOSE).expect("a handoff");
+        let (lead, after) = whole.split_once(HISTORY_CLOSE).expect("a handoff");
         assert!(after.trim_start().starts_with(text), "{whole}");
         assert_eq!(whole.matches(text).count(), 1, "{whole}");
         assert_eq!(
@@ -1066,7 +1071,7 @@ async fn the_log_never_has_the_handoff() {
     s.say("two").await;
     for (kind, payload) in s.entries().await {
         let text = String::from_utf8_lossy(&payload);
-        assert!(!text.contains(OPEN), "{kind}");
+        assert!(!text.contains(HISTORY_OPEN), "{kind}");
     }
 }
 
@@ -1080,7 +1085,7 @@ async fn back_on_the_first_backend_it_gets_only_what_it_missed() {
     s.say("three").await;
     assert_eq!(s.last_start().resume.as_deref(), Some("claude-1"));
     let chat = s.chat("claude-1");
-    let (_, back) = chat.split_once(OPEN).unwrap();
+    let (_, back) = chat.split_once(HISTORY_OPEN).unwrap();
     assert!(back.contains("User: two\n") && !back.contains("User: one\n"));
     s.knows_all().await.unwrap();
 }
@@ -1278,33 +1283,50 @@ async fn the_model_of_the_old_backend_does_not_come_along() {
     assert_eq!(s.last_start().model.as_deref(), Some("opus"));
 }
 
+/// The log says what the swap did (`route_changed`, then `seed_sent`);
+/// 0.5's notice is gone.
 #[tokio::test]
-async fn the_thread_says_what_the_swap_did() {
+async fn the_log_says_what_the_swap_did() {
     let mut s = shop().await;
     s.say("one").await;
     s.swap("codex").await.unwrap();
+    assert!(s.notices().await.is_empty());
+    let kinds: Vec<String> = s.entries().await.into_iter().map(|e| e.0).collect();
     assert_eq!(
-        s.notices().await,
-        [
-            "This thread is on codex now. Your next message also sends the conversation so far to \
-             codex's provider."
-        ]
+        kinds.last().map(String::as_str),
+        Some("thread.route_changed")
     );
+    s.say("two").await;
+    let kinds: Vec<String> = s.entries().await.into_iter().map(|e| e.0).collect();
+    let sent = kinds.iter().position(|k| k == "thread.seed_sent").unwrap();
+    assert_eq!(kinds[sent + 1], "thread.user_message");
 }
 
 #[tokio::test]
 async fn a_long_conversation_is_handed_over_within_the_limit() {
     let mut s = shop().await;
+    s.chats.lock().unwrap().seed_bytes = Some(60_000);
     for n in 0..12 {
         s.say(&format!("m{n} {}", "x".repeat(9_000))).await;
     }
     s.swap("codex").await.unwrap();
     s.say("last").await;
     let chat = s.current_chat().await;
-    let lead = chat.split_once(CLOSE).unwrap().0;
-    assert!(lead.chars().count() <= MAX_CHARS);
-    assert!(chat.contains("User: m0 ") && chat.contains("User: m11 "));
-    assert!(chat.contains(" turns left out]"));
+    let lead = chat.split_once(HISTORY_CLOSE).unwrap().0;
+    assert!(lead.len() <= 60_000, "{}", lead.len());
+    // No model wrote a summary: H7's cut stands for the turns left out,
+    // and the newest turns go whole.
+    assert!(lead.contains("earlier turns are not included."), "{lead}");
+    assert!(lead.contains("The first message was:\nm0 "), "{lead}");
+    assert!(chat.contains("User: m11 "));
+    let summaries = s.entries().await;
+    let cut = summaries
+        .iter()
+        .find(|(k, _)| k == "thread.context_summary")
+        .map(|(_, p)| t::ContextSummaryEvent::decode(p.as_slice()).unwrap())
+        .expect("a cut");
+    assert_eq!(cut.maker, t::SummaryMaker::Cut as i32);
+    assert_eq!(cut.made_by, None);
 }
 
 #[tokio::test]

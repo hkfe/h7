@@ -10,7 +10,8 @@ use h7_services_api::pb;
 use h7_threads::seed::budget::{self, Caps};
 use h7_threads::seed::frame::{DELTA_INTRO, FULL_INTRO};
 use h7_threads::seed::{
-    Body, Entry, Image, Input, Plan, Route, Summary, Target, delta_fits, estimate, plan, render,
+    Body, Entry, Image, Input, Plan, Route, Summary, Target, cut_text, delta_fits, estimate, plan,
+    render,
 };
 use prost::Message;
 use serde_json::{Value, json};
@@ -585,6 +586,41 @@ fn plan_reuses_a_summary_whose_tail_fits() {
         plan(&log.entries, &small(), &[summary(11, 2)]),
         Plan::NeedsSummary { up_to: 6 }
     );
+}
+
+#[test]
+fn a_fork_cuts_after_the_turns_it_inherited() {
+    // Four turns from the parent, at seq 0 as the actor reads them, then
+    // the fork's own log: its created entry and one turn.
+    let mut log = Log::default();
+    for n in 1..=4 {
+        log.user(&format!("{n}{}", "u".repeat(9_000)));
+        log.text("ok");
+    }
+    for e in &mut log.entries {
+        e.seq = 0;
+    }
+    log.push(Body::Other);
+    let own = log.user(&format!("5{}", "u".repeat(9_000)));
+    log.text("ok");
+    // Two turns would fit beside a summary, but the older is inherited:
+    // the cut takes every inherited turn and ends before the fork's own.
+    let up_to = own - 1;
+    assert_eq!(
+        plan(&log.entries, &small(), &[]),
+        Plan::NeedsSummary { up_to }
+    );
+    assert!(cut_text(&log.entries, up_to).starts_with("4 earlier turns are not included."));
+    let summary = Summary {
+        seq: 100,
+        text: "Goal: ship.".into(),
+        covers_to_seq: up_to,
+        by: None,
+    };
+    let text = render(&full(&log, &small(), Some(&summary))).unwrap().text;
+    assert!(text.contains("<summary of=\"turns 1-4\""));
+    assert!(text.contains("<turn n=\"5\""));
+    assert!(!text.contains("<turn n=\"4\""));
 }
 
 #[test]

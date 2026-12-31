@@ -17,7 +17,6 @@ pub mod derive;
 pub mod error;
 pub mod facts;
 pub mod grants;
-pub mod handoff;
 pub mod host;
 pub mod keeper;
 pub mod kinds;
