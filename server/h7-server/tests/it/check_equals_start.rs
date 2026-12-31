@@ -256,7 +256,7 @@ fn scripted_run(dir: &Path) -> Run {
     let Some(message) = &case.message else {
         return Run::Started { denied: Vec::new() };
     };
-    let last = message.lines().last().unwrap_or_default();
+    let last = message.lines().next_back().unwrap_or_default();
     let tail = |tag: &str| {
         message
             .find(tag)
