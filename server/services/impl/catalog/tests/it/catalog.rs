@@ -695,7 +695,7 @@ async fn set_keeps_a_builtin_value_in_the_log_and_a_plugin_value_in_its_file() {
     .unwrap();
     let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
     assert_eq!(
-        value_of(&s.settings, "token"),
+        value_of(&s.settings, "notes/token"),
         None,
         "a plugin's own value is ignored"
     );
@@ -707,10 +707,10 @@ async fn set_keeps_a_builtin_value_in_the_log_and_a_plugin_value_in_its_file() {
         value: value.into(),
     };
     f.call(&t, "set", set("compact", "true")).await.unwrap();
-    f.call(&t, "set", set("token", "abc")).await.unwrap();
+    f.call(&t, "set", set("notes/token", "abc")).await.unwrap();
     let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
     assert_eq!(value_of(&s.settings, "compact"), Some("true"));
-    assert_eq!(value_of(&s.settings, "token"), Some("abc"));
+    assert_eq!(value_of(&s.settings, "notes/token"), Some("abc"));
     let file = f.env.home().join("plugins/notes/settings.toml");
     let stored: toml::Table = std::fs::read_to_string(file).unwrap().parse().unwrap();
     assert_eq!(stored.get("token").and_then(|v| v.as_str()), Some("abc"));
@@ -721,6 +721,11 @@ async fn set_keeps_a_builtin_value_in_the_log_and_a_plugin_value_in_its_file() {
     );
     assert_eq!(
         f.call(&t, "set", set("nope", "1")).await.unwrap_err(),
+        "h7/catalog_unknown_option"
+    );
+    // The plugin's own key is not a catalog id.
+    assert_eq!(
+        f.call(&t, "set", set("token", "1")).await.unwrap_err(),
         "h7/catalog_unknown_option"
     );
 }
@@ -744,7 +749,7 @@ async fn a_list_setting_is_stored_as_an_array_and_read_back_one_item_per_line() 
     .unwrap();
     let t = f.thread();
     let set = c::SetRequest {
-        id: "days".into(),
+        id: "notes/days".into(),
         value: "7\n30".into(),
     };
     f.call(&t, "set", set).await.unwrap();
@@ -755,7 +760,7 @@ async fn a_list_setting_is_stored_as_an_array_and_read_back_one_item_per_line() 
         Some(&toml::Value::Array(vec![7.into(), 30.into()]))
     );
     let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
-    assert_eq!(value_of(&s.settings, "days"), Some("7\n30"));
+    assert_eq!(value_of(&s.settings, "notes/days"), Some("7\n30"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -773,10 +778,10 @@ async fn a_secret_setting_takes_no_value_from_the_settings_file_and_refuses_set(
         .await
         .unwrap();
     let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
-    assert_eq!(value_of(&s.settings, "token"), None);
+    assert_eq!(value_of(&s.settings, "notes/token"), None);
     let t = f.thread();
     let set = c::SetRequest {
-        id: "token".into(),
+        id: "notes/token".into(),
         value: "xyz".into(),
     };
     assert_eq!(
@@ -823,8 +828,70 @@ async fn a_host_offer_lists_commands_and_settings_under_the_plugin_source() {
         [("usage", "plugin:usage")]
     );
     let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
-    assert_eq!(ids_and_sources(&s.settings), [("days", "plugin:usage")]);
-    assert_eq!(value_of(&s.settings, "days"), Some("7"));
+    assert_eq!(
+        ids_and_sources(&s.settings),
+        [("usage/days", "plugin:usage")]
+    );
+    assert_eq!(value_of(&s.settings, "usage/days"), Some("7"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plugins_with_one_setting_key_each_list_it_under_their_own_name() {
+    let f = fixture(Builtins {
+        commands: Vec::new(),
+        settings: vec![text("model")],
+    });
+    let home = f.env.home();
+    std::fs::create_dir_all(home.join("plugins/dispatch")).unwrap();
+    std::fs::write(
+        home.join("plugins/dispatch/settings.toml"),
+        "model = \"opus\"\n",
+    )
+    .unwrap();
+    f.svc
+        .offer_plugins(offers(vec![
+            ("autotitle", offer(&[], vec![text("model")])),
+            ("dispatch", offer(&[], vec![text("model")])),
+            ("worktrees", offer(&[], vec![text("model")])),
+        ]))
+        .await
+        .unwrap();
+    let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
+    assert_eq!(
+        ids_and_sources(&s.settings),
+        [
+            ("model", "builtin"),
+            ("autotitle/model", "plugin:autotitle"),
+            ("dispatch/model", "plugin:dispatch"),
+            ("worktrees/model", "plugin:worktrees"),
+        ]
+    );
+    assert_eq!(value_of(&s.settings, "dispatch/model"), Some("opus"));
+    assert_eq!(value_of(&s.settings, "model"), None);
+
+    let t = f.thread();
+    let set = c::SetRequest {
+        id: "dispatch/model".into(),
+        value: "sonnet".into(),
+    };
+    f.call(&t, "set", set).await.unwrap();
+    let read = |plugin: &str| -> toml::Table {
+        let file = home.join("plugins").join(plugin).join("settings.toml");
+        std::fs::read_to_string(file)
+            .map(|t| t.parse().unwrap())
+            .unwrap_or_default()
+    };
+    // The file keeps the plugin's own key.
+    assert_eq!(
+        read("dispatch").get("model").and_then(|v| v.as_str()),
+        Some("sonnet")
+    );
+    assert!(read("autotitle").is_empty());
+    assert!(read("worktrees").is_empty());
+    let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
+    assert_eq!(value_of(&s.settings, "dispatch/model"), Some("sonnet"));
+    assert_eq!(value_of(&s.settings, "autotitle/model"), None);
+    assert_eq!(value_of(&s.settings, "model"), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -904,7 +971,7 @@ async fn a_bad_offered_entry_is_left_out_and_the_rest_is_kept() {
     let merged: c::CommandsSetEvent = f.last("catalog.commands_set").await;
     assert_eq!(names_and_sources(&merged.commands), [("go", "plugin:good")]);
     let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
-    assert_eq!(ids_and_sources(&s.settings), [("on", "plugin:good")]);
+    assert_eq!(ids_and_sources(&s.settings), [("good/on", "plugin:good")]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

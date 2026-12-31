@@ -589,7 +589,7 @@ Since 2.0.
 
 ```luau
 export type FormProps = Common & {
-	--- Ids of the plugin's own Options.
+	--- The plugin's own setting keys (`model`, not `<plugin>/model`).
 	Options: { string },
 	--- The submit label; none when nil.
 	Submit: string?,
@@ -768,7 +768,7 @@ text      Text; Tone (default "normal")
 list      Items (at most 256)
 table     Columns (at most 16); Rows (at most 256), one cell per column
 progress  Value from 0 to 1; Label; Detail
-form      Options: ids of the plugin's own catalog Options (at most 64)
+form      Options: the plugin's own setting keys (at most 64)
 button    Label; Command, one of the plugin's own commands, registered
           with Input:Command before the panel is set; Args
 ```
