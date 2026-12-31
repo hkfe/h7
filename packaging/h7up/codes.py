@@ -5324,6 +5324,26 @@ CODES = {
         "deprecated": None,
         "replaces": []
     },
+    "h7/sdk_not_plugin_action": {
+        "area": "sdk",
+        "title": "Not a plugin's action",
+        "message": "",
+        "next": "press only actions whose source is plugin:<name>",
+        "fix": "",
+        "doc": "The client asked the SDK to run a catalog action as a plugin's, but the action's source is not plugin:<name> or its id does not start with that plugin's name.",
+        "class": "input",
+        "severity": "error",
+        "fixer": "h7",
+        "retry": "no",
+        "show": "message",
+        "caller_fault": False,
+        "link": None,
+        "once": [],
+        "fields": [],
+        "since": "0.6.0",
+        "deprecated": None,
+        "replaces": []
+    },
     "h7/sdk_protocol": {
         "area": "sdk",
         "title": "The server broke the link protocol",
