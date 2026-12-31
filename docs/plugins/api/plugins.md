@@ -4,7 +4,7 @@
 
 The plugin host (spec 12): list, log, reload, install, update and remove plugins.
 
-Version 1.7.0. Declare it under `[services]` in `plugin.toml` as `plugins = "^1.7"`, then get it with `local Plugins = h7:GetService("Plugins")`.
+Version 1.8.0. Declare it under `[services]` in `plugin.toml` as `plugins = "^1.8"`, then get it with `local Plugins = h7:GetService("Plugins")`.
 
 Its types are in `devtools/docs/types/services/Plugins.d.luau` in the repo.
 
@@ -70,6 +70,7 @@ Updates one plugin, or every registry plugin when name is empty.
 |---|---|
 | `PanelRemoved` | `name: string`, `id: string` |
 | `PanelSet` | `name: string`, `id: string`, `title: string`, `elements: { PluginsPanelElement }` |
+| `Refused` | `name: string`, `refusals: { PluginsRefusal }` |
 | `Started` | `name: string`, `version: string`, `runs: string`, `trust: PluginsTrust?` |
 | `Stopped` | `name: string`, `code: string`, `message: string`, `cause: string`, `restarts: number` |
 
@@ -80,6 +81,10 @@ A plugin removed one of its panels (UI:RemovePanel).
 ### PanelSet
 
 A plugin set one of its panels, whole (UI:SetPanel). The plugin host writes it to the plugin's own log.
+
+### Refused
+
+The calls the Warden refused a plugin, every row, for the Plugin node's refusals (contract spec 8.1). The plugin host writes it to the plugin's own log when a row is new, every 5 minutes while a count grows, and after each start.
 
 ### Started
 
