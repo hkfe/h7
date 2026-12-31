@@ -31,7 +31,8 @@ use h7_kernel::notice::{Notice, NoticeSink};
 use h7_kernel::store::{ActorStore, BoxFuture, NewEntry, Since, StoreFault};
 use h7_kernel::{
     ActorFault, AddrPattern, Address, Behaviour, Body, ChainHead, Ctx, Envelope, Factory, Grant,
-    Kernel, KernelConfig, Kind, Letter, LogEntry, MsgId, Presence, WorkspaceRef, entry_hash,
+    Kernel, KernelConfig, Kind, Letter, LogEntry, MsgId, Presence, WorkspaceError, WorkspaceRef,
+    entry_hash,
 };
 use h7_plugins_host::books::{Books, PluginNotices};
 use h7_plugins_host::catalog::writes_in_workspace;
@@ -319,15 +320,13 @@ pub(crate) struct SpecWorkspaces(Mutex<Vec<SpecWorkspace>>);
 
 impl SpecWorkspaces {
     /// Adds the workspace at `root`, or changes whether it is writable.
-    pub(crate) fn set(&self, root: PathBuf, write: bool) -> Result<(), String> {
+    pub(crate) fn set(&self, root: PathBuf, write: bool) -> Result<(), WorkspaceError> {
         let mut all = lock(&self.0);
         if let Some(w) = all.iter_mut().find(|w| w.root == root) {
             w.write = write;
             return Ok(());
         }
-        let handle = format!("ws://you/spec/ws-{}", all.len() + 1)
-            .parse::<WorkspaceRef>()
-            .map_err(|e| e.to_string())?;
+        let handle = format!("ws://you/spec/ws-{}", all.len() + 1).parse::<WorkspaceRef>()?;
         all.push(SpecWorkspace {
             root,
             handle,
