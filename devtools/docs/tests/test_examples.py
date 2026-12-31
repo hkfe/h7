@@ -212,6 +212,17 @@ class PluginPageTest(unittest.TestCase):
         self.assertIn("- `jump`\n", readme)
         self.assertIn("## 0.2.0\n", (folder / "CHANGELOG.md").read_text(encoding="utf-8"))
 
+    @unittest.skipIf(sys.version_info < (3, 11), "needs tomllib")
+    def test_a_ui_plugin_gets_a_screenshot_and_its_manifests_name(self):
+        page = PLUGIN_PAGE.replace('description = "Counts"\n', 'description = "Counts"\n\n[services]\nui = "^3.0"\n')
+        (self.guide / "tally.md").unlink()
+        (self.guide / "counter.md").write_text(page, encoding="utf-8")
+        out = self.root / "out"
+        [folder] = examples.write_plugins(self.root, out)
+        self.assertEqual(folder, out / "tally")
+        png = (folder / "assets" / "screenshot.png").read_bytes()
+        self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+
 
 class Api3BundleTest(unittest.TestCase):
     def setUp(self):

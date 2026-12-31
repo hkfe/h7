@@ -209,16 +209,32 @@ def readme(manifest: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def screenshot() -> bytes:
+    """A 1x1 grey PNG. `plugin check` wants a screenshot from a plugin
+    that uses UI, and a guide's plugin has none of its own."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    header = struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0)
+    pixels = zlib.compress(b"\x00\x80")
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", pixels) + chunk(b"IEND", b"")
+
+
 def write_plugins(root: Path, out: Path) -> List[Path]:
-    """A folder per plugin page under `out`, named after the page."""
+    """A folder per plugin page under `out`, named after its manifest's
+    name, as `plugin check` asks."""
     import tomllib
 
     if out.exists():
         shutil.rmtree(out)
     written = []
     for plugin in plugins(root):
-        folder = out / Path(plugin.source).stem
         manifest = tomllib.loads(plugin.manifest)
+        folder = out / str(manifest.get("name", Path(plugin.source).stem))
         files = dict(plugin.files)
         files["plugin.toml"] = plugin.manifest
         files["README.md"] = readme(manifest)
@@ -228,6 +244,9 @@ def write_plugins(root: Path, out: Path) -> List[Path]:
             path.parent.mkdir(parents=True, exist_ok=True)
             with open(path, "w", encoding="utf-8", newline="\n") as f:
                 f.write(text)
+        if "ui" in manifest.get("services", {}):
+            (folder / "assets").mkdir(exist_ok=True)
+            (folder / "assets" / "screenshot.png").write_bytes(screenshot())
         written.append(folder)
     return written
 
