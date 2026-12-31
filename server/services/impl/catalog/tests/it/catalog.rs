@@ -954,12 +954,8 @@ async fn a_picker_provider_is_offered_in_ui_picker_and_the_window_draws_by_defau
     let pick = s.settings.iter().find(|o| o.id == "ui/picker").unwrap();
     let choices: Vec<&str> = pick.choices.iter().map(|c| c.value.as_str()).collect();
     assert_eq!(choices, ["client", "alpha", "fuzzy"]);
-    let listed: c::ConflictsSetEvent = f.last("catalog.conflicts_set").await;
-    assert!(
-        listed.conflicts.iter().all(|c| !c.name.contains("picker")),
-        "{:?}",
-        listed.conflicts
-    );
+    // No conflict at all, so the empty list is never written.
+    assert_eq!(f.count("catalog.conflicts_set").await, 0);
 }
 
 fn offers(list: Vec<(&str, PluginOffer)>) -> BTreeMap<String, PluginOffer> {
