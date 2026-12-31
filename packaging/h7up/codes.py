@@ -1864,6 +1864,26 @@ CODES = {
         "deprecated": None,
         "replaces": []
     },
+    "h7/config_key_reserved": {
+        "area": "config",
+        "title": "A key in [keys] is one H7 keeps for itself",
+        "message": "",
+        "next": "bind the action to another key in config.toml [keys]; the guide lists the keys H7 keeps",
+        "fix": "",
+        "doc": "A chord in config.toml [keys] starts with a key H7 keeps for itself (the [reserved] list of actions.toml, such as ctrl+c or enter), so the binding is left out and the action keeps its other keys.",
+        "class": "config",
+        "severity": "warn",
+        "fixer": "person",
+        "retry": "no",
+        "show": "message",
+        "caller_fault": False,
+        "link": None,
+        "once": [],
+        "fields": [],
+        "since": "0.6.0",
+        "deprecated": None,
+        "replaces": []
+    },
     "h7/config_stale": {
         "area": "config",
         "title": "The settings changed since they were read",

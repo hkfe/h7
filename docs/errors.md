@@ -1350,6 +1350,19 @@ A value in config.toml or an H7_LIMITS_ / H7_ISOLATION_ variable is missing its 
 - Next: fix the setting shown, or remove it to use the default
 - Since: 0.6.0
 
+<a id="h7-config_key_reserved"></a>
+
+### `h7/config_key_reserved`
+
+config · warn · you · do not retry
+
+**A key in [keys] is one H7 keeps for itself**
+
+A chord in config.toml [keys] starts with a key H7 keeps for itself (the [reserved] list of actions.toml, such as ctrl+c or enter), so the binding is left out and the action keeps its other keys.
+
+- Next: bind the action to another key in config.toml [keys]; the guide lists the keys H7 keeps
+- Since: 0.6.0
+
 <a id="h7-config_stale"></a>
 
 ### `h7/config_stale`
