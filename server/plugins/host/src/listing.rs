@@ -133,6 +133,8 @@ pub fn option(s: &Setting) -> Option<CatOption> {
             source: String::new(),
             list: None,
             secret: Some(true),
+            origin: None,
+            layers: Vec::new(),
         });
     }
     let default = s.default.as_ref().and_then(|v| match v {
@@ -157,6 +159,8 @@ pub fn option(s: &Setting) -> Option<CatOption> {
         source: String::new(),
         list: list.then_some(true),
         secret: None,
+        origin: None,
+        layers: Vec::new(),
     })
 }
 

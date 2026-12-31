@@ -6,18 +6,20 @@
 
 import { describe, expect, test } from "bun:test"
 
-import { type DecodedOption, type ModelEntry, type Option, OptionKind, type PickSource, type Selection } from "@h7/client"
+import { type DecodedOption, type ModelEntry, type Option, OptionKind, type PickSource, type Selection, SettingLayer } from "@h7/client"
 import { catalog, type Transport } from "@h7/client/gen"
 
 import { char, ctrl, key, type Key } from "../src/input/key"
 import { OptionPicker, type OptionStep, SettingsForm } from "../src/state/options"
+import { optionScreen } from "../src/ui/options"
+import { plain } from "../src/view/text"
 
 const THREAD = "h7://o/n/thread/t1"
 
 const choice = (value: string, label = value) => ({ $typeName: "h7.svc.catalog.Choice" as const, value, label, help: "" })
 
 function option(o: Partial<Omit<Option, "kind">> & { id: string; kind?: OptionKind | "unknown" }): DecodedOption {
-  return { $typeName: "h7.svc.catalog.Option", label: o.id, help: "", kind: OptionKind.CHOICE, choices: [], enabled: true, source: "builtin", ...o }
+  return { $typeName: "h7.svc.catalog.Option", label: o.id, help: "", kind: OptionKind.CHOICE, choices: [], enabled: true, source: "builtin", layers: [], ...o }
 }
 
 function model(provider: string, id: string, more: Partial<ModelEntry> = {}): ModelEntry {
@@ -147,5 +149,21 @@ describe("settings form", () => {
       await form.save(new catalog.CatalogClient(transport))
       expect([c.name, methods]).toEqual([c.name, c.want])
     }
+  })
+})
+
+describe("the settings form", () => {
+  test("a value set for this chat or by this repo says where it comes from", () => {
+    const form = new SettingsForm([
+      option({ id: "notes/style", kind: OptionKind.TEXT, value: "long", origin: SettingLayer.THREAD, source: "plugin:notes" }),
+      option({ id: "notes/depth", kind: OptionKind.TEXT, value: "2", origin: SettingLayer.FOLDER, source: "plugin:notes" }),
+      option({ id: "notes/days", kind: OptionKind.TEXT, value: "7", origin: SettingLayer.GLOBAL, source: "plugin:notes" }),
+    ])
+    const rows = optionScreen(form, "Settings", 80, 20).lines.map(plain)
+    const row = (id: string) => rows.find((r) => r.includes(id)) ?? ""
+    expect(row("notes/style")).toContain("plugin:notes · this chat")
+    expect(row("notes/depth")).toContain("plugin:notes · this repo")
+    expect(row("notes/days")).toContain("plugin:notes")
+    expect(row("notes/days")).not.toContain("·")
   })
 })

@@ -568,6 +568,8 @@ fn builtin_settings() -> Vec<cat::Option> {
         source: "builtin".to_owned(),
         list: None,
         secret: None,
+        origin: None,
+        layers: Vec::new(),
     };
     let reduced = cat::Option {
         id: MOTION_REDUCED.to_owned(),
@@ -583,6 +585,8 @@ fn builtin_settings() -> Vec<cat::Option> {
         source: "builtin".to_owned(),
         list: None,
         secret: None,
+        origin: None,
+        layers: Vec::new(),
     };
     // How much of a new model's window a moved thread's history may fill
     // (routes spec 7.3). `claude_session_file` is config-only, not listed.

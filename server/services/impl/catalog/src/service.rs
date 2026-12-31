@@ -25,6 +25,7 @@ use tokio::sync::{Mutex, watch};
 
 use crate::book::{
     Book, apply, conflicts, merged_actions, merged_commands, merged_settings, own_name,
+    takes_thread, thread_values,
 };
 use crate::settings::{PluginSettings, local_key, out_of_range, valid_plugin};
 
@@ -83,6 +84,9 @@ pub struct Catalog {
     /// options other than mode and effort, which the thread does not
     /// name back, come from it.
     moving: std::sync::Mutex<BTreeMap<String, c::SelectedEvent>>,
+    /// A fork's thread setting values, by the fork's address, until it
+    /// has a Selection to keep them in ([`Catalog::forked`]).
+    forks: std::sync::Mutex<BTreeMap<String, BTreeMap<String, String>>>,
     /// Where `h7/catalog_name_collision` goes; none until the server
     /// attaches it. Weak: the sink's chain holds the store and the
     /// keeper, so a strong handle here would keep them open after stop.
@@ -577,6 +581,7 @@ impl Catalog {
             reported: std::sync::Mutex::new(BTreeMap::new()),
             named: std::sync::Mutex::new(BTreeMap::new()),
             moving: std::sync::Mutex::new(BTreeMap::new()),
+            forks: std::sync::Mutex::new(BTreeMap::new()),
             notices: std::sync::OnceLock::new(),
             raised: std::sync::Mutex::new(BTreeSet::new()),
             conflicts: watch::Sender::new(Vec::new()),
@@ -1103,7 +1108,9 @@ impl Catalog {
             })?;
         let empty = BTreeMap::new();
         let kept = current.map_or(&empty, |s| &s.options);
-        let options = resolve_selection(&model.options, kept, &req.options)?;
+        let mut options = resolve_selection(&model.options, kept, &req.options)?;
+        // The thread's own setting values stay whatever the model.
+        options.extend(self.carried(&book, &key, current));
         // An empty account is the default login; none named keeps the
         // current one while the provider stays.
         let account = match req.account {
@@ -1195,6 +1202,8 @@ impl Catalog {
             Some(s) if s.provider == provider && s.model == model => s.options.clone(),
             _ => BTreeMap::new(),
         };
+        // The thread's own setting values stay whatever the route.
+        options.extend(self.carried(&book, &key, current));
         let account = route.account.filter(|a| !a.is_empty());
         // The pick that asked for this route: its other options come
         // with it. Mode and effort are the thread's to name.
@@ -1224,7 +1233,118 @@ impl Catalog {
         Ok(())
     }
 
+    /// The thread setting values a thread keeps in its next Selection: its
+    /// current ones, or for a fork with no Selection yet those it forked
+    /// with.
+    fn carried(
+        &self,
+        book: &Book,
+        thread: &str,
+        current: Option<&c::SelectedEvent>,
+    ) -> BTreeMap<String, String> {
+        match current {
+            Some(s) => thread_values(&book.settings, &s.options),
+            None => lock(&self.forks).remove(thread).unwrap_or_default(),
+        }
+    }
+
+    /// `child` was forked from `parent`: it starts with the parent's
+    /// thread setting values (plugin API v3 spec 11.2). A value the fork
+    /// already set is kept. Until the fork has a Selection they wait in
+    /// memory; its first one takes them.
+    pub async fn forked(&self, child: &str, parent: &str) -> Result<(), ServiceError> {
+        let (Ok(child), Ok(parent)) = (child.parse::<Address>(), parent.parse::<Address>()) else {
+            return Err(bad_argument("a fork names two thread addresses"));
+        };
+        let _one = self.write.lock().await;
+        let book = self.book().await?;
+        let values = match book.selections.get(&parent.to_string()) {
+            Some(s) => thread_values(&book.settings, &s.options),
+            None => return Ok(()),
+        };
+        if values.is_empty() {
+            return Ok(());
+        }
+        let key = child.to_string();
+        let Some(current) = book.selections.get(&key) else {
+            lock(&self.forks).insert(key, values);
+            return Ok(());
+        };
+        let mut next = current.clone();
+        for (id, value) in values {
+            next.options.entry(id).or_insert(value);
+        }
+        if &next != current {
+            self.append("selected", &next, &self.server()).await?;
+        }
+        Ok(())
+    }
+
+    /// `set` in the thread layer: the value goes in the thread's
+    /// Selection.options under the setting's id; empty clears it there.
+    async fn set_thread(
+        &self,
+        ctx: &CallCtx,
+        book: &Book,
+        option: &CatOption,
+        req: &c::SetRequest,
+    ) -> Result<(), CatalogError> {
+        if !takes_thread(option) {
+            return Err(CatalogError::CatalogDisabled {
+                id: req.id.clone(),
+                reason: "it cannot be set for one thread: its plugin does not allow it".into(),
+            });
+        }
+        let Some(raw) = req.thread.as_deref() else {
+            return Err(other(bad_argument(
+                "the thread layer needs the thread to set it for",
+            )));
+        };
+        let thread: Address = raw.parse().map_err(|e| {
+            other(bad_argument(format!(
+                "{raw:?} is not a thread address: {e}"
+            )))
+        })?;
+        let Some(current) = book.selections.get(&thread.to_string()) else {
+            return Err(CatalogError::CatalogDisabled {
+                id: req.id.clone(),
+                reason: "the thread has not started yet".into(),
+            });
+        };
+        let mut next = current.clone();
+        if req.value.is_empty() {
+            next.options.remove(&req.id);
+        } else {
+            next.options.insert(req.id.clone(), req.value.clone());
+        }
+        if &next != current {
+            self.append("selected", &next, &Origin::call(ctx))
+                .await
+                .map_err(other)?;
+        }
+        Ok(())
+    }
+
     async fn set_now(&self, ctx: &CallCtx, req: c::SetRequest) -> Result<(), CatalogError> {
+        let layer = req
+            .layer
+            .map(|l| c::SettingLayer::try_from(l).unwrap_or(c::SettingLayer::Unspecified));
+        match layer {
+            None | Some(c::SettingLayer::Global | c::SettingLayer::Thread) => {}
+            Some(c::SettingLayer::Folder) => {
+                return Err(CatalogError::CatalogDisabled {
+                    id: req.id,
+                    reason: "a repo's .h7/config.toml sets the folder layer; H7 never writes it"
+                        .into(),
+                });
+            }
+            Some(_) => {
+                return Err(other(bad_argument(format!(
+                    "{:?} is not a setting layer",
+                    req.layer
+                ))));
+            }
+        }
         let _one = self.write.lock().await;
         let book = self.book().await.map_err(other)?;
         let settings = self.settings_of(&book).await.map_err(other)?;
@@ -1251,6 +1371,9 @@ impl Catalog {
                 value: req.value,
             }
             .with_cause(why));
+        }
+        if layer == Some(c::SettingLayer::Thread) {
+            return self.set_thread(ctx, &book, option, &req).await;
         }
         let origin = Origin::call(ctx);
         match option.source.strip_prefix("plugin:") {

@@ -705,6 +705,7 @@ async fn set_keeps_a_builtin_value_in_the_log_and_a_plugin_value_in_its_file() {
     let set = |id: &str, value: &str| c::SetRequest {
         id: id.into(),
         value: value.into(),
+        ..Default::default()
     };
     f.call(&t, "set", set("compact", "true")).await.unwrap();
     f.call(&t, "set", set("notes/token", "abc")).await.unwrap();
@@ -751,6 +752,7 @@ async fn a_list_setting_is_stored_as_an_array_and_read_back_one_item_per_line() 
     let set = c::SetRequest {
         id: "notes/days".into(),
         value: "7\n30".into(),
+        ..Default::default()
     };
     f.call(&t, "set", set).await.unwrap();
     let file = f.env.home().join("plugins/notes/settings.toml");
@@ -783,6 +785,7 @@ async fn a_secret_setting_takes_no_value_from_the_settings_file_and_refuses_set(
     let set = c::SetRequest {
         id: "notes/token".into(),
         value: "xyz".into(),
+        ..Default::default()
     };
     assert_eq!(
         f.call(&t, "set", set).await.unwrap_err(),
@@ -873,6 +876,7 @@ async fn plugins_with_one_setting_key_each_list_it_under_their_own_name() {
     let set = c::SetRequest {
         id: "dispatch/model".into(),
         value: "sonnet".into(),
+        ..Default::default()
     };
     f.call(&t, "set", set).await.unwrap();
     let read = |plugin: &str| -> toml::Table {

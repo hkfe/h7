@@ -817,6 +817,9 @@ impl ThreadActor {
             session,
             behind: self.state.behind(),
         };
+        // Before the fork can name its route, so it starts with this
+        // thread's setting values.
+        self.deps.follower.forked(&self.me, &child);
         let out = ctx.letter(
             child.clone(),
             Kind::Call,
