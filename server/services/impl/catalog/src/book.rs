@@ -290,7 +290,7 @@ pub(crate) fn bound_actions(
     let actions = actions
         .into_iter()
         .map(|mut a| {
-            if keys.folder.iter().any(|id| *id == a.id) {
+            if keys.folder.contains(&a.id) {
                 a.keys.clear();
                 a.keys_from = Some("folder".to_owned());
             } else if let Some(chords) = keys.user.get(&a.id) {
