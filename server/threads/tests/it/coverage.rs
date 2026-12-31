@@ -248,7 +248,8 @@ async fn the_same_guard_denies_the_call_before_claude_decides_and_when_others_as
     assert_eq!(runs.load(Ordering::SeqCst), 1);
     assert!(prompts(&r, &at).await.0.is_empty(), "no card");
     // Codex and ACP send only an approval request: the same guard denies
-    // the same call there.
+    // the same call in that shape. This uses the fake session's shapes,
+    // not the real drivers; the recorded fixtures are a follow-up.
     let (mut r, at, _) = guarded(t::HookVerdict::Deny).await;
     r.call(&at, say("ask:Bash")).await;
     r.until("the deny", || {

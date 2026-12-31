@@ -114,7 +114,11 @@ fn an_ask_makes_claude_ask_about_the_same_call() {
     let can_use_tool = json!({"type": "control_request", "request_id": "cli-3", "request": {
         "subtype": "can_use_tool", "tool_name": "Bash",
         "input": {"command": "rm -rf build"}, "tool_use_id": "toolu_2"}});
-    let events = feed(&mut d, &can_use_tool.to_string());
+    // The approval opens the turn the precheck did not.
+    let events: Vec<_> = feed(&mut d, &can_use_tool.to_string())
+        .into_iter()
+        .filter(|b| !matches!(b, EventBody::TurnStarted))
+        .collect();
     assert_eq!(
         events,
         [EventBody::ApprovalNeeded {
