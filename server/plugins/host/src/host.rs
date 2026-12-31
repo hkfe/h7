@@ -815,7 +815,7 @@ impl PluginHost {
                     keywords: vec![it.key.clone()],
                 })
                 .collect(),
-            ..i::Ask::default()
+            ..Default::default()
         };
         let wait = u64::try_from(PACK_WAIT.as_millis()).unwrap_or(u64::MAX);
         let mut props = crate::ui::prompt_props(&ask, None, now.saturating_add(wait));
