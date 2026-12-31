@@ -2311,6 +2311,20 @@ The plugin's manifest is schema 1 or 2 (plugin API v1); H7 loads only schema 3 p
 - Since: 0.6.0
 - Renamed from: `h7/needs_migrate`
 
+<a id="h7-manifest_reserved"></a>
+
+### `h7/manifest_reserved`
+
+plugin · error · plugin author · do not retry
+
+**A plugin's plugin.toml uses a key kept for a later H7**
+
+[triggers], [shell_hooks], [mcp_servers], [import] and [bridge] are kept for features this H7 does not have. A manifest that uses one is refused, so it never ships a key that does nothing.
+
+- Next: update the plugin, or tell its author; h7 plugin check &lt;folder> names the key
+- Fix: remove the key the problem names: the feature is not in this H7
+- Since: 0.6.0
+
 ## net
 
 HTTP requests to allowed hosts.
