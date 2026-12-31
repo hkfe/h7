@@ -12,11 +12,20 @@
 //! (`h7_plugins_runtime::entry_tap`) and each letter a plugin sends or gets
 //! through the kernel router, with the refusal when it was refused
 //! (`h7_kernel::router::set_route_tap`; contract spec 8.5). Each of those
-//! taps is set only while a stream that named it reads: one per server
-//! process.
+//! taps is set only while a reader that named it reads: one per process.
+//! The plugin taps count their readers across the process, not per hub, so
+//! where more than one server runs in a process (tests/it) one that stops
+//! does not silence the rest; they feed one hub at a time, the newest
+//! whose readers still read.
 //!
-//! Nothing is built while nobody taps: the wire's hooks return at once
-//! when no stream reads. An envelope prints as `wire dump` prints it, so
+//! The replay ring ([`crate::debug_ring`]) reads the hub too, from start
+//! to stop, as a stream that names `plugin` would: it keeps the records of
+//! the last ten minutes for `debug.since` (`h7 debug --since 5m`) and
+//! `h7 bug`. Its records are rendered as a tap renders them, so they are
+//! redacted before they are kept. It keeps no backend line and no log line.
+//!
+//! Nothing is built while neither a tap nor the ring reads: the wire's
+//! hooks return at once. An envelope prints as `wire dump` prints it, so
 //! grant tokens, the payloads that carry a grant and the args of a vault
 //! call never leave the server; a body is cut to [`MAX_BODY`]. A gateway
 //! stream item is typed from what it carries, so a stream opened before the
@@ -64,6 +73,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use super::services::{HostedClassify, service_grant};
 use super::{System, SystemCtx};
 use crate::boot::Booted;
+use crate::debug_ring::Ring;
 use crate::error::ServerError;
 use crate::node::Core;
 use crate::wiredump::{DumpOptions, Dumper, server_event, service_of};
@@ -182,11 +192,25 @@ pub struct DebugHub {
     /// The streams that asked for backend lines; the backend tap is set
     /// while there is one.
     backend_readers: Mutex<usize>,
-    /// The same for plugin entries and the route tap.
-    plugin_readers: Mutex<usize>,
     /// The gateway's open streams, to name a chunk read mid-stream.
     streams: Mutex<Option<Arc<StreamBook>>>,
+    /// The last ten minutes of records, for `debug.since`.
+    ring: Mutex<Ring>,
 }
+
+/// Who reads the plugin entry sink and the route tap, across every hub in
+/// the process, and which hub they feed.
+struct PluginTaps {
+    /// One per reader that named `plugin`, the newest last.
+    readers: Vec<Weak<DebugHub>>,
+    /// The hub the taps feed now.
+    feeds: Weak<DebugHub>,
+}
+
+static PLUGIN_TAPS: Mutex<PluginTaps> = Mutex::new(PluginTaps {
+    readers: Vec::new(),
+    feeds: Weak::new(),
+});
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -207,9 +231,35 @@ impl DebugHub {
             node: Mutex::new(None),
             started: now_ms(),
             backend_readers: Mutex::new(0),
-            plugin_readers: Mutex::new(0),
             streams: Mutex::new(None),
+            ring: Mutex::new(Ring::default()),
         })
+    }
+
+    /// Starts the replay ring: a reader of the hub, as a tap that names
+    /// `plugin` but no tapper, that keeps each record it renders. It runs
+    /// until the task is aborted.
+    pub fn start_ring(self: &Arc<DebugHub>) -> tokio::task::JoinHandle<()> {
+        let wants = Wants {
+            backend: false,
+            plugin: true,
+        };
+        let mut reader = Reader::ring(self.join(None, wants));
+        let hub = self.clone();
+        tokio::spawn(async move {
+            while let Some(record) = reader.next().await {
+                lock(&hub.ring).push(record, now_ms());
+            }
+        })
+    }
+
+    /// What the ring holds from `ms` ago (all it holds for 0), and how far
+    /// back it holds.
+    pub fn replay(&self, ms: u64) -> (d::Ring, Vec<d::Record>) {
+        let now = now_ms();
+        let from = if ms == 0 { 0 } else { now.saturating_sub(ms) };
+        let mut ring = lock(&self.ring);
+        (ring.held(now), ring.since(from, now))
     }
 
     /// The gateway's book of open streams (the server hands it over once
@@ -244,7 +294,7 @@ impl DebugHub {
         *lock(&self.wire) = wire;
     }
 
-    /// Puts an event on the hub, built only while a stream reads.
+    /// Puts an event on the hub, built only while a stream or the ring reads.
     pub fn publish(&self, event: impl FnOnce() -> Event) {
         if self.readers.load(Ordering::Relaxed) == 0 {
             return;
@@ -304,7 +354,15 @@ impl DebugHub {
 
     /// A reader for a stream whose caller is `me` and that named `wants`.
     fn subscribe(self: &Arc<DebugHub>, me: &Address, wants: Wants) -> Subscribed {
-        lock(&self.tappers).push(me.clone());
+        self.join(Some(me.clone()), wants)
+    }
+
+    /// A reader of the hub: a stream's, whose caller `me` is listed as a
+    /// tapper, or the ring's (`None`).
+    fn join(self: &Arc<DebugHub>, me: Option<Address>, wants: Wants) -> Subscribed {
+        if let Some(me) = &me {
+            lock(&self.tappers).push(me.clone());
+        }
         // Count first: an event put on the hub after `subscribe` is never
         // skipped for want of a reader.
         self.readers.fetch_add(1, Ordering::Relaxed);
@@ -317,19 +375,25 @@ impl DebugHub {
             *n += 1;
         }
         if wants.plugin {
-            let mut n = lock(&self.plugin_readers);
-            if *n == 0 {
-                entry_tap::set_sink(Some(self.plugin_sink()));
-                route::set_route_tap(Some(self.route_sink()));
+            let mut taps = lock(&PLUGIN_TAPS);
+            if taps.readers.is_empty() {
+                self.feed_plugin_taps(&mut taps);
             }
-            *n += 1;
+            taps.readers.push(Arc::downgrade(self));
         }
         Subscribed {
             rx,
             hub: self.clone(),
-            me: me.clone(),
+            me,
             wants,
         }
+    }
+
+    /// Points the plugin entry sink and the route tap at this hub.
+    fn feed_plugin_taps(self: &Arc<DebugHub>, taps: &mut PluginTaps) {
+        entry_tap::set_sink(Some(self.plugin_sink()));
+        route::set_route_tap(Some(self.route_sink()));
+        taps.feeds = Arc::downgrade(self);
     }
 
     /// Plugin entries onto the hub; holds the hub weakly.
@@ -516,7 +580,8 @@ fn linked_client(
 struct Subscribed {
     rx: broadcast::Receiver<Arc<Tapped>>,
     hub: Arc<DebugHub>,
-    me: Address,
+    /// The stream's caller, listed as a tapper; `None` for the ring.
+    me: Option<Address>,
     wants: Wants,
 }
 
@@ -530,16 +595,29 @@ impl Drop for Subscribed {
             }
         }
         if self.wants.plugin {
-            let mut n = lock(&self.hub.plugin_readers);
-            *n = n.saturating_sub(1);
-            if *n == 0 {
+            let mut taps = lock(&PLUGIN_TAPS);
+            let me = Arc::downgrade(&self.hub);
+            if let Some(at) = taps.readers.iter().position(|w| w.ptr_eq(&me)) {
+                taps.readers.remove(at);
+            }
+            if taps.readers.is_empty() {
                 entry_tap::set_sink(None);
                 route::set_route_tap(None);
+                taps.feeds = Weak::new();
+            } else if taps.feeds.ptr_eq(&me) && !taps.readers.iter().any(|w| w.ptr_eq(&me)) {
+                // No reader of this hub is left: the newest hub with one
+                // gets the taps.
+                if let Some(next) = taps.readers.iter().rev().find_map(|w| w.upgrade()) {
+                    next.feed_plugin_taps(&mut taps);
+                }
             }
         }
         self.hub.readers.fetch_sub(1, Ordering::Relaxed);
+        let Some(me) = &self.me else {
+            return;
+        };
         let mut tappers = lock(&self.hub.tappers);
-        if let Some(at) = tappers.iter().position(|t| *t == self.me) {
+        if let Some(at) = tappers.iter().position(|t| t == me) {
             tappers.swap_remove(at);
         }
     }
@@ -964,10 +1042,11 @@ fn record(at: u64, kind: &str, client: String, name: String, body: String) -> d:
     }
 }
 
-/// One `debug.tap` stream: the hub's events as records, its own link left out.
+/// One `debug.tap` stream: the hub's events as records, its own link left
+/// out. The ring's reader has no link of its own.
 struct Reader {
     sub: Subscribed,
-    me: Address,
+    me: Option<Address>,
     /// Its own link's records too.
     include_self: bool,
     dumper: Dumper,
@@ -983,6 +1062,20 @@ struct Reader {
 
 impl Reader {
     fn new(sub: Subscribed, me: Address, include_self: bool, log: Option<LogTail>) -> Reader {
+        Reader::with(sub, Some(me), include_self, log)
+    }
+
+    /// The ring's reader: every link's records, no log.
+    fn ring(sub: Subscribed) -> Reader {
+        Reader::with(sub, None, true, None)
+    }
+
+    fn with(
+        sub: Subscribed,
+        me: Option<Address>,
+        include_self: bool,
+        log: Option<LogTail>,
+    ) -> Reader {
         let tick = log.as_ref().map(|_| {
             let mut t = tokio::time::interval(LOG_EVERY);
             t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1004,7 +1097,7 @@ impl Reader {
 
     /// Whether `peer` is this stream's own client.
     fn mine(&self, peer: &Address) -> bool {
-        self.me.is_within(peer)
+        self.me.as_ref().is_some_and(|me| me.is_within(peer))
     }
 
     fn render(&mut self, t: &Tapped) -> Option<d::Record> {
@@ -1189,6 +1282,19 @@ impl Reader {
     }
 }
 
+/// Whether a ring record goes to a `debug.since` caller `me`: plugin
+/// records only when it named `plugin`, its own link's only when it asked.
+fn replayed(r: &d::Record, wants: Wants, me: &Address, include_self: bool) -> bool {
+    if matches!(r.kind.as_str(), PLUGIN | PLUGIN_OUT | PLUGIN_IN) {
+        return wants.plugin;
+    }
+    let mine = r
+        .client
+        .parse::<Address>()
+        .is_ok_and(|peer| me.is_within(&peer));
+    include_self || !mine
+}
+
 /// The `debug` service.
 pub struct DebugTap {
     hub: Arc<DebugHub>,
@@ -1223,6 +1329,31 @@ impl DebugService<CallCtx> for DebugTap {
                 r,
             ))
         }))
+    }
+
+    fn since<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: d::SinceRequest,
+    ) -> rt::BoxStream<'a, Result<d::SinceReply, DebugError>> {
+        let (ring, records) = self.hub.replay(req.ms);
+        let wants = Wants::of(&req.kinds);
+        let me = ctx.caller().clone();
+        let include_self = req.include_self.unwrap_or(false);
+        let first = d::SinceReply {
+            ring: Some(ring),
+            record: None,
+        };
+        let rest = records
+            .into_iter()
+            .filter(move |r| replayed(r, wants, &me, include_self))
+            .map(|r| d::SinceReply {
+                ring: None,
+                record: Some(r),
+            });
+        Box::pin(futures_util::stream::iter(
+            std::iter::once(first).chain(rest).map(Ok),
+        ))
     }
 
     fn clients<'a>(
@@ -1268,6 +1399,8 @@ pub struct DebugSystem {
     hub: Arc<DebugHub>,
     svc: Arc<dyn Hosted>,
     running: Mutex<Option<(Weak<Kernel>, AddrPattern)>>,
+    /// The replay ring's task, from start to stop.
+    ring: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl DebugSystem {
@@ -1277,6 +1410,7 @@ impl DebugSystem {
             svc: Arc::new(DebugTap::new(hub.clone())),
             hub,
             running: Mutex::new(None),
+            ring: Mutex::new(None),
         }
     }
 
@@ -1305,14 +1439,19 @@ impl System for DebugSystem {
             let addr = register(ctx.kernel, &ctx.core.node, self.svc.clone(), Arc::new(cfg))
                 .map_err(|e| ServerError::start("the debug service", e))?;
             *lock(&self.running) = Some((Arc::downgrade(ctx.kernel), AddrPattern::exact(&addr)));
+            // On by default (contract spec 8.5): one bounded buffer.
+            *lock(&self.ring) = Some(self.hub.start_ring());
             Ok(())
         })
     }
 
-    /// Unregisters the actor (its host config holds the kernel's router)
-    /// and lets go of the wire node and the gateway's streams.
+    /// Unregisters the actor (its host config holds the kernel's router),
+    /// stops the ring and lets go of the wire node and the gateway's streams.
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            if let Some(ring) = lock(&self.ring).take() {
+                ring.abort();
+            }
             if let Some((kernel, pattern)) = lock(&self.running).take()
                 && let Some(kernel) = kernel.upgrade()
             {
@@ -2029,6 +2168,60 @@ mod tests {
             plain["changes"][0]["set"]["nodes"][0].is_string(),
             "{plain}"
         );
+    }
+
+    /// The ring's reader as `start_ring` runs it, without the plugin taps:
+    /// those are process-wide, and another test here sets them.
+    #[tokio::test]
+    async fn the_ring_keeps_every_links_records_and_is_no_tapper() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub_in(&dir);
+        hub.set_node(a("h7://o/n"));
+        let mut reader = Reader::ring(hub.join(None, Wants::default()));
+        assert!(hub.server_info().tappers.is_empty());
+        let debug = a("h7://o/n/client/tui-1-debug");
+        let window = a("h7://o/n/client/tui-1");
+        for peer in [debug.clone(), window.clone()] {
+            hub.publish(move || Event::Envelope {
+                dir: TapDir::In,
+                peer,
+                link: 1,
+                env: Box::new(call("h7://o/n/svc/commands", "run")),
+            });
+        }
+        hub.publish(|| Event::Unlink(debug.clone(), 1));
+        for _ in 0..3 {
+            let r = reader.next().await.unwrap();
+            lock(&hub.ring).push(r, now_ms());
+        }
+        let (ring, kept) = hub.replay(0);
+        assert_eq!(ring.records, 3);
+        assert!(ring.from.is_some());
+        let kinds: Vec<_> = kept.iter().map(|r| r.kind.as_str()).collect();
+        assert_eq!(kinds, ["in", "in", "unlink"]);
+        // A caller gets every link's records but its own, unless it asks.
+        let mine = |include_self| {
+            kept.iter()
+                .filter(|r| replayed(r, Wants::default(), &debug, include_self))
+                .count()
+        };
+        assert_eq!(mine(false), 1);
+        assert_eq!(mine(true), 3);
+    }
+
+    #[test]
+    fn a_replay_gives_plugin_records_only_when_named() {
+        let me = a("h7://o/n/client/tui-1-debug");
+        let entry = record(
+            0,
+            PLUGIN,
+            "h7://o/n/plugin/notes".into(),
+            "notes run".into(),
+            "{}".into(),
+        );
+        assert!(!replayed(&entry, Wants::default(), &me, false));
+        let named = Wants::of(&[PLUGIN.to_string()]);
+        assert!(replayed(&entry, named, &me, false));
     }
 
     #[test]

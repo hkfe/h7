@@ -1222,6 +1222,24 @@ link = "u64?"
 name = "string"
 thread = "address?"
 
+[messages."h7.svc.debug.Ring".live]
+bytes = 3
+from = 1
+keep_ms = 4
+lost = 6
+max_bytes = 5
+records = 2
+
+[messages."h7.svc.debug.Ring".retired]
+
+[messages."h7.svc.debug.Ring".types]
+bytes = "u64"
+from = "time?"
+keep_ms = "u64"
+lost = "u64"
+max_bytes = "u64"
+records = "u64"
+
 [messages."h7.svc.debug.ServerInfo".live]
 home = 4
 node = 5
@@ -1239,6 +1257,28 @@ pid = "u32"
 started = "time"
 tappers = "list<string>"
 version = "string"
+
+[messages."h7.svc.debug.SinceReply".live]
+record = 2
+ring = 1
+
+[messages."h7.svc.debug.SinceReply".retired]
+
+[messages."h7.svc.debug.SinceReply".types]
+record = "Record?"
+ring = "Ring?"
+
+[messages."h7.svc.debug.SinceRequest".live]
+include_self = 2
+kinds = 3
+ms = 1
+
+[messages."h7.svc.debug.SinceRequest".retired]
+
+[messages."h7.svc.debug.SinceRequest".types]
+include_self = "bool?"
+kinds = "list<string>"
+ms = "u64"
 
 [messages."h7.svc.debug.StateReply".live]
 clients = 2
