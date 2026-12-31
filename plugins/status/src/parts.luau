@@ -140,7 +140,7 @@ end
 -- A window's share used: dim below 80%, plain to 95%, then warn.
 local function share(label: string, used: number): Piece
 	local pct = math.floor(math.clamp(used, 0, 1) * 100 + 0.5)
-	local tone = if used >= 0.95 then "warn" elseif used >= 0.8 then "normal" else "dim"
+	local tone: "dim" | "normal" | "warn" = if used >= 0.95 then "warn" elseif used >= 0.8 then "normal" else "dim"
 	return { Text = label .. " " .. pct .. "%", Tone = tone }
 end
 
