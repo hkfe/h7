@@ -629,7 +629,7 @@ impl Catalog {
 
     /// Who provides each named interface, from the plugin host's last
     /// offer.
-    fn providers(&self) -> Providers {
+    fn interface_providers(&self) -> Providers {
         let offered = self
             .offered
             .lock()
@@ -741,7 +741,7 @@ impl Catalog {
             &self.settings,
             book,
             &values,
-            &self.providers(),
+            &self.interface_providers(),
         ))
     }
 
@@ -755,7 +755,7 @@ impl Catalog {
                 .await?;
         }
         let settings = self.settings_of(&book).await?;
-        let providers = self.providers();
+        let providers = self.interface_providers();
         let found = conflicts(&self.commands, &self.actions, &settings, &book, &providers);
         if settings != book.settings {
             self.append("settings_set", &c::SettingsSetEvent { settings }, origin)

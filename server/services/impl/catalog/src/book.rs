@@ -361,7 +361,7 @@ fn interface_options(providers: &Providers, book: &Book) -> Vec<CatOption> {
                 default: plugins.first().cloned(),
                 enabled: true,
                 source: "builtin".to_owned(),
-                ..CatOption::default()
+                ..Default::default()
             };
             with_value(o, book.values.get(&id))
         })
