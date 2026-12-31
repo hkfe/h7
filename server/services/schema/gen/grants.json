@@ -37,7 +37,7 @@
       "params": {}
     },
     "approvals": {
-      "version": "1.1.0",
+      "version": "1.2.0",
       "local": false,
       "scopes": {
         "read": {
@@ -930,7 +930,7 @@
       "params": {}
     },
     "thread": {
-      "version": "1.8.0",
+      "version": "1.9.0",
       "local": false,
       "scopes": {
         "account": {

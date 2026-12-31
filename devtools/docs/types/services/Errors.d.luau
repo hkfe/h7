@@ -328,6 +328,7 @@ export type ErrorCode =
 	| "h7/thread_route_denied"
 	| "h7/thread_route_mirrored"
 	| "h7/thread_route_unknown"
+	| "h7/thread_rule_backend_bound"
 	| "h7/thread_session_failed"
 	| "h7/thread_state"
 	| "h7/threads_bad_cwd"
