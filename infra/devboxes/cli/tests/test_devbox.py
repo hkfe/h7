@@ -1902,7 +1902,8 @@ class CiPlanTest(unittest.TestCase):
         self.assertEqual(self.names(["infra/devboxes/cli/ci.py"]), ["deps", "test-rules", "client-parity", "python"])
         self.assertEqual(self.names(["server/threads/src/lib.rs"]),
                          ["deps", "test-rules", "client-parity", "rust-lint", "rust-test"])
-        self.assertEqual(self.names(["clients/tui/src/app.tsx"]), ["deps", "test-rules", "client-parity", "tui"])
+        self.assertEqual(self.names(["clients/tui/src/app.tsx"]),
+                         ["deps", "test-rules", "client-parity", "rust-lint", "rust-test", "tui"])
         self.assertEqual(self.names(["clients/desktop/src/main.tsx"]), ["deps", "test-rules", "client-parity", "desktop"])
         self.assertEqual(self.names([".github/workflows/ci.yml"]),
                          [n for n in ci.JOB_NAMES])
