@@ -641,6 +641,11 @@ impl PluginHost {
         &self.0.node
     }
 
+    /// `name`'s loaded spec, with what it agreed to.
+    pub fn spec(&self, name: &str) -> Option<PluginSpec> {
+        self.0.spec(name)
+    }
+
     /// Wakes `name` and waits for its start. Its own failure to start is
     /// its stop (the kernel holds it), not an error of the host.
     pub(crate) async fn ensure_plugin(&self, name: &str) -> Result<(), HostError> {
