@@ -4730,6 +4730,14 @@ thread = 1
 max = "u32"
 thread = "string"
 
+[messages."h7.svc.thread.ThreadRouteAccountDetails".live]
+to = 1
+
+[messages."h7.svc.thread.ThreadRouteAccountDetails".retired]
+
+[messages."h7.svc.thread.ThreadRouteAccountDetails".types]
+to = "string"
+
 [messages."h7.svc.thread.ThreadRouteDeclinedDetails".live]
 to = 1
 

@@ -864,6 +864,17 @@
       "version": "1.6.0",
       "local": false,
       "scopes": {
+        "account": {
+          "doc": "Move a thread to another account, which decides whose login and plan pays for its turns. Only the person's own windows hold it: no plugin or agent does, and `*` leaves it out.",
+          "basic": false,
+          "implies": [],
+          "grantable": false,
+          "sensitive": true,
+          "consent": "install",
+          "eager": false,
+          "tiers": [],
+          "methods": []
+        },
         "approve": {
           "doc": "Answer approvals and questions in threads. A plugin that sends could approve what it asked, so no plugin holds it.",
           "basic": false,
@@ -887,7 +898,7 @@
           "methods": ["thread.close"]
         },
         "control": {
-          "doc": "Stop turns and change a thread's model, mode, effort or route. A mode can skip approvals.",
+          "doc": "Stop turns and change a thread's model, mode, effort or route. A mode can skip approvals. Changing the account also needs thread:account.",
           "basic": false,
           "implies": [],
           "grantable": true,

@@ -4371,6 +4371,20 @@ The thread's queue holds as many messages as it takes.
 - Next: wait for the queue to send some, or withdraw one
 - Since: 0.6.0
 
+<a id="h7-thread_route_account"></a>
+
+### `h7/thread_route_account`
+
+grant · error · you · do not retry
+
+**Changing the account needs thread:account**
+
+A route that moves the thread to another account needs thread:account besides thread:control. The person's own H7 window holds it; no plugin or agent does, and `*` leaves it out.
+
+- Message: `moving this thread to {to} changes its account, which needs thread:account`
+- Next: change the account from your own H7 window, or pair this device again with --tools '*,thread:account'
+- Since: 0.6.0
+
 <a id="h7-thread_route_child"></a>
 
 ### `h7/thread_route_child`
