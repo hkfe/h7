@@ -374,7 +374,7 @@ test("pairLocal gives up on a pair that hangs, kills it, and keeps only the tail
   const p = pairLocal("/h", "tui-1", "ab", "/x/h7-server", { KEEP: "1" }, {
     timeoutMs: 20,
     spawn: (_cmd, args, opts) => {
-      expect(args).toEqual(["pair", "tui-1", "ab", "--tools", "*,logs:read,server:stop", "--isolation", "I0"])
+      expect(args).toEqual(["pair", "tui-1", "ab", "--tools", "*,logs:read,server:stop,thread:account", "--isolation", "I0"])
       env = opts.env
       return child as never
     },
@@ -400,9 +400,10 @@ test("pairLocal's failure message carries at most the last 4 KiB of stderr", asy
 
 test("a pairing with * that lacks a named-only tool is paired again; one narrowed by hand is not", () => {
   const cases: [string[], boolean][] = [
-    [["*", "logs:read", "server:stop"], false],
-    [["*", "server:stop", "logs:read"], false],
-    // Paired before server:stop existed, or with the default *.
+    [["*", "logs:read", "server:stop", "thread:account"], false],
+    [["*", "thread:account", "server:stop", "logs:read"], false],
+    // Paired before thread:account or server:stop existed, or with the default *.
+    [["*", "logs:read", "server:stop"], true],
     [["*", "logs:read"], true],
     [["*"], true],
     // Narrowed by hand: the owner's choice.
@@ -420,7 +421,7 @@ test("prepareClient pairs a window that has * but not server:stop again, with th
   const key = hex(signer.publicKey)
   writeFileSync(clientsFile(h), `[[client]]\nname = "tui-1"\nkey = "${key}"\ntools = ["*", "logs:read"]\nisolation = "I1"\n`)
   expect((await prepareClient(h, "tui-1", pair)).paired).toBe(true)
-  writeFileSync(clientsFile(h), `[[client]]\nname = "tui-1"\nkey = "${key}"\ntools = ["*", "logs:read", "server:stop"]\nisolation = "I0"\n`)
+  writeFileSync(clientsFile(h), `[[client]]\nname = "tui-1"\nkey = "${key}"\ntools = ["*", "logs:read", "server:stop", "thread:account"]\nisolation = "I0"\n`)
   expect((await prepareClient(h, "tui-1", pair)).paired).toBe(false)
   expect(pairs).toEqual(["tui-1"])
 })
@@ -431,7 +432,7 @@ test("prepareClient pairs a window at I1 again at I0, and leaves a pairing narro
   const pair = async (name: string) => void pairs.push(name)
   const { signer } = await prepareClient(h, "tui-1", noPair)
   const key = hex(signer.publicKey)
-  const all = `tools = ["*", "logs:read", "server:stop"]`
+  const all = `tools = ["*", "logs:read", "server:stop", "thread:account"]`
   const cases: [string, boolean][] = [
     // pair's default level, named or not: 0.6 windows paired before I0.
     [`${all}\nisolation = "I1"`, true],

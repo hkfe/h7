@@ -16,9 +16,15 @@
 //! is answered before the summary runs.
 //! `route.before_change` and `route.after_change` come with the plugin
 //! hooks.
+//!
+//! A route that changes the thread's account needs `thread:account`
+//! besides `thread:control` (owner decision, 31 Dec): the account decides
+//! whose login and plan pays. Only the person's own windows hold it; it is
+//! named-only, so no plugin, agent or `*` device does.
 
 use h7_backend_contract::EffortWhen;
 use h7_backend_runtime::Input;
+use h7_identity::THREAD_ACCOUNT;
 use h7_kernel::store::BoxFuture;
 use h7_kernel::{ActorFault, Address, Body, Ctx, Letter, MsgId};
 use h7_services_api::errors::ThreadError as SvcError;
@@ -238,6 +244,9 @@ pub struct Ask {
     /// Unset: the target's default.
     pub effort: Option<String>,
     pub by: String,
+    /// The caller holds `thread:account`, so the route may change the
+    /// thread's account.
+    pub accounts: bool,
 }
 
 /// What a route request did.
@@ -280,6 +289,7 @@ impl ThreadActor {
             mode: trimmed(req.mode),
             effort: trimmed(req.effort),
             by: asked_by(&letter.from),
+            accounts: self.holds_accounts(letter),
         };
         Ok(match self.route_to(ctx, letter.id, ask).await? {
             Ok(moved) => ok(t::SetRouteReply {
@@ -303,6 +313,12 @@ impl ThreadActor {
         // What the session said since the last drain counts.
         self.drain(ctx).await?;
         self.sync_state().await?;
+        if !ask.accounts && self.moves_account(&ask.route) {
+            return Ok(Err(SvcError::ThreadRouteAccount {
+                to: ask.route.label(),
+            }
+            .into()));
+        }
         let applied = match self.route_check(&ask.route).await? {
             Ok(applied) => applied,
             Err(e) => return Ok(Err(e)),
@@ -367,6 +383,25 @@ impl ThreadActor {
             .apply_route(ctx, cause, &applied, ask)
             .await?
             .map(|()| Moved::Now))
+    }
+
+    /// Whether the caller of `letter` holds `thread:account`: its grant
+    /// verifies and names it (`*` does not cover it).
+    pub(crate) fn holds_accounts(&self, letter: &Letter) -> bool {
+        self.deps
+            .grants
+            .verify_letter(&letter.grant)
+            .is_some_and(|g| g.effective.tools.allows(THREAD_ACCOUNT))
+    }
+
+    /// Whether `to` runs on another account than the thread runs now, and
+    /// than the route that waits names. A route that waits was already
+    /// allowed, so a model picked on top of it changes no account.
+    fn moves_account(&self, to: &Route) -> bool {
+        let to = to.account.as_deref();
+        let now = self.state.route().and_then(|r| r.account.as_deref());
+        let waits = (self.state.pending_route.as_ref()).map(|p| p.route.account.as_deref());
+        to != now && waits != Some(to)
     }
 
     /// Whether the thread may move to `route`: open, not a mirrored
@@ -650,6 +685,8 @@ impl ThreadActor {
                 mode: p.mode,
                 effort: p.effort,
                 by: p.by.unwrap_or_else(|| SERVER.to_owned()),
+                // Its account was checked when it was asked for.
+                accounts: true,
             };
             let done = match self.route_check(&ask.route).await? {
                 // The backend moved there by itself: nothing waits.

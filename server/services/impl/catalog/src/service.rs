@@ -9,7 +9,7 @@ use h7_services_api::catalog::{self, CatalogService};
 use h7_services_api::catalog_rules::{
     OptionFault, Place, model_segment, partition_options, resolve_selection,
 };
-use h7_services_api::errors::CatalogError;
+use h7_services_api::errors::{CatalogError, ThreadError};
 use h7_services_api::pb::catalog as c;
 use h7_services_api::pb::catalog::{ActionMode, Option as CatOption, OptionKind};
 use h7_services_api::pb::intents::Caller;
@@ -106,6 +106,11 @@ fn other(e: ServiceError) -> CatalogError {
 /// The tool a pick needs besides `catalog:select`: it changes the
 /// thread's settings through the thread's own calls, which need it.
 pub const THREAD_CONTROL: &str = "thread:control";
+/// The tool a pick of another account needs besides `thread:control`
+/// (owner decision, 31 Dec). The catalog's own grant holds it, so the
+/// thread lets the catalog's `set_route` through: the catalog checks its
+/// caller first.
+pub const THREAD_ACCOUNT: &str = "thread:account";
 /// The option ids the thread applies itself (`set_effort`, `set_mode`).
 const EFFORT: &str = "effort";
 const MODE: &str = "mode";
@@ -148,6 +153,15 @@ fn route_for(next: &c::SelectedEvent, new_route: bool, named: Option<&t::Route>)
         }
         _ => route_of(next),
     }
+}
+
+/// A pick's route as the thread labels one: `provider model (account)`.
+fn route_label(s: &c::SelectedEvent) -> String {
+    let mut out = format!("{} {}", s.provider, s.model);
+    if let Some(account) = &s.account {
+        out.push_str(&format!(" ({account})"));
+    }
+    out
 }
 
 fn same_route(a: &c::SelectedEvent, b: &c::SelectedEvent) -> bool {
@@ -196,6 +210,20 @@ async fn apply_pick(
         return Err(other(denied(format!(
             "a pick changes {thread}'s settings, which needs {THREAD_CONTROL}"
         ))));
+    }
+    // The account the thread runs or waits for: the route it last named,
+    // else the pick.
+    let running = match named {
+        Some(r) => r.account.as_deref().filter(|a| !a.is_empty()),
+        None => current.and_then(|s| s.account.as_deref()),
+    };
+    if next.account.as_deref() != running && !ctx.allows(THREAD_ACCOUNT) {
+        return Err(other(
+            ThreadError::ThreadRouteAccount {
+                to: route_label(next),
+            }
+            .into(),
+        ));
     }
     let new_route = current.is_none_or(|s| !same_route(s, next));
     let settings = [EFFORT, MODE]

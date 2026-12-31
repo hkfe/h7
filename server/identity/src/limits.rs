@@ -24,15 +24,23 @@ pub const ALL_TOOLS: &str = "*";
 /// any window (`gateway.deliver`): only the plugin host and the commands
 /// service call it, so no client grant gets it from `*`. `catalog:follow`
 /// rewrites a thread's pick (`catalog.follow_route`): only a thread calls it.
+/// [`THREAD_ACCOUNT`] moves a thread to another account: only the person's
+/// own windows name it, so no plugin, agent or `*` device gets it.
 pub const NAMED_ONLY_TOOLS: &[&str] = &[
     "logs:read",
     "server:stop",
     "debug:tap",
     "gateway:deliver",
     "catalog:follow",
+    THREAD_ACCOUNT,
     CONSENT_EXEC,
     CONSENT_GIT,
 ];
+
+/// A route that changes a thread's account needs this besides
+/// `thread:control` (owner decision, 31 Dec): the account decides whose
+/// login and plan pays for the thread's turns.
+pub const THREAD_ACCOUNT: &str = "thread:account";
 
 /// A plugin may run commands (`exec.run`) at I1: the person said so when
 /// they installed it (owner decision, 28 Dec).

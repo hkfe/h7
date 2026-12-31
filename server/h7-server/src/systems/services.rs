@@ -253,8 +253,10 @@ pub fn tools_of(key: &str) -> &'static [&'static str] {
     match key {
         "threads" => &["thread:init"],
         // A thread's pick (`catalog.select`) is applied through the
-        // thread's own set_route, set_mode and set_effort.
-        "catalog" => &["thread:control"],
+        // thread's own set_route, set_mode and set_effort. A pick of
+        // another account needs thread:account too: the catalog checks its
+        // caller holds it before it asks the thread.
+        "catalog" => &["thread:control", "thread:account"],
         _ => &[],
     }
 }
@@ -728,7 +730,7 @@ mod tests {
     #[test]
     fn only_threads_and_the_catalog_call_out() {
         assert_eq!(tools_of("threads"), &["thread:init"]);
-        assert_eq!(tools_of("catalog"), &["thread:control"]);
+        assert_eq!(tools_of("catalog"), &["thread:control", "thread:account"]);
         for key in ["files", "search", "notices", "backends", "unknown"] {
             assert!(tools_of(key).is_empty(), "{key}");
         }

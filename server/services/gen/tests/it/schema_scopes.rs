@@ -104,6 +104,8 @@ const TABLE: &[(&str, &str, Column)] = &[
     ("tasks", "schedule", Basic),
     ("theme", "define", Basic),
     ("theme", "read", Basic),
+    // Only the person's own windows move a thread to another account.
+    ("thread", "account", NotGrantable),
     ("thread", "approve", NotGrantable),
     ("thread", "close", NotGrantable),
     ("thread", "control", Sensitive),

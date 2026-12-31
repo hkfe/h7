@@ -145,7 +145,7 @@ doc = "Runs the thread on another backend, model or account. While the thread is
 args = { route = { n = 1, type = "Route" }, mode = { n = 2, type = "string?", doc = "The mode to run with on the new route; unset keeps today's carry rule." }, effort = { n = 3, type = "string?", doc = "The effort on the new route; unset is the target's default." }, caller = { n = 4, type = "intents.Caller?", doc = "Stamped by the gateway; a client-sent value is replaced." } }
 returns = { changed = { n = 1, type = "bool" }, pending = { n = 2, type = "bool" }, asked = { n = 3, type = "bool", doc = "A hook asked the person to confirm; the answer decides later." } }
 requires = { tool = "thread:control" }
-errors = ["h7/thread_route_unknown", "h7/thread_route_mirrored", "h7/thread_route_child", "h7/thread_route_denied", "h7/thread_closed"]
+errors = ["h7/thread_route_unknown", "h7/thread_route_mirrored", "h7/thread_route_child", "h7/thread_route_denied", "h7/thread_route_account", "h7/thread_closed"]
 
 [calls.rename]
 doc = "Renames the thread. The title is one line; an empty one is h7/bad_argument."
@@ -628,6 +628,17 @@ severity = "error"
 fixer = "person"
 retry = "no"
 
+[errors.thread_route_account]
+title = "Changing the account needs thread:account"
+doc = "A route that moves the thread to another account needs thread:account besides thread:control. The person's own H7 window holds it; no plugin or agent does, and `*` leaves it out."
+message = "moving this thread to {to} changes its account, which needs thread:account"
+next = "change the account from your own H7 window, or pair this device again with --tools '*,thread:account'"
+fields = { to = { n = 1, type = "string" } }
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
+
 [errors.thread_route_denied]
 title = "A plugin held back the move"
 doc = "A plugin's route.before_change hook held the change back."
@@ -661,8 +672,13 @@ doc = "Send messages to threads and change their queues, from your token budget.
 sensitive = true
 
 [scopes.control]
-doc = "Stop turns and change a thread's model, mode, effort or route. A mode can skip approvals."
+doc = "Stop turns and change a thread's model, mode, effort or route. A mode can skip approvals. Changing the account also needs thread:account."
 sensitive = true
+
+[scopes.account]
+doc = "Move a thread to another account, which decides whose login and plan pays for its turns. Only the person's own windows hold it: no plugin or agent does, and `*` leaves it out."
+sensitive = true
+grantable = false
 
 [scopes.approve]
 doc = "Answer approvals and questions in threads. A plugin that sends could approve what it asked, so no plugin holds it."
