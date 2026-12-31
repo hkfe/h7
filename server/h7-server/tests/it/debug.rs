@@ -14,7 +14,8 @@ use h7_server::serve::Server;
 use h7_services_api::pb::commands::ListRequest;
 use h7_services_api::pb::common::{Reply, reply::Result as ReplyResult};
 use h7_services_api::pb::debug::{
-    ClientsReply, ClientsRequest, Record, StateReply, StateRequest, TapReply, TapRequest,
+    ClientsReply, ClientsRequest, Record, Ring, SinceReply, SinceRequest, StateReply, StateRequest,
+    TapReply, TapRequest,
 };
 use h7_services_api::pb::thread as t;
 use h7_services_api::pb::threads as th;
@@ -165,7 +166,59 @@ async fn only_a_debug_tap_client_taps_and_it_sees_the_other_clients_calls() {
     assert_eq!(info.pid, std::process::id());
     assert_eq!(info.tappers, [me.to_string()]);
     assert_eq!(state.clients.len(), 2);
+
+    // The replay ring kept the window's call, and says how far back it holds.
+    let mut replayed = (None, Vec::new());
+    for _ in 0..POLLS {
+        replayed = since(&tapper, &svc).await;
+        if seen(&replayed.1) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let (ring, kept) = replayed;
+    assert!(
+        seen(&kept),
+        "the ring never kept the window's call: {kept:?}"
+    );
+    let ring = ring.expect("the first reply says what the ring holds");
+    assert_eq!(ring.keep_ms, 10 * 60 * 1000);
+    assert!(ring.from.is_some_and(|from| from > 0), "{ring:?}");
+    assert!(
+        kept.iter().all(|r| r.client != me.to_string()),
+        "the ring gave the caller its own link: {kept:?}"
+    );
     server.stop().await;
+}
+
+/// `debug.since` for all the ring holds: what it holds, then its records.
+async fn since(tapper: &Client, svc: &Address) -> (Option<Ring>, Vec<Record>) {
+    let open = tapper
+        .send(
+            Kind::StreamOpen,
+            svc,
+            "since",
+            SinceRequest::default().encode_to_vec(),
+        )
+        .await;
+    let mut ring = None;
+    let mut records = Vec::new();
+    for _ in 0..POLLS {
+        let answers = tapper.answers(open);
+        if answers.iter().any(|e| e.kind == Kind::StreamClose) {
+            for e in answers.iter().filter(|e| e.kind == Kind::StreamChunk) {
+                let ReplyResult::Ok(bytes) = reply(&e.payload) else {
+                    panic!("debug.since failed: {e:?}")
+                };
+                let got = SinceReply::decode(bytes.as_slice()).unwrap();
+                ring = ring.or(got.ring);
+                records.extend(got.record);
+            }
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    (ring, records)
 }
 
 /// Contract spec 8.5: one request's id is the cause at every hop it takes

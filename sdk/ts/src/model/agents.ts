@@ -58,7 +58,7 @@ export const agentsPattern = (thread: string): string => `${thread}/agent/**`
  */
 export class AgentsModel {
   readonly onChange = new Signal<void>()
-  readonly warnings = new Warnings()
+  readonly warnings: Warnings
   private readonly sub: TreeSub
   private readonly stop: () => void
 
@@ -66,6 +66,7 @@ export class AgentsModel {
     source: TreeSource,
     readonly thread: string,
   ) {
+    this.warnings = new Warnings(source.warnings)
     this.sub = source.tree(agentsPattern(thread))
     this.stop = this.sub.replica.changed.connect(() => this.onChange.fire())
   }

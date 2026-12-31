@@ -9,7 +9,7 @@ import { h7Home } from "./connection/address"
 import { clientName, DEBUG_TOOLS, debugName, type Identity, loadIdentity, nodeFile, pairLocal, prepareClient, refusedUnpaired } from "./connection/sdk/identity"
 import { nothingListens, serverPath06 } from "./connection/start"
 
-export const DEBUG_USAGE = `usage: h7 debug [filters] [--out FILE] [--json] [--redact] [--count N]
+export const DEBUG_USAGE = `usage: h7 debug [filters] [--since DURATION] [--out FILE] [--json] [--redact] [--count N]
        h7 debug state [--json]
        h7 debug clients [--json]
        h7 debug view FILE [filters] [--json] [--redact] [--count N]
@@ -25,6 +25,12 @@ and a log page each entry's cause. The server hides grant tokens, vault
 arguments and secret fields, and cuts bodies to 32 KiB.
 It never starts a server. view reads what --out wrote. state shows the
 server and its links; clients only the links.
+
+--since DURATION (30s, 5m, 1h) prints what the server's replay ring holds
+from that long ago, then ends. The server keeps the records of the last
+10 minutes in memory, at most 64 MiB, redacted as a tap is; plugin
+records too, but no log line and no backend line. It says first how far
+back the ring holds.
 
 filters (each but --grep may repeat, or take a comma-separated list):
   --kind K         in, out, wire (both), life (link and unlink), log, lost;
@@ -123,6 +129,8 @@ export interface Filter {
 
 export interface Options {
   filter: Filter
+  /** `--since`: read the replay ring from this many ms ago instead of tapping. */
+  since?: number
   out?: string
   json: boolean
   redact: boolean
@@ -142,6 +150,16 @@ export type Action =
 export function globRe(glob: string): RegExp {
   const body = glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")
   return new RegExp(`^${body}$`, "i")
+}
+
+const UNITS: Record<string, number> = { ms: 1, s: 1000, m: 60_000, h: 3_600_000 }
+
+/** `30s`, `5m`, `1h` or `500ms` in ms. */
+export function parseDuration(text: string): number {
+  const m = /^(\d+)(ms|s|m|h)$/.exec(text.trim())
+  const ms = m ? Number(m[1]) * UNITS[m[2]!]! : Number.NaN
+  if (!Number.isSafeInteger(ms) || ms < 1) throw new Error(`--since ${text}: a duration such as 30s, 5m or 1h`)
+  return ms
 }
 
 const list = (value: string) =>
@@ -223,6 +241,9 @@ export function parseDebug(argv: string[]): Action {
       case "--out":
         options.out = value()
         break
+      case "--since":
+        options.since = parseDuration(value())
+        break
       case "--count": {
         const n = Number(value())
         if (!Number.isInteger(n) || n < 1) throw new Error("--count takes a whole number above 0")
@@ -240,6 +261,7 @@ export function parseDebug(argv: string[]): Action {
   }
   if (sub === "view" || sub === "stats" || sub === "chrome") {
     if (filter.self) throw new Error("--self is for a live tap: a recording keeps what it kept")
+    if (options.since !== undefined) throw new Error("--since reads the server's replay ring, not a recording")
     if (sub === "view" && options.out !== undefined) throw new Error("view does not write: drop --out")
     if (sub === "stats" && (filter.grep !== undefined || options.out !== undefined || options.redact || options.count !== undefined)) {
       throw new Error("stats takes filters and --json only")
@@ -496,11 +518,34 @@ export interface TapAsk {
   kinds: string[]
 }
 
+/** What the server's replay ring holds now, as `debug.since` says first. */
+export interface RingHeld {
+  /** Its oldest record (unix ms); unset when it holds none. */
+  from?: number
+  records: number
+  bytes: number
+  keepMs: number
+  maxBytes: number
+  /** Records it dropped to stay under `maxBytes`. */
+  lost: number
+}
+
+/** What `debug.since` asks for: how far back, and as a tap asks. */
+export interface SinceAsk {
+  ms: number
+  includeSelf: boolean
+  kinds: string[]
+}
+
+/** One reply of `debug.since`: what the ring holds, then each record. */
+export type SinceItem = { ring: RingHeld } | { record: DebugRecord }
+
 /** The link `h7 debug` needs: the debug service's calls and a way to close. */
 export interface DebugLink {
   clients(): Promise<LinkedClient[]>
   state(): Promise<ServerState>
   tap(ask: TapAsk): AsyncIterable<DebugRecord>
+  since(ask: SinceAsk): AsyncIterable<SinceItem>
   close(): Promise<void> | void
 }
 
@@ -510,6 +555,8 @@ export interface DebugDeps {
   pair?: (name: string, keyHex: string) => Promise<void>
   connect?: (id: Identity) => Promise<DebugLink>
   print?: (text: string) => void
+  /** What is said beside the records (how far back the ring holds); default stderr. */
+  note?: (text: string) => void
   /** Ctrl-C: ends a live tap. */
   onInterrupt?: (stop: () => void) => void
 }
@@ -560,6 +607,17 @@ async function connectDebug(id: Identity): Promise<DebugLink> {
     },
     tap: async function* (ask: TapAsk) {
       for await (const reply of svc.tap({ logs: ask.logs, includeSelf: ask.includeSelf, kinds: ask.kinds })) if (reply.record) yield fromWire(reply.record)
+    },
+    since: async function* (ask: SinceAsk) {
+      for await (const reply of svc.since({ ms: BigInt(ask.ms), includeSelf: ask.includeSelf, kinds: ask.kinds })) {
+        const r = reply.ring
+        if (r) {
+          const ring: RingHeld = { records: Number(r.records), bytes: Number(r.bytes), keepMs: Number(r.keepMs), maxBytes: Number(r.maxBytes), lost: Number(r.lost) }
+          if (r.from !== undefined) ring.from = Number(r.from)
+          yield { ring }
+        }
+        if (reply.record) yield { record: fromWire(reply.record) }
+      }
     },
     close: () => client.close(),
   }
@@ -658,6 +716,29 @@ export function tapAsk(f: Filter): TapAsk {
   return { logs: f.kinds.size === 0 || f.kinds.has("log"), includeSelf: f.self, kinds }
 }
 
+const MIB = 1024 * 1024
+
+/** Minutes or seconds, as a person says them: `10 minutes`, `45 seconds`. */
+function span(ms: number): string {
+  if (ms >= 60_000) {
+    const m = Math.round(ms / 60_000)
+    return `${m} minute${m === 1 ? "" : "s"}`
+  }
+  const s = Math.max(1, Math.round(ms / 1000))
+  return `${s} second${s === 1 ? "" : "s"}`
+}
+
+/** How far back the replay ring holds, against how far `--since` asked. */
+export function ringText(ring: RingHeld, askedMs: number, now: number): string {
+  const keeps = `it keeps the last ${span(ring.keepMs)}, at most ${Math.round(ring.maxBytes / MIB)} MiB`
+  if (ring.from === undefined) return `the replay ring holds nothing yet (${keeps})`
+  const back = now - ring.from
+  const size = `${ring.records} records, ${(ring.bytes / MIB).toFixed(1)} MiB`
+  const short = askedMs > back ? `; that is less than the ${span(askedMs)} asked` : ""
+  const lost = ring.lost > 0 ? `; ${ring.lost} older records were dropped to stay under its cap` : ""
+  return `the replay ring holds ${span(back)} back, from ${clock(ring.from)} (${size}; ${keeps})${short}${lost}`
+}
+
 /** `h7 debug clients`: one row a link. */
 export function clientsTable(clients: LinkedClient[]): string[] {
   if (clients.length === 0) return ["no client is linked"]
@@ -684,6 +765,21 @@ function table(head: string[], rows: string[][]): string[] {
   const all = [head, ...rows]
   const widths = head.map((_, i) => Math.max(...all.map((r) => (r[i] ?? "").length)))
   return all.map((r) => r.map((cell, i) => (i === r.length - 1 ? cell : cell.padEnd(widths[i]!))).join("  "))
+}
+
+/** `h7 debug --since`: what the ring holds through the sink, after how far back it holds. */
+async function replay(link: DebugLink, options: Options, ms: number, sink: Sink, note: (text: string) => void): Promise<number> {
+  const { includeSelf, kinds } = tapAsk(options.filter)
+  try {
+    for await (const item of link.since({ ms, includeSelf, kinds })) {
+      if ("ring" in item) note(ringText(item.ring, ms, Date.now()))
+      else if (!sink.take(item.record)) break
+    }
+  } catch (error) {
+    process.stderr.write(`h7 debug: cannot read the replay ring: ${(error as Error).message}\n`)
+    return 1
+  }
+  return 0
 }
 
 /** `h7 debug ...`: its exit code. */
@@ -724,6 +820,7 @@ export async function runDebug(argv: string[], deps: DebugDeps = {}): Promise<nu
     const { options } = action
     if (options.out !== undefined) writeFileSync(options.out, "", { flag: "a" })
     const sink = new Sink(options, print)
+    if (options.since !== undefined) return await replay(link, options, options.since, sink, deps.note ?? ((text) => void process.stderr.write(`${text}\n`)))
     const records = link.tap(tapAsk(options.filter))[Symbol.asyncIterator]()
     let interrupted = false
     deps.onInterrupt?.(() => {

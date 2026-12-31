@@ -34,7 +34,7 @@ async function setup(put: (gw: FakeGateway) => void) {
   open.push(c)
   const sub = c.tree("plugin/**")
   await sub.ready
-  return { gw, c, replica: sub.replica }
+  return { gw, c, sub, replica: sub.replica }
 }
 
 function mount(gw: FakeGateway, address: string, slot: UiSlot | string | number, extra: Record<string, unknown> = {}) {
@@ -153,6 +153,41 @@ test("an unknown component is kept with a warning; a node that cannot be read is
   ])
 })
 
+test("a refused UI tree goes to the server with diagnostics.report, naming its plugin, once", async () => {
+  const { gw, c, sub } = await setup((gw) => {
+    gw.features = ["diagnostics.v1"]
+    mount(gw, M1, UiSlot.SCREEN, { nodes: [node({ path: "", depth: 0, component: C.STACK }), node({ path: "0", depth: 1, component: 99 as C, fallback: "a map" })] })
+  })
+  // Each redraw decodes the tree again: the server is told once.
+  mountOf(sub.replica.node(M1)!, sub.warnings)
+  mountOf(sub.replica.node(M1)!, sub.warnings)
+  expect(c.warnings.current()).toEqual([{ kind: "unknown_ui_component", address: M1, detail: "99", plugin: "git" }])
+  for (let i = 0; i < 100 && gw.reports.length === 0; i++) await new Promise((r) => setTimeout(r, 5))
+  await new Promise((r) => setTimeout(r, 20))
+  expect(gw.reports).toEqual([{ kind: "unknown_ui_component", detail: "99", address: M1, plugin: "git", from: ME.toString() }])
+})
+
+test("diagnostics.report goes once per plugin, kind and detail, and at most 30 a minute", async () => {
+  const { gw, c } = await setup((gw) => (gw.features = ["diagnostics.v1"]))
+  // One bad tree: the same name at many nodes is one report.
+  for (let i = 0; i < 5; i++) c.warnings.warn({ kind: "unknown_node", address: `${GIT}/n/${i}`, detail: "Map" })
+  for (let i = 0; i < 50; i++) c.warnings.warn({ kind: "bad_value", address: `${GIT}/n/${i}`, detail: `UiNode${i}` })
+  for (let i = 0; i < 100 && gw.reports.length < 30; i++) await new Promise((r) => setTimeout(r, 5))
+  await new Promise((r) => setTimeout(r, 20))
+  expect(gw.reports.length).toBe(30)
+  expect(gw.reports.filter((r) => r.detail === "Map").length).toBe(1)
+  // The rest stay in the sink.
+  expect(c.warnings.current().length).toBe(55)
+})
+
+test("a server without diagnostics is told nothing", async () => {
+  const { gw, c, sub } = await setup((gw) => mount(gw, M1, UiSlot.SCREEN, { nodes: [node({ path: "", depth: 0, component: 99 as C })] }))
+  mountOf(sub.replica.node(M1)!, sub.warnings)
+  expect(c.warnings.current().map((w) => w.kind)).toEqual(["unknown_ui_component"])
+  await new Promise((r) => setTimeout(r, 20))
+  expect(gw.reports).toEqual([])
+})
+
 test("a mount in a slot this client does not know is left out, with a warning", async () => {
   const warnings = new Warnings()
   const { replica } = await setup((gw) => {
@@ -189,11 +224,14 @@ test("accents read as palettes and words; a colour that is not #rrggbb or not fo
     gw.set(`${GIT}/accent/calm`, "Accent", "words", ["Pondering", " ", "Musing"])
     gw.set(`${GIT}/accent/new`, "Accent", "kind", 9)
   })
-  expect(accents(replica)).toEqual([
+  const warnings = new Warnings()
+  expect(accents(replica, undefined, warnings)).toEqual([
     expect.objectContaining({ id: "calm", kind: "words", words: ["Pondering", "Musing"] }),
     expect.objectContaining({ id: "dusk", kind: "palette", label: "Dusk", colors: { accent: "#aabbcc", bg: "#101010" } }),
   ])
   expect(accents(replica, "palette").map((a) => a.id)).toEqual(["dusk"])
+  // A kind this client does not know is left out, with a warning.
+  expect(warnings.current().map((w) => [w.kind, w.detail, w.plugin])).toEqual([["unknown_enum", "AccentKind:9", "git"]])
 })
 
 const option = (id: string, source: string): DecodedOption => ({ id, source, label: id, help: "", kind: OptionKind.TOGGLE, choices: [], enabled: true }) as unknown as DecodedOption

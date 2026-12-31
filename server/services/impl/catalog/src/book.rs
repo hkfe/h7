@@ -37,6 +37,9 @@ pub(crate) struct Book {
     pub plugin_actions: BTreeMap<String, c::PluginActionsSetEvent>,
     #[prost(message, repeated, tag = "9")]
     pub actions: Vec<c::Action>,
+    /// The last conflicts list written.
+    #[prost(message, repeated, tag = "10")]
+    pub conflicts: Vec<c::Conflict>,
 }
 
 fn decode<M: Message + Default>(e: &StoredEntry) -> Option<M> {
@@ -122,6 +125,11 @@ pub(crate) fn apply(book: &mut Book, e: &StoredEntry) {
         "catalog.actions_set" => {
             if let Some(s) = decode::<c::ActionsSetEvent>(e) {
                 book.actions = s.actions;
+            }
+        }
+        "catalog.conflicts_set" => {
+            if let Some(s) = decode::<c::ConflictsSetEvent>(e) {
+                book.conflicts = s.conflicts;
             }
         }
         _ => {}
@@ -297,4 +305,148 @@ pub(crate) fn merged_settings(
         })
     });
     builtin.chain(plugins).collect()
+}
+
+/// Adds `loser` to the conflict over `name` that `winner` keeps, or starts
+/// one. `rows` keeps the order names were first found in.
+fn lost(rows: &mut Vec<c::Conflict>, kind: c::ConflictKind, name: &str, winner: &str, loser: &str) {
+    let found = rows
+        .iter_mut()
+        .find(|r| r.kind == kind as i32 && r.name == name && r.winner == winner);
+    match found {
+        Some(r) => {
+            if !r.losers.iter().any(|l| l == loser) {
+                r.losers.push(loser.to_owned());
+            }
+        }
+        None => rows.push(c::Conflict {
+            name: name.to_owned(),
+            kind: kind as i32,
+            winner: winner.to_owned(),
+            losers: vec![loser.to_owned()],
+        }),
+    }
+}
+
+/// One spelling per key: no outer spaces, one space between the steps of
+/// a chord, as `@h7/client`'s keymap reads it.
+fn norm_key(k: &str) -> String {
+    k.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A global action, or one whose mode is unknown, acts everywhere.
+fn everywhere(mode: i32) -> bool {
+    !matches!(
+        c::ActionMode::try_from(mode),
+        Ok(c::ActionMode::Composer | c::ActionMode::Transcript | c::ActionMode::Surface)
+    )
+}
+
+/// Whether two actions' keys can act in the same place, as the keymap
+/// in `@h7/client` decides it.
+fn overlap(a: &c::Action, b: &c::Action) -> bool {
+    if everywhere(a.mode) || everywhere(b.mode) {
+        return true;
+    }
+    if a.mode != b.mode {
+        return false;
+    }
+    a.mode != c::ActionMode::Surface as i32 || a.source == b.source
+}
+
+/// The names the merge does not settle by precedence (contract spec 8.8),
+/// from the merged lists' inputs:
+///
+/// - a command two plugins offer: plugins have no order between them, so
+///   the first by name keeps it. A plugin's command that loses to a client
+///   or builtin one, or a skill that loses, is settled by precedence and is
+///   not listed;
+/// - a setting id offered twice: the second is left out;
+/// - an action id offered twice: the second is left out;
+/// - a default key two actions want where both act: the first in the
+///   actions list keeps it, as the keymap does.
+pub(crate) fn conflicts(
+    builtin: &[c::Command],
+    builtin_actions: &[c::Action],
+    settings: &[CatOption],
+    book: &Book,
+) -> Vec<c::Conflict> {
+    let mut rows = Vec::new();
+    // Commands: who keeps each name; none for a client or builtin name,
+    // which precedence settles.
+    let mut owners: BTreeMap<String, Option<&str>> = BTreeMap::new();
+    for cmd in client_commands().iter().chain(builtin) {
+        owners.entry(cmd.name.to_ascii_lowercase()).or_insert(None);
+    }
+    for cmd in book
+        .plugin_commands
+        .values()
+        .flat_map(|p| p.commands.iter())
+    {
+        let key = cmd.name.to_ascii_lowercase();
+        match owners.get(&key) {
+            Some(None) => {}
+            Some(Some(winner)) => {
+                lost(
+                    &mut rows,
+                    c::ConflictKind::Command,
+                    &key,
+                    winner,
+                    &cmd.source,
+                );
+            }
+            None => {
+                owners.insert(key, Some(&cmd.source));
+            }
+        }
+    }
+    // Settings: the merged list keeps both; the first is the one used.
+    let mut ids: BTreeMap<&str, &str> = BTreeMap::new();
+    for o in settings {
+        match ids.get(o.id.as_str()) {
+            Some(winner) => lost(
+                &mut rows,
+                c::ConflictKind::Setting,
+                &o.id,
+                winner,
+                &o.source,
+            ),
+            None => {
+                ids.insert(&o.id, &o.source);
+            }
+        }
+    }
+    // Actions: the first with an id keeps it, as `merged_actions` does.
+    let plugin_actions = book.plugin_actions.values().flat_map(|p| p.actions.iter());
+    let mut kept: Vec<&c::Action> = Vec::new();
+    for a in builtin_actions.iter().chain(plugin_actions) {
+        match kept.iter().find(|k| k.id == a.id) {
+            Some(winner) => lost(
+                &mut rows,
+                c::ConflictKind::Action,
+                &a.id,
+                &winner.source,
+                &a.source,
+            ),
+            None => kept.push(a),
+        }
+    }
+    // Keys: the first action in the list keeps a key where both act.
+    let mut bound: Vec<(String, &c::Action)> = Vec::new();
+    for a in kept {
+        let mut own: BTreeSet<String> = BTreeSet::new();
+        for raw in &a.keys {
+            let key = norm_key(raw);
+            if key.is_empty() || !own.insert(key.clone()) {
+                continue;
+            }
+            match bound.iter().find(|(k, b)| *k == key && overlap(b, a)) {
+                Some((_, winner)) => {
+                    lost(&mut rows, c::ConflictKind::Key, &key, &winner.id, &a.id);
+                }
+                None => bound.push((key, a)),
+            }
+        }
+    }
+    rows
 }
