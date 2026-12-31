@@ -267,6 +267,55 @@ class SchemaTest(Base):
         self.assertEqual(found[2], "plugins/registry.toml: [plugins.d] a default ships with every H7, so it has no h7 range")
 
 
+    def test_incompatible_needs_a_version_and_a_reason_and_no_default(self):
+        for name in "abcdef":
+            self.t.plugin(name, manifest_v1(name, default=name == "d"))
+        self.t.registry(
+            """\
+            [plugins.a]
+            tier = "official"
+            h7 = "<0.6.0"
+            incompatible = "0.6.0"
+            reason = "uses the 0.5 sessions API"
+
+            [plugins.b]
+            tier = "official"
+            incompatible = "soon"
+            reason = "x"
+
+            [plugins.c]
+            tier = "official"
+            incompatible = "0.6.0"
+
+            [plugins.d]
+            tier = "official"
+            default = true
+            incompatible = "0.6.0"
+            reason = "x"
+
+            [plugins.e]
+            tier = "official"
+            reason = "x"
+
+            [plugins.f]
+            tier = "official"
+            h7 = ">=0.5.0"
+            incompatible = "0.6.0"
+            reason = "x"
+            """
+        )
+        self.assertEqual(
+            self.problems(),
+            [
+                "plugins/registry.toml: [plugins.b] incompatible is not an H7 version (MAJOR.MINOR.PATCH)",
+                "plugins/registry.toml: [plugins.c] incompatible needs a reason",
+                "plugins/registry.toml: [plugins.d] a default starts on every H7 it ships with, so it is not incompatible",
+                "plugins/registry.toml: [plugins.e] reason is only for an incompatible plugin",
+                'plugins/registry.toml: [plugins.f] h7 ">=0.5.0" allows 0.6.0, which incompatible says it does not start on',
+            ],
+        )
+
+
 class FoldersTest(Base):
     def test_every_folder_has_an_entry_and_every_entry_a_folder(self):
         self.t.plugin("a", manifest_v1("a"))
@@ -600,6 +649,37 @@ class IndexTest(Base):
         self.assertEqual(plugins["lazy"]["h7"], "<0.6.0")
         self.assertNotIn("h7", plugins["git"])
 
+    def test_trust_is_official_or_community(self):
+        plugins = build_index.build(self.t.root)["plugins"]
+        self.assertEqual(plugins["git"]["trust"], "official")
+        # A verified community plugin is still community trust.
+        self.assertEqual(plugins["lazy"]["tier"], "verified")
+        self.assertEqual(plugins["lazy"]["trust"], "community")
+
+    def test_starts_on_comes_from_min_h7_and_incompatible(self):
+        self.t.registry(
+            (self.t.plugins / "registry.toml").read_text(encoding="utf-8").replace(
+                '[plugins.lazy]\ntier = "community"\n',
+                '[plugins.lazy]\ntier = "community"\nh7 = "<0.6.0"\nincompatible = "0.6.0"\nreason = "uses the 0.5 sessions API"\n',
+            )
+        )
+        self.assertEqual(build_index.problems(self.t.root), [])
+        plugins = build_index.build(self.t.root)["plugins"]
+        # The manifest's min, then the registry's range; the same bound once.
+        lazy = plugins["lazy"]
+        self.assertEqual(lazy["versions"][lazy["latest"]]["starts_on"], ">=0.4.0, <0.6.0")
+        self.assertNotIn("starts_on", lazy)
+        self.assertEqual(plugins["lazy"]["incompatible"], "0.6.0")
+        self.assertEqual(plugins["lazy"]["reason"], "uses the 0.5 sessions API")
+        git = plugins["git"]
+        self.assertEqual(git["versions"][git["latest"]]["starts_on"], ">=0.3.0")
+        for key in ("incompatible", "reason"):
+            self.assertNotIn(key, plugins["git"])
+
+    def test_starts_on_without_any_bound_is_every_h7(self):
+        self.assertEqual(build_index.starts_on({}, {"tier": "official"}), "*")
+        self.assertEqual(build_index.starts_on({}, {"tier": "official", "incompatible": "0.6.0"}), "<0.6.0")
+
     def test_the_previous_index_keeps_older_versions(self):
         old = build_index.build(self.t.root)
         self.t.plugin("lazy", manifest_v1("lazy", version="1.3.0"))
@@ -760,6 +840,16 @@ class RepoTest(unittest.TestCase):
         # start on 0.6: the registry says so, so 0.6 does not install them.
         for_05 = {name for name, entry in entries.items() if entry.get("h7") == "<0.6.0"}
         self.assertEqual(for_05, {"groups", "thinking", "agents", "status", "models", "backend"})
+        # Contract spec 9.3: the same six are incompatible from 0.6.0, each
+        # with its reason, and the index says so.
+        incompatible = {name for name, entry in entries.items() if entry.get("incompatible") == "0.6.0"}
+        self.assertEqual(incompatible, for_05)
+        built = build_index.build(ROOT)["plugins"]
+        for name in incompatible:
+            self.assertTrue(entries[name]["reason"].strip(), name)
+            latest = built[name]["versions"][built[name]["latest"]]
+            self.assertEqual(latest["starts_on"], ">=0.5.0, <0.6.0", name)
+            self.assertEqual(built[name]["trust"], "official", name)
         for name in unported:
             manifest = tomllib.loads((ROOT / "plugins" / name / "plugin.toml").read_text(encoding="utf-8"))
             self.assertNotEqual(manifest.get("schema"), 3, f"make {name} a default and drop it from unported")

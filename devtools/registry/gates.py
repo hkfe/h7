@@ -8,12 +8,17 @@
         prints the fixture plugins instead, so they run on their own
         pull request. Writes `root=DIR` and `names=...` to --outputs
         (for $GITHUB_OUTPUT): DIR holds the plugins/ to check.
+    gates.py starts [--root DIR]
+        Print plugins/<name> for each plugin of plugins/registry.toml that
+        is not removed or marked `incompatible`, one per line: the ones
+        `h7-server plugin check --strict` must pass (contract spec 9.3).
     gates.py check --base DIR [--root DIR] [--outputs FILE] [--summary FILE] NAME...
         Run the gates below on each plugin. DIR is a copy of the base
-        branch's tree (at least its plugins/, and its apis/ when it has
-        one: the powerful services come from there); a plugin missing there
-        is a first publish. Prints one line per problem and `ok NAME` for a clean
-        plugin, and exits 1 on any problem. Writes `needs_review=true|false`
+        branch's tree (at least its plugins/, and its
+        server/services/schema/gen/grants.json when it has one: the scopes
+        come from there); a plugin missing there is a first publish.
+        Prints one line per problem and `ok NAME` for a clean plugin, and
+        exits 1 on any problem. Writes `needs_review=true|false`
         to FILE (for $GITHUB_OUTPUT) and a Markdown table to --summary.
     gates.py approved --reviews FILE --head SHA [--root DIR]
                       [--author LOGIN] [--comments FILE]
@@ -35,19 +40,25 @@ The gates here need no H7 build:
   assets/, at most 2 MiB each and 8 MiB in all;
 - semver: the version is above the base's. A change to the services,
   their scopes or parameters needs at least a minor bump, and a new
-  powerful service a breaking one (Cargo's rule: below 1.0 the minor).
+  sensitive scope a breaking one (Cargo's rule: below 1.0 the minor). A
+  plugin holds a service's basic scopes and the ones it lists in
+  `scopes`, with what they imply (contract spec 7.3).
   The tools service's parameters are the [tools.<name>] tables and their
   read_only flags, so a new tool or a read_only flip counts;
 - changelog: CHANGELOG.md has an entry for the version;
 - codeowners: a community plugin has its own /plugins/<name>/ line;
-- tiers: no scope the plugin's tier may not hold (a scope's `tiers` in
-  the base's apis/<svc>/service.toml): Plugins `manage` is for official
-  plugins only;
+- scopes: no listed scope that is not grantable, such as Plugins
+  `manage`, and none the plugin's tier may not hold (a scope's `tiers`);
 - tokens: no path parameter starts with a token the plugin's tier may not
-  use (`token_tiers` in apis/<svc>/service.toml, spec 9.2: `$home` in fs
-  read or write needs Verified or Official). The tier comes from the
-  base's plugins/registry.toml when it has the plugin (a community entry
-  with `verified = true` is Verified), else the head's, else community.
+  use (a param's `token_tiers`, spec 9.2: `$home` in files read or write
+  needs Verified or Official). The tier comes from the base's
+  plugins/registry.toml when it has the plugin (a community entry with
+  `verified = true` is Verified), else the head's, else community.
+
+Scopes, their sensitivity and tiers, and the params' token tiers come
+from the generated server/services/schema/gen/grants.json of the base,
+so a change cannot lower them for itself. A base without one (from
+before the file) uses this checkout's.
 
 A schema 1 or 2 plugin that plugins/registry.toml marks `default = true`,
 H7's own not yet ported, whose versions follow H7's, gets only the review
@@ -92,6 +103,10 @@ GATES_ITSELF = (
     "devtools/registry/analytics_hosts.txt",
     ".github/workflows/plugins.yml",
     f"{FIXTURE}/",
+    # What the gates and the strict check read: a change to either can
+    # break a plugin that did not change.
+    "server/services/schema/gen/grants.json",
+    "plugins/registry.toml",
 )
 # `/approve <sha>` at the start of a line of a maintainer's comment.
 APPROVE = re.compile(r"^/approve[ \t]+([0-9a-f]{7,40})\b", re.MULTILINE)
@@ -101,19 +116,8 @@ SHOTS_MAX = 8 * MIB
 SHOT_SUFFIXES = (".png", ".gif")
 # Keys of a service table that are not scopes or parameters.
 NOT_PARAMS = {"version", "why", "scopes"}
-# The schema-1/2 permissions that grant a powerful service (run is Exec,
-# bypass is sessions.bypass, guard is Approvals). apis/ does not name them,
-# so they always count.
-POWERFUL_V1 = {"run", "bypass", "guard"}
-# The powerful services (spec 4.5) when apis/ does not say: the schema-3
-# keys and POWERFUL_V1.
-POWERFUL = {"exec", "agents", "approvals", "history", "model", "tools"} | POWERFUL_V1
-# The scopes only some tiers may hold when apis/ does not say:
-# {(service key, scope): tiers}.
-TIERED = {("plugins", "manage"): ["official"]}
-# The path tokens only some tiers may use (spec 9.2) when apis/ does not
-# say: apis/fs/service.toml's token_tiers. {service: {param: {token: tiers}}}.
-TOKEN_TIERS = {"fs": {p: {"$home": ["official", "verified", "unverified"]} for p in ("read", "write")}}
+# The generated scope table (contract spec 7.2), committed.
+GRANTS = "server/services/schema/gen/grants.json"
 
 
 @dataclass
@@ -178,44 +182,63 @@ def services(manifest: dict) -> dict[str, dict]:
 
 def agent_tools(manifest: dict) -> dict[str, list[str]]:
     """The tools service's parameters, which come from the top-level
-    `[tools.<name>]` tables (apis/tools/service.toml): every tool, and the
-    read_only ones the user allows without asking."""
+    `[tools.<name>]` tables: every tool, and the read_only ones the user
+    allows without asking."""
     tables = manifest.get("tools")
     tables = tables if isinstance(tables, dict) else {}
     read_only = [name for name, t in tables.items() if isinstance(t, dict) and t.get("read_only") is True]
     return {"tools": sorted(tables), "read_only": sorted(read_only)}
 
 
-def powerful(root: Path) -> set[str]:
-    """The powerful services: from apis/<svc>/service.toml when there is an
-    apis/ folder, else POWERFUL. `root` is the base tree, so a change cannot
-    lower a service's sensitivity and gate itself with it."""
-    apis = root / "apis"
-    if not apis.is_dir():
-        return set(POWERFUL)
-    found = set(POWERFUL_V1)
-    for path in apis.glob("*/service.toml"):
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-        if data.get("sensitivity") == "powerful":
-            found.add(str(data.get("key", path.parent.name)))
+def grants(root: Path) -> dict[str, dict]:
+    """{service key: its grants.json entry}: from the base tree `root` when
+    it has grants.json, so a change cannot lower a scope for itself, else
+    from this checkout's."""
+    path = root / GRANTS
+    if not path.is_file():
+        path = ROOT / GRANTS
+    found = json.loads(path.read_text(encoding="utf-8")).get("services")
+    return found if isinstance(found, dict) else {}
+
+
+def scopes_of(service: dict) -> dict[str, dict]:
+    found = service.get("scopes") if isinstance(service, dict) else None
+    return found if isinstance(found, dict) else {}
+
+
+def held(manifest: dict, table: dict[str, dict]) -> set[tuple[str, str]]:
+    """{(service, scope)} a plugin holds (contract spec 7.3): for each
+    service it declares, the basic scopes and the ones it lists, with what
+    they imply. A service or scope `table` does not know holds nothing."""
+    declared = manifest.get("services") if isinstance(manifest.get("services"), dict) else {}
+    found = set()
+    for key, value in declared.items():
+        scopes = scopes_of(table.get(key))
+        listed = value.get("scopes") if isinstance(value, dict) else None
+        todo = [name for name, scope in scopes.items() if scope.get("basic") is True]
+        todo += [str(name) for name in listed or [] if str(name) in scopes]
+        while todo:
+            name = todo.pop()
+            if (key, name) in found:
+                continue
+            found.add((key, name))
+            todo += [str(n) for n in scopes[name].get("implies") or [] if str(n) in scopes]
     return found
 
 
-def token_tiers(root: Path) -> dict[str, dict[str, dict[str, list[str]]]]:
-    """{service: {param: {token: tiers}}}: from the token_tiers of
-    apis/<svc>/service.toml when there is an apis/ folder, else TOKEN_TIERS.
-    `root` is the base tree, so a change cannot widen a token for itself."""
-    apis = root / "apis"
-    if not apis.is_dir():
-        return {k: {p: dict(t) for p, t in v.items()} for k, v in TOKEN_TIERS.items()}
+def sensitive(manifest: dict, table: dict[str, dict]) -> set[tuple[str, str]]:
+    """The sensitive scopes a plugin holds."""
+    return {(k, s) for k, s in held(manifest, table) if scopes_of(table.get(k))[s].get("sensitive") is True}
+
+
+def token_tiers(table: dict[str, dict]) -> dict[str, dict[str, dict[str, list[str]]]]:
+    """{service: {param: {token: tiers}}}: the params' token_tiers."""
     found: dict[str, dict[str, dict[str, list[str]]]] = {}
-    for path in sorted(apis.glob("*/service.toml")):
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-        key = str(data.get("key", path.parent.name))
-        params = data.get("params")
+    for key, service in sorted(table.items()):
+        params = service.get("params") if isinstance(service, dict) else None
         for name, param in (params if isinstance(params, dict) else {}).items():
             limits = param.get("token_tiers") if isinstance(param, dict) else None
-            if isinstance(limits, dict):
+            if limits:
                 found.setdefault(key, {})[str(name)] = {str(t): [str(x) for x in tiers] for t, tiers in limits.items()}
     return found
 
@@ -323,7 +346,7 @@ def screenshot_problems(folder: Path, ui: bool) -> list[str]:
     return problems
 
 
-def semver_problems(manifest: dict, before: dict | None, strong: set[str]) -> list[str]:
+def semver_problems(manifest: dict, before: dict | None, table: dict[str, dict]) -> list[str]:
     text = str(manifest.get("version", ""))
     try:
         head = semver.Version.parse(text)
@@ -339,9 +362,9 @@ def semver_problems(manifest: dict, before: dict | None, strong: set[str]) -> li
     if head.precedence(base) <= 0:
         return [f"semver: version {text} is not above {before.get('version')}"]
     old, new = services(before), services(manifest)
-    for name in sorted(set(new) - set(old)):
-        if name in strong and not at_least(head, breaking_bump(base)):
-            return [f"semver: new powerful service {name}: {text} needs at least {breaking_bump(base)}"]
+    for key, scope in sorted(sensitive(manifest, table) - sensitive(before, table)):
+        if not at_least(head, breaking_bump(base)):
+            return [f"semver: new sensitive scope {key}.{scope}: {text} needs at least {breaking_bump(base)}"]
     if old != new and not at_least(head, minor_bump(base)):
         return [f"semver: services, scopes or parameters changed: {text} needs at least {minor_bump(base)}"]
     return []
@@ -392,35 +415,22 @@ def tier(root: Path, name: str) -> str | None:
     return entry.get("tier") if isinstance(entry, dict) else None
 
 
-def tiered(root: Path) -> dict[tuple[str, str], list[str]]:
-    """The scopes only some tiers may hold, {(service key, scope): tiers}:
-    from apis/<svc>/service.toml when there is an apis/ folder, else
-    TIERED. `root` is the base tree, so a change cannot open a scope to
-    itself."""
-    apis = root / "apis"
-    if not apis.is_dir():
-        return dict(TIERED)
-    found = {}
-    for path in apis.glob("*/service.toml"):
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-        key = str(data.get("key", path.parent.name))
-        for scope, table in (data.get("scopes") or {}).items():
-            tiers = table.get("tiers") if isinstance(table, dict) else None
-            if tiers:
-                found[(key, str(scope))] = [str(t) for t in tiers]
-    return found
-
-
-def tier_problems(root: Path, base: Path, name: str, manifest: dict) -> list[str]:
-    """A scope the plugin declares that its tier may not hold."""
-    rules = tiered(base)
+def scope_problems(root: Path, base: Path, name: str, manifest: dict, table: dict[str, dict]) -> list[str]:
+    """A scope the plugin lists that no plugin may hold, or that its tier
+    may not."""
     tier = publish_tier(root, base, name)
     problems = []
-    for service, table in sorted(services(manifest).items()):
-        for scope in table.get("scopes", []):
-            allowed = rules.get((service, scope))
-            if allowed and tier not in allowed:
-                problems.append(f"tiers: the {scope} scope of {service} is only for {' or '.join(allowed)} plugins, and {name} is {tier}")
+    for service, declared in sorted(services(manifest).items()):
+        scopes = scopes_of(table.get(service))
+        for scope in declared.get("scopes", []):
+            rule = scopes.get(scope)
+            if not isinstance(rule, dict):
+                continue
+            allowed = rule.get("tiers") or []
+            if rule.get("grantable") is False:
+                problems.append(f"scopes: the {scope} scope of {service} is not open to plugins")
+            elif allowed and tier not in allowed:
+                problems.append(f"scopes: the {scope} scope of {service} is only for {' or '.join(allowed)} plugins, and {name} is {tier}")
     return problems
 
 
@@ -450,6 +460,19 @@ def h7_default(root: Path, name: str) -> bool:
         return False
     entry = data.get("plugins", {}).get(name, {})
     return isinstance(entry, dict) and entry.get("default") is True
+
+
+def starts(root: Path) -> list[str]:
+    """The registry's plugins that must start on this H7, sorted: every
+    entry with a folder that is not removed or marked incompatible."""
+    data = tomllib.loads((root / PLUGINS / "registry.toml").read_text(encoding="utf-8"))
+    found = []
+    for name, entry in sorted((data.get("plugins") or {}).items()):
+        if not isinstance(entry, dict) or "removed" in entry or "incompatible" in entry:
+            continue
+        if (root / PLUGINS / name / "plugin.toml").is_file():
+            found.append(name)
+    return found
 
 
 def gate(name: str, root: Path, base: Path) -> Result:
@@ -486,11 +509,12 @@ def gate(name: str, root: Path, base: Path) -> Result:
         problems.append("tests: no tests/*.spec.luau")
     problems += readme_problems(folder, manifest)
     problems += screenshot_problems(folder, "ui" in services(manifest))
-    problems += semver_problems(manifest, before, powerful(base))
+    table = grants(base)
+    problems += semver_problems(manifest, before, table)
     problems += changelog_problems(folder, manifest)
     problems += codeowners_problems(root, name)
-    problems += tier_problems(root, base, name, manifest)
-    problems += token_problems(manifest, publish_tier(root, base, name), token_tiers(base))
+    problems += scope_problems(root, base, name, manifest, table)
+    problems += token_problems(manifest, publish_tier(root, base, name), token_tiers(table))
     result.problems = [f"{name}: {p}" for p in problems]
     result.review = ["first publish"] if before is None else additions(services(before), services(manifest))
     return result
@@ -542,6 +566,8 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("changed")
     c.add_argument("--files", required=True)
     c.add_argument("--outputs")
+    s = sub.add_parser("starts")
+    s.add_argument("--root", default=str(ROOT))
     k = sub.add_parser("check")
     k.add_argument("--root", default=str(ROOT))
     k.add_argument("--base", required=True)
@@ -566,6 +592,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     root = Path(args.root)
+    if args.command == "starts":
+        for name in starts(root):
+            print(f"{PLUGINS}/{name}")
+        return 0
     if args.command == "approved":
         owners = maintainers(root)
         reviews = json.loads(Path(args.reviews).read_text(encoding="utf-8"))
