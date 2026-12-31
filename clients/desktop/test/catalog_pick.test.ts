@@ -205,14 +205,14 @@ test("a new chat, which has no Selection yet, lists its agent's modes and effort
   app.asks.setMode("default")
   await waitFor(() => app.asks.mode.stage === "open", "the reply")
   expect(app.asks.mode.said).toBeUndefined()
-  expect(selects()).toEqual([`select ${T1} ${JSON.stringify({ thread: T1, options: { mode: "default" }, provider: "claude", model: "opus" })}`])
+  expect(selects()).toEqual([`select ${T1} ${JSON.stringify({ thread: T1, options: { mode: "default" }, provider: "claude", model: "opus", keepLogin: true })}`])
 })
 
 test("a new chat whose model the catalog does not list marks its agent's first one, and a pick of a model names the agent", async () => {
   const { app, selects } = await world(NEW, { backend: "claude" })
   expect((app.link as SdkServer).catalog.selection(T1)).toEqual({ provider: "claude", model: "opus", options: {} })
   await app.link.select(T1, { model: "sonnet", options: {} })
-  expect(selects()).toEqual([`select ${T1} ${JSON.stringify({ thread: T1, model: "sonnet", options: {}, provider: "claude" })}`])
+  expect(selects()).toEqual([`select ${T1} ${JSON.stringify({ thread: T1, model: "sonnet", options: {}, provider: "claude", keepLogin: true })}`])
 })
 
 test("a model with no mode Option lists no modes", async () => {
@@ -257,8 +257,8 @@ test("/model and /effort take a name, in any case, by its id or its label; a wro
   await waitFor(() => selects().length === 3, "the picks")
   const picks = selects().map((call) => JSON.parse(call.slice(call.indexOf("{"))) as { provider?: string; model?: string; options: object })
   expect(picks.map(({ provider, model, options }) => [provider, model, options])).toEqual([
-    ["claude", "sonnet", {}],
-    ["claude", "opus", { effort: "low" }],
+    [undefined, "sonnet", {}],
+    [undefined, "opus", { effort: "low" }],
     [undefined, undefined, { effort: "max" }],
   ])
   expect(() => modelTyped(app, "secret")).toThrow("There is no model secret")
@@ -396,6 +396,5 @@ test("a chat on another account of an agent has the agent's lists, and says that
   await waitFor(() => app.threads.get(T1)?.backend?.name === "Claude (unknown account)", "the agent's name")
   expect(app.link.catalog!.selection(T1)).toMatchObject({ provider: "claude", model: "opus" })
   pickAgent(app)
-  expect(app.models.list!.rows.map(({ id }) => id)).toEqual(["claude"])
-  expect(app.models.list!.current).toBe("claude")
+  expect(app.tells.now?.text).toBe("No other agent here can take this chat over")
 })
