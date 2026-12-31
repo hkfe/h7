@@ -111,6 +111,8 @@ fn a_held_message_goes_only_by_send_now_also_once_read_back() {
     let mut q = fake_queue(&["for work", "for work too"]);
     q.hold_all();
     assert!(q.is_paused());
+    // A "send now" from before meant the other account.
+    assert_eq!(q.send_now("q1", 1), Err(QueueRefusal::Changed));
     q.resume();
     assert_eq!((q.is_paused(), q.take_next()), (true, None));
     // A new message goes, and those stay.
@@ -120,12 +122,12 @@ fn a_held_message_goes_only_by_send_now_also_once_read_back() {
     assert_eq!(q.take_next().unwrap().text, "new");
     assert_eq!((q.is_paused(), q.take_next()), (true, None));
     // Changed or moved, one still waits for a person to send it.
-    q.edit("q1", 1, "for whom?".into()).unwrap();
-    q.move_to("q2", 1, 0).unwrap();
+    q.edit("q1", 2, "for whom?".into()).unwrap();
+    q.move_to("q2", 2, 0).unwrap();
     q.push("newer".into(), Vec::new()).unwrap();
     q.withdraw("q4", 1).unwrap();
     assert_eq!((q.is_paused(), q.take_next()), (true, None));
-    q.send_now("q1", 2).unwrap();
+    q.send_now("q1", 3).unwrap();
     assert_eq!(q.take_next().unwrap().text, "for whom?");
     assert_eq!((q.is_paused(), texts(&q)), (true, vec!["for work too"]));
 }

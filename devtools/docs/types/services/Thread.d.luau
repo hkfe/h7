@@ -167,10 +167,11 @@ declare extern type Thread with
 	--- @error h7/thread_queue_changed
 	--- @since 1.7
 	function QueueMove(self, id: string, rev: number, to: number): Future<nil>
-	--- Sends a queued message now: at once when no turn runs, else first at this turn's end. A paused queue goes on sending.
+	--- Sends a queued message now: at once when no turn runs, else first at this turn's end. A paused queue goes on sending. A held message, written for an account the thread could not move to, needs accounts:use too.
 	--- @tool thread:send
 	--- @tokens
 	--- @error h7/thread_queue_changed
+	--- @error h7/thread_queue_held
 	--- @error h7/thread_closed
 	--- @since 1.7
 	function QueueSendNow(self, id: string, rev: number): Future<nil>
@@ -213,9 +214,10 @@ declare extern type Thread with
 	--- @error h7/thread_route_child
 	--- @error h7/thread_route_denied
 	--- @error h7/thread_route_account
+	--- @error h7/thread_route_changed
 	--- @error h7/thread_closed
 	--- @since 1.7
-	function SetRoute(self, route: ThreadRoute, mode: string?, effort: string?, caller: IntentsCaller?, keep_account: boolean?): Future<ThreadSetRouteReply>
+	function SetRoute(self, route: ThreadRoute, mode: string?, effort: string?, caller: IntentsCaller?, keep_account: boolean?, keep_login: boolean?): Future<ThreadSetRouteReply>
 	--- Starts a child thread (an agent) under this thread.
 	--- @tool thread:spawn
 	--- @tokens

@@ -82,6 +82,7 @@ async fn set_route_with(
         effort: effort.map(str::to_owned),
         caller: None,
         keep_account: None,
+        keep_login: None,
     };
     let body = r
         .call_body(at, call("set_route", req.encode_to_vec()))
@@ -120,6 +121,7 @@ async fn set_route_as(
         effort: None,
         caller: None,
         keep_account: None,
+        keep_login: None,
     };
     let body = r
         .call_body_as(at, call("set_route", req.encode_to_vec()), grant)

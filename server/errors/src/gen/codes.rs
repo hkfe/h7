@@ -1001,8 +1001,14 @@ pub const THREAD_QUEUE_CHANGED: Code = Code::new("h7/thread_queue_changed");
 /// `h7/thread_queue_full`
 pub const THREAD_QUEUE_FULL: Code = Code::new("h7/thread_queue_full");
 
+/// `h7/thread_queue_held`
+pub const THREAD_QUEUE_HELD: Code = Code::new("h7/thread_queue_held");
+
 /// `h7/thread_route_account`
 pub const THREAD_ROUTE_ACCOUNT: Code = Code::new("h7/thread_route_account");
+
+/// `h7/thread_route_changed`
+pub const THREAD_ROUTE_CHANGED: Code = Code::new("h7/thread_route_changed");
 
 /// `h7/thread_route_child`
 pub const THREAD_ROUTE_CHILD: Code = Code::new("h7/thread_route_child");

@@ -284,6 +284,11 @@
           "n": 6,
           "type": "intents.Caller?",
           "secret": false
+        },
+        "keep_login": {
+          "n": 7,
+          "type": "bool?",
+          "secret": false
         }
       }
     },
@@ -1945,6 +1950,11 @@
         },
         "keep_account": {
           "n": 5,
+          "type": "bool?",
+          "secret": false
+        },
+        "keep_login": {
+          "n": 6,
           "type": "bool?",
           "secret": false
         }

@@ -251,6 +251,7 @@ async fn apply_pick(
     caller: Option<&Caller>,
     named: Option<&t::Route>,
     account: Option<&str>,
+    keep_login: bool,
 ) -> Result<Applied, CatalogError> {
     if !ctx.allows(THREAD_CONTROL) {
         return Err(other(denied(format!(
@@ -282,6 +283,7 @@ async fn apply_pick(
             effort: next.options.get(EFFORT).cloned(),
             caller: caller.cloned(),
             keep_account: (!ctx.allows(ACCOUNTS_USE)).then_some(true),
+            keep_login: keep_login.then_some(true),
         };
         let reply = thread_call(ctx, thread, "set_route", args.encode_to_vec()).await?;
         let reply = t::SetRouteReply::decode(reply.as_slice()).map_err(|e| {
@@ -1165,6 +1167,10 @@ impl Catalog {
         if current == Some(&next) {
             return Ok(Applied::default());
         }
+        // What is picked here may be behind the thread: a pick of a model or
+        // an option never moves it to another login.
+        let keep_login =
+            req.keep_login.unwrap_or(false) || (req.provider.is_none() && req.account.is_none());
         let named = lock(&self.named).get(&next.thread).cloned();
         let applied = apply_pick(
             ctx,
@@ -1175,6 +1181,7 @@ impl Catalog {
             req.caller.as_ref(),
             named.as_ref(),
             req.account.as_deref(),
+            keep_login,
         )
         .await?;
         if applied.routed {

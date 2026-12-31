@@ -40,7 +40,7 @@ Each returns a `Future` (a `Stream` for a stream call): `:Await()` (a Stream: `:
 | `Pin(pinned: boolean)` | `Future<nil>` | `thread:edit` | - |
 | `QueueEdit(id: string, rev: number, text: string)` | `Future<number>` | `thread:send` | `h7/thread_queue_changed` |
 | `QueueMove(id: string, rev: number, to: number)` | `Future<nil>` | `thread:send` | `h7/thread_queue_changed` |
-| `QueueSendNow(id: string, rev: number)` | `Future<nil>` | `thread:send`, tokens | `h7/thread_queue_changed`, `h7/thread_closed` |
+| `QueueSendNow(id: string, rev: number)` | `Future<nil>` | `thread:send`, tokens | `h7/thread_queue_changed`, `h7/thread_queue_held`, `h7/thread_closed` |
 | `QueueWithdraw(id: string, rev: number)` | `Future<nil>` | `thread:send` | `h7/thread_queue_changed` |
 | `RemoveContext(id: string)` | `Future<boolean>` | `thread:edit` | - |
 | `Rename(title: string)` | `Future<nil>` | `thread:edit` | - |
@@ -48,7 +48,7 @@ Each returns a `Future` (a `Stream` for a stream call): `:Await()` (a Stream: `:
 | `SetEffort(effort: string)` | `Future<nil>` | `thread:control` | - |
 | `SetMode(mode: string)` | `Future<nil>` | `thread:control` | - |
 | `SetModel(model: string)` | `Future<nil>` | `thread:control` | - |
-| `SetRoute(route: ThreadRoute, mode: string?, effort: string?, caller: IntentsCaller?, keep_account: boolean?)` | `Future<ThreadSetRouteReply>` | `thread:control` | `h7/thread_route_unknown`, `h7/thread_route_mirrored`, `h7/thread_route_child`, `h7/thread_route_denied`, `h7/thread_route_account`, `h7/thread_closed` |
+| `SetRoute(route: ThreadRoute, mode: string?, effort: string?, caller: IntentsCaller?, keep_account: boolean?, keep_login: boolean?)` | `Future<ThreadSetRouteReply>` | `thread:control` | `h7/thread_route_unknown`, `h7/thread_route_mirrored`, `h7/thread_route_child`, `h7/thread_route_denied`, `h7/thread_route_account`, `h7/thread_route_changed`, `h7/thread_closed` |
 | `SpawnAgent(prompt: string, backend: string?, model: string?, background: boolean)` | `Future<string>` | `thread:spawn`, tokens, spawns | - |
 | `Steer(text: string)` | `Future<nil>` | `thread:send`, tokens | `h7/thread_closed` |
 | `SwapBackend(backend: string, model: string?)` | `Future<boolean>` | `thread:control` | `h7/thread_account_needs_ok` |
@@ -100,7 +100,7 @@ Moves a queued message to place `to` (0 is first; past the end is last).
 
 ### QueueSendNow
 
-Sends a queued message now: at once when no turn runs, else first at this turn's end. A paused queue goes on sending.
+Sends a queued message now: at once when no turn runs, else first at this turn's end. A paused queue goes on sending. A held message, written for an account the thread could not move to, needs accounts:use too.
 
 ### QueueWithdraw
 
@@ -418,7 +418,9 @@ Besides the built-in ones on the error codes page, `docs/errors.md` in the repo.
 | `h7/thread_no_request` | nothing is waiting for an answer with id {request_id} | No open approval or question has this id. | it was answered or withdrawn already; nothing to do | `request_id: string` |
 | `h7/thread_queue_changed` | queued message {id} was sent, withdrawn or changed since | A queue call named a message that was sent or withdrawn since, or a rev that is not its rev (another window changed it). | read the queue again and retry on what it holds now | `thread: string`, `id: string` |
 | `h7/thread_queue_full` | {thread} has {max} messages waiting already | The thread's queue holds as many messages as it takes. | wait for the queue to send some, or withdraw one | `thread: string`, `max: u32` |
+| `h7/thread_queue_held` | queued message {id} was written for another account, so sending it needs accounts:use | The message was written for an account the thread was to move to, and the move failed. Only the person sends it from another one: that needs accounts:use besides thread:send. | send it from your own H7 window, or withdraw it | `thread: string`, `id: string` |
 | `h7/thread_route_account` | moving this thread to {to} changes its account, which needs accounts:use | A route that moves the thread to another account needs accounts:use besides thread:control. The person's own H7 window holds it; no plugin or agent does, and `*` leaves it out. | change the account from your own H7 window, or pair this device again with --tools '*,accounts:use' | `to: string` |
+| `h7/thread_route_changed` | this thread now goes on with {on}, so the pick for {to} was not made | The pick was made for the login the thread ran on before. It is refused, so that it does not move the thread back. | read the thread's route again and pick on it | `on: string`, `to: string` |
 | `h7/thread_route_child` | only a top-level thread can move to another backend or account | A child thread keeps its parent's backend and account. It may change its model. | start a new thread on that backend | - |
 | `h7/thread_route_declined` | the move to {to} was cancelled | The person said no, or did not answer, when a route.before_change hook asked to confirm. set_route has already answered by then, so this code reaches the caller in a notify intent. | pick the route again to retry | `to: string` |
 | `h7/thread_route_denied` | {plugin} held back the move to {to}: {reason} | A plugin's route.before_change hook held the change back. | ask the plugin's author, or turn the plugin off in /plugin | `plugin: string`, `to: string`, `reason: string` |

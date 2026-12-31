@@ -280,6 +280,8 @@ pub struct Ask {
     /// The caller holds `accounts:use`, so the route may change the
     /// thread's account.
     pub accounts: bool,
+    /// The route must be on the login the thread runs on or waits for.
+    pub keep_login: bool,
 }
 
 /// What a route request did.
@@ -343,6 +345,7 @@ impl ThreadActor {
             effort: trimmed(req.effort),
             by: asked_by(&letter.from),
             accounts: !req.keep_account.unwrap_or(false) && self.holds_accounts(letter),
+            keep_login: req.keep_login.unwrap_or(false),
         };
         Ok(match self.route_to(ctx, letter.trace(), ask).await? {
             Ok(moved) => ok(t::SetRouteReply {
@@ -361,11 +364,29 @@ impl ThreadActor {
         &mut self,
         ctx: &Ctx,
         cause: MsgId,
-        ask: Ask,
+        mut ask: Ask,
     ) -> Result<Result<Moved, ServiceError>, ActorFault> {
         // What the session said since the last drain counts.
         self.drain(ctx).await?;
         self.sync_state().await?;
+        let waits = self.state.pending_route.as_ref();
+        if let Some(on) = waits.map(|p| &p.route).or(self.state.route())
+            && ask.keep_login
+            && on.login() != ask.route.login()
+        {
+            return Ok(Err(SvcError::ThreadRouteChanged {
+                on: on.label(),
+                to: ask.route.label(),
+            }
+            .into()));
+        }
+        // Another model for a move that waits: who chose its account stays.
+        if let Some(by) = waits
+            .filter(|p| self.account_waits() && p.route.login() == ask.route.login())
+            .and_then(|p| p.by.clone())
+        {
+            ask.by = by;
+        }
         if !ask.accounts && self.moves_account(&ask.route) {
             return Ok(Err(SvcError::ThreadRouteAccount {
                 to: ask.route.label(),
@@ -785,6 +806,7 @@ impl ThreadActor {
                 by: p.by.unwrap_or_else(|| SERVER.to_owned()),
                 // Its account was checked when it was asked for.
                 accounts: true,
+                keep_login: false,
             };
             let done = match self.route_check(&ask.route).await? {
                 // The backend moved there by itself: nothing waits.

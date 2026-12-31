@@ -1503,6 +1503,63 @@ async fn nobody_else_takes_back_or_turns_a_move_that_waits() {
     assert!(s.state(&s.at).await.pending_route.is_none());
 }
 
+/// A pick made for the login the thread was on before, which comes late.
+#[tokio::test]
+async fn a_pick_that_keeps_the_login_never_moves_the_thread_back() {
+    let home = home();
+    let work = home.add("agent", "Work");
+    let mut s = shop(&home, work.id.as_str()).await;
+    let keep = |backend: &str| t::SetRouteRequest {
+        route: Some(t::Route {
+            backend: backend.into(),
+            model: None,
+            account: None,
+        }),
+        keep_login: Some(true),
+        ..Default::default()
+    };
+    let window = s.grant(&WINDOW);
+    s.ask_as(window.clone(), "set_route", keep("agent"))
+        .await
+        .unwrap();
+    let ThreadReply::Spawned { child, .. } = s.spawn("x", "agent").await else {
+        panic!("a child")
+    };
+    let got = s.route_as(&WINDOW, "other", Some(""), false).await;
+    assert!(got.unwrap().pending);
+    // The move that waits is not taken back, nor is one that was made.
+    let got = s.ask_as(window.clone(), "set_route", keep("agent")).await;
+    assert_eq!(got.unwrap_err().code, "h7/thread_route_changed");
+    s.child_ends(&child).await;
+    s.moved_to("other").await;
+    let got = s.ask_as(window.clone(), "set_route", keep("agent")).await;
+    assert_eq!(got.unwrap_err().code, "h7/thread_route_changed");
+    s.ask_as(window, "set_route", keep("other")).await.unwrap();
+    assert_eq!(s.on().await, "other");
+}
+
+#[tokio::test]
+async fn who_chose_an_account_stays_when_another_picks_the_model() {
+    let home = home();
+    let work = home.add("agent", "Work");
+    let id = work.id.as_str();
+    let mut s = shop(&home, "agent").await;
+    let ThreadReply::Spawned { .. } = s.spawn("x", "agent").await else {
+        panic!("a child")
+    };
+    assert_eq!(s.use_account(id, &[]).await.unwrap(), yes(false));
+    let person = s.state(&s.at).await.pending_route.unwrap().by;
+    assert!(person.is_some());
+    let plugin = s.grant(&["thread:control"]);
+    let pick = t::SetModelRequest {
+        model: "big".into(),
+    };
+    s.ask_as(plugin, "set_model", pick).await.unwrap();
+    let waits = s.state(&s.at).await.pending_route.unwrap();
+    assert_eq!(waits.by, person);
+    assert_eq!(waits.route.login(), id);
+}
+
 #[tokio::test]
 async fn what_was_written_for_an_account_stays_when_the_move_fails() {
     let home = home();
@@ -1553,6 +1610,15 @@ async fn what_was_written_for_an_account_stays_when_the_move_fails() {
         last.ends_with("The messages that wait were not sent."),
         "{last}"
     );
+    // Only the person sends one from the account it is on.
+    let item = state.queue.to_event().items[0].clone();
+    let now = t::QueueSendNowRequest {
+        id: item.id,
+        rev: item.rev,
+    };
+    let plugin = s.grant(&["thread:send"]);
+    let got = s.ask_as(plugin, "queue_send_now", now).await;
+    assert_eq!(got.unwrap_err().code, "h7/thread_queue_held");
     // Nor do they go with what is written next, for the account it is on.
     let _ = s.send("for the first").await;
     s.rig.call(&at, ThreadMsg::Status).await;

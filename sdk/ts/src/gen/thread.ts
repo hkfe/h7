@@ -153,7 +153,7 @@ export class ThreadClient {
     return fromBinary(pb.QueueMoveReplySchema, reply);
   }
 
-  /** Sends a queued message now: at once when no turn runs, else first at this turn's end. A paused queue goes on sending. Needs `thread:send`, tokens. Errors: h7/thread_queue_changed, h7/thread_closed. */
+  /** Sends a queued message now: at once when no turn runs, else first at this turn's end. A paused queue goes on sending. A held message, written for an account the thread could not move to, needs accounts:use too. Needs `thread:send`, tokens. Errors: h7/thread_queue_changed, h7/thread_queue_held, h7/thread_closed. */
   async queueSendNow(request: MessageInitShape<typeof pb.QueueSendNowRequestSchema>): Promise<pb.QueueSendNowReply> {
     const reply = await this.transport.call(SERVICE, "queue_send_now", toBinary(pb.QueueSendNowRequestSchema, create(pb.QueueSendNowRequestSchema, request)));
     return fromBinary(pb.QueueSendNowReplySchema, reply);
@@ -201,7 +201,7 @@ export class ThreadClient {
     return fromBinary(pb.SetModelReplySchema, reply);
   }
 
-  /** Runs the thread on another backend, model or account. While the thread is busy the route waits (pending) and applies when it is not. Asking for the applied route clears a pending one. Clients reach this through catalog.select. Needs `thread:control`. Errors: h7/thread_route_unknown, h7/thread_route_mirrored, h7/thread_route_child, h7/thread_route_denied, h7/thread_route_account, h7/thread_closed. */
+  /** Runs the thread on another backend, model or account. While the thread is busy the route waits (pending) and applies when it is not. Asking for the applied route clears a pending one. Clients reach this through catalog.select. Needs `thread:control`. Errors: h7/thread_route_unknown, h7/thread_route_mirrored, h7/thread_route_child, h7/thread_route_denied, h7/thread_route_account, h7/thread_route_changed, h7/thread_closed. */
   async setRoute(request: MessageInitShape<typeof pb.SetRouteRequestSchema>): Promise<pb.SetRouteReply> {
     const reply = await this.transport.call(SERVICE, "set_route", toBinary(pb.SetRouteRequestSchema, create(pb.SetRouteRequestSchema, request)));
     return fromBinary(pb.SetRouteReplySchema, reply);

@@ -367,6 +367,7 @@ fn pick(
             .collect(),
         account: None,
         caller: None,
+        keep_login: None,
     }
 }
 
@@ -668,6 +669,7 @@ fn pick_provider(thread: &str, id: &str) -> SelectRequest {
         options: Default::default(),
         account: None,
         caller: None,
+        keep_login: None,
     }
 }
 
@@ -684,6 +686,7 @@ async fn set_route<C: Caller + ?Sized>(
         effort: None,
         caller: None,
         keep_account: None,
+        keep_login: None,
     };
     let bytes = caller
         .call_thread(thread, "set_route", req.encode_to_vec())
