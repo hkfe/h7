@@ -2,7 +2,7 @@
 [service]
 name = "Plugins"
 key = "plugins"
-version = "1.9.0"
+version = "1.10.0"
 doc = "The plugin host (spec 12): list, log, reload, install, update and remove plugins."
 
 [types.PluginInfo]
@@ -122,6 +122,10 @@ options = { n = 28, type = "list<string>", doc = "form: ids of the plugin's own 
 submit = { n = 29, type = "string", doc = "form: the submit label; empty when the form has none." }
 motion = { n = 30, type = "UiMotion?", doc = "text, badge: how it moves; unset is still." }
 
+[types.HookAnswer]
+doc = "One plugin's part in a hook chain (plugin API v3 8.3). A fault, or a lost holder, answers the plugin's fail choice."
+fields = { plugin = { n = 1, type = "string" }, out = { n = 2, type = "thread.HookVerdictOut" }, ms = { n = 3, type = "u32" }, code = { n = 4, type = "string?", doc = "Set for a fault: h7/plugin_hook_fault, h7/plugin_hook_timeout or h7/plugin_hook_bad_verdict." }, lost = { n = 5, type = "bool", doc = "The plugin was stopped by faults or crashed. It counts as its fail choice until the person fixes, disables or removes it." } }
+
 [types.LogLine]
 doc = "One line of a plugin's log."
 fields = { at = { n = 1, type = "time" }, level = { n = 2, type = "string" }, text = { n = 3, type = "string" } }
@@ -179,6 +183,12 @@ doc = "The prompt desk's answer to an install prompt (prompt.reply): the first a
 args = { prompt = { n = 1, type = "address" }, answer = { n = 2, type = "string?" }, by = { n = 3, type = "address?" }, timed_out = { n = 4, type = "bool" } }
 returns = {}
 requires = { tool = "prompt:reply", isolation = "I0" }
+
+[calls.run_hook]
+doc = "Runs a hook point's chain (plugin API v3 8.3): every plugin that holds the point's scope and has a handler, user tier then builtin, then priority, then name, under one deadline. Only the thread actor calls it."
+args = { point = { n = 1, type = "string", doc = "The point's dotted name: tool.check." }, input = { n = 2, type = "bytes", doc = "The point's input type, encoded: thread.ToolCheck for tool.check." }, deadline_ms = { n = 3, type = "u32", doc = "What is left of the chain's deadline. At most the point's deadline_ms." } }
+returns = { out = { n = 1, type = "thread.HookVerdictOut", doc = "The chain's verdict, combined as the point says: the strictest, the last text of a sequence, or the first that is not pass." }, chips = { n = 2, type = "list<thread.ContextChip>", doc = "Every add_context chip, in chain order." }, answers = { n = 3, type = "list<HookAnswer>", doc = "Each plugin that ran or was lost, in chain order." } }
+requires = { tool = "plugins:hooks", isolation = "I0" }
 
 [events.started]
 doc = "A plugin started."
@@ -270,6 +280,48 @@ fixer = "person"
 retry = "no"
 area = "plugin"
 
+[errors.plugin_hook_fault]
+title = "A plugin's hook failed"
+doc = "A plugin's hook raised an error, or its rewrite or chip went past the point's cap. It counts as the plugin's fail choice for the point (plugin API v3 8.3)."
+message = "{plugin} failed on {point}: {why}"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "make the hook handler return a verdict the point allows, within its caps"
+fields = { plugin = { n = 1, type = "string" }, point = { n = 2, type = "string" }, why = { n = 3, type = "string" } }
+class = "plugin"
+severity = "warn"
+fixer = "author"
+retry = "yes"
+once = ["plugin", "point"]
+area = "plugin"
+
+[errors.plugin_hook_timeout]
+title = "A plugin's hook took too long"
+doc = "A plugin's hook did not answer before the chain's deadline. It counts as the plugin's fail choice for the point (plugin API v3 8.3)."
+message = "{plugin} took longer than {ms} ms on {point}"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "make the hook handler answer well within the point's deadline"
+fields = { plugin = { n = 1, type = "string" }, ms = { n = 2, type = "u64" }, point = { n = 3, type = "string" } }
+class = "plugin"
+severity = "warn"
+fixer = "author"
+retry = "yes"
+once = ["plugin", "point"]
+area = "plugin"
+
+[errors.plugin_hook_bad_verdict]
+title = "A plugin's hook answered a verdict its point does not take"
+doc = "A plugin's hook answered a verdict that is not one of the point's verdicts. It counts as the plugin's fail choice for the point (plugin API v3 8.3)."
+message = "{plugin} answered {verdict} on {point}, which takes only {allowed}"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "return one of the verdicts the point's Luau type lists"
+fields = { plugin = { n = 1, type = "string" }, point = { n = 2, type = "string" }, verdict = { n = 3, type = "string" }, allowed = { n = 4, type = "string" } }
+class = "plugin"
+severity = "warn"
+fixer = "author"
+retry = "yes"
+once = ["plugin", "point"]
+area = "plugin"
+
 [nodes.Plugin]
 doc = "One plugin, as clients see it. A plugin's ask with no thread opens its Prompt below it: live state, removed when answered, timed out or when the plugin stops."
 path = "plugin/{name}"
@@ -331,4 +383,8 @@ basic = true
 
 [scopes.manage]
 doc = "Reload, install, update and remove plugins. Only your own windows hold it."
+grantable = false
+
+[scopes.hooks]
+doc = "Run plugins' hook chains. Only the thread actor holds it."
 grantable = false

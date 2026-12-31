@@ -185,7 +185,8 @@ pub struct Seen {
 /// asks for `Bash` and takes the ask back; `askexit` asks for `Bash` and
 /// then exits; `wait` starts a turn that runs until interrupted (an
 /// interrupt ends it); `sub` opens the mirrored subagent `agent/x` (Plan 6B
-/// `Children::opened`) and ends the turn.
+/// `Children::opened`) and ends the turn; `failturn` ends its turn failed;
+/// `say:<text>` answers `<text>` and ends the turn.
 pub struct FakeHost {
     pub store: Arc<dyn ActorStore>,
     pub seen: Arc<Seen>,
@@ -422,6 +423,13 @@ impl HotSession for FakeSession {
                     if text == "wait" {
                         return Ok(());
                     }
+                    if text == "failturn" {
+                        self.end_turn_as("failed").await;
+                        return Ok(());
+                    }
+                    if let Some(said) = text.strip_prefix("say:") {
+                        self.emit(EventBody::Text { text: said.into() }).await;
+                    }
                     if text == "question" {
                         self.record(
                             "question",
@@ -509,11 +517,18 @@ impl HotSession for FakeSession {
 
 impl FakeSession {
     async fn end_turn(&self) {
-        self.record("turn_ended", serde_json::json!({"record": "event", "type": "turn_ended", "status": "completed",
+        self.end_turn_as("completed").await;
+    }
+
+    /// Ends the turn with `status` (`completed`, `failed`, `interrupted`).
+    async fn end_turn_as(&self, status: &str) {
+        let ended = serde_json::json!({"type": "turn_ended", "status": status,
             "usage": {"input_tokens": 100, "output_tokens": 20, "cache_read_tokens": 0, "cache_write_tokens": 0, "raw": null},
-            "context_tokens": 0, "context_window": 0, "cost_usd": null, "duration_ms": 1}))
-            .await;
-        self.emit(fake_turn_ended()).await;
+            "context_tokens": 0, "context_window": 0, "cost_usd": null, "duration_ms": 1});
+        let mut record = ended.clone();
+        record["record"] = serde_json::json!("event");
+        self.record("turn_ended", record).await;
+        self.emit(body(ended)).await;
     }
 }
 

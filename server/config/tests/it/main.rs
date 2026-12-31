@@ -5,6 +5,7 @@
 //! (devtools/test-rules/check.py fails on one).
 
 mod codes;
+mod hooks;
 mod isolation;
 mod isolation_matrix;
 mod load;

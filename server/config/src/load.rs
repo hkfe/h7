@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::{
-    ConfigError, Host, Isolation, Limits, Origins, Partial, PartialIsolation, PartialLimits,
-    PartialPlugins, Source,
+    ConfigError, Hooks, Host, Isolation, Limits, Origins, Partial, PartialHooks, PartialIsolation,
+    PartialLimits, PartialPlugins, Source,
 };
 
 /// `H7_LIMITS_MAILBOX=2048` sets `limits.mailbox`.
@@ -32,8 +32,9 @@ impl Layer {
     /// [`ConfigError::Read`] when the file cannot be read,
     /// [`ConfigError::Toml`] when it is not TOML, and
     /// [`ConfigError::Shape`], naming the line, for an unknown key or a
-    /// wrong type in `[limits]`, `[isolation]` or `[plugins] dev`. Ranges
-    /// and isolation levels are checked later, by [`Config::from_layers`].
+    /// wrong type in `[limits]`, `[isolation]`, `[hooks]` or
+    /// `[plugins] dev`. Ranges and isolation levels are checked later, by
+    /// [`Config::from_layers`].
     pub fn file(path: &Path) -> Result<Option<Layer>, ConfigError> {
         let at = Source::File(path.to_path_buf());
         let text = match std::fs::read_to_string(path) {
@@ -50,15 +51,17 @@ impl Layer {
     ///
     /// [`ConfigError::Toml`] when `text` is not TOML, and
     /// [`ConfigError::Shape`], naming the line, for an unknown key or a
-    /// wrong type in `[limits]`, `[isolation]` or `[plugins] dev`. Ranges
-    /// and isolation levels are checked later, by [`Config::from_layers`].
+    /// wrong type in `[limits]`, `[isolation]`, `[hooks]` or
+    /// `[plugins] dev`. Ranges and isolation levels are checked later, by
+    /// [`Config::from_layers`].
     pub fn inline(name: &'static str, text: &str) -> Result<Layer, ConfigError> {
         Layer::from_text(Source::Inline(name), text)
     }
 
-    /// Parses `text`. A bad key or type in `[limits]`, `[isolation]` or
-    /// `[plugins] dev` is refused here, while the text is at hand, so the
-    /// error names its line: the parsed table has no positions.
+    /// Parses `text`. A bad key or type in `[limits]`, `[isolation]`,
+    /// `[hooks]` or `[plugins] dev` is refused here, while the text is at
+    /// hand, so the error names its line: the parsed table has no
+    /// positions.
     fn from_text(at: Source, text: &str) -> Result<Layer, ConfigError> {
         let root = toml::from_str(text).map_err(|error| ConfigError::Toml {
             at: at.clone(),
@@ -69,6 +72,7 @@ impl Layer {
                 "limits" => toml::from_str::<LimitsOnly>(text).err(),
                 "isolation" => toml::from_str::<IsolationOnly>(text).err(),
                 "plugins" => toml::from_str::<PluginsOnly>(text).err(),
+                "hooks" => toml::from_str::<HooksOnly>(text).err(),
                 _ => None,
             };
             return Err(ConfigError::Shape {
@@ -152,6 +156,13 @@ struct PluginsOnly {
     _plugins: PartialPlugins,
 }
 
+/// `[hooks]` alone, likewise.
+#[derive(Deserialize)]
+struct HooksOnly {
+    #[serde(rename = "hooks")]
+    _hooks: PartialHooks,
+}
+
 /// Whether a variable name starts with `H7_LIMITS_` or `H7_ISOLATION_`,
 /// in any case.
 fn has_env_prefix(name: &[u8]) -> bool {
@@ -178,6 +189,7 @@ pub struct Config {
     limits: Limits,
     isolation: Isolation,
     dev: Vec<PathBuf>,
+    hooks: Hooks,
     origins: Origins,
 }
 
@@ -191,11 +203,13 @@ impl Config {
             merged.merge(partial, &layer.at, &mut origins);
         }
         let dev = merged.plugins.dev.take().unwrap_or_default();
+        let hooks = merged.hooks.resolve(&origins)?;
         let (limits, isolation) = merged.resolve(&origins, host)?;
         Ok(Config {
             limits,
             isolation,
             dev,
+            hooks,
             origins,
         })
     }
@@ -232,6 +246,11 @@ impl Config {
     /// the plugin host's to report.
     pub fn dev_plugins(&self) -> &[PathBuf] {
         &self.dev
+    }
+
+    /// `[hooks]`: what plugins' hook points may do.
+    pub fn hooks(&self) -> &Hooks {
+        &self.hooks
     }
 
     /// The layer that set `key` (`"limits.mailbox"`).

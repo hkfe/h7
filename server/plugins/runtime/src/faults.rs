@@ -481,8 +481,9 @@ impl FaultBook {
         self.push(level, text, usize::MAX);
     }
 
-    /// [`FaultBook::write`] for an error's line: cut to [`ERROR_CHARS`].
-    fn write_error(&mut self, level: Level, text: &str) {
+    /// [`FaultBook::write`] for an error's line, its traceback too: cut
+    /// to [`ERROR_CHARS`]. Its text must be redacted already.
+    pub fn write_error(&mut self, level: Level, text: &str) {
         self.push(level, text, ERROR_CHARS);
     }
 

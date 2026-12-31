@@ -9,15 +9,23 @@
 //! A request is auto-allowed only if a user-made rule covers it, every hook
 //! that ran passed, every hook answered in time, and no hook was lost to
 //! faults.
+//!
+//! The gate keeps one decision per tool call ([`Decided`], plugin API v3
+//! 8.6): a second request for the same call reuses the hooks' answers and
+//! never asks them again, and gets the person's answer once the call's
+//! card is answered.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use h7_backend_contract::Approval;
 use h7_kernel::Address;
 use h7_kernel::store::BoxFuture;
+use h7_services_api::pb::thread::HookedEvent;
 
 use super::rules::Rule;
 
@@ -114,6 +122,10 @@ pub struct GateRequest {
     /// a plugin marks that call's transcript row by it.
     pub tool_use_id: Option<String>,
     pub mode: String,
+    /// The seq of the running turn's `turn_started`.
+    pub turn: u64,
+    /// The backend the thread runs on. Display only.
+    pub backend: String,
     /// Empty: the user is asked anyway, though hooks may still deny.
     pub eligible: Vec<Eligible>,
     pub offer: Option<Offer>,
@@ -145,10 +157,25 @@ pub struct Verdicts {
     /// Hooks whose plugin was turned off by faults: Ask until the user
     /// fixes, disables or removes it.
     pub lost: Vec<String>,
+    /// The `thread.hooked` entries the hooks' chain gave, for the thread
+    /// to log once.
+    pub hooked: Vec<HookedEvent>,
 }
 
-/// The bridge to plugin approval hooks; Plan 10 implements it over the
-/// plugin runtime. Hooks may only narrow (no Allow).
+impl Verdicts {
+    /// Both hooks' answers as one: `self`'s first.
+    pub fn join(mut self, other: Verdicts) -> Verdicts {
+        self.answers.extend(other.answers);
+        self.missing.extend(other.missing);
+        self.lost.extend(other.lost);
+        self.hooked.extend(other.hooked);
+        self
+    }
+}
+
+/// The bridge to approval hooks: the approvals service's rules
+/// ([`super::narrow::ApprovalRules`]) and plugins' `tool.check`
+/// ([`super::plugins::PluginHooks`]). Hooks may only narrow (no Allow).
 pub trait ApprovalHooks: Send + Sync + 'static {
     /// False only if no approvals hook can apply to a thread in `cwd`;
     /// then requests skip the hooks. Must be quick.
@@ -186,6 +213,102 @@ pub async fn ask_hooks(hooks: &dyn ApprovalHooks, req: GateRequest) -> Option<Ve
     tokio::time::timeout(deadline, hooks.decide(req, deadline))
         .await
         .ok()
+}
+
+/// How many calls' decisions the gate keeps. A call's entry ends when its
+/// result comes; this bounds the calls that never get one.
+pub const DECIDED_MAX: usize = 256;
+
+/// The gate's one decision per tool call of a thread (plugin API v3 8.6),
+/// keyed by the backend's tool use id: the hooks' answers, or `None` when
+/// they missed the deadline, and the person's answer once the call's card
+/// is answered. A tool call can reach the gate more than once (Claude's
+/// `PreToolUse`, then its `can_use_tool`); the second request reuses the
+/// answers, so `tool.check` runs once per call, and an answered card is
+/// not shown again.
+#[derive(Debug, Default)]
+pub struct Decided {
+    calls: VecDeque<Call>,
+}
+
+#[derive(Debug)]
+struct Call {
+    id: String,
+    verdicts: Option<Verdicts>,
+    answer: Option<Approval>,
+}
+
+impl Decided {
+    fn find(&mut self, call: &str) -> Option<&mut Call> {
+        self.calls.iter_mut().find(|c| c.id == call)
+    }
+
+    fn push(&mut self, call: Call) {
+        self.end(&call.id);
+        self.calls.push_back(call);
+        while self.calls.len() > DECIDED_MAX {
+            self.calls.pop_front();
+        }
+    }
+
+    /// The answers kept for `call`, if any.
+    pub fn get(&self, call: &str) -> Option<&Option<Verdicts>> {
+        (self.calls.iter())
+            .find(|c| c.id == call)
+            .map(|c| &c.verdicts)
+    }
+
+    /// Keeps `verdicts` for `call`, without its `thread.hooked` entries
+    /// (they are logged once). The oldest goes past [`DECIDED_MAX`].
+    pub fn keep(&mut self, call: String, verdicts: Option<Verdicts>) {
+        let verdicts = verdicts.map(|v| Verdicts {
+            hooked: Vec::new(),
+            ..v
+        });
+        self.push(Call {
+            id: call,
+            verdicts,
+            answer: None,
+        });
+    }
+
+    /// The person's answer to `call`'s card.
+    pub fn answer(&self, call: &str) -> Option<&Approval> {
+        (self.calls.iter())
+            .find(|c| c.id == call)
+            .and_then(|c| c.answer.as_ref())
+    }
+
+    /// Keeps the person's answer to `call`'s card: a second request for
+    /// the call gets it without a second card.
+    pub fn answered(&mut self, call: String, answer: Approval) {
+        match self.find(&call) {
+            Some(c) => c.answer = Some(answer),
+            None => self.push(Call {
+                id: call,
+                verdicts: None,
+                answer: Some(answer),
+            }),
+        }
+    }
+
+    /// `call`'s result came: its decision ends.
+    pub fn end(&mut self, call: &str) {
+        self.calls.retain(|c| c.id != call);
+    }
+
+    /// The session ended: every call's decision ends.
+    pub fn clear(&mut self) {
+        self.calls.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.calls.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.calls.is_empty()
+    }
 }
 
 /// What the gate does with a request.
