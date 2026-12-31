@@ -398,6 +398,16 @@ impl NoticesSink {
     }
 }
 
+/// Who a kernel notice is from: the plugin when it is about a plugin (a
+/// plugin stop, say), so it agrees with the plugin's other carriers; else
+/// the server.
+fn notice_from(addr: &Address) -> String {
+    match (addr.kind(), addr.id()) {
+        (Some("plugin"), Some(name)) => format!("plugin:{name}"),
+        _ => problem::FROM_SERVER.to_owned(),
+    }
+}
+
 impl NoticeSink for NoticesSink {
     fn notice(&self, notice: Notice) {
         let Ok(permit) = Arc::clone(&self.in_flight).try_acquire_owned() else {
@@ -420,11 +430,11 @@ impl NoticeSink for NoticesSink {
             m => m,
         };
         let next = one_line(notice.next);
-        let envelope =
-            problem::notice_problem(notice.code, &message, &next, None, problem::FROM_SERVER);
+        let from = notice_from(&notice.addr);
+        let envelope = problem::notice_problem(notice.code, &message, &next, None, &from);
         let ev = tree::NoticeEvent {
             id: MsgId::generate().to_string(),
-            level: "warn".into(),
+            level: problem::level_of(envelope.severity).into(),
             code: problem::legacy_code(&envelope.code).to_string(),
             message,
             next,

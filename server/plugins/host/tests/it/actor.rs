@@ -190,6 +190,11 @@ async fn a_failing_load_stops_with_one_notice_naming_the_kernels_hold() {
     )
     .unwrap();
     assert_eq!((s.code.as_str(), s.restarts), ("h7/plugin_error", 1));
+    let p = s.problem.expect("a stop carries problem");
+    assert_eq!(
+        (p.code.as_str(), p.from.as_str()),
+        ("h7/plugin_error", "plugin:crash")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

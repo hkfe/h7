@@ -302,6 +302,48 @@ async fn kernel_notices_become_tree_notices() {
         ("restarted twice", "see /log")
     );
     assert_eq!(open[0].source, env.addr("thread/1").to_string());
+    let p = open[0]
+        .problem
+        .as_ref()
+        .expect("a kernel notice carries problem");
+    assert_eq!(
+        (p.code.as_str(), p.from.as_str()),
+        ("h7/actor_restarted", "server")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kernel_notice_about_a_plugin_is_from_that_plugin() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let log = env.addr("svc/notices");
+    let sink = NoticesSink::new(
+        Arc::clone(&store),
+        log.clone(),
+        tokio::runtime::Handle::current(),
+    );
+    sink.notice(Notice::new(
+        "h7/plugin_error",
+        env.addr("plugin/notes"),
+        "notes stopped",
+        "see the plugin log",
+    ));
+    assert_eq!(wait_for(&store, &log, 1).await, 1);
+    let open = open_notices(&read_all(&store, &log, 10).await.unwrap());
+    // It agrees with the plugin's other carriers, and its old level is its
+    // severity's (`h7/plugin_error` is an error).
+    let p = open[0]
+        .problem
+        .as_ref()
+        .expect("a kernel notice carries problem");
+    assert_eq!(
+        (p.code.as_str(), p.from.as_str()),
+        ("h7/plugin_error", "plugin:notes")
+    );
+    assert_eq!(
+        (open[0].code.as_str(), open[0].level.as_str()),
+        ("h7/plugin_error", "error")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

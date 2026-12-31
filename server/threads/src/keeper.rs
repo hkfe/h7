@@ -602,7 +602,7 @@ impl Keeper {
         let envelope = problem::notice_problem(code, &message, next, None, problem::FROM_SERVER);
         let ev = pb::tree::NoticeEvent {
             id: format!("n{}-{}", now_ms, self.notices),
-            level: "warn".into(),
+            level: problem::level_of(envelope.severity).into(),
             code: problem::legacy_code(&envelope.code).into(),
             message,
             next: next.into(),
