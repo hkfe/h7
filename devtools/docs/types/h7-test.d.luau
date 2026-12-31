@@ -3885,7 +3885,9 @@ declare extern type H7TestHarness with
 	--- intent from Intents. value is "yes" or "no" for a confirm, a
 	--- choice's Id for a pick, the text for a text, and a list of Ids for
 	--- a multi (sent as the JSON list a window sends). An ask that is not
-	--- open raises an error.
+	--- open raises an error. An answer the server refuses, off the ask's
+	--- Pattern or not a list of its choices, raises h7/gateway_bad_request
+	--- and the ask stays open.
 	--- @since 3.0
 	function Answer(self, prompt: string | H7TestIntent, value: string | { string }): ()
 	--- Close a view as the person does (esc): one of the plugin's mounts

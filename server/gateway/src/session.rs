@@ -877,30 +877,21 @@ impl Session {
             .prompt
             .parse()
             .map_err(|_| GatewayError::PromptUnknown(a.prompt.clone()))?;
-        self.check_answer(&prompt, &a.answer)?;
-        match self
+        // The tree before the desk's book, the order the desk's scan takes.
+        let tree = self.shared.replicator.read();
+        let r = self
             .shared
             .desk
-            .answer(&prompt, &self.client, a.answer, self.now_ms())
-        {
+            .answer(&prompt, &self.client, a.answer, self.now_ms(), |answer| {
+                check_prompt_answer(&*tree, &prompt, answer)
+            });
+        drop(tree);
+        match r.map_err(GatewayError::BadRequest)? {
             Answer::Won { .. } => Ok(g::AnswerPromptRemoteReply { won: true }.encode_to_vec()),
             Answer::AlreadyAnswered => Err(GatewayError::PromptAnswered),
             Answer::Expired => Err(GatewayError::PromptExpired),
             Answer::Unknown => Err(GatewayError::PromptUnknown(prompt.to_string())),
         }
-    }
-
-    /// Refuses an answer the open prompt cannot take ([`check_answer`]):
-    /// the prompt stays open for a right one.
-    fn check_answer(&self, prompt: &Address, answer: &str) -> Result<(), GatewayError> {
-        let tree = self.shared.replicator.read();
-        let form = tree.get(prompt, "form").and_then(Value::as_i64);
-        let pattern = tree.get(prompt, "pattern").and_then(Value::as_str);
-        let choices: Vec<&str> = match tree.get(prompt, "choices") {
-            Some(Value::List(ids)) => ids.iter().filter_map(Value::as_str).collect(),
-            _ => Vec::new(),
-        };
-        check_answer(form, &choices, pattern, answer).map_err(GatewayError::BadRequest)
     }
 
     fn call_done(&mut self, done: Result<CallResult, JoinError>) {
@@ -947,4 +938,16 @@ impl Drop for Session {
             self.shared.streams.close(&self.client, *id);
         }
     }
+}
+
+/// Checks an answer against the Prompt node's `form`, `choices` and
+/// `pattern` ([`check_answer`]).
+fn check_prompt_answer(tree: &impl TreeRead, prompt: &Address, answer: &str) -> Result<(), String> {
+    let form = tree.get(prompt, "form").and_then(Value::as_i64);
+    let pattern = tree.get(prompt, "pattern").and_then(Value::as_str);
+    let choices: Vec<&str> = match tree.get(prompt, "choices") {
+        Some(Value::List(ids)) => ids.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    check_answer(form, &choices, pattern, answer)
 }

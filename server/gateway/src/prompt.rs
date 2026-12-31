@@ -204,6 +204,12 @@ impl<A: Clone> PromptBook<A> {
         self.outbox.push_front(d);
     }
 
+    /// True when an answer now would be taken: the prompt is open and
+    /// its deadline has not passed.
+    pub fn takes_answer(&self, addr: &Address, now_ms: u64) -> bool {
+        self.open.get(addr).is_some_and(|p| now_ms < p.deadline_ms)
+    }
+
     pub fn is_open(&self, addr: &Address) -> bool {
         self.open.contains_key(addr)
     }

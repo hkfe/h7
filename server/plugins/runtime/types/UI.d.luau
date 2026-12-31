@@ -344,7 +344,7 @@ export type ViewRef = string | { Thread: string } | { Picker: string }
 
 --- One answer a pick or a multi offers.
 --- @since 2.0
-export type AskChoice = {
+export type Choice = {
 	Id: string,
 	Label: string,
 	Detail: string?,
@@ -364,7 +364,7 @@ export type AskSpec = {
 	--- At most 4096 bytes.
 	Question: string,
 	--- pick and multi only: at most 64.
-	Choices: { AskChoice }?,
+	Choices: { Choice }?,
 	Default: string?,
 	Placeholder: string?,
 	TimeoutMs: number?,

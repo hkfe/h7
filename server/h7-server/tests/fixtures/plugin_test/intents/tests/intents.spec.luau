@@ -134,6 +134,17 @@ describe("asks", function()
 		expect(h:Invoke("Said")):toBe('answered true a+b ["a","b"]')
 	end)
 
+	it("refuses an answer off the ask's pattern, as the server does", function()
+		h:Command("branch")
+		local ask = h:Intents()[1]
+		expect(function()
+			h:Answer(ask, "Main branch")
+		end):toThrow("h7/gateway_bad_request")
+		expect(h:Invoke("Said")):toBe("")
+		h:Answer(ask, "fix-42")
+		expect(h:Invoke("Said")):toBe("answered fix-42")
+	end)
+
 	it("ends an ask as declined when its window's session ends", function()
 		h:Command("ask")
 		h:EndSession()

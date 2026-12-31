@@ -92,6 +92,16 @@ Input:Command("multi", function(inv)
 	Said:Set(`{a.Outcome} {a.Ok} {table.concat(a.Values or {}, "+")} {a.Value}`)
 end)
 
+-- Asks for a branch name that must match its pattern.
+Input:Command("branch", function(inv)
+	local a = inv:Ask({
+		Form = "text",
+		Question = "Branch?",
+		Pattern = "[a-z][a-z0-9-]*",
+	})
+	Said:Set(a.Outcome .. " " .. tostring(a.Value))
+end)
+
 Input:Key("jump", function()
 	return "jumped"
 end)

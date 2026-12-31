@@ -46,19 +46,28 @@ impl Desk {
         self.book.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A client's answer. A decision wakes the desk to send it.
+    /// A client's answer. A decision wakes the desk to send it. `check`
+    /// runs only while the prompt still takes an answer, so a late one
+    /// hears that the prompt was answered or expired, not that it was
+    /// badly shaped. When `check` refuses, the prompt stays open.
     pub(crate) fn answer(
         &self,
         prompt: &Address,
         by: &Address,
         answer: String,
         now_ms: u64,
-    ) -> Answer {
-        let r = self.book().answer(prompt, by, answer, now_ms);
+        check: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<Answer, String> {
+        let mut book = self.book();
+        if book.takes_answer(prompt, now_ms) {
+            check(&answer)?;
+        }
+        let r = book.answer(prompt, by, answer, now_ms);
+        drop(book);
         if !matches!(r, Answer::Unknown) {
             self.wake.notify_one();
         }
-        r
+        Ok(r)
     }
 
     pub(crate) fn open_count(&self) -> usize {

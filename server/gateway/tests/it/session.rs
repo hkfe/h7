@@ -681,6 +681,10 @@ async fn a_multi_answer_is_a_json_list_of_the_choices() {
     until("the winner's reply", || h.reply(ok)).await;
     let sent = until("the plugin's answer", || plugin_answers(&h).pop()).await;
     assert_eq!(sent.as_deref(), Some(r#"["b","a"]"#));
+    // Once answered, a late answer hears so, even a badly shaped one.
+    let late = h.call(CLIENT, "answer_prompt", answer(&p, "a")).unwrap();
+    let refused = err_of(until("the late refusal", || h.reply(late)).await);
+    assert_eq!(refused.code, "h7/prompt_answered");
 }
 
 #[tokio::test(start_paused = true)]

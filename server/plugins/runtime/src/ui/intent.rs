@@ -889,9 +889,9 @@ impl NoteOpts {
     }
 }
 
-/// One `AskChoice` table: `{ Id, Label, Detail?, Group?, Keywords? }`.
+/// One `Choice` table: `{ Id, Label, Detail?, Group?, Keywords? }`.
 fn choice_of(what: &str, item: &Table) -> mlua::Result<i::AskChoice> {
-    let keywords: Option<Vec<String>> = field(item, "AskChoice", "Keywords")?;
+    let keywords: Option<Vec<String>> = field(item, "Choice", "Keywords")?;
     let keywords = keywords.unwrap_or_default();
     if keywords.len() > MAX_KEYWORDS {
         return Err(bad_argument(format!(
@@ -899,10 +899,10 @@ fn choice_of(what: &str, item: &Table) -> mlua::Result<i::AskChoice> {
         )));
     }
     Ok(i::AskChoice {
-        id: field(item, "AskChoice", "Id")?,
-        label: field(item, "AskChoice", "Label")?,
-        detail: field(item, "AskChoice", "Detail")?,
-        group: field::<Option<String>>(item, "AskChoice", "Group")?.filter(|g| !g.is_empty()),
+        id: field(item, "Choice", "Id")?,
+        label: field(item, "Choice", "Label")?,
+        detail: field(item, "Choice", "Detail")?,
+        group: field::<Option<String>>(item, "Choice", "Group")?.filter(|g| !g.is_empty()),
         keywords,
     })
 }
