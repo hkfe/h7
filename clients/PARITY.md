@@ -36,8 +36,6 @@ files with the same service key fail the check.
 
 Every directory under `clients/` is a client (names starting with `.` and
 `node_modules` are skipped), and each has `clients/<name>/parity.toml`.
-`clients/desktop` is left out: `check` does not read its file and `fix` does
-not write it until the desktop contract proposal lands.
 
 Each file looks like this:
 

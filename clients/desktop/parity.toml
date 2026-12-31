@@ -1,7 +1,5 @@
 # Client parity marks for desktop (see clients/PARITY.md). `supported` names
 # the conformance scenarios the app passes (test/conformance.test.ts).
-# The check leaves this file out until clients/desktop is taken off its list
-# (SKIPPED_CLIENTS in devtools/qa/parity/client_parity.py).
 
 [items]
 "action:actions.approve" = "gap until 2027-03-31: drawn, but no conformance scenario backs it yet"
