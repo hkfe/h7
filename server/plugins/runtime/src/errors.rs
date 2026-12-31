@@ -457,7 +457,7 @@ fn current(lua: &Lua, code: &str) -> String {
         if let Some((name, _)) = s
             .own
             .iter()
-            .find(|(_, spec)| spec.replaces.iter().any(old_of))
+            .find(|(_, spec)| spec.replaces.iter().any(&old_of))
         {
             return format!("{}/{name}", s.plugin);
         }
