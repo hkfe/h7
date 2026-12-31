@@ -157,6 +157,9 @@ pub const CATALOG_BAD_VALUE: Code = Code::new("h7/catalog_bad_value");
 /// `h7/catalog_disabled`
 pub const CATALOG_DISABLED: Code = Code::new("h7/catalog_disabled");
 
+/// `h7/catalog_name_collision`
+pub const CATALOG_NAME_COLLISION: Code = Code::new("h7/catalog_name_collision");
+
 /// `h7/catalog_unknown_option`
 pub const CATALOG_UNKNOWN_OPTION: Code = Code::new("h7/catalog_unknown_option");
 
@@ -698,6 +701,9 @@ pub const PLUGIN_OVERRUN: Code = Code::new("h7/plugin_overrun");
 /// `h7/plugin_problems`
 pub const PLUGIN_PROBLEMS: Code = Code::new("h7/plugin_problems");
 
+/// `h7/plugin_refused`
+pub const PLUGIN_REFUSED: Code = Code::new("h7/plugin_refused");
+
 /// `h7/plugin_runs_parked`
 pub const PLUGIN_RUNS_PARKED: Code = Code::new("h7/plugin_runs_parked");
 
@@ -1033,6 +1039,9 @@ pub const UNKNOWN_EVENT: Code = Code::new("h7/unknown_event");
 
 /// `h7/unknown_method`
 pub const UNKNOWN_METHOD: Code = Code::new("h7/unknown_method");
+
+/// `h7/unsupported`
+pub const UNSUPPORTED: Code = Code::new("h7/unsupported");
 
 /// `h7/update_failed`
 pub const UPDATE_FAILED: Code = Code::new("h7/update_failed");

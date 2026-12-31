@@ -18,7 +18,7 @@ use h7_kernel::{
     ActorFault, Address, Behaviour, Body, Ctx, Factory, Grant, Kind, Letter, MsgId, taint,
 };
 use h7_plugins_runtime::error::{DEP_MISSING, PLUGIN_ERROR};
-use h7_plugins_runtime::faults::{Level, Stopped, Verdict};
+use h7_plugins_runtime::faults::{FaultBook, Level, Refusal, Stopped, Verdict};
 use h7_plugins_runtime::outbox::{self, CallId, OUTBOX, Outbox};
 use h7_plugins_runtime::rt::{
     About, Answer, Budgets, DEFAULT_HEAP, Entry, Fault, Pool, VmConfig, check_heap,
@@ -32,7 +32,7 @@ use h7_services_api::pb::plugin::{
     CommandReply, CommandRequest, ExportsReply, InvokeReply, InvokeRequest, KeyReply, KeyRequest,
     UiEventReply, UiEventRequest,
 };
-use h7_services_api::pb::plugins::{StartedEvent, StoppedEvent};
+use h7_services_api::pb::plugins::{self as plugins_pb, RefusedEvent, StartedEvent, StoppedEvent};
 use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::rt::{self, ServiceError};
 use prost::Message;
@@ -45,6 +45,7 @@ use crate::manifest::{Manifest, code_dir};
 use crate::pump::{
     Answers, Pending, Pump, PumpParts, Waiting, call_body, letter, lock, send_waiting,
 };
+use crate::redact::LogRedact;
 use crate::settings::{self, SettingsBook};
 use crate::ui::{
     Asks, BROADCAST_TIERS, Callers, Intents, OpenAsk, Owed, UiChange, UiSink, UiWriter, stamp,
@@ -156,6 +157,9 @@ pub enum Wake {
         reason: String,
         detail: String,
     },
+    /// A window could not read this plugin's output (`diagnostics.report`):
+    /// the line for its log, not yet redacted.
+    Reported(String),
     /// The person closed this plugin's mount in a window.
     ViewClosed(String),
     /// A window's session ended (its client address).
@@ -253,6 +257,27 @@ fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// A refusal row as `plugins.Refusal`: the fix is the scope hint.
+pub(crate) fn refusal_pb(r: &Refusal) -> plugins_pb::Refusal {
+    plugins_pb::Refusal {
+        tool: r.tool.clone(),
+        code: r.code.clone(),
+        count: r.count,
+        scope_hint: r.fix.clone(),
+        first_ms: r.first_ms,
+        last_ms: r.last_ms,
+    }
+}
+
+/// The `h7/plugin_refused` notice's words: the refusal and the author's
+/// fix. The person's next step is the code's own.
+fn refused_detail(name: &str, r: &Refusal) -> String {
+    format!(
+        "{name} was refused {} ({}); the author's fix: {}",
+        r.tool, r.code, r.fix
+    )
 }
 
 /// A VM job's answer; a dropped answer means the pool lost the VM.
@@ -359,6 +384,11 @@ impl PluginActor {
             ));
         };
         let m = &spec.manifest;
+        // Refusals are kept per plugin version (contract spec 8.1).
+        let version = m.version.to_string();
+        self.shared
+            .books
+            .with(&self.name, |b| b.refusals_of(&version));
         if m.schema < 3 {
             return Ok(Err(self.decided(
                 NEEDS_MIGRATE,
@@ -460,6 +490,7 @@ impl PluginActor {
                 "Settings",
                 h7_plugins_runtime::settings::local(Arc::clone(&values)),
             ),
+            ("Log", h7_plugins_runtime::log::local()),
         ];
         let mut me = SelfInfo::of(m, spec.origin == Origin::Dev, &uses);
         me.tier = spec.tier;
@@ -467,7 +498,11 @@ impl PluginActor {
             .with_get_service(bridge::get_service(uses.names.clone(), locals))
             .with_language(language(me, m.errors.clone()))
             .with_about(self.shared.about.clone())
-            .with_print(self.shared.books.print_to(&self.name));
+            .with_print(
+                self.shared
+                    .books
+                    .print_to(&self.name, LogRedact::new(self.shared.secrets_file.clone())),
+            );
         // `Pool::spawn` waits on the plugin worker, which may be running
         // another plugin's job: not on a tokio worker (review M5).
         let pool = Arc::clone(&self.shared.pool);
@@ -732,6 +767,13 @@ impl PluginActor {
                     });
                     let asks = self.take_asks(|_, a| a.intent == id);
                     self.end_asks(asks, AskOutcome::Declined, faults).await;
+                }
+                Wake::Reported(line) => {
+                    // The window's words: redacted before the books' lock.
+                    let line = redact(&line);
+                    self.shared
+                        .books
+                        .with(&self.name, |b| b.write(Level::Warn, &line));
                 }
                 Wake::ViewClosed(mount) => {
                     self.job(faults, Entry::Event, move |lua| {
@@ -1224,6 +1266,38 @@ impl PluginActor {
         }
     }
 
+    /// Writes the plugin's refusal rows to its node when they changed, and
+    /// raises `h7/plugin_refused` for each row not raised since the start
+    /// (contract spec 8.1). The rows go through the plugin's own log, as
+    /// every prop of its node does. This is bookkeeping: a failed write is
+    /// logged and never stops the plugin.
+    ///
+    /// Known gap: a start's `plugins.started` clears the core's notices
+    /// of this plugin in a task of its own. A notice raised here at start
+    /// can land before that clear and go with it, and it is not raised
+    /// again until the next start. The rows on the node stay. The handler
+    /// check at start has the same race.
+    async fn write_refusals(&self, ctx: &Ctx) {
+        let Some(due) = self.shared.books.with(&self.name, FaultBook::take_refusals) else {
+            return;
+        };
+        for r in &due.notice {
+            self.shared.notices.notice(Notice::kernel(
+                codes::PLUGIN_REFUSED,
+                ctx.addr().clone(),
+                refused_detail(&self.name, r),
+            ));
+        }
+        let ev = RefusedEvent {
+            name: self.name.clone(),
+            refusals: due.rows.iter().map(refusal_pb).collect(),
+        };
+        let entry = self.entry(ctx, "plugins.refused", ev.encode_to_vec());
+        if let Err(f) = self.append(ctx, entry).await {
+            tracing::warn!(plugin = %self.name, error = %f, "its refusals were not written");
+        }
+    }
+
     /// Records every fault in order; the first that stops wins, none is
     /// dropped. The book ignores `Fault::Dead`, but a running plugin that
     /// lost its VM can do nothing, so the host stops it (review M1).
@@ -1339,6 +1413,9 @@ impl PluginActor {
             cause: s.cause.clone(),
             restarts,
         };
+        // A new version that failed to load cleared the old rows: the node
+        // drops them before it keeps what it has at the stop.
+        self.write_refusals(ctx).await;
         if let Err(f) = self
             .append(ctx, self.entry(ctx, "plugins.stopped", ev.encode_to_vec()))
             .await
@@ -1382,7 +1459,9 @@ impl Behaviour for PluginActor {
                 Ok(()) => {
                     let mut faults = Vec::new();
                     self.settle(ctx, &mut faults).await;
-                    match self.verdict(faults) {
+                    let stop = self.verdict(faults);
+                    self.write_refusals(ctx).await;
+                    match stop {
                         Some(s) => Err(self.stop(ctx, s).await),
                         None => Ok(()),
                     }
@@ -1407,6 +1486,7 @@ impl Behaviour for PluginActor {
             let decided = decided?;
             // Faults are always recorded; the host's own stop wins.
             let counted = self.verdict(faults);
+            self.write_refusals(ctx).await;
             match decided.or(counted) {
                 Some(s) => Err(self.stop(ctx, s).await),
                 None => Ok(()),

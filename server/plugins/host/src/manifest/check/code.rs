@@ -488,7 +488,7 @@ impl<'a> Lints<'a> {
             }
             return;
         }
-        // UI, Settings, Tasks and Input are the runtime's own tables on
+        // UI, Settings, Tasks, Input and Log are the runtime's own tables on
         // 0.6 (local services in the schema): every plugin has them,
         // declared or not.
         // So is Plugins' Export and Get (the plugin's own exports and its

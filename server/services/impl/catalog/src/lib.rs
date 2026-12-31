@@ -11,11 +11,12 @@
 //!   [`Catalog::offer_plugins`]),
 //!   `setting_changed` (`set` on a builtin setting) and `selected`
 //!   (`select`);
-//! - outputs: `commands_set`, `settings_set` and `actions_set`, the whole
-//!   merged lists, written only when they change.
+//! - outputs: `commands_set`, `settings_set`, `actions_set` and
+//!   `conflicts_set`, the whole merged lists, written only when they
+//!   change.
 //!
 //! [`CatalogDeriver`] turns that log into the tree: the `commands`,
-//! `settings` and `actions` lists of `catalog/main`,
+//! `settings`, `actions` and `conflicts` lists of `catalog/main`,
 //! `catalog/main/provider/<id>` and its `model/<m>` nodes, and
 //! `thread/<id>/selection/current`. Every write is a
 //! whole list or a whole node, never a partial merge.
@@ -30,6 +31,11 @@
 //! `<plugin>/<key>` (contract spec 8.8), so no two sources share an id.
 //! Actions merge first-wins: the schema's client actions, then each
 //! plugin's `<plugin>.<name>` actions by plugin name.
+//!
+//! Loud name collisions (contract spec 8.8): a name precedence does not
+//! settle (two plugins' commands, an id offered twice, a default key two
+//! actions want where both act) is listed in `conflicts` and raised once as
+//! `h7/catalog_name_collision` on the sink of [`Catalog::attach_notices`].
 
 mod book;
 mod derive;

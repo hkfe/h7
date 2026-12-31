@@ -198,7 +198,7 @@ h7-server plugin test
 
 To try it in your own H7, list the folder under `[plugins] dev` in `config.toml`: H7 loads it and reloads it each time you save. [The dev loop](dev-loop.md) explains how.
 
-When it does nothing, `/plugin log tally` shows its `print` lines, its errors and any call H7 refused it, with the fix. [Debugging](../../guide/debugging.md) has the other commands.
+When it does nothing, `/plugin log tally` shows its `print` lines, its errors and any call H7 refused it, with the fix, and `/plugin` lists each refused tool under the plugin with its count. From 0.6.0, `h7 debug --kind plugin --since 5m` shows its entries and the calls it made in the last 5 minutes. [Debugging](../../guide/debugging.md#my-plugin-s-command-does-nothing) walks through it.
 
 When it works, [Publishing](publishing.md) puts it in the library.
 

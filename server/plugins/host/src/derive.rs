@@ -3,6 +3,8 @@
 //! nodes of a past incarnation (its panels among them) never linger.
 //! `plugins.panel_set` / `plugins.panel_removed` set and remove its
 //! `Panel` nodes at `plugin/<name>/panel/<id>` (spec 9.6).
+//! `plugins.refused` sets its `refusals` rows (contract spec 8.1); a stop
+//! keeps them, a start clears them until the host writes them again.
 //!
 //! The typed props (contract spec 6.1) go beside the old strings: `state`
 //! beside `status`, `trust` from the started entry, and `capability`
@@ -12,21 +14,22 @@
 use bytes::Bytes;
 use h7_kernel::{Address, LogEntry};
 use h7_services_api::pb::plugins::{
-    PanelRemovedEvent, PanelSetEvent, PluginState, StartedEvent, StoppedEvent,
+    PanelRemovedEvent, PanelSetEvent, PluginState, RefusedEvent, StartedEvent, StoppedEvent,
 };
 use h7_statetree::Value;
 use h7_statetree::derive::{DeriveError, Deriver, Tx, child};
 use prost::Message;
 
 /// The log kinds this deriver reads.
-pub const KINDS: [&str; 4] = [
+pub const KINDS: [&str; 5] = [
     "plugins.started",
     "plugins.stopped",
     "plugins.panel_set",
     "plugins.panel_removed",
+    "plugins.refused",
 ];
 /// Bump when the rules below change: old checkpoints and marks are rebuilt.
-pub const RULES: u32 = 3;
+pub const RULES: u32 = 4;
 
 /// Derives the `Plugin` node at `plugin/<name>` from that plugin's own log.
 pub struct PluginDeriver;
@@ -121,6 +124,7 @@ impl Deriver for PluginDeriver {
                 let version = tx.get(plugin, "version").unwrap_or(Value::from(""));
                 let runs = tx.get(plugin, "runs").unwrap_or(Value::from("home"));
                 let trust = tx.get(plugin, "trust");
+                let refusals = tx.get(plugin, "refusals");
                 tx.remove(plugin);
                 tx.set(plugin, "version", version);
                 tx.set(plugin, "runs", runs);
@@ -130,6 +134,10 @@ impl Deriver for PluginDeriver {
                 // Where it comes from stays; the capability goes with it.
                 if let Some(trust) = trust {
                     tx.set(plugin, "trust", trust);
+                }
+                // What it was refused stays: the author's fix still holds.
+                if let Some(refusals) = refusals {
+                    tx.set(plugin, "refusals", refusals);
                 }
                 tx.set(plugin, "restarts", Value::U64(u64::from(s.restarts)));
                 tx.set(plugin, "code", s.code);
@@ -149,6 +157,12 @@ impl Deriver for PluginDeriver {
                 own(plugin, &p.name, e)?;
                 let panel = child(plugin, "panel", &p.id)?;
                 tx.remove(&panel);
+            }
+            // The rows are set whole.
+            "plugins.refused" => {
+                let r: RefusedEvent = decode(e)?;
+                own(plugin, &r.name, e)?;
+                tx.set(plugin, "refusals", list(&r.refusals));
             }
             other => {
                 return Err(DeriveError::Payload {

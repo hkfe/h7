@@ -23,6 +23,7 @@ declare extern type H7 with
 	function GetService(self, name: "Tasks"): Tasks
 	function GetService(self, name: "Plugins"): Plugins
 	function GetService(self, name: "Settings"): Settings
+	function GetService(self, name: "Log"): Log
 	-- Generated services whose plugin table is local (types/Net.d.luau,
 	-- types/Secrets.d.luau); these lines are also the generated ones.
 	function GetService(self, name: "Net"): Net

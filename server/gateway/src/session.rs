@@ -19,8 +19,8 @@ use tokio::task::{AbortHandle, JoinError, JoinSet};
 use tokio::time::Instant;
 
 use crate::GatewayError;
-use crate::codec::{self, Inbound, Open, pb::gateway as g, pb::intents as i};
-use crate::deliver::Declined;
+use crate::codec::{self, Inbound, Open, pb::diagnostics as d, pb::gateway as g, pb::intents as i};
+use crate::deliver::{Declined, Reported};
 use crate::gateway::{OpenStream, Shared};
 use crate::logsub::{LogSub, check_marks};
 use crate::prompt::Answer;
@@ -528,6 +528,10 @@ impl Session {
             self.intent_remote(info, &args);
             return;
         }
+        if info.service == "diagnostics" && info.remote == "report" {
+            self.report(&args);
+            return;
+        }
         if let Err(e) = self.spawn_remote(info, args, None, None) {
             self.attach_failure(&e);
         }
@@ -614,6 +618,31 @@ impl Session {
                 }
             }
             _ => self.attach_failure(&GatewayError::NoHandler(remote_id(info))),
+        }
+    }
+
+    /// `diagnostics.report`: what this window could not read. A report
+    /// about a plugin's output goes to that plugin's log; any other to
+    /// server.log.
+    fn report(&mut self, args: &Bytes) {
+        let Ok(r) = d::ReportRemote::decode(args.clone()) else {
+            return self.attach_failure(&GatewayError::BadRequest("report".into()));
+        };
+        match r.plugin.filter(|p| !p.is_empty()) {
+            Some(plugin) => {
+                if let Some(l) = self.shared.delivery.listener() {
+                    l.reported(Reported {
+                        client: self.client.clone(),
+                        plugin,
+                        kind: r.kind,
+                        detail: r.detail,
+                        address: r.address,
+                    });
+                }
+            }
+            None => {
+                tracing::warn!(client = %self.client, kind = %r.kind, detail = %r.detail, address = ?r.address, "a window could not read what the server sent");
+            }
         }
     }
 

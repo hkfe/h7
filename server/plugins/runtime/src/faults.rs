@@ -30,7 +30,10 @@
 //!   lines keep [`LINE_CHARS`]. Control characters become spaces, so a
 //!   line never moves a terminal's cursor.
 //! - A call the Warden refused is one line per tool and code, with the
-//!   fix ([`FaultBook::refused`]); repeats are only counted.
+//!   fix ([`FaultBook::refused`]); repeats are only counted, with the
+//!   first and last time. The rows belong to one plugin version
+//!   ([`FaultBook::refusals_of`]); the host writes them to the plugin's
+//!   node and raises one notice per row ([`FaultBook::take_refusals`]).
 //!
 //! Fault times are passed in, so a test can move the clock; log lines are
 //! stamped with the wall clock.
@@ -59,6 +62,53 @@ pub const ERROR_CHARS: usize = REDACT_BYTES;
 /// Refused (tool, code) pairs kept per plugin. Past it, a new pair is
 /// only counted, apart, and never logged.
 pub const REFUSALS_KEPT: usize = 64;
+/// How long server.log waits before it hears again of a refused pair
+/// whose count grew.
+pub const REFUSAL_SUMMARY_MS: u64 = 5 * 60 * 1000;
+
+/// The calls the Warden refused a plugin for one tool and code, since
+/// its last revive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub tool: String,
+    pub code: String,
+    /// What the author changes in plugin.toml so the call is let through.
+    pub fix: String,
+    pub count: u64,
+    /// Wall-clock milliseconds of the first and the last refusal.
+    pub first_ms: u64,
+    pub last_ms: u64,
+}
+
+/// What one refusal asks of the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// The first of its pair: server.log gets it in full.
+    First,
+    /// The count grew and the last summary is [`REFUSAL_SUMMARY_MS`] old:
+    /// server.log gets one line with the count.
+    Summary(u64),
+    /// Only counted.
+    Counted,
+}
+
+/// What the host writes after refusals: every row, for the plugin's
+/// node, and the rows not yet raised as a notice since the last start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusalsDue {
+    pub rows: Vec<Refusal>,
+    pub notice: Vec<Refusal>,
+}
+
+/// One refused pair and what the host has said of it.
+#[derive(Debug, Clone)]
+struct Kept {
+    row: Refusal,
+    /// Raised as a notice since the last start.
+    noticed: bool,
+    /// When server.log last heard of it.
+    summary_ms: u64,
+}
 
 /// What the host does after a fault.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,7 +156,8 @@ pub enum Level {
 pub struct LogLine {
     pub at: SystemTime,
     pub level: Level,
-    /// At most [`LINE_CHARS`] characters, [`ERROR_CHARS`] for an error.
+    /// At most [`LINE_CHARS`] characters, [`ERROR_CHARS`] for an error,
+    /// [`crate::log::LINE_BYTES`] bytes for a line the plugin wrote.
     pub text: String,
 }
 
@@ -133,9 +184,13 @@ pub struct FaultBook {
     /// Errors and timeouts since the book was made.
     totals: (u64, u64),
     /// Calls the Warden refused since the last revive, by (tool, code).
-    refusals: BTreeMap<(String, String), u64>,
+    refusals: BTreeMap<(String, String), Kept>,
     /// Refusals of pairs past [`REFUSALS_KEPT`].
     refusals_over: u64,
+    /// The plugin version the refusals are of.
+    refusals_version: String,
+    /// The rows changed since [`FaultBook::take_refusals`] last took them.
+    refusals_changed: bool,
 }
 
 impl FaultBook {
@@ -154,6 +209,8 @@ impl FaultBook {
             totals: (0, 0),
             refusals: BTreeMap::new(),
             refusals_over: 0,
+            refusals_version: String::new(),
+            refusals_changed: false,
         }
     }
 
@@ -285,10 +342,16 @@ impl FaultBook {
     }
 
     /// The plugin started: the error and overrun counters start again.
+    /// A start clears the plugin's notices and node, so the refusals are
+    /// written and raised again.
     pub fn started(&mut self) {
         self.errors.clear();
         self.timeouts = 0;
         self.halted = false;
+        for k in self.refusals.values_mut() {
+            k.noticed = false;
+        }
+        self.refusals_changed = !self.refusals.is_empty();
         self.write(Level::Info, "started");
     }
 
@@ -297,37 +360,91 @@ impl FaultBook {
     pub fn revived(&mut self) {
         self.restarts = 0;
         self.last = None;
-        self.refusals.clear();
-        self.refusals_over = 0;
+        self.clear_refusals();
         self.write(Level::Info, "revived");
     }
 
-    /// The Warden refused a call of the plugin's: `tool` (`git:read`)
-    /// with `code` (`h7/tool_not_granted`). The first time for a tool and
-    /// code since the last revive, the log gets one line with `fix`;
-    /// after that it is only counted. Whether this was the first.
-    pub fn refused(&mut self, tool: &str, code: &str, fix: &str) -> bool {
-        let key = (tool.to_string(), code.to_string());
-        if !self.refusals.contains_key(&key) && self.refusals.len() >= REFUSALS_KEPT {
-            self.refusals_over += 1;
-            return false;
-        }
-        let n = self.refusals.entry(key).or_insert(0);
-        *n += 1;
-        let first = *n == 1;
-        if first {
-            self.write(Level::Error, &format!("refused {tool} ({code}): {fix}"));
-        }
-        first
+    fn clear_refusals(&mut self) {
+        self.refusals_changed |= !self.refusals.is_empty();
+        self.refusals.clear();
+        self.refusals_over = 0;
     }
 
-    /// The calls refused since the last revive: (tool, code, times) for
-    /// each pair kept, and the times for pairs past [`REFUSALS_KEPT`].
-    pub fn refusals(&self) -> (Vec<(String, String, u64)>, u64) {
-        let kept = (self.refusals.iter())
-            .map(|((tool, code), n)| (tool.clone(), code.clone(), *n))
-            .collect();
+    /// The plugin's version, at each load: another version's refusals
+    /// are another plugin's, so they start over.
+    pub fn refusals_of(&mut self, version: &str) {
+        if self.refusals_version != version {
+            self.clear_refusals();
+            self.refusals_version = version.to_string();
+        }
+    }
+
+    /// The Warden refused a call of the plugin's at `now_ms`: `tool`
+    /// (`git:read`) with `code` (`h7/tool_not_granted`). The first time
+    /// for a tool and code since the last revive, the log gets one line
+    /// with `fix`; after that it is only counted.
+    pub fn refused(&mut self, tool: &str, code: &str, fix: &str, now_ms: u64) -> Refused {
+        let key = (tool.to_string(), code.to_string());
+        if let Some(k) = self.refusals.get_mut(&key) {
+            let r = &mut k.row;
+            r.count += 1;
+            r.last_ms = r.last_ms.max(now_ms);
+            if now_ms.saturating_sub(k.summary_ms) < REFUSAL_SUMMARY_MS {
+                return Refused::Counted;
+            }
+            k.summary_ms = now_ms;
+            self.refusals_changed = true;
+            return Refused::Summary(r.count);
+        }
+        if self.refusals.len() >= REFUSALS_KEPT {
+            self.refusals_over += 1;
+            return Refused::Counted;
+        }
+        let row = Refusal {
+            tool: tool.to_string(),
+            code: code.to_string(),
+            fix: fix.to_string(),
+            count: 1,
+            first_ms: now_ms,
+            last_ms: now_ms,
+        };
+        self.refusals.insert(
+            key,
+            Kept {
+                row,
+                noticed: false,
+                summary_ms: now_ms,
+            },
+        );
+        self.refusals_changed = true;
+        self.write(Level::Error, &format!("refused {tool} ({code}): {fix}"));
+        Refused::First
+    }
+
+    /// The calls refused since the last revive, a row for each pair kept,
+    /// and the times for pairs past [`REFUSALS_KEPT`].
+    pub fn refusals(&self) -> (Vec<Refusal>, u64) {
+        let kept = (self.refusals.values()).map(|k| k.row.clone()).collect();
         (kept, self.refusals_over)
+    }
+
+    /// What changed since the last call: every row, and the rows to raise
+    /// a notice for (each once per start). None when nothing changed.
+    pub fn take_refusals(&mut self) -> Option<RefusalsDue> {
+        if !std::mem::take(&mut self.refusals_changed) {
+            return None;
+        }
+        let mut notice = Vec::new();
+        for k in self.refusals.values_mut() {
+            if !k.noticed {
+                k.noticed = true;
+                notice.push(k.row.clone());
+            }
+        }
+        Some(RefusalsDue {
+            rows: self.refusals().0,
+            notice,
+        })
     }
 
     fn stop(&mut self, message: String, cause: String) -> Stopped {
@@ -352,6 +469,14 @@ impl FaultBook {
     /// escape) become spaces.
     pub fn write(&mut self, level: Level, text: &str) {
         self.push(level, text, LINE_CHARS);
+    }
+
+    /// [`FaultBook::write`] for a line the plugin wrote (`print`, `warn`,
+    /// `Log`): cut to [`crate::log::LINE_BYTES`] bytes, never inside a
+    /// character. Its text must be redacted already.
+    pub fn write_plugin(&mut self, level: Level, text: &str) {
+        let text = crate::log::cut(text, crate::log::LINE_BYTES);
+        self.push(level, text, usize::MAX);
     }
 
     /// [`FaultBook::write`] for an error's line: cut to [`ERROR_CHARS`].

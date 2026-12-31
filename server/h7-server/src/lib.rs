@@ -10,6 +10,7 @@ pub mod backend_switch;
 pub mod boot;
 pub mod bug;
 pub mod clients;
+pub mod debug_ring;
 pub mod defaults;
 pub mod error;
 pub mod explain;

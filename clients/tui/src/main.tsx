@@ -159,7 +159,7 @@ async function main() {
     case "update":
       return process.exit(runUpdate(args.argv))
     case "bug":
-      return process.exit(runBug(args.argv))
+      return process.exit(await runBug(args.argv))
     case "explain":
       return process.exit(runExplain(args.argv))
     case "debug":
