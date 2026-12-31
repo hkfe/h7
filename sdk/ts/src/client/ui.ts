@@ -148,7 +148,7 @@ export interface UiNodeView {
   readonly cells: readonly string[]
   readonly legend: readonly UiItemView[]
   readonly pixels: boolean
-  /** form: ids of the plugin's own catalog Options (see uiFormOptions). */
+  /** form: the plugin's own setting keys (see uiFormOptions). */
   readonly options: readonly string[]
   readonly submit: string
   readonly children: readonly UiNodeView[]
