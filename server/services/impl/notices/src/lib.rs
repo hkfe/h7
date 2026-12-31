@@ -45,14 +45,16 @@ const CORE_AREA: &str = "h7";
 
 /// `<owner>/<name>`: the owner is `h7` or a plugin's name, as written
 /// (lowercase letters, digits and dashes); the name is lowercase letters,
-/// digits and `_` (error codes spec 5.1).
+/// digits and `_` (error codes spec 5.1). Through 0.6.x the owner may also
+/// hold `_`, the old form of a dashed name (spec 18.2).
 pub fn valid_code(code: &str) -> bool {
-    let part = |s: &str, sep: u8| {
+    let part = |s: &str, dash: bool| {
         !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == sep)
+            && s.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || (dash && b == b'-')
+            })
     };
-    matches!(code.split_once('/'), Some((owner, name)) if part(owner, b'-') && part(name, b'_'))
+    matches!(code.split_once('/'), Some((owner, name)) if part(owner, true) && part(name, false))
 }
 
 /// One line, as 0.5's `one_line`: every run of whitespace (line breaks,

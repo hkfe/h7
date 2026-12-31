@@ -548,6 +548,9 @@ fn plan(found: &Found, add: Option<&BTreeSet<String>>, out: &mut Migrated) -> Op
 /// The `[errors.<code>]` tables of `text` with plugin API 3's keys (error
 /// codes spec 8.1). A table already in those keys is left as it is, and
 /// so is an inline `[errors]` entry, which the report lists.
+// The loop runs one past the last line to close the last table, and
+// writes lines back by index.
+#[allow(clippy::needless_range_loop)]
 fn errors_to_api3(text: &str, out: &mut Migrated) -> String {
     let Ok(table) = text.parse::<toml::Table>() else {
         return text.to_string();
