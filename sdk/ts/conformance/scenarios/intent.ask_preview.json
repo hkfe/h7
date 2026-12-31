@@ -1,0 +1,11 @@
+{
+  "id": "intent.ask_preview",
+  "doc": "a pick with a preview mount of the asking plugin shows its choices, and the preview hears the highlighted id: the first choice when it shows.",
+  "covers": [],
+  "steps": [
+    {"set": ["h7://you/laptop/plugin/conformance/ui/preview", "Mount", "slot", 1]},
+    {"set": ["h7://you/laptop/plugin/conformance/ui/preview", "Mount", "title", "Preview"]},
+    {"intent": {"kind": "INTENT_KIND_ASK", "ask": {"prompt": "h7://you/laptop/plugin/conformance/prompt/1", "form": "ASK_FORM_PICK", "question": "Open which worktree?", "choices": [{"id": "wt1", "label": "feature"}, {"id": "wt2", "label": "hotfix"}], "preview": {"kind": "VIEW_KIND_MOUNT", "plugin": "conformance", "mount": "preview"}}}, "expect": "done"},
+    {"mark": "preview", "expect": {"shows": ["Open which worktree?", "feature", "hotfix"], "previews": ["preview select wt1"]}}
+  ]
+}

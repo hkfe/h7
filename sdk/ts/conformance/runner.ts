@@ -21,14 +21,16 @@
 //   { "intent": { ...Intent protobuf JSON, no id... }, "expect": "done" | "too_old" | ... }
 //   { "command": "/mode plan", "reply": { ...CommandReply JSON... } | { "error": code },
 //     "expect": { "local": "quit" } | { "handled": true } | { "send": "text" } }
-//   { "mark": "name", "expect": { thread?, agents?, transcript?, warnings?, shows?, views? } }
+//   { "mark": "name", "expect": { thread?, agents?, transcript?, warnings?, shows?, views?, previews? } }
 //
 // At a mark: `thread` is a part of T1's ThreadRow (checked on the reference
 // model and on the client's own row when it gives one), `agents` the parts
 // of T1's agent rows, `transcript` every transcript row as one line
 // (rowLine), `warnings` every warning the models raised (`kind:detail`),
-// `shows` words the client must show now, and `views` the views open in the
-// client now (viewKey).
+// `shows` words the client must show now, `views` the views open in the
+// client now (viewKey), and `previews` every event plugin `conformance`'s
+// mounts heard so far through plugin.ui_event, as `<mount> <kind> <value>`
+// (an ask's preview hears the highlighted id, plugin API v3 9.1).
 //
 // `covers` lists the client parity ledger items a scenario backs
 // (devtools/qa/parity/client_parity.py): a client marks an item
@@ -46,6 +48,7 @@ import { fullAddressOf } from "../src/client/threads.js"
 import { KINDS } from "../src/gen/kinds.js"
 import { RunReplySchema, RunRequestSchema } from "../src/gen/pb/h7/svc/commands_pb.js"
 import { CommandReplySchema, DeclineReason, IntentSchema, type View, ViewKind } from "../src/gen/pb/h7/svc/intents_pb.js"
+import { UiEventReplySchema, UiEventRequestSchema } from "../src/gen/pb/h7/svc/plugin_pb.js"
 import { RouteSchema } from "../src/gen/pb/h7/svc/thread_pb.js"
 import { AgentsModel } from "../src/model/agents.js"
 import { type RouteCatalog, routeLabel, routeRowText } from "../src/model/routes.js"
@@ -82,6 +85,7 @@ export interface MarkExpect {
   readonly warnings?: readonly string[]
   readonly shows?: readonly string[]
   readonly views?: readonly string[]
+  readonly previews?: readonly string[]
 }
 
 export type Step =
@@ -131,7 +135,7 @@ export interface ConformanceAdapter {
   start(gw: FakeGateway): Promise<ClientUnderTest>
 }
 
-/** The key of a view in `views`: `mount:<plugin>/<mount>`, `thread:<address>`, `picker:<option>`, `log:<plugin>`, or the kind. */
+/** The key of a view in `views`: `mount:<plugin>/<mount>`, `thread:<address>`, `picker:<option>`, `log:<plugin>`, or the kind (`settings`, `pack`). */
 export function viewKey(view: Pick<View, "kind" | "plugin" | "mount" | "thread" | "option" | "pluginLog">): string {
   switch (view.kind) {
     case ViewKind.MOUNT:
@@ -148,6 +152,8 @@ export function viewKey(view: Pick<View, "kind" | "plugin" | "mount" | "thread" 
       return "plugins"
     case ViewKind.HELP:
       return "help"
+    case ViewKind.PACK:
+      return "pack"
     default:
       return `unknown:${view.kind}`
   }
@@ -330,6 +336,12 @@ export async function runScenario(scenario: Scenario, adapter: ConformanceAdapte
     }
     return toBinary(RunReplySchema, create(RunReplySchema, { reply: fromJson(CommandReplySchema, answer) }))
   })
+  const previews: string[] = []
+  gw.handle("conformance", "ui_event", (args) => {
+    const r = fromBinary(UiEventRequestSchema, args)
+    previews.push(`${r.mount} ${r.kind} ${r.value}`)
+    return toBinary(UiEventReplySchema, create(UiEventReplySchema, { handled: true }))
+  })
   const ref = await Reference.start(gw)
   const client = await adapter.start(gw)
   const settle = async () => {
@@ -413,6 +425,7 @@ export async function runScenario(scenario: Scenario, adapter: ConformanceAdapte
           const want = [...e.views].sort()
           if (!sameList(got, want)) fail(n, `at ${step.mark}, the window has ${show(got)} open, want ${show(want)}`)
         }
+        if (e.previews && !sameList(previews, e.previews)) fail(n, `at ${step.mark}, the preview heard ${show(previews)}, want ${show(e.previews)}`)
       }
     }
   } finally {

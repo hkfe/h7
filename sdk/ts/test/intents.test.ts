@@ -4,7 +4,12 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf"
 import {
   Address,
   type Ask,
+  askChoiceMatches,
+  AskForm,
+  askGroups,
+  askProblem,
   type AskResult,
+  ChoiceList,
   commandReplyOf,
   DeclineReason,
   type Declined,
@@ -19,6 +24,8 @@ import {
   type Note,
   NOTE_TTL_MS,
   Outcome,
+  patternProblem,
+  PREVIEW_EVENT,
   type Reply,
   serviceAddress,
   Signal,
@@ -32,8 +39,8 @@ import {
 import { FakeGateway } from "@h7/client/testing"
 
 import { Action as RunAction, RunReplySchema } from "../src/gen/pb/h7/svc/commands_pb.js"
-import { CommandReplySchema, NoteSchema } from "../src/gen/pb/h7/svc/intents_pb.js"
-import { KeyReplySchema, KeyRequestSchema } from "../src/gen/pb/h7/svc/plugin_pb.js"
+import { AskChoiceSchema, AskSchema, CommandReplySchema, NoteSchema } from "../src/gen/pb/h7/svc/intents_pb.js"
+import { KeyReplySchema, KeyRequestSchema, UiEventReplySchema, UiEventRequestSchema } from "../src/gen/pb/h7/svc/plugin_pb.js"
 import { fakeClock } from "../src/testing/clock"
 
 const NODE = Address.parse("h7://you/laptop")
@@ -302,4 +309,120 @@ test("an intent the surface throws on does not stop the next one", async () => {
   }
   expect(errors).toHaveLength(1)
   expect(surface.calls).toEqual([`close ${ViewKind.MOUNT} panel.plugins`])
+})
+
+// Intents 1.1.0 (plugin API v3 9.1).
+
+const choice = (id: string, more: { group?: string; keywords?: string[]; detail?: string } = {}) => create(AskChoiceSchema, { id, label: id.toUpperCase(), ...more })
+const P2 = `${THREAD}/prompt/p2`
+
+test("choices sit under their group where its first choice is; no group is a group with no heading", () => {
+  const groups = askGroups([choice("a"), choice("b", { group: "local" }), choice("c", { group: "remote" }), choice("d", { group: "local" }), choice("e")])
+  expect(groups.map((g) => [g.group, g.choices.map((c) => c.id)])).toEqual([
+    [undefined, ["a", "e"]],
+    ["local", ["b", "d"]],
+    ["remote", ["c"]],
+  ])
+  expect(askGroups([choice("a"), choice("b")]).map((g) => g.group)).toEqual([undefined])
+})
+
+test("keywords find a choice: in askChoiceMatches and in a ChoiceList's filter", () => {
+  const c = choice("main", { keywords: ["trunk", "default"] })
+  expect([askChoiceMatches(c, "TRUNK"), askChoiceMatches(c, "mai"), askChoiceMatches(c, "dev")]).toEqual([true, true, false])
+  const list = new ChoiceList({ id: "p", enabled: true, choices: [{ value: "main", label: "main", help: "", keywords: ["trunk"] }, { value: "dev", label: "dev", help: "" }] })
+  for (const ch of "trunk") list.typeChar(ch)
+  expect(list.choices.map((x) => x.value)).toEqual(["main"])
+})
+
+test("a pattern must match the whole text; no pattern or one this client cannot read is left to the server", () => {
+  const ask = { pattern: "v[0-9]+" }
+  expect(patternProblem(ask, "v12")).toBeUndefined()
+  expect(patternProblem(ask, "v12x")).toBe("the answer does not match the pattern v[0-9]+")
+  expect(patternProblem({}, "anything")).toBeUndefined()
+  expect(patternProblem({ pattern: "(" }, "x")).toBeUndefined()
+})
+
+test("askProblem: a multi is a list of its choices, a pick one of them, a text matches its pattern", () => {
+  const multi = create(AskSchema, { prompt: P2, form: AskForm.MULTI, question: "Which?", choices: [choice("a"), choice("b")] })
+  expect(askProblem(multi, { answers: ["a", "b"] })).toBeUndefined()
+  expect(askProblem(multi, { answers: [] })).toBeUndefined()
+  expect(askProblem(multi, { answers: ["a", "z"] })).toBe('"z" is not one of the ask\'s choices')
+  expect(askProblem(multi, { answer: "a" })).toBe("a multi is answered with a list")
+  const pick = create(AskSchema, { prompt: P2, form: AskForm.PICK, question: "Which?", choices: [choice("a")] })
+  expect(askProblem(pick, { answer: "a" })).toBeUndefined()
+  expect(askProblem(pick, { answers: ["a"] })).toBe("only a multi is answered with a list")
+  expect(askProblem(pick, { answer: "q" })).toBe('"q" is not one of the ask\'s choices')
+  const text = create(AskSchema, { prompt: P2, form: AskForm.TEXT, question: "Tag?", pattern: "v[0-9]+" })
+  expect(askProblem(text, { answer: "v1" })).toBeUndefined()
+  expect(askProblem(text, { answer: "one" })).toBe("the answer does not match the pattern v[0-9]+")
+  expect(askProblem(text, { cancelled: true })).toBeUndefined()
+})
+
+test("a multi answer goes as a JSON list of ids", async () => {
+  const { gw, c, surface } = await setup()
+  gw.set(P2, "Prompt", "question", "Which?", THREAD)
+  surface.askWith = Promise.resolve({ answers: ["b", "a"] })
+  await push(gw, c, { id: "m1", kind: IntentKind.ASK, from: "plugin:git", ask: { prompt: P2, form: AskForm.MULTI, question: "Which?", choices: [choice("a"), choice("b")] } })
+  await settle()
+  expect(gw.answers.map((a) => [a.prompt, a.answer])).toEqual([[P2, '["b","a"]']])
+})
+
+test("an answer the window did not check is not sent: a line says why", async () => {
+  const { gw, c, surface } = await setup()
+  gw.set(P2, "Prompt", "question", "Tag?", THREAD)
+  surface.askWith = Promise.resolve({ answer: "latest" })
+  await push(gw, c, { id: "t1", kind: IntentKind.ASK, from: "plugin:git", ask: { prompt: P2, form: AskForm.TEXT, question: "Tag?", pattern: "v[0-9]+" } })
+  surface.askWith = Promise.resolve({ answers: ["z"] })
+  await push(gw, c, { id: "t2", kind: IntentKind.ASK, from: "plugin:git", ask: { prompt: P2, form: AskForm.MULTI, question: "Which?", choices: [choice("a")] } })
+  await settle()
+  expect(gw.answers).toEqual([])
+  expect(surface.replies.map((r) => [r.text, r.tone])).toEqual([
+    ["the answer does not match the pattern v[0-9]+", Tone.WARN],
+    ['"z" is not one of the ask\'s choices', Tone.WARN],
+  ])
+})
+
+test("the highlight reaches the ask's preview mount as a select at its root, while the ask is open", async () => {
+  const { gw, c, surface, handler } = await setup()
+  const heard: string[] = []
+  gw.handle("git", "ui_event", (args, from) => {
+    const r = fromBinary(UiEventRequestSchema, args)
+    heard.push(`${from.toString()} ${r.mount} ${JSON.stringify(r.path)} ${r.kind} ${r.value}`)
+    return toBinary(UiEventReplySchema, create(UiEventReplySchema, { handled: true }))
+  })
+  let answer: (r: AskResult) => void = () => {}
+  surface.askWith = new Promise((resolve) => (answer = resolve))
+  const preview: View = { kind: ViewKind.MOUNT, plugin: "git", mount: "preview" } as View
+  await push(gw, c, { id: "h1", kind: IntentKind.ASK, from: "plugin:git", ask: { prompt: P2, form: AskForm.PICK, question: "Which?", choices: [choice("a"), choice("b")], preview } })
+  expect(PREVIEW_EVENT).toEqual({ path: "", kind: "select" })
+  expect(await handler.highlight(P2, "b")).toBe(true)
+  expect(await handler.highlight(P2, "nope")).toBe(false)
+  expect(await handler.highlight(`${THREAD}/prompt/other`, "a")).toBe(false)
+  expect(heard).toEqual([`${ME.toString()} preview "" select b`])
+  answer({ answer: "b" })
+  await settle()
+  await settle()
+  expect(await handler.highlight(P2, "a")).toBe(false)
+  expect(heard).toHaveLength(1)
+})
+
+test("an ask with no preview sends no highlight; a preview that answers no select is false, not an error", async () => {
+  const { gw, c, surface, handler } = await setup()
+  surface.askWith = new Promise(() => {})
+  await push(gw, c, { id: "n1", kind: IntentKind.ASK, from: "plugin:git", ask: { prompt: P2, form: AskForm.PICK, question: "Which?", choices: [choice("a")] } })
+  expect(await handler.highlight(P2, "a")).toBe(false)
+  const P3 = `${THREAD}/prompt/p3`
+  gw.handle("git", "ui_event", () => {
+    throw Object.assign(new Error("git has no select at preview "), { code: "h7/plugin_ui_unknown" })
+  })
+  const errors: unknown[] = []
+  const old = Signal.onError
+  Signal.onError = (e) => errors.push(e)
+  try {
+    await push(gw, c, { id: "n2", kind: IntentKind.ASK, from: "plugin:git", ask: { prompt: P3, form: AskForm.PICK, question: "Which?", choices: [choice("a")], preview: { kind: ViewKind.MOUNT, plugin: "git", mount: "preview" } as View } })
+    expect(await handler.highlight(P3, "a")).toBe(false)
+  } finally {
+    Signal.onError = old
+  }
+  expect(errors).toEqual([])
 })
