@@ -193,6 +193,7 @@ declare extern type Thread with
 	--- @error h7/thread_route_mirrored
 	--- @error h7/thread_route_child
 	--- @error h7/thread_route_denied
+	--- @error h7/thread_route_account
 	--- @error h7/thread_closed
 	--- @since 1.7
 	function SetRoute(self, route: ThreadRoute, mode: string?, effort: string?, caller: IntentsCaller?): Future<ThreadSetRouteReply>

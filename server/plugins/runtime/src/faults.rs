@@ -23,10 +23,12 @@
 //! - The log ring and the stop's cause keep the error's text, redacted
 //!   first: an error can hold anything (a token, a password, a home
 //!   path), so it goes through the same scrubber as `Secrets:Redact` and
-//!   `h7 bug` ([`crate::scrub::redact`]). The host redacts before it
-//!   takes the books' lock ([`Fault::redacted`]), as the scrubber runs
-//!   Luau: the book gets text that is already redacted. An error line
-//!   keeps up to [`ERROR_CHARS`] characters, the stack included; other
+//!   `h7 bug` ([`crate::scrub::redact`]), after the host hid every known
+//!   vault value as `[secret]` ([`Fault::hidden`]), as it does for the
+//!   plugin's own lines. The host redacts before it takes the books'
+//!   lock ([`Fault::redacted`]), as the scrubber runs Luau: the book gets
+//!   text that is already redacted. An error line keeps its message and
+//!   Luau traceback, up to [`ERROR_CHARS`] characters; other
 //!   lines keep [`LINE_CHARS`]. Control characters become spaces, so a
 //!   line never moves a terminal's cursor.
 //! - A call the Warden refused is one line per tool and code, with the

@@ -105,6 +105,8 @@ const TABLE: &[(&str, &str, Column)] = &[
     ("tasks", "schedule", Basic),
     ("theme", "define", Basic),
     ("theme", "read", Basic),
+    // Only the person's own windows move a thread to another account.
+    ("thread", "account", NotGrantable),
     ("thread", "approve", NotGrantable),
     ("thread", "close", NotGrantable),
     ("thread", "control", Sensitive),
@@ -143,7 +145,7 @@ fn every_scope_sits_in_the_column_the_plan_gives_it() {
 }
 
 /// `NEVER_GRANTED` in `server/plugins/host/src/catalog.rs` before scopes
-/// moved into the schema.
+/// moved into the schema, and `thread:account` (owner decision, 31 Dec).
 const NEVER_GRANTED: &[&str] = &[
     "plugins:manage",
     "logs:read",
@@ -157,6 +159,7 @@ const NEVER_GRANTED: &[&str] = &[
     "thread:close",
     "gateway:deliver",
     "catalog:follow",
+    "thread:account",
 ];
 
 #[test]

@@ -195,7 +195,7 @@ export class ThreadClient {
     return fromBinary(pb.SetModelReplySchema, reply);
   }
 
-  /** Runs the thread on another backend, model or account. While the thread is busy the route waits (pending) and applies when it is not. Asking for the applied route clears a pending one. Clients reach this through catalog.select. Needs `thread:control`. Errors: h7/thread_route_unknown, h7/thread_route_mirrored, h7/thread_route_child, h7/thread_route_denied, h7/thread_closed. */
+  /** Runs the thread on another backend, model or account. While the thread is busy the route waits (pending) and applies when it is not. Asking for the applied route clears a pending one. Clients reach this through catalog.select. Needs `thread:control`. Errors: h7/thread_route_unknown, h7/thread_route_mirrored, h7/thread_route_child, h7/thread_route_denied, h7/thread_route_account, h7/thread_closed. */
   async setRoute(request: MessageInitShape<typeof pb.SetRouteRequestSchema>): Promise<pb.SetRouteReply> {
     const reply = await this.transport.call(SERVICE, "set_route", toBinary(pb.SetRouteRequestSchema, create(pb.SetRouteRequestSchema, request)));
     return fromBinary(pb.SetRouteReplySchema, reply);
