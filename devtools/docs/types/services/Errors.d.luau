@@ -206,6 +206,7 @@ export type ErrorCode =
 	| "h7/placement_stale"
 	| "h7/placement_unknown_node"
 	| "h7/plugin_api_mismatch"
+	| "h7/plugin_api_old"
 	| "h7/plugin_call_failed"
 	| "h7/plugin_code_foreign"
 	| "h7/plugin_code_undeclared"

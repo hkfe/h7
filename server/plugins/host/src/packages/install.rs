@@ -689,7 +689,7 @@ fn entry(lock: &lockfile::Lock, p: &Pick, registry: &str, mark_explicit: bool) -
 }
 
 /// 0.5's `check_manifest`, minus the consent tier check and the v1 branch:
-/// the build is the plugin the index says, for plugin API v2, for this H7.
+/// the build is the plugin the index says, for plugin API 3, for this H7.
 // h7-lint: allow(plain-error) the text is the reason; callers code it as InstallError::Failed (h7/plugin_install)
 fn check_manifest(p: &Pick, files: &[(String, Vec<u8>)], h7: &Version) -> Result<Manifest, String> {
     let what = format!("{} {}", p.name, p.version);
@@ -714,9 +714,11 @@ fn check_manifest(p: &Pick, files: &[(String, Vec<u8>)], h7: &Version) -> Result
     }
     if m.schema < 3 {
         // h7-lint: allow(plain-error) the text is the reason; check_manifest's caller codes it
-        return Err(format!(
-            "{what}: needs plugin API v2 (plugin.toml schema 3)"
-        ));
+        return Err(format!("{what}: needs plugin API 3 (plugin.toml schema 4)"));
+    }
+    if let Some(old) = crate::manifest::api_old(&m) {
+        // h7-lint: allow(plain-error) the text is the reason; check_manifest's caller codes it
+        return Err(format!("{what}: {}", old.message));
     }
     // As the host decides: 0.6.0-dev meets a floor of 0.6.0.
     if let Some(min) =
@@ -753,7 +755,7 @@ mod check_manifest_tests {
 
     fn check(min: &str, h7: &str) -> Result<Manifest, String> {
         let text = format!(
-            "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"t\"\n\n[h7]\nmin = \"{min}\"\n"
+            "schema = 4\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"t\"\n\n[h7]\nmin = \"{min}\"\n"
         );
         let files = vec![("plugin.toml".to_string(), text.into_bytes())];
         check_manifest(&pick(), &files, &Version::parse(h7).unwrap())
@@ -764,6 +766,15 @@ mod check_manifest_tests {
         assert!(check("0.6.0", "0.6.0-dev").is_ok());
         assert!(check("0.6.0", "0.6.0").is_ok());
         assert!(check("0.5.0", "0.6.0-dev").is_ok());
+    }
+
+    #[test]
+    fn a_plugin_api_2_build_is_refused_with_the_migrate_step() {
+        let text = "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"t\"\n";
+        let files = vec![("plugin.toml".to_string(), text.as_bytes().to_vec())];
+        let e = check_manifest(&pick(), &files, &Version::parse("0.6.0-dev").unwrap()).unwrap_err();
+        assert!(e.contains("plugin API 2"), "{e}");
+        assert!(e.contains("plugin migrate"), "{e}");
     }
 
     #[test]

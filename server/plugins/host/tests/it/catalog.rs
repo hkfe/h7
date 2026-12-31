@@ -9,9 +9,15 @@ use h7_services_api::registry::{EVENTS, GRANTS, METHODS};
 use h7_services_api::rt::{Consent, ParamDef, ParamKind, ScopeDef, ServiceGrant};
 
 fn manifest(services: &str) -> Manifest {
+    manifest_at(4, services)
+}
+
+/// A manifest of `schema` (3 is plugin API 2, read with the 0.5
+/// vocabulary; 4 is plugin API 3).
+fn manifest_at(schema: u32, services: &str) -> Manifest {
     parse(
         &format!(
-            "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{services}"
+            "schema = {schema}\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{services}"
         ),
         "plugin.toml",
     )
@@ -21,7 +27,7 @@ fn manifest(services: &str) -> Manifest {
 /// The problems the parser finds in these `[services]`, as one text.
 fn refused(services: &str) -> Option<String> {
     let toml = format!(
-        "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{services}"
+        "schema = 4\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{services}"
     );
     let problems = parse(&toml, "plugin.toml").err()?;
     Some(
@@ -372,18 +378,49 @@ fn an_eager_scope_is_reported_only_when_held() {
 
 #[test]
 fn a_local_service_grants_its_scopes_and_no_name() {
-    let got = uses("ui = \"^2.0\"\n");
+    let got = uses("ui = \"^3.0\"\n");
     assert!(got.names.is_empty(), "{got:?}");
     assert!(got.tools.iter().all(|t| t.starts_with("ui:")), "{got:?}");
     assert!(!got.tools.contains("ui:broadcast"), "{got:?}");
-    let theme = uses("theme = \"^2.0\"\n");
+    let theme = uses("theme = \"^3.0\"\n");
     assert!(theme.names.is_empty(), "{theme:?}");
+}
+
+#[test]
+fn a_local_service_at_a_0_5_range_is_refused_at_start() {
+    // One version space (contract spec 7.5): `ui = "^2.0"` asked for the
+    // 0.5 UI. Schema 3 still reads it; the grant calculator refuses it.
+    let err = catalog::uses(&manifest_at(3, "ui = \"^2.0\"\n"), GRANTS).unwrap_err();
+    assert_eq!(err.code(), "h7/service_version");
+}
+
+#[test]
+fn schema_4_refuses_0_5_ranges_and_services_with_the_migrate_step() {
+    for (services, says) in [
+        ("ui = \"^2.0\"\n", "write \"^3.0\""),
+        ("storage = \"^2.0\"\n", "write \"^1.0\""),
+        (
+            "sessions = { version = \"^2.0\", scopes = [\"read\"] }\n",
+            "a 0.5 service",
+        ),
+    ] {
+        let text = refused(services).expect(services);
+        assert!(text.contains(says), "{services}: {text}");
+        assert!(
+            text.contains("h7-server plugin migrate"),
+            "{services}: {text}"
+        );
+    }
 }
 
 #[test]
 fn an_unknown_key_and_a_wrong_version_are_refused_with_codes() {
     // `clipboard` is a 0.5 service with no 0.6 schema service.
-    let err = catalog::uses(&manifest("clipboard = { version = \"^1\" }\n"), GRANTS).unwrap_err();
+    let err = catalog::uses(
+        &manifest_at(3, "clipboard = { version = \"^1\" }\n"),
+        GRANTS,
+    )
+    .unwrap_err();
     assert_eq!(
         err,
         UseError::NoSuchService {
@@ -392,7 +429,8 @@ fn an_unknown_key_and_a_wrong_version_are_refused_with_codes() {
     );
     assert_eq!(err.code(), "h7/service_unknown");
     assert!(err.next_step().is_some());
-    let err = catalog::uses(&manifest("plugins = { version = \"^9\" }\n"), GRANTS).unwrap_err();
+    let err =
+        catalog::uses(&manifest_at(3, "plugins = { version = \"^9\" }\n"), GRANTS).unwrap_err();
     assert_eq!(err.code(), "h7/service_version");
 }
 
@@ -425,10 +463,13 @@ fn every_schema_key_takes_scopes_and_the_parser_names_the_choices() {
 }
 
 #[test]
-fn a_0_5_range_on_a_shared_key_keeps_the_0_5_vocabulary() {
-    // `approvals = "^2.0"` is the 0.5 service: its 0.5 scope `narrow` still
-    // parses, and the host refuses the range at start.
-    let m = manifest("approvals = { version = \"^2.0\", scopes = [\"narrow\"] }\n");
+fn a_0_5_range_on_a_shared_key_keeps_the_0_5_vocabulary_in_schema_3() {
+    // `approvals = "^2.0"` is the 0.5 service: in schema 3 its 0.5 scope
+    // `narrow` still parses, and the host refuses the range at start.
+    let m = manifest_at(
+        3,
+        "approvals = { version = \"^2.0\", scopes = [\"narrow\"] }\n",
+    );
     assert!(
         m.services["approvals"]
             .scopes

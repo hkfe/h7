@@ -2669,6 +2669,20 @@ The plugin needs a plugin API this H7 does not have.
 - Since: 0.6.0
 - Renamed from: `h7/api_mismatch`
 
+<a id="h7-plugin_api_old"></a>
+
+### `h7/plugin_api_old`
+
+plugin · error · plugin author · do not retry
+
+**The plugin is written for plugin API 2, which this H7 no longer starts**
+
+The plugin's manifest says schema = 3, which is plugin API 2. This H7 starts plugin API 3 (schema = 4) only. h7-server plugin migrate sets schema = 4, moves [h7] min and the service ranges to this H7, and adds the scopes the code's calls need.
+
+- Next: update the plugin, or tell its author to run h7-server plugin migrate on it
+- Fix: run h7-server plugin migrate &lt;folder>, then h7-server plugin check --strict &lt;folder>
+- Since: 0.6.0
+
 <a id="h7-plugin_call_failed"></a>
 
 ### `h7/plugin_call_failed`

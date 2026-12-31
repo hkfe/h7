@@ -10,6 +10,7 @@ mod layout;
 mod lex;
 mod strict;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use h7_errors::codes;
@@ -60,6 +61,20 @@ pub(crate) fn check_plugin(dir: &Path, m: &Manifest) -> Vec<Problem> {
     }
     out.extend(lints.finish());
     out
+}
+
+/// The scopes the code of the plugin in `dir` (manifest `m`) calls for
+/// that its `[services]` does not list, by service key. `h7-server plugin
+/// migrate` adds them (contract spec 7.7). Only static calls on a schema
+/// service's handle count, as in the check.
+pub fn scopes_to_add(dir: &Path, m: &Manifest) -> BTreeMap<String, BTreeSet<String>> {
+    let mut lints = code::Lints::new(m);
+    for (rel, path) in sources(dir) {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            lints.file(&rel, &text);
+        }
+    }
+    lints.missing_scopes()
 }
 
 /// The plain `src/*.luau` files the lints read, sorted: `(relative path,

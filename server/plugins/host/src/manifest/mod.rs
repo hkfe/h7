@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 
 use h7_errors::codes;
 
-pub use check::{PARKED_REFUSES_FROM, parked_level};
+pub use check::{PARKED_REFUSES_FROM, parked_level, scopes_to_add};
 pub use json::{index_entry, to_json};
 pub use parse::{
     header_separator, interface_name, lazy_lasting, parse, parse_dir, parse_loose, program_name,
@@ -47,7 +47,7 @@ pub use parse::{
 pub use problem::{
     Code, ErrorDoc, Fix, Level, Problem, core_error, core_errors, printable, valid_local_code,
 };
-pub use set::{SetCheck, check_set, cmp_release};
+pub use set::{SetCheck, api_old, check_set, cmp_release};
 pub use settings::{
     Effective, Kind, Pattern, Setting, did_you_mean, effective_settings, validate_value,
 };

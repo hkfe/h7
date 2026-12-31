@@ -205,6 +205,16 @@ fixer = "person"
 retry = "no"
 replaces = ["h7/api_mismatch"]
 
+[errors.plugin_api_old]
+title = "The plugin is written for plugin API 2, which this H7 no longer starts"
+next = "update the plugin, or tell its author to run h7-server plugin migrate on it"
+fix = "run h7-server plugin migrate <folder>, then h7-server plugin check --strict <folder>"
+doc = "The plugin's manifest says schema = 3, which is plugin API 2. This H7 starts plugin API 3 (schema = 4) only. h7-server plugin migrate sets schema = 4, moves [h7] min and the service ranges to this H7, and adds the scopes the code's calls need."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+
 [errors.plugin_needs_newer_h7]
 title = "The plugin needs a newer H7"
 next = "run h7 update"
