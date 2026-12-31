@@ -164,16 +164,15 @@ async fn a_thread_value_wins_only_in_that_thread() {
         (T2.to_string(), info(&[])),
     ]);
     h.host.threads_are(now).await;
-    let s = in_thread_until(&h, T1, "the thread's model", |s| s["model"] == "opus").await;
+    // The value changes at once; `Settings.Changed` comes on the
+    // plugin's next wake, so wait for both.
+    let note = format!("model@thread@{T1};");
+    let s = in_thread_until(&h, T1, "the thread's model and its change", |s| {
+        s["model"] == "opus" && s["changed"].as_str().unwrap_or("").contains(&note)
+    })
+    .await;
     assert_eq!(s["get"], json!("opus"));
     assert_eq!(s["count"], json!(3), "count is not a thread setting");
-    assert!(
-        s["changed"]
-            .as_str()
-            .unwrap()
-            .contains(&format!("model@thread@{T1};")),
-        "{s}"
-    );
     let other = in_thread(&h, T2).await;
     assert_eq!(other["model"], json!("sonnet"));
     assert_eq!(other["get"], json!("sonnet"));
