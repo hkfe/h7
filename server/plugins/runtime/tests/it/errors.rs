@@ -186,6 +186,36 @@ fn a_failed_calls_error_is_classified() {
     assert_eq!(next, None);
 }
 
+/// A denial reaches the plugin with its class (plugin API v3 spec 7.3),
+/// and the code, message and `tostring` a 3.0 plugin reads are unchanged.
+#[test]
+fn a_denied_calls_error_keeps_its_shape_and_gains_its_class() {
+    let (mut vm, _) = vm("git");
+    let (code, message, class, retry, text): (String, String, String, String, String) = vm
+        .run(Entry::Event, |lua| {
+            let failure = Failure {
+                code: "h7/denied".into(),
+                message: "the grant does not allow git.push".into(),
+                next: String::new(),
+            };
+            let t = errors::table(lua, &failure)?;
+            let tostring: mlua::Function = lua.globals().get("tostring")?;
+            let text: String = tostring.call(t.clone())?;
+            Ok((
+                t.get("code")?,
+                t.get("message")?,
+                t.get("class")?,
+                t.get("retry")?,
+                text,
+            ))
+        })
+        .unwrap();
+    assert_eq!(code, "h7/denied");
+    assert_eq!(message, "the grant does not allow git.push");
+    assert_eq!((class.as_str(), retry.as_str()), ("grant", "no"));
+    assert_eq!(text, "h7/denied: the grant does not allow git.push");
+}
+
 #[test]
 fn a_forged_table_becomes_plugin_code_foreign() {
     let (mut vm, lines) = vm("git");

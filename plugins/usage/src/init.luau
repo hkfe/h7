@@ -144,11 +144,16 @@ local function draw()
 	UI:SetPanel(PANEL, { Title = title, Elements = elements })
 end
 
+-- What failed and why, then what to do about it when the error says.
 local function failure(what: string, err: H7Error?): string
-	if err then
-		return string.format("%s: %s", what, err.message)
+	if not err then
+		return what
 	end
-	return what
+	local text = string.format("%s: %s", what, err.message)
+	if err.next and err.next ~= "" then
+		text ..= "\n" .. err.next
+	end
+	return text
 end
 
 --- Reads both sources for view.days, then draws. A read started later wins.

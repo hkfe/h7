@@ -1,6 +1,6 @@
 schema = 4
 name = "usage"
-version = "0.9.0"
+version = "0.9.1"
 description = "/usage [days]: tokens and costs by day and model, from your stored chats and H7's threads"
 authors = ["h7"]
 license = "MIT"

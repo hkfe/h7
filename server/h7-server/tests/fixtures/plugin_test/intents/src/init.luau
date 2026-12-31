@@ -15,6 +15,11 @@ Input:Command("hello", function(inv)
 	return "hello " .. inv.Args
 end)
 
+-- Fails with its own code.
+Input:Command("coded", function(inv)
+	inv:Fail(h7:Error("not_ready", { what = inv.Args }))
+end)
+
 -- Replies later, from a task.
 Input:Command("later", function(inv)
 	Tasks:Spawn(function()

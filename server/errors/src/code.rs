@@ -93,3 +93,71 @@ const fn is_valid(text: &str) -> bool {
     }
     true
 }
+
+/// A plugin's own error code, `<plugin>/<name>` (plugin API v3 spec 7.3):
+/// made at run time from what the plugin's manifest declares, so its
+/// strings are owned. The plugin is a plugin's name (a lower-case letter,
+/// then up to 39 lower-case letters, digits and `-`), and never `h7`; the
+/// name is lower-case letters, digits and `_`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PluginCode {
+    /// The whole code; the plugin is the part before `/`.
+    text: String,
+    slash: usize,
+}
+
+/// A text that is not a plugin's error code.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{text:?} is not a plugin error code (want <plugin>/<name>)")]
+pub struct PluginCodeError {
+    pub text: String,
+}
+
+impl PluginCode {
+    /// The code `<plugin>/<name>`.
+    pub fn new(plugin: &str, name: &str) -> Result<PluginCode, PluginCodeError> {
+        PluginCode::parse(&format!("{plugin}/{name}"))
+    }
+
+    /// A code from its text, `git/no_repo`. An `h7/` code is refused: a
+    /// plugin may pass one on, never make one.
+    pub fn parse(text: &str) -> Result<PluginCode, PluginCodeError> {
+        let bad = || PluginCodeError {
+            text: text.to_string(),
+        };
+        let (plugin, name) = text.split_once('/').ok_or_else(bad)?;
+        let plugin_ok = plugin.len() <= 40
+            && plugin.starts_with(|c: char| c.is_ascii_lowercase())
+            && plugin != "h7"
+            && (plugin.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        let name_ok = !name.is_empty()
+            && (name.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        if !(plugin_ok && name_ok) {
+            return Err(bad());
+        }
+        Ok(PluginCode {
+            text: text.to_string(),
+            slash: plugin.len(),
+        })
+    }
+
+    /// The plugin that declares it.
+    pub fn plugin(&self) -> &str {
+        &self.text[..self.slash]
+    }
+
+    /// The name after the slash, as `[errors.<name>]` declares it.
+    pub fn name(&self) -> &str {
+        &self.text[self.slash + 1..]
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+}
+
+impl fmt::Display for PluginCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
+}
