@@ -1129,20 +1129,32 @@ pub struct Page {
 }
 
 /// What a `Source` returned, as a page: `{ Choices, More? }` with at most
-/// [`MAX_CHOICES`] choices. Err says what is wrong with it.
-fn page_of(value: &Value) -> Result<Page, String> {
+/// [`MAX_CHOICES`] choices. Err is the `h7/plugin_error` that says what is
+/// wrong with it.
+fn page_of(value: &Value) -> Result<Page, AnswerError> {
     let Value::Table(t) = value else {
-        return Err(format!(
+        return Err(bad_page(format!(
             "{}, not a {{ Choices, More }} table",
             value.type_name()
-        ));
+        )));
     };
-    let more = match t.raw_get::<Value>("More").map_err(|e| e.to_string())? {
+    let more = match t
+        .raw_get::<Value>("More")
+        .map_err(|e| bad_page(e.to_string()))?
+    {
         Value::Nil => false,
         Value::Boolean(b) => b,
-        other => return Err(format!("More as {}, not a boolean", other.type_name())),
+        other => {
+            return Err(bad_page(format!(
+                "More as {}, not a boolean",
+                other.type_name()
+            )));
+        }
     };
-    let listed = match t.raw_get::<Value>("Choices").map_err(|e| e.to_string())? {
+    let listed = match t
+        .raw_get::<Value>("Choices")
+        .map_err(|e| bad_page(e.to_string()))?
+    {
         Value::Nil => {
             return Ok(Page {
                 choices: Vec::new(),
@@ -1150,21 +1162,37 @@ fn page_of(value: &Value) -> Result<Page, String> {
             });
         }
         Value::Table(listed) => listed,
-        other => return Err(format!("Choices as {}, not a table", other.type_name())),
+        other => {
+            return Err(bad_page(format!(
+                "Choices as {}, not a table",
+                other.type_name()
+            )));
+        }
     };
     let mut choices = Vec::new();
     for item in listed.sequence_values::<Table>() {
         let item = item.map_err(|_| {
-            "Choices that are not { Id, Label, Detail?, Group?, Keywords? } tables".to_string()
+            bad_page(
+                "Choices that are not { Id, Label, Detail?, Group?, Keywords? } tables".to_owned(),
+            )
         })?;
-        choices.push(choice_of("Source", &item).map_err(|e| first_line(&e))?);
+        choices.push(choice_of("Source", &item).map_err(|e| bad_page(first_line(&e)))?);
         if choices.len() > MAX_CHOICES {
-            return Err(format!(
+            return Err(bad_page(format!(
                 "more than {MAX_CHOICES} choices; a page holds at most {MAX_CHOICES}"
-            ));
+            )));
         }
     }
     Ok(Page { choices, more })
+}
+
+/// The `h7/plugin_error` for a `Source` that returned what is not a page.
+fn bad_page(why: String) -> AnswerError {
+    page_error(
+        PLUGIN_ERROR,
+        format!("the Source returned {why}"),
+        PAGE_NEXT,
+    )
 }
 
 /// What a failed page says next.
@@ -1235,14 +1263,7 @@ fn begin_page(
                 return Ok(());
             }
             let first = out.into_iter().next().unwrap_or(Value::Nil);
-            let result = page_of(&first).map_err(|why| {
-                page_error(
-                    PLUGIN_ERROR,
-                    format!("the Source returned {why}"),
-                    PAGE_NEXT,
-                )
-            });
-            paged(lua, id, result)
+            paged(lua, id, page_of(&first))
         })?
     };
     let task = lua.create_thread(ui.intents.page.clone())?;
