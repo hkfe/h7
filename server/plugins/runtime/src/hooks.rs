@@ -20,7 +20,8 @@ use std::sync::Arc;
 use h7_errors::{Code, codes};
 use h7_services_api::luau;
 use h7_services_api::pb::thread as pb;
-use h7_services_api::registry::{self, HookInfo};
+use h7_services_api::registry;
+use h7_services_api::rt::HookInfo;
 use mlua::{Function, Lua, MultiValue, RegistryKey, Table, UserData, UserDataMethods, Value};
 use prost::Message;
 
