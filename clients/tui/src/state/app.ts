@@ -37,13 +37,15 @@ import type {
   ViewMessage,
 } from "../connection/port"
 import { BACKEND_LIST_UI } from "../connection/port"
+import { shownProblem } from "../connection/problem"
+import { problemOfError } from "../connection/sdk/errors"
 import { Burst, type Input } from "../input/burst"
 import { MAX_CLIPBOARD_READ, clipboardImage, clipboardText, cutUtf8, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
 import { Composer, type Draft, draftText, keptOf, sameDraft, unedited } from "../input/composer"
 import { actionFor, BINDINGS, type KeyMode, linkCaps } from "../input/actions"
 import type { Key } from "../input/key"
 import { h7Help, keyReserved, pluginRows, step as keyStep, WHICH_KEY_MS, whichKey as whichKeyRows } from "../input/keymap"
-import type { Agent, ApproveScope, Chat, Chip, Command, Decision, Event, IntentOp, IntentView, KeyBinding, Note, QueueOp, Queued, SessionInfo, Tone, Transition, UiPiece } from "../model"
+import type { Agent, ApproveScope, Chat, Chip, Command, Decision, Event, IntentOp, IntentView, KeyBinding, Note, ProblemHint, QueueOp, Queued, SessionInfo, ShownProblem, Tone, Transition, UiPiece } from "../model"
 import { Blends } from "../view/blend"
 import { Animator, FALLBACK_MOTION, type Motion, motionFrom, spinAt } from "../view/motion"
 import { FALLBACK, type Palette, themeColors } from "../view/palette"
@@ -393,6 +395,8 @@ export class App {
   scroll = new Scroll()
   /** Unfolded tools and thinking, by item index. */
   expanded = new Set<number>()
+  /** What `r` sends again for a problem a failed request of this window showed. */
+  private readonly retries = new WeakMap<ShownProblem, () => void>()
   /** A brief message under the input, until `until`; a reply has its tone. */
   toast: { text: string; until: number; tone?: Tone } | undefined
   /** The notes (intents' notify), as the SDK's ToastQueue holds them: it expires them. */
@@ -2328,7 +2332,7 @@ export class App {
     }
     switch (piece.kind) {
       case "notice":
-        this.transcript.notice(piece.text, piece.level, message.ui_id)
+        this.transcript.notice(piece.text, piece.level, message.ui_id, piece.problem)
         break
       case "action":
         // A shared action id (`actions.pick_model`): the server asks for a picker or a form.
@@ -2393,11 +2397,14 @@ export class App {
       case "view":
         this.intentView(piece.op, piece.key, piece.view)
         break
-      case "reply":
-        // One line under the input; a longer reply goes in the chat.
-        if (piece.text.includes("\n")) this.transcript.notice(piece.text, piece.tone === "error" ? "error" : piece.tone === "warn" ? "warn" : "info", message.ui_id)
+      case "reply": {
+        // One line under the input; a longer reply, or one with key hints, goes in the chat.
+        const problem = piece.problem && (piece.problem.hints.length > 0 || piece.problem.detail) ? piece.problem : undefined
+        const level = piece.tone === "error" ? "error" : piece.tone === "warn" ? "warn" : "info"
+        if (problem || piece.text.includes("\n")) this.transcript.notice(piece.text, level, message.ui_id, problem)
         else this.showToast(piece.text, REPLY_MS, piece.tone)
         break
+      }
       case "notes":
         this.notes = piece.notes
         break
@@ -2574,9 +2581,44 @@ export class App {
     this.changed()
   }
 
-  private fail(what: string, error: unknown) {
+  /**
+   * A request failed: said as a notice. A coded failure is drawn through
+   * present() (error codes spec 10.1), with its key hints; `again` sends
+   * the same request again, for a problem that may succeed later.
+   */
+  private fail(what: string, error: unknown, again?: () => void) {
     this.sentAt = undefined
-    this.notice(`${what}: ${(error as Error).message ?? error}`, "error")
+    const problem = problemOfError(error)
+    if (!problem) return this.notice(`${what}: ${(error as Error).message ?? error}`, "error")
+    const shown = shownProblem(problem, { canRetry: again !== undefined })
+    if (again) this.retries.set(shown.problem, again)
+    this.transcript.notice(`${what}: ${shown.text}`, shown.level, undefined, shown.problem)
+    this.changed()
+  }
+
+  /** `key` on a notice with a problem in transcript mode: runs the action it hints. False when it hints none. */
+  private problemKey(problem: ShownProblem, key: string): boolean {
+    const hint = problem.hints.find((h) => h.key === key)
+    if (!hint) return false
+    this.problemAction(problem, hint)
+    return true
+  }
+
+  private problemAction(problem: ShownProblem, hint: ProblemHint) {
+    const action = hint.action
+    switch (action.kind) {
+      case "retry": {
+        const again = this.retries.get(problem)
+        if (again) again()
+        return
+      }
+      case "report":
+        return this.showToast("Run h7 bug in a terminal: it reports this to H7's maintainers")
+      case "open":
+        // Through the window's IntentSurface, as a server's intent opens a view.
+        this.server.request({ type: "intent.open", view: action.view }).catch((error) => this.fail("could not open the view", error))
+        return
+    }
   }
 
   /**
@@ -2588,12 +2630,13 @@ export class App {
    * them; with no such plugin a toast says so and nothing reaches the
    * agent. Clear clears the newest notice the server can clear.
    */
+  // h7-lint: mirrors ACTIONS: the thread actions, typed ActionId.
   private threadAction(action: "actions.rename_thread" | "actions.pin_thread" | "actions.fork_thread" | "actions.clear_notice") {
     if (action === "actions.clear_notice") {
       this.server
         .request({ type: "notice.clear" })
         .then(({ cleared }) => cleared || this.showToast("No notice here can be cleared"))
-        .catch((error) => this.fail("could not clear the notice", error))
+        .catch((error) => this.fail("could not clear the notice", error, () => this.threadAction(action)))
       return
     }
     const session = this.session
@@ -2608,7 +2651,7 @@ export class App {
     this.server
       .request({ type: "command.run", session_id: session.session_id, cwd: this.cwd, name, args: "" })
       .then((ran) => ran.handled || this.showToast(`No plugin runs /${name}`))
-      .catch((error) => this.fail(`could not ${name} the thread`, error))
+      .catch((error) => this.fail(`could not ${name} the thread`, error, () => this.threadAction(action)))
   }
 
   // Input.
@@ -2646,6 +2689,7 @@ export class App {
    * or the server's `action` piece). An action the server did not list runs
    * nothing, as its key does nothing.
    */
+  // h7-lint: mirrors ACTIONS: the actions that open a picker or a form.
   runAction(action: ActionId) {
     if (!availableActions(this.actionCaps()).includes(action)) return
     if (action === "actions.rename_thread" || action === "actions.pin_thread" || action === "actions.fork_thread" || action === "actions.clear_notice") return this.threadAction(action)
@@ -2827,6 +2871,7 @@ export class App {
       return
     }
     const before = this.picker
+    // h7-lint: mirrors ACTIONS: the model option opens the model picker.
     if (option === "model") this.runAction("actions.pick_model")
     else {
       const catalog = this.server.catalog
@@ -3090,7 +3135,10 @@ export class App {
     } else if (step.kind === "pick" && where instanceof OptionPicker) {
       const call = where.pick.request(step.value)
       this.closePicker()
-      if (call) this.catalogCall(call)?.catch((error) => this.fail("could not pick", error))
+      if (call) {
+        const pick = () => void this.catalogCall(call)?.catch((error) => this.fail("could not pick", error, pick))
+        pick()
+      }
     } else if (step.kind === "save" && where instanceof SettingsForm) {
       where
         .save(this.saveCatalog())
@@ -3613,6 +3661,7 @@ export class App {
     }
     // ctrl+enter is never a card's answer: it steers the draft in the input into the turn the card holds.
     // The card hides the input, but a draft typed before it came is kept and is what goes.
+    // h7-lint: mirrors ACTIONS: the steer key.
     const steerKey = this.actionOf(card ? "card" : "composer", key) === "actions.steer"
     // An approval's edited input is answered with Enter, never steered.
     if (steerKey && this.editing !== undefined) return this.showToast("ctrl+enter does not answer an approval: press enter to allow it")
@@ -3644,6 +3693,7 @@ export class App {
     const files = entries ? undefined : this.mentions()
     if (files && this.mentionKey(key, files)) return
     if (this.chipKey(key)) return
+    // h7-lint: mirrors ACTIONS: the image paste key.
     if (this.actionOf("composer", key) === "actions.paste_image") return this.pasteImage()
     this.inputKey(key)
   }
@@ -3996,6 +4046,7 @@ export class App {
   }
 
   /** Keys that scroll the chat or unfold tools, whatever has the focus. False if not one. */
+  // h7-lint: mirrors ACTIONS: key dispatch names the action ids, typed ActionId.
   private scrollKey(key: Key): boolean {
     const pickerOpen = this.picker !== undefined
     const scroll = this.agentShown() !== undefined ? this.agentScroll : this.scroll
@@ -4040,6 +4091,7 @@ export class App {
     return true
   }
 
+  // h7-lint: mirrors ACTIONS: key dispatch names the action ids, typed ActionId.
   private inputKey(key: Key) {
     if (this.recentKey(key)) return
     const c = key.name === "char" ? key.char : undefined
@@ -4154,6 +4206,7 @@ export class App {
    * what to do instead. A subagent's no stops nothing else: the main turn
    * and the other subagents go on. e edits the input first.
    */
+  // h7-lint: mirrors ACTIONS: an approval card's answer keys.
   private approvalKey(key: Key, card: Approval) {
     if (card.confirm) return this.confirmKey(key, card)
     const options = approvalOptions(card)
@@ -4639,6 +4692,8 @@ export class App {
     } else if (c === "?") {
       this.whoDrew(targets[at]!)
       return true
+    } else if (c !== undefined && this.problemKeyAt(targets[at]!, c)) {
+      return true
     } else {
       this.cursor = undefined
       this.changed()
@@ -4666,6 +4721,14 @@ export class App {
 
   private activateView(view: View) {
     this.server.request(viewEvent(view.view, view.rev, [], "activate")).catch(() => {})
+  }
+
+  /** A problem's key on its notice in transcript mode (error codes spec 10.1). */
+  private problemKeyAt(target: Target, key: string): boolean {
+    const item = "item" in target && target.item >= 0 ? this.transcript.items[target.item] : undefined
+    if (item?.kind !== "notice" || !item.problem || item.resolved) return false
+    // Only its hinted keys: any other plain key leaves the mode.
+    return this.problemKey(item.problem, key)
   }
 
   /** `?` in transcript mode: which plugin drew the row, if one replaced it. */

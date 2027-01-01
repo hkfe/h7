@@ -186,3 +186,38 @@ describe("notes", function()
 		expect(#out):toBe(0)
 	end)
 end)
+
+describe("notifications on H7", function()
+	it("reads a thread again from the start when its log is not where it was", function()
+		local T1 = "h7://you/laptop/thread/t1"
+		local CREATED = {
+			Seq = 1,
+			Hash = "h1",
+			Kind = "thread.created",
+			TimeMs = 0,
+			Json = "{\"cwd\":\"/work/api\"}",
+			Taint = 0,
+		}
+		local moved = false
+		local h = H7Test.new()
+		h:Stub("Threads", "Transcript", function(args)
+			if args.AfterSeq == 0 then
+				return { CREATED }
+			end
+			if not moved then
+				moved = true
+				return H7Test.Error("h7/threads_bad_position", "the log is not where it was")
+			end
+			return {}
+		end)
+		h:Start()
+		h:Emit("Threads", "Appended", { Thread = T1, Seq = 1, Kind = "thread.created", FromSeq = 0 })
+		h:Advance(0)
+		local from: { number } = {}
+		for _, c in h:Calls("Threads") do
+			table.insert(from, c.Args.AfterSeq)
+		end
+		expect(from):toEqual({ 0, 1, 0, 1 })
+		expect(h:Status().Status):toBe("running")
+	end)
+end)

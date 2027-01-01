@@ -59,6 +59,12 @@ that comes back under its name against what was published.
 ``works_with``: the H7 versions its specs passed on, oldest first. A
 version the matrix has not checked has no ``works_with``.
 
+Each version also lists ``codes``: one ``CodeInfo`` (error codes spec 9.1)
+per ``[errors.<code>]`` of its manifest, so the registry site lists them on
+the plugin's page and ``h7 explain`` can answer for a plugin that is not
+installed. An API 2 entry (``level``, ``message``, ``help``) reads as
+``h7-server plugin migrate`` writes it (spec 8.1).
+
 Each version ``build`` makes from a folder gets ``quality``: ``bronze``,
 ``silver``, ``gold`` or null, from checks only
 (``devtools/registry/quality.py``). The compat check reads the
@@ -73,6 +79,7 @@ Standard library only (Python 3.11+, for ``tomllib``).
 from __future__ import annotations
 
 import json
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -341,6 +348,97 @@ def optional(manifest: dict) -> dict[str, str]:
     return found
 
 
+def first_sentence(text: str) -> str:
+    """The text up to its first full stop, without it."""
+    end = text.find(". ")
+    return (text if end < 0 else text[:end]).rstrip(".")
+
+
+def holes(*texts: str) -> list[str]:
+    """The ``{name}`` holes of ``texts``, each once, in order."""
+    found = []
+    for text in texts:
+        for hole in re.findall(r"\{([a-z0-9_]+)\}", text):
+            if hole not in found:
+                found.append(hole)
+    return found
+
+
+def code_info(plugin: str, name: str, e: dict, schema=1) -> dict:
+    """The ``CodeInfo`` of ``<plugin>/<name>`` from its ``[errors]`` entry,
+    with the defaults the host reads it with. ``schema`` is the manifest's:
+    below 4 the entry is plugin API 2."""
+
+    def text(key: str) -> str:
+        value = e.get(key)
+        return value if isinstance(value, str) else ""
+
+    def words(key: str) -> list[str]:
+        value = e.get(key)
+        return [w for w in value if isinstance(w, str)] if isinstance(value, list) else []
+
+    if not isinstance(schema, int) or schema < 4:
+        # API 2: what h7-server plugin migrate writes for it.
+        message, help_ = text("message"), text("help")
+        found = {
+            "title": first_sentence(message),
+            "message": message,
+            "next": help_,
+            "fix": help_,
+            "doc": "",
+            "class": "plugin",
+            "severity": text("level") or "error",
+            "fixer": "author",
+            "retry": "no",
+            "show": "message",
+            "fields": holes(message, help_),
+            "deprecated": None,
+            "replaces": [],
+        }
+    else:
+        retry = text("retry") or "no"
+        found = {
+            "title": text("title"),
+            "message": text("message"),
+            "next": text("next"),
+            "fix": text("fix"),
+            "doc": text("doc"),
+            "class": text("class"),
+            "severity": text("severity"),
+            "fixer": text("fixer") or "author",
+            # H7 never retries a plugin's call for it: auto reads as yes.
+            "retry": "yes" if retry == "auto" else retry,
+            "show": text("show") or "message",
+            "fields": words("fields"),
+            "deprecated": text("deprecated") or None,
+            "replaces": words("replaces"),
+        }
+    return {
+        "code": f"{plugin}/{name}",
+        "area": plugin,
+        **found,
+        "since": "",
+        "renamed_to": None,
+        "link": None,
+        "caller_fault": False,
+        "retired": None,
+    }
+
+
+def codes(manifest: dict) -> list[dict]:
+    """The ``CodeInfo`` of each code the manifest declares, by name."""
+    found = manifest.get("errors")
+    if not isinstance(found, dict):
+        return []
+    plugin = str(manifest.get("name", ""))
+    schema = manifest.get("schema", 1)
+    return [
+        code_info(plugin, name, e, schema)
+        for name, e in sorted(found.items())
+        if isinstance(e, dict) and not name.startswith("x-")
+    ]
+
+
 def version_entry(folder: Path, manifest: dict, default: bool = False) -> dict:
     """Every key the author sets, so a key the index does not know yet
     (services, categories) is kept too; then the normalized ones."""
@@ -370,6 +468,7 @@ def version_entry(folder: Path, manifest: dict, default: bool = False) -> dict:
             "optional": optional(manifest),
             "conflicts": dict(manifest.get("conflicts") or {}),
             "permissions": permissions(manifest),
+            "codes": codes(manifest),
             "notes": notes,
             "files": sorted(files),
             "hash": core.hash_files(files),

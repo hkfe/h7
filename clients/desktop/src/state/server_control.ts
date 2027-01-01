@@ -45,7 +45,7 @@ export class ServerControl {
     this.watch.changed()
     tells.tell("Answer in the system's dialog")
     try {
-      await link.stopServer(!sessions.some((one) => one.busy || one.waiting))
+      await link.stopServer(!sessions.some((one) => one.busy || one.works || one.waiting))
       tells.clear()
     } catch (error) {
       const said = refusal(error as Error)

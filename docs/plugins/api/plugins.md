@@ -72,7 +72,7 @@ Updates one plugin, or every registry plugin when name is empty.
 | `PanelSet` | `name: string`, `id: string`, `title: string`, `elements: { PluginsPanelElement }` |
 | `Refused` | `name: string`, `refusals: { PluginsRefusal }` |
 | `Started` | `name: string`, `version: string`, `runs: string`, `trust: PluginsTrust?` |
-| `Stopped` | `name: string`, `code: string`, `message: string`, `cause: string`, `restarts: number` |
+| `Stopped` | `name: string`, `code: string`, `message: string`, `cause: string`, `restarts: number`, `problem: ProblemsProblem?` |
 
 ### PanelRemoved
 

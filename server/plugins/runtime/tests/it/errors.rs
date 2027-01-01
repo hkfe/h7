@@ -186,6 +186,41 @@ fn a_failed_calls_error_is_classified() {
     assert_eq!(next, None);
 }
 
+/// The fixer of a failed call's error, as plugin `git` reads it.
+fn fixer_of(code: &str) -> String {
+    let (mut vm, _) = vm("git");
+    vm.run(Entry::Event, |lua| {
+        let failure = Failure {
+            code: code.into(),
+            message: "Git:Status: folder is a number".into(),
+            next: String::new(),
+        };
+        errors::table(lua, &failure)?.get::<String>("fixer")
+    })
+    .unwrap()
+}
+
+/// A plugin's `Git:Status` with a bad argument: the request was wrong, so
+/// its author fixes it (error codes spec 6.4).
+#[test]
+fn a_plugins_bad_argument_is_its_authors_to_fix() {
+    assert!(
+        h7_errors::global()
+            .by_text("h7/bad_argument")
+            .unwrap()
+            .caller_fault
+    );
+    assert_eq!(fixer_of("h7/bad_argument"), "author");
+}
+
+/// Codes the person decides or can fix stay with the person when a
+/// plugin's call ends in them.
+#[test]
+fn consent_and_a_missing_repo_stay_the_persons() {
+    assert_eq!(fixer_of("h7/consent_needed"), "person");
+    assert_eq!(fixer_of("h7/git_not_repo"), "person");
+}
+
 /// A denial reaches the plugin with its class (plugin API v3 spec 7.3),
 /// and the code, message and `tostring` a 3.0 plugin reads are unchanged.
 #[test]

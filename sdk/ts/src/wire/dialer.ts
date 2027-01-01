@@ -6,6 +6,7 @@
 import type { Address } from "../address.js"
 import { type Clock, realClock, type Timer } from "../clock.js"
 import type { Envelope } from "../envelope.js"
+import { FATAL_CODES } from "../client/problems.js"
 import { asH7, H7Error, serverText } from "../errors.js"
 import { MsgIdGen } from "../msgid.js"
 import { Signal } from "../signal.js"
@@ -16,6 +17,7 @@ import { type Deliver, Inbox } from "./inbox.js"
 import type { Signer } from "./keys.js"
 import { Link, type LinkEnd } from "./link.js"
 import { Outbox } from "./outbox.js"
+import { Codes } from "../gen/errors.js"
 
 export type LinkStatus = "connecting" | "up" | "down" | "closed"
 export type DialFn = (endpoint: string, cfg: WireConfig) => Promise<Conn>
@@ -38,20 +40,8 @@ export interface DialerOptions {
   maxRedials?: number
 }
 
-/** Refusals that never get better by redialing with the same key and version. */
-export const FATAL_CODES: ReadonlySet<string> = new Set([
-  "h7/wire_not_admitted",
-  "h7/wire_refused",
-  "h7/wire_version",
-  "h7/wire_feature_missing",
-  "h7/wire_bad_key",
-  "h7/wire_bad_proof",
-  "h7/wire_peer_key",
-  "h7/sdk_refused",
-  "h7/sdk_wrong_server",
-  // Not a refusal: the node's key is missing from the home, which no redial adds.
-  "h7/sdk_node_key",
-])
+/** Refusals that never get better by redialing with the same key and version (built from each code's link key). */
+export { FATAL_CODES }
 
 /**
  * What a client shows when the link ends for good: the error's message and,
@@ -117,7 +107,7 @@ export class Dialer {
 
   /** Queued in the outbox, kept across reconnects, written when credit allows. */
   send(env: Envelope): void {
-    if (this.closing || this.current === "closed") throw H7Error.sdk("h7/sdk_closed")
+    if (this.closing || this.current === "closed") throw H7Error.sdk(Codes.SDK_CLOSED)
     this.outbox.push(env)
     this.link?.kick()
   }
@@ -145,7 +135,7 @@ export class Dialer {
     const conn = await this.opts.dial(this.opts.endpoint, this.cfg)
     this.pending = conn
     try {
-      if (this.closing) throw H7Error.sdk("h7/sdk_closed", "closed while dialing")
+      if (this.closing) throw H7Error.sdk(Codes.SDK_CLOSED, "closed while dialing")
       const peer = await dialHandshake(conn, clientHello(this.opts.addr, this.opts.signer, this.opts.server), this.cfg.handshakeTimeoutMs, this.generator, this.clock)
       return { conn, peer }
     } catch (e) {
@@ -222,7 +212,7 @@ export class Dialer {
       }
     }
     this.set("closed")
-    if (!this.everUp) reject(H7Error.sdk("h7/sdk_closed", "closed before the first connection"))
+    if (!this.everUp) reject(H7Error.sdk(Codes.SDK_CLOSED, "closed before the first connection"))
   }
 
   private sleep(ms: number): Promise<void> {
