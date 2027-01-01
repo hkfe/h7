@@ -255,6 +255,37 @@ fn forgotten_removals_turn_a_resume_into_a_full_resend() {
     }
 }
 
+/// A removal by a thread the client holds no mark for, forgotten by the
+/// tree (tombstone cap), turns the resume fresh: no kept tombstone names
+/// the node, so a resume would leave it in the replica.
+#[test]
+fn a_forgotten_removal_by_an_unmarked_thread_turns_the_resume_fresh() {
+    let mut tree = StateTree::with_tombstones(types(), 1);
+    for i in 1..=3u64 {
+        let ag = format!("{T1}/agent/{i}");
+        tree.set(&a(&ag), "status", "running".into(), src(T1, i))
+            .unwrap();
+    }
+    tree.set_position(&a(T1), mark(3));
+    // thread/2 removes two of them; the cap forgets the first removal.
+    tree.remove(&a(&format!("{T1}/agent/1")), src(T2, 1));
+    tree.remove(&a(&format!("{T1}/agent/2")), src(T2, 2));
+    tree.set_position(&a(T2), mark(2));
+    assert!(tree.floor(&a(T2)) > 0 && tree.floor(&a(T1)) == 0);
+    let open = TreeOpen {
+        pattern: pat("h7://you/laptop/**"),
+        rules: 1,
+        marks: vec![(a(T1), mark(3))],
+        resume: true,
+    };
+    let mut sub = TreeSub::open(&tree, 1, open, &|_, _| true);
+    let batches = drain(&mut sub, &tree, 100);
+    assert!(batches[0].full, "{:?}", batches[0]);
+    assert!(batches.last().unwrap().live);
+    let total: usize = batches.iter().map(|b| props(b).len()).sum();
+    assert_eq!(total, 1, "only agent/3 is left, sent in full");
+}
+
 /// When a batch ends exactly at the head but is not live, the client still
 /// gets one live batch with the marks before `None` means caught up.
 #[test]

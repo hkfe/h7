@@ -13,8 +13,9 @@
 //! 2. no server-only node or property is ever delivered;
 //! 3. coalescing: a live catch-up delivers each changed (addr, prop) at
 //!    most once, so never more changes than distinct ones changed;
-//! 4. a resume whose marks are all valid and not below the thread's floor
-//!    never sends `full`;
+//! 4. a resume sends `full` only when a thread whose removals the tree
+//!    forgot (floor above 0) has no kept mark: none, an invalid one, one
+//!    below its floor or one a fork passed;
 //! 5. an invalid mark puts exactly its thread in `resets`;
 //! 6. a resume with a mark below the raised floor (after a restart) is
 //!    fresh, and the replica still converges;
@@ -394,19 +395,22 @@ impl World {
         let mut invalid: Vec<Address> = Vec::new();
         let mut forked: Vec<Address> = Vec::new();
         let mut below_floor = false;
-        let mut invalid_past_floor = false;
+        let mut kept: HashSet<Address> = HashSet::new();
         for (t, m) in &marks {
             let floor = self.tree.floor(t);
             if !self.valid(t, m) {
                 invalid.push(t.clone());
-                invalid_past_floor |= floor > 0;
             } else {
                 below_floor |= floor > m.seq;
                 if self.fork_heads.get(t).is_some_and(|h| *h > m.seq) {
                     forked.push(t.clone());
+                } else if floor <= m.seq {
+                    kept.insert(t.clone());
                 }
             }
         }
+        let forgotten_unkept =
+            (1..=THREADS).any(|i| self.tree.floor(&thread(i)) > 0 && !kept.contains(&thread(i)));
         invalid.sort();
         let open = TreeOpen {
             pattern,
@@ -444,11 +448,11 @@ impl World {
             );
             self.stats.resumes_fresh += 1;
         } else if first.full {
-            // Property 4: only an invalid mark of a thread whose removals
-            // were forgotten may turn a resume fresh.
+            // Property 4: only a thread whose removals were forgotten and
+            // that keeps no mark may turn a resume fresh.
             assert!(
-                invalid_past_floor,
-                "every mark valid and at or above its floor: no full resend; marks {marks:?}, batch {first:?}"
+                forgotten_unkept,
+                "every thread with a floor keeps a mark at or above it: no full resend; marks {marks:?}, batch {first:?}"
             );
             self.stats.resumes_fresh += 1;
         } else {
