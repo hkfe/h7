@@ -403,6 +403,41 @@ fn a_provider_lists_its_accounts_and_none_leaves_the_prop_unset() {
 }
 
 #[test]
+fn a_provider_lists_its_hook_coverage() {
+    let tool_check = c::HookCoverage {
+        point: "tool.check".into(),
+        reach: c::HookReach::Asked as i32,
+    };
+    let p = c::ProviderSetEvent {
+        id: "codex".into(),
+        label: "Codex".into(),
+        enabled: true,
+        hook_coverage: vec![tool_check.clone()],
+        ..Default::default()
+    };
+    let ops = derive(&catalog(), "catalog.provider_set", &p).unwrap();
+    let node = "h7://you/laptop/catalog/main/provider/codex";
+    let coverage = set(
+        node,
+        "hook_coverage",
+        Value::List(vec![Value::Bytes(tool_check.encode_to_vec().into())]),
+    );
+    assert!(ops.contains(&coverage), "{ops:?}");
+
+    // A provider from before 1.7 says nothing: the prop stays unset.
+    let old = c::ProviderSetEvent {
+        hook_coverage: Vec::new(),
+        ..p
+    };
+    let ops = derive(&catalog(), "catalog.provider_set", &old).unwrap();
+    assert!(
+        !ops.iter()
+            .any(|op| matches!(op, Op::Set { prop, .. } if prop == "hook_coverage")),
+        "{ops:?}"
+    );
+}
+
+#[test]
 fn a_thread_lists_its_selection_and_a_selection_subscription_sees_it() {
     let thread = registry::NODES
         .iter()

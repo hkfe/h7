@@ -15,6 +15,9 @@ export type CatalogArgKind = "text" | "choice" | "thread" | "path" | "model" | "
 --- What two sources offered under one name: a command, a setting, an action id or a default key.
 export type CatalogConflictKind = "command" | "setting" | "action" | "key"
 
+--- Which tool calls a hook point sees on a provider (plugin API v3 8.6): all of them, or only those the agent asks about before it runs them.
+export type CatalogHookReach = "all" | "asked"
+
 --- How a client draws an Option and what its value holds.
 export type CatalogOptionKind = "choice" | "toggle" | "text" | "number"
 
@@ -127,6 +130,13 @@ export type CatalogConflict = {
 	Winner: string,
 	--- Who lost it, in merge order, named as winner is.
 	Losers: { string },
+}
+
+--- How much of a provider's work one hook point sees, from the backend's backend.toml [hooks]. prompt.before_send and turn.on_stop are all on every provider, because H7 runs them.
+export type CatalogHookCoverage = {
+	--- The point's dotted name: tool.check.
+	Point: string,
+	Reach: CatalogHookReach,
 }
 
 --- One model in a provider_set event: the Model node's properties and the id
@@ -291,7 +301,7 @@ declare extern type Catalog with
 	--- provider's node and all its Model nodes with it.
 	--- @signal
 	--- @since 1.7
-	ProviderSet: Signal<string, string, boolean, string?, number, { CatalogModelEntry }, { CatalogCommand }, boolean?, boolean?, { CatalogAccount }>
+	ProviderSet: Signal<string, string, boolean, string?, number, { CatalogModelEntry }, { CatalogCommand }, boolean?, boolean?, { CatalogAccount }, { CatalogHookCoverage }>
 	--- A thread's whole selection changed (select). The catalog deriver writes it
 	--- to the thread's Selection node.
 	--- @signal

@@ -361,6 +361,32 @@ export const ConflictSchema: GenMessage<Conflict> = /*@__PURE__*/
   messageDesc(file_h7_svc_catalog, 5);
 
 /**
+ * How much of a provider's work one hook point sees, from the backend's backend.toml [hooks]. prompt.before_send and turn.on_stop are all on every provider, because H7 runs them.
+ *
+ * @generated from message h7.svc.catalog.HookCoverage
+ */
+export type HookCoverage = Message<"h7.svc.catalog.HookCoverage"> & {
+  /**
+   * The point's dotted name: tool.check.
+   *
+   * @generated from field: string point = 1;
+   */
+  point: string;
+
+  /**
+   * @generated from field: h7.svc.catalog.HookReach reach = 2;
+   */
+  reach: HookReach;
+};
+
+/**
+ * Describes the message h7.svc.catalog.HookCoverage.
+ * Use `create(HookCoverageSchema)` to create a new message.
+ */
+export const HookCoverageSchema: GenMessage<HookCoverage> = /*@__PURE__*/
+  messageDesc(file_h7_svc_catalog, 5);
+
+/**
  * One model in a provider_set event: the Model node's properties and the id
  * its address ends with. The catalog service fills order from the list order.
  *
@@ -1017,6 +1043,13 @@ export type ProviderSetEvent = Message<"h7.svc.catalog.ProviderSetEvent"> & {
    * @generated from field: repeated h7.svc.catalog.Account accounts = 10;
    */
   accounts: Account[];
+
+  /**
+   * The Provider node's hook_coverage.
+   *
+   * @generated from field: repeated h7.svc.catalog.HookCoverage hook_coverage = 11;
+   */
+  hookCoverage: HookCoverage[];
 };
 
 /**
@@ -1418,6 +1451,13 @@ export type ProviderNode = Message<"h7.svc.catalog.ProviderNode"> & {
    * @generated from field: repeated h7.svc.catalog.Account accounts = 7;
    */
   accounts: Account[];
+
+  /**
+   * How much each hook point sees on it, one entry per point (plugin API v3 8.6). A guard plugin reads it with Hooks:Coverage. Empty before 1.7.
+   *
+   * @generated from field: repeated h7.svc.catalog.HookCoverage hook_coverage = 8;
+   */
+  hookCoverage: HookCoverage[];
 };
 
 /**
@@ -1481,6 +1521,13 @@ export type ProviderView = Message<"h7.svc.catalog.ProviderView"> & {
    * @generated from field: repeated h7.svc.catalog.Account accounts = 7;
    */
   accounts: Account[];
+
+  /**
+   * How much each hook point sees on it, one entry per point (plugin API v3 8.6). A guard plugin reads it with Hooks:Coverage. Empty before 1.7.
+   *
+   * @generated from field: repeated h7.svc.catalog.HookCoverage hook_coverage = 8;
+   */
+  hookCoverage: HookCoverage[];
 };
 
 /**
@@ -1789,6 +1836,34 @@ export enum ConflictKind {
  * Describes the enum h7.svc.catalog.ConflictKind.
  */
 export const ConflictKindSchema: GenEnum<ConflictKind> = /*@__PURE__*/
+  enumDesc(file_h7_svc_catalog, 2);
+
+/**
+ * Which tool calls a hook point sees on a provider (plugin API v3 8.6): all of them, or only those the agent asks about before it runs them.
+ *
+ * @generated from enum h7.svc.catalog.HookReach
+ */
+export enum HookReach {
+  /**
+   * @generated from enum value: HOOK_REACH_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: HOOK_REACH_ALL = 1;
+   */
+  ALL = 1,
+
+  /**
+   * @generated from enum value: HOOK_REACH_ASKED = 2;
+   */
+  ASKED = 2,
+}
+
+/**
+ * Describes the enum h7.svc.catalog.HookReach.
+ */
+export const HookReachSchema: GenEnum<HookReach> = /*@__PURE__*/
   enumDesc(file_h7_svc_catalog, 2);
 
 /**
