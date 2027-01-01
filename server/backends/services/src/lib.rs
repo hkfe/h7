@@ -8,7 +8,8 @@ mod history;
 pub mod offers;
 
 pub use catalog::{
-    BUILTIN, ManifestCatalog, backend_info, catalog, claude_model_label, plugin_info,
+    BUILTIN, ManifestCatalog, backend_info, catalog, claude_model_label, mark_models, plugin_info,
+    plugin_source,
 };
 pub use codec::SchemaCodec;
 pub use history::{ClaudeHistory, TEXT_MAX, entry};

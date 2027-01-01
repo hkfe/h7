@@ -304,12 +304,14 @@ fn presets_and_model_lists_are_packed_and_only_as_toml() {
     fs::create_dir_all(dir.join("models")).unwrap();
     fs::write(dir.join("backends/kiro.toml"), "[backend]\r\n").unwrap();
     fs::write(dir.join("models/kiro.toml"), "[[models]]\n").unwrap();
-    let packed = pack_dir(&dir).unwrap();
+    // Only what is packed is tested here; manifest_check tests what a
+    // preset or model list holds.
+    let found = layout(&dir).unwrap();
     for path in ["backends/kiro.toml", "models/kiro.toml"] {
-        assert!(packed.files.iter().any(|(p, _)| p == path), "{path}");
+        assert!(found.iter().any(|p| p == path), "{path}");
     }
     fs::write(dir.join("backends/run.luau"), "x").unwrap();
-    let err = pack_dir(&dir).unwrap_err().to_string();
+    let err = layout(&dir).unwrap_err().to_string();
     assert!(
         err.contains("backends/run.luau: backends/ holds only .toml files"),
         "{err}"

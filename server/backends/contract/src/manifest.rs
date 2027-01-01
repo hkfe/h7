@@ -318,6 +318,11 @@ impl BackendManifest {
         if install.args.iter().any(|a| a.contains('\0')) {
             return bad("an argument holds a NUL byte");
         }
+        // The version check runs before every start, and consent covers
+        // only the program and its arguments: a preset keeps the default.
+        if install.version_args != version_flag() {
+            return bad("version_args must be left out (it is always --version)");
+        }
         if !manifest.settings.is_empty() {
             return bad("a preset has no [settings]");
         }

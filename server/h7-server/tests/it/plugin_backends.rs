@@ -71,6 +71,7 @@ fn an_agreed_preset_joins_the_catalog_and_the_engines() {
     assert_eq!(kiro.source.as_deref(), Some("plugin:kiro"));
     assert_eq!(kiro.name, "Kiro");
     assert_eq!(kiro.models[0].id, "k1", "its plugin's model list joins it");
+    assert_eq!(kiro.models[0].source.as_deref(), Some("plugin:kiro"));
     assert!(
         list.iter()
             .filter(|b| b.id != "kiro")
@@ -99,4 +100,83 @@ fn a_home_with_no_plugins_lists_the_build_alone() {
         engine_ids(home.path()),
         ["claude", "codex", "acp", "gemini", "opencode"]
     );
+}
+
+/// The plugin `lists`, installed under `home` with a model list for each
+/// built-in backend.
+fn install_lists(home: &Path) {
+    let dir = lockfile::plugins_dir(home).join("lists");
+    let mut files = vec![
+        (
+            "plugin.toml".to_string(),
+            "schema = 4\nname = \"lists\"\nversion = \"1.0.0\"\ndescription = \"d\"\n\
+             [services]\nbackends = { version = \"^1\" }\n"
+                .to_string(),
+        ),
+        ("src/init.luau".to_string(), String::new()),
+    ];
+    for id in BUILT {
+        let list = MODELS.replace("k1", &format!("{id}-extra"));
+        files.push((format!("models/{id}.toml"), list));
+    }
+    for (rel, text) in files {
+        let path = dir.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let mut lock = lockfile::read(home).unwrap();
+    let mut entry = lockfile::Entry {
+        version: "1.0.0".into(),
+        hash: String::new(),
+        source: "registry".into(),
+        requires: Vec::new(),
+        other: Default::default(),
+    };
+    entry.other.insert("tier".into(), "community".into());
+    lock.plugins.insert("lists".into(), entry);
+    lockfile::write(home, &lock).unwrap();
+}
+
+const BUILT: [&str; 5] = ["claude", "codex", "acp", "gemini", "opencode"];
+
+#[test]
+fn every_engine_takes_the_model_lists_the_catalog_shows() {
+    let home = tempfile::tempdir().unwrap();
+    install_lists(home.path());
+    let list = backend_catalog(home.path()).unwrap().backends();
+    // The providers the catalog service offers are built from these.
+    let built = engines(Arc::new(h7_warden::Vault::new()), Some(home.path())).unwrap();
+    for id in BUILT {
+        let extra = format!("{id}-extra");
+        let row = list.iter().find(|b| b.id == id).unwrap();
+        let model = row.models.iter().find(|m| m.id == extra);
+        assert_eq!(
+            model.and_then(|m| m.source.as_deref()),
+            Some("plugin:lists"),
+            "{id}"
+        );
+        assert!(
+            row.models
+                .iter()
+                .filter(|m| m.id != extra)
+                .all(|m| m.source.as_deref() == Some("builtin")),
+            "{id}"
+        );
+        let engine = built
+            .iter()
+            .find(|e| e.manifest().backend.id == id)
+            .unwrap();
+        let manifest = engine.manifest();
+        assert_eq!(
+            manifest.model(&extra).map(|m| m.context),
+            Some(1000),
+            "{id}'s engine has the listed model"
+        );
+        let ids = |ids: Vec<&str>| ids.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(
+            ids(row.models.iter().map(|m| m.id.as_str()).collect()),
+            ids(manifest.models.iter().map(|m| m.id.as_str()).collect()),
+            "{id}: the catalog and the engine list the same models"
+        );
+    }
 }

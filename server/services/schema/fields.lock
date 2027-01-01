@@ -327,6 +327,7 @@ max_output = 5
 name = 2
 price_input_per_mtok = 11
 price_output_per_mtok = 12
+source = 13
 
 [messages."h7.svc.backends.ModelInfo".retired]
 
@@ -343,6 +344,7 @@ max_output = "u64"
 name = "string"
 price_input_per_mtok = "f64?"
 price_output_per_mtok = "f64?"
+source = "string?"
 
 [messages."h7.svc.backends.ModelLabelReply".live]
 label = 1

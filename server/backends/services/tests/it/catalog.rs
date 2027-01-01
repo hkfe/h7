@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use h7_backend_contract::BackendManifest;
-use h7_backend_services::{backend_info, catalog, claude_model_label, plugin_info};
+use h7_backend_services::{backend_info, catalog, claude_model_label, mark_models, plugin_info};
 use h7_svc_backends::Catalog;
 
 const MANIFEST: &str = r#"
@@ -135,6 +135,14 @@ fn a_row_says_where_its_backend_comes_from() {
     assert_eq!(preset.source.as_deref(), Some("plugin:kiro"));
     assert_eq!(preset.id, "claude", "the rest is the manifest's");
     assert_eq!(preset.models.len(), 1);
+    // A preset's own models come from its plugin; a built-in's from the
+    // build, unless a plugin's model list added them.
+    assert_eq!(preset.models[0].source.as_deref(), Some("plugin:kiro"));
+    let mut info = backend_info(&m);
+    let id = info.models[0].id.clone();
+    assert_eq!(info.models[0].source.as_deref(), Some("builtin"));
+    mark_models(&mut info, "lists", &[id]);
+    assert_eq!(info.models[0].source.as_deref(), Some("plugin:lists"));
 }
 
 #[test]

@@ -1097,3 +1097,35 @@ fn a_preset_without_the_scope_is_reported() {
         "{messages:?}"
     );
 }
+
+#[test]
+fn a_model_list_needs_the_backends_service() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "");
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    std::fs::write(
+        dir.join("models").join("acp.toml"),
+        "[[models]]\nid = \"k1\"\nname = \"K1\"\ncontext = 1000\nmax_output = 100\n",
+    )
+    .unwrap();
+    let messages = layout_messages(&dir);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(
+        messages[0].contains("declare the backends service"),
+        "{messages:?}"
+    );
+    // The basic scope is enough.
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "[services]\nbackends = { version = \"^1\" }\n");
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    std::fs::write(
+        dir.join("models").join("acp.toml"),
+        "[[models]]\nid = \"k1\"\nname = \"K1\"\ncontext = 1000\nmax_output = 100\n",
+    )
+    .unwrap();
+    assert!(
+        layout_messages(&dir).is_empty(),
+        "{:?}",
+        layout_messages(&dir)
+    );
+}

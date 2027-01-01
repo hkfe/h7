@@ -9,7 +9,8 @@
 //! with a hash of its program and arguments (`presets` in the entry). A
 //! preset whose hash changed is asked again by the install or update
 //! that changes it, and does not run until the person says yes. A model
-//! list only adds rows, so it needs no scope and no consent.
+//! list only adds rows, so it needs no consent: the plugin declares the
+//! `backends` service and holds its basic scope, `backends:read`.
 //!
 //! The server reads [`offered`] when it starts: the catalog lists each
 //! preset with `source = "plugin:<name>"`.
@@ -25,6 +26,9 @@ use crate::packages::lockfile;
 
 /// The scope a plugin needs to ship a preset.
 pub const PRESET_SCOPE: &str = "backends:preset";
+/// The scope a plugin needs to ship a model list: the basic one of the
+/// `backends` service.
+pub const MODELS_SCOPE: &str = "backends:read";
 /// The folder of a plugin's presets.
 pub const PRESETS_DIR: &str = "backends";
 /// The folder of a plugin's model lists.
@@ -285,6 +289,13 @@ impl Offered {
                     .push((plugin.to_owned(), preset.id().to_owned(), other)),
             }
         }
+        if !shipped.models.is_empty() && !tools.contains(MODELS_SCOPE) {
+            tracing::warn!(
+                plugin = %plugin,
+                "a plugin ships model lists without the backends service; they are left out"
+            );
+            return;
+        }
         for models in shipped.models {
             self.models.push((plugin.to_owned(), models));
         }
@@ -321,14 +332,25 @@ impl Offered {
     }
 
     /// Adds every model list for `manifest`'s backend to it, in plugin
-    /// order. A list that does not fit the backend is left out.
-    pub fn add_models(&self, manifest: &mut BackendManifest) {
+    /// order, and returns each plugin with the model ids it added. A list
+    /// that does not fit the backend is left out.
+    pub fn add_models<'a>(&'a self, manifest: &mut BackendManifest) -> Vec<(&'a str, Vec<String>)> {
         let id = manifest.backend.id.clone();
-        for (plugin, list) in self.lists_for(&id) {
-            if let Err(e) = manifest.add_models(list) {
-                not_added(plugin, &id, &e);
+        let mut added = Vec::new();
+        for (plugin, m) in self.models.iter().filter(|(_, m)| m.backend == id) {
+            let (plugin, list) = (plugin.as_str(), &m.list);
+            match manifest.add_models(list) {
+                Ok(skipped) => {
+                    let ids = (list.models.iter())
+                        .map(|m| m.id.clone())
+                        .filter(|m| !skipped.contains(m))
+                        .collect();
+                    added.push((plugin, ids));
+                }
+                Err(e) => not_added(plugin, &id, &e),
             }
         }
+        added
     }
 }
 

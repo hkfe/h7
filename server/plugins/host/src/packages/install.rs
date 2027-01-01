@@ -26,7 +26,7 @@ use super::index::{self, Index};
 use super::keys::Keys;
 use super::resolve::{Installed, Pick, Want, plan};
 use super::{Source, lockfile, plugins_lock, tarball, verify};
-use crate::backends::{PRESET_SCOPE, Shipped};
+use crate::backends::{MODELS_SCOPE, PRESET_SCOPE, Shipped};
 use crate::consent::{self, Ask, Asked, AskedPreset, Consent, Scope, Update};
 use crate::grant_diff::{GrantDiff, Held};
 use crate::manifest::Manifest;
@@ -577,8 +577,14 @@ fn prepare(
                 installed_grant(home, &name)?,
             ))
         });
-        let diff =
-            (before.as_ref()).map(|(_, old)| GrantDiff::between(old, &Held::of(&manifest, &uses)));
+        // Its presets and model lists (plugin API v3 V2.8), read with the
+        // backend contract's parsers. A preset runs outside the sandbox,
+        // so the diff lists it.
+        let shipped = Shipped::from_files(files.iter().map(|(r, b)| (r.as_str(), b.as_slice())))
+            .map_err(|problems| failed(&name, problems.join("; ")))?;
+        let diff = (before.as_ref()).map(|(_, old)| {
+            GrantDiff::between(old, &Held::of(&manifest, &uses).with_presets(&shipped))
+        });
         let scopes: Vec<Scope> = (consent::held(&uses).into_iter())
             .filter(Scope::at_install)
             .filter(|s| {
@@ -592,15 +598,18 @@ fn prepare(
             doc: s.def.doc.to_string(),
             why: crate::catalog::why_of(&manifest, &s.tool()),
         }));
-        // Its presets and model lists (plugin API v3 V2.8), read with the
-        // backend contract's parsers. A preset not agreed to as it is now
-        // (new, or another program or other arguments) needs the yes.
-        let shipped = Shipped::from_files(files.iter().map(|(r, b)| (r.as_str(), b.as_slice())))
-            .map_err(|problems| failed(&name, problems.join("; ")))?;
+        // A preset not agreed to as it is now (new, or another program or
+        // other arguments) needs the yes.
         if !shipped.presets.is_empty() && !uses.tools.contains(PRESET_SCOPE) {
             return Err(failed(
                 &name,
                 "it ships presets in backends/ without the scope backends:preset",
+            ));
+        }
+        if !shipped.models.is_empty() && !uses.tools.contains(MODELS_SCOPE) {
+            return Err(failed(
+                &name,
+                "it ships model lists in models/ without declaring the backends service",
             ));
         }
         let agreed = (lock.plugins.get(&name))
@@ -687,18 +696,20 @@ fn prepare(
     })
 }
 
-/// What the installed build of `name` may do, from its `plugin.toml`;
-/// `None` when it cannot be read or no longer starts on this H7, so the
-/// update is asked as an install.
+/// What the installed build of `name` may do, from its `plugin.toml` and
+/// its presets; `None` when it cannot be read or no longer starts on this
+/// H7, so the update is asked as an install. Presets that cannot be read
+/// count as none, so the new build's are listed as added.
 fn installed_grant(home: &Path, name: &str) -> Option<Held> {
-    let path = lockfile::plugins_dir(home).join(name).join("plugin.toml");
-    let text = std::fs::read_to_string(path).ok()?;
+    let folder = lockfile::plugins_dir(home).join(name);
+    let text = std::fs::read_to_string(folder.join("plugin.toml")).ok()?;
     let m = crate::manifest::parse(&text, "plugin.toml").ok()?;
     if crate::manifest::api_old(&m).is_some() {
         return None;
     }
     let uses = crate::catalog::uses(&m, h7_services_api::registry::GRANTS).ok()?;
-    Some(Held::of(&m, &uses))
+    let shipped = Shipped::read(&folder).unwrap_or_default();
+    Some(Held::of(&m, &uses).with_presets(&shipped))
 }
 
 /// The writing half, after a yes: place each build and record it, one at a

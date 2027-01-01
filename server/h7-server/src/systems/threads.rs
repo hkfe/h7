@@ -140,9 +140,9 @@ pub fn engines(
     vault: Arc<Vault>,
     home: Option<&Path>,
 ) -> Result<Vec<Arc<dyn EngineFactory>>, ServerError> {
-    let claude = h7_backend_claude::ClaudeBackend::new()
+    let mut claude = h7_backend_claude::ClaudeBackend::new()
         .map_err(|e| ServerError::start("the claude backend", e))?;
-    let codex = h7_backend_codex::CodexBackend::new()
+    let mut codex = h7_backend_codex::CodexBackend::new()
         .map_err(|e| ServerError::start("the codex backend", e))?;
     let mut acp =
         h7_backend_acp::AcpBackend::new().map_err(|e| ServerError::start("the acp backend", e))?;
@@ -157,8 +157,19 @@ pub fn engines(
     let offered = home
         .map(h7_plugins_host::backends::offered)
         .unwrap_or_default();
+    // Every backend takes its lists, as the catalog lists them.
+    with_models(
+        &offered,
+        &mut claude,
+        h7_backend_claude::ClaudeBackend::add_models,
+    );
+    with_models(
+        &offered,
+        &mut codex,
+        h7_backend_codex::CodexBackend::add_models,
+    );
     for backend in [&mut acp, &mut gemini, &mut opencode] {
-        with_models(&offered, backend);
+        with_models(&offered, backend, h7_backend_acp::AcpBackend::add_models);
     }
     let program_for: Option<ProgramFor> = home.map(|home| {
         let home = home.to_path_buf();
@@ -186,7 +197,11 @@ pub fn engines(
     for (plugin, preset) in offered.presets_without(&taken) {
         match h7_backend_acp::AcpBackend::from_preset(preset.manifest.clone()) {
             Ok(mut backend) => {
-                with_models(&offered, &mut backend);
+                with_models(
+                    &offered,
+                    &mut backend,
+                    h7_backend_acp::AcpBackend::add_models,
+                );
                 built.push(factory(Arc::new(backend)));
             }
             Err(e) => tracing::warn!(
@@ -200,14 +215,21 @@ pub fn engines(
     Ok(built)
 }
 
-/// Adds the model lists plugins ship for `backend` to it.
-fn with_models(
+/// The way a backend takes a model list (each backend's `add_models`).
+type AddModels<B> = fn(
+    &mut B,
+    &h7_backend_contract::ModelList,
+) -> Result<Vec<String>, h7_backend_contract::ManifestError>;
+
+/// Adds the model lists plugins ship for `backend` to it, with `add`.
+fn with_models<B: h7_backend_contract::Backend>(
     offered: &h7_plugins_host::backends::Offered,
-    backend: &mut h7_backend_acp::AcpBackend,
+    backend: &mut B,
+    add: AddModels<B>,
 ) {
-    let id = h7_backend_contract::Backend::id(backend).to_owned();
+    let id = backend.id().to_owned();
     for (plugin, list) in offered.lists_for(&id) {
-        if let Err(e) = backend.add_models(list) {
+        if let Err(e) = add(backend, list) {
             h7_plugins_host::backends::not_added(plugin, &id, &e);
         }
     }

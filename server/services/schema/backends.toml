@@ -10,7 +10,7 @@ doc = "Backends, their models, and helper completions."
 
 [types.ModelInfo]
 doc = "A model a backend offers."
-fields = { id = { n = 1, type = "string" }, name = { n = 2, type = "string" }, description = { n = 3, type = "string" }, context = { n = 4, type = "u64" }, max_output = { n = 5, type = "u64" }, efforts = { n = 6, type = "list<string>" }, default_effort = { n = 7, type = "string?" }, images = { n = 8, type = "bool" }, default = { n = 9, type = "bool" }, hidden = { n = 10, type = "bool" }, price_input_per_mtok = { n = 11, type = "f64?" }, price_output_per_mtok = { n = 12, type = "f64?" } }
+fields = { id = { n = 1, type = "string" }, name = { n = 2, type = "string" }, description = { n = 3, type = "string" }, context = { n = 4, type = "u64" }, max_output = { n = 5, type = "u64" }, efforts = { n = 6, type = "list<string>" }, default_effort = { n = 7, type = "string?" }, images = { n = 8, type = "bool" }, default = { n = 9, type = "bool" }, hidden = { n = 10, type = "bool" }, price_input_per_mtok = { n = 11, type = "f64?" }, price_output_per_mtok = { n = 12, type = "f64?" }, source = { n = 13, type = "string?", doc = "builtin, or plugin:<name> for a model a plugin's model list or preset adds. Unset (and before 1.1) reads as builtin." } }
 
 [types.ModeInfo]
 doc = "A mode a backend offers."

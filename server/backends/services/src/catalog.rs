@@ -51,6 +51,7 @@ pub fn backend_info(m: &BackendManifest) -> b::BackendInfo {
                 hidden: x.hidden,
                 price_input_per_mtok: x.price_input_per_mtok,
                 price_output_per_mtok: x.price_output_per_mtok,
+                source: Some(BUILTIN.into()),
             })
             .collect(),
         modes: m
@@ -79,12 +80,29 @@ pub fn backend_info(m: &BackendManifest) -> b::BackendInfo {
 /// The `source` of a backend this build ships.
 pub const BUILTIN: &str = "builtin";
 
-/// What clients see of a preset the plugin `plugin` ships: `source` is
-/// `plugin:<name>`.
+/// The `source` of a backend or model the plugin `plugin` ships.
+pub fn plugin_source(plugin: &str) -> String {
+    format!("plugin:{plugin}")
+}
+
+/// What clients see of a preset the plugin `plugin` ships: its `source`,
+/// and each of its models', is `plugin:<name>`.
 pub fn plugin_info(m: &BackendManifest, plugin: &str) -> b::BackendInfo {
-    b::BackendInfo {
-        source: Some(format!("plugin:{plugin}")),
-        ..backend_info(m)
+    let mut info = backend_info(m);
+    info.source = Some(plugin_source(plugin));
+    for model in &mut info.models {
+        model.source = Some(plugin_source(plugin));
+    }
+    info
+}
+
+/// Marks the models `ids` of `info` as added by the plugin `plugin`'s
+/// model list.
+pub fn mark_models(info: &mut b::BackendInfo, plugin: &str, ids: &[String]) {
+    for model in &mut info.models {
+        if ids.contains(&model.id) {
+            model.source = Some(plugin_source(plugin));
+        }
     }
 }
 

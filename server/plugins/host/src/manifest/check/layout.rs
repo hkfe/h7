@@ -15,7 +15,7 @@ use std::path::Path;
 
 use h7_errors::codes;
 
-use crate::backends::{MODELS_DIR, PRESET_SCOPE, PRESETS_DIR, Shipped};
+use crate::backends::{MODELS_DIR, MODELS_SCOPE, PRESET_SCOPE, PRESETS_DIR, Shipped};
 use crate::manifest::Manifest;
 use crate::manifest::problem::Problem;
 
@@ -161,7 +161,7 @@ fn data(l: &mut Layout<'_>, dir: &Path, sub: &str) {
 }
 
 /// The presets and model lists, read as the host reads them, and the
-/// scope a preset needs.
+/// scope each needs.
 fn shipped(l: &mut Layout<'_>, dir: &Path) {
     match Shipped::read(dir) {
         Err(problems) => {
@@ -169,14 +169,20 @@ fn shipped(l: &mut Layout<'_>, dir: &Path) {
                 l.bad(p);
             }
         }
-        Ok(s) if !s.presets.is_empty() => {
+        Ok(s) if !s.is_empty() => {
             let tools = crate::catalog::uses(l.m, h7_services_api::registry::GRANTS)
                 .map(|u| u.tools)
                 .unwrap_or_default();
-            if !tools.contains(PRESET_SCOPE) {
+            if !s.presets.is_empty() && !tools.contains(PRESET_SCOPE) {
                 l.bad(format!(
                     "{PRESETS_DIR}/ holds presets; declare backends with scopes = [\"preset\"] \
                      (the person is asked before a preset runs)"
+                ));
+            }
+            if !s.models.is_empty() && !tools.contains(MODELS_SCOPE) {
+                l.bad(format!(
+                    "{MODELS_DIR}/ holds model lists; declare the backends service \
+                     (backends = {{ version = \"^1\" }})"
                 ));
             }
         }

@@ -260,20 +260,28 @@ pub fn backend_manifests() -> Result<Vec<BackendManifest>, ServerError> {
 /// person agreed to run, listed with `source = "plugin:<name>"` (plugin
 /// API v3 V2.8). Read once, when the server starts.
 pub fn backend_catalog(home: &Path) -> Result<h7_backend_services::ManifestCatalog, ServerError> {
+    use h7_backend_services::{mark_models, plugin_info};
     let offered = h7_plugins_host::backends::offered(home);
     let mut manifests = backend_manifests()?;
-    for m in &mut manifests {
-        offered.add_models(m);
-    }
+    let added: Vec<_> = (manifests.iter_mut())
+        .map(|m| offered.add_models(m))
+        .collect();
     let mut catalog = h7_backend_services::catalog(&manifests);
+    // A model a plugin's list adds says which plugin.
+    for (info, added) in catalog.0.0.iter_mut().zip(&added) {
+        for (plugin, ids) in added {
+            mark_models(info, plugin, ids);
+        }
+    }
     let taken: Vec<&str> = manifests.iter().map(|m| m.backend.id.as_str()).collect();
     for (plugin, preset) in offered.presets_without(&taken) {
         let mut m = preset.manifest.clone();
-        offered.add_models(&mut m);
-        catalog
-            .0
-            .0
-            .push(h7_backend_services::plugin_info(&m, plugin));
+        let added = offered.add_models(&mut m);
+        let mut info = plugin_info(&m, plugin);
+        for (by, ids) in &added {
+            mark_models(&mut info, by, ids);
+        }
+        catalog.0.0.push(info);
     }
     Ok(catalog)
 }

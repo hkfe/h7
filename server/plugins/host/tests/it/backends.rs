@@ -13,6 +13,7 @@ const KIRO: &str = "[backend]\nid = \"kiro\"\nname = \"Kiro\"\nkind = \"cli\"\np
                     [install]\nprogram = \"kiro-cli\"\nargs = [\"acp\"]\n";
 const MODELS: &str = "[[models]]\nid = \"k1\"\nname = \"K1\"\ncontext = 1000\nmax_output = 100\n";
 const WITH_SCOPE: &str = "[services]\nbackends = { version = \"^1\", scopes = [\"preset\"] }\n";
+const BASIC: &str = "[services]\nbackends = { version = \"^1\" }\n";
 
 /// The installed plugin `name` under `home`, with `files` and a lock
 /// entry that agreed to `presets`.
@@ -157,7 +158,8 @@ fn installed_plugins_offer_agreed_presets_and_every_model_list() {
         &[("backends/moved.toml", moved.as_str())],
         &agreed("moved", "/old/kiro-cli", &["acp"]),
     );
-    // No scope: it never runs. Its model list needs none.
+    // No scope: it never runs. Its model list needs the backends
+    // service, which it does not declare, so the list is left out too.
     installed(
         home,
         "bare",
@@ -167,6 +169,14 @@ fn installed_plugins_offer_agreed_presets_and_every_model_list() {
             ("models/acp.toml", MODELS),
         ],
         &agreed("bare", "kiro-cli", &["acp"]),
+    );
+    // The backends service alone: its model list joins.
+    installed(
+        home,
+        "lists",
+        BASIC,
+        &[("models/acp.toml", MODELS)],
+        &BTreeMap::new(),
     );
     let o = offered(home);
     let ids: Vec<(&str, &str)> = (o.presets.iter())
@@ -185,7 +195,7 @@ fn installed_plugins_offer_agreed_presets_and_every_model_list() {
     let lists: Vec<(&str, &str)> = (o.models.iter())
         .map(|(p, m)| (p.as_str(), m.backend.as_str()))
         .collect();
-    assert_eq!(lists, [("bare", "acp"), ("kiro", "kiro")]);
+    assert_eq!(lists, [("kiro", "kiro"), ("lists", "acp")]);
 
     // A build's own id wins over a preset's.
     assert!(o.presets_without(&["kiro"]).is_empty());
@@ -193,7 +203,7 @@ fn installed_plugins_offer_agreed_presets_and_every_model_list() {
 
     // The list adds its models to its backend's manifest.
     let mut m = o.presets[0].1.manifest.clone();
-    o.add_models(&mut m);
+    assert_eq!(o.add_models(&mut m), [("kiro", vec!["k1".to_string()])]);
     assert_eq!(m.model("k1").unwrap().context, 1000);
 }
 

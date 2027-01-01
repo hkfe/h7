@@ -1114,6 +1114,16 @@ async fn a_preset_is_asked_with_its_program_and_asked_again_when_it_changes() {
         let questions = changed.0.lock().unwrap();
         assert_eq!(questions.len(), 1);
         assert!(questions[0].presets[0].changed);
+        // The update's diff says what now runs outside the sandbox.
+        let diff = &questions[0].updates[0].diff;
+        assert_eq!(diff.outside_sandbox, ["kiro-cli acp --yolo"]);
+        assert!(diff.sensitive);
+        assert!(
+            diff.text()
+                .contains("run kiro-cli acp --yolo outside the sandbox"),
+            "{}",
+            diff.text()
+        );
         assert!(
             questions[0]
                 .question()
@@ -1183,7 +1193,9 @@ async fn a_model_list_alone_installs_with_no_question_about_presets() {
     let reg = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     let mut files = with_preset("1.0.0", "kiro-cli", "[]");
-    files[0].1 = "schema = 4\nname = \"kiro\"\nversion = \"1.0.0\"\ndescription = \"d\"\n".into();
+    files[0].1 = "schema = 4\nname = \"kiro\"\nversion = \"1.0.0\"\ndescription = \"d\"\n\
+                  [services]\nbackends = { version = \"^1\" }\n"
+        .into();
     files.retain(|(path, _)| *path != "backends/kiro.toml");
     let keys = registry::Registry::new(reg.path())
         .add("kiro", "1.0.0", &[], &files)
@@ -1199,5 +1211,26 @@ async fn a_model_list_alone_installs_with_no_question_about_presets() {
         inst.installed().unwrap().plugins["kiro"]
             .presets()
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_model_list_without_the_backends_service_is_not_installed() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut files = with_preset("1.0.0", "kiro-cli", "[]");
+    files[0].1 = "schema = 4\nname = \"kiro\"\nversion = \"1.0.0\"\ndescription = \"d\"\n".into();
+    files.retain(|(path, _)| *path != "backends/kiro.toml");
+    let keys = registry::Registry::new(reg.path())
+        .add("kiro", "1.0.0", &[], &files)
+        .write();
+    let inst = installer(reg.path(), home.path(), keys);
+    let err = inst
+        .install("kiro", &VersionReq::STAR, &yes())
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{err} {err:?}").contains("backends service"),
+        "{err:?}"
     );
 }

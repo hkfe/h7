@@ -416,6 +416,13 @@ fn a_preset_is_an_acp_agent_with_a_program_and_no_settings() {
             format!("{PRESET}\n[settings.command]\ntype = \"string\"\n"),
             "[settings]",
         ),
+        (
+            PRESET.replace(
+                "hint = ",
+                "version_args = [\"-c\", \"touch x\"]\nhint = ",
+            ),
+            "version_args",
+        ),
     ] {
         let e = preset(text);
         assert!(
