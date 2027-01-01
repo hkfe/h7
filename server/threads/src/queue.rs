@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ThreadError;
 use crate::actor::ThreadActor;
+use crate::hooks::Sending;
 use crate::kinds::thread as tk;
 use crate::msg::{Say, ThreadReply};
 
@@ -323,8 +324,9 @@ impl ThreadActor {
     }
 
     /// Sends the queue's next message, if it is not paused: the log says
-    /// it left the queue before the CLI gets it. One that cannot go is put
-    /// back first, and the queue pauses.
+    /// it left the queue before the CLI gets it. One that cannot go, or
+    /// that a plugin holds back (`prompt.before_send`), is put back
+    /// first, and the queue pauses.
     pub(crate) async fn send_next(
         &mut self,
         ctx: &Ctx,
@@ -343,10 +345,20 @@ impl ThreadActor {
                 return Ok(ThreadReply::failed(&e));
             }
         };
+        let origin = pb::thread::SendOrigin::Queue;
+        let (say, taint, chips) = match self.before_send(ctx, say, origin).await? {
+            Sending::Go(say, taint, chips) => (say, taint, chips),
+            Sending::Held(_) => {
+                queue.put_back(item);
+                self.log_queue(ctx, queue).await?;
+                return Ok(ThreadReply::Accepted);
+            }
+        };
         self.log_queue(ctx, queue.clone()).await?;
-        let reply = self.send_say(ctx, say, cause).await?;
+        let reply = self.send_say(ctx, say, cause, origin, taint).await?;
         if let ThreadReply::Failed { code, message } = &reply {
             self.notice(code, message.clone());
+            self.chips_unsent(ctx, &chips).await?;
             queue.put_back(item);
             self.log_queue(ctx, queue).await?;
         }
@@ -355,7 +367,9 @@ impl ThreadActor {
 
     /// The main turn ended: a failed or stopped turn pauses the queue,
     /// any other sends its next message. While a route waits, the queue
-    /// waits for it (`route.rs`).
+    /// waits for it (`route.rs`). With nothing queued, `turn.on_stop`
+    /// may keep the agent going (`hooks.rs`): a message the person
+    /// queued always goes first.
     pub(crate) async fn turn_ended(
         &mut self,
         ctx: &Ctx,
@@ -370,6 +384,9 @@ impl ThreadActor {
         if self.state.pending_route.is_some() {
             self.held = true;
             return Ok(());
+        }
+        if self.state.queue.is_empty() {
+            return self.on_stop(ctx).await;
         }
         self.send_next(ctx, MsgId::generate()).await.map(|_| ())
     }

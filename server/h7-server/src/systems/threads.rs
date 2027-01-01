@@ -377,13 +377,15 @@ pub struct ThreadsSystem {
     /// `Booted::engines`: backends in place of the build's (tests).
     engines: Option<Vec<Arc<dyn EngineFactory>>>,
     /// The plugin host, once the plugins system started it: the gate runs
-    /// plugins' `tool.check` through it.
+    /// plugins' `tool.check` through it, and threads `turn.on_stop`.
     chains: Arc<PluginChains>,
+    /// `[hooks] max_continues`.
+    max_continues: u32,
 }
 
 impl ThreadsSystem {
-    /// Reads `[limits]` and `[isolation]`; opens nothing. `shared` holds
-    /// the budgets and helper queue the services use too.
+    /// Reads `[limits]`, `[isolation]` and `[hooks]`; opens nothing.
+    /// `shared` holds the budgets and helper queue the services use too.
     pub fn new(
         booted: &Booted,
         services: Option<Arc<ServicesSystem>>,
@@ -400,6 +402,7 @@ impl ThreadsSystem {
             pool: Mutex::new(None),
             engines: booted.engines.clone(),
             chains: Arc::default(),
+            max_continues: booted.config.hooks().max_continues,
         }
     }
 
@@ -536,7 +539,10 @@ impl System for ThreadsSystem {
                 }
             };
             let plugins = Arc::new(PluginHooks::new(self.chains.clone()));
-            let deps = deps.with_hooks(Arc::new(GateHooks::new(rules, plugins)));
+            let deps = deps
+                .with_hooks(Arc::new(GateHooks::new(rules, plugins)))
+                .with_chains(self.chains.clone())
+                .with_max_continues(self.max_continues);
             // The system's own grant (creates, keeper letters, placement
             // calls): a root grant for `system/threads`, renewed before it
             // expires.
