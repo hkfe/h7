@@ -295,6 +295,7 @@
 "h7/plugin_flood" = { since = "0.6.0" }
 "h7/plugin_folder" = { since = "0.6.0" }
 "h7/plugin_header_mismatch" = { since = "0.6.0" }
+"h7/plugin_health_timeout" = { since = "0.6.0" }
 "h7/plugin_hook_bad_verdict" = { since = "0.6.0" }
 "h7/plugin_hook_fault" = { since = "0.6.0" }
 "h7/plugin_hook_timeout" = { since = "0.6.0" }

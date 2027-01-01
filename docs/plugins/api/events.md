@@ -55,6 +55,7 @@ Each kind's `Body`, as Luau sees it.
 | `catalog.settings_set` | `Settings: { CatalogOption }` | The settings list changed. |
 | `config.plugin_settings_saved` | `Plugin: string`, `Rev: string` | A plugin's settings changed (0.5 Settings.Changed). |
 | `limits.changed` | `Hot: number`, `Warm: number`, `Parked: number`, `HotMb: number`, `BudgetMb: number`, `Rate: { LimitsRateWait }`, `SpawnsWaiting: number`, `HelpersWaiting: number`, `AtMs: number` | The limits keeper's numbers changed (at most once a second). |
+| `plugins.health_set` | `Name: string`, `Items: { PluginsHealthItem }`, `AtMs: number` | What a plugin's health() said (plugin API v3 16.3), for the Plugin node's health. |
 | `plugins.panel_removed` | `Name: string`, `Id: string` | A plugin removed one of its panels (UI:RemovePanel). |
 | `plugins.panel_set` | `Name: string`, `Id: string`, `Title: string`, `Elements: { PluginsPanelElement }` | A plugin set one of its panels, whole (UI:SetPanel). |
 | `plugins.refused` | `Name: string`, `Refusals: { PluginsRefusal }` | The calls the Warden refused a plugin, every row, for the Plugin node's refusals (contract spec 8.1). |

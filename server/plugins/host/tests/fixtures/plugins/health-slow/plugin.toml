@@ -1,0 +1,4 @@
+schema = 4
+name = "health-slow"
+version = "1.0.0"
+description = "test: a health() that never answers"

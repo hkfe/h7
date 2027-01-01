@@ -16,6 +16,7 @@ local function plugin(name: string, status: string, code: string?): PluginsPlugi
 		RetryMs = nil,
 		Refusals = {},
 		Conflicts = {},
+		Health = {},
 	}
 end
 
@@ -101,6 +102,26 @@ describe("the Plugins panel", function()
 		expect(Rows.problem(old)):toBe(
 			"status: does not start on this H7: replaced by the threads list in clients · /plugin remove status"
 		)
+	end)
+
+	it("lists the warn and error items of a plugin's health", function()
+		local git = plugin("git", "running")
+		git.Health = {
+			{ Level = "ok", Text = "repo found" },
+			{ Level = "error", Text = "not logged in", Next = "run git login", Code = "git/no_login", Class = "setup" },
+			{ Level = "warn", Text = "slow remote" },
+		}
+		local lines = Rows.health(git)
+		expect(#lines):toBe(2)
+		expect(lines[1]):toBe("git: health error: not logged in (git/no_login) · run git login")
+		expect(lines[2]):toBe("git: health warn: slow remote")
+		expect(Rows.isProblem(git)):toBe(true)
+		expect(Rows.hasLog(git)):toBe(true)
+		-- Green health is no problem.
+		local ok = plugin("ok", "running")
+		ok.Health = { { Level = "info", Text = "3 repos" } }
+		expect(Rows.isProblem(ok)):toBe(false)
+		expect(#Rows.health(ok)):toBe(0)
 	end)
 
 	it("counts each status", function()

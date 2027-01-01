@@ -18,6 +18,11 @@
 //! through the host's registry, as a chain would, and returns its verdict
 //! in the shape the handler returns it (plugin API v3 16.6).
 //!
+//! `Health()` runs the plugin's health() now, as `plugin.health` does,
+//! and returns its items with the class the host gives each (plugin API
+//! v3 16.3). Time stands still, so a health() that waits on a timer
+//! does not answer here.
+//!
 //! `CallTool(name, input, thread?)` runs one of the plugin's tools through
 //! the host's tool registry, as the tools service's runner does, and
 //! returns what the model would read and whether it reads it as an error
@@ -62,8 +67,8 @@ use h7_plugins_runtime::error::UNAVAILABLE;
 use h7_plugins_runtime::hooks::Outcome;
 use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugin::{
-    AskPageRequest, CommandReply, CommandRequest, CompleteRequest, InvokeReply, InvokeRequest,
-    KeyReply, KeyRequest, UiEventReply, UiEventRequest,
+    AskPageRequest, CommandReply, CommandRequest, CompleteRequest, HealthReply, HealthRequest,
+    InvokeReply, InvokeRequest, KeyReply, KeyRequest, UiEventReply, UiEventRequest,
 };
 use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::pb::thread::HookVerdictOut;
@@ -1248,6 +1253,29 @@ impl UserData for TestRef {
                 })
             },
         );
+
+        m.add_method("Health", |lua, this, ()| {
+            this.drive(lua, async |lua, test, parts| {
+                let req = HealthRequest {}.encode_to_vec();
+                match call_plugin(lua, test, parts, "health", req).await? {
+                    Ok(b) => {
+                        let r = HealthReply::decode(b.as_slice()).map_err(mlua::Error::external)?;
+                        let list = lua.create_table()?;
+                        for (n, h) in (1..).zip(r.items) {
+                            let t = lua.create_table()?;
+                            t.raw_set("Level", h.level)?;
+                            t.raw_set("Text", h.text)?;
+                            t.raw_set("Next", h.next)?;
+                            t.raw_set("Code", h.code)?;
+                            t.raw_set("Class", h.class)?;
+                            list.raw_set(n, t)?;
+                        }
+                        done(lua, list)
+                    }
+                    Err(f) => Ok(f),
+                }
+            })
+        });
 
         m.add_method("Hook", |lua, this, (point, input): (String, Lv)| {
             let Some(info) = registry::hook_named(&point) else {

@@ -3262,7 +3262,7 @@ end
 --
 -- H7 0.6's harness is H7Test.new, H7Test.Error, the matchers but
 -- toMatchSnapshot, and these harness members: Start, Stub, Command, Key,
--- Invoke, Hook, CallTool, Emit, Advance, Now, Calls, Refused, Node, Panel, Mount, Accent,
+-- Invoke, Hook, Health, CallTool, Emit, Advance, Now, Calls, Refused, Node, Panel, Mount, Accent,
 -- Status, Log, Notices, Reload, SetSetting, Options, Press, Change, Submit,
 -- Intents, Replies, Answer, Page, Complete, Close, EndSession, Workspace,
 -- Consent, LastRefusal, ExpectRefusal and Effects. The other members (windows, sessions, mocks...) were
@@ -3825,6 +3825,13 @@ declare extern type H7TestHarness with
 	--- fails with its code.
 	--- @since 3.1
 	function Hook(self, point: string, input: { [string]: any }): any
+	--- Run the plugin's health() (src/health.luau) now and return its
+	--- items, each with the class H7 gives its Code: { Level, Text, Next,
+	--- Code, Class }. Empty for a plugin with no src/health.luau. The clock
+	--- stands still, so a health() that waits on a timer does not answer
+	--- here.
+	--- @since 3.1
+	function Health(self): { { Level: string, Text: string, Next: string?, Code: string?, Class: string? } }
 	--- Run one of the plugin's tools ([tools.<name>], Tools:Handle) with
 	--- its input, as the agent would, and return what the model reads and
 	--- whether it reads it as an error. A failure or a timeout is worded
