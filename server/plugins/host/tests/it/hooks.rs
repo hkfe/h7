@@ -144,12 +144,12 @@ fn check_matches_hooks_on_and_the_declarations_both_ways() {
     // A handler with no declaration.
     let found = hook_problems("", on);
     assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].0, "h7/binding_undeclared");
+    assert_eq!(found[0].0, "h7/check_binding_undeclared");
     assert!(found[0].1.contains("[hooks.tool_check]"), "{found:?}");
     // A declaration with no handler.
     let found = hook_problems(DECLARED, "--!strict\n");
     assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].0, "h7/lazy_undeclared");
+    assert_eq!(found[0].0, "h7/check_handler_missing");
     // A point that does not exist.
     let typo = "--!strict\nlocal Hooks = h7:GetService(\"Hooks\")\n\
                 Hooks:On(\"tool.chek\", function() return \"pass\" end)\n";
@@ -157,7 +157,7 @@ fn check_matches_hooks_on_and_the_declarations_both_ways() {
     assert!(
         found
             .iter()
-            .any(|(c, m)| c == "h7/binding_undeclared" && m.contains("no hook point")),
+            .any(|(c, m)| c == "h7/check_binding_undeclared" && m.contains("no hook point")),
         "{found:?}"
     );
 }
