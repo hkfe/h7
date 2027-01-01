@@ -1,12 +1,15 @@
 //! `h7 plugin check` for a schema-3 plugin folder, past its manifest: the
-//! fixed layout (spec §13.1), the H7 lints, strict mode and the docs
-//! check (spec §13.2), and the code passes (error codes spec 8.5). Types,
-//! style and lint by the Luau tools run in h7-server (`plugin_cmd.rs`).
+//! fixed layout (spec §13.1), the H7 lints, strict mode, the docs
+//! check (spec §13.2), what a provider of a named interface must have
+//! (plugin API v3 13.2) and the code passes (error codes spec 8.5).
+//! Types, style and lint by the Luau tools run in h7-server
+//! (`plugin_cmd.rs`).
 
 mod api;
 mod code;
 mod code_passes;
 mod docs;
+mod interfaces;
 mod layout;
 mod lex;
 mod strict;
@@ -64,6 +67,8 @@ pub(crate) fn check_plugin(dir: &Path, m: &Manifest) -> Vec<Problem> {
             )),
         }
     }
+    // What it provides needs what the code makes (plugin API v3 13.2).
+    out.extend(interfaces::check(dir, m, lints.mounts().as_ref()));
     out.extend(lints.finish());
     out.extend(passes.finish());
     out

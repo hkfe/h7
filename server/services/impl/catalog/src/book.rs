@@ -330,11 +330,13 @@ pub(crate) fn merged_settings(
     builtin: &[CatOption],
     book: &Book,
     plugin_values: &BTreeMap<String, BTreeMap<String, String>>,
+    providers: &Providers,
 ) -> Vec<CatOption> {
     let none = BTreeMap::new();
     let builtin = builtin
         .iter()
-        .map(|o| with_value(o.clone(), book.values.get(&o.id)));
+        .map(|o| with_value(o.clone(), book.values.get(&o.id)))
+        .chain(interface_options(providers, book));
     let plugins = book.plugin_options.iter().flat_map(|(name, p)| {
         let values = plugin_values.get(name).unwrap_or(&none);
         p.options.iter().map(move |o| {
@@ -344,6 +346,65 @@ pub(crate) fn merged_settings(
         })
     });
     builtin.chain(plugins).collect()
+}
+
+/// The plugins that provide each named interface, by interface, each
+/// list sorted by name (plugin API v3 13.2).
+pub(crate) type Providers = BTreeMap<String, Vec<String>>;
+
+/// The builtin setting that picks among the providers of interface `name`.
+pub(crate) fn interface_setting(name: &str) -> String {
+    format!("interfaces/{name}")
+}
+
+/// The plugin that provides interface `name`: the one its setting names
+/// while it still provides it, else the first by name. The plugin host
+/// picks the same way when the catalog has named none
+/// (`h7_plugins_host::interfaces::winner`).
+fn interface_winner<'a>(name: &str, providers: &'a [String], book: &Book) -> Option<&'a String> {
+    let chosen = book.values.get(&interface_setting(name));
+    chosen
+        .and_then(|c| providers.iter().find(|p| *p == c))
+        .or_else(|| providers.first())
+}
+
+/// The plugin each named interface goes to, by interface.
+pub(crate) fn interface_winners(providers: &Providers, book: &Book) -> BTreeMap<String, String> {
+    (providers.iter())
+        .filter_map(|(name, plugins)| {
+            interface_winner(name, plugins, book).map(|w| (name.clone(), w.clone()))
+        })
+        .collect()
+}
+
+/// One builtin choice per interface that more than one plugin provides:
+/// the setting `interfaces/<name>`, its choices the providers, by default
+/// the first by name.
+fn interface_options(providers: &Providers, book: &Book) -> Vec<CatOption> {
+    (providers.iter())
+        .filter(|(_, plugins)| plugins.len() > 1)
+        .map(|(name, plugins)| {
+            let id = interface_setting(name);
+            let o = CatOption {
+                id: id.clone(),
+                label: format!("Provider of {name}"),
+                help: format!("Several plugins provide {name}; H7 uses this one."),
+                kind: c::OptionKind::Choice as i32,
+                choices: (plugins.iter())
+                    .map(|p| c::Choice {
+                        value: p.clone(),
+                        label: p.clone(),
+                        ..c::Choice::default()
+                    })
+                    .collect(),
+                default: plugins.first().cloned(),
+                enabled: true,
+                source: "builtin".to_owned(),
+                ..Default::default()
+            };
+            with_value(o, book.values.get(&id))
+        })
+        .collect()
 }
 
 /// Adds `loser` to the conflict over `name` that `winner` keeps, or starts
@@ -404,12 +465,17 @@ fn overlap(a: &c::Action, b: &c::Action) -> bool {
 /// - an action id offered twice: the second is left out;
 /// - a default key two actions want where both act: the first in the
 ///   actions list keeps it, as the keymap does. A key the person bound
-///   comes before every default.
+///   comes before every default;
+/// - a named interface two plugins provide: the setting
+///   `interfaces/<name>` picks the one used, so it is listed under that
+///   setting's id, with the plugins as winner and losers (plugin API v3
+///   13.2). The schema has no interface kind yet.
 pub(crate) fn conflicts(
     builtin: &[c::Command],
     builtin_actions: &[c::Action],
     settings: &[CatOption],
     book: &Book,
+    providers: &Providers,
     keys: &KeyBindings,
 ) -> Vec<c::Conflict> {
     let mut rows = Vec::new();
@@ -470,6 +536,22 @@ pub(crate) fn conflicts(
                 &a.source,
             ),
             None => kept.push(a),
+        }
+    }
+    // Interfaces: the setting's choice, or the first by name, is used.
+    for (name, plugins) in providers.iter().filter(|(_, p)| p.len() > 1) {
+        let Some(winner) = interface_winner(name, plugins, book) else {
+            continue;
+        };
+        let id = interface_setting(name);
+        for loser in plugins.iter().filter(|p| *p != winner) {
+            lost(
+                &mut rows,
+                c::ConflictKind::Setting,
+                &id,
+                &format!("plugin:{winner}"),
+                &format!("plugin:{loser}"),
+            );
         }
     }
     // Keys: the first action in the list keeps a key where both act, with
