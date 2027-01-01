@@ -1,7 +1,9 @@
 //! `H7Test`: what a spec drives. Each `H7Test.new()` is one fake H7
-//! ([`Node`]) for the plugin under test; its methods act as a client or
-//! as the person (commands, keys, exports), as a service (stubs and
-//! events), or as time passing, and read what the plugin left behind
+//! ([`Node`]) for the plugin under test and the other plugins its
+//! `Plugins` option names, each with its own grant. Its methods act on
+//! the plugin under test as a client or as the person (commands, keys,
+//! exports), as a service (stubs and events), or as time passing, and
+//! read what the plugin left behind
 //! (calls, refusals, state nodes, panels, its log and status). Settings
 //! are saved as the person saves them, and Options read as clients list
 //! them.
@@ -57,6 +59,7 @@ use mlua::{Lua, LuaSerdeExt, MultiValue, Table, UserData, UserDataMethods, Value
 use prost::Message;
 
 use super::codec;
+use super::find_plugin;
 use super::node::{
     Answer, Gates, Incoming, Node, Parts, Refused, SpecConsents, SpecWorkspaces, answer_of, lock,
     max_rounds, yields,
@@ -74,6 +77,8 @@ pub(crate) struct Plugin {
 /// One `H7Test.new()`.
 pub(crate) struct Test {
     plugin: Rc<Plugin>,
+    /// The other plugins it loads (`Plugins`), in the spec's order.
+    others: Vec<Plugin>,
     /// Unix ms the clock starts at.
     start_ms: u64,
     stubs: RefCell<HashMap<(String, String), Lv>>,
@@ -130,15 +135,18 @@ fn bad(why: impl std::fmt::Display) -> mlua::Error {
 impl Test {
     pub(crate) fn new(plugin: Rc<Plugin>, opts: Option<Table>) -> mlua::Result<Test> {
         let mut start_ms = EPOCH_MS;
+        let mut others = Vec::new();
         if let Some(opts) = opts {
             for pair in opts.pairs::<String, Lv>() {
                 let (k, v) = pair?;
                 match (k.as_str(), v) {
                     ("Now", Lv::Integer(n)) if n >= 0 => start_ms = n as u64,
                     ("Now", Lv::Number(x)) if x >= 0.0 && x.fract() == 0.0 => start_ms = x as u64,
+                    ("Plugins", Lv::Table(names)) => others = load_others(&plugin, &names)?,
                     (other, _) => {
                         return Err(bad(format!(
-                            "H7Test.new: unknown or bad option {other} (it takes Now, Unix ms)"
+                            "H7Test.new: unknown or bad option {other} \
+                             (it takes Now, Unix ms, and Plugins, a list of plugin names)"
                         )));
                     }
                 }
@@ -146,6 +154,7 @@ impl Test {
         }
         Ok(Test {
             plugin,
+            others,
             start_ms,
             stubs: RefCell::default(),
             settings: RefCell::default(),
@@ -165,17 +174,24 @@ impl Test {
         std::mem::take(&mut *self.faults.borrow_mut())
     }
 
-    /// Judges the plugin's refusals since the last step: one the running
-    /// `ExpectRefusal` expects is kept for it, any other is a fault.
+    /// Judges the loaded plugins' refusals since the last step: one of the
+    /// plugin under test's that the running `ExpectRefusal` expects is kept
+    /// for it, any other is a fault. Another plugin's is always a fault.
     fn judge(&self, parts: &Parts) {
         let refused = parts.refused();
         let from = self.judged.replace(refused.len()).min(refused.len());
         let mut expecting = self.expecting.borrow_mut();
+        let ours = parts.plugin.to_string();
         for r in &refused[from..] {
+            let who = if r.from == ours {
+                "the plugin".to_string()
+            } else {
+                r.from.clone()
+            };
             match expecting.as_mut() {
-                Some(e) if e.code == r.code => e.came.push(r.clone()),
+                Some(e) if e.code == r.code && r.from == ours => e.came.push(r.clone()),
                 _ => self.faults.borrow_mut().push(format!(
-                    "refused {code}: the plugin needed {tool} at {to}. \
+                    "refused {code}: {who} needed {tool} at {to}. \
                      h:ExpectRefusal(\"{code}\", fn) runs a step that expects it",
                     code = r.code,
                     tool = r.tool,
@@ -197,6 +213,37 @@ impl Test {
         let node = self.node.borrow_mut().take();
         drop(node);
     }
+}
+
+/// The plugins `Plugins` names, found as [`find_plugin`] finds them. The
+/// plugin under test always loads, so naming it adds nothing; two plugins
+/// of one name are refused.
+fn load_others(plugin: &Plugin, names: &Table) -> mlua::Result<Vec<Plugin>> {
+    let mut others: Vec<Plugin> = Vec::new();
+    for name in names.sequence_values::<Lv>() {
+        let name = match name? {
+            Lv::String(s) => s.to_str()?.to_string(),
+            other => {
+                return Err(bad(format!(
+                    "H7Test.new: Plugins is a list of plugin names, got a {}",
+                    other.type_name()
+                )));
+            }
+        };
+        let found = find_plugin(plugin, &name).map_err(|e| bad(format!("H7Test.new: {e}")))?;
+        let at = |d: &PathBuf| std::path::absolute(d).unwrap_or_else(|_| d.clone());
+        if at(&found.dir) == at(&plugin.dir) {
+            continue;
+        }
+        if found.name == plugin.name || others.iter().any(|o| o.name == found.name) {
+            return Err(bad(format!(
+                "H7Test.new: Plugins loads two plugins named {}",
+                found.name
+            )));
+        }
+        others.push(found);
+    }
+    Ok(others)
 }
 
 /// The schema key a spec names a service by: `usage` or `Usage`.
@@ -389,16 +436,18 @@ async fn wait_reply(
 
 /// Runs until nothing more happens at the current time: no letter was
 /// delivered and no call waits for a stub in a whole round. A round ends
-/// with a call to the plugin itself, so all it was sent before is done.
+/// with a call to each running plugin, so all it was sent before is done.
 async fn settle(lua: &Lua, test: &Test, parts: &Parts) -> mlua::Result<()> {
     for _ in 0..max_rounds() {
         let before = parts.activity();
         serve(lua, test, parts)?;
         yield_some().await;
-        if parts.plugin_live()
-            && let Ok(rx) = parts.send_plugin("exports", Vec::new())
-        {
-            wait_reply(lua, test, parts, rx).await?;
+        for plugin in &parts.plugins {
+            if parts.live(plugin)
+                && let Ok(rx) = parts.send_from(&parts.driver, plugin, "exports", Vec::new())
+            {
+                wait_reply(lua, test, parts, rx).await?;
+            }
         }
         yield_some().await;
         if parts.activity() == before && lock(&parts.fakes.inbox).is_empty() {
@@ -918,14 +967,10 @@ impl UserData for TestRef {
                 workspaces: Arc::clone(&test.workspaces),
                 consents: Arc::clone(&test.consents),
             };
-            let node = Node::start(
-                &test.plugin.dir,
-                &test.plugin.name,
-                test.start_ms,
-                &settings,
-                gates,
-            )
-            .map_err(|e| bad(chain(&e)))?;
+            let mut plugins = vec![&*test.plugin];
+            plugins.extend(test.others.iter());
+            let node = Node::start(&plugins, test.start_ms, &settings, gates)
+                .map_err(|e| bad(chain(&e)))?;
             test.judged.set(0);
             *test.node.borrow_mut() = Some(node);
             this.drive(lua, async |_, _, _| Ok(()))?;
@@ -1152,10 +1197,11 @@ impl UserData for TestRef {
             })
         });
 
+        // The plugin under test's calls H7 refused, oldest first.
         m.add_method("Refused", |lua, this, ()| {
             this.read(|_, parts| {
                 let out = lua.create_table()?;
-                for r in parts.refused() {
+                for r in ours_refused(parts) {
                     out.raw_push(refusal_table(lua, &r)?)?;
                 }
                 done(lua, out)
@@ -1165,7 +1211,7 @@ impl UserData for TestRef {
         // The last of the plugin's calls H7 refused, or nil.
         m.add_method("LastRefusal", |lua, this, ()| {
             this.read(|_, parts| {
-                let refused = parts.refused();
+                let refused = ours_refused(parts);
                 match refused.last() {
                     Some(r) => done(lua, refusal_table(lua, r)?),
                     None => done(lua, Lv::Nil),
@@ -1309,9 +1355,11 @@ impl UserData for TestRef {
             })
         });
 
-        m.add_method("Log", |lua, this, ()| {
+        // The log of the plugin under test, or of another it loaded.
+        m.add_method("Log", |lua, this, name: Option<String>| {
             this.read(|node, parts| {
-                let lines = parts.host.log(&node.name).map_err(mlua::Error::external)?;
+                let name = name.as_deref().unwrap_or(&node.name);
+                let lines = parts.host.log(name).map_err(mlua::Error::external)?;
                 let out = lua.create_table()?;
                 for l in lines {
                     let level = match l.level {
@@ -1325,9 +1373,11 @@ impl UserData for TestRef {
             })
         });
 
-        m.add_method("Status", |lua, this, ()| {
+        // The plugin under test as /plugins lists it, or another it loaded.
+        m.add_method("Status", |lua, this, name: Option<String>| {
             this.read(|node, parts| {
-                let info = parts.host.list().into_iter().find(|p| p.name == node.name);
+                let name = name.as_deref().unwrap_or(&node.name);
+                let info = parts.host.list().into_iter().find(|p| p.name == name);
                 let Some(info) = info else {
                     return done(lua, Lv::Nil);
                 };
@@ -1577,9 +1627,21 @@ impl UserData for TestRef {
     }
 }
 
-/// A refusal as a spec reads it: `{ Code, Tool, Action, To }`.
+/// The refusals of the plugin under test's calls, not the other loaded
+/// plugins' (those fail the spec at their step).
+fn ours_refused(parts: &Parts) -> Vec<Refused> {
+    let ours = parts.plugin.to_string();
+    parts
+        .refused()
+        .into_iter()
+        .filter(|r| r.from == ours)
+        .collect()
+}
+
+/// A refusal as a spec reads it: `{ Code, Tool, Action, To, From }`.
 fn refusal_table(lua: &Lua, r: &Refused) -> mlua::Result<Table> {
     let t = lua.create_table()?;
+    t.raw_set("From", r.from.as_str())?;
     t.raw_set("Code", r.code.as_str())?;
     t.raw_set("Tool", r.tool.as_str())?;
     t.raw_set("Action", r.action.as_str())?;
