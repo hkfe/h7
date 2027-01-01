@@ -23,7 +23,7 @@ use super::{blank, check_name};
 use crate::manifest::hosts::{normalize_host, parse_size};
 use crate::manifest::problem::{ErrorDoc, valid_local_code};
 use crate::manifest::{
-    Exports, KeyDecl, Manifest, Runs, Service, Storage, Store, StoreType, ToolDecl,
+    Exports, HookDecl, KeyDecl, Manifest, Runs, Service, Storage, Store, StoreType, ToolDecl,
 };
 
 const TOP: &[&str] = &[
@@ -47,6 +47,7 @@ const TOP: &[&str] = &[
     "commands",
     "keys",
     "tools",
+    "hooks",
     "settings",
     "errors",
     "exports",
@@ -135,6 +136,8 @@ const JSON_TYPES: &[&str] = &[
 ];
 /// The longest `why`, in characters.
 const WHY_MAX: usize = 200;
+/// A hook's `priority` runs from -100 to 100 (plugin API v3 8.3).
+const PRIORITY_MAX: i64 = 100;
 const MODES: &[&str] = &["global", "composer", "transcript", "surface"];
 const TRIGGERS: &[&str] = &["command", "key", "event", "file", "folder", "row", "tool"];
 
@@ -248,6 +251,7 @@ pub(super) fn v3(ck: &mut Ck<'_>, api3: bool) -> Option<Manifest> {
     commands(ck, t, &mut m, true);
     keys(ck, t, &mut m);
     tools(ck, t, &mut m);
+    hooks(ck, t, &mut m, api3);
     services_table(ck, t, &mut m, api3);
     load(ck, t, &mut m);
     let network = (m.services.get("net"))
@@ -452,6 +456,97 @@ fn tools(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
     }
 }
 
+/// The `[services]` key of the hook scopes; a plugin never lists it.
+const HOOKS_KEY: &str = "hooks";
+
+/// `[hooks.<key>]`: a hook point the plugin uses, by its schema key
+/// (`tool_check`), with `why`, `priority` and `fail` (plugin API v3 8.4).
+/// Plugin API 3 only.
+fn hooks(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
+    let Some(hooks) = ck.table(t, &[], "hooks") else {
+        return;
+    };
+    if !api3 {
+        ck.bad(
+            path!["hooks"],
+            "[hooks] is plugin API 3: write schema = 4 (h7-server plugin migrate rewrites it)",
+        );
+        return;
+    }
+    let keys: Vec<&str> = registry::HOOKS.iter().map(|h| h.key).collect();
+    for (key, v) in hooks {
+        // `x-` keys are free and declare nothing.
+        if key.starts_with("x-") {
+            continue;
+        }
+        let p = path!["hooks", key];
+        let Some(point) = registry::hook(key) else {
+            let hint = crate::manifest::did_you_mean(key, &keys)
+                .map(|k| format!("; did you mean {k}?"))
+                .unwrap_or_default();
+            ck.bad(
+                p,
+                format!(
+                    "{key:?} is not a hook point{hint}; the points are {}",
+                    keys.join(", ")
+                ),
+            );
+            continue;
+        };
+        let Some(d) = v.as_table() else {
+            ck.bad(p, "a hook point is a table: [hooks.<point>] why = \"...\"");
+            continue;
+        };
+        ck.only(d, &p, &["why", "priority", "fail"]);
+        if !d.contains_key("why") {
+            ck.bad(
+                path_of(&p, "why"),
+                format!("[hooks.{key}] needs why = \"...\": the reason shown at install"),
+            );
+        }
+        let why = why(ck, d, &p, true).unwrap_or_default();
+        let priority = match ck.integer(d, &p, "priority") {
+            None => 0,
+            Some(n) if (-PRIORITY_MAX..=PRIORITY_MAX).contains(&n) => {
+                i32::try_from(n).unwrap_or_default()
+            }
+            Some(_) => {
+                ck.bad(
+                    path_of(&p, "priority"),
+                    format!("priority is from -{PRIORITY_MAX} to {PRIORITY_MAX}"),
+                );
+                0
+            }
+        };
+        let fail = ck.string(d, &p, "fail");
+        if let Some(f) = &fail
+            && !point.fail_choices.contains(&f.as_str())
+        {
+            ck.bad(
+                path_of(&p, "fail"),
+                format!(
+                    "{} takes fail = {}, not {f:?}",
+                    point.name,
+                    point
+                        .fail_choices
+                        .iter()
+                        .map(|c| format!("{c:?}"))
+                        .collect::<Vec<_>>()
+                        .join(" or ")
+                ),
+            );
+        }
+        m.hooks.insert(
+            key.clone(),
+            HookDecl {
+                why,
+                priority,
+                fail,
+            },
+        );
+    }
+}
+
 /// A tool's `input`: its JSON Schema, inline in `plugin.toml`. An object
 /// schema (the agent passes the arguments as one object) of at most
 /// [`TOOL_SCHEMA_MAX`] bytes as JSON, using only [`SCHEMA_KEYS`].
@@ -574,6 +669,16 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
             continue;
         }
         let p = path!["services", key];
+        // A hook point's scope comes from its `[hooks.<key>]` table only
+        // (plugin API v3 8.4): one way to say it.
+        if key == HOOKS_KEY {
+            ck.bad(
+                p,
+                "hooks is not listed under [services]: declare each hook point you use as \
+                 [hooks.<point>], such as [hooks.tool_check], which grants its scope",
+            );
+            continue;
+        }
         if api3 {
             api3_service(ck, key, v, &p, &keys, m);
             continue;
@@ -641,7 +746,7 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
                     }
                 }
             }
-            svc.why = why(ck, d, &p);
+            svc.why = why(ck, d, &p, false);
             for (param, kind, _) in def.params {
                 if !d.contains_key(*param) {
                     continue;
@@ -803,7 +908,7 @@ fn schema_service(
                 Err(message) => ck.bad(path_of(p, "scopes"), message),
             }
         }
-        svc.why = why(ck, d, p);
+        svc.why = why(ck, d, p, false);
         for param in grant.params {
             if !d.contains_key(param.name) {
                 continue;
@@ -882,12 +987,18 @@ fn listed_scopes(
     Ok(out)
 }
 
-/// The optional `why`, refused when empty or longer than [`WHY_MAX`].
-fn why(ck: &mut Ck<'_>, d: &Table, p: &[String]) -> Option<String> {
+/// The `why`, refused when empty or longer than [`WHY_MAX`]. `required`:
+/// the table needs one, so leaving it out is no fix.
+fn why(ck: &mut Ck<'_>, d: &Table, p: &[String], required: bool) -> Option<String> {
     let why = ck.string(d, p, "why");
     if let Some(text) = &why {
         if text.trim().is_empty() {
-            ck.bad(path_of(p, "why"), "why is empty: say why, or leave it out");
+            let fix = if required {
+                "why is empty: say why"
+            } else {
+                "why is empty: say why, or leave it out"
+            };
+            ck.bad(path_of(p, "why"), fix);
         } else if text.chars().count() > WHY_MAX {
             ck.bad(
                 path_of(p, "why"),
