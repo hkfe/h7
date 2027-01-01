@@ -54,12 +54,14 @@ export type RouteTone = "route" | "pending" | "seed" | "summary"
 /** What is said or asked outside the threads' logs; `open_session`: the window shows thread `arg`. */
 export type UiPiece =
   | { "kind": "notice", text: string, level: Level } & ShownProblem
-  | { "kind": "pick", title: string, options: Array<PickOption> }
+  | { "kind": "pick", title: string, options: Array<PickOption>, preview?: { plugin: string, mount: string } }
   | { "kind": "action", name: "open_session", arg: string }
   | { "kind": "answered", ui_id: string }
 
+/** `group`: the heading it is under. A pick's `preview` is the mount that shows the highlighted option. */
 export type PickOption = {
   label: string,
+  group?: string,
 };
 
 export type BackendTag = {

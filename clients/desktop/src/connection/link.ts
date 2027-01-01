@@ -57,6 +57,8 @@ export interface ServerLink {
   clearNotice(id: string): Promise<boolean>
   /** Answers a question without choices with the words typed. */
   replyText(uiId: string, text: string): Promise<void>
+  /** Option `value` of a question is highlighted: its preview, if it has one, shows that one. */
+  highlight(uiId: string, value: number): void
   /** What the plugins show, and the palettes and words they offer. */
   readonly pluginUi: PluginUiLink
   /** What the server and the plugins ask of this window. */
