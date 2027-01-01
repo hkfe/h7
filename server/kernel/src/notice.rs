@@ -20,6 +20,10 @@ pub struct Notice {
     /// message content or grant tokens.
     pub detail: String,
     pub next: &'static str,
+    /// The notice's id when it is a once key's (error codes spec 11.2):
+    /// a sink that keeps notices updates the open one with this id
+    /// instead of adding one. None gives each notice an id of its own.
+    pub id: Option<String>,
 }
 
 impl Notice {
@@ -34,7 +38,15 @@ impl Notice {
             addr,
             detail: detail.into(),
             next,
+            id: None,
         }
+    }
+
+    /// The notice with the id of its once key.
+    #[must_use]
+    pub fn with_id(mut self, id: impl Into<String>) -> Notice {
+        self.id = Some(id.into());
+        self
     }
 
     /// A notice with the next step of `code`'s spec.

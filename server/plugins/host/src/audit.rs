@@ -1,19 +1,21 @@
-//! Refusals are loud once (design rule P8, contract spec 8.1). When the
-//! Warden refuses a call a plugin sent, the plugin's log gets one line per
-//! tool and code, with the fix to make ([`fix_for`]), and the audit sink
-//! after this one (server.log) sees only that first refusal in full.
-//! Repeats are counted in the plugin's book ([`FaultBook::refusals`])
-//! until the next revive, and server.log gets one summary line per pair
-//! every 5 minutes while the count grows. The plugin's actor writes the
-//! rows to its node and raises `h7/plugin_refused` once per row.
+//! Refusals are loud once (design rule P8, contract spec 8.1, error codes
+//! spec 11.2). When the Warden refuses a call a plugin sent, it is the
+//! problem `h7/plugin_refused`, whose once key is the plugin, the tool and
+//! the plugin's version. The plugin's log gets it once, with the fix to
+//! make ([`refusal_fix`]), and the audit sink after this one (server.log)
+//! sees only that first refusal in full. Repeats are counted in the
+//! plugin's book ([`FaultBook::refusals`]) until the next revive, and
+//! server.log gets one summary line per key every 5 minutes while the
+//! count grows. The plugin's actor writes the rows to its node and raises
+//! `h7/plugin_refused` once per row.
 //!
 //! [`FaultBook::refusals`]: h7_plugins_runtime::faults::FaultBook::refusals
 
 use std::sync::Arc;
 
 use h7_errors::codes;
+use h7_errors::once::Seen;
 use h7_kernel::Address;
-use h7_plugins_runtime::faults::Refused;
 use h7_warden::{AuditEntry, AuditSink, Decision};
 
 use h7_services_api::{registry, rt};
@@ -44,14 +46,14 @@ impl AuditSink for PluginAudit {
         };
         // `tool:git:read` is the Warden's label for the tool `git:read`.
         let tool = e.action.strip_prefix("tool:").unwrap_or(&e.action);
-        let fix = fix_for(tool, code);
+        let fix = refusal_fix(tool, code);
         let now = e.time_ms;
         match self
             .books
             .with(&plugin, |b| b.refused(tool, code, &fix, now))
         {
-            Refused::First => self.inner.record(e),
-            Refused::Summary(count) => tracing::warn!(
+            Seen::First => self.inner.record(e),
+            Seen::Summary(count) => tracing::warn!(
                 target: "h7::audit",
                 code,
                 plugin = %plugin,
@@ -59,7 +61,7 @@ impl AuditSink for PluginAudit {
                 count,
                 "refused again: {count} times since the last revive"
             ),
-            Refused::Counted => {}
+            Seen::Counted => {}
         }
     }
 }
@@ -73,40 +75,54 @@ fn plugin_of(from: &str) -> Option<String> {
 }
 
 /// What the plugin's author changes so the Warden lets `tool` through,
-/// for a refusal with `code`. A refusal that is not about the grant's
-/// tools gives the code's own next step.
-pub fn fix_for(tool: &str, code: &str) -> String {
-    // The Warden's refusal of a tool the grant lacks.
+/// for a refusal with `code`: the scope the grant lacks, read from the
+/// schema's grants (`registry::GRANTS`), or else the `fix` the spec
+/// gives (error codes spec 11.2). A tool the schema does not know is
+/// still named, so the fix never points back at the log line itself.
+pub fn refusal_fix(tool: &str, code: &str) -> String {
     if codes::TOOL_NOT_GRANTED != code {
-        return (h7_errors::global().by_text(code))
-            .map(|s| s.next.to_string())
-            .filter(|next| !next.is_empty())
-            .unwrap_or_else(|| "check [services] in plugin.toml".to_string());
+        return spec_fix(code);
     }
-    let Some((key, rest)) = tool.split_once(':') else {
-        return format!("declare the service that needs {tool} in [services] in plugin.toml");
-    };
+    scope_fix(tool).unwrap_or_else(|| {
+        format!("declare the service that needs {tool} in [services] in plugin.toml")
+    })
+}
+
+/// The fix the spec gives for a refusal with `code`: the code's own `fix`
+/// or `next`, else `h7/plugin_refused`'s `fix`.
+fn spec_fix(code: &str) -> String {
+    let registry = h7_errors::global();
+    let own = (registry.by_text(code))
+        .map(|s| if s.fix.is_empty() { s.next } else { s.fix })
+        .filter(|fix| !fix.is_empty());
+    own.or_else(|| registry.get(codes::PLUGIN_REFUSED).map(|s| s.fix))
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// What to add to plugin.toml so the grant holds `tool`, from the
+/// schema's grants. None for a tool of a service the schema does not
+/// know.
+fn scope_fix(tool: &str) -> Option<String> {
+    let (key, rest) = tool.split_once(':')?;
     let scope = scope_of_tool(tool);
     // A scope no plugin may hold, or a tool that is no scope (`logs:read`,
     // `server:stop`): the schema keeps both from every plugin grant.
     let called = (registry::METHODS.iter()).any(|m| m.requires.tool == tool);
     if scope.is_some_and(|s| !s.grantable) || (scope.is_none() && called) {
-        return format!("no plugin is granted {tool}; use another way");
+        return Some(format!("no plugin is granted {tool}; use another way"));
     }
-    let service = registry::grant(key);
-    let param =
-        |kind: rt::ParamKind| service.is_some_and(|g| g.params.iter().any(|p| p.kind == kind));
-    if scope.is_some_and(|s| !s.basic) {
+    let service = registry::grant(key)?;
+    let param = |kind: rt::ParamKind| service.params.iter().any(|p| p.kind == kind);
+    Some(if scope.is_some_and(|s| !s.basic) {
         format!("declare scopes = [\"{rest}\"] for {key} in [services] in plugin.toml")
     } else if scope.is_none() && param(rt::ParamKind::Programs) {
         format!("list \"{rest}\" in programs for {key} in [services] in plugin.toml")
     } else if scope.is_none() && param(rt::ParamKind::Hosts) {
         format!("list \"{rest}\" in hosts for {key} in [services] in plugin.toml")
-    } else if service.is_some() {
-        format!("declare {key} in [services] in plugin.toml")
     } else {
-        format!("declare the service that needs {tool} in [services] in plugin.toml")
-    }
+        format!("declare {key} in [services] in plugin.toml")
+    })
 }
 
 #[cfg(test)]
@@ -122,9 +138,9 @@ mod tests {
     const TOOL_NOT_GRANTED: &str = "h7/tool_not_granted";
 
     #[derive(Default)]
-    struct Seen(Mutex<Vec<AuditEntry>>);
+    struct Heard(Mutex<Vec<AuditEntry>>);
 
-    impl AuditSink for Seen {
+    impl AuditSink for Heard {
         fn record(&self, e: AuditEntry) {
             self.0.lock().unwrap().push(e);
         }
@@ -153,7 +169,7 @@ mod tests {
 
     #[test]
     fn a_refusal_is_logged_once_with_its_fix_and_passed_on_once() {
-        let seen = Arc::new(Seen::default());
+        let seen = Arc::new(Heard::default());
         let books = Books::default();
         let audit = PluginAudit::new(seen.clone(), books.clone());
         for _ in 0..5 {
@@ -162,7 +178,12 @@ mod tests {
         let lines: Vec<String> = books.log("git").into_iter().map(|l| l.text).collect();
         assert_eq!(
             lines,
-            ["refused git:read (h7/tool_not_granted): declare git in [services] in plugin.toml"]
+            [
+                "h7/plugin_refused git was refused git:read (x5)",
+                "  fix:    declare git in [services] in plugin.toml",
+                "  next:   update the plugin, or tell its author: /plugin log shows the fix",
+            ],
+            "one line and its details, with the count"
         );
         assert_eq!(seen.0.lock().unwrap().len(), 1, "server.log has it once");
         let (kept, over) = books.with("git", |b| b.refusals());
@@ -179,17 +200,24 @@ mod tests {
 
     #[test]
     fn three_hundred_refusals_are_one_full_line_and_one_notice() {
-        let seen = Arc::new(Seen::default());
+        let seen = Arc::new(Heard::default());
         let books = Books::default();
         let audit = PluginAudit::new(seen.clone(), books.clone());
         for _ in 0..300 {
             audit.record(entry(GIT, "tool:git:write", REFUSED));
         }
         assert_eq!(seen.0.lock().unwrap().len(), 1, "server.log has it once");
+        let lines = books.log("git");
+        assert_eq!(lines.len(), 3, "one problem in the log");
+        assert_eq!(
+            lines[0].text,
+            "h7/plugin_refused git was refused git:write (x300)"
+        );
         let due = books.with("git", |b| b.take_refusals()).unwrap();
         assert_eq!(due.notice.len(), 1);
         let r = &due.rows[0];
         assert_eq!((r.tool.as_str(), r.count), ("git:write", 300));
+        assert!(r.once.starts_with("once-"), "the notice id is the key's");
         assert_eq!(
             r.fix, "declare scopes = [\"write\"] for git in [services] in plugin.toml",
             "the hint names the scope to add"
@@ -198,7 +226,7 @@ mod tests {
 
     #[test]
     fn another_tool_is_logged_too_and_a_revive_logs_it_again() {
-        let seen = Arc::new(Seen::default());
+        let seen = Arc::new(Heard::default());
         let books = Books::default();
         let audit = PluginAudit::new(seen.clone(), books.clone());
         audit.record(entry(GIT, "tool:git:read", REFUSED));
@@ -209,14 +237,35 @@ mod tests {
         audit.record(entry(GIT, "tool:git:read", REFUSED));
         assert_eq!(seen.0.lock().unwrap().len(), 3);
         let refused = (books.log("git").into_iter())
-            .filter(|l| l.text.starts_with("refused git:read"))
+            .filter(|l| {
+                l.text
+                    .starts_with("h7/plugin_refused git was refused git:read")
+            })
             .count();
         assert_eq!(refused, 2);
     }
 
     #[test]
+    fn a_new_plugin_version_logs_it_again() {
+        let seen = Arc::new(Heard::default());
+        let books = Books::default();
+        let audit = PluginAudit::new(seen.clone(), books.clone());
+        books.with("git", |b| b.refusals_of("1.0.0"));
+        audit.record(entry(GIT, "tool:git:read", REFUSED));
+        audit.record(entry(GIT, "tool:git:read", REFUSED));
+        let old = books.with("git", |b| b.refusals().0[0].once.clone());
+        books.with("git", |b| b.refusals_of("1.1.0"));
+        audit.record(entry(GIT, "tool:git:read", REFUSED));
+        assert_eq!(seen.0.lock().unwrap().len(), 2, "server.log has each once");
+        let rows = books.with("git", |b| b.refusals().0);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].count, 1);
+        assert_ne!(rows[0].once, old, "the version is in the key");
+    }
+
+    #[test]
     fn admissions_and_refusals_of_others_pass_through_untouched() {
-        let seen = Arc::new(Seen::default());
+        let seen = Arc::new(Heard::default());
         let books = Books::default();
         let audit = PluginAudit::new(seen.clone(), books.clone());
         let tui = "h7://you/laptop/client/tui";
@@ -231,31 +280,36 @@ mod tests {
     #[test]
     fn the_fix_names_what_to_change_in_plugin_toml() {
         assert_eq!(
-            fix_for("exec:git", TOOL_NOT_GRANTED),
+            refusal_fix("exec:git", TOOL_NOT_GRANTED),
             "list \"git\" in programs for exec in [services] in plugin.toml"
         );
         assert_eq!(
-            fix_for("net:api.example.com", TOOL_NOT_GRANTED),
+            refusal_fix("net:api.example.com", TOOL_NOT_GRANTED),
             "list \"api.example.com\" in hosts for net in [services] in plugin.toml"
         );
         assert_eq!(
-            fix_for("logs:read", TOOL_NOT_GRANTED),
+            refusal_fix("logs:read", TOOL_NOT_GRANTED),
             "no plugin is granted logs:read; use another way"
         );
         assert_eq!(
-            fix_for("plugins:manage", TOOL_NOT_GRANTED),
+            refusal_fix("plugins:manage", TOOL_NOT_GRANTED),
             "no plugin is granted plugins:manage; use another way"
         );
         assert_eq!(
-            fix_for("git:write", TOOL_NOT_GRANTED),
+            refusal_fix("git:write", TOOL_NOT_GRANTED),
             "declare scopes = [\"write\"] for git in [services] in plugin.toml"
         );
         assert_eq!(
-            fix_for("h7:unknown", TOOL_NOT_GRANTED),
-            "declare the service that needs h7:unknown in [services] in plugin.toml"
+            refusal_fix("h7:unknown", TOOL_NOT_GRANTED),
+            "declare the service that needs h7:unknown in [services] in plugin.toml",
+            "an unknown service: the fix still names the tool"
         );
         assert_eq!(
-            fix_for("git:read", "h7/read_only"),
+            refusal_fix("nocolon", TOOL_NOT_GRANTED),
+            "declare the service that needs nocolon in [services] in plugin.toml"
+        );
+        assert_eq!(
+            refusal_fix("git:read", "h7/read_only"),
             "ask for a grant without read-only"
         );
     }
