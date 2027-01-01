@@ -4,13 +4,14 @@ import { H7Error } from "@h7/client"
 import { ArgKind, CommandSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 import { RunReplySchema } from "@h7/client/pb/h7/svc/commands_pb"
 import { CompleteReplySchema, CompleteRequestSchema } from "@h7/client/pb/h7/svc/plugin_pb"
-import { IntentKind, IntentSchema, Outcome, Tone } from "@h7/client/pb/h7/svc/intents_pb"
+import { IntentKind, IntentSchema, Outcome, Tone, ViewKind, ViewSchema } from "@h7/client/pb/h7/svc/intents_pb"
+import { type ErrorClass, ProblemSchema } from "@h7/client/pb/h7/svc/problems_pb"
 import { QueuedMessageSchema } from "@h7/client/pb/h7/svc/tree_pb"
 import { FakeGateway } from "@h7/client/testing"
 
 import type { ChipsMessage, EventMessage, SessionsChangedMessage, UiMessage } from "../src/connection/port"
 import { ServerError } from "../src/connection/port"
-import { toServerError } from "../src/connection/sdk/errors"
+import { KIND_OF_CLASS, toServerError } from "../src/connection/sdk/errors"
 import { threadOf } from "../src/connection/sdk/server"
 import type { SdkServerOptions } from "../src/connection/sdk/server"
 import { SdkServer, TREE_PATTERNS, WAITING_UI } from "../src/connection/sdk/server"
@@ -176,7 +177,9 @@ test("a limits keeper's notice reaches the window in the server's words, with no
   await waitFor(() => ui.some((m) => m.ui_id === at), "the limits notice")
   const told = ui.find((m) => m.ui_id === at)!
   expect(told.session_id).toBeUndefined()
-  expect(told.piece).toMatchObject({ kind: "notice", text: "an approval rule does not parse [h7/rule_invalid]" })
+  // Drawn through present(): the server's words and code, then the code's next step.
+  expect(told.piece).toMatchObject({ kind: "notice", level: "error" })
+  expect((told.piece as { text: string }).text).toStartWith("an approval rule does not parse [h7/rule_invalid]\n")
 })
 
 test("a Notice node the server removes is answered, under its thread", async () => {
@@ -190,6 +193,22 @@ test("a Notice node the server removes is answered, under its thread", async () 
     ["notice", T1],
     ["answered", T1],
   ])
+})
+
+test("a problem's action opens its view through the window's IntentSurface", async () => {
+  const { server, ui } = await setup()
+  await server.request({ type: "intent.open", view: create(ViewSchema, { kind: ViewKind.SETTINGS }) })
+  expect(ui.map((m) => m.piece)).toContainEqual({ kind: "view", op: "open", key: "settings", view: { kind: "settings" } })
+})
+
+test("a coded Notice node is drawn through present(): its class from the code gives its key hint", async () => {
+  const { gw, ui } = await setup()
+  const at = "h7://you/laptop/limits/main/notice/r2"
+  gw.set(at, "Notice", "code", "h7/config_invalid")
+  gw.set(at, "Notice", "message", "config.toml does not parse")
+  await waitFor(() => ui.some((m) => m.ui_id === at), "the notice")
+  const piece = ui.find((m) => m.ui_id === at)!.piece as Extract<UiMessage["piece"], { kind: "notice" }>
+  expect(piece.problem?.hints.map((h) => [h.key, h.label])).toEqual([["s", "settings"]])
 })
 
 test("rate-limited calls show as N waiting (spec 10.1): shown on a rise, closed at 0", async () => {
@@ -267,26 +286,34 @@ test("a drop is lost then back; server.stop marks the loss as a stop", async () 
   await waitFor(() => seen.includes("lost true"), "the stop")
 })
 
-test("H7Errors become the TUI's ServerErrors", () => {
+test("H7Errors become the TUI's ServerErrors: the kind comes from the class", () => {
   expect(toServerError(new H7Error("h7/busy", "slow", { retryAfterMs: 40 }))).toMatchObject({ code: "busy", retry: true, afterMs: 40 })
+  // network, state, grant, input, setup, limit, plugin.
   expect(toServerError(H7Error.sdk("h7/sdk_closed")).code).toBe("unavailable")
-  expect(toServerError(new H7Error("h7/thread_not_found", "gone")).code).toBe("not_found")
-  expect(toServerError(new H7Error("h7/gateway_not_granted", "no")).code).toBe("forbidden")
-  expect(toServerError(new H7Error("h7/strange", "?")).code).toBe("internal")
-  expect(toServerError(new Error("plain")).code).toBe("internal")
-  // Plan 5's built-in codes.
+  expect(toServerError(new H7Error("h7/threads_not_found", "gone")).code).toBe("not_found")
   expect(toServerError(new H7Error("h7/denied", "no")).code).toBe("forbidden")
   expect(toServerError(new H7Error("h7/bad_request", "no")).code).toBe("bad_request")
-  expect(toServerError(new H7Error("h7/unknown_method", "no")).code).toBe("unavailable")
-  expect(toServerError(new H7Error("h7/conflict", "no")).code).toBe("bad_request")
-  // Transient gateway states.
-  expect(toServerError(new H7Error("h7/gateway_not_attached", "no")).code).toBe("unavailable")
-  expect(toServerError(new H7Error("h7/gateway_session_failed", "no")).code).toBe("unavailable")
-  expect(toServerError(new H7Error("h7/gateway_too_many_subs", "no")).code).toBe("unavailable")
-  // The next step stays in the message and the details.
-  const e = toServerError(new H7Error("h7/thread_not_found", "gone", { next: "run h7 threads" }))
+  expect(toServerError(new H7Error("h7/gateway_no_handler", "no")).code).toBe("unavailable")
+  expect(toServerError(new H7Error("h7/files_too_large", "no")).code).toBe("too_large")
+  expect(toServerError(new H7Error("h7/manifest_invalid", "no")).code).toBe("internal")
+  // A code this client does not know is class h7; a plain error has none.
+  expect(toServerError(new H7Error("h7/strange", "?")).code).toBe("internal")
+  expect(toServerError(new Error("plain")).code).toBe("internal")
+  // Transient gateway states: busy, and the request may be sent again.
+  expect(toServerError(new H7Error("h7/gateway_not_attached", "no"))).toMatchObject({ code: "busy", retry: true })
+  // A class the server sent that this client does not know.
+  const newer = new H7Error("h7/strange", "?", { problem: create(ProblemSchema, { code: "h7/strange", class: 99 as ErrorClass }) })
+  expect(toServerError(newer).code).toBe("internal")
+  // The next step stays in the message; the code, next and problem in the details.
+  const e = toServerError(new H7Error("h7/threads_not_found", "gone", { next: "run h7 threads" }))
   expect(e.message).toBe("gone (run h7 threads)")
-  expect(e.details).toEqual({ code: "h7/thread_not_found", next: "run h7 threads" })
+  expect(e.details).toMatchObject({ code: "h7/threads_not_found", next: "run h7 threads", problem: { code: "h7/threads_not_found", class: "state" } })
+})
+
+test("each class has a ServerError kind", () => {
+  for (const cls of ["input", "grant", "config", "setup", "network", "backend", "plugin", "state", "limit", "transient", "h7", "info", "unknown"] as const) {
+    expect(KIND_OF_CLASS[cls]).toBeDefined()
+  }
 })
 
 const T2 = "h7://you/laptop/thread/2"

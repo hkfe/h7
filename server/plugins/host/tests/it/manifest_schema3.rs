@@ -244,10 +244,10 @@ fn a_reserved_default_key_or_mode_is_a_warning() {
         .map(|p| (p.code.as_str().to_string(), p.key.join(".")))
         .collect();
     let want = [
-        ("h7/key_reserved", "keys.a.keys"),
-        ("h7/mode_reserved", "keys.b.mode"),
-        ("h7/key_reserved", "keys.b.keys"),
-        ("h7/key_reserved", "keys.d.keys"),
+        ("h7/check_key_reserved", "keys.a.keys"),
+        ("h7/check_mode_reserved", "keys.b.mode"),
+        ("h7/check_key_reserved", "keys.b.keys"),
+        ("h7/check_key_reserved", "keys.d.keys"),
     ];
     let want: Vec<(String, String)> = (want.iter())
         .map(|(c, k)| (c.to_string(), k.to_string()))

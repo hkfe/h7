@@ -4,7 +4,7 @@
 // protocol; it is now the TUI's own and is on no wire: SdkServer maps H7
 // 0.6 (the state tree and the service calls) onto it.
 
-import type { ClientCommand } from "@h7/client"
+import type { ClientCommand, ProblemAction, View } from "@h7/client"
 
 export type ClientMessage =
   | { "type": "chats.list", id: number, cwd: string, scope: Scope }
@@ -39,6 +39,7 @@ export type ClientMessage =
   | { "type": "window.state", id: number, window: number, focused?: boolean, idle_ms?: number }
   | { "type": "notice.clear", id: number }
   | { "type": "intent.closed", id: number, key: string }
+  | { "type": "intent.open", id: number, view: View }
 
 export type ServerMessage =
   | { "type": "ok", id: number, result: unknown }
@@ -76,7 +77,7 @@ export type Event =
   | { "kind": "turn_ended", usage: unknown, cost_usd: number, duration_ms: number, context_used: number, context_window: number, is_error?: boolean }
   | { "kind": "status", model?: string, mode: string, effort?: string, busy: boolean }
   | { "kind": "ended", reason: string }
-  | { "kind": "notice", text: string, level: Level }
+  | { "kind": "notice", text: string, level: Level, problem?: ShownProblem }
   | { "kind": "agent", agent: Agent }
   | { "kind": "agent_event", agent_id: string, index: number, event: Event }
   | { "kind": "todos", todos: Array<Todo> }
@@ -92,7 +93,7 @@ export type RouteTone = "route" | "pending" | "seed" | "summary"
 
 export type UiPiece =
   | { "kind": "status", key: string, text: string, style?: Style, spans?: Array<Span>, slot?: Slot }
-  | { "kind": "notice", text: string, level: Level }
+  | { "kind": "notice", text: string, level: Level, problem?: ShownProblem }
   | { "kind": "pick", title: string, options: Array<PickOption>, text?: boolean, placeholder?: string, answer?: string, multi?: boolean, pattern?: string, preview?: AskPreview }
   | { "kind": "panel", key: string, title: string, lines: Array<Array<Span>> }
   | { "kind": "action", name: Action, arg?: string, session_id?: string, back?: string }
@@ -107,9 +108,23 @@ export type UiPiece =
   | { "kind": "label", target: string, text: string, style?: Style }
   | { "kind": "words", words: Array<string>, every_ms?: number, style?: Style }
   | { "kind": "view", op: IntentOp, key: string, view: IntentView }
-  | { "kind": "reply", text: string, tone: Tone }
+  | { "kind": "reply", text: string, tone: Tone, problem?: ShownProblem }
   | { "kind": "notes", notes: Array<Note> }
   | { "kind": "motion", tokens: { [key in string]: number }, easings: { [key in string]: [number, number, number, number] }, presets: { [key in string]: Anim }, reduced: boolean, fps?: number }
+
+/** One action of a problem, with the key that runs it in transcript mode and its words (error codes spec 10.1). */
+export interface ProblemHint {
+  key: string
+  label: string
+  action: ProblemAction
+}
+
+/** What a notice keeps of its problem: its code, the fix and cause for the details toggle, and its actions. */
+export interface ShownProblem {
+  code: string
+  detail?: string
+  hints: ProblemHint[]
+}
 
 /** What an intent does to a view (contract spec 5.1). */
 export type IntentOp = "open" | "focus" | "close"

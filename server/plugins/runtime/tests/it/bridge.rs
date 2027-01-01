@@ -170,6 +170,7 @@ fn a_failed_reply_fails_the_future_with_code_message_and_next() {
         next: "/plugin list".into(),
         cause: String::new(),
         details: Vec::new(),
+        problem: None,
     };
     let bytes = Reply {
         result: Some(reply::Result::Error(err)),

@@ -258,6 +258,7 @@ fn a_cut_body_fails_with_net_too_large_and_service_codes_become_05_codes() {
                 next: String::new(),
                 cause: String::new(),
                 details: Vec::new(),
+                problem: None,
             }),
         );
         assert_eq!(outcome(&mut vm), (None, Some(want.into())), "{code}");
