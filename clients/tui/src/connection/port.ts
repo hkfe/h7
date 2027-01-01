@@ -20,7 +20,7 @@ import type {
   UiLoadResult,
   ViewEventResult,
 } from "../model"
-import type { AccentView, Catalog, Command as CatalogCommand, MountView, SettingLayer, ThreadRow, UiEvent } from "@h7/client"
+import type { AccentView, Catalog, Command as CatalogCommand, MountView, SettingLayer, ThreadRow, ToolConfirm, UiEvent } from "@h7/client"
 
 export type { CatalogCommand }
 
@@ -228,6 +228,8 @@ export interface Server {
   completeArg?(line: string, thread?: string): Promise<readonly { line: string; value: string }[]>
   /** Whether the argument being typed in a `/` line has anything to complete; without it, any can. */
   completesArg?(line: string, thread?: string): boolean
+  /** The tools plugins give, with their confirm texts (`tools.list`), for a plugin tool's approval card; older or fake servers have none. */
+  tools?(): Promise<readonly ToolConfirm[]>
 }
 
 /** A Server that is a live link: what main.tsx needs beyond the App's port. */

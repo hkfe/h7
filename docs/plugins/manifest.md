@@ -479,6 +479,8 @@ waits for its first use:
 
 - a command in `[commands]`: `/` lists it before it loads;
 - a key in `[keys]`: the window binds it before it loads;
+- a tool in `[tools]`: the agent sees it before it loads, and its first
+  call loads the plugin and goes on to it;
 - an event kind in `load.events`: one H7 sends plugins, such as
   `thinking` or `turn_ended` (not a bus event or `settings_changed`);
 - a session opening in a folder where one of `load.files` matches, such

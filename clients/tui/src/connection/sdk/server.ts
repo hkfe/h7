@@ -37,6 +37,7 @@ import {
   type Prop,
   type ThreadRow,
   threadRow,
+  type ToolConfirm,
   routeLabel,
   routeRowText,
   TranscriptReducer,
@@ -384,6 +385,11 @@ export class SdkServer implements LinkedServer {
   /** `h7 stop --when-idle`'s last step: stops only if every thread is idle. */
   stopIfIdle(): Promise<void> {
     return this.stopServer(true)
+  }
+
+  /** The tools plugins give, with their confirm texts, for a plugin tool's approval card (plugin API v3 14.1). */
+  tools(): Promise<readonly ToolConfirm[]> {
+    return this.ports.tools()
   }
 
   threadUsage(thread: string): ThreadUsage | undefined {

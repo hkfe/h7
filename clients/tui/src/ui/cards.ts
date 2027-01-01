@@ -17,6 +17,10 @@
 // "Don't ask again" is offered where the server says it may keep the rule:
 // this session first, then this folder and everywhere.
 //
+// A plugin's tool shows by its H7 name (notes.search) on every backend,
+// with what its author says the call does, holes filled from the input.
+// Its "always allow this tool" keeps the rule on that name.
+//
 // Input too long for the box opens whole in the pager with ctrl+o. Input
 // H7 had to cut to send says so, and allowing it needs `allow` typed.
 //
@@ -25,7 +29,7 @@
 // and with several questions a last step to review the answers.
 
 import type { Agent, ApproveScope } from "../model"
-import { type Approval, approvalOptions, WHERE } from "../state/cards"
+import { type Approval, alwaysRule, approvalOptions, WHERE } from "../state/cards"
 import type { Questions } from "../state/questions"
 import { type Line, type Style, append, clip, fill, hasUnseen, plain, span, width, wrap, wrapHanging, wrapKeep } from "../view/text"
 import { absolute, diffGutter, diffRows, occurrences, relative, startLine, toolView } from "../view/tools"
@@ -61,7 +65,8 @@ const FIRST: Record<ApproveScope, string> = { session: "This session", folder: "
 /** The answer where rows are few and may be clipped: where a rule is kept comes first. */
 function confirmShort(card: Approval, confirm: NonNullable<Approval["confirm"]>): string {
   if (confirm.answer === "yes") return "Yes, this once"
-  return `${FIRST[confirm.scope ?? "session"]}: yes, don't ask again${card.always ? ` for ${card.always}` : ""}`
+  const always = alwaysRule(card)
+  return `${FIRST[confirm.scope ?? "session"]}: yes, don't ask again${always ? ` for ${always}` : ""}`
 }
 
 /** `from agent 2 · audit the auth module`, for what an agent asks. */
@@ -363,6 +368,15 @@ export function approvalBox(
     hidden = all.length > keep || shown.length < why.length
     body = fit(all, keep)
     if (reason) body.push([], ...shown)
+  } else if (card.plugin) {
+    // A plugin's tool: its H7 name, what its author says the call does, then the input.
+    title = card.plugin.name
+    const says = card.plugin.says ? wrapKeep([span(`  ${card.plugin.says}`, T0B)], inner) : []
+    const given = input !== null && input !== undefined && (typeof input !== "object" || Object.keys(input).length > 0)
+    const json = given ? jsonRows(input, inner) : []
+    const all = says.length > 0 && json.length > 0 ? [...says, [], ...json] : [...says, ...json]
+    hidden = all.length > room
+    body = fit(all, room)
   } else if (tool === "ExitPlanMode") {
     const plan = str(input, "plan").replace(/\r/g, "").replace(/\n$/, "")
     extra = leftOut(input, { plan: "string" })
@@ -411,7 +425,8 @@ export function approvalBox(
       ]
     : [[span(question, T1)], ...options.map((o, i) => option(i + 1, [span(o.label, T1)], i === choice, dim))]
   const content: Line[] = [[], ...body, ...(cutNote.length > 0 ? [[], ...cutNote] : []), [], ...asked]
-  const right = agent ? fromAgent(agent) : [span(tool, T3)]
+  const owner = card.plugin?.name.split(".")[0]
+  const right = agent ? fromAgent(agent) : [span(owner ? `${owner} plugin` : tool, T3)]
   const hint = confirm
     ? [span("enter", T2), span(" allow · ", T3), span("esc", T2), span(" back", T3)]
     : [span(`1-${options.length}`, T2), span(" or ", T3), span("↑↓", T2), span(" enter", T3)]
