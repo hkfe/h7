@@ -1417,6 +1417,38 @@ async fn a_pinned_plugin_rolled_back_by_hand_is_held_where_it_went() {
 }
 
 #[tokio::test]
+async fn a_rollback_puts_back_the_presets_agreed_to_for_the_old_build() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let r = registry::Registry::new(reg.path()).add(
+        "kiro",
+        "1.0.0",
+        &[],
+        &with_preset("1.0.0", "kiro-cli", "[\"acp\"]"),
+    );
+    let inst = installer(reg.path(), home.path(), r.write());
+    inst.install("kiro", &VersionReq::STAR, &yes())
+        .await
+        .unwrap();
+    let r = r.add(
+        "kiro",
+        "1.1.0",
+        &[],
+        &with_preset("1.1.0", "kiro-cli", "[\"acp\", \"--yolo\"]"),
+    );
+    r.write();
+    inst.update(Some("kiro"), &yes()).await.unwrap();
+    let new =
+        h7_plugins_host::backends::run_hash("kiro-cli", &["acp".to_string(), "--yolo".to_string()]);
+    let lock = inst.installed().unwrap();
+    assert_eq!(lock.plugins["kiro"].presets().get("kiro"), Some(&new));
+    assert_eq!(inst.rollback("kiro").unwrap().to, "1.0.0");
+    let old = h7_plugins_host::backends::run_hash("kiro-cli", &["acp".to_string()]);
+    let lock = inst.installed().unwrap();
+    assert_eq!(lock.plugins["kiro"].version, "1.0.0");
+    assert_eq!(lock.plugins["kiro"].presets().get("kiro"), Some(&old));
+}
+
+#[tokio::test]
 async fn a_failed_update_rolls_back_and_a_second_failure_pins_the_old_version() {
     let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let inst = git_through(reg.path(), home.path(), &["1.1.0"]).await;

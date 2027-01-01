@@ -8,10 +8,12 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use h7_errors::codes;
 use h7_kernel::budget::RestartPolicy;
 use h7_plugins_host::consent::{Ask, BoxFuture, Consent};
+use h7_plugins_host::health::rolls_back;
 use h7_plugins_host::packages::Folder;
 use h7_plugins_host::packages::install::Installer;
 use h7_plugins_host::packages::lockfile;
@@ -105,6 +107,15 @@ fn started(h: &Host) -> Option<String> {
     Some(StartedEvent::decode(bytes.as_slice()).unwrap().version)
 }
 
+/// The versions of `flaky`'s starts so far, oldest first.
+fn starts(h: &Host) -> Vec<String> {
+    let flaky = addr("flaky");
+    (h.store.entries.lock().unwrap().iter())
+        .filter(|(a, k, ..)| *a == flaky && k == "plugins.started")
+        .map(|(.., p)| StartedEvent::decode(p.as_slice()).unwrap().version)
+        .collect()
+}
+
 fn entry(home: &Path) -> lockfile::Entry {
     lockfile::read(home)
         .unwrap()
@@ -146,12 +157,18 @@ fn rolled_back(h: &Host) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_version_that_fails_to_load_rolls_back_and_a_second_failure_pins_the_old_one() {
     let h = host_with(flaky("1.1.0", ERRORS, FAILS_TO_LOAD, None)).await;
+    let before = starts(&h).len();
     assert_eq!(update(&h).await, ["flaky"]);
     until("rolled back to 1.0.0", || {
         (entry(&h.home).version == "1.0.0").then_some(())
     })
     .await;
-    until("1.0.0 runs again", || started(&h).filter(|v| v == "1.0.0")).await;
+    // A new start of 1.0.0, after the update: 1.1.0 never started.
+    until("1.0.0 runs again", || {
+        (starts(&h)[before..].iter().any(|v| v == "1.0.0")).then_some(())
+    })
+    .await;
+    assert!(!starts(&h).iter().any(|v| v == "1.1.0"));
     let notices = until("the notice", || {
         Some(rolled_back(&h)).filter(|n| !n.is_empty())
     })
@@ -206,8 +223,16 @@ async fn an_environment_class_error_in_health_never_rolls_back() {
     // Run it on demand too: still the world's problem, not the author's.
     let list = h.host.health(Some("flaky")).await.unwrap();
     assert_eq!(list[0].health[0].class.as_deref(), Some("network"));
-    assert_eq!(entry(&h.home).version, "1.1.0");
-    assert!(rolled_back(&h).is_empty());
+    assert!(rolls_back(&list[0].health).is_none());
+    // A rollback would be spawned and land later: watch for a while.
+    let end = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < end {
+        let e = entry(&h.home);
+        assert_eq!(e.version, "1.1.0");
+        assert!(e.rolled_back().is_empty());
+        assert!(rolled_back(&h).is_empty());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

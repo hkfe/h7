@@ -549,6 +549,11 @@ impl Installer {
         if let Some(e) = lock.plugins.get_mut(name) {
             e.other
                 .insert("installed_at".into(), lockfile::now_rfc3339().into());
+            // The presets as the person agreed to them for the kept build,
+            // so its presets run again without a new question.
+            let mut presets = e.presets();
+            presets.extend(kept.entry.presets());
+            e.set_presets(&presets);
             if let Some(at) = failed_at {
                 pinned = e.rolled_back().iter().any(|v| same_version(v, at));
                 e.note_rolled_back(at);
