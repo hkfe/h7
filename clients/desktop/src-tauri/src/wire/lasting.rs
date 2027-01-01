@@ -17,6 +17,8 @@ pub const ALWAYS: &str = "always:";
 
 /// How much a dialog shows of an input, in characters, and of a name.
 const ROOM: usize = 1000;
+/// The same of the settings a folder proposes: each is on a line of its own.
+const PACK: usize = 3000;
 const NAME: usize = 60;
 
 /// What the user said yes to in the system's dialogs that lasts as long as
@@ -245,6 +247,26 @@ pub fn install(prompt: &str, question: &str) -> Question {
         ),
         yes: "Install".into(),
         about: format!("{prompt}\ninstall\n{question}"),
+    }
+}
+
+/// Settings a folder proposes, `taken` in the server's words, accepted: the
+/// server records it for the folder (server/plugins/host folders.rs).
+pub fn pack(prompt: &str, question: &str, taken: &[String]) -> Question {
+    let list = quoted(&taken.join("\n"), PACK);
+    let mut text = format!(
+        "{}\n\nYou accept\n{}\n\nThey hold in this folder from now on.",
+        quoted(question, ROOM).text,
+        list.text
+    );
+    if list.cut {
+        text.push_str(NOT_ALL);
+    }
+    Question {
+        title: "Use these settings of the folder?".into(),
+        text,
+        yes: "Use them".into(),
+        about: format!("{prompt}\npack\n{question}\n{}", taken.join("\n")),
     }
 }
 

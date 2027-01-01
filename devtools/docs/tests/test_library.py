@@ -465,8 +465,64 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, (run.stderr + run.stdout).decode("utf-8", "replace"))
         self.assertIn(b"0 broken", run.stdout)
 
+    def test_long_changelogs_and_version_lists_fold_all_but_the_newest_three(self):
+        many = {f"1.{n}.0": version(description="A plugin", notes=f"Change {n}.", files=["plugin.toml", "CHANGELOG.md"]) for n in range(7)}
+        self.f.folder("p", {"CHANGELOG.md": "# Changelog\n\n" + "".join(f"## 1.{n}.0\n\n- Change {n}.\n\n" for n in reversed(range(7)))})
+        self.build(index(p=plugin("1.6.0", many)))
+        page = self.f.page("p.html")
+        log = page[page.index('id="changelog"') : page.index('id="versions"')]
+        versions = page[page.index('id="versions"') :]
+        for part in (log, versions):
+            self.assertEqual(part.count('<details class="pl-fold">'), 1)
+            self.assertIn('<span class="pl-fold-n">4 older versions</span>', part)
+            # The newest three come before the fold, the oldest inside it.
+            fold = part.index('<details class="pl-fold">')
+            self.assertLess(part.index("1.4.0"), fold)
+            self.assertGreater(part.index("1.3.0"), fold)
+            self.assertGreater(part.index("1.0.0"), fold)
+        # A deep link into the fold still finds its heading.
+        self.assertIn('id="changelog--1-0-0"', log)
+        # Four versions or fewer are not folded.
+        self.build(index(p=plugin("1.3.0", {f"1.{n}.0": version(description="A plugin") for n in range(4)})))
+        self.assertNotIn("pl-fold", self.f.page("p.html"))
+
+    def test_every_card_has_one_footer_line_and_one_tile_style(self):
+        self.build()
+        page = self.f.page("index.html")
+        # A library plugin's footer holds its status and a copy button, not
+        # a block with the whole command; a default plugin's just its status.
+        ghpr = page[page.index('data-name="ghpr"') :]
+        ghpr = ghpr[: ghpr.index("</li>")]
+        self.assertIn('<button type="button" class="pl-copy pl-copy-s" data-copy="h7 plugin install ghpr"', ghpr)
+        self.assertNotIn('class="pl-cmd"', ghpr)
+        git = page[page.index('data-name="git"') :]
+        self.assertNotIn("pl-copy", git[: git.index("</li>")])
+        # Every tile looks the same: no per-name shade.
+        self.assertEqual(re.findall(r'class="pl-icon[^"]*"', page), ['class="pl-icon"'] * 3)
+        # The head is the site's page head, so its rule sits inside the wrap.
+        self.assertIn('<div class="page-head pl-hero"><div class="wrap">', page)
+
+    def test_stylesheets_and_scripts_get_the_files_hash(self):
+        (self.f.root / "site").mkdir(parents=True, exist_ok=True)
+        (self.f.root / "site" / "plugins.css").write_bytes(b"a{}\r\n")
+        (self.f.root / "site-next").mkdir()
+        (self.f.root / "site-next" / "home.css").write_bytes(b"b{}\n")
+        self.build()
+        page = self.f.page("index.html")
+        import hashlib
+
+        # As LF: a CRLF file hashes like its LF copy.
+        css = hashlib.sha256(b"a{}\n").hexdigest()[:10]
+        home = hashlib.sha256(b"b{}\n").hexdigest()[:10]
+        self.assertIn(f'href="/plugins.css?v={css}"', page)
+        self.assertIn(f'href="/home.css?v={home}"', page)
+        # A file that is in neither folder is left alone.
+        self.assertIn('href="/pages.css"', page)
+        self.assertIn('<script src="/plugins.js" defer></script>', page)
+
 
 @unittest.skipUnless(sys.version_info >= (3, 11), "build_index.py needs tomllib")
+
 class RepoTest(unittest.TestCase):
     def test_this_repos_registry_builds_a_library(self):
         sys.path.insert(0, str(ROOT / "devtools" / "registry"))
