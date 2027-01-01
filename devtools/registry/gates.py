@@ -38,11 +38,16 @@ The gates here need no H7 build:
   command and tool the manifest declares;
 - screenshots: a plugin with the UI service has a .png or .gif in
   assets/, at most 2 MiB each and 8 MiB in all;
-- semver: the version is above the base's. A change to the services,
-  their scopes or parameters needs at least a minor bump, and a new
-  sensitive scope a breaking one (Cargo's rule: below 1.0 the minor). A
-  plugin holds a service's basic scopes and the ones it lists in
-  `scopes`, with what they imply (contract spec 7.3).
+- semver: the version is above the base's. The bump comes from the
+  grant diff (plugin API v3 17.2), the one the host shows on update: a
+  sensitive addition needs a breaking bump (Cargo's rule: below 1.0 the
+  minor), and any other change to the services, their scopes or
+  parameters, or the hook points a minor one. Sensitive is a new scope
+  marked sensitive or asked at install, a new host or program the grant
+  holds, a new path outside the plugin's own `$data`, or a new hook
+  point. A plugin holds a service's
+  basic scopes and the ones it lists in `scopes`, with what they imply
+  (contract spec 7.3).
   The tools service's parameters are the [tools.<name>] tables and their
   read_only flags, so a new tool or a read_only flip counts;
 - codes: every `[errors.<code>]` of a plugin API 3 manifest (schema 4)
@@ -77,8 +82,8 @@ A schema 1 or 2 plugin that plugins/registry.toml marks `default = true`,
 H7's own not yet ported, whose versions follow H7's, gets only the review
 gate; the other gates run when plan M8 ports it to schema 3.
 
-A first publish, a new service, a new scope and a new parameter value
-need a maintainer's review: plugins.yml labels the pull request
+A first publish, a new service, a new scope, a new parameter value and a
+new hook point need a maintainer's review: plugins.yml labels the pull request
 `needs-review` and its review job fails until a maintainer approves
 (or a maintainer is the author).
 `h7-server plugin check` (the 0.6 plugin host's check) and `h7-server plugin
@@ -252,9 +257,71 @@ def held(manifest: dict, table: dict[str, dict]) -> set[tuple[str, str]]:
     return found
 
 
-def sensitive(manifest: dict, table: dict[str, dict]) -> set[tuple[str, str]]:
-    """The sensitive scopes a plugin holds."""
-    return {(k, s) for k, s in held(manifest, table) if scopes_of(table.get(k))[s].get("sensitive") is True}
+def hooks(manifest: dict) -> set[str]:
+    """The hook points a plugin declares (`[hooks.<key>]`)."""
+    found = manifest.get("hooks")
+    return set(found) if isinstance(found, dict) else set()
+
+
+def params_held(manifest: dict, table: dict[str, dict]) -> dict[str, set[str]]:
+    """{"hosts" | "programs" | "paths": {value}} a plugin's grant holds. A
+    host or program counts when a scope it holds has a call of the
+    service, as the host grants them (`catalog::param_tools`); a path
+    always counts."""
+    declared = manifest.get("services") if isinstance(manifest.get("services"), dict) else {}
+    holds = held(manifest, table)
+    found: dict[str, set[str]] = {"hosts": set(), "programs": set(), "paths": set()}
+    for key, value in declared.items():
+        if not isinstance(value, dict):
+            continue
+        service = table.get(key) if isinstance(table.get(key), dict) else {}
+        scopes = scopes_of(service)
+        calls = any(str(m).startswith(f"{key}.") for k, s in holds if k == key for m in scopes[s].get("methods") or [])
+        params = service.get("params") if isinstance(service.get("params"), dict) else {}
+        for name, param in params.items():
+            kind = param.get("kind") if isinstance(param, dict) else None
+            items = value.get(name)
+            items = [str(i) for i in items] if isinstance(items, list) else []
+            if kind == "paths":
+                found["paths"].update(f"{key}.{name} {i}" for i in items)
+            elif kind in ("hosts", "programs") and calls:
+                found[kind].update(items)
+    return found
+
+
+def own_data(path: str) -> bool:
+    """Whether a path param value is in the plugin's own folder, `$data`."""
+    return path == "$data" or path.startswith("$data/")
+
+
+def grant_diff(before: dict, manifest: dict, table: dict[str, dict]) -> dict:
+    """The grant diff from `before` to `manifest` (plugin API v3 17.2), as
+    the host computes it on update: what is added and removed, and the
+    sensitive additions, each as words for a problem line."""
+    old, new = held(before, table), held(manifest, table)
+    old_params, new_params = params_held(before, table), params_held(manifest, table)
+    added_scopes = sorted(new - old)
+    diff = {
+        "added_scopes": [f"{k}.{s}" for k, s in added_scopes],
+        "removed_scopes": [f"{k}.{s}" for k, s in sorted(old - new)],
+        "added_hooks": sorted(hooks(manifest) - hooks(before)),
+        "added_tools": sorted(set(agent_tools(manifest)["tools"]) - set(agent_tools(before)["tools"])),
+    }
+    for kind in ("hosts", "programs", "paths"):
+        diff[f"added_{kind}"] = sorted(new_params[kind] - old_params[kind])
+    sensitive = []
+    for k, s in added_scopes:
+        rule = scopes_of(table.get(k))[s]
+        if rule.get("sensitive") is True or rule.get("consent") == "install":
+            sensitive.append(f"new sensitive scope {k}.{s}")
+    sensitive += [f"new host {h}" for h in diff["added_hosts"]]
+    sensitive += [f"new program {p}" for p in diff["added_programs"]]
+    # A path in the plugin's own folder needs no yes (spec 17.5).
+    sensitive += [f"new path {p}" for p in diff["added_paths"] if not own_data(p.split(" ", 1)[1])]
+    # Every hook scope is sensitive (server/services/schema/local/hooks.toml).
+    sensitive += [f"new hook point {p}" for p in diff["added_hooks"]]
+    diff["sensitive"] = sensitive
+    return diff
 
 
 def token_tiers(table: dict[str, dict]) -> dict[str, dict[str, dict[str, list[str]]]]:
@@ -409,12 +476,16 @@ def semver_problems(manifest: dict, before: dict | None, table: dict[str, dict])
         return [f"semver: the base version {before.get('version')} is not semver ({e}), so the bump cannot be checked"]
     if head.precedence(base) <= 0:
         return [f"semver: version {text} is not above {before.get('version')}"]
-    old, new = services(before), services(manifest)
-    for key, scope in sorted(sensitive(manifest, table) - sensitive(before, table)):
+    diff = grant_diff(before, manifest, table)
+    for what in diff["sensitive"]:
         if not at_least(head, breaking_bump(base)):
-            return [f"semver: new sensitive scope {key}.{scope}: {text} needs at least {breaking_bump(base)}"]
-    if old != new and not at_least(head, minor_bump(base)):
+            return [f"semver: {what}: {text} needs at least {breaking_bump(base)}"]
+    if at_least(head, minor_bump(base)):
+        return []
+    if services(before) != services(manifest):
         return [f"semver: services, scopes or parameters changed: {text} needs at least {minor_bump(base)}"]
+    if hooks(before) != hooks(manifest):
+        return [f"semver: hook points changed: {text} needs at least {minor_bump(base)}"]
     return []
 
 
@@ -645,7 +716,11 @@ def gate(name: str, root: Path, base: Path) -> Result:
     problems += token_problems(manifest, publish_tier(root, base, name), token_tiers(table))
     result.problems = [f"{name}: {p}" for p in problems]
     result.warnings = [f"{name}: warning: {w}" for w in load_warnings(manifest)]
-    result.review = ["first publish"] if before is None else additions(services(before), services(manifest))
+    if before is None:
+        result.review = ["first publish"]
+    else:
+        new_hooks = sorted(hooks(manifest) - hooks(before))
+        result.review = additions(services(before), services(manifest)) + [f"new hook point {p}" for p in new_hooks]
     return result
 
 

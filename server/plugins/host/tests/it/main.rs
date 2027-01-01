@@ -14,6 +14,7 @@ mod catalog;
 mod derive;
 mod first_use;
 mod grant;
+mod grant_diff;
 mod handlers;
 mod hooks;
 mod host;

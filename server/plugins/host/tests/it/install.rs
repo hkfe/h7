@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use h7_errors::Coded;
 use h7_plugins_host::consent::{self, Ask, Asked, BoxFuture, CHOICES, Consent};
 use h7_plugins_host::packages::Folder;
-use h7_plugins_host::packages::install::{InstallError, Installer};
+use h7_plugins_host::packages::install::{InstallError, Installer, Updated};
 use h7_plugins_host::packages::keys::Keys;
 use h7_plugins_host::packages::lockfile;
 use semver::{Version, VersionReq};
@@ -30,6 +30,20 @@ impl Consent for Yes {
 
 fn yes() -> Yes {
     Yes(AtomicUsize::new(0), true)
+}
+
+/// The names an update moved.
+fn names(done: Vec<Updated>) -> Vec<String> {
+    done.into_iter().map(|u| u.name).collect()
+}
+
+/// Answers no to any question.
+struct No;
+
+impl Consent for No {
+    fn ask<'a>(&'a self, _ask: Ask) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
 }
 
 /// Answers yes and keeps every question.
@@ -397,7 +411,7 @@ async fn update_replaces_the_folder_and_keeps_explicit() {
         &files_at("manager", "1.1.0", "git = \"^1\""),
     );
     r.write();
-    let done = inst.update(None, &yes()).await.unwrap();
+    let done = names(inst.update(None, &yes()).await.unwrap());
     assert!(done.contains(&"manager".to_string()), "{done:?}");
     let toml = std::fs::read_to_string(home.path().join("plugins/manager/plugin.toml")).unwrap();
     assert!(toml.contains("version = \"1.1.0\""), "{toml}");
@@ -421,7 +435,7 @@ async fn updating_a_dependency_by_name_keeps_it_a_dependency() {
     let r = r.add("git", "1.1.0", &[], &files_at("git", "1.1.0", ""));
     r.write();
     assert_eq!(
-        inst.update(Some("git"), &yes()).await.unwrap(),
+        names(inst.update(Some("git"), &yes()).await.unwrap()),
         ["git".to_string()]
     );
     let lock = inst.installed().unwrap();
@@ -495,6 +509,7 @@ fn the_question_names_the_tier_the_tools_and_the_dependencies() {
         tools: vec!["plugins:read".into(), "threads:write".into()],
         dependencies: vec!["git 1.0.0".into()],
         scopes: Vec::new(),
+        updates: Vec::new(),
     };
     assert_eq!(
         ask.question(),
@@ -532,6 +547,7 @@ fn the_question_shows_each_install_scopes_doc_and_reason() {
             "threads:create",
             Some("a thread per task"),
         )],
+        updates: Vec::new(),
     };
     let doc = consent::scope("threads:create").unwrap().def.doc;
     assert_eq!(
@@ -763,4 +779,227 @@ fn a_removed_default_is_listed_as_removed_and_a_registry_plugin_is_not() {
     let after = inst.installed().unwrap();
     assert!(after.plugins.is_empty());
     assert_eq!(after.removed, ["themes"]);
+}
+
+/// A `name` build at `version` with this manifest body after the top keys.
+fn plugin_at(name: &str, version: &str, body: &str) -> [(&'static str, String); 2] {
+    [
+        (
+            "plugin.toml",
+            format!(
+                "schema = 4\nname = \"{name}\"\nversion = \"{version}\"\ndescription = \"d\"\n{body}"
+            ),
+        ),
+        ("src/init.luau", String::new()),
+    ]
+}
+
+/// A `hello` build at `version` with this manifest body after the top keys.
+fn hello_at(version: &str, body: &str) -> [(&'static str, String); 2] {
+    plugin_at("hello", version, body)
+}
+
+/// Installs `hello` 1.0.0 with `old`, then offers 1.1.0 with `new`.
+async fn hello_update(reg: &Path, home: &Path, old: &str, new: &str) -> Installer {
+    let r = registry::Registry::new(reg).add("hello", "1.0.0", &[], &hello_at("1.0.0", old));
+    let inst = installer(reg, home, r.write());
+    inst.install("hello", &VersionReq::STAR, &Record::default())
+        .await
+        .unwrap();
+    r.add("hello", "1.1.0", &[], &hello_at("1.1.0", new))
+        .write();
+    inst
+}
+
+const NET_A: &str =
+    "[services]\nnet = { version = \"^1\", scopes = [\"request\"], hosts = [\"a.example\"] }\n";
+const NET_AB: &str = "[services]\nnet = { version = \"^1\", scopes = [\"request\"], \
+                      hosts = [\"a.example\", \"api.github.com\"] }\n";
+const GIT: &str = "[services]\ngit = { version = \"^1\" }\n";
+
+#[tokio::test]
+async fn an_update_that_adds_nothing_sensitive_asks_nothing_and_lists_the_change() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let new = "[services]\ngit = { version = \"^1\" }\n\
+               storage = { version = \"^1\", scopes = [\"write\"] }\n";
+    let inst = hello_update(reg.path(), home.path(), GIT, new).await;
+    let asked = Record::default();
+    let done = inst.update(Some("hello"), &asked).await.unwrap();
+    assert!(asked.0.lock().unwrap().is_empty(), "no prompt");
+    assert_eq!(done.len(), 1);
+    let diff = done[0].diff.as_ref().unwrap();
+    assert_eq!(diff.added_scopes, ["storage:read", "storage:write"]);
+    assert!(!diff.sensitive);
+    let notice = done[0].notice().unwrap();
+    assert!(
+        notice.starts_with("updated to 1.1.0; it adds: "),
+        "{notice}"
+    );
+    assert_eq!(inst.installed().unwrap().plugins["hello"].version, "1.1.0");
+}
+
+#[tokio::test]
+async fn a_host_only_addition_asks_with_only_the_addition() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let inst = hello_update(reg.path(), home.path(), NET_A, NET_AB).await;
+    let asked = Record::default();
+    inst.update(Some("hello"), &asked).await.unwrap();
+    let asks = asked.0.lock().unwrap();
+    assert_eq!(asks.len(), 1);
+    assert_eq!(
+        asks[0].question(),
+        "Update hello 1.0.0 to 1.1.0 (community)? It adds: send requests to api.github.com."
+    );
+    assert!(
+        asks[0].scopes.is_empty(),
+        "net:request was agreed to before"
+    );
+    assert_eq!(asks[0].updates[0].diff.added_hosts, ["api.github.com"]);
+}
+
+#[tokio::test]
+async fn a_declined_update_keeps_the_installed_build() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let inst = hello_update(reg.path(), home.path(), NET_A, NET_AB).await;
+    let err = inst.update(Some("hello"), &No).await.unwrap_err();
+    assert!(matches!(err, InstallError::Declined { .. }), "{err}");
+    assert_eq!(inst.installed().unwrap().plugins["hello"].version, "1.0.0");
+    let toml = std::fs::read_to_string(home.path().join("plugins/hello/plugin.toml")).unwrap();
+    assert!(toml.contains("version = \"1.0.0\""), "{toml}");
+}
+
+#[tokio::test]
+async fn adding_a_hook_point_asks_and_records_its_consent() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let new = "[services]\ngit = { version = \"^1\" }\n\
+               [hooks.tool_check]\nwhy = \"Stops git push while tests fail.\"\n";
+    let inst = hello_update(reg.path(), home.path(), GIT, new).await;
+    let asked = Record::default();
+    inst.update(Some("hello"), &asked).await.unwrap();
+    assert_eq!(tools_asked(&asked), [vec!["hooks:check".to_string()]]);
+    let asks = asked.0.lock().unwrap();
+    let doc = consent::scope("hooks:check").unwrap().def.doc;
+    assert!(
+        asks[0]
+            .question()
+            .starts_with("Update hello 1.0.0 to 1.1.0 (community)? It adds: "),
+        "{}",
+        asks[0].question()
+    );
+    assert!(
+        (asks[0].question()).contains(doc.trim_end_matches('.').get(1..).unwrap()),
+        "in the scope's words: {}",
+        asks[0].question()
+    );
+    assert!(
+        (asks[0].question()).contains("Its reason: Stops git push while tests fail."),
+        "with the hook point's why: {}",
+        asks[0].question()
+    );
+    let lock = inst.installed().unwrap();
+    assert!(
+        lock.plugins["hello"]
+            .consented()
+            .contains_key("hooks:check")
+    );
+}
+
+#[tokio::test]
+async fn a_removed_scope_does_not_ask() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let old = "[services]\ngit = { version = \"^1\", scopes = [\"write\"] }\n";
+    let inst = hello_update(reg.path(), home.path(), old, GIT).await;
+    let asked = Record::default();
+    let done = inst.update(Some("hello"), &asked).await.unwrap();
+    assert!(
+        asked.0.lock().unwrap().is_empty(),
+        "a removal is never asked"
+    );
+    let diff = done[0].diff.as_ref().unwrap();
+    assert_eq!(diff.removed_scopes, ["git:write"]);
+    assert!(done[0].notice().unwrap().contains("drops: "));
+}
+
+#[tokio::test]
+async fn an_update_of_a_build_that_cannot_be_read_asks_as_an_install() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let inst = hello_update(reg.path(), home.path(), GIT, GIT).await;
+    std::fs::write(home.path().join("plugins/hello/plugin.toml"), "not toml [").unwrap();
+    let asked = Record::default();
+    let done = inst.update(Some("hello"), &asked).await.unwrap();
+    let asks = asked.0.lock().unwrap();
+    assert_eq!(asks.len(), 1);
+    assert!(
+        asks[0].question().starts_with("Install hello 1.1.0"),
+        "{}",
+        asks[0].question()
+    );
+    assert_eq!(done[0].diff, None);
+}
+
+#[tokio::test]
+async fn updating_two_plugins_words_each_as_an_update_and_leads_with_the_sensitive_one() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let r = registry::Registry::new(reg.path())
+        .add("alpha", "1.0.0", &[], &plugin_at("alpha", "1.0.0", GIT))
+        .add("beta", "1.0.0", &[], &plugin_at("beta", "1.0.0", NET_A));
+    let inst = installer(reg.path(), home.path(), r.write());
+    for name in ["alpha", "beta"] {
+        inst.install(name, &VersionReq::STAR, &Record::default())
+            .await
+            .unwrap();
+    }
+    let alpha = "[services]\ngit = { version = \"^1\" }\n\
+                 storage = { version = \"^1\", scopes = [\"write\"] }\n";
+    r.add("alpha", "1.1.0", &[], &plugin_at("alpha", "1.1.0", alpha))
+        .add("beta", "2.0.0", &[], &plugin_at("beta", "2.0.0", NET_AB))
+        .write();
+    let asked = Record::default();
+    let mut done = names(inst.update(None, &asked).await.unwrap());
+    done.sort();
+    assert_eq!(done, ["alpha", "beta"]);
+    let asks = asked.0.lock().unwrap();
+    assert_eq!(asks.len(), 1);
+    let q = asks[0].question();
+    assert_eq!(asks[0].name, "beta", "{q}");
+    assert!(
+        q.starts_with("Update beta 1.0.0 to 2.0.0 (community)?"),
+        "{q}"
+    );
+    assert!(
+        q.contains("It adds: send requests to api.github.com."),
+        "{q}"
+    );
+    assert!(
+        q.contains(" alpha 1.0.0 to 1.1.0 (community) adds: "),
+        "{q}"
+    );
+    assert!(!q.contains("It also installs"), "{q}");
+    assert!(
+        asks[0].dependencies.is_empty(),
+        "{:?}",
+        asks[0].dependencies
+    );
+}
+
+#[tokio::test]
+async fn a_declined_update_of_two_plugins_names_the_one_that_asked() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let r = registry::Registry::new(reg.path())
+        .add("alpha", "1.0.0", &[], &plugin_at("alpha", "1.0.0", GIT))
+        .add("beta", "1.0.0", &[], &plugin_at("beta", "1.0.0", NET_A));
+    let inst = installer(reg.path(), home.path(), r.write());
+    for name in ["alpha", "beta"] {
+        inst.install(name, &VersionReq::STAR, &Record::default())
+            .await
+            .unwrap();
+    }
+    r.add("alpha", "1.1.0", &[], &plugin_at("alpha", "1.1.0", GIT))
+        .add("beta", "2.0.0", &[], &plugin_at("beta", "2.0.0", NET_AB))
+        .write();
+    let err = inst.update(None, &No).await.unwrap_err();
+    assert!(
+        matches!(&err, InstallError::Declined { name } if name == "beta"),
+        "{err}"
+    );
 }
