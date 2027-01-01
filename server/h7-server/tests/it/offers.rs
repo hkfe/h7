@@ -294,3 +294,36 @@ async fn each_provider_lists_its_hook_coverage() {
         assert_eq!(reach(id, "turn.on_stop"), c::HookReach::All, "{id}");
     }
 }
+
+/// Each provider says how its agent gets plugin tools, from its backend's
+/// `backend.toml [tools]` (plugin API v3 14.1): every CLI gets H7's MCP
+/// endpoint.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_provider_says_how_its_agent_gets_plugin_tools() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let catalog = Catalog::new(
+        &env.node,
+        store.clone(),
+        Builtins::default(),
+        Arc::new(TomlSettings::new(env.home())),
+        None,
+    )
+    .unwrap();
+    let ids = ["claude", "codex", "acp", "gemini", "opencode"];
+    for (order, id) in (0u32..).zip(ids) {
+        let f = fake_engine_factory(id, Script::Says(vec![models(), commands()], true));
+        offer(&catalog, f.as_ref(), order, Path::new(".")).await;
+    }
+    let sets: Vec<c::ProviderSetEvent> = read_all(&store, catalog.log(), 1000)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|e| e.entry.kind == "catalog.provider_set")
+        .map(|e| c::ProviderSetEvent::decode(e.entry.payload.as_ref()).unwrap())
+        .collect();
+    for id in ids {
+        let p = sets.iter().find(|p| p.id == id).unwrap();
+        assert_eq!(p.plugin_tools, Some(c::PluginTools::Mcp as i32), "{id}");
+    }
+}

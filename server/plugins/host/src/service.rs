@@ -1,5 +1,6 @@
 //! The `plugins` service at `svc/plugins` (spec 12, Plan 10 Task 16):
-//! `list`, `log`, `reload`, `install`, `update`, `remove`, the prompt
+//! `list`, `log`, `reload`, `install`, `update`, `remove`, `dev_add`,
+//! `dev_remove`, the prompt
 //! desk's `reply`, the event-trigger subscriptions of lazy plugins
 //! (decisions 10 and 12), and the `started` and `stopped` subscriptions
 //! of others, and its own subscription to `config.plugin_settings_saved`
@@ -12,8 +13,8 @@
 //! API v3 12).
 //!
 //! `list`, `log`, `reply` and subscriptions answer inside `handle`.
-//! `reload`, `install`, `update` and `remove` wait on a park, a start or a
-//! person, so they run on their own tasks and answer with `follow`:
+//! `reload`, `install`, `update`, `remove`, `dev_add` and `dev_remove`
+//! wait on a park, a start or a person, so they run on their own tasks and answer with `follow`:
 //! `svc/plugins` keeps taking letters meanwhile (the `reply` an install
 //! waits on among them). At most `MANAGE_SLOTS` such tasks run at once;
 //! one more is answered `h7/busy`. The host's `manage` lock orders the
@@ -44,9 +45,9 @@ use h7_plugins_runtime::faults::{Level, LogLine};
 use h7_services_api::pb::common::{Call, Event, call::Target};
 use h7_services_api::pb::config::PluginSettingsSavedEvent;
 use h7_services_api::pb::plugins::{
-    HealthReply, HealthRequest, InstallReply, InstallRequest, ListReply, LogLine as PbLogLine,
-    LogReply, LogRequest, ReadOnlyRequest, ReloadRequest, RemoveRequest, RunHookRequest,
-    UpdateReply, UpdateRequest,
+    DevAddReply, DevAddRequest, DevRemoveReply, DevRemoveRequest, HealthReply, HealthRequest,
+    InstallReply, InstallRequest, ListReply, LogLine as PbLogLine, LogReply, LogRequest,
+    ReadOnlyRequest, ReloadRequest, RemoveRequest, RunHookRequest, UpdateReply, UpdateRequest,
 };
 use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::pb::thread::{CreatedEvent, SessionStartedEvent};
@@ -642,6 +643,13 @@ impl PluginsServiceActor {
             .ok()
             .and_then(|a| a.id().map(String::from))
             .unwrap_or_else(|| req.prompt.clone());
+        // A pack view (plugin API v3 spec 11.3): the answer is the ids
+        // the person accepted; its node is the host's, not a log entry.
+        let host = crate::host::PluginHost(Arc::clone(&self.state));
+        let answer = (!req.timed_out).then_some(req.answer.as_deref().unwrap_or("[]"));
+        if host.pack_answered(&key, answer).await {
+            return Ok(Vec::new());
+        }
         let Some((yes_word, tx)) = lock(&self.state.asks).remove(&key) else {
             return Ok(Vec::new());
         };
@@ -702,8 +710,13 @@ impl PluginsServiceActor {
             }
             .encode_to_vec())),
             "log" => Some(decode::<LogRequest>(&args).and_then(|r| {
-                self.host()
-                    .log(&r.name)
+                let host = self.host();
+                let lines = if r.peek {
+                    host.peek_log(&r.name)
+                } else {
+                    host.log(&r.name)
+                };
+                lines
                     .map(|lines| {
                         LogReply {
                             lines: lines.into_iter().map(pb_line).collect(),
@@ -715,10 +728,11 @@ impl PluginsServiceActor {
             "reply" => Some(self.on_reply(ctx, &letter.from, &args).await),
             "run_hook" => self.run_hook(ctx, &letter, &args).err().map(Err),
             "health" => self.health(ctx, &letter, &args).err().map(Err),
-            "reload" | "install" | "update" | "remove" | "read_only" => self
-                .spawn_call(ctx, &letter, method.as_str(), args)
-                .err()
-                .map(Err),
+            "reload" | "install" | "update" | "remove" | "read_only" | "dev_add" | "dev_remove" => {
+                self.spawn_call(ctx, &letter, method.as_str(), args)
+                    .err()
+                    .map(Err)
+            }
             other => Some(Err(ServiceError::unknown_method("plugins", other))),
         };
         if let Some(result) = now {
@@ -776,8 +790,9 @@ impl PluginsServiceActor {
         Ok(())
     }
 
-    /// `reload`, `install`, `update` and `remove` on their own task, at
-    /// most [`MANAGE_SLOTS`] at once; one more is `h7/busy`. The host's
+    /// The manage calls (`reload`, `install`, `update`, `remove`,
+    /// `read_only`, `dev_add`, `dev_remove`) on their own task, at most
+    /// [`MANAGE_SLOTS`] at once; one more is `h7/busy`. The host's
     /// `manage` lock orders what they change.
     fn spawn_call(
         &self,
@@ -800,6 +815,8 @@ impl PluginsServiceActor {
                 "install" => install(&ctx, &state, &host, &args).await,
                 "update" => update(&ctx, &state, &host, &args).await,
                 "read_only" => read_only(&host, &args).await,
+                "dev_add" => dev_add(&host, &args).await,
+                "dev_remove" => dev_remove(&host, &args).await,
                 _ => remove(&host, &args).await,
             };
             answer(&ctx, from, id, result).await;
@@ -823,6 +840,24 @@ async fn read_only(host: &PluginHost, args: &[u8]) -> Result<Vec<u8>, ServiceErr
     host.take_write(&r.name).await.map_err(|e| coded(&e))?;
     host.reload(&r.name).await.map_err(|e| coded(&e))?;
     Ok(Vec::new())
+}
+
+async fn dev_add(host: &PluginHost, args: &[u8]) -> Result<Vec<u8>, ServiceError> {
+    let r: DevAddRequest = decode(args)?;
+    let (name, added) = host
+        .dev_add(Path::new(&r.dir))
+        .await
+        .map_err(|e| coded(&e))?;
+    Ok(DevAddReply { name, added }.encode_to_vec())
+}
+
+async fn dev_remove(host: &PluginHost, args: &[u8]) -> Result<Vec<u8>, ServiceError> {
+    let r: DevRemoveRequest = decode(args)?;
+    let name = host
+        .dev_remove(Path::new(&r.dir))
+        .await
+        .map_err(|e| coded(&e))?;
+    Ok(DevRemoveReply { name }.encode_to_vec())
 }
 
 async fn remove(host: &PluginHost, args: &[u8]) -> Result<Vec<u8>, ServiceError> {

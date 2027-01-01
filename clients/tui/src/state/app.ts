@@ -11,12 +11,15 @@ import {
   ChoiceList,
   type DecodedOption,
   isActionId,
+  type LayerCatalog,
   type MountView,
   patternProblem,
   type PickRequest,
   pickTargetFor,
+  pluginToolAsk,
   type RouteRef,
   type SelectionLabels,
+  settingsFor,
   uiFormOptions,
   type UiNodeView,
   type UiSlot,
@@ -2200,26 +2203,29 @@ export class App {
     }
     const session = this.session
     switch (event.kind) {
-      case "approval_needed":
+      case "approval_needed": {
         if (live) this.closeIdleScreen()
-        this.addCard(
-          {
-            kind: "approval",
-            at: this.now(),
-            requestId: event.request_id,
-            tool: event.tool,
-            input: event.input,
-            view: event.view,
-            always: event.always,
-            scopes: event.always_scopes,
-            agentId: event.agent_id,
-            toolUseId: event.tool_use_id,
-            cut: event.cut,
-          },
-          event,
-          live,
-        )
+        // A plugin's tool goes by its H7 name, and its rule is kept on it.
+        const plugin = pluginToolAsk(event.tool, event.input, event.view)
+        const card: Approval = {
+          kind: "approval",
+          at: this.now(),
+          requestId: event.request_id,
+          tool: event.tool,
+          input: event.input,
+          view: event.view,
+          always: event.always,
+          scopes: event.always_scopes,
+          agentId: event.agent_id,
+          toolUseId: event.tool_use_id,
+          cut: event.cut,
+          ...(plugin ? { plugin } : {}),
+        }
+        this.addCard(card, event, live)
+        // After a replay's batch: a card it also answered is gone by then.
+        if (plugin) queueMicrotask(() => this.toolConfirm(card))
         break
+      }
       case "question":
         if (live) this.closeIdleScreen()
         this.addCard(
@@ -2979,11 +2985,19 @@ export class App {
     }
   }
 
-  /** The settings form over the catalog's settings, the whole window, until it closes. */
+  /**
+   * The settings form over the catalog's settings, the whole window, until
+   * it closes. With a thread shown, the form is for that chat: its own
+   * values (its Selection.options) show as "this chat".
+   */
   private openSettings() {
     const catalog = this.server.catalog
-    if (catalog) this.settings = new SettingsForm(catalog.settings())
-    this.settingsScope = undefined
+    const chat = this.thread()
+    this.settingsScope = chat === undefined ? undefined : (all) => settingsFor(all, this.server.catalog?.selection(chat)?.options ?? {})
+    if (catalog) {
+      const all = catalog.settings()
+      this.settings = new SettingsForm(this.settingsScope ? this.settingsScope(all) : all, chat === undefined ? {} : { chat })
+    }
   }
 
   // Plugin UI (spec 9.6).
@@ -3220,6 +3234,28 @@ export class App {
           this.changed()
         })
         .catch((error) => this.fail("could not save the setting", error))
+    } else if (step.kind === "save_chat" && where instanceof SettingsForm) {
+      where
+        .saveChat(this.layerCatalog())
+        .then((results) => {
+          for (const r of results) if (!r.ok) this.notice(`could not save the setting for this chat: ${r.error.message}`, "error")
+          this.changed()
+        })
+        .catch((error) => this.fail("could not save the setting for this chat", error))
+    } else if (step.kind === "reset_chat" && where instanceof SettingsForm) {
+      const request = where.resetChat(step.id)
+      if (request) this.layerCatalog().set(request).catch((error) => this.fail("could not reset the setting", error))
+    }
+  }
+
+  /** catalog.set in a layer (a chat's save or reset), over the port. */
+  private layerCatalog(): LayerCatalog {
+    return {
+      set: (r) => {
+        if (!r.id) return Promise.reject(new Error("the setting has no id"))
+        const at = r.layer === undefined ? undefined : { layer: r.layer, ...(r.thread === undefined ? {} : { thread: r.thread }) }
+        return this.server.set?.(r.id, r.value ?? "", at) ?? Promise.reject(new Error("this server cannot save settings"))
+      },
     }
   }
 
@@ -4343,6 +4379,24 @@ export class App {
     this.answerApproval(card, answer, scope)
   }
 
+  /**
+   * A plugin tool's confirm text, from the tools the server lists, with
+   * the input filled in: the card shows it once it comes. A server that
+   * cannot list them leaves the card as it is.
+   */
+  private toolConfirm(card: Approval) {
+    if (!this.cards.includes(card)) return
+    this.server
+      .tools?.()
+      .then((tools) => {
+        const ask = pluginToolAsk(card.tool, card.input, card.view, tools)
+        if (!ask?.says || !this.cards.includes(card)) return
+        card.plugin = ask
+        this.changed()
+      })
+      .catch(() => {})
+  }
+
   /** Typing `allow` for a cut approval: Enter allows once it is typed, Esc goes back to the options. */
   private confirmKey(key: Key, card: Extract<Card, { kind: "approval" }>) {
     const confirm = card.confirm!
@@ -4415,7 +4469,28 @@ export class App {
         this.answering.delete(requestId)
         taken?.()
       })
-      .catch((error) => this.unanswered("could not answer", error, session.session_id, requestId))
+      .catch((error) => {
+        if (answer.decision === "always" && this.offerGone(error, session.session_id, requestId)) return
+        void this.unanswered("could not answer", error, session.session_id, requestId)
+      })
+  }
+
+  /**
+   * The server refused "always" for a plugin tool whose offer the card made
+   * up (a 0.6 server sends none): a hook took the offer away. The card
+   * comes back without the option, so the person can allow or deny it.
+   */
+  private offerGone(error: unknown, sessionId: string, requestId: string): boolean {
+    const card = this.answering.get(requestId)
+    if (card?.kind !== "approval" || !card.plugin || card.always !== undefined) return false
+    if ((error as { code?: string }).code !== "bad_request") return false
+    this.answering.delete(requestId)
+    if (this.session?.session_id !== sessionId || this.cards.some((c) => cardId(c) === requestId)) return true
+    card.scopes = []
+    this.cards.push(card)
+    this.showToast("This approval does not offer always allow: allow or deny it")
+    this.changed()
+    return true
   }
 
   /** An item put in at `at`: the unfolded items at or after it move one on (a batch's key is `-(first + 1)`). */
@@ -5370,7 +5445,7 @@ const LOG_TITLE = "log · "
 /** The pager over a folder's team pack (plugin API v3 17.7). */
 const PACK_TITLE = "team pack"
 
-/** What the pack view lists until the folder settings layer (plugin API v3 V1.13) sends the pack itself. */
+/** What the pack view lists when its intent names no Prompt to answer (a folder's settings come as a Prompt, V1.13). */
 const PACK_TEXT = [
   "This folder proposes a team pack:",
   "- plugins at fixed versions (.h7/plugins.lock)",

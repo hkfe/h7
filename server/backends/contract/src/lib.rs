@@ -24,10 +24,11 @@ pub use event::*;
 pub use lines::{Line, LineBuffer};
 pub use manifest::{
     BackendInfo, BackendKind, BackendManifest, Capabilities, EffortWhen, HooksSpec, Install,
-    ManifestError, ModeSpec, ModelSpec, Reach, SeedSpec, SettingField, SettingKind,
-    SubagentSupport, VersionCheck, version_parts,
+    ManifestError, McpTransport, ModeSpec, ModelList, ModelSpec, PRESET_PROTOCOL, PluginTools,
+    Reach, SeedSpec, SettingField, SettingKind, SubagentSupport, ToolsSpec, VersionCheck,
+    version_parts,
 };
 pub use parser::{
     Backend, LineHandler, Lines, ParserOptions, StreamParser, TurnGate, opens_turn, replay,
 };
-pub use tool_view::{ToolKind, ToolView};
+pub use tool_view::{H7_MCP_PREFIX, ToolKind, ToolView, plugin_tool_name};

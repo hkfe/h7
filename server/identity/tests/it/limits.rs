@@ -334,6 +334,18 @@ fn tools_allow() {
             false,
         ),
         (
+            "every tool leaves out plugins:dev",
+            Tools::All,
+            "plugins:dev",
+            false,
+        ),
+        (
+            "every tool and plugins:dev has plugins:dev",
+            Tools::from_list(["*", "plugins:dev"]),
+            "plugins:dev",
+            true,
+        ),
+        (
             "every tool leaves out thread:account",
             Tools::All,
             "thread:account",

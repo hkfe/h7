@@ -12,10 +12,12 @@
 //! helper calls through the node's helper queue ([`QueuedHelper`]); without
 //! them (tests) they take Plan 7's null forms (`NoBudgets`,
 //! `h7/backends_no_helper`). `tools` runs plugin tools through the plugin
-//! host once it starts ([`PluginToolRunner`]; plugin API v3 14.1).
+//! host once it starts ([`PluginToolRunner`]; plugin API v3 14.1). The
+//! schedule service fires jobs on the wall clock from `start`; none fires
+//! until the plugin host attaches itself as the jobs' owners.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use bytes::Bytes;
@@ -71,6 +73,7 @@ struct Built {
     book: Arc<WorkspaceBook>,
     /// The tools service and its address (`svc/tools`).
     tools: (Arc<h7_svc_tools::Tools>, Address),
+    schedule: Arc<h7_svc_schedule::Schedule>,
 }
 
 /// What `start` registered and spawned, for `stop` to undo.
@@ -255,6 +258,37 @@ pub fn backend_manifests() -> Result<Vec<BackendManifest>, ServerError> {
     ])
 }
 
+/// The `backends` catalog: the build's backends with the model lists
+/// installed plugins ship, then each preset a plugin ships that the
+/// person agreed to run, listed with `source = "plugin:<name>"` (plugin
+/// API v3 V2.8). Read once, when the server starts.
+pub fn backend_catalog(home: &Path) -> Result<h7_backend_services::ManifestCatalog, ServerError> {
+    use h7_backend_services::{mark_models, plugin_info};
+    let offered = h7_plugins_host::backends::offered(home);
+    let mut manifests = backend_manifests()?;
+    let added: Vec<_> = (manifests.iter_mut())
+        .map(|m| offered.add_models(m))
+        .collect();
+    let mut catalog = h7_backend_services::catalog(&manifests);
+    // A model a plugin's list adds says which plugin.
+    for (info, added) in catalog.0.0.iter_mut().zip(&added) {
+        for (plugin, ids) in added {
+            mark_models(info, plugin, ids);
+        }
+    }
+    let taken: Vec<&str> = manifests.iter().map(|m| m.backend.id.as_str()).collect();
+    for (plugin, preset) in offered.presets_without(&taken) {
+        let mut m = preset.manifest.clone();
+        let added = offered.add_models(&mut m);
+        let mut info = plugin_info(&m, plugin);
+        for (by, ids) in &added {
+            mark_models(&mut info, by, ids);
+        }
+        catalog.0.0.push(info);
+    }
+    Ok(catalog)
+}
+
 /// Claude Code's folder, for the history service: `CLAUDE_CONFIG_DIR`, else
 /// `~/.claude`. Read only, and only when a client calls `history`.
 fn claude_dir() -> PathBuf {
@@ -388,6 +422,12 @@ impl ServicesSystem {
         self.tool_runner.clone()
     }
 
+    /// The schedule service, once `parts` built it: the plugins system
+    /// attaches the plugin host to it and clears an uninstalled plugin's jobs.
+    pub fn schedule(&self) -> Option<Arc<h7_svc_schedule::Schedule>> {
+        self.built.get().map(|b| b.schedule.clone())
+    }
+
     /// Every service this system hosts (a new schema service adds its
     /// constructor here, and a follower if it reads thread logs).
     fn build(
@@ -402,6 +442,14 @@ impl ServicesSystem {
         let tools_at = service_address(at.node, "tools")
             .map_err(|e| ServerError::start("the tools service", e))?;
         let tools = Arc::new(h7_svc_tools::Tools::new(store.clone(), tool_runner));
+        let schedule = Arc::new(
+            h7_svc_schedule::Schedule::new(
+                store.clone(),
+                at.node,
+                Arc::new(h7_svc_schedule::SystemClock),
+            )
+            .map_err(|e| ServerError::start("the schedule service", e))?,
+        );
         let config_at = service_address(at.node, "config")
             .map_err(|e| ServerError::start("the config service", e))?;
         let hook = tells(replicator.clone());
@@ -440,7 +488,7 @@ impl ServicesSystem {
         let threads = h7_svc_threads::Threads::new(store.clone())
             .map_err(|e| ServerError::start("the threads service", e))?
             .with_summaries(Arc::new(TreeSummaries(replicator.clone())));
-        let mut backends = h7_backend_services::catalog(&backend_manifests()?);
+        let mut backends = backend_catalog(at.home)?;
         // Each entry says whether config.toml turns it on (as in 0.5).
         let switches = crate::backend_switch::Switches::read(at.home);
         for info in &mut backends.0.0 {
@@ -507,6 +555,7 @@ impl ServicesSystem {
                 h7_svc_activity::DiscordSink::start_h7(),
             ))),
             Arc::new(h7_svc_storage::Storage::new(store.clone())),
+            schedule.clone(),
             Arc::new(
                 h7_svc_history::History::new(vec![history]).with_opener(Arc::new(
                     crate::open_chat::StoredChats::new(
@@ -527,6 +576,7 @@ impl ServicesSystem {
             catalog,
             book,
             tools: (tools, tools_at),
+            schedule,
         })
     }
 }
@@ -575,6 +625,8 @@ fn builtin_settings() -> Vec<cat::Option> {
         source: "builtin".to_owned(),
         list: None,
         secret: None,
+        origin: None,
+        layers: Vec::new(),
     };
     let reduced = cat::Option {
         id: MOTION_REDUCED.to_owned(),
@@ -590,6 +642,8 @@ fn builtin_settings() -> Vec<cat::Option> {
         source: "builtin".to_owned(),
         list: None,
         secret: None,
+        origin: None,
+        layers: Vec::new(),
     };
     // How much of a new model's window a moved thread's history may fill
     // (routes spec 7.3). `claude_session_file` is config-only, not listed.
@@ -721,6 +775,9 @@ impl ServicesSystem {
                 .map_err(|e| ServerError::start("a service feed", e))?;
             running.tasks.push(f.clone().spawn());
         }
+        running
+            .tasks
+            .push(tokio::spawn(built.schedule.clone().run()));
         Ok(())
     }
 

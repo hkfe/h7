@@ -35,8 +35,6 @@ path = ["node_modules/.bin"]   # first on PATH, from the folder
 RUST_LOG = "debug"
 ```
 
-`/info` shows the thread, its folder and its environment.
-
 ## Nothing to migrate
 
 H7 keeps no copy of your chats. It lists Claude Code's own sessions, so `h7 --resume` opens any Claude Code chat and Claude Code's `/resume` sees H7's. Your settings, `CLAUDE.md`, MCP servers, slash commands and skills apply.

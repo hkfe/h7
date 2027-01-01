@@ -409,7 +409,7 @@ def file_problems(folder: Path, where: str, default: bool) -> list[str]:
     problems = []
     for path in sorted(folder.rglob("*")):
         rel = path.relative_to(folder).as_posix()
-        local = rel in (".luaurc", ".gitignore") or rel.startswith((".h7-types/", ".vscode/"))
+        local = rel in (".luaurc", ".gitignore") or rel.startswith((".h7-types/", ".vscode/", "types/"))
         if local and not default:
             continue
         if core.clutter(rel) and path.is_file():

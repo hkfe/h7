@@ -577,7 +577,10 @@ impl PluginActor {
             ),
             (
                 "Settings",
-                h7_plugins_runtime::settings::local(Arc::clone(&values)),
+                h7_plugins_runtime::settings::local(
+                    Arc::clone(&values),
+                    self.shared.settings.view_fn(&self.name, self.inc),
+                ),
             ),
             ("Log", h7_plugins_runtime::log::local()),
             ("Notices", h7_plugins_runtime::errors::notices_local()),
@@ -690,6 +693,9 @@ impl PluginActor {
             broadcast,
             stopped: Arc::clone(&stopped),
             events: Arc::clone(&events),
+            // A dry run begun for this plugin (`dry::begin`) holds back
+            // every call that is not a read.
+            dry: crate::dry::of(ctx.addr()),
         });
         self.live = Some(Live {
             ctx: ctx.clone(),
@@ -713,7 +719,7 @@ impl PluginActor {
             .started(&self.name, self.inc, ctx.clone(), asks);
         self.shared
             .settings
-            .started(&self.name, self.inc, ctx.clone(), values);
+            .started(&self.name, self.inc, ctx.clone(), values, m, &loaded);
         // A guard that holds a point and registered a handler joins its
         // chain now; one that did not, or no longer does, leaves it.
         self.shared.hooks.started(

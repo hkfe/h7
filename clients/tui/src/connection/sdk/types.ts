@@ -5,6 +5,7 @@
 // services; tests give fakes.
 
 import type { MessageInitShape } from "@bufbuild/protobuf"
+import type { ToolConfirm } from "@h7/client"
 import type { RunReply, RunRequestSchema } from "@h7/client/pb/h7/svc/commands_pb"
 
 import type {
@@ -19,7 +20,7 @@ import type {
   ViewEventKind,
   ViewEventResult,
 } from "../../model"
-import type { BackendState } from "../port"
+import type { BackendState, SettingAt } from "../port"
 
 /** One log entry, decoded from its envelope bytes by the SDK. */
 export interface LogRecord {
@@ -55,8 +56,8 @@ export interface Ports {
   queue(thread: string, item: string, rev: number, op: QueueOp): Promise<QueueGetResult | Record<string, never>>
   /** catalog.select: a thread's provider, model and model options ("" clears one). The model and mode lists are the catalog's. */
   select(req: { thread: string; provider?: string; model?: string; options: Record<string, string> }): Promise<void>
-  /** catalog.set: one setting's value. */
-  set(id: string, value: string): Promise<void>
+  /** catalog.set: one setting's value, globally or in the layer `at` names. */
+  set(id: string, value: string, at?: SettingAt): Promise<void>
   /** secrets.set_plugin: a plugin's secret setting ("" removes it). Write-only. */
   setSecret(plugin: string, key: string, value: string): Promise<void>
   /** notices.clear for a Notice node; false when it is not one the server clears. */
@@ -70,6 +71,8 @@ export interface Ports {
   /** commands.update_ready: the server shows the version as ready (h7 update) until it stops. */
   updateReady(version: string): Promise<void>
   viewEvent(req: { view: string; node: number[]; event: ViewEventKind; value?: unknown; rev: number }): Promise<ViewEventResult>
+  /** tools.list: the tools plugins give, each with its confirm text. */
+  tools(): Promise<ToolConfirm[]>
 }
 
 export interface Decoders {

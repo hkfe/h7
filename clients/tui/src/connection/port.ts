@@ -20,7 +20,7 @@ import type {
   UiLoadResult,
   ViewEventResult,
 } from "../model"
-import type { AccentView, Catalog, Command as CatalogCommand, MountView, ThreadRow, UiEvent } from "@h7/client"
+import type { AccentView, Catalog, Command as CatalogCommand, MountView, SettingLayer, ThreadRow, ToolConfirm, UiEvent } from "@h7/client"
 
 export type { CatalogCommand }
 
@@ -32,6 +32,12 @@ export interface CatalogPick {
   provider?: string
   model?: string
   options: Record<string, string>
+}
+
+/** The layer a `catalog.set` writes (plugin API v3 spec 11.2), and for the thread layer the thread. Without it the value is global. */
+export interface SettingAt {
+  layer: SettingLayer
+  thread?: string
 }
 
 /** The server asks this window to copy or read its clipboard (capability `clipboard`). */
@@ -208,8 +214,8 @@ export interface Server {
   readonly catalog?: Catalog
   /** A thread's provider, model or model options picked (`catalog.select`). */
   select?(thread: string, pick: CatalogPick): Promise<void>
-  /** A setting from the catalog's settings list changed (`catalog.set`). */
-  set?(id: string, value: string): Promise<void>
+  /** A setting from the catalog's settings list changed (`catalog.set`), globally or in the layer `at` names. */
+  set?(id: string, value: string, at?: SettingAt): Promise<void>
   /** A plugin's secret setting from the settings form (`secrets.set_plugin`); never echoed. */
   setSecret?(plugin: string, key: string, value: string): Promise<void>
   /** A thread as the SDK's ThreadsModel reads it (busy, needs you, route, pending route); fake servers may not have it. */
@@ -222,6 +228,8 @@ export interface Server {
   completeArg?(line: string, thread?: string): Promise<readonly { line: string; value: string }[]>
   /** Whether the argument being typed in a `/` line has anything to complete; without it, any can. */
   completesArg?(line: string, thread?: string): boolean
+  /** The tools plugins give, with their confirm texts (`tools.list`), for a plugin tool's approval card; older or fake servers have none. */
+  tools?(): Promise<readonly ToolConfirm[]>
 }
 
 /** A Server that is a live link: what main.tsx needs beyond the App's port. */

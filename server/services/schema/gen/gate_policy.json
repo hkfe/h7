@@ -238,6 +238,16 @@
           "n": 2,
           "type": "string",
           "secret": false
+        },
+        "layer": {
+          "n": 3,
+          "type": "SettingLayer?",
+          "secret": false
+        },
+        "thread": {
+          "n": 4,
+          "type": "address?",
+          "secret": false
         }
       }
     },
@@ -1159,12 +1169,6 @@
       "request": "h7.svc.plugin.ExportsRequest",
       "args": {}
     },
-    "plugin.health": {
-      "tool": "plugin:health",
-      "stream": false,
-      "request": "h7.svc.plugin.HealthRequest",
-      "args": {}
-    },
     "plugin.invoke": {
       "tool": "plugin:invoke",
       "stream": false,
@@ -1278,14 +1282,26 @@
         }
       }
     },
-    "plugins.health": {
-      "tool": "plugins:read",
+    "plugins.dev_add": {
+      "tool": "plugins:dev",
       "stream": false,
-      "request": "h7.svc.plugins.HealthRequest",
+      "request": "h7.svc.plugins.DevAddRequest",
       "args": {
-        "name": {
+        "dir": {
           "n": 1,
-          "type": "string?",
+          "type": "string",
+          "secret": false
+        }
+      }
+    },
+    "plugins.dev_remove": {
+      "tool": "plugins:dev",
+      "stream": false,
+      "request": "h7.svc.plugins.DevRemoveRequest",
+      "args": {
+        "dir": {
+          "n": 1,
+          "type": "string",
           "secret": false
         }
       }
@@ -1321,6 +1337,11 @@
         "name": {
           "n": 1,
           "type": "string",
+          "secret": false
+        },
+        "peek": {
+          "n": 2,
+          "type": "bool",
           "secret": false
         }
       }
@@ -1469,6 +1490,41 @@
         "timed_out": {
           "n": 4,
           "type": "bool",
+          "secret": false
+        }
+      }
+    },
+    "schedule.cancel": {
+      "tool": "schedule:jobs",
+      "stream": false,
+      "request": "h7.svc.schedule.CancelRequest",
+      "args": {
+        "name": {
+          "n": 1,
+          "type": "string",
+          "secret": false
+        }
+      }
+    },
+    "schedule.list": {
+      "tool": "schedule:jobs",
+      "stream": false,
+      "request": "h7.svc.schedule.ListRequest",
+      "args": {}
+    },
+    "schedule.set": {
+      "tool": "schedule:jobs",
+      "stream": false,
+      "request": "h7.svc.schedule.SetRequest",
+      "args": {
+        "name": {
+          "n": 1,
+          "type": "string",
+          "secret": false
+        },
+        "spec": {
+          "n": 2,
+          "type": "JobSpec",
           "secret": false
         }
       }

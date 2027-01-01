@@ -83,6 +83,8 @@ fn a_plugin_kept_in_its_own_repo_packs_to_the_same_hash() {
         (".git/objects/ab/cdef", "x"),
         (".github/workflows/ci.yml", "on: push\n"),
         (".h7-types/h7.d.luau", "export type X = {}\n"),
+        ("types/plugin.d.luau", "export type Y = never\n"),
+        ("types/h7.d.luau", "export type X = {}\n"),
     ] {
         fs::create_dir_all(dir.join(rel).parent().unwrap()).unwrap();
         fs::write(dir.join(rel), text).unwrap();
@@ -294,4 +296,26 @@ fn a_default_build_never_lands_in_a_git_work_tree() {
     let out = std::env::temp_dir().join("h7-pack");
     assert_eq!(default_out_from(&inside, &inside), out);
     assert_eq!(default_out_from(&checkout, &inside), out);
+}
+
+#[test]
+fn presets_and_model_lists_are_packed_and_only_as_toml() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = plugin(temp.path(), "hello", "\n");
+    fs::create_dir_all(dir.join("backends")).unwrap();
+    fs::create_dir_all(dir.join("models")).unwrap();
+    fs::write(dir.join("backends/kiro.toml"), "[backend]\r\n").unwrap();
+    fs::write(dir.join("models/kiro.toml"), "[[models]]\n").unwrap();
+    // Only what is packed is tested here; manifest_check tests what a
+    // preset or model list holds.
+    let found = layout(&dir).unwrap();
+    for path in ["backends/kiro.toml", "models/kiro.toml"] {
+        assert!(found.iter().any(|p| p == path), "{path}");
+    }
+    fs::write(dir.join("backends/run.luau"), "x").unwrap();
+    let err = layout(&dir).unwrap_err().to_string();
+    assert!(
+        err.contains("backends/run.luau: backends/ holds only .toml files"),
+        "{err}"
+    );
 }

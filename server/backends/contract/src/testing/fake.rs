@@ -9,7 +9,7 @@ use crate::rpc::{self, RpcId, RpcMessage, RpcParseError, RpcResponse};
 use crate::{
     AgentId, Backend, BackendEvent, BackendInfo, BackendKind, BackendManifest, Capabilities,
     EventBody, HooksSpec, LineBuffer, LineHandler, Lines, ParserOptions, Question, QuestionOption,
-    StreamParser, SubagentKind, SubagentStatus, TurnStatus, Usage, codes, opens_turn,
+    StreamParser, SubagentKind, SubagentStatus, ToolsSpec, TurnStatus, Usage, codes, opens_turn,
 };
 
 /// The fake backend, with the default line limit.
@@ -37,6 +37,7 @@ fn fake_manifest() -> BackendManifest {
         settings: BTreeMap::new(),
         seed: None,
         hooks: HooksSpec::default(),
+        tools: ToolsSpec::default(),
     }
 }
 

@@ -1061,3 +1061,96 @@ fn the_coded_fixture_passes_the_code_passes() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins/coded");
     assert_eq!(code_passes(&dir), Vec::<String>::new());
 }
+
+const KIRO: &str = "[backend]\nid = \"kiro\"\nname = \"Kiro\"\nkind = \"cli\"\nprotocol = \"acp\"\n\n[install]\nprogram = \"kiro-cli\"\nargs = [\"acp\"]\n";
+const PRESET_SCOPE: &str = "[services]\nbackends = { version = \"^1\", scopes = [\"preset\"] }\n";
+
+#[test]
+fn presets_and_model_lists_are_data_and_a_preset_needs_its_scope() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), PRESET_SCOPE);
+    std::fs::create_dir_all(dir.join("backends")).unwrap();
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    std::fs::write(dir.join("backends").join("kiro.toml"), KIRO).unwrap();
+    std::fs::write(
+        dir.join("models").join("kiro.toml"),
+        "[[models]]\nid = \"k1\"\nname = \"K1\"\ncontext = 1000\nmax_output = 100\n",
+    )
+    .unwrap();
+    assert!(
+        layout_messages(&dir).is_empty(),
+        "{:?}",
+        layout_messages(&dir)
+    );
+
+    // Code under backends/ is refused: a backend is data.
+    std::fs::write(dir.join("backends").join("kiro.luau"), "--!strict\n").unwrap();
+    let messages = layout_messages(&dir);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(
+        messages[0].contains("backends/kiro.luau")
+            && messages[0].contains("cannot add a backend with code"),
+        "{messages:?}"
+    );
+    std::fs::remove_file(dir.join("backends").join("kiro.luau")).unwrap();
+
+    // A preset that the parser refuses, or named after another id.
+    std::fs::write(dir.join("backends").join("other.toml"), KIRO).unwrap();
+    std::fs::write(dir.join("models").join("bad.toml"), "models = []\n").unwrap();
+    let messages = layout_messages(&dir);
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(
+        messages.iter().any(|m| m.contains("backends/other.toml")),
+        "{messages:?}"
+    );
+    assert!(
+        messages.iter().any(|m| m.contains("models/bad.toml")),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn a_preset_without_the_scope_is_reported() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "");
+    std::fs::create_dir_all(dir.join("backends")).unwrap();
+    std::fs::write(dir.join("backends").join("kiro.toml"), KIRO).unwrap();
+    let messages = layout_messages(&dir);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(
+        messages[0].contains("scopes = [\"preset\"]"),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn a_model_list_needs_the_backends_service() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "");
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    std::fs::write(
+        dir.join("models").join("acp.toml"),
+        "[[models]]\nid = \"k1\"\nname = \"K1\"\ncontext = 1000\nmax_output = 100\n",
+    )
+    .unwrap();
+    let messages = layout_messages(&dir);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(
+        messages[0].contains("declare the backends service"),
+        "{messages:?}"
+    );
+    // The basic scope is enough.
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "[services]\nbackends = { version = \"^1\" }\n");
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    std::fs::write(
+        dir.join("models").join("acp.toml"),
+        "[[models]]\nid = \"k1\"\nname = \"K1\"\ncontext = 1000\nmax_output = 100\n",
+    )
+    .unwrap();
+    assert!(
+        layout_messages(&dir).is_empty(),
+        "{:?}",
+        layout_messages(&dir)
+    );
+}

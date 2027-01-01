@@ -44,6 +44,17 @@ fn the_plugins_service_reads_and_manages() {
 }
 
 #[test]
+fn dev_folders_need_plugins_dev_which_no_plugin_holds() {
+    for m in ["dev_add", "dev_remove"] {
+        let info = registry::method("plugins", m).unwrap();
+        assert_eq!(info.requires.tool, "plugins:dev", "{m}");
+        assert_eq!(info.requires.isolation, Isolation::I1, "{m}");
+    }
+    let scope = registry::grant("plugins").unwrap().scope("dev").unwrap();
+    assert!(!scope.grantable);
+}
+
+#[test]
 fn the_prompt_desk_answers_install_prompts_with_its_own_tool() {
     // The desk's grant holds only prompt:reply (Plan 8), at I0.
     let info = registry::method("plugins", "reply").unwrap();

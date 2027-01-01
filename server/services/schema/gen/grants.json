@@ -66,7 +66,7 @@
       "params": {}
     },
     "backends": {
-      "version": "1.0.0",
+      "version": "1.1.0",
       "local": false,
       "scopes": {
         "complete": {
@@ -79,6 +79,17 @@
           "eager": false,
           "tiers": [],
           "methods": ["backends.complete"]
+        },
+        "preset": {
+          "doc": "Add agents to the backend list: each runs a program the plugin names, with the arguments it gives.",
+          "basic": false,
+          "implies": [],
+          "grantable": true,
+          "sensitive": true,
+          "consent": "install",
+          "eager": false,
+          "tiers": [],
+          "methods": []
         },
         "read": {
           "doc": "See the backends and their models.",
@@ -95,7 +106,7 @@
       "params": {}
     },
     "catalog": {
-      "version": "1.7.0",
+      "version": "1.8.0",
       "local": false,
       "scopes": {
         "follow": {
@@ -636,7 +647,7 @@
       "params": {}
     },
     "plugin": {
-      "version": "1.5.0",
+      "version": "1.4.0",
       "local": false,
       "scopes": {
         "command": {
@@ -660,17 +671,6 @@
           "eager": false,
           "tiers": [],
           "methods": ["plugin.exports"]
-        },
-        "health": {
-          "doc": "Run a plugin's health().",
-          "basic": false,
-          "implies": [],
-          "grantable": true,
-          "sensitive": false,
-          "consent": "none",
-          "eager": false,
-          "tiers": [],
-          "methods": ["plugin.health"]
         },
         "invoke": {
           "doc": "Call a plugin's exported functions.",
@@ -712,6 +712,17 @@
       "version": "1.11.0",
       "local": false,
       "scopes": {
+        "dev": {
+          "doc": "Load plugins from folders for the life of the server (h7 plugin dev). Only the command line of your own computer holds it.",
+          "basic": false,
+          "implies": [],
+          "grantable": false,
+          "sensitive": false,
+          "consent": "none",
+          "eager": false,
+          "tiers": [],
+          "methods": ["plugins.dev_add", "plugins.dev_remove"]
+        },
         "hooks": {
           "doc": "Run plugins' hook chains. Only the thread actor holds it.",
           "basic": false,
@@ -743,7 +754,7 @@
           "consent": "none",
           "eager": false,
           "tiers": [],
-          "methods": ["plugins.health", "plugins.list", "plugins.log"]
+          "methods": ["plugins.list", "plugins.log"]
         }
       },
       "params": {}
@@ -791,6 +802,24 @@
           "eager": false,
           "tiers": [],
           "methods": ["plugin.reply", "plugins.reply", "prompt.reply"]
+        }
+      },
+      "params": {}
+    },
+    "schedule": {
+      "version": "1.0.0",
+      "local": false,
+      "scopes": {
+        "jobs": {
+          "doc": "Run its declared jobs on a timer, even after a restart.",
+          "basic": false,
+          "implies": [],
+          "grantable": true,
+          "sensitive": false,
+          "consent": "none",
+          "eager": false,
+          "tiers": [],
+          "methods": ["schedule.cancel", "schedule.list", "schedule.set"]
         }
       },
       "params": {}
@@ -865,7 +894,7 @@
       "params": {}
     },
     "settings": {
-      "version": "3.0.0",
+      "version": "3.2.0",
       "local": true,
       "scopes": {
         "read": {
@@ -1613,12 +1642,6 @@
       "isolation": "I4",
       "status": "served"
     },
-    "plugin.health": {
-      "tool": "plugin:health",
-      "workspace": "none",
-      "isolation": "I4",
-      "status": "served"
-    },
     "plugin.invoke": {
       "tool": "plugin:invoke",
       "workspace": "none",
@@ -1643,10 +1666,16 @@
       "isolation": "I4",
       "status": "served"
     },
-    "plugins.health": {
-      "tool": "plugins:read",
+    "plugins.dev_add": {
+      "tool": "plugins:dev",
       "workspace": "none",
-      "isolation": "I4",
+      "isolation": "I1",
+      "status": "served"
+    },
+    "plugins.dev_remove": {
+      "tool": "plugins:dev",
+      "workspace": "none",
+      "isolation": "I1",
       "status": "served"
     },
     "plugins.install": {
@@ -1719,6 +1748,24 @@
       "tool": "prompt:reply",
       "workspace": "none",
       "isolation": "I0",
+      "status": "served"
+    },
+    "schedule.cancel": {
+      "tool": "schedule:jobs",
+      "workspace": "none",
+      "isolation": "I4",
+      "status": "served"
+    },
+    "schedule.list": {
+      "tool": "schedule:jobs",
+      "workspace": "none",
+      "isolation": "I4",
+      "status": "served"
+    },
+    "schedule.set": {
+      "tool": "schedule:jobs",
+      "workspace": "none",
+      "isolation": "I4",
       "status": "served"
     },
     "search.query": {

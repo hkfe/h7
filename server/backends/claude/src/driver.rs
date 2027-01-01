@@ -1,7 +1,7 @@
 //! Claude Code sessions for the backend runtime (Plan 6B): launch flags,
 //! the initialize handshake, and inputs as stream-json lines.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -10,8 +10,8 @@ use h7_backend_contract::{
     Backend, BackendEvent, BackendManifest, EventBody, Lines, ParserOptions, StreamParser, codes,
 };
 use h7_backend_runtime::{
-    CliBackend, CliDriver, DriverError, Input, LaunchSpec, Reaction, RpcOutbox, Sent, SessionStart,
-    TaintPolicy, taint,
+    CliBackend, CliDriver, DriverError, Input, LaunchSpec, MCP_TOKEN_ENV, McpServer, Reaction,
+    RpcOutbox, Sent, SessionStart, TaintPolicy, taint,
 };
 use serde_json::{Value, json};
 
@@ -51,6 +51,8 @@ pub struct ClaudeDriver {
     options: ParserOptions,
     /// Approvals and questions the CLI is waiting on: request id to tool input.
     asks: BTreeMap<String, Value>,
+    /// `PreToolUse` callbacks the CLI is waiting on: their request ids.
+    prechecks: BTreeSet<String>,
     next_control: u64,
     /// It opened its chat: what it says of a missing one is no longer news.
     opened: bool,
@@ -100,6 +102,7 @@ impl ClaudeDriver {
             lines: lines(&options),
             options,
             asks: BTreeMap::new(),
+            prechecks: BTreeSet::new(),
             next_control: 0,
             opened: false,
             told_lost: false,
@@ -120,6 +123,11 @@ impl ClaudeDriver {
 
     fn args_with(&self, resume: Option<String>) -> Vec<String> {
         let mut args: Vec<String> = FIXED_ARGS.map(String::from).into();
+        // `--mcp-config` takes every value up to the next flag, so it goes
+        // before the flags, never just before `args`.
+        if let Some(config) = mcp_config(&self.start) {
+            args.extend(["--mcp-config".to_owned(), config]);
+        }
         let not_default = |v: &Option<String>| v.clone().filter(|v| v != "default");
         for (flag, value) in [
             ("--resume", resume.clone()),
@@ -240,6 +248,9 @@ impl ClaudeDriver {
                 EventBody::ApprovalCancelled { request_id } => {
                     self.asks.remove(request_id);
                 }
+                EventBody::ToolPrecheck { request_id, .. } => {
+                    self.prechecks.insert(request_id.clone());
+                }
                 _ => {}
             }
         }
@@ -275,6 +286,18 @@ impl ClaudeDriver {
                     &answers,
                 )]))
             }
+            Input::Precheck {
+                request_id,
+                precheck,
+            } => {
+                if !self.prechecks.remove(&request_id) {
+                    return Err(DriverError::NoRequest(request_id));
+                }
+                Ok(Reaction::lines(vec![wire::precheck_answer(
+                    &request_id,
+                    &precheck,
+                )]))
+            }
             Input::Interrupt => Ok(self.control(json!({"subtype": "interrupt"}))),
             Input::SetModel { model } => {
                 Ok(self.control(json!({"subtype": "set_model", "model": model})))
@@ -291,6 +314,22 @@ impl ClaudeDriver {
             )),
         }
     }
+}
+
+/// `--mcp-config` for H7's MCP endpoint (plugin API v3 14.1): one HTTP
+/// server named `h7`, so a plugin tool is `mcp__h7__<plugin>_<tool>`. The
+/// token stays out of the command line: Claude reads it from
+/// [`MCP_TOKEN_ENV`] when it expands the header.
+pub fn mcp_config(start: &SessionStart) -> Option<String> {
+    let mcp = start.mcp.as_ref()?;
+    let server = json!({
+        "type": "http",
+        "url": mcp.url,
+        "headers": {"Authorization": format!("Bearer ${{{MCP_TOKEN_ENV}}}")},
+    });
+    let mut servers = serde_json::Map::new();
+    servers.insert(McpServer::NAME.to_owned(), server);
+    Some(json!({"mcpServers": servers}).to_string())
 }
 
 /// The stream parser of a session.
@@ -319,13 +358,15 @@ impl CliDriver for ClaudeDriver {
         )
     }
 
+    /// Registers `PreToolUse` only: H7's hooks see every tool call
+    /// before Claude decides (plugin API v3 8.6).
     fn hello(&mut self, _rpc: &mut RpcOutbox) -> Vec<String> {
         let mut lines = vec![
             self.lines
                 .handler_mut()
                 .inner_mut()
                 .inner_mut()
-                .initialize(&[]),
+                .initialize(&[wire::HookEvent::PreToolUse]),
         ];
         // The fallback launch: the inputs the lost chat never read.
         lines.append(&mut self.unsent);
@@ -369,6 +410,7 @@ impl CliDriver for ClaudeDriver {
         self.lost = false;
         self.opened = false;
         self.asks.clear();
+        self.prechecks.clear();
         // A new chat: nothing of the lost one's context or ids.
         self.options.context_tokens = 0;
         self.options.session_id = None;
@@ -400,7 +442,10 @@ impl CliDriver for ClaudeDriver {
         // asks of the lost chat, so they are not kept.
         let keep = self.resume().is_some()
             && !self.opened
-            && !matches!(input, Input::Approval { .. } | Input::Answer { .. });
+            && !matches!(
+                input,
+                Input::Approval { .. } | Input::Answer { .. } | Input::Precheck { .. }
+            );
         let reaction = self.reaction(input)?;
         if keep {
             self.unsent.extend(reaction.lines.iter().cloned());

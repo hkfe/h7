@@ -1090,6 +1090,58 @@ function serverSays(w: World, event: import("../src/model").Event) {
   app.event({ type: "event", session_id: w.app.session!.session_id, seq: ++madeUp, event: withView(event, w.app.transcript.cwd) })
 }
 
+// Plugin API v3 14.1: a plugin tool's card shows its confirm text, and
+// "always allow this tool" keeps the rule on its H7 name.
+test("a plugin tool's card fills its confirm text and always allows the tool by its H7 name", async () => {
+  w = await world()
+  Object.assign(w.app.server, { tools: async () => [{ name: "notes.search", confirm: "Search notes for {query}" }] })
+  serverSays(w, { kind: "approval_needed", request_id: "t1", tool: "mcp__h7__notes_search", input: { query: "milk" } })
+  const card = w.app.cards[0]!
+  if (card.kind !== "approval") throw new Error("not an approval")
+  expect(card.plugin).toEqual({ name: "notes.search", rule: "notes.search" })
+  await waitFor(() => card.plugin?.says === "Search notes for milk", "the confirm text")
+  expect(approvalOptions(card).map((o) => o.label)).toEqual([
+    "Yes",
+    "Yes, and always allow this tool this session",
+    "No, and tell it what to do differently (esc)",
+  ])
+  w.advance(GUARD_MS)
+  press(w.app, { name: "char", char: "2" })
+  await waitFor(() => sent(w, "session.approve").length > 0, "the answer")
+  expect(sent(w, "session.approve")[0]).toMatchObject({ request_id: "t1", decision: "always" })
+})
+
+// A hook can take the offer away (tool.check or an approvals hook): the
+// server refuses "always", and the card comes back without it.
+test("a plugin tool's card whose offer a hook took away comes back without always allow", async () => {
+  w = await world()
+  serverSays(w, { kind: "approval_needed", request_id: "t3", tool: "notes.search", input: { query: "milk" } })
+  w.server.refuse.set("session.approve", "this approval does not offer that always scope")
+  w.server.refuseCode.set("session.approve", "bad_request")
+  w.advance(GUARD_MS)
+  press(w.app, { name: "char", char: "2" })
+  await waitFor(() => w.app.cards.length === 1 && sent(w, "session.approve").length > 0, "the card back")
+  const card = w.app.cards[0]!
+  if (card.kind !== "approval") throw new Error("not an approval")
+  expect(approvalOptions(card).map((o) => o.label)).toEqual(["Yes", "No, and tell it what to do differently (esc)"])
+  expect(hasText(w.app, "could not answer")).toBe(false)
+  w.server.refuse.delete("session.approve")
+  w.advance(GUARD_MS)
+  press(w.app, { name: "char", char: "1" })
+  await waitFor(() => sent(w, "session.approve").length > 1, "the allow")
+  expect(sent(w, "session.approve").at(-1)).toMatchObject({ request_id: "t3", decision: "allow" })
+})
+
+test("a plugin tool's card stays as it is when the server cannot list its tools", async () => {
+  w = await world()
+  Object.assign(w.app.server, { tools: async () => Promise.reject(new Error("refused")) })
+  serverSays(w, { kind: "approval_needed", request_id: "t2", tool: "notes.search", input: { query: "milk" } })
+  await Bun.sleep(10)
+  const card = w.app.cards[0]!
+  if (card.kind !== "approval") throw new Error("not an approval")
+  expect(card.plugin).toEqual({ name: "notes.search", rule: "notes.search" })
+})
+
 test("Ctrl+C on a card keeps the hidden draft, and a second press does not quit", async () => {
   w = await world()
   type(w.app, "my draft")

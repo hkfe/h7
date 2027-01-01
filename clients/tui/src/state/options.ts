@@ -21,12 +21,16 @@
 //   (or keeps what was typed or picked); esc drops an edit or closes;
 //   with unsaved edits, esc or ctrl+c asks first and the second one closes
 //   (any other key keeps the form);
-//   ctrl+r puts back the server's value; ctrl+s saves.
+//   ctrl+r puts back the server's value; ctrl+s saves. A settings form
+//   for one chat (`chat`) also has ctrl+t, which saves the edits for this
+//   chat only, and ctrl+g, which resets the selected setting's value for
+//   this chat, so the global value applies again.
 
 import {
   type ChangeResult,
   type DecodedOption,
   type FormOption,
+  type LayerCatalog,
   type ModelEntry,
   OptionForm,
   OptionPick,
@@ -35,10 +39,13 @@ import {
   type PickSource,
   type PickTarget,
   type Refusal,
+  resetRequest,
   type Selection,
   saveSettings,
+  saveThreadSettings,
   type SelectCatalog,
   selectOptions,
+  SettingLayer,
   type SettingsCatalog,
   type Warnings,
 } from "@h7/client"
@@ -48,8 +55,19 @@ import type { Key } from "../input/key"
 /** Rows a page key moves when the caller does not say. */
 export const PAGE_ROWS = 8
 
-/** What a key did: nothing, close, a refusal (with the server's reason when it sent one), a picked value, or save. */
-export type OptionStep = { kind: "none" } | { kind: "close" } | { kind: "pick"; value: string } | { kind: "save" } | Refusal
+/**
+ * What a key did: nothing, close, a refusal (with the server's reason when
+ * it sent one), a picked value, save, save for this chat, or reset one
+ * setting's value for this chat.
+ */
+export type OptionStep =
+  | { kind: "none" }
+  | { kind: "close" }
+  | { kind: "pick"; value: string }
+  | { kind: "save" }
+  | { kind: "save_chat" }
+  | { kind: "reset_chat"; id: string }
+  | Refusal
 
 const NONE: OptionStep = { kind: "none" }
 const CLOSE: OptionStep = { kind: "close" }
@@ -180,6 +198,8 @@ export class OptionPicker {
 export interface SettingsFormOptions {
   /** The thread whose options the form edits; without it the form edits settings. */
   thread?: string
+  /** The thread a settings form is open for: its own values show as "this chat", and ctrl+t and ctrl+g save and reset them. */
+  chat?: string
   /** Where an Option of a kind this client does not know is reported (design section 4). */
   warnings?: Warnings
   page?: number
@@ -199,12 +219,15 @@ export class SettingsForm {
    * them. The next esc or ctrl+c closes; any other key keeps the form.
    */
   asking = false
+  /** The thread a settings form is open for, if any (`SettingsFormOptions.chat`). */
+  readonly chat: string | undefined
   private readonly thread: string | undefined
   private readonly page: number
 
   constructor(options: readonly FormOption[], opts: SettingsFormOptions = {}) {
     this.form = new OptionForm(options, opts.warnings ? { warnings: opts.warnings } : {})
     this.thread = opts.thread
+    this.chat = opts.chat
     this.page = opts.page ?? PAGE_ROWS
   }
 
@@ -215,6 +238,21 @@ export class SettingsForm {
    */
   save(catalog: SaveCatalog): Promise<ChangeResult[]> {
     return this.thread === undefined ? saveSettings(this.form, catalog) : selectOptions(this.thread, this.form.changes(), catalog, this.form)
+  }
+
+  /**
+   * Sends the edits for this chat with the SDK (`saveThreadSettings`, in
+   * the thread layer). A setting no thread may set is not sent: its edit
+   * stays, for ctrl+s.
+   */
+  saveChat(catalog: LayerCatalog): Promise<ChangeResult[]> {
+    if (this.chat === undefined) return Promise.resolve([])
+    return saveThreadSettings(this.form, this.chat, catalog)
+  }
+
+  /** The catalog.set request that resets `id` for this chat, so the global value applies again. */
+  resetChat(id: string): ReturnType<typeof resetRequest> | undefined {
+    return this.chat === undefined ? undefined : resetRequest(id, SettingLayer.THREAD, this.chat)
   }
 
   /** Unsaved edits: changes not sent yet, or a field still open. */
@@ -245,6 +283,14 @@ export class SettingsForm {
     if (key.ctrl && key.name === "char" && key.char === "r" && !open) {
       form.reset()
       return NONE
+    }
+    if (this.chat !== undefined && key.ctrl && key.name === "char" && !open) {
+      if (key.char === "t") return form.changes().length === 0 ? NONE : { kind: "save_chat" }
+      if (key.char === "g") {
+        // Only a value set for this chat has anything to reset.
+        const option = form.options.find((o) => o.id === form.selected)
+        return option?.origin === SettingLayer.THREAD ? { kind: "reset_chat", id: option.id } : NONE
+      }
     }
     // While typing, up and down do nothing (the SDK keeps the field open).
     const step = form.editing ? undefined : move(key, this.page)

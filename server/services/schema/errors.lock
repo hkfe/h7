@@ -323,6 +323,11 @@
 "h7/rule_invalid" = { since = "0.6.0" }
 "h7/rule_save_failed" = { since = "0.6.0" }
 "h7/runs_parked" = { since = "0.6.0", renamed = "h7/plugin_runs_parked", alias_until = "0.7.0" }
+"h7/schedule_bad_spec" = { since = "0.6.0" }
+"h7/schedule_limit" = { since = "0.6.0" }
+"h7/schedule_no_owner" = { since = "0.6.0" }
+"h7/schedule_no_person" = { since = "0.6.0" }
+"h7/schedule_undeclared" = { since = "0.6.0" }
 "h7/scope_denied" = { since = "0.6.0", renamed = "h7/check_scope_missing", alias_until = "0.7.0" }
 "h7/sdk_bad_address" = { since = "0.6.0" }
 "h7/sdk_bad_frame" = { since = "0.6.0" }
@@ -343,6 +348,7 @@
 "h7/search_failed" = { since = "0.6.0" }
 "h7/secrets_bad_name" = { since = "0.6.0" }
 "h7/secrets_failed" = { since = "0.6.0" }
+"h7/server_mcp_bad_reply" = { since = "0.6.0" }
 "h7/server_old_home" = { since = "0.6.0" }
 "h7/server_start" = { since = "0.6.0" }
 "h7/server_unencodable" = { since = "0.6.0" }

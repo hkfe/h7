@@ -25,7 +25,9 @@ pub const ALL_TOOLS: &str = "*";
 /// service call it, so no client grant gets it from `*`. `catalog:follow`
 /// rewrites a thread's pick (`catalog.follow_route`): only a thread calls it.
 /// `plugins:hooks` runs plugins' hook chains with any input
-/// (`plugins.run_hook`): only the thread actor calls it.
+/// (`plugins.run_hook`): only the thread actor calls it. `plugins:dev`
+/// loads a plugin from any folder (`plugins.dev_add`, `h7 plugin dev`):
+/// only the command line of the owner's own computer is paired with it.
 /// [`THREAD_ACCOUNT`] moves a thread to another account: only the person's
 /// own windows name it, so no plugin, agent or `*` device gets it.
 pub const NAMED_ONLY_TOOLS: &[&str] = &[
@@ -35,6 +37,7 @@ pub const NAMED_ONLY_TOOLS: &[&str] = &[
     "gateway:deliver",
     "catalog:follow",
     "plugins:hooks",
+    "plugins:dev",
     THREAD_ACCOUNT,
     CONSENT_EXEC,
     CONSENT_GIT,

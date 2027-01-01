@@ -20,6 +20,7 @@ import {
   secrets as secretsSvc,
   threads as threadsSvc,
   thread as threadSvc,
+  tools as toolsSvc,
   type Transport,
 } from "@h7/client/gen"
 import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
@@ -121,6 +122,7 @@ export function portsOver(t: Transport): Ports {
   const catalog = new catalogSvc.CatalogClient(t)
   const secrets = new secretsSvc.SecretsClient(t)
   const plugins = new pluginsSvc.PluginsClient(t)
+  const tools = new toolsSvc.ToolsClient(t)
   const thread = (address: string) => new threadSvc.ThreadClient(at(t, address))
   let listed: Promise<BackendState[]> | undefined
 
@@ -259,8 +261,8 @@ export function portsOver(t: Transport): Ports {
     select: async (req) => {
       await catalog.select(req)
     },
-    set: async (id, value) => {
-      await catalog.set({ id, value })
+    set: async (id, value, at) => {
+      await catalog.set({ id, value, ...at })
     },
     setSecret: async (plugin, key, value) => {
       await secrets.setPlugin({ plugin, key, value })
@@ -269,6 +271,7 @@ export function portsOver(t: Transport): Ports {
     // The SDK's CommandRouter reads the reply: its intents, or text for the thread.
     runCommand: (req) => commands.run(req),
     pluginLog: async (name) => (await plugins.log({ name })).lines.map((l) => (l.level ? `${l.level} ${l.text}` : l.text)),
+    tools: async () => (await tools.list({})).tools.map((x) => ({ name: x.name, ...(x.confirm ? { confirm: x.confirm } : {}) })),
     // Needs server:stop, which only the local owner's window has (LOCAL_TOOLS).
     stop: async (ifIdle = false) => {
       await commands.stop({ ifIdle })

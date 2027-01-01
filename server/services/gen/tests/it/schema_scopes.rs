@@ -51,6 +51,7 @@ const TABLE: &[(&str, &str, Column)] = &[
     ("approvals", "read", Basic),
     ("approvals", "write", Sensitive),
     ("backends", "complete", Listed),
+    ("backends", "preset", Sensitive),
     ("backends", "read", Basic),
     ("catalog", "follow", NotGrantable),
     ("catalog", "plugin", NotGrantable),
@@ -95,6 +96,8 @@ const TABLE: &[(&str, &str, Column)] = &[
     ("plugin", "invoke", Listed),
     ("plugin", "key", Listed),
     ("plugin", "ui", Listed),
+    // Only the owner's command line loads a folder (h7 plugin dev).
+    ("plugins", "dev", NotGrantable),
     // Only the thread actor runs a hook chain.
     ("plugins", "hooks", NotGrantable),
     ("plugins", "manage", NotGrantable),
@@ -102,6 +105,7 @@ const TABLE: &[(&str, &str, Column)] = &[
     ("problems", "read", Basic),
     ("prompt", "answer", NotGrantable),
     ("prompt", "reply", NotGrantable),
+    ("schedule", "jobs", Listed),
     ("search", "admin", Sensitive),
     ("search", "query", Basic),
     ("secrets", "read", NotGrantable),
@@ -153,8 +157,9 @@ fn every_scope_sits_in_the_column_the_plan_gives_it() {
 }
 
 /// `NEVER_GRANTED` in `server/plugins/host/src/catalog.rs` before scopes
-/// moved into the schema, `thread:account` (owner decision, 31 Dec) and
-/// `plugins:hooks` (plugin API v3 8.3).
+/// moved into the schema, `thread:account` (owner decision, 31 Dec),
+/// `plugins:hooks` (plugin API v3 8.3) and `plugins:dev` (plugin API v3
+/// 16.1).
 const NEVER_GRANTED: &[&str] = &[
     "plugins:manage",
     "logs:read",
@@ -170,6 +175,7 @@ const NEVER_GRANTED: &[&str] = &[
     "catalog:follow",
     "thread:account",
     "plugins:hooks",
+    "plugins:dev",
 ];
 
 #[test]
@@ -277,7 +283,7 @@ fn the_runtime_local_services_are_at_version_3() {
             ("hooks", "3.1.0"),
             ("input", "3.0.0"),
             ("log", "3.0.0"),
-            ("settings", "3.0.0"),
+            ("settings", "3.2.0"),
             ("tasks", "3.0.0"),
             ("theme", "3.0.0"),
             ("ui", "3.0.0"),

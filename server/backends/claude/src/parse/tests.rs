@@ -716,13 +716,13 @@ fn an_answer_names_the_request_with_the_id_the_cli_sent() {
 fn a_hook_callback_is_answered_at_once_and_told() {
     let mut parser = Parser::new();
     parser.initialize(crate::wire::HookEvent::ALL);
-    let line = r#"{"type":"control_request","request_id":"cli-7","request":{"subtype":"hook_callback","callback_id":"h7-PreToolUse","input":{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}},"tool_use_id":"toolu_1"}}"#;
+    let line = r#"{"type":"control_request","request_id":"cli-7","request":{"subtype":"hook_callback","callback_id":"h7-PostToolUse","input":{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls"}},"tool_use_id":"toolu_1"}}"#;
     let events = parser.bodies(line);
     assert_eq!(
         events,
         [Event::Hook {
-            event: "PreToolUse".into(),
-            input: serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}),
+            event: "PostToolUse".into(),
+            input: serde_json::json!({"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}),
             tool_use_id: Some("toolu_1".into()),
         }]
     );
@@ -732,6 +732,23 @@ fn a_hook_callback_is_answered_at_once_and_told() {
     assert_eq!(reply["response"]["request_id"], "cli-7");
     assert_eq!(reply["response"]["subtype"], "success");
     assert_eq!(reply["response"]["response"], serde_json::json!({}));
+}
+
+#[test]
+fn pre_tool_use_asks_h7s_hooks_and_waits_for_their_answer() {
+    let mut parser = Parser::new();
+    parser.initialize(&[crate::wire::HookEvent::PreToolUse]);
+    let line = r#"{"type":"control_request","request_id":"cli-9","request":{"subtype":"hook_callback","callback_id":"h7-PreToolUse","input":{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm -rf build"}},"tool_use_id":"toolu_2"}}"#;
+    assert_eq!(
+        parser.bodies(line),
+        [Event::ToolPrecheck {
+            request_id: "cli-9".into(),
+            tool: "Bash".into(),
+            input: serde_json::json!({"command": "rm -rf build"}),
+            tool_use_id: Some("toolu_2".into()),
+        }]
+    );
+    assert!(parser.take_replies().is_empty(), "the driver answers it");
 }
 
 #[test]

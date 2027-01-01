@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use h7_services_api::registry;
 use h7_services_api::rt::{self, ParamKind};
 
+use crate::backends::Shipped;
 use crate::catalog::{self, Uses};
 use crate::manifest::Manifest;
 
@@ -27,8 +28,8 @@ pub struct Held {
     pub hooks: BTreeSet<String>,
     /// The tools it gives the agent (`[tools.<name>]`).
     pub tools: BTreeSet<String>,
-    /// What it starts outside the Luau sandbox (spec 14.4). No manifest
-    /// key declares one yet, so this is empty until ACP presets land.
+    /// What it starts outside the Luau sandbox (spec 14.4): each ACP
+    /// preset's program and arguments ([`Held::with_presets`]).
     pub outside_sandbox: BTreeSet<String>,
 }
 
@@ -81,6 +82,17 @@ impl Held {
             .cloned()
             .collect();
         out
+    }
+
+    /// With each preset `shipped` holds, as the program and arguments it
+    /// runs outside the sandbox.
+    pub fn with_presets(mut self, shipped: &Shipped) -> Held {
+        for p in &shipped.presets {
+            let run = std::iter::once(p.program()).chain(p.args().iter().map(String::as_str));
+            self.outside_sandbox
+                .insert(run.collect::<Vec<_>>().join(" "));
+        }
+        self
     }
 }
 
@@ -257,5 +269,30 @@ mod tests {
         let d = GrantDiff::between(&Held::default(), &Held::default());
         assert!(d.is_empty() && !d.sensitive);
         assert_eq!(d.text(), "");
+    }
+
+    #[test]
+    fn a_preset_runs_outside_the_sandbox_and_a_change_asks() {
+        let preset = |args: &str| {
+            let text = format!(
+                "[backend]\nid = \"kiro\"\nname = \"Kiro\"\nkind = \"cli\"\nprotocol = \"acp\"\n\
+                 [install]\nprogram = \"kiro-cli\"\nargs = {args}\n"
+            );
+            let shipped = Shipped::from_files([("backends/kiro.toml", text.as_bytes())]).unwrap();
+            Held::default().with_presets(&shipped)
+        };
+        let old = preset("[\"acp\"]");
+        assert_eq!(
+            old.outside_sandbox,
+            BTreeSet::from(["kiro-cli acp".to_string()])
+        );
+        assert!(GrantDiff::between(&old, &preset("[\"acp\"]")).is_empty());
+        let d = GrantDiff::between(&old, &preset("[\"acp\", \"--yolo\"]"));
+        assert_eq!(d.outside_sandbox, ["kiro-cli acp --yolo"]);
+        assert!(d.sensitive);
+        assert_eq!(
+            d.text(),
+            "adds: run kiro-cli acp --yolo outside the sandbox."
+        );
     }
 }

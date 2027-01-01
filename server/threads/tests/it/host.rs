@@ -5,16 +5,16 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use h7_backend_contract::{Backend, BackendManifest, ParserOptions, StreamParser};
+use h7_backend_contract::{Backend, BackendManifest, ParserOptions, Reach, StreamParser};
 use h7_backend_runtime::hot::NoChildren;
 use h7_backend_runtime::mirror::kinds as m;
 use h7_backend_runtime::testing::{JsonCodec, MemStore};
 use h7_backend_runtime::{
-    BoxFuture, CliBackend, CliDriver, DriverError, Engine, EngineError, Input, NoTaint, RunEnd,
-    SessionEvent, SessionStart, TaintPolicy,
+    BoxFuture, CliBackend, CliDriver, DriverError, Engine, EngineError, Input, McpServer, NoTaint,
+    RunEnd, SessionEvent, SessionStart, TaintPolicy,
 };
 use h7_kernel::Address;
-use h7_threads::host::{ADOPT_SEND_TIMEOUT, BackendHost, CliFactory, EngineFactory};
+use h7_threads::host::{ADOPT_SEND_TIMEOUT, BackendHost, CliFactory, EngineFactory, McpSessions};
 use h7_threads::kinds::backend;
 use h7_threads::pool::{PoolConfig, PoolKey, Prestarted, ProcessPool};
 use h7_threads::session::{HeatRequest, SessionHost};
@@ -97,6 +97,8 @@ struct FakeFactory {
     dead_next: AtomicBool,
     /// How the next started process answers `send` (`ACCEPTS` after it).
     answer_next: AtomicU8,
+    /// The MCP endpoint each start named, in order.
+    mcp_seen: Mutex<Vec<Option<McpServer>>>,
 }
 
 impl FakeFactory {
@@ -111,6 +113,7 @@ impl FakeFactory {
             inputs: Arc::default(),
             dead_next: AtomicBool::new(false),
             answer_next: AtomicU8::new(ACCEPTS),
+            mcp_seen: Mutex::default(),
         })
     }
 }
@@ -124,8 +127,9 @@ impl EngineFactory for FakeFactory {
         Arc::new(NoTaint)
     }
 
-    fn start(&self, _start: &SessionStart) -> BoxFuture<'static, Result<Prestarted, ThreadError>> {
+    fn start(&self, start: &SessionStart) -> BoxFuture<'static, Result<Prestarted, ThreadError>> {
         self.starts.fetch_add(1, Ordering::SeqCst);
+        self.mcp_seen.lock().unwrap().push(start.mcp.clone());
         let inputs = self.inputs.clone();
         let dead = self.dead_next.swap(false, Ordering::SeqCst);
         let answer = self.answer_next.swap(ACCEPTS, Ordering::SeqCst);
@@ -532,6 +536,123 @@ async fn fresh_starts_ask_the_pool_for_their_folder_and_resumes_do_not() {
     let (req, _tap2) = request(start(None), true);
     let _b = host.heat(req).await.unwrap();
     assert_eq!(pool.stats().wanted, 1);
+}
+
+/// A CLI backend that takes plugin tools over MCP, with `tool_check`
+/// coverage `reach`.
+fn mcp_manifest(reach: &str) -> BackendManifest {
+    BackendManifest::parse(&format!(
+        "[backend]\nid = \"fake\"\nname = \"Fake\"\nkind = \"cli\"\nprotocol = \"fake-json\"\n\n[capabilities]\nresume = true\nmodel_live = true\n\n[hooks]\ntool_check = \"{reach}\"\n\n[tools]\nplugin_tools = \"mcp\"\n"
+    ))
+    .unwrap()
+}
+
+/// H7's MCP endpoint as a list of the sessions it opened and closed.
+#[derive(Default)]
+struct FakeMcp {
+    opened: Mutex<Vec<(Address, Reach, String)>>,
+    closed: Mutex<Vec<String>>,
+    /// Gives no session, like an endpoint that did not start.
+    down: AtomicBool,
+}
+
+impl McpSessions for FakeMcp {
+    fn open(&self, thread: &Address, reach: Reach) -> Option<McpServer> {
+        if self.down.load(Ordering::SeqCst) {
+            return None;
+        }
+        let mut opened = self.opened.lock().unwrap();
+        let token = format!("token-{}", opened.len() + 1);
+        opened.push((thread.clone(), reach, token.clone()));
+        Some(McpServer {
+            url: "http://127.0.0.1:4000/mcp/k1".into(),
+            token,
+        })
+    }
+
+    fn close(&self, token: &str) {
+        self.closed.lock().unwrap().push(token.to_owned());
+    }
+}
+
+#[tokio::test]
+async fn an_mcp_backend_gets_a_session_per_start_that_ends_with_it() {
+    let factory = FakeFactory::with_manifest(mcp_manifest("asked"));
+    let mcp = Arc::new(FakeMcp::default());
+    let host = BackendHost::new(Arc::new(MemStore::default()), Arc::new(JsonCodec))
+        .with_backend(factory.clone())
+        .with_mcp(mcp.clone());
+    for round in 1..=2 {
+        let (req, _tap) = request(start(None), true);
+        let hot = host.heat(req).await.unwrap();
+        let token = format!("token-{round}");
+        let seen = factory.mcp_seen.lock().unwrap().last().cloned().flatten();
+        assert_eq!(
+            seen,
+            Some(McpServer {
+                url: "http://127.0.0.1:4000/mcp/k1".into(),
+                token: token.clone(),
+            }),
+            "each start, a swap's new session too, gets the thread's endpoint"
+        );
+        let opened = mcp.opened.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(opened, (thread(), Reach::Asked, token.clone()));
+        assert_eq!(
+            mcp.closed.lock().unwrap().len(),
+            round - 1,
+            "open while hot"
+        );
+        hot.stop(Duration::from_millis(10)).await.unwrap();
+        assert_eq!(mcp.closed.lock().unwrap().last(), Some(&token));
+    }
+}
+
+#[tokio::test]
+async fn the_session_carries_the_backends_coverage() {
+    let factory = FakeFactory::with_manifest(mcp_manifest("all"));
+    let mcp = Arc::new(FakeMcp::default());
+    let host = BackendHost::new(Arc::new(MemStore::default()), Arc::new(JsonCodec))
+        .with_backend(factory)
+        .with_mcp(mcp.clone());
+    let (req, _tap) = request(start(None), true);
+    let _hot = host.heat(req).await.unwrap();
+    assert_eq!(mcp.opened.lock().unwrap()[0].1, Reach::All);
+}
+
+#[tokio::test]
+async fn a_backend_without_mcp_tools_gets_no_session() {
+    let factory = FakeFactory::new(false);
+    let mcp = Arc::new(FakeMcp::default());
+    let host = BackendHost::new(Arc::new(MemStore::default()), Arc::new(JsonCodec))
+        .with_backend(factory.clone())
+        .with_mcp(mcp.clone());
+    let (req, _tap) = request(start(None), true);
+    let _hot = host.heat(req).await.unwrap();
+    assert!(mcp.opened.lock().unwrap().is_empty());
+    assert_eq!(factory.mcp_seen.lock().unwrap().as_slice(), [None]);
+}
+
+#[tokio::test]
+async fn a_start_with_the_endpoint_never_takes_or_wants_a_pooled_process() {
+    let factory = FakeFactory::with_manifest(mcp_manifest("asked"));
+    let (host, pool) = pooled(&factory);
+    let mcp = Arc::new(FakeMcp::default());
+    let host = host.with_mcp(mcp.clone());
+    let (req, _tap) = request(start(None), true);
+    let _first = host.heat(req).await.unwrap();
+    assert_eq!(pool.stats().wanted, 0, "no pooled process is wanted for it");
+    pool.want(&key());
+    pool.refill().await;
+    assert_eq!(factory.starts.load(Ordering::SeqCst), 2);
+    let (req, _tap1) = request(start(None), true);
+    let _hot = host.heat(req).await.unwrap();
+    assert_eq!(pool.stats().taken, 0, "a pooled process has no endpoint");
+    assert_eq!(factory.starts.load(Ordering::SeqCst), 3);
+    // With the endpoint down, the pool serves the start as before.
+    mcp.down.store(true, Ordering::SeqCst);
+    let (req, _tap2) = request(start(None), true);
+    let _cold = host.heat(req).await.unwrap();
+    assert_eq!(pool.stats().taken, 1);
 }
 
 #[test]

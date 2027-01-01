@@ -1,0 +1,36 @@
+schema = 4
+name = "dry"
+version = "1.0.0"
+description = "The plugin test harness's fixture for dry runs"
+
+[exports]
+version = "1.0.0"
+
+[dependencies]
+provider = "^1"
+
+[services]
+plugins = { version = "^1" }
+threads = { version = "^1" }
+# "write" asks for consent: a dry run never asks it.
+files = { version = "^1", scopes = ["write"] }
+# No scope: Notify:Send is not granted.
+notify = { version = "^1" }
+
+[commands.save]
+description = "Write a file: /save <path>"
+
+[commands.tidy]
+description = "Write, read and remove in a folder: /tidy <folder>"
+
+[commands.stat]
+description = "Look for a file: /stat <path>"
+
+[commands.add]
+description = "Add two numbers through the provider"
+
+[commands.ping]
+description = "Send a notification"
+
+[load]
+eager = true

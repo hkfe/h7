@@ -205,6 +205,30 @@ async fn log_shows_the_lines_and_revives() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn peek_log_shows_the_lines_and_leaves_a_held_plugin_held() {
+    // `h7 plugin dev` reads a plugin that keeps failing this way.
+    let h = start_host(&["crash"], RestartPolicy::plugin()).await;
+    until("stopped", || {
+        h.store.last(&addr("crash"), "plugins.stopped")
+    })
+    .await;
+    held(&h, "crash").await;
+    let lines = h.host.peek_log("crash").unwrap();
+    assert!(
+        lines.iter().any(|l| l.text.contains("src/init.luau:4")),
+        "{lines:?}"
+    );
+    assert!(
+        matches!(h.kernel.presence(&addr("crash")), Presence::Cold { .. }),
+        "peek_log does not revive it"
+    );
+    assert!(matches!(
+        h.host.peek_log("nope"),
+        Err(HostError::Unknown(_))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_restarter_wakes_an_eager_plugin_after_its_hold() {
     // Real time with 400 ms holds (review I4), clamped to the kernel's
     // 1 s minimum: the kernel's hold and the book both use
@@ -440,6 +464,22 @@ async fn an_installed_folder_the_lock_does_not_name_agreed_to_nothing() {
     let spec = h.host.spec("hello").expect("hello is listed");
     assert_eq!(spec.origin, Origin::Registry);
     agreed_to_nothing(&spec.consents);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_dev_folder_is_not_an_installed_plugin() {
+    // The agent's dev plugins live in `plugins/dev`; that folder has no
+    // plugin.toml and must not list as a broken plugin named `dev`.
+    let home = tempfile::tempdir().unwrap();
+    installed_folder(home.path(), "hello", "hello");
+    let x = home.path().join("plugins/dev/agent/x");
+    std::fs::create_dir_all(&x).unwrap();
+    std::fs::copy(fixture("hello").join("plugin.toml"), x.join("plugin.toml")).unwrap();
+    let h = start_host_in(home, &[], RestartPolicy::plugin()).await;
+    assert!(h.host.spec("hello").is_some(), "hello is listed");
+    let list = h.host.list();
+    assert!(list.iter().all(|p| p.name != "dev"), "no plugin named dev");
+    assert!(list.iter().all(|p| p.status != "broken"), "nothing broken");
 }
 
 #[tokio::test(flavor = "multi_thread")]

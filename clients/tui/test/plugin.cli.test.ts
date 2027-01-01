@@ -179,7 +179,7 @@ test("a refused /plugin, a server without it and no server at all exit with thei
 })
 
 test("0.5 commands H7 0.6.0 lacks say what replaces them; help prints the usage", async () => {
-  for (const verb of ["tools", "dev", "play", "consent", "migrate"]) {
+  for (const verb of ["tools", "play", "consent", "migrate"]) {
     const { err, deps } = io()
     let opened = false
     const open = async () => {
@@ -233,6 +233,8 @@ test("the authoring commands run h7-server plugin on this terminal, and reset-de
   const rows: [string[], string[]][] = [
     [["new", "hello", "--dir", "p"], ["plugin", "new", "hello", "--dir", "p"]],
     [["check", "a", "b"], ["plugin", "check", "a", "b"]],
+    [["types", "a"], ["plugin", "types", "a"]],
+    [["dry-run", "a", "--json"], ["plugin", "dry-run", "a", "--json"]],
     [["pack", "a", "--out", "o"], ["plugin", "pack", "a", "--out", "o"]],
     [["publish", "a", "--dry-run"], ["plugin", "publish", "a", "--dry-run"]],
     [["defaults", "--json"], ["plugin", "defaults", "--json"]],

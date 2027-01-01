@@ -308,7 +308,8 @@ async fn each_verb_is_one_plugins_call_with_the_right_args() {
     assert_eq!(
         LogRequest::decode(calls[3].2.as_slice()).unwrap(),
         LogRequest {
-            name: "manager".into()
+            name: "manager".into(),
+            peek: false,
         }
     );
     assert_eq!(

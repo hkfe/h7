@@ -7,9 +7,10 @@
 //! The host keeps the kernel weakly: `svc/plugins` lives in the kernel's
 //! routes and holds the host, so a strong handle would be a cycle.
 //!
-//! `reload`, `adopt` and `forget` change the specs and park or start
-//! plugins, so they take the `manage` lock (a `tokio` mutex) for their
-//! whole run: a reload never puts back a plugin a remove is taking out.
+//! `reload`, `adopt`, `forget`, `dev_add` and `dev_remove` change the
+//! specs and park or start plugins, so they take the `manage` lock (a
+//! `tokio` mutex) for their whole run: a reload never puts back a plugin a
+//! remove is taking out.
 //! Install and update take it only inside `adopt`, never across the
 //! consent prompt.
 //!
@@ -23,9 +24,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use h7_errors::{Code, Coded, INTERNAL, codes};
 use h7_identity::Keypair;
@@ -38,9 +39,11 @@ use h7_plugins_runtime::error::DEP_MISSING;
 use h7_plugins_runtime::faults::{Level, LogLine, next_step};
 use h7_plugins_runtime::rt::lazy::{Cause, Happening, Load, Trigger, derived, plan};
 use h7_plugins_runtime::rt::{About, Budgets, Pool};
+use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugins::{PluginInfo, Trust};
 use h7_services_api::problem::legacy_code;
 use h7_services_host::subscribe::Subscriptions;
+use h7_statetree::Value;
 use semver::Version;
 use tokio::sync::{Semaphore, oneshot, watch};
 
@@ -51,11 +54,13 @@ use crate::actor::{
 use crate::books::{Books, PluginNotices};
 use crate::catalog;
 use crate::consent::Scope;
+use crate::folders::{self, PACK_WAIT};
 use crate::listing::{Listing, listing};
-use crate::manifest::{self, Manifest};
+use crate::manifest::{self, Manifest, Setting};
 use crate::packages::install::{InstallError, Installer, consents_of};
 use crate::packages::keys::Keys;
 use crate::packages::{Source, lockfile};
+use crate::settings::Folder;
 use crate::workspaces::{Consents, WorkspaceFinder};
 
 /// A plugin whose `plugin.toml` does not parse, or that its set refuses.
@@ -138,12 +143,17 @@ pub enum HostError {
     Address(#[from] AddressError),
     #[error("the plugin route is not valid: {0}")]
     Pattern(#[from] PatternError),
+    #[error("{} cannot be a dev folder: {why}", dir.display())]
+    DevFolder { dir: PathBuf, why: &'static str },
+    #[error("{name} already runs from the dev folder {}", dir.display())]
+    DevTaken { name: String, dir: PathBuf },
 }
 
 impl Coded for HostError {
     fn code(&self) -> Code {
         match self {
             HostError::Unknown(_) => PLUGIN_UNKNOWN,
+            HostError::DevFolder { .. } | HostError::DevTaken { .. } => codes::BAD_ARGUMENT,
             HostError::Kernel(KernelError::Cold { .. }) => codes::BUSY,
             HostError::Kernel(_)
             | HostError::Io(_)
@@ -162,6 +172,12 @@ impl Coded for HostError {
             HostError::Kernel(_) => "try again; h7 bug --with-log if it keeps failing".into(),
             HostError::Io(_) => "check that the plugins folder is readable".into(),
             HostError::Address(_) | HostError::Pattern(_) => "h7 bug --with-log reports it".into(),
+            HostError::DevFolder { .. } => {
+                "give the folder that holds plugin.toml, as an absolute path".into()
+            }
+            HostError::DevTaken { name, .. } => format!(
+                "stop the other h7 plugin dev, or take {name} out of [plugins] dev in config.toml"
+            ),
         })
     }
 }
@@ -182,9 +198,30 @@ pub(crate) struct Broken {
 /// broken ones), with what its manifest offers the catalog, by name.
 pub type Listings = Arc<BTreeMap<String, Listing>>;
 
+/// A folder `plugins.dev_add` loaded: its plugin and its watcher.
+pub(crate) struct Added {
+    pub name: String,
+    pub watcher: tokio::task::JoinHandle<()>,
+}
+
 /// The prompts an install or a first-use consent waits on, by prompt id
 /// (first answer wins), with the choice that means yes.
 pub(crate) type Asks = Arc<Mutex<HashMap<String, (&'static str, oneshot::Sender<bool>)>>>;
+
+/// A pack view waiting on the person (plugin API v3 spec 11.3): the
+/// folder, what its file proposed, what was asked, and the Prompt node.
+pub(crate) struct PackAsk {
+    pub root: PathBuf,
+    pub proposal: crate::folders::Proposal,
+    pub items: Vec<crate::folders::Item>,
+    pub addr: Address,
+}
+
+/// The pack views waiting on the person, by prompt id.
+pub(crate) type Packs = Arc<Mutex<HashMap<String, PackAsk>>>;
+
+/// Numbers the pack prompts of this process.
+static PACK_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) struct HostState {
     pub kernel: Weak<Kernel>,
@@ -209,13 +246,18 @@ pub(crate) struct HostState {
     /// Lives here, not in the actor, so a prompt still settles after a
     /// `svc/plugins` restart.
     pub asks: Asks,
+    /// The pack views waiting on the person, by prompt id.
+    pub packs: Packs,
+    /// The folder setting problems already shown, so each shows once.
+    pub folder_notes: Mutex<BTreeSet<String>>,
     /// `svc/plugins`' context once it started: first-use prompts open in
     /// its log (`first_use`).
     pub svc_ctx: Mutex<Option<Ctx>>,
     /// The restarter's pending wakes: one per plugin.
     pub waking: Mutex<HashSet<String>>,
-    /// The plugins a `folder:` or `file:` trigger is waking now: one wake
-    /// per plugin, however many thread entries fire it at once.
+    /// The plugins a `folder:`, `file:` or `tool:` trigger is waking now:
+    /// one wake per plugin, however many thread entries or tool calls fire
+    /// it at once.
     pub opening: Mutex<HashSet<String>>,
     /// Held by `reload`, `adopt` and `forget` for their whole run.
     pub manage: tokio::sync::Mutex<()>,
@@ -227,10 +269,12 @@ pub(crate) struct HostState {
     /// The plugins' catalog listings, sent again on every change of the
     /// specs (start, reload, install, update, remove).
     pub listings: watch::Sender<Listings>,
+    /// The folders `plugins.dev_add` loaded, by the path it was given.
+    pub added: Mutex<BTreeMap<PathBuf, Added>>,
 }
 
-/// A claim on waking one plugin from `PluginHost::opened`, let go when
-/// dropped.
+/// A claim on waking one plugin from `PluginHost::opened` or
+/// `PluginHost::tool_called`, let go when dropped.
 struct Opening<'a> {
     state: &'a HostState,
     name: String,
@@ -519,6 +563,8 @@ impl PluginHost {
             grant: cfg.grant,
             subs: cfg.subs,
             asks: Arc::default(),
+            packs: Arc::default(),
+            folder_notes: Mutex::default(),
             svc_ctx: Mutex::default(),
             waking: Mutex::default(),
             opening: Mutex::default(),
@@ -526,8 +572,21 @@ impl PluginHost {
             slots: Arc::new(Semaphore::new(MANAGE_SLOTS)),
             ready: AtomicBool::new(false),
             listings: watch::Sender::new(Arc::default()),
+            added: Mutex::default(),
         });
         first_use.attach(&state);
+        // A call to a lazy plugin's tool wakes it through the host.
+        shared.tools.attach(Arc::downgrade(&state));
+        // A problem the first `Settings:For` read of a folder finds is
+        // shown as a folder change's is.
+        let weak = Arc::downgrade(&state);
+        shared
+            .settings
+            .set_notes(Arc::new(move |plugin: &str, line: &str| {
+                if let Some(state) = weak.upgrade() {
+                    PluginHost(state).note_folder(Some(plugin), line);
+                }
+            }));
         state.send_listings();
         state.recompute_eager();
         kernel.register_with(pattern, Arc::new(PluginFactory { shared }), cfg.policy);
@@ -554,6 +613,7 @@ impl PluginHost {
             }
         }
         tokio::spawn(restarter(Arc::downgrade(&host.0)));
+        folders::spawn_watch(Arc::downgrade(&host.0));
         Ok(host)
     }
 
@@ -746,16 +806,299 @@ impl PluginHost {
         }
     }
 
+    /// The repo roots whose folder file the host watches.
+    pub fn folder_roots(&self) -> Vec<PathBuf> {
+        self.0.shared.settings.folder_roots()
+    }
+
+    /// A thread opened in `dir` (plugin API v3 spec 11.3). The host watches
+    /// the `.h7/config.toml` of its repo from now on. When the file
+    /// proposes values the person has not answered, the window `caller`
+    /// names (the most recent one when `None`) gets one pack view.
+    pub async fn open_folder(&self, dir: &Path, caller: Option<String>) {
+        let (dir, home) = (dir.to_path_buf(), self.0.home.clone());
+        let read = tokio::task::spawn_blocking(move || {
+            let root = folders::repo_root(&dir)?;
+            let folder = Folder::read(&root, Some(&home));
+            Some((root, folder))
+        })
+        .await;
+        if let Ok(Some((root, folder))) = read {
+            self.folder_is(&root, folder, caller).await;
+        }
+    }
+
+    /// Each thread's folder and the setting values it sets for itself,
+    /// by thread address (plugin API v3 spec 11.2); a thread left out is
+    /// gone. The running plugins' `Settings:For(thread)` views take them,
+    /// and `Settings.Changed` fires for each value that changed.
+    pub async fn threads_are(&self, now: BTreeMap<String, crate::settings::ThreadInfo>) {
+        let book = Arc::clone(&self.0.shared.settings);
+        // The first read of a thread's folder reads its files.
+        let wakes = tokio::task::spawn_blocking(move || book.threads_are(now)).await;
+        for w in wakes.unwrap_or_default() {
+            crate::actor::wake_settings(&w.ctx, w.inc);
+        }
+    }
+
+    /// The folder file at `root`, or its pack lock, changed: the running
+    /// plugins read the new values, and a change to a gated value asks
+    /// again, showing only what changed.
+    pub async fn folder_changed(&self, root: &Path) {
+        let (r, home) = (root.to_path_buf(), self.0.home.clone());
+        let read = tokio::task::spawn_blocking(move || Folder::read(&r, Some(&home))).await;
+        if let Ok(folder) = read {
+            self.folder_is(root, folder, None).await;
+        }
+    }
+
+    async fn folder_is(&self, root: &Path, folder: Folder, caller: Option<String>) {
+        let s = &self.0;
+        if let Some(why) = &folder.proposal.problem {
+            self.note_folder(None, &format!("{}: {why}", root.display()));
+        }
+        for w in s.shared.settings.folder_set(root, folder.clone()) {
+            crate::actor::wake_settings(&w.ctx, w.inc);
+        }
+        // An accepted value that does not apply is shown whether or not
+        // the plugin read the folder yet.
+        let refused: Vec<(String, Vec<String>)> = read(&s.shared.specs)
+            .iter()
+            .map(|(name, spec)| {
+                let lines = crate::settings::folder_layer(name, &spec.manifest.settings, &folder).1;
+                (name.clone(), lines)
+            })
+            .collect();
+        for (plugin, lines) in refused {
+            for line in lines {
+                self.note_folder(Some(&plugin), &line);
+            }
+        }
+        self.ask_pack(root, &folder, caller).await;
+    }
+
+    /// Shows a folder or thread setting problem once: in the plugin's log
+    /// and as an `h7/plugin_setting_invalid` notice (class `config`).
+    fn note_folder(&self, plugin: Option<&str>, line: &str) {
+        let s = &self.0;
+        let key = format!("{}\n{line}", plugin.unwrap_or_default());
+        if !lock(&s.folder_notes).insert(key) {
+            return;
+        }
+        let addr = match plugin {
+            Some(p) => {
+                s.shared.books.with(p, |b| b.write(Level::Warn, line));
+                s.node.child("plugin", p).unwrap_or_else(|_| s.node.clone())
+            }
+            None => s.svc.clone(),
+        };
+        let message = match plugin {
+            Some(p) => format!("{p}: {line}"),
+            None => line.to_string(),
+        };
+        s.shared.notices.notice(Notice::new(
+            codes::PLUGIN_SETTING_INVALID.as_str(),
+            addr,
+            message,
+            if line.starts_with("the thread sets") {
+                "set the chat's value again, or reset it"
+            } else {
+                "fix the value in the folder's .h7/config.toml"
+            },
+        ));
+    }
+
+    /// Shows the refused values among `items`, never the value itself. A
+    /// value for a plugin that is not installed is not a problem: it waits.
+    fn note_refused(&self, root: &Path, items: &[folders::Item]) {
+        for it in items.iter().filter(|it| it.refused.is_some()) {
+            let installed = read(&self.0.shared.specs).contains_key(&it.plugin);
+            let setting = self.setting_of(&it.plugin, &it.key);
+            let Some(why) = folders::quiet_refusal(&it.id, &it.value, setting.as_ref()) else {
+                continue;
+            };
+            let line = format!(".h7/config.toml sets {}, which is not used: {why}", it.id);
+            if installed {
+                self.note_folder(Some(&it.plugin), &line);
+            } else if !it.id.contains('/') {
+                self.note_folder(None, &format!("{}: {line}", root.display()));
+            }
+        }
+    }
+
+    /// The setting `key` of the installed plugin `plugin`.
+    fn setting_of(&self, plugin: &str, key: &str) -> Option<Setting> {
+        let specs = read(&self.0.shared.specs);
+        let spec = specs.get(plugin)?;
+        spec.manifest
+            .settings
+            .iter()
+            .find(|s| s.key == key)
+            .cloned()
+    }
+
+    /// Opens the pack view for `folder` at `root` when its file proposes
+    /// values the person has not answered and one of them could apply.
+    /// Only the values that changed since the last answer are listed.
+    async fn ask_pack(&self, root: &Path, folder: &Folder, caller: Option<String>) {
+        let s = &self.0;
+        let p = &folder.proposal;
+        if p.hash.is_none() {
+            return;
+        }
+        if lock(&s.packs).values().any(|a| a.root == root) {
+            return;
+        }
+        let setting = |plugin: &str, key: &str| self.setting_of(plugin, key);
+        let items = folders::review(p, folder.answered.as_ref(), &setting);
+        if !folders::worth_asking(&items) {
+            // Nothing the person could accept (a value went, or only
+            // refused ones changed): show why, and note the new file. A
+            // refused value stays unanswered, so it is asked once it could
+            // apply.
+            self.note_refused(root, &items);
+            let answered = folder.answered.as_ref().map(|a| a.hash.as_str());
+            if answered == p.hash.as_deref() {
+                return;
+            }
+            let (home, r, p) = (s.home.clone(), root.to_path_buf(), p.clone());
+            let saved = tokio::task::spawn_blocking(move || {
+                let mut trust = folders::Trust::load(&home);
+                trust.seen(&r, &p);
+                trust.save(&home)
+            })
+            .await;
+            if !matches!(saved, Ok(Ok(()))) {
+                tracing::warn!(folder = %root.display(), "{} was not saved", folders::TRUST_FILE);
+            }
+            return;
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or(0);
+        let id = format!("pack-{now}-{}", PACK_SEQ.fetch_add(1, Ordering::Relaxed));
+        let Ok(addr) = s.svc.child("prompt", &id) else {
+            return;
+        };
+        let ask = i::Ask {
+            prompt: addr.to_string(),
+            form: i::AskForm::Multi as i32,
+            question: format!(
+                "{} sets these for its folder. Accept the ones H7 should use.",
+                root.display()
+            ),
+            choices: items
+                .iter()
+                .map(|it| i::AskChoice {
+                    id: it.id.clone(),
+                    label: folders::label_of(it),
+                    detail: Some(folders::detail_of(it)),
+                    group: Some(it.plugin.clone()),
+                    keywords: vec![it.key.clone()],
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let wait = u64::try_from(PACK_WAIT.as_millis()).unwrap_or(u64::MAX);
+        let mut props = crate::ui::prompt_props(&ask, None, now.saturating_add(wait));
+        // A refused value is listed, greyed, but cannot be picked.
+        let open: Vec<Value> = (items.iter())
+            .filter(|it| it.refused.is_none())
+            .map(|it| Value::Str(it.id.clone()))
+            .collect();
+        for (k, v) in props.iter_mut() {
+            if *k == "choices" {
+                *v = Value::List(open.clone());
+            }
+        }
+        lock(&s.packs).insert(
+            id.clone(),
+            PackAsk {
+                root: root.to_path_buf(),
+                proposal: p.clone(),
+                items,
+                addr: addr.clone(),
+            },
+        );
+        s.shared.ui.set(&addr, props);
+        let intent = i::Intent {
+            id: format!("server:{id}"),
+            kind: i::IntentKind::Open as i32,
+            from: "server".into(),
+            view: Some(i::View {
+                kind: i::ViewKind::Pack as i32,
+                prompt: Some(addr.to_string()),
+                ..i::View::default()
+            }),
+            sent_ms: now,
+            ..i::Intent::default()
+        };
+        let target = i::Target { caller, all: false };
+        if let Err(e) = s.shared.intents.deliver(intent, target) {
+            // No window now (at startup, say): nothing waits, so the next
+            // thread opened in the folder asks again.
+            tracing::info!(folder = %root.display(), error = %e.message, "the pack view found no window");
+            lock(&s.packs).remove(&id);
+            s.shared.ui.remove(&addr);
+        }
+    }
+
+    /// The person answered the pack prompt `id` (`svc/plugins`' `reply`):
+    /// `answer` is the JSON list of the ids accepted; `None` when it timed
+    /// out. False when `id` is no pack prompt.
+    pub(crate) async fn pack_answered(&self, id: &str, answer: Option<&str>) -> bool {
+        let s = &self.0;
+        let Some(ask) = lock(&s.packs).remove(id) else {
+            return false;
+        };
+        let state = if answer.is_some() {
+            h7_services_api::pb::tree::PromptState::Answered
+        } else {
+            h7_services_api::pb::tree::PromptState::TimedOut
+        };
+        let status = if answer.is_some() {
+            "answered"
+        } else {
+            "timed_out"
+        };
+        s.shared.ui.set(
+            &ask.addr,
+            vec![
+                ("state", Value::I64(i64::from(state as i32))),
+                ("status", Value::Str(status.into())),
+            ],
+        );
+        s.shared.ui.remove(&ask.addr);
+        // Nobody answered: nothing is recorded, so the next thread asks.
+        let Some(answer) = answer else {
+            return true;
+        };
+        let accepted: BTreeSet<String> = serde_json::from_str::<Vec<String>>(answer)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let (home, root) = (s.home.clone(), ask.root.clone());
+        let saved = tokio::task::spawn_blocking(move || {
+            let mut trust = folders::Trust::load(&home);
+            trust.record(&ask.root, &ask.proposal, &ask.items, &accepted);
+            trust.save(&home)
+        })
+        .await;
+        if !matches!(saved, Ok(Ok(()))) {
+            tracing::warn!(folder = %root.display(), "{} was not saved", folders::TRUST_FILE);
+        }
+        self.folder_changed(&root).await;
+        true
+    }
+
     /// `name`'s last log lines. A stopped plugin is revived (spec 7.4): a
     /// lazy one starts on its next letter, an eager one at the restarter's
     /// next scan. Never waits for a start.
     pub fn log(&self, name: &str) -> Result<Vec<LogLine>, HostError> {
+        let lines = self.peek_log(name)?;
         let s = &self.0;
-        if !s.knows(name) {
-            return Err(HostError::Unknown(name.to_string()));
-        }
         let books = s.shared.books.clone();
-        let lines = books.log(name);
         let (Some(kernel), Ok(addr)) = (s.kernel.upgrade(), s.plugin_addr(name)) else {
             return Ok(lines);
         };
@@ -784,6 +1127,17 @@ impl PluginHost {
             _ => {}
         }
         Ok(lines)
+    }
+
+    /// `name`'s last log lines, without reviving it (`plugins.log` with
+    /// `peek`): `h7 plugin dev` reads the log of a plugin that keeps
+    /// failing without restarting it.
+    pub fn peek_log(&self, name: &str) -> Result<Vec<LogLine>, HostError> {
+        let s = &self.0;
+        if !s.knows(name) {
+            return Err(HostError::Unknown(name.to_string()));
+        }
+        Ok(s.shared.books.log(name))
     }
 
     /// This node's address.
@@ -841,6 +1195,51 @@ impl PluginHost {
             }
         }
         woke
+    }
+
+    /// The agent called `plugin`'s `tool` (its name in `[tools]`) and
+    /// `plugin` has not taken it: wakes it when one of its `tool:`
+    /// triggers matches, written or derived (plugin API v3 12), writes the
+    /// trigger to its log, and waits for its start. A call that comes
+    /// while another wakes it waits for the same start. False when no
+    /// trigger matches, the plugin is eager, or it is held after a stop.
+    pub(crate) async fn tool_called(&self, plugin: &str, tool: &str) -> bool {
+        let s = &self.0;
+        if s.is_eager(plugin) {
+            return false;
+        }
+        let Some(spec) = s.spec(plugin) else {
+            return false;
+        };
+        let Ok(Load::Lazy(triggers)) = load_of(&spec) else {
+            return false;
+        };
+        let called = Happening::Tool { plugin, tool };
+        let Some(hit) = triggers.into_iter().find(|t| t.matches(plugin, &called)) else {
+            return false;
+        };
+        // Parked: it never ran. Live: it is starting (or runs, and the
+        // wake below answers at once).
+        let (Ok(kernel), Ok(addr)) = (s.kernel(), s.plugin_addr(plugin)) else {
+            return false;
+        };
+        if !matches!(kernel.presence(&addr), Presence::Parked | Presence::Live) {
+            return false;
+        }
+        drop(kernel);
+        // The first call writes the cause; the others wait for the same start.
+        let claim = Opening::claim(s, plugin);
+        if claim.is_some() && s.waits(plugin) {
+            let line = format!("loaded by {}", Cause::Trigger(hit));
+            s.shared.books.with(plugin, |b| b.write(Level::Info, &line));
+        }
+        match self.ensure_plugin(plugin).await {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(plugin = %plugin, error = %e, "waking a lazy plugin for its tool failed");
+                false
+            }
+        }
     }
 
     /// Wakes `name` and waits for its start. Its own failure to start is
@@ -909,6 +1308,149 @@ impl PluginHost {
                 tracing::warn!(plugin = %name, error = %e, "starting an installed plugin failed");
             }
         }
+    }
+
+    /// Loads the plugin in `dir` for the life of the server
+    /// (`plugins.dev_add`, plugin API v3 16.1), in front of an installed
+    /// plugin of the same name, which stops. It starts now if it is eager,
+    /// and reloads 200 ms after each change to its files. A folder already
+    /// loaded (added before, or in `[plugins] dev`) changes nothing.
+    /// Returns the plugin's name, broken or not, and whether this call
+    /// added the folder: a caller that added nothing must not take it out.
+    /// A plugin that fails to start is still added; its log says why.
+    pub async fn dev_add(&self, dir: &Path) -> Result<(String, bool), HostError> {
+        let s = &self.0;
+        let refuse = |why| HostError::DevFolder {
+            dir: dir.to_path_buf(),
+            why,
+        };
+        if !dir.is_absolute() {
+            return Err(refuse("it is not an absolute path"));
+        }
+        let at = dir.to_path_buf();
+        let is_dir = tokio::task::spawn_blocking(move || at.is_dir())
+            .await
+            .unwrap_or(false);
+        if !is_dir {
+            return Err(refuse("it is not a folder"));
+        }
+        let _manage = s.manage.lock().await;
+        if let Some(name) = s.dev_name(dir) {
+            return Ok((name, false));
+        }
+        let fresh = {
+            let dir = dir.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                read_one(&dir, Origin::Dev, UNVERIFIED, Consents::dev())
+            })
+            .await
+            .map_err(std::io::Error::other)?
+        };
+        let name = match &fresh {
+            Ok(spec) => spec.name.clone(),
+            Err(b) => b.name.clone(),
+        };
+        if let Some((other, Origin::Dev, _)) = s.source_of(&name) {
+            return Err(HostError::DevTaken { name, dir: other });
+        }
+        let addr = s.plugin_addr(&name)?;
+        let kernel = s.kernel()?;
+        s.place(&name, fresh);
+        // An installed copy of the same name stops while the folder runs.
+        let parking = s.shared.hooks.parking(&name);
+        if matches!(kernel.presence(&addr), Presence::Live | Presence::Parking)
+            && let Err(e) = kernel.park(&addr).await
+        {
+            tracing::warn!(plugin = %name, error = %e, "parking the installed copy failed");
+        }
+        drop(parking);
+        s.shared.books.revived(&name);
+        s.shared.hooks.forget(&name);
+        s.shared.tools.forget(&name);
+        kernel.revive(&addr);
+        drop(kernel);
+        s.recompute_eager();
+        crate::service::retrigger(s);
+        let watcher = crate::watch::spawn(self, vec![dir.to_path_buf()]);
+        let added = Added {
+            name: name.clone(),
+            watcher,
+        };
+        if let Some(old) = lock(&s.added).insert(dir.to_path_buf(), added) {
+            old.watcher.abort();
+        }
+        let line = format!("loaded from the dev folder {}", dir.display());
+        s.shared.books.with(&name, |b| b.write(Level::Info, &line));
+        crate::watch::write_check(s, &name, dir).await;
+        if s.is_eager(&name) {
+            s.note_start(&name);
+            // The folder is in by now: an error here is logged, as `adopt`
+            // does, so the caller still takes the folder out.
+            if let Err(e) = self.ensure_plugin(&name).await {
+                tracing::warn!(plugin = %name, error = %e, "starting a dev plugin failed");
+            }
+        }
+        Ok((name, true))
+    }
+
+    /// Stops and drops the plugin `plugins.dev_add` loaded from `dir`,
+    /// and stops watching the folder (`plugins.dev_remove`). An installed
+    /// plugin of the same name starts again. A folder `[plugins] dev`
+    /// lists stays loaded. Returns the plugin's name.
+    pub async fn dev_remove(&self, dir: &Path) -> Result<String, HostError> {
+        let s = &self.0;
+        let manage = s.manage.lock().await;
+        let Some(added) = lock(&s.added).remove(dir) else {
+            return s.dev_name(dir).ok_or_else(|| HostError::DevFolder {
+                dir: dir.to_path_buf(),
+                why: "plugins.dev_add did not load it",
+            });
+        };
+        added.watcher.abort();
+        let name = added.name;
+        let ours = |origin: Origin, at: &Path| origin == Origin::Dev && at == dir;
+        let spec = {
+            let mut specs = write(&s.shared.specs);
+            match specs.get(&name) {
+                Some(spec) if ours(spec.origin, &spec.dir) => specs.remove(&name),
+                _ => None,
+            }
+        };
+        let broken = {
+            let mut b = write(&s.broken);
+            match b.get(&name) {
+                Some(e) if ours(e.origin, &e.dir) => b.remove(&name),
+                _ => None,
+            }
+        };
+        if spec.is_none() && broken.is_none() {
+            return Ok(name);
+        }
+        if let (Ok(kernel), Ok(addr)) = (s.kernel(), s.plugin_addr(&name)) {
+            let parking = s.shared.hooks.parking(&name);
+            if let Err(e) = kernel.park(&addr).await {
+                tracing::warn!(plugin = %name, error = %e, "parking a dev plugin failed");
+            }
+            drop(parking);
+            kernel.revive(&addr);
+        }
+        crate::codes::clear(&name);
+        s.shared.books.revived(&name);
+        s.shared.hooks.forget(&name);
+        s.shared.tools.forget(&name);
+        s.send_listings();
+        s.recompute_eager();
+        crate::service::retrigger(s);
+        drop(manage);
+        // The installed copy it stood in front of comes back.
+        let installed = s.home.join("plugins").join(&name);
+        let has = tokio::task::spawn_blocking(move || installed.join("plugin.toml").is_file())
+            .await
+            .unwrap_or(false);
+        if has {
+            self.adopt(std::slice::from_ref(&name)).await;
+        }
+        Ok(name)
     }
 
     /// Takes back what the person let an installed plugin do: change
@@ -1298,7 +1840,9 @@ pub(crate) async fn record_first_use(
     Ok(())
 }
 
-/// The plugin folders in `<home>/plugins` (no dot names, no files).
+/// The plugin folders in `<home>/plugins` (no dot names, no files). A
+/// reserved name is H7's own folder, never a plugin: `plugins/dev` holds
+/// the agent's dev plugins.
 fn installed_dirs(home: &Path) -> std::io::Result<Vec<PathBuf>> {
     let plugins = home.join("plugins");
     let entries = match std::fs::read_dir(&plugins) {
@@ -1309,8 +1853,9 @@ fn installed_dirs(home: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut dirs = Vec::new();
     for entry in entries {
         let entry = entry?;
-        let dot = entry.file_name().to_string_lossy().starts_with('.');
-        if !dot && entry.file_type()?.is_dir() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let skip = name.starts_with('.') || manifest::RESERVED.contains(&name.as_str());
+        if !skip && entry.file_type()?.is_dir() {
             dirs.push(entry.path());
         }
     }
@@ -1538,10 +2083,10 @@ fn load_of(spec: &PluginSpec) -> Result<Load, String> {
 /// Whether the manifest makes `spec` eager: `[load] eager`, a forced
 /// scope (a hook scope among them), a manifest the catalog refuses (its
 /// stop at start is the visible error, never a silent lazy plugin), or a
-/// written trigger nothing in 0.6 fires (`row:`, `tool:`; decision 12).
-/// `folder:` and `file:` wait for a thread to open (`PluginHost::opened`).
-/// Derived triggers never make it eager: a derived `tool:` waits, as the
-/// plugin did before triggers were derived.
+/// written trigger nothing in 0.6 fires (`row:`; decision 12).
+/// `folder:` and `file:` wait for a thread to open (`PluginHost::opened`),
+/// and `tool:`, written or derived, for the agent's first call
+/// (`PluginHost::tool_called`).
 fn eager_by_manifest(spec: &PluginSpec) -> bool {
     let m = &spec.manifest;
     let forced = match catalog::uses(m, h7_services_api::registry::GRANTS) {
@@ -1551,9 +2096,7 @@ fn eager_by_manifest(spec: &PluginSpec) -> bool {
     let on: Vec<&str> = m.load.on.iter().map(String::as_str).collect();
     match plan(&spec.name, &on, m.load.eager, forced) {
         Err(_) | Ok(Load::Eager(_)) => true,
-        Ok(Load::Lazy(triggers)) => {
-            (triggers.iter()).any(|t| matches!(t, Trigger::Row(_) | Trigger::Tool(_)))
-        }
+        Ok(Load::Lazy(triggers)) => (triggers.iter()).any(|t| matches!(t, Trigger::Row(_))),
         Ok(Load::Library) => false,
     }
 }
@@ -1579,7 +2122,7 @@ fn start_reason(spec: &PluginSpec) -> Option<String> {
     let on: Vec<&str> = m.load.on.iter().map(String::as_str).collect();
     match plan(&spec.name, &on, false, None).ok()? {
         Load::Lazy(triggers) => (triggers.into_iter())
-            .find(|t| matches!(t, Trigger::Row(_) | Trigger::Tool(_)))
+            .find(|t| matches!(t, Trigger::Row(_)))
             .map(|t| format!("nothing fires {t} yet")),
         _ => None,
     }
