@@ -523,10 +523,7 @@ fn interface_calls_the_provider_the_host_finds_or_refuses_with_its_code() {
                 .eval::<mlua::Value>()
         })
         .unwrap_err();
-    assert!(
-        err.to_string().contains("h7/plugin_export_missing"),
-        "{err}"
-    );
+    assert!(err.to_string().contains("h7/export_missing"), "{err}");
     let err = vm
         .run(Entry::Event, |lua| {
             lua.load("return h7:GetService('Plugins'):Interface('other')")
