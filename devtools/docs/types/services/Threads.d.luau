@@ -98,6 +98,7 @@ export type ThreadsEvent =
 	| ThreadsEventOf<"thread.goal", { Condition: string, State: string, Reason: string? }>
 	| ThreadsEventOf<"thread.handoff", { Carries: string }>
 	| ThreadsEventOf<"thread.hook", { Event: string, InputJson: string, ToolUseId: string? }>
+	| ThreadsEventOf<"thread.hooked", { Point: string, Plugin: string, Verdict: ThreadHookVerdict, Reason: string?, Ms: number, Code: string? }>
 	| ThreadsEventOf<"thread.images", { Hashes: { buffer }, MediaTypes: { string } }>
 	| ThreadsEventOf<"thread.limits", { Session: number?, Weekly: number?, ResetsAtMs: number?, Limited: boolean }>
 	| ThreadsEventOf<"thread.mode_changed", { Mode: string }>
