@@ -11,6 +11,13 @@
 //!
 //! A file is written only when it declares something. The files are
 //! generated, never checked in, and never part of the plugin folder.
+//!
+//! `h7 plugin types <dir>` writes one file instead, into the plugin folder
+//! (plugin API v3 16.2): `types/plugin.d.luau` ([`plugin_file`]), with the
+//! same settings, stores and dependency exports, plus the hook points the
+//! plugin declares and its error codes, which type `h7:Error`'s `code`.
+//! Editors load it beside H7's shipped types; `h7 plugin check` writes it
+//! again when the folder has one.
 
 mod exports;
 
@@ -20,17 +27,23 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use h7_errors::codes;
+use h7_services_api::registry;
+use h7_services_api::rt::HookInfo;
 use toml::{Table, Value};
 
 use crate::manifest::doc::Doc;
 use crate::manifest::parse::valid_name;
 use crate::manifest::problem::{Problem, Severity};
 use crate::manifest::settings::{Kind, Setting};
+use crate::manifest::{Manifest, StoreType as ManifestStoreType};
 
 pub use exports::exports_types;
 
 /// The generated files, by name.
 pub const FILES: [&str; 3] = ["settings.d.luau", "stores.d.luau", "deps.d.luau"];
+
+/// The one file `h7 plugin types` writes, by path in the plugin folder.
+pub const PLUGIN_FILE: &str = "types/plugin.d.luau";
 
 /// What the types are made from: a plugin's name, settings, stores and
 /// dependencies.
@@ -44,6 +57,10 @@ pub struct TypesInput {
     pub dependencies: Vec<String>,
     /// The optional ones among them.
     pub optional: BTreeSet<String>,
+    /// The hook points it declares (`[hooks.<key>]`), by schema key.
+    pub hooks: Vec<String>,
+    /// Its error codes (`[errors.<name>]`), by name.
+    pub errors: Vec<String>,
 }
 
 /// A declared store (`[storage.stores.<name>]`): the parts the types need.
@@ -161,13 +178,75 @@ impl TypesInput {
             // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             return Err(format!("dependency {bad:?} is not a plugin name"));
         }
+        // Sorted, as a parsed manifest's maps are; `x-` keys declare nothing.
+        let keys = |table: &str| -> Vec<String> {
+            let mut keys: Vec<String> = t
+                .get(table)
+                .and_then(Value::as_table)
+                .map(|d| d.keys().filter(|k| !k.starts_with("x-")).cloned().collect())
+                .unwrap_or_default();
+            keys.sort();
+            keys
+        };
         Ok(TypesInput {
             name,
             settings,
             stores,
             dependencies,
             optional,
+            hooks: keys("hooks"),
+            errors: keys("errors"),
         })
+    }
+
+    /// The parts the types need from a parsed manifest.
+    pub fn from_manifest(m: &Manifest) -> TypesInput {
+        let stores = m
+            .storage
+            .iter()
+            .flat_map(|s| &s.stores)
+            .map(|(name, s)| {
+                let store = StoreDecl {
+                    scope: s.scope.clone(),
+                    version: s.version,
+                    record: s.record,
+                    schema: from_manifest_type(&s.schema),
+                };
+                (name.clone(), store)
+            })
+            .collect();
+        TypesInput {
+            name: m.name.clone(),
+            settings: m.settings.clone(),
+            stores,
+            dependencies: m.dependencies.keys().cloned().collect(),
+            optional: (m.dependencies.iter())
+                .filter(|(_, d)| d.optional)
+                .map(|(k, _)| k.clone())
+                .collect(),
+            hooks: m.hooks.keys().cloned().collect(),
+            errors: m.errors.keys().cloned().collect(),
+        }
+    }
+}
+
+fn from_manifest_type(t: &ManifestStoreType) -> StoreType {
+    match t {
+        ManifestStoreType::Atom {
+            base,
+            list,
+            optional,
+        } => StoreType::Atom {
+            base: base.clone(),
+            list: *list,
+            optional: *optional,
+        },
+        ManifestStoreType::Table(fields) => StoreType::Table(
+            fields
+                .iter()
+                .map(|(k, v)| (k.clone(), from_manifest_type(v)))
+                .collect(),
+        ),
     }
 }
 
@@ -317,15 +396,47 @@ pub fn generate(
     if !input.settings.is_empty() {
         files.push(TypeFile {
             name: FILES[0],
-            text: settings_file(input),
+            text: format!(
+                "{}{}",
+                header(&input.name, "plugin.toml"),
+                settings_body(input)
+            ),
         });
     }
     if !input.stores.is_empty() {
         files.push(TypeFile {
             name: FILES[1],
-            text: stores_file(input),
+            text: format!(
+                "{}{}",
+                header(&input.name, "plugin.toml"),
+                stores_body(input)
+            ),
         });
     }
+    let deps = deps_body(input, exports, &mut problems);
+    if !deps.is_empty() {
+        files.push(TypeFile {
+            name: FILES[2],
+            text: format!(
+                "{}{deps}",
+                header(
+                    &input.name,
+                    "plugin.toml and its dependencies' src/exports.luau"
+                )
+            ),
+        });
+    }
+    (files, problems)
+}
+
+/// Each dependency's exports types, renamed, one after the other; empty
+/// when none has any. Why one is left out goes into `problems`.
+fn deps_body(
+    input: &TypesInput,
+    // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
+    exports: &dyn Fn(&str) -> Result<Option<String>, String>,
+    problems: &mut Vec<Problem>,
+) -> String {
     let mut deps = String::new();
     let mut taken: BTreeMap<String, &String> = BTreeMap::new();
     for dep in &input.dependencies {
@@ -364,19 +475,7 @@ pub fn generate(
         taken.extend(names.into_iter().map(|n| (n, dep)));
         let _ = write!(deps, "\n-- {dep}: src/exports.luau\n{text}");
     }
-    if !deps.is_empty() {
-        files.push(TypeFile {
-            name: FILES[2],
-            text: format!(
-                "{}{deps}",
-                header(
-                    &input.name,
-                    "plugin.toml and its dependencies' src/exports.luau"
-                )
-            ),
-        });
-    }
-    (files, problems)
+    deps
 }
 
 /// [`generate`], reading each dependency's `plugin.toml` and
@@ -386,29 +485,95 @@ pub fn generate_with(
     input: &TypesInput,
     find: &dyn Fn(&str) -> Option<PathBuf>,
 ) -> (Vec<TypeFile>, Vec<Problem>) {
-    generate(input, &|dep| {
-        let Some(dir) = find(dep) else {
-            return if input.optional.contains(dep) {
-                Ok(None)
-            } else {
-                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
-                Err("is not installed".into())
-            };
+    generate(input, &|dep| read_exports(input, find, dep))
+}
+
+/// Dependency `dep`'s `src/exports.luau`, from the folder `find` gives for
+/// it: `None` when it declares no `[exports]` or is optional and missing.
+fn read_exports(
+    input: &TypesInput,
+    find: &dyn Fn(&str) -> Option<PathBuf>,
+    dep: &str,
+    // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
+) -> Result<Option<String>, String> {
+    let Some(dir) = find(dep) else {
+        return if input.optional.contains(dep) {
+            Ok(None)
+        } else {
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
+            Err("is not installed".into())
         };
-        let manifest = std::fs::read_to_string(dir.join("plugin.toml"))
-            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
-            .map_err(|e| format!("has no readable plugin.toml ({e})"))?;
-        let manifest: Table =
-            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
-            toml::from_str(&manifest).map_err(|_| "has a plugin.toml that does not parse")?;
-        if !manifest.contains_key("exports") {
-            return Ok(None);
+    };
+    let manifest = std::fs::read_to_string(dir.join("plugin.toml"))
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
+        .map_err(|e| format!("has no readable plugin.toml ({e})"))?;
+    let manifest: Table =
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
+        toml::from_str(&manifest).map_err(|_| "has a plugin.toml that does not parse")?;
+    if !manifest.contains_key("exports") {
+        return Ok(None);
+    }
+    std::fs::read_to_string(dir.join("src").join("exports.luau"))
+        .map(Some)
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
+        .map_err(|e| format!("declares [exports] but has no readable src/exports.luau ({e})"))
+}
+
+/// The text of [`PLUGIN_FILE`]: the settings, stores and dependency
+/// exports of [`generate`], then the hook points the plugin declares and
+/// its error codes, which also type `h7:Error`. `exports` and the
+/// warnings are as [`generate`]'s.
+pub fn plugin_file(
+    input: &TypesInput,
+    // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
+    exports: &dyn Fn(&str) -> Result<Option<String>, String>,
+) -> (String, Vec<Problem>) {
+    let mut problems = Vec::new();
+    let mut out = format!(
+        "--!strict\n-- Generated by `h7 plugin types` from {}'s plugin.toml and its\n\
+         -- dependencies' src/exports.luau. Do not edit: `h7 plugin check` writes\n\
+         -- it again.\n",
+        input.name
+    );
+    if !input.settings.is_empty() {
+        out.push_str(&settings_body(input));
+    }
+    if !input.stores.is_empty() {
+        out.push_str(&stores_body(input));
+    }
+    out.push_str(&deps_body(input, exports, &mut problems));
+    out.push_str(&hooks_body(input));
+    out.push_str(&errors_body(input));
+    (out, problems)
+}
+
+/// [`plugin_file`], reading each dependency as [`generate_with`] does.
+pub fn plugin_file_with(
+    input: &TypesInput,
+    find: &dyn Fn(&str) -> Option<PathBuf>,
+) -> (String, Vec<Problem>) {
+    plugin_file(input, &|dep| read_exports(input, find, dep))
+}
+
+/// Writes `text` to [`PLUGIN_FILE`] in the plugin folder `dir`: the path.
+/// Refuses a `types` that is a link, so nothing is written outside `dir`.
+pub fn write_plugin_file(dir: &Path, text: &str) -> io::Result<PathBuf> {
+    let types = dir.join("types");
+    match std::fs::symlink_metadata(&types) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            // h7-lint: allow(plain-error) io::Result API, InvalidInput names the folder
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} is not a plain folder", types.display()),
+            ));
         }
-        std::fs::read_to_string(dir.join("src").join("exports.luau"))
-            .map(Some)
-            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
-            .map_err(|e| format!("declares [exports] but has no readable src/exports.luau ({e})"))
-    })
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => std::fs::create_dir(&types)?,
+        Err(e) => return Err(e),
+    }
+    let path = types.join("plugin.d.luau");
+    std::fs::write(&path, text)?;
+    Ok(path)
 }
 
 /// Reads the plugin folder `dir`, generates its types and writes them
@@ -503,8 +668,8 @@ fn kind_type(kind: &Kind) -> String {
     }
 }
 
-fn settings_file(input: &TypesInput) -> String {
-    let mut out = header(&input.name, "plugin.toml");
+fn settings_body(input: &TypesInput) -> String {
+    let mut out = String::new();
     let _ = writeln!(
         out,
         "\n--- {}'s settings by key, as their getters read them. Secret settings\n--- are left out: they are read with Secrets:Get.\nexport type SettingValues = {{",
@@ -555,8 +720,8 @@ fn settings_file(input: &TypesInput) -> String {
     out
 }
 
-fn stores_file(input: &TypesInput) -> String {
-    let mut out = header(&input.name, "plugin.toml");
+fn stores_body(input: &TypesInput) -> String {
+    let mut out = String::new();
     for (name, store) in &input.stores {
         let ty = format!("Store_{}", ident(name));
         let (holds, wrapper, getter) = if store.record {
@@ -609,4 +774,72 @@ fn store_luau(t: &StoreType, depth: usize) -> String {
             s
         }
     }
+}
+
+/// `tool_check` as a Luau name part: `ToolCheck`.
+fn camel(key: &str) -> String {
+    key.split(['_', '.'])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut c = w.chars();
+            c.next()
+                .map(|f| f.to_ascii_uppercase().to_string() + c.as_str())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// The hook points the plugin declares: their names, and for each the
+/// handler type `Hooks:On` takes, from the schema's input and verdict
+/// types. A key the schema has no point for is left out (the manifest
+/// check names it).
+fn hooks_body(input: &TypesInput) -> String {
+    let points: Vec<&HookInfo> = (input.hooks.iter())
+        .filter_map(|key| registry::HOOKS.iter().find(|h| h.key == key.as_str()))
+        .collect();
+    if points.is_empty() {
+        return String::new();
+    }
+    let names: Vec<String> = points.iter().map(|h| format!("{:?}", h.name)).collect();
+    let mut out = format!(
+        "\n--- The hook points plugin.toml [hooks] declares.\nexport type PluginHookPoint = {}\n",
+        names.join(" | ")
+    );
+    for h in points {
+        let service = camel(h.service);
+        let message = h.input.rsplit('.').next().unwrap_or(h.input);
+        let _ = writeln!(
+            out,
+            "\n--- A {} handler, for Hooks:On({:?}, ...). It may answer {}.\nexport type Hook_{} = (input: {service}{message}) -> {service}{}Verdict",
+            h.name,
+            h.name,
+            h.verdicts.join(", "),
+            ident(h.key),
+            camel(h.key)
+        );
+    }
+    out
+}
+
+/// The plugin's error codes, by name and as `<plugin>/<name>`, and the
+/// `h7` global whose `Error` takes only them (`never` with none).
+fn errors_body(input: &TypesInput) -> String {
+    let codes: Vec<String> = (input.errors.iter())
+        .flat_map(|e| [format!("{e:?}"), format!("\"{}/{e}\"", input.name)])
+        .collect();
+    let codes = if codes.is_empty() {
+        "never".to_string()
+    } else {
+        codes.join(" | ")
+    };
+    format!(
+        "\n--- {name}'s error codes, from plugin.toml [errors]: what h7:Error takes.\n\
+         export type PluginErrorCode = {codes}\n\n\
+         --- The h7 global, whose Error takes only {name}'s own codes.\n\
+         declare extern type PluginH7 extends H7 with\n\
+         \tfunction Error(self, code: PluginErrorCode, vars: {{ [string]: any }}?): H7Error\n\
+         end\n\n\
+         declare h7: PluginH7\n",
+        name = input.name
+    )
 }

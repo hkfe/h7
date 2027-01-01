@@ -8,6 +8,7 @@
 //! h7-server plugin new <name> [--dir <parent>]
 //! h7-server plugin test [dir] [--json] [-k <text>]
 //! h7-server plugin migrate [dir] [--json]
+//! h7-server plugin types [dir]
 //! ```
 //!
 //! `check` is the manifest, layout, lint and docs check of
@@ -16,7 +17,9 @@
 //! `publish --dry-run` write the registry build exactly as 0.5 did (same
 //! layout rules, same bytes), so published hashes stay valid. `test` runs
 //! the plugin's specs on the plugin host (`crate::plugin_test`). `migrate`
-//! moves a plugin API 2 folder (`schema = 3`) to plugin API 3. Installing,
+//! moves a plugin API 2 folder (`schema = 3`) to plugin API 3. `types`
+//! writes the plugin's own Luau types for editors (`types/plugin.d.luau`).
+//! Installing,
 //! updating and removing are the `plugins` service's (`/plugin` in a
 //! client), not commands here.
 
@@ -24,6 +27,7 @@ mod check;
 mod migrate;
 mod new;
 mod pack;
+mod types;
 
 use std::fmt::Write as _;
 use std::io;
@@ -35,6 +39,7 @@ pub use check::{Checked, check_dirs, fit};
 pub use migrate::{API3_SINCE, Migrated, migrate};
 pub use new::create;
 pub use pack::{Packed, index_entry, pack_dir};
+pub use types::{API_FILE, Written as TypesWritten, shipped, write as write_types};
 
 use crate::error::ServerError;
 use crate::term::Term;
@@ -60,7 +65,9 @@ pub const USAGE: &str = "\
                                          (-k: only the cases whose name contains the text)
   h7-server plugin migrate [dir] [--json]
                                          move a plugin API 2 folder (schema = 3) to plugin API 3:
-                                         rewrites plugin.toml and lists what is left to do";
+                                         rewrites plugin.toml and lists what is left to do
+  h7-server plugin types [dir]           write the plugin's Luau types for editors
+                                         (types/plugin.d.luau), beside H7's shipped ones";
 
 /// The plugin codes, each also in `h7_errors::BUILTIN`.
 pub mod codes {
@@ -102,6 +109,10 @@ pub enum PluginCommand {
     Migrate {
         dir: PathBuf,
         json: bool,
+    },
+    /// Writes the plugin's Luau types (`types/plugin.d.luau`).
+    Types {
+        dir: PathBuf,
     },
     /// The embedded default plugins, and which ones this H7 holds back.
     Defaults {
@@ -362,6 +373,20 @@ pub fn parse(words: &[String]) -> Result<PluginCommand, ServerError> {
             let dir = dir.unwrap_or_else(|| PathBuf::from("."));
             Ok(PluginCommand::Migrate { dir, json })
         }
+        "types" => {
+            let mut dir = None;
+            for w in rest {
+                match w.as_str() {
+                    flag if flag.starts_with('-') => {
+                        return Err(usage(format!("plugin types: unknown flag {flag}")));
+                    }
+                    d if dir.is_none() => dir = Some(PathBuf::from(d)),
+                    extra => return Err(usage(format!("unexpected argument {extra}"))),
+                }
+            }
+            let dir = dir.unwrap_or_else(|| PathBuf::from("."));
+            Ok(PluginCommand::Types { dir })
+        }
         old if is_gone(old, false) => Err(usage(format!(
             "plugin {old} is not in H7 0.6 ({})",
             gone(old)
@@ -432,6 +457,11 @@ pub const VERBS: &[Verb] = &[
         "migrate",
         "[dir] [--json]",
         "moves a plugin API 2 folder (schema = 3) to plugin API 3 and lists what is left to do",
+    ),
+    here(
+        "types",
+        "[dir]",
+        "writes the plugin's Luau types for editors into types/: its settings, stores, dependency exports, hook points and error codes, and H7's shipped types; check writes them again",
     ),
     here(
         "pack",
@@ -725,6 +755,35 @@ pub fn run(cmd: PluginCommand) -> Result<(), ServerError> {
                 println!();
             }
             println!("{}", t.next(&format!("next: {check}"), "Next: ", &check));
+            Ok(())
+        }
+        PluginCommand::Types { dir } => {
+            let dir = pack::folder(&dir)?;
+            let m = h7_plugins_host::manifest::parse_dir(&dir).map_err(|problems| {
+                PluginCmdError::Problems {
+                    dir: dir.clone(),
+                    problems: problems.iter().map(ToString::to_string).collect(),
+                }
+            })?;
+            let api = shipped();
+            let written = types::write(&dir, &m, api.as_deref())?;
+            let wrote = format!("wrote {}", written.plugin.display());
+            println!("{}", t.ok(&wrote, &wrote, ""));
+            match &written.api {
+                Some(api) => {
+                    let copied = format!("copied H7's types to {}", api.display());
+                    println!("{}", t.detail(&format!("  {copied}"), &copied));
+                }
+                None => {
+                    let none = "this H7 ships no plugin API types (a build from source); in \
+                                a checkout, python devtools/docs/examples.py bundle --out \
+                                types/h7.d.luau writes them";
+                    println!("{}", t.detail(&format!("  note: {none}"), none));
+                }
+            }
+            for p in &written.problems {
+                println!("{}", t.detail(&format!("  {p}"), &p.to_string()));
+            }
             Ok(())
         }
         PluginCommand::Test { dir, json, filter } => {

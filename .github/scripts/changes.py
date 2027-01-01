@@ -277,6 +277,8 @@ GROUPS = {
     "luau": [
         "server/plugins/host/src/manifest/*", "server/plugins/host/tests/manifest/*",
         "devtools/plugins/plugin-toolchain.toml",
+        # The plugin API 3 types the h7 plugin types case loads.
+        "server/plugins/runtime/types/*", "devtools/docs/types/services/*", "devtools/docs/examples.py",
     ],
     # The plugins the plugin guides build (devtools/docs/examples.py
     # plugins), checked and tested by the h7-server that runs them, and the
