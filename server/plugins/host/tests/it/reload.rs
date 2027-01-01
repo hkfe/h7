@@ -152,6 +152,9 @@ async fn ten_reloads_leave_one_set_of_handles() {
     assert_eq!(live(&ui.writes()), BTreeSet::from([mount()]), "one mount");
     assert_eq!(holds(&h.host), Holds { vms: 1, prompts: 0 });
     assert_eq!(h.host.listings().borrow().len(), 1, "one catalog row");
+    let chain = h.host.hooks().chain("tool.check");
+    assert_eq!(chain.len(), 1, "one hook holder");
+    assert!(!chain[0].lost, "the hook holder is live");
 
     // One command, one key: each runs once.
     assert!(command(&h, PLUGIN, "bump", "").await);

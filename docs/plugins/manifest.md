@@ -38,6 +38,70 @@ usage = "/wt new <name>"   # starts with /<name>; words after it are arguments
 needs_thread = true
 ```
 
+A command may also give a heading for the `/` menu, other names, and its
+arguments. A client completes each argument as it is typed. `usage` is
+made from the arguments when the table gives none (`/review <target>
+[into]`). A hidden command is left out of the menu but still runs when
+typed:
+
+```toml
+[commands.review]
+description = "Review a branch"
+category = "git"
+aliases = ["rv"]           # other names; one that another command holds is dropped
+hidden = false
+
+[commands.review.args.target]
+kind = "choice"            # text, choice, thread, path, model or option
+required = true            # a required argument comes before any optional one
+complete = true            # a choice the plugin completes with Input:Complete
+doc = "A branch or commit"
+
+[commands.review.args.into]
+kind = "thread"            # thread, path, model and option complete in the client
+```
+
+The plugin completes a choice argument with
+`Input:Complete("review", function(arg, partial, thread) ... end)`, which
+returns at most 200 `{ Id, Label, Detail? }` choices. An alias another
+command's name or an earlier alias already holds is dropped and listed in
+the catalog's conflicts, as two plugins' commands with one name are.
+
+In schema 4 (plugin API 3) a `[hooks.<point>]` table declares a hook
+point the plugin uses, by its schema key. The declaration grants the
+point's scope (`tool_check` grants `hooks:check`), which H7 asks for at
+install, and loads the plugin at start. `hooks` is never listed under
+`[services]`.
+
+```toml
+[hooks.tool_check]
+why = "Stops git push while the tests fail."   # shown at install
+priority = 0   # -100 to 100, higher runs first; 0 by default
+fail = "deny"  # what a fault counts as: one of the point's fail choices
+```
+
+The code registers one handler per point as it loads:
+`h7:GetService("Hooks"):On("tool.check", fn)`. The check refuses an
+unknown point, a `fail` the point does not take, a `Hooks:On` with no
+declaration and a declaration with no `Hooks:On`. The points are listed in
+[`api/hooks.md`](api/hooks.md) and [`api/thread.md`](api/thread.md).
+
+`tool.check` sees every tool call on Claude and the API backend, but only
+the calls Codex and ACP agents ask about. A thread on such a backend says
+so once (`h7/thread_hook_coverage`). `Hooks:Coverage(thread)` lists what
+each point sees on the thread's backend now, as `{ Point, Reach }` with
+`Reach` `all` or `asked`, so a guard can report the gap in its `health()`.
+
+In schema 4 `[provides]` and `[uses]` name the interfaces H7 defines
+that the plugin provides, at a version, or uses, in a range. The check
+asks a provider for what the interface needs, such as the `picker`
+mount. See [`api/interfaces.md`](api/interfaces.md).
+
+```toml
+[provides]
+picker = "1.0"
+```
+
 `h7 plugin new <name> [--with ui,tools,storage] [--dir PATH]` makes a
 schema-3 plugin that passes the check: a command, a key action and a
 setting, plus a status bar segment, a tool the agent can call, or a
@@ -188,6 +252,14 @@ And for every type: `default` (required unless `optional = true`),
 `optional`, `title`, `help`, `group`, `advanced`, `secret`, `reload`,
 `deprecated` and `renamed_from`. An optional `string`, `path` or `model`
 set to `""` reads as unset.
+
+Plugin API 3 adds three layer keys. `folder = true` lets a repo's
+`.h7/config.toml` set the setting for its folder, once the person accepts
+it; `Settings:For(folder)` reads it. `thread = true` lets a chat set it;
+`Settings:For(thread)` and `Settings:Get(key, thread)` read it.
+`loosens = true` marks a setting that widens what the plugin does; a
+folder never sets it, nor a secret or a setting with `hosts`, so `folder`
+cannot go with any of them. See [Settings](../guide/settings.md).
 
 The values live in one place: `<home>/plugins/<name>/settings.toml`, one
 `key = value` line per setting (H7 0.5 kept them in `config.toml` under

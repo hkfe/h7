@@ -2,7 +2,7 @@
 [service]
 name = "Intents"
 key = "intents"
-version = "1.0.0"
+version = "1.1.0"
 doc = "One-shot requests from the server or a plugin to one window (spec contract 5)."
 
 [enums.IntentKind]
@@ -11,15 +11,19 @@ values = { open = 1, focus = 2, close = 3, ask = 4, reply = 5, notify = 6 }
 
 [enums.ViewKind]
 doc = "What a view is."
-values = { mount = 1, thread = 2, picker = 3, settings = 4, plugins = 5, help = 6, log = 7 }
+values = { mount = 1, thread = 2, picker = 3, settings = 4, plugins = 5, help = 6, log = 7, pack = 8 }
 
 [enums.Tone]
 doc = "A meaning, not a colour."
 values = { normal = 1, ok = 2, warn = 3, error = 4 }
 
 [enums.AskForm]
-doc = "How the person answers."
-values = { confirm = 1, pick = 2, text = 3 }
+doc = "How the person answers. A multi answer is a JSON list of ids."
+values = { confirm = 1, pick = 2, text = 3, multi = 4 }
+
+[enums.AskWho]
+doc = "Who may answer an ask. Unset means any."
+values = { any = 1, caller = 2 }
 
 [enums.CallerKind]
 doc = "What started the work that sends the intent."
@@ -43,15 +47,15 @@ fields = { caller = { n = 1, type = "string?", doc = "A caller token." }, all = 
 
 [types.View]
 doc = "One view a window can show."
-fields = { kind = { n = 1, type = "ViewKind" }, plugin = { n = 2, type = "string?", doc = "mount: the plugin that owns it." }, mount = { n = 3, type = "string?", doc = "mount: its id (a panel is panel.<id>)." }, thread = { n = 4, type = "address?", doc = "thread: which thread." }, option = { n = 5, type = "string?", doc = "picker: the catalog Option id (model, mode, effort, backend, or <source>/<key>)." }, plugin_log = { n = 6, type = "string?", doc = "log: the plugin whose log to show." } }
+fields = { kind = { n = 1, type = "ViewKind" }, plugin = { n = 2, type = "string?", doc = "mount: the plugin that owns it." }, mount = { n = 3, type = "string?", doc = "mount: its id (a panel is panel.<id>)." }, thread = { n = 4, type = "address?", doc = "thread: which thread." }, option = { n = 5, type = "string?", doc = "picker: the catalog Option id (model, mode, effort, backend, or <source>/<key>)." }, plugin_log = { n = 6, type = "string?", doc = "log: the plugin whose log to show." }, prompt = { n = 7, type = "address?", doc = "pack: the Prompt node that lists what a folder proposes. Its choices_detail is every value, a refused one with its reason as detail and its id left out of choices. The answer is a multi answer: the ids accepted." } }
 
 [types.AskChoice]
-doc = "One answer to a pick."
-fields = { id = { n = 1, type = "string" }, label = { n = 2, type = "string" }, detail = { n = 3, type = "string?" } }
+doc = "One answer to a pick or a multi, and the item shape of every picker."
+fields = { id = { n = 1, type = "string" }, label = { n = 2, type = "string" }, detail = { n = 3, type = "string?" }, group = { n = 4, type = "string?", doc = "The heading the client lists it under." }, keywords = { n = 5, type = "list<string>", doc = "More words a search finds it by." } }
 
 [types.Ask]
-doc = "A question for one person. The answer comes back through gateway.answer_prompt; first answer wins."
-fields = { prompt = { n = 1, type = "address", doc = "The Prompt node the server opened for it." }, form = { n = 2, type = "AskForm" }, question = { n = 3, type = "string" }, choices = { n = 4, type = "list<AskChoice>" }, default = { n = 5, type = "string?" }, placeholder = { n = 6, type = "string?" }, timeout_ms = { n = 7, type = "u64?" } }
+doc = "A question for one person. The answer comes back through gateway.answer_prompt; first answer wins. Number 12 is kept for away mode's if_away."
+fields = { prompt = { n = 1, type = "address", doc = "The Prompt node the server opened for it." }, form = { n = 2, type = "AskForm" }, question = { n = 3, type = "string" }, choices = { n = 4, type = "list<AskChoice>" }, default = { n = 5, type = "string?" }, placeholder = { n = 6, type = "string?" }, timeout_ms = { n = 7, type = "u64?" }, preview = { n = 8, type = "View?", doc = "pick and multi: a mount of the asking plugin, redrawn as the highlight moves. The client sends the highlighted id through plugin.ui_event." }, pattern = { n = 9, type = "string?", doc = "text: a regex the whole answer must match. The client checks it before it sends; the server checks it again." }, who = { n = 10, type = "AskWho?", doc = "Who may answer. Unset means any." }, source = { n = 11, type = "string?", doc = "pick and multi: the plugin that pages the choices through plugin.ask_page, stamped by the host. When set, choices is empty." } }
 
 [types.Reply]
 doc = "Text for whoever asked."

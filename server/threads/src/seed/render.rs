@@ -59,7 +59,7 @@ pub struct Input<'a> {
 #[derive(Clone, Debug)]
 enum Item {
     Agent(String),
-    Tool(Tool),
+    Tool(Box<Tool>),
     /// A result whose call is not in this turn.
     Result {
         ok: bool,
@@ -204,14 +204,14 @@ fn add(turn: &mut Turn, body: &Body) {
             if turn.origin.is_none() {
                 turn.origin.clone_from(origin);
             }
-            turn.items.push(Item::Tool(Tool {
+            turn.items.push(Item::Tool(Box::new(Tool {
                 id: id.clone(),
                 name: name.clone(),
                 input_json: input_json.clone(),
                 view: view.clone(),
                 result: None,
                 diffs: Vec::new(),
-            }));
+            })));
         }
         Body::ToolResult { id, output, ok } => {
             let call = turn.items.iter_mut().rev().find_map(|i| match i {
@@ -409,6 +409,25 @@ fn tool_lines(t: &Tool, caps: Option<&Caps>) -> Vec<String> {
         out.push(result_line(*ok, output, caps));
     }
     out
+}
+
+/// A tool call as text, uncut, with no result: its lines of 7.4. The
+/// session file trial (`seed::file`) writes another backend's calls so.
+pub(super) fn call_text(name: &str, input_json: &str, view: &ToolView) -> String {
+    let tool = Tool {
+        id: String::new(),
+        name: name.to_owned(),
+        input_json: input_json.to_owned(),
+        view: view.clone(),
+        result: None,
+        diffs: Vec::new(),
+    };
+    tool_lines(&tool, None).join("\n")
+}
+
+/// A tool result as text, uncut: `ok:` or `failed:` and the output.
+pub(super) fn result_text(ok: bool, output: &str) -> String {
+    result_line(ok, output, None)
 }
 
 fn result_line(ok: bool, output: &str, caps: Option<&Caps>) -> String {

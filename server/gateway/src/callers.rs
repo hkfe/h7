@@ -1,8 +1,9 @@
 //! The caller table (contract spec 5.3). Every call a window makes to
-//! `commands.run`, `plugin.command`, `plugin.key` or `plugin.ui_event`
-//! carries an `intents.Caller` the gateway builds: the window's address,
-//! the thread the call names, and an opaque token. A token maps to one
-//! session and dies with it. A caller the client sent is never trusted.
+//! `commands.run`, `plugin.command`, `plugin.key`, `plugin.ui_event`,
+//! `plugin.ask_page` or `plugin.complete` carries an `intents.Caller` the
+//! gateway builds: the window's address, the thread the call names, and an
+//! opaque token. A token maps to one session and dies with it. A caller
+//! the client sent is never trusted.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -122,6 +123,8 @@ enum Stamped {
     Command,
     Key,
     UiEvent,
+    AskPage,
+    Complete,
 }
 
 /// Which stamped call an envelope is, read from its address the way the
@@ -133,6 +136,8 @@ fn stamped(env: &Envelope, method: &str) -> Option<Stamped> {
         ("plugin", _, "command") => Some(Stamped::Command),
         ("plugin", _, "key") => Some(Stamped::Key),
         ("plugin", _, "ui_event") => Some(Stamped::UiEvent),
+        ("plugin", _, "ask_page") => Some(Stamped::AskPage),
+        ("plugin", _, "complete") => Some(Stamped::Complete),
         _ => None,
     }
 }
@@ -197,6 +202,20 @@ pub fn stamp_with(env: Envelope, token: impl FnOnce(&Address) -> Option<String>)
             Err(_) => return env,
         },
         Stamped::UiEvent => match pb::plugin::UiEventRequest::decode(args) {
+            Ok(mut r) => {
+                r.caller = mint(&r.thread, CallerKind::Window);
+                r.encode_to_vec()
+            }
+            Err(_) => return env,
+        },
+        Stamped::AskPage => match pb::plugin::AskPageRequest::decode(args) {
+            Ok(mut r) => {
+                r.caller = mint(&r.thread, CallerKind::Window);
+                r.encode_to_vec()
+            }
+            Err(_) => return env,
+        },
+        Stamped::Complete => match pb::plugin::CompleteRequest::decode(args) {
             Ok(mut r) => {
                 r.caller = mint(&r.thread, CallerKind::Window);
                 r.encode_to_vec()

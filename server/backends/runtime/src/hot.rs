@@ -135,6 +135,8 @@ struct Cmd {
     cause: Option<MsgId>,
     /// A message that asks for a summary turn (`send_summary`).
     summary: bool,
+    /// The taint a user message's entry carries (`send_marked`).
+    taint: u32,
     /// `true` when the input is durable (or records nothing).
     done: oneshot::Sender<bool>,
 }
@@ -201,7 +203,18 @@ impl BackendSession {
     /// An input that could not be recorded (the log failed, or the recorder
     /// is gone) is not sent: [`EngineError::Unrecorded`].
     pub async fn send(&self, input: Input, cause: Option<MsgId>) -> Result<(), EngineError> {
-        self.send_cmd(input, cause, false).await
+        self.send_cmd(input, cause, false, taint::CLEAN).await
+    }
+
+    /// [`BackendSession::send`], a user message's entry marked with
+    /// `taint`: a message a plugin rewrote carries the plugin taint.
+    pub async fn send_marked(
+        &self,
+        input: Input,
+        cause: Option<MsgId>,
+        taint: u32,
+    ) -> Result<(), EngineError> {
+        self.send_cmd(input, cause, false, taint).await
     }
 
     /// Sends `prompt` as a summary turn (routes spec 8.2). The prompt is
@@ -214,7 +227,7 @@ impl BackendSession {
             text: prompt,
             images: Vec::new(),
         };
-        self.send_cmd(input, None, true).await
+        self.send_cmd(input, None, true, taint::CLEAN).await
     }
 
     async fn send_cmd(
@@ -222,12 +235,14 @@ impl BackendSession {
         input: Input,
         cause: Option<MsgId>,
         summary: bool,
+        taint: u32,
     ) -> Result<(), EngineError> {
         let (done, recorded) = oneshot::channel();
         let cmd = Cmd {
             input: input.clone(),
             cause,
             summary,
+            taint,
             done,
         };
         let durable = match self.cmds.send(cmd).await {
@@ -558,6 +573,7 @@ impl Pump {
             input,
             cause,
             summary,
+            taint: marked,
             done,
         } = cmd;
         let gated = matches!(input, Input::Approval { .. } | Input::Answer { .. });
@@ -598,7 +614,7 @@ impl Pump {
                     thread: self.root.clone(),
                     kind: kinds::USER_MESSAGE,
                     body,
-                    taint: taint::CLEAN,
+                    taint: marked,
                 })]
             }
             Input::Approval {
@@ -657,7 +673,8 @@ impl Pump {
                 output,
                 is_error,
             })),
-            Input::Interrupt
+            Input::Precheck { .. }
+            | Input::Interrupt
             | Input::SetModel { .. }
             | Input::SetMode { .. }
             | Input::SetEffort { .. } => Vec::new(),

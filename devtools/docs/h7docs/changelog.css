@@ -1,0 +1,57 @@
+/* H7 site: the changelog page (devtools/docs/h7docs/changelog.py). Builds on the release timeline in pages.css. */
+
+.cl-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* The jump list: every version, and the feed at the end. */
+.cl-jump { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 24px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.cl-jump ul { flex: 1 1 auto; }
+.cl-feed { color: var(--night-3); font: 400 var(--t-note)/1.9 var(--pixel); text-decoration: none; box-shadow: inset 0 -1px var(--line-2); }
+.cl-feed:hover { color: var(--ember); }
+
+/* A version: its number, its date, its days and its GitHub release on the left. */
+.cl .rl-ver { margin: 0; }
+.cl .rl-ver a:hover { color: var(--ember); }
+.cl .rl-kinds a { display: inline-flex; align-items: baseline; gap: 2px; }
+.cl-gh { margin-top: clamp(14px, 1.2vw, 20px); font-size: 14px; line-height: 22px; }
+.cl-gh a { color: var(--night-2); text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+.cl-gh a:hover { color: var(--ember); text-decoration-color: var(--ember); }
+
+/* The Overall summary: the first thing to read about a release. */
+.cl-overall { max-width: 46em; margin-bottom: clamp(22px, 2vw, 34px); padding: clamp(18px, 1.5vw, 26px) clamp(18px, 1.6vw, 28px); border: 1px solid var(--line-2); border-left: 3px solid var(--ember); background: var(--ink2); }
+.rl:not(.rl-latest) .cl-overall { border-left-color: #5a5a5a; }
+.cl-label { margin: 0 0 8px; color: var(--night-3); font: 400 var(--t-note)/1.4 var(--pixel); text-transform: uppercase; letter-spacing: .06em; }
+.cl-overall p:last-child { margin: 0; color: var(--fg); font-size: clamp(17px, 1.05vw, 19px); line-height: 1.55; }
+.cl-overall code, .cl-intro code { padding: 1px 5px; background: var(--ink3); font-size: .86em; }
+.cl-intro { max-width: 46em; margin: 0 0 18px; color: var(--night-2); font-size: 16px; line-height: 1.6; }
+
+/* The days. */
+.cl-day { scroll-margin-top: calc(var(--top) + 20px); }
+.cl-day + .cl-day { margin-top: clamp(30px, 2.6vw, 44px); }
+.cl-day .rl-kind { margin-top: 0; }
+.cl-day .rl-kind a { color: inherit; text-decoration: none; }
+.cl-day .rl-kind a:hover { color: var(--ember); }
+.rl-prose .cl-part { margin: 30px 0 2px; color: var(--night-2); font: 400 var(--t-note)/1.5 var(--pixel); text-transform: uppercase; letter-spacing: .06em; }
+.rl-prose .rl-kind + .cl-part { margin-top: 18px; }
+.rl-prose .cl-entries { margin: 0; padding: 0; list-style: none; }
+.rl-prose .cl-entry { margin: 0; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.rl-prose .cl-entry:last-child { border-bottom: 0; }
+.rl-prose .cl-entry::before { display: none; }
+.cl-entry p { margin: 0; }
+.cl-what { color: var(--night-2); }
+.cl-what strong { color: var(--fg); }
+.cl-meta { margin-top: 6px !important; color: var(--night-3); font-size: 14px; line-height: 1.55; }
+.cl-meta code { font-size: .9em; }
+.cl-tag { display: inline-block; margin-right: 6px; padding: 0 6px; border: 1px solid var(--line-2); color: var(--night-2); font: 400 11.5px/18px var(--pixel); vertical-align: 1px; }
+.cl-up .cl-tag { border-color: var(--under); color: var(--ember); }
+.cl-by { margin-top: 6px !important; color: var(--night-3); font: 400 var(--t-note)/1.6 var(--pixel); }
+.cl-by a { color: var(--night-2); text-decoration: none; }
+.cl-by a:hover { color: var(--ember); }
+.cl-none { color: var(--night-2); }
+
+@media (max-width: 900px) {
+  .cl .rl-when { position: static; }
+  .cl-overall { padding: 16px; }
+}
+@media (max-width: 640px) {
+  .cl-jump { gap: 6px 16px; }
+}

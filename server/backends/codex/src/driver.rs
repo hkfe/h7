@@ -587,6 +587,8 @@ impl CliDriver for CodexDriver {
             Input::ToolResult { .. } => Err(DriverError::Unsupported(
                 "tool results from H7 (Codex runs its own tools)",
             )),
+            // Codex asks no precheck: the answer names no request.
+            Input::Precheck { request_id, .. } => Err(DriverError::NoRequest(request_id)),
         }
     }
 }

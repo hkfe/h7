@@ -20,7 +20,7 @@ import type {
   UiLoadResult,
   ViewEventResult,
 } from "../model"
-import type { AccentView, Catalog, Command as CatalogCommand, MountView, ThreadRow, UiEvent } from "@h7/client"
+import type { AccentView, Catalog, Command as CatalogCommand, MountView, SettingLayer, ThreadRow, UiEvent } from "@h7/client"
 
 export type { CatalogCommand }
 
@@ -32,6 +32,12 @@ export interface CatalogPick {
   provider?: string
   model?: string
   options: Record<string, string>
+}
+
+/** The layer a `catalog.set` writes (plugin API v3 spec 11.2), and for the thread layer the thread. Without it the value is global. */
+export interface SettingAt {
+  layer: SettingLayer
+  thread?: string
 }
 
 /** The server asks this window to copy or read its clipboard (capability `clipboard`). */
@@ -80,6 +86,10 @@ export interface Results {
   "commands.list": CommandsListResult
   "command.run": CommandRunResult
   "ui.reply": Record<string, never>
+  /** The highlight of an ask's pick moved: its preview and its picker provider hear it. */
+  "ui.highlight": Record<string, never>
+  /** The filter of an ask's pick changed: its picker provider hears it. */
+  "ui.query": Record<string, never>
   "ui.form.reply": Record<string, never>
   "ui.load": UiLoadResult
   "ui.key": UiKeyResult
@@ -204,8 +214,8 @@ export interface Server {
   readonly catalog?: Catalog
   /** A thread's provider, model or model options picked (`catalog.select`). */
   select?(thread: string, pick: CatalogPick): Promise<void>
-  /** A setting from the catalog's settings list changed (`catalog.set`). */
-  set?(id: string, value: string): Promise<void>
+  /** A setting from the catalog's settings list changed (`catalog.set`), globally or in the layer `at` names. */
+  set?(id: string, value: string, at?: SettingAt): Promise<void>
   /** A plugin's secret setting from the settings form (`secrets.set_plugin`); never echoed. */
   setSecret?(plugin: string, key: string, value: string): Promise<void>
   /** A thread as the SDK's ThreadsModel reads it (busy, needs you, route, pending route); fake servers may not have it. */
@@ -214,6 +224,10 @@ export interface Server {
   openBackends?(thread: string): void
   /** The commands the window runs itself, listed before the catalog's; older or fake servers have none. */
   localCommands?(): readonly CatalogCommand[]
+  /** What the argument being typed in a `/` line completes to: each its whole line; older or fake servers have none. */
+  completeArg?(line: string, thread?: string): Promise<readonly { line: string; value: string }[]>
+  /** Whether the argument being typed in a `/` line has anything to complete; without it, any can. */
+  completesArg?(line: string, thread?: string): boolean
 }
 
 /** A Server that is a live link: what main.tsx needs beyond the App's port. */

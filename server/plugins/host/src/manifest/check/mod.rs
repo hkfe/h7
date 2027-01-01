@@ -1,12 +1,15 @@
 //! `h7 plugin check` for a schema-3 plugin folder, past its manifest: the
-//! fixed layout (spec §13.1), the H7 lints, strict mode and the docs
-//! check (spec §13.2), and the code passes (error codes spec 8.5). Types,
-//! style and lint by the Luau tools run in h7-server (`plugin_cmd.rs`).
+//! fixed layout (spec §13.1), the H7 lints, strict mode, the docs
+//! check (spec §13.2), what a provider of a named interface must have
+//! (plugin API v3 13.2) and the code passes (error codes spec 8.5).
+//! Types, style and lint by the Luau tools run in h7-server
+//! (`plugin_cmd.rs`).
 
 mod api;
 mod code;
 mod code_passes;
 mod docs;
+mod interfaces;
 mod layout;
 mod lex;
 mod strict;
@@ -20,9 +23,9 @@ use semver::Version;
 use crate::manifest::Manifest;
 use crate::manifest::problem::{Problem, Severity};
 
-/// From this H7 on, a parked capability (a parked call, a `[tools]`
-/// table) fails the check; before it, it is a warning (contract spec 7.6,
-/// decision 13).
+/// From this H7 on, a parked capability (a parked call) fails the check;
+/// before it, it is a warning (contract spec 7.6, decision 13). `[tools]`
+/// is no longer parked (plugin API v3 14.1).
 pub const PARKED_REFUSES_FROM: Version = Version::new(0, 7, 0);
 
 /// How a parked capability shows on H7 `h7`: a warning before
@@ -49,6 +52,7 @@ pub(crate) fn check_plugin(dir: &Path, m: &Manifest) -> Vec<Problem> {
     let mut out = layout::check(dir, m);
     out.extend(docs::check(dir, m));
     out.extend(strict::check(dir, m));
+    out.extend(loosens(m));
     let mut lints = code::Lints::new(m);
     let mut passes = code_passes::Passes::new(dir, m);
     for (rel, path) in sources(dir) {
@@ -64,8 +68,48 @@ pub(crate) fn check_plugin(dir: &Path, m: &Manifest) -> Vec<Problem> {
             )),
         }
     }
+    // What it provides needs what the code makes (plugin API v3 13.2).
+    out.extend(interfaces::check(dir, m, lints.mounts().as_ref()));
     out.extend(lints.finish());
     out.extend(passes.finish());
+    out
+}
+
+/// The words that make a setting look like it widens what the plugin does.
+const LOOSE_WORDS: [&str; 3] = ["allow", "skip", "bypass"];
+
+/// A warning for each setting whose name, title or help says allow, skip
+/// or bypass and that does not say `loosens` (plugin API v3 spec 11.1). A
+/// folder never sets a `loosens` setting; `loosens = false` silences it.
+pub(crate) fn loosens(m: &Manifest) -> Vec<Problem> {
+    let mut out = Vec::new();
+    for s in m.settings.iter().filter(|s| s.loosens.is_none()) {
+        let text = [
+            Some(s.key.as_str()),
+            Some(s.title.as_str()),
+            s.help.as_deref(),
+        ];
+        let loose = text.into_iter().flatten().any(|t| {
+            t.to_lowercase()
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .any(|w| LOOSE_WORDS.iter().any(|l| w.starts_with(l)))
+        });
+        if loose {
+            out.push(
+                Problem::core(
+                    &m.name,
+                    codes::CHECK_LINT,
+                    format!(
+                        "setting {} reads like it widens what the plugin does: add loosens = true \
+                         so a folder cannot set it, or loosens = false if it does not",
+                        s.key
+                    ),
+                )
+                .with_key(vec!["settings".into(), s.key.clone(), "loosens".into()])
+                .with_level(Severity::Warn),
+            );
+        }
+    }
     out
 }
 

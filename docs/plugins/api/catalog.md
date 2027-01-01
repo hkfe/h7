@@ -31,7 +31,7 @@ Each returns a `Future` (a `Stream` for a stream call): `:Await()` (a Stream: `:
 |---|---|---|---|
 | `FollowRoute(thread: string, route: ThreadRoute, mode: string?, effort: string?)` | `Future<nil>` | `catalog:follow`, isolation up to I0 | - |
 | `Select(thread: string, provider: string?, model: string?, options: { [string]: string }, account: string?, caller: IntentsCaller?)` | `Future<CatalogSelectReply>` | `catalog:select` | `h7/catalog_unknown_option`, `h7/catalog_bad_value`, `h7/catalog_disabled` |
-| `Set(id: string, value: string)` | `Future<nil>` | `catalog:set` | `h7/catalog_unknown_option`, `h7/catalog_bad_value`, `h7/catalog_disabled` |
+| `Set(id: string, value: string, layer: CatalogSettingLayer?, thread: string?)` | `Future<nil>` | `catalog:set` | `h7/catalog_unknown_option`, `h7/catalog_bad_value`, `h7/catalog_disabled` |
 | `SetPluginActions(actions: { CatalogAction })` | `Future<nil>` | `catalog:plugin` | `h7/catalog_bad_value` |
 | `SetPluginCommands(commands: { CatalogCommand })` | `Future<nil>` | `catalog:plugin` | `h7/catalog_bad_value` |
 | `SetPluginOptions(options: { CatalogOption })` | `Future<nil>` | `catalog:plugin` | `h7/catalog_bad_value` |
@@ -49,7 +49,13 @@ Picks a thread's provider, model, account and model options. Omitted parts keep 
 
 ### Set
 
-Sets one setting from the catalog's settings list.
+Sets one setting from the catalog's settings list in one layer. An empty
+value clears it in that layer, so the layer below applies again. The
+thread layer keeps the value in the thread's Selection.options, under the
+setting's id; it is refused for a setting whose layers do not list thread,
+and for a thread with no Selection yet. A thread's setting values stay
+when its route changes, and a fork starts with them. The folder layer is a
+repo's .h7/config.toml: set refuses it.
 
 ### SetPluginActions
 
@@ -97,7 +103,7 @@ and settings.
 | `PluginCommandsSet` | `plugin: string`, `commands: { CatalogCommand }` |
 | `PluginOptionsSet` | `plugin: string`, `options: { CatalogOption }` |
 | `ProviderRemoved` | `id: string` |
-| `ProviderSet` | `id: string`, `label: string`, `enabled: boolean`, `reason: string?`, `order: number`, `models: { CatalogModelEntry }`, `commands: { CatalogCommand }`, `takes_over: boolean?`, `default: boolean?`, `accounts: { CatalogAccount }` |
+| `ProviderSet` | `id: string`, `label: string`, `enabled: boolean`, `reason: string?`, `order: number`, `models: { CatalogModelEntry }`, `commands: { CatalogCommand }`, `takes_over: boolean?`, `default: boolean?`, `accounts: { CatalogAccount }`, `hook_coverage: { CatalogHookCoverage }` |
 | `Selected` | `thread: string`, `provider: string`, `model: string`, `options: { [string]: string }`, `account: string?` |
 | `SettingChanged` | `id: string`, `value: string` |
 | `SettingsSet` | `settings: { CatalogOption }` |

@@ -15,13 +15,13 @@ use h7_kernel::{Address, Body, Ctx, Envelope, Grant, Kind, Letter, MsgId};
 use h7_plugins_runtime::error::{BAD_ARGUMENT, UNAVAILABLE};
 use h7_plugins_runtime::faults::Level;
 use h7_plugins_runtime::future::Failure;
-use h7_plugins_runtime::outbox::{CallId, Outgoing};
+use h7_plugins_runtime::outbox::{self, CallId, Outgoing};
 use h7_plugins_runtime::rt::{Entry, VmHandle};
 use h7_plugins_runtime::ui::intent::AskOutcome;
 use h7_plugins_runtime::{bridge, exports, stream};
 use h7_services_api::pb::common::{Call, call::Target};
 use h7_services_api::pb::intents as i;
-use h7_services_api::pb::plugin::{InvokeReply, InvokeRequest};
+use h7_services_api::pb::plugin::{AskPageReply, CompleteReply, InvokeReply, InvokeRequest};
 use h7_services_api::registry;
 use h7_services_api::rt::{self, ServiceError};
 use h7_warden::Refusal;
@@ -42,6 +42,8 @@ use crate::workspaces::{WorkspaceFinder, WorkspaceGrants, folder_arg};
 /// A call a plugin made without a consent it needs: asked the first time
 /// when the plugin may be asked, else refused (`first_use`).
 pub const CONSENT_NEEDED: &str = codes::CONSENT_NEEDED.as_str();
+/// A call above the plugin's API level (plugin API v3 spec 16.5).
+pub const API_LEVEL: &str = codes::PLUGIN_API_LEVEL.as_str();
 
 /// What each letter the plugin sent waits for, by the letter's id.
 pub(crate) type Pending = Arc<Mutex<HashMap<MsgId, Waiting>>>;
@@ -108,6 +110,9 @@ pub(crate) struct PumpParts {
     pub vm: VmHandle,
     pub books: Books,
     pub name: String,
+    /// It runs from a dev folder: it may make `proposed` calls (plugin API
+    /// v3 spec 16.5).
+    pub dev: bool,
     /// The incarnation's stamp: wake letters carry it (design D4).
     pub inc: u64,
     /// The node's workspaces and this plugin's grants for them (G6).
@@ -135,6 +140,9 @@ pub(crate) struct PumpParts {
     pub stopped: Arc<AtomicBool>,
     /// Its `Threads.Events` connections (shared with the actor).
     pub events: Arc<crate::events::Book>,
+    /// Its dry run, when one was begun (`dry`): calls that are not reads
+    /// are recorded and answered with an empty success.
+    pub dry: Option<Arc<crate::dry::DryRun>>,
 }
 
 /// Aborts its task on drop.
@@ -536,8 +544,12 @@ impl PumpParts {
     /// gained since), is held while the person is asked the first time,
     /// and comes back with their `answer`; when it may not be asked, it is
     /// refused `h7/consent_needed`. The calls already agreed to keep going
-    /// meanwhile.
+    /// meanwhile. Before all that, a call the plugin's API level does not
+    /// reach is refused `h7/plugin_api_level` (plugin API v3 spec 16.5).
     async fn checked(&mut self, out: Outgoing, answer: Option<Answer>, held: &mut Held) {
+        let Some(out) = self.dry_run(out) else {
+            return;
+        };
         let call = match &out {
             Outgoing::Call {
                 id,
@@ -556,6 +568,19 @@ impl PumpParts {
         let Some((id, service, method, stream)) = call else {
             return self.one(out).await;
         };
+        // A call the plugin's API level does not reach never leaves, and
+        // nobody is asked for it (plugin API v3 spec 16.5).
+        let refused = registry::method(service, method)
+            .and_then(|info| crate::host::level_refusal(info, &self.name, self.dev));
+        if let Some(why) = refused {
+            let why = format!("{}: {why}", self.name);
+            if stream {
+                self.failed_stream(id, API_LEVEL, why);
+            } else {
+                self.failed(id, API_LEVEL, why);
+            }
+            return;
+        }
         // A scope its grant does not hold is the Warden's to refuse.
         let Some(scope) =
             consent::scope_of(service, method).filter(|s| self.grants.holds(&s.tool()))
@@ -594,6 +619,101 @@ impl PumpParts {
         } else {
             self.failed(id, CONSENT_NEEDED, why);
         }
+    }
+
+    /// In a dry run (`dry`), a call that is not a read is recorded and
+    /// settles with an empty success: the method's reply with every field
+    /// at its default, or a stream that ends at once. One whose scope the
+    /// grant does not hold is refused, as the Warden refuses it in a real
+    /// run, and is kept as a refusal. A call to another plugin's export
+    /// answers `null`. Everything else comes back to go on.
+    fn dry_run(&self, out: Outgoing) -> Option<Outgoing> {
+        let Some(dry) = &self.dry else {
+            return Some(out);
+        };
+        let at = self.ctx.addr();
+        match out {
+            Outgoing::Call {
+                id,
+                service,
+                method,
+                ref request,
+                ..
+            } if !crate::dry::is_read(service, method) => {
+                if let Some((code, why)) = self.ungranted(dry, service, method) {
+                    self.failed(id, code, why);
+                    return None;
+                }
+                dry.call(at, service, method, request);
+                let bytes = crate::dry::empty_reply();
+                self.vm.post(move |vm| {
+                    if let Some(vm) = vm {
+                        let _ = vm.run(Entry::Event, |lua| bridge::reply(lua, id, &bytes));
+                    }
+                });
+                None
+            }
+            Outgoing::Open {
+                id,
+                service,
+                method,
+                ref request,
+                ..
+            } if !crate::dry::is_read(service, method) => {
+                if let Some((code, why)) = self.ungranted(dry, service, method) {
+                    self.failed_stream(id, code, why);
+                    return None;
+                }
+                dry.call(at, service, method, request);
+                self.vm.post(move |vm| {
+                    if let Some(vm) = vm {
+                        let _ = vm.run(Entry::Event, |lua| stream::end(lua, id, None));
+                    }
+                });
+                None
+            }
+            Outgoing::Invoke {
+                id,
+                ref plugin,
+                ref function,
+                ..
+            } => {
+                dry.invoke(at, plugin, function);
+                self.vm.post(move |vm| {
+                    if let Some(vm) = vm {
+                        let _ = vm.run(Entry::Event, |lua| {
+                            exports::answered(lua, id, Ok("null".into()))
+                        });
+                    }
+                });
+                None
+            }
+            out => Some(out),
+        }
+    }
+
+    /// In a dry run, the refusal of `service.method` when the plugin's
+    /// grant does not hold its scope, kept in `dry`. The check is at scope
+    /// level, as `checked` asks for consent.
+    fn ungranted(
+        &self,
+        dry: &crate::dry::DryRun,
+        service: &str,
+        method: &str,
+    ) -> Option<(&'static str, String)> {
+        let tool = registry::method(service, method)?.requires.tool;
+        if crate::catalog::scope_of_tool(tool).is_none() || self.grants.holds(tool) {
+            return None;
+        }
+        let r = Refusal::ToolNotGranted(tool.to_string());
+        dry.refuse(service, method, tool, r.code());
+        Some((
+            r.code(),
+            format!(
+                "{r}: {} may not call {service}.{method}; its grant does not hold {tool}",
+                self.name
+            ),
+        ))
     }
 
     async fn one(&mut self, out: Outgoing) {
@@ -770,23 +890,41 @@ impl PumpParts {
             Outgoing::Mount { id, mount } => self.ui_wake(UiChange::Mount { id, mount }),
             Outgoing::Accent { id, accent } => self.ui_wake(UiChange::Accent { id, accent }),
             Outgoing::Answer { id, result } => {
-                let Some((from, cause)) = lock(&self.answers).remove(&id) else {
-                    return;
-                };
-                let reply = match result {
-                    Ok(json) => rt::reply(Ok(InvokeReply { result: json }.encode_to_vec())),
-                    Err(e) => rt::reply(Err(ServiceError::new(&e.code, e.message, e.next))),
-                };
-                let l = letter(
-                    &self.ctx,
-                    Kind::Reply,
-                    from,
-                    Body::wire(reply.encode_to_vec()),
-                    Some(cause),
-                );
-                let _ = send_waiting(&self.ctx, l, None).await;
+                let reply = result.map(|json| InvokeReply { result: json }.encode_to_vec());
+                self.answer(id, reply).await;
+            }
+            Outgoing::Page { id, result } => {
+                let reply = result.map(|page| {
+                    AskPageReply {
+                        choices: page.choices,
+                        more: page.more,
+                    }
+                    .encode_to_vec()
+                });
+                self.answer(id, reply).await;
+            }
+            Outgoing::Completed { id, result } => {
+                let reply = result.map(|choices| CompleteReply { choices }.encode_to_vec());
+                self.answer(id, reply).await;
             }
         }
+    }
+
+    /// Replies to the incoming call the host numbered `id` (an exported
+    /// call, a page or a completion), if it still waits.
+    async fn answer(&self, id: CallId, reply: Result<Vec<u8>, outbox::AnswerError>) {
+        let Some((from, cause)) = lock(&self.answers).remove(&id) else {
+            return;
+        };
+        let reply = rt::reply(reply.map_err(|e| ServiceError::new(&e.code, e.message, e.next)));
+        let l = letter(
+            &self.ctx,
+            Kind::Reply,
+            from,
+            Body::wire(reply.encode_to_vec()),
+            Some(cause),
+        );
+        let _ = send_waiting(&self.ctx, l, None).await;
     }
 }
 

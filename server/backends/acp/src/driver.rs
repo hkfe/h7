@@ -534,6 +534,8 @@ impl CliDriver for AcpDriver {
                     "tool results from H7 (the agent runs its own tools)",
                 ));
             }
+            // ACP asks no precheck: the answer names no request.
+            Input::Precheck { request_id, .. } => return Err(DriverError::NoRequest(request_id)),
         };
         reaction.lines.extend(self.next_prompt());
         Ok(reaction)

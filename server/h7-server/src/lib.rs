@@ -26,6 +26,7 @@ pub mod programs;
 pub mod scrub;
 pub mod selftest;
 pub mod serve;
+pub mod session_files;
 pub mod stop;
 pub mod systems;
 pub mod term;

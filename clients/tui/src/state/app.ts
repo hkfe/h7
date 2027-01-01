@@ -11,11 +11,14 @@ import {
   ChoiceList,
   type DecodedOption,
   isActionId,
+  type LayerCatalog,
   type MountView,
+  patternProblem,
   type PickRequest,
   pickTargetFor,
   type RouteRef,
   type SelectionLabels,
+  settingsFor,
   uiFormOptions,
   type UiNodeView,
   type UiSlot,
@@ -41,11 +44,11 @@ import { shownProblem } from "../connection/problem"
 import { problemOfError } from "../connection/sdk/errors"
 import { Burst, type Input } from "../input/burst"
 import { MAX_CLIPBOARD_READ, clipboardImage, clipboardText, cutUtf8, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
-import { Composer, type Draft, draftText, keptOf, sameDraft, unedited } from "../input/composer"
+import { completedLine, Composer, type Draft, draftText, keptOf, sameDraft, unedited } from "../input/composer"
 import { actionFor, BINDINGS, type KeyMode, linkCaps } from "../input/actions"
 import type { Key } from "../input/key"
 import { h7Help, keyReserved, pluginRows, step as keyStep, WHICH_KEY_MS, whichKey as whichKeyRows } from "../input/keymap"
-import type { Agent, ApproveScope, Chat, Chip, Command, Decision, Event, IntentOp, IntentView, KeyBinding, Note, ProblemHint, QueueOp, Queued, SessionInfo, ShownProblem, Tone, Transition, UiPiece } from "../model"
+import type { Agent, ApproveScope, AskPreview, Chat, Chip, Command, Decision, Event, IntentOp, IntentView, KeyBinding, Note, ProblemHint, QueueOp, Queued, SessionInfo, ShownProblem, Tone, Transition, UiPiece } from "../model"
 import { Blends } from "../view/blend"
 import { Animator, FALLBACK_MOTION, type Motion, motionFrom, spinAt } from "../view/motion"
 import { FALLBACK, type Palette, themeColors } from "../view/palette"
@@ -236,9 +239,37 @@ export type OptionPick = { kind: "option"; option: OptionPicker; off?: BackendSt
 /**
  * A server's question: its choices in a ChoiceList, or with `text` an
  * answer the person types (an intent's ask of form text): what is typed
- * is then the list's filter, and Enter sends it.
+ * is then the list's filter, and Enter sends it once it matches the
+ * pattern, if there is one (`problem` says why it does not).
+ *
+ * Intents 1.1.0: `groups` is each choice's heading by its place; `ticked`
+ * (a multi) the places Space ticked, sent together on Enter; `preview` the
+ * asking plugin's mount drawn under the list (`previewMount` finds it in
+ * the replica), which hears each new highlight (`highlit`, the last sent).
+ *
+ * A picker provider (plugin API v3 9.3): `provider` is its mount, drawn in
+ * place of the rows (`providerMount` finds it). The window still moves,
+ * filters and answers over the ask's own choices; the provider hears the
+ * highlight and what is typed (`queried`, the last sent).
  */
-export type PromptPick = { kind: "pick"; uiId: string; title: string; list: ChoiceList; sessionId?: string; asked?: string; text?: { placeholder?: string } }
+export type PromptPick = {
+  kind: "pick"
+  uiId: string
+  title: string
+  list: ChoiceList
+  sessionId?: string
+  asked?: string
+  text?: { placeholder?: string; pattern?: string }
+  problem?: string
+  groups?: (string | undefined)[]
+  ticked?: Set<number>
+  preview?: AskPreview
+  previewMount?: () => MountView | undefined
+  highlit?: number
+  provider?: AskPreview
+  providerMount?: () => MountView | undefined
+  queried?: string
+}
 export type PickerState = { kind: "chats"; picker: Picker<Chat> } | OptionPick | PromptPick
 
 export interface AppOptions {
@@ -2370,7 +2401,7 @@ export class App {
         const list = new ChoiceList({
           id: uiId,
           enabled: true,
-          choices: piece.options.map((o, i) => ({ value: String(i), label: o.label, help: o.description ?? "" })),
+          choices: piece.options.map((o, i) => ({ value: String(i), label: o.label, help: o.description ?? "", ...(o.keywords ? { keywords: o.keywords } : {}) })),
           ...(piece.options.some((o) => o.current) ? { value: String(piece.options.findIndex((o) => o.current)) } : {}),
         })
         if (piece.text) for (const c of piece.answer ?? "") list.typeChar(c)
@@ -2383,16 +2414,29 @@ export class App {
           title: piece.title,
           list,
           ...(message.session_id !== undefined ? { sessionId: message.session_id } : {}),
-          ...(piece.text ? { text: piece.placeholder ? { placeholder: piece.placeholder } : {} } : {}),
+          ...(piece.text ? { text: { ...(piece.placeholder ? { placeholder: piece.placeholder } : {}), ...(piece.pattern ? { pattern: piece.pattern } : {}) } } : {}),
+          ...(piece.options.some((o) => o.group) ? { groups: piece.options.map((o) => o.group) } : {}),
+          ...(piece.multi ? { ticked: new Set<number>() } : {}),
+          ...(piece.preview ? { preview: piece.preview, previewMount: this.previewOf(piece.preview) } : {}),
+          ...(piece.provider ? { provider: piece.provider, providerMount: this.previewOf(piece.provider), queried: "" } : {}),
         }
         // An open picker (another question, the chats, an option) is not
         // replaced: the question waits until it closes.
         if (this.picker) this.picks.push(state)
         else this.picker = this.titled(state)
+        this.highlight()
         break
       }
       case "answered":
         this.answered(piece.ui_id)
+        break
+      case "pick_native":
+        // The provider failed: the question's own rows from now on.
+        for (const p of [this.picker, ...this.picks]) {
+          if (p?.kind !== "pick" || p.uiId !== piece.ui_id) continue
+          delete p.provider
+          delete p.providerMount
+        }
         break
       case "view":
         this.intentView(piece.op, piece.key, piece.view)
@@ -2439,6 +2483,30 @@ export class App {
     const next = this.picks.shift()
     this.picker = next ? this.titled(next) : undefined
     if (closing) this.pickerGone(closing)
+    this.highlight()
+  }
+
+  /** Finds the preview mount `p` in the replica as it is now. */
+  private previewOf(p: AskPreview): () => MountView | undefined {
+    return () => this.uiMounts().find((m) => m.pluginName === p.plugin && m.id === p.mount)
+  }
+
+  /**
+   * The shown question's preview and picker provider hear its highlighted
+   * choice, once per move; the provider also hears what is typed.
+   */
+  private highlight() {
+    const state = this.picker
+    if (state?.kind !== "pick" || (!state.preview && !state.provider) || state.text) return
+    if (state.provider && state.queried !== state.list.filter) {
+      state.queried = state.list.filter
+      this.server.request({ type: "ui.query", ui_id: state.uiId, text: state.queried }).catch((error) => this.fail("could not update the picker", error))
+    }
+    const on = state.list.highlighted()
+    const value = on === undefined ? undefined : Number(on.value)
+    if (value === undefined || value === state.highlit) return
+    state.highlit = value
+    this.server.request({ type: "ui.highlight", ui_id: state.uiId, value }).catch((error) => this.fail("could not update the preview", error))
   }
 
   /**
@@ -2784,6 +2852,9 @@ export class App {
       case "log":
         if (focus && this.pager?.title === `${LOG_TITLE}${view.plugin}`) return
         return this.openPager(textPage(`${LOG_TITLE}${view.plugin}`, view.lines.length > 0 ? view.lines.join("\n") : `${view.plugin} has logged nothing`))
+      case "pack":
+        if (focus && this.pager?.title === PACK_TITLE) return
+        return this.openPager(textPage(PACK_TITLE, PACK_TEXT))
     }
   }
 
@@ -2808,6 +2879,9 @@ export class App {
         return
       case "log":
         if (this.pager?.title === `${LOG_TITLE}${view.plugin}`) this.pager = undefined
+        return
+      case "pack":
+        if (this.pager?.title === PACK_TITLE) this.pager = undefined
         return
       // A window always shows a thread; help is a notice in the chat.
       default:
@@ -2891,10 +2965,11 @@ export class App {
     this.server.request({ type: "intent.closed", key: mine.key }).catch(() => {})
   }
 
-  /** The pager went from a plugin's log (esc, ctrl+c, a thread switch, another page): as a view closed by hand. */
+  /** The pager went from a plugin's log or the pack (esc, ctrl+c, a thread switch, another page): as a view closed by hand. */
   private pagerGone(old: Pager | undefined) {
-    if (!old || this.pager === old || !old.title.startsWith(LOG_TITLE)) return
-    this.closedByHand({ kind: "log", plugin: old.title.slice(LOG_TITLE.length), lines: [] })
+    if (!old || this.pager === old) return
+    if (old.title === PACK_TITLE) this.closedByHand({ kind: "pack" })
+    else if (old.title.startsWith(LOG_TITLE)) this.closedByHand({ kind: "log", plugin: old.title.slice(LOG_TITLE.length), lines: [] })
   }
 
   /** The person closed a view (esc, ctrl+c): when an intent opened it, the server tells its owner. */
@@ -2906,11 +2981,19 @@ export class App {
     }
   }
 
-  /** The settings form over the catalog's settings, the whole window, until it closes. */
+  /**
+   * The settings form over the catalog's settings, the whole window, until
+   * it closes. With a thread shown, the form is for that chat: its own
+   * values (its Selection.options) show as "this chat".
+   */
   private openSettings() {
     const catalog = this.server.catalog
-    if (catalog) this.settings = new SettingsForm(catalog.settings())
-    this.settingsScope = undefined
+    const chat = this.thread()
+    this.settingsScope = chat === undefined ? undefined : (all) => settingsFor(all, this.server.catalog?.selection(chat)?.options ?? {})
+    if (catalog) {
+      const all = catalog.settings()
+      this.settings = new SettingsForm(this.settingsScope ? this.settingsScope(all) : all, chat === undefined ? {} : { chat })
+    }
   }
 
   // Plugin UI (spec 9.6).
@@ -3147,6 +3230,28 @@ export class App {
           this.changed()
         })
         .catch((error) => this.fail("could not save the setting", error))
+    } else if (step.kind === "save_chat" && where instanceof SettingsForm) {
+      where
+        .saveChat(this.layerCatalog())
+        .then((results) => {
+          for (const r of results) if (!r.ok) this.notice(`could not save the setting for this chat: ${r.error.message}`, "error")
+          this.changed()
+        })
+        .catch((error) => this.fail("could not save the setting for this chat", error))
+    } else if (step.kind === "reset_chat" && where instanceof SettingsForm) {
+      const request = where.resetChat(step.id)
+      if (request) this.layerCatalog().set(request).catch((error) => this.fail("could not reset the setting", error))
+    }
+  }
+
+  /** catalog.set in a layer (a chat's save or reset), over the port. */
+  private layerCatalog(): LayerCatalog {
+    return {
+      set: (r) => {
+        if (!r.id) return Promise.reject(new Error("the setting has no id"))
+        const at = r.layer === undefined ? undefined : { layer: r.layer, ...(r.thread === undefined ? {} : { thread: r.thread }) }
+        return this.server.set?.(r.id, r.value ?? "", at) ?? Promise.reject(new Error("this server cannot save settings"))
+      },
     }
   }
 
@@ -3182,9 +3287,10 @@ export class App {
     this.optionStep(step, form)
   }
 
-  /** The commands the server lists, in its order, those matching `filter` (the SDK catalog's `commands`). */
+  /** The commands the server lists, in its order, those matching `filter` (the SDK catalog's `commands`), less hidden ones. */
   commandList(filter = ""): CatalogCommand[] {
-    const listed = this.server.catalog?.commands(filter ? { text: filter } : {}) ?? []
+    // A hidden command still runs when typed; it is not offered.
+    const listed = (this.server.catalog?.commands(filter ? { text: filter } : {}) ?? []).filter((c) => !c.hidden)
     // The window's own commands come first, and a catalog row of the same name is left out: it would not run.
     const own = this.server.localCommands?.() ?? []
     if (own.length === 0) return listed
@@ -3692,6 +3798,8 @@ export class App {
     if (entries && this.menuKey(key, entries)) return
     const files = entries ? undefined : this.mentions()
     if (files && this.mentionKey(key, files)) return
+    // Tab in the chips moves out of them, never into an argument.
+    if (!entries && !files && this.chipFocus === undefined && this.argKey(key)) return
     if (this.chipKey(key)) return
     // h7-lint: mirrors ACTIONS: the image paste key.
     if (this.actionOf("composer", key) === "actions.paste_image") return this.pasteImage()
@@ -3712,6 +3820,36 @@ export class App {
     const name = keyName(key)
     if (mode === "composer" && [...name].length === 1 && !this.composer.isEmpty()) return false
     return BINDINGS[mode].byKey.has(name) && this.actionOf(mode, key) === undefined
+  }
+
+  /**
+   * Tab at the end of a `/command ` line completes the argument being
+   * typed (plugin API v3 10.1): to the one choice, or as far as every
+   * choice agrees. A plugin's choices come from plugin.complete, so the
+   * line changes when they come, if it is still what was typed. Tab on
+   * an argument with nothing to complete goes on to the chips.
+   */
+  private argKey(key: Key): boolean {
+    if (key.name !== "tab" || key.shift || key.ctrl || key.alt || this.editing !== undefined) return false
+    const text = this.composer.text()
+    const complete = this.server.completeArg?.bind(this.server)
+    if (!complete || !text.startsWith("/") || !/\s/.test(text) || text.includes("\n") || this.composer.beforeCursor() !== text) return false
+    const thread = this.session?.session_id
+    if (this.server.completesArg?.(text, thread) === false) return false
+    void complete(text, thread).then(
+      (found) => {
+        if (this.composer.text() !== text) return
+        const line = completedLine(
+          found.map((c) => c.line),
+          text,
+        )
+        if (line === undefined) return
+        this.composer.set(line)
+        this.changed()
+      },
+      () => {},
+    )
+    return true
   }
 
   /** The context chips of the thread shown, oldest first. */
@@ -4425,30 +4563,62 @@ export class App {
    * question waiting opens after it.
    */
   private promptKey(state: PromptPick, key: Key) {
+    this.promptStep(state, key)
+    this.highlight()
+  }
+
+  private promptStep(state: PromptPick, key: Key) {
     const list = state.list
     if (key.name === "escape") {
       this.closePicker()
       return this.reply(state.uiId, null)
     }
-    // A question answered with text: what is typed is the answer.
+    // A question answered with text: what is typed is the answer, once it matches the pattern.
     if (state.text) {
+      if (key.name === "backspace" || (key.name === "char" && key.char && !key.ctrl && !key.alt)) delete state.problem
       if (key.name === "backspace") return list.backspace()
       if (key.name === "char" && key.char && !key.ctrl && !key.alt) return list.typeChar(key.char)
-      if (key.name !== "enter" || list.filter.trim() === "") return
+      const text = list.filter.trim()
+      if (key.name !== "enter" || text === "") return
+      const problem = patternProblem({ ...(state.text.pattern ? { pattern: state.text.pattern } : {}) }, text)
+      if (problem !== undefined) {
+        state.problem = problem
+        return
+      }
       this.closePicker()
-      this.server.request({ type: "ui.reply", ui_id: state.uiId, value: null, text: list.filter.trim() }).catch((error) => this.fail("could not answer", error))
+      this.server.request({ type: "ui.reply", ui_id: state.uiId, value: null, text }).catch((error) => this.fail("could not answer", error))
       return
     }
     if (key.name === "up" || key.name === "down") return list.moveBy(key.name === "up" ? -1 : 1)
     if (key.name === "backspace") return list.backspace()
+    // A multi: Space ticks or unticks the highlighted choice.
+    const ticked = state.ticked
+    if (ticked && key.name === "char" && key.char === " " && !key.ctrl && !key.alt) {
+      const on = list.highlighted()
+      if (on && on.enabled !== false) {
+        const at = Number(on.value)
+        if (!ticked.delete(at)) ticked.add(at)
+      }
+      return
+    }
     // A digit with no filter typed highlights that choice (Enter answers); other characters filter.
     const n = key.name === "char" && key.char && /^[1-9]$/.test(key.char) && !list.filter ? Number(key.char) : 0
     if (n > 0 && n <= list.choices.length) return list.moveBy(n - 1 - list.selected)
     if (key.name === "char" && key.char && !key.ctrl && !key.alt) return list.typeChar(key.char)
     if (key.name !== "enter") return
+    // A multi sends what is ticked, in the list's order; nothing ticked sends the highlighted one.
+    if (ticked && ticked.size > 0) {
+      this.closePicker()
+      this.server.request({ type: "ui.reply", ui_id: state.uiId, value: null, values: [...ticked].sort((a, b) => a - b) }).catch((error) => this.fail("could not answer", error))
+      return
+    }
     const result = list.enter()
     if (result?.kind !== "chosen") return
     this.closePicker()
+    if (ticked) {
+      this.server.request({ type: "ui.reply", ui_id: state.uiId, value: null, values: [Number(result.value)] }).catch((error) => this.fail("could not answer", error))
+      return
+    }
     this.reply(state.uiId, Number(result.value))
   }
 
@@ -5228,6 +5398,19 @@ export class App {
 
 /** The title of the pager over a plugin's log, before the plugin's name. */
 const LOG_TITLE = "log · "
+
+/** The pager over a folder's team pack (plugin API v3 17.7). */
+const PACK_TITLE = "team pack"
+
+/** What the pack view lists when its intent names no Prompt to answer (a folder's settings come as a Prompt, V1.13). */
+const PACK_TEXT = [
+  "This folder proposes a team pack:",
+  "- plugins at fixed versions (.h7/plugins.lock)",
+  "- folder settings and approval rules (.h7/config.toml)",
+  "",
+  "Nothing in it applies or installs until you accept it.",
+  "This window cannot list or accept a pack yet.",
+].join("\n")
 
 /** An intent's picker: its view key, and the option picker or the /backend list's ui id (neither while that list is on its way). */
 type IntentPicker = { key: string; option?: OptionPicker; uiId?: string }

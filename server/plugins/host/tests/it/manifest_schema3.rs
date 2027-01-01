@@ -296,6 +296,64 @@ fn a_tool_input_is_an_inline_json_schema() {
 }
 
 #[test]
+fn a_tool_has_a_model_doc_and_a_confirm_text() {
+    let input = "model_doc = \"Finds notes that hold the words.\"\n\
+                 confirm = \"Search notes for {query}\"\n\
+                 input = { type = \"object\", properties = { query = { type = \"string\" } } }\n";
+    let m = read(&tool_with(input)).unwrap();
+    let t = &m.tools["t"];
+    assert_eq!(
+        t.model_doc.as_deref(),
+        Some("Finds notes that hold the words.")
+    );
+    assert_eq!(t.confirm.as_deref(), Some("Search notes for {query}"));
+    assert_eq!(
+        to_json(&m)["tools"]["t"]["confirm"],
+        "Search notes for {query}"
+    );
+    // Neither is required.
+    let m = read(&tool_with("")).unwrap();
+    assert_eq!(
+        (
+            m.tools["t"].model_doc.as_ref(),
+            m.tools["t"].confirm.as_ref()
+        ),
+        (None, None)
+    );
+}
+
+#[test]
+fn a_confirm_hole_names_a_field_of_the_input() {
+    let at = &["tools", "t", "confirm"];
+    let said = |rest: &str| {
+        let problems = read(&tool_with(rest)).unwrap_err();
+        problems
+            .iter()
+            .find(|p| p.key == at)
+            .unwrap_or_else(|| panic!("no problem at {at:?}: {problems:?}"))
+            .message
+            .clone()
+    };
+    let e = said("confirm = \"Delete {path}\"\n");
+    assert!(e.contains("{path} names no field"), "{e}");
+    let e = said(
+        "confirm = \"Delete {path\"\ninput = { type = \"object\", properties = { path = { type = \"string\" } } }\n",
+    );
+    assert!(e.contains("with no }"), "{e}");
+    let e = said(&format!("confirm = \"{}\"\n", "x".repeat(201)));
+    assert!(e.contains("at most 200 bytes"), "{e}");
+    let e = read(&tool_with(&format!(
+        "model_doc = \"{}\"\n",
+        "x".repeat(4097)
+    )))
+    .unwrap_err();
+    assert!(
+        e.iter().any(|p| p.key == ["tools", "t", "model_doc"]),
+        "{e:?}"
+    );
+}
+
+#[test]
 fn a_bad_tool_input_says_what_is_wrong() {
     let at = &["tools", "t", "input"];
     let said_tools = |input: &str| {
@@ -379,6 +437,79 @@ fn a_command_may_declare_its_usage_and_that_it_needs_a_thread() {
     assert_eq!(to_json(&m)["commands"]["wt"]["usage"], "/wt new <name>");
     assert_eq!(to_json(&m)["commands"]["wt"]["needs_thread"], true);
     assert!(to_json(&m)["commands"]["plain"].get("usage").is_none());
+}
+
+#[test]
+fn a_command_declares_its_args_aliases_category_and_hidden() {
+    let m = read(
+        "[commands.review]\ndescription = \"Review\"\ncategory = \"git\"\naliases = [\"rv\"]\nhidden = false\n\
+         [commands.review.args.target]\nkind = \"choice\"\nrequired = true\ncomplete = true\ndoc = \"A branch\"\n\
+         [commands.review.args.base]\nkind = \"thread\"\n\
+         [commands.review.args.note]\n",
+    )
+    .unwrap();
+    let r = &m.commands["review"];
+    assert_eq!(
+        (r.category.as_deref(), r.aliases.as_slice(), r.hidden),
+        (Some("git"), &["rv".to_owned()][..], Some(false))
+    );
+    // In file order; kind is text when unset.
+    let args: Vec<(&str, &str, bool, bool, Option<&str>)> = r
+        .args
+        .iter()
+        .map(|a| {
+            (
+                a.name.as_str(),
+                a.kind.as_str(),
+                a.required,
+                a.complete,
+                a.doc.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        args,
+        [
+            ("target", "choice", true, true, Some("A branch")),
+            ("base", "thread", false, false, None),
+            ("note", "text", false, false, None),
+        ]
+    );
+    let json = to_json(&m);
+    assert_eq!(json["commands"]["review"]["aliases"][0], "rv");
+    assert_eq!(json["commands"]["review"]["args"][0]["complete"], true);
+}
+
+#[test]
+fn a_command_arg_and_alias_are_checked() {
+    let cmd = "[commands.review]\ndescription = \"d\"\n";
+    let bad_kind = format!("{cmd}[commands.review.args.target]\nkind = \"branch\"\n");
+    assert!(said(&bad_kind, &["commands", "review", "args", "target", "kind"]).contains("choice"));
+    let completes =
+        format!("{cmd}[commands.review.args.target]\nkind = \"path\"\ncomplete = true\n");
+    assert!(
+        said(
+            &completes,
+            &["commands", "review", "args", "target", "complete"]
+        )
+        .contains("only a choice")
+    );
+    let late =
+        format!("{cmd}[commands.review.args.a]\n[commands.review.args.b]\nrequired = true\n");
+    assert!(said(&late, &["commands", "review", "args", "b", "required"]).contains("after"));
+    let unknown = format!("{cmd}[commands.review.args.a]\nkinds = \"text\"\n");
+    assert!(read(&unknown).is_err());
+    let bad_alias = "[commands.review]\ndescription = \"d\"\naliases = [\"Bad Name\"]\n";
+    assert!(said(bad_alias, &["commands", "review", "aliases", "0"]).contains("command name"));
+    let own = "[commands.review]\ndescription = \"d\"\naliases = [\"review\"]\n";
+    assert!(said(own, &["commands", "review", "aliases", "0"]).contains("its own name"));
+    // One name runs one command of a plugin.
+    let other = "[commands.review]\ndescription = \"d\"\naliases = [\"rv\"]\n\
+                 [commands.rv]\ndescription = \"d\"\n";
+    assert!(said(other, &["commands", "review", "aliases", "0"]).contains("/rv"));
+    let twice = "[commands.a]\ndescription = \"d\"\naliases = [\"x\"]\n\
+                 [commands.b]\ndescription = \"d\"\naliases = [\"x\"]\n";
+    assert!(said(twice, &["commands", "b", "aliases", "0"]).contains("alias of /a"));
 }
 
 #[test]

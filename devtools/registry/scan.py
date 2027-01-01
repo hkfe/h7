@@ -13,11 +13,12 @@ Each plugin folder gets four checks:
   escaped bytes in a row);
 - analytics: no ``net`` host in plugin.toml is on ``analytics_hosts.txt``
   or under one of its domains (spec 17.6);
-- plugin check: ``h7-server plugin check`` passed. The scan does not run
-  it: ``--checks`` is the pack job's folder, where a plugin whose check
-  failed has ``<name>/check-failed.txt``. That job runs cargo and is not
-  trusted, so its result can only fail a plugin, never pass one. It
-  becomes ``plugin check --strict`` once contract C7 lands.
+- plugin check: ``h7-server plugin check --strict`` passed (the plain
+  check for a plugin marked incompatible, which is not meant to start).
+  The scan does not run it: ``--checks`` is the pack job's folder, where
+  a plugin whose check failed has ``<name>/check-failed.txt``. That job
+  runs cargo and is not trusted, so its result can only fail a plugin,
+  never pass one.
 
 ``check`` is plugins.yml's step: it prints each problem and exits 1 if
 any plugin has one. ``run`` is plugins-publish.yml's: it scans each

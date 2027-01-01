@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
-use h7_backend_contract::{Approval, EventBody};
+use h7_backend_contract::{Approval, EventBody, Precheck};
 use h7_backend_runtime::Input;
 use h7_kernel::{ActorFault, Address, Body, Ctx, Grant, Kind, Letter, MsgId};
 use h7_services_api::{pb, rt};
@@ -18,7 +18,8 @@ use serde_json::Value;
 use crate::ThreadError;
 use crate::actor::{SelfMsg, ThreadActor};
 use crate::approval::gate::{
-    Final, GateRequest, Offer, RuleScope, SUMMARY_TURN, ask_hooks, compose,
+    Before, Final, GateRequest, Offer, RuleScope, SUMMARY_TURN, Verdicts, ask_hooks, before,
+    compose,
 };
 use crate::approval::kept::{KeptRules, eligible, offer};
 use crate::approval::rules::{PATCH, Rule};
@@ -52,6 +53,8 @@ pub struct OpenAsk {
     pub offer: Option<Offer>,
     pub questions: Vec<String>,
     pub agent: Option<String>,
+    /// The backend's id for the tool call the card asks about.
+    pub tool_use_id: Option<String>,
 }
 
 /// A person's answer to an open ask, ready for the CLI.
@@ -99,7 +102,7 @@ fn bounded(s: String) -> String {
 }
 
 /// Milliseconds since the epoch (0 before it, saturating far after).
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
@@ -345,6 +348,7 @@ impl ThreadActor {
                 mode: None,
             }
         };
+        self.remember_answer(&id, &input);
         // The log says the prompt is closed before the CLI hears about it.
         self.close_prompt(ctx, &id, TIMED_OUT, None, None).await?;
         self.answer(input).await;
@@ -406,6 +410,20 @@ impl ThreadActor {
                     })
                     .await;
                 }
+                // A summary turn runs no tool; a stopping session decides
+                // as it would have.
+                EventBody::ToolPrecheck { request_id, .. } => {
+                    let precheck = if self.summarizing {
+                        Precheck::Deny(format!("{}: {reason}", codes::APPROVAL_DENIED))
+                    } else {
+                        Precheck::Pass
+                    };
+                    self.answer(Input::Precheck {
+                        request_id,
+                        precheck,
+                    })
+                    .await;
+                }
                 _ => {}
             }
             return Ok(());
@@ -441,6 +459,22 @@ impl ThreadActor {
                 };
                 let el = eligible(&kept, &self.deps.rules, &cwd, &tool, &input);
                 let off = offer(&tool, &input, self.deps.keep_rules);
+                let call = tool_use_id;
+                // The person already answered this call's card: one card
+                // per call (plugin API v3 8.6).
+                if let Some(approval) = call.as_deref().and_then(|id| self.decided.answer(id)) {
+                    let approval = approval.clone();
+                    if !matches!(approval, Approval::Deny(_)) {
+                        self.store_flush_before_tool().await;
+                    }
+                    self.answer(Input::Approval {
+                        request_id,
+                        approval,
+                        mode: None,
+                    })
+                    .await;
+                    return Ok(());
+                }
                 let req = GateRequest {
                     thread: self.me.clone(),
                     request_id: request_id.clone(),
@@ -448,17 +482,14 @@ impl ThreadActor {
                     input: input.clone(),
                     cwd,
                     agent_id: agent.clone(),
-                    tool_use_id,
-                    mode: self
-                        .state
-                        .created
-                        .as_ref()
-                        .and_then(|c| c.mode.clone())
-                        .unwrap_or_else(|| "default".into()),
+                    tool_use_id: call.clone(),
+                    mode: String::new(),
+                    turn: 0,
+                    backend: String::new(),
                     eligible: el.clone(),
                     offer: off.clone(),
                 };
-                let verdicts = ask_hooks(self.deps.hooks.as_ref(), req).await;
+                let verdicts = self.verdicts(ctx, req).await?;
                 match compose(&el, off, verdicts.as_ref()) {
                     Final::Allow { .. } => {
                         self.answer(Input::Approval {
@@ -492,10 +523,53 @@ impl ThreadActor {
                             offer,
                             questions: vec![],
                             agent,
+                            tool_use_id: call,
                         };
                         self.open_prompt(ctx, question, choices, ask).await?;
                     }
                 }
+            }
+            EventBody::ToolPrecheck {
+                request_id,
+                tool,
+                input,
+                tool_use_id,
+            } => {
+                // The backend asks before it decides (Claude's
+                // `PreToolUse`): the chain runs once for the call, and an
+                // ask comes back as an approval request that reuses it.
+                let cwd = self.cwd();
+                let kept = KeptRules {
+                    session: self.state.session_rules.clone(),
+                    config: self.deps.kept.config.clone(),
+                };
+                let req = GateRequest {
+                    thread: self.me.clone(),
+                    request_id: request_id.clone(),
+                    eligible: eligible(&kept, &self.deps.rules, &cwd, &tool, &input),
+                    offer: offer(&tool, &input, self.deps.keep_rules),
+                    tool,
+                    input,
+                    cwd,
+                    agent_id: agent,
+                    tool_use_id,
+                    mode: String::new(),
+                    turn: 0,
+                    backend: String::new(),
+                };
+                let verdicts = self.verdicts(ctx, req).await?;
+                let precheck = match before(verdicts.as_ref()) {
+                    Before::Pass => Precheck::Pass,
+                    Before::Ask => Precheck::Ask,
+                    Before::Deny { by, reason } => {
+                        Precheck::Deny(format!("{}: {by}: {reason}", codes::APPROVAL_DENIED))
+                    }
+                };
+                self.answer(Input::Precheck {
+                    request_id,
+                    precheck,
+                })
+                .await;
             }
             EventBody::Question {
                 request_id,
@@ -516,6 +590,7 @@ impl ThreadActor {
                     offer: None,
                     questions: texts,
                     agent,
+                    tool_use_id: None,
                 };
                 self.open_prompt(ctx, question, choices, ask).await?;
             }
@@ -535,6 +610,42 @@ impl ThreadActor {
         Ok(())
     }
 
+    /// The hooks' answers to `req`: the ones kept for its call, else the
+    /// chain's, logged and kept for the call. One decision per call, so
+    /// `tool.check` does not run twice (plugin API v3 8.6). The thread
+    /// fills in its mode, turn and backend.
+    async fn verdicts(
+        &mut self,
+        ctx: &Ctx,
+        mut req: GateRequest,
+    ) -> Result<Option<Verdicts>, ActorFault> {
+        let call = req.tool_use_id.clone();
+        if let Some(kept) = call.as_deref().and_then(|id| self.decided.get(id)) {
+            return Ok(kept.clone());
+        }
+        req.mode = (self.state.mode.clone()).unwrap_or_else(|| "default".into());
+        // Gate requests come while a turn runs: this is its `turn_started`
+        // seq.
+        req.turn = self.state.turn_seq;
+        req.backend = (self.state.route().map(|r| r.backend.clone()))
+            .or_else(|| self.state.created.as_ref().map(|c| c.backend.clone()))
+            .unwrap_or_default();
+        let verdicts = ask_hooks(self.deps.hooks.as_ref(), req).await;
+        for ev in verdicts.iter().flat_map(|v| v.hooked.iter()) {
+            self.append(ctx, tk::HOOKED, ev.encode_to_vec()).await?;
+        }
+        for rule in verdicts.iter().flat_map(|v| &v.backend_bound) {
+            self.notice(
+                codes::THREAD_RULE_BACKEND_BOUND,
+                format!("{rule} names a tool only one backend has, so it matches only there"),
+            );
+        }
+        if let Some(id) = call {
+            self.decided.keep(id, verdicts.clone());
+        }
+        Ok(verdicts)
+    }
+
     /// The recorder's buffer reaches disk before a tool runs (Plan 2).
     async fn store_flush_before_tool(&self) {
         if let Err(e) = self.deps.store.before_tool(&self.me).await {
@@ -550,6 +661,7 @@ impl ThreadActor {
             self.close_prompt(ctx, &id, CANCELLED, None, None).await?;
         }
         self.asks.clear();
+        self.decided.clear();
         for (_, timer) in std::mem::take(&mut self.prompt_timers) {
             timer.cancel();
         }
@@ -700,6 +812,7 @@ impl ThreadActor {
             (input, allows)
         };
         let outcome = if req.timed_out { TIMED_OUT } else { ANSWERED };
+        self.remember_answer(&id, &input);
         self.close_prompt(ctx, &id, outcome, answer, by).await?;
         if allows {
             self.store_flush_before_tool().await;
@@ -714,6 +827,15 @@ impl ThreadActor {
             .iter()
             .find(|(_, ask)| ask.request_id == request_id && ask.question == question)
             .map(|(id, ask)| (id.clone(), ask.clone()))
+    }
+
+    /// Keeps the answer to the card `id` for its tool call, so a second
+    /// request for the call gets it without a second card.
+    fn remember_answer(&mut self, id: &str, input: &Input) {
+        let call = self.asks.get(id).and_then(|a| a.tool_use_id.clone());
+        if let (Some(call), Input::Approval { approval, .. }) = (call, input) {
+            self.decided.answered(call, approval.clone());
+        }
     }
 
     /// The Warden's word on an input a person edited.
@@ -732,6 +854,7 @@ impl ThreadActor {
         said: Said,
     ) -> Result<(), ActorFault> {
         let (answer, by) = (said.answer.map(bounded), said.by.map(bounded));
+        self.remember_answer(id, &said.input);
         self.close_prompt(ctx, id, ANSWERED, answer, by).await?;
         if said.allows {
             self.store_flush_before_tool().await;
