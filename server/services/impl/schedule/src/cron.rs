@@ -4,6 +4,8 @@
 //! both 0 and 7 being Sunday. When both day fields are restricted, a day
 //! that matches either runs, as in every cron.
 
+use h7_services_api::errors::ScheduleError;
+
 const MINUTE_MS: u64 = 60_000;
 const DAY_MINUTES: i64 = 1440;
 /// How far ahead `next_after` looks: a line such as `0 0 29 2 *` runs once
@@ -24,13 +26,12 @@ pub struct Cron {
 
 impl Cron {
     /// Reads a cron line. The error says what is wrong with it.
-    pub fn parse(line: &str) -> Result<Cron, String> {
+    pub fn parse(line: &str) -> Result<Cron, ScheduleError> {
         let fields: Vec<&str> = line.split_whitespace().collect();
         let &[minute, hour, day, month, weekday] = &fields[..] else {
-            return Err(format!(
-                "a cron line has 5 fields, this one has {}",
-                fields.len()
-            ));
+            return Err(ScheduleError::ScheduleBadSpec {
+                why: format!("a cron line has 5 fields, this one has {}", fields.len()),
+            });
         };
         let mut weekdays = field(weekday, 0, 7, "day of week")?;
         if weekdays & (1 << 7) != 0 {
@@ -97,15 +98,17 @@ impl Cron {
 }
 
 /// One field as a bit per value it holds.
-fn field(text: &str, min: u32, max: u32, what: &str) -> Result<u64, String> {
-    let bad = || format!("{text:?} is not a valid {what} (it takes {min} to {max})");
+fn field(text: &str, min: u32, max: u32, what: &str) -> Result<u64, ScheduleError> {
+    let bad = || ScheduleError::ScheduleBadSpec {
+        why: format!("{text:?} is not a valid {what} (it takes {min} to {max})"),
+    };
     let mut bits = 0u64;
     for item in text.split(',') {
         let (range, step) = match item.split_once('/') {
             Some((range, step)) => (range, step.parse::<u32>().map_err(|_| bad())?),
             None => (item, 1),
         };
-        if step == 0 {
+        if step == 0 || step > max {
             return Err(bad());
         }
         let (lo, hi) = if range == "*" {
@@ -126,7 +129,8 @@ fn field(text: &str, min: u32, max: u32, what: &str) -> Result<u64, String> {
         let mut v = lo;
         while v <= hi {
             bits |= 1 << v;
-            v += step;
+            let Some(n) = v.checked_add(step) else { break };
+            v = n;
         }
     }
     Ok(bits)

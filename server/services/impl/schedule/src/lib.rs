@@ -133,6 +133,11 @@ impl Schedule {
         self.wake.notify_one();
     }
 
+    /// How many runs are still going.
+    pub fn running(&self) -> usize {
+        lock(&self.running).len()
+    }
+
     /// The jobs, folded from the logs if this is the first use.
     async fn loaded(&self) -> Result<MutexGuard<'_, Option<All>>, rt::ServiceError> {
         let mut guard = self.jobs.lock().await;
@@ -337,19 +342,22 @@ struct Tally {
 impl When {
     /// Its first of `at`, `every_ms` and `cron`; `check` refuses a spec
     /// with more than one.
-    fn of(spec: &s::JobSpec) -> Result<When, String> {
+    fn of(spec: &s::JobSpec) -> Result<When, ScheduleError> {
+        let bad = |why: &str| ScheduleError::ScheduleBadSpec {
+            why: why.to_owned(),
+        };
         if let Some(at) = spec.at {
             return Ok(When::At(at));
         }
         if let Some(every) = spec.every_ms {
             if every == 0 {
-                return Err("every_ms is 0".to_owned());
+                return Err(bad("every_ms is 0"));
             }
             return Ok(When::Every(every));
         }
         match &spec.cron {
             Some(line) => Cron::parse(line).map(When::Cron),
-            None => Err("it gives none of at, every_ms and cron".to_owned()),
+            None => Err(bad("it gives none of at, every_ms and cron")),
         }
     }
 
@@ -499,7 +507,7 @@ fn check(spec: &s::JobSpec, dev: bool, now: u64) -> Result<u64, ScheduleError> {
             max: MAX_PAYLOAD as u64,
         });
     }
-    let when = When::of(spec).map_err(|why| ScheduleError::ScheduleBadSpec { why })?;
+    let when = When::of(spec)?;
     match &when {
         When::At(at) if *at > now.saturating_add(MAX_AHEAD_DAYS * DAY_MS) => {
             return Err(ScheduleError::ScheduleLimit {

@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use h7_identity::Level;
 use h7_services_api::pb::schedule as s;
@@ -35,6 +34,8 @@ struct FakeOwners {
     plugins: Mutex<BTreeMap<String, Plugin>>,
     fired: Mutex<Vec<s::FiredEvent>>,
     hold: Mutex<Option<Arc<Notify>>>,
+    /// Told each time a run starts.
+    on_fire: Notify,
 }
 
 impl FakeOwners {
@@ -81,6 +82,7 @@ impl Owners for FakeOwners {
 
     fn fire(&self, fired: s::FiredEvent) -> Wait {
         self.fired.lock().unwrap().push(fired);
+        self.on_fire.notify_one();
         let hold = self.hold.lock().unwrap().clone();
         Box::pin(async move {
             if let Some(hold) = hold {
@@ -123,6 +125,18 @@ impl Rig {
         let svc = Schedule::new(store.clone(), &env.node, clock.clone()).unwrap();
         assert!(svc.attach(owners.clone()));
         Arc::new(svc)
+    }
+
+    /// Waits until no run is still going. A run's task ends on its own
+    /// thread.
+    async fn idle(&self) {
+        for _ in 0..100_000 {
+            if self.svc.running() == 0 {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("a run is still going");
     }
 
     /// A new service over the same store, as after a restart.
@@ -289,8 +303,7 @@ async fn a_run_still_going_skips_the_next() {
     assert_eq!(listed[0].next_ms, job.next_ms + 10_000);
     *rig.owners.hold.lock().unwrap() = None;
     hold.notify_one();
-    // The run's task ends on its own thread.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    rig.idle().await;
     rig.clock.advance(5_000);
     assert_eq!(rig.fire().await.len(), 1, "it ended, so the next runs");
 }
@@ -304,7 +317,7 @@ async fn a_run_past_its_deadline_frees_its_job() {
     assert_eq!(rig.fire().await.len(), 1);
     // Past the 30 s deadline the job is free, though the run never ended.
     rig.clock.advance(MIN);
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    rig.idle().await;
     assert_eq!(rig.fire().await.len(), 1);
 }
 
@@ -563,15 +576,9 @@ async fn the_loop_fires_on_the_clock() {
     let task = tokio::spawn(rig.svc.clone().run());
     let job = rig.set("notes", "refresh", every(MIN)).await.unwrap();
     rig.clock.set(job.next_ms);
-    let mut fired = Vec::new();
-    for _ in 0..200 {
-        fired.extend(rig.owners.fired());
-        if !fired.is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    rig.owners.on_fire.notified().await;
     task.abort();
+    let fired = rig.owners.fired();
     assert_eq!(fired.len(), 1);
     assert_eq!(fired[0].name, "refresh");
 }
@@ -621,6 +628,7 @@ fn cron_lines_find_their_next_run() {
         "* * * * 8",
         "5-1 * * * *",
         "a * * * *",
+        "5/4294967295 * * * *",
     ] {
         assert!(Cron::parse(bad).is_err(), "{bad:?}");
     }
