@@ -51,10 +51,12 @@ use crate::actor::{
     Appended, Life, NEEDS_MIGRATE, Origin, PLUGIN_UNKNOWN, PluginFactory, PluginSpec, Shared,
     plugin_problem,
 };
+use crate::backends::Shipped;
 use crate::books::{Books, PluginNotices};
 use crate::catalog;
 use crate::consent::Scope;
 use crate::folders::{self, PACK_WAIT};
+use crate::grant_diff::Held;
 use crate::health::Failures;
 use crate::listing::{Listing, listing};
 use crate::manifest::{self, Manifest, Setting};
@@ -64,6 +66,7 @@ use crate::packages::keys::Keys;
 use crate::packages::revoked::{Action, Entry, Offered, Refused, Revocations};
 use crate::packages::{Source, fetch, lockfile};
 use crate::settings::Folder;
+use crate::trust_card::{Checks, Facts, TrustCard};
 use crate::workspaces::{Consents, WorkspaceFinder};
 
 /// A plugin whose `plugin.toml` does not parse, or that its set refuses.
@@ -595,6 +598,34 @@ impl HostState {
         entry.map_or_else(|| BROKEN_NEXT.to_string(), |e| e.next_step())
     }
 
+    /// The trust card of `spec` (plugin API v3 17.3): what its grant
+    /// holds, and what the index checked of its build, as its lock entry
+    /// kept it.
+    fn card(&self, spec: &PluginSpec, installed: Option<&lockfile::Lock>) -> TrustCard {
+        // A registry plugin is held to its tier's scopes, as it runs.
+        let dev = spec.origin == Origin::Dev;
+        let tier = (!dev).then_some(spec.tier);
+        let uses = catalog::uses_for(&spec.manifest, h7_services_api::registry::GRANTS, tier)
+            .unwrap_or_default();
+        let shipped = Shipped::read(&spec.dir).unwrap_or_default();
+        let held = Held::of(&spec.manifest, &uses).with_presets(&shipped);
+        let entry = (installed.and_then(|l| l.plugins.get(&spec.name))).filter(|_| !dev);
+        let checks = Checks::from_value(entry.and_then(|e| e.other.get(Checks::KEY)));
+        let revoked = lock(&self.revoked)
+            .find(&spec.name, &spec.manifest.version)
+            .is_some();
+        TrustCard::build(&Facts {
+            manifest: &spec.manifest,
+            held: &held,
+            shipped: &shipped,
+            since: None,
+            tier: if dev { "" } else { spec.tier },
+            checks: &checks,
+            dev,
+            revoked,
+        })
+    }
+
     /// What the feed says about `spec`, as health items for `/plugin`
     /// (plugin API v3 spec 17.4): a `warn` entry, any entry for a dev
     /// plugin, and for a registry plugin a feed that was refused or is
@@ -881,13 +912,19 @@ impl PluginHost {
         self.0.listings.subscribe()
     }
 
-    /// Every plugin, broken ones too, by name.
+    /// Every plugin, broken ones too, by name. Each that has a spec
+    /// carries its trust card (plugin API v3 17.3).
     pub fn list(&self) -> Vec<PluginInfo> {
         let s = &self.0;
         let kernel = s.kernel.upgrade();
+        let installed = lockfile::read(&s.home).ok();
         let mut out: BTreeMap<String, PluginInfo> = read(&s.shared.specs)
             .values()
-            .map(|spec| (spec.name.clone(), info(s, kernel.as_deref(), spec)))
+            .map(|spec| {
+                let mut i = info(s, kernel.as_deref(), spec);
+                i.card = Some(s.card(spec, installed.as_ref()).to_pb());
+                (spec.name.clone(), i)
+            })
             .collect();
         for b in read(&s.broken).values() {
             out.entry(b.name.clone()).or_insert_with(|| {
@@ -2086,6 +2123,8 @@ fn info(s: &HostState, kernel: Option<&Kernel>, spec: &PluginSpec) -> PluginInfo
         problem,
         health: items,
         health_ms: health.map(|h| h.at_ms),
+        // plugins.list adds it: it reads the lock once for every plugin.
+        card: None,
     }
 }
 

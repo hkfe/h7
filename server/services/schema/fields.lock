@@ -3627,6 +3627,7 @@ name = "string"
 why = "string"
 
 [messages."h7.svc.plugins.PluginInfo".live]
+card = 16
 code = 7
 conflicts = 12
 health = 14
@@ -3646,6 +3647,7 @@ version = 2
 [messages."h7.svc.plugins.PluginInfo".retired]
 
 [messages."h7.svc.plugins.PluginInfo".types]
+card = "TrustCard?"
 code = "string"
 conflicts = "list<catalog.Conflict>"
 health = "list<HealthItem>"
@@ -3915,6 +3917,62 @@ message = "string"
 name = "string"
 problem = "problems.Problem?"
 restarts = "u32"
+
+[messages."h7.svc.plugins.TrustCard".live]
+adds = 11
+attestation = 19
+authors = 13
+can_do = 3
+commit = 18
+drops = 12
+hooks = 7
+jobs = 9
+labels = 20
+name = 1
+network = 4
+outside_sandbox = 6
+programs = 5
+quality = 16
+scan = 15
+since = 10
+tools = 8
+verified = 14
+version = 2
+works_with = 17
+
+[messages."h7.svc.plugins.TrustCard".retired]
+
+[messages."h7.svc.plugins.TrustCard".types]
+adds = "list<string>"
+attestation = "string"
+authors = "list<string>"
+can_do = "list<string>"
+commit = "string"
+drops = "list<string>"
+hooks = "list<TrustEntry>"
+jobs = "list<TrustEntry>"
+labels = "list<string>"
+name = "string"
+network = "list<string>"
+outside_sandbox = "list<string>"
+programs = "list<string>"
+quality = "string"
+scan = "string"
+since = "string"
+tools = "list<TrustEntry>"
+verified = "bool"
+version = "string"
+works_with = "list<string>"
+
+[messages."h7.svc.plugins.TrustEntry".live]
+detail = 2
+label = 1
+
+[messages."h7.svc.plugins.TrustEntry".retired]
+
+[messages."h7.svc.plugins.TrustEntry".types]
+detail = "string"
+label = "string"
 
 [messages."h7.svc.plugins.UiColor".live]
 color = 2

@@ -133,6 +133,39 @@ pub struct Build {
     /// copies them; the registry's Updates tab shows their first line.
     #[serde(default)]
     pub notes: Option<String>,
+    /// What the registry checked of it (plugin API v3 17.8), for the trust
+    /// card (17.3). The scan: `passed`, or `failed: <reason>`. None when
+    /// it was not scanned.
+    #[serde(default, deserialize_with = "some_line")]
+    pub scan: Option<String>,
+    /// Its quality tier: bronze, silver or gold.
+    #[serde(default, deserialize_with = "some_line")]
+    pub quality: Option<String>,
+    /// The H7 versions its specs passed on in the compat matrix, oldest
+    /// first.
+    #[serde(default, deserialize_with = "lines")]
+    pub works_with: Vec<String>,
+    /// The id of its GitHub build attestation and the commit H7 CI built
+    /// it from. Publishing sets both or neither.
+    #[serde(default, deserialize_with = "some_line")]
+    pub attestation: Option<String>,
+    #[serde(default, deserialize_with = "some_line")]
+    pub commit: Option<String>,
+}
+
+/// The registry's text, when set, with control characters escaped.
+fn some_line<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(d).map(|s| s.map(|s| printable(&s)))
+}
+
+/// A list of the registry's words, each with control characters escaped.
+fn lines<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Option::<Vec<String>>::deserialize(d).map(|list| {
+        list.unwrap_or_default()
+            .iter()
+            .map(|s| printable(s))
+            .collect()
+    })
 }
 
 fn any() -> VersionReq {
@@ -471,6 +504,29 @@ mod tests {
         assert_eq!(build.tier, Tier::Verified);
         assert_eq!(build.services["Ui"], "2.0");
         assert_eq!(build.h7, VersionReq::STAR);
+    }
+
+    #[test]
+    fn what_the_trust_card_shows_is_read() {
+        let i = index(&format!(
+            r#"{{"format": 3, "plugins": {{"a": {{"versions": {{
+                "1.0.0": {{"tier": "official", "sha256": "{SHA}", "key": "k", "signature": "00",
+                           "scan": "passed", "quality": "gold", "works_with": ["0.6.0", "0.6.1"],
+                           "attestation": "123", "commit": "abc"}},
+                "1.1.0": {{"tier": "community", "sha256": "{SHA}", "key": "k", "signature": "00",
+                           "scan": "failed: a\nb", "quality": null}} }} }} }} }}"#
+        ));
+        let a = &i.plugins["a"];
+        let old = &a.versions[&Version::new(1, 0, 0)];
+        assert_eq!(old.scan.as_deref(), Some("passed"));
+        assert_eq!(old.quality.as_deref(), Some("gold"));
+        assert_eq!(old.works_with, ["0.6.0", "0.6.1"]);
+        assert_eq!(old.attestation.as_deref(), Some("123"));
+        assert_eq!(old.commit.as_deref(), Some("abc"));
+        let new = &a.versions[&Version::new(1, 1, 0)];
+        assert!(!new.scan.as_deref().unwrap().contains('\n'));
+        assert_eq!(new.quality, None);
+        assert!(new.works_with.is_empty() && new.commit.is_none());
     }
 
     #[test]

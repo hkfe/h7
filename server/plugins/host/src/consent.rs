@@ -20,6 +20,7 @@ use semver::Version;
 
 use crate::catalog::Uses;
 use crate::grant_diff::GrantDiff;
+use crate::trust_card::TrustCard;
 
 /// A boxed future that may cross threads.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -107,6 +108,10 @@ pub struct Ask {
     /// asked for adds nothing sensitive, `name` is the first update that
     /// does, so the question leads with what needs the yes.
     pub updates: Vec<Update>,
+    /// The trust card of the plugin the question leads with (plugin API
+    /// v3 17.3). The question ends with its author, checks and labels;
+    /// the rest of the card is what the question already says.
+    pub card: Option<TrustCard>,
 }
 
 /// One preset an install asks about: the agent a plugin adds and the
@@ -228,6 +233,9 @@ impl Ask {
         }
         for p in &self.presets {
             q.push_str(&p.text());
+        }
+        if let Some(card) = &self.card {
+            q.push_str(&card.badges());
         }
         q
     }
