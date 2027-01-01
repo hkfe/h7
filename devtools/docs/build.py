@@ -11,9 +11,8 @@ components gallery: h7docs/authoring.py) and the plugin registry
 `<out>/index.html` and a page per URL (`<out>/guide/install.html`,
 `<out>/plugins/api/ui.html`); site/docs.css styles them. It also writes
 `<out>/llms.txt` and a plain text copy of each plugin page (llms.py).
-devtools/scripts/site-build.sh
-runs it for Vercel and the Site workflow. A source problem prints
-`path:line: message` and exits 1.
+devtools/scripts/site-build.sh runs it for Vercel and the Site workflow.
+A source problem prints `path:line: message` and exits 1.
 """
 
 import argparse

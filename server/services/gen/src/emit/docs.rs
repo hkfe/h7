@@ -4,8 +4,8 @@
 //! every error code is at `docs/errors.md` (error codes spec 13), and
 //! `--errors-page` writes it. The plugin author reference ([`reference`]),
 //! an index, a page per service a plugin can use, the thread events page
-//! and the error classes page, is under `docs/plugins/api`. Generated from the same IR as the code, so they
-//! cannot drift.
+//! and the error classes page, is under `docs/plugins/api`. Generated from
+//! the same IR as the code, so they cannot drift.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

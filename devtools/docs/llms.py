@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """Writes llms.txt at the docs root, h7.adam.lol/docs/llms.txt (plugin API
 v3 spec 16.4): every plugin page, the guides, the manifest and the API
-reference, as a link to its plain text. A person can give it to their agent and ask it to
-write a plugin. Python 3.9 or newer, standard library only.
+reference, as a link to its plain text. A person can give it to their
+agent and ask it to write a plugin. Python 3.9 or newer, standard library
+only.
 
     python3 devtools/docs/llms.py [--out site/docs] [--root REPO]
 
 Each page under /docs/plugins and /docs/api gets a plain text copy next
-to its HTML:
-`<out>/plugins/api/ui.md` beside `ui.html`. A Markdown page's copy is its
-title and its source. An HTML page (an index, the components gallery)
-loses its tags. llms.txt follows llmstxt.org: a `#` title, a `>` summary,
-then a `##` list per docs section. build.py calls write() after it writes
-the pages.
+to its HTML: `<out>/plugins/api/ui.md` beside `ui.html`. A Markdown
+page's copy is its title and its source. An HTML page (an index, the
+components gallery) loses its tags. llms.txt follows llmstxt.org: a `#`
+title, a `>` summary, then a `##` list per docs section. build.py calls
+write() after it writes the pages.
 """
 
 import argparse
