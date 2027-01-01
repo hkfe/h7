@@ -938,10 +938,7 @@ impl PluginHost {
     /// Offers what a feed fetch gave to the feed in force, then applies
     /// the feed in force: the second half of
     /// [`PluginHost::check_revocations`].
-    async fn take_revocations(
-        &self,
-        fetched: Option<Result<(Vec<u8>, Vec<u8>), String>>,
-    ) -> Option<Offered> {
+    async fn take_revocations(&self, fetched: Fetched) -> Option<Offered> {
         let offered = match fetched {
             Some(Ok((bytes, sig))) => {
                 let state = Arc::clone(&self.0);
@@ -2064,11 +2061,16 @@ async fn revocation_watch(state: Weak<HostState>) {
     }
 }
 
+/// What a revocation feed fetch gave: the feed and its signature, why it
+/// could not fetch, or None when the fetch thread gave no answer.
+// h7-lint: allow(plain-error) fetch::feed's reason, which only goes to the log
+type Fetched = Option<Result<(Vec<u8>, Vec<u8>), String>>;
+
 /// Fetches the revocation feed and its signature on a thread of its own,
 /// not the runtime's blocking pool: a slow network never holds up the
 /// runtime's shutdown. None when the thread could not start or ended
 /// without an answer.
-async fn fetch_feed(source: Arc<dyn Source>) -> Option<Result<(Vec<u8>, Vec<u8>), String>> {
+async fn fetch_feed(source: Arc<dyn Source>) -> Fetched {
     let (tx, rx) = oneshot::channel();
     let spawned = std::thread::Builder::new()
         .name("h7-revoked".into())
