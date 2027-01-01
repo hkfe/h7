@@ -9,7 +9,8 @@
 //!   endpoint (no DNS rebinding), then the bearer token must be good for
 //!   the thread the path names ([`super::auth`]).
 //! - `tools/list` lists the thread's plugin tools as `<plugin>_<tool>`
-//!   (the MCP server is `h7`, so Claude shows `mcp__h7__<plugin>_<tool>`).
+//!   (the MCP server is `h7`, so Claude shows `mcp__h7__<plugin>_<tool>`),
+//!   and H7's core tools as `h7_<tool>` (`super::core_tools`).
 //!   `tools/call` passes the gate when the session's backend lets H7 see
 //!   only the calls it asks about, then runs the tool through `svc/tools`.
 
@@ -404,7 +405,8 @@ pub fn mcp_name(h7: &str) -> Option<String> {
         .then(|| format!("{plugin}_{tool}"))
 }
 
-/// The thread's plugin tools: every `<plugin>.<tool>` in `svc/tools`.
+/// The thread's plugin tools: every `<plugin>.<tool>` the source lists,
+/// H7's core tools among them when it is a `WithCore`.
 async fn listed(state: &State) -> Result<Vec<Listed>, (i64, String)> {
     let tools = (state.tools.list().await).map_err(|e| (INTERNAL_ERROR, said(&e)))?;
     Ok(tools

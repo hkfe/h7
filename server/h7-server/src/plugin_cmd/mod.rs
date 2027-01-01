@@ -35,9 +35,9 @@ use std::path::{Path, PathBuf};
 
 use h7_errors::{Code, Coded};
 
-pub use check::{Checked, check_dirs, fit};
+pub use check::{Checked, check_dirs, fit, to_json as checked_json};
 pub use migrate::{API3_SINCE, Migrated, migrate};
-pub use new::create;
+pub use new::{create, files as new_files};
 pub use pack::{Packed, index_entry, pack_dir};
 
 use crate::error::ServerError;
