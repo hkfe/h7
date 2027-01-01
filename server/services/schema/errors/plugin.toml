@@ -370,6 +370,15 @@ fixer = "author"
 retry = "no"
 replaces = ["h7/undeclared_code"]
 
+[errors.plugin_revoked]
+title = "A plugin version was revoked"
+next = "update it when /plugin offers a safe version, or remove it with /plugin remove"
+doc = "The registry's signed revocation feed lists the installed version (plugin API v3 17.4). A disable entry stops the plugin and marks it broken, never deleted; a warn entry, and any entry for a dev plugin, only shows the reason."
+class = "grant"
+severity = "warn"
+fixer = "person"
+retry = "no"
+
 [errors.plugin_settings_stale]
 title = "The settings were reloaded while open"
 next = "make your change again and save"

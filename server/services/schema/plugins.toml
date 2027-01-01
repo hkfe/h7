@@ -3,7 +3,7 @@
 name = "Plugins"
 key = "plugins"
 version = "1.13.0"
-doc = "The plugin host (spec 12): list, log, reload, install, update, pin, roll back and remove plugins, and add dev folders."
+doc = "The plugin host (spec 12): list, log, reload, install, update, pin, roll back and remove plugins, read their health, and add dev folders."
 
 [types.PluginInfo]
 doc = "One plugin as the host sees it."

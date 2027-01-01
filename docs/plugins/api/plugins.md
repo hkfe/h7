@@ -2,9 +2,9 @@
 
 # Plugins
 
-The plugin host (spec 12): list, log, reload, install, update, pin and remove plugins, and add dev folders.
+The plugin host (spec 12): list, log, reload, install, update, pin and remove plugins, read their health, and add dev folders.
 
-Version 1.12.0. Declare it under `[services]` in `plugin.toml` as `plugins = "^1.12"`, then get it with `local Plugins = h7:GetService("Plugins")`.
+Version 1.13.0. Declare it under `[services]` in `plugin.toml` as `plugins = "^1.13"`, then get it with `local Plugins = h7:GetService("Plugins")`.
 
 Its types are in `devtools/docs/types/services/Plugins.d.luau` in the repo.
 

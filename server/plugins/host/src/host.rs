@@ -40,7 +40,7 @@ use h7_plugins_runtime::faults::{Level, LogLine, next_step};
 use h7_plugins_runtime::rt::lazy::{Cause, Happening, Load, Trigger, derived, plan};
 use h7_plugins_runtime::rt::{About, Budgets, Pool};
 use h7_services_api::pb::intents as i;
-use h7_services_api::pb::plugins::{PluginInfo, Trust};
+use h7_services_api::pb::plugins::{HealthItem, PluginInfo, Trust};
 use h7_services_api::problem::legacy_code;
 use h7_services_host::subscribe::Subscriptions;
 use h7_statetree::Value;
@@ -61,7 +61,8 @@ use crate::manifest::{self, Manifest, Setting};
 use crate::packages::builds::Fresh;
 use crate::packages::install::{InstallError, Installer, Rolled, consents_of};
 use crate::packages::keys::Keys;
-use crate::packages::{Source, lockfile};
+use crate::packages::revoked::{Action, Entry, Offered, Refused, Revocations};
+use crate::packages::{Source, fetch, lockfile};
 use crate::settings::Folder;
 use crate::workspaces::{Consents, WorkspaceFinder};
 
@@ -278,6 +279,15 @@ pub(crate) struct HostState {
     /// The plugins an update just moved, watched for a failure that rolls
     /// one back (plugin API v3 17.1).
     pub fresh: Fresh,
+    /// The revocation feed in force (plugin API v3 spec 17.4).
+    pub revoked: Mutex<Revocations>,
+    /// Where the feed comes from: the index's source.
+    pub feed_source: Arc<dyn Source>,
+    /// The keys the feed must verify with: the index's.
+    pub feed_keys: Keys,
+    /// The revocations already shown, as `<action> <name> <version>`, so
+    /// each is raised or logged once.
+    pub revoke_seen: Mutex<BTreeSet<String>>,
 }
 
 /// A claim on waking one plugin from `PluginHost::opened` or
@@ -488,8 +498,13 @@ impl HostState {
         notice_broken(&self.notices, &self.node, b);
     }
 
-    /// Puts a freshly read plugin in place: a spec, or a broken entry.
+    /// Puts a freshly read plugin in place: a spec, or a broken entry. A
+    /// registry build the revocation feed disables is put in as broken.
     fn place(&self, name: &str, fresh: Result<PluginSpec, Box<Broken>>) {
+        let fresh = fresh.and_then(|spec| match self.disabled(&spec) {
+            Some(entry) => Err(Box::new(revoked_broken(&spec, &entry))),
+            None => Ok(spec),
+        });
         match fresh {
             Ok(spec) => {
                 write(&self.broken).remove(name);
@@ -497,11 +512,136 @@ impl HostState {
             }
             Err(b) => {
                 write(&self.shared.specs).remove(name);
-                self.notice_broken(&b);
+                if b.code == codes::PLUGIN_REVOKED {
+                    self.notice_revoked(&b);
+                } else {
+                    self.notice_broken(&b);
+                }
                 write(&self.broken).insert(name.to_string(), *b);
             }
         }
         self.send_listings();
+    }
+
+    /// The `disable` entry of the feed in force that stops `spec`: only a
+    /// registry plugin is stopped. A dev plugin is warned.
+    fn disabled(&self, spec: &PluginSpec) -> Option<Entry> {
+        if spec.origin != Origin::Registry {
+            return None;
+        }
+        let revoked = lock(&self.revoked);
+        let entry = revoked.find(&spec.name, &spec.manifest.version)?;
+        (entry.action == Action::Disable).then(|| entry.clone())
+    }
+
+    /// The specs the feed in force disables.
+    fn disabled_specs(&self) -> Vec<PluginSpec> {
+        let specs: Vec<PluginSpec> = read(&self.shared.specs).values().cloned().collect();
+        (specs.into_iter())
+            .filter(|spec| self.disabled(spec).is_some())
+            .collect()
+    }
+
+    /// Marks what `action` did to `name` at `version` as shown; false
+    /// when it already was.
+    fn first_sight(&self, action: Action, name: &str, version: &str) -> bool {
+        lock(&self.revoke_seen).insert(seen_key(action, name, version))
+    }
+
+    /// Raises `h7/plugin_revoked` for a disabled plugin, once per version,
+    /// with the floor as the update when there is one.
+    fn notice_revoked(&self, b: &Broken) {
+        if !self.first_sight(Action::Disable, &b.name, &b.version) {
+            return;
+        }
+        let line = format!("stopped: {}", b.message);
+        self.shared
+            .books
+            .with(&b.name, |book| book.write(Level::Warn, &line));
+        let addr = (self.node.child("plugin", &b.name)).unwrap_or_else(|_| self.node.clone());
+        // The floor goes in the words: a notice's next step is the code's.
+        let detail = format!(
+            "{}: {}; {}",
+            b.name,
+            b.message,
+            self.revoke_next(&b.name, &b.version)
+        );
+        (self.notices).notice(Notice::kernel(codes::PLUGIN_REVOKED, addr, detail));
+    }
+
+    /// The revoked plugins the feed in force no longer disables, as
+    /// `(name, version)`: an entry a later feed dropped.
+    fn lifted(&self) -> Vec<(String, String)> {
+        let broken: Vec<(String, String)> = (read(&self.broken).values())
+            .filter(|b| b.code == codes::PLUGIN_REVOKED)
+            .map(|b| (b.name.clone(), b.version.clone()))
+            .collect();
+        let revoked = lock(&self.revoked);
+        (broken.into_iter())
+            .filter(|(name, version)| {
+                let entry = Version::parse(version)
+                    .ok()
+                    .and_then(|v| revoked.find(name, &v));
+                entry.is_none_or(|e| e.action != Action::Disable)
+            })
+            .collect()
+    }
+
+    /// What the person can do about a revoked `name` at `version`.
+    fn revoke_next(&self, name: &str, version: &str) -> String {
+        let entry = Version::parse(version)
+            .ok()
+            .and_then(|v| lock(&self.revoked).find(name, &v).cloned());
+        entry.map_or_else(|| BROKEN_NEXT.to_string(), |e| e.next_step())
+    }
+
+    /// What the feed says about `spec`, as health items for `/plugin`
+    /// (plugin API v3 spec 17.4): a `warn` entry, any entry for a dev
+    /// plugin, and for a registry plugin a feed that was refused or is
+    /// stale.
+    fn revocation_items(&self, spec: &PluginSpec) -> Vec<HealthItem> {
+        let revoked = lock(&self.revoked);
+        let mut out = Vec::new();
+        if let Some(entry) = revoked.find(&spec.name, &spec.manifest.version) {
+            // A dev folder cannot be updated from the registry.
+            let next = if spec.origin == Origin::Dev {
+                entry.dev_next_step()
+            } else {
+                entry.next_step()
+            };
+            out.push(revoke_item(
+                format!(
+                    "version {} is revoked: {}",
+                    spec.manifest.version, entry.reason
+                ),
+                next,
+                Some(codes::PLUGIN_REVOKED),
+            ));
+        }
+        if spec.origin != Origin::Registry {
+            return out;
+        }
+        if let Some(why) = revoked.refused() {
+            let code = matches!(why, Refused::Unsigned(_)).then_some(codes::REGISTRY_SIGNATURE);
+            out.push(revoke_item(
+                format!("the revocation feed was refused: {why}"),
+                "the last good feed stays in force; h7 bug reports it if this lasts".into(),
+                code,
+            ));
+        }
+        if revoked.stale()
+            && let Some(feed) = revoked.feed()
+        {
+            out.push(revoke_item(
+                format!(
+                    "the revocation feed is stale: it expired at {}; it stays in force",
+                    feed.expires
+                ),
+                "check the network: H7 fetches the feed every 6 hours".into(),
+                None,
+            ));
+        }
+        out
     }
 }
 
@@ -559,8 +699,15 @@ impl PluginHost {
         });
         // It finishes a swap a crash interrupted: file work, off the workers.
         let (home, source, keys, h7) = (cfg.home.clone(), cfg.source, cfg.keys, cfg.h7);
+        let (feed_source, feed_keys) = (Arc::clone(&source), keys.clone());
         let installer =
             tokio::task::spawn_blocking(move || Installer::new(&home, source, keys, h7))
+                .await
+                .map_err(std::io::Error::other)?;
+        // The feed kept from the last run is in force until a fetch.
+        let (home, k) = (cfg.home.clone(), feed_keys.clone());
+        let revoked =
+            tokio::task::spawn_blocking(move || Revocations::load(Some(home.as_path()), &k))
                 .await
                 .map_err(std::io::Error::other)?;
         let state = Arc::new(HostState {
@@ -590,12 +737,21 @@ impl PluginHost {
             listings: watch::Sender::new(Arc::default()),
             added: Mutex::default(),
             fresh: Fresh::default(),
+            revoked: Mutex::new(revoked),
+            feed_source,
+            feed_keys,
+            revoke_seen: Mutex::default(),
         });
         first_use.attach(&state);
         // A failed load or red health of a fresh update rolls it back.
         shared
             .health
             .set_failures(Arc::new(Rollbacks(Arc::downgrade(&state))));
+        // What the kept feed disables does not start.
+        for spec in state.disabled_specs() {
+            let name = spec.name.clone();
+            state.place(&name, Ok(spec));
+        }
         // A call to a lazy plugin's tool wakes it through the host.
         shared.tools.attach(Arc::downgrade(&state));
         // A problem the first `Settings:For` read of a folder finds is
@@ -634,6 +790,7 @@ impl PluginHost {
             }
         }
         tokio::spawn(restarter(Arc::downgrade(&host.0)));
+        tokio::spawn(revocation_watch(Arc::downgrade(&host.0)));
         folders::spawn_watch(Arc::downgrade(&host.0));
         Ok(host)
     }
@@ -734,13 +891,13 @@ impl PluginHost {
             .collect();
         for b in read(&s.broken).values() {
             out.entry(b.name.clone()).or_insert_with(|| {
-                let problem = plugin_problem(
-                    &b.name,
-                    b.code.as_str(),
-                    &b.message,
-                    next_of_broken(b.code),
-                    "",
-                );
+                // A revoked one offers the floor as the update.
+                let next = if b.code == codes::PLUGIN_REVOKED {
+                    s.revoke_next(&b.name, &b.version)
+                } else {
+                    next_of_broken(b.code).to_string()
+                };
+                let problem = plugin_problem(&b.name, b.code.as_str(), &b.message, &next, "");
                 PluginInfo {
                     name: b.name.clone(),
                     version: b.version.clone(),
@@ -749,7 +906,7 @@ impl PluginHost {
                     code: legacy_code(b.code.as_str()).to_string(),
                     // The old message follows the shown envelope.
                     message: problem.message.clone(),
-                    next: next_of_broken(b.code).into(),
+                    next,
                     problem: Some(problem),
                     ..PluginInfo::default()
                 }
@@ -779,6 +936,96 @@ impl PluginHost {
             Some(n) => list.into_iter().filter(|p| p.name == n).collect(),
             None => list,
         })
+    }
+
+    /// Fetches the revocation feed now and applies it (plugin API v3 spec
+    /// 17.4), as the host does at start and every 6 hours. What the fetch
+    /// gave: None when it could not fetch (offline), and the feed in force
+    /// stays.
+    pub async fn check_revocations(&self) -> Option<Offered> {
+        let fetched = fetch_feed(Arc::clone(&self.0.feed_source)).await;
+        self.take_revocations(fetched).await
+    }
+
+    /// Offers what a feed fetch gave to the feed in force, then applies
+    /// the feed in force: the second half of
+    /// [`PluginHost::check_revocations`].
+    async fn take_revocations(&self, fetched: Fetched) -> Option<Offered> {
+        let offered = match fetched {
+            Some(Ok((bytes, sig))) => {
+                let state = Arc::clone(&self.0);
+                let offer = move || lock(&state.revoked).offer(&bytes, &sig, &state.feed_keys);
+                tokio::task::spawn_blocking(offer).await.ok()
+            }
+            Some(Err(why)) => {
+                tracing::debug!(error = %why, "the revocation feed was not fetched; the one in force stays");
+                None
+            }
+            None => None,
+        };
+        if let Some(Offered::Refused(why)) = &offered {
+            tracing::warn!(error = %why, "the revocation feed was refused; the one in force stays");
+        }
+        self.apply_revocations().await;
+        offered
+    }
+
+    /// Applies the feed in force: each registry plugin a `disable` entry
+    /// names is stopped and marked broken, never deleted, and one the
+    /// feed no longer names runs again. A `warn` entry, or any entry for
+    /// a dev plugin, goes to the plugin's log once.
+    async fn apply_revocations(&self) {
+        let s = &self.0;
+        {
+            let _manage = s.manage.lock().await;
+            let hit = s.disabled_specs();
+            for spec in &hit {
+                let name = spec.name.clone();
+                s.place(&name, Ok(spec.clone()));
+                let (Ok(kernel), Ok(addr)) = (s.kernel(), s.plugin_addr(&name)) else {
+                    continue;
+                };
+                let parking = s.shared.hooks.parking(&name);
+                if matches!(kernel.presence(&addr), Presence::Live | Presence::Parking)
+                    && let Err(e) = kernel.park(&addr).await
+                {
+                    tracing::warn!(plugin = %name, error = %e, "parking a revoked plugin failed");
+                }
+                drop(parking);
+                s.shared.hooks.forget(&name);
+                s.shared.tools.forget(&name);
+            }
+            if !hit.is_empty() {
+                s.recompute_eager();
+                crate::service::retrigger(s);
+            }
+        }
+        // A revocation a later feed lifted: the folder is read again and
+        // the plugin runs. A new revocation of it raises a new notice.
+        for (name, version) in s.lifted() {
+            lock(&s.revoke_seen).remove(&seen_key(Action::Disable, &name, &version));
+            if let Err(e) = self.reload(&name).await {
+                tracing::warn!(plugin = %name, error = %e, "reloading a plugin no longer revoked failed");
+            }
+        }
+        // The specs first, then the feed: `info` takes them in that order.
+        let specs: Vec<PluginSpec> = read(&s.shared.specs).values().cloned().collect();
+        let warned: Vec<(String, String, String)> = {
+            let revoked = lock(&s.revoked);
+            (specs.iter())
+                .filter_map(|spec| {
+                    let entry = revoked.find(&spec.name, &spec.manifest.version)?;
+                    let version = spec.manifest.version.to_string();
+                    Some((spec.name.clone(), version, entry.reason.clone()))
+                })
+                .collect()
+        };
+        for (name, version, reason) in warned {
+            if s.first_sight(Action::Warn, &name, &version) {
+                let line = format!("version {version} is revoked: {reason}");
+                self.note(&name, Level::Warn, &line);
+            }
+        }
     }
 
     /// Reads `name`'s folder again, revives it (its hold and restart count
@@ -1818,8 +2065,11 @@ fn info(s: &HostState, kernel: Option<&Kernel>, spec: &PluginSpec) -> PluginInfo
     let problem = (!code.is_empty()).then(|| plugin_problem(name, &code, &message, &next, ""));
     // The old message follows the shown envelope (error codes spec 6.6).
     let message = problem.as_ref().map_or(message, |p| p.message.clone());
-    // What its health() said last, while it runs (plugin API v3 16.3).
+    // What its health() said last, while it runs (plugin API v3 16.3),
+    // then what the revocation feed says of it (17.4).
     let health = s.shared.health.last(name);
+    let mut items = (health.as_ref()).map_or_else(Vec::new, |h| h.items.clone());
+    items.extend(s.revocation_items(spec));
     PluginInfo {
         name: name.clone(),
         version: spec.manifest.version.to_string(),
@@ -1834,7 +2084,7 @@ fn info(s: &HostState, kernel: Option<&Kernel>, spec: &PluginSpec) -> PluginInfo
         refusals: refused.iter().map(crate::actor::refusal_pb).collect(),
         conflicts: s.shared.books.conflicts_of(name),
         problem,
-        health: health.as_ref().map(|h| h.items.clone()).unwrap_or_default(),
+        health: items,
         health_ms: health.map(|h| h.at_ms),
     }
 }
@@ -1918,6 +2168,83 @@ async fn restarter(state: Weak<HostState>) {
                 lock(&s.waking).remove(&name);
             });
         }
+    }
+}
+
+/// Checks the revocation feed at start and every 6 hours (plugin API v3
+/// spec 17.4). Ends when the host goes.
+/// The fetch holds only the feed's source, not the host: a slow network
+/// never keeps a stopped host (and the store it holds) alive.
+async fn revocation_watch(state: Weak<HostState>) {
+    loop {
+        let Some(source) = state.upgrade().map(|s| Arc::clone(&s.feed_source)) else {
+            return;
+        };
+        let fetched = fetch_feed(source).await;
+        {
+            let Some(s) = state.upgrade() else { return };
+            PluginHost(s).take_revocations(fetched).await;
+        }
+        tokio::time::sleep(crate::packages::revoked::EVERY).await;
+    }
+}
+
+/// What a revocation feed fetch gave: the feed and its signature, why it
+/// could not fetch, or None when the fetch thread gave no answer.
+// h7-lint: allow(plain-error) fetch::feed's reason, which only goes to the log
+type Fetched = Option<Result<(Vec<u8>, Vec<u8>), String>>;
+
+/// Fetches the revocation feed and its signature on a thread of its own,
+/// not the runtime's blocking pool: a slow network never holds up the
+/// runtime's shutdown. None when the thread could not start or ended
+/// without an answer.
+async fn fetch_feed(source: Arc<dyn Source>) -> Fetched {
+    let (tx, rx) = oneshot::channel();
+    let spawned = std::thread::Builder::new()
+        .name("h7-revoked".into())
+        .spawn(move || {
+            let _ = tx.send(fetch::feed(source.as_ref()));
+        });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "the revocation feed fetch could not start");
+        return None;
+    }
+    rx.await.ok()
+}
+
+/// How `HostState::revoke_seen` names what `action` did to `name` at
+/// `version`.
+fn seen_key(action: Action, name: &str, version: &str) -> String {
+    format!("{action:?} {name} {version}")
+}
+
+/// The broken entry of a registry plugin a `disable` entry stops.
+fn revoked_broken(spec: &PluginSpec, entry: &Entry) -> Broken {
+    Broken {
+        name: spec.name.clone(),
+        version: spec.manifest.version.to_string(),
+        code: codes::PLUGIN_REVOKED,
+        message: format!(
+            "version {} is revoked: {}",
+            spec.manifest.version, entry.reason
+        ),
+        dir: spec.dir.clone(),
+        origin: spec.origin,
+        tier: spec.tier,
+    }
+}
+
+/// One `warn` health item of the revocation feed, with its code's class.
+fn revoke_item(text: String, next: String, code: Option<Code>) -> HealthItem {
+    let class = code
+        .and_then(|c| h7_errors::global().get(c))
+        .map(|spec| spec.class.as_str().to_string());
+    HealthItem {
+        level: "warn".into(),
+        text,
+        next: Some(next),
+        code: code.map(|c| c.to_string()),
+        class,
     }
 }
 

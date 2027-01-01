@@ -90,8 +90,8 @@ async fn host_with(next: Vec<(&'static str, String)>) -> Host {
     inst.install("flaky", &VersionReq::STAR, &Yes)
         .await
         .unwrap();
-    let keys = r.add("flaky", "1.1.0", &[], &next).write();
-    let h = start_host_reg(home, reg, keys, RestartPolicy::plugin()).await;
+    let r = r.add("flaky", "1.1.0", &[], &next);
+    let h = start_host_reg(home, reg, r, RestartPolicy::plugin()).await;
     until("flaky 1.0.0 started", || {
         started(&h).filter(|v| v == "1.0.0")
     })

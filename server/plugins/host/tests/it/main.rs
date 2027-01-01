@@ -39,6 +39,7 @@ mod manifest_types_gen;
 mod no_hand_tables;
 mod packages_verify;
 mod reload;
+mod revoked;
 mod rollback;
 mod schedule;
 mod secrets;
