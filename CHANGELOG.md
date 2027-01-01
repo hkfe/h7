@@ -23,9 +23,9 @@ the headings follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Technical: `Hooks:On` and a `[hooks.<point>]` manifest table, with the
   points `prompt.before_send`, `tool.check` and `turn.on_stop`.
   Done by: Adam Bell (@hkfe)
-- **Plugin tools work.** A plugin's tools are listed from the start and
-  answered by its Luau handler, and a tool that runs past its timeout is
-  stopped.
+- **Plugins can declare and answer tools.** A plugin's tools are listed
+  from the start and answered by its Luau handler, and a tool that runs past
+  its timeout is stopped. Agents get plugin tools in 0.6.1.
   Technical: `[tools.<name>]` plus `Tools:Handle(name, fn)`.
   Done by: Adam Bell (@hkfe)
 - **The status line is a plugin** again, showing context, cost and limits
@@ -201,9 +201,6 @@ the headings follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   do.
   Technical: `Backends:Usage(id)`.
   Done by: Ultan Breslin (@Bressie10)
-- **Plugin tools reach Claude Code threads.** Codex and ACP threads do not
-  get them yet.
-  Done by: Adam Bell (@hkfe)
 - **Plugin installs are signed and ask first.** `h7 plugin install` and
   `update` check the signed index and each build, and never fall back to
   unsigned files. H7 asks before an install or update adds permissions, and
@@ -221,7 +218,7 @@ the headings follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   crash.
   Done by: Adam Bell (@hkfe)
 - **Plugin fixes.** Small model calls no longer fail on models that think,
-  `h7 plugin check` installs the Luau tools itself, and `/dispatch` works.
+  and `/dispatch` works.
   Done by: Adam Bell (@hkfe)
 - **Window fixes.** Tool results fit narrow windows, `/fork` works on a busy
   machine, and an automatic title no longer replaces a name you gave.

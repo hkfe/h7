@@ -18,7 +18,9 @@ H7 keeps them up to date in its home folder, `~/.h7/types/`, at start and after 
 
 `h7-test.d.luau` is `h7.d.luau` plus the test harness, so an editor loads only `h7-test.d.luau`: it covers both `src/` and `tests/`, and loading both files declares every class twice.
 
-`h7 plugin tools` installs the pinned luau-lsp, StyLua and selene into `~/.h7/tools/`, a folder per tool and version, and prints where each one is. On Windows, `~` is your user folder.
+> **H7 0.6.0:** `h7 plugin tools` is not in this release, and `h7 plugin check` skips the type, style and lint stages. Install luau-lsp, StyLua and selene yourself and point your editor at them; the type files above work the same. The tools come back in a later 0.6 release.
+
+In H7 0.5, `h7 plugin tools` installed the pinned luau-lsp, StyLua and selene into `~/.h7/tools/`, a folder per tool and version, and printed where each one is. On Windows, `~` is your user folder.
 
 ## VS Code
 

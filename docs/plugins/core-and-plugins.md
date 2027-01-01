@@ -52,6 +52,8 @@ It must also hold that:
 **A plugin can turn any request into Ask or Deny. It can never turn
 anything into Allow.**
 
+> **Coming in 0.6.1:** agents cannot call plugin tools yet in 0.6.0 (a plugin can declare and handle them). What follows describes how they pass the gate once they reach agents.
+
 Plugin tools (`mcp__h7__<plugin>_<tool>`) pass through the same gate.
 When the user accepts "Allow without asking" for a plugin's read-only
 tools at install, H7 writes ordinary user rules into `[approvals] allow`,

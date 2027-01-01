@@ -133,10 +133,10 @@ export const PLUGIN_USAGE = `usage: h7 plugin list | install <name> [version] | 
 /** 0.5 `h7 plugin` commands H7 0.6.0 does not have, and what to use instead. */
 export const REPLACED: Readonly<Record<string, string>> = {
   tools: "h7 plugin check runs no Luau tools in 0.6, so there is nothing to install",
-  dev: "put the plugin folder in <H7 home>/plugins/<name>, then h7 plugin reload <name> after each change",
+  dev: "list the folder under [plugins] dev in config.toml: H7 loads it and reloads it on save",
   play: "h7 plugin test runs a plugin's specs; there is no playground in 0.6",
   consent: "h7 plugin install <name> asks for what the plugin needs, on this terminal or in a window",
-  migrate: "every official plugin is schema 3; h7 plugin check says what a plugin needs",
+  migrate: "run h7-server plugin migrate <folder> to move a schema 3 plugin to schema 4",
 }
 
 /** What `h7 plugin <verb>` says for a 0.5 command H7 0.6.0 does not have. */
