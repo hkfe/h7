@@ -1,5 +1,9 @@
 # motion
 
+## 0.7.0
+
+- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
+
 ## 0.6.0
 
 - Runs on H7 0.6: plugin UI names a motion preset on a `Text` or `Badge` (`Motion = "spin"`, `"twinkle"`, `"pulse"` or `"sweep"`) and the client runs it with its own timings. The 0.5 presets map onto these four: the spinners are `spin`, sparkle's star is `twinkle`, flicker and sparkle's text are `pulse`, the ember sweep and the bead are `sweep`; fades and tweens are the client's own.

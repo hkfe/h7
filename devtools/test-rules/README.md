@@ -22,14 +22,14 @@ python -m unittest discover -s devtools/test-rules -p "test_*.py" -v
    A heavy test stays in the code, marked `#[ignore = "nightly"]`; the
    nightly job runs `cargo test --workspace -- --ignored` with
    `PROPTEST_CASES=20000`.
-3. **Release**: real binaries on every OS, `tests/e2e-06`, soaks, installers.
+3. **Release**: real binaries on every OS, `devtools/e2e`, soaks, installers.
 4. **In use**: crash reports and dogfooding.
 
 ## What it scans
 
 - Crates: every folder holding a `Cargo.toml` under `server/`, except the
   0.5 `server/h7-*` crates, plus `devtools/h7-fuzz-targets`. A new crate is
-  picked up without editing the script. `tests/e2e-06` (release layer) is
+  picked up without editing the script. `devtools/e2e` (release layer) is
   skipped.
 - Test code: `<crate>/tests/**/*.rs` (not `tests/fixtures/` or
   `tests/golden/`), `src/**/tests.rs`, `src/**/tests/*.rs`, a file pulled

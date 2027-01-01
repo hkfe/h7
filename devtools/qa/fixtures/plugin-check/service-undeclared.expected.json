@@ -1,0 +1,6 @@
+{
+  "problems": [
+    "error h7/plugin_service_undeclared src/init.luau:3",
+    "error h7/plugin_service_undeclared src/init.luau:4"
+  ]
+}

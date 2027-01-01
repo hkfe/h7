@@ -320,6 +320,43 @@ fn duplicate_kinds_are_refused() {
     }
 }
 
+/// The agent type, live when its parent is a vault.
+static LIVE_AGENT: NodeType = NodeType {
+    name: "Agent",
+    kind: "agent",
+    visibility: Visibility::Replicated,
+    lifetime: Lifetime::Ephemeral,
+    props: &AGENT_PROPS,
+};
+
+#[test]
+fn a_type_can_take_its_lifetime_from_its_parent() {
+    let t = types().with_under("vault", &LIVE_AGENT).unwrap();
+    let under = |s: &str| t.for_addr(&a(s)).unwrap().lifetime;
+    assert_eq!(
+        under("h7://you/laptop/vault/v/agent/1"),
+        Lifetime::Ephemeral
+    );
+    assert_eq!(under("h7://you/laptop/thread/t/agent/1"), Lifetime::Derived);
+    assert_eq!(under("h7://you/laptop/agent/1"), Lifetime::Derived);
+    assert_eq!(under("h7://you/laptop/vault/v"), Lifetime::Derived);
+    // Lists and names stay one type per kind.
+    assert_eq!(t.iter().count(), types().iter().count());
+    assert_eq!(t.for_name("Agent").unwrap().lifetime, Lifetime::Derived);
+}
+
+#[test]
+fn a_parent_type_must_match_its_kind_and_come_once() {
+    let err = types().with_under("vault", &TWIN).unwrap_err();
+    assert!(matches!(err, TreeError::UnknownType(_)), "{err:?}");
+    let err = types()
+        .with_under("vault", &LIVE_AGENT)
+        .unwrap()
+        .with_under("vault", &LIVE_AGENT)
+        .unwrap_err();
+    assert!(matches!(err, TreeError::DuplicateKind(_)), "{err:?}");
+}
+
 #[test]
 fn every_error_has_a_unique_listed_code_and_a_next_step() {
     let all = vec![

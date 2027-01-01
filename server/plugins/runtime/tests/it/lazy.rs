@@ -1,8 +1,9 @@
 //! Lazy loading by trigger (design spec 7.3): each kind of `[load] on`
 //! trigger loads a waiting plugin once; eager plugins load at start;
-//! a forced scope makes it eager; a plugin with no trigger is a library
-//! that `Plugins:Get` loads; lasting calls are refused while a lazy
-//! plugin loads (`h7/lazy_lasting`).
+//! a forced scope makes it eager; with no `[load] on` the triggers come
+//! from its commands, keys and tools (plugin API v3 12); a plugin with no
+//! trigger is a library that `Plugins:Get` loads; lasting calls are
+//! refused while a lazy plugin loads (`h7/lazy_lasting`).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -10,8 +11,8 @@ use std::fs;
 use std::path::Path;
 
 use h7_plugins_runtime::rt::lazy::{
-    Cause, Eager, FOLD_CASE, Happening, LASTING, LASTING_BARS, Lazy, Load, Trigger, is_lasting,
-    plan,
+    Cause, Eager, FOLD_CASE, Happening, LASTING, LASTING_BARS, Lazy, Load, Trigger, derived,
+    is_lasting, plan, repo_root,
 };
 
 fn lazy(on: &[&str]) -> Load {
@@ -121,6 +122,31 @@ fn a_file_trigger_loads_when_a_folder_with_it_at_the_root_opens() {
         Happening::Opened(yes.path()),
         Happening::Opened(no.path()),
     );
+}
+
+#[test]
+fn a_file_trigger_also_looks_at_the_root_of_the_repo() {
+    // A thread opens in repo/crates/app; Cargo.toml is at the repo root.
+    let repo = tempfile::tempdir().unwrap();
+    fs::create_dir(repo.path().join(".git")).unwrap();
+    fs::write(repo.path().join("Cargo.toml"), "").unwrap();
+    let app = repo.path().join("crates").join("app");
+    fs::create_dir_all(&app).unwrap();
+    assert_eq!(repo_root(&app).as_deref(), Some(repo.path()));
+    let outside = tempfile::tempdir().unwrap();
+    loads_once(
+        "file:Cargo.toml",
+        Happening::Opened(&app),
+        Happening::Opened(outside.path()),
+    );
+    // A worktree's .git is a file.
+    let worktree = tempfile::tempdir().unwrap();
+    fs::write(worktree.path().join(".git"), "gitdir: elsewhere").unwrap();
+    fs::write(worktree.path().join("go.mod"), "").unwrap();
+    let sub = worktree.path().join("cmd");
+    fs::create_dir(&sub).unwrap();
+    let mut l = one("file:go.mod");
+    assert_eq!(l.fire(&Happening::Opened(&sub)), ["p"]);
 }
 
 #[test]
@@ -357,6 +383,51 @@ fn a_plugin_with_no_trigger_is_a_library_that_get_loads() {
 }
 
 #[test]
+fn with_no_load_on_the_commands_keys_and_tools_are_the_triggers() {
+    let on = derived("p", ["wt", "usage"], ["jump"], ["status"], ["refresh"]);
+    assert_eq!(
+        on,
+        [
+            "command:wt",
+            "command:usage",
+            "key:p.jump",
+            "tool:status",
+            "schedule:refresh"
+        ]
+    );
+    let on: Vec<&str> = on.iter().map(String::as_str).collect();
+    assert_eq!(
+        lazy(&on),
+        Load::Lazy(vec![
+            Trigger::Command("wt".into()),
+            Trigger::Command("usage".into()),
+            Trigger::Key("p.jump".into()),
+            Trigger::Tool("status".into()),
+            Trigger::Schedule("refresh".into()),
+        ])
+    );
+    let mut l = Lazy::default();
+    l.add("p", lazy(&on));
+    assert_eq!(l.fire(&Happening::Key("p.jump")), ["p"]);
+    assert_eq!(
+        l.cause("p"),
+        Some(&Cause::Trigger(Trigger::Key("p.jump".into())))
+    );
+    // A plugin that declares none of them stays a library.
+    let none = derived("p", [], [], [], []);
+    assert!(none.is_empty());
+    assert_eq!(lazy(&[]), Load::Library);
+    // A forced scope still wins over derived triggers.
+    assert_eq!(
+        plan("p", &on, false, Some(("hooks", "check"))).unwrap(),
+        Load::Eager(Eager::Forced {
+            service: "hooks",
+            scope: "check"
+        })
+    );
+}
+
+#[test]
 fn get_also_loads_a_waiting_lazy_plugin() {
     let mut l = one("command:x");
     assert!(l.get("p", "q"));
@@ -462,5 +533,33 @@ fn the_lasting_list_is_the_specs() {
             "UI:Segment",
             "UI:SetWorkingWords",
         ]
+    );
+}
+
+#[test]
+fn a_job_coming_due_loads_only_its_own_plugin() {
+    let mut l = Lazy::default();
+    l.add("a", lazy(&["schedule:refresh"]));
+    l.add("b", lazy(&["schedule:refresh"]));
+    let due = |plugin| Happening::Schedule {
+        plugin,
+        job: "refresh",
+    };
+    assert_eq!(l.fire(&due("b")), ["b"]);
+    assert_eq!(
+        l.cause("b"),
+        Some(&Cause::Trigger(Trigger::Schedule("refresh".into())))
+    );
+    assert!(l.fire(&due("b")).is_empty(), "already loading");
+    assert!(
+        l.fire(&Happening::Schedule {
+            plugin: "a",
+            job: "other"
+        })
+        .is_empty()
+    );
+    assert_eq!(
+        Cause::Trigger(Trigger::Schedule("refresh".into())).to_string(),
+        "schedule:refresh"
     );
 }

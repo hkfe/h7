@@ -3,7 +3,7 @@
 //! stdout. All that is left out is Tauri and the system's own dialogs, which
 //! the robot answers in place of the user.
 //!
-//! In: `{"call":1,"cmd":"link_open","args":{..}}`, `{"box":1,"yes":true}`,
+//! In: `{"call":1,"cmd":"wire_open","args":{..}}`, `{"box":1,"yes":true}`,
 //! `{"box":2,"folder":"/a"}`, `{"page":"gone"}`.
 //! Out: `{"call":1,"ok":..}` or `{"call":1,"error":..}`,
 //! `{"channel":3,"message":..}`, `{"box":1,"title":..,"text":..,"yes":..}`,
@@ -17,13 +17,15 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use h7_desktop::bridge::{CAUGHT_UP, Links, Page};
-use h7_desktop::commands;
-use h7_desktop::dialogs::{Answer, Dialogs, Question};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use h7_desktop::dialogs::{Answer, Asker, Dialogs, Question};
 use h7_desktop::drafts::Drafts;
 use h7_desktop::error::OpenError;
-use h7_desktop::gate::Reach;
-use h7_protocol::transport;
+use h7_desktop::folders::Folders;
+use h7_desktop::wire;
+use h7_desktop::wire::home::Home;
+use h7_desktop::wire::relay::{Page, Relay};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -36,27 +38,22 @@ fn say(line: &Value) {
 
 struct WebPage {
     channel: u64,
-    tell: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+impl WebPage {
+    fn say(&self, message: &Value) {
+        say(&json!({"channel": self.channel, "message": message}));
+    }
 }
 
 impl Page for WebPage {
-    fn send(&self, json: String) -> bool {
-        let message: Value = serde_json::from_str(&json).unwrap();
-        say(&json!({"channel": self.channel, "message": message}));
+    fn frame(&self, envelope: &[u8]) -> bool {
+        self.say(&json!({"type": "frame", "data": STANDARD.encode(envelope)}));
         true
     }
 
-    fn caught_up(&self) -> oneshot::Receiver<()> {
-        let (tell, told) = oneshot::channel();
-        *self.tell.lock().unwrap() = Some(tell);
-        self.send(CAUGHT_UP.into());
-        told
-    }
-
-    fn has_caught_up(&self) {
-        if let Some(tell) = self.tell.lock().unwrap().take() {
-            let _ = tell.send(());
-        }
+    fn closed(&self, error: Option<String>) {
+        self.say(&json!({"type": "closed", "error": error}));
     }
 }
 
@@ -127,35 +124,43 @@ fn reply<T: Serialize>(call: &Value, result: Result<T, OpenError>) {
     });
 }
 
-async fn run(links: Arc<Links>, drafts: Arc<Drafts>, call: Value, cmd: String, args: Value) {
+/// What the commands share, as `app.rs` manages it.
+struct Core {
+    relay: Arc<Relay>,
+    folders: Folders,
+    asker: Asker,
+    drafts: Drafts,
+}
+
+async fn run(core: Arc<Core>, call: Value, cmd: String, args: Value) {
     let text = |name: &str| args[name].as_str().unwrap_or_default().to_owned();
     let failed = |e: std::io::Error| OpenError::failed(e.to_string());
     match cmd.as_str() {
         "app_info" => reply(&call, Ok(json!({"version": "robot", "smoke": false}))),
-        "link_open" => {
+        "wire_open" => {
             // What `Channel` is as JSON: `__CHANNEL__:3`.
             let channel = text("onMessage");
             let channel = channel.rsplit(':').next().and_then(|id| id.parse().ok());
             let page = WebPage {
                 channel: channel.unwrap(),
-                tell: Mutex::new(None),
             };
-            let declared = serde_json::from_value(args["declared"].clone()).unwrap();
-            let opened = commands::open(&links, args["start"] == true, declared, page).await;
-            reply(&call, opened);
+            reply(
+                &call,
+                wire::open(&core.relay, args["start"] == true, page).await,
+            );
         }
-        "pick_folder" => reply(&call, links.pick_folder().await.map_err(OpenError::failed)),
+        "pick_folder" => reply(&call, core.folders.pick().await.map_err(OpenError::failed)),
         "list_files" => {
-            let files = links.list_files(text("folder")).await;
+            let files = core.folders.files(text("folder")).await;
             reply(&call, files.map_err(OpenError::failed));
         }
-        "open_link" => reply(
-            &call,
-            links.open_link(&text("url")).map_err(OpenError::failed),
-        ),
-        "drafts_load" => reply(&call, drafts.load().map_err(failed)),
+        "open_link" => {
+            let opened = core.asker.dialogs().open_link(&text("url"));
+            reply(&call, opened.map_err(OpenError::failed));
+        }
+        "drafts_load" => reply(&call, core.drafts.load().map_err(failed)),
         "drafts_keep" => {
-            let kept = drafts.keep(&text("name"), args["text"].as_str());
+            let kept = core.drafts.keep(&text("name"), args["text"].as_str());
             reply(&call, kept.map_err(failed));
         }
         "zoom" => reply(&call, Ok(())),
@@ -168,8 +173,13 @@ async fn run(links: Arc<Links>, drafts: Arc<Drafts>, call: Value, cmd: String, a
 #[tokio::main]
 async fn main() {
     let boxes = Arc::new(Boxes::default());
-    let links = Arc::new(Links::new(Arc::new(Robot(boxes.clone()))));
-    let drafts = Arc::new(Drafts::new(transport::resolve_home()));
+    let asker = Asker::new(Arc::new(Robot(boxes.clone())));
+    let core = Arc::new(Core {
+        relay: Arc::new(Relay::new(asker.clone())),
+        folders: Folders::new(asker.clone()),
+        asker,
+        drafts: Drafts::new(Home::find().path),
+    });
     let (lines, mut read) = tokio::sync::mpsc::unbounded_channel();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -178,31 +188,33 @@ async fn main() {
     });
     while let Some(mut line) = read.recv().await {
         if line["page"] == "gone" {
-            links.close_all();
+            core.relay.close_all();
         } else if line.get("box").is_some() {
             boxes.answer(&line);
         } else {
             let (call, args) = (line["call"].take(), line["args"].take());
             let link = u32::try_from(args["link"].as_u64().unwrap_or(0)).unwrap();
+            let bytes = |name: &str| STANDARD.decode(args[name].as_str().unwrap_or_default());
             // In the order they came, as Tauri runs a command that is not async.
             match line["cmd"].as_str().unwrap() {
-                "link_send" => {
-                    links.send(link, args["line"].as_str().unwrap(), Reach::Page);
+                "wire_send" => {
+                    core.relay.send(link, bytes("data").unwrap_or_default());
                     reply(&call, Ok(()));
                 }
-                "link_caught_up" => {
-                    links.caught_up(link);
-                    reply(&call, Ok(()));
+                "wire_sign" => {
+                    let signed = core.relay.sign(link, &bytes("msg").unwrap_or_default());
+                    let signed = signed.map(|signature| STANDARD.encode(signature));
+                    reply(&call, signed.map_err(OpenError::failed));
                 }
-                "link_close" => {
-                    links.close(link);
+                "wire_close" => {
+                    core.relay.close(link);
                     reply(&call, Ok(()));
                 }
                 cmd => {
-                    tokio::spawn(run(links.clone(), drafts.clone(), call, cmd.into(), args));
+                    tokio::spawn(run(core.clone(), call, cmd.into(), args));
                 }
             }
         }
     }
-    links.close_all();
+    core.relay.close_all();
 }

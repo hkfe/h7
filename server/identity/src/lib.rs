@@ -22,7 +22,7 @@ pub use grant::{fake_grant, fake_issuers};
 pub use keyring::{Keyring, KnownKey};
 pub use keys::{Fingerprint, KeyKind, Keypair, PublicKey, SIGNATURE_LEN};
 pub use limits::{
-    ALL_LEVELS, ALL_TOOLS, CONSENT_EXEC, CONSENT_GIT, Effective, Enforce, Level, Limits,
-    LimitsError, NAMED_ONLY_TOOLS, NET_WILDCARD, Tools, WorkspaceScope, is_named_only,
+    ACCOUNTS_USE, ALL_LEVELS, ALL_TOOLS, CONSENT_EXEC, CONSENT_GIT, Effective, Enforce, Level,
+    Limits, LimitsError, NAMED_ONLY_TOOLS, NET_WILDCARD, Tools, WorkspaceScope, is_named_only,
 };
 pub use store::KeyStore;

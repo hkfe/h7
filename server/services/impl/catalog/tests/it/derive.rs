@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use h7_kernel::{Address, LogEntry};
+use h7_kernel::{AddrPattern, Address, LogEntry};
 use h7_services_api::pb::catalog as c;
 use h7_services_api::registry;
 use h7_statetree::Value;
@@ -202,12 +202,109 @@ fn the_merged_lists_are_written_whole_as_encoded_items() {
 }
 
 #[test]
+fn the_actions_list_is_written_whole_to_catalog_main() {
+    let actions = vec![c::Action {
+        id: "actions.threads".into(),
+        label: "Threads".into(),
+        keys: vec!["ctrl+b".into()],
+        mode: c::ActionMode::Global as i32,
+        source: "builtin".into(),
+        ..Default::default()
+    }];
+    let ops = derive(
+        &catalog(),
+        "catalog.actions_set",
+        &c::ActionsSetEvent {
+            actions: actions.clone(),
+        },
+    )
+    .unwrap();
+    let [Op::Set { addr, prop, value }] = ops.as_slice() else {
+        panic!("one set: {ops:?}");
+    };
+    assert_eq!((addr, prop.as_str()), (&catalog(), "actions"));
+    let Value::List(items) = value else {
+        panic!("a list: {value:?}")
+    };
+    let back: Vec<c::Action> = items
+        .iter()
+        .map(|v| match v {
+            Value::Bytes(b) => c::Action::decode(b.as_ref()).unwrap(),
+            other => panic!("not bytes: {other:?}"),
+        })
+        .collect();
+    assert_eq!(back, actions);
+}
+
+/// A tree where catalog/main holds a conflicts list.
+struct WithConflicts(Value);
+
+impl TreeRead for WithConflicts {
+    fn get(&self, _addr: &Address, prop: &str) -> Option<&Value> {
+        (prop == "conflicts").then_some(&self.0)
+    }
+
+    fn exists(&self, _addr: &Address) -> bool {
+        true
+    }
+}
+
+#[test]
+fn the_conflicts_list_is_written_whole_and_none_unsets_it() {
+    let row = c::Conflict {
+        name: "deploy".into(),
+        kind: c::ConflictKind::Command as i32,
+        winner: "plugin:alpha".into(),
+        losers: vec!["plugin:zed".into()],
+    };
+    let ev = c::ConflictsSetEvent {
+        conflicts: vec![row.clone()],
+    };
+    let ops = derive(&catalog(), "catalog.conflicts_set", &ev).unwrap();
+    let listed = Value::List(vec![Value::Bytes(row.encode_to_vec().into())]);
+    assert_eq!(
+        ops,
+        [set(
+            "h7://you/laptop/catalog/main",
+            "conflicts",
+            listed.clone()
+        )]
+    );
+
+    let none = c::ConflictsSetEvent::default();
+    assert!(
+        derive(&catalog(), "catalog.conflicts_set", &none)
+            .unwrap()
+            .is_empty(),
+        "nothing to unset"
+    );
+    let tree = WithConflicts(listed);
+    let mut tx = Tx::new(&tree);
+    CatalogDeriver
+        .derive(
+            &catalog(),
+            &entry("catalog.conflicts_set", none.encode_to_vec()),
+            &mut tx,
+        )
+        .unwrap();
+    assert_eq!(
+        tx.into_ops(),
+        [set(
+            "h7://you/laptop/catalog/main",
+            "conflicts",
+            Value::Null
+        )]
+    );
+}
+
+#[test]
 fn a_selection_goes_to_the_threads_selection_node() {
     let s = c::SelectedEvent {
         thread: "h7://you/laptop/thread/t1".into(),
         provider: "claude".into(),
         model: "opus".into(),
         options: BTreeMap::from([("effort".to_owned(), "high".to_owned())]),
+        account: None,
     };
     let ops = derive(&catalog(), "catalog.selected", &s).unwrap();
     let node = "h7://you/laptop/thread/t1/selection/current";
@@ -229,6 +326,150 @@ fn a_selection_goes_to_the_threads_selection_node() {
 }
 
 #[test]
+fn a_selection_names_its_account() {
+    let s = c::SelectedEvent {
+        thread: "h7://you/laptop/thread/t1".into(),
+        provider: "claude".into(),
+        model: "opus".into(),
+        account: Some("work".into()),
+        ..Default::default()
+    };
+    let ops = derive(&catalog(), "catalog.selected", &s).unwrap();
+    let node = "h7://you/laptop/thread/t1/selection/current";
+    assert!(ops.contains(&set(node, "account", "work")), "{ops:?}");
+
+    // A later pick without one goes back to the default login.
+    let later = c::SelectedEvent { account: None, ..s };
+    let tree = WithAccount(Value::Str("work".into()));
+    let mut tx = Tx::new(&tree);
+    CatalogDeriver
+        .derive(
+            &catalog(),
+            &entry("catalog.selected", later.encode_to_vec()),
+            &mut tx,
+        )
+        .unwrap();
+    assert!(
+        tx.into_ops().contains(&set(node, "account", Value::Null)),
+        "the old account is cleared"
+    );
+}
+
+/// A tree where every node holds an account.
+struct WithAccount(Value);
+
+impl TreeRead for WithAccount {
+    fn get(&self, _addr: &Address, prop: &str) -> Option<&Value> {
+        (prop == "account").then_some(&self.0)
+    }
+
+    fn exists(&self, _addr: &Address) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_provider_lists_its_accounts_and_none_leaves_the_prop_unset() {
+    let work = c::Account {
+        id: "work".into(),
+        label: "Work".into(),
+    };
+    let p = c::ProviderSetEvent {
+        id: "claude".into(),
+        label: "Claude".into(),
+        enabled: true,
+        accounts: vec![work.clone()],
+        ..Default::default()
+    };
+    let ops = derive(&catalog(), "catalog.provider_set", &p).unwrap();
+    let node = "h7://you/laptop/catalog/main/provider/claude";
+    let accounts = set(
+        node,
+        "accounts",
+        Value::List(vec![Value::Bytes(work.encode_to_vec().into())]),
+    );
+    assert!(ops.contains(&accounts), "{ops:?}");
+
+    let none = c::ProviderSetEvent {
+        accounts: Vec::new(),
+        ..p
+    };
+    let ops = derive(&catalog(), "catalog.provider_set", &none).unwrap();
+    assert!(
+        !ops.iter()
+            .any(|op| matches!(op, Op::Set { prop, .. } if prop == "accounts")),
+        "{ops:?}"
+    );
+}
+
+#[test]
+fn a_provider_lists_its_hook_coverage() {
+    let tool_check = c::HookCoverage {
+        point: "tool.check".into(),
+        reach: c::HookReach::Asked as i32,
+    };
+    let p = c::ProviderSetEvent {
+        id: "codex".into(),
+        label: "Codex".into(),
+        enabled: true,
+        hook_coverage: vec![tool_check.clone()],
+        ..Default::default()
+    };
+    let ops = derive(&catalog(), "catalog.provider_set", &p).unwrap();
+    let node = "h7://you/laptop/catalog/main/provider/codex";
+    let coverage = set(
+        node,
+        "hook_coverage",
+        Value::List(vec![Value::Bytes(tool_check.encode_to_vec().into())]),
+    );
+    assert!(ops.contains(&coverage), "{ops:?}");
+
+    // A provider from before 1.7 says nothing: the prop stays unset.
+    let old = c::ProviderSetEvent {
+        hook_coverage: Vec::new(),
+        ..p
+    };
+    let ops = derive(&catalog(), "catalog.provider_set", &old).unwrap();
+    assert!(
+        !ops.iter()
+            .any(|op| matches!(op, Op::Set { prop, .. } if prop == "hook_coverage")),
+        "{ops:?}"
+    );
+}
+
+#[test]
+fn a_thread_lists_its_selection_and_a_selection_subscription_sees_it() {
+    let thread = registry::NODES
+        .iter()
+        .find(|n| n.service == "tree" && n.node == "Thread")
+        .unwrap();
+    assert!(thread.children.contains(&"catalog.Selection"));
+    // What a client subscribes to (contract 6.3), not `**`.
+    let me = a("h7://you/laptop/client/tui-1");
+    let selections = AddrPattern::parse("thread/*/selection/*", &me).unwrap();
+    let threads = AddrPattern::parse("thread/*", &me).unwrap();
+    let s = c::SelectedEvent {
+        thread: "h7://you/laptop/thread/t1".into(),
+        provider: "codex".into(),
+        model: "gpt-5".into(),
+        options: BTreeMap::from([
+            ("effort".to_owned(), "high".to_owned()),
+            ("mode".to_owned(), "plan".to_owned()),
+        ]),
+        account: None,
+    };
+    let ops = derive(&catalog(), "catalog.selected", &s).unwrap();
+    assert!(!ops.is_empty());
+    for op in &ops {
+        let Op::Set { addr, .. } = op else {
+            panic!("a selection only sets props: {op:?}");
+        };
+        assert!(selections.matches(addr), "{addr}");
+        assert!(!threads.matches(addr), "{addr} is not the thread itself");
+    }
+}
+
+#[test]
 fn a_log_that_is_not_the_catalogs_is_an_address_error_with_no_ops() {
     let err = derive(
         &a("h7://you/laptop/plugin/notes"),
@@ -237,4 +478,74 @@ fn a_log_that_is_not_the_catalogs_is_an_address_error_with_no_ops() {
     )
     .unwrap_err();
     assert!(matches!(err, DeriveError::Address(_)), "{err:?}");
+}
+
+/// How the provider's agent gets plugin tools (plugin API v3 14.1): a
+/// thread on a `none` provider shows its plugin tools as not available.
+#[test]
+fn a_provider_says_how_its_agent_gets_plugin_tools() {
+    let p = c::ProviderSetEvent {
+        id: "api".into(),
+        label: "Claude API".into(),
+        enabled: true,
+        plugin_tools: Some(c::PluginTools::Native as i32),
+        ..Default::default()
+    };
+    let ops = derive(&catalog(), "catalog.provider_set", &p).unwrap();
+    let node = "h7://you/laptop/catalog/main/provider/api";
+    let native = Value::I64(i64::from(c::PluginTools::Native as i32));
+    assert!(ops.contains(&set(node, "plugin_tools", native)), "{ops:?}");
+
+    let none = c::ProviderSetEvent {
+        plugin_tools: Some(c::PluginTools::None as i32),
+        ..p.clone()
+    };
+    let ops = derive(&catalog(), "catalog.provider_set", &none).unwrap();
+    let unavailable = Value::I64(i64::from(c::PluginTools::None as i32));
+    assert!(
+        ops.contains(&set(node, "plugin_tools", unavailable)),
+        "{ops:?}"
+    );
+
+    // A provider from before 1.8 says nothing: the prop stays unset.
+    let old = c::ProviderSetEvent {
+        plugin_tools: None,
+        ..p
+    };
+    let ops = derive(&catalog(), "catalog.provider_set", &old).unwrap();
+    assert!(
+        !ops.iter()
+            .any(|op| matches!(op, Op::Set { prop, .. } if prop == "plugin_tools")),
+        "{ops:?}"
+    );
+}
+
+/// The provider facts land on its node when the backend gave them; an old
+/// entry without them leaves them unset, which reads as false.
+#[test]
+fn takes_over_and_default_are_written_on_the_provider_node() {
+    let node = "h7://you/laptop/catalog/main/provider/claude";
+    let p = c::ProviderSetEvent {
+        id: "claude".into(),
+        label: "Claude".into(),
+        enabled: true,
+        takes_over: Some(true),
+        default: Some(false),
+        ..Default::default()
+    };
+    let ops = derive(&catalog(), "catalog.provider_set", &p).unwrap();
+    assert!(ops.contains(&set(node, "takes_over", true)), "{ops:?}");
+    assert!(ops.contains(&set(node, "default", false)), "{ops:?}");
+    let old = c::ProviderSetEvent {
+        takes_over: None,
+        default: None,
+        ..p
+    };
+    let ops = derive(&catalog(), "catalog.provider_set", &old).unwrap();
+    assert!(
+        !ops.iter().any(
+            |op| matches!(op, Op::Set { prop, .. } if prop == "takes_over" || prop == "default")
+        ),
+        "{ops:?}"
+    );
 }

@@ -1,9 +1,11 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use h7_config::isolation::{
-    ISOLATION_ABOVE_MAX, ISOLATION_LOOSER, ISOLATION_UNAVAILABLE, IsolationError,
+use h7_config::isolation::{FELL_BACK_NEXT, IsolationError};
+use h7_config::{Config, Host, Layer, Level};
+use h7_errors::codes::{
+    CONFIG_INVALID, ISOLATION_ABOVE_MAX, ISOLATION_FELL_BACK, ISOLATION_LOOSER,
+    ISOLATION_UNAVAILABLE,
 };
-use h7_config::{CONFIG_INVALID, Config, Host, Layer, Level};
 use h7_errors::{Code, Coded, H7Error, Registry};
 
 const HOST: Host = Host { total_ram_mb: 8192 };
@@ -11,15 +13,25 @@ const HOST: Host = Host { total_ram_mb: 8192 };
 #[test]
 fn every_code_config_uses_is_registered() {
     let reg = Registry::builtin();
-    let codes: [Code; 4] = [
+    let codes: [Code; 5] = [
         CONFIG_INVALID,
         ISOLATION_LOOSER,
         ISOLATION_ABOVE_MAX,
         ISOLATION_UNAVAILABLE,
+        ISOLATION_FELL_BACK,
     ];
     for code in codes {
         assert!(reg.get(code).is_some(), "{code}");
     }
+}
+
+#[test]
+fn the_fall_back_notice_shows_the_registered_next_step() {
+    let reg = Registry::builtin();
+    let spec = reg.get(ISOLATION_FELL_BACK).unwrap();
+    assert_eq!(spec.next, FELL_BACK_NEXT);
+    let gone = reg.get(ISOLATION_UNAVAILABLE).unwrap();
+    assert!(gone.doc.contains("I2 is not refused"), "{}", gone.doc);
 }
 
 #[test]

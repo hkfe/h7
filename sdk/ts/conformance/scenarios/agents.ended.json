@@ -1,0 +1,28 @@
+{
+  "id": "agents.ended",
+  "doc": "Two agents run under the thread and one ends: the server writes its state, end, end time, place and result.",
+  "covers": ["prop:tree.Agent.name", "prop:tree.Agent.state", "prop:tree.Agent.status", "prop:tree.Agent.ended", "prop:tree.Agent.ended_ms", "prop:tree.Agent.ordinal", "prop:tree.Agent.result", "prop:tree.Agent.kind", "prop:tree.Agent.action", "prop:tree.Agent.tools", "prop:tree.Agent.started_ms", "enum:tree.AgentState.running", "enum:tree.AgentState.done", "enum:thread.AgentKind.task"],
+  "steps": [
+    {"set": ["h7://you/laptop/thread/1", "Thread", "title", "agents"]},
+    {"set": ["h7://you/laptop/thread/1/agent/x", "Agent", "name", "explore"]},
+    {"set": ["h7://you/laptop/thread/1/agent/x", "Agent", "status", "running"]},
+    {"set": ["h7://you/laptop/thread/1/agent/x", "Agent", "state", 3]},
+    {"set": ["h7://you/laptop/thread/1/agent/x", "Agent", "ordinal", 1]},
+    {"set": ["h7://you/laptop/thread/1/agent/x", "Agent", "kind", 1]},
+    {"set": ["h7://you/laptop/thread/1/agent/x", "Agent", "started_ms", 1000]},
+    {"set": ["h7://you/laptop/thread/1/agent/x", "Agent", "action", "Read src/lib.rs"]},
+    {"set": ["h7://you/laptop/thread/1/agent/x", "Agent", "tools", 2]},
+    {"set": ["h7://you/laptop/thread/1/agent/y", "Agent", "name", "test"]},
+    {"set": ["h7://you/laptop/thread/1/agent/y", "Agent", "status", "running"]},
+    {"set": ["h7://you/laptop/thread/1/agent/y", "Agent", "state", 3]},
+    {"set": ["h7://you/laptop/thread/1/agent/y", "Agent", "ordinal", 2]},
+    {"set": ["h7://you/laptop/thread/1/agent/y", "Agent", "started_ms", 1500]},
+    {"mark": "running", "expect": {"agents": [{"name": "explore", "ordinal": 1, "kind": "task", "state": "running", "ended": false, "action": "Read src/lib.rs", "tools": 2, "startedMs": 1000, "endedMs": null}, {"name": "test", "ordinal": 2, "state": "running", "ended": false}]}},
+    {"set": ["h7://you/laptop/thread/1/agent/x", "Agent", "status", "done"]},
+    {"set": ["h7://you/laptop/thread/1/agent/x", "Agent", "state", 5]},
+    {"set": ["h7://you/laptop/thread/1/agent/x", "Agent", "ended", true]},
+    {"set": ["h7://you/laptop/thread/1/agent/x", "Agent", "ended_ms", 5000]},
+    {"set": ["h7://you/laptop/thread/1/agent/x", "Agent", "result", "found 3 callers"]},
+    {"mark": "ended", "expect": {"agents": [{"name": "explore", "ordinal": 1, "state": "done", "ended": true, "endedMs": 5000, "result": "found 3 callers"}, {"name": "test", "ordinal": 2, "state": "running", "ended": false}]}}
+  ]
+}

@@ -1,11 +1,11 @@
-schema = 3
+schema = 4
 name = "prefs"
 version = "1.0.0"
 description = "test"
 [exports]
 version = "1.0.0"
 [services]
-settings = "^2.0"
+settings = "^3.0"
 [load]
 eager = true
 [settings.greeting]

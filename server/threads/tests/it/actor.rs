@@ -120,6 +120,32 @@ async fn cooling_keeps_the_session_and_the_next_say_resumes_it() {
 }
 
 #[tokio::test]
+async fn a_reheat_on_the_default_model_keeps_the_model_unset() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/40");
+    // The backend ran its default and reported the name it resolved.
+    *r.host.seen.resolved.lock().unwrap() = Some("gpt-5.x".into());
+    r.call(&t, create("x")).await;
+    r.call(&t, say("one")).await;
+    r.until("turn one", || {
+        r.tiers
+            .has(|e| matches!(e, TierEvent::Busy { busy: false, .. }))
+    })
+    .await;
+    assert_eq!(
+        r.call(&t, ThreadMsg::Cool).await,
+        ThreadReply::Cooled { warm: true }
+    );
+    r.call(&t, say("two")).await;
+    let starts = r.host.seen.starts.lock().unwrap().clone();
+    assert_eq!(starts.len(), 2);
+    assert_eq!(starts[1].resume.as_deref(), Some("s-1"));
+    // The route the session stamps on its entries has no model either.
+    assert_eq!(starts[1].model, None);
+    assert_eq!(starts[1].route().model, None);
+}
+
+#[tokio::test]
 async fn a_parked_thread_wakes_from_its_log_and_snapshot() {
     let mut r = rig().await;
     let t = a("h7://you/laptop/thread/5");
@@ -370,4 +396,100 @@ async fn a_cool_that_races_an_exit_still_raises_the_notice() {
         panic!("info")
     };
     assert_eq!(info.tier, Tier::Warm);
+}
+
+struct Empty;
+
+impl h7_statetree::traits::TreeRead for Empty {
+    fn get(&self, _addr: &h7_kernel::Address, _prop: &str) -> Option<&h7_statetree::Value> {
+        None
+    }
+    fn exists(&self, _addr: &h7_kernel::Address) -> bool {
+        false
+    }
+}
+
+/// Contract 8.10: an actor that stops mid-turn (a crash, a server restart)
+/// ends the turn `interrupted` when it starts again, so the thread reads
+/// idle and not busy.
+#[tokio::test]
+async fn a_restart_mid_turn_ends_the_turn_interrupted() {
+    use h7_services_api::pb;
+    use h7_statetree::derive::{Deriver, Tx};
+    use h7_store::catchup::CatchUp;
+    use h7_threads::derive::ThreadDeriver;
+    use h7_threads::facts::SchemaFacts;
+    use prost::Message;
+
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/17");
+    r.call(&t, create("x")).await;
+    r.call(&t, say("wait")).await;
+    r.until("the turn to start", || {
+        r.tiers
+            .has(|e| matches!(e, TierEvent::Busy { busy: true, .. }))
+    })
+    .await;
+    r.kernel.park(&t).await.unwrap();
+    let ThreadReply::Info(info) = r.call(&t, ThreadMsg::Status).await else {
+        panic!("info")
+    };
+    assert_eq!((info.status.as_str(), info.tier), ("idle", Tier::Warm));
+
+    let CatchUp::Entries { entries, .. } = r
+        .store
+        .logs()
+        .catch_up(&t, 0, h7_kernel::genesis_hash(&t), 10_000)
+        .await
+        .unwrap()
+    else {
+        panic!("entries")
+    };
+    let kinds: Vec<&str> = entries.iter().map(|e| e.entry.kind.as_str()).collect();
+    let ended = kinds
+        .iter()
+        .position(|k| *k == "thread.turn_ended")
+        .expect("a closing turn_ended");
+    let tier = kinds
+        .iter()
+        .rposition(|k| *k == "thread.tier")
+        .expect("the restart's tier");
+    assert!(
+        ended < tier,
+        "the turn ends before the tier resets: {kinds:?}"
+    );
+    let ev = pb::thread::TurnEndedEvent::decode(entries[ended].entry.payload.as_ref()).unwrap();
+    assert_eq!(ev.status, pb::thread::TurnStatus::Interrupted as i32);
+
+    // What the tree shows of it.
+    let d = ThreadDeriver::new(std::sync::Arc::new(SchemaFacts));
+    let mut tx = Tx::new(&Empty);
+    for e in entries
+        .iter()
+        .filter(|e| d.kinds().contains(&e.entry.kind.as_str()))
+    {
+        d.derive(&t, &e.entry, &mut tx).unwrap();
+    }
+    let state = pb::tree::ThreadState::Idle as i32;
+    assert_eq!(
+        tx.get(&t, "state"),
+        Some(h7_statetree::Value::I64(i64::from(state)))
+    );
+    assert_eq!(tx.get(&t, "busy"), Some(h7_statetree::Value::Bool(false)));
+    let reason = pb::thread::TurnStatus::Interrupted as i32;
+    assert_eq!(
+        tx.get(&t, "ended_reason"),
+        Some(h7_statetree::Value::I64(i64::from(reason)))
+    );
+
+    // Once only: a second restart adds no second end.
+    r.kernel.park(&t).await.unwrap();
+    r.call(&t, ThreadMsg::Status).await;
+    let ends = r
+        .kinds(&t)
+        .await
+        .iter()
+        .filter(|k| *k == "thread.turn_ended")
+        .count();
+    assert_eq!(ends, 1);
 }

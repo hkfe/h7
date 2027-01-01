@@ -4,20 +4,25 @@ order: 1
 description: Install H7 with the install script, a package manager, a release archive or from source, on Linux, macOS or Windows.
 ---
 
-H7 needs Claude Code (`claude`) installed and signed in: it runs the real CLI underneath. Installing and updating also need Python 3.9 or newer.
+H7 runs the coding agent you already use, such as Claude Code, Codex, Gemini CLI or OpenCode: it starts the real CLI underneath, with your own login and settings.
+
+You need:
+
+- at least one agent CLI, installed and signed in (see [Agents](#agents) below for how to check each one)
+- Python 3.9 or newer, to install and update H7
 
 ## With the install script
 
 Linux and macOS:
 
 ```
-curl -fsSL https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.sh | sh
+curl -fsSL https://h7.adam.lol/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```
-irm https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.ps1 | iex
+irm https://h7.adam.lol/install.ps1 | iex
 ```
 
 The script asks three things, each with its default shown:
@@ -44,12 +49,12 @@ Options go after `sh -s --` (`... | sh -s -- --yes`). The PowerShell name follow
 On Windows, pass them like this:
 
 ```
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.ps1))) -Yes
+& ([scriptblock]::Create((irm https://h7.adam.lol/install.ps1))) -Yes
 ```
 
 With no terminal to ask on, the script takes the defaults; `NO_COLOR` turns the colors off. [Read the scripts](https://github.com/hkfe/h7/tree/staging/packaging/install).
 
-The uninstall asks first (not with `--yes`), then stops `h7-server`, removes the folder, chats, settings and plugins included, and takes its `bin` off your `PATH`. It removes only a folder that holds an H7 install.
+The uninstall asks first (not with `--yes`), then stops `h7-server`, removes the folder, chats, settings, plugins and [added accounts](accounts.md) with their logins included, and takes its `bin` off your `PATH`. It removes only a folder that holds an H7 install.
 
 ## With a package manager
 
@@ -63,9 +68,9 @@ The uninstall asks first (not with `--yes`), then stops `h7-server`, removes the
 
 - **winget** works once [the first manifest](https://github.com/microsoft/winget-pkgs/pull/511578) is merged into microsoft/winget-pkgs.
 - **.deb**: download `h7_<version>_amd64.deb` (or `_arm64.deb`) from the [latest release](https://github.com/hkfe/h7/releases/latest) first.
-- **Docker**: the image runs `h7-server` alone, with no TUI; see [docs/docker.md](https://github.com/hkfe/h7/blob/staging/docs/docker.md).
+- **Docker**: the image runs `h7-server` alone, with no TUI; see [docs/reference/docker.md](https://github.com/hkfe/h7/blob/staging/docs/reference/docker.md).
 
-A packaged H7 updates with its package manager: `h7 update` names the command to run. Where each recipe lives and how releases publish them: [docs/packages.md](https://github.com/hkfe/h7/blob/staging/docs/packages.md).
+A packaged H7 updates with its package manager: `h7 update` names the command to run. Where each recipe lives and how releases publish them: [docs/reference/packages.md](https://github.com/hkfe/h7/blob/staging/docs/reference/packages.md).
 
 ## From a release archive
 
@@ -98,15 +103,45 @@ It builds into `~/.h7/versions/<version>-<commit>/`, points `~/.h7/bin` at it an
 
 Stop a running H7 (`h7 stop`) before installing over it.
 
-## Codex (experimental)
+## Agents
 
-H7 can run new threads on the OpenAI Codex CLI instead of Claude Code. This is experimental and off by default; Claude Code stays the default. To try it:
+H7 is not tied to one agent. Each thread runs on a backend, the agent CLI that does the work, and H7 talks to that CLI the way its own tools do. Install the ones you use and sign in to each in its own terminal once. To check one, run its version command in a new terminal; if it prints a version, H7 can find it on your `PATH`.
 
-1. Install the Codex CLI, for example `npm install -g @openai/codex`. H7 was built and tested against Codex CLI 0.178.0, and it needs a version with `codex app-server`; `codex app-server --help` should answer.
-2. Sign in: `codex login` (with ChatGPT, or an OpenAI API key). Run `codex` on its own once in the folder you will use to check it works.
-3. Turn it on in `config.toml` with `default_backend = "codex"` and `[backends.codex] enabled = true`: see [Configuration](config.md#experimental-codex-sessions).
+| Agent | Check it is installed | Sign in | Install it |
+| --- | --- | --- | --- |
+| Claude Code | `claude --version` | run `claude` once | `npm install -g @anthropic-ai/claude-code` |
+| Codex | `codex --version` | `codex login` | `npm install -g @openai/codex` |
+| Gemini CLI | `gemini --version` | run `gemini` once and pick Sign in with Google, or set `GEMINI_API_KEY` | `npm install -g @google/gemini-cli` |
+| OpenCode | `opencode --version` | `opencode auth login` | `npm install -g @opencode/cli` |
 
-Codex starts only in a folder you trust. What it cannot do yet is listed under [Codex limitations](https://github.com/hkfe/h7/blob/staging/docs/backends.md#codex-limitations); problems are in [Troubleshooting](troubleshooting.md#codex).
+Each agent's own site has other ways to install it. What H7 can do with each one differs, and some are turned on in `config.toml` first: the notes below say which, and [Backends](https://github.com/hkfe/h7/blob/staging/docs/reference/backends.md) has the details.
+
+### Claude Code
+
+On with no settings, and the backend new threads use unless `default_backend` in `config.toml` says otherwise. H7 was checked against Claude Code 2.1.356 and needs 2.1.346 or newer. Some features need it for now, whichever agent your threads use: plugin sessions and background agents run on Claude Code, and only Claude Code threads can be forked.
+
+### Codex (experimental)
+
+Off until you turn it on. H7 talks to it through `codex app-server`, so it needs a Codex CLI that has that command: `codex app-server --help` should answer. H7 was built and tested against Codex CLI 0.178.0.
+
+1. Install the Codex CLI and sign in with `codex login` (with ChatGPT, or an OpenAI API key). Run `codex` on its own once in the folder you will use, to check it works.
+2. Turn it on in `config.toml` with `[backends.codex] enabled = true`. Add `default_backend = "codex"` to start new threads on it, or open one with `/backend codex --new`: see [Configuration](config.md#experimental-codex-sessions).
+
+Codex starts only in a folder you trust. What it cannot do yet is listed under [Codex limitations](https://github.com/hkfe/h7/blob/staging/docs/reference/backends.md#codex-limitations); problems are in [Troubleshooting](troubleshooting.md#codex).
+
+### Gemini CLI (experimental)
+
+Off until you turn it on with `[backends.gemini] enabled = true` in `config.toml`. H7 runs it through the Agent Client Protocol (`gemini --acp`, or `--experimental-acp` on older versions). H7 cannot fork a Gemini thread or resume its session yet, and Gemini runs only in a folder you trust.
+
+### OpenCode (experimental)
+
+Off until you turn it on with `[backends.opencode] enabled = true` in `config.toml`. H7 runs it through the Agent Client Protocol (`opencode acp`). As with Gemini, H7 cannot fork a thread or resume its session yet, and OpenCode runs only in a folder you trust.
+
+### Any other agent (experimental)
+
+Any agent that speaks the Agent Client Protocol over stdio can be added with its own `[backends.<name>]` table (`kind = "acp"`, its `command`, `enabled = true`): see [Backends](https://github.com/hkfe/h7/blob/staging/docs/reference/backends.md#configure).
+
+The experimental backends are tested only against messages written from each CLI's documentation or schema, not yet against the real CLI. Expect rough edges.
 
 ## Next
 

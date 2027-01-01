@@ -4,16 +4,20 @@
 [service]
 name = "Threads"
 key = "threads"
-version = "1.1.0"
+version = "1.3.0"
 doc = "The threads on this node: create, list and read them."
 
 [types.ThreadInfo]
-doc = "A thread as the store index knows it."
-fields = { address = { n = 1, type = "address" }, head_seq = { n = 2, type = "u64" }, updated_ms = { n = 3, type = "time" } }
+doc = "A thread as the store index knows it, with what its Thread node says, so a client lists chats without reading their logs. Each summary field is unset when the node has no value, and before 1.2."
+fields = { address = { n = 1, type = "address" }, head_seq = { n = 2, type = "u64" }, updated_ms = { n = 3, type = "time" }, title = { n = 4, type = "string?" }, state = { n = 5, type = "tree.ThreadState?" }, cwd = { n = 6, type = "string?" }, pinned = { n = 7, type = "bool?" } }
 
 [types.TranscriptEntry]
 doc = "One log entry. json is its canonical JSON (empty for an unknown kind); hash continues the next page; cause is the message id (hex) that led to it; taint is its h7_warden::Taint bits (spec 6 entry format)."
 fields = { seq = { n = 1, type = "u64" }, hash = { n = 2, type = "bytes" }, kind = { n = 3, type = "string" }, time_ms = { n = 4, type = "time" }, actor = { n = 5, type = "address" }, payload = { n = 6, type = "bytes" }, json = { n = 7, type = "string" }, cause = { n = 8, type = "string?" }, taint = { n = 9, type = "u32" } }
+
+[types.ThreadEvent]
+doc = "One log entry as a plugin gets it (plugin API v3 8.5). turn is the seq of the turn's turn_started, unset outside a turn; backend is the provider that ran it, for display only. The host stamps both from the Thread node as it delivers the entry. body is the entry's own schema type, encoded."
+fields = { thread = { n = 1, type = "address" }, seq = { n = 2, type = "u64" }, turn = { n = 3, type = "u64?" }, kind = { n = 4, type = "string" }, at_ms = { n = 5, type = "time" }, backend = { n = 6, type = "string?" }, body = { n = 7, type = "bytes" } }
 
 [calls.create]
 doc = "Creates a thread in a folder."
@@ -52,22 +56,51 @@ and including it, and its last entry is this one (threads:read). Sent live to su
 entries written while it was not subscribed. A subscriber that falls behind
 is closed with h7/svc_busy and may subscribe again."""
 visibility = "server-only"
+deprecated = { since = "3.0", use = "Threads.Events", removal = "4.0" }
 fields = { thread = { n = 1, type = "address" }, seq = { n = 2, type = "u64" }, kind = { n = 3, type = "string" }, from_seq = { n = 4, type = "u64" }, from_hash = { n = 5, type = "bytes" } }
 
 [errors.threads_not_found]
+title = "No such thread"
 doc = "No thread has this address."
 message = "no thread {thread}"
 next = "list threads with threads.list"
 fields = { thread = { n = 1, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
+area = "thread"
 
 [errors.threads_bad_cwd]
+title = "The folder for the thread is not a folder"
 doc = "The folder for a new thread is not an existing folder."
 message = "{cwd} is not a folder"
 next = "pick an existing folder"
 fields = { cwd = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+area = "thread"
 
 [errors.threads_bad_position]
+title = "Not a position on the thread's log"
 doc = "The transcript position is not on the thread's log."
 message = "entry {seq} with that hash is not on this thread's log"
-next = "read again from 0, or from a position a page returned"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "read again from 0, or from a position a page returned"
 fields = { seq = { n = 1, type = "u64" } }
+class = "state"
+severity = "warn"
+fixer = "author"
+retry = "yes"
+area = "thread"
+
+[scopes.read]
+doc = "See the threads on this computer and read their logs."
+basic = true
+
+[scopes.create]
+doc = "Start new threads in your workspaces."
+implies = ["read"]
+sensitive = true

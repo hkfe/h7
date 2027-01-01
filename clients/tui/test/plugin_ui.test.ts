@@ -18,6 +18,7 @@ import { char } from "../src/input/key"
 import { type AccentPicks, fileAccentStore } from "../src/state/accent_store"
 import { GUARD_MS } from "../src/state/app"
 import { IDLE_SCREEN_MS, MountFocus, TOAST_SHOW_MS } from "../src/state/plugin_ui"
+import { statusLine } from "../src/ui/chrome"
 import { mountScreen, sidebarRows, statusSegments } from "../src/ui/mounts"
 import { drawUi } from "../src/ui/plugin_ui"
 import { Animator, FALLBACK_MOTION } from "../src/view/motion"
@@ -48,7 +49,7 @@ const INPUTS = [
   node({ path: "4", depth: 1, component: C.LIST, items: [{ id: "x" }, { id: "y" }], selected: "x", events: ["select", "press"] }),
   node({ path: "5", depth: 1, component: C.INPUT, label: "Note", events: ["change", "submit"] }),
   node({ path: "6", depth: 1, component: C.BUTTON, text: "No handler" }),
-  node({ path: "7", depth: 1, component: C.FORM, options: ["demo.region", "other.x"], submit: "Save", events: ["submit"] }),
+  node({ path: "7", depth: 1, component: C.FORM, options: ["region", "x"], submit: "Save", events: ["submit"] }),
 ]
 
 async function mount(world: World, address: string, slot: UiSlot, nodes: Uint8Array[], extra: Record<string, unknown> = {}) {
@@ -142,14 +143,14 @@ test("each input sends its event to the mount's own plugin, about the thread sho
 test("enter on a form opens the settings form with only the mount's own plugin's settings", async () => {
   w = await sdkWorld()
   w.gw.set(CATALOG, "Catalog", "settings", [
-    toBinary(OptionSchema, create(OptionSchema, { id: "demo.region", label: "Region", kind: OptionKind.TEXT, enabled: true, source: "plugin:demo" })),
-    toBinary(OptionSchema, create(OptionSchema, { id: "other.x", label: "X", kind: OptionKind.TEXT, enabled: true, source: "plugin:other" })),
+    toBinary(OptionSchema, create(OptionSchema, { id: "demo/region", label: "Region", kind: OptionKind.TEXT, enabled: true, source: "plugin:demo" })),
+    toBinary(OptionSchema, create(OptionSchema, { id: "other/x", label: "X", kind: OptionKind.TEXT, enabled: true, source: "plugin:other" })),
   ])
-  await mount(w, M, UiSlot.SCREEN, [node({ path: "", depth: 0, component: C.FORM, options: ["demo.region", "other.x"] })])
+  await mount(w, M, UiSlot.SCREEN, [node({ path: "", depth: 0, component: C.FORM, options: ["region", "x"] })])
   await changedUntil(w.app, () => (w!.app.server.catalog?.settings().length ?? 0) === 2)
   openListed(w)
   press(w.app, "enter")
-  expect(w.app.settings?.form.options.map((o) => o.id)).toEqual(["demo.region"])
+  expect(w.app.settings?.form.options.map((o) => o.id)).toEqual(["demo/region"])
 })
 
 test("an event the plugin did not take shows under the screen until the next key", async () => {
@@ -208,7 +209,7 @@ test("an idle screen shows once the person has been idle a while, and the next k
 test("an idle screen does not show while a turn runs", async () => {
   w = await sdkWorld()
   await mount(w, M, UiSlot.SCREEN, [node({ path: "", depth: 0, component: C.TEXT, text: "zzz" })], { show: UiShow.IDLE })
-  w.gw.set(T1, "Thread", "status", "running", T1)
+  w.gw.set(T1, "Thread", "busy", true, T1)
   await changedUntil(w.app, () => w!.app.session?.busy === true)
   w.advance(IDLE_SCREEN_MS * 2)
   w.app.timers()
@@ -481,4 +482,34 @@ test("a status mount with a target shows only while that thread is on screen", a
   await mount(world, `${PLUGIN}/ui/there`, UiSlot.STATUS, badge("other thread"), { target: "h7://you/laptop/thread/2" })
   const shown = statusSegments(world.app).map((l) => plain(l).trim())
   expect(shown).toEqual(["everywhere", "this thread"])
+})
+
+test("the status line draws the status plugin's segment, and no context, cost or limits of its own", async () => {
+  w = await sdkWorld()
+  const world = w
+  // What the Thread node and the thread's log say: the plugin draws them now.
+  world.gw.set(T1, "Thread", "context_tokens", 46_000n, T1)
+  world.gw.set(T1, "Thread", "context_window", 200_000n, T1)
+  world.gw.set(T1, "Thread", "cost_micro_usd", 380_000n, T1)
+  say(world.gw, { kind: "limits", session: 0.97, weekly: 0.83, limited: false })
+  await waitFor(() => world.app.threadUsage()?.costUsd === 0.38 && world.app.usageLimits?.session === 0.97, "the usage")
+  const line = () => plain(statusLine(world.app, 120))
+  expect(line()).not.toContain("$0.38")
+  expect(line()).not.toContain("23%")
+  expect(line()).not.toContain("5h")
+  const text = (path: string, t: string) => node({ path, depth: 1, component: C.TEXT, text: t })
+  await mount(
+    world,
+    "h7://you/laptop/plugin/status/ui/status-thread-1",
+    UiSlot.STATUS,
+    [
+      node({ path: "", depth: 0, component: C.ROW }),
+      text("0", "━───── 23%"),
+      text("1", "$0.38"),
+      text("2", "5h 97%"),
+    ],
+    { target: T1 },
+  )
+  await changedUntil(world.app, () => line().includes("$0.38"))
+  expect(line()).toEndWith("━───── 23%  $0.38  5h 97%")
 })

@@ -11,7 +11,7 @@ use h7_kernel::store::{BoxFuture, StoreFault};
 use h7_placement::NodeAdvert;
 use h7_services_api::pb;
 use h7_threads::codes;
-use h7_threads::keeper::{Keeper, KeeperActions, KeeperConfig, MemoryProbe};
+use h7_threads::keeper::{Keeper, KeeperActions, KeeperConfig, MemoryProbe, OpenNotice};
 use h7_threads::kinds::{limits, tree};
 use h7_threads::signals::{TierEvent, TierSink};
 use prost::Message;
@@ -32,6 +32,8 @@ struct Actions {
     parked: Mutex<Vec<Address>>,
     records: Mutex<Vec<(&'static str, Vec<u8>)>>,
     adverts: Mutex<Vec<NodeAdvert>>,
+    /// What `limits/main` has open from before.
+    open: Mutex<Vec<OpenNotice>>,
 }
 
 impl Actions {
@@ -67,6 +69,10 @@ impl KeeperActions for Actions {
     ) -> BoxFuture<'static, Result<(), StoreFault>> {
         self.records.lock().unwrap().push((kind, payload));
         Box::pin(async { Ok(()) })
+    }
+    fn open_notices(&self) -> BoxFuture<'static, Result<Vec<OpenNotice>, StoreFault>> {
+        let open = self.open.lock().unwrap().clone();
+        Box::pin(async { Ok(open) })
     }
     fn advertise(&self, advert: NodeAdvert) {
         self.adverts.lock().unwrap().push(advert);
@@ -173,6 +179,7 @@ fn notice(code: &'static str) -> Notice {
         addr: a("h7://you/laptop/thread/9"),
         detail: "it broke".into(),
         next: "retry",
+        id: None,
     }
 }
 
@@ -194,6 +201,16 @@ async fn notices_become_tree_notices_once_per_window() {
         n.message.contains("thread/9") && n.message.contains("it broke"),
         "{}",
         n.message
+    );
+    // The envelope beside the old fields; the old level is its severity's.
+    let p = n.problem.as_ref().expect("the notice carries problem");
+    assert_eq!(
+        (p.code.as_str(), p.from.as_str()),
+        ("h7/store_trouble", "server")
+    );
+    assert_eq!(
+        (n.code.as_str(), n.level.as_str()),
+        ("h7/store_trouble", "error")
     );
 }
 
@@ -240,6 +257,72 @@ async fn the_home_node_is_advertised_every_ten_seconds() {
     assert_eq!(ads[0].node, home());
     assert_eq!(ads[0].backends, ["fake"]);
     assert_eq!(ads[1].at_ms, 11_000);
+}
+
+#[tokio::test]
+async fn an_address_that_works_again_takes_its_notices_back() {
+    let (mut k, h, act) = keeper(cfg());
+    let left = |id: &str, about: &str| OpenNotice {
+        id: id.into(),
+        about: about.into(),
+    };
+    // One of an earlier run, and one about another address.
+    *act.open.lock().unwrap() = vec![
+        left("old", "h7://you/laptop/thread/9"),
+        left("other", "h7://you/laptop/thread/90"),
+    ];
+    let cleared = || -> Vec<String> {
+        (act.kinds(tree::NOTICE_CLEARED).iter())
+            .map(|p| {
+                pb::tree::NoticeClearedEvent::decode(p.as_slice())
+                    .unwrap()
+                    .id
+            })
+            .collect()
+    };
+    h.recovered(&a("h7://you/laptop/thread/9"));
+    k.tick(1_000).await;
+    assert_eq!(cleared(), ["old"]);
+    // Broken again at once: that is news, and it goes the same way.
+    NoticeSink::notice(&h, notice("h7/store_trouble"));
+    h.recovered(&a("h7://you/laptop/thread/9"));
+    NoticeSink::notice(&h, notice("h7/store_trouble"));
+    k.tick(2_000).await;
+    let raised: Vec<String> = (act.kinds(tree::NOTICE).iter())
+        .map(|p| pb::tree::NoticeEvent::decode(p.as_slice()).unwrap().id)
+        .collect();
+    assert_eq!(raised.len(), 2);
+    assert_eq!(cleared(), ["old", raised[0].as_str()]);
+    // Nothing is cleared twice.
+    h.recovered(&a("h7://you/laptop/thread/9"));
+    h.recovered(&a("h7://you/laptop/thread/9"));
+    k.tick(3_000).await;
+    assert_eq!(cleared().len(), 3);
+}
+
+#[tokio::test]
+async fn a_once_key_keeps_one_notice() {
+    let (mut k, h, act) = keeper(cfg());
+    let thread = a("h7://you/laptop/thread/9");
+    // Read the open notices first, so the keeper tracks the new ones.
+    h.recovered(&thread);
+    k.tick(1_000).await;
+    let once = || Notice {
+        id: Some("once-1".into()),
+        ..notice("h7/plugin_refused")
+    };
+    NoticeSink::notice(&h, once());
+    k.tick(2_000).await;
+    NoticeSink::notice(&h, once());
+    k.tick(40_000).await;
+    let raised: Vec<String> = (act.kinds(tree::NOTICE).iter())
+        .map(|p| pb::tree::NoticeEvent::decode(p.as_slice()).unwrap().id)
+        .collect();
+    assert_eq!(raised, ["once-1", "once-1"], "the id is the once key's");
+    h.recovered(&thread);
+    k.tick(41_000).await;
+    let cleared = act.kinds(tree::NOTICE_CLEARED);
+    assert_eq!(cleared.len(), 1, "one open notice, cleared once");
 }
 
 #[tokio::test]
@@ -368,6 +451,10 @@ impl KeeperActions for Flaky {
         self.records.lock().unwrap().push(kind);
         Box::pin(async { Ok(()) })
     }
+    fn open_notices(&self) -> BoxFuture<'static, Result<Vec<OpenNotice>, StoreFault>> {
+        let open = Vec::new();
+        Box::pin(async { Ok(open) })
+    }
     fn advertise(&self, _advert: NodeAdvert) {}
 }
 
@@ -443,8 +530,10 @@ async fn rss_jitter_is_not_recorded_every_second() {
     assert_eq!(last.hot_mb, 130);
 }
 
+/// `h7/keeper_lagging` is `show = "log"`: a slow tick goes to server.log
+/// and is never recorded as a notice (error codes spec 6.6).
 #[tokio::test]
-async fn a_slow_tick_raises_keeper_lagging() {
+async fn a_slow_tick_logs_keeper_lagging_but_records_no_notice() {
     let (k, h, act) = keeper(KeeperConfig {
         tick: Duration::from_millis(10),
         lag_after: Duration::ZERO,
@@ -452,17 +541,16 @@ async fn a_slow_tick_raises_keeper_lagging() {
     });
     let task = k.spawn(Arc::new(Silent));
     for _ in 0..250 {
-        if act
-            .notice_codes()
-            .iter()
-            .any(|c| c == codes::KEEPER_LAGGING)
-        {
+        if !act.adverts.lock().unwrap().is_empty() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    assert!(!act.adverts.lock().unwrap().is_empty(), "the keeper ticked");
+    // A few more slow ticks, each one late.
+    tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(
-        act.notice_codes()
+        !act.notice_codes()
             .iter()
             .any(|c| c == codes::KEEPER_LAGGING),
         "{:?}",

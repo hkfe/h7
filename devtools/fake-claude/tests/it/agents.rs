@@ -9,9 +9,9 @@ use std::fs::{self, File};
 use std::path::Path;
 use std::process::{Command, Output};
 
-use h7_backend::{Backend, Event, Launch, Limits};
+use h7_backend_claude::Parser as ClaudeParser;
 use h7_backend_codex::CodexParser;
-use h7_backend_contract::{EventBody, Lines, replay};
+use h7_backend_contract::{BackendEvent, EventBody, Limits, Lines, replay};
 use serde_json::{Value, json};
 
 const HANDOFF: &str = "<h7-handoff>\nUser: fail\nUser: die\n</h7-handoff>\n\n";
@@ -428,56 +428,46 @@ fn five_hours(limited: bool, used: f64) -> Limits {
         weekly: None,
         resets_at_ms: limited.then_some(4_102_444_800_000),
         limited,
+        paid_extra: false,
     }
 }
 
-/// The driver H7 uses reads them: before the thread starts, and from a turn
-/// that is refused.
+/// The limits among `events`.
+fn limits_of(events: impl IntoIterator<Item = BackendEvent>) -> Vec<Limits> {
+    (events.into_iter())
+        .filter_map(|event| match event.body {
+            EventBody::Limits(limit) => Some(limit),
+            _ => None,
+        })
+        .collect()
+}
+
+/// H7's Codex parser reads them: told before the thread starts, from a
+/// turn that is refused, and cleared by a turn Codex answers.
 #[test]
-fn codex_s_limits_are_read_by_the_driver() {
+fn codex_s_limits_are_read_by_the_parser() {
     let folder = tempfile::tempdir().unwrap();
     let dir = folder.path();
     let setup = json!({"tell_limits":snapshot(93), "limit_turns":1, "fail_turns":1});
     control(dir, CODEX_CONTROL, setup);
-    let launch = Launch {
-        cwd: dir.into(),
-        project_settings: true,
-        mode: Some("default".into()),
-        ..Launch::default()
-    };
-    let codex = h7_codex::CodexBackend::new(env!("CARGO_BIN_EXE_fake-claude"));
-    let (mut driver, events) = codex.spawn(&launch).unwrap();
-    let until = |ends: fn(&Event) -> bool| {
-        let mut seen = Vec::new();
-        while !seen.last().is_some_and(ends) {
-            let event = events.recv_timeout(std::time::Duration::from_secs(30));
-            seen.push(event.unwrap());
-        }
-        seen
-    };
-    let limits = |events: &[Event]| -> Vec<Limits> {
-        (events.iter())
-            .filter_map(|event| match event {
-                Event::Limits(limit) => Some(limit.clone()),
-                _ => None,
-            })
-            .collect()
-    };
-    let mut seen = until(|event| matches!(event, Event::Started { .. }));
-    let ended = |event: &Event| matches!(event, Event::TurnEnded { .. });
-    driver.send("one", &[]).unwrap();
-    seen.extend(until(ended));
-    // The first may come just before or after `Started`.
-    assert_eq!(
-        limits(&seen),
-        [five_hours(false, 0.93), five_hours(true, 0.93)]
-    );
+    let input = [
+        resume("t"),
+        turn("t", "one"),
+        turn("t", "two"),
+        turn("t", "three"),
+    ];
+    let out = codex(dir, &input);
+    assert!(out.status.success());
+    let mut parser = Lines::new(CodexParser::new(Some("t".into()), 0));
     // Another failure says nothing about the limit; an answer clears it.
-    driver.send("two", &[]).unwrap();
-    assert_eq!(limits(&until(ended)), []);
-    driver.send("three", &[]).unwrap();
-    let answered = until(ended);
-    assert_eq!(limits(&answered), [five_hours(false, 0.93)]);
+    assert_eq!(
+        limits_of(replay(&mut parser, &out.stdout, 64)),
+        [
+            five_hours(false, 0.93),
+            five_hours(true, 0.93),
+            five_hours(false, 0.93)
+        ]
+    );
 }
 
 /// One `account/rateLimits/read` with `usage` in the control file.
@@ -528,14 +518,10 @@ fn claude_folder(turns: usize) -> tempfile::TempDir {
 
 /// The limits H7's parser reads in what the fake wrote.
 fn claude_limits(out: &Output) -> Vec<Limits> {
-    let mut parser = h7_claude::Parser::default();
-    (std::str::from_utf8(&out.stdout).unwrap().lines())
-        .flat_map(|line| parser.line(line))
-        .filter_map(|event| match event {
-            Event::Limits(limit) => Some(limit),
-            _ => None,
-        })
-        .collect()
+    let mut parser = ClaudeParser::new();
+    limits_of(
+        (std::str::from_utf8(&out.stdout).unwrap().lines()).flat_map(|line| parser.line(line)),
+    )
 }
 
 #[test]

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use h7_services_api::pb::intents::{AskChoice, Intent, Target};
 use h7_services_api::pb::plugins::{AccentKind, UiColor, UiNode, UiShow, UiSlot};
 use tokio::sync::mpsc;
 
@@ -19,13 +20,17 @@ use crate::error::{INTERNAL, PLUGIN_FLOOD, thrown};
 /// A request's id, unique within one plugin.
 pub type CallId = u64;
 
+/// The request a VM job is part of: the host's message id, as a number
+/// (contract spec 8.5). The runtime only carries it.
+pub type Trace = u128;
+
 /// Items a plugin's outbox holds before `send` hands one back.
 pub const OUTBOX: usize = 1024;
 
 /// Items that wait inside the VM while the outbox is full. Only a plugin
 /// that asks in a loop gets near it, so past it `post` throws
-/// `h7/plugin_flood`. An [`Outgoing::Answer`] is never refused: it waits
-/// past the cap.
+/// `h7/plugin_flood`. An [`Outgoing::Answer`], [`Outgoing::Page`] or
+/// [`Outgoing::Completed`] is never refused: it waits past the cap.
 pub const BACKLOG: usize = 4096;
 
 /// Why an exported call this VM served failed (spec 10.2).
@@ -41,20 +46,23 @@ pub enum Outgoing {
     /// A unary call to a schema service: `request` is the encoded `<Call>Request`.
     /// `at` is None for the service's actor at `<node>/svc/<key>`, else the
     /// address of the one actor it goes to (`Thread:At(thread)`).
+    /// `trace` is the request of the job that made it (`set_trace`).
     Call {
         id: CallId,
         service: &'static str,
         method: &'static str,
         request: Vec<u8>,
         at: Option<String>,
+        trace: Option<Trace>,
     },
-    /// A stream call; `at` as for `Call`.
+    /// A stream call; `at` and `trace` as for `Call`.
     Open {
         id: CallId,
         service: &'static str,
         method: &'static str,
         request: Vec<u8>,
         at: Option<String>,
+        trace: Option<Trace>,
     },
     /// Close the stream `id` early.
     Close { id: CallId },
@@ -63,6 +71,17 @@ pub enum Outgoing {
         service: &'static str,
         event: &'static str,
     },
+    /// `Threads.Events:Connect` (plugin API v3 8.5): deliver the thread
+    /// events that match to connection `id`, through `events::deliver`.
+    /// `kinds` are log kinds (empty: every kind); `thread` is one thread's
+    /// address (None: every thread).
+    ThreadEvents {
+        id: CallId,
+        kinds: Vec<String>,
+        thread: Option<String>,
+    },
+    /// Stop delivering to thread event connection `id`.
+    ThreadEventsOff { id: CallId },
     /// Call another plugin's exported function; `args` is a JSON array.
     Invoke {
         id: CallId,
@@ -97,6 +116,31 @@ pub enum Outgoing {
         id: CallId,
         result: Result<String, AnswerError>,
     },
+    /// The answer to the incoming `plugin.ask_page` the host numbered
+    /// `id`: one page of a paged ask's choices, or the error.
+    Page {
+        id: CallId,
+        result: Result<crate::ui::intent::Page, AnswerError>,
+    },
+    /// The answer to the incoming `plugin.complete` the host numbered
+    /// `id`: the choices a command argument completes to, or the error.
+    Completed {
+        id: CallId,
+        result: Result<Vec<AskChoice>, AnswerError>,
+    },
+    /// An intent for a window (contract spec 5.5): the host checks it,
+    /// stamps its id and sender, and delivers it to `target`. Boxed, as
+    /// `Mount` is.
+    Emit { intent: Box<Intent>, target: Target },
+    /// An ask (`inv:Ask`, `UI:Ask`): the host opens its Prompt node, fills
+    /// `ask.prompt`, delivers it, and answers ask `id` with
+    /// `ui::intent::answered`. `client` is the window it pops up in.
+    Ask {
+        id: CallId,
+        intent: Box<Intent>,
+        target: Target,
+        client: Option<String>,
+    },
 }
 
 /// A mount as the plugin host writes it to `plugin/<name>/ui/<id>`: the
@@ -110,6 +154,9 @@ pub struct MountOut {
     pub order: f64,
     pub target: String,
     pub at: u64,
+    /// The one window that draws it (`h7://<owner>/<node>/client/<id>`);
+    /// empty for every window (contract spec 5.4).
+    pub client: String,
     /// The tree in pre-order; empty when the mount never drew one and
     /// `problem` says why.
     pub nodes: Vec<UiNode>,
@@ -126,6 +173,21 @@ pub struct AccentOut {
     pub colors: Vec<UiColor>,
     /// words: the working-line words.
     pub words: Vec<String>,
+}
+
+/// The request the running job is part of (app data).
+struct Current(Option<Trace>);
+
+/// Sets the request the next calls this VM makes are part of. The host
+/// sets it around each job and clears it after, so a call made later, by
+/// a task the job left waiting, carries the trace of the job that wakes it.
+pub fn set_trace(lua: &mlua::Lua, trace: Option<Trace>) {
+    lua.set_app_data(Current(trace));
+}
+
+/// The request the running job is part of, if the host set one.
+pub fn trace(lua: &mlua::Lua) -> Option<Trace> {
+    lua.app_data_ref::<Current>().and_then(|c| c.0)
 }
 
 enum Offer {
@@ -211,7 +273,12 @@ impl Outbox {
         }
         // An answer is owed, not asked for: the host bounds the calls a
         // plugin serves, so an answer always waits, in order.
-        if waiting.len() >= BACKLOG && !matches!(out, Outgoing::Answer { .. }) {
+        if waiting.len() >= BACKLOG
+            && !matches!(
+                out,
+                Outgoing::Answer { .. } | Outgoing::Page { .. } | Outgoing::Completed { .. }
+            )
+        {
             return Err(thrown(
                 PLUGIN_FLOOD,
                 format!("the plugin has {BACKLOG} requests waiting; it is asking in a loop"),

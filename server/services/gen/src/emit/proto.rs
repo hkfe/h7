@@ -11,9 +11,11 @@ use crate::ir::{Enum, Ir, Message, Service, package};
 use crate::types::{Scalar, TypeRef};
 
 pub fn emit(ir: &Ir) -> Vec<OutFile> {
+    // Local services are not on the wire.
+    let ir = &ir.wire();
     let mut out = vec![OutFile {
         path: "proto/h7/svc/common.proto".to_string(),
-        contents: common(),
+        contents: common_with(has_problems(ir)),
     }];
     for s in &ir.services {
         out.push(OutFile {
@@ -72,13 +74,55 @@ message Event {
 }
 "#;
 
+/// The service that owns the error envelope (error codes spec 9.1).
+pub const PROBLEMS: &str = "problems";
+
+/// `common.ServiceError`'s fields as `fields.lock` keeps them: name,
+/// number and type. `problem` joins them when the schema has [`PROBLEMS`].
+pub const SERVICE_ERROR_FIELDS: &[(&str, u32, &str)] = &[
+    ("code", 1, "string"),
+    ("message", 2, "string"),
+    ("next", 3, "string"),
+    ("cause", 4, "string"),
+    ("details", 5, "bytes"),
+];
+
+/// `common.ServiceError.problem` (error codes spec 9.2).
+pub const SERVICE_ERROR_PROBLEM: (&str, u32, &str) = ("problem", 6, "problems.Problem?");
+
+/// `common.ServiceError` in `fields.lock`.
+pub const SERVICE_ERROR: &str = "h7.svc.common.ServiceError";
+
+/// Whether the schema declares the `problems` service on the wire, so
+/// `ServiceError` carries a `Problem`.
+pub fn has_problems(ir: &Ir) -> bool {
+    ir.service(PROBLEMS).is_some_and(|s| !s.local)
+}
+
+/// `common.proto` for a schema without the `problems` service.
 pub fn common() -> String {
+    common_with(false)
+}
+
+/// `common.proto`; with `problem`, `ServiceError` carries the error codes
+/// envelope and the file imports `h7/svc/problems.proto`.
+pub fn common_with(problem: bool) -> String {
+    let (import, field) = if problem {
+        (
+            "import \"h7/svc/problems.proto\";\n\n",
+            "  // The error codes envelope (error codes spec 9.2). The fields above stay\n  \
+             // filled through 0.6.x; code holds a renamed code's old name until its\n  \
+             // alias ends.\n  h7.svc.problems.Problem problem = 6;\n",
+        )
+    } else {
+        ("", "")
+    };
     format!(
-        "// {HEADER_LINE}\nsyntax = \"proto3\";\npackage h7.svc.common;\n\n\
+        "// {HEADER_LINE}\nsyntax = \"proto3\";\npackage h7.svc.common;\n\n{import}\
          // The error every call, stream and remote can answer with (spec 10.2).\n\
          message ServiceError {{\n  // \"h7/<name>\".\n  string code = 1;\n  string message = 2;\n  \
          // The next step for the person.\n  string next = 3;\n  // What went wrong underneath, if known.\n  string cause = 4;\n  \
-         // The error's details message, encoded.\n  bytes details = 5;\n}}\n{FRAMING}"
+         // The error's details message, encoded.\n  bytes details = 5;\n{field}}}\n{FRAMING}"
     )
 }
 

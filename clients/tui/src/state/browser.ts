@@ -1,4 +1,4 @@
-// The plugin UI list (`ui.open_panels`, alt+l), the whole window while
+// The plugin UI list (`actions.open_panels`, alt+l), the whole window while
 // open: the listed screens, the mounts in view that take keys, and the
 // palettes and words, as the App lists them (`App.browserEntries`). Enter
 // on one opens or picks it; a screen opened from here shows in place of
@@ -17,6 +17,8 @@ export type BrowserStep =
 export class UiBrowser {
   /** The screen shown, by address; undefined while the list shows. */
   shown: string | undefined
+  /** An intent opened the screen (contract spec 5.1): esc on it closes the list too. */
+  direct = false
   /** The list's highlighted row. */
   at = 0
 

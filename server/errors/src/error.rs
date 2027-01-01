@@ -3,19 +3,45 @@
 use std::error::Error as StdError;
 use std::fmt;
 
-use crate::Code;
 use crate::render::render_parts;
+use crate::{Class, Code, PluginCode, Retry, Show, codes};
 
 type Source = Box<dyn StdError + Send + Sync + 'static>;
 
 /// One H7 error: what happened, its code, why, and what to do next
-/// (spec 10.2).
+/// (spec 10.2). Its code is an `h7/` [`Code`], or a plugin's own
+/// [`PluginCode`] (plugin API v3 spec 7.3).
 #[derive(Debug)]
 pub struct H7Error {
+    /// Set when a plugin raised its own code; `code` is then
+    /// `h7/plugin_error`.
+    plugin: Option<Box<Raised>>,
     code: Code,
     message: String,
     next: Option<String>,
     source: Option<Source>,
+    /// The raise site's values by field name (error codes spec 7.3): they
+    /// fill the code's `fix` and its once key.
+    fields: Vec<(String, String)>,
+}
+
+/// A plugin's own code and the keys its manifest gives it.
+#[derive(Debug)]
+struct Raised {
+    code: PluginCode,
+    keys: PluginKeys,
+}
+
+/// The keys a plugin's manifest gives one of its codes (plugin API v3
+/// spec 7.4): how to treat it, and what may be shown of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginKeys {
+    pub class: Class,
+    pub retry: Retry,
+    /// Whether the message may be shown, or only the title.
+    pub show: Show,
+    /// A short, fixed line, always safe to show.
+    pub title: String,
 }
 
 /// A cause known only as text (a Luau traceback line, a CLI's stderr).
@@ -33,11 +59,37 @@ impl StdError for CauseText {}
 impl H7Error {
     pub fn new(code: Code, message: impl Into<String>) -> H7Error {
         H7Error {
+            plugin: None,
             code,
             message: message.into(),
             next: None,
             source: None,
+            fields: Vec::new(),
         }
+    }
+
+    /// Adds one field value; a second value for the same name replaces
+    /// the first.
+    pub fn with_field(mut self, name: impl Into<String>, value: impl Into<String>) -> H7Error {
+        let (name, value) = (name.into(), value.into());
+        match self.fields.iter_mut().find(|(k, _)| *k == name) {
+            Some(slot) => slot.1 = value,
+            None => self.fields.push((name, value)),
+        }
+        self
+    }
+
+    /// The field values, in the order they were added.
+    pub fn fields(&self) -> &[(String, String)] {
+        &self.fields
+    }
+
+    /// An error a plugin raised with its own code, with the keys its
+    /// manifest declares for the code (plugin API v3 spec 7.4).
+    pub fn plugin(code: PluginCode, keys: PluginKeys, message: impl Into<String>) -> H7Error {
+        let mut out = H7Error::new(codes::PLUGIN_ERROR, message);
+        out.plugin = Some(Box::new(Raised { code, keys }));
+        out
     }
 
     /// Sets the cause line from text. Replaces any source.
@@ -57,8 +109,31 @@ impl H7Error {
         self
     }
 
+    /// The `h7/` code. For a plugin's own code it is `h7/plugin_error`,
+    /// whose registry keys (a crashed plugin) are not the plugin's: code
+    /// that words or classes an error must check [`H7Error::plugin_keys`]
+    /// first, and show [`H7Error::code_text`].
     pub fn code(&self) -> Code {
         self.code
+    }
+
+    /// The code as text: the plugin's own code when it has one.
+    pub fn code_text(&self) -> &str {
+        match &self.plugin {
+            Some(p) => p.code.as_str(),
+            None => self.code.as_str(),
+        }
+    }
+
+    /// The plugin's own code, when a plugin raised one.
+    pub fn plugin_code(&self) -> Option<&PluginCode> {
+        self.plugin.as_ref().map(|p| &p.code)
+    }
+
+    /// The keys a plugin's manifest gives its own code. None for an `h7/`
+    /// code, whose keys are in the registry.
+    pub fn plugin_keys(&self) -> Option<&PluginKeys> {
+        self.plugin.as_ref().map(|p| &p.keys)
     }
 
     pub fn message(&self) -> &str {
@@ -103,7 +178,7 @@ pub(crate) fn chain(first: &dyn StdError) -> String {
 
 impl fmt::Display for H7Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.message, self.code)
+        write!(f, "{}: {}", self.message, self.code_text())
     }
 }
 
@@ -117,7 +192,7 @@ impl StdError for H7Error {
 
 impl miette::Diagnostic for H7Error {
     fn code<'a>(&'a self) -> Option<Box<dyn fmt::Display + 'a>> {
-        Some(Box::new(self.code))
+        Some(Box::new(self.code_text()))
     }
 
     fn help<'a>(&'a self) -> Option<Box<dyn fmt::Display + 'a>> {

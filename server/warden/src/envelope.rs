@@ -203,6 +203,7 @@ impl Warden {
                 Err(r) => Decision::Refused { code: r.code() },
             },
             taint: Taint::NONE,
+            isolation: None,
         });
     }
 }

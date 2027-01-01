@@ -1,39 +1,14 @@
 //! Coded notices (spec 1.2: "every failure restarts or shows a coded
-//! notice"; spec 10.2). The kernel's codes are registered in
-//! `h7_errors::BUILTIN` (Plan 1B Task 2). The sink is pluggable: Plan 9's
-//! limits keeper turns notices into state-tree notice nodes.
+//! notice"; spec 10.2). The kernel's codes (`h7/actor_*`) are declared in
+//! the schema and named by `h7_errors::codes`. The sink is pluggable: Plan
+//! 9's limits keeper turns notices into state-tree notice nodes.
+
+use h7_errors::Code;
 
 use crate::Address;
 
-/// The kernel's codes. The spike's `E-ACTOR-UNDELIVERED` and `E-ACTOR-COLD`
-/// are `ACTOR_UNDELIVERED` and `ACTOR_COLD` here (Plan 11a code grammar).
-pub mod codes {
-    /// A behaviour panicked or faulted and was rebuilt in place.
-    pub const ACTOR_RESTARTED: &str = "h7/actor_restarted";
-    /// An actor failed outside its handler (wake or rebuild failed).
-    pub const ACTOR_FAILED: &str = "h7/actor_failed";
-    /// Accepted letters were dropped because their actor stopped.
-    pub const ACTOR_UNDELIVERED: &str = "h7/actor_undelivered";
-    /// An address went past its restart budget and is held.
-    pub const ACTOR_COLD: &str = "h7/actor_cold";
-    pub const ALL: [&str; 4] = [ACTOR_RESTARTED, ACTOR_FAILED, ACTOR_UNDELIVERED, ACTOR_COLD];
-}
-
-/// The next step shown with a kernel code (the same text as its
-/// `ErrorSpec` in `h7_errors::BUILTIN`).
-pub fn next_step(code: &str) -> &'static str {
-    match code {
-        codes::ACTOR_RESTARTED => {
-            "nothing to do: it rebuilt its state from its log and kept its queue"
-        }
-        codes::ACTOR_FAILED => "it starts again on the next message; h7 log shows the cause",
-        codes::ACTOR_UNDELIVERED => "the senders saw their replies drop; send them again",
-        codes::ACTOR_COLD => {
-            "messages to it answer busy until the hold ends; h7 log shows the cause"
-        }
-        _ => "h7 log shows the cause",
-    }
-}
+/// The next step when a code has no spec (never for the kernel's own codes).
+const NEXT_UNKNOWN: &str = "h7 log shows the cause";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
@@ -45,6 +20,10 @@ pub struct Notice {
     /// message content or grant tokens.
     pub detail: String,
     pub next: &'static str,
+    /// The notice's id when it is a once key's (error codes spec 11.2):
+    /// a sink that keeps notices updates the open one with this id
+    /// instead of adding one. None gives each notice an id of its own.
+    pub id: Option<String>,
 }
 
 impl Notice {
@@ -59,12 +38,23 @@ impl Notice {
             addr,
             detail: detail.into(),
             next,
+            id: None,
         }
     }
 
-    /// A notice with the kernel's next step for `code`.
-    pub fn kernel(code: &'static str, addr: Address, detail: impl Into<String>) -> Notice {
-        Notice::new(code, addr, detail, next_step(code))
+    /// The notice with the id of its once key.
+    #[must_use]
+    pub fn with_id(mut self, id: impl Into<String>) -> Notice {
+        self.id = Some(id.into());
+        self
+    }
+
+    /// A notice with the next step of `code`'s spec.
+    pub fn kernel(code: Code, addr: Address, detail: impl Into<String>) -> Notice {
+        let next = h7_errors::global()
+            .get(code)
+            .map_or(NEXT_UNKNOWN, |spec| spec.next);
+        Notice::new(code.as_str(), addr, detail, next)
     }
 }
 
@@ -74,6 +64,10 @@ impl Notice {
 /// A notice's `detail` is shown as is (see `Notice::detail`).
 pub trait NoticeSink: Send + Sync + 'static {
     fn notice(&self, notice: Notice);
+
+    /// `addr` works again: what notices said of it is over. A sink that
+    /// keeps notices takes them back; one that wraps another passes it on.
+    fn recovered(&self, _addr: &Address) {}
 }
 
 /// The default sink: a `tracing` warning per notice.

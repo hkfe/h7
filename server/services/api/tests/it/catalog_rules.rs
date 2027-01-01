@@ -16,6 +16,7 @@ fn choice(value: &str) -> Choice {
         value: value.into(),
         label: value.to_uppercase(),
         help: String::new(),
+        risk: None,
     }
 }
 

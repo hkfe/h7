@@ -1,6 +1,6 @@
 //! Claude Code's plan usage limits (`rate_limit_event`) as H7 [`Limits`].
 //! Ported unchanged in behaviour from the 0.5 parser
-//! (`server/h7-claude/src/parse.rs`); the time is passed in.
+//! (0.5's `h7-claude` parser); the time is passed in.
 
 use std::collections::HashMap;
 
@@ -46,7 +46,7 @@ impl RateLimits {
     /// Only info with one of these changes `limited` and `resets_at_ms`:
     /// any other info updates only the use and the resets kept per window.
     /// A rejection does not limit while extra usage (overage) is in use or
-    /// allowed. The limiting windows are the one `rateLimitType` names plus
+    /// allowed: `paid_extra` says that turns go on with it. The limiting windows are the one `rateLimitType` names plus
     /// every window shown rejected by its own status (see
     /// `shown_rejected`); with no `rateLimitType` and one window shown
     /// rejected, that window counts as named.
@@ -145,7 +145,9 @@ impl RateLimits {
                 }
             }
             let overage = info["isUsingOverage"] == true || shown_allowed(info, "overage");
-            limits.limited = status == Some("rejected") && !overage;
+            let refused = status == Some("rejected");
+            limits.limited = refused && !overage;
+            limits.paid_extra = info["isUsingOverage"] == true || (refused && overage);
             let reset = if limited_by.is_empty() {
                 reset
             } else {
@@ -346,6 +348,7 @@ mod props {
                     if current.resets_at_ms.is_some() {
                         prop_assert!(current.limited);
                     }
+                    prop_assert!(!(current.limited && current.paid_extra));
                 }
             }
         }

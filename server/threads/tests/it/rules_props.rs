@@ -353,24 +353,41 @@ proptest! {
         }
     }
 
-    // A rule made for one request allows another only for the same tool,
-    // and for a shell, only one with the same program and subcommand.
+    // A rule made for one request allows another only for the same tool
+    // or one of the same family (any shell; any file change, Codex patches
+    // too, as Edit reads as edit and create), kept by name or in the kind
+    // form, and for a shell, only one with the same program and subcommand.
     #[test]
     fn a_rule_allows_only_its_own_kind(
         (tool, input) in request(),
         (other_tool, other) in request(),
     ) {
-        let Some(rule) = Rule::for_request(&tool, &input) else {
+        let Some(named) = Rule::for_request(&tool, &input) else {
             return Ok(());
         };
-        if rule.allows(&other_tool, &other) {
-            prop_assert_eq!(&other_tool, &tool);
+        let kind = named.clone().in_kind_form(&input);
+        prop_assert!(kind.is_valid(), "{kind:?} from {tool} {input}");
+        prop_assert!(kind.allows(&tool, &input), "{kind:?} does not allow {tool} {input}");
+        for rule in [named, kind] {
+            if !rule.allows(&other_tool, &other) {
+                continue;
+            }
+            prop_assert_eq!(family(&other_tool), family(&tool), "{:?} allows {}", rule, other_tool);
             if let Rule::Command { words, .. } = &rule {
                 let again = Rule::for_request(&other_tool, &other);
                 let same = matches!(&again, Some(Rule::Command { words: w, .. }) if w == words);
                 prop_assert!(same, "{rule:?} allows {other}");
             }
         }
+    }
+}
+
+/// The tools one rule may cover: shells, file changes, or one tool.
+fn family(tool: &str) -> &str {
+    match tool {
+        "Bash" | "PowerShell" => "run",
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "Patch" => "change",
+        other => other,
     }
 }
 

@@ -7,6 +7,8 @@
 
 use std::path::Path;
 
+use h7_errors::codes;
+
 use crate::manifest::Manifest;
 use crate::manifest::problem::Problem;
 
@@ -26,7 +28,7 @@ pub(crate) fn check(dir: &Path, m: &Manifest) -> Vec<Problem> {
                 out.push(
                     Problem::core(
                         &m.name,
-                        "docs",
+                        codes::CHECK_DOCS,
                         format!("README.md does not mention the {what} {name}"),
                     )
                     .with_key(vec![table.into(), name.clone()]),
@@ -40,7 +42,7 @@ pub(crate) fn check(dir: &Path, m: &Manifest) -> Vec<Problem> {
             out.push(
                 Problem::core(
                     &m.name,
-                    "docs",
+                    codes::CHECK_DOCS,
                     format!(
                         "CHANGELOG.md has no heading for version {version}, such as `## {version}`"
                     ),

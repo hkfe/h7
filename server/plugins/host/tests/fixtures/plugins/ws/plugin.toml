@@ -1,4 +1,4 @@
-schema = 3
+schema = 4
 name = "ws"
 version = "1.0.0"
 description = "test"
@@ -6,6 +6,6 @@ description = "test"
 version = "1.0.0"
 [services]
 git = { version = "^1", scopes = ["read"] }
-threads = { version = "^1" }
+threads = { version = "^1", scopes = ["create"] }
 [load]
 eager = true

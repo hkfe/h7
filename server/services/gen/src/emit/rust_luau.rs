@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 
 use heck::{ToSnakeCase, ToUpperCamelCase};
 
-use crate::emit::{event_static, method_static, rust_ident};
+use crate::emit::{event_static, log_kind, method_static, rust_ident};
 use crate::ir::{Enum, Event, Ir, IrField, Message, Service};
 use crate::types::{Scalar, TypeRef};
 
@@ -163,6 +163,8 @@ pub mod luau {
 "#;
 
 pub fn emit(ir: &Ir) -> String {
+    // Local services are not on the wire.
+    let ir = &ir.wire();
     let mut o = String::from(PRELUDE);
     for s in &ir.services {
         for e in &s.enums {
@@ -187,6 +189,7 @@ pub fn emit(ir: &Ir) -> String {
         }
     }
     service_table_fn(&mut o, ir);
+    log_body_fn(&mut o, ir);
     o.push_str("}\n\n");
     o
 }
@@ -521,6 +524,30 @@ fn table(o: &mut String, ir: &Ir, s: &Service) {
         );
     }
     o.push_str("        t.set_readonly(true);\n        Ok(t)\n    }\n\n");
+}
+
+/// `log_body_to_lua(lua, kind, bytes)`: a log entry's body as the Luau table
+/// of its event's message, by log kind (plugin API v3 8.5). `Threads.Events`
+/// hands it to plugins. Only events a plugin may see (no secret) are here.
+fn log_body_fn(o: &mut String, ir: &Ir) {
+    o.push_str("    /// A log entry's body as a Luau table, by its log kind (`thread.tool_result`). None for a kind no logged event has.\n");
+    o.push_str("    pub fn log_body_to_lua(lua: &mlua::Lua, kind: &str, bytes: &[u8]) -> mlua::Result<Option<mlua::Value>> {\n        match kind {\n");
+    for s in &ir.services {
+        for e in plugin_events(ir, s).into_iter().filter(|e| e.log) {
+            let Some(m) = s.message(&e.message) else {
+                continue;
+            };
+            let _ = writeln!(
+                o,
+                "            {:?} => {{\n                let m = <pb::{}::{} as prost::Message>::decode(bytes).map_err(bad_event)?;\n                {}(lua, &m).map(Some)\n            }}",
+                log_kind(s, e),
+                s.key,
+                m.name,
+                to_lua_fn(&s.key, &m.name)
+            );
+        }
+    }
+    o.push_str("            _ => Ok(None),\n        }\n    }\n");
 }
 
 fn service_table_fn(o: &mut String, ir: &Ir) {

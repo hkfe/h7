@@ -9,8 +9,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use h7_gateway::codec::{
     GatewayClassify, Inbound, MAX_OPEN_MARKS, Open, batch_to_pb, busy_of, close, decode_call,
-    decode_open, decode_remote_event, encode, failure, item, log_to_pb, mark_from_pb, mark_to_pb,
-    pb, remote_event, reply, server_only_kinds, service_error, summary_to_pb,
+    decode_open, decode_remote_event, encode, failure, failure_of, item, log_to_pb, mark_from_pb,
+    mark_to_pb, pb, remote_event, reply, server_only_kinds, service_error, summary_to_pb,
 };
 use h7_gateway::kinds::node_types;
 use h7_gateway::logsub::LogPage;
@@ -542,6 +542,7 @@ fn ctx() -> RemoteCtx {
             },
             chain: vec![],
         }),
+        cause: None,
     }
 }
 
@@ -577,6 +578,31 @@ async fn remote_services_answer_through_the_generated_dispatch() {
         Err(e) => assert_eq!(e.code, "h7/unknown_method"),
         Ok(_) => panic!("no remote nope"),
     }
+}
+
+#[test]
+fn an_in_stream_refusal_carries_its_problem() {
+    let busy = GatewayError::Busy {
+        retry_after: Duration::from_millis(40),
+    };
+    let p = failure(&busy).problem.expect("a failure carries problem");
+    assert_eq!(
+        (p.code.as_str(), p.from.as_str(), p.retry_after_ms),
+        ("h7/busy", "server", Some(40))
+    );
+    // A renamed code: the old name in `code`, the new in `problem.code`.
+    let f = failure_of(rt::ServiceError::new(
+        "h7/backend_limited",
+        "the plan limit is hit",
+        "",
+    ));
+    assert_eq!(f.code, "h7/limited");
+    let p = f.problem.expect("a failure carries problem");
+    assert_eq!(
+        (p.code.as_str(), p.from.as_str()),
+        ("h7/backend_limited", "server")
+    );
+    assert_eq!(f.next, p.next, "the old next is the envelope's");
 }
 
 #[test]

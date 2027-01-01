@@ -1,130 +1,62 @@
-// The page's code against the real h7-server, with fake-claude as `claude`.
+// The page's code against the real h7-server, with fake-claude as `claude`,
+// and without the core's gate (src-tauri/src/wire/), which has its own tests.
 // Skipped unless H7_SERVER is the path of a built h7-server; fake-claude
 // must sit next to it (`cargo build -p h7-server -p fake-claude`).
 
 import { expect, test } from "bun:test"
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import type { Conn } from "@h7/client"
 
-import { Client, OpenError } from "../src/connection/client"
-import { smokeChat } from "../scripts/smoke_chat"
-import { CAPS } from "../src/connection/declare"
-import { Link } from "../src/connection/link"
-import type { OpenTransport } from "../src/connection/transport"
-import { type ClientMessage, type Decision, PROTOCOL, type ServerMessage } from "../src/protocol"
+import { coreOf, listens, pair, serve } from "../scripts/server"
+import { fakeModels, smokeChat } from "../scripts/smoke_chat"
+import type { ServerLink } from "../src/connection/link"
+import { connectWire } from "../src/connection/wire"
+import type { Decision } from "../src/model"
+import { ANSWER, smoke, SMOKE_CHAT, SMOKE_MESSAGE, WRITTEN } from "../src/smoke"
 import { App } from "../src/state/app"
 import { pictured } from "../src/state/attachments"
-import { ANSWER, smoke, SMOKE_MESSAGE, STATUS_SEGMENT, WRITTEN } from "../src/smoke"
 import { agentOutcome, callState, launched, pendingCalls } from "../src/state/calls"
 import { type Approval, approvalOptions, type Asking } from "../src/state/cards"
-import { MODEL_FLOAT, pickModel } from "../src/state/models"
+import { effortRows, pickModel } from "../src/state/models"
+import { PluginKeys } from "../src/state/plugin_keys"
 import type { Target } from "../src/state/session"
 import { taskList } from "../src/state/tasks"
-import { type Drawn, draw } from "../src/view/node"
+import { OWN_KEYS } from "../src/ui/keys"
 import type { Item, Transcript } from "../src/view/transcript"
-import { noNative } from "./mock"
-import { AskGate } from "./mock_gate"
-import { socketTransport } from "./socket"
+import { noNative } from "./sdk_fakes"
 
 const SERVER = process.env.H7_SERVER
-const FIXTURES = join(import.meta.dir, "..", "..", "..", "server", "h7-claude", "tests", "fixtures")
-/** The chat id resume.jsonl reports. */
-const CHAT = "00000000-0000-0000-0000-000000000000"
+/** After this long the server has written what it was told. */
+const KEPT_MS = 1500
+const FIXTURES = join(import.meta.dir, "..", "..", "..", "server", "backends", "claude", "tests", "fixtures")
 const exe = process.platform === "win32" ? ".exe" : ""
 
 /** Waits longer than the unit tests do: a real process answers. */
 async function until(done: () => boolean, what: string) {
-  const deadline = Date.now() + 10_000
+  const deadline = Date.now() + 20_000
   while (!done()) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
     await Bun.sleep(10)
   }
 }
 
-/** A window's connections, which a test can cut. */
+/** A window's connection, which a test can cut around a call to the server. */
 class Wire {
-  /** The next message sent is the last thing before the cut: `lost` never gets to the server, `unanswered` gets no reply. */
-  next: "lost" | "unanswered" | undefined
-  /** What the page sent, also what never got there. */
-  readonly sent: ClientMessage[] = []
-  private end: (() => void) | undefined
+  /** The next call of `method` is the last thing before the cut: `lost` never gets to the server, `unanswered` gets no reply. */
+  next: { method: string; fate: "lost" | "unanswered" } | undefined
 
-  constructor(private readonly home: string) {}
-
-  readonly open: OpenTransport = async (declared, handlers) => {
-    let over = false
-    const transport = await socketTransport(this.home)(declared, {
-      message: (message) => over || handlers.message(message),
-      closed: (error) => over || handlers.closed(error),
-    })
-    this.end = () => {
-      over = true
-      transport.close()
-      handlers.closed(new Error("cut by the test"))
-    }
-    return {
-      ...transport,
-      send: (line) => {
-        const message = JSON.parse(line) as ClientMessage
-        this.sent.push(message)
-        const cut = message.type === "session.send" ? this.next : undefined
-        if (cut !== "lost") transport.send(line)
-        if (!cut) return
-        this.next = undefined
-        // What comes back on this connection is not heard any more.
-        over = true
-        setTimeout(() => this.end!())
-      },
-    }
-  }
-}
-
-/**
- * A connection with the core's rules for answers in front, as the mock has
- * them: what a window here sends would pass the core, whose dialogs are
- * answered yes. No first second: the clock runs ahead. `cut` ends the
- * connection around an answer: `before` the server gets it, or `after`,
- * with nothing of what the server said to it heard.
- */
-function core(open: OpenTransport, cut: () => "before" | "after" | undefined): OpenTransport {
-  return async (declared, handlers) => {
-    let clock = 0
-    const gate = new AskGate(() => (clock += 2000))
-    let over = false
-    /** The answer whose reply is not to be heard. */
-    let deaf: { id: number; request: string } | undefined
-    const drop = () => {
-      over = true
-      transport.close()
-      handlers.closed()
-    }
-    const transport = await open(declared, {
-      message(message) {
-        if (over) return
-        if (deaf && ((message.type === "ok" && message.id === deaf.id) || (message.type === "event" && message.event.kind === "approval_resolved" && message.event.request_id === deaf.request))) return drop()
-        gate.heard(message)
-        handlers.message(message)
-      },
-      closed: (error) => void (over || handlers.closed(error)),
-    })
-    return {
-      ...transport,
-      send(line) {
-        const m = JSON.parse(line) as ClientMessage
-        const ruling = m.type === "session.approve" ? gate.approve(m) : m.type === "session.answer" ? gate.answer(m) : m.type === "ui.reply" ? gate.pick(m) : undefined
-        if (typeof ruling === "object" && "code" in ruling) {
-          const refused: ServerMessage = { type: "error", id: m.id, ...ruling }
-          return void setTimeout(() => over || handlers.message(refused))
-        }
-        if (m.type === "session.approve" || m.type === "session.answer") {
-          const now = cut()
-          if (now === "before") return void setTimeout(drop)
-          if (now === "after") deaf = { id: m.id, request: m.request_id }
-        }
-        gate.sent(m)
-        transport.send(line)
-      },
+  take(conn: Conn) {
+    const { send } = conn
+    conn.send = async (env) => {
+      // A call's payload begins with the method's name.
+      const { method } = this.next ?? { method: "" }
+      const cut = this.next && env.kind === "call" && Buffer.from(env.payload).subarray(0, method.length + 2).equals(Buffer.from([10, method.length, ...Buffer.from(method)])) ? this.next.fate : undefined
+      if (cut !== "lost") await send.call(conn, env)
+      if (!cut) return
+      this.next = undefined
+      await conn.close()
     }
   }
 }
@@ -140,62 +72,69 @@ interface Told {
 class Stage {
   private readonly temp = mkdtempSync(join(tmpdir(), "h7-desktop-e2e-"))
   readonly home = join(this.temp, "h7")
-  readonly cwd = join(this.temp, "chat")
+  readonly cwd = realpathSync.native(this.folder("chat"))
   /** `CLAUDE_CONFIG_DIR`. */
-  readonly claude = join(this.temp, "claude")
+  readonly claude = this.folder("claude")
   readonly servers: ReturnType<typeof Bun.spawn>[] = []
-  private readonly links: Link[] = []
-  private readonly clients: Client[] = []
+  private readonly links: ServerLink[] = []
+  /** The connection of the window `asked` makes. */
+  readonly wire = new Wire()
+  /** A client of its own for each window; the server reads their names as it starts. */
+  private readonly names = ["one", "two", "three", "four", "five", "six"]
+  private readonly free = [...this.names]
+  /** A window that finds no server starts one, as the core does for its first link. */
+  private starting: Promise<void> | undefined
 
   constructor() {
     const fake = join(dirname(SERVER!), `fake-claude${exe}`)
     expect(existsSync(fake)).toBe(true)
-    for (const dir of ["h7", "chat", "claude", "codex"]) mkdirSync(join(this.temp, dir))
-    writeFileSync(join(this.home, "config.toml"), `claude = ${JSON.stringify(fake)}\n`)
+    this.folder("codex")
+    mkdirSync(this.home)
+    fakeModels(this.home)
+    writeFileSync(join(this.home, "config.toml"), `[backends.claude]\nprogram = ${JSON.stringify(fake)}\n`)
+    // A plugin may read only a folder in this list. The git plugin says so in the chat, whenever it gets to it: not in the middle of a test.
+    writeFileSync(join(this.home, "workspaces.toml"), `[workspaces]\nstage = ${JSON.stringify(realpathSync.native(this.temp))}\n`)
   }
 
-  /** When the connection of a window ends, around its next answer. */
-  cut: "before" | "after" | undefined
-
-  /** Connects to a server that runs, never starting one. */
-  readonly find = (open: OpenTransport = socketTransport(this.home)) => Client.connect(open)
-
-  /** The same for a window, behind the core's rules. */
-  private readonly findAsWindow = (open: OpenTransport) => {
-    const once = () => {
-      const { cut } = this
-      this.cut = undefined
-      return cut
-    }
-    return Client.connect(core(open, once))
+  /** A second login of Claude Code called Work, both signed in; before the server starts. Returns its folder. */
+  work(id: string): string {
+    const folder = join(this.home, "accounts", id)
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, ".h7-account"), id)
+    for (const login of [this.claude, folder]) writeFileSync(join(login, "fake-claude.signed-in"), "")
+    const q = JSON.stringify
+    writeFileSync(join(this.home, "accounts.toml"), `version = 1\nhome = ${q(realpathSync.native(this.home))}\n[main]\nclaude = ${q(this.claude)}\n[[account]]\nid = ${q(id)}\nname = "Work"\nfolder = ${q(realpathSync.native(folder))}\nmade_by_h7 = true\nready = true\nlogin = 1\n`)
+    return folder
   }
 
-  /** Connects, starting the server when none listens, as the Rust core does. */
-  readonly connect = (open?: OpenTransport): Promise<Client> => this.reach(() => this.find(open))
-
-  private async reach(find: () => Promise<Client>): Promise<Client> {
-    const deadline = Date.now() + 10_000
-    let started = false
-    for (;;) {
-      try {
-        return await find()
-      } catch (error) {
-        if (!(error instanceof OpenError) || error.kind !== "nothing_listens" || Date.now() > deadline) throw error
-        if (!started) this.start()
-        started = true
+  /** Starts the server and waits until it listens. */
+  start(): Promise<void> {
+    this.starting ??= (async () => {
+      if (this.servers.length === 0) for (const name of this.names) await pair(SERVER!, this.home, name)
+      const at = (name: string) => join(this.temp, name)
+      const env = { ...process.env, H7_HOME: this.home, H7_LOCK_DIR: at("locks"), CLAUDE_CONFIG_DIR: this.claude, CODEX_HOME: at("codex"), H7_DISCORD_IPC: at("no-discord"), H7_NOTIFY_SINK: at("notes.jsonl"), H7_TEST_MEMORY: "normal" }
+      this.servers.push(Bun.spawn([SERVER!, ...serve(this.home)], { env, stdio: ["ignore", "ignore", "ignore"], windowsHide: true }))
+      const deadline = Date.now() + 20_000
+      while (!(await listens(this.home))) {
+        if (Date.now() > deadline) throw new Error("h7-server does not listen")
         await Bun.sleep(50)
       }
-    }
+    })()
+    return this.starting
   }
 
-  /** A window: the page's state, on a link that reconnects as the real one does. */
-  async window(wire = new Wire(this.home)): Promise<App> {
-    const find = () => this.findAsWindow(wire.open)
-    const connect = () => this.reach(find)
-    const link = new Link(await connect(), { connect, find })
+  /** A link of its own. `wire` gets each of its connections. */
+  async other(wire?: Wire): Promise<ServerLink> {
+    await this.start()
+    const link = await connectWire(coreOf(this.home, this.free.shift(), (conn) => wire?.take(conn)))
     this.links.push(link)
-    const app = new App(link, noNative)
-    await app.list()
+    return link
+  }
+
+  /** A window: the page's state, on such a link. */
+  async window(wire?: Wire): Promise<App> {
+    const app = new App(await this.other(wire), noNative)
+    await app.enter()
     return app
   }
 
@@ -217,13 +156,6 @@ class Stage {
     const folder = join(this.temp, name)
     mkdirSync(folder)
     return folder
-  }
-
-  /** Another client, such as the terminal window: it may ask what the page may not. */
-  async other(): Promise<Client> {
-    const client = await this.connect()
-    this.clients.push(client)
-    return client
   }
 
   /** In `cwd` (the stage's, or the one given) fake-claude replays `fixture`; it stops after line `pause` until `go`. */
@@ -252,8 +184,23 @@ class Stage {
     })
   }
 
-  /** The server dies as in a crash. */
-  kill = () => void this.servers.at(-1)!.kill("SIGKILL")
+  /** The server dies as in a crash, and another takes its place. */
+  async kill() {
+    // What it was told a moment ago is not on the disk yet.
+    await Bun.sleep(KEPT_MS)
+    const server = this.servers.at(-1)!
+    server.kill("SIGKILL")
+    await server.exited
+    this.starting = undefined
+    await this.start()
+  }
+
+  /** Someone starts the server again once it has stopped. */
+  async again() {
+    expect(await this.servers.at(-1)!.exited).toBe(0)
+    this.starting = undefined
+    await this.start()
+  }
 
   /** Waits until fake-claude is at its pause. */
   paused = () => until(() => existsSync(join(this.cwd, "fake-claude.reached")), "fake-claude to pause")
@@ -263,52 +210,10 @@ class Stage {
     writeFileSync(join(this.cwd, "fake-claude.go"), "")
   }
 
-  /** Chat `CHAT`, as Claude stores it for `cwd`. */
-  stored() {
-    const project = join(this.temp, "claude", "projects", realpathSync.native(this.cwd).replace(/[^A-Za-z0-9]/g, "-"))
-    mkdirSync(project, { recursive: true })
-    const user = { type: "user", message: { role: "user", content: "earlier question" }, cwd: this.cwd, sessionId: CHAT }
-    const reply = { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "earlier answer" }] } }
-    writeFileSync(join(project, `${CHAT}.jsonl`), `${JSON.stringify(user)}\n${JSON.stringify(reply)}\n`)
-  }
-
-  /** Waits until the server wrote thread `id` down, so the next one has it. */
-  kept = (id: string) =>
-    until(() => existsSync(join(this.home, "threads.json")) && readFileSync(join(this.home, "threads.json"), "utf8").includes(id), "the thread to be kept")
-
-  private start() {
-    const at = (name: string) => join(this.temp, name)
-    this.servers.push(
-      Bun.spawn([SERVER!], {
-        env: {
-          ...process.env,
-          H7_HOME: this.home,
-          H7_LOCK_DIR: at("locks"),
-          CLAUDE_CONFIG_DIR: at("claude"),
-          CODEX_HOME: at("codex"),
-          H7_DISCORD_IPC: at("no-discord"),
-          H7_NOTIFY_SINK: at("notes.jsonl"),
-          H7_TEST_MEMORY: "normal",
-        },
-        stdio: ["ignore", "ignore", "ignore"],
-        windowsHide: true,
-      }),
-    )
-  }
-
-  /** `h7 stop`, from another window. */
-  async stop() {
-    const other = await this.find()
-    await other.request({ type: "server.stop" })
-    other.close()
-  }
-
   async close() {
     for (const link of this.links) link.close()
-    for (const client of this.clients) client.close()
     // A fake-claude still at its pause would wait there for good.
     if (existsSync(this.cwd)) this.go()
-    await this.stop().catch(() => {})
     for (const server of this.servers) {
       if (server.exitCode === null && server.signalCode === null) server.kill()
       await server.exited
@@ -316,99 +221,6 @@ class Stage {
     rmSync(this.temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 }
-
-const plain = (d: Drawn): string => (d.text ?? "") + d.children.map(plain).join("")
-
-/** The status plugin's segment, drawn; none while the server has not mounted it. */
-function statusText(app: App): string | undefined {
-  const view = app.views.segments("status").find((v) => v.view.startsWith("status/"))
-  return view && plain(draw(view.tree, { rows: 1 }))
-}
-
-/** Puts the window on a new thread whose model is known: the status plugin draws nothing without. */
-async function openThread(link: Link, cwd: string): Promise<string> {
-  const { session } = await link.request({ type: "session.open", cwd })
-  await link.request({ type: "session.set_model", session_id: session.session_id, model: "opus" })
-  return session.session_id
-}
-
-test.skipIf(!SERVER)(
-  "it lists threads, draws the status plugin's segment, and comes back after the server died",
-  async () => {
-    const stage = new Stage()
-    let link: Link | undefined
-    let other: Client | undefined
-    try {
-      link = new Link(await stage.connect(), { connect: () => stage.connect(), find: () => stage.find() })
-      const app = new App(link)
-      expect(link.caps.toSorted()).toEqual(CAPS.toSorted())
-      expect(app.protocol).toBe(PROTOCOL)
-      expect(app.serverVersion).toMatch(/^\d+\.\d+\.\d+/)
-      await app.list()
-      expect(app.sessions).toEqual([])
-      expect(statusText(app)).toBeUndefined()
-
-      const mine = await openThread(link, stage.cwd)
-      await until(() => !!statusText(app), "the status segment")
-      expect(statusText(app)).toBe("opus")
-      // Another window's thread comes by itself, and a new list has both.
-      other = await stage.find()
-      const theirs = (await other.request({ type: "session.open", cwd: stage.cwd })).session.session_id
-      await until(() => app.sessions.length === 2, "the other window's thread")
-      await app.list()
-      expect(app.sessions.map((s) => s.session_id).toSorted()).toEqual([mine, theirs].toSorted())
-
-      // The server dies: the views go, and a new server takes its place.
-      const epoch = link.epoch
-      stage.servers[0]!.kill("SIGKILL")
-      await until(() => app.status === "reconnecting", "the drop")
-      expect(app.views.size).toBe(0)
-      await until(() => app.status === "connected" && app.listed, "the reconnect")
-      expect(stage.servers).toHaveLength(2)
-      expect(link.epoch).toBeGreaterThan(epoch)
-      // The new connection mounts its own views.
-      await openThread(link, stage.cwd)
-      await until(() => statusText(app) === "opus", "the status segment again")
-    } finally {
-      link?.close()
-      other?.close()
-      await stage.close()
-    }
-  },
-  40_000,
-)
-
-test.skipIf(!SERVER)(
-  "after h7 stop it starts no server, and finds the next one",
-  async () => {
-    const stage = new Stage()
-    let link: Link | undefined
-    try {
-      link = new Link(await stage.connect(), { connect: () => stage.connect(), find: () => stage.find() })
-      const app = new App(link)
-      await app.list()
-      const epoch = link.epoch
-
-      await stage.stop()
-      expect(await stage.servers[0]!.exited).toBe(0)
-      await until(() => app.status === "stopped", "the window to see the stop")
-      // Long enough for several tries: none may start a server.
-      await Bun.sleep(1000)
-      expect(stage.servers).toHaveLength(1)
-      expect(app.status).toBe("stopped")
-
-      // Someone starts it again: the window finds it.
-      ;(await stage.connect()).close()
-      await until(() => app.status === "connected" && app.listed, "the reconnect")
-      expect(stage.servers).toHaveLength(2)
-      expect(link.epoch).toBeGreaterThan(epoch)
-    } finally {
-      link?.close()
-      await stage.close()
-    }
-  },
-  40_000,
-)
 
 /** A test on a stage of its own; skipped without a server. */
 function staged(name: string, body: (stage: Stage) => Promise<void>) {
@@ -422,9 +234,38 @@ function staged(name: string, body: (stage: Stage) => Promise<void>) {
         await stage.close()
       }
     },
-    40_000,
+    90_000,
   )
 }
+
+staged("it lists the threads, another window's too, and comes back to them after the server died", async (stage) => {
+  const app = await stage.window()
+  expect(app.serverVersion).toMatch(/^\d+\.\d+\.\d+/)
+  expect(app.sessions).toEqual([])
+  const open = async (link: ServerLink) => (await link.request({ type: "session.open", cwd: stage.cwd })).session.session_id
+  const mine = await open(app.link)
+  const theirs = await open(await stage.other())
+  await until(() => app.sessions.length === 2, "the other window's thread")
+  await app.list()
+  const ids = () => app.sessions.map((s) => s.session_id).toSorted()
+  expect(ids()).toEqual([mine, theirs].toSorted())
+  const { epoch } = app.link
+  let dropped = false
+  app.watch.on(() => (dropped ||= app.status === "reconnecting"))
+  await stage.kill()
+  await until(() => dropped && app.status === "connected" && app.listed, "the reconnect")
+  expect(app.link.epoch).toBeGreaterThan(epoch)
+  await until(() => app.sessions.length === 2, "the threads again")
+  expect(ids()).toEqual([mine, theirs].toSorted())
+})
+
+staged("after a stop of its own it says so, and finds the next server", async (stage) => {
+  const app = await stage.window()
+  await app.link.stopServer(false)
+  await until(() => app.status === "stopped", "the window to see the stop")
+  await stage.again()
+  await until(() => app.status === "connected" && app.listed, "the reconnect")
+})
 
 /** A thread as a click in the sidebar opens it. */
 function target(app: App, id: string): Target {
@@ -441,7 +282,7 @@ async function show(app: App, id: string) {
 }
 
 const items = (app: App): Item[] => app.session.page?.transcript.items ?? []
-const said = (app: App, kind: "user" | "assistant") => items(app).flatMap((i) => (i.kind === kind ? [i.text] : []))
+const said = (app: App, kind: "user" | "assistant" | "notice") => items(app).flatMap((i) => (i.kind === kind ? [i.text] : []))
 const busy = (app: App) => app.session.info?.busy === true
 
 /** A transcript without what only a window that watched it live knows: the times, and output while it ran. */
@@ -459,44 +300,33 @@ async function playing(stage: Stage, fixture: string, pause?: number) {
   stage.plays(fixture, pause)
   const other = await stage.other()
   const id = (await other.request({ type: "session.open", cwd: stage.cwd })).session.session_id
-  const send = (text: string) => other.request({ type: "session.send", session_id: id, text })
+  const send = (text: string) => other.request({ type: "session.send", session_id: id, text, send_id: crypto.randomUUID() })
   const approve = (request_id: string) => other.request({ type: "session.approve", session_id: id, request_id, decision: "allow" })
   return { other, id, send, approve }
 }
 
 staged("a turn another window sends shows live, the same as a window that comes in the middle or after it", async (stage) => {
-  // After line 32 part of the answer has streamed, and none of it is whole.
-  const { id, send, approve } = await playing(stage, "steer.jsonl", 32)
+  const { id, send, approve } = await playing(stage, "steer.jsonl")
   const live = await stage.window()
   await show(live, id)
   await send("write one.txt")
-  await until(() => live.session.cards.length === 1, "the approval")
+  await waits(live)
   const card = live.session.cards[0]!
   expect(card).toMatchObject({ kind: "approval", tool: "Bash", input: { command: "echo one > one.txt" } })
-  // The list comes after the turn's events, here and at its end.
-  await until(() => live.session.info?.waiting === true, "the list to say that it waits")
   // A window that comes now has the card too.
   const second = await stage.window()
   await show(second, id)
   expect(second.session.cards.map((c) => c.requestId)).toEqual([card.requestId])
+  expect(plainly(second.session.page!.transcript)).toEqual(plainly(live.session.page!.transcript))
 
   await approve(card.requestId)
-  await until(() => live.session.cards.length === 0 && second.session.cards.length === 0, "the card to go in both")
-  await stage.paused()
-  const writing = (app: App) => items(app).findLast((i) => i.kind === "assistant")
-  await until(() => writing(live) !== undefined, "the start of the answer")
-  expect(writing(live)).toMatchObject({ done: false })
-  const third = await stage.window()
-  await show(third, id)
-  expect(plainly(third.session.page!.transcript)).toEqual(plainly(live.session.page!.transcript))
-
-  stage.go()
-  await until(() => [live, second, third].every((app) => !busy(app) && writing(app)?.done), "the end of the turn")
+  await waits(live, 0)
+  await waits(second, 0)
+  for (const app of [live, second]) await over(app, "pineapple")
   expect(said(live, "user")).toEqual(["write one.txt"])
-  expect(said(live, "assistant")).toEqual(["done\n\npineapple"])
   const after = await stage.window()
   await show(after, id)
-  for (const app of [second, third, after]) expect(plainly(app.session.page!.transcript)).toEqual(plainly(live.session.page!.transcript))
+  for (const app of [second, after]) expect(plainly(app.session.page!.transcript)).toEqual(plainly(live.session.page!.transcript))
   expect(live.session.turn.started).toBeUndefined()
 })
 
@@ -505,7 +335,7 @@ staged("a subagent's page is the same live and fetched, and its ask is a card of
   const live = await stage.window()
   await show(live, id)
   await send("audit it")
-  await until(() => live.session.cards.length === 1, "the subagent's approval")
+  await waits(live)
   const [agent] = live.session.agents
   expect(agent).toMatchObject({ name: "audit the auth module" })
   expect(live.session.cards[0]).toMatchObject({ kind: "approval", agentId: agent!.id })
@@ -517,6 +347,7 @@ staged("a subagent's page is the same live and fetched, and its ask is a card of
   const late = await stage.window()
   await show(late, id)
   expect(task(late)).toEqual(task(live))
+  await waits(late)
   expect(late.session.agents.map((a) => a.id)).toEqual([agent!.id])
   expect(late.session.cards[0]?.agentId).toBe(agent!.id)
   late.session.view(agent!.id)
@@ -552,13 +383,13 @@ staged("a Task whose subagent works in the background says how that goes, live a
   expect(call(live)).toMatchObject({ launched: true, state: "running" })
   // fake-claude plays on only after another message.
   await send("and now?")
-  await until(() => live.session.cards.length === 1, "the subagent's approval")
+  await waits(live)
   expect(call(live)).toMatchObject({ launched: true, state: "waiting" })
   const late = await stage.window()
   await show(late, id)
   expect(call(late)).toMatchObject({ launched: true, state: "waiting" })
   await approve(live.session.cards[0]!.requestId)
-  await until(() => [live, late].every((app) => app.session.agents[0]?.ended_at !== undefined), "the subagent to end")
+  await until(() => [live, late].every((app) => app.session.agents[0]?.state === "done"), "the subagent to end")
   for (const app of [live, late]) {
     expect(call(app).state).toBe("done")
     expect(call(app).end).not.toContain("launched")
@@ -572,7 +403,7 @@ for (const lines of [3, 4, 5]) {
     const app = await stage.window()
     await show(app, id)
     await send("audit it")
-    await until(() => app.session.agents[0]?.ended_at !== undefined, "the subagent to end")
+    await until(() => app.session.agents[0]?.state === "failed", "the subagent to end")
     const agent = app.session.agents[0]!
     expect(callState(app.session.page!.transcript.tool(agent.id)!, agent, undefined)).toBe("failed")
   })
@@ -583,7 +414,7 @@ staged("a question is a card, and goes once it is answered elsewhere", async (st
   const app = await stage.window()
   await show(app, id)
   await send("a project, please")
-  await until(() => app.session.cards.length === 1, "the question")
+  await waits(app)
   const card = app.session.cards[0]!
   if (card.kind !== "question") throw new Error("not a question")
   expect(card.questions[0]!.question).toBe("What should the project be?")
@@ -592,121 +423,62 @@ staged("a question is a card, and goes once it is answered elsewhere", async (st
   await until(() => app.session.cards.length === 0, "the card to go")
 })
 
-staged("a server that dies in the middle of a turn: the window comes back to its thread, each message once, and follows the next turn", async (stage) => {
-  stage.stored()
-  // After line 5 the answer streams, and is not whole.
-  stage.plays("resume.jsonl", 5)
+staged("a chat that said nothing yet shows the plan's limits another one on its login heard", async (stage) => {
+  const { id, send } = await playing(stage, "text.jsonl")
   const app = await stage.window()
-  await app.threads.loadChats()
-  const chat = app.threads.chats?.find((c) => c.id === CHAT)
-  expect(chat).toBeDefined()
-  await app.session.open({ chat_id: CHAT, cwd: chat!.cwd, title: chat!.title })
-  expect(said(app, "user")).toEqual(["earlier question"])
-  expect(said(app, "assistant")).toEqual(["earlier answer"])
-  const id = app.session.info!.session_id
-  const first = await stage.other()
-  await first.request({ type: "session.open", session_id: id, chat_id: CHAT, cwd: stage.cwd })
-  await first.request({ type: "session.send", session_id: id, text: "in the middle" })
-  await until(() => busy(app) && said(app, "user").length === 2, "the turn")
-  await stage.paused()
-  await stage.kept(id)
-
-  stage.servers[0]!.kill("SIGKILL")
-  await until(() => app.status === "reconnecting", "the drop")
-  // What was shown stays while there is no link.
-  expect(said(app, "user")).toEqual(["earlier question", "in the middle"])
-  stage.go()
-  rmSync(join(stage.cwd, "fake-claude.chaos.json"))
-  await until(() => app.status === "connected" && app.listed && !busy(app), "the reconnect")
-  expect(app.session.problem).toBeUndefined()
-  expect(app.session.info?.chat_id).toBe(CHAT)
-  expect(said(app, "user").filter((t) => t === "earlier question")).toHaveLength(1)
-
-  const next = await stage.other()
-  const now = app.session.info!.session_id
-  await next.request({ type: "session.open", session_id: now, chat_id: CHAT, cwd: stage.cwd })
-  await next.request({ type: "session.send", session_id: now, text: "after the crash" })
-  await until(() => said(app, "user").includes("after the crash") && !busy(app), "the next turn")
-  expect(said(app, "user").filter((t) => t === "after the crash")).toHaveLength(1)
-  const fresh = await stage.window()
-  await show(fresh, now)
-  expect(plainly(fresh.session.page!.transcript)).toEqual(plainly(app.session.page!.transcript))
+  await show(app, id)
+  await send("say it")
+  await until(() => app.link.facts.of(id).limits !== undefined, "the limits")
+  const second = (await (await stage.other()).request({ type: "session.open", cwd: stage.cwd })).session.session_id
+  await show(app, second)
+  await until(() => app.link.facts.of(second).limits !== undefined, "the same limits")
+  expect(app.link.facts.of(second).limits).toEqual(app.link.facts.of(id).limits)
+  expect(app.facts.limits).toEqual(app.link.facts.of(id).limits)
 })
 
-staged("switching threads and back misses nothing, and a thread closed elsewhere leaves the home screen", async (stage) => {
-  const { other, id, send } = await playing(stage, "text.jsonl")
+staged("switching threads and back misses nothing", async (stage) => {
+  const { id, send } = await playing(stage, "text.jsonl")
   const second = (await (await stage.other()).request({ type: "session.open", cwd: stage.cwd })).session.session_id
   const app = await stage.window()
   await show(app, id)
   await show(app, second)
   // Nobody of this window is on the first while its turn runs.
   await send("while you are away")
-  await until(() => app.threads.get(id)?.busy === false && !!app.threads.get(id)?.chat_id, "the turn, in the list")
+  await until(() => stage.got().length === 1 && app.threads.get(id)?.busy === false, "the turn, in the list")
   expect(items(app)).toEqual([])
   // Two opens at once: the last one asked for shows, whole.
   void app.session.open(target(app, second))
   await show(app, id)
   expect(said(app, "user")).toEqual(["while you are away"])
-  expect(said(app, "assistant")).toHaveLength(1)
-
-  await other.request({ type: "session.close", session_id: id })
-  await until(() => app.session.info === undefined, "the home screen")
-  expect(app.session.page).toBeUndefined()
-  expect(app.session.problem).toBeTruthy()
-  expect(app.threads.get(id)).toBeUndefined()
+  await until(() => said(app, "assistant").length === 1 && !busy(app), "the reply")
 })
 
-/** The models plugin's list in this window, its title and its rows' ids; none while it is closed. */
-function list(app: App) {
-  const view = app.views.floats().find((v) => v.view.startsWith(MODEL_FLOAT))
-  const [title, rows] = view?.tree.c ?? []
-  if (!view) return undefined
-  const ids = (rows?.p?.items as { id: string }[]).map((item) => item.id)
-  return { title: title?.p?.text, ids, selected: rows?.p?.selected }
-}
-
-staged("the model and the effort are chosen from the models plugin's list, and every window and a later one has them", async (stage) => {
+staged("the model and the effort are chosen from the catalog, and every window and a later one has them", async (stage) => {
   const { id } = await playing(stage, "text.jsonl")
   const app = await stage.window()
   const other = await stage.window()
   await show(app, id)
   await show(other, id)
-  await pickModel(app)
-  await until(() => list(app)?.title === "model", "the models")
-  expect(list(app)!.ids).toEqual(expect.arrayContaining(["opus", "sonnet"]))
+  await until(() => app.link.catalog.models().length > 0, "the models")
+  pickModel(app)
+  const { rows, title } = app.models.list!
+  expect(title).toBe("model")
   // Only the window that asked has it.
-  expect(list(other)).toBeUndefined()
-
-  await app.models.choose("sonnet")
-  await until(() => list(app)?.title === "effort", "the efforts")
-  await until(() => app.session.info?.model === "sonnet" && other.session.info?.model === "sonnet", "the model, in both windows")
-  expect(list(app)!.ids).toContain("high")
-  await app.models.choose("high")
-  await until(() => list(app) === undefined && other.session.info?.effort === "high" && app.session.info?.effort === "high", "the effort, in both windows")
-  await until(() => app.tells.now !== undefined, "what the plugin says of it")
-  expect(app.tells.now?.text).toContain("effort high")
-  expect(other.tells.now).toBeUndefined()
-  await until(() => statusText(app) === "sonnet high", "the status bar")
-
+  expect(other.models.list).toBeUndefined()
+  const row = rows.find((one) => app.link.catalog.models().some((model) => one.id === `${model.provider}/${model.id}` && effortRows(model).length > 1))!
+  const model = row.id.split("/")[1]!
+  await app.models.choose(row.id)
+  await until(() => app.models.list?.title === "effort", "the efforts")
+  await until(() => [app, other].every((one) => one.session.info?.model === model), "the model, in both windows")
+  const effort = app.models.list!.rows.at(-1)!.id
+  await app.models.choose(effort)
+  await until(() => app.models.list === undefined && [app, other].every((one) => one.session.info?.effort === effort), "the effort, in both windows")
   const late = await stage.window()
   await show(late, id)
-  expect(late.session.info).toMatchObject({ model: "sonnet", effort: "high", mode: "default" })
+  await until(() => late.session.info?.model === model && late.session.info.effort === effort, "both, in a late window")
   // The list opens on what is set.
-  await pickModel(late)
-  await until(() => list(late)?.selected === "sonnet", "the list, on the model it has")
-})
-
-staged("the list of modes has the model list's id: the window closes it and the mode stays", async (stage) => {
-  const { id } = await playing(stage, "text.jsonl")
-  const app = await stage.window()
-  await show(app, id)
-  // The Rust core refuses this one; here nothing stands between.
-  await app.link.request({ type: "command.run", session_id: id, cwd: stage.cwd, name: "mode", args: "" })
-  await until(() => app.tells.now !== undefined && list(app) === undefined, "the window to close it")
-  expect(app.session.info?.mode).toBe("default")
-  // The next one is the model's again.
-  await pickModel(app)
-  await until(() => list(app)?.title === "model", "the models")
+  pickModel(late)
+  expect(late.models.list?.current).toBe(row.id)
 })
 
 staged("the tasks and what a subagent did are the same live and in a window that comes late", async (stage) => {
@@ -719,13 +491,12 @@ staged("the tasks and what a subagent did are the same live and in a window that
   }
   expect(tasks(live)).toEqual({ done: 0, all: 0, rows: [] })
   await send("audit it")
-  await until(() => live.session.cards.length === 1 && live.session.agents[0]?.state === "waiting", "the subagent's approval")
-  const waiting = { done: 0, all: 2, rows: ["in_progress Auditing the auth module", "needs audit the auth module", "pending write the release notes"] }
+  await waits(live)
+  const waiting = { done: 0, all: 2, rows: ["in_progress Auditing the auth module", "pending write the release notes", "others", "needs audit the auth module"] }
   expect(tasks(live)).toEqual(waiting)
   const late = await stage.window()
   await show(late, id)
   expect(tasks(late)).toEqual(waiting)
-  expect(late.session.agents[0]!.todos.map((todo) => todo.status)).toEqual(["completed", "in_progress", "pending"])
 
   await approve(live.session.cards[0]!.requestId)
   await until(() => [live, late].every((app) => !busy(app) && app.session.agents[0]?.state === "done"), "the end of the turn")
@@ -736,9 +507,8 @@ staged("the tasks and what a subagent did are the same live and in a window that
     // Its own todos and the calls it made, not the main chat's.
     expect(agent).toMatchObject({ n: 1, state: "done", tools: 2 })
     expect(agent!.result).toMatch(/^The auth module is fine[^\n]*$/)
-    expect(agent!.tokens).toBeGreaterThan(0)
     expect(agent).toEqual(live.session.agents[0]!)
-    expect(tasks(app)).toEqual({ ...waiting, rows: waiting.rows.with(1, "done audit the auth module") })
+    expect(tasks(app)).toEqual({ ...waiting, rows: waiting.rows.with(3, "done audit the auth module") })
     app.session.view(agent!.id)
   }
   const own = (app: App) => app.session.agentPage(live.session.agents[0]!.id)?.transcript
@@ -755,12 +525,10 @@ async function enter(app: App, text: string) {
   await app.composer.enter()
 }
 
-/** A window on the home screen, the stage's folder chosen: one the server named, as it does of a stored chat. */
+/** A window on the home screen, the stage's folder chosen. */
 async function home(stage: Stage, wire?: Wire): Promise<App> {
-  stage.stored()
   const app = await stage.window(wire)
-  await app.threads.loadChats()
-  app.folders.choose(app.threads.chats!.find((chat) => chat.id === CHAT)!.cwd)
+  app.folders.choose(stage.cwd)
   return app
 }
 
@@ -782,7 +550,7 @@ function watched(app: App, text: string): string[] {
   return faults
 }
 
-staged("a first message on the home screen starts a thread, shows at once, and its reply streams to its end", async (stage) => {
+staged("a first message on the home screen starts a thread, shows at once, and its reply comes whole", async (stage) => {
   stage.answers(2, true)
   const app = await home(stage)
   const faults = watched(app, "hello there")
@@ -792,9 +560,6 @@ staged("a first message on the home screen starts a thread, shows at once, and i
   // Sent: it shows, by the window's own row until the server's comes.
   expect([...said(app, "user"), ...app.sends.shown().map((one) => one.message.text)]).toEqual(["hello there"])
   await stage.paused()
-  await until(() => items(app).some((i) => i.kind === "assistant"), "the reply to begin")
-  expect(items(app).findLast((i) => i.kind === "assistant")).toMatchObject({ text: "lantern", done: false })
-  expect(said(app, "user")).toEqual(["hello there"])
   stage.go()
   await until(() => settled(app) && said(app, "assistant").length === 1, "the end of the turn")
   expect(items(app).findLast((i) => i.kind === "assistant")).toMatchObject({ text: "lantern", done: true })
@@ -857,8 +622,6 @@ staged("a queued message another window changed first is not written over unseen
   await until(() => queue(app).length === 1, "the queue")
   const { session_id } = app.session.info!
   await other.request({ type: "session.open", session_id, cwd: stage.cwd })
-  // The record has only its start: the box gets all of it.
-  expect(app.sends.queue()[0]!.cut).toBe(true)
   await app.composer.edit(app.sends.queue()[0]!)
   expect(app.composer.draft.text).toBe(long)
   await other.request({ type: "session.queue", session_id, item: "q1", rev: 1, op: { kind: "edit", text: "theirs" } })
@@ -883,20 +646,17 @@ staged("a queued message another window changed first is not written over unseen
   expect(stage.got()).toEqual(["run", "mine", "mine, better"])
 })
 
-staged("a steered message goes first in the queue, answers no card, and the chat says why: this agent takes none into a turn", async (stage) => {
+staged("a steered message goes into the turn that runs, ahead of the queue, and answers no card", async (stage) => {
   const { app } = await asked(stage, "steer.jsonl")
   await enter(app, "later")
   await until(() => queue(app).length === 1, "the queue")
   app.composer.type("also the docs")
   await app.composer.enter(true)
   expect(app.composer.draft.text).toBe("")
-  await until(() => queue(app).length === 2 && app.sends.all.length === 0, "it in the queue")
-  expect(queue(app)).toEqual(["also the docs", "later"])
-  await until(() => items(app).some((i) => i.kind === "notice" && i.text.startsWith("Queued first: this CLI cannot take a message")), "the reason")
+  await until(() => said(app, "user").includes("also the docs") && app.sends.shown().length === 0, "it in the turn")
+  expect(queue(app)).toEqual(["later"])
   expect([app.session.cards.length, stage.told()]).toEqual([1, []])
-  choose(app, "yes")
-  await until(() => stage.got().length >= 2, "the next turn")
-  expect(stage.got().slice(0, 2)).toEqual(["go on", "also the docs"])
+  expect(stage.got()).toEqual(["go on", "also the docs"])
 })
 
 staged("a message steered with no turn running starts one, once", async (stage) => {
@@ -911,7 +671,7 @@ staged("a message steered with no turn running starts one, once", async (stage) 
   expect(stage.got()).toEqual(["first", "too late to steer"])
 })
 
-staged("Stop ends the turn and makes the queue wait; one sent now goes on with it", async (stage) => {
+staged("Stop ends the turn and makes the queue wait; the next message goes on with it", async (stage) => {
   stage.answers(4, true)
   const app = await home(stage)
   await enter(app, "run")
@@ -925,11 +685,9 @@ staged("Stop ends the turn and makes the queue wait; one sent now goes on with i
   expect(queue(app)).toEqual(["one (waits)", "two (waits)"])
   expect(said(app, "user")).toEqual(["run"])
   await enter(app, "ahead")
-  await until(() => said(app, "user").length === 2 && settled(app), "the new message's turn")
-  expect(queue(app)).toEqual(["one (waits)", "two (waits)"])
-  expect(await app.sends.sendNow(app.sends.queue()[1]!)).toBe("done")
-  await until(() => queue(app).length === 0 && settled(app) && said(app, "assistant").length === 4, "the rest")
-  expect(stage.got()).toEqual(["run", "ahead", "two", "one"])
+  await until(() => settled(app) && said(app, "assistant").length === 4, "every turn")
+  // What waited goes first, as the queue shows it.
+  expect(stage.got()).toEqual(["run", "one", "two", "ahead"])
 })
 
 staged("pictures go with their message in the order of their marks, sent at once and from the queue", async (stage) => {
@@ -977,57 +735,45 @@ staged("two windows that send at the same moment: each message goes once, and bo
 })
 
 for (const fate of ["lost", "unanswered"] as const) {
-  staged(`a connection that drops with a message ${fate}: it is sent once, and never lost`, async (stage) => {
+  staged(`a connection that drops with a message ${fate}: it goes once, by itself`, async (stage) => {
     stage.answers(4)
-    const wire = new Wire(stage.home)
+    const wire = new Wire()
     const app = await home(stage, wire)
     await enter(app, "first")
     await until(() => settled(app) && said(app, "assistant").length === 1, "the first turn")
     // The drop is over in a moment. Nobody can say yet what became of the message: it is somewhere the user sees.
     const seen: boolean[] = []
     app.watch.on(() => app.status === "reconnecting" && setTimeout(() => seen.push(app.composer.draft.text === "in flight" || app.sends.shown().length === 1 || said(app, "user").includes("in flight"))))
-    wire.next = fate
+    wire.next = { method: "send", fate }
     await enter(app, "in flight")
     await until(() => seen.length > 0, "the drop")
     expect(seen).not.toContain(false)
     await until(() => app.status === "connected" && app.listed && !app.session.opening, "the reconnect")
-    if (fate === "lost") {
-      await until(() => app.composer.draft.text === "in flight", "the message back in the box")
-      expect(stage.got()).toEqual(["first"])
-      await app.composer.enter()
-    }
     await until(() => said(app, "user").includes("in flight") && settled(app), "its turn")
     expect(app.composer.draft.text).toBe("")
     expect(count(said(app, "user"), "in flight")).toBe(1)
     expect(stage.got()).toEqual(["first", "in flight"])
-    // Sent again, it went under the id it had.
-    const ids = wire.sent.flatMap((m) => (m.type === "session.send" && m.text === "in flight" ? [m.send_id] : []))
-    expect(new Set(ids).size).toBe(1)
-    expect(ids).toHaveLength(fate === "lost" ? 2 : 1)
   })
 }
 
 for (const when of ["with a message in flight", "once Claude has the message"]) {
   staged(`a server killed ${when}: the words are in the chat or in the box, and Claude never gets them twice unasked`, async (stage) => {
     stage.answers(4)
-    const wire = new Wire(stage.home)
-    const app = await home(stage, wire)
+    const app = await home(stage)
     await enter(app, "first")
     await until(() => settled(app) && said(app, "assistant").length === 1, "the first turn")
-    await stage.kept(app.session.info!.session_id)
     app.composer.type("in flight")
     const sending = app.composer.enter()
     if (when === "once Claude has the message") await until(() => stage.got().includes("in flight"), "Claude to have it")
-    stage.kill()
+    void stage.kill()
     await sending
     await until(() => app.status === "reconnecting", "the drop")
     await until(() => app.status === "connected" && app.listed && !app.session.opening && !busy(app), "the reconnect")
-    expect(app.session.info?.chat_id).toBe(CHAT)
     expect(stage.servers).toHaveLength(2)
-    const [inBox, inChat] = [app.composer.draft.text === "in flight", said(app, "user").includes("in flight")]
-    expect(inBox || inChat).toBe(true)
+    const inBox = () => app.composer.draft.text === "in flight"
+    await until(() => inBox() || said(app, "user").includes("in flight"), "the words")
     expect(count(stage.got(), "in flight")).toBeLessThanOrEqual(1)
-    if (!inBox) return
+    if (!inBox()) return
     // As often as it takes, but by the user's own Enter: the server says what became of it.
     const before = count(stage.got(), "in flight")
     await app.composer.enter()
@@ -1037,7 +783,7 @@ for (const when of ["with a message in flight", "once Claude has the message"]) 
   })
 }
 
-staged("a server killed with messages in the queue: they wait in the thread that comes back, each once", async (stage) => {
+staged("a server killed with messages in the queue: they are in the thread that comes back, and go once each", async (stage) => {
   stage.answers(1, true)
   const app = await home(stage)
   await enter(app, "run")
@@ -1045,19 +791,20 @@ staged("a server killed with messages in the queue: they wait in the thread that
   for (const text of ["one", "two"]) await enter(app, text)
   await until(() => queue(app).length === 2 && app.sends.shown().length === 0, "the queue")
   app.composer.type("not sent yet")
-  stage.kill()
+  void stage.kill()
   await until(() => app.status === "reconnecting", "the drop")
   stage.go()
   stage.answers(4)
-  await until(() => app.status === "connected" && app.listed && !app.session.opening && !busy(app), "the reconnect")
+  await until(() => app.status === "connected" && app.listed && !app.session.opening && queue(app).length === 2, "the reconnect")
   expect(app.composer.draft.text).toBe("not sent yet")
-  expect(queue(app)).toEqual(["one (waits)", "two (waits)"])
+  expect(queue(app)).toEqual(["one", "two"])
+  // The server goes on with the thread only once something is asked of it.
   expect(await app.sends.sendNow(app.sends.queue()[0]!)).toBe("done")
   await until(() => queue(app).length === 0 && settled(app) && said(app, "user").includes("two"), "both turns")
   for (const text of ["one", "two"]) expect(count(stage.got(), text)).toBe(1)
 })
 
-staged("a thread another window closes gives its draft back, for Up to bring", async (stage) => {
+staged("a thread another window closes says so, and keeps what is in the box", async (stage) => {
   stage.answers(1)
   const app = await home(stage)
   await enter(app, "first")
@@ -1065,8 +812,7 @@ staged("a thread another window closes gives its draft back, for Up to bring", a
   app.composer.type("half a thought")
   const other = await stage.other()
   await other.request({ type: "session.close", session_id: app.session.info!.session_id })
-  await until(() => app.session.info === undefined, "the home screen")
-  if (app.composer.draft.text !== "half a thought") app.composer.up()
+  await until(() => notices(app).includes("closed"), "the word of it")
   expect(app.composer.draft.text).toBe("half a thought")
 })
 
@@ -1074,9 +820,9 @@ staged("H7's commands run in the thread, those of the terminal stay in the box, 
   stage.answers(3)
   const app = await home(stage)
   await enter(app, "first")
-  await until(() => settled(app) && !!app.session.info?.chat_id, "the first turn")
+  await until(() => settled(app) && said(app, "assistant").length === 1, "the first turn")
   await enter(app, "/rename A better name")
-  await until(() => app.session.info?.name === "A better name", "the name")
+  await until(() => app.session.info?.title === "A better name", "the name")
   expect(app.composer.draft.text).toBe("")
   await enter(app, "/plugin install x")
   await until(() => app.composer.draft.text === "/plugin install x", "the words back")
@@ -1095,23 +841,108 @@ staged("H7's commands run in the thread, those of the terminal stay in the box, 
   expect(app.session.info!.session_id).not.toBe(session_id)
 })
 
-staged("a config with bypass permissions: the first message goes only once the user has seen it", async (stage) => {
-  appendFileSync(join(stage.home, "config.toml"), 'permission_mode = "bypassPermissions"\n')
+staged("a plugin's command runs in its plugin, and what H7's own say shows; neither goes to Claude", async (stage) => {
+  stage.answers(2)
+  const app = await home(stage)
+  await enter(app, "first")
+  await until(() => settled(app) && said(app, "assistant").length === 1, "the first turn")
+  await enter(app, "/version")
+  await until(() => said(app, "notice").some((text) => text.includes("This window: desktop")), "H7's version")
+  // The bundled plugins start with the server; its catalog says when one is there.
+  const { session_id, cwd } = app.session.info!
+  const listed = () => (void app.commands.load({ session_id, cwd }), app.commands.of({ session_id, cwd })?.some((c) => c.name === "usage" && c.source === "plugin") === true)
+  await until(listed, "/usage in the list")
+  await enter(app, "/usage")
+  await until(() => app.sends.all.length === 0, "the command run")
+  expect(app.composer.said).toBeUndefined()
+  expect(app.composer.draft.text).toBe("")
+  // The plugin asks this window to open its panel.
+  const page = () => app.pluginUi.mount(app.pluginUi.page ?? "")
+  await until(() => page()?.pluginName === "usage", "the panel of /usage")
+  app.pluginUi.back()
+  expect(app.pluginUi.page).toBeUndefined()
+  await enter(app, "/usage")
+  await until(() => page()?.pluginName === "usage", "the panel again")
+  expect(stage.got()).toEqual(["first"])
+})
+
+staged("a chat moves to another account and back, only when it is chosen and agreed to", async (stage) => {
+  const work = "claude.k7fm2q9x"
+  const folder = stage.work(work)
+  stage.answers(6)
+  const app = await home(stage)
+  const turn = async (text: string, replies: number) => {
+    await enter(app, text)
+    await until(() => settled(app) && said(app, "assistant").length === replies, `the reply to ${text}`)
+  }
+  // On the home screen it starts the thread, and nothing is said in it.
+  await enter(app, "/account")
+  await until(() => app.models.list?.title === "account", "the list of a new thread")
+  expect(app.tells.now).toBeUndefined()
+  app.models.close()
+  const begun = app.session.info!.session_id
+  await turn("the first", 1)
+  const thread = app.session.info!.session_id
+  expect(thread).toBe(begun)
+  const asked: string[][] = []
+  const { link } = app
+  const use = link.useAccount.bind(link)
+  link.useAccount = async (id, to, accepted) => {
+    asked.push([to, ...accepted])
+    // The reply shows a moment before the server's turn is over: until then it moves nothing.
+    for (;;) {
+      try {
+        return await use(id, to, accepted)
+      } catch (error) {
+        if (!(error as Error).message.includes("A turn is running")) throw error
+        await Bun.sleep(50)
+      }
+    }
+  }
+  await enter(app, "/account")
+  await until(() => app.models.list?.title === "account", "the list")
+  expect(app.models.list!.rows.map(({ id, label }) => [id, label])).toEqual([["claude", "Main"], [work, "Work"]])
+  expect(link.loginOf(thread)).toBe("claude")
+  await app.models.choose(work)
+  expect(app.tells.now).toBeUndefined()
+  await until(() => link.loginOf(thread) === work, "the move")
+  // Main's words go to Work only with a call that says so.
+  expect(asked).toEqual([[work], [work, "claude"]])
+  await until(() => app.threads.get(thread)?.backend?.name.endsWith("(Work)") === true, "the account's name")
+  expect(existsSync(join(folder, "projects"))).toBe(false)
+  await turn("the second", 2)
+  expect(existsSync(join(folder, "projects"))).toBe(true)
+  await enter(app, "/account MAIN")
+  await until(() => link.loginOf(thread) === "claude", "the move back")
+  await turn("the third", 3)
+  expect(stage.got().filter((text) => text.includes("the third"))).toHaveLength(1)
+  // The chat says each move where it was made, and who wrote each answer.
+  const { items } = app.session.page!.transcript
+  expect(items.flatMap((item) => (item.kind === "route" && item.tone === "route" ? [item.text] : []))).toEqual(["Now on Claude Code (Work)", "Now on Claude Code"])
+  expect(items.flatMap((item) => (item.kind === "assistant" ? [item.by] : []))).toEqual(["Claude Code", "Claude Code (Work)", "Claude Code"])
+})
+
+staged("a plugin's key runs in its plugin, and its answer shows in the chat", async (stage) => {
+  // The server's own fixture: ctrl+g answers "jumped".
+  cpSync(join(import.meta.dir, "..", "..", "..", "server", "h7-server", "tests", "fixtures", "plugin_test", "intents"), join(stage.home, "plugins", "intents"), { recursive: true })
   stage.answers(1)
   const app = await home(stage)
   await enter(app, "first")
-  expect(app.session.info?.mode).toBe("bypassPermissions")
-  expect(app.composer.said?.text).toContain("bypass permissions")
-  expect([app.composer.draft.text, stage.got()]).toEqual(["first", []])
-  await app.composer.enter()
-  await until(() => settled(app) && said(app, "assistant").length === 1, "the turn")
+  await until(() => settled(app) && said(app, "assistant").length === 1, "the first turn")
+  const keys = new PluginKeys(app.pluginUi, app.tells, OWN_KEYS)
+  await until(() => keys.rows().some((row) => row.plugin === "intents"), "its key in the list")
+  // Every other key the bundled plugins ask for is the app's own.
+  expect(keys.rows()).toEqual([{ keys: ["ctrl+g"], what: "Jump", plugin: "intents" }])
+  expect(keys.press("ctrl+g", true)).toBe(true)
+  await until(() => said(app, "notice").includes("jumped"), "what it answered")
+  expect(app.tells.now).toBeUndefined()
   expect(stage.got()).toEqual(["first"])
 })
 
 staged("the smoke run writes one message in the folder made for it, and none without", async (stage) => {
   const run = async () => {
     const app = await stage.window()
-    const text = (selector: string) => ({ [STATUS_SEGMENT]: statusText(app), [WRITTEN]: said(app, "user")[0], [ANSWER]: said(app, "assistant")[0] })[selector]
+    const text = (selector: string) => ({ [WRITTEN]: said(app, "user")[0], [ANSWER]: said(app, "assistant")[0] })[selector]
     const results: [boolean, string][] = []
     await smoke({ app: () => app, failed: () => undefined, text, done: async (ok, detail) => results.push([ok, detail]), timeoutMs: 10_000 })
     return results
@@ -1119,7 +950,7 @@ staged("the smoke run writes one message in the folder made for it, and none wit
   const [[ok, why]] = (await run()) as [[boolean, string]]
   expect([ok, why]).toEqual([false, expect.stringContaining("nothing was sent")])
   const folder = smokeChat(stage.claude)
-  expect(await run()).toEqual([[true, expect.stringMatching(/status segment ".+", reply "lantern"$/)]])
+  expect(await run()).toEqual([[true, expect.stringMatching(/reply "lantern"$/)]])
   const got = readFileSync(join(folder, "fake-claude.log"), "utf8").split("\n").filter((line) => line.includes(SMOKE_MESSAGE))
   expect(got).toHaveLength(1)
 })
@@ -1138,27 +969,32 @@ function asking(app: App): Asking {
   return card
 }
 
-/** Chooses the front approval's yes, no or "don't ask again" in `scope`, as a press on its row. */
-function choose(app: App, answer: "yes" | "no" | "always", scope?: "session" | "folder" | "global") {
+/** Chooses the front approval's yes or no, as a press on its row. */
+function choose(app: App, answer: "yes" | "no") {
   const card = approval(app)
-  const option = approvalOptions(card).find((o) => o.answer === answer && o.scope === scope)
-  if (!option) throw new Error(`no ${answer} ${scope ?? ""} offered`)
+  const option = approvalOptions(card).find((o) => o.answer === answer)
+  if (!option) throw new Error(`no ${answer} offered`)
   app.asks.choose(card, option)
   return card
 }
 
-/** Waits for the front card, then for the end of the turn. */
-const waits = (app: App, cards = 1) => until(() => app.session.cards.length === cards, `${cards} cards`)
+/** Waits for `cards` cards that can be answered. */
+async function waits(app: App, cards = 1) {
+  await until(() => app.session.cards.length === cards, `${cards} cards`)
+  // A card comes with the log, a moment before the server takes an answer to it.
+  if (cards > 0) await Bun.sleep(300)
+}
 const over = (app: App, last: string) => until(() => !busy(app) && said(app, "assistant").some((text) => text.includes(last)), "the end of the turn")
 const notices = (app: App) => items(app).flatMap((i) => (i.kind === "notice" ? [i.text] : []))
 
 /** A window on a new thread that plays `fixture`, once a message went to it. */
 async function asked(stage: Stage, fixture: string) {
   const thread = await playing(stage, fixture)
-  const app = await stage.window()
+  const app = await stage.window(stage.wire)
   await show(app, thread.id)
   await thread.send("go on")
   await until(() => app.session.cards.length > 0, "the card")
+  await waits(app, app.session.cards.length)
   return { ...thread, app }
 }
 
@@ -1170,6 +1006,44 @@ staged("yes in the window runs the call as it was asked for", async (stage) => {
   expect(app.session.cards).toEqual([])
   expect(stage.told()).toMatchObject([{ behavior: "allow", updatedInput: input as Record<string, unknown> }])
   expect(notices(app)).toEqual([])
+})
+
+staged("don't ask again in this folder is kept by the server, and the call runs", async (stage) => {
+  const { app } = await asked(stage, "approval_allow.jsonl")
+  const card = app.session.cards[0] as Approval
+  const options = () => approvalOptions(app.asks.offered(card))
+  await until(() => options().some((o) => o.scope === "folder"), "the offer")
+  await until(() => app.asks.guardLeft() === 0, "the card to take answers")
+  app.asks.choose(card, options().find((o) => o.scope === "folder")!)
+  await over(app, "I created")
+  expect(app.session.cards).toEqual([])
+  expect(stage.told()).toMatchObject([{ behavior: "allow" }])
+  expect(notices(app)).toEqual([])
+  // One rule, for this folder and for no other.
+  const { folders, global } = JSON.parse(readFileSync(join(stage.home, "threads", "rules.json"), "utf8")) as { folders: Record<string, unknown[]>; global: unknown[] }
+  expect(Object.values(folders).map((rules) => rules.length)).toEqual([1])
+  expect(Object.keys(folders)[0]!.replaceAll("\\", "/")).toEndWith("/chat")
+  expect(global).toEqual([])
+})
+
+staged("what a kept rule allows comes up in no window, not for a moment", async (stage) => {
+  const first = await asked(stage, "approval_allow.jsonl")
+  const card = approval(first.app)
+  const options = () => approvalOptions(first.app.asks.offered(card))
+  await until(() => options().some((o) => o.scope === "folder"), "the offer")
+  await until(() => first.app.asks.guardLeft() === 0, "the card to take answers")
+  first.app.asks.choose(card, options().find((o) => o.scope === "folder")!)
+  await over(first.app, "I created")
+  // The same call again, in another thread of the folder.
+  const { id, send } = await playing(stage, "approval_allow.jsonl")
+  const app = await stage.window()
+  await show(app, id)
+  let cards = 0
+  app.session.watch.on(() => (cards = Math.max(cards, app.session.cards.length)))
+  await send("go on")
+  await over(app, "I created")
+  expect(cards).toBe(0)
+  expect(stage.told().at(-1)).toMatchObject({ behavior: "allow" })
 })
 
 staged("no tells Claude the reason, or to stop when there is none", async (stage) => {
@@ -1196,60 +1070,10 @@ staged("several asks are answered one after another, each its own way", async (s
   choose(app, "yes")
   await waits(app, 1)
   expect(commands()).toEqual(["cargo test b"])
-  expect(app.session.info?.waiting).toBe(true)
   app.asks.deny(choose(app, "no"))
   await over(app, "Both ran.")
   expect(stage.told().map((t) => t.behavior)).toEqual(["allow", "deny"])
 })
-
-staged("don't ask again for the session: the next call the rule covers runs by itself, there only", async (stage) => {
-  const { app, other } = await asked(stage, "approval_always.jsonl")
-  expect(approval(app)).toMatchObject({ always: expect.stringContaining("cargo test"), scopes: ["session", "folder", "global"] })
-  const seen: string[] = []
-  app.session.watch.on(() => seen.push(...app.session.cards.map((c) => c.requestId)))
-  const first = choose(app, "always", "session")
-  await over(app, "Both ran.")
-  expect(seen.filter((id) => id !== first.requestId)).toEqual([])
-  expect(stage.told().map((t) => t.behavior)).toEqual(["allow", "allow"])
-  // Another thread in the folder asks.
-  const next = (await other.request({ type: "session.open", cwd: stage.cwd })).session.session_id
-  await show(app, next)
-  await other.request({ type: "session.send", session_id: next, text: "again" })
-  await waits(app)
-})
-
-staged("don't ask again covers the parallel call that waits already", async (stage) => {
-  const { app } = await asked(stage, "approval_parallel.jsonl")
-  await waits(app, 2)
-  choose(app, "always", "session")
-  await over(app, "Both ran.")
-  expect(app.session.cards).toEqual([])
-  expect(stage.told().map((t) => t.behavior)).toEqual(["allow", "allow"])
-})
-
-for (const scope of ["folder", "global"] as const) {
-  staged(`don't ask again kept ${scope === "folder" ? "for the folder" : "everywhere"} holds in a new thread${scope === "folder" ? ", and not in another folder" : " in another folder too"}`, async (stage) => {
-    const { app, other } = await asked(stage, "approval_always.jsonl")
-    choose(app, "always", scope)
-    await over(app, "Both ran.")
-    const elsewhere = stage.folder("elsewhere")
-    stage.plays("approval_always.jsonl", undefined, elsewhere)
-    const run = async (cwd: string) => {
-      const id = (await other.request({ type: "session.open", cwd })).session.session_id
-      await show(app, id)
-      await other.request({ type: "session.send", session_id: id, text: "again" })
-    }
-    await run(stage.cwd)
-    await over(app, "Both ran.")
-    expect(stage.told().map((t) => t.behavior)).toEqual(["allow", "allow", "allow", "allow"])
-    await run(elsewhere)
-    if (scope === "folder") await waits(app)
-    else {
-      await over(app, "Both ran.")
-      expect(stage.told(elsewhere).map((t) => t.behavior)).toEqual(["allow", "allow"])
-    }
-  })
-}
 
 staged("a command edited before the yes runs as it was edited, the rest of the input as it was", async (stage) => {
   const { app } = await asked(stage, "steer.jsonl")
@@ -1286,18 +1110,18 @@ staged("questions are answered one at a time, with ticks and the user's own word
   expect(stage.told()[0]!.updatedInput!.answers).toEqual({ [project!.question]: "A CSV parser, small", [tools!.question]: "plain JS, TypeScript" })
 })
 
-staged("questions dismissed tell Claude so", async (stage) => {
+staged("questions cannot be dismissed, and are still there to be answered", async (stage) => {
   const { app } = await asked(stage, "ask_user_question.jsonl")
   app.asks.step(asking(app), () => "cancel")
-  await waits(app, 0)
-  await until(() => stage.told().length === 1, "Claude to hear it")
-  expect(stage.told()).toMatchObject([{ behavior: "deny", message: "The user dismissed the questions." }])
+  expect(app.asks.of(asking(app))).toMatchObject({ stage: "open", said: { text: expect.stringContaining("cannot dismiss") } })
+  expect(stage.told()).toEqual([])
 })
 
 staged("a subagent's ask is answered from the main thread, and the subagent goes on", async (stage) => {
   const { app } = await asked(stage, "subagents.jsonl")
   const late = await stage.window()
   await show(late, app.session.info!.session_id)
+  await waits(late)
   expect(approval(late).agentId).toBe(app.session.agents[0]!.id)
   choose(late, "yes")
   await over(app, "Done.")
@@ -1318,8 +1142,7 @@ staged("a subagent that asks after the turn ended is answered too", async (stage
   await send("and now?")
   await waits(app)
   choose(app, "yes")
-  await until(() => app.session.agents[0]?.ended_at !== undefined, "the subagent to end")
-  expect(app.session.agents[0]!.state).toBe("done")
+  await until(() => app.session.agents[0]?.state === "done", "the subagent to end")
   expect(app.session.cards).toEqual([])
 })
 
@@ -1342,42 +1165,23 @@ staged("two windows answer at once: Claude hears one of them, and the other wind
   expect(stage.told().map((t) => t.behavior)).toEqual([won])
 })
 
-staged("a connection that drops before the answer got through: the card is back with the draft, and is answered again", async (stage) => {
-  const { app } = await asked(stage, "approval_deny.jsonl")
-  const card = choose(app, "no")
-  app.asks.change(card, { reason: "write it to docs/ instead" })
-  stage.cut = "before"
-  app.asks.deny(card)
-  await until(() => app.asks.of(card).stage === "open", "the answer to be given up")
-  expect(app.asks.of(card).said?.kind).toBe("link")
-  await until(() => app.status === "connected" && app.session.info?.waiting === true && app.session.cards.length === 1, "the card again")
-  expect(stage.told()).toEqual([])
-  const again = approval(app)
-  expect(again.requestId).toBe(card.requestId)
-  expect(app.asks.of(again)).toMatchObject({ shows: "reason", reason: "write it to docs/ instead", stage: "open" })
-  // Sent only once the thread is open on the new connection: the core refuses it before.
-  await until(() => {
-    if (app.session.cards.length > 0 && app.asks.of(again).stage === "open") app.asks.deny(again)
-    return app.session.cards.length === 0
-  }, "the answer")
-  await over(app, "The file wasn't created.")
-  expect(stage.told()).toMatchObject([{ behavior: "deny", message: expect.stringContaining("write it to docs/ instead") }])
-})
+for (const fate of ["lost", "unanswered"] as const) {
+  staged(`a connection that drops with an answer ${fate}: Claude hears it once`, async (stage) => {
+    const { app } = await asked(stage, "approval_deny.jsonl")
+    let dropped = false
+    app.watch.on(() => (dropped ||= app.status !== "connected"))
+    const card = choose(app, "no")
+    app.asks.change(card, { reason: "write it to docs/ instead" })
+    stage.wire.next = { method: "approve", fate }
+    app.asks.deny(card)
+    await until(() => dropped, "the drop")
+    await until(() => app.status === "connected" && app.session.cards.length === 0, "the answer")
+    await over(app, "The file wasn't created.")
+    expect(stage.told()).toMatchObject([{ behavior: "deny", message: expect.stringContaining("write it to docs/ instead") }])
+  })
+}
 
-staged("a connection that drops after the answer got through: the card is gone, and Claude heard it once", async (stage) => {
-  const { app } = await asked(stage, "approval_allow.jsonl")
-  stage.cut = "after"
-  let dropped = false
-  app.watch.on(() => (dropped ||= app.status !== "connected"))
-  const card = choose(app, "yes")
-  await until(() => dropped, "the drop")
-  await until(() => app.status === "connected" && app.session.cards.length === 0, "the thread again")
-  await over(app, "I created")
-  expect(app.asks.of(card).stage).toBe("open")
-  expect(stage.told().map((t) => t.behavior)).toEqual(["allow"])
-})
-
-staged("the mode changes once Claude says so, also in the middle of a turn and out of bypass", async (stage) => {
+staged("the mode changes once Claude says so, also in the middle of a turn", async (stage) => {
   const { app, other, id } = await asked(stage, "approval_allow.jsonl")
   const mode = () => app.session.info!.mode
   const set = async (to: "default" | "plan" | "acceptEdits" | "auto") => {
@@ -1387,95 +1191,42 @@ staged("the mode changes once Claude says so, also in the middle of a turn and o
     await until(() => mode() === to && app.asks.mode.stage === "open", `the mode ${to}`)
     expect(app.asks.mode.said).toBeUndefined()
   }
+  await until(() => app.asks.modes().choices.length > 1, "the modes")
   await set("plan")
   expect(app.session.cards).toHaveLength(1)
   await set("acceptEdits")
   await set("auto")
   choose(app, "yes")
   await over(app, "I created")
-  await other.request({ type: "session.set_mode", session_id: id, mode: "bypassPermissions" })
-  await until(() => mode() === "bypassPermissions", "bypass")
-  await set("default")
+  // Another window's change shows here too.
+  await other.select(id, { options: { mode: "default" } })
+  await until(() => mode() === "default", "the other window's mode")
 })
 
-staged("the server's question whether to trust a folder comes to the window, and its answer is kept", async (stage) => {
+staged("a chat made in Claude Code goes on as one thread, with what was said, in the chat Claude knows", async (stage) => {
+  const folder = smokeChat(stage.claude)
+  const app = await stage.window()
+  await app.threads.loadChats()
+  const row = () => app.threads.chats?.find((chat) => chat.title === SMOKE_CHAT)
+  const chat = row()!
+  // Another window lists it too, before it is a thread.
   const other = await stage.other()
-  const open = async (cwd: string) => (await other.request({ type: "session.open", cwd })).session.session_id
-  const folders = ["trusted", "not-trusted"].map((name) => {
-    const folder = stage.folder(name)
-    mkdirSync(join(folder, ".claude"))
-    writeFileSync(join(folder, ".claude", "settings.json"), "{}")
-    return folder
-  })
-  const app = await stage.window()
-  await show(app, await open(stage.cwd))
-  expect(app.asks.picks).toEqual([])
-  for (const [i, folder] of folders.entries()) {
-    await show(app, await open(folder))
-    await until(() => app.asks.picks.length === 1, "the question")
-    expect(app.asks.picks[0]!.title).toContain(folder)
-    app.asks.trust(app.asks.picks[0]!, i === 0 ? 0 : 1)
-    await until(() => app.asks.picks.length === 0, "the answer")
-    await until(() => notices(app).some((text) => text.startsWith(i === 0 ? "trusted " : "not loading ")), "the server's word on it")
-  }
-  const kept = readFileSync(join(stage.home, "trusted.json"), "utf8")
-  expect(kept).toMatch(/[\\/]trusted"/)
-  expect(kept).not.toContain("not-trusted")
-})
+  await other.request({ type: "chats.list", cwd: folder, scope: "all" })
+  await app.session.open({ chat_id: chat.id, cwd: chat.cwd, title: chat.title })
+  expect(app.session.problem).toBeUndefined()
+  const thread = app.session.info!.session_id
+  expect(thread).toStartWith("h7://")
+  expect(said(app, "user").length).toBeGreaterThan(0)
+  expect(app.sends.blocked()).toBeUndefined()
 
-/** A window on the home screen that has never shown a thread, for `folder`. */
-async function onFirst(stage: Stage, folder: string): Promise<App> {
-  const app = await stage.window()
-  app.folders.choose(folder)
-  return app
-}
+  await app.link.request({ type: "session.send", session_id: thread, text: "go on", send_id: crypto.randomUUID() })
+  await until(() => !busy(app) && said(app, "assistant").some((text) => text.includes("lantern")), "the answer")
+  const args = JSON.parse(readFileSync(join(folder, "fake-claude.log"), "utf8").split("\n")[0]!) as string[]
+  expect(args[args.indexOf("--resume") + 1]).toBe(chat.id)
 
-/** Answers the question whether to trust `folder`, the only one there, once the server has asked it. */
-async function trusts(app: App, folder: string, yes: boolean) {
-  await until(() => app.asks.picks.length === 1, "the question")
-  expect(app.asks.picks[0]!.folder).toBe(folder)
-  app.asks.trust(app.asks.picks[0]!, yes ? 0 : 1)
-  await until(() => app.asks.picks.length === 0, "the answer")
-}
-
-for (const yes of [true, false]) {
-  staged(`the first folder of a window is asked about before Claude starts there, which has its settings after a ${yes ? "yes" : "no"} ${yes ? "" : "not"}`, async (stage) => {
-    const folder = stage.folder("first")
-    mkdirSync(join(folder, ".h7"))
-    writeFileSync(join(folder, ".h7", "env.toml"), '[vars]\nH7_TEST_FOLDER = "set"\n')
-    writeFileSync(join(folder, "fake-claude.log-env"), "H7_TEST_FOLDER\n")
-    stage.plays("text.jsonl", undefined, folder)
-    const app = await onFirst(stage, folder)
-    app.composer.type("hello")
-    await app.composer.enter()
-    // Nothing runs there yet, and the words wait in the box.
-    expect(app.session.info).toBeUndefined()
-    expect(app.composer.draft.text).toBe("hello")
-    await trusts(app, folder, yes)
-    await app.composer.enter()
-    await over(app, "pong")
-    const env = readFileSync(join(folder, "fake-claude.log"), "utf8").split("\n").filter((line) => line.includes("H7_TEST_FOLDER")).at(-1)
-    expect(env?.includes("set") ?? false).toBe(yes)
-    expect(existsSync(join(stage.home, "trusted.json"))).toBe(yes)
-    // Answered: another window is not asked about it.
-    const next = await onFirst(stage, folder)
-    await next.meet(folder)
-    expect(next.asks.picks).toEqual([])
-  })
-}
-
-staged("Codex asks for the first folder of a window with the message it refuses, and takes it once the folder is trusted", async (stage) => {
-  const fake = join(dirname(SERVER!), `fake-claude${exe}`)
-  const config = join(stage.home, "config.toml")
-  writeFileSync(config, `default_backend = "codex"\n${readFileSync(config, "utf8")}\n[backends.codex]\nenabled = true\nprogram = ${JSON.stringify(fake)}\n`)
-  const folder = stage.folder("first")
-  const app = await onFirst(stage, folder)
-  for (const yes of [false, true]) {
-    app.composer.type("hello codex")
-    await app.composer.enter()
-    await trusts(app, folder, yes)
-    await until(() => app.composer.draft.text === "hello codex", "the words back in the box")
-  }
-  await app.composer.enter()
-  await over(app, "Codex echo: hello codex")
+  // Listed once, and the other window's row opens the same thread.
+  await app.threads.loadChats()
+  expect(row()?.id).not.toBe(chat.id)
+  const again = await other.request({ type: "session.open", chat_id: chat.id, cwd: chat.cwd })
+  expect(again.session.session_id).toBe(thread)
 })

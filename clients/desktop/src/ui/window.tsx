@@ -5,8 +5,11 @@
 import { createEffect, createMemo, createSignal, Match, on, onCleanup, Show, Switch } from "solid-js"
 
 import type { App } from "../state/app"
+import { PluginKeys } from "../state/plugin_keys"
+import { LIST } from "../state/plugin_ui"
 import { nextWaiting, pickThread, stepThread } from "../state/pick"
 import type { Start } from "../state/start"
+import { isOver } from "../state/tasks"
 import { resize } from "../state/zoom"
 import { AgentView } from "./agent"
 import { AgentsPage, newPage, type PageKept } from "./agents_page"
@@ -15,16 +18,18 @@ import { ChatPicker } from "./chats"
 import { ContextMenu } from "./context"
 import { Foot } from "./foot"
 import { Home } from "./home"
-import { beside, closesPicker, isScroll, placeOf, reloads, resizeOf, typesIn, type WindowKey, windowKey } from "./keys"
+import { beside, closesPicker, isScroll, OWN_KEYS, placeOf, pluginKey, reloads, resizeOf, typesIn, type WindowKey, windowKey } from "./keys"
 import { Lacks } from "./lacks"
 import { ModelFloat } from "./model"
 import { giveBack } from "./panel"
+import { PackGuide } from "./pack_guide"
+import { PluginLog } from "./plugin_log"
+import { PluginPage, PluginSidebar, PluginToasts, PluginWindow } from "./plugin_places"
 import { transcriptReach } from "./reach"
 import { scrollBox } from "./scroll"
-import { Segments } from "./segments"
+import { SettingsPanel } from "./settings"
 import { Shortcuts } from "./shortcuts"
 import { Sidebar } from "./sidebar"
-import { Surfaces } from "./surfaces"
 import { SwarmPanel } from "./swarm"
 import { TaskPanel } from "./tasks"
 import { TellLine } from "./tells"
@@ -40,6 +45,9 @@ const ROOMY = "(min-width: 1100px)"
 
 /** The same while the sidebar on the left is hidden: less by its width. */
 const ROOMY_ALONE = "(min-width: 830px)"
+
+/** That there is room for the plugins' sidebar beside both. */
+const WIDEST = "(min-width: 1400px)"
 
 /** Where it is kept that the sidebar is hidden. */
 const HIDDEN = "h7.sidebar.hidden"
@@ -115,7 +123,7 @@ function Connected(props: { app: App; start: Start }) {
   const { session } = app
   const [picking, setPicking] = createSignal(false)
   /** The panel over the thread. */
-  const [panel, setPanel] = createSignal<"tasks" | "keys">()
+  const [panel, setPanel] = createSignal<"tasks" | "keys" | "settings" | "log" | "pack">()
   /** The subagent whose page was opened from the tasks: Esc there goes back to them, as in the TUI. */
   let fromTasks: string | undefined
   /** Where the keys start in the tasks. */
@@ -135,6 +143,7 @@ function Connected(props: { app: App; start: Start }) {
   const narrow = matches(NARROW)
   const sideShown = () => (narrow() ? side() : !hidden())
   const [wide, wideAlone] = [matches(ROOMY), matches(ROOMY_ALONE)]
+  const widest = matches(WIDEST)
   const roomy = createMemo(() => (hidden() ? wideAlone() : wide()))
   const thread = read(session.watch, () => session.info?.session_id)
   const agents = read(session.watch, () => session.agents)
@@ -142,7 +151,7 @@ function Connected(props: { app: App; start: Start }) {
   const [swarmed, setSwarmed] = createSignal<ReadonlySet<string>>(new Set())
   createEffect(() => {
     const id = thread()
-    if (id !== undefined && !swarmed().has(id) && agents().some((agent) => agent.ended_at === undefined)) setSwarmed(new Set([...swarmed(), id]))
+    if (id !== undefined && !swarmed().has(id) && agents().some((agent) => !isOver(agent))) setSwarmed(new Set([...swarmed(), id]))
   })
   /** What the user chose, by thread: to show the agents or to hide them. */
   const [swarmChoice, setSwarmChoice] = createSignal<ReadonlyMap<string, boolean>>(new Map())
@@ -212,12 +221,12 @@ function Connected(props: { app: App; start: Start }) {
   /** Over the thread: what it covers is out of reach. */
   const covers = () => (side() && narrow()) || swarmCovers()
   // What lay over a card is gone: a key meant for that must not answer it, as in the TUI.
-  const float = read(app.viewsWatch, () => app.models.float !== undefined || app.surfaces.top !== undefined)
-  createEffect(on(createMemo(() => picking() || covers() || panel() !== undefined || float()), (over) => over || app.asks.shown(), { defer: true }))
-  /** What takes the place of plugins' floats and screens closes them. */
+  const listed = read(app.models.watch, () => app.models.list !== undefined)
+  createEffect(on(createMemo(() => picking() || covers() || panel() !== undefined || listed()), (over) => over || app.asks.shown(), { defer: true }))
+  /** What takes the place of the list of models or of a plugin's page closes them. */
   const closeViews = () => {
     app.models.close()
-    app.surfaces.closeAll()
+    app.pluginUi.leave()
   }
   let main!: HTMLElement
   let toList!: (on: "current" | "start") => void
@@ -273,7 +282,7 @@ function Connected(props: { app: App; start: Start }) {
     setPicking(true)
   }
   app.pickChat = pickChat
-  const toggle = (which: "tasks" | "keys") => {
+  const toggle = (which: "tasks" | "keys" | "settings" | "log" | "pack") => {
     setSwarmOver(false)
     closeSide(true)
     closeViews()
@@ -281,6 +290,35 @@ function Connected(props: { app: App; start: Start }) {
     setTaskAt(undefined)
     setPanel(panel() === which ? undefined : which)
   }
+
+  /** What a plugin shows in the thread's place, or the list of it. */
+  const plugin = read(app.pluginUi.watch, () => app.pluginUi.page)
+  const sided = read(app.pluginUi.watch, () => app.pluginUi.mounts("sidebar").length > 0)
+  /** Their sidebar only comes where the thread keeps its room beside it. */
+  const pluginSide = createMemo(() => sided() && !allAgents() && (swarmShown() && roomy() ? widest() : roomy()))
+  const openPanels = () => {
+    const shown = app.pluginUi.page === LIST
+    setSwarmOver(false)
+    closeSide(true)
+    setPicking(false)
+    setPanel(undefined)
+    closeViews()
+    if (!shown) app.pluginUi.open()
+  }
+
+  app.intents.places = {
+    clear: () => {
+      setSwarmOver(false)
+      closeSide(true)
+      setPicking(false)
+      setPanel(undefined)
+      setAllAgents(false)
+      app.models.close()
+    },
+    show: (which) => panel() !== which && toggle(which),
+    panel,
+  }
+  createEffect(on(panel, () => app.intents.look(), { defer: true }))
 
   /** From a subagent's page to where it was opened. */
   const leaveAgent = () => {
@@ -304,8 +342,8 @@ function Connected(props: { app: App; start: Start }) {
     // A sidebar over the thread would hide what comes.
     setSwarmOver(false)
     closeSide(false)
-    // So would a screen, which lies over the whole thread.
-    app.surfaces.closeAll()
+    // So would a plugin's page.
+    app.pluginUi.leave()
     // They go to a thread: its chat shows, also of the one that is open.
     if (key !== "back" && key !== "previous" && key !== "next") setAllAgents(false)
     const place = placeOf(key)
@@ -319,6 +357,38 @@ function Connected(props: { app: App; start: Start }) {
       if (fromAll !== undefined) pageOf(thread()!).cursor = fromAll = other.id
       session.view(other.id)
     }
+  }
+
+  // The plugins' keys: what neither the window nor what has the keys took. Under a panel nothing runs.
+  const pluginKeys = new PluginKeys(app.pluginUi, app.tells, OWN_KEYS)
+  const pluginRows = read(app.pluginUi.watch, () => pluginKeys.rows())
+  onCleanup(() => pluginKeys.stop())
+  /** The key they took last, while it is held down: it does nothing again, and is no text. */
+  let held: string | undefined
+  const pluginPress = (e: KeyboardEvent): boolean => {
+    if (e.repeat || panel() || app.models.list || covers()) return false
+    const key = pluginKey(e, e.getModifierState("AltGraph"))
+    if (key === undefined) return false
+    const target = e.target instanceof Element ? e.target : undefined
+    const box = !plugin() && !allAgents() && (target === document.body || target?.closest(".composer") != null)
+    if (!pluginKeys.press(key, box)) return false
+    held = e.code
+    e.preventDefault()
+    return true
+  }
+  /** The next key of a chord, before a text box writes it. */
+  const chord = (e: KeyboardEvent) => {
+    if (e.repeat && held !== undefined && e.code === held) {
+      e.preventDefault()
+      return e.stopImmediatePropagation()
+    }
+    if (!e.repeat) held = undefined
+    if (!pluginKeys.waits || e.isComposing) return
+    if (picking() || panel()) return pluginKeys.stop()
+    if (e.key === "Escape") pluginKeys.stop()
+    else if (!pluginPress(e)) return
+    e.preventDefault()
+    e.stopImmediatePropagation()
   }
 
   const keydown = (e: KeyboardEvent) => {
@@ -342,21 +412,21 @@ function Connected(props: { app: App; start: Start }) {
       return swarmCovers() ? showSwarm(false) : closeSide(true)
     }
     // The one that is open, also when the keys have left it.
-    if ((panel() || app.models.float) && e.key === "Escape" && !e.isComposing) {
+    if ((panel() || app.models.list) && e.key === "Escape" && !e.isComposing) {
       e.preventDefault()
       return panel() ? void setPanel(undefined) : app.models.close()
     }
     // But a card that has them, whose Esc is its own.
-    const view = app.surfaces.top
-    if (view && e.key === "Escape" && !e.isComposing && !(e.target as Element).closest?.(".card")) {
+    if (plugin() && e.key === "Escape" && !e.isComposing && !(e.target as Element).closest?.(".card, .composer")) {
       e.preventDefault()
-      return app.surfaces.close(view.view)
+      return app.pluginUi.back()
     }
     if (allAgents() && e.key === "Escape" && !e.isComposing && !(e.target as Element).closest?.(".card")) {
       e.preventDefault()
       return closeAllAgents()
     }
     if (pressed === undefined) {
+      if (pluginPress(e)) return
       // What had the keys went away: the arrows and the space bar scroll the chat all the same,
       // but with a card there they are the card's.
       if (e.target === document.body && !panel() && !document.querySelector(".card .answer") && ["ArrowUp", "ArrowDown", " "].includes(e.key)) transcriptReach()?.focus()
@@ -368,7 +438,8 @@ function Connected(props: { app: App; start: Start }) {
     // Held down, a key scrolls on and steps on, but opens and closes nothing again.
     if (e.repeat && !isScroll(pressed) && pressed !== "previous" && pressed !== "next") return
     if (pressed === "chats") return pickChat()
-    if (pressed === "tasks" || pressed === "keys") return toggle(pressed)
+    if (pressed === "tasks" || pressed === "keys" || pressed === "settings") return toggle(pressed)
+    if (pressed === "panels") return openPanels()
     if (pressed === "new-thread") {
       setPanel(undefined)
       closeViews()
@@ -384,9 +455,11 @@ function Connected(props: { app: App; start: Start }) {
   // Before anything else hears it: a reload would lose the thread, whoever has the keys.
   const stay = (e: KeyboardEvent) => reloads(e) && e.preventDefault()
   window.addEventListener("keydown", stay, { capture: true })
+  window.addEventListener("keydown", chord, { capture: true })
   onCleanup(() => {
     window.removeEventListener("keydown", keydown)
     window.removeEventListener("keydown", stay, { capture: true })
+    window.removeEventListener("keydown", chord, { capture: true })
   })
 
   return (
@@ -407,6 +480,8 @@ function Connected(props: { app: App; start: Start }) {
         reach={(focus) => (toList = focus)}
         hide={hideSide}
         showKeys={() => toggle("keys")}
+        showPanels={openPanels}
+        showSettings={() => toggle("settings")}
       />
       <Show when={side()}>
         <div class="scrim" onClick={() => closeSide(true)} />
@@ -416,9 +491,11 @@ function Connected(props: { app: App; start: Start }) {
           {(id) => <AgentBar app={app} id={id} side={sideShown()} openSide={() => openSide("current")} swarm={swarmShown()} showSwarm={() => showSwarm(true)} back={leaveAgent} />}
         </Show>
         <Lacks start={props.start} />
-        <Segments app={app} bar="winbar" />
         {/* Keyed: a thread opened again is drawn anew, from its new page. */}
         <Switch fallback={<Home app={app} pickChat={pickChat} />}>
+          <Match when={plugin()} keyed>
+            {(what) => <PluginPage app={app} what={what} />}
+          </Match>
           <Match when={allAgents()}>
             <AgentsPage
               app={app}
@@ -439,6 +516,7 @@ function Connected(props: { app: App; start: Start }) {
           </Match>
         </Switch>
         <TellLine tells={app.tells} />
+        <PluginToasts app={app} />
         <Foot app={app} start={props.start} />
         <Show when={picking()}>
           <ChatPicker app={app} close={() => setPicking(false)} />
@@ -449,12 +527,24 @@ function Connected(props: { app: App; start: Start }) {
             <TaskPanel app={app} at={taskAt()} opens={(id) => (fromTasks = id)} close={() => setPanel(undefined)} />
           </Match>
           <Match when={panel() === "keys"}>
-            <Shortcuts close={() => setPanel(undefined)} />
+            <Shortcuts plugins={pluginRows()} close={() => setPanel(undefined)} />
+          </Match>
+          <Match when={panel() === "settings"}>
+            <SettingsPanel app={app} close={() => setPanel(undefined)} />
+          </Match>
+          <Match when={panel() === "log"}>
+            <PluginLog app={app} close={() => setPanel(undefined)} />
+          </Match>
+          <Match when={panel() === "pack"}>
+            <PackGuide close={() => setPanel(undefined)} />
           </Match>
         </Switch>
-        <Surfaces app={app} />
         <ModelFloat app={app} />
       </main>
+      <Show when={pluginSide()}>
+        <PluginSidebar app={app} />
+      </Show>
+      <PluginWindow app={app} />
       <Show when={swarmCovers()}>
         <div class="swarm-scrim" onClick={() => showSwarm(false)} />
       </Show>

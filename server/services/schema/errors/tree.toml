@@ -1,0 +1,103 @@
+#:schema ../schema.json
+# More codes of the `tree` service's area (error codes spec 7.1). The area
+# is the service's, so the file has no [area].
+
+[errors.tree_bad_checkpoint]
+title = "The state tree checkpoint is damaged"
+next = "nothing to do: the tree rebuilds itself from the logs"
+doc = "The saved checkpoint does not decode; the tree is derived, so it is rebuilt."
+class = "h7"
+severity = "warn"
+fixer = "h7"
+retry = "auto"
+show = "title"
+
+[errors.tree_checkpoint_version]
+title = "The state tree checkpoint is from another version"
+next = "nothing to do: the tree rebuilds itself from the logs"
+doc = "The checkpoint was written by a build with another format; the tree is rebuilt from the logs."
+class = "info"
+severity = "warn"
+fixer = "none"
+retry = "no"
+show = "title"
+
+[errors.tree_deriver]
+title = "A deriver failed"
+next = "a deriver bug: the entry's changes were skipped; fix the deriver and bump its rules"
+doc = "A deriver could not turn a log entry into tree changes."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"
+
+[errors.tree_duplicate_kind]
+title = "Two node types share an address kind"
+next = "give every node type in the schema its own path kind"
+doc = "Every node type in the tree schema needs its own address kind."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"
+
+[errors.tree_not_ephemeral]
+title = "Only the log may change this node"
+next = "append an entry to the owner's log; the replicator derives the change"
+doc = "Durable nodes change only through their owner's log; direct writes are for ephemeral nodes."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"
+
+[errors.tree_source]
+title = "Reading the log for the state tree failed"
+next = "it retries with backoff; check server.log if it keeps failing"
+doc = "The replicator could not read entries from the store."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"
+
+[errors.tree_stopped]
+title = "The state tree replicator stopped"
+next = "restart the server"
+doc = "The replicator task ended, so the tree no longer follows the logs."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"
+
+[errors.tree_unknown_prop]
+title = "A node type has no such property"
+next = "a deriver wrote something the schema does not declare: fix the deriver or server/services/schema/tree.toml"
+doc = "A deriver set a property the tree schema does not declare."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"
+
+[errors.tree_unknown_type]
+title = "No node type for an address"
+next = "a deriver wrote something the schema does not declare: fix the deriver or server/services/schema/tree.toml"
+doc = "A deriver wrote a node whose address kind the tree schema does not declare."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"
+
+[errors.tree_wrong_kind]
+title = "A property holds the wrong kind of value"
+next = "a deriver wrote something the schema does not declare: fix the deriver or server/services/schema/tree.toml"
+doc = "A deriver set a property to a value of another kind than the schema declares."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"

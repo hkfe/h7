@@ -1,0 +1,14 @@
+[
+  { "log": { "kind": "thread.created", "event": { "title": "t", "backend": "claude", "cwd": "/w" } } },
+  { "log": { "kind": "thread.user_message", "event": { "text": "list the files", "images": 0 } } },
+  { "log": { "kind": "thread.turn_started", "event": {} } },
+  { "log": { "kind": "thread.thinking", "event": { "text": "look first" } } },
+  { "log": { "kind": "thread.tool_call", "event": { "id": "t1", "name": "TodoWrite", "inputJson": "{\"todos\":[{\"content\":\"read\",\"status\":\"in_progress\",\"activeForm\":\"Reading\"},{\"content\":\"write\",\"status\":\"pending\"}]}" } } },
+  { "log": { "kind": "thread.tool_call", "event": { "id": "t2", "name": "Bash", "inputJson": "{\"command\":\"ls\"}", "view": { "kind": "TOOL_KIND_RUN", "verb": "Run", "target": "ls", "summary": "ls" } } } },
+  { "log": { "kind": "thread.tool_result", "event": { "id": "t2", "output": "a.txt", "isError": false } } },
+  { "log": { "kind": "thread.text", "event": { "text": "One file: a.txt" } } },
+  { "log": { "kind": "thread.notice", "event": { "level": "LEVEL_WARN", "code": "h7/x", "text": "careful", "next": "look" } } },
+  { "log": { "kind": "thread.model_changed", "event": { "model": "sonnet" } } },
+  { "log": { "kind": "thread.turn_ended", "event": { "status": "TURN_STATUS_COMPLETED" } } },
+  { "log": { "kind": "thread.hologram", "event": { "x": 1 } } }
+]

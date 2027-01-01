@@ -11,7 +11,8 @@ use h7_backend_contract::{
     Usage, codes,
 };
 use h7_backend_runtime::{
-    CliBackend, CliDriver, DriverError, Input, LaunchSpec, Reaction, RpcOutbox, Sent, SessionStart,
+    CliBackend, CliDriver, DriverError, Input, LaunchSpec, MCP_TOKEN_ENV, McpServer, Reaction,
+    RpcOutbox, Sent, SessionStart,
 };
 use serde_json::{Map, Value, json};
 
@@ -39,6 +40,19 @@ fn sandbox_holds(expected: &str, actual: &Value) -> bool {
         }
         kind => kind == Some(expected),
     }
+}
+
+/// H7's MCP endpoint as config overrides of a thread (plugin API v3
+/// 14.1), given at each start, resume and fork: one streamable HTTP server
+/// named `h7`, so a plugin tool is `mcp__h7__<plugin>_<tool>`. Codex reads
+/// the token from [`MCP_TOKEN_ENV`], so it is never in a request.
+pub fn mcp_config(start: &SessionStart) -> Option<Value> {
+    let mcp = start.mcp.as_ref()?;
+    let key = |field: &str| format!("mcp_servers.{}.{field}", McpServer::NAME);
+    let mut config = Map::new();
+    config.insert(key("url"), json!(mcp.url));
+    config.insert(key("bearer_token_env_var"), json!(MCP_TOKEN_ENV));
+    Some(Value::Object(config))
 }
 
 fn unknown_mode(mode: &str) -> DriverError {
@@ -111,6 +125,11 @@ pub struct CodexDriver {
     default_model: Option<String>,
 }
 
+/// The turn of a message that never reached the agent.
+fn unsent() -> [BackendEvent; 2] {
+    [EventBody::TurnStarted, ended(TurnStatus::Failed)].map(BackendEvent::main)
+}
+
 impl CodexDriver {
     pub fn new(
         manifest: &BackendManifest,
@@ -133,13 +152,17 @@ impl CodexDriver {
         {
             overrides.insert("model".into(), json!(model));
         }
+        let mut parser = CodexParser::new(None, start.context_tokens);
+        if let Some(seed) = &manifest.seed {
+            parser.set_windows(seed.windows.clone());
+        }
         Ok(CodexDriver {
             start: start.clone(),
             program,
             hint: (manifest.install.as_ref())
                 .map(|i| i.hint.clone())
                 .filter(|h| !h.is_empty()),
-            lines: Lines::new(CodexParser::new(None, start.context_tokens)),
+            lines: Lines::new(parser),
             phase: Phase::Starting,
             mode,
             thread_id: None,
@@ -164,12 +187,16 @@ impl CodexDriver {
     fn thread_params(&self) -> Value {
         let (approval, sandbox, _) =
             policy(&self.mode).unwrap_or(("on-request", "read-only", "readOnly"));
-        json!({
+        let mut params = json!({
             "cwd": self.start.cwd.to_string_lossy(),
             "approvalPolicy": approval,
             "approvalsReviewer": REVIEWER,
             "sandbox": sandbox,
-        })
+        });
+        if let Some(config) = mcp_config(&self.start) {
+            params["config"] = config;
+        }
+        params
     }
 
     fn new_thread(&self, rpc: &mut RpcOutbox) -> String {
@@ -195,14 +222,27 @@ impl CodexDriver {
     }
 
     fn refuse(&mut self, why: String) -> Reaction {
-        self.phase = Phase::Refused;
-        Reaction::events(vec![BackendEvent::main(EventBody::error(
-            codes::BACKEND_ERROR,
-            why,
-        ))])
+        self.refuse_as(codes::BACKEND_ERROR, why)
     }
 
-    fn thread_ready(&mut self, result: &Value, rpc: &mut RpcOutbox) -> Reaction {
+    fn refuse_as(&mut self, code: &str, why: String) -> Reaction {
+        self.phase = Phase::Refused;
+        let mut events = vec![BackendEvent::main(EventBody::error(code, why))];
+        // Nothing else would end the turns of the messages that wait.
+        for _ in std::mem::take(&mut self.queued) {
+            events.extend(unsent());
+        }
+        Reaction::events(events)
+    }
+
+    /// `resumed`: whether this thread holds the chat the start asked for
+    /// (unset when it asked for none).
+    fn thread_ready(
+        &mut self,
+        result: &Value,
+        resumed: Option<bool>,
+        rpc: &mut RpcOutbox,
+    ) -> Reaction {
         let (approval, _, expected) =
             policy(&self.mode).unwrap_or(("on-request", "read-only", "readOnly"));
         for (field, want) in [
@@ -237,6 +277,7 @@ impl CodexDriver {
             tools: Vec::new(),
             mcp_servers: Vec::new(),
             slash_commands: Vec::new(),
+            resumed,
         };
         let mut lines = vec![
             rpc.request_tagged("account/rateLimits/read", Value::Null, "limits")
@@ -321,6 +362,10 @@ impl CliDriver for CodexDriver {
         self.lines.finish()
     }
 
+    fn refused(&self) -> bool {
+        self.phase == Phase::Refused
+    }
+
     fn take_lines(&mut self) -> Vec<String> {
         self.lines.take_replies()
     }
@@ -351,7 +396,13 @@ impl CliDriver for CodexDriver {
                 Reaction::lines(vec![initialized, thread])
             }
             ("initialize", Err(e)) => self.refuse(format!("codex did not start: {}", e.message)),
-            ("start" | "resume" | "fork", Ok(result)) => self.thread_ready(&result, rpc),
+            // A fork holds the chat it came from, as a resume does.
+            ("resume" | "fork", Ok(result)) => self.thread_ready(&result, Some(true), rpc),
+            // A new thread, also after a resume or fork that failed.
+            ("start", Ok(result)) => {
+                let resumed = self.start.resume.as_ref().map(|_| false);
+                self.thread_ready(&result, resumed, rpc)
+            }
             ("fork", Err(e)) => Reaction {
                 events: vec![BackendEvent::main(EventBody::warn(
                     codes::UNSUPPORTED,
@@ -559,6 +610,8 @@ impl CliDriver for CodexDriver {
             Input::ToolResult { .. } => Err(DriverError::Unsupported(
                 "tool results from H7 (Codex runs its own tools)",
             )),
+            // Codex asks no precheck: the answer names no request.
+            Input::Precheck { request_id, .. } => Err(DriverError::NoRequest(request_id)),
         }
     }
 }

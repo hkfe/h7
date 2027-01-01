@@ -1,7 +1,7 @@
 //! One Codex thread's stdout lines as events, with its collaboration
 //! agents mirrored as children (their own threads).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use h7_backend_contract::rpc::{self, RpcId, RpcMessage, RpcResponse};
 use h7_backend_contract::{
@@ -64,6 +64,12 @@ impl CodexParser {
 
     pub fn mapper_mut(&mut self) -> &mut Mapper {
         &mut self.mapper
+    }
+
+    /// The windows `backend.toml` gives models `model/list` gives none
+    /// (`[seed.windows]`).
+    pub fn set_windows(&mut self, windows: BTreeMap<String, u64>) {
+        self.models.set_windows(windows);
     }
 
     /// The `model/list` request line that starts a fresh listing, for

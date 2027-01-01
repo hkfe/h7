@@ -1,5 +1,26 @@
 # worktrees
 
+## 0.9.2
+
+- `/wt new` raises its own `worktrees/git_failed`, declared in `plugin.toml` `[errors]`, when git cannot check a branch out, instead of making H7's `h7/git_failed`. It matches `h7/git_not_repo` with `h7:Is`, which follows renames.
+
+## 0.9.1
+
+- Specs only: they run with H7's gates, and expect Git's `h7/no_workspace` refusal where the spec gives no workspace. No change in behaviour.
+
+## 0.9.0
+
+- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
+- Lists the `thread` scope `send`, which gives the new thread your task. H7 0.6 grants `thread` no scope a plugin does not list.
+
+## 0.8.0
+
+- Lists the scopes its calls need: `files` `write`, `exec` `run`, `threads` `create`. H7 0.6 grants a scope that is not basic only when the plugin lists it.
+
+## 0.7.0
+
+- `/wt`'s notes are H7 notes (`UI:Notify`) instead of toast mounts: they show in the window that ran it, a newer one replacing the older.
+
 ## 0.6.0
 
 - Runs on H7 0.6, in the repository of the thread the command ran in (its folder comes from the thread's first log entry).

@@ -17,7 +17,9 @@ use std::time::SystemTime;
 use serde::Serialize;
 use serde::de::IgnoredAny;
 
-use crate::gate::MAX_SEND;
+/// The longest draft: the TUI's 12 MB of text and images, and room for the
+/// fields around them.
+const MAX_DRAFT: usize = 12 * 1024 * 1024 + 64 * 1024;
 
 /// The most drafts of one window, and the most bytes of them all: far more
 /// than anyone writes, so that a page gone wrong cannot fill the disk.
@@ -231,7 +233,7 @@ fn is_name(name: &str) -> bool {
 }
 
 fn is_draft(text: &str) -> bool {
-    text.len() <= MAX_SEND
+    text.len() <= MAX_DRAFT
         && text.starts_with('{')
         && serde_json::from_str::<IgnoredAny>(text).is_ok()
 }
@@ -398,7 +400,7 @@ mod tests {
             assert!(drafts.keep(name, Some(HI)).is_err(), "{name}");
             assert!(drafts.keep(name, None).is_err(), "{name}");
         }
-        let large = format!(r#"{{"text":"{}"}}"#, "x".repeat(MAX_SEND));
+        let large = format!(r#"{{"text":"{}"}}"#, "x".repeat(MAX_DRAFT));
         for text in ["", "hi", "[1]", r#"{"text":"#, "{} {}", &large] {
             assert!(drafts.keep("c", Some(text)).is_err(), "{text:.20}");
         }
@@ -418,7 +420,7 @@ mod tests {
 
         let home = tempfile::tempdir().unwrap();
         let drafts = window(home.path());
-        let large = format!(r#"{{"text":"{}"}}"#, "x".repeat(MAX_SEND - 100));
+        let large = format!(r#"{{"text":"{}"}}"#, "x".repeat(MAX_DRAFT - 100));
         let took = (0..10).filter(|n| drafts.keep(&format!("c{n}"), Some(&large)).is_ok());
         assert_eq!(took.count(), 5);
     }
@@ -426,7 +428,7 @@ mod tests {
     #[test]
     fn a_window_takes_over_no_more_than_it_may_have_and_can_still_save() {
         let home = tempfile::tempdir().unwrap();
-        let large = |c: &str| format!(r#"{{"text":"{}"}}"#, c.repeat(MAX_SEND - 100));
+        let large = |c: &str| format!(r#"{{"text":"{}"}}"#, c.repeat(MAX_DRAFT - 100));
         // Two windows at once, each with less than the most.
         let (first, second) = (window(home.path()), window(home.path()));
         for n in 0..4 {

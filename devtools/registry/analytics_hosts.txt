@@ -1,0 +1,61 @@
+# Analytics and tracking services a registry plugin may not reach
+# (plugin API v3 spec 17.6, "No plugin analytics"). devtools/registry/scan.py
+# fails a build whose `net` hosts include one of these or a subdomain of
+# one. One domain per line; `#` starts a comment.
+#
+# H7's own collector (h7.adam.lol) is not here: the telemetry plugin
+# sends its opt-in token count there.
+
+# Google
+google-analytics.com
+analytics.google.com
+googletagmanager.com
+doubleclick.net
+app-measurement.com
+firebaselogging.googleapis.com
+
+# Product analytics
+segment.io
+segment.com
+mixpanel.com
+mxpnl.com
+amplitude.com
+heap.io
+heapanalytics.com
+posthog.com
+pendo.io
+june.so
+kissmetrics.io
+rudderstack.com
+rudderlabs.com
+statsig.com
+
+# Session replay
+fullstory.com
+hotjar.com
+hotjar.io
+logrocket.com
+lr-ingest.io
+clarity.ms
+smartlook.com
+mouseflow.com
+
+# Web analytics
+plausible.io
+usefathom.com
+simpleanalytics.com
+simpleanalyticscdn.com
+umami.is
+matomo.cloud
+piwik.pro
+mc.yandex.ru
+omtrdc.net
+adobedc.net
+quantserve.com
+scorecardresearch.com
+
+# Mobile attribution
+appsflyer.com
+branch.io
+adjust.com
+kochava.com

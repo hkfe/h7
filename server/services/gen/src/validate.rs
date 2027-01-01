@@ -3,12 +3,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use h7_errors_model::{ErrorDecl, Fixer, rules};
 use heck::ToUpperCamelCase;
 
-use crate::emit::{event_static, method_static, node_static, remote_static, rust_ident, ts};
+use crate::emit::{
+    event_static, method_static, node_static, remote_static, rust_ident, shows_as_one, ts,
+};
 use crate::error::Diag;
-use crate::ir::{BUILTIN_ERRORS, Ir, Message, Node, Origin, Service};
-use crate::model::{RemoteKind, Visibility};
+use crate::ir::{
+    BACKENDS_KEY, CONTEXT_CHIP, ErrorInfo, Event, HOOK_VERDICT_ENUM, HOOK_VERDICTS, Hook, Ir,
+    LEGACY_TOOLS, MAX_HOOK_DEADLINE_MS, Message, NOT_VERDICTS, Node, Origin, STRICTEST_VERDICTS,
+    Service, Stability, raise_site_fields,
+};
+use crate::model::{
+    Combine, Consent, Isolation, Level, ParamKind, RemoteKind, Visibility, WorkspaceAccess,
+};
 use crate::types::{Scalar, TypeRef};
 
 const MAX_FIELD: u32 = 536_870_911;
@@ -22,20 +31,37 @@ const ERROR_FIELD_BANNED: &[&str] = &["source", "backtrace"];
 const RESERVED_KEYS: &[&str] = &[
     "pb", "rt", "registry", "errors", "luau", "self", "super", "crate",
 ];
+/// The server's built-in commands (`server/commands`, contract spec 6.5).
+/// A client command cannot take one of these names, or the window would
+/// run it in the server's place. `quit` is left out: it stays a server
+/// command for one release beside the client one, and goes at 0.7.
+pub const SERVER_COMMANDS: &[&str] = &[
+    "backend", "effort", "help", "log", "mode", "model", "plugin", "plugins", "version",
+];
+/// The registry tiers a scope's `tiers` and a param's `token_tiers` may name.
+const TIERS: &[&str] = &["official", "verified", "community", "unverified"];
 
 pub fn validate(ir: &Ir) -> Vec<Diag> {
     let mut d = Vec::new();
     services(ir, &mut d);
     errors(ir, &mut d);
+    areas(ir, &mut d);
     for s in &ir.services {
         service(ir, s, &mut d);
     }
     cycles(ir, &mut d);
     import_cycles(ir, &mut d);
     actions(ir, &mut d);
+    client_commands(ir, &mut d);
+    reserved_keys(ir, &mut d);
     node_paths_unique(ir, &mut d);
     statics_unique(ir, &mut d);
     luau_types_unique(ir, &mut d);
+    local_services(ir, &mut d);
+    scopes(ir, &mut d);
+    tool_scopes(ir, &mut d);
+    hooks(ir, &mut d);
+    levels(ir, &mut d);
     d
 }
 
@@ -71,6 +97,10 @@ pub fn is_pascal(s: &str) -> bool {
         && s.to_upper_camel_case() == s
 }
 
+fn is_luau_global(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_uppercase()) && s.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
 pub fn is_snake(s: &str) -> bool {
     s.starts_with(|c: char| c.is_ascii_lowercase())
         && s.chars()
@@ -79,15 +109,18 @@ pub fn is_snake(s: &str) -> bool {
         && !s.ends_with('_')
 }
 
-fn is_builtin(code: &str) -> bool {
-    BUILTIN_ERRORS.iter().any(|(c, _, _)| *c == code)
-}
-
 fn services(ir: &Ir, d: &mut Vec<Diag>) {
     let mut names = BTreeSet::new();
     for s in &ir.services {
         let f = s.file.as_str();
-        if !is_pascal(&s.name) {
+        // A local service has no Rust trait, so its Luau name may be an
+        // acronym such as `UI`.
+        let named = if s.local {
+            is_luau_global(&s.name)
+        } else {
+            is_pascal(&s.name)
+        };
+        if !named {
             d.push(Diag::new(
                 f,
                 "service.name",
@@ -187,7 +220,7 @@ pub fn placeholders(message: &str) -> Result<Vec<String>, PlaceholderError> {
 
 fn errors(ir: &Ir, d: &mut Vec<Diag>) {
     let mut seen = BTreeSet::new();
-    for e in &ir.errors {
+    for e in ir.codes() {
         let f = e.file.as_str();
         let at = |what: &str| format!("errors.{}.{what}", e.name);
         if !is_snake(&e.name) {
@@ -218,16 +251,6 @@ fn errors(ir: &Ir, d: &mut Vec<Diag>) {
                 format!("`{}` is not h7/snake_case", e.code),
             ));
         }
-        if is_builtin(&e.code) {
-            d.push(Diag::new(
-                f,
-                at("code"),
-                format!(
-                    "`{}` is built in; name it in a call's errors without declaring it",
-                    e.code
-                ),
-            ));
-        }
         if !seen.insert(e.code.as_str()) {
             d.push(Diag::new(
                 f,
@@ -235,13 +258,22 @@ fn errors(ir: &Ir, d: &mut Vec<Diag>) {
                 format!("`{}` is declared twice", e.code),
             ));
         }
-        if e.message.trim().is_empty() || e.next.trim().is_empty() {
+        // An area file's code may leave its message to the raise site, and
+        // nobody takes a next step for a code an author or nothing fixes.
+        let needs_message = !e.in_area_file();
+        let needs_next = !e
+            .class
+            .is_some_and(|c| matches!(c.fixer, Fixer::Author | Fixer::Nobody));
+        if (needs_message && e.message.trim().is_empty())
+            || (needs_next && e.next.trim().is_empty())
+        {
             d.push(Diag::new(
                 f,
                 format!("errors.{}", e.name),
                 "an error needs a message and a next step",
             ));
         }
+        classified(ir, e, d);
         let fields = e
             .details
             .as_deref()
@@ -257,7 +289,13 @@ fn errors(ir: &Ir, d: &mut Vec<Diag>) {
                 d.push(Diag::new(f, fat, format!("`{}` cannot name an error field (a Rust keyword, or thiserror's source/backtrace)", fl.name)));
             }
         }
-        match placeholders(&e.message) {
+        // An area file's holes are the raise site's: the rules check them.
+        let typed = if e.in_area_file() {
+            ""
+        } else {
+            e.message.as_str()
+        };
+        match placeholders(typed) {
             Err(why) => d.push(Diag::new(f, at("message"), why.to_string())),
             Ok(names) => {
                 for p in names {
@@ -279,6 +317,150 @@ fn errors(ir: &Ir, d: &mut Vec<Diag>) {
                         Some(_) => {}
                     }
                 }
+            }
+        }
+    }
+}
+
+/// The keys of error codes spec 6.1 beyond a message and a next step: the
+/// area exists, the class keys follow the rules of 6.7, `replaces` names
+/// only names that are gone, and versions are semver.
+fn classified(ir: &Ir, e: &ErrorInfo, d: &mut Vec<Diag>) {
+    let f = e.file.as_str();
+    let at = |what: &str| format!("errors.{}.{what}", e.name);
+    if let Some(area) = &e.area
+        && ir.area(area).is_none()
+    {
+        d.push(Diag::new(
+            f,
+            at("area"),
+            format!("`{area}` is no area: name a service, or declare it in errors/{area}.toml"),
+        ));
+    }
+    for (key, version) in [("since", &e.since), ("deprecated", &e.deprecated)] {
+        if let Some(v) = version
+            && semver::Version::parse(v).is_err()
+        {
+            d.push(Diag::new(f, at(key), format!("`{v}` is not semver")));
+        }
+    }
+    for old in &e.replaces {
+        if !old.strip_prefix("h7/").is_some_and(is_snake) && !is_second_namespace(old) {
+            d.push(Diag::new(
+                f,
+                at("replaces"),
+                format!("`{old}` is not h7/snake_case"),
+            ));
+        } else if ir.code(old).is_some() {
+            d.push(Diag::new(
+                f,
+                at("replaces"),
+                format!("`{old}` is still declared; a code replaces only names that are gone"),
+            ));
+        }
+        let others: Vec<&str> = ir
+            .codes()
+            .filter(|o| o.code < e.code && o.replaces.contains(old))
+            .map(|o| o.code.as_str())
+            .collect();
+        if let Some(first) = others.first() {
+            d.push(Diag::new(
+                f,
+                at("replaces"),
+                format!("`{old}` is already replaced by `{first}`"),
+            ));
+        }
+    }
+    let Some(c) = e.class else {
+        d.push(Diag::new(
+            f,
+            format!("errors.{}", e.name),
+            "a code needs `class`, `severity`, `fixer` and `retry`",
+        ));
+        return;
+    };
+    for (key, text) in [("title", &e.title), ("doc", &e.doc)] {
+        if text.trim().is_empty() {
+            d.push(Diag::new(
+                f,
+                at(key),
+                format!("a code with class keys needs a `{key}`"),
+            ));
+        }
+    }
+    // A service's codes fill their typed fields; any other code, the holes
+    // its raise site fills.
+    let details: Vec<&str> = match (&e.service, &e.details) {
+        (Some(key), Some(m)) => ir
+            .message(key, m)
+            .map(|m| m.fields.iter().map(|fl| fl.name.as_str()).collect())
+            .unwrap_or_default(),
+        (Some(_), None) => Vec::new(),
+        (None, _) if e.in_area_file() => {
+            raise_site_fields(e.area.as_deref().unwrap_or_default()).to_vec()
+        }
+        (None, _) => Vec::new(),
+    };
+    let once: Vec<&str> = e.once.iter().map(String::as_str).collect();
+    let decl = ErrorDecl {
+        code: &e.code,
+        area: e.area.as_deref().unwrap_or_default(),
+        class: c.class,
+        severity: c.severity,
+        fixer: c.fixer,
+        retry: c.retry,
+        show: e.show,
+        caller_fault: e.caller_fault,
+        link: e.link,
+        message: &e.message,
+        next: &e.next,
+        fix: &e.fix,
+        fields: &details,
+        once: &once,
+    };
+    for broken in rules::check(&decl) {
+        // A typed message's holes are checked above, with their field types.
+        if broken.rule == 6 && broken.key == "message" && !e.in_area_file() {
+            continue;
+        }
+        d.push(Diag::new(
+            f,
+            at(broken.key),
+            format!("{broken} (error codes rule {})", broken.rule),
+        ));
+    }
+}
+
+/// A name of the miette namespace that ended (error codes spec 5.1):
+/// `h7::<snake_case>::<snake_case>`. A code may replace one.
+fn is_second_namespace(name: &str) -> bool {
+    name.strip_prefix("h7::")
+        .and_then(|rest| rest.split_once("::"))
+        .is_some_and(|(a, b)| is_snake(a) && is_snake(b))
+}
+
+/// Each `[area]`: a snake_case name and a prefix that is empty or
+/// `<snake_case>_`, with a doc and an owner.
+fn areas(ir: &Ir, d: &mut Vec<Diag>) {
+    for a in ir.areas.iter().filter(|a| !a.service) {
+        let f = a.file.as_str();
+        if !is_snake(&a.name) {
+            d.push(Diag::new(f, "area.name", "area names are snake_case"));
+        }
+        if !a.prefix.is_empty() && !a.prefix.strip_suffix('_').is_some_and(is_snake) {
+            d.push(Diag::new(
+                f,
+                "area.prefix",
+                format!("`{}` is not empty or a snake_case word and `_`", a.prefix),
+            ));
+        }
+        for (key, text) in [("doc", &a.doc), ("owner", &a.owner)] {
+            if text.trim().is_empty() {
+                d.push(Diag::new(
+                    f,
+                    format!("area.{key}"),
+                    format!("an area needs a `{key}`"),
+                ));
             }
         }
     }
@@ -443,7 +625,9 @@ fn service(ir: &Ir, s: &Service, d: &mut Vec<Diag>) {
                     format!("`{code}` is listed twice"),
                 ));
             }
-            if ir.error(code).is_none() && !is_builtin(code) {
+            // A call names its service's codes, shared ones and the core
+            // area's, which any call can end in.
+            if ir.error(code).is_none() && !ir.is_core(code) {
                 d.push(Diag::new(
                     f,
                     at,
@@ -451,6 +635,9 @@ fn service(ir: &Ir, s: &Service, d: &mut Vec<Diag>) {
                 ));
             }
         }
+    }
+    for e in &s.events {
+        summary_rule(ir, s, e, d);
     }
     // Calls and events are members of one Luau service table (and one
     // `.d.luau` type), keyed by PascalCase name.
@@ -530,12 +717,17 @@ fn service(ir: &Ir, s: &Service, d: &mut Vec<Diag>) {
     for n in &s.nodes {
         node_path(f, n, d);
         for c in &n.children {
-            if !s.nodes.iter().any(|x| &x.name == c) {
-                d.push(Diag::new(
-                    f,
-                    format!("nodes.{}.children", n.name),
-                    format!("`{c}` is not a node of this service"),
-                ));
+            if ir.child(s, c).is_none() {
+                let why = match c.split_once('.') {
+                    Some((k, name)) if ir.service(k).is_some() => {
+                        format!("`{name}` is not a node of `{k}`")
+                    }
+                    Some((k, _)) => format!("`{c}` names no service: no service has key `{k}`"),
+                    None => format!(
+                        "`{c}` is not a node of this service; name another service's node as `key.Name`"
+                    ),
+                };
+                d.push(Diag::new(f, format!("nodes.{}.children", n.name), why));
             }
         }
         if n.visibility == Visibility::ServerOnly {
@@ -550,6 +742,50 @@ fn service(ir: &Ir, s: &Service, d: &mut Vec<Diag>) {
                         format!("nodes.{}.props.{}", n.name, p.name),
                         "a server-only node has only server-only properties",
                     ));
+                }
+            }
+        }
+    }
+}
+
+/// An event's `summary`: one line, on a logged event, whose placeholders
+/// each name a field that shows as one value.
+fn summary_rule(ir: &Ir, s: &Service, e: &Event, d: &mut Vec<Diag>) {
+    let Some(t) = &e.summary else {
+        return;
+    };
+    let f = s.file.as_str();
+    let at = format!("events.{}.summary", e.name);
+    if !e.log {
+        d.push(Diag::new(
+            f,
+            at.clone(),
+            "only a logged event has a summary: set log = true or leave summary out",
+        ));
+    }
+    if t.trim().is_empty() || t.contains(['\n', '\r']) {
+        d.push(Diag::new(f, at.clone(), "a summary is one line of text"));
+    }
+    let fields = s
+        .message(&e.message)
+        .map(|m| m.fields.as_slice())
+        .unwrap_or_default();
+    match placeholders(t) {
+        Err(why) => d.push(Diag::new(f, at, why.to_string())),
+        Ok(names) => {
+            for p in names {
+                match fields.iter().find(|fl| fl.name == p) {
+                    None => d.push(Diag::new(
+                        f,
+                        at.clone(),
+                        format!("`{{{p}}}` names no field of this event"),
+                    )),
+                    Some(fl) if !shows_as_one(ir, &fl.ty) => d.push(Diag::new(
+                        f,
+                        at.clone(),
+                        format!("`{{{p}}}` must name a scalar field that is not bytes, or an enum"),
+                    )),
+                    Some(_) => {}
                 }
             }
         }
@@ -752,6 +988,13 @@ fn actions(ir: &Ir, d: &mut Vec<Diag>) {
                     "an action needs a label: what clients show for it",
                 ));
             }
+            if a.keys.iter().any(|k| k.trim().is_empty()) {
+                d.push(Diag::new(
+                    &s.file,
+                    format!("{at}.keys"),
+                    "a default key cannot be blank",
+                ));
+            }
             match seen.get(a.id.as_str()) {
                 Some(prev) => d.push(Diag::new(
                     &s.file,
@@ -760,6 +1003,112 @@ fn actions(ir: &Ir, d: &mut Vec<Diag>) {
                 )),
                 None => {
                     seen.insert(a.id.as_str(), s.file.as_str());
+                }
+            }
+        }
+    }
+}
+
+/// The reserved keys (`[reserved]`): in one file only, each one key as
+/// the keymap writes it (lower case, no spaces, no `<leader>`), listed
+/// once in `core` or `input`.
+fn reserved_keys(ir: &Ir, d: &mut Vec<Diag>) {
+    let mut first: Option<&str> = None;
+    for s in ir.services.iter().filter(|s| s.reserved.is_some()) {
+        match first {
+            Some(prev) => d.push(Diag::new(
+                &s.file,
+                "reserved",
+                format!("[reserved] is already declared in `{prev}`: H7 keeps one list"),
+            )),
+            None => first = Some(s.file.as_str()),
+        }
+    }
+    let Some((s, r)) = ir.reserved() else {
+        return;
+    };
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for (list, keys) in [("core", &r.core), ("input", &r.input)] {
+        for key in keys {
+            let at = format!("reserved.{list}");
+            if key.is_empty() || key.contains(char::is_whitespace) || key.starts_with('<') {
+                d.push(Diag::new(
+                    &s.file,
+                    at,
+                    format!("`{key}` is not one key: write it as the keymap does, such as ctrl+c"),
+                ));
+            } else if key.chars().count() == 1 {
+                d.push(Diag::new(
+                    &s.file,
+                    at,
+                    format!("`{key}` is a plain character: every one is reserved outside a surface already"),
+                ));
+            } else if *key != key.to_lowercase() {
+                d.push(Diag::new(&s.file, at, format!("`{key}` is not lower case")));
+            } else if !seen.insert(key.as_str()) {
+                d.push(Diag::new(&s.file, at, format!("`{key}` is listed twice")));
+            }
+        }
+    }
+}
+
+/// Client commands (`[client_commands.<name>]`): a snake_case name no
+/// server built-in and no other service has, a label, and the id of a
+/// declared client action.
+fn client_commands(ir: &Ir, d: &mut Vec<Diag>) {
+    let actions: BTreeSet<&str> = ir.actions().iter().map(|(_, a)| a.id.as_str()).collect();
+    let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+    for s in &ir.services {
+        for c in &s.client_commands {
+            let at = format!("client_commands.{}", c.name);
+            if !is_snake(&c.name) {
+                d.push(Diag::new(
+                    &s.file,
+                    at.clone(),
+                    "client command names are snake_case",
+                ));
+            }
+            if SERVER_COMMANDS.contains(&c.name.as_str()) {
+                d.push(Diag::new(
+                    &s.file,
+                    at.clone(),
+                    format!(
+                        "/{} is a server built-in command; a client command cannot take its name",
+                        c.name
+                    ),
+                ));
+            }
+            if c.label.trim().is_empty() {
+                d.push(Diag::new(
+                    &s.file,
+                    format!("{at}.label"),
+                    "a client command needs a label: what clients show for it",
+                ));
+            }
+            if c.action.is_empty() {
+                d.push(Diag::new(
+                    &s.file,
+                    format!("{at}.action"),
+                    "a client command needs an action: the id of the client action it runs",
+                ));
+            } else if !actions.contains(c.action.as_str()) {
+                d.push(Diag::new(
+                    &s.file,
+                    format!("{at}.action"),
+                    format!("`{}` is not a declared client action", c.action),
+                ));
+            }
+            match seen.get(c.name.as_str()) {
+                Some(prev) => d.push(Diag::new(
+                    &s.file,
+                    at,
+                    format!(
+                        "client command `/{}` is already declared in `{prev}`",
+                        c.name
+                    ),
+                )),
+                None => {
+                    seen.insert(c.name.as_str(), s.file.as_str());
                 }
             }
         }
@@ -852,11 +1201,16 @@ fn luau_types_unique(ir: &Ir, d: &mut Vec<Diag>) {
         let names = s
             .messages
             .iter()
-            .map(|m| (m.name.as_str(), m.schema_path()))
+            .map(|m| (m.name.clone(), m.schema_path()))
             .chain(
                 s.enums
                     .iter()
-                    .map(|e| (e.name.as_str(), format!("enums.{}", e.name))),
+                    .map(|e| (e.name.clone(), format!("enums.{}", e.name))),
+            )
+            .chain(
+                s.hooks
+                    .iter()
+                    .map(|h| (h.verdict_type(), format!("hooks.{}", h.key))),
             );
         for (name, at) in names {
             let flat = format!("{}{name}", s.name);
@@ -972,4 +1326,706 @@ fn cycles(ir: &Ir, d: &mut Vec<Diag>) {
             }
         }
     }
+}
+
+/// A local service (`[service] local = true`) lives under `local/` and holds
+/// only `[service]`, `[scopes]` and `[params]`: nothing on the wire.
+fn local_services(ir: &Ir, d: &mut Vec<Diag>) {
+    for s in &ir.services {
+        let f = s.file.as_str();
+        let under_local = f.starts_with("local/");
+        if s.local && !under_local {
+            d.push(Diag::new(
+                f,
+                "service.local",
+                "a local service's file belongs under local/",
+            ));
+        }
+        if !s.local && under_local {
+            d.push(Diag::new(
+                f,
+                "service.local",
+                "a file under local/ is a local service: set local = true",
+            ));
+        }
+        if !s.local {
+            continue;
+        }
+        let has_errors = ir
+            .errors
+            .iter()
+            .any(|e| e.service.as_deref() == Some(s.key.as_str()));
+        let tables = [
+            ("types", s.messages.iter().any(|m| m.origin == Origin::Type)),
+            ("enums", !s.enums.is_empty()),
+            ("calls", !s.calls.is_empty()),
+            ("events", !s.events.is_empty()),
+            ("remotes", !s.remotes.is_empty()),
+            ("nodes", !s.nodes.is_empty()),
+            ("actions", !s.actions.is_empty()),
+            ("client_commands", !s.client_commands.is_empty()),
+            ("reserved", s.reserved.is_some()),
+            ("errors", has_errors),
+            ("hooks", !s.hooks.is_empty()),
+        ];
+        for (table, used) in tables {
+            if used {
+                d.push(Diag::new(
+                    f,
+                    table,
+                    "a local service is not on the wire: it holds only [service], [scopes] and [params]",
+                ));
+            }
+        }
+    }
+}
+
+/// A call or remote, as `<key>.<name>`, with the facts the scope rules read.
+struct Held {
+    id: String,
+    workspace: WorkspaceAccess,
+    isolation: Isolation,
+}
+
+/// Every call and remote of every service, by the tool it requires.
+fn held_by_tool(ir: &Ir) -> BTreeMap<&str, Vec<Held>> {
+    let mut out: BTreeMap<&str, Vec<Held>> = BTreeMap::new();
+    for s in &ir.services {
+        for c in &s.calls {
+            out.entry(c.requires.tool.as_str()).or_default().push(Held {
+                id: format!("{}.{}", s.key, c.name),
+                workspace: c.requires.workspace,
+                isolation: c.requires.isolation,
+            });
+        }
+        for r in &s.remotes {
+            out.entry(r.requires.tool.as_str()).or_default().push(Held {
+                id: format!("remote {}.{}", s.key, r.name),
+                workspace: r.requires.workspace,
+                isolation: r.requires.isolation,
+            });
+        }
+    }
+    out
+}
+
+/// `[scopes]` and `[params]`: names, implies, tiers, and what a basic or a
+/// writing scope may hold (spec 7.1, 7.4).
+fn scopes(ir: &Ir, d: &mut Vec<Diag>) {
+    let held = held_by_tool(ir);
+    for s in &ir.services {
+        let f = s.file.as_str();
+        for sc in &s.scopes {
+            let at = format!("scopes.{}", sc.name);
+            if !is_snake(&sc.name) {
+                d.push(Diag::new(f, at.clone(), "scope names are snake_case"));
+            }
+            if sc.doc.trim().is_empty() {
+                d.push(Diag::new(
+                    f,
+                    format!("{at}.doc"),
+                    "a scope needs a doc: what the person is agreeing to",
+                ));
+            }
+            for i in &sc.implies {
+                if *i == sc.name {
+                    d.push(Diag::new(
+                        f,
+                        format!("{at}.implies"),
+                        "a scope does not imply itself",
+                    ));
+                } else if s.scope(i).is_none() {
+                    d.push(Diag::new(
+                        f,
+                        format!("{at}.implies"),
+                        format!("`{i}` is not a scope of this service"),
+                    ));
+                }
+            }
+            for t in &sc.tiers {
+                if !TIERS.contains(&t.as_str()) {
+                    d.push(Diag::new(
+                        f,
+                        format!("{at}.tiers"),
+                        format!("`{t}` is not a tier: {}", TIERS.join(", ")),
+                    ));
+                }
+            }
+            if sc.basic && !sc.grantable {
+                d.push(Diag::new(
+                    f,
+                    format!("{at}.basic"),
+                    "a basic scope is granted to every plugin that declares the service, so it must be grantable",
+                ));
+            }
+            let tool = format!("{}:{}", s.key, sc.name);
+            let own = held
+                .get(tool.as_str())
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            if sc.consent == Consent::None
+                && let Some(w) = own.iter().find(|h| h.workspace == WorkspaceAccess::Write)
+            {
+                d.push(Diag::new(
+                    f,
+                    format!("{at}.consent"),
+                    format!(
+                        "it holds `{}`, which writes to the workspace: set consent = \"install\" or \"first_use\"",
+                        w.id
+                    ),
+                ));
+            }
+            if sc.basic {
+                // A basic scope grants everything it implies too.
+                for name in implied(s, &sc.name) {
+                    let tool = format!("{}:{name}", s.key);
+                    for h in held
+                        .get(tool.as_str())
+                        .map(Vec::as_slice)
+                        .unwrap_or_default()
+                    {
+                        let why = if h.workspace == WorkspaceAccess::Write {
+                            "writes to the workspace"
+                        } else if h.isolation < Isolation::I4 {
+                            "needs an isolation below I4"
+                        } else {
+                            continue;
+                        };
+                        d.push(Diag::new(
+                            f,
+                            format!("{at}.basic"),
+                            format!(
+                                "a basic scope holds only calls that change nothing; `{}` (scope `{name}`) {why}",
+                                h.id
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        for p in &s.params {
+            let at = format!("params.{}", p.name);
+            if !is_snake(&p.name) {
+                d.push(Diag::new(f, at.clone(), "param names are snake_case"));
+            }
+            match (p.kind == ParamKind::EnumList, p.values.is_empty()) {
+                (true, true) => d.push(Diag::new(
+                    f,
+                    format!("{at}.values"),
+                    "an enum-list param lists its values",
+                )),
+                (false, false) => d.push(Diag::new(
+                    f,
+                    format!("{at}.values"),
+                    "only an enum-list param has values",
+                )),
+                _ => {}
+            }
+            if p.kind != ParamKind::Paths && !p.token_tiers.is_empty() {
+                d.push(Diag::new(
+                    f,
+                    format!("{at}.token_tiers"),
+                    "only a paths param has token_tiers",
+                ));
+            }
+            for (token, tiers) in &p.token_tiers {
+                if !token.strip_prefix('$').is_some_and(is_snake) {
+                    d.push(Diag::new(
+                        f,
+                        format!("{at}.token_tiers"),
+                        format!("`{token}` is not a token such as $home"),
+                    ));
+                }
+                for t in tiers {
+                    if !TIERS.contains(&t.as_str()) {
+                        d.push(Diag::new(
+                            f,
+                            format!("{at}.token_tiers"),
+                            format!("`{t}` is not a tier: {}", TIERS.join(", ")),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The scope and every scope it implies, directly or not, by name.
+fn implied<'a>(s: &'a Service, name: &'a str) -> BTreeSet<&'a str> {
+    let mut seen = BTreeSet::new();
+    let mut todo = vec![name];
+    while let Some(n) = todo.pop() {
+        if !seen.insert(n) {
+            continue;
+        }
+        if let Some(sc) = s.scope(n) {
+            todo.extend(sc.implies.iter().map(String::as_str));
+        }
+    }
+    seen
+}
+
+/// Every tool is `<key>:<scope>`: `<key>` a schema service and `<scope>` a
+/// scope it declares, or one of [`LEGACY_TOOLS`] (spec 7.1). A call may
+/// require another service's scope. A service that declares no scopes yet
+/// is not checked for the scope half.
+fn tool_scopes(ir: &Ir, d: &mut Vec<Diag>) {
+    for s in &ir.services {
+        let requires = s
+            .calls
+            .iter()
+            .map(|c| (format!("calls.{}.requires.tool", c.name), &c.requires.tool))
+            .chain(s.remotes.iter().map(|r| {
+                (
+                    format!("remotes.{}.requires.tool", r.name),
+                    &r.requires.tool,
+                )
+            }));
+        for (at, tool) in requires {
+            if LEGACY_TOOLS.contains(&tool.as_str()) {
+                continue;
+            }
+            // `tool()` already reports a tool that is not area:name.
+            let Some((key, scope)) = tool.split_once(':') else {
+                continue;
+            };
+            let Some(owner) = ir.service(key) else {
+                d.push(Diag::new(
+                    &s.file,
+                    at,
+                    format!("`{tool}`: `{key}` is not a schema service; a tool is <key>:<scope>"),
+                ));
+                continue;
+            };
+            if !owner.scopes.is_empty() && owner.scope(scope).is_none() {
+                d.push(Diag::new(
+                    &s.file,
+                    at,
+                    format!(
+                        "`{tool}`: `{}` declares no scope `{scope}`; add [scopes.{scope}] there",
+                        owner.file
+                    ),
+                ));
+            }
+        }
+    }
+}
+
+/// The refusal for a verdict that would let a request through. Its words
+/// are pinned by a test: no hook verdict may ever mean allow.
+pub fn not_a_verdict(name: &str) -> String {
+    format!(
+        "`{name}` may not be a hook verdict: a plugin never answers allow, approve or accept; pass leaves the decision to the gate"
+    )
+}
+
+/// Hook points (`[hooks.<key>]`, plugin API v3 spec 8.1): a dotted name,
+/// verdicts from the file's `HookVerdict`, fault rules that never let a
+/// strictest chain through, a deadline, a declared scope and a
+/// backend-neutral input. Keys and names are unique across the schema.
+fn hooks(ir: &Ir, d: &mut Vec<Diag>) {
+    let mut keys: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut names: BTreeMap<&str, String> = BTreeMap::new();
+    for s in &ir.services {
+        let f = s.file.as_str();
+        let verdict_enum = s.enum_(HOOK_VERDICT_ENUM);
+        // Only an enum a hook point uses is a verdict enum.
+        if !s.hooks.is_empty()
+            && let Some(e) = verdict_enum
+        {
+            for v in e
+                .values
+                .iter()
+                .filter(|v| NOT_VERDICTS.contains(&v.name.as_str()))
+            {
+                d.push(Diag::new(
+                    f,
+                    format!("enums.{HOOK_VERDICT_ENUM}.values.{}", v.name),
+                    not_a_verdict(&v.name),
+                ));
+            }
+        }
+        for h in &s.hooks {
+            let at = format!("hooks.{}", h.key);
+            match keys.get(h.key.as_str()) {
+                Some(prev) => d.push(Diag::new(
+                    f,
+                    at.clone(),
+                    format!("`{}` is already a hook point of {prev}; a manifest names a point by its key alone", h.key),
+                )),
+                None => {
+                    keys.insert(&h.key, f);
+                }
+            }
+            match names.get(h.name.as_str()) {
+                Some(prev) => d.push(Diag::new(
+                    f,
+                    format!("{at}.name"),
+                    format!("`{}` is already the name of {prev}", h.name),
+                )),
+                None => {
+                    names.insert(&h.name, format!("{f} {at}"));
+                }
+            }
+            hook(ir, s, h, verdict_enum.is_some(), d);
+        }
+    }
+}
+
+fn hook(ir: &Ir, s: &Service, h: &Hook, has_enum: bool, d: &mut Vec<Diag>) {
+    let f = s.file.as_str();
+    let at = format!("hooks.{}", h.key);
+    if !is_snake(&h.key) {
+        d.push(Diag::new(f, at.clone(), "hook point keys are snake_case"));
+    }
+    let parts: Vec<&str> = h.name.split('.').collect();
+    if parts.len() < 2 || !parts.iter().all(|p| is_snake(p)) {
+        d.push(Diag::new(
+            f,
+            format!("{at}.name"),
+            format!(
+                "`{}` is not a dotted name of snake_case parts, such as `tool.check`",
+                h.name
+            ),
+        ));
+    }
+    if h.doc.trim().is_empty() {
+        d.push(Diag::new(
+            f,
+            format!("{at}.doc"),
+            "a hook point needs a doc: what a plugin may do there",
+        ));
+    }
+    let verdict_type = h.verdict_type();
+    if s.message(&verdict_type).is_some() || s.enum_(&verdict_type).is_some() {
+        d.push(Diag::new(
+            f,
+            at.clone(),
+            format!(
+                "its verdict type is `{verdict_type}`, which this file already declares; rename one"
+            ),
+        ));
+    }
+    // Verdicts: listed once each, values of this file's HookVerdict, and
+    // ones H7 runs.
+    let vat = format!("{at}.verdicts");
+    if h.verdicts.is_empty() {
+        d.push(Diag::new(
+            f,
+            vat.clone(),
+            "a hook point lists at least one verdict",
+        ));
+    }
+    if !has_enum {
+        d.push(Diag::new(
+            f,
+            vat.clone(),
+            format!("its verdicts are values of this file's `{HOOK_VERDICT_ENUM}`; declare [enums.{HOOK_VERDICT_ENUM}]"),
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for v in &h.verdicts {
+        if !seen.insert(v.as_str()) {
+            d.push(Diag::new(f, vat.clone(), format!("`{v}` is listed twice")));
+            continue;
+        }
+        if NOT_VERDICTS.contains(&v.as_str()) {
+            d.push(Diag::new(f, vat.clone(), not_a_verdict(v)));
+            continue;
+        }
+        let in_enum = s
+            .enum_(HOOK_VERDICT_ENUM)
+            .is_some_and(|e| e.values.iter().any(|x| x.name == *v));
+        if has_enum && !in_enum {
+            d.push(Diag::new(
+                f,
+                vat.clone(),
+                format!("`{v}` is not a value of `{HOOK_VERDICT_ENUM}` in this file"),
+            ));
+        } else if !HOOK_VERDICTS.contains(&v.as_str()) {
+            d.push(Diag::new(
+                f,
+                vat.clone(),
+                format!(
+                    "`{v}` is not a verdict H7 runs: {}",
+                    HOOK_VERDICTS.join(", ")
+                ),
+            ));
+        }
+        if h.combine == Combine::Strictest && !STRICTEST_VERDICTS.contains(&v.as_str()) {
+            d.push(Diag::new(
+                f,
+                vat.clone(),
+                format!("`{v}`: a strictest point lists only pass, ask and deny"),
+            ));
+        }
+    }
+    if h.verdicts.iter().any(|v| v == "add_context")
+        && !s
+            .message(CONTEXT_CHIP)
+            .is_some_and(|m| m.origin == Origin::Type)
+    {
+        d.push(Diag::new(
+            f,
+            vat.clone(),
+            format!("add_context carries a `{CONTEXT_CHIP}`; declare [types.{CONTEXT_CHIP}] in this file"),
+        ));
+    }
+    // Faults: what they count as is one of the point's verdicts, and on a
+    // strictest point never pass, so a fault never lets a request through.
+    let choices = std::iter::once((format!("{at}.fail"), &h.fail)).chain(
+        h.fail_choices
+            .iter()
+            .map(|c| (format!("{at}.fail_choices"), c)),
+    );
+    for (cat, c) in choices {
+        if !h.verdicts.contains(c) {
+            d.push(Diag::new(
+                f,
+                cat.clone(),
+                format!("`{c}` is not one of this point's verdicts"),
+            ));
+        }
+        if h.combine == Combine::Strictest && c == "pass" {
+            d.push(Diag::new(
+                f,
+                cat,
+                "on a strictest point a fault, a timeout or a lost holder never counts as pass",
+            ));
+        }
+    }
+    if h.fail_choices.is_empty() {
+        d.push(Diag::new(
+            f,
+            format!("{at}.fail_choices"),
+            "list at least one choice a plugin may make for a fault",
+        ));
+    }
+    if h.deadline_ms == 0 || h.deadline_ms > MAX_HOOK_DEADLINE_MS {
+        d.push(Diag::new(
+            f,
+            format!("{at}.deadline_ms"),
+            format!(
+                "{} is not 1 to {MAX_HOOK_DEADLINE_MS}: one deadline covers the whole chain",
+                h.deadline_ms
+            ),
+        ));
+    }
+    hook_scope(ir, f, &at, &h.scope, d);
+    hook_input(ir, s, &at, &h.input, d);
+}
+
+/// A hook point's scope: `<key>:<scope>`, declared by that service.
+fn hook_scope(ir: &Ir, f: &str, at: &str, scope: &str, d: &mut Vec<Diag>) {
+    let at = format!("{at}.scope");
+    let Some((key, name)) = scope.split_once(':') else {
+        d.push(Diag::new(
+            f,
+            at,
+            format!("`{scope}` is not <key>:<scope>, such as `hooks:check`"),
+        ));
+        return;
+    };
+    match ir.service(key) {
+        None => d.push(Diag::new(
+            f,
+            at,
+            format!("`{scope}`: `{key}` is not a schema service"),
+        )),
+        Some(owner) if owner.scope(name).is_none() => d.push(Diag::new(
+            f,
+            at,
+            format!(
+                "`{scope}`: `{}` declares no scope `{name}`; add [scopes.{name}] there",
+                owner.file
+            ),
+        )),
+        Some(_) => {}
+    }
+}
+
+/// A hook point's input: a type in the same file that holds, at any
+/// depth, no type of the backends (plugin API v3 spec 5.2).
+fn hook_input(ir: &Ir, s: &Service, at: &str, input: &str, d: &mut Vec<Diag>) {
+    let at = format!("{at}.input");
+    let is_type = s.message(input).is_some_and(|m| m.origin == Origin::Type);
+    if !is_type {
+        d.push(Diag::new(
+            &s.file,
+            at,
+            format!("`{input}` is not a type in this file"),
+        ));
+        return;
+    }
+    let mut seen = BTreeSet::new();
+    if let Some(found) = backend_type(ir, &s.key, input, &mut seen) {
+        d.push(Diag::new(
+            &s.file,
+            at,
+            format!(
+                "`{input}` holds `{found}`: a hook input uses only backend-neutral keys, never a backend's own type"
+            ),
+        ));
+    }
+}
+
+/// The first type of the backends that the message `key.name` holds, at
+/// any depth, as `backends.<Name>`.
+fn backend_type(
+    ir: &Ir,
+    key: &str,
+    name: &str,
+    seen: &mut BTreeSet<(String, String)>,
+) -> Option<String> {
+    if !seen.insert((key.to_string(), name.to_string())) {
+        return None;
+    }
+    let m = ir.message(key, name)?;
+    for field in &m.fields {
+        let mut t = &field.ty.ty;
+        while let TypeRef::List(i) | TypeRef::Map(i) = t {
+            t = i.as_ref();
+        }
+        let TypeRef::Named { service, name } = t else {
+            continue;
+        };
+        let owner = service.as_deref().unwrap_or(key);
+        if owner == BACKENDS_KEY {
+            return Some(format!("{BACKENDS_KEY}.{name}"));
+        }
+        if let Some(found) = backend_type(ir, owner, name, seen) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// The level keys of every call, event and hook point (plugin API v3 spec
+/// 16.5): an `internal` one names the plugins it is for and only it has
+/// `internal_for`; `since` and the deprecation's releases are releases
+/// such as `3.2`; a deprecation removes it in a later release than the
+/// one that deprecated it, which is not older than its `since`.
+fn levels(ir: &Ir, d: &mut Vec<Diag>) {
+    for s in &ir.services {
+        let f = s.file.as_str();
+        for c in &s.calls {
+            level(f, &format!("calls.{}", c.name), "call", &c.stability, d);
+        }
+        for e in &s.events {
+            level(f, &format!("events.{}", e.name), "event", &e.stability, d);
+        }
+        for h in &s.hooks {
+            level(
+                f,
+                &format!("hooks.{}", h.key),
+                "hook point",
+                &h.stability,
+                d,
+            );
+        }
+    }
+}
+
+fn level(f: &str, at: &str, what: &str, st: &Stability, d: &mut Vec<Diag>) {
+    if st.level == Level::Internal && st.internal_for.is_empty() {
+        d.push(Diag::new(
+            f,
+            format!("{at}.internal_for"),
+            format!("an internal {what} names the plugins it is for in `internal_for`"),
+        ));
+    }
+    if st.level != Level::Internal && !st.internal_for.is_empty() {
+        d.push(Diag::new(
+            f,
+            format!("{at}.internal_for"),
+            "`internal_for` goes only with `level = \"internal\"`",
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for name in &st.internal_for {
+        if name.is_empty() {
+            d.push(Diag::new(
+                f,
+                format!("{at}.internal_for"),
+                "a plugin name is empty",
+            ));
+        } else if !seen.insert(name.as_str()) {
+            d.push(Diag::new(
+                f,
+                format!("{at}.internal_for"),
+                format!("`{name}` is listed twice"),
+            ));
+        }
+    }
+    let since = st
+        .since
+        .as_deref()
+        .and_then(|v| checked_release(f, &format!("{at}.since"), v, d));
+    let Some(dep) = &st.deprecated else {
+        return;
+    };
+    let from = checked_release(f, &format!("{at}.deprecated.since"), &dep.since, d);
+    let removal = checked_release(f, &format!("{at}.deprecated.removal"), &dep.removal, d);
+    if let (Some(from), Some(removal)) = (from, removal)
+        && removal <= from
+    {
+        d.push(Diag::new(
+            f,
+            format!("{at}.deprecated.removal"),
+            format!(
+                "`{}` is not after `{}`: a {what} is removed in a later release than the one that deprecated it",
+                dep.removal, dep.since
+            ),
+        ));
+    }
+    if let (Some(since), Some(from)) = (since, from)
+        && from < since
+    {
+        d.push(Diag::new(
+            f,
+            format!("{at}.deprecated.since"),
+            format!(
+                "`{}` is before its `since`, `{}`",
+                dep.since,
+                st.since.as_deref().unwrap_or_default()
+            ),
+        ));
+    }
+    if dep.use_.as_ref().is_some_and(String::is_empty) {
+        d.push(Diag::new(
+            f,
+            format!("{at}.deprecated.use"),
+            "`use` is empty: name what to use instead, or leave it out",
+        ));
+    }
+}
+
+/// `3.2` or `3.2.1` as numbers, with a problem for anything else.
+fn checked_release(f: &str, at: &str, v: &str, d: &mut Vec<Diag>) -> Option<(u64, u64, u64)> {
+    let found = release(v);
+    if found.is_none() {
+        d.push(Diag::new(
+            f,
+            at,
+            format!("`{v}` is not a release such as 3.2"),
+        ));
+    }
+    found
+}
+
+/// A release, `<major>.<minor>` or `<major>.<minor>.<patch>`, as numbers.
+fn release(v: &str) -> Option<(u64, u64, u64)> {
+    let parts: Vec<&str> = v.split('.').collect();
+    if !(2..=3).contains(&parts.len())
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    let n: Vec<u64> = parts
+        .iter()
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
+    Some((n[0], n[1], n.get(2).copied().unwrap_or(0)))
 }

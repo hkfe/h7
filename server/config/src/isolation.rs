@@ -3,7 +3,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use h7_errors::Code;
+use h7_errors::{Code, codes};
 use serde::{Deserialize, Serialize};
 
 /// Isolation levels, loosest first: I0 trusted, I1 scoped (tools + folder
@@ -92,16 +92,32 @@ pub struct Effective {
 }
 
 impl Effective {
-    /// True when it runs looser than asked (I2 as I1); callers show it.
+    /// True when it runs looser than asked (I2 as I1); callers show it
+    /// (`h7/isolation_fell_back`).
     pub fn fell_back(&self) -> bool {
         self.asked != self.runs_as
+    }
+
+    /// What `who` is told when it fell back, or `None` when it runs as
+    /// asked. Only I2 falls back (to I1, while worktrees are not built).
+    pub fn fell_back_text(&self, who: &str) -> Option<String> {
+        self.fell_back().then(|| {
+            format!(
+                "{who} asked for isolation {} (its own worktree) but runs as {}: \
+                 worktrees are not built yet, so it gets its granted tools inside \
+                 the workspace folder it shares with other threads",
+                self.asked, self.runs_as
+            )
+        })
     }
 }
 
 impl Level {
     /// How this level runs where `can` holds: I2 without worktrees runs as
-    /// I1 (spec 8); I3 and I4 without their support are `None`, never
-    /// silently weaker.
+    /// I1 (spec 8, the `swarm_workers` default), never silently: the
+    /// thread is told (`h7/isolation_fell_back`) and the Warden's audit
+    /// entries show it. I3 and I4 without their support are `None`, never
+    /// weaker.
     pub fn enforce(self, can: Enforce) -> Option<Effective> {
         let runs_as = match self {
             Level::I0 | Level::I1 => self,
@@ -138,9 +154,10 @@ pub mod defaults {
     pub const MAX: Level = Level::I3;
 }
 
-pub const ISOLATION_LOOSER: Code = Code::new("h7/isolation_looser");
-pub const ISOLATION_ABOVE_MAX: Code = Code::new("h7/isolation_above_max");
-pub const ISOLATION_UNAVAILABLE: Code = Code::new("h7/isolation_unavailable");
+/// The next step shown with `h7/isolation_fell_back` (the registry holds
+/// the same text).
+pub const FELL_BACK_NEXT: &str = "nothing to do to go on; ask for I1, or set \
+     isolation.swarm_workers = \"I1\", to stop this notice";
 
 /// Why a thread cannot start at the level it asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -156,9 +173,9 @@ pub enum IsolationError {
 impl IsolationError {
     pub fn code(&self) -> Code {
         match self {
-            IsolationError::Looser { .. } => ISOLATION_LOOSER,
-            IsolationError::AboveMax { .. } => ISOLATION_ABOVE_MAX,
-            IsolationError::Unavailable { .. } => ISOLATION_UNAVAILABLE,
+            IsolationError::Looser { .. } => codes::ISOLATION_LOOSER,
+            IsolationError::AboveMax { .. } => codes::ISOLATION_ABOVE_MAX,
+            IsolationError::Unavailable { .. } => codes::ISOLATION_UNAVAILABLE,
         }
     }
 

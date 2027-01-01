@@ -1,9 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 //! The answer to `initialize` fills the catalog: its models (with only
-//! the effort levels each lists) and its commands, each as one whole list.
+//! the effort levels each lists, and the window `backend.toml` gives each)
+//! and its commands, each as one whole list.
 
-use h7_backend_claude::Parser;
+use h7_backend_claude::{ClaudeBackend, Parser};
 use h7_backend_contract::*;
 use serde_json::{Value, json};
 
@@ -32,9 +33,23 @@ fn effort(levels: &[&str]) -> Vec<ModelOption> {
             value: (*level).into(),
             label: (*level).into(),
             help: String::new(),
+            risk: None,
         })
         .collect();
     effort_option(choices, None).into_iter().collect()
+}
+
+/// The window `backend.toml` gives the model the CLI lists as `id`:
+/// `default` is the manifest's default model.
+fn manifest_window(id: &str) -> Option<u64> {
+    let backend = ClaudeBackend::new().unwrap();
+    let manifest = backend.manifest();
+    let id = if id == "default" {
+        manifest.default_model().unwrap().id.clone()
+    } else {
+        id.to_owned()
+    };
+    manifest.model(&id).map(|m| m.context)
 }
 
 fn model(id: &str, label: &str, help: &str, levels: &[&str]) -> ProviderModel {
@@ -45,7 +60,7 @@ fn model(id: &str, label: &str, help: &str, levels: &[&str]) -> ProviderModel {
         hidden: false,
         images: true,
         is_default: id == "default",
-        context_window: None,
+        context_window: manifest_window(id),
         options: effort(levels),
     }
 }
@@ -200,4 +215,36 @@ fn repeated_or_nameless_entries_are_dropped_with_a_coded_warning() {
         assert_eq!(offered, lists, "{name}");
         assert_eq!(warning_codes(&events), warnings, "{name}");
     }
+}
+
+/// The answer names no window: each model the manifest lists takes its
+/// `context`, so a thread moved to Opus is seeded against 1M tokens
+/// (routes spec 7.3). A model the manifest does not list has none.
+#[test]
+fn a_model_takes_its_window_from_the_manifest() {
+    let events = after_initialize(&answer(json!({"models": [
+        {"value": "opus"}, {"value": "default"}, {"value": "unlisted"},
+    ]})));
+    let [EventBody::ModelsOffered { models }] = events.as_slice() else {
+        panic!("one model list: {events:?}")
+    };
+    let windows: Vec<(&str, Option<u64>)> = models
+        .iter()
+        .map(|m| (m.id.as_str(), m.context_window))
+        .collect();
+    assert_eq!(
+        windows,
+        [
+            ("opus", Some(1_000_000)),
+            ("default", Some(1_000_000)),
+            ("unlisted", None),
+        ]
+    );
+    // The seed leaves Claude Code its own reserve; it takes threads over.
+    let backend = ClaudeBackend::new().unwrap();
+    assert_eq!(
+        backend.manifest().seed.as_ref().unwrap().reserve_tokens,
+        24_000
+    );
+    assert!(backend.manifest().takes_over());
 }

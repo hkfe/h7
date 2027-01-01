@@ -1,9 +1,227 @@
 --!strict
--- The status line's arithmetic (pure). On H7 0.6 the TUI draws the status
--- line itself, so the 0.5 harness cases are gone.
+-- The status segment on the 0.6 harness: typed thread events (h:Emit)
+-- draw it, and a thread's log read back at start fills in what came
+-- before. Then the arithmetic, without a window.
 local Parts = require("../src/parts")
 
+local T1 = "h7://you/laptop/thread/t1"
+local T2 = "h7://you/laptop/thread/t2"
+
+-- What a mount's text nodes say, in order, two cells apart as a client draws a Row.
+local function said(h: any, thread: string): string?
+	local mount = h:Mount(Parts.id(thread))
+	if not mount then
+		return nil
+	end
+	local words = {}
+	for _, node in mount.Nodes do
+		if node.Component == "text" then
+			table.insert(words, node.Text)
+		end
+	end
+	return table.concat(words, "  ")
+end
+
+local function turnEnded(context: number, window: number, cost: number?): { [string]: any }
+	return {
+		Status = "completed",
+		Usage = {},
+		ContextTokens = context,
+		ContextWindow = window,
+		CostUsd = cost,
+		DurationMs = 1000,
+	}
+end
+
+-- A fake H7 with no threads yet: logs read back are empty.
+local function world(): any
+	local h = H7Test.new()
+	h:Stub("Threads", "List", {})
+	h:Stub("Threads", "Transcript", {})
+	return h
+end
+
+describe("status on H7", function()
+	it("draws the context and the cost when a turn ends", function()
+		local h = world()
+		h:Start()
+		h:Emit(T1, "created", { Backend = "claude", Cwd = "/work" })
+		h:Emit(T1, "turn_started", {})
+		h:Emit(T1, "turn_ended", turnEnded(42000, 200000, 0.5))
+		h:Advance(0)
+		local mount = h:Mount(Parts.id(T1))
+		assert(mount, "no segment; the plugin's log:\n" .. table.concat(h:Log(), "\n"))
+		expect(mount.Slot):toBe("status")
+		expect(mount.Target):toBe(T1)
+		expect(said(h, T1)):toBe("━───── 21%  $0.50")
+		-- The next turn adds its cost; the context is the latest.
+		h:Emit(T1, "turn_ended", turnEnded(100000, 200000, 1.34))
+		h:Advance(0)
+		expect(said(h, T1)):toBe("━━━─── 50%  $1.84")
+		expect(h:LastRefusal()):toBeNil()
+	end)
+
+	it("draws the account's usage windows, then that it is limited", function()
+		local h = world()
+		h:Start()
+		h:Emit(T1, "limits", { Session = 0.42, Weekly = 0.18, Limited = false })
+		h:Advance(0)
+		expect(said(h, T1)):toBe("5h 42%  week 18%")
+		h:Emit(T1, "limits", { Session = 1, Limited = true })
+		h:Advance(0)
+		expect(said(h, T1)):toBe("limited")
+		h:Emit(T1, "limits", { Session = 1, ResetsAtMs = h:Now() + 3600000, Limited = true })
+		h:Advance(0)
+		expect(said(h, T1)):toMatch("^limited · resets %d%d:%d%d$")
+	end)
+
+	it("drops the limits when the thread moves to another account", function()
+		local h = world()
+		h:Start()
+		h:Emit(T1, "limits", { Session = 0.42, Limited = false })
+		h:Advance(0)
+		expect(said(h, T1)):toBe("5h 42%")
+		-- A new session on the same account keeps them.
+		local first = { Backend = "claude" }
+		h:Emit(T1, "route_changed", { Route = first, From = first, Kind = "session", By = "test" })
+		h:Advance(0)
+		expect(said(h, T1)):toBe("5h 42%")
+		local second = { Backend = "claude", Account = "k7fm2q9x" }
+		h:Emit(T1, "route_changed", { Route = second, From = first, Kind = "session", By = "test" })
+		h:Advance(0)
+		expect(h:Mount(Parts.id(T1))):toBeNil()
+		h:Emit(T1, "limits", { Session = 0.1, Limited = false })
+		h:Advance(0)
+		expect(said(h, T1)):toBe("5h 10%")
+	end)
+
+	it("takes a limit down once its reset passed", function()
+		local h = world()
+		h:Start()
+		h:Emit(T1, "limits", { Session = 1, ResetsAtMs = h:Now() + 60000, Limited = true })
+		h:Emit(T2, "limits", { Session = 1, ResetsAtMs = h:Now() + 30000, Limited = true })
+		h:Advance(0)
+		h:Advance(29000)
+		expect(said(h, T2)):toMatch("^limited")
+		h:Advance(2000)
+		expect(h:Mount(Parts.id(T2))):toBeNil()
+		expect(said(h, T1)):toMatch("^limited")
+		h:Advance(30000)
+		expect(h:Mount(Parts.id(T1))):toBeNil()
+	end)
+
+	it("reads a thread's log back the first time it hears of it", function()
+		local h = world()
+		-- The log as H7 reads it back: an older turn, and the one heard live.
+		h:Stub("Threads", "Transcript", {
+			{
+				Seq = 2,
+				Kind = "thread.turn_ended",
+				TimeMs = 0,
+				Json = '{"status":"completed","usage":null,"context_tokens":"30000","context_window":"200000","cost_usd":0.25,"duration_ms":"900"}',
+				Taint = 0,
+			},
+			{
+				Seq = 3,
+				Kind = "thread.turn_ended",
+				TimeMs = 0,
+				Json = '{"status":"completed","usage":null,"context_tokens":"60000","context_window":"200000","cost_usd":0.5,"duration_ms":"900"}',
+				Taint = 0,
+			},
+		})
+		h:Start()
+		h:Emit(T2, "created", { Backend = "claude", Cwd = "/work" })
+		h:Emit(T2, "text", { Text = "hello" })
+		expect(h:Emit(T2, "turn_ended", turnEnded(60000, 200000, 0.5))):toBe(3)
+		h:Advance(0)
+		local reads = 0
+		for _, c in h:Calls("Threads") do
+			if string.match(c.Method, "^[Tt]ranscript$") then
+				reads += 1
+				expect(c.Args.Thread):toBe(T2)
+			end
+		end
+		expect(reads):toBe(1)
+		-- Both turns' cost, the live one counted once; the latest context.
+		expect(said(h, T2)):toBe("━━──── 30%  $0.75")
+	end)
+
+	it("reads the listed threads back at start", function()
+		local h = world()
+		h:Stub("Threads", "List", { { Address = T1, HeadSeq = 2, UpdatedMs = 0 } })
+		h:Stub("Threads", "Transcript", {
+			{
+				Seq = 2,
+				Kind = "thread.limits",
+				TimeMs = 0,
+				Json = '{"session":0.97,"weekly":null,"resets_at_ms":null,"limited":false}',
+				Taint = 0,
+			},
+		})
+		h:Start()
+		h:Advance(0)
+		expect(said(h, T1)):toBe("5h 97%")
+	end)
+
+	it("does not read back a thread listed as closed", function()
+		local h = world()
+		h:Stub("Threads", "List", { { Address = T1, HeadSeq = 2, UpdatedMs = 0, State = "closed" } })
+		h:Start()
+		h:Advance(0)
+		for _, c in h:Calls("Threads") do
+			expect(c.Method).never:toMatch("^[Tt]ranscript$")
+		end
+		expect(h:Mount(Parts.id(T1))):toBeNil()
+	end)
+
+	it("makes room for a new thread past the mounts a plugin may hold", function()
+		local h = world()
+		h:Start()
+		-- More threads than a plugin's 64 mounts. The tree is not read here:
+		-- a plugin's UI writes go out 10 a second of real time.
+		for i = 1, 65 do
+			h:Emit("h7://you/laptop/thread/n" .. i, "turn_ended", turnEnded(0, 0, 0.1))
+			h:Advance(0)
+		end
+		for _, line in h:Log() do
+			expect(line).never:toMatch("^error:")
+		end
+		expect(h:LastRefusal()):toBeNil()
+	end)
+
+	it("takes a closed thread's segment down", function()
+		local h = world()
+		h:Start()
+		h:Emit(T1, "turn_ended", turnEnded(0, 0, 0.1))
+		h:Advance(0)
+		expect(said(h, T1)):toBe("$0.10")
+		h:Emit(T1, "closed", { Reason = "done" })
+		h:Advance(0)
+		expect(h:Mount(Parts.id(T1))):toBeNil()
+	end)
+
+	it("hears only the kinds it draws from", function()
+		local h = world()
+		h:Start()
+		h:Emit(T1, "text", { Text = "hello" })
+		h:Emit(T1, "usage", { OutputTokens = 1200 })
+		h:Advance(0)
+		for _, c in h:Calls("Threads") do
+			expect(c.Method).never:toMatch("^[Tt]ranscript$")
+		end
+		expect(h:Mount(Parts.id(T1))):toBeNil()
+	end)
+end)
+
 describe("arithmetic", function()
+	local function clock(_ms: number): string
+		return "14:05"
+	end
+
+	local function line(s: Parts.State): string
+		return Parts.text(Parts.parts(s, clock))
+	end
+
 	it("lights at least one cell above 0 and all at 100", function()
 		expect(Parts.meterOn(0, 6)):toBe(0)
 		expect(Parts.meterOn(1, 6)):toBe(1)
@@ -18,24 +236,63 @@ describe("arithmetic", function()
 		expect(Parts.percent(12000, 0)):toBeNil()
 	end)
 
-	it("finds the latest batch of overlapping subagents", function()
-		local batch = Parts.lastBatch({
-			{ State = "done", StartedAtMs = 0, EndedAtMs = 10 },
-			{ State = "done", StartedAtMs = 20, EndedAtMs = 40 },
-			{ State = "failed", StartedAtMs = 30, EndedAtMs = 50 },
-		})
-		expect(batch):toEqual({ Done = 1, Failed = 1, EndedAtMs = 50 })
-		expect(Parts.lastBatch({})):toBeNil()
+	-- parity: P-STATUS-03
+	it("says how much context without a window", function()
+		local s = Parts.new()
+		Parts.apply(s, "thread.turn_ended", 3, { ContextTokens = 12000, ContextWindow = 0 })
+		expect(line(s)):toBe("12k context")
 	end)
 
-	-- parity: P-STATUS-02
-	it("keeps a timed part plain until its last fade, then takes it away", function()
-		-- Shown for 4 s from 1000; fade_out is 240 ms.
-		expect(Parts.phase(1000, 5000, 240)):toBe("shown")
-		expect(Parts.phase(2000, 5000, 240)):toBe("shown")
-		expect(Parts.phase(4759, 5000, 240)):toBe("shown")
-		expect(Parts.phase(4760, 5000, 240)):toBe("fading")
-		expect(Parts.phase(4999, 5000, 240)):toBe("fading")
-		expect(Parts.phase(5000, 5000, 240)):toBe("gone")
+	it("counts a turn's cost once, and keeps the latest context and window", function()
+		local s = Parts.new()
+		Parts.apply(s, "thread.turn_ended", 9, { ContextTokens = 50000, ContextWindow = 200000, CostUsd = 0.5 })
+		-- Read back after the live event: older, and the same turn again.
+		Parts.apply(s, "thread.turn_ended", 4, { ContextTokens = 10000, ContextWindow = 100000, CostUsd = 0.25 })
+		Parts.apply(s, "thread.turn_ended", 9, { ContextTokens = 50000, ContextWindow = 200000, CostUsd = 0.5 })
+		expect(line(s)):toBe("━━──── 25%  $0.75")
+		-- A turn with no window keeps the last one.
+		Parts.apply(s, "thread.turn_ended", 12, { ContextTokens = 100000, ContextWindow = 0 })
+		expect(line(s)):toBe("━━━─── 50%  $0.75")
+	end)
+
+	-- parity: P-STATUS-04
+	it("shows the usage windows, warns from 95%, and says when it is limited", function()
+		local s = Parts.new()
+		Parts.apply(s, "thread.limits", 1, { Session = 0.82, Weekly = 0.3, Limited = false })
+		expect(line(s)):toBe("5h 82%  week 30%")
+		Parts.apply(s, "thread.limits", 2, { Session = 0.96, Limited = false })
+		expect(Parts.parts(s, clock)[1].Tone):toBe("warn")
+		Parts.apply(s, "thread.limits", 3, { Session = 1, ResetsAtMs = 0, Limited = true })
+		expect(line(s)):toBe("limited · resets 14:05")
+		-- An older report does not win.
+		Parts.apply(s, "thread.limits", 2, { Session = 0.5, Limited = false })
+		expect(line(s)):toBe("limited · resets 14:05")
+	end)
+
+	it("says when turns go on with paid extra usage", function()
+		local s = Parts.new()
+		Parts.apply(s, "thread.limits", 1, { Session = 1, Limited = false, PaidExtra = true })
+		expect(line(s)):toBe("paid extra usage")
+	end)
+
+	it("drops the limits of an account the log says it left", function()
+		local s = Parts.new()
+		Parts.apply(s, "thread.limits", 1, { Session = 0.5, Limited = false })
+		local route = { backend = "claude", account = "k7fm2q9x" }
+		Parts.apply(s, "thread.route_changed", 2, Parts.fromJson({ route = route, from = { backend = "claude" } }))
+		expect(line(s)):toBe("")
+	end)
+
+	it("takes down the segment drawn least recently", function()
+		expect(Parts.leastRecent({})):toBeNil()
+		expect(Parts.leastRecent({ a = 3, b = 1, c = 2 })):toBe("b")
+	end)
+
+	it("reads a body from the log's canonical JSON", function()
+		local body = Parts.fromJson({ context_tokens = "46000", context_window = "200000", cost_usd = 0.38 })
+		expect(body.ContextTokens):toBe(46000)
+		expect(body.ContextWindow):toBe(200000)
+		expect(body.CostUsd):toBe(0.38)
+		expect(body.Limited):toBe(false)
 	end)
 end)

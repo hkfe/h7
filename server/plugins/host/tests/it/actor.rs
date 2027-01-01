@@ -5,7 +5,7 @@ use crate::support;
 use std::time::Duration;
 
 use h7_kernel::notice::Notice;
-use h7_kernel::{Body, Envelope, Kind, Letter, Presence};
+use h7_kernel::{Body, Envelope, Kind, Letter, MsgId, Presence};
 use h7_services_api::pb::common::{Call, Reply, call::Target, reply};
 use h7_services_api::pb::plugin::{CommandRequest, InvokeReply, InvokeRequest};
 use h7_services_api::pb::plugins::{ListReply, StartedEvent, StoppedEvent};
@@ -30,6 +30,8 @@ fn command(to: &str, name: &str, args: &str) -> Letter {
         name: name.into(),
         args: args.into(),
         thread: None,
+        caller: None,
+        request: None,
     };
     client_call(to, "command", req.encode_to_vec())
 }
@@ -37,7 +39,7 @@ fn command(to: &str, name: &str, args: &str) -> Letter {
 /// What `plugin`'s `State()` export returns, read through `plugin.invoke`
 /// from a client. Views have no node since the parity design, so the
 /// fixtures export their state instead.
-async fn state(fx: &support::Fx, plugin: &str) -> Option<String> {
+pub(crate) async fn state(fx: &support::Fx, plugin: &str) -> Option<String> {
     let req = InvokeRequest {
         function: "State".into(),
         args: "[]".into(),
@@ -76,7 +78,7 @@ async fn state(fx: &support::Fx, plugin: &str) -> Option<String> {
 }
 
 /// Polls `plugin`'s state until `want` holds, for up to 10 s.
-async fn state_is(
+pub(crate) async fn state_is(
     fx: &support::Fx,
     plugin: &str,
     what: &str,
@@ -188,6 +190,11 @@ async fn a_failing_load_stops_with_one_notice_naming_the_kernels_hold() {
     )
     .unwrap();
     assert_eq!((s.code.as_str(), s.restarts), ("h7/plugin_error", 1));
+    let p = s.problem.expect("a stop carries problem");
+    assert_eq!(
+        (p.code.as_str(), p.from.as_str()),
+        ("h7/plugin_error", "plugin:crash")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -284,6 +291,34 @@ async fn a_thread_action_goes_to_the_threads_own_address_and_passes_a_tool_check
     state_is(&fx, "act", "the answer", |s| s == "answered").await;
 }
 
+/// Contract spec 8.5: a plugin's call carries the request its command was
+/// part of, even from a task the command spawned, so `h7 debug --cause`
+/// follows a client's request through the plugin.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugins_call_carries_the_request_its_command_was_part_of() {
+    let fx = start_with(
+        &["act"],
+        Check::Tools,
+        h7_plugins_host::grant::GRANT_LIFETIME,
+    );
+    let seen = support::record_causes(&fx.kernel, "h7://you/laptop/thread/t1", Vec::new());
+    fx.kernel.ensure(&addr("act")).await.unwrap();
+    // Commands calls the plugin as part of a client's request.
+    let request = MsgId::generate();
+    let run = command("act", "rename", "h7://you/laptop/thread/t1").caused_by(request);
+    fx.kernel.router().send(run).unwrap();
+    let cause = until("the call", || seen.lock().unwrap().first().copied()).await;
+    assert_eq!(cause, Some(request));
+    state_is(&fx, "act", "the answer", |s| s == "answered").await;
+
+    // A command no request led to starts its own: the call names it.
+    let alone = command("act", "rename", "h7://you/laptop/thread/t1");
+    let id = alone.id;
+    fx.kernel.router().send(alone).unwrap();
+    let cause = until("the second call", || seen.lock().unwrap().get(1).copied()).await;
+    assert_eq!(cause, Some(id));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_thread_action_at_an_address_that_is_not_a_thread_fails_with_bad_argument() {
     let fx = start(&["act"]);
@@ -358,6 +393,7 @@ async fn a_subscribed_event_arrives_as_an_envelope_and_fires_the_signal() {
         name: "git".into(),
         version: "1.0.0".into(),
         runs: "home".into(),
+        trust: None,
     }
     .encode_to_vec();
     support::publish(
@@ -378,6 +414,7 @@ async fn a_subscription_a_service_gave_up_on_as_busy_is_opened_again() {
         name: "git".into(),
         version: "1.0.0".into(),
         runs: "home".into(),
+        trust: None,
     }
     .encode_to_vec();
     support::busy_then_publish(
@@ -421,7 +458,7 @@ async fn an_unknown_service_stops_with_its_own_code() {
     .await;
     assert!(
         n.detail.starts_with(
-            "hello stopped: h7/service_unknown\n  cause:  [services] nope: there is no such service"
+            "hello stopped: h7/plugin_service_unknown\n  cause:  [services] nope: there is no such service"
         ),
         "{}",
         n.detail

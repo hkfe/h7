@@ -1,14 +1,18 @@
 //! The usage service: H7's own token use from thread logs (a derived
-//! index fed by a `Follower`), and the caller's grant budget.
+//! index fed by a `Follower`), the plan limits each login last reported,
+//! and the caller's grant budget.
 //!
 //! State, all derived and rebuilt from the logs, in the index's `state`
 //! table:
-//! - `usage/thread/<thread>`: that thread's book, the model it runs and
-//!   the seq of the last entry counted, in one value. Each write is one
-//!   redb commit, so a thread's book and its seq never disagree, and an
-//!   entry fed again (after a failed round, or a crash before the follower
-//!   saves its position) is skipped instead of counted twice.
-//! - `usage/threads`: the threads that have a value, written before them.
+//! - `usage2/thread/<thread>`: that thread's book, the model and backend it
+//!   runs and the seq of the last entry counted, in one value. Each write
+//!   is one redb commit, so a thread's book and its seq never disagree, and
+//!   an entry fed again (after a failed round, or a crash before the
+//!   follower saves its position) is skipped instead of counted twice.
+//! - `usage2/threads`: the threads that have a value, written before them.
+//!
+//! The `2` is the version of the count: raise it, and the sink's name with
+//! it, when the same logs must be counted anew.
 //!
 //! `days` sums the thread books when it is called. There is no node total
 //! to keep in step with the threads, so a failed write can leave nothing
@@ -21,6 +25,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use h7_accounts::{backend_of, is_main};
 use h7_identity::VerifiedGrant;
 use h7_kernel::Address;
 use h7_services_api::errors::UsageError;
@@ -29,7 +34,7 @@ use h7_services_api::rt;
 use h7_services_api::usage::{self, UsageService};
 use h7_services_host::follow::{FollowError, FollowSink};
 use h7_services_host::own_log::{append_event, folded};
-use h7_services_host::{CallCtx, Hosted};
+use h7_services_host::{CallCtx, Hosted, now_ms};
 use h7_store::frame::StoredEntry;
 use h7_store::store::Store;
 use prost::Message;
@@ -48,18 +53,27 @@ impl BudgetReader for NoBudgets {
     }
 }
 
-const THREADS: &str = "usage/threads";
+/// What each login last said of its plan's limits (the server keeps it).
+pub trait LimitsReader: Send + Sync + 'static {
+    /// The reports that still hold at `now_ms`, by backend or account id.
+    fn plan_limits(&self, now_ms: u64) -> Vec<u::PlanLimits>;
+}
+
+/// Which accounts there are. Without it a caller sees backends only.
+const ACCOUNTS_READ: &str = "accounts:read";
+
+const THREADS: &str = "usage2/threads";
 const PLUGIN_CALLED: &str = "usage.plugin_called";
 /// The redb key of the folded plugin calls.
 const PLUGINS: &str = "usage/plugins";
 const UNKNOWN_MODEL: &str = "unknown";
-const USAGE_FAILED: &str = "h7/usage_failed";
+const USAGE_FAILED: &str = h7_errors::codes::USAGE_FAILED.as_str();
 
 fn thread_key(thread: &str) -> String {
-    format!("usage/thread/{thread}")
+    format!("usage2/thread/{thread}")
 }
 
-/// One thread's derived usage (the value at `usage/thread/<thread>`).
+/// One thread's derived usage (the value at `usage2/thread/<thread>`).
 #[derive(Clone, PartialEq, prost::Message)]
 struct ThreadUsage {
     #[prost(message, optional, tag = "1")]
@@ -70,9 +84,12 @@ struct ThreadUsage {
     /// The last entry counted; entries at or below it are skipped.
     #[prost(uint64, tag = "3")]
     seq: u64,
+    /// The backend or account the thread is on.
+    #[prost(string, optional, tag = "4")]
+    backend: Option<String>,
 }
 
-/// The threads that have a `usage/thread/<thread>` value, sorted.
+/// The threads that have a `usage2/thread/<thread>` value, sorted.
 #[derive(Clone, PartialEq, prost::Message)]
 struct ThreadList {
     #[prost(string, repeated, tag = "1")]
@@ -108,17 +125,23 @@ fn is_day(s: &str) -> bool {
         })
 }
 
-fn row<'b>(book: &'b mut u::UsageBook, day: &str, model: &str) -> &'b mut u::DayUsage {
+fn row<'b>(
+    book: &'b mut u::UsageBook,
+    day: &str,
+    model: &str,
+    backend: Option<&str>,
+) -> &'b mut u::DayUsage {
     let i = match book
         .rows
         .iter()
-        .position(|r| r.day == day && r.model == model)
+        .position(|r| r.day == day && r.model == model && r.backend.as_deref() == backend)
     {
         Some(i) => i,
         None => {
             book.rows.push(u::DayUsage {
                 day: day.to_owned(),
                 model: model.to_owned(),
+                backend: backend.map(str::to_owned),
                 ..Default::default()
             });
             book.rows.len() - 1
@@ -133,10 +156,17 @@ fn cost(c: Option<f64>) -> f64 {
     c.filter(|c| c.is_finite() && *c >= 0.0).unwrap_or(0.0)
 }
 
-/// Adds one ended turn to the `(day, model)` row of `book`.
-pub fn add(book: &mut u::UsageBook, day: &str, model: &str, ev: &t::TurnEndedEvent) {
+/// Adds one ended turn to the `(day, model, backend)` row of `book`. The
+/// event's `cost_usd` is what this turn cost.
+pub fn add(
+    book: &mut u::UsageBook,
+    day: &str,
+    model: &str,
+    backend: Option<&str>,
+    ev: &t::TurnEndedEvent,
+) {
     let usage = ev.usage.clone().unwrap_or_default();
-    let r = row(book, day, model);
+    let r = row(book, day, model, backend);
     r.input_tokens = r.input_tokens.saturating_add(usage.input_tokens);
     r.output_tokens = r.output_tokens.saturating_add(usage.output_tokens);
     r.cache_read_tokens = r.cache_read_tokens.saturating_add(usage.cache_read_tokens);
@@ -148,7 +178,7 @@ pub fn add(book: &mut u::UsageBook, day: &str, model: &str, ev: &t::TurnEndedEve
 }
 
 fn merge(book: &mut u::UsageBook, p: &u::DayUsage) {
-    let r = row(book, &p.day, &p.model);
+    let r = row(book, &p.day, &p.model, p.backend.as_deref());
     r.input_tokens = r.input_tokens.saturating_add(p.input_tokens);
     r.output_tokens = r.output_tokens.saturating_add(p.output_tokens);
     r.cache_read_tokens = r.cache_read_tokens.saturating_add(p.cache_read_tokens);
@@ -161,7 +191,7 @@ fn merge(book: &mut u::UsageBook, p: &u::DayUsage) {
 /// turns are dropped.
 pub fn subtract(total: &mut u::UsageBook, part: &u::UsageBook) {
     for p in &part.rows {
-        let r = row(total, &p.day, &p.model);
+        let r = row(total, &p.day, &p.model, p.backend.as_deref());
         r.input_tokens = r.input_tokens.saturating_sub(p.input_tokens);
         r.output_tokens = r.output_tokens.saturating_sub(p.output_tokens);
         r.cache_read_tokens = r.cache_read_tokens.saturating_sub(p.cache_read_tokens);
@@ -221,14 +251,34 @@ fn feed(state: &mut ThreadUsage, e: &StoredEntry) {
     // An undecodable payload is skipped: a bad entry must not stall the
     // follower.
     let model = match e.entry.kind.as_str() {
-        "thread.created" => t::CreatedEvent::decode(p).ok().and_then(|ev| ev.model),
+        "thread.created" => t::CreatedEvent::decode(p).ok().and_then(|ev| {
+            state.backend = Some(ev.backend);
+            ev.model
+        }),
         "thread.session_started" => t::SessionStartedEvent::decode(p).ok().map(|ev| ev.model),
+        // The old backend's model must not get the new one's turns. A new
+        // chat in the same place keeps it.
+        "thread.backend_swapped" => {
+            if let Ok(ev) = t::BackendSwappedEvent::decode(p) {
+                if ev.from != ev.backend || ev.model.is_some() {
+                    state.model = ev.model;
+                }
+                state.backend = Some(ev.backend);
+            }
+            None
+        }
         "thread.model_changed" => t::ModelChangedEvent::decode(p).ok().map(|ev| ev.model),
         "thread.turn_ended" => {
             if let Ok(ev) = t::TurnEndedEvent::decode(p) {
                 let model = state.model.clone().unwrap_or_else(|| UNKNOWN_MODEL.into());
                 let book = state.book.get_or_insert_default();
-                add(book, &day_of(e.entry.time_ms), &model, &ev);
+                add(
+                    book,
+                    &day_of(e.entry.time_ms),
+                    &model,
+                    state.backend.as_deref(),
+                    &ev,
+                );
             }
             None
         }
@@ -289,7 +339,8 @@ fn settle(pending: &mut Pending, written: BTreeMap<String, ThreadUsage>) {
     }
 }
 
-/// The node's book: the sum of every thread's, sorted by day then model.
+/// The node's book: the sum of every thread's, sorted by day, model and
+/// backend.
 fn total<S: States + ?Sized>(s: &S) -> Result<u::UsageBook, UsageError> {
     let mut all = u::UsageBook::default();
     for thread in list(s)?.threads {
@@ -304,8 +355,20 @@ fn total<S: States + ?Sized>(s: &S) -> Result<u::UsageBook, UsageError> {
         }
     }
     all.rows
-        .sort_by(|a, b| a.day.cmp(&b.day).then_with(|| a.model.cmp(&b.model)));
+        .sort_by(|a, b| (&a.day, &a.model, &a.backend).cmp(&(&b.day, &b.model, &b.backend)));
     Ok(all)
+}
+
+/// `book` with the accounts of each backend summed under the backend's id.
+fn by_backend(book: u::UsageBook) -> u::UsageBook {
+    let mut all = u::UsageBook::default();
+    for mut r in book.rows {
+        r.backend = r
+            .backend
+            .map(|id| backend_of(&id).unwrap_or(&id).to_owned());
+        merge(&mut all, &r);
+    }
+    all
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -316,7 +379,7 @@ fn task(e: tokio::task::JoinError) -> FollowError {
     FollowError::Task(e.to_string())
 }
 
-/// The usage index feed: a `FollowSink` named `"usage"`.
+/// The usage index feed: a `FollowSink` named `"usage2"`.
 ///
 /// Pending changes survive a failed round: they are dropped only once
 /// `done` has written them, and entries already counted are skipped when
@@ -337,7 +400,7 @@ impl UsageSink {
 
 impl FollowSink for UsageSink {
     fn name(&self) -> &'static str {
-        "usage"
+        "usage2"
     }
 
     fn entries<'a>(
@@ -491,18 +554,29 @@ fn book_call(book: &mut u::PluginBook, e: &StoredEntry) {
 pub struct Usage {
     store: Arc<Store>,
     budgets: Arc<dyn BudgetReader>,
+    limits: Option<Arc<dyn LimitsReader>>,
 }
 
 impl Usage {
     pub fn new(store: Arc<Store>, budgets: Arc<dyn BudgetReader>) -> Usage {
-        Usage { store, budgets }
+        Usage {
+            store,
+            budgets,
+            limits: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_limits(mut self, limits: Arc<dyn LimitsReader>) -> Usage {
+        self.limits = Some(limits);
+        self
     }
 }
 
 impl UsageService<CallCtx> for Usage {
     fn days<'a>(
         &'a self,
-        _ctx: &'a CallCtx,
+        ctx: &'a CallCtx,
         req: u::DaysRequest,
     ) -> rt::BoxFuture<'a, Result<u::DaysReply, UsageError>> {
         Box::pin(async move {
@@ -512,9 +586,12 @@ impl UsageService<CallCtx> for Usage {
             }
             // One redb read per thread: off the async thread.
             let store = Arc::clone(&self.store);
-            let book = tokio::task::spawn_blocking(move || total(&*store))
+            let mut book = tokio::task::spawn_blocking(move || total(&*store))
                 .await
                 .map_err(failed)??;
+            if !ctx.allows(ACCOUNTS_READ) {
+                book = by_backend(book);
+            }
             Ok(u::DaysReply {
                 rows: book.rows.into_iter().filter(|r| r.day >= since).collect(),
             })
@@ -538,6 +615,21 @@ impl UsageService<CallCtx> for Usage {
             Ok(u::PluginsReply {
                 rows: book.rows.into_iter().filter(|r| r.day >= since).collect(),
             })
+        })
+    }
+
+    fn limits<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        _req: u::LimitsRequest,
+    ) -> rt::BoxFuture<'a, Result<u::LimitsReply, UsageError>> {
+        Box::pin(async move {
+            let limits = self.limits.as_ref();
+            let mut limits = limits.map_or_else(Vec::new, |l| l.plan_limits(now_ms()));
+            if !ctx.allows(ACCOUNTS_READ) {
+                limits.retain(|l| is_main(&l.backend));
+            }
+            Ok(u::LimitsReply { limits })
         })
     }
 
@@ -619,11 +711,12 @@ mod tests {
             cost_usd: Some(0.25),
             ..Default::default()
         };
-        add(&mut book, "2026-12-26", model, &ev);
+        add(&mut book, "2026-12-26", model, Some("claude"), &ev);
         ThreadUsage {
             book: Some(book),
             model: Some(model.into()),
             seq,
+            ..Default::default()
         }
     }
 
@@ -706,11 +799,12 @@ mod tests {
                 cost_usd: Some(bad),
                 ..Default::default()
             };
-            add(&mut book, "2026-12-26", "opus", &ev);
+            add(&mut book, "2026-12-26", "opus", Some("claude"), &ev);
             add(
                 &mut book,
                 "2026-12-26",
                 "opus",
+                Some("claude"),
                 &t::TurnEndedEvent {
                     cost_usd: Some(0.5),
                     ..Default::default()

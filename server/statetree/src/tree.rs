@@ -438,6 +438,16 @@ impl StateTree {
         self.floors.get(thread).copied().unwrap_or(0)
     }
 
+    /// Every thread with a floor above 0 (its removals up to that seq are
+    /// forgotten: tombstone cap, or a restart from a checkpoint), with the
+    /// floor.
+    pub fn floors(&self) -> impl Iterator<Item = (&Address, u64)> + '_ {
+        self.floors
+            .iter()
+            .filter(|(_, s)| **s > 0)
+            .map(|(a, s)| (a, *s))
+    }
+
     pub fn changes_after(
         &self,
         after: u64,
@@ -736,6 +746,18 @@ impl TreeRead for StateTree {
 
     fn exists(&self, addr: &Address) -> bool {
         self.nodes.contains_key(&addr.to_string())
+    }
+
+    fn children(&self, parent: &Address, kind: &str) -> Vec<Address> {
+        let prefix = format!("{parent}/{kind}/");
+        self.nodes
+            .range(prefix.clone()..)
+            .map(|(key, _)| key)
+            .take_while(|key| key.starts_with(&prefix))
+            // A grandchild's key has more segments after the id.
+            .filter(|key| !key[prefix.len()..].contains('/'))
+            .filter_map(|key| key.parse::<Address>().ok())
+            .collect()
     }
 }
 

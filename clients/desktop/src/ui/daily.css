@@ -1,7 +1,7 @@
 /* What lies over the thread, and what a full day needs.
 
    tell        .tell > [data-level]
-   panel       .panel .panel-head .panel-foot .shortcuts (tasks and keys)
+   panel       .panel .panel-head .panel-foot .shortcuts (tasks, keys and settings), .settings .setting .setting-typed .setting-reset
                .tasks .task-todo[data-status] .task-sign .task-others .task-agent[data-mark] .task-name .task-end[data-state]
    model       .model (a button) .float
    copy        .copy-box > .copy-at > .copy (a button), .context-menu
@@ -160,6 +160,13 @@
   color: var(--color-err);
 }
 
+.plugin-log {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font: var(--text-xs) / 1.5 var(--font-mono);
+  white-space: pre-wrap;
+}
+
 .shortcuts > div {
   display: flex;
   gap: 16px;
@@ -215,7 +222,7 @@
   background: var(--color-faint);
 }
 
-/* The thread's part of the window; its bottom is the foot's height (model.tsx). */
+/* The thread's part of the window; its bottom is the foot's height (room.ts). */
 .float-room {
   position: absolute;
   z-index: 2;
@@ -231,9 +238,6 @@
 }
 
 .float {
-  /* The plugin's dim words are to be read here, not glanced at as in a bar. */
-  --h7-t3: var(--color-t2);
-
   display: flex;
   flex-direction: column;
   max-width: 100%;
@@ -254,48 +258,11 @@
   font-variant-ligatures: none;
 }
 
-/* As high as its rows: the box around it scrolls. */
-.float-view .view {
-  max-height: none !important;
-}
-
-.float-view .view-list {
-  margin-top: 8px;
-  outline-offset: -1px;
-}
-
-.float-view .view-item {
-  padding-right: 8px;
-  border-left: 2px solid transparent;
-  cursor: default;
-}
-
-.float-view .view-item[role="option"]:hover {
-  background: var(--color-faint);
-}
-
-.float-view .view-item[aria-selected="true"] {
-  border-left-color: var(--color-accent);
-}
-
-/* What is too long for the row goes on below it, also at larger text sizes. The view's own sizes are on the elements. */
-.float-view .view-item .view-row {
-  flex-wrap: wrap;
-  padding-left: 8px;
-}
-
-.float-view .view-item .view-text {
-  flex-shrink: 1 !important;
-  white-space: pre-wrap !important;
-  overflow-wrap: anywhere;
-}
-
 .float-foot {
   display: flex;
   flex: none;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  justify-content: flex-end;
   margin-top: 12px;
   color: var(--color-t2);
   font-size: var(--text-xs);
@@ -324,7 +291,7 @@
 }
 
 /* An answer's own stands beside it, where a tool has its mark. */
-.answer > .copy-at {
+.answer > .copy-box > .copy-at {
   justify-self: start;
   margin: 2px 0 0 -24px;
 }
@@ -537,10 +504,6 @@
   .float {
     padding-block: 6px;
   }
-
-  .float-foot > span {
-    display: none;
-  }
 }
 
 /* Lower than a card is, as in the smallest window with the text at twice its
@@ -562,17 +525,11 @@
     max-height: none;
   }
 
-  /* Over its foot's height, which model.tsx sets on the element. */
+  /* Over its foot's height, which room.ts sets on the element. */
   .float-room {
     top: 0;
     bottom: 0 !important;
   }
-}
-
-/* The palette's dim grey is 3:1 on the window, too little to read. The
-   plugins say things in it (the effort), so in the bars it is the lighter one, as in the float. */
-.segment {
-  --h7-t3: var(--h7-t2);
 }
 
 /* The chat has the keys most of the time: a line along its top, not a frame. */
@@ -598,4 +555,70 @@
     outline: 1px solid Highlight;
     outline-offset: -1px;
   }
+}
+
+/* The settings: rows of fields (./pick.css) */
+
+.settings {
+  --label: 24ch;
+}
+
+.settings h3 {
+  margin: 16px 0 4px;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+}
+
+.settings section:first-child h3 {
+  margin-top: 0;
+}
+
+.setting {
+  align-items: start;
+  padding: 6px 2px;
+}
+
+.setting > label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.setting > p {
+  font-size: var(--text-xs);
+}
+
+.setting-typed {
+  display: flex;
+  gap: 8px;
+  align-items: start;
+  min-width: 0;
+}
+
+.setting-typed > :is(input, textarea) {
+  flex: 1;
+  min-width: 0;
+  padding: 1px 8px;
+  border: 1px solid var(--color-t4);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  color: var(--color-t0);
+  font: inherit;
+}
+
+.setting-typed > textarea {
+  resize: vertical;
+}
+
+.setting :disabled {
+  opacity: 0.6;
+}
+
+.setting-reset {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-t1);
+  font: inherit;
+  text-decoration: underline;
+  cursor: default;
 }

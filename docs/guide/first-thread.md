@@ -1,7 +1,7 @@
 ---
 title: Your first thread
 order: 2
-description: Start H7, talk to Claude, answer approvals, and come back to a chat later.
+description: Start H7, talk to your agent, answer approvals, and come back to a chat later.
 ---
 
 In the folder you want to work in:
@@ -34,8 +34,6 @@ path = ["node_modules/.bin"]   # first on PATH, from the folder
 [vars]
 RUST_LOG = "debug"
 ```
-
-`/info` shows the thread, its folder and its environment.
 
 ## Nothing to migrate
 

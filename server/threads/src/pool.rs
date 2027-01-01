@@ -19,10 +19,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use h7_accounts::PaidBy;
 use h7_backend_runtime::{BoxFuture, Engine, SessionEvent};
 use h7_kernel::Address;
 use tokio::sync::mpsc;
 
+use crate::logins::Login;
 use crate::{ThreadError, codes};
 
 /// How long one pre-start may take before it counts as failed.
@@ -46,16 +48,29 @@ const WANTED_PER_SLOT: usize = 4;
 pub struct PoolKey {
     pub backend: String,
     pub cwd: PathBuf,
+    /// The login its processes start on: one from before another login is
+    /// never handed out.
+    pub login: Login,
 }
 
 pub struct Prestarted {
     pub engine: Box<dyn Engine>,
     pub events: mpsc::Receiver<SessionEvent>,
     pub pid: Option<u32>,
+    /// For a pooled process on an account: the settings it started with that
+    /// can make somebody else pay. It keeps them when a file changes.
+    pub paid_by: Vec<PaidBy>,
 }
 
 pub trait Prestart: Send + Sync + 'static {
     fn prestart(&self, key: &PoolKey) -> BoxFuture<'static, Result<Prestarted, ThreadError>>;
+
+    /// Whether processes of `key` may still be used. The pool asks at every
+    /// refill and stops those that may not. Must not block.
+    fn current(&self, key: &PoolKey) -> bool {
+        let _ = key;
+        true
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -300,7 +315,8 @@ impl ProcessPool {
                 reserved.left.pop_front();
                 inner.release(&key);
                 match result {
-                    Ok(p) if inner.closed => Some(p),
+                    // The login can have changed while it started.
+                    Ok(p) if inner.closed || !self.starter.current(&key) => Some(p),
                     Ok(p) => {
                         inner.started += 1;
                         inner.backoff.remove(&key);
@@ -329,6 +345,7 @@ impl ProcessPool {
     /// Under the lock: which starts to make (reserved in `in_flight`) and
     /// which ready processes to stop so newer folders get the room.
     fn plan(&self, inner: &mut Inner, now: Instant) -> (Vec<PoolKey>, Vec<Prestarted>) {
+        inner.wanted.retain(|k, _| self.starter.current(k));
         let mut keys: Vec<(PoolKey, u64)> = inner
             .wanted
             .iter()

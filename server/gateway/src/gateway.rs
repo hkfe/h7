@@ -1,12 +1,14 @@
 //! The gateway (spec 9.3, 15): the only part of the server that speaks to
-//! clients. Sessions under a supervisor, the prompt desk, delivery.
+//! clients. Sessions under a supervisor, the prompt desk, delivery, and
+//! intents to windows (`deliver.rs`).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bytes::Bytes;
-use h7_kernel::{Address, Envelope, Kind};
+use h7_errors::codes;
+use h7_kernel::{Address, Envelope, Kind, MsgId};
 use h7_services_api::{pb, registry};
 use h7_statetree::replicator::{NoticeSink, Replicator, supervise};
 use h7_statetree::schema::NodeTypes;
@@ -16,14 +18,62 @@ use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::task::JoinHandle;
 
 use crate::GatewayError;
+use crate::callers::{self, Callers, Owner};
 use crate::codec::{GatewayClassify, server_only_kinds};
 use crate::config::GatewayConfig;
+use crate::deliver::{self, Delivery, IntentListener};
 use crate::desk::{self, Desk};
 use crate::grants::ClientGrants;
 use crate::link::{ClientLink, Outbound, ServerLink};
 use crate::logsub::LogFilter;
 use crate::remotes::{RemoteServices, remote_id, to_client};
 use crate::session::{Session, SessionMsg};
+
+/// A gateway stream as `h7 debug` names it (contract spec 8.5): what a
+/// client opened and on what, so a chunk read mid-stream still says which
+/// subscription it is part of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenStream {
+    /// `attach`, `tree`, `summary` or `log`.
+    pub kind: &'static str,
+    /// What it follows: the pattern of a tree or summary, the thread of a
+    /// log, the window's name for attach.
+    pub target: String,
+    /// The version the client named in its attach; attach only.
+    pub client_version: Option<String>,
+}
+
+/// The gateway streams open now, by client and open id. Opens and closes
+/// are rare, so one lock is enough.
+#[derive(Debug, Default)]
+pub struct StreamBook(Mutex<HashMap<(Address, MsgId), OpenStream>>);
+
+impl StreamBook {
+    /// The stream `client` opened with `open`, while it is open.
+    pub fn get(&self, client: &Address, open: MsgId) -> Option<OpenStream> {
+        lock(&self.0).get(&(client.clone(), open)).cloned()
+    }
+
+    /// The version `client` named when it attached, while its attach
+    /// stream is open.
+    pub fn client_version(&self, client: &Address) -> Option<String> {
+        lock(&self.0)
+            .iter()
+            .find(|((c, _), s)| c == client && s.kind == "attach")
+            .and_then(|(_, s)| s.client_version.clone())
+    }
+
+    /// A session opened a stream. Only the gateway's sessions write the
+    /// book; tests fill one by hand.
+    pub fn open(&self, client: &Address, open: MsgId, stream: OpenStream) {
+        lock(&self.0).insert((client.clone(), open), stream);
+    }
+
+    /// The stream closed.
+    pub fn close(&self, client: &Address, open: MsgId) {
+        lock(&self.0).remove(&(client.clone(), open));
+    }
+}
 
 /// Unix milliseconds: grant expiry and prompt deadlines.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -56,6 +106,8 @@ pub struct GatewayStats {
     pub failed: u64,
     pub open_prompts: usize,
     pub last_failure: Option<String>,
+    /// Intents windows declined (`intents.decline`).
+    pub declined: u64,
 }
 
 struct Handle {
@@ -78,6 +130,9 @@ pub(crate) struct Shared {
     pub(crate) filter: Arc<LogFilter>,
     pub(crate) clock: Clock,
     pub(crate) desk: Desk,
+    pub(crate) callers: Callers,
+    pub(crate) delivery: Delivery,
+    pub(crate) streams: Arc<StreamBook>,
     sessions: Mutex<HashMap<Address, Handle>>,
     stats: Mutex<GatewayStats>,
     next_id: AtomicU64,
@@ -100,8 +155,20 @@ impl Shared {
             .iter()
             .copied()
             .find(|c| what.starts_with(c))
-            .unwrap_or("h7/gateway_session_failed");
+            .unwrap_or(codes::GATEWAY_SESSION_FAILED.as_str());
         self.notices.notice(code, what);
+    }
+
+    /// Every session: its client, its id and its mailbox.
+    pub(crate) fn session_senders(&self) -> Vec<(Address, u64, mpsc::Sender<SessionMsg>)> {
+        lock(&self.sessions)
+            .iter()
+            .map(|(c, h)| (c.clone(), h.id, h.tx.clone()))
+            .collect()
+    }
+
+    pub(crate) fn count_decline(&self) {
+        lock(&self.stats).declined += 1;
     }
 }
 
@@ -144,6 +211,9 @@ impl Gateway {
                 filter: Arc::new(LogFilter::new(&server_only)),
                 clock: deps.clock,
                 desk: Desk::new(decided_cap),
+                callers: Callers::new(),
+                delivery: Delivery::default(),
+                streams: Arc::default(),
                 sessions: Mutex::new(HashMap::new()),
                 stats: Mutex::new(GatewayStats::default()),
                 next_id: AtomicU64::new(1),
@@ -161,7 +231,7 @@ impl Gateway {
         let shared = self.shared.clone();
         supervise(
             "gateway prompt desk",
-            "h7/gateway_session_failed",
+            codes::GATEWAY_SESSION_FAILED.as_str(),
             self.shared.notices.clone(),
             move || desk::run(shared.clone()),
         )
@@ -240,16 +310,47 @@ impl Gateway {
                     None => false,
                 }
             };
+            // Its tokens die with it. The map no longer names this
+            // session, so no new token is minted for it after this.
+            shared.callers.end(id);
             if !newer {
                 let _ = shared.replicator.remove_ephemeral(&client);
                 shared.grants.forget(&client);
+                shared.delivery.ended(&client);
             }
             lock(&shared.stats).ended += 1;
             if let Err(e) = ended {
-                shared.note_failure(format!("h7/gateway_session_failed: {client}: {e}"));
+                shared.note_failure(format!("{}: {client}: {e}", codes::GATEWAY_SESSION_FAILED));
             }
         });
         tx
+    }
+
+    /// Fills the caller of a client's call on its way to the router
+    /// (contract spec 5.3): `commands.run`, `plugin.command`, `plugin.key`,
+    /// `plugin.ui_event`, `plugin.ask_page` and `plugin.complete` get the
+    /// window's caller, with a token of its live session. A caller the
+    /// client sent is replaced; with no live session it is cleared. Every
+    /// other envelope goes on as it came.
+    pub fn stamp_caller(&self, env: Envelope) -> Envelope {
+        callers::stamp_with(env, |client| {
+            // Only the stamped calls get here. Minted under the map
+            // lock, so a session that just ended gets none.
+            let map = lock(&self.shared.sessions);
+            let session = map.get(client)?.id;
+            self.shared.callers.mint(session, client)
+        })
+    }
+
+    /// The live session a caller token belongs to.
+    pub fn resolve_caller(&self, token: &str) -> Option<Owner> {
+        self.shared.callers.resolve(token)
+    }
+
+    /// How many caller tokens the client's live session holds.
+    pub fn caller_tokens(&self, client: &Address) -> usize {
+        let id = lock(&self.shared.sessions).get(client).map(|h| h.id);
+        id.map_or(0, |id| self.shared.callers.live(id))
     }
 
     /// The client's connection is gone. Dropping the session's only sender
@@ -303,8 +404,30 @@ impl Gateway {
         Ok(sent)
     }
 
+    /// `gateway.deliver` (spec contract 5.5): sends an intent to the
+    /// windows its target names. Server-only: the plugin host and the
+    /// commands service call it; no grant reaches it. Returns how many
+    /// windows took it; none fails `h7/intent_caller_gone`.
+    pub fn deliver_intent(
+        &self,
+        intent: pb::intents::Intent,
+        target: pb::intents::Target,
+    ) -> Result<usize, GatewayError> {
+        deliver::deliver(&self.shared, intent, target)
+    }
+
+    /// Who hears declines, closed views and ended sessions (the plugin host).
+    pub fn set_intent_listener(&self, listener: Arc<dyn IntentListener>) {
+        self.shared.delivery.set_listener(listener);
+    }
+
     pub fn sessions(&self) -> usize {
         lock(&self.shared.sessions).len()
+    }
+
+    /// The streams clients have open now, for `h7 debug`.
+    pub fn streams(&self) -> Arc<StreamBook> {
+        self.shared.streams.clone()
     }
 
     pub fn open_prompts(&self) -> usize {

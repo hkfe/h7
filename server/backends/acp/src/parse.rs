@@ -1,7 +1,7 @@
 //! One ACP session's stdout lines as events, without I/O: answers the
 //! parser must send itself come out of `take_replies`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use h7_backend_contract::rpc::{self, RpcError, RpcId, RpcMessage, RpcResponse};
 use h7_backend_contract::{
@@ -44,6 +44,13 @@ impl AcpParser {
             session_id,
             ..AcpParser::default()
         }
+    }
+
+    /// The same parser, giving models the context windows `windows`
+    /// names (the preset's `[seed.windows]`).
+    pub fn with_windows(mut self, windows: BTreeMap<String, u64>) -> AcpParser {
+        self.mapper.catalog.set_windows(windows);
+        self
     }
 
     /// The `session/prompt` request `id` was sent: its reply ends the turn.

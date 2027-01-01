@@ -15,9 +15,11 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     branches: [staging, master]
     paths:
+      - devtools/scripts/build
+      - devtools/scripts/build.cmd
       - scripts/build
       - scripts/build.cmd
-      - "tools/h7up/**"
+      - "packaging/h7up/**"
       - install.py
       - .gitignore
       - Cargo.toml

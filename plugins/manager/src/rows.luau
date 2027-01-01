@@ -15,13 +15,82 @@ local STATUSES: { [string]: { Rank: number, Label: string, Tone: string } } = {
 local UNKNOWN = { Rank = 9, Label = "?", Tone = "dim" }
 local PROBLEM_RANK = 3
 
+-- The code of a plugin the registry says does not start on this H7.
+local INCOMPATIBLE_CODE = "h7/plugin_incompatible"
+local INCOMPATIBLE = { Rank = 1, Label = "does not start on this H7", Tone = "error" }
+local INCOMPATIBLE_PREFIX = "does not start on this H7: "
+
+--- True when the registry says the plugin does not start on this H7.
+--- Nothing starts it: no reload hint, no log button (reading the log
+--- revives a plugin).
+function M.incompatible(p: PluginsPluginInfo): boolean
+	return p.Code == INCOMPATIBLE_CODE
+end
+
 local function statusOf(p: PluginsPluginInfo)
+	if M.incompatible(p) then
+		return INCOMPATIBLE
+	end
 	return STATUSES[p.Status] or UNKNOWN
 end
 
---- True when the plugin is not working as it should.
-function M.isProblem(p: PluginsPluginInfo): boolean
+-- The registry's reason, without "<name> does not start on this H7: ".
+local function reasonOf(p: PluginsPluginInfo): string
+	local at = string.find(p.Message, INCOMPATIBLE_PREFIX, 1, true)
+	return if at then string.sub(p.Message, at + #INCOMPATIBLE_PREFIX) else p.Message
+end
+
+-- The calls the Warden refused it; an older H7 sends none.
+local function refusalsOf(p: PluginsPluginInfo): { PluginsRefusal }
+	return p.Refusals or {}
+end
+
+-- Stopped, broken or with an error code.
+local function troubled(p: PluginsPluginInfo): boolean
 	return statusOf(p).Rank <= PROBLEM_RANK or p.Code ~= ""
+end
+
+--- True when the plugin is not working as it should, or the Warden
+--- refused it calls.
+function M.isProblem(p: PluginsPluginInfo): boolean
+	return troubled(p) or #refusalsOf(p) > 0
+end
+
+--- One line per tool the Warden refused the plugin: "refused git:write
+--- x312: declare scopes = ...", the author's fix last.
+function M.refusals(p: PluginsPluginInfo): { string }
+	local out = {}
+	for _, r in refusalsOf(p) do
+		table.insert(out, `{p.Name}: refused {r.Tool} x{r.Count}: {r.ScopeHint}`)
+	end
+	return out
+end
+
+-- How each kind of name reads in a conflict line.
+local KINDS: { [string]: string } = {
+	command = "command /",
+	setting = "setting ",
+	action = "action ",
+	key = "key ",
+}
+
+--- One line per name the plugin shares with another source (contract
+--- spec 8.8): "zed: name collision (command /deploy): plugin:alpha keeps
+--- it, not plugin:zed". An older H7 sends none.
+function M.conflicts(p: PluginsPluginInfo): { string }
+	local out = {}
+	for _, c in p.Conflicts or {} do
+		local what = (KINDS[c.Kind] or "") .. c.Name
+		local losers = table.concat(c.Losers, ", ")
+		table.insert(out, `{p.Name}: name collision ({what}): {c.Winner} keeps it, not {losers}`)
+	end
+	return out
+end
+
+--- True when the panel gives the plugin a log button: a problem that may
+--- start. A plugin that does not start on this H7 gets none.
+function M.hasLog(p: PluginsPluginInfo): boolean
+	return M.isProblem(p) and not M.incompatible(p)
 end
 
 --- The plugins in panel order: problems first, then by name.
@@ -48,8 +117,20 @@ function M.row(p: PluginsPluginInfo): { string }
 	}
 end
 
---- What is wrong with a plugin and what to do, in one line.
-function M.problem(p: PluginsPluginInfo): string
+--- What is wrong with a plugin and what to do, in one line; nil when
+--- only its refusals are (`M.refusals`).
+function M.problem(p: PluginsPluginInfo): string?
+	if not troubled(p) then
+		return nil
+	end
+	if M.incompatible(p) then
+		local reason = reasonOf(p)
+		local text = p.Name .. ": " .. INCOMPATIBLE.Label
+		if reason ~= "" then
+			text ..= ": " .. reason
+		end
+		return text .. " · /plugin remove " .. p.Name
+	end
 	local parts = { p.Name .. ": " .. (if p.Message ~= "" then p.Message else statusOf(p).Label) }
 	if p.Code ~= "" then
 		table.insert(parts, "(" .. p.Code .. ")")

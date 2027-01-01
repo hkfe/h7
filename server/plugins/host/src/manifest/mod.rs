@@ -16,10 +16,11 @@
 //!   dependencies, conflicts and cycles, and the order to load them in.
 //! - [`to_json`] is the canonical JSON form (`h7-manifest json`).
 //! - [`types_gen`] writes a plugin's generated Luau types (settings, stores,
-//!   its dependencies' exports) under `<home>/types/plugins/<name>/`.
+//!   its dependencies' exports, hook points, error codes): the one file
+//!   `types/plugin.d.luau` of `h7 plugin types`.
 //!
 //! The rules are in `docs/plugins/manifest.md` and
-//! `docs/plugins/contract.md`; the shared cases in `qa/fixtures/manifest/`.
+//! `docs/plugins/contract.md`; the shared cases in `devtools/qa/fixtures/manifest/`.
 
 mod check;
 mod doc;
@@ -30,28 +31,24 @@ mod parse;
 mod problem;
 pub mod services;
 mod set;
-/// The services `[services]` may declare: written by devtools/apigen from
-/// apis/ (`gen` is a reserved word in Rust 2024, hence the path). Named
-/// apart from [`services`], the hand-written `[permissions]` table it
-/// replaces (plan M1.3), while both are in the tree.
-#[path = "gen/services.rs"]
-#[rustfmt::skip]
-pub mod v2_services;
 mod settings;
 pub mod types_gen;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use h7_errors::codes;
+
+pub use check::{PARKED_REFUSES_FROM, parked_level, scopes_to_add, static_calls};
 pub use json::{index_entry, to_json};
 pub use parse::{
     header_separator, interface_name, lazy_lasting, parse, parse_dir, parse_loose, program_name,
     valid_name,
 };
 pub use problem::{
-    Code, ErrorDoc, Fix, Level, Problem, core_error, core_errors, printable, valid_local_code,
+    Code, ErrorDoc, Fix, Problem, Severity, api2_error, first_sentence, printable, valid_local_code,
 };
-pub use set::{SetCheck, check_set};
+pub use set::{SetCheck, api_old, check_set, cmp_release};
 pub use settings::{
     Effective, Kind, Pattern, Setting, did_you_mean, effective_settings, validate_value,
 };
@@ -61,7 +58,7 @@ pub const SCHEMA: u32 = 3;
 
 /// Names no plugin may take: H7's own config tables and words. h7-core
 /// keeps a copy (`config::PLUGIN_RESERVED`) that h7-server's tests check;
-/// `tools/h7pkg/scaffold.py` keeps one that `tests/fixtures.rs` checks.
+/// `packaging/h7pkg/scaffold.py` keeps one that `tests/fixtures.rs` checks.
 pub const RESERVED: &[&str] = &[
     "allowed",
     "disabled",
@@ -110,6 +107,18 @@ pub struct Manifest {
     pub keys: BTreeMap<String, KeyDecl>,
     /// Schema 3: `[tools.<name>]`, the tools it gives the agent.
     pub tools: BTreeMap<String, ToolDecl>,
+    /// Plugin API 3: `[hooks.<key>]`, the hook points it uses, by schema
+    /// key (`tool_check`). Declaring one grants the point's scope.
+    pub hooks: BTreeMap<String, HookDecl>,
+    /// Plugin API 3: `[schedule.<name>]`, the jobs it may set, by name
+    /// (plugin API v3 23.5). Declaring one grants `schedule:jobs`.
+    pub schedule: BTreeMap<String, ScheduleDecl>,
+    /// Plugin API 3: `[provides]`, the named interfaces it provides, by
+    /// name, with the version it gives (plugin API v3 13.2).
+    pub provides: BTreeMap<String, semver::Version>,
+    /// Plugin API 3: `[uses]`, the named interfaces it uses, by name, with
+    /// the range it takes.
+    pub uses: BTreeMap<String, semver::VersionReq>,
     /// In file order, which is the order of the settings form.
     pub settings: Vec<Setting>,
     pub errors: BTreeMap<String, ErrorDoc>,
@@ -165,6 +174,30 @@ pub struct Conflict {
 #[derive(Debug, Clone)]
 pub struct Decl {
     pub description: String,
+    /// Schema 3: how to type it with its arguments, such as `/wt new <name>`.
+    pub usage: Option<String>,
+    /// Schema 3: it runs only in a thread.
+    pub needs_thread: Option<bool>,
+    /// Schema 3: the heading a client lists it under.
+    pub category: Option<String>,
+    /// Schema 3: other names it runs by, without the slash.
+    pub aliases: Vec<String>,
+    /// Schema 3: left out of the `/` menu; it still runs when typed.
+    pub hidden: Option<bool>,
+    /// Schema 3: its `[commands.<name>.args.<arg>]`, in file order.
+    pub args: Vec<ArgDecl>,
+}
+
+/// One argument of a command (plugin API v3 10.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArgDecl {
+    pub name: String,
+    /// text, choice, thread, path, model or option.
+    pub kind: String,
+    pub required: bool,
+    /// A choice the plugin completes through `plugin.complete`.
+    pub complete: bool,
+    pub doc: Option<String>,
 }
 
 /// A key: in schema 2 a key such as `ctrl+b`, in schema 3 an action with
@@ -194,7 +227,13 @@ pub struct Service {
 /// A tool the agent can call (`[tools.<name>]`).
 #[derive(Debug, Clone)]
 pub struct ToolDecl {
+    /// What the person reads.
     pub description: String,
+    /// What the model reads (`model_doc`), when it is not the description.
+    pub model_doc: Option<String>,
+    /// A short text for the approval card, with `{field}` holes filled
+    /// from the input (`confirm`).
+    pub confirm: Option<String>,
     /// The install prompt offers to allow it without asking.
     pub read_only: bool,
     /// The call's time limit: 30 s unless it says more, at most 600 s.
@@ -202,6 +241,26 @@ pub struct ToolDecl {
     /// The tool's JSON Schema (`input`), an object schema; with none,
     /// `{"type": "object"}`: the tool takes no arguments.
     pub input: serde_json::Value,
+}
+
+/// A hook point the plugin uses (`[hooks.<key>]`, plugin API v3 8.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookDecl {
+    /// The reason shown at install.
+    pub why: String,
+    /// Its place in the chain within its tier: higher runs first, from
+    /// -100 to 100.
+    pub priority: i32,
+    /// What a fault or a lost holder counts as: one of the point's
+    /// `fail_choices`. `None` takes the point's `fail`.
+    pub fail: Option<String>,
+}
+
+/// A job the plugin may set (`[schedule.<name>]`, plugin API v3 23.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleDecl {
+    /// The reason shown at install, on the trust card's Jobs line.
+    pub why: String,
 }
 
 /// What a plugin may ask for, each with the reason shown when it asks.
@@ -266,6 +325,9 @@ pub struct Load {
     pub on: Vec<String>,
     /// Schema 3: load at start.
     pub eager: bool,
+    /// Schema 4: why it loads at start, for the store (plugin API v3 12).
+    /// The registry warns on `eager = true` without it.
+    pub eager_why: Option<String>,
     /// Schema 3: the heap limit, in bytes.
     pub memory: u64,
 }
@@ -382,7 +444,7 @@ pub fn check_dir(dir: &Path) -> Vec<Problem> {
         out.push(
             Problem::core(
                 &m.name,
-                "manifest_invalid",
+                codes::MANIFEST_INVALID,
                 format!(
                     "the folder is {folder:?} but the manifest's name is {:?}",
                     m.name
@@ -403,7 +465,7 @@ pub fn check_dir(dir: &Path) -> Vec<Problem> {
         for (line, call) in lazy_lasting(&code) {
             let mut p = Problem::core(
                 &m.name,
-                "lazy_lasting",
+                codes::PLUGIN_LAZY_LASTING,
                 format!("a lazy plugin calls {call} when it loads"),
             );
             p.at = Some((init.to_string_lossy().into_owned(), line, 1));

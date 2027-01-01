@@ -1,0 +1,466 @@
+#:schema ../schema.json
+# More codes of the `plugin` service's area (error codes spec 7.1). The area
+# is the service's, so the file has no [area].
+
+[errors.plugin_error]
+title = "A plugin stopped"
+next = "it restarts in 30 s, or /plugin reload {name} · /plugin log {name}"
+fix = "read the error in the plugin log and fix the code that raised it"
+doc = "A plugin raised an error or crashed. It restarts after 30 s, 2 min, then 10 min, then stays parked until reloaded."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+
+[errors.plugin_problems]
+title = "A plugin folder has problems that stop it"
+next = "fix the problems listed; h7-server plugin check <folder> lists every one"
+fix = "fix the problems listed; h7-server plugin check <folder> lists every one"
+doc = "h7-server plugin check found error-level problems in a plugin folder, or pack refused a folder whose manifest does not check."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+
+[errors.plugin_refused]
+title = "A plugin made a call its manifest does not allow"
+message = "{plugin} was refused {tool}"
+next = "update the plugin, or tell its author: /plugin log shows the fix"
+fix = "declare the scope the call needs in [services] in plugin.toml; the plugin log and /plugin name it"
+doc = "The Warden refused a call against the plugin's own grant: a fault of its manifest, not of the moment. The plugin log gets the first in full, the plugin's /plugin row counts the rest, and one notice is raised per plugin, tool and plugin version."
+class = "grant"
+severity = "warn"
+fixer = "author"
+retry = "no"
+once = ["plugin", "tool"]
+
+[errors.plugin_folder]
+title = "A plugin folder cannot be packed or made"
+next = "check the folder and its files, then try again"
+fix = "keep the folder to the plugin layout; h7 plugin new shows it"
+doc = "h7-server plugin pack, publish or new met a file off the plugin layout, a bad name, a folder that is in the way, or a file it could not read or write."
+class = "input"
+severity = "error"
+fixer = "author"
+retry = "no"
+
+[errors.plugin_flood]
+title = "A plugin asks for too much at once"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "look for a loop that calls without waiting; /plugin log {plugin} shows it"
+doc = "The plugin has more requests waiting than any real load makes, so it is asking in a loop."
+class = "plugin"
+severity = "warn"
+fixer = "author"
+retry = "auto"
+
+[errors.plugin_task_failed]
+title = "A spawned task raised an error without a code"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "see the cause; raise h7:Error(...) for a coded error"
+doc = "Tasks:Spawn ran a function that raised a plain error. Its Future fails with this code. When nothing awaits it or takes it with Then, the fault book counts it."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+show = "title"
+replaces = ["h7/task_failed"]
+
+[errors.plugin_too_many]
+title = "A plugin holds too many timers, sleeps or tasks"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "remove a timer or let tasks finish before starting more"
+doc = "A plugin holds at most 64 timers (Delay, Every and a pending Debounce), 256 pending sleeps and 32 spawned tasks. Past that it is arming them in a loop."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+replaces = ["h7/too_many"]
+
+[errors.plugin_call_failed]
+title = "Another plugin's exported function failed"
+next = "/plugin log {plugin} shows why"
+fix = "handle the failed call, or fix what its error names"
+doc = "A call to another plugin's export raised an error or ran past its budget."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+replaces = ["h7/call_failed"]
+
+[errors.plugin_dep_missing]
+title = "A plugin needs another plugin that is not there"
+next = "install the plugin it needs with /plugin install <name>, or add it under [dependencies]"
+doc = "A plugin this one needs is not installed, not loaded, or exports nothing."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+replaces = ["h7/dep_missing"]
+
+[errors.plugin_export_cycle]
+title = "Calls between plugins nest too deep"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "look for two plugins that call each other while answering"
+doc = "Exported calls between plugins nest past the depth limit, which a cycle of awaits does."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+replaces = ["h7/export_cycle"]
+
+[errors.plugin_lazy_lasting]
+title = "A lazy plugin made a lasting call while it loaded"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "make the plugin eager ([load] lazy = false), or move the call out of load"
+doc = "A lazy plugin may only make calls that end while it loads; subscriptions and streams wait. It may not set the theme, motion, working words, the status line or an idle key when it loads."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+replaces = ["h7/lazy_lasting"]
+
+[errors.plugin_not_async]
+title = "A plugin waited outside a task"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "wrap the code in Tasks:Spawn"
+doc = "Waiting (Signal:Wait(), Future:Await()) only works inside a task, not in plain code."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+replaces = ["h7/not_async"]
+
+[errors.plugin_service_undeclared]
+title = "A plugin used a service it did not declare"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "add the service to [services] in plugin.toml, with the scopes it needs"
+doc = "h7:GetService names a service the plugin's manifest does not list."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+replaces = ["h7/service_undeclared"]
+
+[errors.plugin_service_unknown]
+title = "A plugin declares a service this H7 does not have"
+next = "remove it from [services] in plugin.toml, or update H7"
+doc = "A key under [services] in plugin.toml names no service in this H7's schema."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+replaces = ["h7/service_unknown"]
+
+[errors.plugin_service_version]
+title = "A plugin asks for a service version this H7 does not have"
+next = "change the range in plugin.toml, or update H7"
+doc = "The version range under [services] does not match the version of that service this H7 serves."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+replaces = ["h7/service_version"]
+
+[errors.plugin_stream_overrun]
+title = "A plugin did not keep up with a stream"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "read the stream with Next in a loop while it is open"
+doc = "The plugin left a stream's queue full, so H7 closed the stream and told the service to stop. Nothing is retried."
+class = "plugin"
+severity = "warn"
+fixer = "author"
+retry = "auto"
+replaces = ["h7/stream_overrun"]
+
+[errors.plugin_json_invalid]
+title = "the text is not JSON"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "check what the server sent"
+doc = "Net's Response:Json (0.5): the body does not parse as JSON."
+class = "input"
+severity = "error"
+fixer = "author"
+retry = "no"
+replaces = ["h7/json"]
+
+[errors.plugin_runs_parked]
+title = "runs = \"with-thread\" is not built yet: the plugin runs at home"
+next = "nothing to do: the plugin works the same in 0.6.0"
+fix = "remove runs from plugin.toml, or keep it: it changes nothing yet"
+doc = "The manifest asks to run the plugin with each thread; 0.6.0 runs every plugin at home, so the key changes nothing yet."
+class = "info"
+severity = "warn"
+fixer = "author"
+retry = "no"
+replaces = ["h7/runs_parked"]
+
+[errors.plugin_api_level]
+title = "A plugin called something it may not use at its API level"
+next = "update the plugin, or tell its author: /plugin log shows the call"
+fix = "call a stable API instead; a proposed call works only while the plugin runs from a dev folder"
+doc = "The plugin host refused a call whose level is not stable (plugin API v3 16.5): a proposed call from a plugin that does not run from a dev folder, or an internal call from a plugin the schema does not list. Nothing was sent."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+
+[errors.plugin_api_mismatch]
+title = "The plugin needs a plugin API this H7 does not have"
+next = "update H7, or install a version of the plugin made for this API"
+doc = "The plugin needs a plugin API this H7 does not have."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+replaces = ["h7/api_mismatch"]
+
+[errors.plugin_api_old]
+title = "The plugin is written for plugin API 2, which this H7 no longer starts"
+next = "update the plugin, or tell its author to run h7-server plugin migrate on it"
+fix = "run h7-server plugin migrate <folder>, then h7-server plugin check --strict <folder>"
+doc = "The plugin's manifest says schema = 3, which is plugin API 2. This H7 starts plugin API 3 (schema = 4) only. h7-server plugin migrate sets schema = 4, moves [h7] min and the service ranges to this H7, and adds the scopes the code's calls need."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+
+[errors.plugin_needs_newer_h7]
+title = "The plugin needs a newer H7"
+next = "run h7 update"
+doc = "The plugin needs a newer H7."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+replaces = ["h7/h7_too_old"]
+
+[errors.plugin_dep_version]
+title = "A plugin this one needs has the wrong version"
+next = "update the plugin it needs, or this one"
+doc = "A plugin this one needs is installed, but in a version outside the range it asks for."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+replaces = ["h7/dep_version"]
+
+[errors.plugin_export_missing]
+title = "No plugin provides the interface asked for"
+next = "check the interface name and that its provider has loaded before calling h7.use"
+doc = "No loaded plugin provides the requested interface in this runtime."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+replaces = ["h7/export_missing"]
+
+[errors.plugin_export_version]
+title = "No provider offers the version asked for"
+next = "check the range passed to h7.use or install a compatible provider"
+doc = "No loaded provider offers a version of the interface in the requested range."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+replaces = ["h7/export_version"]
+
+[errors.plugin_dep_cycle]
+title = "Plugins need each other in a cycle"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "remove one of the dependencies, or one of the plugins"
+doc = "Plugins need each other in a cycle, so none of them can load first."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+replaces = ["h7/dep_cycle"]
+
+[errors.plugin_dep_blocked]
+title = "A plugin this one needs did not load"
+next = "fix the problem of the plugin it needs first"
+doc = "A plugin this one needs could not load, so this one is not loaded either."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+replaces = ["h7/dep_blocked"]
+
+[errors.plugin_conflict]
+title = "Two installed plugins conflict"
+next = "remove one of them"
+doc = "Two installed plugins conflict; this one is not loaded."
+class = "config"
+severity = "error"
+fixer = "person"
+retry = "no"
+replaces = ["h7/conflict"]
+
+[errors.plugin_setting_invalid]
+title = "A plugin setting has a value the plugin does not accept"
+next = "fix the value under [plugins.<name>] in config.toml, or reset it in /plugins"
+doc = "A setting in config.toml has a value the plugin does not accept; its default is used."
+class = "config"
+severity = "warn"
+fixer = "person"
+retry = "no"
+replaces = ["h7/setting_invalid"]
+
+[errors.plugin_setting_unknown]
+title = "config.toml sets a key the plugin does not declare"
+next = "check the spelling, or remove the key"
+doc = "config.toml sets a key the plugin does not declare."
+class = "config"
+severity = "warn"
+fixer = "person"
+retry = "no"
+replaces = ["h7/setting_unknown"]
+
+[errors.plugin_setting_legacy]
+title = "A plugin setting is in the old place in config.toml"
+next = "run h7 config migrate to move it under [plugins.<name>]"
+doc = "A setting is read from the old [<name>] table of config.toml."
+class = "config"
+severity = "info"
+fixer = "person"
+retry = "no"
+replaces = ["h7/legacy_setting"]
+
+[errors.plugin_config_private]
+title = "A plugin read a config.toml key that is not its own"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "A plugin reads its own [plugins.<name>] keys, model, effort and theme"
+doc = "The plugin read a config.toml key that is not its own; it reads nil."
+class = "plugin"
+severity = "info"
+fixer = "author"
+retry = "no"
+replaces = ["h7/config_private"]
+
+[errors.plugin_header_mismatch]
+title = "A plugin's --! lines and plugin.toml disagree"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "remove the --! lines, or make them match [permissions]"
+doc = "The plugin's --! header lines and its plugin.toml disagree; plugin.toml wins."
+class = "plugin"
+severity = "warn"
+fixer = "author"
+retry = "no"
+replaces = ["h7/header_mismatch"]
+
+[errors.plugin_load_failed]
+title = "A plugin failed while loading"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "fix the error the plugin log shows for its load"
+doc = "The plugin failed while loading."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+replaces = ["h7/load_failed"]
+
+[errors.plugin_code_undeclared]
+title = "A plugin raised an error code it does not declare"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "add it under [errors.<code>] in plugin.toml"
+doc = "The plugin reported an error code its manifest does not declare."
+class = "plugin"
+severity = "warn"
+fixer = "author"
+retry = "no"
+replaces = ["h7/undeclared_code"]
+
+[errors.plugin_settings_stale]
+title = "The settings were reloaded while open"
+next = "make your change again and save"
+doc = "config.toml changed while the settings were open; they were reloaded."
+class = "state"
+severity = "info"
+fixer = "person"
+retry = "no"
+replaces = ["h7/stale_form"]
+
+[errors.plugin_trust_lost]
+title = "A default plugin was changed, so it asks for its permissions"
+next = "run h7 plugin reset-defaults to restore it, or allow it when asked"
+doc = "A default plugin was edited or shadowed by another file, so it asks for its permissions like any other plugin."
+class = "grant"
+severity = "warn"
+fixer = "person"
+retry = "no"
+replaces = ["h7/trust_lost"]
+
+[errors.plugin_overrun]
+title = "A plugin ran past its time budget"
+next = "see Profile in /plugins; update the plugin, or tell its author"
+fix = "make the handler that ran long do less per call, or split it with Tasks:Spawn"
+doc = "The plugin ran past its time budget."
+class = "plugin"
+severity = "warn"
+fixer = "author"
+retry = "no"
+replaces = ["h7/overrun"]
+
+[errors.plugin_faulted]
+title = "A plugin was turned off after repeated failures"
+next = "turn it on again in /plugins after an update, or tell its author: /plugin log shows what it did"
+fix = "fix the errors or overruns the plugin log shows"
+doc = "The plugin was turned off after repeated errors or overruns."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+replaces = ["h7/faulted"]
+
+[errors.net_host_denied]
+title = "the plugin may not reach this host"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "add the host to [services] net hosts in plugin.toml"
+doc = "Net (0.5's request table): the host is not one plugin.toml lists, or a listed bare or wildcard host is a private address."
+class = "grant"
+severity = "error"
+fixer = "author"
+retry = "no"
+deprecated = "0.7.0"
+
+[errors.net_timeout]
+title = "the request got no answer in time"
+next = "try again, or give a larger TimeoutMs"
+doc = "Net (0.5's request table): no answer came within TimeoutMs."
+class = "network"
+severity = "error"
+fixer = "none"
+retry = "yes"
+deprecated = "0.7.0"
+
+[errors.net_too_large]
+title = "the response body is larger than MaxBytes"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "ask for a smaller body, or a larger MaxBytes"
+doc = "Net (0.5's request table): the body was cut at MaxBytes."
+class = "limit"
+severity = "error"
+fixer = "author"
+retry = "no"
+deprecated = "0.7.0"
+
+[errors.perm_denied]
+title = "a secret may not go to this host"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "list the host in the secret setting's hosts in plugin.toml"
+doc = "Net (0.5's request table): a Secret header value on its way to a host its setting does not list; nothing was sent."
+class = "grant"
+severity = "error"
+fixer = "author"
+retry = "no"
+deprecated = "0.7.0"
+
+[errors.plugin_code_foreign]
+title = "A plugin raised another owner's error code"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "raise only the plugin's own codes, or pass an error through unchanged"
+doc = "A plugin raised a table whose code belongs to H7 or another plugin, and that it did not get from a failed call. The plugin log keeps the original."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"

@@ -11,6 +11,8 @@ fn every_plugin_actor_call_has_its_tool() {
         ("invoke", "plugin:invoke"),
         ("exports", "plugin:exports"),
         ("ui_event", "plugin:ui"),
+        ("ask_page", "plugin:ui"),
+        ("complete", "plugin:command"),
     ] {
         assert_eq!(registry::method("plugin", m).unwrap().requires.tool, tool);
     }
@@ -30,16 +32,36 @@ fn the_plugins_service_reads_and_manages() {
         let info = registry::method("plugins", m).unwrap();
         assert_eq!(info.requires.tool, "plugins:manage");
         // I1 lets paired clients (Plan 8 pairs them at I1) manage plugins.
-        // Plugins never hold plugins:manage (catalog::NEVER_GRANTED), so
+        // Plugins never hold plugins:manage (not grantable in GRANTS), so
         // isolation is not what keeps a plugin out.
         assert_eq!(info.requires.isolation, Isolation::I1, "{m}");
     }
 }
 
 #[test]
+fn dev_folders_need_plugins_dev_which_no_plugin_holds() {
+    for m in ["dev_add", "dev_remove"] {
+        let info = registry::method("plugins", m).unwrap();
+        assert_eq!(info.requires.tool, "plugins:dev", "{m}");
+        assert_eq!(info.requires.isolation, Isolation::I1, "{m}");
+    }
+    let scope = registry::grant("plugins").unwrap().scope("dev").unwrap();
+    assert!(!scope.grantable);
+}
+
+#[test]
 fn the_prompt_desk_answers_install_prompts_with_its_own_tool() {
     // The desk's grant holds only prompt:reply (Plan 8), at I0.
     let info = registry::method("plugins", "reply").unwrap();
+    assert_eq!(info.requires.tool, "prompt:reply");
+    assert_eq!(info.requires.isolation, Isolation::I0);
+}
+
+#[test]
+fn the_prompt_desk_answers_a_plugins_ask_with_its_own_tool() {
+    // A plugin's ask opens a Prompt under plugin/<name> (contract spec
+    // 5.4), so the desk sends plugin.reply there with its own grant.
+    let info = registry::method("plugin", "reply").unwrap();
     assert_eq!(info.requires.tool, "prompt:reply");
     assert_eq!(info.requires.isolation, Isolation::I0);
 }
@@ -77,6 +99,7 @@ fn the_messages_have_the_fields_the_host_fills() {
         message: "m".into(),
         cause: "c".into(),
         restarts: 1,
+        problem: None,
     };
     assert_eq!(s.restarts, 1);
     let i = h7_services_api::pb::plugins::PluginInfo {

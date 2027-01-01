@@ -1,0 +1,565 @@
+// The link's service ports (src/connection/sdk/ports.ts): the same
+// cases as the TUI's copy of them (clients/tui/test/sdk_ports.test.ts), until
+// the two are one in @h7/client.
+
+// The service ports (thread at its own address, threads, commands,
+// backends, catalog) over FakeGateway and a scripted Transport, and the log
+// decoders that turn thread.* entries into the TUI's v8 events.
+
+import { afterEach, describe, expect, test } from "bun:test"
+
+import { create, type DescMessage, fromBinary, type MessageInitShape, toBinary } from "@bufbuild/protobuf"
+import { H7Client, newSeed, signerFromSeed } from "@h7/client"
+import type { Transport } from "@h7/client/gen"
+import * as bk from "@h7/client/pb/h7/svc/backends_pb"
+import * as cat from "@h7/client/pb/h7/svc/catalog_pb"
+import * as cmd from "@h7/client/pb/h7/svc/commands_pb"
+import * as th from "@h7/client/pb/h7/svc/thread_pb"
+import * as ths from "@h7/client/pb/h7/svc/threads_pb"
+import { FakeGateway } from "@h7/client/testing"
+
+import { ServerError } from "../src/connection/errors"
+import { logDecoders, messageToModel } from "../src/connection/sdk/decode"
+import { appAddressOf, isTopThread, LIST_MAX, LIST_PARALLEL, portsOver, sameFolder, servicePorts } from "../src/connection/sdk/ports"
+import type { LogRecord, Ports } from "../src/connection/sdk/types"
+import { NODE, T1 } from "./sdk_fakes"
+
+const bin = <D extends DescMessage>(schema: D, init: MessageInitShape<D>) => toBinary(schema, create(schema, init))
+
+const closers: (() => void)[] = []
+afterEach(() => {
+  for (const c of closers.splice(0)) c()
+})
+
+async function world() {
+  const gw = await FakeGateway.create(NODE)
+  const client = await H7Client.connect({
+    endpoint: "mem:",
+    client: NODE.child("client", "desktop"),
+    signer: await signerFromSeed(newSeed()),
+    dial: gw.dial,
+    addressOf: appAddressOf(NODE),
+    wire: { redialInitialMs: 5, redialMaxMs: 20 },
+  })
+  closers.push(() => client.close())
+  return { gw, client, ports: servicePorts(client) }
+}
+
+const CLAUDE = { id: "claude", name: "Claude", kind: "cli" }
+
+describe("thread calls go to the thread's own address", () => {
+  test("open, send, steer, approve, answer and the thread controls", async () => {
+    const { gw, ports } = await world()
+    const seen: string[] = []
+    gw.handle("threads", "get", (a) => {
+      const r = fromBinary(ths.GetRequestSchema, a)
+      seen.push(`get ${r.thread}`)
+      return bin(ths.GetReplySchema, { info: { address: r.thread, headSeq: 3n, updatedMs: 5n } })
+    })
+    gw.handle("backends", "list", () => {
+      seen.push("backends")
+      return bin(bk.ListReplySchema, { backends: [CLAUDE, { id: "codex", name: "Codex" }] })
+    })
+    gw.handle("threads", "create", (a) => {
+      const r = fromBinary(ths.CreateRequestSchema, a)
+      seen.push(`create ${r.cwd} ${r.backend}`)
+      return bin(ths.CreateReplySchema, { thread: "h7://you/laptop/thread/2" })
+    })
+    // The thread at h7://you/laptop/thread/1: FakeGateway keys it by its last segment.
+    gw.handle("1", "send", (a) => {
+      const r = fromBinary(th.SendRequestSchema, a)
+      seen.push(`send ${r.text} ${r.images.map((i) => [...i].join(",")).join("|")}`)
+      return bin(th.SendReplySchema, { seq: 4n })
+    })
+    gw.handle("1", "steer", (a) => {
+      seen.push(`steer ${fromBinary(th.SteerRequestSchema, a).text}`)
+      return bin(th.SteerReplySchema, {})
+    })
+    gw.handle("1", "approve", (a) => {
+      const r = fromBinary(th.ApproveRequestSchema, a)
+      seen.push(`approve ${r.requestId} ${r.decision} ${r.editedJson} ${r.reason} ${r.mode}`)
+      return bin(th.ApproveReplySchema, {})
+    })
+    gw.handle("1", "answer_question", (a) => {
+      const r = fromBinary(th.AnswerQuestionRequestSchema, a)
+      seen.push(`answer ${r.requestId} ${JSON.stringify(r.answers)}`)
+      return bin(th.AnswerQuestionReplySchema, {})
+    })
+    gw.handle("1", "interrupt", () => (seen.push("interrupt"), bin(th.InterruptReplySchema, {})))
+    gw.handle("1", "close", () => (seen.push("close"), bin(th.CloseReplySchema, {})))
+    gw.handle("1", "remove_context", (a) => (seen.push(`chip ${fromBinary(th.RemoveContextRequestSchema, a).id}`), bin(th.RemoveContextReplySchema, { removed: true })))
+    gw.handle("catalog", "select", (a) => {
+      const r = fromBinary(cat.SelectRequestSchema, a)
+      seen.push(`select ${r.thread === T1 ? "t1" : r.thread} ${r.provider ?? "-"} ${r.model ?? "-"} ${JSON.stringify(r.options)}`)
+      return bin(cat.SelectReplySchema, {})
+    })
+    gw.handle("catalog", "set", (a) => {
+      const r = fromBinary(cat.SetRequestSchema, a)
+      seen.push(`set ${r.id} ${r.value}`)
+      return bin(cat.SetReplySchema, {})
+    })
+
+    expect(await ports.open({ thread: T1, cwd: "/work" })).toEqual({ thread: T1 })
+    expect(await ports.open({ chatId: T1, cwd: "/work" })).toEqual({ thread: T1 })
+    expect(await ports.open({ cwd: "/work" })).toEqual({ thread: "h7://you/laptop/thread/2" })
+    expect(await ports.send({ thread: T1, text: "hi", attachments: [{ kind: "image", media_type: "image/png", data: "AQID" }], sendId: "s1" })).toEqual({
+      send_id: "s1",
+      state: "accepted",
+    })
+    expect(await ports.send({ thread: T1, text: "no id", attachments: [] })).toEqual({})
+    expect(await ports.send({ thread: T1, text: "more", attachments: [], steer: true })).toEqual({})
+    // thread.steer has no images: a steer with images goes as a normal send, images kept.
+    await ports.send({ thread: T1, text: "look", attachments: [{ kind: "image", media_type: "image/png", data: "AQID" }], steer: true })
+    // A mode switches the permission mode: the App's remember scope is not sent; always is allow.
+    await ports.approve({ thread: T1, requestId: "r1", decision: "always", input: { path: "/a" }, reason: "ok", scope: "folder" })
+    await ports.approve({ thread: T1, requestId: "r2", decision: "deny" })
+    await ports.answer(T1, "q1", { "Which?": "A" })
+    await ports.interrupt(T1)
+    await ports.chipRemove(T1, 7)
+    // The model and mode are picks from the catalog: catalog.select.
+    await ports.select({ thread: T1, provider: "claude", model: "opus", options: {} })
+    await ports.select({ thread: T1, options: { mode: "plan" } })
+    await ports.set("theme", "light")
+    await ports.close(T1)
+
+    expect(seen).toEqual([
+      `get ${T1}`,
+      `get ${T1}`,
+      "backends",
+      "create /work claude",
+      "send hi 1,2,3",
+      "send no id ",
+      "steer more",
+      "send look 1,2,3",
+      `approve r1 allow {"path":"/a"} ok undefined`,
+      "approve r2 deny undefined undefined undefined",
+      `answer q1 {"Which?":"A"}`,
+      "interrupt",
+      "chip 7",
+      "select t1 claude opus {}",
+      `select t1 - - {"mode":"plan"}`,
+      "set theme light",
+      "close",
+    ])
+  })
+
+  test("the backend list is read once per ports object", async () => {
+    const { gw, ports } = await world()
+    let lists = 0
+    gw.handle("backends", "list", () => (lists++, bin(bk.ListReplySchema, { backends: [CLAUDE] })))
+    gw.handle("threads", "create", () => bin(ths.CreateReplySchema, { thread: T1 }))
+    await ports.open({ cwd: "/a" })
+    await ports.open({ cwd: "/b" })
+    expect(lists).toBe(1)
+  })
+
+  test("a client built without appAddressOf fails at construction, not on the first thread call", async () => {
+    const gw = await FakeGateway.create(NODE)
+    const client = await H7Client.connect({ endpoint: "mem:", client: NODE.child("client", "desktop"), signer: await signerFromSeed(newSeed()), dial: gw.dial })
+    closers.push(() => client.close())
+    expect(() => servicePorts(client)).toThrow(/addressOf/)
+  })
+})
+
+describe("open refusals", () => {
+  test("an unknown thread, a 0.5 chat id and no backend", async () => {
+    const { gw, ports } = await world()
+    let calls = 0
+    gw.handle("threads", "get", () => (calls++, bin(ths.GetReplySchema, {})))
+    gw.handle("backends", "list", () => bin(bk.ListReplySchema, { backends: [] }))
+    const code = (p: Promise<unknown>) => p.then(() => "ok", (e: ServerError) => e.code)
+    expect(await code(ports.open({ thread: T1, cwd: "/w" }))).toBe("not_found")
+    expect(calls).toBe(1)
+    expect(await code(ports.open({ chatId: "abc-claude-id", cwd: "/w" }))).toBe("not_found")
+    expect(calls).toBe(1)
+    expect(await code(ports.open({ cwd: "/w" }))).toBe("unavailable")
+  })
+
+  test("a thread this window just made opens although the server does not list it yet", async () => {
+    const { gw, ports } = await world()
+    let calls = 0
+    gw.handle("threads", "get", () => (++calls < 3 ? bin(ths.GetReplySchema, {}) : bin(ths.GetReplySchema, { info: { address: T1 } })))
+    gw.handle("threads", "create", () => bin(ths.CreateReplySchema, { thread: T1 }))
+    gw.handle("backends", "list", () => bin(bk.ListReplySchema, { backends: [CLAUDE] }))
+    await ports.open({ cwd: "/w" })
+    expect(await ports.open({ thread: T1, cwd: "/w" })).toEqual({ thread: T1 })
+    expect(calls).toBe(3)
+  })
+
+  test("a thread the list has, made by another window, opens although the server does not find it yet; one that goes meanwhile does not", async () => {
+    const { gw, ports } = await world()
+    let calls = 0
+    gw.handle("threads", "get", () => (++calls < 3 ? bin(ths.GetReplySchema, {}) : bin(ths.GetReplySchema, { info: { address: T1 } })))
+    expect(await ports.open({ thread: T1, cwd: "/w", listed: () => true })).toEqual({ thread: T1 })
+    expect(calls).toBe(3)
+    calls = -10
+    const gone = ports.open({ thread: T1, cwd: "/w", listed: () => calls < -8 })
+    expect(await gone.catch((e: ServerError) => e.code)).toBe("not_found")
+    expect(calls).toBe(-8)
+  })
+
+  test("a service error comes through with its H7 code", async () => {
+    const { gw, ports } = await world()
+    gw.handle("1", "send", () => {
+      throw Object.assign(new Error("closed"), { code: "h7/thread_closed" })
+    })
+    const e = await ports.send({ thread: T1, text: "x", attachments: [] }).catch((x) => x)
+    expect((e as { code: string }).code).toBe("h7/thread_closed")
+  })
+})
+
+describe("rename, pin, fork and the entries of a log", () => {
+  test("each goes to the thread's own address", async () => {
+    const seen: unknown[] = []
+    const ports = portsOver(
+      scripted({
+        "thread:rename": (req, to) => (seen.push([to, fromBinary(th.RenameRequestSchema, req).title]), bin(th.RenameReplySchema, {})),
+        "thread:pin": (req, to) => (seen.push([to, fromBinary(th.PinRequestSchema, req).pinned]), bin(th.PinReplySchema, {})),
+        "thread:fork": (req, to) => (seen.push([to, fromBinary(th.ForkRequestSchema, req).title]), bin(th.ForkReplySchema, { thread: "h7://you/laptop/thread/9" })),
+      }),
+    )
+    await ports.rename(T1, "A name")
+    await ports.pin(T1, true)
+    expect([await ports.fork(T1), await ports.fork(T1, "Try")]).toEqual(["h7://you/laptop/thread/9", "h7://you/laptop/thread/9"])
+    expect(seen).toEqual([[T1, "A name"], [T1, true], [T1, undefined], [T1, "Try"]])
+  })
+
+  test("a log is read page by page, up to the entry asked for", async () => {
+    const all = [1, 2, 3, 4, 5].map((n) => ({ seq: BigInt(n), hash: new Uint8Array([n]), kind: "thread.text", payload: new Uint8Array([n]) }))
+    const from: [bigint, number | undefined][] = []
+    const ports = portsOver(
+      scripted({
+        "threads.transcript": (req) => {
+          const { afterSeq, afterHash } = fromBinary(ths.TranscriptRequestSchema, req)
+          from.push([afterSeq, afterHash?.[0]])
+          return all.filter((entry) => entry.seq > afterSeq).slice(0, 2).map((entry) => bin(ths.TranscriptReplySchema, { entry }))
+        },
+      }),
+    )
+    expect((await ports.entries!(T1, 3n)).map((entry) => entry.seq)).toEqual([1n, 2n, 3n])
+    expect(from).toEqual([[0n, undefined], [2n, 2]])
+    // More than there are.
+    expect(await ports.entries!(T1, 9n)).toHaveLength(5)
+  })
+})
+
+describe("commands", () => {
+  test("run, an unknown command and a usage error", async () => {
+    const { gw, ports } = await world()
+    const runs: cmd.RunRequest[] = []
+    gw.handle("commands", "run", (a) => {
+      const r = fromBinary(cmd.RunRequestSchema, a)
+      runs.push(r)
+      if (r.line.startsWith("/nope")) throw Object.assign(new Error("no such command"), { code: "h7/command_unknown" })
+      if (r.line.startsWith("/bad")) throw Object.assign(new Error("usage"), { code: "h7/command_usage" })
+      return bin(cmd.RunReplySchema, { text: "0.6.0" })
+    })
+
+    expect(await ports.runCommand({ cwd: "/w", name: "version", args: "" })).toEqual({ handled: true, text: "0.6.0" })
+    expect(await ports.runCommand({ cwd: "/w", thread: T1, name: "log", args: "tail 5" })).toEqual({ handled: true, text: "0.6.0" })
+    expect(await ports.runCommand({ cwd: "/w", name: "nope", args: "" })).toEqual({ handled: false })
+    const bad = await ports.runCommand({ cwd: "/w", name: "bad", args: "" }).catch((x) => x)
+    expect((bad as { code: string }).code).toBe("h7/command_usage")
+    expect(runs.map((r) => [r.line, r.thread ?? null])).toEqual([
+      ["/version", null],
+      ["/log tail 5", T1],
+      ["/nope", null],
+      ["/bad", null],
+    ])
+    expect(runs[0]?.client?.kind).toBe("desktop")
+  })
+})
+
+test("each change to the queue is its thread.queue_* call at the rev the window saw", async () => {
+  const seen: string[] = []
+  const ports = portsOver(
+    scripted({
+      "thread:queue_edit": (a) => {
+        const r = fromBinary(th.QueueEditRequestSchema, a)
+        seen.push(`edit ${r.id}@${r.rev} ${r.text}`)
+        return bin(th.QueueEditReplySchema, { rev: r.rev + 1n })
+      },
+      "thread:queue_withdraw": (a) => {
+        const r = fromBinary(th.QueueWithdrawRequestSchema, a)
+        seen.push(`withdraw ${r.id}@${r.rev}`)
+        return bin(th.QueueWithdrawReplySchema, {})
+      },
+      "thread:queue_move": (a) => {
+        const r = fromBinary(th.QueueMoveRequestSchema, a)
+        seen.push(`move ${r.id}@${r.rev} to ${r.to}`)
+        return bin(th.QueueMoveReplySchema, {})
+      },
+      "thread:queue_send_now": (a) => {
+        const r = fromBinary(th.QueueSendNowRequestSchema, a)
+        seen.push(`send_now ${r.id}@${r.rev}`)
+        return bin(th.QueueSendNowReplySchema, {})
+      },
+    }),
+  )
+  for (const op of [{ kind: "edit", text: "new" }, { kind: "withdraw" }, { kind: "move", to: 0 }, { kind: "send_now" }] as const) expect(await ports.queue(T1, "q2", 3, op)).toEqual({})
+  expect(seen).toEqual(["edit q2@3 new", "withdraw q2@3", "move q2@3 to 0", "send_now q2@3"])
+})
+
+test("a stop is commands.stop, with whether only an idle server stops", async () => {
+  const seen: unknown[] = []
+  const ports = portsOver(scripted({ "commands.stop": (req) => (seen.push(fromBinary(cmd.StopRequestSchema, req).ifIdle), bin(cmd.StopReplySchema, {})) }))
+  await ports.stop()
+  await ports.stop(true)
+  expect(seen).toEqual([false, true])
+})
+
+describe("ports with no service", () => {
+  test("seen and detach resolve; onDelta never fires", async () => {
+    const calls: string[] = []
+    const ports = portsOver(recording(calls))
+    await ports.seen(T1, "r1")
+    await ports.detach(T1)
+    let fired = 0
+    const stop = ports.onDelta(() => fired++)
+    expect(typeof stop).toBe("function")
+    stop()
+    expect(fired).toBe(0)
+    expect(calls).toEqual([])
+  })
+})
+
+/** A Transport that records every call and answers none. */
+function recording(calls: string[]): Transport {
+  return scripted({}, calls)
+}
+
+type Script = Record<string, (req: Uint8Array, service: string) => Uint8Array | Uint8Array[]>
+
+function scripted(script: Script, calls: string[] = []): Transport {
+  const pick = (service: string, method: string) => {
+    calls.push(`${service}.${method}`)
+    const key = service.startsWith("h7://") ? `thread:${method}` : `${service}.${method}`
+    const fn = script[key]
+    if (!fn) throw Object.assign(new Error(`no ${key}`), { code: "h7/gateway_no_handler" })
+    return fn
+  }
+  return {
+    call: async (service, method, req) => {
+      const r = pick(service, method)(req, service)
+      if (Array.isArray(r)) throw new Error("a call answers one reply")
+      return r
+    },
+    stream: (service, method, req) =>
+      (async function* () {
+        const r = pick(service, method)(req, service)
+        for (const item of Array.isArray(r) ? r : [r]) yield item
+      })(),
+    subscribe: () => () => {},
+    fire: () => {},
+    invoke: async () => new Uint8Array(),
+    listen: () => () => {},
+  }
+}
+
+describe("listChats", () => {
+  const A = "h7://you/laptop/thread/a"
+  const B = "h7://you/laptop/thread/b"
+  const C = "h7://you/laptop/thread/c"
+  const created = (cwd: string, title?: string) =>
+    bin(ths.TranscriptReplySchema, {
+      entry: { seq: 1n, kind: "thread.created", payload: bin(th.CreatedEventSchema, { cwd, backend: "claude", ...(title ? { title } : {}) }) },
+    })
+  const script: Script = {
+    "threads.list": () =>
+      bin(ths.ListReplySchema, {
+        threads: [
+          { address: A, headSeq: 9n, updatedMs: 2000n },
+          { address: B, headSeq: 2n, updatedMs: 1000n },
+          { address: C, headSeq: 1n, updatedMs: 500n },
+        ],
+      }),
+    "threads.transcript": (req) => {
+      const r = fromBinary(ths.TranscriptRequestSchema, req)
+      if (r.thread === A) return [created("/a", "Fix the build")]
+      if (r.thread === B) return [created("/b")]
+      throw Object.assign(new Error("gone"), { code: "h7/threads_not_found" })
+    },
+  }
+
+  test("all threads, with title, folder and time; an unreadable one is skipped", async () => {
+    const ports: Ports = portsOver(scripted(script))
+    expect(await ports.listChats("/a", "all")).toEqual([
+      { id: A, title: "Fix the build", cwd: "/a", updated_at: 2000, pinned: false },
+      { id: B, title: "", cwd: "/b", updated_at: 1000, pinned: false },
+    ])
+  })
+
+  test("here keeps the threads of this folder", async () => {
+    const ports = portsOver(scripted(script))
+    expect((await ports.listChats("/b", "here")).map((c) => c.id)).toEqual([B])
+    // The same folder with a trailing separator.
+    expect((await ports.listChats("/b/", "here")).map((c) => c.id)).toEqual([B])
+  })
+
+  test("subagent threads are not chats", async () => {
+    const SUB = `${A}/agent/1`
+    const FLAT = "h7://you/laptop/thread/f"
+    const calls: string[] = []
+    const read: string[] = []
+    const ports = portsOver(
+      scripted(
+        {
+          "threads.list": () =>
+            bin(ths.ListReplySchema, {
+              threads: [
+                { address: SUB, headSeq: 1n, updatedMs: 3000n },
+                { address: FLAT, headSeq: 1n, updatedMs: 2500n },
+                { address: A, headSeq: 9n, updatedMs: 2000n },
+              ],
+            }),
+          "threads.transcript": (req) => {
+            const r = fromBinary(ths.TranscriptRequestSchema, req)
+            read.push(r.thread)
+            const payload = r.thread === A ? bin(th.CreatedEventSchema, { cwd: "/a", backend: "claude" }) : bin(th.CreatedEventSchema, { cwd: "/a", backend: "claude", parent: A })
+            return [bin(ths.TranscriptReplySchema, { entry: { seq: 1n, kind: "thread.created", payload } })]
+          },
+        },
+        calls,
+      ),
+    )
+    expect((await ports.listChats("/a", "all")).map((c) => c.id)).toEqual([A])
+    // A thread below another is dropped by its address, before its log is read.
+    expect(read).toEqual([FLAT, A])
+  })
+
+  test("at most LIST_MAX chats, subagents not counted, LIST_PARALLEL logs read at once", async () => {
+    const subs = Array.from({ length: LIST_MAX }, (_, i) => ({ address: `${A}/agent/${i}`, headSeq: 1n, updatedMs: 9000n }))
+    const tops = Array.from({ length: LIST_MAX + 5 }, (_, i) => ({ address: `h7://you/laptop/thread/t${i}`, headSeq: 1n, updatedMs: BigInt(i) }))
+    let open = 0
+    let most = 0
+    const t: Transport = {
+      ...recording([]),
+      call: async (service, method) => {
+        if (service === "history") throw new Error("none")
+        expect(`${service}.${method}`).toBe("threads.list")
+        return bin(ths.ListReplySchema, { threads: [...subs, ...tops] })
+      },
+      stream: () =>
+        (async function* () {
+          open++
+          most = Math.max(most, open)
+          await new Promise((r) => setTimeout(r, 1))
+          open--
+          yield bin(ths.TranscriptReplySchema, { entry: { seq: 1n, kind: "thread.created", payload: bin(th.CreatedEventSchema, { cwd: "/w", backend: "claude" }) } })
+        })(),
+    }
+    const chats = await portsOver(t).listChats("/w", "all")
+    expect(chats.length).toBe(LIST_MAX)
+    expect(chats.map((c) => c.id)).toEqual(tops.slice(0, LIST_MAX).map((x) => x.address))
+    expect(most).toBe(LIST_PARALLEL)
+  })
+})
+
+describe("listChats helpers", () => {
+  test("isTopThread", () => {
+    expect(isTopThread("h7://you/laptop/thread/1")).toBe(true)
+    expect(isTopThread("h7://you/laptop/thread/1/agent/7")).toBe(false)
+    expect(isTopThread("h7://you/laptop")).toBe(false)
+    expect(isTopThread("h7://you/laptop/svc/threads")).toBe(false)
+    expect(isTopThread("not an address")).toBe(false)
+  })
+
+  test("sameFolder: case, either slash and trailing separators on Windows, exact case elsewhere; . and .. resolved", () => {
+    expect(sameFolder("C:\\Work\\App", "c:\\work\\app\\")).toBe(true)
+    expect(sameFolder("C:\\work\\app", "C:/work/app")).toBe(true)
+    expect(sameFolder("C:\\work\\app", "C:\\work\\other")).toBe(false)
+    expect(sameFolder("\\\\host\\share\\App", "\\\\HOST\\share\\app")).toBe(true)
+    expect(sameFolder("/work/app/", "/work/app")).toBe(true)
+    expect(sameFolder("/work/./x/../app", "/work/app")).toBe(true)
+    expect(sameFolder("/work/App", "/work/app")).toBe(false)
+    expect(sameFolder("/", "//")).toBe(true)
+  })
+})
+
+describe("log decoders", () => {
+  const real = logDecoders()
+  // The decoded events carry fields the v8 Event type does not name; compare them as plain data.
+  const decoders = { decode: (e: LogRecord): unknown[] => real.decode(e) }
+  let seq = 0n
+  const entry = (kind: string, payload: Uint8Array): LogRecord => ({ thread: T1, seq: ++seq, kind, actor: `${T1}/agent/main`, timeMs: 0n, payload })
+  const ev = <D extends DescMessage>(kind: string, schema: D, init: MessageInitShape<D>) => decoders.decode(entry(`thread.${kind}`, bin(schema, init)))
+
+  test("text, tool calls, results and the user's message", () => {
+    expect(ev("text", th.TextEventSchema, { text: "hello" })).toEqual([{ kind: "text", text: "hello" }])
+    expect(ev("tool_call", th.ToolCallEventSchema, { id: "t1", name: "Read", inputJson: '{"path":"/a"}' })).toEqual([
+      { kind: "tool_call", id: "t1", name: "Read", input: { path: "/a" } },
+    ])
+    expect(ev("tool_result", th.ToolResultEventSchema, { id: "t1", output: "ok", isError: false })).toEqual([{ kind: "tool_result", id: "t1", output: "ok", is_error: false }])
+    expect(ev("user_message", th.UserMessageEventSchema, { text: "hi" })).toEqual([{ kind: "user", text: "hi", images: 0 }])
+  })
+
+  test("a turn's end as v8 turn_ended", () => {
+    const out = ev("turn_ended", th.TurnEndedEventSchema, {
+      status: th.TurnStatus.COMPLETED,
+      usage: { inputTokens: 3n, rawJson: '{"input_tokens":3}' },
+      contextTokens: 10n,
+      contextWindow: 100n,
+      costUsd: 0.5,
+      durationMs: 1200n,
+    })
+    expect(out).toEqual([{ kind: "turn_ended", usage: { input_tokens: 3 }, cost_usd: 0.5, duration_ms: 1200, context_used: 10, context_window: 100, is_error: false }])
+    const failed = ev("turn_ended", th.TurnEndedEventSchema, { status: th.TurnStatus.FAILED, usage: { outputTokens: 2n } })
+    expect(failed).toEqual([
+      {
+        kind: "turn_ended",
+        usage: { input_tokens: 0, output_tokens: 2, cache_read_tokens: 0, cache_write_tokens: 0 },
+        cost_usd: 0,
+        duration_ms: 0,
+        context_used: 0,
+        context_window: 0,
+        is_error: true,
+      },
+    ])
+  })
+
+  test("enums by name, nested messages, renamed kinds and thinking ids", () => {
+    expect(ev("notice", th.NoticeEventSchema, { level: th.Level.WARN, text: "careful" })).toEqual([{ kind: "notice", level: "warn", text: "careful" }])
+    // v8 notice.level is required: an unset level is info.
+    expect(ev("notice", th.NoticeEventSchema, { text: "plain" })).toEqual([{ kind: "notice", level: "info", text: "plain" }])
+    const q = ev("question", th.QuestionEventSchema, {
+      requestId: "q1",
+      questions: [{ question: "Which?", header: "Pick", multiSelect: true, options: [{ label: "A", description: "first" }] }],
+      inputJson: "",
+    })
+    expect(q).toEqual([
+      { kind: "question", request_id: "q1", questions: [{ question: "Which?", header: "Pick", multi_select: true, options: [{ label: "A", description: "first" }] }] },
+    ])
+    expect(ev("approval", th.ApprovalEventSchema, { requestId: "r1", decision: "allow" })).toEqual([{ kind: "approval_resolved", request_id: "r1", decision: "allow" }])
+    expect(ev("answer", th.AnswerEventSchema, { requestId: "q1", answers: { Which: "A" } })).toEqual([{ kind: "approval_resolved", request_id: "q1", answers: { Which: "A" } }])
+    expect(ev("closed", th.ClosedEventSchema, { reason: "done" })).toEqual([{ kind: "ended", reason: "done" }])
+    expect(ev("session_started", th.SessionStartedEventSchema, { sessionId: "s", model: "m", cwd: "/w", mode: "default", tools: ["Read"] })).toEqual([
+      { kind: "started", session_id: "s", model: "m", cwd: "/w", mode: "default", tools: ["Read"], mcp_servers: [], slash_commands: [] },
+    ])
+    const thinking = decoders.decode({ ...entry("thread.thinking", bin(th.ThinkingEventSchema, { text: "hmm" })), seq: 41n })
+    expect(thinking).toEqual([{ kind: "thinking", id: "th-41", text: "hmm" }])
+  })
+
+  test("usage, goal and the approval kinds", () => {
+    expect(ev("usage", th.UsageEventSchema, { outputTokens: 12n })).toEqual([{ kind: "usage", output_tokens: 12 }])
+    expect(ev("goal", th.GoalEventSchema, { condition: "tests pass", state: "met", reason: "green" })).toEqual([{ kind: "goal", condition: "tests pass", state: "met", reason: "green" }])
+    expect(ev("approval_needed", th.ApprovalNeededEventSchema, { requestId: "r1", tool: "Bash", inputJson: '{"command":"ls"}', toolUseId: "tu1" })).toEqual([
+      { kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "ls" }, tool_use_id: "tu1" },
+    ])
+    expect(ev("approval_cancelled", th.ApprovalCancelledEventSchema, { requestId: "r1" })).toEqual([{ kind: "approval_cancelled", request_id: "r1" }])
+  })
+
+  test("kinds the TUI does not show, other services and bad bytes give nothing", () => {
+    expect(ev("task_ended", th.TaskEndedEventSchema, { taskId: "x", status: "done", summary: "s" })).toEqual([])
+    expect(ev("created", th.CreatedEventSchema, { cwd: "/w", backend: "claude" })).toEqual([])
+    expect(decoders.decode(entry("thread.nothing_like_this", new Uint8Array()))).toEqual([])
+    expect(decoders.decode(entry("tree.notice", bin(th.NoticeEventSchema, { text: "x" })))).toEqual([])
+    expect(decoders.decode(entry("thread.text", Uint8Array.of(0xff, 0xff)))).toEqual([])
+  })
+
+  test("messageToModel: bad *_json stays a string, empty *_json and unset fields are left out", () => {
+    const m = create(th.ApprovalNeededEventSchema, { requestId: "r", tool: "Bash", inputJson: "{not json" })
+    expect(messageToModel(m, th.ApprovalNeededEventSchema)).toEqual({ request_id: "r", tool: "Bash", input: "{not json" })
+    const e = create(th.ApprovalNeededEventSchema, { requestId: "r", tool: "Bash", inputJson: "" })
+    expect(messageToModel(e, th.ApprovalNeededEventSchema)).toEqual({ request_id: "r", tool: "Bash" })
+  })
+})

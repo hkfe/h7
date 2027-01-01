@@ -7,11 +7,10 @@ use std::time::Duration;
 
 use h7_errors::{BUILTIN, Code, Registry};
 use h7_gateway::error::GatewayError;
-use h7_services_api::error_specs::SPECS;
 
 #[test]
 fn every_next_step_matches_the_registry() {
-    let reg = Registry::from_parts(&[BUILTIN, SPECS]).unwrap();
+    let reg = Registry::from_parts(&[BUILTIN]).unwrap();
     let s = || "x".to_owned();
     let all = [
         GatewayError::BadRequest(s()),
@@ -35,6 +34,7 @@ fn every_next_step_matches_the_registry() {
             message: s(),
         },
         GatewayError::SessionFailed(s()),
+        GatewayError::CallerGone(s()),
     ];
     assert_eq!(all.len(), GatewayError::CODES.len());
     for e in all {

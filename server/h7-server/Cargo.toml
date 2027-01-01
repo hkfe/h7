@@ -1,0 +1,106 @@
+[package]
+name = "h7-server"
+description = "The H7 server: wires the kernel, store, wire, Warden, services, backends, gateway and plugins."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "h7_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "h7-server"
+path = "src/main.rs"
+
+[dependencies]
+blake3.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+# The MCP endpoint's session tokens.
+getrandom.workspace = true
+h7-accounts = { path = "../accounts" }
+h7-backend-acp = { path = "../backends/acp" }
+h7-backend-claude = { path = "../backends/claude" }
+h7-backend-codex = { path = "../backends/codex" }
+h7-backend-contract = { path = "../backends/contract" }
+h7-backend-runtime = { path = "../backends/runtime" }
+h7-backend-services = { path = "../backends/services" }
+h7-commands = { path = "../commands" }
+h7-config = { path = "../config" }
+h7-errors = { path = "../errors" }
+h7-gateway = { path = "../gateway" }
+h7-identity = { path = "../identity" }
+h7-kernel = { path = "../kernel" }
+h7-placement = { path = "../placement" }
+h7-plugins-host = { path = "../plugins/host" }
+h7-plugins-runtime = { path = "../plugins/runtime" }
+h7-services-api = { path = "../services/api" }
+h7-services-host = { path = "../services/host" }
+h7-statetree = { path = "../statetree" }
+h7-store = { path = "../store" }
+h7-svc-accounts = { path = "../services/impl/accounts" }
+h7-svc-activity = { path = "../services/impl/activity" }
+h7-svc-approvals = { path = "../services/impl/approvals" }
+h7-svc-backends = { path = "../services/impl/backends" }
+h7-svc-catalog = { path = "../services/impl/catalog" }
+h7-svc-config = { path = "../services/impl/config" }
+h7-svc-exec = { path = "../services/impl/exec" }
+h7-svc-files = { path = "../services/impl/files" }
+h7-svc-git = { path = "../services/impl/git" }
+h7-svc-history = { path = "../services/impl/history" }
+h7-svc-net = { path = "../services/impl/net" }
+h7-svc-notices = { path = "../services/impl/notices" }
+h7-svc-notify = { path = "../services/impl/notify" }
+h7-svc-problems = { path = "../services/impl/problems" }
+h7-svc-search = { path = "../services/impl/search" }
+h7-svc-secrets = { path = "../services/impl/secrets" }
+h7-svc-storage = { path = "../services/impl/storage" }
+h7-svc-schedule = { path = "../services/impl/schedule" }
+h7-svc-threads = { path = "../services/impl/threads" }
+h7-svc-tools = { path = "../services/impl/tools" }
+h7-svc-usage = { path = "../services/impl/usage" }
+h7-svc-workspace = { path = "../services/impl/workspace" }
+h7-threads = { path = "../threads" }
+h7-trace = { path = "../trace" }
+h7-warden = { path = "../warden" }
+h7-wire = { path = "../wire" }
+heck.workspace = true
+hex.workspace = true
+mlua.workspace = true
+prost.workspace = true
+prost-reflect.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+# `plugin test` makes a temporary home per fake H7.
+tempfile.workspace = true
+thiserror.workspace = true
+# test-util: `plugin test` runs plugins on the paused clock.
+tokio = { workspace = true, features = ["process", "signal", "test-util"] }
+tokio-tungstenite.workspace = true
+toml.workspace = true
+tracing.workspace = true
+
+# Colour on a Windows console (src/term.rs turns on VT processing).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Console"] }
+
+[build-dependencies]
+toml.workspace = true
+
+[dev-dependencies]
+h7-statetree = { path = "../statetree", features = ["testing"] }
+h7-services-host = { path = "../services/host", features = ["testing"] }
+h7-test-support = { workspace = true, features = ["proptest"] }
+h7-wire = { path = "../wire", features = ["testing"] }
+proptest.workspace = true
+tempfile.workspace = true
+# The paused clock of #[tokio::test(start_paused = true)] (tests/offers.rs).
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

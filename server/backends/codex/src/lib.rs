@@ -10,7 +10,7 @@ mod map;
 mod parse;
 
 pub use backend::{CodexBackend, MANIFEST};
-pub use driver::{CodexDriver, policy};
+pub use driver::{CodexDriver, mcp_config, policy};
 pub use limits::read as limits_from_read;
 pub use map::{Mapper, Prompt};
 pub use parse::CodexParser;

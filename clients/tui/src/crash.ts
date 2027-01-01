@@ -1,5 +1,5 @@
 // Crash records for errors nobody caught in the window, in the format
-// 0.5's server wrote (server/server-06/src/bug.rs reads them for `h7 bug`),
+// 0.5's server wrote (server/h7-server/src/bug.rs reads them for `h7 bug`),
 // as `<home>/crashes/tui-<id>.json`, private, the newest 20 kept. Only the
 // error is written (no messages, no transcript); it stays on this
 // machine, and `h7 bug` scrubs it before anyone sees it.

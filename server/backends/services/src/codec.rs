@@ -9,7 +9,9 @@ use h7_backend_contract::{
 };
 use h7_backend_runtime::codec::{CodecError, EntryCodec};
 use h7_backend_runtime::mirror::{RecordBody, kinds};
+use h7_backend_runtime::session::SessionRoute;
 use h7_services_api::pb::thread as t;
+use h7_services_api::problem;
 use prost::Message;
 
 /// Encodes thread log records as the schema's `thread` events (Plan 7
@@ -89,7 +91,8 @@ fn natural_kind(body: &RecordBody) -> Option<&'static str> {
             | EventBody::ToolOutput { .. }
             | EventBody::ModelsOffered { .. }
             | EventBody::CommandsOffered { .. }
-            | EventBody::SelectionReported { .. } => return None,
+            | EventBody::SelectionReported { .. }
+            | EventBody::ToolPrecheck { .. } => return None,
         },
         RecordBody::AgentStarted { .. } => kinds::AGENT_STARTED,
         RecordBody::AgentReopened { .. } => kinds::AGENT_REOPENED,
@@ -97,6 +100,7 @@ fn natural_kind(body: &RecordBody) -> Option<&'static str> {
         RecordBody::UserMessage { .. } => kinds::USER_MESSAGE,
         RecordBody::Approval { .. } => kinds::APPROVAL,
         RecordBody::Answer { .. } => kinds::ANSWER,
+        RecordBody::SummaryTurn => kinds::TURN_STARTED,
     })
 }
 
@@ -171,6 +175,8 @@ fn tool_view(name: &str, input: &serde_json::Value, cwd: &Path) -> t::ToolView {
         verb: v.verb,
         target: v.target,
         summary: v.summary,
+        command: v.command,
+        paths: v.paths,
     }
 }
 
@@ -184,7 +190,23 @@ fn usage(u: &Usage) -> t::Usage {
     }
 }
 
-fn event(body: &EventBody, cwd: &Path) -> Result<Vec<u8>, CodecError> {
+/// The schema's `Route` for a session's route.
+fn route_of(r: &SessionRoute) -> t::Route {
+    t::Route {
+        backend: r.backend.clone(),
+        model: r.model.clone(),
+        account: r.account.clone(),
+    }
+}
+
+/// `route` is the session's route, when known: agent entries carry it as
+/// their origin, a turn start as its route.
+fn event(
+    body: &EventBody,
+    cwd: &Path,
+    route: Option<&SessionRoute>,
+) -> Result<Vec<u8>, CodecError> {
+    let origin = route.map(route_of);
     Ok(match body {
         EventBody::Started {
             session_id,
@@ -194,6 +216,7 @@ fn event(body: &EventBody, cwd: &Path) -> Result<Vec<u8>, CodecError> {
             tools,
             mcp_servers,
             slash_commands,
+            resumed,
         } => t::SessionStartedEvent {
             session_id: session_id.clone(),
             model: model.clone(),
@@ -202,9 +225,16 @@ fn event(body: &EventBody, cwd: &Path) -> Result<Vec<u8>, CodecError> {
             tools: tools.clone(),
             mcp_servers: mcp_servers.clone(),
             slash_commands: slash_commands.clone(),
+            backend: route.map(|r| r.backend.clone()),
+            account: route.and_then(|r| r.account.clone()),
+            resumed: *resumed,
         }
         .encode_to_vec(),
-        EventBody::TurnStarted => t::TurnStartedEvent {}.encode_to_vec(),
+        EventBody::TurnStarted => t::TurnStartedEvent {
+            route: origin,
+            purpose: None,
+        }
+        .encode_to_vec(),
         EventBody::TurnEnded {
             status: s,
             usage: u,
@@ -221,13 +251,22 @@ fn event(body: &EventBody, cwd: &Path) -> Result<Vec<u8>, CodecError> {
             duration_ms: *duration_ms,
         }
         .encode_to_vec(),
-        EventBody::Text { text } => t::TextEvent { text: text.clone() }.encode_to_vec(),
-        EventBody::Thinking { text } => t::ThinkingEvent { text: text.clone() }.encode_to_vec(),
+        EventBody::Text { text } => t::TextEvent {
+            text: text.clone(),
+            origin,
+        }
+        .encode_to_vec(),
+        EventBody::Thinking { text } => t::ThinkingEvent {
+            text: text.clone(),
+            origin,
+        }
+        .encode_to_vec(),
         EventBody::ToolCall { id, name, input } => t::ToolCallEvent {
             id: id.clone(),
             name: name.clone(),
             input_json: json(input),
             view: Some(tool_view(name, input, cwd)),
+            origin,
         }
         .encode_to_vec(),
         EventBody::ToolResult {
@@ -238,6 +277,7 @@ fn event(body: &EventBody, cwd: &Path) -> Result<Vec<u8>, CodecError> {
             id: id.clone(),
             output: output.clone(),
             is_error: *is_error,
+            origin,
         }
         .encode_to_vec(),
         EventBody::ApprovalNeeded {
@@ -346,6 +386,7 @@ fn event(body: &EventBody, cwd: &Path) -> Result<Vec<u8>, CodecError> {
             weekly: l.weekly,
             resets_at_ms: l.resets_at_ms,
             limited: l.limited,
+            paid_extra: l.paid_extra.then_some(true),
         }
         .encode_to_vec(),
         EventBody::Compacted {
@@ -358,6 +399,7 @@ fn event(body: &EventBody, cwd: &Path) -> Result<Vec<u8>, CodecError> {
         .encode_to_vec(),
         EventBody::ModelChanged { model } => t::ModelChangedEvent {
             model: model.clone(),
+            asked: Some(false),
         }
         .encode_to_vec(),
         EventBody::ModeChanged { mode } => {
@@ -389,14 +431,38 @@ fn event(body: &EventBody, cwd: &Path) -> Result<Vec<u8>, CodecError> {
             text,
             cause,
             next,
-        } => t::NoticeEvent {
-            level: level(*l),
-            code: code.clone(),
-            text: text.clone(),
-            cause: cause.clone(),
-            next: next.clone(),
+        } => {
+            // A coded notice carries the error codes envelope; `code`
+            // keeps a renamed code's old name (error codes spec 9.3).
+            let envelope = code.as_deref().map(|code| {
+                let from = route.map_or_else(
+                    || problem::FROM_SERVER.to_string(),
+                    |r| format!("backend:{}", r.backend),
+                );
+                problem::notice_problem(
+                    code,
+                    text,
+                    next.as_deref().unwrap_or_default(),
+                    cause.as_deref(),
+                    &from,
+                )
+            });
+            // The old text fields follow the shown envelope (error codes
+            // spec 6.6), so they never hold text `show` keeps back.
+            let (text, cause) = match &envelope {
+                Some(p) => (p.message.clone(), p.cause.clone()),
+                None => (text.clone(), cause.clone()),
+            };
+            t::NoticeEvent {
+                level: level(*l),
+                code: code.as_deref().map(|c| problem::legacy_code(c).to_string()),
+                text,
+                cause,
+                next: next.clone(),
+                problem: envelope,
+            }
+            .encode_to_vec()
         }
-        .encode_to_vec(),
         EventBody::TextDelta { .. } => return Err(live_only("text_delta")),
         EventBody::ThinkingStarted => return Err(live_only("thinking_started")),
         EventBody::ThinkingDelta { .. } => return Err(live_only("thinking_delta")),
@@ -404,6 +470,7 @@ fn event(body: &EventBody, cwd: &Path) -> Result<Vec<u8>, CodecError> {
         EventBody::ModelsOffered { .. } => return Err(live_only("models_offered")),
         EventBody::CommandsOffered { .. } => return Err(live_only("commands_offered")),
         EventBody::SelectionReported { .. } => return Err(live_only("selection_reported")),
+        EventBody::ToolPrecheck { .. } => return Err(live_only("tool_precheck")),
     })
 }
 
@@ -436,10 +503,14 @@ fn folded(body: &EventBody) -> Option<t::AgentProgressEvent> {
 }
 
 impl SchemaCodec {
-    /// `encode` for a session in folder `cwd`.
-    fn encode_at(body: &RecordBody, cwd: &Path) -> Result<Bytes, CodecError> {
+    /// `encode` for a session in folder `cwd` on `route`.
+    fn encode_at(
+        body: &RecordBody,
+        cwd: &Path,
+        route: Option<&SessionRoute>,
+    ) -> Result<Bytes, CodecError> {
         let bytes = match body {
-            RecordBody::Event(e) => event(e, cwd)?,
+            RecordBody::Event(e) => event(e, cwd, route)?,
             RecordBody::AgentStarted {
                 child,
                 parent,
@@ -503,15 +574,21 @@ impl SchemaCodec {
                 answers: answers.clone(),
             }
             .encode_to_vec(),
+            RecordBody::SummaryTurn => t::TurnStartedEvent {
+                route: route.map(route_of),
+                purpose: Some(t::TurnPurpose::Summary as i32),
+            }
+            .encode_to_vec(),
         };
         Ok(Bytes::from(bytes))
     }
 
-    /// `encode_as` for a session in folder `cwd`.
+    /// `encode_as` for a session in folder `cwd` on `route`.
     fn encode_as_at(
         record_kind: &'static str,
         body: &RecordBody,
         cwd: &Path,
+        route: Option<&SessionRoute>,
     ) -> Result<Bytes, CodecError> {
         if record_kind == kinds::AGENT_PROGRESS
             && let RecordBody::Event(e) = body
@@ -521,8 +598,8 @@ impl SchemaCodec {
         }
         match natural_kind(body) {
             // Live-only bodies: `encode` returns the typed refusal.
-            None => SchemaCodec::encode_at(body, cwd),
-            Some(own) if own == record_kind => SchemaCodec::encode_at(body, cwd),
+            None => SchemaCodec::encode_at(body, cwd, route),
+            Some(own) if own == record_kind => SchemaCodec::encode_at(body, cwd, route),
             Some(own) => Err(CodecError::Encode(Box::new(KindMismatch {
                 asked: record_kind,
                 body: own,
@@ -534,7 +611,7 @@ impl SchemaCodec {
 impl EntryCodec for SchemaCodec {
     /// With no folder known, a tool call's paths are shown whole.
     fn encode(&self, body: &RecordBody) -> Result<Bytes, CodecError> {
-        SchemaCodec::encode_at(body, Path::new(""))
+        SchemaCodec::encode_at(body, Path::new(""), None)
     }
 
     fn kind(&self, record_kind: &'static str) -> String {
@@ -546,7 +623,7 @@ impl EntryCodec for SchemaCodec {
     /// subagent lifecycle events become `AgentProgressEvent`; any other body
     /// asked to be stored under a kind that is not its own is refused.
     fn encode_as(&self, record_kind: &'static str, body: &RecordBody) -> Result<Bytes, CodecError> {
-        SchemaCodec::encode_as_at(record_kind, body, Path::new(""))
+        SchemaCodec::encode_as_at(record_kind, body, Path::new(""), None)
     }
 
     /// `encode_as`, with a tool call's paths relative to `cwd` in its view.
@@ -556,6 +633,19 @@ impl EntryCodec for SchemaCodec {
         body: &RecordBody,
         cwd: &Path,
     ) -> Result<Bytes, CodecError> {
-        SchemaCodec::encode_as_at(record_kind, body, cwd)
+        SchemaCodec::encode_as_at(record_kind, body, cwd, None)
+    }
+
+    /// `encode_in`, stamped with the session's route: `origin` on agent
+    /// entries, `route` on a turn start, and `backend` and `account` on
+    /// the session's start.
+    fn encode_on(
+        &self,
+        record_kind: &'static str,
+        body: &RecordBody,
+        cwd: &Path,
+        route: &SessionRoute,
+    ) -> Result<Bytes, CodecError> {
+        SchemaCodec::encode_as_at(record_kind, body, cwd, Some(route))
     }
 }

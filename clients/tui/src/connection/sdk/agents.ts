@@ -1,7 +1,10 @@
 // The threads list (ctrl+b) and the plan (ctrl+t): 0.5's agents plugin,
 // retired as a plugin and built into the TUI on 0.6. Both are `list`
 // popups the window already draws; they follow the state tree with no
-// timers, drawn again on every change while open.
+// timers, drawn again on every change while open. Their keys are the TUI's
+// own actions `actions.threads` and `actions.plan` (input/actions.ts),
+// bound through `keymap`: the App sends the chord, and SdkServer turns it
+// into the action id before it reaches these lists.
 //
 // The threads list: every thread, grouped by folder (a heading per folder,
 // each folder where its first thread would be). Within that order: this
@@ -17,21 +20,22 @@
 // the todo that was in progress when it started, the others under "other
 // agents". Enter opens an agent; Esc there comes back.
 
-import type { Agent, Cell, Column, KeyBinding, Row, Span, Style, Todo, UiPiece } from "../../model"
+import type { Agent, Cell, Column, Row, Span, Style, Todo, UiPiece } from "../../model"
+import { providerOf } from "../../state/accounts"
 import { byFolder, folderLabel } from "../../state/folders"
 import type { BackendState, UiMessage } from "../port"
 
 export const THREADS_VIEW = "h7:threads"
 export const PLAN_VIEW = "h7:plan"
-/** The key names that open each list; also what Esc in a subagent opened from it sends back. */
-const THREADS_KEYS = new Set(["ctrl+b", THREADS_VIEW])
-const PLAN_KEYS = new Set(["ctrl+t", PLAN_VIEW])
+/** The TUI's own keys for the two lists, bound through `keymap` with the plugins' (SdkServer). */
+// h7-lint: mirrors ACTIONS: the TUI's own keys for the two lists.
+export const LIST_KEYS: Readonly<Record<"actions.threads" | "actions.plan", readonly string[]>> = { "actions.threads": ["ctrl+b"], "actions.plan": ["ctrl+t"] }
 
-/** The keys the window binds for these lists (its `keys` piece). */
-export const AGENT_KEYS: KeyBinding[] = [
-  { key: "ctrl+b", action: "agents.threads", description: "Every thread, and the subagents at work" },
-  { key: "ctrl+t", action: "agents.plan", description: "This thread's todos, with the subagent each took" },
-]
+/** The action ids that open each list; also what Esc in a subagent opened from it sends back. */
+// h7-lint: mirrors ACTIONS: the action that opens the threads list.
+export const THREADS_KEYS: ReadonlySet<string> = new Set(["actions.threads", THREADS_VIEW])
+// h7-lint: mirrors ACTIONS: the action that opens the plan.
+export const PLAN_KEYS: ReadonlySet<string> = new Set(["actions.plan", PLAN_VIEW])
 
 const THREAD_COLUMNS: Column[] = [
   { key: "name", min: 12, max: 34, flex: true },
@@ -130,14 +134,9 @@ export class AgentsLists {
     private readonly host: AgentsHost,
   ) {}
 
-  /** The window's bindings for ctrl+b and ctrl+t. */
-  keysPiece(): UiMessage {
-    return { type: "ui", ui_id: "h7:agents:keys", piece: { kind: "keys", bindings: AGENT_KEYS } }
-  }
-
   /**
-   * A key from the window (`ui.key`): a bound key, or a key in one of these
-   * lists with the row selected. False when it is none of theirs.
+   * A key from the window (`ui.key`): one of the two actions, or a key in
+   * one of these lists with the row selected. False when it is none of theirs.
    */
   key(key: string, view: string | undefined, row: string | undefined): boolean {
     if (view === THREADS_VIEW || view === PLAN_VIEW) {
@@ -278,8 +277,9 @@ export class AgentsLists {
 
   /** "Codex · idle": the agent it runs on, unless that is Claude Code, then what it is doing. */
   private onAgent(t: ThreadInfo, now: Span[]): Span[] {
-    if (t.backend === "" || t.backend === "claude") return now
-    let name = this.names.get(t.backend) ?? t.backend
+    const agent = providerOf(t.backend)
+    if (agent === "" || agent === "claude") return now
+    let name = this.names.get(agent) ?? agent
     if ([...name].length > 16) name = `${[...name].slice(0, 15).join("")}…`
     return now.length === 0 ? [sp(name, "t3")] : [sp(`${name} · `, "t3"), ...now]
   }

@@ -1,0 +1,9 @@
+{
+  "id": "view.help",
+  "doc": "open of the help shows it.",
+  "covers": ["enum:intents.ViewKind.help"],
+  "steps": [
+    {"intent": {"kind": "INTENT_KIND_OPEN", "view": {"kind": "VIEW_KIND_HELP"}}, "expect": "done"},
+    {"mark": "open", "expect": {"views": ["help"]}}
+  ]
+}

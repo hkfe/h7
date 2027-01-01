@@ -31,6 +31,7 @@ fn events_of_each_shape_round_trip_through_json() {
             tools: vec!["Bash".into()],
             mcp_servers: vec![],
             slash_commands: vec!["review".into()],
+            resumed: None,
         }),
         BackendEvent::main(EventBody::TurnEnded {
             status: TurnStatus::Failed,
@@ -45,6 +46,7 @@ fn events_of_each_shape_round_trip_through_json() {
             weekly: None,
             resets_at_ms: Some(1_796_593_800_000),
             limited: true,
+            paid_extra: false,
         })),
         BackendEvent::sub(
             AgentId::new("toolu_outer"),
@@ -89,6 +91,7 @@ fn events_of_each_shape_round_trip_through_json() {
                             value: "high".into(),
                             label: "High".into(),
                             help: "thinks longer".into(),
+                            risk: None,
                         }],
                         default: Some("high".into()),
                     },
@@ -267,6 +270,7 @@ fn catalog_events_keep_the_json_shape_the_catalog_reads() {
                     value: "high".into(),
                     label: "High".into(),
                     help: String::new(),
+                    risk: None,
                 }],
                 default: None,
             }],

@@ -14,10 +14,6 @@ serde_json.workspace = true
 
 [dev-dependencies]
 h7-backend-contract = { path = "../contract", features = ["testing"] }
-h7-codex = { path = "../../h7-codex" }
-h7-backend = { path = "../../h7-backend" }
-h7-test-support = { workspace = true, features = ["proptest"] }
-proptest.workspace = true
 # tests/session.rs: a session against fake codex, recorded in memory.
 h7-backend-runtime = { path = "../runtime", features = ["test-util"] }
 h7-warden = { path = "../../warden" }

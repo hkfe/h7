@@ -5,7 +5,7 @@
 //! 1.3); the byte transports encode every envelope. Each group measures a
 //! same-task send then recv, a round trip through an echo task, and a
 //! pipelined stream of 10,000 envelopes to a receiver task. Baselines:
-//! `bench/baselines/h7-wire.json` (nightly only).
+//! `devtools/bench/baselines/h7-wire.json` (nightly only).
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};

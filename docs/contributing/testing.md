@@ -13,7 +13,7 @@ It applies to the 0.6 crates: `server/kernel`, `server/store`,
 `server/errors`, `server/trace`, `sdk/ts`, and `server/plugins` and
 `server/commands` when they land.
 
-The 0.5 suite described in [CONTRIBUTING.md](../../CONTRIBUTING.md#tests)
+The 0.5 suite described in [.github/CONTRIBUTING.md](../../.github/CONTRIBUTING.md#tests)
 stays as it is while 0.5 is maintained. It is not carried into 0.6.
 
 ## The four layers
@@ -25,7 +25,7 @@ another layer's job.
 | --- | --- | --- | --- |
 | 1. PR gate | GitHub `ci`, Linux and Windows | contract tests with fakes for the touched crates, plus clippy and fmt | merging |
 | 2. Nightly | a scheduled GitHub Actions job | big property runs, fuzz, chaos, crash-kill, sanitizers, loom and shuttle, mutants, benches against baselines | the next release |
-| 3. Release | release pull requests | real binaries on Linux, Windows and macOS, the `tests/e2e-06` scenarios, soaks (50-thread, 1,000-agent, 6-hour), installers, client conformance | the release |
+| 3. Release | release pull requests | real binaries on Linux, Windows and macOS, the `devtools/e2e` scenarios, soaks (50-thread, 1,000-agent, 6-hour), installers, client conformance | the release |
 | 4. In use | people's machines | crash reports and dogfooding | nothing |
 
 - **Layer 1** takes minutes. It is the only layer that blocks merging.
@@ -124,13 +124,13 @@ Every 0.6 crate follows these. A rule check in CI enforces most of them.
   `#![cfg_attr(not(feature = "nightly"), ...)]` form) and give the crate
   an empty `nightly = []` feature. The nightly job builds with
   `--features nightly` for those crates, so the file compiles and runs
-  there and nowhere else. One crate differs: `h7-e2e` (`tests/e2e-06`)
+  there and nowhere else. One crate differs: `h7-e2e` (`devtools/e2e`)
   marks its scenarios `#[ignore = "nightly"]` too, but the nightly runs
   with `--exclude h7-e2e` and the release job runs them (layer 3).
 - **Property tests use a low case count in layer 1:**
   `Config::with_cases(cases(32))`. `cases(n)` reads `PROPTEST_CASES` when
   it is set, else returns `n`. The helper is `h7_test_support::cases`, in
-  the dev-only test-support crate `h7-test-support` (`server/test-support`).
+  the dev-only test-support crate `h7-test-support` (`devtools/test-support`).
   Until it lands, and in h7-kernel, which takes no h7 dependency, inline it:
 
   ```rust
@@ -227,9 +227,9 @@ Fuzz triage is in [devtools/fuzz/README.md](../../devtools/fuzz/README.md).
 ### Layer 3, release
 
 The release pull request runs the release checks: real binaries on
-Linux, Windows and macOS, the `tests/e2e-06` scenarios, the soaks, the
+Linux, Windows and macOS, the `devtools/e2e` scenarios, the soaks, the
 installers and client conformance. How releases work is in
-[RELEASING.md](../../RELEASING.md).
+[releasing.md](releasing.md).
 
 ## Regenerated files
 

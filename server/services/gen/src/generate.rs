@@ -9,7 +9,7 @@ use crate::emit::rust::{self, RustOptions};
 use crate::emit::{OutFile, dluau, docs, proto, ts};
 use crate::error::GenError;
 use crate::ir::Ir;
-use crate::lock;
+use crate::{errlock, lock};
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -19,6 +19,9 @@ pub struct Options {
     pub write_lock: bool,
     pub check: bool,
     pub rust: RustOptions,
+    /// `--errors-page <path>`: write only the errors page there (error
+    /// codes spec 13), or with `check` compare it. Nothing goes to `out`.
+    pub errors_page: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +33,17 @@ pub enum Outcome {
 /// The folders under `--out` the generator owns.
 pub const OUTPUT_DIRS: &[&str] = &["proto", "luau", "ts", "docs", "rust"];
 
-const USAGE: &str = "usage: h7-services-gen --schema <dir> --lock <file> --out <dir> [--write-lock] [--check] [--no-luau]";
+/// The folders, from the repository root, that hold only committed
+/// generated files ([`crate::emit::committed`]).
+pub const COMMITTED_DIRS: &[&str] = &["server/services/schema/gen", "devtools/docs/types/services"];
+
+/// The folders, from the repository root, where committed generated files
+/// sit beside hand-written ones. Only a file that starts with
+/// [`docs::REFERENCE_MARK`] is the generator's, so only such a file can be
+/// left over.
+pub const SHARED_DIRS: &[&str] = &[docs::REFERENCE_DIR];
+
+const USAGE: &str = "usage: h7-services-gen --schema <dir> --lock <file> (--out <dir> | --errors-page <file>) [--write-lock] [--check] [--no-luau]";
 
 /// Every generated file, sorted by path.
 pub fn outputs(ir: &Ir, rust_opts: &RustOptions) -> Result<Vec<OutFile>, GenError> {
@@ -52,11 +65,29 @@ pub fn run(opts: &Options) -> Result<Outcome, GenError> {
         let ir = build::load_valid(&opts.schema)?;
         let old = lock::read(&opts.lock)?;
         let new = lock::check(&ir, &old).map_err(GenError::Schema)?;
-        if new != old {
+        // Both locks are checked before either is written.
+        let errors_path = errlock::beside(&opts.lock);
+        let errors_old = errlock::read(&errors_path)?;
+        // Only a lock on disk applies the prefix rule: the first one
+        // grandfathers every code the schema declares today.
+        let errors_new = match &errors_old {
+            Some(old) => errlock::check(&ir, old, &errlock::release()),
+            None => errlock::first(&ir, &errlock::release()),
+        }
+        .map_err(GenError::Schema)?;
+        // A missing lock is written even when it would be empty, so the
+        // first `--write-lock` always leaves one on disk.
+        if new != old || !opts.lock.exists() {
             write(&opts.lock, &lock::render(&new)?)?;
+        }
+        if errors_old.as_ref() != Some(&errors_new) {
+            write(&errors_path, &errlock::render(&errors_new))?;
         }
     }
     let ir = build::load_checked(&opts.schema, &opts.lock)?;
+    if let Some(page) = &opts.errors_page {
+        return errors_page(&ir, &opts.lock, page, opts.check);
+    }
     let out = outputs(&ir, &opts.rust)?;
     if opts.check {
         let bad = stale(&opts.out, &out)?;
@@ -78,10 +109,88 @@ pub fn run(opts: &Options) -> Result<Outcome, GenError> {
     Ok(Outcome::Written(out.len()))
 }
 
+/// The errors page alone: written to `path`, or with `check` compared with
+/// the file there. The page reads `errors.lock` beside `fields_lock` for
+/// the renamed and retired codes; a schema without one has none.
+fn errors_page(ir: &Ir, fields_lock: &Path, path: &Path, check: bool) -> Result<Outcome, GenError> {
+    let lock = errlock::read(&errlock::beside(fields_lock))?.unwrap_or_default();
+    let page = docs::errors_page(ir, &lock);
+    let have = std::fs::read_to_string(path);
+    if check {
+        let shown = path.display();
+        return match have {
+            Ok(text) if text.replace("\r\n", "\n") == page => Ok(Outcome::Current(1)),
+            Ok(_) => Err(GenError::Stale(vec![format!("{shown} differs")])),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(GenError::Stale(vec![format!("{shown} is missing")]))
+            }
+            Err(e) => Err(GenError::Stale(vec![format!(
+                "{shown} cannot be read: {e}"
+            )])),
+        };
+    }
+    // An unchanged page is left alone, as every other output is.
+    if !have.is_ok_and(|t| t.replace("\r\n", "\n") == page) {
+        write(path, &page)?;
+    }
+    Ok(Outcome::Written(1))
+}
+
 /// Every way the tree under `out` differs from `files`: "<path> differs",
 /// "<path> is missing", "<path> cannot be read: <why>" or "<path> is not
 /// generated any more".
 pub fn stale(out: &Path, files: &[OutFile]) -> Result<Vec<String>, GenError> {
+    stale_in(out, files, OUTPUT_DIRS, &[])
+}
+
+/// [`stale`] for the committed files ([`crate::emit::committed`]) under the
+/// repository root `root`, so a stale `grants.json`, `gate_policy.json`,
+/// `.d.luau` or reference page fails the freshness test.
+pub fn stale_committed(root: &Path, files: &[OutFile]) -> Result<Vec<String>, GenError> {
+    stale_in(root, files, COMMITTED_DIRS, SHARED_DIRS)
+}
+
+/// The generated files in [`COMMITTED_DIRS`] and [`SHARED_DIRS`] under
+/// `root` that `files` no longer holds, by path from `root`.
+pub fn leftovers(root: &Path, files: &[OutFile]) -> Result<Vec<String>, GenError> {
+    let wanted: BTreeSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    let mut out = Vec::new();
+    for rel in owned(root, COMMITTED_DIRS, SHARED_DIRS)? {
+        if !wanted.contains(rel.as_str()) {
+            out.push(rel);
+        }
+    }
+    Ok(out)
+}
+
+/// Every file under `root` in `dirs`, and every generated one in `shared`,
+/// by path from `root`.
+fn owned(root: &Path, dirs: &[&str], shared: &[&str]) -> Result<Vec<String>, GenError> {
+    let mut out = Vec::new();
+    for dir in dirs {
+        out.extend(walk(&root.join(dir), dir)?);
+    }
+    for dir in shared {
+        for rel in walk(&root.join(dir), dir)? {
+            if generated(&root.join(&rel)) {
+                out.push(rel);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Whether the file at `path` starts with the reference pages' header.
+fn generated(path: &Path) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|t| t.starts_with(docs::REFERENCE_MARK))
+}
+
+fn stale_in(
+    out: &Path,
+    files: &[OutFile],
+    dirs: &[&str],
+    shared: &[&str],
+) -> Result<Vec<String>, GenError> {
     let mut bad = Vec::new();
     for f in files {
         match std::fs::read_to_string(out.join(&f.path)) {
@@ -94,11 +203,9 @@ pub fn stale(out: &Path, files: &[OutFile]) -> Result<Vec<String>, GenError> {
         }
     }
     let wanted: BTreeSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
-    for dir in OUTPUT_DIRS {
-        for rel in walk(&out.join(dir), dir)? {
-            if !wanted.contains(rel.as_str()) {
-                bad.push(format!("{rel} is not generated any more"));
-            }
+    for rel in owned(out, dirs, shared)? {
+        if !wanted.contains(rel.as_str()) {
+            bad.push(format!("{rel} is not generated any more"));
         }
     }
     Ok(bad)
@@ -182,12 +289,8 @@ fn default_permissions(_f: &std::fs::File) -> std::io::Result<()> {
 /// `help: <next step>` when there is one. Multi-line messages (the stale
 /// file list, the schema problems) keep their line breaks.
 pub fn render_error(e: &GenError) -> String {
-    use miette::Diagnostic;
-    let mut s = match e.code() {
-        Some(code) => format!("error[{code}]: {e}"),
-        None => format!("error: {e}"),
-    };
-    if let Some(help) = e.help() {
+    let mut s = format!("error[{}]: {e}", e.code());
+    if let Some(help) = miette::Diagnostic::help(e) {
         s = format!("{s}\nhelp: {help}");
     }
     s
@@ -234,7 +337,7 @@ fn value(
 /// Parses the CLI arguments (without the program name). The error's text
 /// is the message to print.
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, ArgsError> {
-    let (mut schema, mut lock, mut out) = (None, None, None);
+    let (mut schema, mut lock, mut out, mut errors_page) = (None, None, None, None);
     let (mut write_lock, mut check, mut luau) = (false, false, true);
     let mut args = args.into_iter();
     while let Some(a) = args.next() {
@@ -242,6 +345,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, Arg
             "--schema" => schema = Some(value(&mut args, "--schema")?),
             "--lock" => lock = Some(value(&mut args, "--lock")?),
             "--out" => out = Some(value(&mut args, "--out")?),
+            "--errors-page" => errors_page = Some(value(&mut args, "--errors-page")?),
             "--write-lock" => write_lock = true,
             "--check" => check = true,
             "--no-luau" => luau = false,
@@ -252,12 +356,19 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, Arg
     if write_lock && check {
         return Err(ArgsError::WriteLockAndCheck);
     }
+    // With `--errors-page` nothing is written under `--out`, so it may be left out.
+    let out = match (out, &errors_page) {
+        (Some(out), _) => out,
+        (None, Some(_)) => PathBuf::new(),
+        (None, None) => return Err(ArgsError::Usage),
+    };
     Ok(Options {
         schema: schema.ok_or(ArgsError::Usage)?,
         lock: lock.ok_or(ArgsError::Usage)?,
-        out: out.ok_or(ArgsError::Usage)?,
+        out,
         write_lock,
         check,
-        rust: RustOptions { luau },
+        rust: RustOptions { luau, codes: false },
+        errors_page,
     })
 }

@@ -8,9 +8,13 @@
 import { create, fromBinary } from "@bufbuild/protobuf"
 
 import {
+  ArgKind,
+  ArgKindSchema,
   type Choice,
   ChoiceSchema,
   type Command,
+  type CommandArg,
+  CommandArgSchema,
   CommandSchema,
   type Option,
   OptionKind,
@@ -145,7 +149,42 @@ export function decodeCommand(item: Prop, warnings?: Warnings, address?: string)
     description: str(field(item, "description")),
     argsHint: str(field(item, "args_hint")),
     source: str(field(item, "source")),
+    ...optFields(item, { usage: "usage", argOption: "arg_option", shadowedBy: "shadowed_by", category: "category" }, "string"),
+    ...optFields(item, { needsThread: "needs_thread", takesArgs: "takes_args", hidden: "hidden" }, "boolean"),
+    aliases: list(field(item, "aliases")).filter((a): a is string => typeof a === "string"),
+    args: list(field(item, "args")).flatMap((a) => argFrom(a) ?? []),
   })
+}
+
+/** One CommandArg: encoded bytes, or a dict with the schema's field names. A kind this client does not know reads as text. */
+function argFrom(p: Prop): CommandArg | undefined {
+  if (p instanceof Uint8Array) {
+    try {
+      return fromBinary(CommandArgSchema, p)
+    } catch {
+      return undefined
+    }
+  }
+  if (!isDict(p) || typeof field(p, "name") !== "string") return undefined
+  const raw = field(p, "kind")
+  const want = typeof raw === "string" ? raw.toUpperCase() : undefined
+  const n = typeof raw === "number" ? raw : ArgKindSchema.values.find((v) => v.name === want || v.localName === want)?.number
+  return create(CommandArgSchema, {
+    name: str(field(p, "name")),
+    kind: n !== undefined && ArgKindSchema.values.some((v) => v.number === n && n !== ArgKind.UNSPECIFIED) ? (n as ArgKind) : ArgKind.TEXT,
+    doc: str(field(p, "doc")),
+    ...optFields(p, { required: "required", complete: "complete" }, "boolean"),
+  })
+}
+
+/** The fields of `d` named in `names` (generated name to schema name) that hold a `type`; unset ones are left out. */
+function optFields(d: Prop, names: Record<string, string>, type: "string" | "boolean"): Record<string, string | boolean> {
+  const out: Record<string, string | boolean> = {}
+  for (const [to, from] of Object.entries(names)) {
+    const v = field(d, from)
+    if (typeof v === type) out[to] = v as string | boolean
+  }
+  return out
 }
 
 /** Decode a whole Option list prop in server order, skipping items that cannot be read. */

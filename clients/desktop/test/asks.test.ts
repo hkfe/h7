@@ -1,25 +1,20 @@
 // The user's answers on their way: what is sent, what a refusal does to the
 // card, and what is kept meanwhile. The TUI's approval tests
 // (clients/tui/test/app.test.ts and reconnect.test.ts), without its keys.
-// The refusals are the Rust core's own words: src-tauri/src/bridge.rs and
-// src-tauri/src/gate/asks.rs.
+// The refusals are the Rust core's own words: src-tauri/src/wire/.
 
-import { afterEach, expect, test } from "bun:test"
+import { expect, test } from "bun:test"
 
-import { Client, ServerError } from "../src/connection/client"
-import { Link } from "../src/connection/link"
-import type { ClientMessage, ErrorCode, Event, SessionInfo } from "../src/protocol"
+import { type ErrorCode, ServerError } from "../src/connection/errors"
+import type { Event, SessionInfo } from "../src/model"
 import { App } from "../src/state/app"
-import { GUARD_MS, MODES, refusal } from "../src/state/asks"
+import { GUARD_MS, refusal } from "../src/state/asks"
 import type { Approval, Asking } from "../src/state/cards"
 import { approvalOptions } from "../src/state/cards"
 import { modeSays } from "../src/ui/says"
-import { freshHome, type Reply, sessionInfo, TestServer, waitFor } from "./helpers"
-import { trustPick } from "./mock_gate"
-import { noNative } from "./mock"
-import { socketTransport } from "./socket"
-
-type Asked = Exclude<ClientMessage, { type: "hello" }>
+import { FakeLink, type Sent } from "./fake_link"
+import { sessionInfo } from "./helpers"
+import { noNative } from "./sdk_fakes"
 
 const GONE = "nothing waits for this answer: it was answered or withdrawn"
 const DECLINED = "declined in the system's dialog"
@@ -34,90 +29,91 @@ const question = (request_id: string, more: Record<string, unknown> = {}) =>
   }) as Event
 const resolved = (request_id: string): Event => ({ kind: "approval_resolved", request_id }) as Event
 
-let end: (() => Promise<void>) | undefined
-afterEach(async () => {
-  await end?.()
-  end = undefined
-})
+/** What the user's answers are sent as. */
+const ANSWERS: readonly string[] = ["session.approve", "session.answer", "catalog.select", "ui.reply"]
 
-/** A window on thread s1 of a server that keeps each answer waiting until the test replies. */
+/** A window on thread s1 of a link that keeps each answer waiting until the test replies. */
 async function window(...events: Event[]) {
-  /** The answers on their way, oldest first. */
-  const held: { message: Asked; reply: Reply }[] = []
+  const link = new FakeLink()
   const threads = new Map<string, { info: SessionInfo; log: Event[] }>()
-  for (const id of ["s1", "s2"]) threads.set(id, { info: sessionInfo(id, { chat_id: `c-${id}`, busy: true, waiting: true }), log: [] })
+  for (const id of ["s1", "s2"]) threads.set(id, { info: sessionInfo(id, { busy: true, waiting: true }), log: [] })
   threads.get("s1")!.log = events
-  /** An open is answered only once this is over. */
-  let opens: Promise<void> = Promise.resolve()
   const infos = () => [...threads.values()].map((t) => t.info)
-  const server = await new TestServer(freshHome(), {
-    answer: (message, reply) => {
-      if (message.type === "sessions.list") return reply({ type: "ok", result: { sessions: infos() } })
-      if (message.type === "session.open") {
-        const { info, log } = threads.get(message.session_id!)!
-        return void opens.then(() => reply({ type: "ok", result: { session: info, transcript: log, more: false, seq: 1 } }))
-      }
-      if (["session.approve", "session.answer", "session.set_mode", "ui.reply"].includes(message.type)) return void held.push({ message, reply })
-      reply({ type: "ok", result: {} })
-    },
-  }).listen()
-  const connect = () => Client.connect(socketTransport(server.home))
-  const link = new Link(await connect(), { connect, sleep: () => Bun.sleep(1) })
+  link.answers.set("sessions.list", () => ({ sessions: infos() }))
+  link.answers.set("session.interrupt", () => ({}))
+  const reply = ({ session_id }: { session_id?: string }) => {
+    const { info, log } = threads.get(session_id!)!
+    return { session: info, transcript: [...log], more: false, seq: 1 }
+  }
+  let opens = true
+  /** Answers the opens that wait. */
+  const answerOpens = () => {
+    if (opens) for (const one of link.waits()) if (one.type === "session.open") link.answer(one.id, reply(one))
+  }
   let time = 1_000_000
-  const app = new App(link, noNative, () => time)
-  end = async () => {
-    link.close()
-    await server.close()
+  const app = new App(link.link, noNative, () => time)
+  /** Everything sent both ways so far has come. */
+  const sync = async () => {
+    await Bun.sleep(0)
+    answerOpens()
+    await Bun.sleep(0)
   }
   await app.list()
-  const open = (id: string) => app.session.open({ session_id: id, chat_id: `c-${id}`, cwd: "/w", title: id })
+  const open = async (id: string) => {
+    const opened = app.session.open({ session_id: id, cwd: "/w", title: id })
+    await sync()
+    return opened
+  }
   await open("s1")
+  /** The answers on their way, oldest first. */
+  const held = () => link.waits().filter((m) => ANSWERS.includes(m.type))
+  const next = async (): Promise<Sent> => {
+    await sync()
+    return held()[0]!
+  }
   const w = {
     app,
+    link,
     asks: app.asks,
     session: app.session,
-    server,
     held,
     open,
+    opening: (id: string) => app.session.open({ session_id: id, cwd: "/w", title: id }),
     threads,
     advance: (ms: number) => void (time += ms),
     /** Opens wait until the function returned is called. */
     holdOpens: () => {
-      let go = () => {}
-      opens = new Promise((resolve) => (go = resolve))
-      return go
+      opens = false
+      return () => {
+        opens = true
+        answerOpens()
+      }
     },
-    /** Everything sent both ways so far has come. */
-    sync: async () => {
-      await link.request({ type: "sessions.list" })
-      await Bun.sleep(0)
-    },
+    sync,
     /** Something happens in thread `id`. */
     play: async (id: string, ...events: Event[]) => {
       threads.get(id)!.log.push(...events)
-      server.say(...events.map((event) => ({ type: "event" as const, session_id: id, seq: 2, event })))
-      await w.sync()
+      for (const event of events) link.event(id, event)
+      await sync()
     },
-    pick: async (ui_id: string, folder = "/w", more: Record<string, unknown> = {}) => {
-      server.say({ type: "ui", ui_id, piece: { ...trustPick(folder), ...more } } as never)
-      await w.sync()
+    /** The server asks something that is no thread's. */
+    prompt: async (ui_id: string, title = "Install notes 1.0?", labels = ["install", "cancel"]) => {
+      link.ui({ ui_id, piece: { kind: "pick", title, options: labels.map((label) => ({ label })) } })
+      await sync()
     },
     /** The answers sent, without their ids. */
     sent: async (): Promise<Record<string, unknown>[]> => {
-      await w.sync()
-      return server.received.filter((m) => ["session.approve", "session.answer", "session.set_mode", "ui.reply"].includes(m.type)).map(({ id: _, ...rest }) => rest)
+      await sync()
+      return link.sent.filter((m) => ANSWERS.includes(m.type)).map(({ id: _, ...rest }) => rest)
     },
-    next: async () => {
-      await waitFor(() => held.length > 0, "an answer")
-      return held.shift()!
-    },
+    next,
     take: async () => {
-      ;(await w.next()).reply({ type: "ok", result: {} })
-      await w.sync()
+      link.answer((await next()).id, {})
+      await sync()
     },
     refuse: async (message: string, code: ErrorCode = "forbidden") => {
-      ;(await w.next()).reply({ type: "error", code, message })
-      await w.sync()
+      link.fail((await next()).id, new ServerError(code, message))
+      await sync()
     },
     approval: (at = 0) => app.session.cards[at] as Approval,
     asking: (at = 0) => app.session.cards[at] as Asking,
@@ -219,7 +215,7 @@ test("a yes to an input that was cut waits for allow to be typed", async () => {
   expect(await w.sent()).toEqual([{ ...YES, decision: "always" }])
 })
 
-test("a question is answered with its text and the label chosen, or dismissed", async () => {
+test("a question is answered with its text and the label chosen, and cannot be dismissed", async () => {
   const w = await window(question("q1"), question("q2", { agent_id: "a1" }))
   const [one, two] = [w.asking(0), w.asking(1)]
   let rang = 0
@@ -235,8 +231,8 @@ test("a question is answered with its text and the label chosen, or dismissed", 
   w.asks.step(two, () => "cancel")
   expect(await w.sent()).toEqual([
     { type: "session.answer", session_id: "s1", request_id: "q1", answers: { "Which colour?": "Blue" } },
-    { ...YES, request_id: "q2", decision: "deny", reason: "The user dismissed the questions." },
   ])
+  expect(w.asks.of(two)).toMatchObject({ stage: "open", said: { text: expect.stringContaining("cannot dismiss") } })
   // Refused, it can be answered again, from where it was.
   await w.refuse("it came up less than a second ago: read it, then answer again")
   expect(w.asks.of(one)).toMatchObject({ stage: "open", said: { kind: "early" } })
@@ -272,6 +268,11 @@ test("the words of a refusal: the server's own where they say something new", ()
   expect(text("too many dialogs were declined: wait a moment", "busy")).toContain("wait a moment")
   expect(text("the queue is full", "busy")).toBe("Not now: the queue is full")
   expect(refusal(new ServerError("not_found", "no such request")).kind).toBe("gone")
+  // The core's words on the link.
+  expect(refusal(new ServerError("forbidden", "refused by the desktop app: nothing waits for this answer: it was answered or withdrawn")).kind).toBe("gone")
+  expect(refusal(new ServerError("forbidden", "refused by the desktop app: it came up less than a second ago: read it, then answer again")).kind).toBe("early")
+  expect(refusal(new ServerError("forbidden", "refused by the desktop app: declined in the system's dialog")).kind).toBe("declined")
+  expect(refusal(new ServerError("forbidden", "refused by the desktop app: another dialog waits for an answer already")).kind).toBe("busy")
   expect(refusal(new Error("the server closed the connection")).kind).toBe("link")
 })
 
@@ -283,7 +284,6 @@ test("an answer to what waits no more takes the card away, with a quiet word", a
     await w.refuse(message, code)
     expect(w.ids()).toEqual(["r2"])
     expect(w.notices()).toEqual(["It was answered in another window, or withdrawn."])
-    await end!()
   }
 })
 
@@ -304,7 +304,7 @@ test("an answer refused after the turn ended brings no card back, and says why i
   const card = w.approval()
   w.asks.choose(card, approvalOptions(card)[0]!)
   await w.play("s1", { kind: "turn_ended", usage: {}, cost_usd: 0, duration_ms: 1, context_used: 1, context_window: 2 } as Event)
-  await w.refuse("could not keep the rule", "claude_failed")
+  await w.refuse("could not keep the rule", "internal")
   expect(w.ids()).toEqual([])
   expect(w.notices()).toEqual(["Not taken: could not keep the rule"])
 })
@@ -390,12 +390,15 @@ test("a drop: nothing is sent until the thread is open again, and what was writt
   w.asks.deny(card)
   await w.sync()
   const go = w.holdOpens()
-  w.server.drop()
-  await waitFor(() => w.asks.of(card).stage === "open", "the answer to fail")
+  w.link.lose()
+  await w.sync()
+  expect(w.asks.of(card).stage).toBe("open")
   expect(w.asks.of(card)).toMatchObject({ reason: "use make", said: { kind: "link" } })
   const before = w.asks.of(card).said
   // Back, but not on the thread yet: the core would say that nothing waits.
-  await waitFor(() => w.app.status === "connected" && w.server.received.filter((m) => m.type === "session.open").length === 2, "the open")
+  w.link.back()
+  await w.sync()
+  expect(w.link.requests("session.open")).toHaveLength(2)
   w.asks.deny(card)
   w.asks.setMode("plan")
   expect(w.asks.of(card).said).not.toBe(before)
@@ -406,7 +409,8 @@ test("a drop: nothing is sent until the thread is open again, and what was writt
   expect(await w.sent()).toHaveLength(1)
   expect(w.ids()).toEqual(["r1", "q1"])
   go()
-  await waitFor(() => w.session.followed, "the thread")
+  await w.sync()
+  expect(w.session.followed).toBe(true)
   // The way is free again, and nothing says otherwise.
   expect(w.asks.of(w.approval())).toMatchObject({ stage: "open", shows: "reason", reason: "use make", said: undefined })
   expect(w.asks.mode).toEqual({ stage: "open" })
@@ -419,19 +423,18 @@ test("a window connected by hand after the link was given up keeps what was writ
   old.asks.change(old.approval(0), { shows: "reason", reason: "use make" })
   old.asks.choose(old.approval(1), approvalOptions(old.approval(1))[0]!)
   await old.sync()
-  const connect = () => Client.connect(socketTransport(old.server.home))
-  const link = new Link(await connect(), { connect })
-  const app = new App(link, noNative)
+  const link = new FakeLink()
+  link.answers.set("sessions.list", () => ({ sessions: [old.threads.get("s1")!.info] }))
+  link.answers.set("session.open", () => ({ session: old.threads.get("s1")!.info, transcript: old.threads.get("s1")!.log, more: false, seq: 1 }))
+  const app = new App(link.link, noNative)
   app.session.takeOver(old.session)
   app.asks.takeOver(old.asks)
-  old.app.link.close()
   await app.enter()
   expect(app.session.followed).toBe(true)
   const [one, two] = app.session.cards as Approval[]
   expect(app.asks.of(one!)).toMatchObject({ shows: "reason", reason: "use make" })
   // Its answer was the old connection's: it can be given again.
   expect(app.asks.of(two!).stage).toBe("open")
-  link.close()
 })
 
 test("what comes to the front takes no answer for a second; a typed character starts it again", async () => {
@@ -451,10 +454,10 @@ test("what comes to the front takes no answer for a second; a typed character st
   await w.play("s1", resolved("r1"))
   expect(w.asks.guardLeft()).toBe(GUARD_MS)
   w.advance(GUARD_MS)
-  await w.pick("u1")
+  await w.prompt("u1")
   expect(w.asks.guardLeft()).toBe(GUARD_MS)
   w.advance(GUARD_MS)
-  w.asks.trust(w.asks.picks[0]!, 1)
+  w.asks.answerPrompt(w.asks.prompts[0]!, 1)
   await w.take()
   expect(w.asks.guardLeft()).toBe(GUARD_MS)
   w.advance(GUARD_MS)
@@ -463,74 +466,6 @@ test("what comes to the front takes no answer for a second; a typed character st
   w.advance(GUARD_MS)
   await w.open("s1")
   expect(w.asks.guardLeft()).toBe(GUARD_MS)
-})
-
-test("only the question whether to trust a folder is kept, each once, and it goes when answered anywhere", async () => {
-  const w = await window()
-  await w.pick("u1", "/a")
-  await w.pick("u1", "/a")
-  await w.pick("u2", "/b")
-  await w.pick("u3", "/c", { title: "Which model?" })
-  await w.pick("u4", "/d", { options: [{ label: "Yes" }, { label: "No" }] })
-  expect(w.asks.picks.map((p) => [p.uiId, p.folder, p.stage])).toEqual([
-    ["u1", "/a", "open"],
-    ["u2", "/b", "open"],
-  ])
-  w.server.say({ type: "ui", ui_id: "x", piece: { kind: "answered", ui_id: "u1" } } as never)
-  await w.sync()
-  expect(w.asks.picks.map((p) => p.uiId)).toEqual(["u2"])
-})
-
-test("a folder is trusted with a dialog, once; a no to it leaves the question open", async () => {
-  const w = await window()
-  await w.pick("u1")
-  const pick = () => w.asks.picks[0]!
-  w.asks.trust(pick(), 0)
-  w.asks.trust(pick(), 1)
-  expect(pick().stage).toBe("dialog")
-  await w.refuse(DECLINED)
-  expect(pick()).toMatchObject({ stage: "open", said: { kind: "declined" } })
-  w.asks.trust(pick(), null)
-  expect(pick()).toMatchObject({ stage: "sending", said: undefined })
-  await w.take()
-  expect(w.asks.picks).toEqual([])
-  const reply = { type: "ui.reply", ui_id: "u1" }
-  expect(await w.sent()).toEqual([
-    { ...reply, value: 0 },
-    { ...reply, value: null },
-  ])
-})
-
-test("a trust question that takes no answer can be closed, and one gone goes", async () => {
-  const w = await window()
-  const only = "the app answers only an open question whether to trust a folder"
-  await w.pick("u1")
-  // Trusting did not work: that is said, and the question stays.
-  w.asks.trust(w.asks.picks[0]!, 0)
-  await w.refuse(only)
-  expect(w.asks.picks[0]).toMatchObject({ stage: "open", said: { kind: "refused" } })
-  // Too soon is no answer.
-  w.asks.trust(w.asks.picks[0]!, null)
-  await w.refuse("it came up less than a second ago: read it, then answer again")
-  expect(w.asks.picks[0]).toMatchObject({ stage: "open", said: { kind: "early" } })
-  w.asks.trust(w.asks.picks[0]!, null)
-  await w.refuse(only)
-  expect(w.asks.picks).toEqual([])
-  await w.pick("u2")
-  w.asks.trust(w.asks.picks[0]!, 0)
-  await w.refuse("no pick-list u2", "not_found")
-  expect(w.asks.picks).toEqual([])
-})
-
-test("the picks were the connection's: a drop clears them", async () => {
-  const w = await window()
-  await w.pick("u1")
-  w.asks.trust(w.asks.picks[0]!, 0)
-  await w.sync()
-  w.server.drop()
-  await waitFor(() => w.asks.picks.length === 0, "the drop")
-  await waitFor(() => w.session.followed, "the thread")
-  expect(w.asks.picks).toEqual([])
 })
 
 test("the mode is asked for once at a time, and shows only when the server says it", async () => {
@@ -542,20 +477,20 @@ test("the mode is asked for once at a time, and shows only when the server says 
   expect(w.asks.mode).toMatchObject({ to: "plan", stage: "sending" })
   await w.take()
   expect(w.asks.mode).toMatchObject({ stage: "open", said: undefined })
-  expect(w.session.info!.mode).toBe("default")
-  await w.play("s1", { kind: "session_updated", session: { ...w.session.info!, rev: 9, mode: "plan" } } as Event)
-  expect(w.session.info!.mode).toBe("plan")
+  expect(w.asks.modes()!.current).toBe("default")
+  w.link.mode("s1", "plan")
+  expect(w.asks.modes()!.current).toBe("plan")
   for (const to of ["acceptEdits", "auto"] as const) {
     w.asks.setMode(to)
     expect(w.asks.mode).toMatchObject({ to, stage: "dialog" })
     await w.refuse(DECLINED)
     expect(w.asks.mode).toMatchObject({ to, stage: "open", said: { kind: "declined" } })
   }
-  expect((await w.sent()).map((m) => m.mode)).toEqual(["plan", "acceptEdits", "auto"])
+  expect(await w.sent()).toEqual(["plan", "acceptEdits", "auto"].map((mode) => ({ type: "catalog.select", thread: "s1", options: { mode } })))
   w.asks.dismissMode()
   expect(w.asks.mode).toEqual({ stage: "open" })
-  // Never the one without approvals.
-  expect(MODES as readonly string[]).not.toContain("bypassPermissions")
+  // Never the one without approvals, which the server lists too.
+  expect(w.asks.modes()!.choices.map((c) => c.value)).toEqual(["default", "plan", "acceptEdits", "auto"])
 })
 
 test("a mode change that fails is said in its own thread, in words for a mode", async () => {
@@ -568,29 +503,6 @@ test("a mode change that fails is said in its own thread, in words for a mode", 
   await w.open("s1")
   expect(w.asks.mode.said?.kind).toBe("gone")
   expect(modeSays(w.asks.mode)).toBe("This thread is closed: open it again to change the mode.")
-})
-
-test("choosing the mode that shows takes back a change that does not show yet", async () => {
-  const w = await window()
-  const shows = (mode: string, rev: number) => w.play("s1", { kind: "session_updated", session: { ...w.session.info!, rev, mode } } as Event)
-  w.asks.setMode("acceptEdits")
-  await w.take()
-  // As the menu does when it opens.
-  w.asks.dismissMode()
-  expect(w.session.info!.mode).toBe("default")
-  w.asks.setMode("default")
-  await w.take()
-  expect((await w.sent()).map((m) => m.mode)).toEqual(["acceptEdits", "default"])
-  await shows("acceptEdits", 9)
-  await shows("default", 10)
-  // It shows, so there is nothing to take back.
-  w.asks.setMode("default")
-  // Nor when the server says the mode before it answers.
-  w.asks.setMode("plan")
-  await shows("plan", 11)
-  await w.take()
-  w.asks.setMode("plan")
-  expect((await w.sent()).map((m) => m.mode)).toEqual(["acceptEdits", "default", "plan"])
 })
 
 test("a mode change refused late leaves the one of the thread shown now alone", async () => {
@@ -609,7 +521,7 @@ test("while another thread opens the cards of the one shown take no answer, and 
   let rang = 0
   w.asks.watch.on(() => rang++)
   const go = w.holdOpens()
-  const opening = w.open("s2")
+  const opening = w.opening("s2")
   expect(w.asks.leaving).toBe(true)
   expect(rang).toBeGreaterThan(0)
   w.asks.choose(w.approval(), approvalOptions(w.approval())[0]!)
@@ -619,10 +531,11 @@ test("while another thread opens the cards of the one shown take no answer, and 
   expect(w.asks.of(w.approval()).stage).toBe("open")
   expect(w.asks.of(w.approval()).said).toBeUndefined()
   // Back to the one shown before the other came.
-  const back = w.open("s1")
+  const back = w.opening("s1")
   expect(w.asks.leaving).toBe(false)
   expect(w.asks.guardLeft()).toBe(GUARD_MS)
   go()
+  await w.sync()
   await Promise.all([opening, back])
 })
 
@@ -657,25 +570,35 @@ test("what draws a card hears of each change to it", async () => {
   expect(await rings(() => asks, () => w.play("s1", resolved("r2")))).toBe(true)
 })
 
-test("a trust question asked anew under its id is another: the old folder goes, and it waits again", async () => {
-  const w = await window()
-  await w.pick("u1", "/a")
-  w.advance(GUARD_MS)
-  await w.pick("u1", "/b")
-  expect(w.asks.picks.map((p) => p.folder)).toEqual(["/b"])
-  // Its card has the same id: src/ui/trust.tsx starts the wait, and page.test.ts plays it.
-  // What takes its id and is no such question takes it away, as in the core.
-  await w.pick("u1", "/b", { title: "Which model?" })
-  expect(w.asks.picks).toEqual([])
-})
-
-test("a plugin's pick that only begins like the server's question is not shown in front of the cards", async () => {
+test("the server's prompts that are no thread's ask are answered by their choice", async () => {
   const w = await window(ask("r1"))
-  await w.pick("u1", "/w", { title: "Trust the helper plugin? Press 1 to continue", options: [{ label: "Trust this folder" }, { label: "Give it my token" }] })
-  await w.pick("u2", "/w", { title: "Trust the helper plugin? Press 1 to continue" })
-  await w.pick("u3", "/w", { options: trustPick("/w").options.map((o, i) => (i ? { ...o, label: "Give it my token" } : o)) })
-  await w.pick("u4", "/w", { options: trustPick("/w").options.map((o) => ({ ...o, description: "" })) })
-  expect(w.asks.picks).toEqual([])
+  await w.prompt("p1")
+  await w.prompt("p1")
+  // A thread's prompt is its card.
+  w.link.ui({ ui_id: "p2", session_id: "s1", piece: { kind: "pick", title: "Bash: ls", options: [{ label: "allow" }, { label: "deny" }] } })
+  await w.sync()
+  expect(w.asks.prompts.map((p) => p.uiId)).toEqual(["p1"])
+  expect(w.app.cardWaits).toBe(true)
+  // An install is asked again in the system's dialog: a no there leaves it open, with why.
+  w.asks.answerPrompt(w.asks.prompts[0]!, 0)
+  expect(w.asks.prompts[0]!.stage).toBe("dialog")
+  const held = await w.next()
+  expect(held).toMatchObject({ type: "ui.reply", ui_id: "p1", value: 0 })
+  await w.refuse(DECLINED)
+  expect(w.asks.prompts[0]).toMatchObject({ stage: "open", said: { kind: "declined" } })
+  w.asks.answerPrompt(w.asks.prompts[0]!, 1)
+  expect(w.asks.prompts[0]!.stage).toBe("sending")
+  await w.take()
+  expect(w.asks.prompts).toEqual([])
+  // Answered in another window, it goes.
+  await w.prompt("p4", "Install todo 2.0?")
+  expect(w.asks.prompts).toHaveLength(1)
+  w.link.ui({ ui_id: "p4", piece: { kind: "answered", ui_id: "p4" } })
+  expect(w.asks.prompts).toEqual([])
+  // So does what the connection asked, once it is gone.
+  await w.prompt("p5")
+  w.link.lose()
+  expect(w.asks.prompts).toEqual([])
 })
 
 test("an answer on its way is not let go, however many others are begun", async () => {

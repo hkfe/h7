@@ -23,6 +23,7 @@ fn option(id: &str, kind: OptionKind, choices: &[&str], default: Option<&str>) -
                 value: (*value).into(),
                 label: (*value).into(),
                 help: String::new(),
+                risk: None,
             })
             .collect(),
         default: default.map(str::to_owned),
@@ -286,4 +287,58 @@ fn an_added_option_never_replaces_the_providers_own() {
     assert_eq!(out[0].options, vec![own]);
     assert_eq!(out[1].options, vec![added.unwrap()]);
     assert_eq!(with_option(models.clone(), None), models);
+}
+
+#[test]
+fn a_mode_takes_its_risk_from_the_h7_mode_it_is() {
+    let as_h7 = |id: &str, h7: &str| ModeSpec {
+        h7: Some(h7.into()),
+        ..mode(id, false)
+    };
+    let o = mode_option(&[
+        as_h7("default", "default"),
+        as_h7("acceptEdits", "acceptEdits"),
+        as_h7("plan", "plan"),
+        as_h7("auto", "auto"),
+        mode("own", false),
+    ])
+    .unwrap();
+    let risks: Vec<(&str, Option<Risk>)> = o
+        .choices
+        .iter()
+        .map(|c| (c.value.as_str(), c.risk))
+        .collect();
+    assert_eq!(
+        risks,
+        [
+            ("default", None),
+            ("acceptEdits", Some(Risk::Elevated)),
+            ("plan", None),
+            ("auto", Some(Risk::Elevated)),
+            ("own", None),
+        ]
+    );
+    assert_eq!(
+        mode_risk(Some("bypassPermissions"), false),
+        Some(Risk::Bypass)
+    );
+    assert_eq!(mode_risk(Some("default"), true), Some(Risk::Bypass));
+    assert_eq!(mode_risk(None, true), Some(Risk::Bypass));
+    assert_eq!(mode_risk(None, false), None);
+}
+
+#[test]
+fn a_choice_with_no_risk_reads_and_writes_as_before() {
+    let old: OptionChoice = serde_json::from_str(r#"{"value":"a","label":"A"}"#).unwrap();
+    assert_eq!(old.risk, None);
+    assert!(!serde_json::to_string(&old).unwrap().contains("risk"));
+    let bypass = OptionChoice {
+        risk: Some(Risk::Bypass),
+        ..old
+    };
+    assert!(
+        serde_json::to_string(&bypass)
+            .unwrap()
+            .contains(r#""risk":"bypass""#)
+    );
 }

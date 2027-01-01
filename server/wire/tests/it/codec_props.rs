@@ -72,7 +72,7 @@ fn envelope() -> impl Strategy<Value = Envelope> {
 
 /// The codes the framing and the envelope decoder may return.
 fn assert_coded(err: &WireError) {
-    let code = err.code();
+    let code = err.code().as_str();
     assert!(
         matches!(
             code,

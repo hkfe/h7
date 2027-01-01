@@ -460,7 +460,8 @@ async fn an_image_needs_a_known_format() {
 async fn an_approval_is_answered_once_and_closed_first() {
     let mut r = rig().await;
     let t = waiting(&mut r, "s3", "ask:Bash").await;
-    for bad in ["always:global", "yes", ""] {
+    // always: takes only a scope the prompt offers; config never is.
+    for bad in ["always:config", "always:", "always", "yes", ""] {
         let e = ask(&mut r, &t, "approve", approve(bad)).await.unwrap_err();
         assert_eq!(e.code, "h7/bad_argument", "{bad:?}");
     }
@@ -485,6 +486,20 @@ async fn an_approval_is_answered_once_and_closed_first() {
         .await
         .unwrap_err();
     assert_eq!(e.code, "h7/thread_no_request");
+}
+
+#[tokio::test]
+async fn an_always_answer_allows_and_keeps_the_rule() {
+    let mut r = rig().await;
+    let t = waiting(&mut r, "s9", "ask:Bash").await;
+    ask(&mut r, &t, "approve", approve("always:session"))
+        .await
+        .unwrap();
+    assert_eq!(
+        *r.host.seen.approvals.lock().unwrap(),
+        [("r1".to_string(), Approval::Allow)]
+    );
+    assert!(r.kinds(&t).await.contains(&"thread.rule_added".to_string()));
 }
 
 #[tokio::test]

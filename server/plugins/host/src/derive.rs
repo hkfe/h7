@@ -3,23 +3,33 @@
 //! nodes of a past incarnation (its panels among them) never linger.
 //! `plugins.panel_set` / `plugins.panel_removed` set and remove its
 //! `Panel` nodes at `plugin/<name>/panel/<id>` (spec 9.6).
+//! `plugins.refused` sets its `refusals` rows (contract spec 8.1); a stop
+//! keeps them, a start clears them until the host writes them again.
+//!
+//! The typed props (contract spec 6.1) go beside the old strings: `state`
+//! beside `status`, `trust` from the started entry, and `capability`
+//! (`plugin:<name>.v<major>`) while the plugin runs. Waiting, parked and
+//! broken are live kernel state, not logged: `plugins.list` reports them.
 
 use bytes::Bytes;
 use h7_kernel::{Address, LogEntry};
-use h7_services_api::pb::plugins::{PanelRemovedEvent, PanelSetEvent, StartedEvent, StoppedEvent};
+use h7_services_api::pb::plugins::{
+    PanelRemovedEvent, PanelSetEvent, PluginState, RefusedEvent, StartedEvent, StoppedEvent,
+};
 use h7_statetree::Value;
 use h7_statetree::derive::{DeriveError, Deriver, Tx, child};
 use prost::Message;
 
 /// The log kinds this deriver reads.
-pub const KINDS: [&str; 4] = [
+pub const KINDS: [&str; 5] = [
     "plugins.started",
     "plugins.stopped",
     "plugins.panel_set",
     "plugins.panel_removed",
+    "plugins.refused",
 ];
 /// Bump when the rules below change: old checkpoints and marks are rebuilt.
-pub const RULES: u32 = 2;
+pub const RULES: u32 = 5;
 
 /// Derives the `Plugin` node at `plugin/<name>` from that plugin's own log.
 pub struct PluginDeriver;
@@ -40,6 +50,18 @@ fn list<M: Message>(items: &[M]) -> Value {
             .map(|m| Value::Bytes(Bytes::from(m.encode_to_vec())))
             .collect(),
     )
+}
+
+/// An enum prop's value: its number.
+fn state(s: PluginState) -> Value {
+    Value::I64(i64::from(s as i32))
+}
+
+/// The capability a running plugin gives, `plugin:<name>.v<major>`. None
+/// when its version is not semver.
+pub fn capability(name: &str, version: &str) -> Option<String> {
+    let v = semver::Version::parse(version).ok()?;
+    Some(format!("plugin:{name}.v{}", v.major))
 }
 
 /// A panel event names the plugin it is for; it must be the log's own.
@@ -82,8 +104,15 @@ impl Deriver for PluginDeriver {
                 let s: StartedEvent = decode(e)?;
                 let restarts = tx.get(plugin, "restarts").unwrap_or(Value::U64(0));
                 tx.remove(plugin);
-                tx.set(plugin, "version", s.version);
                 tx.set(plugin, "status", "running");
+                tx.set(plugin, "state", state(PluginState::Running));
+                if let Some(trust) = s.trust {
+                    tx.set(plugin, "trust", Value::I64(i64::from(trust)));
+                }
+                if let Some(c) = plugin.id().and_then(|name| capability(name, &s.version)) {
+                    tx.set(plugin, "capability", c);
+                }
+                tx.set(plugin, "version", s.version);
                 tx.set(plugin, "runs", s.runs);
                 tx.set(plugin, "restarts", restarts);
                 for p in ["code", "message", "cause"] {
@@ -94,15 +123,34 @@ impl Deriver for PluginDeriver {
                 let s: StoppedEvent = decode(e)?;
                 let version = tx.get(plugin, "version").unwrap_or(Value::from(""));
                 let runs = tx.get(plugin, "runs").unwrap_or(Value::from("home"));
+                let trust = tx.get(plugin, "trust");
+                let refusals = tx.get(plugin, "refusals");
                 tx.remove(plugin);
                 tx.set(plugin, "version", version);
                 tx.set(plugin, "runs", runs);
                 // Held or parked is live kernel state: plugins.list reports it.
                 tx.set(plugin, "status", "stopped");
+                tx.set(plugin, "state", state(PluginState::Stopped));
+                // Where it comes from stays; the capability goes with it.
+                if let Some(trust) = trust {
+                    tx.set(plugin, "trust", trust);
+                }
+                // What it was refused stays: the author's fix still holds.
+                if let Some(refusals) = refusals {
+                    tx.set(plugin, "refusals", refusals);
+                }
                 tx.set(plugin, "restarts", Value::U64(u64::from(s.restarts)));
                 tx.set(plugin, "code", s.code);
                 tx.set(plugin, "message", s.message);
                 tx.set(plugin, "cause", s.cause);
+                // The envelope beside the old strings (error codes spec 9.3).
+                if let Some(p) = s.problem {
+                    tx.set(
+                        plugin,
+                        "problem",
+                        Value::Bytes(Bytes::from(p.encode_to_vec())),
+                    );
+                }
             }
             // The panel is set whole: `title` and `elements` both change.
             "plugins.panel_set" => {
@@ -117,6 +165,12 @@ impl Deriver for PluginDeriver {
                 own(plugin, &p.name, e)?;
                 let panel = child(plugin, "panel", &p.id)?;
                 tx.remove(&panel);
+            }
+            // The rows are set whole.
+            "plugins.refused" => {
+                let r: RefusedEvent = decode(e)?;
+                own(plugin, &r.name, e)?;
+                tx.set(plugin, "refusals", list(&r.refusals));
             }
             other => {
                 return Err(DeriveError::Payload {

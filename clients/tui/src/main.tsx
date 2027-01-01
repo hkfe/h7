@@ -8,16 +8,19 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 import { type Args, parseArgs, USAGE } from "./args"
-import { runBug } from "./bug"
+import { runAccount, runBug } from "./bug"
+import { cliStyle, errorLine, infoLine, okLine } from "./cli_style"
 import { h7Home } from "./connection/address"
 import { runDebug } from "./debug"
-import { CLIENT_VERSION } from "./version"
+import { runExplain } from "./explain"
+import { CLIENT_VERSION, versionLine } from "./version"
 import { shellEnv } from "./connection/env"
 import type { Server } from "./connection/port"
 import { refusalText } from "./connection/refused"
 import { openSdk } from "./connection/sdk/identity"
 import { stopServer } from "./connection/stop"
 import { installCrashHandlers, isCrashing } from "./crash"
+import { crashed, failedStatus } from "./exit"
 import { runDev } from "./dev"
 import { rememberChat, rememberedChat } from "./dev_window"
 import { runPlugin } from "./plugin"
@@ -84,10 +87,11 @@ async function run(args: Extract<Args, { kind: "run" }>) {
   // starts is heard, and the window opens its thread again or leaves.
   client.onLost((stopped) => app.lost(stopped))
   client.onBack(() => void app.reconnected())
-  // A refusal (client parity) is shown as the SDK words it, with its next step once.
+  // A refusal (client parity) is shown as the SDK words it, with its next step once,
+  // and exits with its code's status (error codes spec 16).
   client.onGone((error) => {
     const refused = error instanceof H7Error ? refusalText(error) : undefined
-    void leave(1, refused ?? `h7: lost the connection to h7-server and could not get it back: ${error.message}`)
+    void leave(failedStatus(error), refused ?? `h7: lost the connection to h7-server and could not get it back: ${error.message}`)
   })
   const asked = args.resume ?? (args.continueNewest ? await newestChatHere(client, cwd) : undefined)
   // A dev window started again by a saved file goes back to its chat.
@@ -134,10 +138,12 @@ async function stop(args: Extract<Args, { kind: "stop" }>) {
   // The home's 0.6 server; --when-idle waits until no thread runs a turn or waits for an answer.
   const { code, text } = args.whenIdle ? await stopWhenIdle(h7Home(), args.update) : await stopServer(h7Home())
   if (code === 0) {
-    if (text) console.log(text)
+    const style = cliStyle(process.stdout)
+    if (text) console.log(infoLine(style, text))
+    else if (style.rich) console.log(okLine(style, "Stopped h7-server"))
     return
   }
-  process.stderr.write(`${text}\n`)
+  process.stderr.write(`${errorLine(cliStyle(process.stderr), text)}\n`)
   process.exit(code)
 }
 
@@ -147,7 +153,7 @@ async function main() {
     case "help":
       return console.log(USAGE)
     case "version":
-      return console.log(`h7 ${CLIENT_VERSION}`)
+      return console.log(versionLine())
     case "stop":
       return stop(args)
     case "plugin":
@@ -155,7 +161,11 @@ async function main() {
     case "update":
       return process.exit(runUpdate(args.argv))
     case "bug":
-      return process.exit(runBug(args.argv))
+      return process.exit(await runBug(args.argv))
+    case "account":
+      return process.exit(runAccount(args.argv))
+    case "explain":
+      return process.exit(runExplain(args.argv))
     case "debug":
       return process.exit(
         await runDebug(args.argv, { onInterrupt: (stop) => void process.once("SIGINT", stop) }),
@@ -167,7 +177,10 @@ async function main() {
   }
 }
 
-main().catch(async (error: Error) => {
-  process.stderr.write(`h7: ${error.message}\n`)
-  process.exit(1)
+// An error that reaches here exits with its code's status (error codes spec 16).
+main().catch(async (error: unknown) => {
+  const { lines, status } = crashed(error)
+  const [first = "", ...rest] = lines
+  process.stderr.write(`${[errorLine(cliStyle(process.stderr), first), ...rest].join("\n")}\n`)
+  process.exit(status)
 })

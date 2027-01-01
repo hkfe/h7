@@ -1,0 +1,9 @@
+{
+  "problems": [
+    "error h7/check_scope_missing src/init.luau:6",
+    "warn h7/check_scope_missing src/init.luau:8",
+    "error h7/check_binding_undeclared src/init.luau:10",
+    "error h7/check_scope_missing src/init.luau:11",
+    "error h7/check_scope_missing src/init.luau:12"
+  ]
+}

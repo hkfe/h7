@@ -103,8 +103,8 @@ fn a_missing_dependency_is_a_warning_unless_optional() {
     let (files, problems) = types_gen::generate_with(&input, &|_| None);
     assert!(files.iter().all(|f| f.name != "deps.d.luau"));
     assert_eq!(problems.len(), 1, "{problems:?}");
-    assert_eq!(problems[0].code.as_str(), "h7/exports_types");
-    assert_eq!(problems[0].level, h7_plugins_host::manifest::Level::Warn);
+    assert_eq!(problems[0].code.as_str(), "h7/check_exports_types");
+    assert_eq!(problems[0].level, h7_plugins_host::manifest::Severity::Warn);
     assert!(
         problems[0].message.contains("groups is not installed"),
         "{problems:?}"
@@ -407,4 +407,104 @@ optional = true
     // A secret is read with Secrets:Get, never a Settings getter.
     assert!(!settings.contains("api_key"), "{settings}");
     assert!(files.iter().all(|f| f.name == "settings.d.luau"));
+}
+
+/// `h7 plugin types` (plugin API v3 16.2): the one file, with settings,
+/// a store, a dependency's exports, hook points and error codes, is
+/// `plugin-file/expected/plugin.d.luau`. CI's luau job loads it with the
+/// real plugin API types: uses.luau passes and each marked line of
+/// wrong.luau (a wrong argument to a dependency export, an undeclared
+/// error code, a verdict the point does not take) is a type error.
+#[test]
+fn the_plugin_file_has_every_part() {
+    let dir = cases().join("plugin-file");
+    let text = std::fs::read_to_string(dir.join("plugin.toml")).unwrap();
+    let input = TypesInput::from_toml(&text, "plugin.toml").unwrap();
+    let (got, problems) = types_gen::plugin_file_with(&input, &sibling);
+    assert!(problems.is_empty(), "{problems:?}");
+    let path = dir.join("expected").join("plugin.d.luau");
+    if std::env::var_os("H7_UPDATE_TYPES").is_some() {
+        std::fs::write(&path, &got).unwrap();
+        return;
+    }
+    let want = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert!(
+        got == want,
+        "run with H7_UPDATE_TYPES=1 and review the diff; generated:\n{got}"
+    );
+}
+
+/// `h7 plugin types` and `check` read a parsed manifest: it gives the
+/// same file as the plain TOML does.
+#[test]
+fn a_parsed_manifest_gives_the_same_file() {
+    let dir = cases().join("plugin-file");
+    let text = std::fs::read_to_string(dir.join("plugin.toml")).unwrap();
+    let m = h7_plugins_host::manifest::parse(&text, "plugin.toml").unwrap();
+    let parsed = TypesInput::from_manifest(&m);
+    let plain = TypesInput::from_toml(&text, "plugin.toml").unwrap();
+    assert_eq!(parsed.hooks, ["on_stop", "tool_check"]);
+    assert_eq!(parsed.errors, ["busy", "not_ready"]);
+    assert_eq!(
+        types_gen::plugin_file_with(&parsed, &sibling).0,
+        types_gen::plugin_file_with(&plain, &sibling).0
+    );
+}
+
+#[test]
+fn with_no_error_codes_h7_error_takes_none() {
+    let input = TypesInput::from_toml("schema = 4\nname = \"bare\"\n", "plugin.toml").unwrap();
+    let (text, problems) = types_gen::plugin_file_with(&input, &|_| None);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(
+        text.contains("export type PluginErrorCode = never\n"),
+        "{text}"
+    );
+    assert!(text.contains("declare h7: PluginH7\n"), "{text}");
+    // No settings, stores, dependencies or hooks: no types for them.
+    for absent in ["SettingValues", "Store_", "Exports_", "PluginHookPoint"] {
+        assert!(!text.contains(absent), "{absent} in\n{text}");
+    }
+}
+
+#[test]
+fn the_plugin_file_goes_into_the_folder_and_never_through_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = types_gen::write_plugin_file(dir.path(), "-- one\n").unwrap();
+    assert_eq!(path, dir.path().join("types").join("plugin.d.luau"));
+    types_gen::write_plugin_file(dir.path(), "-- two\n").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "-- two\n");
+
+    let file = tempfile::tempdir().unwrap();
+    std::fs::write(file.path().join("types"), "not a folder").unwrap();
+    let err = types_gen::write_plugin_file(file.path(), "-- x\n").unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn a_linked_plugin_file_is_not_written_through() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("demo");
+    std::fs::create_dir_all(dir.join("types")).unwrap();
+    let outside = root.path().join("outside.txt");
+    std::fs::write(&outside, "keep\n").unwrap();
+    let link = dir.join("types").join("plugin.d.luau");
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&outside, &link).is_ok();
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(&outside, &link).is_ok();
+    if !made {
+        // Windows without the right to make links.
+        return;
+    }
+    let err = types_gen::write_plugin_file(&dir, "-- x\n").unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
+    assert_eq!(
+        types_gen::refuse_link(&link).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    assert!(types_gen::refuse_link(&dir.join("types").join("none.luau")).is_ok());
 }

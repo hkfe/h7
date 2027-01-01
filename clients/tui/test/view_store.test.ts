@@ -16,7 +16,7 @@ function mount(view: string, bar: string, order: number, tree: ViewNode) {
 describe("applyOp", () => {
   const tree = row(text("a", "a"), text("b", "b"), text("c", "c"))
 
-  test("each op as h7-protocol applies it, on a copy", () => {
+  test("each op, on a copy", () => {
     expect(applyOp(tree, { op: "set", path: [1], props: { text: "B", color: "accent" } })?.c?.[1]?.p).toEqual({ text: "B", color: "accent" })
     expect(applyOp(text("x"), { op: "set", path: [], props: { text: null } })?.p).toEqual({})
     expect(applyOp(tree, { op: "insert", path: [], index: 3, node: text("d") })?.c?.map((n) => n.p.text)).toEqual(["a", "b", "c", "d"])

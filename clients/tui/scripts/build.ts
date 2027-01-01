@@ -1,13 +1,18 @@
 // `bun run build`: the TUI as one executable, dist/h7(.exe).
 
 import solidPlugin from "@opentui/solid/bun-plugin"
+import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { workspaceVersion } from "./version"
+import { buildCommit, buildVersion } from "./version"
 
 const root = join(import.meta.dir, "..")
-const version = workspaceVersion(readFileSync(join(root, "..", "..", "Cargo.toml"), "utf8"))
+const version = buildVersion(process.env, readFileSync(join(root, "..", "..", "Cargo.toml"), "utf8"))
+const commit = buildCommit(process.env, () => {
+  const git = spawnSync("git", ["rev-parse", "--short=7", "HEAD"], { cwd: root, encoding: "utf8", windowsHide: true })
+  return git.status === 0 ? git.stdout : undefined
+})
 const outfile = join(root, "dist", process.platform === "win32" ? "h7.exe" : "h7")
 // OpenTUI loads its native library from one package per platform, and npm
 // installs only this machine's. On Linux the musl one is chosen at run time
@@ -35,12 +40,15 @@ const result = await Bun.build({
     autoloadPackageJson: false,
   },
   external: missing,
-  // CLIENT_VERSION in src/version.ts.
-  define: { "process.env.H7_BUILD_VERSION": JSON.stringify(version) },
+  // CLIENT_VERSION and BUILD_COMMIT in src/version.ts.
+  define: {
+    "process.env.H7_BUILD_VERSION": JSON.stringify(version),
+    "process.env.H7_BUILD_COMMIT": JSON.stringify(commit),
+  },
   minify: true,
 })
 if (!result.success) {
   for (const log of result.logs) console.error(log)
   process.exit(1)
 }
-console.log(`built ${outfile} (h7 ${version})`)
+console.log(`built ${outfile} (h7 ${version}${commit ? `+${commit}` : ""})`)

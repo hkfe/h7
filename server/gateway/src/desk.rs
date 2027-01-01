@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use h7_errors::codes;
 use h7_kernel::{AddrPattern, Address, Envelope, Grant, Kind};
 use h7_statetree::traits::TreeRead;
 use h7_statetree::tree::{StateTree, View};
@@ -13,7 +14,7 @@ use tokio::sync::Notify;
 use crate::codec::{encode, pb};
 use crate::gateway::Shared;
 use crate::link::LinkError;
-use crate::prompt::{Answer, OpenPrompt, PromptBook};
+use crate::prompt::{Answer, BadAnswer, OpenPrompt, PromptBook};
 
 /// How many `changes_after` slices one desk pass reads before it lets go
 /// of the read guard (review M7).
@@ -45,19 +46,28 @@ impl Desk {
         self.book.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A client's answer. A decision wakes the desk to send it.
+    /// A client's answer. A decision wakes the desk to send it. `check`
+    /// runs only while the prompt still takes an answer, so a late one
+    /// hears that the prompt was answered or expired, not that it was
+    /// badly shaped. When `check` refuses, the prompt stays open.
     pub(crate) fn answer(
         &self,
         prompt: &Address,
         by: &Address,
         answer: String,
         now_ms: u64,
-    ) -> Answer {
-        let r = self.book().answer(prompt, by, answer, now_ms);
+        check: impl FnOnce(&str) -> Result<(), BadAnswer>,
+    ) -> Result<Answer, BadAnswer> {
+        let mut book = self.book();
+        if book.takes_answer(prompt, now_ms) {
+            check(&answer)?;
+        }
+        let r = book.answer(prompt, by, answer, now_ms);
+        drop(book);
         if !matches!(r, Answer::Unknown) {
             self.wake.notify_one();
         }
-        r
+        Ok(r)
     }
 
     pub(crate) fn open_count(&self) -> usize {
@@ -105,7 +115,7 @@ fn send_decided(shared: &Shared, now_ms: u64, down_for: &mut u32) -> Option<Dura
             Err(e) => {
                 book.unpop(d);
                 drop(book);
-                shared.note_failure(format!("h7/gateway_grant: {e}"));
+                shared.note_failure(format!("{}: {e}", codes::GATEWAY_GRANT));
                 return Some(Duration::from_secs(1));
             }
         };
@@ -128,7 +138,8 @@ fn send_decided(shared: &Shared, now_ms: u64, down_for: &mut u32) -> Option<Dura
                 drop(book);
                 *down_for = down_for.saturating_add(1);
                 shared.note_failure(format!(
-                    "h7/gateway_refused: the prompt reply to {owner} was not delivered; retrying"
+                    "{}: the prompt reply to {owner} was not delivered; retrying",
+                    codes::GATEWAY_REFUSED
                 ));
                 let backoff = shared
                     .config

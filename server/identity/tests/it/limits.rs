@@ -291,6 +291,28 @@ fn meet_results() {
     }
 }
 
+/// Taking a tool held by name away, as threads lose the right to choose
+/// accounts: the rest stays, and nothing is added.
+#[test]
+fn a_tool_is_taken_away() {
+    let use_it = h7_identity::ACCOUNTS_USE;
+    for (tools, left) in [
+        (Tools::All, Tools::All),
+        (Tools::from_list(["*", use_it]), Tools::All),
+        (
+            Tools::from_list(["*", use_it, "logs:read"]),
+            Tools::from_list(["*", "logs:read"]),
+        ),
+        (Tools::only([use_it, "Read"]), Tools::only(["Read"])),
+        (Tools::only(["Read"]), Tools::only(["Read"])),
+        (Tools::only([use_it]), Tools::only::<_, &str>([])),
+    ] {
+        let got = tools.without(use_it);
+        assert_eq!(got, left);
+        assert!(!got.allows(use_it) && got.is_within(&tools));
+    }
+}
+
 /// Which tool names a `Tools` value lets through.
 #[test]
 fn tools_allow() {
@@ -308,6 +330,60 @@ fn tools_allow() {
             Tools::All,
             "debug:tap",
             false,
+        ),
+        (
+            "every tool leaves out gateway:deliver",
+            Tools::All,
+            "gateway:deliver",
+            false,
+        ),
+        (
+            "every tool and logs:read still leaves out gateway:deliver",
+            Tools::from_list(["*", "logs:read"]),
+            "gateway:deliver",
+            false,
+        ),
+        (
+            "every tool leaves out catalog:follow",
+            Tools::All,
+            "catalog:follow",
+            false,
+        ),
+        (
+            "every tool leaves out plugins:hooks",
+            Tools::All,
+            "plugins:hooks",
+            false,
+        ),
+        (
+            "every tool leaves out plugins:dev",
+            Tools::All,
+            "plugins:dev",
+            false,
+        ),
+        (
+            "every tool and plugins:dev has plugins:dev",
+            Tools::from_list(["*", "plugins:dev"]),
+            "plugins:dev",
+            true,
+        ),
+        (
+            "every tool leaves out accounts:use",
+            Tools::All,
+            "accounts:use",
+            false,
+        ),
+        (
+            "every tool and server:stop still leaves out accounts:use",
+            Tools::from_list(["*", "logs:read", "server:stop"]),
+            "accounts:use",
+            false,
+        ),
+        (
+            "every tool and accounts:use allows it",
+            Tools::from_list(["*", "accounts:use"]),
+            "accounts:use",
+            true,
         ),
         (
             "every tool and logs:read still leaves out debug:tap",
@@ -331,6 +407,24 @@ fn tools_allow() {
             "every tool and logs:read still leaves out server:stop",
             Tools::from_list(["*", "logs:read"]),
             "server:stop",
+            false,
+        ),
+        (
+            "every tool leaves out accounts:use",
+            Tools::All,
+            "accounts:use",
+            false,
+        ),
+        (
+            "every tool allows accounts:read",
+            Tools::All,
+            "accounts:read",
+            true,
+        ),
+        (
+            "logs:read beside every tool is not accounts:use",
+            Tools::from_list(["*", "logs:read"]),
+            "accounts:use",
             false,
         ),
         (

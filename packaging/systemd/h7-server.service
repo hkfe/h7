@@ -10,7 +10,7 @@
 #
 # It expects h7-server in ~/.h7/bin, where install.sh and h7 update put it.
 # From the server-only archive (h7-server-<version>-<target>.tar.gz), point
-# ExecStart at where you unpacked it (docs/docker.md), not into ~/.h7/bin.
+# ExecStart at where you unpacked it (docs/reference/docker.md), not into ~/.h7/bin.
 
 [Unit]
 Description=H7 server

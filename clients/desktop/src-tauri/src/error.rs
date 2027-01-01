@@ -9,10 +9,6 @@ use serde::Serialize;
 pub enum Kind {
     /// No server runs, and none was to be started.
     NothingListens,
-    /// The server speaks no protocol this app does.
-    ProtocolMismatch,
-    /// What answered does not know the home's key.
-    NotOurs,
     /// The pipe belongs to an administrator or another user.
     Denied,
     Failed,

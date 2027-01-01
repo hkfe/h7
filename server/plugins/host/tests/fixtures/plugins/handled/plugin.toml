@@ -1,0 +1,11 @@
+schema = 4
+name = "handled"
+version = "1.0.0"
+description = "test"
+[commands.go]
+description = "Declared and handled"
+[keys.mark]
+description = "Declared and handled"
+keys = ["ctrl+k"]
+[load]
+eager = true

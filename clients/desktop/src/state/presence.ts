@@ -1,22 +1,17 @@
 // What this window tells the server of its user: whether it is looked at,
-// and how long since the last key or click (`window.state`, capability
-// `window.state`). The server's Windows service reads them for plugins: the
-// notifications plugin says nothing of a thread that someone looks at. As in
-// the TUI, without the size, which only a terminal has in cells. Which
-// thread shows the server knows by itself (`session.open`). The page's
-// events come from src/ui/presence.ts.
+// and how long since the last key or click (`window.state`). The
+// notifications plugin says nothing of a thread that someone looks at. Which
+// thread shows the link knows by itself. The page's events come from
+// src/ui/presence.ts.
 
-import type { Request } from "../connection/client"
+import type { Request } from "../connection/messages"
 
 /** Input is reported at most this often: a burst of keys is one report, and one more when it ends. */
 export const INPUT_EVERY_MS = 2_000
 
 /** What the reports need of the link. */
 export interface PresenceLink {
-  /** The capabilities the server granted. */
-  readonly caps: string[]
-  /** This window's id, the `conn` of its `hello_ok`: none while down. */
-  readonly conn: number | undefined
+  readonly up: boolean
   request(request: Extract<Request, { type: "window.state" }>): Promise<unknown>
 }
 
@@ -70,7 +65,7 @@ export class Presence {
     const now = this.now()
     this.lastInput = now
     // Nothing to report to: no timer is left behind.
-    if (this.timer !== undefined || this.window === undefined) return
+    if (this.timer !== undefined || !this.link.up) return
     const wait = this.inputSentAt + INPUT_EVERY_MS - now
     if (wait <= 0) return this.sendInput(now)
     this.timer = this.setTimer(() => {
@@ -88,15 +83,9 @@ export class Presence {
     this.send({ idle_ms: this.idle(now) })
   }
 
-  /** This window's id, when the server takes `window.state`. */
-  private get window(): number | undefined {
-    return this.link.caps.includes("window.state") ? this.link.conn : undefined
-  }
-
   private send(state: { focused?: boolean; idle_ms?: number }) {
-    const { window } = this
-    if (window === undefined) return
+    if (!this.link.up) return
     // One lost with a dropped connection is not missed: `connected` tells the next one all.
-    this.link.request({ type: "window.state", window, ...state }).catch(() => {})
+    this.link.request({ type: "window.state", ...state }).catch(() => {})
   }
 }

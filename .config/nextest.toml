@@ -1,5 +1,5 @@
 # cargo-nextest (https://nexte.st): how the Rust tests run, locally and in
-# CI. The tiers (CONTRIBUTING.md, "Test tiers"):
+# CI. The tiers (.github/CONTRIBUTING.md, "Test tiers"):
 #
 #   unit         tests inside the crates (src/, #[cfg(test)]): kind(lib), kind(bin)
 #   integration  each crate's tests/ folder: kind(test). Most crates link
@@ -21,7 +21,7 @@
 # time is in the timing summary, and it keeps running. A hung test runs
 # until the job's timeout-minutes cancels the job: look for the test's SLOW
 # lines in the log. No profile or override sets terminate-after
-# (tools/test_nextest_config.py checks it).
+# (.github/scripts/tests/test_nextest_config.py checks it).
 
 [profile.default]
 

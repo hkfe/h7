@@ -6,8 +6,8 @@
 use dashmap::DashMap;
 use h7_config::{Enforce, Isolation};
 use h7_identity::{
-    GrantToken, Keypair, Limits, Tools, TrustedIssuers, VerifiedGrant, WorkspaceScope, attenuate,
-    mint, verify,
+    ACCOUNTS_USE, GrantToken, Keypair, Limits, Tools, TrustedIssuers, VerifiedGrant,
+    WorkspaceScope, attenuate, mint, verify,
 };
 use h7_kernel::{Address, Grant};
 
@@ -62,7 +62,7 @@ pub fn root_limits(
 }
 
 /// When a root grant minted at `now_secs` expires: `GRANT_DAYS` later.
-pub(crate) fn root_expiry(now_secs: u64) -> u64 {
+pub fn root_expiry(now_secs: u64) -> u64 {
     now_secs.saturating_add(GRANT_DAYS * DAY_SECS)
 }
 
@@ -169,6 +169,10 @@ pub fn check_create(
     let Some(first) = chain.first() else {
         return Err(wider("the limits chain is empty"));
     };
+    // No thread chooses the user's accounts, whoever starts it.
+    if chain.iter().any(|l| l.tools.allows(ACCOUNTS_USE)) {
+        return Err(wider("a thread never holds accounts:use"));
+    }
     if chain.len() == 1 {
         return if scope_within(first, &sender.effective) {
             Ok(())

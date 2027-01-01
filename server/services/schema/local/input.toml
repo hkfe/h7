@@ -1,0 +1,11 @@
+#:schema ../schema.json
+[service]
+name = "Input"
+key = "input"
+version = "3.0.0"
+doc = "The plugin's commands and keys. Runs inside the plugin runtime."
+local = true
+
+[scopes.bind]
+doc = "Answer the commands and keys it declares."
+basic = true

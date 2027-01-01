@@ -1,0 +1,5 @@
+{
+  "problems": [
+    "error h7/check_layout ~tests/ has no *.spec.luau"
+  ]
+}

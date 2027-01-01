@@ -96,13 +96,12 @@ impl h7_errors::Coded for SystemError {
     }
 
     fn next_step(&self) -> Option<String> {
-        let step = match self {
-            SystemError::Placement(e) => e.next_step(),
-            SystemError::Thread(e) => e.next_step(),
-            SystemError::Refused { code, .. } => codes::next_step(code),
-            SystemError::NoReply { .. } => codes::next_step(codes::THREAD_NO_REPLY),
-        };
-        Some(step.to_string())
+        Some(match self {
+            SystemError::Placement(e) => e.next_step().to_owned(),
+            SystemError::Thread(e) => e.next_step().into_owned(),
+            SystemError::Refused { code, .. } => codes::next_step(code).to_owned(),
+            SystemError::NoReply { .. } => codes::next_step(codes::THREAD_NO_REPLY).to_owned(),
+        })
     }
 }
 
@@ -397,6 +396,12 @@ impl NoticeSink for KeeperSlot {
             ),
         }
     }
+
+    fn recovered(&self, addr: &Address) {
+        if let Some(k) = self.0.get() {
+            k.recovered(addr);
+        }
+    }
 }
 
 pub struct SystemConfig {
@@ -556,7 +561,8 @@ impl ThreadSystem {
 
     /// Places the thread (home unless `node` names another node; another
     /// node is `h7/placement_remote` in 0.6.0), then creates it at
-    /// `<node>/thread/<id>`. A bad `id` is refused before any letter.
+    /// `<node>/thread/<id>`, on the default account of its backend. A bad
+    /// `id` or the id of an account is refused before any letter.
     pub async fn create(
         &self,
         node: Option<String>,
@@ -565,6 +571,11 @@ impl ThreadSystem {
     ) -> Result<Address, SystemError> {
         if self.home.child("thread", id).is_err() {
             return Err(SystemError::bad_reply(&self.home, "not a valid thread id"));
+        }
+        // Which account a thread is on is the user's choice, in one call.
+        if msg.backend.contains('.') {
+            let what = "a new thread names a backend, not an account";
+            return Err(SystemError::bad_reply(&self.home, what));
         }
         let req = PlaceRequest {
             node,

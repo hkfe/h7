@@ -7,7 +7,7 @@
 -- When a value the Render read changes, it runs again, and the tree goes
 -- out only when it changed. Props marked CanBeState take live values.
 -- Scope, ReadValue, Value, CanBeState and Handle are in
--- apis/_shared/Core.d.luau.
+-- server/plugins/runtime/types/Core.d.luau.
 
 --- An element of a tree. Opaque: only UI's components make one, so a
 --- table literal is not a Node.
@@ -175,7 +175,7 @@ export type InputProps = Common & {
 --- change sets the Option as usual.
 --- @since 2.0
 export type FormProps = Common & {
-	--- Ids of the plugin's own Options.
+	--- The plugin's own setting keys (`model`, not `<plugin>/model`).
 	Options: { string },
 	--- The submit label; none when nil.
 	Submit: string?,
@@ -217,6 +217,21 @@ export type MountSpec = {
 	Target: string?,
 	--- decoration (needed) and card only: the entry seq.
 	At: number?,
+	--- The window that draws it: a Caller, or "all" for every window.
+	--- Default: the caller of the handler that mounts it, or every
+	--- window outside a handler.
+	--- @since 2.0
+	To: (Caller | "all")?,
+	--- Runs when the person closes it, or when the session of the only
+	--- window that draws it ends (the mount then goes).
+	--- @since 2.0
+	OnClose: (() -> ())?,
+	--- A picker provider's mount (the interface picker 1.0) hears the ask
+	--- a window shows here: "ask_shown", "ask_query" or "ask_highlight",
+	--- with the event as the interface types it. The mount draws again
+	--- after it. It draws only: no call answers the ask.
+	--- @since 3.0
+	OnAsk: ((kind: string, event: { [string]: any }) -> ())?,
 	--- Builds the tree. It runs again when a value it read changes; what
 	--- it makes in `scope` lives until the next render. nil takes the
 	--- mount down until it returns a node again. A tree has at most 2048
@@ -276,7 +291,7 @@ export type PanelItem = {
 ---   list      Items (at most 256)
 ---   table     Columns (at most 16); Rows (at most 256), one cell per column
 ---   progress  Value from 0 to 1; Label; Detail
----   form      Options: ids of the plugin's own catalog Options (at most 64)
+---   form      Options: the plugin's own setting keys (at most 64)
 ---   button    Label; Command, one of the plugin's own commands, registered
 ---             with Input:Command before the panel is set; Args
 --- Id is A-Z a-z 0-9 - _ . ~ (at most 64 bytes), unique in its panel. A
@@ -305,9 +320,117 @@ export type PanelSpec = {
 	Title: string,
 	--- Shown top to bottom.
 	Elements: { PanelElement },
+	--- The window that draws it: a Caller, or "all" for every window.
+	--- Default: the window it already has; for a new panel, the caller
+	--- of the handler that sets it, or every window outside a handler.
+	--- @since 2.0
+	To: (Caller | "all")?,
+	--- Runs when the person closes it, or when the session of the only
+	--- window that draws it ends (the panel then goes).
+	--- @since 2.0
+	OnClose: (() -> ())?,
+	--- When it shows, as a screen mount's Show. Default "listed".
+	--- @since 2.0
+	Show: Show?,
 }
 
 --- @since 2.0
+
+--- The window that started the work: opaque. Compare two with ==, and
+--- pass one to UI calls as `to`.
+--- @since 2.0
+declare extern type Caller with
+end
+
+--- A view a window shows: one of this plugin's mounts by id (a panel is
+--- "panel.<id>"), a thread, a picker (a catalog Option id such as
+--- "model"), or "settings", "plugins" or "help".
+--- @since 2.0
+export type ViewRef = string | { Thread: string } | { Picker: string }
+
+--- One answer a pick or a multi offers.
+--- @since 2.0
+export type Choice = {
+	Id: string,
+	Label: string,
+	Detail: string?,
+	--- The heading the window lists it under.
+	--- @since 3.0
+	Group: string?,
+	--- More words a search finds it by. At most 16.
+	--- @since 3.0
+	Keywords: { string }?,
+}
+
+--- One page of a paged ask's choices: at most 200, and whether a next
+--- page has more.
+--- @since 3.0
+export type AskPage = {
+	Choices: { Choice },
+	More: boolean?,
+}
+
+--- A question for the person. A pick and a multi need Choices or a Source.
+--- @since 2.0
+export type AskSpec = {
+	--- "multi" (since 3.0): the person picks any number of the choices.
+	Form: "confirm" | "pick" | "multi" | "text",
+	--- At most 4096 bytes.
+	Question: string,
+	--- pick and multi only: at most 200. Page a longer list with Source.
+	Choices: { Choice }?,
+	--- pick and multi only, instead of Choices: gives one page of the
+	--- choices for what the person typed (empty for all). Page 1 is the
+	--- first. A window asks for pages from the first, with an empty query,
+	--- until one has no More or it has listed enough; the TUI lists up to
+	--- 1,000 and says when more are left. It may wait.
+	--- @since 3.0
+	Source: ((query: string, page: number) -> AskPage)?,
+	Default: string?,
+	Placeholder: string?,
+	TimeoutMs: number?,
+	--- pick and multi only: the id of one of this plugin's mounts, which
+	--- the window draws beside the list. It hears the highlighted id as a
+	--- UI event, and redraws as the highlight moves.
+	--- @since 3.0
+	Preview: string?,
+	--- text only: a regex the whole answer must match, at most 512 bytes.
+	--- The window checks it before it sends, and the server checks it again.
+	--- @since 3.0
+	Pattern: string?,
+	--- Who may answer: any window (the default), or only the caller's.
+	--- "caller" needs a caller.
+	--- @since 3.0
+	Who: ("any" | "caller")?,
+}
+
+--- How an ask ended. Value is the answer: "yes" or "no" for a confirm,
+--- the choice's Id for a pick, the text for a text, and for a multi the
+--- JSON list of the ids picked. Values is that list as a table, for a
+--- multi only. Ok is true when the person answered (a confirm: with
+--- "yes").
+--- @since 2.0
+export type Answer = {
+	Ok: boolean,
+	Value: string?,
+	--- @since 3.0
+	Values: { string }?,
+	Outcome: "answered" | "timeout" | "cancelled" | "declined",
+}
+
+--- A reply: its text, or the text and a tone.
+--- @since 2.0
+export type ReplySpec = string | { Text: string, Tone: ("normal" | "ok" | "warn" | "error")? }
+
+--- How a note shows. TtlMs: 0 means 5000, at most 60000. A newer note
+--- of the same Group replaces the older one.
+--- @since 2.0
+export type NotifyOpts = {
+	Tone: ("normal" | "ok" | "warn" | "error")?,
+	TtlMs: number?,
+	Group: string?,
+	To: (Caller | "all")?,
+}
 
 --- @since 2.0
 declare extern type UI with
@@ -332,13 +455,36 @@ declare extern type UI with
 	--- Shows panel `id` (one address segment, at most 122 characters)
 	--- with this title and these elements, replacing the last one set for
 	--- `id`. Set the whole panel again on every change: only a panel that
-	--- differs from the last one goes out. Clients show it as a listed
-	--- screen mount "panel.<id>". A plugin has at most 32 panels.
+	--- differs from the last one goes out. Clients show it as a screen
+	--- mount "panel.<id>", so UI:Open("panel.<id>") opens it. A plugin
+	--- has at most 32 panels.
 	--- @since 2.0
 	function SetPanel(self, id: string, panel: PanelSpec)
 	--- Takes panel `id` down. An id with no panel does nothing.
 	--- @since 2.0
 	function RemovePanel(self, id: string)
+
+	--- Shows a view in a window and moves focus to it. `to` defaults to
+	--- the caller of the handler this runs in, else the person's most
+	--- recently active window. "all" needs the ui scope broadcast. A
+	--- string names one of this plugin's own mounts; another plugin's is
+	--- h7/intent_not_yours.
+	--- @since 2.0
+	function Open(self, view: ViewRef, to: (Caller | "all")?)
+	--- Brings an open view forward; one that is not open is opened.
+	--- @since 2.0
+	function Focus(self, view: ViewRef, to: (Caller | "all")?)
+	--- Closes a view. Closing a closed view does nothing.
+	--- @since 2.0
+	function Close(self, view: ViewRef, to: (Caller | "all")?)
+	--- Asks the person and waits for the answer. Call it in a handler or
+	--- a task: it yields.
+	--- @since 2.0
+	function Ask(self, spec: AskSpec, to: Caller?): Answer
+	--- A short note that goes away by itself. With no caller it shows in
+	--- every window.
+	--- @since 2.0
+	function Notify(self, text: string, opts: NotifyOpts?)
 
 	--- Components. Call them with a dot: UI.Text{ Text = "hi" }.
 	--- Top to bottom.
@@ -387,20 +533,43 @@ declare extern type UI with
 	Form: (props: FormProps) -> Node
 end
 
---- What a command's handler gets.
+--- What a command's or key's handler gets. The handler's return value
+--- is its reply: return "Saved" or { Text = ..., Tone = "warn" }, or
+--- nothing. Reply and Fail answer once, also later from a spawned task;
+--- a reply not given within 60 s is closed with
+--- h7/plugin_command_unhandled.
 --- @since 2.0
 export type Invocation = {
-	--- Everything after the command's name.
+	--- Everything after the command's name; "" for a key.
 	Args: string,
 	--- The thread it was typed in (h7://...), nil outside a thread.
 	Thread: string?,
+	--- The window that ran it; nil when no window did.
+	--- @since 2.0
+	Caller: Caller?,
+	--- @since 2.0
+	Reply: (self: Invocation, reply: ReplySpec) -> (),
+	--- Replies with an error: text, or an H7Error (h7:Error), whose code
+	--- and next step the reply carries.
+	--- @since 2.0
+	Fail: (self: Invocation, err: string | H7Error) -> (),
+	--- As UI:Open, to this caller.
+	--- @since 2.0
+	Open: (self: Invocation, view: ViewRef) -> (),
+	--- @since 2.0
+	Focus: (self: Invocation, view: ViewRef) -> (),
+	--- @since 2.0
+	Close: (self: Invocation, view: ViewRef) -> (),
+	--- As UI:Ask, to this caller. It yields.
+	--- @since 2.0
+	Ask: (self: Invocation, spec: AskSpec) -> Answer,
+	--- @since 2.0
+	Notify: (self: Invocation, text: string, tone: ("normal" | "ok" | "warn" | "error")?) -> (),
 }
 
---- What a key action's handler gets.
+--- What a key action's handler gets: an Invocation whose Args is "".
 --- @since 2.0
-export type KeyInvocation = {
-	Thread: string?,
-}
+export type KeyInvocation = Invocation
 
 --- @since 2.0
 declare extern type Input with
@@ -408,8 +577,19 @@ declare extern type Input with
 	--- handler for the same name replaces the first. A name is at most 64
 	--- bytes; a plugin registers at most 256 commands and 256 keys.
 	--- @since 2.0
-	function Command(self, name: string, run: (inv: Invocation) -> ()): Handle
+	function Command(self, name: string, run: (inv: Invocation) -> ...any): Handle
 	--- Runs `run` for the manifest's [keys.<name>] action.
 	--- @since 2.0
-	function Key(self, name: string, run: (inv: KeyInvocation) -> ()): Handle
+	function Key(self, name: string, run: (inv: KeyInvocation) -> ...any): Handle
+	--- Completes the arguments of /command that the manifest marks
+	--- `complete = true`. `complete` gets the argument's name, what the
+	--- person typed of it so far (empty for all) and the thread the window
+	--- shows, and returns at most 200 choices. It may wait. A second
+	--- completer for the same command replaces the first.
+	--- @since 3.0
+	function Complete(
+		self,
+		command: string,
+		complete: (arg: string, partial: string, thread: string?) -> { Choice }
+	): Handle
 end

@@ -1,6 +1,6 @@
 //! ACP agent sessions for the backend runtime (Plan 6B).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 
 use h7_backend_contract::rpc::{self, RpcId, RpcResponse};
@@ -9,8 +9,8 @@ use h7_backend_contract::{
     TurnStatus, Usage, codes,
 };
 use h7_backend_runtime::{
-    CliBackend, CliDriver, DriverError, Input, LaunchSpec, Reaction, RpcOutbox, Sent, SessionStart,
-    session::BoxFuture,
+    CliBackend, CliDriver, DriverError, Input, LaunchSpec, McpServer, Reaction, RpcOutbox, Sent,
+    SessionStart, session::BoxFuture,
 };
 use serde_json::{Value, json};
 
@@ -47,6 +47,11 @@ pub struct AcpDriver {
     pending_lines: Vec<String>,
     /// The catalog the session answer reported, held until `Started`.
     held: Vec<BackendEvent>,
+    /// The preset's `[seed.windows]`: every parser gives models these.
+    windows: BTreeMap<String, u64>,
+    /// The agent declared HTTP MCP servers in `initialize`, so H7's
+    /// endpoint can go in `session/new` and `session/load`.
+    http_mcp: bool,
 }
 
 /// What the agent offers and the session chose: reported during a load too.
@@ -59,18 +64,45 @@ fn catalog(body: &EventBody) -> bool {
     )
 }
 
+/// Whether an agent's `initialize` answer declares HTTP MCP servers
+/// (`agentCapabilities.mcpCapabilities.http`). An agent that takes only
+/// stdio gets no plugin tools.
+pub fn takes_http_mcp(init: &Value) -> bool {
+    init["agentCapabilities"]["mcpCapabilities"]["http"].as_bool() == Some(true)
+}
+
+/// H7's MCP endpoint as an ACP HTTP server named `h7` (plugin API v3
+/// 14.1). The token goes over the agent's stdin, never on a command line.
+pub fn mcp_server(mcp: &McpServer) -> Value {
+    json!({
+        "type": "http",
+        "name": McpServer::NAME,
+        "url": mcp.url,
+        "headers": [{"name": "Authorization", "value": format!("Bearer {}", mcp.token)}],
+    })
+}
+
+fn ended(status: TurnStatus) -> EventBody {
+    EventBody::TurnEnded {
+        status,
+        usage: Usage::default(),
+        context_tokens: 0,
+        context_window: 0,
+        cost_usd: None,
+        duration_ms: 0,
+    }
+}
+
+/// The turn of a message that never reached the agent.
+fn unsent() -> [BackendEvent; 2] {
+    [EventBody::TurnStarted, ended(TurnStatus::Failed)].map(BackendEvent::main)
+}
+
 fn interrupted() -> Vec<BackendEvent> {
     [
         EventBody::TurnStarted,
         EventBody::notice("Interrupted before it was sent.".into()),
-        EventBody::TurnEnded {
-            status: TurnStatus::Interrupted,
-            usage: Usage::default(),
-            context_tokens: 0,
-            context_window: 0,
-            cost_usd: None,
-            duration_ms: 0,
-        },
+        ended(TurnStatus::Interrupted),
     ]
     .into_iter()
     .map(BackendEvent::main)
@@ -88,6 +120,9 @@ impl AcpDriver {
                     name: "program".into(),
                     why: "an ACP agent needs its command".into(),
                 })?;
+        // `[seed.windows]`, and the context of each listed model (a
+        // plugin's model list adds them).
+        let windows = manifest.windows();
         Ok(AcpDriver {
             start: start.clone(),
             program,
@@ -96,7 +131,7 @@ impl AcpDriver {
                 .as_ref()
                 .map(|i| i.hint.clone())
                 .filter(|h| !h.is_empty()),
-            lines: Lines::new(AcpParser::new(None)),
+            lines: Lines::new(AcpParser::new(None).with_windows(windows.clone())),
             carry: Vec::new(),
             phase: Phase::Starting,
             session_id: None,
@@ -105,7 +140,23 @@ impl AcpDriver {
             next_prompt_id: PROMPT_IDS,
             pending_lines: Vec::new(),
             held: Vec::new(),
+            windows,
+            http_mcp: false,
         })
+    }
+
+    /// The `mcpServers` of a session: H7's endpoint when the start has one
+    /// and the agent takes HTTP MCP, else none.
+    fn mcp_servers(&self) -> Value {
+        match (&self.start.mcp, self.http_mcp) {
+            (Some(mcp), true) => json!([mcp_server(mcp)]),
+            _ => json!([]),
+        }
+    }
+
+    /// A fresh parser for session `session_id`, with the preset's windows.
+    fn parser(&self, session_id: Option<String>) -> Lines<AcpParser> {
+        Lines::new(AcpParser::new(session_id).with_windows(self.windows.clone()))
     }
 
     pub fn session_id(&self) -> Option<&str> {
@@ -115,10 +166,15 @@ impl AcpDriver {
     fn refuse(&mut self, why: String) -> Reaction {
         self.phase = Phase::Refused;
         self.held.clear();
-        Reaction::events(vec![BackendEvent::main(EventBody::error(
+        let mut events = vec![BackendEvent::main(EventBody::error(
             codes::BACKEND_ERROR,
             why,
-        ))])
+        ))];
+        // Nothing else would end the turns of the messages that wait.
+        for _ in std::mem::take(&mut self.queued) {
+            events.extend(unsent());
+        }
+        Reaction::events(events)
     }
 
     /// Sets the session's `model` or `mode` (`category`) to `value`:
@@ -151,8 +207,8 @@ impl AcpDriver {
 
     fn new_session(&mut self, rpc: &mut RpcOutbox) -> String {
         let cwd = self.start.cwd.display().to_string();
-        let (id, line) =
-            rpc.request_tagged("session/new", json!({"cwd": cwd, "mcpServers": []}), "new");
+        let params = json!({"cwd": cwd, "mcpServers": self.mcp_servers()});
+        let (id, line) = rpc.request_tagged("session/new", params, "new");
         // Its answer lists the agent's models and options.
         self.lines.handler_mut().session_requested(id);
         line
@@ -189,7 +245,7 @@ impl AcpDriver {
             // learns the id the `{}` reply does not carry. `lines` holds no
             // partial line (see `carry`), so nothing is lost. After
             // `session/new` the parser already took the id from the reply.
-            self.lines = Lines::new(AcpParser::new(Some(session_id.clone())));
+            self.lines = self.parser(Some(session_id.clone()));
             self.lines.handler_mut().knows_session(result);
         }
         self.session_id = Some(session_id.clone());
@@ -217,6 +273,9 @@ impl AcpDriver {
             tools: Vec::new(),
             mcp_servers: Vec::new(),
             slash_commands: Vec::new(),
+            // Only `session/load` keeps the chat asked for: a new session,
+            // a fork included, starts empty.
+            resumed: (self.start.resume.as_ref()).map(|_| self.phase == Phase::Loading),
         };
         let mut reaction = Reaction::events(vec![BackendEvent::main(started)]);
         reaction.events.append(&mut self.held);
@@ -272,7 +331,7 @@ impl CliDriver for AcpDriver {
             None if self.carry.len() > LineBuffer::DEFAULT_MAX => std::mem::take(&mut self.carry),
             None => Vec::new(),
         };
-        let events = if whole.is_empty() {
+        let mut events = if whole.is_empty() {
             Vec::new()
         } else {
             self.lines.feed(&whole)
@@ -298,6 +357,7 @@ impl CliDriver for AcpDriver {
             self.running = false;
             if let Some(line) = self.next_prompt() {
                 self.pending_lines.push(line);
+                events.extend(self.lines.turn_begins());
             }
         }
         events
@@ -331,11 +391,13 @@ impl CliDriver for AcpDriver {
                     ));
                 }
                 let can_load = init["agentCapabilities"]["loadSession"].as_bool() == Some(true);
-                match (self.start.resume.clone(), can_load && !self.start.fork) {
+                self.http_mcp = takes_http_mcp(&init);
+                let mut reaction = match (self.start.resume.clone(), can_load && !self.start.fork) {
                     (Some(id), true) => {
                         self.phase = Phase::Loading;
                         let cwd = self.start.cwd.display().to_string();
-                        let params = json!({"sessionId": id, "cwd": cwd, "mcpServers": []});
+                        let servers = self.mcp_servers();
+                        let params = json!({"sessionId": id, "cwd": cwd, "mcpServers": servers});
                         let (id, line) = rpc.request_tagged("session/load", params, "load");
                         self.lines.handler_mut().session_requested(id);
                         Reaction::lines(vec![line])
@@ -350,7 +412,21 @@ impl CliDriver for AcpDriver {
                         }
                         reaction
                     }
+                };
+                // H7's endpoint is HTTP only; there is no stdio shim yet
+                // (plan task V2.2b).
+                if self.start.mcp.is_some() && !self.http_mcp {
+                    reaction.events.push(BackendEvent::main(
+                        EventBody::warn(
+                            codes::UNSUPPORTED,
+                            "this agent takes only stdio MCP servers, so plugin tools are not \
+                             available in this chat."
+                                .into(),
+                        )
+                        .with_cause("its initialize answer has no mcpCapabilities.http"),
+                    ));
                 }
+                reaction
             }
             ("initialize", Err(e)) => {
                 self.refuse(format!("the ACP agent did not start: {}", e.message))
@@ -359,7 +435,7 @@ impl CliDriver for AcpDriver {
             ("load", Err(e)) => {
                 self.phase = Phase::Starting;
                 // Drop whatever the failed load replayed.
-                self.lines = Lines::new(AcpParser::new(None));
+                self.lines = self.parser(None);
                 self.held.clear();
                 Reaction {
                     events: vec![BackendEvent::main(EventBody::warn(
@@ -504,6 +580,8 @@ impl CliDriver for AcpDriver {
                     "tool results from H7 (the agent runs its own tools)",
                 ));
             }
+            // ACP asks no precheck: the answer names no request.
+            Input::Precheck { request_id, .. } => return Err(DriverError::NoRequest(request_id)),
         };
         reaction.lines.extend(self.next_prompt());
         Ok(reaction)

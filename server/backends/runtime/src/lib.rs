@@ -10,6 +10,7 @@ pub mod helper;
 pub mod hot;
 pub mod io_tap;
 pub mod launch;
+pub mod login;
 pub mod mirror;
 pub mod process;
 pub mod rate;
@@ -25,6 +26,7 @@ pub use h7_kernel::{Address, MsgId, taint};
 pub use launch::LaunchSpec;
 pub use rpc::{RpcOutbox, Sent};
 pub use session::{
-    BoxFuture, CliBackend, CliDriver, DriverError, Engine, EngineError, Input, NoTaint, Observed,
-    Reaction, RunEnd, SecretEnv, SessionEvent, SessionStart, TaintPolicy,
+    BoxFuture, CliBackend, CliDriver, DriverError, Engine, EngineError, Input, Life, MCP_TOKEN_ENV,
+    McpServer, NoTaint, Observed, Reaction, RunEnd, SecretEnv, SessionEvent, SessionRoute,
+    SessionStart, Stopped, TaintPolicy,
 };

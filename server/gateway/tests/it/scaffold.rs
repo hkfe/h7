@@ -31,6 +31,7 @@ fn all_errors() -> Vec<GatewayError> {
             message: "no".into(),
         },
         GatewayError::SessionFailed("panic".into()),
+        GatewayError::CallerGone("h7://you/laptop/client/tui-1".into()),
     ]
 }
 

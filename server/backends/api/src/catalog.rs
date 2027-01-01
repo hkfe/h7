@@ -94,6 +94,7 @@ fn effort_option(capabilities: &ModelCapabilities) -> Option<ModelOption> {
                 label: value.clone(),
                 value,
                 help: String::new(),
+                risk: None,
             })
             .collect(),
         default: None,

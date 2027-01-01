@@ -1,0 +1,29 @@
+schema = 4
+name = "probe"
+version = "1.0.0"
+description = "The plugin test harness's own fixture"
+
+[exports]
+version = "1.0.0"
+
+[services]
+plugins = { version = "^1" }
+usage = { version = "^1" }
+approvals = { version = "^1" }
+# Not "read": History:List is refused.
+history = { version = "^1", scopes = ["usage"] }
+# "write" asks for consent: the spec gives it or not.
+files = { version = "^1", scopes = ["write"] }
+
+[load]
+eager = true
+
+[settings.greeting]
+type = "string"
+default = "hi"
+title = "Greeting"
+help = "What the probe says."
+
+[settings.loud]
+type = "bool"
+default = false

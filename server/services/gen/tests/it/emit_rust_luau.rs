@@ -90,6 +90,17 @@ fn event_decode_failures_name_the_event() {
     assert!(src.contains("        t.set_readonly(true);\n"));
 }
 
+/// `log_body_to_lua` decodes a logged event's body by its log kind, for
+/// `Threads.Events` (plugin API v3 8.5); an event that is not logged has no arm.
+#[test]
+fn log_bodies_decode_by_kind() {
+    let src = rust_luau::emit(&common::sample_ir());
+    assert!(src.contains("    pub fn log_body_to_lua(lua: &mlua::Lua, kind: &str, bytes: &[u8]) -> mlua::Result<Option<mlua::Value>> {\n"));
+    assert!(src.contains("            \"sample.renamed\" => {\n                let m = <pb::sample::RenamedEvent as prost::Message>::decode(bytes).map_err(bad_event)?;\n                to_lua_sample_renamed_event(lua, &m).map(Some)\n            }\n"));
+    assert!(!src.contains("\"sample.key_rotated\" =>"));
+    assert!(src.contains("            _ => Ok(None),\n"));
+}
+
 #[test]
 fn secret_events_are_dropped() {
     // Validation refuses this schema; the emitter's own filter is the second guard.

@@ -1,6 +1,7 @@
 //! The limits keeper (spec 7.3, 10.1; Decisions 10, 11): one per server.
 //! It keeps the hot set under [limits].hot_memory_mb, parks warm threads
-//! beyond warm_threads, turns notices into Notice nodes and tells clients
+//! beyond warm_threads, turns notices into Notice nodes, takes them back
+//! once what they are about works again, and tells clients
 //! the numbers through `limits.changed`.
 //!
 //! The keeper is a supervised task, not a kernel actor (Decision 17):
@@ -13,10 +14,12 @@ use std::time::{Duration, Instant};
 
 use h7_backend_runtime::rate::RateGate;
 use h7_kernel::notice::{Notice, NoticeSink};
-use h7_kernel::store::{ActorStore, BoxFuture, NewEntry, StoreFault};
-use h7_kernel::{Address, Body, Envelope, Grant, Kernel, Kind, SendError};
+use h7_kernel::store::{ActorStore, BoxFuture, NewEntry, Since, StoreFault};
+use h7_kernel::{
+    Address, Body, ChainHead, Envelope, Grant, Kernel, Kind, LogEntry, SendError, verify_chain,
+};
 use h7_placement::{NodeAdvert, PlacementMsg, placement_address};
-use h7_services_api::pb;
+use h7_services_api::{pb, problem};
 use h7_statetree::replicator::{NoticeSink as TreeNoticeSink, supervise};
 use prost::Message;
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
@@ -33,6 +36,9 @@ const MB: u64 = 1024 * 1024;
 
 /// The shortest tick the keeper runs at (tokio's interval refuses zero).
 const MIN_TICK: Duration = Duration::from_millis(1);
+
+/// Entries of `limits/main` read at a time for its open notices.
+const PAGE: usize = 512;
 
 /// The least `hot_mb` move that is recorded on its own (see `limits_moved`).
 const HOT_MB_STEP: u64 = 16;
@@ -127,6 +133,55 @@ impl MemoryProbe for SysinfoProbe {
     }
 }
 
+/// A notice that is not cleared yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenNotice {
+    pub id: String,
+    /// The address it is about.
+    pub about: String,
+}
+
+/// A notice's words: whom it is about, then what happened.
+fn message_of(about: &Address, detail: &str) -> String {
+    format!("{about}: {detail}")
+}
+
+/// Writes a notice kept from windows to server.log at its severity's
+/// level (error codes spec 6.3).
+fn log_at(level: &str, code: &str, addr: &Address, detail: &str) {
+    match level {
+        "info" => tracing::info!(code, addr = %addr, "a notice for the log only: {detail}"),
+        "warn" => tracing::warn!(code, addr = %addr, "a notice for the log only: {detail}"),
+        _ => tracing::error!(code, addr = %addr, "a notice for the log only: {detail}"),
+    }
+}
+
+/// Whom the words `message_of` made are about.
+fn about(message: &str) -> &str {
+    message.split_once(": ").map_or("", |(about, _)| about)
+}
+
+/// Folds one entry of `limits/main` into the open notices.
+fn fold(open: &mut Vec<OpenNotice>, entry: &LogEntry) {
+    match entry.kind.as_str() {
+        tree::NOTICE => {
+            if let Ok(n) = pb::tree::NoticeEvent::decode(entry.payload.as_ref()) {
+                // A once key's id raised again is the same notice.
+                if open.iter().all(|one| one.id != n.id) {
+                    let about = about(&n.message).to_owned();
+                    open.push(OpenNotice { id: n.id, about });
+                }
+            }
+        }
+        tree::NOTICE_CLEARED => {
+            if let Ok(n) = pb::tree::NoticeClearedEvent::decode(entry.payload.as_ref()) {
+                open.retain(|one| one.id != n.id);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// What the keeper does to the world. Production uses [`KernelActions`];
 /// tests record the calls.
 pub trait KeeperActions: Send + Sync + 'static {
@@ -140,6 +195,8 @@ pub trait KeeperActions: Send + Sync + 'static {
         kind: &'static str,
         payload: Vec<u8>,
     ) -> BoxFuture<'static, Result<(), StoreFault>>;
+    /// The notices `limits/main` has open, from this run and those before.
+    fn open_notices(&self) -> BoxFuture<'static, Result<Vec<OpenNotice>, StoreFault>>;
     /// Tells the placement actor about the home node.
     fn advertise(&self, advert: NodeAdvert);
 }
@@ -271,6 +328,27 @@ impl KeeperActions for KernelActions {
         })
     }
 
+    fn open_notices(&self) -> BoxFuture<'static, Result<Vec<OpenNotice>, StoreFault>> {
+        let store = self.store.clone();
+        let me = self.me.clone();
+        Box::pin(async move {
+            let mut open = Vec::new();
+            let mut at = ChainHead::genesis(&me);
+            loop {
+                let Since::Entries { entries, more } = store.since(&me, at, PAGE).await? else {
+                    return Ok(open);
+                };
+                for entry in entries.iter().filter_map(|e| LogEntry::decode(e).ok()) {
+                    fold(&mut open, &entry);
+                }
+                match verify_chain(at, &entries) {
+                    Ok(head) if more => at = head,
+                    _ => return Ok(open),
+                }
+            }
+        })
+    }
+
     fn advertise(&self, advert: NodeAdvert) {
         let placement = self.placement.clone();
         self.send(
@@ -290,7 +368,11 @@ enum KeeperIn {
         addr: Address,
         detail: String,
         next: Option<&'static str>,
+        /// A once key's id (error codes spec 11.2); None makes a fresh one.
+        id: Option<String>,
     },
+    /// The address works again.
+    Recovered(Address),
 }
 
 /// What threads, the kernel and the replicator hold to reach the keeper.
@@ -320,12 +402,19 @@ impl NoticeSink for KeeperHandle {
             addr: n.addr,
             detail: n.detail,
             next: Some(n.next),
+            id: n.id,
         };
         if self.tx.send(msg).is_err() {
             tracing::warn!(
                 code = n.code,
                 "the limits keeper has ended; notice not recorded"
             );
+        }
+    }
+
+    fn recovered(&self, addr: &Address) {
+        if self.tx.send(KeeperIn::Recovered(addr.clone())).is_err() {
+            tracing::debug!("the limits keeper has ended; its notices stay");
         }
     }
 }
@@ -337,6 +426,7 @@ impl TreeNoticeSink for KeeperHandle {
             addr: self.home.clone(),
             detail: message,
             next: None,
+            id: None,
         };
         if self.tx.send(msg).is_err() {
             tracing::warn!(code, "the limits keeper has ended; notice not recorded");
@@ -392,6 +482,9 @@ pub struct Keeper {
     store_errors: Option<StoreErrors>,
     seen: HashMap<(&'static str, String), u64>,
     notices: u64,
+    /// The open notices; none until they were read from the log, when the
+    /// first address recovers.
+    open: Option<Vec<OpenNotice>>,
     recorded: Option<LimitsSnapshot>,
     recorded_ms: Option<u64>,
     advert_ms: Option<u64>,
@@ -430,6 +523,7 @@ impl Keeper {
             store_errors: None,
             seen: HashMap::new(),
             notices: 0,
+            open: None,
             recorded: None,
             recorded_ms: None,
             advert_ms: None,
@@ -497,7 +591,8 @@ impl Keeper {
         }
     }
 
-    /// Records a `tree.notice`, once per code and address per window.
+    /// Records a `tree.notice`, once per code and address per window. A
+    /// notice with a once key's `id` updates the open one with that id.
     async fn notice(
         &mut self,
         now_ms: u64,
@@ -505,6 +600,7 @@ impl Keeper {
         addr: &Address,
         detail: String,
         next: Option<&'static str>,
+        id: Option<String>,
     ) {
         let key = (code, addr.to_string());
         let window = millis(self.cfg.notice_window);
@@ -520,24 +616,65 @@ impl Keeper {
         self.seen.insert(key, now_ms);
         self.notices += 1;
         let next = next.unwrap_or_else(|| registry().by_text(code).map_or("", |s| s.next));
+        let raised = message_of(addr, &detail);
+        let envelope = problem::notice_problem(code, &raised, next, None, problem::FROM_SERVER);
+        // A `log` code never becomes a notice (error codes spec 6.6).
+        if problem::log_only(&envelope) {
+            return log_at(problem::level_of(envelope.severity), code, addr, &detail);
+        }
         tracing::warn!(code, addr = %addr, detail = %detail, "notice");
         let ev = pb::tree::NoticeEvent {
-            id: format!("n{}-{}", now_ms, self.notices),
-            level: "warn".into(),
-            code: code.into(),
-            message: format!("{addr}: {detail}"),
+            id: id.unwrap_or_else(|| format!("n{}-{}", now_ms, self.notices)),
+            level: problem::level_of(envelope.severity).into(),
+            code: problem::legacy_code(&envelope.code).into(),
+            // The shown text, with the address `about` reads back.
+            message: if envelope.message == raised {
+                raised
+            } else {
+                message_of(addr, &envelope.message)
+            },
             next: next.into(),
+            problem: Some(envelope),
         };
+        let (id, about) = (ev.id.clone(), addr.to_string());
         if let Err(e) = self.actions.record(tree::NOTICE, ev.encode_to_vec()).await {
             tracing::warn!(code, error = %e, "notice not recorded");
+        } else if let Some(open) = &mut self.open
+            && open.iter().all(|one| one.id != id)
+        {
+            open.push(OpenNotice { id, about });
         }
+    }
+
+    /// Clears the notices about `addr`, those of earlier runs too. The next
+    /// one about it is news, however soon it comes.
+    async fn recovered(&mut self, addr: &Address) {
+        let about = addr.to_string();
+        self.seen.retain(|(_, of), _| *of != about);
+        if self.open.is_none() {
+            match self.actions.open_notices().await {
+                Ok(open) => self.open = Some(open),
+                Err(e) => return tracing::warn!(error = %e, "the open notices were not read"),
+            }
+        }
+        let open = self.open.take().unwrap_or_default();
+        let (over, mut kept): (Vec<_>, Vec<_>) = open.into_iter().partition(|n| n.about == about);
+        for n in over {
+            let ev = pb::tree::NoticeClearedEvent { id: n.id.clone() };
+            let cleared = (self.actions).record(tree::NOTICE_CLEARED, ev.encode_to_vec());
+            if let Err(e) = cleared.await {
+                tracing::warn!(id = %n.id, error = %e, "notice not cleared");
+                kept.push(n);
+            }
+        }
+        self.open = Some(kept);
     }
 
     /// A notice the keeper raises about the home node.
     async fn own_notice(&mut self, now_ms: u64, code: &'static str, detail: String) {
         let home = self.home.clone();
-        self.notice(now_ms, code, &home, detail, Some(codes::next_step(code)))
-            .await;
+        let next = Some(codes::next_step(code));
+        self.notice(now_ms, code, &home, detail, next, None).await;
     }
 
     /// One pass: fold what the handles sent, measure, cool and park, raise
@@ -554,7 +691,9 @@ impl Keeper {
                     addr,
                     detail,
                     next,
-                } => self.notice(now_ms, code, &addr, detail, next).await,
+                    id,
+                } => self.notice(now_ms, code, &addr, detail, next, id).await,
+                KeeperIn::Recovered(addr) => self.recovered(&addr).await,
             }
         }
 
@@ -773,6 +912,9 @@ mod tests {
             _payload: Vec<u8>,
         ) -> BoxFuture<'static, Result<(), StoreFault>> {
             Box::pin(async { Ok(()) })
+        }
+        fn open_notices(&self) -> BoxFuture<'static, Result<Vec<OpenNotice>, StoreFault>> {
+            Box::pin(async { Ok(Vec::new()) })
         }
         fn advertise(&self, _advert: NodeAdvert) {}
     }

@@ -4,11 +4,12 @@
 //! plugin does not choose how strictly its types are checked.
 //!
 //! In the same files, no comment turns off a check: `-- selene: allow(...)`
-//! (h7/lint) and `-- stylua: ignore` (h7/style) are refused.
+//! (h7/check_lint) and `-- stylua: ignore` (h7/check_style) are refused.
 
 use std::path::Path;
 use std::sync::OnceLock;
 
+use h7_errors::{Code, codes};
 use regex_lite::Regex;
 
 use super::{layout, lex};
@@ -45,7 +46,7 @@ fn file(plugin: &str, rel: &str, text: &str) -> Vec<Problem> {
     if first.trim_end() != "--!strict" {
         out.push(at(
             plugin,
-            "types",
+            codes::CHECK_TYPES,
             rel,
             1,
             format!("{rel} does not start with --!strict; every plugin file is strict"),
@@ -59,7 +60,7 @@ fn file(plugin: &str, rel: &str, text: &str) -> Vec<Problem> {
         {
             out.push(at(
                 plugin,
-                "types",
+                codes::CHECK_TYPES,
                 rel,
                 i + 1,
                 format!("{mode} turns strict mode off; every plugin file is strict"),
@@ -75,9 +76,7 @@ fn file(plugin: &str, rel: &str, text: &str) -> Vec<Problem> {
                     code,
                     rel,
                     n,
-                    format!(
-                        "a `{tool}:` comment turns {tool} off; a plugin cannot silence h7/{code}"
-                    ),
+                    format!("a `{tool}:` comment turns {tool} off; a plugin cannot silence {code}"),
                 ));
             }
         }
@@ -88,20 +87,20 @@ fn file(plugin: &str, rel: &str, text: &str) -> Vec<Problem> {
 /// The check and tool a comment line `body` (without `--`) turns off:
 /// `selene: allow(...)` or `# selene: ...` (lint), `stylua: ignore` and its
 /// `start`/`end` forms (style).
-fn suppression(body: &str) -> Option<(&'static str, &'static str)> {
+fn suppression(body: &str) -> Option<(Code, &'static str)> {
     static RE: OnceLock<Option<Regex>> = OnceLock::new();
     let re = RE
         .get_or_init(|| Regex::new(r"^\s*#?\s*(?:(selene)\s*:|(stylua)\s*:\s*ignore)").ok())
         .as_ref()?;
     let c = re.captures(body)?;
     if c.get(1).is_some() {
-        Some(("lint", "selene"))
+        Some((codes::CHECK_LINT, "selene"))
     } else {
-        Some(("style", "stylua"))
+        Some((codes::CHECK_STYLE, "stylua"))
     }
 }
 
-fn at(plugin: &str, code: &str, rel: &str, line: usize, message: String) -> Problem {
+fn at(plugin: &str, code: Code, rel: &str, line: usize, message: String) -> Problem {
     let mut p = Problem::core(plugin, code, message);
     p.at = Some((rel.to_string(), u32::try_from(line).unwrap_or(u32::MAX), 1));
     p
@@ -128,7 +127,7 @@ fn luaurc(plugin: &str, dir: &Path) -> Option<Problem> {
     Some(
         Problem::core(
             plugin,
-            "types",
+            codes::CHECK_TYPES,
             format!(".luaurc sets languageMode \"{first}\"; a plugin's languageMode is \"strict\""),
         )
         .with_key(vec![".luaurc".into(), "languageMode".into()]),
@@ -190,7 +189,7 @@ mod tests {
             "local x = 1 --selene:allow(global_usage)",
             "--[[\n# selene: allow(x)\n]]",
         ] {
-            assert_eq!(code(text), ["h7/lint"], "{text:?}");
+            assert_eq!(code(text), ["h7/check_lint"], "{text:?}");
         }
         for text in [
             "-- stylua: ignore",
@@ -198,7 +197,7 @@ mod tests {
             "--[[ stylua: ignore ]]",
             "--[==[\nstylua: ignore\n]==]",
         ] {
-            assert_eq!(code(text), ["h7/style"], "{text:?}");
+            assert_eq!(code(text), ["h7/check_style"], "{text:?}");
         }
         let multi = file(
             "p",
@@ -206,7 +205,7 @@ mod tests {
             "--!strict\n--[[\n  selene: allow(shadowing)\n]]\n",
         );
         assert_eq!(multi.len(), 1);
-        assert_eq!(multi[0].code.to_string(), "h7/lint");
+        assert_eq!(multi[0].code.to_string(), "h7/check_lint");
         assert_eq!(multi[0].at.as_ref().map(|a| a.1), Some(3));
         for text in [
             "local s = \"-- selene: allow(x)\"",

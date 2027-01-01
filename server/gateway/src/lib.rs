@@ -2,11 +2,14 @@
 //! speaks to clients. One session actor per client connection,
 //! subscriptions that stream state-tree deltas into read-only replicas,
 //! log streams that never drop, remotes with grant checks and rate
-//! limits, Prompt nodes answered first-wins, and presence.
+//! limits, Prompt nodes answered first-wins, presence, and intents
+//! delivered to windows.
 
 pub mod admit;
+pub mod callers;
 pub mod codec;
 pub mod config;
+pub mod deliver;
 pub mod desk;
 pub mod error;
 pub mod gateway;

@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>H7: a full-screen terminal app for Claude Code</title>
-<meta name="description" content="H7 is a full-screen terminal app for Claude Code. It runs the claude CLI you already have behind one server per machine: chats outlive the window, every thread is in one list, approvals show the real command, and plugins are Luau files you can read.">
+<title>H7: a full-screen terminal app for your coding agents</title>
+<meta name="description" content="H7 is a full-screen terminal app for the coding agents you already use, such as Claude Code, Codex, Gemini CLI or OpenCode. It runs the real CLI behind one server per machine: chats outlive the window, every thread is in one list, approvals show the real command, and plugins are Luau files you can read.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0c0c0c">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -19,33 +19,33 @@
 <header class="site-header">
 <div class="wrap site-header-row">
 <a class="brand" href="/" aria-label="H7, home"><img src="/img/h7-mark.svg" alt="" width="34" height="22"></a>
-<nav aria-label="Site"><a href="/docs">Docs</a><a href="/docs/guide/install">Install</a><a href="https://github.com/hkfe/h7/blob/staging/CHANGELOG.md" class="wide">Changelog</a><a href="https://github.com/hkfe/h7">GitHub</a></nav>
+<nav aria-label="Site"><a href="/docs">Docs</a><a href="/docs/guide/install">Install</a><a href="/changelog" class="wide">Changelog</a><a href="https://github.com/hkfe/h7">GitHub</a></nav>
 </div>
 </header>
 <!-- /site-header -->
 <main id="content">
 
   <section class="hero wrap" aria-labelledby="title">
-    <p class="label">Preview · MIT · Linux,&nbsp;macOS,&nbsp;Windows</p>
-    <h1 id="title">A full-screen terminal app for Claude Code.</h1>
-    <p class="lede">H7 runs the <code>claude</code> CLI you already have, behind one server per machine.
+    <p class="label">Preview · Linux,&nbsp;macOS,&nbsp;Windows</p>
+    <h1 id="title">A full-screen terminal app for your coding agents.</h1>
+    <p class="lede">H7 runs the agent CLI you already have, such as Claude Code, Codex, Gemini CLI or OpenCode, behind one server per machine.
       Chats keep going when you close the window, every thread is in one list,
-      and when Claude wants to run something you see the command first.</p>
+      and when the agent wants to run something you see the command first.</p>
 
     <section class="install" aria-labelledby="install-title">
       <h2 id="install-title" class="sr-only">Install</h2>
       <div class="cmd">
-        <code><span class="prompt" aria-hidden="true">$ </span>curl -fsSL https://<wbr>raw.githubusercontent.com/<wbr>hkfe/<wbr>h7/<wbr>staging/<wbr>packaging/<wbr>install/<wbr><span class="nowrap">install.sh | sh</span></code>
-        <button type="button" class="copy button" data-copy="curl -fsSL https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.sh | sh" aria-label="Copy the install command for Linux and macOS" hidden>Copy</button>
+        <code><span class="prompt" aria-hidden="true">$ </span>curl -fsSL https://<wbr>h7.adam.lol/<wbr><span class="nowrap">install.sh | sh</span></code>
+        <button type="button" class="copy button" data-copy="curl -fsSL https://h7.adam.lol/install.sh | sh" aria-label="Copy the install command for Linux and macOS" hidden>Copy</button>
       </div>
       <details class="windows">
         <summary>On Windows, in PowerShell</summary>
         <div class="cmd">
-          <code><span class="prompt" aria-hidden="true">&gt; </span>irm https://<wbr>raw.githubusercontent.com/<wbr>hkfe/<wbr>h7/<wbr>staging/<wbr>packaging/<wbr>install/<wbr><span class="nowrap">install.ps1 | iex</span></code>
-          <button type="button" class="copy button" data-copy="irm https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.ps1 | iex" aria-label="Copy the install command for Windows" hidden>Copy</button>
+          <code><span class="prompt" aria-hidden="true">&gt; </span>irm https://<wbr>h7.adam.lol/<wbr><span class="nowrap">install.ps1 | iex</span></code>
+          <button type="button" class="copy button" data-copy="irm https://h7.adam.lol/install.ps1 | iex" aria-label="Copy the install command for Windows" hidden>Copy</button>
         </div>
       </details>
-      <p class="note">Needs Claude Code, signed in, and Python 3.9 or newer. <a href="/docs/guide/install">Other ways to install</a></p>
+      <p class="note">Needs at least one agent CLI, signed in, and Python 3.9 or newer. <a href="/docs/guide/install">Other ways to install</a></p>
       <p class="status" role="status" aria-live="polite"></p>
     </section>
 
@@ -66,14 +66,15 @@
   <section class="point wrap" aria-labelledby="p-claude">
     <div class="grid">
       <div class="span-4">
-        <p class="label">~/.claude</p>
-        <h2 id="p-claude">It runs the Claude Code you already have</h2>
+        <p class="label">your agent</p>
+        <h2 id="p-claude">It runs the agent you already have</h2>
       </div>
       <div class="span-8 prose">
-        <p>Underneath, H7 starts the <code>claude</code> CLI you have installed and signed in. Your settings,
+        <p>Underneath, H7 starts the agent CLI you have installed and signed in: Claude Code as it is, or Codex, Gemini CLI, OpenCode or another ACP agent once you turn it on (those are experimental).
+          With Claude Code, your settings,
           <code>CLAUDE.md</code>, MCP servers, slash commands and skills apply. A folder that brings its own <code>.claude/settings.json</code>,
           <code>.claude/settings.local.json</code> or <code>.mcp.json</code> gets only your user settings, and no MCP servers, until you trust it.</p>
-        <p>It keeps no copy of your chats, unless you let <code>/search</code> index them (<code>/search purge</code> deletes the index). It lists Claude Code&rsquo;s own sessions, so <code>h7 --resume</code> opens
+        <p>It keeps no copy of your chats, unless you let <code>/search</code> index them (<code>/search purge</code> deletes the index). With Claude Code, it lists Claude Code&rsquo;s own sessions, so <code>h7 --resume</code> opens
           any Claude Code chat, and Claude Code&rsquo;s <code>/resume</code> sees H7&rsquo;s. There is nothing to migrate,
           and nothing to undo if you stop using it.</p>
         <dl class="commands">
@@ -176,7 +177,7 @@ end</code></pre>
         <li><a href="/docs/guide/install">Install</a> <span>every way to get H7, and how to remove it</span></li>
         <li><a href="/docs/guide/first-thread">Your first thread</a> <span>start a chat, answer approvals, come back later</span></li>
         <li><a href="/docs/guide/keys">Keys</a> <span>the keys of the input and the chat</span></li>
-        <li><a href="https://github.com/hkfe/h7/blob/staging/CHANGELOG.md">Changelog</a> <span>what changed in each release</span></li>
+        <li><a href="/changelog">Changelog</a> <span>what changed in each release</span></li>
       </ul>
     </div>
   </section>
@@ -185,7 +186,7 @@ end</code></pre>
 <!-- site-footer -->
 <footer class="site-footer">
 <div class="wrap site-footer-row">
-<nav aria-label="Footer"><a href="/docs">Docs</a><a href="https://github.com/hkfe/h7/releases/latest">Latest release</a><a href="https://github.com/hkfe/h7/blob/staging/CHANGELOG.md">Changelog</a><a href="https://github.com/hkfe/h7">GitHub</a><a href="https://github.com/hkfe/h7/blob/staging/LICENSE">MIT license</a></nav>
+<nav aria-label="Footer"><a href="/docs">Docs</a><a href="https://github.com/hkfe/h7/releases/latest">Latest release</a><a href="/changelog">Changelog</a><a href="https://github.com/hkfe/h7">GitHub</a><a href="https://github.com/hkfe/h7/blob/staging/LICENSE">License</a></nav>
 <p>H7 is preview software. Expect changes, including to the plugin API.</p>
 </div>
 </footer>

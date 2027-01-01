@@ -4,16 +4,15 @@
 
 import { expect, test } from "bun:test"
 
-import { Client } from "../src/connection/client"
-import { Link } from "../src/connection/link"
-import type { OpenTransport, TransportHandlers } from "../src/connection/transport"
-import type { Agent, Chat, ClientMessage, Event, ServerMessage, SessionInfo } from "../src/protocol"
+import { ServerError } from "../src/connection/errors"
+import type { Agent, Chat, Event, SessionInfo, UiPiece } from "../src/model"
 import { App } from "../src/state/app"
 import type { Target } from "../src/state/session"
+import { FakeLink, type Sent } from "./fake_link"
 import { waitFor } from "./helpers"
-import { noNative } from "./mock"
+import { noNative } from "./sdk_fakes"
 
-type Open = Extract<ClientMessage, { type: "session.open" }>
+type Open = Extract<Sent, { type: "session.open" }>
 
 const info = (id: string, change: Partial<SessionInfo> = {}): SessionInfo => ({
   session_id: id,
@@ -37,54 +36,30 @@ const agent = (id: string, n: number, change: Partial<Agent> = {}): Agent => ({ 
 
 /** An app on a server that holds `sessions` and answers an open, and a fetch of a subagent, only when told to. */
 async function held(sessions = [info("s1"), info("s2"), info("s3")]) {
-  let handlers: TransportHandlers | undefined
-  let caps = ["errors.v2", "output.delta", "view"]
   let time = 1_000_000
-  let seq = 0
-  /** Every request, in order. */
-  const sent: ClientMessage[] = []
-  /** The opens, and the fetches of subagents, without an answer. */
-  const opens: Open[] = []
-  const fetches: ClientMessage[] = []
+  const fake = new FakeLink()
+  const { sent } = fake
+  /** The opens without an answer. */
+  const opens = () => sent.filter((m): m is Open => m.type === "session.open" && !done.has(m.id))
+  const done = new Set<number>()
   const answers: Record<string, unknown> = { "chats.list": { chats: [] } }
   const refusals: Record<string, string> = {}
   let live = sessions
-  /** What an open waits for before a connection comes. */
-  let gate: Promise<void> = Promise.resolve()
-
-  const say = (message: ServerMessage) => handlers!.message(message)
-  const open: OpenTransport = async (_declared, h) => {
-    await gate
-    handlers = h
-    return {
-      hello: { protocol: 8, server_version: "0.5.0", epoch: 1, conn: 1, caps },
-      send: (line) => {
-        const message = JSON.parse(line) as ClientMessage
-        sent.push(message)
-        if (message.type === "session.open") return void opens.push(message)
-        if (message.type === "session.agent") return void fetches.push(message)
-        const refused = refusals[message.type]
-        const result = message.type === "sessions.list" ? { sessions: live } : (answers[message.type] ?? {})
-        queueMicrotask(() => {
-          if (handlers === h) say(refused ? { type: "error", id: message.id, code: "forbidden", message: refused } : { type: "ok", id: message.id, result })
-        })
-      },
-      close: () => {},
-    }
+  for (const type of ["chats.list", "sessions.list", "session.detach"] as const) {
+    fake.answers.set(type, () => {
+      if (refusals[type]) throw new ServerError("forbidden", refusals[type])
+      return type === "sessions.list" ? { sessions: live } : (answers[type] ?? {})
+    })
   }
-  const connect = async () => {
-    const client = await Client.connect(open)
-    // As the server: its threads come right after hello, before any reply.
-    say({ type: "sessions_changed", sessions: live, full: true })
-    return client
-  }
-  const link = new Link(await connect(), { connect, sleep: () => Bun.sleep(1) })
-  const app = new App(link, noNative, () => time)
+  const app = new App(fake.link, noNative, () => time)
+  fake.sessions(live, { full: true })
   await app.list()
 
   const oldest = async () => {
-    await waitFor(() => opens.length > 0, "an open")
-    return opens.shift()!
+    await waitFor(() => opens().length > 0, "an open")
+    const [open] = opens()
+    done.add(open!.id)
+    return open!
   }
   const h = {
     app,
@@ -92,42 +67,45 @@ async function held(sessions = [info("s1"), info("s2"), info("s3")]) {
     sent,
     answers,
     refusals,
-    fetches,
-    say,
+    /** The fetches of subagents since the last drop. */
+    fetches: () => sent.filter((m) => m.type === "session.agent" && !done.has(m.id)),
+    answer: (id: number, result: unknown) => fake.answer(id, result),
+    ui: (ui_id: string, piece: UiPiece, session_id?: string) => fake.ui({ ui_id, piece, ...(session_id ? { session_id } : {}) }),
+    fail: (id: number, message: string) => fake.fail(id, new ServerError("not_found", message)),
+    listed: (...changed: SessionInfo[]) => fake.sessions(changed),
     advance: (ms: number) => (time += ms),
     /** The opens sent so far, without id and folder. */
-    asked: () => sent.flatMap((m) => (m.type === "session.open" ? [{ session_id: m.session_id, chat_id: m.chat_id, full: m.full }] : [])),
+    asked: () => sent.flatMap((m) => (m.type === "session.open" ? [{ session_id: m.session_id, chat_id: m.chat_id }] : [])),
     /** The folder of each. */
     folders: () => sent.flatMap((m) => (m.type === "session.open" ? [m.cwd] : [])),
     detached: () => sent.flatMap((m) => (m.type === "session.detach" ? [m.session_id] : [])),
     /** Answers the oldest open; `next`: in the same chunk, right after it. */
     reply: async (id: string, transcript: Event[], change: Partial<SessionInfo> = {}, ...next: Event[]) => {
       const { id: request } = await oldest()
-      say({ type: "ok", id: request, result: { session: info(id, change), transcript, more: false, seq: ++seq } })
+      fake.answer(request, { session: info(id, change), transcript, more: false, seq: 0 })
       for (const event of next) h.event(id, event)
       await Bun.sleep(1)
     },
     refuse: async (message: string) => {
       const { id } = await oldest()
-      say({ type: "error", id, code: "not_found", message })
+      fake.fail(id, new ServerError("not_found", message))
       await Bun.sleep(1)
     },
-    event: (session_id: string, event: Event) => say({ type: "event", session_id, seq: ++seq, event }),
+    event: (session_id: string, event: Event) => fake.event(session_id, event),
     /** Another window closed thread `id`. */
     removed: (id: string) => {
       live = live.filter((s) => s.session_id !== id)
-      say({ type: "sessions_changed", sessions: [], removed: [id] })
+      fake.sessions([], { removed: [id] })
     },
-    /** Drops the connection, and says what the next server is: its threads and what it grants. Back when `until` is. */
-    drop: (next: { sessions?: SessionInfo[]; caps?: string[]; until?: Promise<void> } = {}) => {
+    /** Drops the connection; the next one is a server with these threads, back when `until` is. */
+    drop: (next: { sessions?: SessionInfo[]; until?: Promise<void> } = {}) => {
       live = next.sessions ?? live
-      caps = next.caps ?? caps
-      gate = next.until ?? Promise.resolve()
-      opens.length = 0
-      fetches.length = 0
-      const closed = handlers!.closed
-      handlers = undefined
-      closed()
+      for (const { id } of sent) done.add(id)
+      fake.lose()
+      void (next.until ?? Bun.sleep(1)).then(() => {
+        fake.back()
+        fake.sessions(live, { full: true })
+      })
     },
     /** Opens thread `id` and gives its transcript. */
     show: async (id: string, transcript: Event[], change: Partial<SessionInfo> = {}) => {
@@ -154,20 +132,7 @@ test("an opened thread shows its whole transcript, then its live events, each on
   h.event("s2", user("another thread's"))
   expect(h.texts()).toEqual(["one", "right after", "later"])
   expect(h.session.opening).toBeUndefined()
-  expect(h.asked()).toEqual([{ session_id: "s1", chat_id: "c-s1", full: true }])
-})
-
-test("a long transcript that comes in parts is shown whole", async () => {
-  const h = await held()
-  const opened = h.session.open(thread("s1"))
-  const { id } = h.sent.at(-1)!
-  h.say({ type: "ok", id, result: { session: info("s1"), transcript: [user("three")], more: true, seq: 3 } })
-  expect(h.session.page).toBeUndefined()
-  h.say({ type: "transcript", id, session_id: "s1", events: [user("one")], last: false })
-  h.say({ type: "transcript", id, session_id: "s1", events: [user("two")], last: true })
-  h.event("s1", user("four"))
-  await opened
-  expect(h.texts()).toEqual(["one", "two", "three", "four"])
+  expect(h.asked()).toEqual([{ session_id: "s1", chat_id: "c-s1" }])
 })
 
 test("asking again for the thread being opened, or the one shown, sends nothing", async () => {
@@ -219,7 +184,7 @@ test("a stale reply is ignored and its events are not shown", async () => {
 test("back on the shown thread through another, what it missed shows, once and in order", async () => {
   const h = await held()
   await h.show("s1", [user("one")])
-  h.say({ type: "ui", ui_id: "n1", session_id: "s1", piece: { kind: "notice", text: "from a plugin", level: "info" } })
+  h.ui("n1", { kind: "notice", text: "from a plugin", level: "info" }, "s1")
   h.session.page!.toggle("user:1")
   h.session.page!.place = { at: "block", key: "user:1", offset: 7 }
   const moves = ["s2", "s1", "s2", "s1"].map((id) => h.session.open(thread(id)))
@@ -264,7 +229,7 @@ test("a failed open after an overtaken one goes back to the shown thread, and st
   const moves = [h.session.open(thread("s2")), h.session.open(thread("s3"))]
   await h.reply("s2", [user("two")])
   await h.refuse("it broke")
-  expect(h.asked().at(-1)).toEqual({ session_id: "s1", chat_id: "c-s1", full: true })
+  expect(h.asked().at(-1)).toEqual({ session_id: "s1", chat_id: "c-s1" })
   await h.reply("s1", [user("one"), user("missed")])
   await Promise.all(moves)
   expect(h.texts()).toEqual(["one", "missed"])
@@ -341,7 +306,7 @@ test("a thread that is not listed yet is not taken for closed", async () => {
   const move = h.session.open({ chat_id: "c-old", cwd: "/w", title: "Old" })
   await h.reply("s9", [user("old")], { chat_id: "c-old" })
   await move
-  h.say({ type: "sessions_changed", sessions: [info("s2", { rev: 5 })] })
+  h.listed(info("s2", { rev: 5 }))
   expect(h.shown()).toBe("s9")
 })
 
@@ -350,7 +315,7 @@ test("a thread that went as it was asked for opens nothing in its place", async 
   const h = await held([info("s1"), info("s2", { chat_id: undefined })])
   await h.show("s1", [user("one")])
   const move = h.session.open({ session_id: "s2", cwd: "/w", title: "s2" })
-  expect(h.asked().at(-1)).toEqual({ session_id: "s2", chat_id: undefined, full: true })
+  expect(h.asked().at(-1)).toEqual({ session_id: "s2", chat_id: undefined })
   await h.reply("s7", [], { chat_id: undefined })
   await h.reply("s1", [user("one")])
   await move
@@ -443,7 +408,8 @@ test("the turn's clock and tokens, the context and the cost follow the thread", 
   expect(h.session.cost).toBe(0.5)
   h.event("s2", { kind: "usage", output_tokens: 20 })
   h.advance(5000)
-  h.event("s2", { kind: "status", mode: "plan", model: "opus", busy: false })
+  h.event("s2", ended)
+  h.listed(info("s2", { rev: 2, mode: "plan", model: "opus", busy: false }))
   expect(h.session.turn).toEqual({ tokens: 20, worked: 5000 })
   expect(h.session.info).toMatchObject({ mode: "plan", model: "opus", busy: false })
   // How long a turn that ended out of sight took is not said.
@@ -456,19 +422,19 @@ test("a turn over within a second has no time to say", async () => {
   const h = await held()
   await h.show("s1", [user("one")])
   h.advance(900)
-  h.event("s1", { kind: "status", mode: "default", model: "opus", busy: false })
+  h.event("s1", ended)
+  h.listed(info("s1", { rev: 2, busy: false }))
   expect(h.session.turn).toEqual({ tokens: 0 })
 })
 
-test("the newest record of the thread wins, from its events and from the list", async () => {
+test("the newest record of the thread wins", async () => {
   const h = await held()
-  await h.show("s1", [{ kind: "status", mode: "old", model: "old", busy: false }], { rev: 3, model: "opus" })
+  await h.show("s1", [], { rev: 3, model: "opus" })
   expect(h.session.info).toMatchObject({ model: "opus", mode: "default", busy: true })
-  h.event("s1", { kind: "session_updated", session: info("s1", { rev: 5, title: "five" }) })
-  h.event("s1", { kind: "session_updated", session: info("s1", { rev: 4, title: "four" }) })
-  h.say({ type: "sessions_changed", sessions: [info("s1", { rev: 4, title: "four" })] })
+  h.listed(info("s1", { rev: 5, title: "five" }))
+  h.listed(info("s1", { rev: 4, title: "four" }))
   expect(h.session.info!.title).toBe("five")
-  h.say({ type: "sessions_changed", sessions: [info("s1", { rev: 6, title: "six" })] })
+  h.listed(info("s1", { rev: 6, title: "six" }))
   expect(h.session.info!.title).toBe("six")
 })
 
@@ -488,7 +454,7 @@ test("a streamed word does not tell the whole window", async () => {
 test("a plugin's notice shows in its thread's chat only", async () => {
   const h = await held()
   await h.show("s1", [user("one")])
-  const notice = (text: string, session_id?: string) => h.say({ type: "ui", ui_id: text, ...(session_id ? { session_id } : {}), piece: { kind: "notice", text, level: "warn" } })
+  const notice = (text: string, session_id?: string) => h.ui(text, { kind: "notice", text, level: "warn" }, session_id)
   notice("mine", "s1")
   notice("another's", "s2")
   notice("everyone's")
@@ -497,7 +463,7 @@ test("a plugin's notice shows in its thread's chat only", async () => {
 
 test("what the server says to every window on the home screen waits for a thread, each once", async () => {
   const h = await held()
-  const notice = (text: string, session_id?: string) => h.say({ type: "ui", ui_id: text, ...(session_id ? { session_id } : {}), piece: { kind: "notice", text, level: "warn" } })
+  const notice = (text: string, session_id?: string) => h.ui(text, { kind: "notice", text, level: "warn" }, session_id)
   notice("could not reopen x")
   notice("could not reopen x")
   notice("a rule is dead")
@@ -555,11 +521,11 @@ test("a subagent's page is fetched when it did not all come live, and what comes
   const empty = h.session.agentPage("a1")!
   empty.toggle("user:1")
   expect(h.session.agentPage("a1")).toBe(empty)
-  expect(h.fetches).toMatchObject([{ type: "session.agent", session_id: "s1", agent_id: "a1" }])
+  expect(h.fetches()).toMatchObject([{ type: "session.agent", session_id: "s1", agent_id: "a1" }])
   // The copy has the first of these already.
   h.event("s1", { kind: "agent_event", agent_id: "a1", index: 1, event: user("two") })
   h.event("s1", { kind: "agent_event", agent_id: "a1", index: 2, event: user("three") })
-  h.say({ type: "ok", id: h.fetches[0]!.id, result: { agent: agent("a1", 1, { tools: 4 }), events: [user("one"), user("two")], more: false, next: 2 } })
+  h.answer(h.fetches()[0]!.id, { agent: agent("a1", 1, { tools: 4 }), events: [user("one"), user("two")], more: false, next: 2 })
   await Bun.sleep(1)
   const page = h.session.agentPage("a1")!
   expect(page).not.toBe(empty)
@@ -569,7 +535,7 @@ test("a subagent's page is fetched when it did not all come live, and what comes
   // Whole now: not asked for again.
   h.session.view(undefined)
   h.session.view("a1")
-  expect(h.fetches).toHaveLength(1)
+  expect(h.fetches()).toHaveLength(1)
 })
 
 test("a subagent seen from its first event is not fetched; one that cannot be says so", async () => {
@@ -578,10 +544,10 @@ test("a subagent seen from its first event is not fetched; one that cannot be sa
   h.event("s1", { kind: "agent", agent: agent("a1", 1) })
   h.event("s1", { kind: "agent_event", agent_id: "a1", index: 0, event: user("go") })
   h.session.view("a1")
-  expect(h.fetches).toHaveLength(0)
+  expect(h.fetches()).toHaveLength(0)
   h.event("s1", { kind: "agent", agent: agent("a2", 2) })
   h.session.view("a2")
-  h.say({ type: "error", id: h.fetches[0]!.id, code: "not_found", message: "no such agent" })
+  h.fail(h.fetches()[0]!.id, "no such agent")
   await Bun.sleep(1)
   // On its page, where the user looks, and not in the main chat.
   expect(h.session.agentProblem("a2")).toBe("Could not load this agent's messages: no such agent")
@@ -589,9 +555,9 @@ test("a subagent seen from its first event is not fetched; one that cannot be sa
   expect(h.texts()).toEqual(["one"])
   // Tried again.
   h.session.view("a2")
-  expect(h.fetches).toHaveLength(2)
+  expect(h.fetches()).toHaveLength(2)
   expect(h.session.agentProblem("a2")).toBeUndefined()
-  h.say({ type: "ok", id: h.fetches[1]!.id, result: { agent: agent("a2", 2), events: [user("look")], more: false, next: 1 } })
+  h.answer(h.fetches()[1]!.id, { agent: agent("a2", 2), events: [user("look")], more: false, next: 1 })
   await Bun.sleep(1)
   expect(h.session.agentProblem("a2")).toBeUndefined()
   expect(h.session.agentPage("a2")!.transcript.items).toHaveLength(1)
@@ -601,10 +567,10 @@ test("a subagent's reply after a switch changes nothing", async () => {
   const h = await held()
   await h.show("s1", [{ kind: "agent", agent: agent("a1", 1) }])
   h.session.view("a1")
-  const late = h.fetches[0]!.id
+  const late = h.fetches()[0]!.id
   await h.show("s2", [user("two")])
   expect(h.session.viewing).toBeUndefined()
-  h.say({ type: "ok", id: late, result: { agent: agent("a1", 1), events: [user("late")], more: false, next: 1 } })
+  h.answer(late, { agent: agent("a1", 1), events: [user("late")], more: false, next: 1 })
   await Bun.sleep(1)
   expect(h.session.agents).toEqual([])
   expect(h.session.agentPage("a1")!.transcript.items).toEqual([])
@@ -632,8 +598,8 @@ test("after a drop the thread opens again, shown until then, with what it missed
   expect(h.session.cards).toEqual([card!])
   expect(h.session.cards[0]).toBe(card!)
   expect(h.asked()).toEqual([
-    { session_id: "s1", chat_id: "c-s1", full: true },
-    { session_id: "s1", chat_id: "c-s1", full: true },
+    { session_id: "s1", chat_id: "c-s1" },
+    { session_id: "s1", chat_id: "c-s1" },
   ])
 })
 
@@ -646,7 +612,7 @@ test("a subagent's page stays through a drop, and is fetched again", async () =>
   await back(h)
   await h.reply("s1", [{ kind: "agent", agent: agent("a1", 1) }])
   expect(h.session.viewing).toBe("a1")
-  expect(h.fetches).toHaveLength(1)
+  expect(h.fetches()).toHaveLength(1)
   // The fetch that the drop ended is not a failure to tell.
   expect(h.texts()).toEqual([])
   expect(h.session.agentPage("a1")!.isOpen("user:1")).toBe(true)
@@ -664,10 +630,10 @@ test("a subagent opened while the link is down, or before the thread is open aga
   await waitFor(() => h.asked().length === 2, "the open")
   h.session.view("a1")
   await Bun.sleep(1)
-  expect(h.fetches).toHaveLength(0)
+  expect(h.fetches()).toHaveLength(0)
   await h.reply("s1", log)
   expect(h.session.viewing).toBe("a1")
-  expect(h.fetches).toHaveLength(1)
+  expect(h.fetches()).toHaveLength(1)
   expect(h.texts()).toEqual([])
 })
 
@@ -695,20 +661,11 @@ test("a thread the next server does not hold is opened by its chat, named first"
   h.drop({ sessions: [] })
   await h.reply("s8", [user("one")], { chat_id: "c-s1", busy: false })
   expect(h.shown()).toBe("s8")
-  expect(h.asked().at(-1)).toEqual({ session_id: undefined, chat_id: "c-s1", full: true })
+  expect(h.asked().at(-1)).toEqual({ session_id: undefined, chat_id: "c-s1" })
   const types = h.sent.map((m) => m.type)
   expect(types.lastIndexOf("chats.list")).toBeLessThan(types.lastIndexOf("session.open"))
   h.event("s8", user("next"))
   expect(h.texts()).toEqual(["one", "next"])
-})
-
-test("a chat that is in another thread after a restart is opened there", async () => {
-  const h = await held()
-  await h.show("s1", [user("one")])
-  h.drop({ sessions: [info("s5", { chat_id: "c-new", aliases: ["c-s1"] })] })
-  await h.reply("s5", [user("one")], { chat_id: "c-new" })
-  expect(h.asked().at(-1)).toEqual({ session_id: "s5", chat_id: "c-new", full: true })
-  expect(h.shown()).toBe("s5")
 })
 
 test("a thread neither listed nor stored any more shows the home screen, and makes no new chat", async () => {
@@ -801,19 +758,10 @@ test("chats known before a drop are asked for again: only named ones open", asyn
   expect(lists()).toBe(2)
 })
 
-test("tool output is joined mid-line only while the server grants output.delta", async () => {
+test("tool output is joined mid-line", async () => {
   const h = await held()
   await h.show("s1", [])
-  const live = (id: string) => h.session.page!.transcript.tool(id)?.live
-  const play = (id: string, ...texts: string[]) => {
-    h.event("s1", { kind: "tool_call", id, name: "Bash", input: { command: "make" } })
-    for (const text of texts) h.event("s1", { kind: "tool_output", id, text })
-  }
-  play("t1", "working", " 50%")
-  expect(live("t1")).toEqual(["working 50%"])
-  // An older server after a reconnect: each event is whole lines.
-  h.drop({ caps: [] })
-  await h.reply("s1", [])
-  play("t2", "working", "working 50%")
-  expect(live("t2")).toEqual(["working", "working 50%"])
+  h.event("s1", { kind: "tool_call", id: "t1", name: "Bash", input: { command: "make" } })
+  for (const text of ["working", " 50%"]) h.event("s1", { kind: "tool_output", id: "t1", text })
+  expect(h.session.page!.transcript.tool("t1")?.live).toEqual(["working 50%"])
 })

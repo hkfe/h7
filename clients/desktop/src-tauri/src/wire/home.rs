@@ -1,5 +1,5 @@
-//! The H7 0.6 home as the server sees it (server/config `h7_home`,
-//! server/server-06 `default_endpoints`): `H7_HOME`, else `~/.h7`; its pipe;
+//! The H7 home as the server sees it (server/config `h7_home`,
+//! server/h7-server `default_endpoints`): `H7_HOME`, else `~/.h7`; its pipe;
 //! its log; the node's name.
 
 use std::io;
@@ -35,7 +35,7 @@ impl Home {
         endpoint_of(&self.path, cfg!(windows))
     }
 
-    /// The server's log (server-06 boot.rs: `<home>/logs/server.log`).
+    /// The server's log (h7-server's boot.rs: `<home>/logs/server.log`).
     pub fn log(&self) -> PathBuf {
         self.path.join("logs").join("server.log")
     }

@@ -6,13 +6,21 @@
 //! names (Claude Code's: `Bash`, `Read`, `Edit`, `mcp__<server>__<tool>`,
 //! ...); [`ToolView::of`] says what each of those does. The schema codec
 //! stores it with every `thread.tool_call` and `thread.approval_needed`.
+//!
+//! `command` and `paths` are the input in a form every backend shares
+//! (plugin API v3 5.2): hooks and approval rules read them, never a
+//! backend's own input field.
+//!
+//! A plugin tool's verb is its H7 name, `<plugin>.<tool>`, whatever form
+//! the agent called it by ([`plugin_tool_name`]), so the transcript and
+//! the approval card show the same name on every backend.
 
 use std::path::Path;
 
 use serde_json::Value;
 
-/// The longest target, in characters: a long command is cut, not carried
-/// whole a second time beside the input.
+/// The longest target, in characters: a long command is cut in `target`.
+/// Rules and hooks read `command`, which keeps it whole.
 pub const MAX_TARGET: usize = 500;
 
 /// What a tool does: it picks the colour clients show it in.
@@ -49,6 +57,11 @@ pub struct ToolView {
     pub target: String,
     /// The verb and the target on one line, at most 120 characters.
     pub summary: String,
+    /// The whole command line of a `Run` tool, not cut.
+    pub command: Option<String>,
+    /// The files a `Look`, `Edit` or `Create` tool names, as it named
+    /// them (not made relative), not cut.
+    pub paths: Vec<String>,
 }
 
 impl ToolView {
@@ -96,9 +109,11 @@ impl ToolView {
             }
             _ => {
                 let target = cut(&first_line(&compact(input)), 100);
+                // A plugin tool goes by its H7 name on every backend.
+                if let Some(h7) = plugin_tool_name(name) {
+                    return ToolView::new(ToolKind::Mcp, h7, target);
+                }
                 return match name.strip_prefix("mcp__") {
-                    // TODO(H7 MCP task): spec 858 names H7's own tools
-                    // `<plugin>:<tool>`; this still shows `h7:<plugin>_<tool>`.
                     Some(rest) => {
                         let (server, tool) = rest.split_once("__").unwrap_or((rest, ""));
                         ToolView::new(ToolKind::Mcp, format!("{server}:{tool}"), target)
@@ -115,7 +130,12 @@ impl ToolView {
             Value::String(raw) => first_line(raw),
             raw => first_line(&raw.to_string()),
         };
-        ToolView::new(kind, verb.to_string(), target)
+        let mut view = ToolView::new(kind, verb.to_string(), target);
+        view.command = (input["command"].as_str())
+            .filter(|_| kind == ToolKind::Run)
+            .map(str::to_string);
+        view.paths = paths(name, input);
+        view
     }
 
     fn new(kind: ToolKind, verb: String, target: String) -> ToolView {
@@ -128,7 +148,76 @@ impl ToolView {
             verb,
             target,
             summary,
+            command: None,
+            paths: Vec::new(),
         }
+    }
+}
+
+/// What an agent puts before each plugin tool's name: H7's MCP server is
+/// `h7`, so Claude and Codex call `notes.search` `mcp__h7__notes_search`.
+pub const H7_MCP_PREFIX: &str = "mcp__h7__";
+
+/// The H7 name (`<plugin>.<tool>`) of a plugin tool as an agent names it
+/// (`mcp__h7__<plugin>_<tool>`, plugin API v3 14.1). A plugin's name has
+/// no `_`, so the first `_` ends it. The tool part is a plugin tool's
+/// name, `[a-z][a-z0-9_]*`, as a manifest takes it. `None` for any other
+/// name.
+pub fn plugin_tool_name(name: &str) -> Option<String> {
+    let (plugin, tool) = name.strip_prefix(H7_MCP_PREFIX)?.split_once('_')?;
+    let plugin_ok = plugin.starts_with(|c: char| c.is_ascii_lowercase())
+        && (plugin.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    let tool_ok = tool.starts_with(|c: char| c.is_ascii_lowercase())
+        && (tool.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    (plugin_ok && tool_ok).then(|| format!("{plugin}.{tool}"))
+}
+
+/// The files tool `name` names: a file tool's path, a search's folder, a
+/// Codex patch's files and where it moves them. Empty for other tools.
+fn paths(name: &str, input: &Value) -> Vec<String> {
+    let key = match name {
+        "Read" | "Write" | "Edit" | "MultiEdit" => "file_path",
+        "NotebookEdit" => "notebook_path",
+        "Grep" | "Glob" => "path",
+        "Patch" => return patch_paths(input),
+        _ => return Vec::new(),
+    };
+    let path = field(input, key);
+    if path.is_empty() {
+        Vec::new()
+    } else {
+        vec![path]
+    }
+}
+
+/// Every file a Codex patch names: each `changes[].path`, and each file it
+/// moves one to.
+fn patch_paths(input: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for change in input["changes"].as_array().into_iter().flatten() {
+        if let Some(p) = change["path"].as_str() {
+            out.push(p.to_string());
+        }
+        moved_to(&change["kind"], &mut out);
+    }
+    out
+}
+
+fn moved_to(kind: &Value, out: &mut Vec<String>) {
+    match kind {
+        Value::Object(map) => {
+            for (key, value) in map {
+                if key == "move_path" || key == "movePath" {
+                    if let Some(to) = value.as_str() {
+                        out.push(to.to_string());
+                    }
+                } else {
+                    moved_to(value, out);
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|i| moved_to(i, out)),
+        _ => {}
     }
 }
 

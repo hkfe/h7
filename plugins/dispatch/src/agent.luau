@@ -2,7 +2,7 @@
 -- The local agent: a thread in a fresh git worktree that fixes the issue,
 -- pushes and watches CI. This module starts it, reads its log as each of
 -- its turns ends, fills its run into the pull request's Debug section,
--- and says how it went with one toast once the pull request is there or
+-- and says how it went with one note once the pull request is there or
 -- the thread is closed without one.
 
 local Git = h7:GetService("Git")
@@ -241,11 +241,11 @@ local function fill(thread: string, run: Run.Run): string?
 	return url
 end
 
--- Dispatches being finished, so two ends do not both toast.
+-- Dispatches being finished, so two ends do not both say so.
 local finishing: { [number]: boolean } = {}
 
 -- Marks running dispatch `record` done with its pull request `url`, or
--- failed with `reason`, with one toast.
+-- failed with `reason`, with one note.
 local function finish(number: number, url: string?, reason: string?)
 	if finishing[number] then
 		return
@@ -259,12 +259,12 @@ local function finish(number: number, url: string?, reason: string?)
 		record.state = "done"
 		record.pr = url
 		Shared.save(record)
-		Shared.toast("Dispatch #" .. number .. " done: " .. url, "ok")
+		Shared.note("Dispatch #" .. number .. " done: " .. url, "ok", "dispatch-" .. number)
 	elseif reason then
 		record.state = "failed"
 		record.error = Shared.scrub(reason)
 		Shared.save(record)
-		Shared.toast("Dispatch #" .. number .. " failed: " .. (record.error :: string), "error")
+		Shared.note("Dispatch #" .. number .. " failed: " .. (record.error :: string), "error", "dispatch-" .. number)
 	end
 	finishing[number] = nil
 end

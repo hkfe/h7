@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 bytes.workspace = true
 flate2.workspace = true
+h7-backend-contract = { path = "../../backends/contract" }
 h7-errors = { path = "../../errors" }
 h7-identity = { path = "../../identity" }
 h7-kernel = { path = "../../kernel" }
@@ -17,7 +18,9 @@ h7-services-api = { path = "../../services/api", features = ["luau"] }
 h7-services-host = { path = "../../services/host" }
 h7-statetree = { path = "../../statetree" }
 h7-store = { path = "../../store" }
+h7-svc-schedule = { path = "../../services/impl/schedule" }
 h7-svc-secrets = { path = "../../services/impl/secrets" }
+h7-svc-tools = { path = "../../services/impl/tools" }
 h7-warden = { path = "../../warden" }
 mlua.workspace = true
 prost.workspace = true
@@ -44,9 +47,11 @@ semver.workspace = true
 
 [dev-dependencies]
 h7-plugins-host = { path = ".", features = ["testing"] }
+# Reads the schema IR to check SERVICES against it.
+h7-services-gen = { path = "../../services/gen" }
 semver.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
 
 [lints]
 workspace = true

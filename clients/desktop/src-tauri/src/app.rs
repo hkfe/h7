@@ -5,25 +5,22 @@ use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
-use h7_protocol::transport;
 use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::webview::PageLoadEvent;
 use tauri::{Manager, RunEvent, Url, WindowEvent, Wry};
 
-use crate::bridge::Links;
 use crate::commands;
-use crate::dialogs::{Dialogs, Nobody, System};
+use crate::dialogs::{Asker, Dialogs, Nobody, System};
 use crate::drafts::Drafts;
+use crate::folders::Folders;
+use crate::sign_in::SignIn;
+use crate::wire::home::Home;
 use crate::wire::relay::Relay;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// How long `--smoke` waits for the page to say it works.
 const SMOKE_LIMIT: Duration = Duration::from_secs(60);
-
-/// Where the page's smoke run opens its thread (`SMOKE_FOLDER` in the
-/// page's state/app.ts).
-const SMOKE_FOLDER: &str = "/";
 
 /// Whether this run is a smoke test: the page checks itself and reports
 /// with `smoke_done`.
@@ -96,10 +93,6 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
         .manage(Smoke(smoke))
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
-            commands::link_open,
-            commands::link_send,
-            commands::link_close,
-            commands::link_caught_up,
             commands::wire_open,
             commands::wire_send,
             commands::wire_sign,
@@ -110,20 +103,20 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
             commands::drafts_keep,
             commands::open_link,
             commands::zoom,
+            commands::close_window,
             commands::account_name,
+            commands::add_account,
             commands::smoke_done,
         ])
         // A page that loads again knows nothing of the links it had.
         .on_page_load(|webview, load| {
             if load.event() == PageLoadEvent::Started {
-                webview.state::<Arc<Links>>().close_all();
                 webview.state::<Arc<Relay>>().close_all();
             }
         })
         // Only the connections end: the server and its threads go on.
         .on_window_event(|window, event| {
             if let WindowEvent::Destroyed = event {
-                window.state::<Arc<Links>>().close_all();
                 window.state::<Arc<Relay>>().close_all();
             }
         })
@@ -134,16 +127,15 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
         true => Arc::new(Nobody),
         false => Arc::new(System::new(app.handle().clone())),
     };
-    let links = Links::new(dialogs);
-    if smoke {
-        // Nobody is there to pick the folder of the smoke run's thread.
-        links.picked().add(SMOKE_FOLDER.into());
-    }
-    app.manage(Arc::new(links));
-    app.manage(Arc::new(Relay::default()));
+    // The links and the folder picker share it: one dialog at a time.
+    let asker = Asker::new(dialogs);
+    app.manage(Arc::new(Relay::new(asker.clone())));
+    app.manage(Arc::new(Folders::new(asker.clone())));
+    app.manage(SignIn::new(asker.clone()));
+    app.manage(asker);
     app.manage(Arc::new(match smoke {
         true => Drafts::default(),
-        false => Drafts::new(transport::resolve_home()),
+        false => Drafts::new(Home::find().path),
     }));
     app.run(move |app, event| {
         // The app is opened again: from the Dock, or by a click on one of

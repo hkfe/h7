@@ -9,20 +9,32 @@
 //! A request is auto-allowed only if a user-made rule covers it, every hook
 //! that ran passed, every hook answered in time, and no hook was lost to
 //! faults.
+//!
+//! The gate keeps one decision per tool call ([`Decided`], plugin API v3
+//! 8.6): a second request for the same call reuses the hooks' answers and
+//! never asks them again, and gets the person's answer once the call's
+//! card is answered.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use h7_backend_contract::{Approval, Reach};
 use h7_kernel::Address;
 use h7_kernel::store::BoxFuture;
+use h7_services_api::pb::thread::HookedEvent;
 
 use super::rules::Rule;
 
 /// How long the gate waits for plugin hooks before it asks the user.
 pub const GATE_DEADLINE: Duration = Duration::from_millis(250);
+
+/// Why the gate denies every tool call of a summary turn (routes spec
+/// 8.2): the agent writes a summary and runs nothing.
+pub const SUMMARY_TURN: &str = "summary turn: no tools";
 
 /// Where a rule lives. Session: the thread's log (`thread.rule_added`).
 /// Folder and Global: `<H7_HOME>/threads/rules.json`. Config: the home
@@ -110,6 +122,10 @@ pub struct GateRequest {
     /// a plugin marks that call's transcript row by it.
     pub tool_use_id: Option<String>,
     pub mode: String,
+    /// The seq of the running turn's `turn_started`.
+    pub turn: u64,
+    /// The backend the thread runs on. Display only.
+    pub backend: String,
     /// Empty: the user is asked anyway, though hooks may still deny.
     pub eligible: Vec<Eligible>,
     pub offer: Option<Offer>,
@@ -141,10 +157,29 @@ pub struct Verdicts {
     /// Hooks whose plugin was turned off by faults: Ask until the user
     /// fixes, disables or removes it.
     pub lost: Vec<String>,
+    /// The `thread.hooked` entries the hooks' chain gave, for the thread
+    /// to log once.
+    pub hooked: Vec<HookedEvent>,
+    /// Deny and ask rules that name a tool only one backend has, each
+    /// reported once (`h7/thread_rule_backend_bound`), as `Tool(pattern)`.
+    pub backend_bound: Vec<String>,
 }
 
-/// The bridge to plugin approval hooks; Plan 10 implements it over the
-/// plugin runtime. Hooks may only narrow (no Allow).
+impl Verdicts {
+    /// Both hooks' answers as one: `self`'s first.
+    pub fn join(mut self, other: Verdicts) -> Verdicts {
+        self.answers.extend(other.answers);
+        self.missing.extend(other.missing);
+        self.lost.extend(other.lost);
+        self.hooked.extend(other.hooked);
+        self.backend_bound.extend(other.backend_bound);
+        self
+    }
+}
+
+/// The bridge to approval hooks: the approvals service's rules
+/// ([`super::narrow::ApprovalRules`]) and plugins' `tool.check`
+/// ([`super::plugins::PluginHooks`]). Hooks may only narrow (no Allow).
 pub trait ApprovalHooks: Send + Sync + 'static {
     /// False only if no approvals hook can apply to a thread in `cwd`;
     /// then requests skip the hooks. Must be quick.
@@ -157,6 +192,21 @@ pub trait ApprovalHooks: Send + Sync + 'static {
     /// Asks every hook about `req`. The gate stops waiting after
     /// `deadline`, so a future that never ends makes the request ask.
     fn decide(&self, req: GateRequest, deadline: Duration) -> BoxFuture<'static, Verdicts>;
+    /// Whether a plugin holds `tool.check`, lost ones included. Such a
+    /// guard sees only the tool calls that reach the gate, so a backend
+    /// that asks about some of them leaves it blind to the rest (plugin
+    /// API v3 8.6). Must be quick.
+    fn guarded(&self) -> bool {
+        false
+    }
+}
+
+/// Whether a thread owes the person the `h7/thread_hook_coverage` notice:
+/// a plugin holds `tool.check`, the thread's backend lets H7 see only the
+/// tool calls it asks about, and the thread has not said so yet. It is
+/// said once per thread, whatever backends it moves between.
+pub fn coverage_gap(guarded: bool, tool_check: Reach, told: bool) -> bool {
+    guarded && tool_check != Reach::All && !told
 }
 
 /// No plugin hooks (tests, and servers without the plugin host).
@@ -182,6 +232,102 @@ pub async fn ask_hooks(hooks: &dyn ApprovalHooks, req: GateRequest) -> Option<Ve
     tokio::time::timeout(deadline, hooks.decide(req, deadline))
         .await
         .ok()
+}
+
+/// How many calls' decisions the gate keeps. A call's entry ends when its
+/// result comes; this bounds the calls that never get one.
+pub const DECIDED_MAX: usize = 256;
+
+/// The gate's one decision per tool call of a thread (plugin API v3 8.6),
+/// keyed by the backend's tool use id: the hooks' answers, or `None` when
+/// they missed the deadline, and the person's answer once the call's card
+/// is answered. A tool call can reach the gate more than once (Claude's
+/// `PreToolUse`, then its `can_use_tool`); the second request reuses the
+/// answers, so `tool.check` runs once per call, and an answered card is
+/// not shown again.
+#[derive(Debug, Default)]
+pub struct Decided {
+    calls: VecDeque<Call>,
+}
+
+#[derive(Debug)]
+struct Call {
+    id: String,
+    verdicts: Option<Verdicts>,
+    answer: Option<Approval>,
+}
+
+impl Decided {
+    fn find(&mut self, call: &str) -> Option<&mut Call> {
+        self.calls.iter_mut().find(|c| c.id == call)
+    }
+
+    fn push(&mut self, call: Call) {
+        self.end(&call.id);
+        self.calls.push_back(call);
+        while self.calls.len() > DECIDED_MAX {
+            self.calls.pop_front();
+        }
+    }
+
+    /// The answers kept for `call`, if any.
+    pub fn get(&self, call: &str) -> Option<&Option<Verdicts>> {
+        (self.calls.iter())
+            .find(|c| c.id == call)
+            .map(|c| &c.verdicts)
+    }
+
+    /// Keeps `verdicts` for `call`, without its `thread.hooked` entries
+    /// (they are logged once). The oldest goes past [`DECIDED_MAX`].
+    pub fn keep(&mut self, call: String, verdicts: Option<Verdicts>) {
+        let verdicts = verdicts.map(|v| Verdicts {
+            hooked: Vec::new(),
+            ..v
+        });
+        self.push(Call {
+            id: call,
+            verdicts,
+            answer: None,
+        });
+    }
+
+    /// The person's answer to `call`'s card.
+    pub fn answer(&self, call: &str) -> Option<&Approval> {
+        (self.calls.iter())
+            .find(|c| c.id == call)
+            .and_then(|c| c.answer.as_ref())
+    }
+
+    /// Keeps the person's answer to `call`'s card: a second request for
+    /// the call gets it without a second card.
+    pub fn answered(&mut self, call: String, answer: Approval) {
+        match self.find(&call) {
+            Some(c) => c.answer = Some(answer),
+            None => self.push(Call {
+                id: call,
+                verdicts: None,
+                answer: Some(answer),
+            }),
+        }
+    }
+
+    /// `call`'s result came: its decision ends.
+    pub fn end(&mut self, call: &str) {
+        self.calls.retain(|c| c.id != call);
+    }
+
+    /// The session ended: every call's decision ends.
+    pub fn clear(&mut self) {
+        self.calls.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.calls.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.calls.is_empty()
+    }
 }
 
 /// What the gate does with a request.
@@ -234,6 +380,37 @@ pub fn compose(eligible: &[Eligible], offer: Option<Offer>, verdicts: Option<&Ve
             scope: e.scope,
         },
         None => ask(Some(v)),
+    }
+}
+
+/// What the gate answers a backend that asks before it decides itself
+/// (Claude's `PreToolUse`, plugin API v3 8.6): the hooks' answers alone,
+/// with no rule, since the backend asks for approval after an ask.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Before {
+    /// No change: the backend decides as it would have.
+    Pass,
+    /// The backend asks for approval, which comes back to the gate.
+    Ask,
+    /// Answer no, naming the plugin that refused and why.
+    Deny { by: String, reason: String },
+}
+
+/// The hooks' answers before the backend decides. Any Deny denies (the
+/// first in load order names it); no answers in time, a missing or lost
+/// hook, or any Ask asks; every hook passing passes.
+pub fn before(verdicts: Option<&Verdicts>) -> Before {
+    match compose(&[], None, verdicts) {
+        Final::Deny { by, reason } => Before::Deny { by, reason },
+        _ if verdicts.is_some_and(|v| {
+            v.missing.is_empty()
+                && v.lost.is_empty()
+                && v.answers.iter().all(|(_, n, _)| *n == Narrow::Pass)
+        }) =>
+        {
+            Before::Pass
+        }
+        _ => Before::Ask,
     }
 }
 
@@ -300,6 +477,38 @@ mod tests {
         Narrow::Deny {
             reason: reason.into(),
         }
+    }
+
+    #[test]
+    fn before_the_backend_decides_a_deny_denies_and_all_passing_passes() {
+        let v = answers(&[("a", Narrow::Pass), ("b", deny("no .env"))]);
+        assert_eq!(
+            before(Some(&v)),
+            Before::Deny {
+                by: "b".into(),
+                reason: "no .env".into()
+            }
+        );
+        let v = answers(&[("a", Narrow::Pass), ("b", Narrow::Pass)]);
+        assert_eq!(before(Some(&v)), Before::Pass);
+        assert_eq!(before(Some(&Verdicts::default())), Before::Pass, "no hook");
+    }
+
+    #[test]
+    fn before_the_backend_decides_anything_unsure_asks() {
+        let v = answers(&[("a", Narrow::Pass), ("b", Narrow::Ask)]);
+        assert_eq!(before(Some(&v)), Before::Ask);
+        assert_eq!(before(None), Before::Ask, "the deadline passed");
+        let missing = Verdicts {
+            missing: vec!["slow".into()],
+            ..Verdicts::default()
+        };
+        assert_eq!(before(Some(&missing)), Before::Ask);
+        let lost = Verdicts {
+            lost: vec!["gone".into()],
+            ..Verdicts::default()
+        };
+        assert_eq!(before(Some(&lost)), Before::Ask);
     }
 
     #[test]

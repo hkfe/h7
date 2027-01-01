@@ -82,6 +82,15 @@ class PluginsTest(unittest.TestCase):
         self.assertNotIn("gone", body)
         self.assertNotIn("not-a-plugin", body)
 
+    def test_a_plugin_for_an_older_h7_is_marked_and_listed_last(self):
+        registry = REGISTRY.replace('[plugins.b]\n', '[plugins.b]\nh7 = "<0.6.0"  # built on H7 0.5\'s services\n')
+        f = self.fixture({n: f'name = "{n}"\n' for n in "abc"}, registry=registry)
+        self.assertEqual(plugins.h7_ranges(f.root / "plugins" / "registry.toml"), {"b": "<0.6.0"})
+        body = plugins.load_plugins(f.root).pages[0].body
+        self.assertIn('<a href="https://h7.adam.lol/plugins/b">b</a> <span class="tag">for H7 0.5</span>', body)
+        self.assertLess(body.index(">c</a>"), body.index(">b</a>"))
+        self.assertIn("The ones marked for an older H7", body)
+
     def test_the_manifest_reader_stops_at_the_first_table(self):
         f = self.fixture({"p": 'name = "p"\nauthors = ["x", "y"]  # who\n[commands.p]\ndescription = "no"\n'})
         m = plugins.read_manifest(f.root / "plugins" / "p" / "plugin.toml")

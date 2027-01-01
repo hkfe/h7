@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta name="robots" content="noindex">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Input · H7 docs</title>
+<meta name="description" content="H7&#x27;s documentation: install, use, configure and extend H7.">
+<meta name="theme-color" content="#ff6a1f">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+<link rel="preload" href="/fonts/geist-pixel-Square.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/instrument-sans-wght.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/home.css?v=aa54d8eb">
+<link rel="stylesheet" href="/pages.css?v=fe176f66">
+<script src="/h.js?v=d982c705"></script>
+<script src="/site.js?v=6ef19c5d" defer></script>
+<script src="/docs.js?v=4aed3235" defer></script>
+<link rel="next" href="/docs/plugins/api/theme/">
+</head>
+<body class="sub-page docs">
+<a class="skip" href="#content">Skip to the content</a>
+<div class="masthead" data-mast>
+  <header class="top wrap">
+    <a class="brand" href="/" aria-label="H7, home"><svg viewBox="0 0 12.9 7.9" width="52" height="32" fill="currentColor" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9"/><rect x="1" y="0" width=".9" height=".9"/><rect x="7" y="0" width=".9" height=".9"/><rect x="8" y="0" width=".9" height=".9"/><rect x="9" y="0" width=".9" height=".9"/><rect x="10" y="0" width=".9" height=".9"/><rect x="11" y="0" width=".9" height=".9"/><rect x="12" y="0" width=".9" height=".9"/><rect x="0" y="1" width=".9" height=".9"/><rect x="1" y="1" width=".9" height=".9"/><rect x="7" y="1" width=".9" height=".9"/><rect x="8" y="1" width=".9" height=".9"/><rect x="9" y="1" width=".9" height=".9"/><rect x="10" y="1" width=".9" height=".9"/><rect x="11" y="1" width=".9" height=".9"/><rect x="12" y="1" width=".9" height=".9"/><rect x="0" y="2" width=".9" height=".9"/><rect x="1" y="2" width=".9" height=".9"/><rect x="2" y="2" width=".9" height=".9"/><rect x="3" y="2" width=".9" height=".9"/><rect x="4" y="2" width=".9" height=".9"/><rect x="11" y="2" width=".9" height=".9"/><rect x="12" y="2" width=".9" height=".9"/><rect x="0" y="3" width=".9" height=".9"/><rect x="1" y="3" width=".9" height=".9"/><rect x="4" y="3" width=".9" height=".9"/><rect x="5" y="3" width=".9" height=".9"/><rect x="10" y="3" width=".9" height=".9"/><rect x="11" y="3" width=".9" height=".9"/><rect x="0" y="4" width=".9" height=".9"/><rect x="1" y="4" width=".9" height=".9"/><rect x="4" y="4" width=".9" height=".9"/><rect x="5" y="4" width=".9" height=".9"/><rect x="9" y="4" width=".9" height=".9"/><rect x="10" y="4" width=".9" height=".9"/><rect x="0" y="5" width=".9" height=".9"/><rect x="1" y="5" width=".9" height=".9"/><rect x="4" y="5" width=".9" height=".9"/><rect x="5" y="5" width=".9" height=".9"/><rect x="9" y="5" width=".9" height=".9"/><rect x="10" y="5" width=".9" height=".9"/><rect x="0" y="6" width=".9" height=".9"/><rect x="1" y="6" width=".9" height=".9"/><rect x="4" y="6" width=".9" height=".9"/><rect x="5" y="6" width=".9" height=".9"/><rect x="9" y="6" width=".9" height=".9"/><rect x="10" y="6" width=".9" height=".9"/><rect x="0" y="7" width=".9" height=".9"/><rect x="1" y="7" width=".9" height=".9"/><rect x="4" y="7" width=".9" height=".9"/><rect x="5" y="7" width=".9" height=".9"/><rect x="9" y="7" width=".9" height=".9"/><rect x="10" y="7" width=".9" height=".9"/></svg></a>
+    <nav class="top-nav" aria-label="Site">
+      <a href="/docs/" aria-current="page">Docs</a>
+      <a href="/plugins/">Plugins</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/changelog/">Changelog</a>
+    </nav>
+    <div class="top-end">
+      <a class="top-gh" href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+      <a class="key key-s key-ember" href="/#install">Install</a>
+      <details class="top-menu">
+        <summary>Menu</summary>
+        <nav aria-label="Site, on a small screen">
+          <a href="/docs/" aria-current="page">Docs</a>
+          <a href="/plugins/">Plugins</a>
+          <a href="/roadmap/">Roadmap</a>
+          <a href="/changelog/">Changelog</a>
+          <a href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+        </nav>
+      </details>
+    </div>
+  </header>
+</div>
+<div class="docs-layout">
+<details class="m-nav"><summary><span class="label">Docs menu</span><b>Input</b></summary><div class="side"><p class="side-home"><a href="/docs/">Docs home</a></p><details class="side-g" open><summary><span>Guide</span><i>8</i></summary><ul><li><a href="/docs/guide/install/">Install</a></li><li><a href="/docs/guide/first-thread/">Your first thread</a></li><li><a href="/docs/guide/keys/">Keys</a></li><li><a href="/docs/guide/config/">Configuration</a></li><li><a href="/docs/guide/plugins/">Plugins</a></li><li><a href="/docs/guide/update/">Update</a></li><li><a href="/docs/guide/privacy/">Privacy</a></li><li><a href="/docs/guide/troubleshooting/">Troubleshooting</a></li></ul></details><details class="side-g" open><summary><span>Plugin API</span><i>4</i></summary><ul><li><a href="/docs/api/core-and-plugins/">Core and plugins</a></li><li><a href="/docs/api/manifest/">Manifest</a></li><li><a href="/docs/api/reference/">API reference</a></li><li><a href="/docs/api/contract/">Contract</a></li></ul></details><details class="side-g" open><summary><span>Writing plugins</span><i>1</i></summary><ul><li><a href="/docs/plugins/">Writing plugins</a></li></ul></details><details class="side-g" open><summary><span>Services</span><i>30</i></summary><ul><li><a href="/docs/plugins/api/">Plugin API reference</a></li><li><a href="/docs/plugins/api/ui/">UI</a></li><li><a href="/docs/plugins/api/input/" aria-current="page">Input</a></li><li><a href="/docs/plugins/api/theme/">Theme</a></li><li><a href="/docs/plugins/api/sessions/">Sessions</a></li><li><a href="/docs/plugins/api/chat/">Chat</a></li><li><a href="/docs/plugins/api/settings/">Settings</a></li><li><a href="/docs/plugins/api/storage/">Storage</a></li><li><a href="/docs/plugins/api/net/">Net</a></li><li><a href="/docs/plugins/api/exec/">Exec</a></li><li><a href="/docs/plugins/api/fs/">Fs</a></li><li><a href="/docs/plugins/api/secrets/">Secrets</a></li><li><a href="/docs/plugins/api/notify/">Notify</a></li><li><a href="/docs/plugins/api/presence/">Presence</a></li><li><a href="/docs/plugins/api/clipboard/">Clipboard</a></li><li><a href="/docs/plugins/api/plugins/">Plugins</a></li><li><a href="/docs/plugins/api/tasks/">Tasks</a></li><li><a href="/docs/plugins/api/log/">Log</a></li><li><a href="/docs/plugins/api/agents/">Agents</a></li><li><a href="/docs/plugins/api/approvals/">Approvals</a></li><li><a href="/docs/plugins/api/history/">History</a></li><li><a href="/docs/plugins/api/model/">Model</a></li><li><a href="/docs/plugins/api/tools/">Tools</a></li><li><a href="/docs/plugins/api/prompt/">Prompt</a></li><li><a href="/docs/plugins/api/workspace/">Workspace</a></li><li><a href="/docs/plugins/api/git/">Git</a></li><li><a href="/docs/plugins/api/backends/">Backends</a></li><li><a href="/docs/plugins/api/windows/">Windows</a></li><li><a href="/docs/plugins/api/shared/">Shared types and the h7 global</a></li><li><a href="/docs/plugins/api/testing/">The test harness</a></li></ul></details><details class="side-g" open><summary><span>Plugin directory</span><i>1</i></summary><ul><li><a href="/docs/plugins/directory/">Plugin directory</a></li></ul></details></div></details>
+<main id="content" class="docs-main">
+<p class="jump"><a href="#docs-nav">All docs pages and search</a></p>
+<article class="doc">
+<header class="doc-head"><p class="label">Plugin API</p><h1>Input</h1></header>
+<details class="toc-inline"><summary>On this page</summary><ul><li class="l2"><a href="#input">Input</a></li><li class="l3"><a href="#input-leader"><code>Input.Leader</code></a></li><li class="l3"><a href="#input-bindings"><code>Input.Bindings</code></a></li><li class="l3"><a href="#input-command"><code>Input:Command</code></a></li><li class="l3"><a href="#input-map"><code>Input:Map</code></a></li><li class="l3"><a href="#input-idle"><code>Input:Idle</code></a></li><li class="l3"><a href="#input-bindingsin"><code>Input:BindingsIn</code></a></li><li class="l3"><a href="#input-keysfor"><code>Input:KeysFor</code></a></li><li class="l2"><a href="#types">Types</a></li><li class="l3"><a href="#mode"><code>Mode</code></a></li><li class="l3"><a href="#invocation"><code>Invocation</code></a></li><li class="l3"><a href="#commandspec"><code>CommandSpec</code></a></li><li class="l3"><a href="#mapspec"><code>MapSpec</code></a></li><li class="l3"><a href="#idlespec"><code>IdleSpec</code></a></li><li class="l3"><a href="#binding"><code>Binding</code></a></li></ul></details>
+<div class="prose"><p>Adds commands and key maps</p>
+<p>Slash commands and Neovim-style key maps. Every binding is an action with an id (“&lt;plugin&gt;.&lt;name&gt;”) that users remap in config.toml [keys].</p>
+<p>plugin.toml is the source of truth: an action’s default keys, mode and description come from its [keys.&lt;action&gt;], and a command’s description from its [commands.&lt;name&gt;], so a lazy plugin is bound before it loads. Map and Command take a declared name and its Run; their other fields are hints, and <code>h7 plugin check</code> warns when Keys or Mode differ from plugin.toml.</p>
+<section class="table" data-label="Table"><table><thead><tr><th></th><th></th></tr></thead><tbody><tr><td>Version</td><td>2.0.0</td></tr><tr><td>Set</td><td>core</td></tr><tr><td>Stability</td><td>stable</td></tr><tr><td>Sensitivity</td><td>basic: listed together</td></tr></tbody></table></section>
+<h2 id="input"><a class="anchor" href="#input" aria-hidden="true" tabindex="-1">#</a>Input</h2>
+<h3 id="input-leader"><a class="anchor" href="#input-leader" aria-hidden="true" tabindex="-1">#</a><code>Input.Leader</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Leader<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span>string<span class="h-p">&gt;</span></span></code></pre>
+<p>The leader key (“ctrl+space” unless the user set [keys] leader).</p>
+<p>Since 2.0.</p>
+<h3 id="input-bindings"><a class="anchor" href="#input-bindings" aria-hidden="true" tabindex="-1">#</a><code>Input.Bindings</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Bindings<span class="h-p">:</span> ReadValue<span class="h-p">&lt;{</span>Binding<span class="h-p">}&gt;</span></span></code></pre>
+<p>This plugin’s bindings after user overrides, before any folder’s unbinds (Source is never “folder” here). One instance serves every window, and a repo’s .h7 may unbind a key in its folder only: for what one window sees, use BindingsIn.</p>
+<p>Since 2.0.</p>
+<h3 id="input-command"><a class="anchor" href="#input-command" aria-hidden="true" tabindex="-1">#</a><code>Input:Command</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Command<span class="h-p">(</span>self<span class="h-p">,</span> spec<span class="h-p">:</span> CommandSpec<span class="h-p">):</span> Handle</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="input-map"><a class="anchor" href="#input-map" aria-hidden="true" tabindex="-1">#</a><code>Input:Map</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Map<span class="h-p">(</span>self<span class="h-p">,</span> spec<span class="h-p">:</span> MapSpec<span class="h-p">):</span> Handle</span></code></pre>
+<p>Run an action declared in plugin.toml [keys.&lt;action&gt;] when its keys come. A key H7 reserves is never given to a plugin, whatever its tier. In every mode those are ctrl+c, ctrl+d, ctrl+r, ctrl+n, ctrl+j, ctrl+o, alt+o, ctrl+v, alt+v, alt+m, alt+e, alt+p, alt+s, ctrl+w and ctrl+up/down/home/end; outside the plugin’s own surface also enter (with shift, alt or ctrl), esc, tab, shift+tab, the arrows, home, end, pageup, pagedown, backspace, delete and every plain character (“j”, “?”). That key is dropped from the binding (its Binding.Keys leaves it out), its Conflicts lists “h7”, <code>h7 plugin check</code> warns about it as a default (h7/key_reserved), and [keys] cannot bind it either (Plugins:Rebind fails with h7/key_reserved). A key another plugin holds in the same mode is a conflict: the first by tier then name keeps it, /plugins shows the conflict, and the user decides in [keys]. No plugin key answers an approval or question card: core’s card keys come first while one shows (spec 9.5).</p>
+<p>Since 2.0.</p>
+<h3 id="input-idle"><a class="anchor" href="#input-idle" aria-hidden="true" tabindex="-1">#</a><code>Input:Idle</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Idle<span class="h-p">(</span>self<span class="h-p">,</span> spec<span class="h-p">:</span> IdleSpec<span class="h-p">):</span> Handle</span></code></pre>
+<p>Run when no key or click came for AfterMs in a window. Lasting.</p>
+<p>Since 2.0.</p>
+<h3 id="input-bindingsin"><a class="anchor" href="#input-bindingsin" aria-hidden="true" tabindex="-1">#</a><code>Input:BindingsIn</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> BindingsIn<span class="h-p">(</span>self<span class="h-p">,</span> win<span class="h-p">:</span> Window<span class="h-p">):</span> ReadValue<span class="h-p">&lt;{</span>Binding<span class="h-p">}&gt;</span></span></code></pre>
+<p>This plugin’s bindings as a window sees them: user overrides, then the unbinds of the .h7 of its thread’s folder. Follows the window when it switches to a thread in another folder.</p>
+<p>Since 2.0.</p>
+<h3 id="input-keysfor"><a class="anchor" href="#input-keysfor" aria-hidden="true" tabindex="-1">#</a><code>Input:KeysFor</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> KeysFor<span class="h-p">(</span>self<span class="h-p">,</span> action<span class="h-p">:</span> string<span class="h-p">,</span> win<span class="h-p">:</span> Window<span class="h-p">?):</span> ReadValue<span class="h-p">&lt;{</span>string<span class="h-p">}&gt;</span></span></code></pre>
+<p>The keys bound to an action id, for hints (“ctrl+b”). With win, as that window sees them (its folder’s unbinds applied), so two windows on different folders can differ; without, as in Bindings.</p>
+<p>Since 2.0.</p>
+<h2 id="types"><a class="anchor" href="#types" aria-hidden="true" tabindex="-1">#</a>Types</h2>
+<h3 id="mode"><a class="anchor" href="#mode" aria-hidden="true" tabindex="-1">#</a><code>Mode</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> Mode <span class="h-p">=</span> <span class="h-s">&quot;global&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;composer&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;transcript&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;surface&quot;</span></span></code></pre>
+<p>Where a key map applies.</p>
+<pre tabindex="0"><code class="lang-text">global      everywhere unless a more specific mode maps the key
+composer    while the input has focus and is not empty
+transcript  while moving through the chat&#x27;s rows (Esc in an empty input)
+surface     while one of this plugin&#x27;s floats, screens or splits has focus</code></pre>
+<p>composer and transcript are reserved: clients do not send their mode yet, so in this version a key in either resolves as global (it acts everywhere, and Binding.Mode says “global”), and <code>h7 plugin check</code> warns. They come in a later minor version.</p>
+<p>Since 2.0.</p>
+<h3 id="invocation"><a class="anchor" href="#invocation" aria-hidden="true" tabindex="-1">#</a><code>Invocation</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> Invocation <span class="h-p">=</span> <span class="h-p">{</span>
+	Window<span class="h-p">:</span> Window<span class="h-p">,</span>
+	<span class="h-c">--- The window&#x27;s thread, if any.</span>
+	Session<span class="h-p">:</span> Session<span class="h-p">?,</span>
+	<span class="h-c">--- A command&#x27;s text after its name, trimmed; &quot;&quot; for keys.</span>
+	Args<span class="h-p">:</span> string<span class="h-p">,</span>
+	<span class="h-c">--- In transcript mode: the focused row. Reserved: always nil until</span>
+	<span class="h-c">--- transcript keys come (see Mode).</span>
+	Row<span class="h-p">:</span> ChatRow<span class="h-p">?,</span>
+<span class="h-p">}</span></code></pre>
+<p>What a command or key gets.</p>
+<p>Since 2.0.</p>
+<h3 id="commandspec"><a class="anchor" href="#commandspec" aria-hidden="true" tabindex="-1">#</a><code>CommandSpec</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> CommandSpec <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- Without the slash. Must be declared in plugin.toml [commands], or</span>
+	<span class="h-c">--- Command throws h7/lazy_undeclared.</span>
+	Name<span class="h-p">:</span> string<span class="h-p">,</span>
+	<span class="h-c">--- A hint: the / menu shows [commands.&lt;name&gt;] description.</span>
+	Description<span class="h-p">:</span> string<span class="h-p">?,</span>
+	<span class="h-c">--- Usage for the / menu: &quot;&lt;branch&gt; [task]&quot;. Reserved: not shown yet.</span>
+	Args<span class="h-p">:</span> string<span class="h-p">?,</span>
+	<span class="h-c">--- Completions for the argument, as the user types. Reserved: not</span>
+	<span class="h-c">--- called yet, so the argument gets no completion in this version.</span>
+	Complete<span class="h-p">:</span> <span class="h-p">((</span>partial<span class="h-p">:</span> string<span class="h-p">,</span> inv<span class="h-p">:</span> Invocation<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">{</span> string <span class="h-p">})?,</span>
+	Run<span class="h-p">:</span> <span class="h-p">(</span>inv<span class="h-p">:</span> Invocation<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="mapspec"><a class="anchor" href="#mapspec" aria-hidden="true" tabindex="-1">#</a><code>MapSpec</code></h3>
+<pre tabindex="0"><code class="lang-luau">export type MapSpec = {
+	--- The action&#x27;s name; its id is &quot;&lt;plugin&gt;.&lt;Action&gt;&quot;. Must be declared in
+	--- plugin.toml [keys.&lt;Action&gt;], or Map throws h7/lazy_undeclared.
+	Action: string,
+	--- A hint: H7 binds [keys.&lt;Action&gt;] keys (&quot;ctrl+b&quot;, a chord
+	--- &quot;&lt;leader&gt;g s&quot;, or several), then config.toml [keys].
+	Keys: (string | { string })?,
+	--- A hint: H7 uses [keys.&lt;Action&gt;] mode (default &quot;global&quot;).
+	Mode: Mode?,
+	--- A hint: which-key and help show [keys.&lt;Action&gt;] description.
+	Desc: string?,
+	Run: (inv: Invocation) -&gt; (),
+}</code></pre>
+<p>Since 2.0.</p>
+<h3 id="idlespec"><a class="anchor" href="#idlespec" aria-hidden="true" tabindex="-1">#</a><code>IdleSpec</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> IdleSpec <span class="h-p">=</span> <span class="h-p">{</span>
+	AfterMs<span class="h-p">:</span> number<span class="h-p">,</span>
+	Run<span class="h-p">:</span> <span class="h-p">(</span>inv<span class="h-p">:</span> Invocation<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="binding"><a class="anchor" href="#binding" aria-hidden="true" tabindex="-1">#</a><code>Binding</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> Binding <span class="h-p">=</span> <span class="h-p">{</span>
+	Action<span class="h-p">:</span> string<span class="h-p">,</span>
+	Keys<span class="h-p">:</span> <span class="h-p">{</span> string <span class="h-p">},</span>
+	Mode<span class="h-p">:</span> Mode<span class="h-p">,</span>
+	Desc<span class="h-p">:</span> string<span class="h-p">,</span>
+	<span class="h-c">--- &quot;default&quot;, &quot;user&quot; (config.toml) or &quot;folder&quot; (a repo&#x27;s .h7, narrowing only).</span>
+	Source<span class="h-p">:</span> <span class="h-s">&quot;default&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;user&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;folder&quot;</span><span class="h-p">,</span>
+	<span class="h-c">--- Who else wants one of this binding&#x27;s keys in the same mode: actions of</span>
+	<span class="h-c">--- other plugins (the first by tier then name keeps the key), and &quot;h7&quot;</span>
+	<span class="h-c">--- when it asked for a key H7 reserves, which no plugin keeps.</span>
+	Conflicts<span class="h-p">:</span> <span class="h-p">{</span> string <span class="h-p">},</span>
+<span class="h-p">}</span></code></pre>
+<p>A binding as the user sees it, after overrides.</p>
+<p>Since 2.0.</p></div>
+<footer class="doc-foot"><nav class="pager" aria-label="Previous and next page"><a class="prev" href="/docs/plugins/api/ui/" rel="prev"><span class="label">Previous</span>UI</a><a class="next" href="/docs/plugins/api/theme/" rel="next"><span class="label">Next</span>Theme</a></nav><p class="edit"><a href="https://github.com/hkfe/h7/edit/staging/docs/plugins/api/input.md">Edit this page on GitHub</a> <span class="label">docs/plugins/api/input.md</span></p></footer>
+</article>
+</main>
+<nav class="side" id="docs-nav" aria-label="Docs"><div class="search" id="search" hidden><label class="label" for="q">Search the docs</label><input type="search" id="q" autocomplete="off" spellcheck="false" placeholder="Search" aria-controls="hits" aria-describedby="search-help"><p id="search-help" class="sr-only">Results show below as you type; Up and Down move, Enter opens.</p><ul id="hits" hidden></ul></div><p class="side-home"><a href="/docs/">Docs home</a></p><details class="side-g" open><summary><span>Guide</span><i>8</i></summary><ul><li><a href="/docs/guide/install/">Install</a></li><li><a href="/docs/guide/first-thread/">Your first thread</a></li><li><a href="/docs/guide/keys/">Keys</a></li><li><a href="/docs/guide/config/">Configuration</a></li><li><a href="/docs/guide/plugins/">Plugins</a></li><li><a href="/docs/guide/update/">Update</a></li><li><a href="/docs/guide/privacy/">Privacy</a></li><li><a href="/docs/guide/troubleshooting/">Troubleshooting</a></li></ul></details><details class="side-g" open><summary><span>Plugin API</span><i>4</i></summary><ul><li><a href="/docs/api/core-and-plugins/">Core and plugins</a></li><li><a href="/docs/api/manifest/">Manifest</a></li><li><a href="/docs/api/reference/">API reference</a></li><li><a href="/docs/api/contract/">Contract</a></li></ul></details><details class="side-g" open><summary><span>Writing plugins</span><i>1</i></summary><ul><li><a href="/docs/plugins/">Writing plugins</a></li></ul></details><details class="side-g" open><summary><span>Services</span><i>30</i></summary><ul><li><a href="/docs/plugins/api/">Plugin API reference</a></li><li><a href="/docs/plugins/api/ui/">UI</a></li><li><a href="/docs/plugins/api/input/" aria-current="page">Input</a></li><li><a href="/docs/plugins/api/theme/">Theme</a></li><li><a href="/docs/plugins/api/sessions/">Sessions</a></li><li><a href="/docs/plugins/api/chat/">Chat</a></li><li><a href="/docs/plugins/api/settings/">Settings</a></li><li><a href="/docs/plugins/api/storage/">Storage</a></li><li><a href="/docs/plugins/api/net/">Net</a></li><li><a href="/docs/plugins/api/exec/">Exec</a></li><li><a href="/docs/plugins/api/fs/">Fs</a></li><li><a href="/docs/plugins/api/secrets/">Secrets</a></li><li><a href="/docs/plugins/api/notify/">Notify</a></li><li><a href="/docs/plugins/api/presence/">Presence</a></li><li><a href="/docs/plugins/api/clipboard/">Clipboard</a></li><li><a href="/docs/plugins/api/plugins/">Plugins</a></li><li><a href="/docs/plugins/api/tasks/">Tasks</a></li><li><a href="/docs/plugins/api/log/">Log</a></li><li><a href="/docs/plugins/api/agents/">Agents</a></li><li><a href="/docs/plugins/api/approvals/">Approvals</a></li><li><a href="/docs/plugins/api/history/">History</a></li><li><a href="/docs/plugins/api/model/">Model</a></li><li><a href="/docs/plugins/api/tools/">Tools</a></li><li><a href="/docs/plugins/api/prompt/">Prompt</a></li><li><a href="/docs/plugins/api/workspace/">Workspace</a></li><li><a href="/docs/plugins/api/git/">Git</a></li><li><a href="/docs/plugins/api/backends/">Backends</a></li><li><a href="/docs/plugins/api/windows/">Windows</a></li><li><a href="/docs/plugins/api/shared/">Shared types and the h7 global</a></li><li><a href="/docs/plugins/api/testing/">The test harness</a></li></ul></details><details class="side-g" open><summary><span>Plugin directory</span><i>1</i></summary><ul><li><a href="/docs/plugins/directory/">Plugin directory</a></li></ul></details></nav>
+<nav class="toc" aria-labelledby="toc-title"><h2 class="side-sec" id="toc-title">On this page</h2><ul><li class="l2"><a href="#input">Input</a></li><li class="l3"><a href="#input-leader"><code>Input.Leader</code></a></li><li class="l3"><a href="#input-bindings"><code>Input.Bindings</code></a></li><li class="l3"><a href="#input-command"><code>Input:Command</code></a></li><li class="l3"><a href="#input-map"><code>Input:Map</code></a></li><li class="l3"><a href="#input-idle"><code>Input:Idle</code></a></li><li class="l3"><a href="#input-bindingsin"><code>Input:BindingsIn</code></a></li><li class="l3"><a href="#input-keysfor"><code>Input:KeysFor</code></a></li><li class="l2"><a href="#types">Types</a></li><li class="l3"><a href="#mode"><code>Mode</code></a></li><li class="l3"><a href="#invocation"><code>Invocation</code></a></li><li class="l3"><a href="#commandspec"><code>CommandSpec</code></a></li><li class="l3"><a href="#mapspec"><code>MapSpec</code></a></li><li class="l3"><a href="#idlespec"><code>IdleSpec</code></a></li><li class="l3"><a href="#binding"><code>Binding</code></a></li></ul></nav>
+</div>
+<footer class="foot">
+  <div class="wrap">
+    <p class="foot-say"><span>A platform for all your agents.</span> <span>We cover the infrastructure for you.</span></p>
+    <div class="foot-row">
+      <a class="foot-mark" href="/" aria-label="H7, home"><svg class="footmark" data-mark="13" viewBox="0 0 12.9 7.9" width="208" height="128" fill="#ff6a1f" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="0" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="0" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="0" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="0" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="0" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="0" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="0" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="1" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="1" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="1" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="1" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="1" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="1" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="1" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="1" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="2" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="2" width=".9" height=".9" data-c="1" data-y="1"/><rect x="2" y="2" width=".9" height=".9" data-c="2" data-y="1"/><rect x="3" y="2" width=".9" height=".9" data-c="3" data-y="1"/><rect x="4" y="2" width=".9" height=".9" data-c="4" data-y="1"/><rect x="11" y="2" width=".9" height=".9" data-c="11" data-y="1"/><rect x="12" y="2" width=".9" height=".9" data-c="12" data-y="1"/><rect x="0" y="3" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="3" width=".9" height=".9" data-c="1" data-y="1"/><rect x="4" y="3" width=".9" height=".9" data-c="4" data-y="1"/><rect x="5" y="3" width=".9" height=".9" data-c="5" data-y="1"/><rect x="10" y="3" width=".9" height=".9" data-c="10" data-y="1"/><rect x="11" y="3" width=".9" height=".9" data-c="11" data-y="1"/><rect x="0" y="4" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="4" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="4" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="4" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="4" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="4" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="5" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="5" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="5" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="5" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="5" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="5" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="6" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="6" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="6" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="6" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="6" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="6" width=".9" height=".9" data-c="10" data-y="3"/><rect x="0" y="7" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="7" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="7" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="7" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="7" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="7" width=".9" height=".9" data-c="10" data-y="3"/></svg></a>
+      <div class="foot-go">
+        <a class="key key-ember key-go" href="/#install">Install H7</a>
+        <p>Free. No account.</p>
+      </div>
+    </div>
+    <div class="foot-base">
+      <nav class="foot-nav" aria-label="Footer">
+        <a href="/docs/">Docs</a><a href="/plugins/">Plugins</a><a href="/roadmap/">Roadmap</a><a href="/changelog/">Changelog</a><a href="/status/">Status</a><a href="https://github.com/hkfe/h7">GitHub</a><a href="/docs/guide/privacy/">Privacy</a>
+      </nav>
+      <p>H7 is early. Expect changes.</p>
+    </div>
+  </div>
+  <div class="edge edge-o foot-edge" aria-hidden="true"></div>
+</footer>
+</body>
+</html>

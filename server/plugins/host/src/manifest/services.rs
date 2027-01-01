@@ -105,7 +105,7 @@ pub fn with_reason() -> impl Iterator<Item = &'static str> {
 }
 
 /// The keys a schema-1 plugin may declare: all but those declared with
-/// hosts. `h7-manifest services` prints them for `scripts/registry.py`.
+/// hosts. `h7-manifest services` prints them for `devtools/scripts/registry.py`.
 pub fn schema_1_keys() -> impl Iterator<Item = &'static str> {
     SERVICES
         .iter()

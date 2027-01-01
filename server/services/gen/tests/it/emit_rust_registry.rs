@@ -16,16 +16,18 @@ fn the_registry_lists_permissions_secrets_and_errors() {
     ] {
         assert!(src.contains(module), "missing {module:?}");
     }
-    assert!(src.contains("pub static SAMPLE_RENAME: MethodInfo = MethodInfo { service: \"sample\", method: \"rename\", requires: Requires { tool: \"sample:write\", workspace: Workspace::Write, tokens: false, wall_clock: false, spawns: false, isolation: Isolation::I4 }, errors: &[\"h7/sample_missing\", \"h7/conflict\"], stream: false, vault: false, request: \"h7.svc.sample.RenameRequest\", reply: \"h7.svc.sample.RenameReply\" };"));
+    assert!(src.contains("pub static SAMPLE_RENAME: MethodInfo = MethodInfo { service: \"sample\", method: \"rename\", requires: Requires { tool: \"sample:write\", workspace: Workspace::Write, tokens: false, wall_clock: false, spawns: false, isolation: Isolation::I4 }, errors: &[\"h7/sample_missing\", \"h7/conflict\"], stream: false, vault: false, request: \"h7.svc.sample.RenameRequest\", reply: \"h7.svc.sample.RenameReply\", status: Status::Served, level: Level::Stable, internal_for: &[], since: None, deprecated: None };"));
     assert!(src.contains("requires: Requires { tool: \"sample:secrets\", workspace: Workspace::Read, tokens: false, wall_clock: false, spawns: false, isolation: Isolation::I1 }, errors: &[], stream: false, vault: true,"));
     assert!(src.contains("pub static METHODS: &[&MethodInfo] = &[&SAMPLE_GET, &SAMPLE_RENAME, &SAMPLE_SET_KEY, &SAMPLE_WATCH];"));
-    assert!(src.contains("pub static SAMPLE_EVENT_KEY_ROTATED: EventInfo = EventInfo { service: \"sample\", event: \"key_rotated\", visibility: Visibility::ServerOnly, log: false, log_kind: None, message: \"h7.svc.sample.KeyRotatedEvent\" };"));
-    assert!(src.contains("pub static SAMPLE_EVENT_RENAMED: EventInfo = EventInfo { service: \"sample\", event: \"renamed\", visibility: Visibility::Replicated, log: true, log_kind: Some(\"sample.renamed\"), message: \"h7.svc.sample.RenamedEvent\" };"));
+    assert!(src.contains("pub static SAMPLE_EVENT_KEY_ROTATED: EventInfo = EventInfo { service: \"sample\", event: \"key_rotated\", visibility: Visibility::ServerOnly, log: false, log_kind: None, message: \"h7.svc.sample.KeyRotatedEvent\", level: Level::Stable, internal_for: &[], since: None, deprecated: None };"));
+    assert!(src.contains("pub static SAMPLE_EVENT_RENAMED: EventInfo = EventInfo { service: \"sample\", event: \"renamed\", visibility: Visibility::Replicated, log: true, log_kind: Some(\"sample.renamed\"), message: \"h7.svc.sample.RenamedEvent\", level: Level::Stable, internal_for: &[], since: None, deprecated: None };"));
+    assert!(src.contains("    pub static KINDS: &[KindInfo] = &[\n        KindInfo { kind: \"sample.renamed\", service: \"sample\", event: \"renamed\", message: \"h7.svc.sample.RenamedEvent\", summary: \"An item was renamed: {id}, {title}\", visibility: Visibility::Replicated },\n    ];\n"));
+    assert!(src.contains("    pub fn kind(kind: &str) -> Option<&'static KindInfo> {\n"));
     assert!(src.contains("rate: Rate { count: 20, per: Per::Second }, coalesce: Some(Coalesce::Latest), args: \"h7.svc.sample.TypingRemote\", reply: None };"));
     assert!(src.contains("pub static SAMPLE_NODE_BOARD: NodeInfo = NodeInfo { service: \"sample\", node: \"Board\", path: \"sample/{id}\", visibility: Visibility::Replicated, children: &[\"Card\"], message: \"h7.svc.sample.BoardNode\", view: Some(\"h7.svc.sample.BoardView\") };"));
     assert!(src.contains("        (\"h7.svc.sample.SetKeyRequest\", \"key\"),\n"));
     assert!(!src.contains("(\"h7.svc.sample.VaultNode\""));
-    assert!(src.contains("        ErrorInfo { code: \"h7/bad_argument\", message: \"a Luau argument has the wrong type\", next: \"check the argument against the service's .d.luau types\", service: None },\n"));
+    assert!(src.contains("        ErrorInfo { code: \"h7/bad_argument\", message: \"a Luau argument has the wrong type\", next: \"update the client or plugin that sent it, or tell its author\", service: None },\n"));
     assert!(src.contains("        ErrorInfo { code: \"h7/busy\", message: \"the actor is busy\", next: \"it retries by itself after the wait it was given\", service: None },\n"));
     assert!(src.contains("        ErrorInfo { code: \"h7/sample_missing\", message: \"no item {id}\", next: \"list items with Sample:Watch\", service: Some(\"sample\") },\n"));
 }
@@ -48,15 +50,24 @@ fn errors_are_typed() {
 }
 
 #[test]
-fn error_specs_list_declared_errors_for_h7_errors() {
-    let src = rust_registry::error_specs(&common::sample_ir());
-    assert!(src.contains("    h7_errors::ErrorSpec { code: h7_errors::Code::new(\"h7/sample_missing\"), title: \"no item {id}\", next: \"list items with Sample:Watch\", doc: \"The item does not exist.\" },\n"));
-    assert!(src.contains("h7_errors::Code::new(\"h7/conflict\")"));
-    assert!(
-        !src.contains("h7/busy"),
-        "built-in codes live in h7_errors::BUILTIN"
-    );
+fn with_codes_the_typed_errors_name_each_code_by_its_constant() {
+    let src = rust_registry::emit_with(&common::sample_ir(), true);
     format_rust(&src).unwrap();
+    assert!(
+        src.contains("                Self::Conflict => h7_errors::codes::CONFLICT.as_str(),\n")
+    );
+    assert!(src.contains("SampleError::Conflict => rt::ServiceError::new(h7_errors::codes::CONFLICT.as_str(), \"it changed while you edited it\", \"reload it and try again\"),"));
+    assert!(
+        src.contains("..rt::ServiceError::new(h7_errors::codes::SAMPLE_MISSING.as_str(), message,")
+    );
+    // The miette code stays a literal: the attribute takes no expression.
+    assert!(
+        src.contains("#[diagnostic(code(\"h7/conflict\"), help(\"reload it and try again\"))]")
+    );
+    // Without codes, as for the sample crate, every code is its text.
+    let plain = rust_registry::emit(&common::sample_ir());
+    assert!(!plain.contains("h7_errors::"));
+    assert!(plain.contains("                Self::Conflict => \"h7/conflict\",\n"));
 }
 
 #[test]
@@ -86,13 +97,8 @@ fn a_service_error_is_a_diagnostic_and_keeps_it_through_with_cause() {
 
 #[test]
 fn dynamic_built_in_messages_start_with_the_registry_text() {
-    let text = |code: &str| {
-        h7_services_gen::ir::BUILTIN_ERRORS
-            .iter()
-            .find(|(c, _, _)| *c == code)
-            .map(|(_, m, _)| *m)
-            .unwrap()
-    };
+    let ir = common::sample_ir();
+    let text = |code: &str| ir.code(code).unwrap().title.clone();
     let bad = text("h7/bad_request");
     let unknown = text("h7/unknown_method");
     assert!(rust_registry::RT.contains(&format!("format!(\"{bad}: {{why}}\")")));
@@ -102,6 +108,14 @@ fn dynamic_built_in_messages_start_with_the_registry_text() {
     assert!(rust_registry::RT.contains(&format!(
         "format!(\"{unknown}: {{service}} has no remote {{remote}}\")"
     )));
+    // And their next steps are the registry's.
+    for code in ["h7/bad_request", "h7/unknown_method"] {
+        let next = &ir.code(code).unwrap().next;
+        assert!(
+            rust_registry::RT.contains(&format!("\"{next}\")")),
+            "{code}"
+        );
+    }
 }
 
 #[test]
@@ -122,4 +136,19 @@ fn a_keyword_service_key_is_escaped_in_detail_paths() {
     assert!(src.contains("prost::Message::encode_to_vec(&pb::r#type::"));
     assert!(!src.contains("&pb::type::"));
     format_rust(&src).unwrap();
+}
+
+/// Server-only logged events are log kinds too (the gateway keeps them from
+/// clients); a `summary` in the schema is the kind's summary.
+#[test]
+fn kinds_hold_every_logged_event_and_its_summary() {
+    let body = "[events.seen]\ndoc = \"Seen.\"\nvisibility = \"server-only\"\nlog = true\nsummary = \"Saw {id}\"\nfields = { id = { n = 1, type = \"string\" } }\n[events.quiet]\ndoc = \"Not logged.\"\nvisibility = \"replicated\"\nfields = {}\n";
+    let ir = common::valid_ir(&[(
+        "tee.toml",
+        format!("{}{body}", common::service_head("Tee", "tee")),
+    )]);
+    let src = rust_registry::emit(&ir);
+    format_rust(&src).unwrap();
+    assert!(src.contains("        KindInfo { kind: \"tee.seen\", service: \"tee\", event: \"seen\", message: \"h7.svc.tee.SeenEvent\", summary: \"Saw {id}\", visibility: Visibility::ServerOnly },\n"));
+    assert!(!src.contains("kind: \"tee.quiet\""));
 }

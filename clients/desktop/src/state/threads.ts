@@ -2,17 +2,19 @@
 // groups and lines made from them. What a thread's row says and the order
 // are the `agents` plugin's threads list (plugins/agents/src/threads.luau).
 
-import type { ChatsChangedMessage, SessionsChangedMessage } from "../connection/client"
-import type { Link } from "../connection/link"
-import type { BackendTag, Chat, SessionInfo } from "../protocol"
+import type { SessionsChangedMessage } from "../connection/messages"
+import type { ServerLink as Link } from "../connection/link"
+import { storedChatOf } from "../connection/read_only"
+import type { BackendTag, Chat, SessionInfo } from "../model"
 import { oneLine, revealed } from "../view/unseen"
+import { Closed } from "./closed"
 import type { Target } from "./session"
 import type { Swarms } from "./swarms"
 import { Watch } from "./watch"
 
-/** What a thread is called in lists: its name (a plugin's, for one it runs in the background), or its chat's title. */
+/** What a thread is called in lists: its name, or its chat's title. */
 export function label(session: SessionInfo): string {
-  return oneLine(session.background?.name || session.name || session.title) || "new chat"
+  return oneLine(session.name || session.title) || "new chat"
 }
 
 /** The title a chat shows: its H7 name, else its title. */
@@ -23,9 +25,8 @@ export const backendName = ({ backend }: { backend?: BackendTag }) => oneLine(ba
 
 export const USUAL_AGENT = "Claude Code"
 
-/** The coding agent a thread runs on, Claude Code too; nothing where that is not sure: H7 0.5.0 says it of no thread, and another agent's model gives it away. */
-export const agentName = (info: { backend?: BackendTag; model?: string | null }) =>
-  backendName(info) || (/^(gpt|codex|gemini|o\d)/i.test(info.model ?? "") ? "" : USUAL_AGENT)
+/** The coding agent a thread runs on, Claude Code too. */
+export const agentName = (info: { backend?: BackendTag }) => backendName(info) || USUAL_AGENT
 
 /** What the mark before a thread's row says; a subagent's row, elsewhere, uses the same. */
 export type Mark = "needs" | "working" | "done" | "idle" | "failed" | "stopped" | "dormant"
@@ -39,6 +40,9 @@ export interface ThreadRow {
   note: string
   /** Its coding agent (`backendName`). */
   backend: string
+  /** The added account it is on, all that its row has room for. */
+  account?: string
+  pinned: boolean
   /** Since when it is as it is, Unix ms; the row says how long ago. */
   since?: number
   /** What a click opens. */
@@ -105,31 +109,11 @@ const ARCHIVED_ROWS = 50
 function markOf(info: SessionInfo): Mark {
   if (info.dormant) return "dormant"
   if (info.waiting) return "needs"
-  if (info.background?.ended) return "failed"
-  return info.busy ? "working" : "idle"
+  return info.busy || info.works ? "working" : "idle"
 }
 
-/** What a thread asks, in words: the server's summary of a tool it has no words for is the tool's name and its raw input. */
-function asksOf(asks: string): string {
-  if (/^ExitPlanMode\b/.test(asks)) return "Plan to approve"
-  const [, server, tool] = /^([\w-]+):([\w.-]+)(?: \{.*)?$/.exec(asks) ?? []
-  if (server) return `Use ${server}: ${tool}`
-  const [, name] = /^(\w+) \{".*$/.exec(asks) ?? []
-  return name ? `Use ${name}` : revealed(asks)
-}
-
-function noteOf(info: SessionInfo, mark: Mark): string {
-  switch (mark) {
-    case "needs":
-      return info.asks ? asksOf(info.asks) : "waiting on you"
-    case "working":
-      return revealed(info.action || info.background?.action || "thinking")
-    case "failed":
-      return "its claude ended"
-    default:
-      return info.interrupted ? "stopped in the middle of a turn" : ""
-  }
-}
+/** What the row says of it: the server says no more than that it works or waits. */
+const noteOf = (mark: Mark): string => (mark === "needs" ? "waiting on you" : mark === "working" ? "thinking" : "")
 
 function rowOf(info: SessionInfo): ThreadRow {
   const mark = markOf(info)
@@ -138,8 +122,10 @@ function rowOf(info: SessionInfo): ThreadRow {
     key: info.session_id,
     mark,
     title,
-    note: noteOf(info, mark),
+    note: noteOf(mark),
     backend: backendName(info),
+    ...(info.backend?.account ? { account: oneLine(info.backend.account) } : {}),
+    pinned: info.pinned,
     since: info.since_ms,
     target: { session_id: info.session_id, ...(info.chat_id ? { chat_id: info.chat_id } : {}), cwd: info.cwd, title },
   }
@@ -152,6 +138,7 @@ const chatRow = (chat: Chat): ThreadRow => ({
   title: chatTitle(chat),
   note: "",
   backend: backendName(chat),
+  pinned: chat.pinned,
   since: chat.updated_at,
   target: chatTarget(chat),
 })
@@ -159,11 +146,15 @@ const chatRow = (chat: Chat): ThreadRow => ({
 /** What opens a chat no thread has: its own folder as it was listed, also when it has none: the Rust core knows it by that. */
 const chatTarget = (chat: Chat): Target => ({ chat_id: chat.id, cwd: chat.cwd, title: chatTitle(chat) })
 
-const has = (info: SessionInfo, chat: Chat) => info.chat_id === chat.id || info.aliases?.includes(chat.id) === true
+/** Whether `info` is `chat`, or was made of it: the stored chat has no row of its own then. */
+const has = (info: SessionInfo, chat: Chat) => info.chat_id === chat.id || storedChatOf(info.session_id) === chat.id
 
 /** By when each last changed, then by id, so that the order never depends on the server's. */
 const bySince = (oldest: boolean) => (a: ThreadRow, b: ThreadRow) =>
   (oldest ? 1 : -1) * ((a.since ?? 0) - (b.since ?? 0)) || (a.key < b.key ? -1 : 1)
+
+/** The pinned ones first, else in the order they are in. */
+const pinnedFirst = (rows: readonly ThreadRow[]) => [...rows].sort((a, b) => Number(b.pinned) - Number(a.pinned))
 
 /** One key for the ways to write a folder, as far as its text says: Windows reads `/` as `\` and no case. */
 export function folderOf(path: string): string {
@@ -216,8 +207,8 @@ export function groupsOf(sessions: readonly SessionInfo[]): Group[] {
   const names = folderNames([...written.values()])
   const groups: Group[] = [
     { key: "needs", tone: "needs", label: "Needs you", rows: needs },
-    ...[...folders].map(([folder, rows]): Group => ({ key: `folder:${folder}`, tone: "plain", label: oneLine(names.get(written.get(folder)!)!), rows })),
-    { key: "dormant", tone: "plain", label: "Dormant", rows: dormant },
+    ...[...folders].map(([folder, rows]): Group => ({ key: `folder:${folder}`, tone: "plain", label: oneLine(names.get(written.get(folder)!)!), rows: pinnedFirst(rows) })),
+    { key: "dormant", tone: "plain", label: "Dormant", rows: pinnedFirst(dormant) },
   ]
   return groups.filter((group) => group.rows.length > 0)
 }
@@ -240,7 +231,7 @@ export function linesOf(groups: readonly Group[], shown: Shown): Line[] {
   const isCurrent = ({ key, target }: ThreadRow) =>
     opening
       ? opening.session_id === key || (opening.chat_id !== undefined && opening.chat_id === target.chat_id)
-      : key === shown.sessionId
+      : key === shown.sessionId || (target.session_id === undefined && target.chat_id === shown.sessionId)
   return groups.flatMap((group): Line[] => [
     { kind: "group", key: `group:${group.key}`, tone: group.tone, label: group.label, count: group.rows.length },
     ...group.rows.map((row): Line => ({
@@ -316,6 +307,7 @@ export class Threads {
   chatsProblem: string | undefined
   /** The folder of the thread shown last (Session sets it): the home screen lists its chats. */
   folder: string | undefined
+  private readonly closed = new Closed()
   /** Every session the server holds, by id. */
   private held = new Map<string, SessionInfo>()
   /** Sessions the server said are gone: a late record of one does not bring it back. */
@@ -324,13 +316,24 @@ export class Threads {
   private drops = 0
   /** The `chats.list` on its way: whoever asks meanwhile waits for the same one. */
   private loading: Promise<void> | undefined
-  /** Chats that changed since it was asked for: it may have been read before. */
-  private changedChats = new Map<string, Chat>()
 
   constructor(
     private readonly link: Link,
     private readonly swarms: Pick<Swarms, "has"> = { has: () => false },
   ) {}
+
+  /** The user closed `info`: its chat is under the archived ones. */
+  close(info: SessionInfo) {
+    this.closed.add(info)
+    this.watch.changed()
+    // It may be newer than the list.
+    void this.loadChats()
+  }
+
+  /** Thread `id` shows again. */
+  reopened(id: string) {
+    if (this.closed.delete(id)) this.watch.changed()
+  }
 
   /** The threads the server holds, in the order they came. */
   get sessions(): SessionInfo[] {
@@ -368,14 +371,13 @@ export class Threads {
 
   private async askChats() {
     const drop = this.drops
-    this.changedChats.clear()
     try {
       // The folder says only whose chats come first, and they are sorted
       // here. The real one may be on the network, which the Rust core
       // refuses until the server named it.
       const { chats } = await this.link.request({ type: "chats.list", cwd: "/", scope: "all" })
       if (drop !== this.drops) return
-      this.chats = byPin(chats.map((chat) => this.changedChats.get(chat.id) ?? chat))
+      this.chats = byPin([...chats])
       this.retag()
       this.chatsListed = true
       this.chatsProblem = undefined
@@ -401,14 +403,14 @@ export class Threads {
 
   /** The sidebar's sections; `filter` is of the threads only. */
   side(filter: Filter): Side {
-    const { sessions } = this
+    const sessions = this.sessions.filter((info) => !this.closed.has(info))
     const swarms: SessionInfo[] = []
     const others: SessionInfo[] = []
     for (const info of sessions) (this.swarms.has(info) ? swarms : others).push(info)
     const { needs, active, dormant } = sorted(swarms)
     const working = sorted(sessions).active.filter((row) => row.mark === "working")
     return {
-      swarms: { key: "swarms", tone: "plain", label: "Swarms", rows: [...needs, ...active, ...dormant] },
+      swarms: { key: "swarms", tone: "plain", label: "Swarms", rows: [...needs, ...pinnedFirst(active), ...pinnedFirst(dormant)] },
       threads: groupsOf(others.filter((info) => this.passes(info, filter))),
       progress: { key: "progress", tone: "plain", label: "In progress", rows: working },
       archived: archivedOf(sessions, this.chats ?? []),
@@ -441,19 +443,6 @@ export class Threads {
     this.watch.changed()
   }
 
-  /** A chat was renamed or (un)pinned. */
-  chatChanged(message: ChatsChangedMessage) {
-    const { chat } = message
-    if (this.loading) this.changedChats.set(chat.id, chat)
-    // Not listed yet: the list brings it.
-    if (!this.chats) return
-    // One row for a thread that changed agent: the chat it had before goes.
-    const held = this.sessions.find((info) => info.chat_id === chat.id)
-    this.chats = byPin([...this.chats.filter((known) => known.id !== chat.id && !(held && has(held, known))), chat])
-    this.retag()
-    this.watch.changed()
-  }
-
   /** The connection dropped: what is known stays in sight, but is no longer an answer. */
   lost() {
     this.drops++
@@ -463,15 +452,21 @@ export class Threads {
     this.watch.changed()
   }
 
-  /** A chat a thread has is on the agent its record names: another may have taken over since the chats were listed. */
+  /**
+   * A chat a thread has is on the agent its record names: another may have
+   * taken over since the chats were listed. A thread is its own
+   * chat, listed as it was made: its record has the title and the pin.
+   */
   private retag() {
     const sessions = this.sessions
     const chats = this.chats?.map((chat) => {
       const held = sessions.find((info) => has(info, chat))
-      return !held || held.backend?.id === chat.backend?.id ? chat : { ...chat, backend: held.backend }
+      if (!held) return chat
+      const { title, pinned } = held.session_id === chat.id ? { title: held.title || chat.title, pinned: held.pinned } : chat
+      return held.backend?.id === chat.backend?.id && held.backend?.name === chat.backend?.name && title === chat.title && pinned === chat.pinned ? chat : { ...chat, title, pinned, backend: held.backend }
     })
     // The same list while nothing changed: what is drawn from it stays.
-    if (chats?.some((chat, i) => chat !== this.chats![i])) this.chats = chats
+    if (chats?.some((chat, i) => chat !== this.chats![i])) this.chats = byPin(chats)
   }
 
   /** Keeps `info` if it is newer than what is held. */

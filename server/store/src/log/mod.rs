@@ -224,6 +224,14 @@ fn file_id(thread: &Address) -> Hash {
     Hash::of(thread.to_string().as_bytes())
 }
 
+/// Whether a running server has the store of `home` open.
+pub fn in_use(home: &Path) -> bool {
+    let lock = crate::StoreConfig::new(home).logs_dir().join("LOCK");
+    // Only opened to look: nothing is made in a home without a store.
+    let file = File::options().write(true).open(lock);
+    file.is_ok_and(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock)))
+}
+
 fn lock_dir(dir: &Path) -> Result<File, StoreError> {
     let path = dir.join("LOCK");
     let f = File::options()

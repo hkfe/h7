@@ -6,9 +6,8 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 
 import { long } from "../dev/scenes"
-import { Client, type EventMessage } from "../src/connection/client"
-import { Link } from "../src/connection/link"
-import type { Agent, Event } from "../src/protocol"
+import type { EventMessage } from "../src/connection/messages"
+import type { Agent, Event } from "../src/model"
 import { App } from "../src/state/app"
 import { eachFrame } from "../src/state/pace"
 import type { Target } from "../src/state/session"
@@ -16,7 +15,9 @@ import { Heights } from "../src/ui/heights"
 import { Markdown } from "../src/view/markdown"
 import { Transcript } from "../src/view/transcript"
 import { drawn } from "./drawn"
-import { MockServer, noNative } from "./mock"
+import { waitFor } from "./helpers"
+import { MockServer } from "./mock"
+import { noNative } from "./sdk_fakes"
 
 const { Brief, agentCounts } = await import("../src/ui/agent")
 
@@ -94,7 +95,7 @@ describe("a reply of 1 MB in pieces of 20 characters", () => {
 
   test("a piece costs the same however long the reply is", () => {
     const at = (size: number) => () => {
-      const transcript = new Transcript(undefined, byHand().pace)
+      const transcript = new Transcript(byHand().pace)
       for (let from = 0; from < size; from += PIECE) transcript.apply({ kind: "text_delta", text: reply.slice(from, from + PIECE) })
     }
     grows("pieces", at(250_000), at(1_000_000), 10, 5, 3)
@@ -102,7 +103,7 @@ describe("a reply of 1 MB in pieces of 20 characters", () => {
 
   test("it is drawn once a frame, whole, and at the end at once", () => {
     const { pace, frame } = byHand()
-    const transcript = new Transcript(undefined, pace)
+    const transcript = new Transcript(pace)
     transcript.apply({ kind: "text_delta", text: "a" })
     const item = transcript.items[0]!
     const drawnTexts: string[] = []
@@ -121,7 +122,7 @@ describe("a reply of 1 MB in pieces of 20 characters", () => {
 
   test("a command's output is drawn once a frame too", () => {
     const { pace, frame } = byHand()
-    const transcript = new Transcript(undefined, pace)
+    const transcript = new Transcript(pace)
     transcript.apply({ kind: "tool_call", id: "a", name: "Bash", input: { command: "ls" } })
     let told = 0
     transcript.items[0]!.watch.on(() => told++)
@@ -172,13 +173,14 @@ test("what waits for a frame runs once, and without a frame a little later", () 
 
 const agent = (n: number, more: Partial<Agent> = {}): Agent => ({ id: `task${n}`, n, name: `part ${n}`, kind: "general-purpose", state: "running", started_at: 0, tools: 0, tokens: 0, todos: [], ...more })
 
+/** A window with the threads of `mock`. */
 async function windowOn(mock: MockServer) {
-  const connect = () => Client.connect(mock.open)
-  const app = new App(new Link(await connect(), { connect }), noNative)
+  const app = new App(await mock.connect(), noNative)
   await app.enter()
+  await waitFor(() => app.sessions.length === mock.ids().length, "the threads")
   const open = async (id: string) => {
-    const { chat_id, cwd } = mock.record(id)
-    await app.session.open({ session_id: id, chat_id, cwd, title: id } as Target)
+    const { cwd } = mock.record(id)
+    await app.session.open({ session_id: id, cwd, title: id } as Target)
   }
   const play = (event: Event) => app.session.event({ type: "event", session_id: app.session.info!.session_id, seq: 0, event } as EventMessage)
   return { app, open, play }
@@ -186,7 +188,7 @@ async function windowOn(mock: MockServer) {
 
 test("200 subagents that all change in one frame are drawn once, in their order, as they are now", async () => {
   const mock = new MockServer()
-  const id = mock.thread({ chat_id: "c" }, [{ kind: "user", text: "go" }, ...Array.from({ length: 200 }, (_, i): Event => ({ kind: "agent", agent: agent(i + 1) }))])
+  const id = mock.thread({}, [{ kind: "user", text: "go" }, ...Array.from({ length: 200 }, (_, i): Event => ({ kind: "agent", agent: agent(i + 1) }))])
   const { app, open, play } = await windowOn(mock)
   await open(id)
   const { pace, frame } = byHand()
@@ -211,7 +213,7 @@ test("200 subagents that all change in one frame are drawn once, in their order,
 
 test("after 200 switches the threads left are not kept", async () => {
   const mock = new MockServer()
-  const ids = Array.from({ length: 4 }, (_, i) => mock.thread({ session_id: `t${i}`, chat_id: `c${i}` }, [{ kind: "user", text: "go" }, { kind: "agent", agent: agent(1) }, ...long(50)]))
+  const ids = Array.from({ length: 4 }, (_, i) => mock.thread({ session_id: `t${i}` }, [{ kind: "user", text: "go" }, { kind: "agent", agent: agent(1) }, ...long(50)]))
   const { app, open, play } = await windowOn(mock)
   const pages: WeakRef<object>[] = []
   for (let i = 0; i < 200; i++) {
@@ -244,7 +246,7 @@ describe("the head of a subagent's page", () => {
   test("it says the task, the todos, and the result only once it ended", async () => {
     const mock = new MockServer()
     const todos = [{ content: "look", status: "completed" }, { content: "fix it", status: "in_progress", active_form: "Fixing <it>" }]
-    const id = mock.thread({ chat_id: "c" }, [
+    const id = mock.thread({}, [
       { kind: "user", text: "go" },
       { kind: "tool_call", id: "task1", name: "Task", input: { prompt: "Find the cause." } },
       { kind: "agent", agent: agent(1, { todos, result: "early" }) },

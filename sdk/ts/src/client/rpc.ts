@@ -9,13 +9,14 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf"
 import type { Address } from "../address.js"
 import { type Clock, realClock, type Timer } from "../clock.js"
 import { type Envelope, envelope, type Kind } from "../envelope.js"
-import { H7Error } from "../errors.js"
+import { H7Error, type ProblemWarnings } from "../errors.js"
 import { idHex, type MsgIdGen } from "../msgid.js"
 import { AsyncQueue } from "../queue.js"
 import { Signal } from "../signal.js"
 import { CallSchema, EventSchema, ReplySchema, type ServiceError, StreamCloseSchema } from "../gen/pb/h7/svc/common_pb.js"
 import { BusySchema } from "../gen/pb/h7/svc/gateway_pb.js"
 import type { Transport } from "../gen/transport.js"
+import { Codes } from "../gen/errors.js"
 
 export const CLIENT_MAILBOX = 1024
 export const ATTACH_QUEUE = 256
@@ -37,6 +38,8 @@ export interface RpcOptions {
   withdraw?: (ids: ReadonlySet<string>) => void
   /** The busy waits' and the limit windows' time (default realClock). */
   clock?: Clock
+  /** Where a server error with a code this client does not know is reported (H7Client.warnings). */
+  warnings?: ProblemWarnings
 }
 
 export interface StreamHandle {
@@ -50,17 +53,26 @@ export function serviceAddress(node: Address, service: string): Address {
   return service === "gateway" ? node.child("gateway", "main") : node.child("svc", service)
 }
 
-export function fromServiceError(e: ServiceError | undefined): H7Error {
-  if (!e) return H7Error.sdk("h7/sdk_decode", "an error with no body")
+/** A server's error as an H7Error, classified by its Problem, else by CODES (an unknown code warns on `warnings`). */
+export function fromServiceError(e: ServiceError | undefined, warnings?: ProblemWarnings): H7Error {
+  if (!e) return H7Error.sdk(Codes.SDK_DECODE, "an error with no body")
   let retryAfterMs: number | undefined
-  if (e.code === "h7/busy" && e.details.length > 0) {
+  if (e.code === Codes.BUSY && e.details.length > 0) {
     try {
       retryAfterMs = Number(fromBinary(BusySchema, e.details).retryAfterMs)
     } catch {
       // Not a gateway.Busy: the default wait applies.
     }
   }
-  return new H7Error(e.code, e.message, { next: e.next, cause: e.cause, details: e.details, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) })
+  return new H7Error(e.code, e.message, {
+    next: e.next,
+    cause: e.cause,
+    details: e.details,
+    ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+    problem: e.problem,
+    from: "server",
+    ...(warnings ? { warnings } : {}),
+  })
 }
 
 /** An invoke that waits in a limit's queue; `wake` is set while it sleeps. */
@@ -108,8 +120,13 @@ export class Rpc implements Transport {
     return this.o.addressOf?.(service) ?? serviceAddress(this.o.node, service)
   }
 
-  call(service: string, method: string, request: Uint8Array): Promise<Uint8Array> {
-    return this.request(service, { case: "method", value: method }, request)
+  /**
+   * `sent`, when given, gets the id of each envelope the call goes out in (a
+   * busy reply sends it again in a new one). The server keeps it as the
+   * `cause` of what the call logs, so a client can match the two (`send`).
+   */
+  call(service: string, method: string, request: Uint8Array, sent?: (id: Uint8Array) => void): Promise<Uint8Array> {
+    return this.request(service, { case: "method", value: method }, request, sent)
   }
 
   invoke(service: string, remote: string, payload: Uint8Array): Promise<Uint8Array> {
@@ -201,7 +218,7 @@ export class Rpc implements Transport {
     if (!this.attach) {
       if (unreliable) this.latest.set(name, payload)
       else if (this.reliable.length < ATTACH_QUEUE) this.reliable.push({ name, body: payload })
-      else throw H7Error.sdk("h7/sdk_not_attached", `${ATTACH_QUEUE} remote events already wait`)
+      else throw H7Error.sdk(Codes.SDK_NOT_ATTACHED, `${ATTACH_QUEUE} remote events already wait`)
       return
     }
     this.sendEvent(name, payload)
@@ -244,9 +261,9 @@ export class Rpc implements Transport {
         try {
           const r = fromBinary(ReplySchema, env.payload)
           if (r.result.case === "ok") pending.resolve(r.result.value)
-          else pending.reject(fromServiceError(r.result.value))
+          else pending.reject(fromServiceError(r.result.value, this.o.warnings))
         } catch (e) {
-          pending.reject(H7Error.sdk("h7/sdk_decode", (e as Error).message))
+          pending.reject(H7Error.sdk(Codes.SDK_DECODE, (e as Error).message))
         }
         return true
       }
@@ -259,10 +276,10 @@ export class Rpc implements Transport {
           if (r.result.case === "ok") {
             s.queue.push(r.result.value)
           } else {
-            s.end(fromServiceError(r.result.value))
+            s.end(fromServiceError(r.result.value, this.o.warnings))
           }
         } catch (e) {
-          s.end(H7Error.sdk("h7/sdk_decode", (e as Error).message))
+          s.end(H7Error.sdk(Codes.SDK_DECODE, (e as Error).message))
         }
         return true
       }
@@ -271,9 +288,9 @@ export class Rpc implements Transport {
         if (!s) return true
         try {
           const c = fromBinary(StreamCloseSchema, env.payload)
-          s.end(c.error ? fromServiceError(c.error) : undefined)
+          s.end(c.error ? fromServiceError(c.error, this.o.warnings) : undefined)
         } catch (e) {
-          s.end(H7Error.sdk("h7/sdk_decode", (e as Error).message))
+          s.end(H7Error.sdk(Codes.SDK_DECODE, (e as Error).message))
         }
         return true
       }
@@ -309,11 +326,11 @@ export class Rpc implements Transport {
     const ids = new Set<string>(this.streams.keys())
     if (this.attach) ids.add(idHex(this.attach))
     this.attach = undefined
-    for (const s of [...this.streams.values()]) s.end(H7Error.sdk("h7/sdk_reconnected"))
+    for (const s of [...this.streams.values()]) s.end(H7Error.sdk(Codes.SDK_RECONNECTED))
     this.o.withdraw?.(ids)
   }
 
-  close(error: H7Error = H7Error.sdk("h7/sdk_closed")): void {
+  close(error: H7Error = H7Error.sdk(Codes.SDK_CLOSED)): void {
     this.closedWith = error
     for (const [k, c] of this.calls) {
       this.calls.delete(k)
@@ -332,7 +349,7 @@ export class Rpc implements Transport {
     return n
   }
 
-  private async request(service: string, target: { case: "method" | "remote"; value: string }, args: Uint8Array): Promise<Uint8Array> {
+  private async request(service: string, target: { case: "method" | "remote"; value: string }, args: Uint8Array, sent?: (id: Uint8Array) => void): Promise<Uint8Array> {
     const remote = target.case === "remote" ? target.value : undefined
     const deadline = this.clock.now() + (this.o.busyWaitMs ?? BUSY_WAIT_MS)
     for (;;) {
@@ -340,12 +357,12 @@ export class Rpc implements Transport {
       // Every send of a limited remote takes a slot, busy resends too.
       let reply: Promise<Uint8Array>
       if (remote === undefined || this.take(remote)) {
-        reply = this.once(service, target, args)
+        reply = this.once(service, target, args, sent)
       } else {
         // The head of the queue leaves only after its send, so a later invoke cannot overtake it.
         const leave = await this.pace(remote)
         try {
-          reply = this.once(service, target, args)
+          reply = this.once(service, target, args, sent)
         } finally {
           leave()
         }
@@ -353,7 +370,7 @@ export class Rpc implements Transport {
       try {
         return await reply
       } catch (e) {
-        if (!(e instanceof H7Error) || e.code !== "h7/busy") throw e
+        if (!(e instanceof H7Error) || e.code !== Codes.BUSY) throw e
         // A hint of 0 is no hint: the default applies.
         const wait = Math.min(Math.max(e.retryAfterMs || BUSY_DEFAULT_MS, 1), BUSY_MAX_MS)
         if (this.clock.now() + wait > deadline) throw e
@@ -367,9 +384,10 @@ export class Rpc implements Transport {
     }
   }
 
-  private once(service: string, target: { case: "method" | "remote"; value: string }, args: Uint8Array): Promise<Uint8Array> {
+  private once(service: string, target: { case: "method" | "remote"; value: string }, args: Uint8Array, sent?: (id: Uint8Array) => void): Promise<Uint8Array> {
     this.alive()
     const env = this.out("call", this.addressOf(service), toBinary(CallSchema, create(CallSchema, { target, args })))
+    sent?.(env.id)
     return new Promise((resolve, reject) => {
       const key = idHex(env.id)
       this.calls.set(key, { resolve, reject })
@@ -377,7 +395,7 @@ export class Rpc implements Transport {
         this.o.send(env)
       } catch (e) {
         this.calls.delete(key)
-        reject(e instanceof H7Error ? e : H7Error.sdk("h7/sdk_closed", (e as Error).message))
+        reject(e instanceof H7Error ? e : H7Error.sdk(Codes.SDK_CLOSED, (e as Error).message))
       }
     })
   }

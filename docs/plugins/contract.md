@@ -7,7 +7,7 @@ When a design or a pull request disagrees with this page, this page wins;
 change it here first, in its own pull request.
 
 The manifest examples on this page are checked by the fixtures in
-[`qa/fixtures/manifest/`](../../qa/fixtures/manifest/README.md) (the
+[`devtools/qa/fixtures/manifest/`](../../devtools/qa/fixtures/manifest/README.md) (the
 `api-*` files). The manifest validator must accept every fixture marked
 valid and refuse every fixture marked invalid, at the key it names.
 

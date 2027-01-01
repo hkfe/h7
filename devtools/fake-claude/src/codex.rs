@@ -22,9 +22,9 @@
 //!   call closes it and the main turn completes;
 //! - `die` exits once `turn/started` is sent.
 //!
-//! H7 can put a handoff before a message, from `<h7-handoff>` to
-//! `</h7-handoff>` and an empty line. The message is what follows it: that
-//! is what is looked at and echoed.
+//! H7 can put a seed before a message, from `<h7-history ...>` to
+//! `</h7-history>` and an empty line (or 0.5's `<h7-handoff>` frame). The
+//! message is what follows it: that is what is looked at and echoed.
 //!
 //! **Failing on demand.** `fake-codex.control.json` is read at every start,
 //! resume and turn, so a test can change it while the process runs. All
@@ -188,12 +188,18 @@ fn read_limits(id: &Value) -> io::Result<()> {
     emit(answer)
 }
 
-/// The user's own message in `text`: what follows H7's handoff, if it has
-/// one. The end tag never stands inside a handoff.
+/// The user's own message in `text`: what follows H7's seed or handoff,
+/// if it has one. The end tag never stands inside a frame.
 fn without_handoff(text: &str) -> &str {
-    text.strip_prefix("<h7-handoff>")
-        .and_then(|rest| rest.split_once("</h7-handoff>\n\n"))
-        .map_or(text, |(_, message)| message)
+    after_frame(text, "<h7-history", "\n</h7-history>\n\n")
+        .or_else(|| after_frame(text, "<h7-handoff>", "</h7-handoff>\n\n"))
+        .unwrap_or(text)
+}
+
+/// What follows `close` in `text` when `text` starts with `open`.
+fn after_frame<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let rest = text.strip_prefix(open)?;
+    rest.split_once(close).map(|(_, message)| message)
 }
 
 fn emit(message: Value) -> io::Result<()> {

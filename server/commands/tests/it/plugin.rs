@@ -9,9 +9,11 @@ use h7_commands::plugin::{
 use h7_commands::service::{Caller, Commands};
 use h7_commands::{About, COMMANDS};
 use h7_services_api::errors::CommandsError;
-use h7_services_api::pb::commands::RunRequest;
+use h7_services_api::pb::catalog::{Conflict, ConflictKind};
+use h7_services_api::pb::commands::{Action, RunRequest};
+use h7_services_api::pb::intents::{IntentKind, Outcome, ViewKind};
 use h7_services_api::pb::plugins::{
-    InstallReply, InstallRequest, ListReply, LogLine, LogReply, LogRequest, PluginInfo,
+    InstallReply, InstallRequest, ListReply, LogLine, LogReply, LogRequest, PluginInfo, Refusal,
     ReloadReply, ReloadRequest, RemoveReply, RemoveRequest, UpdateReply, UpdateRequest,
 };
 use h7_services_api::rt::{BoxFuture, ServiceError};
@@ -29,6 +31,9 @@ fn info(name: &str, status: &str, code: &str) -> PluginInfo {
         message: String::new(),
         next: String::new(),
         retry_ms: None,
+        refusals: Vec::new(),
+        conflicts: Vec::new(),
+        problem: None,
     }
 }
 
@@ -123,6 +128,7 @@ fn req(line: &str) -> RunRequest {
         line: line.into(),
         thread: None,
         client: None,
+        caller: None,
     }
 }
 
@@ -207,6 +213,38 @@ fn the_table_shows_status_and_code() {
     assert_eq!(table(&[]), "no plugins installed");
 }
 
+#[test]
+fn the_table_shows_what_a_plugin_was_refused_under_its_row() {
+    let mut git = info("git", "running", "");
+    git.refusals = vec![Refusal {
+        tool: "git:write".into(),
+        code: "h7/tool_not_granted".into(),
+        count: 312,
+        scope_hint: "declare scopes = [\"write\"] for git in [services] in plugin.toml".into(),
+        first_ms: 1,
+        last_ms: 2,
+    }];
+    assert_eq!(
+        table(&[git, info("manager", "running", "")]),
+        "git      1.2.0  running\n  refused git:write x312: declare scopes = [\"write\"] for git in [services] in plugin.toml\nmanager  1.2.0  running"
+    );
+}
+
+#[test]
+fn the_table_shows_a_plugins_name_collisions_under_its_row() {
+    let mut zed = info("zed", "running", "");
+    zed.conflicts = vec![Conflict {
+        name: "deploy".into(),
+        kind: ConflictKind::Command as i32,
+        winner: "plugin:alpha".into(),
+        losers: vec!["plugin:zed".into()],
+    }];
+    assert_eq!(
+        table(&[zed]),
+        "zed  1.2.0  running\n  name collision (command /deploy): plugin:alpha keeps it, not plugin:zed"
+    );
+}
+
 #[tokio::test]
 async fn each_verb_is_one_plugins_call_with_the_right_args() {
     let s = Script::default();
@@ -267,7 +305,8 @@ async fn each_verb_is_one_plugins_call_with_the_right_args() {
     assert_eq!(
         LogRequest::decode(calls[3].2.as_slice()).unwrap(),
         LogRequest {
-            name: "manager".into()
+            name: "manager".into(),
+            peek: false,
         }
     );
     assert_eq!(
@@ -295,6 +334,42 @@ async fn each_verb_is_one_plugins_call_with_the_right_args() {
             version: Some("1.2.0".into())
         }
     );
+}
+
+/// A `/plugin` verb replies with its text; `/plugin log <name>` opens
+/// that plugin's log instead (contract spec 5.2).
+#[tokio::test]
+async fn verbs_reply_and_the_log_opens_its_view() {
+    let s = Script::default();
+    let reload = svc()
+        .run_line(req("/plugin reload manager"), &s)
+        .await
+        .unwrap();
+    let r = reload.reply.unwrap();
+    assert_eq!(r.outcome, Outcome::Handled as i32);
+    assert!(!r.request.is_empty());
+    assert_eq!(r.intents.len(), 1);
+    let it = &r.intents[0];
+    assert_eq!(it.kind, IntentKind::Reply as i32);
+    assert_eq!(it.from, "server");
+    assert!(it.id.starts_with("server/"), "{}", it.id);
+    assert_eq!(it.reply.as_ref().unwrap().text, "manager reloaded");
+
+    let log = svc()
+        .run_line(req("/plugin log manager 2"), &s)
+        .await
+        .unwrap();
+    assert_eq!(log.action(), Action::Show);
+    assert_eq!(log.text, "2  warn  second\n3  warn  slow tick");
+    let r = log.reply.unwrap();
+    assert_eq!(r.outcome, Outcome::Handled as i32);
+    let [it] = r.intents.as_slice() else {
+        panic!("one intent: {:?}", r.intents)
+    };
+    assert_eq!(it.kind, IntentKind::Open as i32);
+    let view = it.view.as_ref().unwrap();
+    assert_eq!(view.kind, ViewKind::Log as i32);
+    assert_eq!(view.plugin_log.as_deref(), Some("manager"));
 }
 
 #[tokio::test]

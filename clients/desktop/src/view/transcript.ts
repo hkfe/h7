@@ -9,15 +9,18 @@
 
 import { atOnce, type Pace } from "../state/pace"
 import { Watch } from "../state/watch"
-import type { Event, Level } from "../protocol"
+import type { Event, Level, RouteTone, ShownProblem } from "../model"
 import { type Tool, running, serverCut } from "./tools"
+
+/** What `notice` has besides its words; nothing where it has none. */
+export const moreOf = ({ detail, steps }: ShownProblem): ShownProblem => ({ ...(detail === undefined ? {} : { detail }), ...(steps === undefined ? {} : { steps }) })
 
 interface Base {
   /**
    * Its name, the same after a replay: `tool:<call id>`, and `user:<n>`,
    * `assistant:<n>`, `thinking:<n>`, `notice:<n>` counted from 1 among the
    * server's items of that kind; `own:<n>` for the window's. Given when the
-   * item is made and never changed, but for a thought: it is `cut:<n>`, and
+   * item is made and never changed (`route:<its row>` for a move), but for a thought: it is `cut:<n>`, and
    * not counted, until the whole of it came, as a replay lacks one cut off
    * short. A call id that comes twice gets `~2`.
    */
@@ -34,7 +37,8 @@ export type Item = Base &
         /** The sources of the context chips that went with it, as tags under it. */
         context?: string[]
       }
-    | { kind: "assistant"; text: string; done: boolean }
+    /** `origin`: the id of what wrote it; `by`: its name ("Codex, GPT-6.3"), where the chat says it above the answer. */
+    | { kind: "assistant"; text: string; done: boolean; origin?: string; by?: string }
     | {
         kind: "thinking"
         text: string
@@ -47,7 +51,10 @@ export type Item = Base &
         ms?: number
       }
     | { kind: "tool"; tool: Tool }
-    | { kind: "notice"; text: string; level: Level }
+    /** `id`: the server's, for one that goes when the server takes it back. */
+    | ({ kind: "notice"; text: string; level: Level; id?: string } & ShownProblem)
+    /** What the chat runs on (see RouteTone); a summary opens to its text. */
+    | { kind: "route"; tone: RouteTone; text: string; body?: string }
   )
 
 export type ItemOf<K extends Item["kind"]> = Extract<Item, { kind: K }>
@@ -103,6 +110,9 @@ const draws = (item: Item) => item.kind !== "thinking" || item.done
 /** False for an item a replay may lack (see `OwnItems`). */
 const kept = (item: Item) => !item.key.startsWith("cut:")
 
+/** The entry of the thread's log an event came in; none for a word that streams, and for what the window says (as the TUI's). */
+export const entrySeqs = new WeakMap<Event, number>()
+
 /** Counted over all transcripts: an item put back into another (`putOwn`) never meets its own key there. */
 let owned = 0
 
@@ -128,6 +138,13 @@ export class Transcript {
   /** The answer a thought cut off: it goes when that thought is whole, as it does from the server's log. */
   private cutOff: ItemOf<"assistant"> | undefined
 
+  /** The rows of what the chat runs on, by key, and the move that waits: that one is no item, it stands after all of them. */
+  private routes = new Map<string, ItemOf<"route">>()
+  private waiting: Block | undefined
+  /** The names of all that wrote an answer here, by id. Who wrote which is said once they are two. */
+  private origins = new Map<string, string>()
+  private wrote = new Set<string>()
+
   private groups: Group[] = []
   /** What `blocks()` gave last, while it is still so. */
   private list: readonly Block[] | undefined
@@ -136,18 +153,34 @@ export class Transcript {
   private moved = false
 
   /**
-   * `delta`: the server sends tool output as what it adds, which may end
-   * mid-line (`output.delta`), asked on each event; else each event is
-   * whole lines. `pace`: when the rows hear of what streams in; of the
-   * rest they always hear at once.
+   * `pace`: when the rows hear of what streams in; of the rest they
+   * always hear at once.
    */
   constructor(
-    private readonly delta: () => boolean = () => true,
     private readonly pace: Pace = atOnce,
   ) {}
 
+  /** The log entry each item is of, where it is known. */
+  private readonly seqs = new WeakMap<Item, number>()
+
   /** Applies a server event; `now` when it comes live, to time tools and thoughts. */
   apply(event: Event, now?: number) {
+    const seq = entrySeqs.get(event)
+    // An answer or a thought that streamed is that of the entry with the whole of it.
+    const streamed = event.kind === "text" ? this.writing : event.kind === "thinking" ? this.thought : undefined
+    const before = this.items.length
+    this.take(event, now)
+    if (seq === undefined) return
+    if (streamed) this.seqs.set(streamed, seq)
+    for (let i = before; i < this.items.length; i++) this.seqs.set(this.items[i]!, seq)
+  }
+
+  /** The item of log entry `seq`: the last one that an entry up to it made. */
+  itemAtSeq(seq: number): Item | undefined {
+    return this.items.findLast((item) => (this.seqs.get(item) ?? Number.POSITIVE_INFINITY) <= seq)
+  }
+
+  private take(event: Event, now?: number) {
     switch (event.kind) {
       case "user":
         this.settle(now)
@@ -191,9 +224,18 @@ export class Transcript {
         this.finishThinking(now)
         // It takes the place of what streamed, also when a notice came between.
         if (this.writing) {
-          this.writing.text = event.text
+          const { writing } = this
+          writing.text = event.text
           this.finishWriting()
-        } else this.push({ kind: "assistant", text: event.text, done: true })
+          this.credit(writing, event.origin)
+        } else this.credit(this.push({ kind: "assistant", text: event.text, done: true }), event.origin)
+        break
+      case "route":
+        this.route(event)
+        break
+      case "origin":
+        this.origins.set(event.id, event.name)
+        this.creditAll()
         break
       case "tool_call":
         this.settle(now)
@@ -202,7 +244,7 @@ export class Transcript {
       case "tool_output": {
         const item = this.calls.get(event.id)
         if (!item) break
-        addOutput(item.tool, event.text, this.delta())
+        addOutput(item.tool, event.text)
         this.touched.add(item)
         break
       }
@@ -236,7 +278,7 @@ export class Transcript {
         break
       }
       case "notice":
-        this.push({ kind: "notice", text: event.text, level: levelOf(event.text, event.level) })
+        this.push({ kind: "notice", text: event.text, level: levelOf(event.text, event.level), ...moreOf(event) })
         break
       case "turn_ended":
         this.finish(now)
@@ -255,7 +297,7 @@ export class Transcript {
 
   /** The blocks that draw something, top to bottom (not a thought still streaming). */
   blocks(): readonly Block[] {
-    return (this.list ??= this.groups.filter((g) => draws(g.items[0]!)).map(blockOf))
+    return (this.list ??= [...this.groups.filter((g) => draws(g.items[0]!)).map(blockOf), ...(this.waiting ? [this.waiting] : [])])
   }
 
   /** The server's last item: the window's own notices after it are not part of the chat's flow. */
@@ -273,12 +315,33 @@ export class Transcript {
     return Array.from(this.runs, (item) => item.tool)
   }
 
-  /** The window says something in the chat. */
-  notice(text: string, level: Level = "info") {
-    const item: Item = { key: `own:${++owned}`, watch: new Watch(), kind: "notice", text, level: levelOf(text, level) }
+  /** The window says something in the chat; `id`: the server's notice it is, which shows once, with its latest words. */
+  notice(text: string, level: Level = "info", id?: string, more: ShownProblem = {}) {
+    const known = id === undefined ? undefined : this.noticeOf(id)
+    if (known) {
+      Object.assign(known, { text, level: levelOf(text, level), detail: more.detail, steps: more.steps })
+      this.touched.add(known)
+      return this.tell()
+    }
+    const item: Item = { key: `own:${++owned}`, watch: new Watch(), kind: "notice", text, level: levelOf(text, level), ...(id === undefined ? {} : { id }), ...moreOf(more) }
     this.own.add(item)
     this.items.push(item)
     this.group(item)
+    this.tell()
+  }
+
+  private noticeOf(id: string): ItemOf<"notice"> | undefined {
+    for (const item of this.own) if (item.kind === "notice" && item.id === id) return item
+    return undefined
+  }
+
+  /** The server took notice `id` back. */
+  dropNotice(id: string) {
+    const item = this.noticeOf(id)
+    if (!item) return
+    this.own.delete(item)
+    this.items = this.items.filter((each) => each !== item)
+    this.regroup()
     this.tell()
   }
 
@@ -307,11 +370,15 @@ export class Transcript {
     while (k < back.length) out.push(back[k++]!.item)
     for (const { item } of back) this.own.add(item)
     this.items = out
+    this.regroup()
+    this.tell()
+  }
+
+  private regroup() {
     this.groups = []
     this.groupOf.clear()
-    for (const item of out) this.group(item)
+    for (const item of this.items) this.group(item)
     this.move()
-    this.tell()
   }
 
   /** Marks everything finished: streaming text, and tools that will get no result. */
@@ -350,6 +417,75 @@ export class Transcript {
     }
     this.group(item)
     return item
+  }
+
+  /** A row of what the chat runs on: a new one, or one there is with other words. */
+  private route({ key: row, tone, text, body, gone }: Extract<Event, { kind: "route" }>) {
+    const key = `route:${row}`
+    if (gone || tone === "pending") {
+      const waits = this.waiting?.key === key
+      if (gone && !waits) return
+      this.waiting = gone ? undefined : { key, folded: false, items: [{ key, watch: new Watch(), kind: "route", tone, text }] }
+      return this.move()
+    }
+    const known = this.routes.get(key)
+    if (known) {
+      Object.assign(known, { tone, text, body })
+      this.touched.add(known)
+      return
+    }
+    const item: ItemOf<"route"> = { key, watch: new Watch(), kind: "route", tone, text, ...(body === undefined ? {} : { body }) }
+    this.routes.set(key, item)
+    this.items.push(item)
+    this.last = item
+    this.group(item)
+  }
+
+  private nameOf(origin: string): string {
+    return this.origins.get(origin) ?? origin
+  }
+
+  /** `origin` wrote the answer. */
+  private credit(item: ItemOf<"assistant">, origin: string | undefined) {
+    if (origin === undefined) return
+    item.origin = origin
+    const fresh = !this.wrote.has(origin)
+    this.wrote.add(origin)
+    // With a second one in the chat, those before it say theirs too.
+    if (fresh) this.creditAll()
+    else if (this.many()) this.creditFrom(this.items.lastIndexOf(item))
+  }
+
+  private many(): boolean {
+    return new Set(Array.from(this.wrote, (origin) => this.nameOf(origin))).size > 1
+  }
+
+  private creditAll() {
+    if (this.wrote.size > 1) this.creditFrom(0)
+  }
+
+  /** Says over each answer from item `from` on who wrote it, unless that one wrote the answer before it in the same turn. */
+  private creditFrom(from: number) {
+    const many = this.many()
+    let before: string | undefined
+    for (let i = from - 1; i >= 0; i--) {
+      const each = this.items[i]!
+      if (each.kind === "user" || each.kind === "route") break
+      if (each.kind !== "assistant" || each.origin === undefined) continue
+      before = this.nameOf(each.origin)
+      break
+    }
+    for (let i = from; i < this.items.length; i++) {
+      const each = this.items[i]!
+      if (each.kind === "user" || each.kind === "route") before = undefined
+      if (each.kind !== "assistant" || each.origin === undefined) continue
+      const name = this.nameOf(each.origin)
+      const by = many && name !== before ? name : undefined
+      before = name
+      if (each.by === by) continue
+      each.by = by
+      this.touched.add(each)
+    }
   }
 
   /** Another key for the item of a block of its own. */
@@ -489,10 +625,9 @@ function userItem(text: string, context: readonly string[]): { kind: "user"; tex
   return context.length > 0 ? { kind: "user", text: rest, context: [...context] } : { kind: "user", text }
 }
 
-/** More output of a running tool. `delta`: it may end mid-line, and the next goes on with that line; else it is whole lines. */
-function addOutput(tool: Tool, output: string, delta: boolean) {
-  const raw = output.replace(delta ? /\r\n/g : /\r/g, delta ? "\n" : "")
-  const text = delta || raw.endsWith("\n") ? raw : `${raw}\n`
+/** More output of a running tool: it may end mid-line, and the next goes on with that line. */
+function addOutput(tool: Tool, output: string) {
+  const text = output.replace(/\r\n/g, "\n")
   const parts = text.split("\n")
   const open = parts[parts.length - 1] !== ""
   if (!open) parts.pop()
@@ -501,18 +636,16 @@ function addOutput(tool: Tool, output: string, delta: boolean) {
   // waits for the text that takes its place.
   let anew = false
   let back = false
-  if (delta) {
-    parts.forEach((part, i) => {
-      const runs = part.split("\r")
-      let k = runs.length - 1
-      while (k > 0 && runs[k] === "") k--
-      parts[i] = runs[k]!
-      if (i === 0) anew = k > 0 || (tool.liveBack === true && runs[0] !== "")
-      if (i === parts.length - 1 && open) back = runs.length > 1 && runs[runs.length - 1] === ""
-    })
-  }
+  parts.forEach((part, i) => {
+    const runs = part.split("\r")
+    let k = runs.length - 1
+    while (k > 0 && runs[k] === "") k--
+    parts[i] = runs[k]!
+    if (i === 0) anew = k > 0 || (tool.liveBack === true && runs[0] !== "")
+    if (i === parts.length - 1 && open) back = runs.length > 1 && runs[runs.length - 1] === ""
+  })
   const live = [...(tool.live ?? [])]
-  if (delta && tool.liveOpen && live.length > 0 && parts.length > 0) {
+  if (tool.liveOpen && live.length > 0 && parts.length > 0) {
     const before = live.pop()!
     if (!anew) parts[0] = before + parts[0]!
   }

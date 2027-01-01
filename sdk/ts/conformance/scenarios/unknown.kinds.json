@@ -1,0 +1,12 @@
+{
+  "id": "unknown.kinds",
+  "doc": "A newer server's log kind and enum value: a fallback row and a warning each, never a crash.",
+  "covers": [],
+  "steps": [
+    {"set": ["h7://you/laptop/thread/1", "Thread", "title", "newer"]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "state", 99]},
+    {"log": {"kind": "thread.created", "event": {"title": "newer", "backend": "claude", "cwd": "/w"}}},
+    {"log": {"kind": "thread.from_the_future", "event": {"note": "a kind this client does not know"}}},
+    {"mark": "read", "expect": {"thread": {"state": "unknown"}, "transcript": ["fallback thread.from_the_future: thread.from_the_future"], "warnings": ["unknown_enum:ThreadState:99", "unknown_log_kind:thread.from_the_future"]}}
+  ]
+}

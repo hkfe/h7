@@ -9,11 +9,13 @@ import { FakeGateway } from "@h7/client/testing"
 
 import { ServerError } from "../src/connection/port"
 import { toServerError } from "../src/connection/sdk/errors"
+import { exitStatus } from "../src/exit"
 import {
   clientName,
   clientsFile,
   endpointFor,
   endpointListens,
+  FileKeyStore,
   isPaired,
   LOCAL_TOOLS,
   lacksNamed,
@@ -124,6 +126,16 @@ test("first run makes the key and pairs it once; a paired key is not paired agai
   expect(pairs.length).toBe(1)
 })
 
+test("the file key store loads no key before one is made, and never replaces one", async () => {
+  const store = new FileKeyStore(temp())
+  expect(await store.load("tui-1")).toBeUndefined()
+  const made = await store.create("tui-1")
+  const again = await store.create("tui-1")
+  expect([made.created, again.created]).toEqual([true, false])
+  expect(again.signer.publicKey).toEqual(made.signer.publicKey)
+  expect((await store.load("tui-1"))?.publicKey).toEqual(made.signer.publicKey)
+})
+
 test("a key listed under another name, or only in a comment, is not paired", async () => {
   const h = temp()
   const { signer } = await prepareClient(h, "tui-1", noPair)
@@ -204,6 +216,20 @@ test("first run: the key is paired before the server starts, and node.toml is re
   }).catch((x: unknown) => x)
   expect(steps).toEqual(["pair tui-1", "start", "dial"])
   expect((e as Error).message).toContain("run h7 stop, then open the window again")
+})
+
+test("first run: a refusal that is not about pairing does not say the key was just paired", async () => {
+  const h = temp()
+  const e = await openSdk(h, {
+    env: {},
+    pair: async () => {},
+    start: () => writeHome06(h),
+    // h7/wire_bad_proof has link fatal, not unpaired (error codes spec 6.5): a restart does not fix it.
+    dial: async () => {
+      throw new H7Error("h7/wire_bad_proof", "the dialer's proof does not verify")
+    },
+  }).catch((x: unknown) => x)
+  expect((e as Error).message).not.toContain("just paired")
 })
 
 test("first run also pairs h7 debug's own client, before the server starts", async () => {
@@ -300,13 +326,15 @@ test("h7 stop over the SDK: only the link closing (or an answer) is a stop", asy
   // The stop port: no 0.6 service stops the node yet.
   const unbound = await portsOver(undefined as never).stop().catch((x: unknown) => x)
   const r = await run(unbound)
-  expect(r.code).toBe(1)
+  // A coded failure exits with its class's status (error codes spec 16).
+  expect(r.code).toBe(exitStatus(UNBOUND))
+  expect(r.code).not.toBe(0)
   expect(r.text).toStartWith("h7: h7-server did not stop:")
-  // A server with no stop handler, or a gateway between attaches: both map to "unavailable", neither is a stop.
+  // A server with no stop handler, or a gateway between attaches: none is a stop.
   for (const code of ["h7/unknown_method", "h7/gateway_no_handler", "h7/gateway_not_attached", "h7/gateway_session_failed", "h7/sdk_not_attached"]) {
-    const e = toServerError(new H7Error(code, `${code} said no`))
-    expect(e.code).toBe("unavailable")
-    expect((await run(e)).code).toBe(1)
+    const got = (await run(toServerError(new H7Error(code, `${code} said no`)))).code
+    expect(got).toBe(exitStatus(code))
+    expect(got).not.toBe(0)
   }
   expect((await run(new Error("odd"))).code).toBe(1)
 })
@@ -363,7 +391,7 @@ test("pairLocal gives up on a pair that hangs, kills it, and keeps only the tail
   const p = pairLocal("/h", "tui-1", "ab", "/x/h7-server", { KEEP: "1" }, {
     timeoutMs: 20,
     spawn: (_cmd, args, opts) => {
-      expect(args).toEqual(["pair", "tui-1", "ab", "--tools", "*,logs:read,server:stop", "--isolation", "I0"])
+      expect(args).toEqual(["pair", "tui-1", "ab", "--tools", "*,logs:read,server:stop,accounts:use", "--isolation", "I0"])
       env = opts.env
       return child as never
     },
@@ -389,9 +417,10 @@ test("pairLocal's failure message carries at most the last 4 KiB of stderr", asy
 
 test("a pairing with * that lacks a named-only tool is paired again; one narrowed by hand is not", () => {
   const cases: [string[], boolean][] = [
-    [["*", "logs:read", "server:stop"], false],
-    [["*", "server:stop", "logs:read"], false],
-    // Paired before server:stop existed, or with the default *.
+    [["*", "logs:read", "server:stop", "accounts:use"], false],
+    [["*", "accounts:use", "server:stop", "logs:read"], false],
+    // Paired before accounts:use or server:stop existed, or with the default *.
+    [["*", "logs:read", "server:stop"], true],
     [["*", "logs:read"], true],
     [["*"], true],
     // Narrowed by hand: the owner's choice.
@@ -401,7 +430,7 @@ test("a pairing with * that lacks a named-only tool is paired again; one narrowe
   for (const [has, again] of cases) expect([has, lacksNamed(has, LOCAL_TOOLS)]).toEqual([has, again])
 })
 
-test("prepareClient pairs a window that has * but not server:stop again, with the window's tools", async () => {
+test("prepareClient pairs a window that has * but not server:stop or accounts:use again, with the window's tools", async () => {
   const h = temp()
   const pairs: string[] = []
   const pair = async (name: string) => void pairs.push(name)
@@ -410,8 +439,10 @@ test("prepareClient pairs a window that has * but not server:stop again, with th
   writeFileSync(clientsFile(h), `[[client]]\nname = "tui-1"\nkey = "${key}"\ntools = ["*", "logs:read"]\nisolation = "I1"\n`)
   expect((await prepareClient(h, "tui-1", pair)).paired).toBe(true)
   writeFileSync(clientsFile(h), `[[client]]\nname = "tui-1"\nkey = "${key}"\ntools = ["*", "logs:read", "server:stop"]\nisolation = "I0"\n`)
+  expect((await prepareClient(h, "tui-1", pair)).paired).toBe(true)
+  writeFileSync(clientsFile(h), `[[client]]\nname = "tui-1"\nkey = "${key}"\ntools = ["*", "logs:read", "server:stop", "accounts:use"]\nisolation = "I0"\n`)
   expect((await prepareClient(h, "tui-1", pair)).paired).toBe(false)
-  expect(pairs).toEqual(["tui-1"])
+  expect(pairs).toEqual(["tui-1", "tui-1"])
 })
 
 test("prepareClient pairs a window at I1 again at I0, and leaves a pairing narrowed by hand", async () => {
@@ -420,7 +451,7 @@ test("prepareClient pairs a window at I1 again at I0, and leaves a pairing narro
   const pair = async (name: string) => void pairs.push(name)
   const { signer } = await prepareClient(h, "tui-1", noPair)
   const key = hex(signer.publicKey)
-  const all = `tools = ["*", "logs:read", "server:stop"]`
+  const all = `tools = ["*", "logs:read", "server:stop", "accounts:use"]`
   const cases: [string, boolean][] = [
     // pair's default level, named or not: 0.6 windows paired before I0.
     [`${all}\nisolation = "I1"`, true],

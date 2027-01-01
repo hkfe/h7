@@ -1,11 +1,11 @@
 ---
 name: h7-release
-description: Cut an H7 release (staging to master, tag, GitHub Release) or a patch release, following RELEASING.md. Use when asked to release, prepare a release, ship a version, or do a hotfix.
+description: Cut an H7 release (staging to master, tag, GitHub Release) or a patch release, following docs/contributing/releasing.md. Use when asked to release, prepare a release, ship a version, or do a hotfix.
 ---
 
 # h7-release
 
-The steps are in `RELEASING.md`; this is how an agent runs them. Release
+The steps are in `docs/contributing/releasing.md`; this is how an agent runs them. Release
 only when the owner asked for it.
 
 ## Rules
@@ -14,7 +14,7 @@ only when the owner asked for it.
   history. Changes reach them through pull requests merged with
   `gh pr merge N --merge` (a merge commit), and only when the required
   `ci` check is green. Never use an admin bypass.
-- Never delete or retag a published release (`RELEASING.md`, "Undoing a
+- Never delete or retag a published release (`docs/contributing/releasing.md`, "Undoing a
   bad release" is the owner's call).
 - Commits and pull requests end with the h7-agent co-author line and no
   other attribution (AGENTS.md).
@@ -48,7 +48,7 @@ only when the owner asked for it.
 Fixes only. Branch from `master`, open the fix into `master`, merge it
 when green, then run *Prepare release* with `-f bump=patch -f from=master`
 and continue from step 4. Across the v0.3 source move, follow
-"Back-merges across the move" in `RELEASING.md`.
+"Back-merges across the move" in `docs/contributing/releasing.md`.
 
 ## Report
 

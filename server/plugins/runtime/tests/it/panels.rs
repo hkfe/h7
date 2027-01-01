@@ -8,8 +8,10 @@ use std::sync::Arc;
 use h7_plugins_runtime::bridge;
 use h7_plugins_runtime::future;
 use h7_plugins_runtime::outbox::{MountOut, Outbox, Outgoing};
-use h7_plugins_runtime::rt::{Budgets, Entry, Vm, VmConfig};
+use h7_plugins_runtime::rt::{Budgets, Entry, Fault, Vm, VmConfig};
+use h7_plugins_runtime::ui::intent::Call;
 use h7_plugins_runtime::ui::{self, Acted};
+use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugins::{UiComponent, UiItem, UiNode, UiRow, UiShow, UiSlot};
 
 fn vm() -> (Vm, tokio::sync::mpsc::Receiver<Outgoing>) {
@@ -99,6 +101,7 @@ fn set_panel_sends_a_listed_screen_mount_with_every_kind_built() {
         order: 0.0,
         target: String::new(),
         at: 0,
+        client: String::new(),
         nodes: vec![
             UiNode {
                 component: UiComponent::Stack as i32,
@@ -529,4 +532,315 @@ fn clear_forgets_the_panels_sent() {
     );
     load(&mut vm, EVERY_KIND);
     assert_eq!(panels(&mut rx).len(), 1, "sent again, not deduplicated");
+}
+
+// To, OnClose and Show (contract spec 5.7): a panel is a mount, so
+// every intent that works on a mount works on a panel.
+
+fn client(token: &str) -> String {
+    format!("h7://you/laptop/client/{token}")
+}
+
+/// A call from window `token`.
+fn call(token: &str) -> Call<'static> {
+    Call {
+        thread: None,
+        caller: Some(i::Caller {
+            kind: i::CallerKind::Window as i32,
+            client: Some(client(token)),
+            thread: None,
+            token: token.into(),
+        }),
+        request: None,
+    }
+}
+
+fn command(vm: &mut Vm, name: &str, call: Call<'static>) -> i::CommandReply {
+    let name = name.to_string();
+    vm.run(Entry::Key, move |lua| ui::run_command(lua, &name, "", call))
+        .unwrap()
+        .expect("a handler")
+}
+
+/// Delivers until nothing is queued.
+fn deliver_all(vm: &mut Vm) -> Vec<Fault> {
+    let mut faults = Vec::new();
+    for _ in 0..64 {
+        faults.extend(vm.deliver());
+        if !vm.has_work() {
+            return faults;
+        }
+    }
+    panic!("still work after 64 deliveries");
+}
+
+fn eval<T: mlua::FromLua + Send + 'static>(vm: &mut Vm, src: &str) -> T {
+    let src = src.to_string();
+    vm.run(Entry::Event, move |lua| lua.load(&src).eval())
+        .unwrap()
+}
+
+/// The mount panel `id` went out as last.
+fn sent(got: &[(String, Option<MountOut>)], id: &str) -> MountOut {
+    got.iter()
+        .rev()
+        .find(|(p, _)| p == id)
+        .and_then(|(_, m)| m.clone())
+        .unwrap_or_else(|| panic!("panel {id} was not sent"))
+}
+
+#[test]
+fn to_sets_the_window_that_draws_a_panel() {
+    let (mut vm, mut rx) = vm();
+    load(
+        &mut vm,
+        r#"
+        Input = h7:GetService("Input")
+        UI:SetPanel("everyone", { Title = "E", Elements = {} })
+        Input:Command("open", function(inv)
+            UI:SetPanel("mine", { Title = "M", Elements = {} })
+            UI:SetPanel("shared", { Title = "S", Elements = {}, To = "all" })
+            UI:SetPanel("named", { Title = "N", Elements = {}, To = inv.Caller })
+        end)
+    "#,
+    );
+    command(&mut vm, "open", call("t1"));
+    let got = panels(&mut rx);
+    assert_eq!(sent(&got, "everyone").client, "", "outside a handler");
+    assert_eq!(sent(&got, "mine").client, client("t1"), "the caller's");
+    assert_eq!(sent(&got, "shared").client, "");
+    assert_eq!(sent(&got, "named").client, client("t1"));
+}
+
+#[test]
+fn a_panel_moved_to_another_window_is_sent_again() {
+    let (mut vm, mut rx) = vm();
+    load(
+        &mut vm,
+        r#"
+        Input = h7:GetService("Input")
+        Input:Command("open", function(inv)
+            UI:SetPanel("p", { Title = "P", Elements = {}, To = inv.Caller })
+        end)
+    "#,
+    );
+    command(&mut vm, "open", call("t1"));
+    command(&mut vm, "open", call("t1"));
+    assert_eq!(panels(&mut rx).len(), 1, "the same window: nothing new");
+    command(&mut vm, "open", call("t2"));
+    let got = panels(&mut rx);
+    assert_eq!(got.len(), 1);
+    assert_eq!(sent(&got, "p").client, client("t2"));
+}
+
+#[test]
+fn a_set_with_no_to_keeps_the_window_a_panel_has() {
+    let (mut vm, mut rx) = vm();
+    load(
+        &mut vm,
+        r#"
+        Input = h7:GetService("Input")
+        Count = 0
+        local function draw()
+            UI:SetPanel("plugins", { Title = "Plugins", Elements = {
+                { Id = "n", Kind = "text", Text = tostring(Count) },
+            } })
+        end
+        draw()
+        Input:Command("manager", function()
+            Count += 1
+            draw()
+        end)
+        Input:Command("mine", function()
+            UI:SetPanel("mine", { Title = "M", Elements = {} })
+        end)
+        Input:Command("redraw", function()
+            UI:SetPanel("mine", { Title = "M2", Elements = {} })
+        end)
+    "#,
+    );
+    assert_eq!(sent(&panels(&mut rx), "plugins").client, "", "set at load");
+
+    // Redrawn from a handler with no To: it stays for every window.
+    command(&mut vm, "manager", call("t1"));
+    let got = panels(&mut rx);
+    assert_eq!(got.len(), 1, "the count changed");
+    assert_eq!(sent(&got, "plugins").client, "");
+
+    // A new panel takes the caller's window, and keeps it when another
+    // window's handler sets it again.
+    command(&mut vm, "mine", call("t1"));
+    assert_eq!(sent(&panels(&mut rx), "mine").client, client("t1"));
+    command(&mut vm, "redraw", call("t2"));
+    assert_eq!(sent(&panels(&mut rx), "mine").client, client("t1"));
+
+    // Outside a handler too.
+    load(
+        &mut vm,
+        r#"UI:SetPanel("mine", { Title = "M3", Elements = {} })"#,
+    );
+    assert_eq!(sent(&panels(&mut rx), "mine").client, client("t1"));
+
+    // Once removed, the default applies again.
+    load(&mut vm, r#"UI:RemovePanel("mine")"#);
+    panels(&mut rx);
+    command(&mut vm, "redraw", call("t2"));
+    assert_eq!(sent(&panels(&mut rx), "mine").client, client("t2"));
+}
+
+#[test]
+fn inv_open_opens_a_panel() {
+    let (mut vm, mut rx) = vm();
+    load(
+        &mut vm,
+        r#"
+        Input = h7:GetService("Input")
+        Input:Command("manager", function(inv)
+            UI:SetPanel("plugins", { Title = "Plugins", Elements = {} })
+            inv:Open("panel.plugins")
+        end)
+    "#,
+    );
+    let reply = command(&mut vm, "manager", call("t1"));
+    assert_eq!(reply.outcome(), i::Outcome::Handled);
+    assert_eq!(reply.intents.len(), 1);
+    let it = &reply.intents[0];
+    assert_eq!(it.kind(), i::IntentKind::Open);
+    let view = it.view.as_ref().expect("a view");
+    assert_eq!(view.kind(), i::ViewKind::Mount);
+    assert_eq!(view.mount.as_deref(), Some("panel.plugins"));
+    assert_eq!(sent(&panels(&mut rx), "plugins").client, client("t1"));
+}
+
+#[test]
+fn on_close_runs_when_the_person_closes_a_panel_and_when_its_window_goes() {
+    let (mut vm, mut rx) = vm();
+    load(
+        &mut vm,
+        r#"
+        Input = h7:GetService("Input")
+        Closed = 0
+        UI:SetPanel("everyone", { Title = "E", Elements = {},
+            OnClose = function() Closed += 100 end })
+        Input:Command("open", function()
+            UI:SetPanel("p", { Title = "P", Elements = {},
+                OnClose = function() Closed += 1 end })
+        end)
+    "#,
+    );
+    command(&mut vm, "open", call("t1"));
+    panels(&mut rx);
+
+    // The person closes it: OnClose runs, the panel stays.
+    let mount = format!("{}p", ui::PANEL_PREFIX);
+    assert!(
+        vm.run(Entry::Event, move |lua| ui::closed(lua, &mount))
+            .unwrap()
+    );
+    assert!(deliver_all(&mut vm).is_empty());
+    assert_eq!(eval::<i64>(&mut vm, "return Closed"), 1);
+    assert!(panels(&mut rx).is_empty());
+
+    // A panel that is not there is not closed.
+    let none = format!("{}never", ui::PANEL_PREFIX);
+    assert!(
+        !vm.run(Entry::Event, move |lua| ui::closed(lua, &none))
+            .unwrap()
+    );
+
+    // Another window's session ends: nothing goes.
+    let other = client("t2");
+    let gone = vm
+        .run(Entry::Event, move |lua| ui::window_gone(lua, &other))
+        .unwrap();
+    assert_eq!(gone, 0);
+    assert!(panels(&mut rx).is_empty());
+
+    // Its own window's session ends: it goes, and OnClose runs again.
+    // The panel every window draws stays.
+    let own = client("t1");
+    let gone = vm
+        .run(Entry::Event, move |lua| ui::window_gone(lua, &own))
+        .unwrap();
+    assert_eq!(gone, 1);
+    assert_eq!(panels(&mut rx), vec![("p".to_string(), None)]);
+    assert!(deliver_all(&mut vm).is_empty());
+    assert_eq!(eval::<i64>(&mut vm, "return Closed"), 2);
+
+    // It went: set again, it is new, so a caller of the gone window gets
+    // it again. Accepted, as for UI:Mount: the host has no such window.
+    command(&mut vm, "open", call("t1"));
+    let got = panels(&mut rx);
+    assert_eq!(got.len(), 1);
+    assert_eq!(sent(&got, "p").client, client("t1"));
+}
+
+#[test]
+fn the_latest_on_close_is_the_one_that_runs() {
+    let (mut vm, mut rx) = vm();
+    load(
+        &mut vm,
+        r#"
+        Ran = ""
+        UI:SetPanel("p", { Title = "P", Elements = {}, OnClose = function() Ran = "first" end })
+        UI:SetPanel("p", { Title = "P", Elements = {}, OnClose = function() Ran = "second" end })
+    "#,
+    );
+    assert_eq!(panels(&mut rx).len(), 1, "the same panel goes out once");
+    let mount = format!("{}p", ui::PANEL_PREFIX);
+    assert!(
+        vm.run(Entry::Event, move |lua| ui::closed(lua, &mount))
+            .unwrap()
+    );
+    deliver_all(&mut vm);
+    assert_eq!(eval::<String>(&mut vm, "return Ran"), "second");
+}
+
+#[test]
+fn show_overrides_listed() {
+    let (mut vm, mut rx) = vm();
+    load(
+        &mut vm,
+        r#"
+        UI:SetPanel("plain", { Title = "P", Elements = {} })
+        UI:SetPanel("now", { Title = "N", Elements = {}, Show = "now" })
+        UI:SetPanel("idle", { Title = "I", Elements = {}, Show = "idle" })
+    "#,
+    );
+    let got = panels(&mut rx);
+    assert_eq!(sent(&got, "plain").show, UiShow::Listed);
+    assert_eq!(sent(&got, "now").show, UiShow::Now);
+    assert_eq!(sent(&got, "idle").show, UiShow::Idle);
+
+    // A changed Show is a changed panel.
+    load(
+        &mut vm,
+        r#"UI:SetPanel("plain", { Title = "P", Elements = {}, Show = "now" })"#,
+    );
+    let got = panels(&mut rx);
+    assert_eq!(sent(&got, "plain").show, UiShow::Now);
+}
+
+#[test]
+fn bad_to_on_close_and_show_are_refused() {
+    let (mut vm, mut rx) = vm();
+    for (src, says) in [
+        (r#"Show = "later""#, "Show is one of listed, now, idle"),
+        (r#"Show = 1"#, "Show is a string"),
+        (
+            r#"To = "everyone""#,
+            "UI:SetPanel: To is a Caller or \"all\"",
+        ),
+        (r#"To = 5"#, "UI:SetPanel: To is a Caller or \"all\""),
+        (r#"OnClose = "close""#, "OnClose is a function"),
+    ] {
+        let src = format!(r#"UI:SetPanel("p", {{ Title = "P", Elements = {{}}, {src} }})"#);
+        let err = vm
+            .run(Entry::Load, move |lua| lua.load(&src).exec())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("h7/bad_argument"), "{err}");
+        assert!(err.contains(says), "{err}");
+    }
+    assert!(panels(&mut rx).is_empty());
 }

@@ -21,6 +21,7 @@ fn entry(n: u8) -> AuditEntry {
             code: "h7/grant_missing",
         },
         taint: Taint::NONE,
+        isolation: None,
     }
 }
 

@@ -29,6 +29,7 @@ import type { MessageInitShape } from "@bufbuild/protobuf"
 
 import { asH7, type H7Error } from "../errors.js"
 import { type Choice, type Option, OptionKind, type SelectRequestSchema } from "../gen/pb/h7/svc/catalog_pb.js"
+import { settingKey } from "./catalog.js"
 import type { Warnings } from "./warnings.js"
 
 /** One row of a choice list: a choice, maybe disabled with the server's reason. */
@@ -38,6 +39,8 @@ export interface ListChoice {
   help: string
   enabled?: boolean
   reason?: string
+  /** More words the filter finds it by (an ask choice's keywords). */
+  keywords?: readonly string[]
 }
 
 /** What a choice list is over: a choice Option, or models put in the same shape. */
@@ -74,6 +77,7 @@ const rowOf = (c: ListChoice | Choice): ListChoice => {
   const row: ListChoice = { value: c.value, label: c.label, help: c.help }
   if ("enabled" in c && c.enabled !== undefined) row.enabled = c.enabled
   if ("reason" in c && c.reason !== undefined) row.reason = c.reason
+  if ("keywords" in c && c.keywords !== undefined && c.keywords.length > 0) row.keywords = c.keywords
   return row
 }
 
@@ -127,11 +131,11 @@ export class ChoiceList {
     return this.text
   }
 
-  /** The choices that match the filter (label, value or help, any case), in the server's order. */
+  /** The choices that match the filter (label, value, help or keywords, any case), in the server's order. */
   get choices(): ListChoice[] {
     const f = this.text.toLowerCase()
     if (f === "") return [...this.all]
-    return this.all.filter((c) => c.label.toLowerCase().includes(f) || c.value.toLowerCase().includes(f) || c.help.toLowerCase().includes(f))
+    return this.all.filter((c) => [c.label, c.value, c.help, ...(c.keywords ?? [])].some((w) => w.toLowerCase().includes(f)))
   }
 
   /** The place of the highlighted choice in `choices`. */
@@ -443,9 +447,11 @@ export async function saveSettings(form: OptionForm, catalog: SettingsCatalog): 
     try {
       if (option?.secret) {
         // A secret never goes through catalog.set: it goes to the vault, and its edit is forgotten.
+        // The vault keeps it under the plugin's own key: `token`, not `notes/token`.
         const plugin = option.source.startsWith("plugin:") ? option.source.slice("plugin:".length) : ""
-        if (!plugin || !catalog.setSecret) throw new Error(`${option.label} is a secret this window cannot store`)
-        await catalog.setSecret(plugin, option.id, change.value)
+        const key = settingKey(option)
+        if (!plugin || key === undefined || !catalog.setSecret) throw new Error(`${option.label} is a secret this window cannot store`)
+        await catalog.setSecret(plugin, key, change.value)
         form.forget(change.id)
         results.push({ id: change.id, value: "", ok: true })
         continue

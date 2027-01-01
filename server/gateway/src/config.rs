@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use h7_kernel::Address;
+use h7_services_api::registry;
 
 use crate::GatewayError;
 
@@ -35,6 +36,15 @@ pub struct GatewayConfig {
     pub held_cap: usize,
     /// Lifetime of a grant minted for a client.
     pub client_grant_ttl: Duration,
+    /// The service capabilities this node gives (`AttachInfo.features`),
+    /// fixed for the server's life. Every service of the schema unless the
+    /// server leaves some out.
+    pub features: Vec<String>,
+    /// The short commit the server was built from (`AttachInfo`). None
+    /// shows as unknown.
+    pub server_commit: Option<String>,
+    /// dev, nightly or stable (`AttachInfo`). None shows as unknown.
+    pub server_channel: Option<String>,
 }
 
 impl GatewayConfig {
@@ -59,6 +69,12 @@ impl GatewayConfig {
             decided_cap: 4096,
             held_cap: 256,
             client_grant_ttl: Duration::from_secs(24 * 3600),
+            features: registry::CAPABILITIES
+                .iter()
+                .map(|c| (*c).to_owned())
+                .collect(),
+            server_commit: None,
+            server_channel: None,
         })
     }
 }

@@ -293,7 +293,8 @@ fn tools() {
     for bad in ["Bad Tool", "Bad:name", "area:Bad", "area:ok.Bad"] {
         has(&call(bad), "calls.c.requires.tool", "is not area:name");
     }
-    assert_eq!(call("area:ok.fine"), Vec::<String>::new());
+    // The area is a schema service (here `t`), so `area:ok.fine` would not do.
+    assert_eq!(call("t:ok.fine"), Vec::<String>::new());
     has(
         &one(
             "[remotes.r]\nkind = \"event\"\ndirection = \"both\"\nrate = \"1/s\"\nrequires = { tool = \"t\" }\n",
@@ -305,11 +306,6 @@ fn tools() {
 
 #[test]
 fn errors() {
-    has(
-        &one("[errors.e]\ncode = \"h7/busy\"\nmessage = \"x\"\nnext = \"y\"\n"),
-        "errors.e.code",
-        "built in",
-    );
     has(
         &one("[errors.e]\ncode = \"E1\"\nmessage = \"x\"\nnext = \"y\"\n"),
         "errors.e.code",
@@ -349,9 +345,11 @@ fn errors() {
     let p = one("[calls.c]\nerrors = [\"h7/missing\", \"h7/missing\"]\n");
     has(&p, "calls.c.errors", "not declared");
     has(&p, "calls.c.errors", "listed twice");
-    assert_eq!(
-        one("[calls.c]\nerrors = [\"h7/busy\"]\n"),
-        Vec::<String>::new()
+    // A core code is declared once, in errors/core.toml (errors.rs tests it).
+    has(
+        &one("[calls.c]\nerrors = [\"h7/busy\"]\n"),
+        "calls.c.errors",
+        "not declared",
     );
     let twice = problems(&[
         ("a.toml", "[errors.e]\nmessage = \"x\"\nnext = \"y\"\n"),
@@ -702,6 +700,75 @@ fn services_never_import_each_other_in_a_cycle() {
 }
 
 #[test]
+fn a_type_named_like_its_service_is_refused() {
+    // Why the intents file is `Intents`: it defines the type `Intent`.
+    let p = problems(&[(
+        "intent.toml",
+        &svc(
+            "Intent",
+            "intent",
+            "[types.Intent.fields]\nid = { n = 1, type = \"string\" }\n",
+        ),
+    )]);
+    has(&p, "types.Intent.fields", "the service's name");
+    let ok = problems(&[(
+        "intents.toml",
+        &svc(
+            "Intents",
+            "intents",
+            "[types.Intent.fields]\nid = { n = 1, type = \"string\" }\n",
+        ),
+    )]);
+    assert_eq!(ok, Vec::<String>::new());
+}
+
+/// Two services: `a` with a node `Board` whose children are `children`,
+/// `b` with a node `Pin`.
+fn boards(children: &str) -> Vec<String> {
+    problems(&[
+        (
+            "a.toml",
+            &svc(
+                "A",
+                "a",
+                &format!(
+                    "[nodes.Board]\npath = \"board/{{id}}\"\nvisibility = \"replicated\"\nchildren = {children}\n"
+                ),
+            ),
+        ),
+        (
+            "b.toml",
+            &svc(
+                "B",
+                "b",
+                "[nodes.Pin]\npath = \"pin/{id}\"\nvisibility = \"replicated\"\n",
+            ),
+        ),
+    ])
+}
+
+#[test]
+fn a_node_may_hold_another_services_node() {
+    assert_eq!(boards("[\"b.Pin\"]"), Vec::<String>::new());
+    has(
+        &boards("[\"b.Note\"]"),
+        "nodes.Board.children",
+        "`Note` is not a node of `b`",
+    );
+    has(
+        &boards("[\"c.Pin\"]"),
+        "nodes.Board.children",
+        "no service has key `c`",
+    );
+    // Unqualified still means this service's node.
+    has(
+        &boards("[\"Pin\"]"),
+        "nodes.Board.children",
+        "`Pin` is not a node of this service",
+    );
+}
+
+#[test]
 fn a_map_of_enums_is_never_named_with_a_keyword() {
     let holder = |name: &str, ty: &str| {
         one(&format!(
@@ -812,4 +879,29 @@ fn a_schema_error_lists_every_problem() {
             "{line} missing: {text}"
         );
     }
+}
+
+#[test]
+fn a_summary_is_one_line_on_a_logged_event_naming_shown_fields() {
+    let event = |log: bool, summary: &str| {
+        one(&format!(
+            "[enums.Phase]\nvalues = {{ idle = 1 }}\n[events.e]\nvisibility = \"replicated\"\nlog = {log}\nsummary = {summary:?}\nfields = {{ id = {{ n = 1, type = \"string\" }}, phase = {{ n = 2, type = \"Phase?\" }}, data = {{ n = 3, type = \"bytes\" }}, tags = {{ n = 4, type = \"list<string>\" }} }}\n"
+        ))
+    };
+    assert_eq!(event(true, "Item {id} is {phase}"), Vec::<String>::new());
+    has(
+        &event(false, "Item {id}"),
+        "events.e.summary",
+        "only a logged event",
+    );
+    has(&event(true, "Item\n{id}"), "events.e.summary", "one line");
+    has(&event(true, " "), "events.e.summary", "one line");
+    has(
+        &event(true, "Item {nope}"),
+        "events.e.summary",
+        "names no field",
+    );
+    has(&event(true, "Item {data}"), "events.e.summary", "not bytes");
+    has(&event(true, "Item {tags}"), "events.e.summary", "not bytes");
+    has(&event(true, "Item {id"), "events.e.summary", "without");
 }

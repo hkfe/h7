@@ -7,7 +7,7 @@ import { join } from "node:path"
 
 import { Tells } from "../src/state/tells"
 import { keptSize, resize, restoreSize, SIZES } from "../src/state/zoom"
-import { noNative } from "./mock"
+import { noNative } from "./sdk_fakes"
 
 let kept: Map<string, string>
 let set: number[]

@@ -1,0 +1,13 @@
+{
+  "id": "intent.ask",
+  "doc": "ask shows the question in this window, in each form: confirm, pick and text.",
+  "covers": ["intent:ask", "enum:intents.AskForm.confirm", "enum:intents.AskForm.pick", "enum:intents.AskForm.text"],
+  "steps": [
+    {"intent": {"kind": "INTENT_KIND_ASK", "ask": {"prompt": "h7://you/laptop/plugin/conformance/prompt/1", "form": "ASK_FORM_CONFIRM", "question": "Delete the branch?"}}, "expect": "done"},
+    {"mark": "confirm", "expect": {"shows": ["Delete the branch?"]}},
+    {"intent": {"kind": "INTENT_KIND_ASK", "ask": {"prompt": "h7://you/laptop/plugin/conformance/prompt/2", "form": "ASK_FORM_PICK", "question": "Which remote?", "choices": [{"id": "origin", "label": "origin"}, {"id": "fork", "label": "fork"}]}}, "expect": "done"},
+    {"mark": "pick", "expect": {"shows": ["Which remote?", "origin", "fork"]}},
+    {"intent": {"kind": "INTENT_KIND_ASK", "ask": {"prompt": "h7://you/laptop/plugin/conformance/prompt/3", "form": "ASK_FORM_TEXT", "question": "Name the tag", "placeholder": "v1.2.3"}}, "expect": "done"},
+    {"mark": "text", "expect": {"shows": ["Name the tag"]}}
+  ]
+}

@@ -21,13 +21,19 @@ pub mod types {
 }
 
 /// Every node type of every service. A node's schema `path` is the address
-/// suffix it ends with, so the type is picked by the address's last kind.
+/// suffix it ends with, so the type is picked by the address's last kind,
+/// and for the few in `types::LIVE_UNDER` by its parent's kind too (a
+/// plugin's live `Prompt`).
 pub fn node_types() -> Result<NodeTypes, TreeError> {
-    NodeTypes::new(&types::ALL)
+    let mut t = NodeTypes::new(&types::ALL)?;
+    for (parent, ty) in types::LIVE_UNDER {
+        t = t.with_under(parent, ty)?;
+    }
+    Ok(t)
 }
 
 /// Bump when `TreeKinds`' output for the same entries changes.
-pub const RULES: u32 = 1;
+pub const RULES: u32 = 2;
 /// A prompt with no `timeout_ms` closes this long after it opened.
 pub const DEFAULT_PROMPT_TIMEOUT_MS: u64 = 600_000;
 /// The log kinds `TreeKinds` derives (`"<key>.<event>"`, Plan 5).
@@ -163,6 +169,14 @@ impl Deriver for TreeKinds {
                 tx.set(&node, "message", n.message);
                 tx.set(&node, "next", n.next);
                 tx.set(&node, "at_ms", Value::Time(e.time_ms));
+                // The envelope beside the old strings (error codes spec 9.3).
+                if let Some(p) = n.problem {
+                    tx.set(
+                        &node,
+                        "problem",
+                        Value::Bytes(Bytes::from(p.encode_to_vec())),
+                    );
+                }
             }
             "tree.notice_cleared" => {
                 let n: pb::tree::NoticeClearedEvent = decode(e)?;

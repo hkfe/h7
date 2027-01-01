@@ -3,7 +3,7 @@ name: Prepare release
 # One click cuts a release: pick the bump, and this opens the pull request
 # `Release vX.Y.Z` into master with the version bump and the CHANGELOG entry.
 # Merging that pull request is the release (Tag release takes over from there).
-# Run it from staging, the default branch. See RELEASING.md.
+# Run it from staging, the default branch. See docs/contributing/releasing.md.
 
 on:
   workflow_dispatch:
@@ -23,6 +23,11 @@ on:
         type: choice
         options: [staging, master]
         default: staging
+      summary:
+        description: "Overall summary: 2-3 plain sentences on what this release means for users (optional: else write it on the release PR)."
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: write # push the release branch
@@ -48,7 +53,7 @@ jobs:
           fetch-depth: 0 # full history and tags, for the changelog
 
       # A red nightly opens an issue labelled `nightly`, and blocks the next
-      # release until it is fixed (RELEASING.md, "Release checks (layer 3)").
+      # release until it is fixed (docs/contributing/releasing.md, "Release checks (layer 3)").
       - name: No open nightly issue
         run: |
           set -euo pipefail
@@ -122,6 +127,7 @@ jobs:
         env:
           NEXT: ${{ steps.version.outputs.next }}
           LAST_TAG: ${{ steps.version.outputs.last_tag }}
+          SUMMARY: ${{ inputs.summary }}
         run: |
           set -euo pipefail
           search=""
@@ -131,12 +137,14 @@ jobs:
             since="$(date -u -d "@$((tagged - 86400))" +%Y-%m-%dT%H:%M:%SZ)"
             search="merged:>=$since"
           fi
-          # Labels pick each PR's section, and a `## Changelog` section in its
-          # body its text (release.py's help, "The changelog from pull requests").
+          # One entry per PR under its merge day, from the `## Changelog` block
+          # of its body, with Done by from its author (release.py's help, "The
+          # changelog from pull requests"). Without a summary the Overall
+          # paragraph is a placeholder that the release checks refuse.
           gh pr list --state merged --limit 1000 --search "$search" \
-            --json number,title,mergeCommit,labels,body > "$RUNNER_TEMP/prs.json"
+            --json number,title,mergeCommit,mergedAt,author,labels,body > "$RUNNER_TEMP/prs.json"
           python3 .github/scripts/release.py changelog "$NEXT" "$(date -u +%Y-%m-%d)" \
-            "$RUNNER_TEMP/prs.json" --last-tag "$LAST_TAG"
+            "$RUNNER_TEMP/prs.json" --last-tag "$LAST_TAG" --overall "$SUMMARY"
           python3 .github/scripts/release.py section "$NEXT" > "$RUNNER_TEMP/section.md"
           cat "$RUNNER_TEMP/section.md"
 
@@ -152,12 +160,12 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
           # Either layout (tui/ before v0.3, clients/tui/ after): a hotfix from
-          # master can predate the move. plugins/ (plugin-registry/ before
-          # 0.5) holds the default plugins that release.py set-version bumps.
+          # master can predate the move. plugins/ holds the default plugins
+          # that release.py set-version bumps.
           paths=(Cargo.toml Cargo.lock CHANGELOG.md)
-          for dir in plugins plugin-registry; do
-            if [ -d "$dir" ]; then paths+=("$dir"); fi
-          done
+          if [ -d plugins ]; then paths+=(plugins); fi
+          # The README's release badge, which set-version stamps.
+          if [ -f docs/assets/readme/badge-release.svg ]; then paths+=(docs/assets/readme/badge-release.svg); fi
           # The desktop app's own workspace (not in an old master either).
           if [ -d clients/desktop/src-tauri ]; then
             paths+=(clients/desktop/src-tauri/Cargo.toml clients/desktop/src-tauri/Cargo.lock)
@@ -172,7 +180,8 @@ jobs:
             echo
             echo "Merging this pull request tags \`v$NEXT\` on master, builds the binaries and"
             echo "publishes the GitHub Release (workflow *Tag release*). Edit CHANGELOG.md on this"
-            echo "branch first if the entry needs work. See RELEASING.md."
+            echo "branch first if the entry needs work: it must open with a written \`**Overall:**\`"
+            echo "paragraph (the release checks refuse the placeholder). See docs/contributing/releasing.md."
             echo
             echo "## CHANGELOG"
             echo

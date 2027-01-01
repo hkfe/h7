@@ -60,7 +60,19 @@ impl Registry {
         self
     }
 
-    /// Writes index.json and its detached signature; returns the keys that
+    /// Marks `name` as not starting from H7 `from` on, with `reason`, as
+    /// the registry's `incompatible` and `reason` do.
+    pub fn incompatible(mut self, name: &str, from: &str, reason: &str) -> Registry {
+        let entry = self
+            .plugins
+            .entry(name.into())
+            .or_insert_with(|| serde_json::json!({ "versions": {} }));
+        entry["incompatible"] = serde_json::json!(from);
+        entry["reason"] = serde_json::json!(reason);
+        self
+    }
+
+    /// Writes marketplace.json and its detached signature; returns the keys that
     /// trust it. Can be called again after more `add`s (same key).
     pub fn write(&self) -> Keys {
         let index =
@@ -72,9 +84,9 @@ impl Registry {
             "key": "test", "signature": to_hex(self.key.sign(&message).as_ref()),
         });
         std::fs::create_dir_all(&self.dir).unwrap();
-        std::fs::write(self.dir.join("index.json"), &index).unwrap();
+        std::fs::write(self.dir.join("marketplace.json"), &index).unwrap();
         std::fs::write(
-            self.dir.join("index.json.sig"),
+            self.dir.join("marketplace.json.sig"),
             serde_json::to_vec(&sig).unwrap(),
         )
         .unwrap();
@@ -89,7 +101,7 @@ impl Registry {
 /// Flips one byte of the build of `name` at `version`.
 pub fn tamper(dir: &Path, name: &str, version: &str) {
     let index: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(dir.join("index.json")).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(dir.join("marketplace.json")).unwrap()).unwrap();
     let sha = index["plugins"][name]["versions"][version]["sha256"]
         .as_str()
         .unwrap()

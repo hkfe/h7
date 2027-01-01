@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value};
+use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Value};
 use thiserror::Error;
 
 use super::budget::{Budgets, Entry, Gate, HeapError, check_heap};
@@ -18,6 +18,7 @@ use super::profile::{Profile, Report};
 use super::reactive;
 use super::signal::{self, MAX_DELIVERIES, Slice};
 pub use crate::fault::Fault;
+use crate::faults::Level;
 
 /// Globals a plugin must not have: they read or replace another
 /// function's environment, load code outside the plugin loader, or (`debug`)
@@ -123,6 +124,10 @@ pub type Language = Arc<dyn Fn(&Lua, &Table) -> mlua::Result<()> + Send + Sync>;
 /// Makes `h7.GetService` for one VM (the host's bridge, Task 6).
 pub type GetService = Arc<dyn Fn(&Lua) -> mlua::Result<Function> + Send + Sync>;
 
+/// Where the plugin's `print` (info), `warn` and `Log` lines go, redacted
+/// and rate-capped ([`crate::log`]): the host puts them in the plugin's log.
+pub type Print = Arc<dyn Fn(Level, &str) + Send + Sync>;
+
 /// How to build a plugin's VM.
 #[derive(Clone, Default)]
 pub struct VmConfig {
@@ -133,6 +138,7 @@ pub struct VmConfig {
     /// same numbers each run. `None`: Luau's own.
     seed: Option<i32>,
     language: Option<Language>,
+    print: Option<Print>,
 }
 
 /// What `h7:About()` answers: H7's build and the system it runs on.
@@ -156,6 +162,7 @@ impl VmConfig {
             about: None,
             seed: None,
             language: None,
+            print: None,
         }
     }
 
@@ -184,6 +191,14 @@ impl VmConfig {
     /// `h7.GetService` is nil.
     pub fn with_get_service(mut self, get: GetService) -> Self {
         self.get_service = Some(get);
+        self
+    }
+
+    /// `print`, `warn` and `Log` in the VM hand their line, redacted, to
+    /// `print`. Without it `print` is Luau's own, `warn` is nil and `Log`
+    /// writes nothing.
+    pub fn with_print(mut self, print: Print) -> Self {
+        self.print = Some(print);
         self
     }
 }
@@ -493,6 +508,14 @@ impl Vm {
         }
     }
 
+    /// Sets the request the calls this VM makes are part of
+    /// (`outbox::set_trace`); nothing once dead.
+    pub fn set_trace(&self, trace: Option<crate::outbox::Trace>) {
+        if let Some(lua) = &self.lua {
+            crate::outbox::set_trace(lua, trace);
+        }
+    }
+
     /// Runs the signal handlers and waiting tasks that firings queued,
     /// each slice as its own entry: an event, or a call for a slice of a
     /// call's task. It stops after
@@ -612,6 +635,7 @@ fn base(lua: &Lua, gate: &Rc<Gate>, oom: &Rc<Cell<bool>>, config: &VmConfig) -> 
         h7.raw_set("About", about_fn(lua, (**about).clone())?)?;
     }
     h7.raw_set("Root", reactive::root(lua)?)?;
+    crate::stdlib::install_deprecate(lua, &h7)?;
     if let Some(language) = &config.language {
         language(lua, &h7)?;
     }
@@ -620,8 +644,29 @@ fn base(lua: &Lua, gate: &Rc<Gate>, oom: &Rc<Cell<bool>>, config: &VmConfig) -> 
         globals.raw_set(name, Value::Nil)?;
     }
     guard_catches(lua, gate, oom, &globals)?;
+    if let Some(print) = &config.print {
+        print_fns(lua, &globals, print)?;
+    }
     crate::stdlib::harden(lua)?;
     lua.sandbox(true)
+}
+
+/// `print` and `warn`: their arguments joined as Luau's `print` joins
+/// them ([`crate::log::joined`]), redacted, to the plugin's log at info and
+/// warn through the VM's [`crate::log::Sink`], which `Log` shares.
+fn print_fns(lua: &Lua, globals: &Table, print: &Print) -> mlua::Result<()> {
+    crate::log::install(lua, crate::log::Sink::new(Arc::clone(print)));
+    let tostring: Function = globals.raw_get("tostring")?;
+    for (name, level) in [("print", Level::Info), ("warn", Level::Warn)] {
+        let tostring = tostring.clone();
+        let f = lua.create_function(move |lua, args: MultiValue| {
+            let text = crate::log::joined(&tostring, args)?;
+            crate::log::write(lua, level, &text);
+            Ok(())
+        })?;
+        globals.raw_set(name, f)?;
+    }
+    Ok(())
 }
 
 /// `h7:About()`: a new table each call, so a plugin may keep or change it.

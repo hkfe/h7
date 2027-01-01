@@ -342,16 +342,7 @@ Input:Command("telemetry", function(inv)
 		else
 			says = "Not asked yet: nothing is sent until you say yes (/telemetry yes)."
 		end
-		UI:Mount({
-			Id = "note",
-			Slot = "toast",
-			Render = function()
-				return UI.Text({ Text = says })
-			end,
-		})
-		Tasks:Delay(10000, function()
-			UI:Unmount("note")
-		end)
+		UI:Notify(says, { TtlMs = 10000, Group = "telemetry" })
 	end)
 end)
 

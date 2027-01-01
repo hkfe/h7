@@ -66,6 +66,61 @@ fn unknown_names_and_bad_bytes_are_errors() {
     let real = Json::services().unwrap();
     assert_eq!(
         real.message("h7.svc.common.ServiceError", &[]).unwrap(),
-        r#"{"code":"","message":"","next":"","cause":"","details":""}"#
+        r#"{"code":"","message":"","next":"","cause":"","details":"","problem":null}"#
     );
+}
+
+#[test]
+fn errors_carry_codec_codes() {
+    use h7_errors::{Coded, H7Error, codes};
+    let bad = json()
+        .message("h7.svc.sample.Item", &[0xff, 0xff])
+        .unwrap_err();
+    assert_eq!(bad.code(), codes::CODEC_BAD_PAYLOAD);
+    assert_eq!(H7Error::from(bad).code().as_str(), "h7/codec_bad_payload");
+    let unknown = json().message("h7.svc.sample.Nope", &[]).unwrap_err();
+    assert_eq!(unknown.code(), codes::CODEC_UNKNOWN_MESSAGE);
+    let Err(descriptors) = Json::new(&[0xff]) else {
+        panic!("a bad descriptor set decoded");
+    };
+    assert_eq!(descriptors.code(), codes::CODEC_DESCRIPTORS);
+}
+
+#[test]
+fn a_secret_field_prints_hidden_at_any_depth() {
+    let child = pb::sample::Item {
+        id: "inner".into(),
+        ..Default::default()
+    };
+    let item = pb::sample::Item {
+        id: "outer".into(),
+        children: vec![child],
+        ..Default::default()
+    };
+    let secret = |m: &str, f: &str| m == "h7.svc.sample.Item" && f == "id";
+    let text = json()
+        .redacted("h7.svc.sample.Item", &item.encode_to_vec(), &secret)
+        .unwrap();
+    assert!(!text.contains("outer") && !text.contains("inner"), "{text}");
+    assert_eq!(text.matches(r#""id":"[secret]""#).count(), 2, "{text}");
+    let unset = json().redacted("h7.svc.sample.Item", &[], &secret).unwrap();
+    assert!(
+        unset.starts_with(r#"{"id":"","#),
+        "an unset field shows unset: {unset}"
+    );
+}
+
+/// A state-tree property reads through the `<Type>Node` message that
+/// declares it: a list of messages by their type, an enum by its names.
+#[test]
+fn a_node_property_names_its_message_and_enum_values() {
+    let real = Json::services().unwrap();
+    assert_eq!(
+        real.prop_message("Mount", 7).as_deref(),
+        Some("h7.svc.plugins.UiNode")
+    );
+    assert_eq!(real.prop_message("Mount", 3), None, "title is a string");
+    assert_eq!(real.prop_enum("Mount", 1, 2).as_deref(), Some("sidebar"));
+    assert_eq!(real.prop_enum("Mount", 1, 99), None);
+    assert_eq!(real.prop_message("NoSuchType", 1), None);
 }

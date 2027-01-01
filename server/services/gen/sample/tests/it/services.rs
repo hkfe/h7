@@ -162,8 +162,14 @@ async fn typed_errors_travel_with_code_message_next_and_details() {
             .id,
         "missing"
     );
+    assert_eq!(e.fields, [("id".to_string(), "missing".to_string())]);
+    // The field values do not travel on their own.
     let wire: pb::common::ServiceError = e.clone().into();
-    assert_eq!(rt::ServiceError::from(wire), e);
+    let sent = rt::ServiceError {
+        fields: Vec::new(),
+        ..e
+    };
+    assert_eq!(rt::ServiceError::from(wire), sent);
     assert_eq!(unary("rename", &[]).await.unwrap_err().code, "h7/conflict");
 }
 
@@ -319,6 +325,16 @@ fn the_registry_is_the_permission_list() {
         registry::event_by_log_kind("sample.renamed").unwrap().event,
         "renamed"
     );
+    let renamed = registry::kind("sample.renamed").unwrap();
+    assert_eq!(
+        (renamed.message, renamed.summary),
+        (
+            "h7.svc.sample.RenamedEvent",
+            "An item was renamed: {id}, {title}"
+        )
+    );
+    assert_eq!(registry::KINDS.len(), 1);
+    assert!(registry::kind("sample.key_rotated").is_none());
     assert!(registry::error("h7/busy").is_some());
     assert!(registry::error("h7/bad_argument").is_some());
     let typing = registry::remote("sample", "typing").unwrap();

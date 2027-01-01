@@ -12,11 +12,13 @@ pub type Fields = BTreeMap<String, Field>;
 /// State-tree node properties by name.
 pub type Props = BTreeMap<String, Prop>;
 
-/// One `*.toml` file. A file without `[service]` holds only shared `[errors]`.
+/// One `*.toml` file. A file without `[service]` holds only shared `[errors]`;
+/// a file under `errors/` holds only `[area]` and `[errors]`.
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SchemaFile {
     pub service: Option<ServiceHeader>,
+    pub area: Option<AreaHeader>,
     #[serde(default)]
     pub types: BTreeMap<String, TypeDef>,
     #[serde(default)]
@@ -33,10 +35,162 @@ pub struct SchemaFile {
     pub nodes: BTreeMap<String, NodeDef>,
     #[serde(default)]
     pub actions: BTreeMap<String, ActionDef>,
+    #[serde(default)]
+    pub client_commands: BTreeMap<String, ClientCommandDef>,
+    pub reserved: Option<ReservedDef>,
+    #[serde(default)]
+    pub scopes: BTreeMap<String, ScopeDef>,
+    #[serde(default)]
+    pub params: BTreeMap<String, ParamDef>,
+    #[serde(default)]
+    pub hooks: BTreeMap<String, HookDef>,
+}
+
+/// `[hooks.<key>]`: a hook point (plugin API v3 spec 8.1), a fixed moment
+/// where plugins act as one ordered chain. A manifest names it by its key.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HookDef {
+    /// Its public name in Luau and docs, dotted: `tool.check`.
+    pub name: String,
+    /// Required: what a plugin may do there, in plain words.
+    #[serde(default)]
+    pub doc: String,
+    /// The scope a plugin must hold, `<key>:<scope>`.
+    pub scope: String,
+    /// What a handler gets: a type in the same file.
+    pub input: String,
+    /// What a handler may answer: values of the file's `HookVerdict` enum.
+    pub verdicts: Vec<String>,
+    pub combine: Combine,
+    /// One deadline for the whole chain, at most 5000.
+    pub deadline_ms: u32,
+    /// What a fault, a timeout or a lost holder counts as, by default.
+    pub fail: String,
+    /// What a plugin may pick instead with `fail = ...` in its manifest.
+    pub fail_choices: Vec<String>,
+    /// stable (the default), proposed or internal (plugin API v3 spec 16.5).
+    #[serde(default)]
+    pub level: Level,
+    /// The plugins an `internal` point is for, by name. Required with
+    /// `internal`, and only with it.
+    #[serde(default)]
+    pub internal_for: Vec<String>,
+    /// The plugin API release it first appeared in, such as `3.2`.
+    pub since: Option<String>,
+    /// When it was deprecated, what to use instead and the release that
+    /// removes it.
+    pub deprecated: Option<Deprecation>,
+}
+
+/// How settled a call, event or hook point is (plugin API v3 spec 16.5):
+/// stable for every plugin, proposed for dev plugins only, internal for
+/// the plugins the schema names.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    #[default]
+    Stable,
+    Proposed,
+    Internal,
+}
+
+/// `deprecated = { since, use, removal }` on a call, event or hook point.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Deprecation {
+    /// The release that deprecated it, such as `3.4`.
+    pub since: String,
+    /// What to use instead, if anything: `Threads.Events`.
+    #[serde(rename = "use")]
+    pub use_: Option<String>,
+    /// The release that removes it, such as `4.0`.
+    pub removal: String,
+}
+
+/// How a hook point's chain ends: strictest (deny over ask over pass),
+/// sequence (each hook sees the last one's output) or first (the first
+/// verdict other than pass wins).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Combine {
+    Strictest,
+    Sequence,
+    First,
+}
+
+/// `[scopes.<name>]`: a part of the service a plugin may be granted. Its
+/// tool is `<key>:<name>`, and it holds every call and remote that requires
+/// that tool (spec 7.1).
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScopeDef {
+    /// Required: what the person is agreeing to, in plain words.
+    #[serde(default)]
+    pub doc: String,
+    /// Granted when a plugin declares the service, without `scopes = [...]`.
+    /// Only for scopes whose calls change nothing.
+    #[serde(default)]
+    pub basic: bool,
+    /// Other scopes of this service it includes.
+    #[serde(default)]
+    pub implies: Vec<String>,
+    /// Whether a plugin may hold it at all. Default true.
+    pub grantable: Option<bool>,
+    /// Granting it on update needs fresh consent.
+    #[serde(default)]
+    pub sensitive: bool,
+    /// When the person is asked. Default none, or install when sensitive.
+    pub consent: Option<Consent>,
+    /// Declaring it loads the plugin at start.
+    #[serde(default)]
+    pub eager: bool,
+    /// Registry tiers that may declare it; empty for every tier.
+    #[serde(default)]
+    pub tiers: Vec<String>,
+}
+
+/// When a person is asked to agree to a scope: never, at install, or the
+/// first time a default plugin uses it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Consent {
+    None,
+    Install,
+    FirstUse,
+}
+
+/// `[params.<name>]`: a list a plugin declares next to the service, such as
+/// `hosts = [...]` for `net`.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ParamDef {
+    pub kind: ParamKind,
+    /// A plugin that declares the service must set it.
+    #[serde(default)]
+    pub required: bool,
+    /// The values it may hold (enum-list only).
+    #[serde(default)]
+    pub values: Vec<String>,
+    /// Tokens only some tiers may use, with those tiers (paths only):
+    /// `{ "$home" = ["official"] }`.
+    #[serde(default)]
+    pub token_tiers: BTreeMap<String, Vec<String>>,
+}
+
+/// What a parameter's entries are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ParamKind {
+    Paths,
+    Programs,
+    Hosts,
+    EnumList,
+    ToolList,
 }
 
 /// `[actions.<name>]`: a client action that keys bind to, with the id
-/// `<key>.<name>`. Keys stay local to each client; the ids are shared.
+/// `<key>.<name>`. The ids are shared; most keys stay local to each client.
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ActionDef {
@@ -45,6 +199,59 @@ pub struct ActionDef {
     pub label: String,
     #[serde(default)]
     pub doc: String,
+    /// Its default keys (`"ctrl+b"`), listed in the catalog's actions.
+    /// Empty leaves the keys to each client.
+    #[serde(default)]
+    pub keys: Vec<String>,
+}
+
+/// `[client_commands.<name>]`: a `/` command a window runs itself, such as
+/// `/clear` (contract spec 6.5). The name is what the person types, without
+/// the slash.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClientCommandDef {
+    /// Required: what clients show for it, in the server's words.
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub doc: String,
+    /// Required: the id of the client action it runs (`actions.quit`).
+    #[serde(default)]
+    pub action: String,
+}
+
+/// `[reserved]`: the keys H7 keeps for itself (plugin API v3 spec 10.2).
+/// One file has it. `h7 plugin check` warns about a plugin key that starts
+/// with one, the catalog refuses a person's `[keys]` chord that does
+/// (`h7/config_key_reserved`), and `@h7/client`'s keymap drops it.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReservedDef {
+    /// Keys H7 uses in every mode, written as the keymap writes them
+    /// (`ctrl+c`). No action takes one.
+    #[serde(default)]
+    pub core: Vec<String>,
+    /// Keys the composer, the cards and the lists answer to (`enter`).
+    /// With any plain character, only a plugin's own surface takes one.
+    #[serde(default)]
+    pub input: Vec<String>,
+}
+
+/// `[area]`: an area of error codes that belongs to no service (error codes
+/// spec 5.2). Only a file under `errors/` has one, and the file is named
+/// after it.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AreaHeader {
+    /// snake_case, the file's name.
+    pub name: String,
+    /// Every new code's name starts with it (`wire_`). Empty only for a
+    /// closed list such as `core`.
+    pub prefix: String,
+    pub doc: String,
+    /// The folder that owns its codes (`server/wire`).
+    pub owner: String,
 }
 
 /// `[service]`: who this file describes.
@@ -58,6 +265,10 @@ pub struct ServiceHeader {
     /// Semver of the service surface.
     pub version: String,
     pub doc: String,
+    /// A runtime-local service (files under `local/`): version, scopes and
+    /// params only, nothing on the wire.
+    #[serde(default)]
+    pub local: bool,
 }
 
 /// One field of a type, call, event, remote or error.
@@ -114,7 +325,7 @@ pub struct EnumDef {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Requires {
-    /// The `tools` fact, `area:name`. Defaults to `<key>:<call>`.
+    /// The `tools` fact, `<key>:<scope>`. Defaults to `<key>:<call>`.
     pub tool: Option<String>,
     /// The `workspace` fact: none, read (read-only is enough) or write.
     #[serde(default)]
@@ -176,6 +387,29 @@ pub struct CallDef {
     /// without their payload. Only a vault call's args may hold a `secret` field.
     #[serde(default)]
     pub vault: bool,
+    /// Served, or parked: in the types but failing `h7/parked` when called.
+    #[serde(default)]
+    pub status: CallStatus,
+    /// stable (the default), proposed or internal (plugin API v3 spec 16.5).
+    #[serde(default)]
+    pub level: Level,
+    /// The plugins an `internal` call is for, by name. Required with
+    /// `internal`, and only with it.
+    #[serde(default)]
+    pub internal_for: Vec<String>,
+    /// The plugin API release it first appeared in, such as `3.2`.
+    pub since: Option<String>,
+    /// When it was deprecated, what to use instead and the release that
+    /// removes it.
+    pub deprecated: Option<Deprecation>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CallStatus {
+    #[default]
+    Served,
+    Parked,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -196,19 +430,74 @@ pub struct EventDef {
     /// Written to the thread's event log.
     #[serde(default)]
     pub log: bool,
+    /// The one line a client shows for a logged event, with `{field}` for a
+    /// field's value. Unset, it is the doc's first sentence and up to two
+    /// of the first fields.
+    pub summary: Option<String>,
+    /// stable (the default), proposed or internal (plugin API v3 spec 16.5).
+    #[serde(default)]
+    pub level: Level,
+    /// The plugins an `internal` event is for, by name. Required with
+    /// `internal`, and only with it.
+    #[serde(default)]
+    pub internal_for: Vec<String>,
+    /// The plugin API release it first appeared in, such as `3.2`.
+    pub since: Option<String>,
+    /// When it was deprecated, what to use instead and the release that
+    /// removes it.
+    pub deprecated: Option<Deprecation>,
 }
 
+/// `[errors.<name>]`: one error code. The class keys (`class`, `severity`,
+/// `fixer`, `retry`) go together: set all four or none.
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ErrorDef {
     /// Defaults to `h7/<name>`.
     pub code: Option<String>,
-    /// What went wrong; `{field}` fills in a details field.
+    /// A short, fixed line, always safe to show. Required with the class keys.
+    #[serde(default)]
+    pub title: String,
+    /// What went wrong; `{field}` fills in a details field. Required outside
+    /// `errors/`; empty there means the raise site's text.
+    #[serde(default)]
     pub message: String,
-    /// The next step for the person.
+    /// The next step for the person. Required unless `fixer` is `none` or `author`.
+    #[serde(default)]
     pub next: String,
+    /// What the fixer must change. Required when `fixer` is `author`.
+    #[serde(default)]
+    pub fix: String,
     #[serde(default)]
     pub doc: String,
+    /// What kind of failure: input, grant, config, setup, network, backend,
+    /// plugin, state, limit, transient, h7 or info.
+    pub class: Option<String>,
+    /// info, warn, error or fatal.
+    pub severity: Option<String>,
+    /// Who can fix it: person, author, h7 or none.
+    pub fixer: Option<String>,
+    /// Whether the same request may succeed later: no, yes or auto.
+    pub retry: Option<String>,
+    /// What may reach a window: message (the default), title or log.
+    pub show: Option<String>,
+    /// The fields that make two occurrences the same problem.
+    #[serde(default)]
+    pub once: Vec<String>,
+    /// The request itself was wrong, so whoever sent it fixes it.
+    #[serde(default)]
+    pub caller_fault: bool,
+    /// How the SDK's link loops treat it: fatal, unpaired or attach.
+    pub link: Option<String>,
+    /// The version it first appeared in. Default: when it entered errors.lock.
+    pub since: Option<String>,
+    /// The release that removes it.
+    pub deprecated: Option<String>,
+    /// Old codes it takes over; errors.lock keeps each as renamed.
+    #[serde(default)]
+    pub replaces: Vec<String>,
+    /// Its area when not its service's own (service files only).
+    pub area: Option<String>,
     /// Details sent with the error (service files only; scalars only).
     #[serde(default)]
     pub fields: Fields,
@@ -271,7 +560,8 @@ pub struct NodeDef {
     /// Address pattern under `h7://<owner>/<node>/`: kind/id pairs, ids may be `{name}`.
     pub path: String,
     pub visibility: Visibility,
-    /// Node types that may sit below it.
+    /// Node types that may sit below it: `Name` for a node of this
+    /// service, `key.Name` for a node of another service.
     #[serde(default)]
     pub children: Vec<String>,
     #[serde(default)]

@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use h7_errors::codes;
+
 use crate::manifest::Manifest;
 use crate::manifest::problem::{Fix, Problem};
 
@@ -31,6 +33,12 @@ pub struct Setting {
     pub hosts: Vec<String>,
     /// Schema 3: a repo's `.h7/config.toml` may set it for its folder.
     pub folder: bool,
+    /// Schema 3: a thread may set it for that thread alone.
+    pub thread: bool,
+    /// Schema 3: it widens what the plugin does (an allow list, "run
+    /// without asking"), so a folder never sets it. `None` when the
+    /// manifest does not say.
+    pub loosens: Option<bool>,
 }
 
 /// What a setting holds.
@@ -79,6 +87,22 @@ pub struct Pattern {
 }
 
 impl Setting {
+    /// Why a folder's `.h7/config.toml` may not set it; `None` when it may
+    /// (plugin API v3 spec 11.1).
+    pub fn folder_refuses(&self) -> Option<&'static str> {
+        if self.secret {
+            Some("it is a secret")
+        } else if !self.hosts.is_empty() {
+            Some("it names hosts")
+        } else if self.loosens == Some(true) {
+            Some("it loosens what the plugin does")
+        } else if !self.folder {
+            Some("the plugin does not let a folder set it")
+        } else {
+            None
+        }
+    }
+
     /// Whether only a `Maybe` getter may read it: optional with no
     /// default, so it can be unset.
     pub fn needs_maybe(&self) -> bool {
@@ -316,7 +340,7 @@ pub fn effective_settings(m: &Manifest, cfg: &toml::Table) -> Effective {
                 out.problems.push(
                     Problem::core(
                         &m.name,
-                        "setting_invalid",
+                        codes::PLUGIN_SETTING_INVALID,
                         format!("{} is a secret: it is not read from config.toml; set it in /plugins and remove it here", key.join(".")),
                     )
                     .with_key(key),
@@ -338,7 +362,7 @@ pub fn effective_settings(m: &Manifest, cfg: &toml::Table) -> Effective {
             Some((v, key, from_legacy)) => {
                 if from_legacy {
                     out.problems.push(
-                        Problem::core(&m.name, "legacy_setting", format!("{} is read from [{}] in config.toml; it belongs under [plugins.{}]", s.key, m.name, m.name))
+                        Problem::core(&m.name, codes::PLUGIN_SETTING_LEGACY, format!("{} is read from [{}] in config.toml; it belongs under [plugins.{}]", s.key, m.name, m.name))
                             .with_key(key.clone())
                             .with_fix(Fix::MigrateLegacySettings),
                     );
@@ -349,7 +373,7 @@ pub fn effective_settings(m: &Manifest, cfg: &toml::Table) -> Effective {
                         out.problems.push(
                             Problem::core(
                                 &m.name,
-                                "setting_invalid",
+                                codes::PLUGIN_SETTING_INVALID,
                                 format!("{}: {e}; using the default", key.join(".")),
                             )
                             .with_key(key)
@@ -376,7 +400,7 @@ pub fn effective_settings(m: &Manifest, cfg: &toml::Table) -> Effective {
             out.problems.push(
                 Problem::core(
                     &m.name,
-                    "setting_unknown",
+                    codes::PLUGIN_SETTING_UNKNOWN,
                     format!(
                         "[plugins.{}] sets {key}, which the plugin does not declare{hint}",
                         m.name

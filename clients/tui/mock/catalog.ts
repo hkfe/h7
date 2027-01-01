@@ -84,7 +84,7 @@ export class MockCatalog {
   ) {
     gateway.handle("catalog", "select", (args) => {
       const req = fromBinary(SelectRequestSchema, args)
-      const pick: CatalogPick = { ...(req.provider !== undefined ? { provider: req.provider } : {}), ...(req.model !== undefined ? { model: req.model } : {}), options: { ...req.options } }
+      const pick: CatalogPick = { ...(req.provider !== undefined ? { provider: req.provider } : {}), ...(req.model !== undefined ? { model: req.model } : {}), options: { ...req.options }, ...(req.keepLogin ? { keepLogin: true } : {}) }
       this.select(req.thread, pick)
       return toBinary(SelectReplySchema, create(SelectReplySchema, {}))
     })

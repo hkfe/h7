@@ -1,16 +1,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 //! Plan 9 Task 1: every thread code is in the registry the server installs
-//! (`BUILTIN` plus the schema's `SPECS`) with the next step
+//! (`BUILTIN`, generated from the schema) with the next step
 //! `h7_threads::codes::next_step` shows.
 
 use h7_errors::{BUILTIN, Registry};
-use h7_services_api::error_specs::SPECS;
 use h7_threads::codes;
 
 #[test]
 fn every_thread_code_is_registered_with_its_next_step() {
-    let reg = Registry::from_parts(&[BUILTIN, SPECS]).unwrap();
+    let reg = Registry::from_parts(&[BUILTIN]).unwrap();
     for code in codes::ALL {
         let spec = reg
             .by_text(code)
@@ -22,11 +21,10 @@ fn every_thread_code_is_registered_with_its_next_step() {
 }
 
 #[test]
-fn only_thread_exists_comes_from_the_schema() {
+fn every_thread_code_is_builtin() {
     let builtin = Registry::builtin();
     for code in codes::ALL {
-        let in_builtin = builtin.by_text(code).is_some();
-        assert_eq!(in_builtin, code != codes::THREAD_EXISTS, "{code}");
+        assert!(builtin.by_text(code).is_some(), "{code}");
     }
 }
 

@@ -86,11 +86,11 @@ job's timeout, and a suite that runs out of time is red:
 | `tsan` | `run.sh tsan <crate>`, the same crate | 60 min |
 | `models` | `RUSTFLAGS="--cfg h7_loom"` (or `shuttle`) `cargo test --release -p <crate> -- loom` (or `shuttle`) for every crate with `cfg(h7_loom)` or `cfg(shuttle)` dependencies: a model test's path must name its model (`loom_tests::...`), and a crate where none ran is red | 60 min |
 | `mutants` | `cargo mutants -p <crate> --no-shuffle --shard k/n` on one 0.6 crate a night (settings in `.cargo/mutants.toml`): a crate with more than 200 mutants is cut into shards, one shard per visit of the rotation. Missed mutants do not make it red: they go to the job summary and the issue `Mutants missed: <crate>` (label `mutants`, which does not block a release) | 150 min |
-| `bench` | `bench/run.sh` for every crate with `benches/` (bench/README.md) | 60 min |
+| `bench` | `devtools/bench/run.sh` for every crate with `benches/` (devtools/bench/README.md) | 60 min |
 
 A manual run (Actions, nightly-deep, "Run workflow") can pick `suites`
 and a `crate` for asan, tsan and mutants. A pull request that changes the
-workflow, `.cargo/mutants.toml`, `bench/` or this folder runs every suite
+workflow, `.cargo/mutants.toml`, `devtools/bench/` or this folder runs every suite
 in smoke mode on `h7-errors`, without touching issues.
 
 The sanitizers have one job each, `asan` and `tsan`, each with a 60 minute slice. Each night
