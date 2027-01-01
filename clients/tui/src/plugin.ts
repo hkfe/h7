@@ -9,8 +9,11 @@
 // there, next to the stubs that only point to the Store and fail when run),
 // and taking the first that runs and is Python 3.9 or later.
 //
+// `dev` loads a plugin folder into the home's server for as long as it
+// runs (`plugin_dev.ts`).
+//
 // 0.5's plugin authoring and seeding commands (`reset-defaults`, `new`,
-// `check`, `tools`, `dev`, `play`, `pack`, `publish`, `consent`) ran the 0.5
+// `check`, `tools`, `play`, `pack`, `publish`, `consent`) ran the 0.5
 // h7-server; H7 0.6.0 has no server side for them, so they say so.
 
 import { spawnSync } from "node:child_process"
@@ -26,6 +29,7 @@ import type { Request, UiMessage } from "./connection/port"
 import { h7Code, linkClosed } from "./connection/sdk/errors"
 import { serverPath } from "./connection/start"
 import { childStatus, fail, failedStatus } from "./exit"
+import { type DevDeps, runDev } from "./plugin_dev"
 
 /** The ways to start Python, in the order they are tried (as in h7-server's pkg.rs). */
 export const CANDIDATES: [string, string[]][] = [
@@ -125,6 +129,7 @@ export const CLI_VERBS: readonly string[] = ["test", "dry-run", "new", "check", 
 
 export const PLUGIN_USAGE = `usage: h7 plugin list | install <name> [version] | update [name] | remove <name> | reload <name> | log <name> [lines]
        h7 plugin search <words> | info <name>
+       h7 plugin dev [dir]
        h7 plugin test [dir] [--json] [-k <text>] | dry-run [dir] [--json]
        h7 plugin new <name> [--dir <parent>] | check [--json] [--strict] [dir...] | types [dir]
        h7 plugin pack [dir] [--out <dir>] [--json] | publish [dir] --dry-run [--out <dir>]
@@ -133,10 +138,9 @@ export const PLUGIN_USAGE = `usage: h7 plugin list | install <name> [version] | 
 /** 0.5 `h7 plugin` commands H7 0.6.0 does not have, and what to use instead. */
 export const REPLACED: Readonly<Record<string, string>> = {
   tools: "h7 plugin check runs no Luau tools in 0.6, so there is nothing to install",
-  dev: "put the plugin folder in <H7 home>/plugins/<name>, then h7 plugin reload <name> after each change",
   play: "h7 plugin test runs a plugin's specs; there is no playground in 0.6",
   consent: "h7 plugin install <name> asks for what the plugin needs, on this terminal or in a window",
-  migrate: "every official plugin is schema 3; h7 plugin check says what a plugin needs",
+  migrate: "run h7-server plugin migrate <folder> to move a schema 3 plugin to schema 4",
 }
 
 /** What `h7 plugin <verb>` says for a 0.5 command H7 0.6.0 does not have. */
@@ -156,6 +160,8 @@ export interface PluginLink {
 
 export interface PluginDeps {
   env?: NodeJS.ProcessEnv
+  /** What `h7 plugin dev` uses (tests give fakes). */
+  dev?: DevDeps
   /** Links to the home's server as the command line's client (`tui-1-cli`), starting it when none runs. */
   open?: (home: string, env: NodeJS.ProcessEnv) => Promise<PluginLink>
   /** Asks a question on this terminal: the chosen option's index, or null (no answer here). */
@@ -295,6 +301,7 @@ export async function runPlugin(argv: string[], env: NodeJS.ProcessEnv = process
     ;(deps.out ?? console.log)(PLUGIN_USAGE)
     return 0
   }
+  if (verb === "dev") return runDev(argv.slice(1), { env, ...(deps.out ? { out: deps.out } : {}), ...(deps.err ? { err: deps.err } : {}), ...deps.dev })
   if (SERVER_VERBS.includes(verb)) return runOnServer(argv, { env, ...deps })
   if (CLI_VERBS.includes(verb)) return runServerCli(argv, env, deps)
   // 0.5's reset-defaults: the 0.6 server's `plugin defaults --reset`.

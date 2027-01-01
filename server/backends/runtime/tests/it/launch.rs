@@ -191,6 +191,7 @@ fn install(min: &str, checked: &str) -> h7_backend_contract::Install {
         version_args: vec!["--version".into()],
         hint: "npm install -g agent".into(),
         nested_env: Vec::new(),
+        args: Vec::new(),
     }
 }
 

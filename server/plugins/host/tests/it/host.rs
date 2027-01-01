@@ -205,6 +205,30 @@ async fn log_shows_the_lines_and_revives() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn peek_log_shows_the_lines_and_leaves_a_held_plugin_held() {
+    // `h7 plugin dev` reads a plugin that keeps failing this way.
+    let h = start_host(&["crash"], RestartPolicy::plugin()).await;
+    until("stopped", || {
+        h.store.last(&addr("crash"), "plugins.stopped")
+    })
+    .await;
+    held(&h, "crash").await;
+    let lines = h.host.peek_log("crash").unwrap();
+    assert!(
+        lines.iter().any(|l| l.text.contains("src/init.luau:4")),
+        "{lines:?}"
+    );
+    assert!(
+        matches!(h.kernel.presence(&addr("crash")), Presence::Cold { .. }),
+        "peek_log does not revive it"
+    );
+    assert!(matches!(
+        h.host.peek_log("nope"),
+        Err(HostError::Unknown(_))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_restarter_wakes_an_eager_plugin_after_its_hold() {
     // Real time with 400 ms holds (review I4), clamped to the kernel's
     // 1 s minimum: the kernel's hold and the book both use

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 
 import { H7Error } from "../../src/errors"
 import {
+  CLI_TOOLS,
   DEBUG_TOOLS,
   ensureKey,
   lacksNamed,
@@ -142,6 +143,15 @@ test("the local window's tools still name logs:read, server:stop and accounts:us
   expect(tools).toContain("server:stop")
   expect(tools).toContain("accounts:use")
   expect(LOCAL_ISOLATION).toBe("I0")
+})
+
+test("the command line's tools are the window's and plugins:dev, which the window lacks", () => {
+  expect(CLI_TOOLS.split(",")).toEqual([...LOCAL_TOOLS.split(","), "plugins:dev"])
+  expect(LOCAL_TOOLS.split(",")).not.toContain("plugins:dev")
+  // A command line paired with the window's tools pairs again for h7 plugin dev, and not after.
+  expect(pairReason({ tools: LOCAL_TOOLS.split(","), isolation: "I0" }, CLI_TOOLS, LOCAL_ISOLATION)).toBe("lacks_tools")
+  expect(pairReason({ tools: CLI_TOOLS.split(","), isolation: "I0" }, CLI_TOOLS, LOCAL_ISOLATION)).toBeUndefined()
+  expect(pairReason({ tools: CLI_TOOLS.split(","), isolation: "I0" }, LOCAL_TOOLS, LOCAL_ISOLATION)).toBeUndefined()
 })
 
 test("lacksNamed counts only a pairing with *", () => {

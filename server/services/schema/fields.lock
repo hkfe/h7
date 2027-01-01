@@ -288,6 +288,7 @@ models = 9
 modes = 10
 name = 2
 resume = 5
+source = 15
 steer = 8
 subagents = 6
 why = 14
@@ -306,6 +307,7 @@ models = "list<ModelInfo>"
 modes = "list<ModeInfo>"
 name = "string"
 resume = "bool"
+source = "string?"
 steer = "bool"
 subagents = "string"
 why = "string?"
@@ -411,6 +413,7 @@ max_output = 5
 name = 2
 price_input_per_mtok = 11
 price_output_per_mtok = 12
+source = 13
 
 [messages."h7.svc.backends.ModelInfo".retired]
 
@@ -427,6 +430,7 @@ max_output = "u64"
 name = "string"
 price_input_per_mtok = "f64?"
 price_output_per_mtok = "f64?"
+source = "string?"
 
 [messages."h7.svc.backends.ModelLabelReply".live]
 label = 1
@@ -3228,6 +3232,40 @@ name = 1
 call = "string"
 name = "string"
 
+[messages."h7.svc.plugins.DevAddReply".live]
+added = 2
+name = 1
+
+[messages."h7.svc.plugins.DevAddReply".retired]
+
+[messages."h7.svc.plugins.DevAddReply".types]
+added = "bool"
+name = "string"
+
+[messages."h7.svc.plugins.DevAddRequest".live]
+dir = 1
+
+[messages."h7.svc.plugins.DevAddRequest".retired]
+
+[messages."h7.svc.plugins.DevAddRequest".types]
+dir = "string"
+
+[messages."h7.svc.plugins.DevRemoveReply".live]
+name = 1
+
+[messages."h7.svc.plugins.DevRemoveReply".retired]
+
+[messages."h7.svc.plugins.DevRemoveReply".types]
+name = "string"
+
+[messages."h7.svc.plugins.DevRemoveRequest".live]
+dir = 1
+
+[messages."h7.svc.plugins.DevRemoveRequest".retired]
+
+[messages."h7.svc.plugins.DevRemoveRequest".types]
+dir = "string"
+
 [messages."h7.svc.plugins.HookAnswer".live]
 code = 4
 lost = 5
@@ -3296,11 +3334,13 @@ lines = "list<LogLine>"
 
 [messages."h7.svc.plugins.LogRequest".live]
 name = 1
+peek = 2
 
 [messages."h7.svc.plugins.LogRequest".retired]
 
 [messages."h7.svc.plugins.LogRequest".types]
 name = "string"
+peek = "bool"
 
 [messages."h7.svc.plugins.MountNode".live]
 at = 6

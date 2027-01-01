@@ -1350,6 +1350,30 @@
         }
       }
     },
+    "plugins.dev_add": {
+      "tool": "plugins:dev",
+      "stream": false,
+      "request": "h7.svc.plugins.DevAddRequest",
+      "args": {
+        "dir": {
+          "n": 1,
+          "type": "string",
+          "secret": false
+        }
+      }
+    },
+    "plugins.dev_remove": {
+      "tool": "plugins:dev",
+      "stream": false,
+      "request": "h7.svc.plugins.DevRemoveRequest",
+      "args": {
+        "dir": {
+          "n": 1,
+          "type": "string",
+          "secret": false
+        }
+      }
+    },
     "plugins.install": {
       "tool": "plugins:manage",
       "stream": false,
@@ -1381,6 +1405,11 @@
         "name": {
           "n": 1,
           "type": "string",
+          "secret": false
+        },
+        "peek": {
+          "n": 2,
+          "type": "bool",
           "secret": false
         }
       }

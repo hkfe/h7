@@ -119,10 +119,8 @@ agent gets plugin tools only when it declares HTTP MCP; one that takes
 only stdio gets a notice instead. The catalog's `Provider.plugin_tools` says how each backend's agent
 gets plugin tools: `native`, `mcp` or `none`. Clients do not show it yet.
 
-`h7 plugin new <name> [--with ui,tools,storage] [--dir PATH]` makes a
-schema-3 plugin that passes the check: a command, a key action and a
-setting, plus a status bar segment, a tool the agent can call, or a
-store.
+`h7 plugin new <name> [--dir PATH]` makes a plugin that passes the
+check: a command, a key action and a setting.
 
 The same checker is `h7-manifest` (`devtools/manifest`, over the plugin
 host's `server/plugins/host/src/manifest`), for the registry scripts:
@@ -479,6 +477,8 @@ waits for its first use:
 
 - a command in `[commands]`: `/` lists it before it loads;
 - a key in `[keys]`: the window binds it before it loads;
+- a tool in `[tools]`: the agent sees it before it loads, and its first
+  call loads the plugin and goes on to it;
 - an event kind in `load.events`: one H7 sends plugins, such as
   `thinking` or `turn_ended` (not a bus event or `settings_changed`);
 - a session opening in a folder where one of `load.files` matches, such
