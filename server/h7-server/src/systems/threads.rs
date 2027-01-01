@@ -21,19 +21,25 @@ use h7_identity::{KeyKind, KeyStore, Keyring, TrustedIssuers};
 use h7_kernel::notice::NoticeSink;
 use h7_kernel::store::{ActorStore, BoxFuture};
 use h7_kernel::{Address, Body, ChainHead, Letter};
+use h7_plugins_host::host::PluginHost;
 use h7_services_api::pb::approvals::Rule;
 use h7_services_api::pb::catalog::FollowRouteRequest;
+use h7_services_api::pb::plugins::RunHookReply;
+use h7_services_api::rt::{HookInfo, ServiceError};
 use h7_services_host::follow::Follower;
 use h7_services_host::{ThreadEvents, service_address};
 use h7_statetree::derive::Derivers;
 use h7_statetree::replicator::Replicator;
 use h7_store::store::Store;
 use h7_threads::actor::ThreadDeps;
+use h7_threads::approval::gate::{ApprovalHooks, NoHooks};
 use h7_threads::approval::kept::ApprovalsConfig;
 use h7_threads::approval::narrow::{ApprovalRules, RulesSource};
+use h7_threads::approval::plugins::{GateHooks, PluginHooks};
 use h7_threads::approve::WardenTools;
 use h7_threads::budgets::LogBudgets;
 use h7_threads::grants::{NodeGrants, root_limits};
+use h7_threads::hooks::HookChains;
 use h7_threads::host::{BackendHost, CliFactory, EngineFactory, ProgramFor};
 use h7_threads::keeper::{KeeperConfig, SysinfoProbe};
 use h7_threads::limits::{HelperQueue, rate_gate};
@@ -387,6 +393,9 @@ pub struct ThreadsSystem {
     pool: Mutex<Option<Arc<ProcessPool>>>,
     /// `Booted::engines`: backends in place of the build's (tests).
     engines: Option<Vec<Arc<dyn EngineFactory>>>,
+    /// The plugin host, once the plugins system started it: the gate runs
+    /// plugins' `tool.check` through it.
+    chains: Arc<PluginChains>,
 }
 
 impl ThreadsSystem {
@@ -407,7 +416,15 @@ impl ThreadsSystem {
             system: Mutex::new(None),
             pool: Mutex::new(None),
             engines: booted.engines.clone(),
+            chains: Arc::default(),
         }
+    }
+
+    /// Runs hook chains through `chains`, which the plugins system fills
+    /// when its host starts.
+    pub fn with_chains(mut self, chains: Arc<PluginChains>) -> ThreadsSystem {
+        self.chains = chains;
+        self
     }
 
     fn system(&self) -> std::sync::MutexGuard<'_, Option<ThreadSystem>> {
@@ -523,17 +540,20 @@ impl System for ThreadsSystem {
                 Some(s) => deps.with_follower(Arc::new(CatalogFollower::start(Arc::downgrade(s)))),
                 None => deps,
             };
-            // G8: the gate applies the approvals service's deny and ask rules.
-            let deps = match service_address(&core.node, "approvals") {
-                Ok(log) => deps.with_hooks(Arc::new(ApprovalRules::new(Arc::new(ServiceRules {
+            // G8: the gate applies the approvals service's deny and ask
+            // rules, then plugins' `tool.check` (plugin API v3 8.6).
+            let rules: Arc<dyn ApprovalHooks> = match service_address(&core.node, "approvals") {
+                Ok(log) => Arc::new(ApprovalRules::new(Arc::new(ServiceRules {
                     store: core.store.clone(),
                     log,
-                })))),
+                }))),
                 Err(e) => {
                     tracing::warn!(error = %e, "the gate reads no approvals rules");
-                    deps
+                    Arc::new(NoHooks)
                 }
             };
+            let plugins = Arc::new(PluginHooks::new(self.chains.clone()));
+            let deps = deps.with_hooks(Arc::new(GateHooks::new(rules, plugins)));
             // The system's own grant (creates, keeper letters, placement
             // calls): a root grant for `system/threads`, renewed before it
             // expires.
@@ -591,6 +611,90 @@ impl System for ThreadsSystem {
                 .take();
             if let Some(pool) = pool {
                 pool.shutdown().await;
+            }
+        })
+    }
+}
+
+/// The plugin host as the thread actors see it (plugin API v3 8.3). The
+/// plugins system starts after the threads system: it fills this when its
+/// host starts and empties it when the host stops or fails to start.
+/// [`PluginChains::starting`] makes one that waits for the host, so no
+/// guard is missed while the server starts (8.1); the default has no host.
+pub struct PluginChains(tokio::sync::watch::Sender<Chains>);
+
+/// Where the plugin host is.
+#[derive(Clone)]
+enum Chains {
+    /// Not started yet: whether a plugin holds a point is not known.
+    Starting,
+    Running(PluginHost),
+    /// Stopped, failed to start, or there is none.
+    Off,
+}
+
+impl Default for PluginChains {
+    fn default() -> PluginChains {
+        PluginChains(tokio::sync::watch::Sender::new(Chains::Off))
+    }
+}
+
+impl PluginChains {
+    /// Chains whose host has not started yet.
+    pub fn starting() -> PluginChains {
+        PluginChains(tokio::sync::watch::Sender::new(Chains::Starting))
+    }
+
+    pub fn set(&self, host: Option<PluginHost>) {
+        self.0
+            .send_replace(host.map_or(Chains::Off, Chains::Running));
+    }
+
+    fn host(&self) -> Option<PluginHost> {
+        match &*self.0.borrow() {
+            Chains::Running(host) => Some(host.clone()),
+            _ => None,
+        }
+    }
+}
+
+impl HookChains for PluginChains {
+    fn held(&self, point: &str) -> usize {
+        self.host().map_or(0, |h| h.hooks().held(point))
+    }
+
+    fn fail(&self, point: &str) -> Option<String> {
+        self.host().and_then(|h| h.hooks().fail(point))
+    }
+
+    fn starting(&self) -> bool {
+        matches!(*self.0.borrow(), Chains::Starting)
+    }
+
+    fn started(&self) -> BoxFuture<'static, ()> {
+        let mut rx = self.0.subscribe();
+        Box::pin(async move {
+            // The sender lives as long as the chains; a closed channel
+            // means nobody will start the host.
+            let _ = rx.wait_for(|c| !matches!(c, Chains::Starting)).await;
+        })
+    }
+
+    fn run(
+        &self,
+        point: &'static HookInfo,
+        input: Vec<u8>,
+        deadline: Duration,
+    ) -> BoxFuture<'static, Result<RunHookReply, ServiceError>> {
+        let host = self.host();
+        Box::pin(async move {
+            match host {
+                Some(host) => host.run_hook(point.name, input, deadline).await,
+                None => Err(ServiceError::new(
+                    h7_errors::codes::UNAVAILABLE.as_str(),
+                    "the plugin host is not running",
+                    "check server.log for why the plugins did not start",
+                )),
             }
         })
     }
