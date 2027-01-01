@@ -49,6 +49,11 @@ describe("tools", function()
 		local text, isError = h:CallTool("busy")
 		expect(text):toBe("toolbox.busy took longer than 50 ms: h7/tools_timeout. This tool is broken; tell the person.")
 		expect(isError):toBe(true)
+		-- The handler was stopped: its sleep ends, and it never runs again.
+		h:Advance(60000)
+		for _, line in h:Log() do
+			expect(string.find(line, "busy woke", 1, true)):toBeNil()
+		end
 	end)
 
 	it("says when a declared tool has no handler", function()

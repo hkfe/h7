@@ -15,6 +15,10 @@
 //! JSON text) or `{ Error = s }` (text the model reads as an error). An
 //! error it raises is the plugin's own: a coded one keeps its code, and
 //! the host words it for the model by its class.
+//!
+//! A call past its tool's `timeout_ms` is stopped: the host calls
+//! [`stop`], and the handler's task never runs again, whatever it waits
+//! on.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,7 +26,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use h7_errors::codes;
-use mlua::{Function, Lua, MultiValue, RegistryKey, Table, UserData, UserDataMethods, Value};
+use mlua::thread::ThreadStatus;
+use mlua::{
+    Function, Lua, MultiValue, RegistryKey, Table, Thread, UserData, UserDataMethods, Value,
+};
 
 use crate::bridge::LocalFn;
 use crate::error::{INTERNAL, SERVICE_UNDECLARED, bad_argument, thrown};
@@ -63,6 +70,9 @@ struct Held {
     /// By tool name: the handler and the id of the `Handle` that set it.
     handlers: RefCell<BTreeMap<String, (u64, RegistryKey)>>,
     next: Cell<u64>,
+    /// By the host's call number: the task of each handler that may still
+    /// run, for [`stop`].
+    running: RefCell<BTreeMap<u64, Thread>>,
     /// [`RUNNER`], compiled once.
     runner: Function,
 }
@@ -76,6 +86,7 @@ fn held(lua: &Lua) -> mlua::Result<Rc<Held>> {
         done: Cell::new(false),
         handlers: RefCell::default(),
         next: Cell::new(1),
+        running: RefCell::default(),
         runner,
     });
     lua.try_set_app_data(Rc::clone(&held))
@@ -187,7 +198,8 @@ pub fn loaded(lua: &Lua) -> Vec<String> {
 /// Runs the plugin's handler for `tool` (its name in `[tools]`) with
 /// `input_json` (the model's input, a JSON object) and `thread` (the
 /// calling thread's address, when known), as a task queued for the next
-/// [`Vm::deliver`](crate::rt::Vm::deliver). `named` is the tool's H7 name
+/// [`Vm::deliver`](crate::rt::Vm::deliver). `call` is the host's number
+/// for the call, which [`stop`] takes. `named` is the tool's H7 name
 /// (`<plugin>.<tool>`), which a failure's message starts with. `reply`
 /// gets the outcome once. With no handler it gets [`Outcome::NoHandler`]
 /// at once.
@@ -198,6 +210,7 @@ pub fn loaded(lua: &Lua) -> Vec<String> {
 /// `reply` gets a failure and the error comes back too.
 pub fn serve(
     lua: &Lua,
+    call: u64,
     named: &str,
     tool: &str,
     input_json: &str,
@@ -213,12 +226,25 @@ pub fn serve(
             return Ok(());
         }
     };
-    let out = begin(lua, named, tool, &input, thread, &reply);
+    let out = begin(lua, call, named, tool, &input, thread, &reply);
     if let Err(err) = &out {
         let why = format!("the tool could not start: {}", cause_of(&err.to_string()));
         send(&reply, Outcome::Failed(failed(named, &why)));
     }
     out
+}
+
+/// Stops the handler of the host's call `call`, which ran past its
+/// tool's timeout: its task is dropped, queued or waiting, so it never
+/// runs again, and it answers nothing. False when it had ended already.
+pub fn stop(lua: &Lua, call: u64) -> mlua::Result<bool> {
+    let held = held(lua)?;
+    let task = held.running.borrow_mut().remove(&call);
+    let Some(task) = task.filter(|t| t.status() == ThreadStatus::Resumable) else {
+        return Ok(false);
+    };
+    signal::abandon(lua, &task)?;
+    Ok(true)
 }
 
 /// Sends `outcome` unless something was sent already.
@@ -245,6 +271,7 @@ fn failed(named: &str, why: &str) -> Failure {
 /// [`serve`] up to the queued task.
 fn begin(
     lua: &Lua,
+    call: u64,
     named: &str,
     tool: &str,
     input: &serde_json::Value,
@@ -292,6 +319,12 @@ fn begin(
         })?
     };
     let task = lua.create_thread(held.runner.clone())?;
+    {
+        // A task that ended can no longer be stopped: forget it.
+        let mut running = held.running.borrow_mut();
+        running.retain(|_, t| t.status() == ThreadStatus::Resumable);
+        running.insert(call, task.clone());
+    }
     let on_error: OnError = {
         let reply = Rc::clone(reply);
         let named = named.to_string();
