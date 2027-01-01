@@ -41,6 +41,9 @@ pub mod thread {
     /// The history the next message carried to its route. Not in [`ALL`]:
     /// no deriver reads it.
     pub const SEED_SENT: &str = "thread.seed_sent";
+    /// A plugin's hook answered other than pass, faulted or was lost
+    /// (plugin API v3 8.3). Not in [`ALL`]: no deriver reads it.
+    pub const HOOKED: &str = "thread.hooked";
     pub const ALL: [&str; 16] = [
         CREATED,
         TITLED,
