@@ -29,7 +29,7 @@ import { type BackendState, ServerError } from "../port"
 import type { Ports } from "./types"
 
 /** The ServerError details code of a port that is not bound yet. */
-export const UNBOUND = "h7/tui_unbound"
+export const UNBOUND = Codes.CLIENT_UNBOUND
 
 /** How many threads listChats reads, and how many of their first entries at once. */
 export const LIST_MAX = 200
@@ -63,7 +63,7 @@ export function servicePorts(client: H7Client): Ports {
   }
   if (routed !== probe) {
     throw new ServerError("internal", "the H7 client was connected without addressOf: tuiAddressOf(node), so thread calls cannot reach a thread", false, undefined, {
-      code: "h7/tui_no_address_of",
+      code: Codes.CLIENT_NO_ADDRESS,
     })
   }
   return portsOver(client.transport)

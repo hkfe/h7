@@ -59,11 +59,11 @@ fields = { prompt = { n = 1, type = "address", doc = "The Prompt node the server
 
 [types.Reply]
 doc = "Text for whoever asked."
-fields = { text = { n = 1, type = "string" }, tone = { n = 2, type = "Tone" }, code = { n = 3, type = "string?", doc = "An h7/ error code when tone is error." }, next = { n = 4, type = "string?" } }
+fields = { text = { n = 1, type = "string" }, tone = { n = 2, type = "Tone" }, code = { n = 3, type = "string?", doc = "An h7/ error code when tone is error." }, next = { n = 4, type = "string?" }, problem = { n = 5, type = "problems.Problem?", doc = "The error codes envelope of an error reply (error codes spec 11.4)." } }
 
 [types.Note]
 doc = "A short note that goes away by itself."
-fields = { text = { n = 1, type = "string" }, tone = { n = 2, type = "Tone" }, ttl_ms = { n = 3, type = "u32", doc = "0 means 5000; at most 60000." }, group = { n = 4, type = "string?", doc = "A newer note of the same group replaces the older one." } }
+fields = { text = { n = 1, type = "string" }, tone = { n = 2, type = "Tone" }, ttl_ms = { n = 3, type = "u32", doc = "0 means 5000; at most 60000." }, group = { n = 4, type = "string?", doc = "A newer note of the same group replaces the older one." }, problem = { n = 5, type = "problems.Problem?", doc = "The error codes envelope of a passing problem (error codes spec 11.4)." } }
 
 [types.Intent]
 doc = "One intent. Exactly one of view, ask, reply, note is set, matching kind."

@@ -101,6 +101,8 @@ export interface Results {
   "notice.clear": { cleared: boolean }
   /** The person closed a view an intent opened: the server tells its owner. */
   "intent.closed": Record<string, never>
+  /** A problem's action opens a view: it goes through the window's IntentSurface (error codes spec 10.1). */
+  "intent.open": Record<string, never>
 }
 
 /** An `error` reply. */

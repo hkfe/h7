@@ -340,7 +340,7 @@ pub fn effective_settings(m: &Manifest, cfg: &toml::Table) -> Effective {
                 out.problems.push(
                     Problem::core(
                         &m.name,
-                        codes::legacy::SETTING_INVALID,
+                        codes::PLUGIN_SETTING_INVALID,
                         format!("{} is a secret: it is not read from config.toml; set it in /plugins and remove it here", key.join(".")),
                     )
                     .with_key(key),
@@ -362,7 +362,7 @@ pub fn effective_settings(m: &Manifest, cfg: &toml::Table) -> Effective {
             Some((v, key, from_legacy)) => {
                 if from_legacy {
                     out.problems.push(
-                        Problem::core(&m.name, codes::legacy::LEGACY_SETTING, format!("{} is read from [{}] in config.toml; it belongs under [plugins.{}]", s.key, m.name, m.name))
+                        Problem::core(&m.name, codes::PLUGIN_SETTING_LEGACY, format!("{} is read from [{}] in config.toml; it belongs under [plugins.{}]", s.key, m.name, m.name))
                             .with_key(key.clone())
                             .with_fix(Fix::MigrateLegacySettings),
                     );
@@ -373,7 +373,7 @@ pub fn effective_settings(m: &Manifest, cfg: &toml::Table) -> Effective {
                         out.problems.push(
                             Problem::core(
                                 &m.name,
-                                codes::legacy::SETTING_INVALID,
+                                codes::PLUGIN_SETTING_INVALID,
                                 format!("{}: {e}; using the default", key.join(".")),
                             )
                             .with_key(key)
@@ -400,7 +400,7 @@ pub fn effective_settings(m: &Manifest, cfg: &toml::Table) -> Effective {
             out.problems.push(
                 Problem::core(
                     &m.name,
-                    codes::legacy::SETTING_UNKNOWN,
+                    codes::PLUGIN_SETTING_UNKNOWN,
                     format!(
                         "[plugins.{}] sets {key}, which the plugin does not declare{hint}",
                         m.name

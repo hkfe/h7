@@ -212,6 +212,8 @@ GROUPS = {
         "devtools/qa/parity/*.py",
         # The code size count.
         "devtools/tokens/*",
+        # The code lints outside Rust (devtools/lints/codes.py) and their tests.
+        "devtools/lints/*.py",
         # .github/scripts/tests/test_release.py checks the release bumps every H7 crate in it.
         "clients/desktop/src-tauri/Cargo.lock",
         # The snapshot comment's checks (snap-comment.yml runs them).

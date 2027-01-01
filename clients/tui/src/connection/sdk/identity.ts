@@ -327,7 +327,7 @@ export async function connectSdk(
     void client.close()
     throw e
   }
-  return new SdkServer(client, ports, opts.decoders ?? logDecoders())
+  return new SdkServer(client, ports, opts.decoders ?? logDecoders(client.warnings))
 }
 
 /** The window's whole first-run-safe connect: key, pairing, start, identity. */

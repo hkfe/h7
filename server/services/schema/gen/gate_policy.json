@@ -1032,6 +1032,11 @@
           "n": 4,
           "type": "string",
           "secret": false
+        },
+        "problem": {
+          "n": 5,
+          "type": "problems.Problem?",
+          "secret": false
         }
       }
     },
@@ -1317,6 +1322,30 @@
       "request": "h7.svc.plugins.UpdateRequest",
       "args": {
         "name": {
+          "n": 1,
+          "type": "string?",
+          "secret": false
+        }
+      }
+    },
+    "problems.explain": {
+      "tool": "problems:read",
+      "stream": false,
+      "request": "h7.svc.problems.ExplainRequest",
+      "args": {
+        "code": {
+          "n": 1,
+          "type": "string",
+          "secret": false
+        }
+      }
+    },
+    "problems.list": {
+      "tool": "problems:read",
+      "stream": false,
+      "request": "h7.svc.problems.ListRequest",
+      "args": {
+        "owner": {
           "n": 1,
           "type": "string?",
           "secret": false

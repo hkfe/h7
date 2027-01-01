@@ -631,7 +631,7 @@ async fn a_pick_needs_the_right_to_change_the_thread() {
     let got = f
         .call(&t, "select", select(Some("claude"), None, &[]))
         .await;
-    assert_eq!(got.unwrap_err(), "h7/denied");
+    assert_eq!(got.unwrap_err(), "h7/tool_not_granted");
     assert!(f.out.calls().is_empty());
     assert_eq!(f.count("catalog.selected").await, 0);
 }
