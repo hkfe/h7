@@ -10,7 +10,8 @@
 // and taking the first that runs and is Python 3.9 or later.
 //
 // `dev` loads a plugin folder into the home's server for as long as it
-// runs (`plugin_dev.ts`).
+// runs (`plugin_dev.ts`). `fork` copies an installed plugin into a folder
+// (h7-server does the copy), then runs that folder as `dev` does.
 //
 // 0.5's plugin authoring and seeding commands (`reset-defaults`, `new`,
 // `check`, `tools`, `play`, `pack`, `publish`, `consent`) ran the 0.5
@@ -29,7 +30,7 @@ import type { Request, UiMessage } from "./connection/port"
 import { h7Code, linkClosed } from "./connection/sdk/errors"
 import { serverPath } from "./connection/start"
 import { childStatus, fail, failedStatus } from "./exit"
-import { type DevDeps, runDev } from "./plugin_dev"
+import { type DevDeps, runDev, runFork } from "./plugin_dev"
 
 /** The ways to start Python, in the order they are tried (as in h7-server's pkg.rs). */
 export const CANDIDATES: [string, string[]][] = [
@@ -129,7 +130,7 @@ export const CLI_VERBS: readonly string[] = ["test", "new", "check", "pack", "pu
 
 export const PLUGIN_USAGE = `usage: h7 plugin list | install <name> [version] | update [name] | remove <name> | reload <name> | log <name> [lines]
        h7 plugin search <words> | info <name>
-       h7 plugin dev [dir]
+       h7 plugin dev [dir] | fork <name> [dir]
        h7 plugin test [dir] [--json] [-k <text>]
        h7 plugin new <name> [--dir <parent>] | check [--json] [--strict] [dir...]
        h7 plugin pack [dir] [--out <dir>] [--json] | publish [dir] --dry-run [--out <dir>]
@@ -302,6 +303,10 @@ export async function runPlugin(argv: string[], env: NodeJS.ProcessEnv = process
     return 0
   }
   if (verb === "dev") return runDev(argv.slice(1), { env, ...(deps.out ? { out: deps.out } : {}), ...(deps.err ? { err: deps.err } : {}), ...deps.dev })
+  if (verb === "fork") {
+    const copy = (name: string, dir: string, home: string) => runServerCli(["fork", name, dir, "--home", home], env, deps)
+    return runFork(argv.slice(1), { env, ...(deps.out ? { out: deps.out } : {}), ...(deps.err ? { err: deps.err } : {}), ...deps.dev, copy })
+  }
   if (SERVER_VERBS.includes(verb)) return runOnServer(argv, { env, ...deps })
   if (CLI_VERBS.includes(verb)) return runServerCli(argv, env, deps)
   // 0.5's reset-defaults: the 0.6 server's `plugin defaults --reset`.

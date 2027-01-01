@@ -8,6 +8,7 @@
 //! h7-server plugin new <name> [--dir <parent>]
 //! h7-server plugin test [dir] [--json] [-k <text>]
 //! h7-server plugin migrate [dir] [--json]
+//! h7-server plugin fork <name> [dir] [--home <dir>]
 //! ```
 //!
 //! `check` is the manifest, layout, lint and docs check of
@@ -16,11 +17,13 @@
 //! `publish --dry-run` write the registry build exactly as 0.5 did (same
 //! layout rules, same bytes), so published hashes stay valid. `test` runs
 //! the plugin's specs on the plugin host (`crate::plugin_test`). `migrate`
-//! moves a plugin API 2 folder (`schema = 3`) to plugin API 3. Installing,
+//! moves a plugin API 2 folder (`schema = 3`) to plugin API 3. `fork`
+//! copies an installed plugin into a folder you change (`fork.rs`). Installing,
 //! updating and removing are the `plugins` service's (`/plugin` in a
 //! client), not commands here.
 
 mod check;
+mod fork;
 mod migrate;
 mod new;
 mod pack;
@@ -32,6 +35,7 @@ use std::path::{Path, PathBuf};
 use h7_errors::{Code, Coded};
 
 pub use check::{Checked, check_dirs, fit};
+pub use fork::{FORK_FILE, Forked, Upstream, fork, upstream};
 pub use migrate::{API3_SINCE, Migrated, migrate};
 pub use new::create;
 pub use pack::{Packed, index_entry, pack_dir};
@@ -60,7 +64,10 @@ pub const USAGE: &str = "\
                                          (-k: only the cases whose name contains the text)
   h7-server plugin migrate [dir] [--json]
                                          move a plugin API 2 folder (schema = 3) to plugin API 3:
-                                         rewrites plugin.toml and lists what is left to do";
+                                         rewrites plugin.toml and lists what is left to do
+  h7-server plugin fork <name> [dir] [--home <dir>]
+                                         copy an installed plugin into a folder (default ./<name>)
+                                         and record its upstream in .h7-fork.toml";
 
 /// The plugin codes, each also in `h7_errors::BUILTIN`.
 pub mod codes {
@@ -112,6 +119,12 @@ pub enum PluginCommand {
         home: Option<PathBuf>,
         names: Vec<String>,
     },
+    /// Copies an installed plugin into a folder you change.
+    Fork {
+        name: String,
+        dir: Option<PathBuf>,
+        home: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -149,6 +162,10 @@ pub enum PluginCmdError {
     Tests(#[from] crate::plugin_test::TestError),
     #[error("{} cannot be migrated: {why}", dir.display())]
     Migrate { dir: PathBuf, why: String },
+    #[error("{name} is not installed")]
+    NotInstalled { name: String },
+    #[error("{} is there and is not an empty folder", target.display())]
+    ForkTarget { target: PathBuf },
 }
 
 impl PluginCmdError {
@@ -207,6 +224,14 @@ impl Coded for PluginCmdError {
             PluginCmdError::Taken { .. } => "pick another name, or --dir another folder".into(),
             PluginCmdError::Migrate { .. } => {
                 "migrate takes a plugin.toml that reads as TOML and says schema = 3".into()
+            }
+            PluginCmdError::NotInstalled { name } => {
+                format!(
+                    "h7 plugin list shows what is installed; h7 plugin install {name} installs it"
+                )
+            }
+            PluginCmdError::ForkTarget { .. } => {
+                "give another folder: h7 plugin fork <name> <dir>".into()
             }
             PluginCmdError::Build { .. }
             | PluginCmdError::Read { .. }
@@ -362,6 +387,27 @@ pub fn parse(words: &[String]) -> Result<PluginCommand, ServerError> {
             let dir = dir.unwrap_or_else(|| PathBuf::from("."));
             Ok(PluginCommand::Migrate { dir, json })
         }
+        "fork" => {
+            let (mut name, mut dir, mut home) = (None, None, None);
+            let mut it = rest.iter();
+            while let Some(w) = it.next() {
+                match w.as_str() {
+                    "--home" => match it.next() {
+                        Some(h) => home = Some(PathBuf::from(h)),
+                        None => return Err(usage("--home takes a folder")),
+                    },
+                    flag if flag.starts_with('-') => {
+                        return Err(usage(format!("plugin fork: unknown flag {flag}")));
+                    }
+                    n if name.is_none() => name = Some(n.to_string()),
+                    d if dir.is_none() => dir = Some(PathBuf::from(d)),
+                    extra => return Err(usage(format!("unexpected argument {extra}"))),
+                }
+            }
+            let name =
+                name.ok_or_else(|| usage("plugin fork takes the name of an installed plugin"))?;
+            Ok(PluginCommand::Fork { name, dir, home })
+        }
         old if is_gone(old, false) => Err(usage(format!(
             "plugin {old} is not in H7 0.6 ({})",
             gone(old)
@@ -447,6 +493,11 @@ pub const VERBS: &[Verb] = &[
         "defaults",
         "[--json] | --reset [--home <dir>] [name...]",
         "the default plugins this H7 ships, or installs removed ones again",
+    ),
+    here(
+        "fork",
+        "<name> [dir] [--home <dir>]",
+        "copies an installed plugin into a folder you change and records its upstream in .h7-fork.toml; h7 plugin fork then runs it as h7 plugin dev does",
     ),
     gone_verb("install", false, INSTALL),
     gone_verb("update", false, INSTALL),
@@ -725,6 +776,28 @@ pub fn run(cmd: PluginCommand) -> Result<(), ServerError> {
                 println!();
             }
             println!("{}", t.next(&format!("next: {check}"), "Next: ", &check));
+            Ok(())
+        }
+        PluginCommand::Fork { name, dir, home } => {
+            let home = crate::boot::resolve_home(home.as_deref());
+            let dir = dir.unwrap_or_else(|| PathBuf::from(&name));
+            let dir = std::path::absolute(&dir).unwrap_or(dir);
+            let done = fork(&home, &name, &dir)?;
+            let shown = done.dir.display().to_string();
+            let said = format!("{} {}", done.upstream.name, done.upstream.version);
+            println!(
+                "{}",
+                t.ok(
+                    &format!("forked {said} into {shown}"),
+                    &format!("Forked {said}"),
+                    &shown
+                )
+            );
+            let recorded = format!(
+                "upstream recorded in {}",
+                done.dir.join(FORK_FILE).display()
+            );
+            println!("{}", t.detail(&format!("  {recorded}"), &recorded));
             Ok(())
         }
         PluginCommand::Test { dir, json, filter } => {

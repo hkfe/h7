@@ -256,6 +256,61 @@ async fn dev_folders_need_plugins_dev_beside_the_star() {
     server.stop().await;
 }
 
+/// Where `hi` was loaded from, as `plugins.list` says.
+async fn origin_of_hi(client: &support::Client, plugins: &Address) -> Option<String> {
+    let list = h7_services_api::pb::plugins::ListRequest {}.encode_to_vec();
+    let listed: h7_services_api::pb::plugins::ListReply =
+        answered(&client.call(plugins, "list", list).await).expect("plugins.list");
+    (listed.plugins.iter())
+        .find(|x| x.name == "hi")
+        .map(|x| x.origin.clone())
+}
+
+/// `h7 plugin fork` (plugin API v3 16.1): the folder `plugin fork`
+/// writes loads with `plugins.dev_add` in front of the installed copy, as
+/// a dev plugin, and the installed copy is back once it is taken out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_runs_in_front_of_the_installed_copy_until_it_is_taken_out() {
+    use h7_services_api::pb::plugins as p;
+
+    let home = tempfile::tempdir().unwrap();
+    let plugins_dir = home.path().join("plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    h7_server::plugin_cmd::create("hi", &plugins_dir).unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let fork = work.path().join("my-hi");
+    let done = h7_server::plugin_cmd::fork(home.path(), "hi", &fork).unwrap();
+    assert_eq!(
+        (done.upstream.name.as_str(), done.upstream.version.as_str()),
+        ("hi", "0.1.0")
+    );
+    assert!(fork.join(h7_server::plugin_cmd::FORK_FILE).is_file());
+
+    let (_home, server, client) = paired_server_in(home, 53, Some("*,plugins:dev"), &[]).await;
+    let plugins = server.node.child("svc", "plugins").unwrap();
+    assert_eq!(
+        origin_of_hi(&client, &plugins).await.as_deref(),
+        Some("registry")
+    );
+    let dir = fork.display().to_string();
+    let add = p::DevAddRequest { dir: dir.clone() }.encode_to_vec();
+    let added: p::DevAddReply =
+        answered(&client.call(&plugins, "dev_add", add).await).expect("plugins.dev_add");
+    assert_eq!((added.name.as_str(), added.added), ("hi", true));
+    assert_eq!(
+        origin_of_hi(&client, &plugins).await.as_deref(),
+        Some("dev")
+    );
+    let remove = p::DevRemoveRequest { dir }.encode_to_vec();
+    let _: p::DevRemoveReply =
+        answered(&client.call(&plugins, "dev_remove", remove).await).expect("plugins.dev_remove");
+    assert_eq!(
+        origin_of_hi(&client, &plugins).await.as_deref(),
+        Some("registry")
+    );
+    server.stop().await;
+}
+
 /// The server path of a plugin tool (plugin API v3 14.1): the host lists
 /// it in `svc/tools` as `<plugin>.<tool>`, `tools.invoke` runs its Luau
 /// handler through the plugin's actor, and the tools go when the host

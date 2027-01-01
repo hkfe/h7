@@ -309,3 +309,137 @@ fn migrate_refuses_what_is_not_plugin_api_2() {
     assert_eq!(h7_errors::Coded::code(&err), "h7/plugin_problems");
     assert!(err.to_string().contains("schema 1"), "{err}");
 }
+
+#[test]
+fn fork_parses_a_name_a_folder_and_a_home() {
+    use h7_server::plugin_cmd::PluginCommand::Fork;
+    assert_eq!(
+        p(&["plugin", "fork", "git"]),
+        Ok(Command::Plugin(Fork {
+            name: "git".into(),
+            dir: None,
+            home: None,
+        }))
+    );
+    assert_eq!(
+        p(&["plugin", "fork", "git", "mine", "--home", "h"]),
+        Ok(Command::Plugin(Fork {
+            name: "git".into(),
+            dir: Some(PathBuf::from("mine")),
+            home: Some(PathBuf::from("h")),
+        }))
+    );
+    assert!(
+        p(&["plugin", "fork"])
+            .unwrap_err()
+            .contains("installed plugin")
+    );
+    assert!(p(&["plugin", "fork", "a", "b", "c"]).is_err());
+    assert!(p(&["plugin", "fork", "a", "--json"]).is_err());
+}
+
+/// A home with `name` installed as `h7-server plugin new` makes it, at
+/// `version` in the lock when one is given.
+fn installed(name: &str, version: Option<&str>) -> tempfile::TempDir {
+    use h7_plugins_host::packages::lockfile;
+    let home = tempfile::tempdir().unwrap();
+    let plugins = lockfile::plugins_dir(home.path());
+    fs::create_dir_all(&plugins).unwrap();
+    let dir = create(name, &plugins).unwrap();
+    let manifest = fs::read_to_string(dir.join("plugin.toml")).unwrap();
+    let manifest = manifest.replacen(
+        "description =",
+        "repository = \"https://github.com/someone/hello\"\ndescription =",
+        1,
+    );
+    fs::write(dir.join("plugin.toml"), manifest).unwrap();
+    if let Some(version) = version {
+        let mut lock = lockfile::read(home.path()).unwrap();
+        lock.record(
+            name.into(),
+            lockfile::Entry {
+                version: version.into(),
+                hash: String::new(),
+                source: "registry".into(),
+                requires: Vec::new(),
+                other: Default::default(),
+            },
+        );
+        lockfile::write(home.path(), &lock).unwrap();
+    }
+    home
+}
+
+#[test]
+fn fork_copies_the_installed_build_and_records_its_upstream() {
+    use h7_server::plugin_cmd::{FORK_FILE, Upstream, fork, upstream};
+    let home = installed("hello", Some("1.4.0"));
+    let work = tempfile::tempdir().unwrap();
+    let target = work.path().join("my-hello");
+    let done = fork(home.path(), "hello", &target).unwrap();
+    let want = Upstream {
+        name: "hello".into(),
+        version: "1.4.0".into(),
+        repository: Some("https://github.com/someone/hello".into()),
+    };
+    assert_eq!(done.upstream, want);
+    assert_eq!(done.dir, target);
+    assert_eq!(upstream(&target).unwrap(), Some(want));
+    let installed = home.path().join("plugins").join("hello");
+    for rel in [
+        "plugin.toml",
+        "src/init.luau",
+        "src/greet.luau",
+        "README.md",
+    ] {
+        assert_eq!(
+            fs::read(target.join(rel)).unwrap(),
+            fs::read(installed.join(rel)).unwrap(),
+            "{rel}"
+        );
+    }
+    // The check and the pack skip the upstream file.
+    let checked = &check_dirs(std::slice::from_ref(&target), true, &this_h7())[0];
+    assert!(checked.problems.is_empty(), "{:?}", checked.problems);
+    let packed = pack_dir(&target).unwrap();
+    assert!(packed.files.iter().all(|(p, _)| p != FORK_FILE));
+    // The installed copy is left as it was.
+    assert!(!installed.join(FORK_FILE).exists());
+}
+
+#[test]
+fn fork_takes_the_manifests_version_when_the_lock_does_not_name_it() {
+    use h7_server::plugin_cmd::fork;
+    let home = installed("hello", None);
+    let work = tempfile::tempdir().unwrap();
+    let done = fork(home.path(), "hello", &work.path().join("f")).unwrap();
+    assert_eq!(done.upstream.version, "0.1.0");
+}
+
+#[test]
+fn fork_refuses_a_plugin_that_is_not_installed_and_a_folder_in_use() {
+    use h7_server::plugin_cmd::{fork, upstream};
+    let home = installed("hello", Some("1.0.0"));
+    let work = tempfile::tempdir().unwrap();
+    let missing = fork(home.path(), "nope", &work.path().join("nope")).unwrap_err();
+    assert!(
+        missing.to_string().contains("nope is not installed"),
+        "{missing}"
+    );
+    assert_eq!(h7_errors::Coded::code(&missing), "h7/plugin_folder");
+    assert!(!work.path().join("nope").exists());
+    let bad = fork(home.path(), "Not A Name", &work.path().join("x")).unwrap_err();
+    assert_eq!(h7_errors::Coded::code(&bad), "h7/plugin_folder");
+    // A folder with something in it is never written over.
+    let used = work.path().join("used");
+    fs::create_dir_all(&used).unwrap();
+    fs::write(used.join("notes.txt"), "mine").unwrap();
+    let taken = fork(home.path(), "hello", &used).unwrap_err();
+    assert!(taken.to_string().contains("not an empty folder"), "{taken}");
+    assert_eq!(fs::read_to_string(used.join("notes.txt")).unwrap(), "mine");
+    assert_eq!(upstream(&used).unwrap(), None);
+    // An empty one is fine.
+    let empty = work.path().join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    fork(home.path(), "hello", &empty).unwrap();
+}

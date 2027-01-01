@@ -227,6 +227,12 @@ pub fn read(home: &Path) -> io::Result<Lock> {
     }
 }
 
+/// What the lock records of the installed plugin `name`, or `None` when
+/// it does not name it (`h7 plugin fork` takes the version from here).
+pub fn installed(home: &Path, name: &str) -> io::Result<Option<Entry>> {
+    Ok(read(home)?.plugins.remove(name))
+}
+
 /// The lockfile, or a fresh one: one that does not parse is moved aside
 /// as `lock.json.bad`, with a line saying so.
 pub fn read_or_recover(home: &Path) -> io::Result<(Lock, Option<String>)> {
@@ -302,6 +308,18 @@ mod tests {
             requires: Vec::new(),
             other: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn installed_is_the_entry_the_lock_names() {
+        let home = home();
+        assert_eq!(installed(home.path(), "git").unwrap(), None);
+        let mut lock = read(home.path()).unwrap();
+        lock.record("git".into(), entry("1.2.0"));
+        write(home.path(), &lock).unwrap();
+        let got = installed(home.path(), "git").unwrap().unwrap();
+        assert_eq!(got.version, "1.2.0");
+        assert_eq!(installed(home.path(), "other").unwrap(), None);
     }
 
     #[test]
