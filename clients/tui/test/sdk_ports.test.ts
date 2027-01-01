@@ -5,8 +5,9 @@
 import { afterEach, describe, expect, test } from "bun:test"
 
 import { create, type DescMessage, fromBinary, type MessageInitShape, toBinary } from "@bufbuild/protobuf"
-import { H7Client, newSeed, signerFromSeed } from "@h7/client"
+import { H7Client, H7Error, newSeed, signerFromSeed } from "@h7/client"
 import { Codes, type Transport } from "@h7/client/gen"
+import * as ac from "@h7/client/pb/h7/svc/accounts_pb"
 import * as bk from "@h7/client/pb/h7/svc/backends_pb"
 import * as cat from "@h7/client/pb/h7/svc/catalog_pb"
 import * as cmd from "@h7/client/pb/h7/svc/commands_pb"
@@ -14,6 +15,7 @@ import * as intents from "@h7/client/pb/h7/svc/intents_pb"
 import * as sec from "@h7/client/pb/h7/svc/secrets_pb"
 import * as th from "@h7/client/pb/h7/svc/thread_pb"
 import * as ths from "@h7/client/pb/h7/svc/threads_pb"
+import * as us from "@h7/client/pb/h7/svc/usage_pb"
 import { FakeGateway } from "@h7/client/testing"
 
 import { ServerError } from "../src/connection/port"
@@ -45,6 +47,69 @@ async function world() {
 }
 
 const CLAUDE = { id: "claude", name: "Claude", kind: "cli" }
+
+test("accounts: listed as the server has them, checked for one backend, and read again when they change", async () => {
+  const { gw, ports } = await world()
+  const work = { id: "claude.k7fm2q9x", backend: "claude", name: "Work", state: "login_saved", billing: "plan", isDefault: true, removed: false }
+  const checked: (string | undefined)[] = []
+  gw.handle("accounts", "list", () => bin(ac.ListReplySchema, { accounts: [work] }))
+  gw.handle("accounts", "check", (req) => {
+    checked.push(fromBinary(ac.CheckRequestSchema, req).backend)
+    return bin(ac.CheckReplySchema, {})
+  })
+  // Without the backends' names the ids do.
+  expect(await ports.accounts()).toEqual([work])
+  gw.handle("backends", "list", () => bin(bk.ListReplySchema, { backends: [CLAUDE] }))
+  expect(await ports.accounts()).toEqual([{ ...work, provider: "Claude" }])
+  await ports.checkAccounts("claude")
+  expect(checked).toEqual(["claude"])
+})
+
+test("use account: a window without the right hears who can give it, not of a grant", async () => {
+  const t = {
+    call: async () => {
+      throw new H7Error("h7/tool_not_granted", 'tool "accounts:use" is not in the grant', { next: "ask for a grant that lists this tool" })
+    },
+  } as unknown as Transport
+  const e = await portsOver(t)
+    .useAccount({ thread: T1, account: "claude.k7fm2q9x", accepted: [] })
+    .catch((e) => e)
+  expect([e.code, e.message, e.next]).toEqual(["h7/tool_not_granted", "This device may not change accounts.", "the owner can pair it again with --tools '*,accounts:use'"])
+})
+
+test("use account: the thread is asked at its own address, with what the user agreed to and nothing else", async () => {
+  const asked: { service: string; method: string; req: Uint8Array }[] = []
+  const t = {
+    call: async (service: string, method: string, req: Uint8Array) => {
+      asked.push({ service, method, req })
+      return bin(th.UseAccountReplySchema, { moved: false, needsOk: ["claude"] })
+    },
+    stream: async function* () {},
+    subscribe: () => () => {},
+    fire: () => {},
+    invoke: async () => new Uint8Array(),
+    listen: () => () => {},
+  } as unknown as Transport
+  expect(await portsOver(t).useAccount({ thread: T1, account: "claude.k7fm2q9x", accepted: ["claude"] })).toEqual({ moved: false, needsOk: ["claude"] })
+  expect(asked.map((a) => [a.service, a.method])).toEqual([[T1, "use_account"]])
+  const req = fromBinary(th.UseAccountRequestSchema, asked[0]!.req)
+  expect([req.account, req.accepted, req.fresh, req.model]).toEqual(["claude.k7fm2q9x", ["claude"], false, undefined])
+})
+
+test("plan limits: one login's, as the server last heard them", async () => {
+  const { gw, ports } = await world()
+  gw.handle("usage", "limits", () =>
+    bin(us.LimitsReplySchema, {
+      limits: [
+        { backend: "claude", session: 1, resetsAtMs: 1_800_000n, limited: true, atMs: 5n },
+        { backend: "claude.k7fm2q9x", weekly: 0.2, limited: false, paidExtra: true, atMs: 6n },
+      ],
+    }),
+  )
+  expect(await ports.planLimits("claude")).toEqual({ kind: "limits", session: 1, resets_at_ms: 1_800_000, limited: true })
+  expect(await ports.planLimits("claude.k7fm2q9x")).toEqual({ kind: "limits", weekly: 0.2, limited: false, paid_extra: true })
+  expect(await ports.planLimits("codex")).toBeUndefined()
+})
 
 describe("thread calls go to the thread's own address", () => {
   test("open, send, steer, approve, answer and the thread controls", async () => {
@@ -619,6 +684,8 @@ describe("log decoders", () => {
 
   test("the account's usage limits: the windows reported, and the reset while limited", () => {
     expect(ev("limits", th.LimitsEventSchema, { session: 0.42, weekly: 0.18, limited: false })).toEqual([{ kind: "limits", session: 0.42, weekly: 0.18, limited: false }])
+    expect(ev("limits", th.LimitsEventSchema, { limited: false, paidExtra: true })).toEqual([{ kind: "limits", limited: false, paid_extra: true }])
+    expect(ev("backend_swapped", th.BackendSwappedEventSchema, { from: "claude", backend: "codex" })).toEqual([{ kind: "swapped", from: "claude", backend: "codex" }])
     expect(ev("limits", th.LimitsEventSchema, { session: 1, resetsAtMs: 1_800_000n, limited: true })).toEqual([{ kind: "limits", session: 1, resets_at_ms: 1_800_000, limited: true }])
   })
 

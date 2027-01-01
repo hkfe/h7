@@ -258,6 +258,10 @@ pub fn boot(home: &Path, tracing: bool) -> Result<Booted, ServerError> {
         let settings = TraceSettings::new(log_dir.clone(), rotation)
             .with_env()
             .map_err(|e| ServerError::Coded(e.into()))?;
+        // server.log goes into bug reports and to paired devices.
+        let shield = crate::systems::logins::shield(home);
+        let cleaner = h7_trace::setup::Cleaner::new(move |text| shield.for_log(text));
+        let settings = settings.with_cleaner(cleaner);
         Some(h7_trace::setup::init(&settings).map_err(|e| ServerError::Coded(e.into()))?)
     } else {
         None

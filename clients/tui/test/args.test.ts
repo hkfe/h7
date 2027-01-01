@@ -20,6 +20,7 @@ test("the command line", () => {
   expect(parseArgs(["plugin"])).toEqual({ kind: "plugin", argv: [] })
   expect(parseArgs(["bug"])).toEqual({ kind: "bug", argv: [] })
   expect(parseArgs(["bug", "--crash", "x", "--with-log"])).toEqual({ kind: "bug", argv: ["--crash", "x", "--with-log"] })
+  expect(parseArgs(["account", "add", "codex", "Work", "--", "--device-auth"])).toEqual({ kind: "account", argv: ["add", "codex", "Work", "--", "--device-auth"] })
   expect(parseArgs(["explain", "h7/busy"])).toEqual({ kind: "explain", argv: ["h7/busy"] })
   expect(parseArgs(["explain", "--list", "wire", "--json"])).toEqual({ kind: "explain", argv: ["--list", "wire", "--json"] })
   expect(parseArgs(["debug"])).toEqual({ kind: "debug", argv: [] })

@@ -36,14 +36,13 @@ export type PairFn = (name: string, keyHex: string, want: { tools: string; isola
 
 /**
  * The local owner's window gets every tool, `logs:read` (`/log`),
- * `server:stop` (`h7 stop`) and `thread:account` (moving a thread to
- * another account), which `*` alone leaves out: a device paired by hand
- * with the default `*` cannot read the whole server.log, stop the server or
- * change a thread's account. The first two names never change (spec 7.1):
- * older pairings and the desktop store them. A window paired before
- * `thread:account` existed lacks it, so it pairs again (`lacksNamed`).
+ * `server:stop` (`h7 stop`) and `accounts:use` (`/account`), which `*` alone
+ * leaves out: a device paired by hand with the default `*` cannot read the
+ * whole server.log, stop the server or move threads to another account.
+ * These names never change (spec 7.1): older pairings and the desktop store
+ * them.
  */
-export const LOCAL_TOOLS = "*,logs:read,server:stop,thread:account"
+export const LOCAL_TOOLS = "*,logs:read,server:stop,accounts:use"
 
 /**
  * The command line of the owner's own computer (`h7 plugin dev`) gets the

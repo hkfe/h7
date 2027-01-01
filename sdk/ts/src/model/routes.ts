@@ -28,6 +28,11 @@ export const SEED_RESERVE = 24_000
 /** The window a model with none listed counts as. */
 export const UNKNOWN_WINDOW = 200_000
 
+/** The login a route runs on: a backend's own id for its default one, else `<backend>.<account>`, as the accounts service names it. */
+export function loginOf(r: Pick<RouteRef, "backend" | "account">): string {
+  return r.account ? `${r.backend}.${r.account}` : r.backend
+}
+
 /** A route event's Route as a RouteRef; empty parts read as unset. */
 export function routeOf(r: Pick<Route, "backend" | "model" | "account"> | undefined): RouteRef | undefined {
   if (!r || r.backend === "") return undefined

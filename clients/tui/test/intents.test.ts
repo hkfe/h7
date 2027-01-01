@@ -475,6 +475,7 @@ test("a plugin's key action calls plugin.key about the thread shown; its reply s
 /** The shown picker as plain text, `columns` wide. */
 function pickerText(world: World, columns = 60, rows = 12): string {
   const p = world.app.picker
+  if (p?.kind === "accounts" || p?.kind === "account_ask") return ""
   return p ? pickerBox(p, "/work", columns, 0, rows).map((l) => l.map((s) => s.text).join("")).join("\n") : ""
 }
 

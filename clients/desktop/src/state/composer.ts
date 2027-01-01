@@ -8,6 +8,7 @@ import type { SessionsChangedMessage } from "../connection/messages"
 import type { Level, Queued, SessionInfo } from "../model"
 import { oneLine } from "../view/unseen"
 import type { App } from "./app"
+import { pickAccount } from "./accounts"
 import { type Draft, EMPTY, isEmpty, messageOf } from "./attachments"
 import { type Place, query, routeOf } from "./complete"
 import { DraftsOnDisk, nameOf, type OnDisk } from "./drafts"
@@ -410,7 +411,7 @@ export class Composer {
     return true
   }
 
-  /** H7's own commands need a thread, and there is none yet: but `/resume`, it says so and the words stay. False for a message to send. */
+  /** Most of H7's own commands need a thread, and there is none yet: it says so and the words stay. False for a message to send. */
   private async commandAtHome(draft: Draft, text: string, cwd: string): Promise<boolean> {
     const { app } = this
     if (!app.commands.of({ cwd })) await app.commands.load({ cwd })
@@ -429,7 +430,12 @@ export class Composer {
     const route = routeOf(text, commands, true)
     if (route.kind === "send") return false
     if (route.kind === "refused") this.say(route.why, "warn")
-    else {
+    else if (route.name === "account" && !route.plugin) {
+      this.remember({ draft, kept: false })
+      // Or the new thread would have the command as its draft.
+      this.put(EMPTY)
+      if (await this.startIn(cwd, EMPTY)) void pickAccount(app, route.args)
+    } else {
       if (!route.plugin) route.name === "quit" ? app.quit() : app.pickChat?.()
       else if (!(await this.runs(route.name, route.args, cwd))) return true
       this.remember({ draft, kept: false })

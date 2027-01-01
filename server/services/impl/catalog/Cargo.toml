@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 bytes.workspace = true
+h7-accounts = { path = "../../../accounts" }
 h7-errors = { path = "../../../errors" }
 h7-kernel = { path = "../../../kernel" }
 h7-services-api = { path = "../../api" }

@@ -9,12 +9,13 @@
 //!
 //! With the threads system's [`Shared`] parts, `usage` reads the caller's
 //! tokens from the thread budgets ([`GrantTokens`]) and `backends` answers
-//! helper calls through the node's helper queue ([`QueuedHelper`]); without
-//! them (tests) they take Plan 7's null forms (`NoBudgets`,
-//! `h7/backends_no_helper`). `tools` runs plugin tools through the plugin
-//! host once it starts ([`PluginToolRunner`]; plugin API v3 14.1). The
-//! schedule service fires jobs on the wall clock from `start`; none fires
-//! until the plugin host attaches itself as the jobs' owners.
+//! helper calls through the node's helper queue ([`QueuedHelper`]), each on
+//! the login of its thread ([`HelperLogins`]); without them (tests) they
+//! take Plan 7's null forms (`NoBudgets`, `h7/backends_no_helper`). `tools`
+//! runs plugin tools through the plugin host once it starts
+//! ([`PluginToolRunner`]; plugin API v3 14.1). The schedule service fires
+//! jobs on the wall clock from `start`; none fires until the plugin host
+//! attaches itself as the jobs' owners.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,7 @@ use h7_kernel::store::BoxFuture;
 use h7_kernel::{AddrPattern, Body, Grant, Kernel, Letter};
 use h7_plugins_host::tools::PluginToolRunner;
 use h7_services_api::pb::catalog as cat;
+use h7_services_api::pb::usage::LimitsChangedEvent;
 use h7_services_api::rt;
 use h7_services_host::follow::Follower;
 use h7_services_host::{
@@ -47,7 +49,10 @@ use h7_threads::limits::HelperQueue;
 use h7_warden::{Action, Classify, budget_chain};
 use prost::Message;
 
-use super::helpers::{HELPER_SLOTS, PlanLimits, QueuedHelper, helper_askers};
+use super::helper_logins::HelperLogins;
+use super::helpers::{HELPER_SLOTS, QueuedHelper, helper_askers};
+use super::logins;
+use super::plan_limits::PlanLimits;
 use super::{System, SystemCtx, Tee, unknown};
 use crate::error::ServerError;
 use crate::node::{Core, Parts, PartsCtx};
@@ -69,8 +74,12 @@ pub enum Misuse {
 struct Built {
     hosted: Vec<Arc<dyn Hosted>>,
     followers: Vec<Arc<Follower>>,
+    plan_limits: Arc<PlanLimits>,
     catalog: Arc<Catalog>,
     book: Arc<WorkspaceBook>,
+    accounts: Arc<h7_svc_accounts::Accounts>,
+    accounts_seen: h7_svc_accounts::Seen,
+    home: PathBuf,
     /// The tools service and its address (`svc/tools`).
     tools: (Arc<h7_svc_tools::Tools>, Address),
     schedule: Arc<h7_svc_schedule::Schedule>,
@@ -304,9 +313,9 @@ pub fn tools_of(key: &str) -> &'static [&'static str] {
         "threads" => &["thread:init"],
         // A thread's pick (`catalog.select`) is applied through the
         // thread's own set_route, set_mode and set_effort. A pick of
-        // another account needs thread:account too: the catalog checks its
+        // another account needs accounts:use too: the catalog checks its
         // caller holds it before it asks the thread.
-        "catalog" => &["thread:control", "thread:account"],
+        "catalog" => &["thread:control", "accounts:use"],
         _ => &[],
     }
 }
@@ -389,8 +398,8 @@ impl ServicesSystem {
         self.subs.clone()
     }
 
-    /// The log followers of search, usage and the helpers' plan limits; the threads system chains
-    /// them into Plan 9's append hook.
+    /// The log followers of search, usage and plan limits; the
+    /// threads system chains them into Plan 9's append hook.
     pub fn followers(&self) -> Vec<Arc<Follower>> {
         self.built
             .get()
@@ -402,6 +411,12 @@ impl ServicesSystem {
     /// person's workspaces through it (G6).
     pub fn workspaces(&self) -> Option<Arc<WorkspaceBook>> {
         self.built.get().map(|b| b.book.clone())
+    }
+
+    /// What each backend and account last said of its plan's limits, once
+    /// `parts` built it.
+    pub fn plan_limits(&self) -> Option<Arc<PlanLimits>> {
+        self.built.get().map(|b| b.plan_limits.clone())
     }
 
     /// The catalog service, once `parts` built it: the server offers each
@@ -485,6 +500,18 @@ impl ServicesSystem {
             store.clone(),
             h7_svc_usage::UsageSink::new(store.clone()),
         );
+        let usage_at = service_address(at.node, "usage")
+            .map_err(|e| ServerError::start("the usage service", e))?;
+        // Weak: the subscriptions hold the node, and the node its services
+        // with the store in them, which must close when the server stops.
+        let weak = Arc::downgrade(&subs);
+        let plan_limits = Arc::new(PlanLimits::new(store.clone()).telling(move || {
+            if let Some(subs) = weak.upgrade() {
+                let event = LimitsChangedEvent {}.encode_to_vec();
+                subs.publish(&usage_at, "limits_changed", &event);
+            }
+        }));
+        let limits_feed = Follower::new(at.node.clone(), store.clone(), plan_limits.clone());
         let threads = h7_svc_threads::Threads::new(store.clone())
             .map_err(|e| ServerError::start("the threads service", e))?
             .with_summaries(Arc::new(TreeSummaries(replicator.clone())));
@@ -494,41 +521,44 @@ impl ServicesSystem {
         for info in &mut backends.0.0 {
             switches.mark(info);
         }
+        let backends = Arc::new(backends);
         let history: Arc<dyn h7_svc_history::HistorySource> =
             Arc::new(h7_backend_services::ClaudeHistory::new(claude_dir()));
-        let mut followers = vec![search_feed.clone(), usage_feed];
-        let (budget_reader, helper): (
-            Arc<dyn h7_svc_usage::BudgetReader>,
-            Option<Arc<dyn h7_svc_backends::Helper>>,
-        ) = match shared {
-            Some(shared) => {
-                let vault = Arc::new(super::threads::vault(at.home)?);
-                let plan_limits = PlanLimits::new(store.clone());
-                followers.push(Follower::new(
-                    at.node.clone(),
-                    store.clone(),
-                    plan_limits.clone(),
-                ));
-                let helper = QueuedHelper::new(
-                    shared.helpers.clone(),
-                    helper_askers(vault, at.home.to_path_buf())?,
-                    shared.budgets.clone(),
-                )
-                .with_plan_limits(plan_limits)
-                .with_ledger(Arc::new(
-                    PluginLedger::new(store.clone(), at.node)
-                        .map_err(|e| ServerError::start("the plugin usage ledger", e))?,
-                ));
-                (
-                    Arc::new(GrantTokens(shared.budgets.clone())),
-                    Some(Arc::new(helper)),
-                )
-            }
-            None => (Arc::new(h7_svc_usage::NoBudgets), None),
-        };
+        type Helping = (
+            Arc<dyn h7_svc_backends::Helper>,
+            Arc<dyn h7_svc_backends::Logins>,
+        );
+        let (budget_reader, helper): (Arc<dyn h7_svc_usage::BudgetReader>, Option<Helping>) =
+            match shared {
+                Some(shared) => {
+                    let vault = Arc::new(super::threads::vault(at.home)?);
+                    // Its own handle on the accounts: every check reads the
+                    // file, as the threads' does.
+                    let on = h7_threads::logins::Logins::open(at.home, std::env::vars_os());
+                    let on = Arc::new(HelperLogins::new(store.clone(), on, backend_manifests()?));
+                    let helper = QueuedHelper::new(
+                        shared.helpers.clone(),
+                        helper_askers(on.clone(), vault, at.home.to_path_buf())?,
+                        shared.budgets.clone(),
+                    )
+                    .with_plan_limits(plan_limits.clone())
+                    .with_ledger(Arc::new(
+                        PluginLedger::new(store.clone(), at.node)
+                            .map_err(|e| ServerError::start("the plugin usage ledger", e))?,
+                    ));
+                    (
+                        Arc::new(GrantTokens(shared.budgets.clone())),
+                        Some((Arc::new(helper), on)),
+                    )
+                }
+                None => (Arc::new(h7_svc_usage::NoBudgets), None),
+            };
+        let accounts = logins::accounts(at.home)?;
+        // Before the server runs: what is changed from now on is told.
+        let accounts_seen = accounts.seen(None);
         let hosted: Vec<Arc<dyn Hosted>> = vec![
             Arc::new(h7_svc_workspace::Workspace::new(book.clone())),
-            Arc::new(h7_svc_files::Files),
+            Arc::new(h7_svc_files::Files::guarded(logins::shield(at.home))),
             Arc::new(h7_svc_exec::Exec),
             Arc::new(h7_svc_git::Git),
             Arc::new(
@@ -539,6 +569,7 @@ impl ServicesSystem {
                 search_feed.clone(),
             )),
             Arc::new(threads),
+            accounts.clone(),
             Arc::new(h7_svc_approvals::Approvals::new(store.clone())),
             Arc::new(h7_svc_notices::Notices::new(store.clone()).with_hook(hook.clone())),
             Arc::new(
@@ -566,15 +597,21 @@ impl ServicesSystem {
                     ),
                 )),
             ),
-            Arc::new(h7_svc_usage::Usage::new(store, budget_reader)),
-            Arc::new(h7_svc_backends::Backends::new(Arc::new(backends), helper)),
+            Arc::new(
+                h7_svc_usage::Usage::new(store, budget_reader).with_limits(plan_limits.clone()),
+            ),
+            Arc::new(h7_svc_backends::Backends::new(backends, helper)),
             catalog.clone(),
         ];
         Ok(Built {
             hosted,
-            followers,
+            followers: vec![search_feed, usage_feed, limits_feed],
+            plan_limits,
             catalog,
             book,
+            accounts,
+            accounts_seen,
+            home: at.home.to_path_buf(),
             tools: (tools, tools_at),
             schedule,
         })
@@ -775,6 +812,23 @@ impl ServicesSystem {
                 .map_err(|e| ServerError::start("a service feed", e))?;
             running.tasks.push(f.clone().spawn());
         }
+        let at = service_address(&ctx.core.node, h7_svc_accounts::KEY)
+            .map_err(|e| ServerError::start("the accounts service", e))?;
+        let tell = logins::tell(at, subs, ctx.notices.clone());
+        // One task, so that an older list never comes last.
+        let changed = Arc::new(tokio::sync::Notify::new());
+        changed.notify_one();
+        let named = logins::name_accounts(&built.home, built.catalog.clone(), changed.clone());
+        running.tasks.push(tokio::spawn(named));
+        let tell = move |changes: &[h7_svc_accounts::Change]| {
+            tell(changes);
+            changed.notify_one();
+        };
+        let watch = built
+            .accounts
+            .clone()
+            .watch(built.accounts_seen.clone(), tell);
+        running.tasks.push(tokio::spawn(watch));
         running
             .tasks
             .push(tokio::spawn(built.schedule.clone().run()));
@@ -839,7 +893,7 @@ mod tests {
     #[test]
     fn only_threads_and_the_catalog_call_out() {
         assert_eq!(tools_of("threads"), &["thread:init"]);
-        assert_eq!(tools_of("catalog"), &["thread:control", "thread:account"]);
+        assert_eq!(tools_of("catalog"), &["thread:control", "accounts:use"]);
         for key in ["files", "search", "notices", "backends", "unknown"] {
             assert!(tools_of(key).is_empty(), "{key}");
         }

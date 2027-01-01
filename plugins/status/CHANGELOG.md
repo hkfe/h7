@@ -1,5 +1,9 @@
 # status
 
+## 0.6.1
+
+- Drops the usage limits when the thread moves to another backend or account, and a limit once its reset passed. Says `paid extra usage` while turns go on with it.
+
 ## 0.6.0
 
 - Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`). A default again: on H7 0.6 the TUI no longer draws the thread's context, cost and usage limits; this plugin does.

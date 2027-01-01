@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use h7_backend_contract::Approval;
+use h7_backend_contract::{Approval, Precheck};
 use h7_kernel::store::BoxFuture;
 use h7_kernel::{Address, Body};
 use h7_services_api::pb;
@@ -878,4 +878,160 @@ async fn an_ask_read_while_cooling_is_denied_without_a_prompt() {
         return;
     }
     panic!("every ask read by the cool opened a prompt");
+}
+
+/// A shield whose one login folder is `src` in the threads' folder, with
+/// `file` as the login in it. The fake CLI's asks name `src/a.rs`.
+fn login_in_src(file: &str) -> Arc<h7_accounts::Shield> {
+    let provider = h7_accounts::Provider {
+        backend: "fake".into(),
+        login_files: vec![file.into()],
+        login_folders: vec![],
+        main: vec![std::env::temp_dir().join("src")],
+    };
+    let nowhere = std::env::temp_dir().join("h7-no-such-home");
+    Arc::new(h7_accounts::Shield::new(&nowhere, vec![provider]))
+}
+
+#[tokio::test]
+async fn a_login_is_refused_whatever_was_allowed() {
+    let kept = KeptRules::from_config(&["Read(src)".into()]).0;
+    let mut r = rig_with(|d| d.with_kept(kept).with_shield(login_in_src("a.rs"))).await;
+    let t = a("h7://you/laptop/thread/41");
+    r.call(&t, create("x")).await;
+    r.call(&t, say("ask:Read")).await;
+    r.until("the deny", || {
+        !r.host.seen.approvals.lock().unwrap().is_empty()
+    })
+    .await;
+    let Approval::Deny(why) = r.host.seen.approvals.lock().unwrap()[0].1.clone() else {
+        panic!("deny")
+    };
+    assert!(why.contains("h7/account_login_protected"), "{why}");
+    assert!(prompts(&r, &t).await.0.is_empty());
+}
+
+/// Claude asks before it decides (`PreToolUse`), also where its own mode
+/// would allow the call.
+#[tokio::test]
+async fn a_login_is_refused_before_the_backend_decides() {
+    let mut r = rig_with(|d| d.with_shield(login_in_src("a.rs"))).await;
+    let t = a("h7://you/laptop/thread/41");
+    r.call(&t, create("x")).await;
+    r.call(&t, say("pre:Read")).await;
+    r.until("the precheck", || {
+        !r.host.seen.prechecks.lock().unwrap().is_empty()
+    })
+    .await;
+    let Precheck::Deny(why) = r.host.seen.prechecks.lock().unwrap()[0].1.clone() else {
+        panic!("deny")
+    };
+    assert!(why.contains("h7/account_login_protected"), "{why}");
+}
+
+#[tokio::test]
+async fn a_change_in_a_login_folder_is_asked_every_time_with_no_rule_to_keep() {
+    let kept = || KeptRules::from_config(&["Write(src)".into()]).0;
+    let mut r = rig_with(|d| d.with_kept(kept()).with_shield(login_in_src("login"))).await;
+    let t = a("h7://you/laptop/thread/42");
+    r.call(&t, create("x")).await;
+    ask_and_wait(&mut r, &t, "Write").await;
+    let (open, _) = prompts(&r, &t).await;
+    assert_eq!(open[0].choices, ["allow", "deny"]);
+    // The same rule without the login folder answers it.
+    let mut r = rig_with(|d| d.with_kept(kept())).await;
+    r.call(&t, create("x")).await;
+    r.call(&t, say("ask:Write")).await;
+    r.until("the allow", || {
+        !r.host.seen.approvals.lock().unwrap().is_empty()
+    })
+    .await;
+    assert!(prompts(&r, &t).await.0.is_empty());
+}
+
+#[test]
+fn what_each_tool_touches_of_the_logins() {
+    use h7_threads::approval::logins::{Touch, touches};
+    let tmp = tempfile::tempdir().unwrap();
+    let (login, repo) = (tmp.path().join("login"), tmp.path().join("repo"));
+    std::fs::create_dir_all(&login).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    let provider = h7_accounts::Provider {
+        backend: "fake".into(),
+        login_files: vec!["key.json".into()],
+        login_folders: vec![],
+        main: vec![login.clone()],
+    };
+    let home = tmp.path().join("h7");
+    std::fs::create_dir(&home).unwrap();
+    let shield = h7_accounts::Shield::new(&home, vec![provider]);
+    let key = login.join("key.json");
+    let other = login.join("notes.md");
+    let list = home.join("accounts.toml");
+    let above = tmp.path();
+    for (tool, input, want) in [
+        ("Read", json!({ "file_path": key }), Touch::Login),
+        (
+            "Read",
+            json!({ "file_path": "../login/key.json" }),
+            Touch::Login,
+        ),
+        (
+            "NotebookRead",
+            json!({ "notebook_path": key }),
+            Touch::Login,
+        ),
+        ("Edit", json!({ "file_path": key }), Touch::Login),
+        ("Read", json!({ "file_path": other }), Touch::None),
+        ("Read", json!({ "file_path": "a.rs" }), Touch::None),
+        ("Write", json!({ "file_path": other }), Touch::Ask),
+        ("Write", json!({ "file_path": list }), Touch::Ask),
+        ("Write", json!({ "file_path": "a.rs" }), Touch::None),
+        (
+            "NotebookEdit",
+            json!({ "notebook_path": other }),
+            Touch::Ask,
+        ),
+        ("Grep", json!({ "pattern": "x", "path": key }), Touch::Login),
+        (
+            "Grep",
+            json!({ "pattern": "x", "path": login }),
+            Touch::Login,
+        ),
+        ("Grep", json!({ "pattern": "x", "path": above }), Touch::Ask),
+        ("Grep", json!({ "pattern": "x" }), Touch::None),
+        // Names only.
+        (
+            "Glob",
+            json!({ "pattern": "*", "path": login }),
+            Touch::None,
+        ),
+        (
+            "Patch",
+            json!({ "changes": [{ "path": "a.rs" }] }),
+            Touch::None,
+        ),
+        (
+            "Patch",
+            json!({ "changes": [{ "path": "a.rs" }, { "path": other }] }),
+            Touch::Ask,
+        ),
+        (
+            "Patch",
+            json!({ "changes": [{ "path": "a.rs", "kind": { "move_path": key } }] }),
+            Touch::Login,
+        ),
+        // Not judged: see the module.
+        (
+            "Bash",
+            json!({ "command": "cat ../login/key.json" }),
+            Touch::None,
+        ),
+    ] {
+        assert_eq!(
+            touches(&shield, tool, &input, &repo),
+            want,
+            "{tool} {input}"
+        );
+    }
 }

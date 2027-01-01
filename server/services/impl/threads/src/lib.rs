@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use futures_util::{StreamExt, stream};
+use h7_identity::{ACCOUNTS_USE, Limits};
 use h7_kernel::{Address, Hash, MsgId, genesis_hash};
 use h7_services_api::errors::ThreadsError;
 use h7_services_api::json::{Json, JsonError};
@@ -75,6 +76,14 @@ impl Threads {
     }
 }
 
+/// The caller's limits as a thread it starts gets them: without the right
+/// to choose accounts, or an agent could move the user's work to another.
+fn lent(limits: &Limits) -> Limits {
+    let mut lent = limits.clone();
+    lent.tools = lent.tools.without(ACCOUNTS_USE);
+    lent
+}
+
 fn other(e: rt::ServiceError) -> ThreadsError {
     ThreadsError::Other(e)
 }
@@ -105,6 +114,12 @@ impl ThreadsService<CallCtx> for Threads {
         req: th::CreateRequest,
     ) -> rt::BoxFuture<'a, Result<th::CreateReply, ThreadsError>> {
         Box::pin(async move {
+            // This call does not ask for `accounts:use`.
+            if req.backend.contains('.') {
+                return Err(other(bad_argument(
+                    "a new thread names a backend, not an account".to_owned(),
+                )));
+            }
             let cwd = ctx.resolve_one(&req.cwd, false).map_err(other)?;
             if !cwd.is_dir() {
                 return Err(ThreadsError::ThreadsBadCwd { cwd: req.cwd });
@@ -127,7 +142,7 @@ impl ThreadsService<CallCtx> for Threads {
                 forked_from: None,
                 from_seq: None,
                 creator: ctx.caller().to_string(),
-                creator_limits: serde_json::to_string(ctx.limits())
+                creator_limits: serde_json::to_string(&lent(ctx.limits()))
                     .map_err(|e| other(h7_services_host::internal(e.to_string())))?,
             };
             ctx.call(thread.clone(), "init", init.encode_to_vec())

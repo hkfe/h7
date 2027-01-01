@@ -204,7 +204,7 @@ fn threads_declares_typed_events() {
     let threads = file(&files, "luau/Threads.d.luau");
     assert!(threads.contains("export type ThreadsEventOf<K, B> = {\n"));
     assert!(threads.contains("\t| ThreadsEventOf<\"thread.turn_ended\", {"));
-    assert!(threads.contains("\t| ThreadsEventOf<\"thread.backend_swapped\", { Backend: string, From: string, Model: string?, Mode: string? }>\n"));
+    assert!(threads.contains("\t| ThreadsEventOf<\"thread.backend_swapped\", { Backend: string, From: string, Model: string?, Mode: string?, Fresh: boolean? }>\n"));
     assert!(threads.contains("declare extern type ThreadsEvents with\n"));
     assert!(threads.contains("\tfunction Connect(self, filter: ThreadsEventFilter, fn: (ThreadsEvent) -> (), onError: ((code: string, lastSeq: number, message: string) -> ())?): Connection\n"));
     assert!(threads.contains("declare extern type Threads with\n\t--- Typed thread events (plugin API v3 8.5). Bodies need threads:read.\n\tEvents: ThreadsEvents\n"));

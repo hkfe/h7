@@ -75,15 +75,15 @@ Each kind's `Body`, as Luau sees it.
 | `thread.approval` | `RequestId: string`, `Decision: string`, `EditedJson: string?`, `Reason: string?`, `Mode: string?` | The answer H7 gave to an approval. |
 | `thread.approval_cancelled` | `RequestId: string` | The backend withdrew an approval or question. |
 | `thread.approval_needed` | `RequestId: string`, `Tool: string`, `InputJson: string`, `ToolUseId: string?`, `View: ThreadToolView?` | The backend asks whether it may run a tool. |
-| `thread.backend_swapped` | `Backend: string`, `From: string`, `Model: string?`, `Mode: string?` | The thread moved to another backend (swap_backend). |
+| `thread.backend_swapped` | `Backend: string`, `From: string`, `Model: string?`, `Mode: string?`, `Fresh: boolean?` | The thread moved to another backend (swap_backend). |
 | `thread.child_done` | `Child: string`, `Status: string`, `Tokens: number` | A child thread finished; its tokens count against this thread's budget. |
-| `thread.child_spawned` | `Child: string`, `Kind: string`, `Title: string`, `Queued: boolean` | The thread started (or queued) a child thread. |
+| `thread.child_spawned` | `Child: string`, `Kind: string`, `Title: string`, `Queued: boolean`, `Prompted: boolean?` | The thread started (or queued) a child thread. |
 | `thread.closed` | `Reason: string` | The thread was closed. |
 | `thread.compacted` | `PreTokens: number`, `PostTokens: number` | The conversation was compacted. |
 | `thread.context_attached` | `Chip: ThreadContextChip` | A context chip was added. |
 | `thread.context_removed` | `Id: string` | A context chip was removed or sent. |
 | `thread.context_summary` | `Text: string`, `CoversToSeq: number`, `Maker: ThreadSummaryMaker`, `MadeBy: ThreadRoute?`, `PriorSeq: number?`, `ForRoute: ThreadRoute` | Plain text that stands for every entry up to covers_to_seq when a seed does not fit. |
-| `thread.created` | `Title: string?`, `Backend: string`, `Model: string?`, `Cwd: string`, `Workspace: string?`, `Parent: string?`, `ForkedFrom: string?`, `FromSeq: number?`, `Kind: string?`, `Mode: string?`, `Background: boolean?`, `Chain: { buffer }`, `Mirrored: boolean?`, `ForkSession: string?`, `ForkBehind: boolean?` | The thread was created (its first entry). |
+| `thread.created` | `Title: string?`, `Backend: string`, `Model: string?`, `Cwd: string`, `Workspace: string?`, `Parent: string?`, `ForkedFrom: string?`, `FromSeq: number?`, `Kind: string?`, `Mode: string?`, `Background: boolean?`, `Chain: { buffer }`, `Mirrored: boolean?`, `ForkSession: string?`, `ForkBehind: boolean?`, `Seen: { string }`, `Person: number?` | The thread was created (its first entry). |
 | `thread.effort_changed` | `Effort: string` | The reasoning effort changed (set_effort). |
 | `thread.file_diff` | `Path: string`, `Before: buffer?`, `After: buffer?` | A file the turn changed: blob hashes of before and after (Plan 9). |
 | `thread.goal` | `Condition: string`, `State: string`, `Reason: string?` | A goal condition's state. |
@@ -91,15 +91,15 @@ Each kind's `Body`, as Luau sees it.
 | `thread.hook` | `Event: string`, `InputJson: string`, `ToolUseId: string?` | A raw backend hook (0.5 Backends.Hook); plugins see it, clients do not. |
 | `thread.hooked` | `Point: string`, `Plugin: string`, `Verdict: ThreadHookVerdict`, `Reason: string?`, `Ms: number`, `Code: string?` | A plugin's hook answered something other than pass, or faulted (plugin API v3 8.3). |
 | `thread.images` | `Hashes: { buffer }`, `MediaTypes: { string }` | Images of the next user message, stored as blobs by hash. |
-| `thread.limits` | `Session: number?`, `Weekly: number?`, `ResetsAtMs: number?`, `Limited: boolean` | The account's usage limits as the backend reports them. |
+| `thread.limits` | `Session: number?`, `Weekly: number?`, `ResetsAtMs: number?`, `Limited: boolean`, `PaidExtra: boolean?` | The account's usage limits as the backend reports them. |
 | `thread.mode_changed` | `Mode: string` | The mode changed. |
-| `thread.model_changed` | `Model: string` | The model changed. |
+| `thread.model_changed` | `Model: string`, `Asked: boolean?` | The model changed. |
 | `thread.notice` | `Level: ThreadLevel`, `Code: string?`, `Text: string`, `Cause: string?`, `Next: string?`, `Problem: ProblemsProblem?` | A notice from the backend or the thread. |
 | `thread.pinned` | `Pinned: boolean` | The thread was pinned or unpinned. |
 | `thread.question` | `RequestId: string`, `Questions: { ThreadQuestion }`, `InputJson: string`, `ToolUseId: string?` | The agent asks the person questions. |
 | `thread.queue` | `Items: { ThreadQueueItem }`, `Paused: boolean?`, `Next: number?` | The thread's whole send queue after a change: messages sent while a turn runs wait here and go one per turn's end, first first. |
 | `thread.renamed` | `Title: string` | The thread was renamed. |
-| `thread.route_changed` | `Route: ThreadRoute`, `From: ThreadRoute`, `Kind: ThreadRouteChange`, `By: string`, `Mode: string?`, `Effort: string?` | The thread runs on this route from its next turn. |
+| `thread.route_changed` | `Route: ThreadRoute`, `From: ThreadRoute`, `Kind: ThreadRouteChange`, `By: string`, `Mode: string?`, `Effort: string?`, `Fresh: boolean?` | The thread runs on this route from its next turn. |
 | `thread.route_requested` | `Route: ThreadRoute`, `By: string`, `Mode: string?`, `Effort: string?` | A route was asked for while the thread was busy. |
 | `thread.rule_added` | `Scope: string`, `Rule: string` | A session approval rule kept with don't ask again. |
 | `thread.seed_sent` | `Kind: ThreadSeedKind`, `Route: ThreadRoute`, `FromSeq: number`, `ToSeq: number`, `SummarySeq: number?`, `Tokens: number`, `TurnsSent: number`, `TurnsLeftOut: number`, `ImagesSent: number` | The history the next user message carried to its route. |
@@ -107,7 +107,7 @@ Each kind's `Body`, as Luau sees it.
 | `thread.task_ended` | `TaskId: string`, `ToolUseId: string?`, `Status: string`, `Summary: string` | A background task that is not a mirrored subagent ended. |
 | `thread.text` | `Text: string`, `Origin: ThreadRoute?` | A finished block of agent text. |
 | `thread.thinking` | `Text: string`, `Origin: ThreadRoute?` | A finished thinking block; empty when redacted. |
-| `thread.tier` | `Tier: string`, `Reason: string` | The thread changed tier: hot (backend running), warm (stopped, session kept) or cold (parked). |
+| `thread.tier` | `Tier: string`, `Reason: string`, `Person: number?` | The thread changed tier: hot (backend running), warm (stopped, session kept) or cold (parked). |
 | `thread.titled` | `Title: string` | The thread got a new title from the thread actor (Plan 9), for example a generated one. |
 | `thread.tool_call` | `Id: string`, `Name: string`, `InputJson: string`, `View: ThreadToolView?`, `Origin: ThreadRoute?` | The agent called a tool. |
 | `thread.tool_result` | `Id: string`, `Output: string`, `IsError: boolean`, `Origin: ThreadRoute?` | A tool finished. |

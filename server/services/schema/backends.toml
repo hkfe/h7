@@ -26,7 +26,7 @@ returns = { backends = { n = 1, type = "list<BackendInfo>" } }
 requires = { tool = "backends:read" }
 
 [calls.get]
-doc = "One backend."
+doc = "One backend. An account's id gives the backend it is an account of."
 args = { id = { n = 1, type = "string" } }
 returns = { backend = { n = 1, type = "BackendInfo?" } }
 requires = { tool = "backends:read" }
@@ -38,7 +38,7 @@ returns = { label = { n = 1, type = "string" } }
 requires = { tool = "backends:read" }
 
 [calls.complete]
-doc = "One helper completion, queued behind the helper limit (spec 10.1)."
+doc = "One helper completion, queued behind the helper limit (spec 10.1). thread is the thread the text is from: the call runs on that thread's account. H7 cannot see where a caller has its text from: a plugin that names a thread must send no other thread's text. Once an account was added, a call that belongs to no thread is refused."
 returns = { text = { n = 1, type = "string" }, input_tokens = { n = 2, type = "u64" }, output_tokens = { n = 3, type = "u64" } }
 requires = { tool = "backends:complete", tokens = true }
 errors = ["h7/backends_unknown", "h7/backends_no_helper"]
@@ -49,6 +49,7 @@ model = { n = 2, type = "string?" }
 system = { n = 3, type = "string?" }
 prompt = { n = 4, type = "string" }
 max_tokens = { n = 5, type = "u32?" }
+thread = { n = 6, type = "address?" }
 
 [errors.backends_unknown]
 title = "No such backend"

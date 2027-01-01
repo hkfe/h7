@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -48,6 +48,7 @@ impl Prestart for Starter {
                 engine: Box::new(FakeEngine(stops)),
                 events,
                 pid: Some(42),
+                paid_by: Vec::new(),
             })
         })
     }
@@ -57,6 +58,7 @@ fn key(cwd: &str) -> PoolKey {
     PoolKey {
         backend: "claude".into(),
         cwd: cwd.into(),
+        login: Default::default(),
     }
 }
 
@@ -157,6 +159,8 @@ struct Held {
     release: Arc<Notify>,
     entered: Arc<Notify>,
     fail_for: Mutex<Vec<PathBuf>>,
+    /// The login of now.
+    login: AtomicU32,
 }
 
 impl Default for Held {
@@ -168,6 +172,7 @@ impl Default for Held {
             release: Arc::default(),
             entered: Arc::default(),
             fail_for: Mutex::default(),
+            login: AtomicU32::new(0),
         }
     }
 }
@@ -196,8 +201,13 @@ impl Prestart for Held {
                 engine: Box::new(FakeEngine(stops)),
                 events,
                 pid: Some(7),
+                paid_by: Vec::new(),
             })
         })
+    }
+
+    fn current(&self, key: &PoolKey) -> bool {
+        key.login.count == self.login.load(Ordering::SeqCst)
     }
 }
 
@@ -357,4 +367,24 @@ async fn a_start_that_lands_after_shutdown_is_stopped() {
     let stats = pool.stats();
     assert_eq!(stats.ready, 0);
     assert_eq!(stats.started, 0, "a start stopped at once is not counted");
+}
+
+#[tokio::test]
+async fn a_start_that_lands_after_another_login_is_stopped() {
+    let starter = Arc::new(Held::default());
+    starter.hold_from.store(0, Ordering::SeqCst);
+    let pool = Arc::new(ProcessPool::new(PoolConfig::default(), starter.clone()));
+    pool.want(&key("/a"));
+    let refill = tokio::spawn({
+        let pool = pool.clone();
+        async move { pool.refill().await }
+    });
+    starter.entered.notified().await;
+    starter.login.store(1, Ordering::SeqCst);
+    starter.release.notify_one();
+    assert!(refill.await.unwrap().is_empty());
+    assert_eq!(starter.stops.load(Ordering::SeqCst), 1);
+    assert!(pool.take(&key("/a")).is_none());
+    pool.refill().await;
+    assert_eq!(starter.starts.load(Ordering::SeqCst), 1, "not wanted again");
 }

@@ -81,6 +81,8 @@ async fn set_route_with(
         mode: mode.map(str::to_owned),
         effort: effort.map(str::to_owned),
         caller: None,
+        keep_account: None,
+        keep_login: None,
     };
     let body = r
         .call_body(at, call("set_route", req.encode_to_vec()))
@@ -118,6 +120,8 @@ async fn set_route_as(
         mode: None,
         effort: None,
         caller: None,
+        keep_account: None,
+        keep_login: None,
     };
     let body = r
         .call_body_as(at, call("set_route", req.encode_to_vec()), grant)
@@ -127,7 +131,7 @@ async fn set_route_as(
 
 /// The tools the person's own window pairs with (`LOCAL_TOOLS`).
 fn window_tools() -> Tools {
-    Tools::from_list(["*", "logs:read", "server:stop", "thread:account"])
+    Tools::from_list(["*", "logs:read", "server:stop", "accounts:use"])
 }
 
 fn reply(changed: bool, pending: bool) -> t::SetRouteReply {
@@ -208,6 +212,30 @@ async fn changes(r: &Rig, at: &Address) -> Vec<t::RouteChangedEvent> {
 
 fn last_start(r: &Rig) -> h7_backend_runtime::SessionStart {
     r.host.seen.starts.lock().unwrap().last().cloned().unwrap()
+}
+
+#[tokio::test]
+async fn a_late_pick_is_refused_and_the_selection_hears_where_the_thread_is() {
+    let (mut r, followed) = rig().await;
+    let at = a("h7://you/laptop/thread/1");
+    created_on(&mut r, &at, "launch").await;
+    let before = followed.all().len();
+    let req = t::SetRouteRequest {
+        route: Some(route("turn", None).to_pb()),
+        effort: Some("high".into()),
+        keep_login: Some(true),
+        ..Default::default()
+    };
+    let body = r
+        .call_body(&at, call("set_route", req.encode_to_vec()))
+        .await;
+    assert_eq!(result(body).unwrap_err().code, "h7/thread_route_changed");
+    assert!(changes(&r, &at).await.is_empty());
+    let told = followed.all().split_off(before);
+    let [line] = told.as_slice() else {
+        panic!("told once: {told:?}")
+    };
+    assert!(line.starts_with("launch"), "{line}");
 }
 
 #[tokio::test]
@@ -669,7 +697,10 @@ async fn a_route_the_backend_reached_by_itself_is_cleared_and_the_catalog_told()
     let to = route("listed", Some("m2"));
     assert_eq!(set_route(&mut r, &at, &to).await, Ok(reply(true, true)));
     // The backend reports the model by itself.
-    let reported = t::ModelChangedEvent { model: "m2".into() };
+    let reported = t::ModelChangedEvent {
+        model: "m2".into(),
+        asked: None,
+    };
     let entry = h7_kernel::store::NewEntry::new(
         at.clone(),
         backend::stored::MODEL_CHANGED,
@@ -697,13 +728,13 @@ fn a_plugin_asks_by_its_name_and_anyone_else_is_the_person() {
     assert_eq!(asked_by(&a("h7://you/laptop/svc/catalog")), "person");
 }
 
-/// Changing a thread's account needs thread:account besides
+/// Changing a thread's account needs accounts:use besides
 /// thread:control (owner decision, 31 Dec). A plugin holds only what its
 /// manifest lists and an agent's grant is `*`, which leaves it out, so
 /// both are refused; a model change still needs only thread:control; the
-/// person's window names thread:account, so its move passes this check.
+/// person's window names accounts:use, so its move passes this check.
 #[tokio::test]
-async fn changing_the_account_needs_thread_account() {
+async fn changing_the_account_needs_accounts_use() {
     let (mut r, followed) = rig().await;
     let at = a("h7://you/laptop/thread/40");
     created_on(&mut r, &at, "turn").await;
@@ -715,7 +746,7 @@ async fn changing_the_account_needs_thread_account() {
         let grant = grant_with(&r, tools.clone());
         let got = set_route_as(&mut r, &at, &work, grant).await.unwrap_err();
         assert_eq!(got.code, "h7/thread_route_account", "{tools:?}");
-        assert!(got.message.contains("thread:account"), "{}", got.message);
+        assert!(got.message.contains("accounts:use"), "{}", got.message);
         assert!(!got.next.is_empty());
     }
     let kinds = r.kinds(&at).await;

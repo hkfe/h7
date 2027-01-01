@@ -5,10 +5,20 @@
 
 import { fromBinary } from "@bufbuild/protobuf"
 import type { Changes, Prop, ReplicaNode } from "@h7/client"
-import { LimitsEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
+import { LimitsEventSchema, RouteChange, RouteChangedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
 import type { Host } from "./host"
 import type { LogRecord } from "./types"
+
+/** Whether an entry moves the thread to another agent or account; a new model alone keeps its limits. */
+function movedAway(entry: LogRecord): boolean {
+  if (entry.kind !== "thread.route_changed") return false
+  try {
+    return fromBinary(RouteChangedEventSchema, entry.payload).kind === RouteChange.SESSION
+  } catch {
+    return false
+  }
+}
 
 /** What a thread took so far; what the server did not say is left out. */
 export interface Used {
@@ -98,7 +108,7 @@ export class Facts implements LinkFacts {
   /** An entry of a followed thread's log. */
   logged(entry: LogRecord): void {
     // Another agent has limits of its own.
-    const swapped = entry.kind === "thread.backend_swapped"
+    const swapped = entry.kind === "thread.backend_swapped" || movedAway(entry)
     if ((!swapped && entry.kind !== "thread.limits") || entry.seq <= (this.limits.get(entry.thread)?.seq ?? 0n)) return
     let limits: PlanLimits | undefined
     if (!swapped) {

@@ -45,6 +45,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use h7_accounts::Shield;
 use serde::Deserialize;
 
 use crate::error::ServerError;
@@ -85,7 +86,13 @@ const MARKERS: &[&str] = &[
     "<email>",
     "<user>",
     "<id>",
+    h7_accounts::FOLDER_GONE,
+    h7_accounts::ACCOUNT_GONE,
 ];
+
+/// Stands for what cannot be cleaned while the account names are unknown.
+const NO_ACCOUNTS: &str =
+    "left out: accounts.toml cannot be read, so your accounts' names in this cannot be found";
 
 /// Why `h7 bug` wrote or filed nothing.
 #[derive(Debug, thiserror::Error)]
@@ -324,7 +331,7 @@ fn backend_versions(programs: &BTreeMap<String, PathBuf>) -> String {
             .get(&manifest.backend.id)
             .cloned()
             .unwrap_or_else(|| PathBuf::from(&install.program));
-        let env = BTreeMap::new();
+        let env = manifest.without_nested(&BTreeMap::new());
         let found = runtime.block_on(h7_backend_runtime::launch::detect(
             &program,
             install,
@@ -594,11 +601,35 @@ fn take_out(text: &str, home: &Path, values: &[String]) -> String {
     out
 }
 
+/// `section` without the folders, ids and names of the user's accounts.
+/// While their list cannot be read, what others wrote (the log, a crash's
+/// message and backtrace) is left out whole.
+fn without_accounts(section: Section, shield: &Shield, known: bool) -> Section {
+    let mut body = section.body;
+    if !known && section.title == LOG {
+        body = NO_ACCOUNTS.into();
+    } else if !known && section.title == "Crash" {
+        // The message is the last thing before the backtrace.
+        if let Some(at) = body.find("\nmessage ") {
+            body.truncate(at);
+            body.push_str("\nmessage ");
+            body.push_str(NO_ACCOUNTS);
+        }
+    }
+    Section {
+        title: section.title,
+        body: shield.for_report(&body),
+    }
+}
+
 /// `report` with every section scrubbed: the user names in any of them
 /// (and the home's) go from all. An error: no report.
 pub fn scrub(report: Report, scrubber: &Scrubber, home: &Path) -> Result<Report, ScrubError> {
     let values = config_values(home);
+    let shield = crate::systems::logins::shield(home);
+    let known = shield.readable();
     let sections: Vec<Section> = (report.sections.into_iter())
+        .map(|s| without_accounts(s, &shield, known))
         .map(|s| Section {
             title: s.title,
             body: take_out(&s.body, home, &values),
@@ -1327,6 +1358,89 @@ mod tests {
             "{log}"
         );
         assert_eq!(report.redactions.get("<token>"), Some(&LOG_LINES));
+    }
+
+    /// Spec case 70: nothing about an account is in a report, and what
+    /// cannot be cleaned is not in it at all.
+    #[test]
+    fn a_report_names_no_account() {
+        use h7_accounts::{AccountsFile, Around, NewAccount};
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        std::fs::create_dir_all(home.join("logs")).unwrap();
+        std::fs::create_dir_all(home.join(CRASHES)).unwrap();
+        let chosen = temp.path().join("chosen place");
+        std::fs::create_dir(&chosen).unwrap();
+        let file = AccountsFile::new(&home);
+        let add = |name, folder| {
+            file.add(&NewAccount {
+                backend: "claude",
+                name,
+                folder,
+                main: None,
+                around: Around::default(),
+            })
+            .unwrap()
+        };
+        let work = add("Acme Corp", None);
+        let away = add("Zorbl\u{e4}x", Some(chosen.as_path()));
+        file.update(|a| a.remove(away.id.as_str())).unwrap();
+        let line = |name: &str| {
+            format!(
+                "WARN {name} on {} in {}/projects/x.jsonl then {}/a.json by kim@example.com, id {}",
+                work.id,
+                work.folder.display(),
+                chosen.display(),
+                away.id,
+            )
+        };
+        let log = format!("{}\n{}\n", line("Acme Corp"), line("zorbl\u{e4}x"));
+        std::fs::write(home.join("logs").join("server.log"), log).unwrap();
+        let crash = serde_json::json!({
+            "v": 1, "id": "20261227T000000Z-000000001-0000000001-000000", "component": "tui",
+            "kind": "uncaught", "message": line("ACME CORP"), "backtrace": [line("Acme Corp")],
+        });
+        let name = "tui-20261227T000000Z-000000001-0000000001-000000.json";
+        std::fs::write(home.join(CRASHES).join(name), crash.to_string()).unwrap();
+        let opts = BugOptions {
+            with_log: true,
+            ..BugOptions::default()
+        };
+        let secret_part =
+            |id: &h7_accounts::AccountId| id.to_string().split('.').next_back().unwrap().to_owned();
+        let gone = [
+            "acme",
+            "zorbl",
+            &secret_part(&work.id),
+            &secret_part(&away.id),
+            "chosen",
+            "x.jsonl",
+            "kim",
+            "example.com",
+        ];
+        let report = |out: &str| {
+            let out = temp.path().join(out);
+            let (_, title) = make(&home, &opts, String::new(), &out).unwrap();
+            let text = std::fs::read_to_string(&out).unwrap();
+            for gone in gone {
+                assert!(!text.to_lowercase().contains(gone), "{gone} in {text}");
+                assert!(!title.to_lowercase().contains(gone), "{gone} in {title}");
+            }
+            text
+        };
+        let text = report("a.md");
+        assert!(
+            text.contains("WARN <account> on claude.<account> in <account folder>"),
+            "{text}"
+        );
+        // A damaged list: the names are unknown, so nobody's words stay.
+        std::fs::write(file.path(), "version = [").unwrap();
+        let text = report("b.md");
+        assert_eq!(text.matches(NO_ACCOUNTS).count(), 2, "{text}");
+        assert!(
+            text.contains("kind uncaught") && !text.contains("WARN"),
+            "{text}"
+        );
     }
 
     #[test]

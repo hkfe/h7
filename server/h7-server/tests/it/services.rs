@@ -43,7 +43,7 @@ async fn every_plan_7_service_is_built_once_from_the_open_store() {
     sorted.sort_unstable();
     sorted.dedup();
     assert_eq!(sorted.len(), keys.len(), "a service is wired twice");
-    assert_eq!(sys.followers().len(), 2, "search and usage");
+    assert_eq!(sys.followers().len(), 3, "search, usage and plan limits");
     assert!(sys.classify(&core).is_some());
     assert!(all(&booted).iter().any(|s| s.name() == "services"));
 }

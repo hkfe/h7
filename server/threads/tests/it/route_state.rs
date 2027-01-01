@@ -37,6 +37,7 @@ fn native(session_id: &str, synced_to: u64, model: &str) -> Native {
         session_id: session_id.into(),
         synced_to,
         model: Some(model.into()),
+        person: 0,
     }
 }
 
@@ -273,6 +274,7 @@ impl Log {
     fn changed(&mut self, to: &Route, kind: t::RouteChange, mode: Option<&str>) {
         let from = self.state.route().unwrap().to_pb();
         let e = t::RouteChangedEvent {
+            fresh: None,
             route: Some(to.to_pb()),
             from: Some(from),
             kind: kind as i32,
@@ -483,6 +485,7 @@ fn a_model_change_to_the_default_model_drops_the_created_model() {
 fn a_model_change_the_backend_reports_moves_the_route() {
     let mut log = Log::new();
     let e = t::ModelChangedEvent {
+        asked: None,
         model: "haiku".into(),
     };
     log.push(stored::MODEL_CHANGED, e.encode_to_vec());
@@ -629,6 +632,7 @@ fn a_pending_route_leaves_the_mirrors_alone() {
 fn an_applied_route_moves_the_mirrors() {
     let codex = route("codex", "gpt-5");
     let changed = t::RouteChangedEvent {
+        fresh: None,
         route: Some(codex.to_pb()),
         from: Some(route("claude", "opus").to_pb()),
         kind: t::RouteChange::Session as i32,
@@ -650,6 +654,7 @@ fn an_applied_route_moves_the_mirrors() {
     // A model change with no mode keeps the mode; its effort is unset.
     let sonnet = route("claude", "sonnet");
     let changed = t::RouteChangedEvent {
+        fresh: None,
         route: Some(sonnet.to_pb()),
         from: Some(route("claude", "opus").to_pb()),
         kind: t::RouteChange::Model as i32,
@@ -669,6 +674,7 @@ fn an_applied_route_moves_the_mirrors() {
 #[test]
 fn a_model_change_the_backend_reports_moves_the_route_prop() {
     let reported = t::ModelChangedEvent {
+        asked: None,
         model: "haiku".into(),
     };
     let m = props(vec![
@@ -698,6 +704,7 @@ fn a_reported_session_model_leaves_the_route_model() {
 #[test]
 fn an_old_swap_sets_the_route_prop() {
     let swapped = pb::thread::BackendSwappedEvent {
+        fresh: None,
         backend: "codex".into(),
         from: "claude".into(),
         model: Some("gpt-5".into()),

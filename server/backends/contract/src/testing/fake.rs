@@ -34,6 +34,7 @@ fn fake_manifest() -> BackendManifest {
         models: Vec::new(),
         modes: Vec::new(),
         install: None,
+        accounts: None,
         settings: BTreeMap::new(),
         seed: None,
         hooks: HooksSpec::default(),

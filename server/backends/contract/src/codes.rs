@@ -45,6 +45,9 @@ codes! {
     /// The backend no longer has the chat it was asked to go on with. Only
     /// for that: a login or a folder that fails is another error.
     SESSION_NOT_FOUND = BACKEND_SESSION_NOT_FOUND;
+    /// The provider refused the login the backend runs on: it was revoked, or
+    /// it ended. Its program can still say that it is signed in.
+    LOGIN_REFUSED = BACKEND_LOGIN_REFUSED;
     /// A `backend.toml` that does not load.
     MANIFEST = BACKEND_MANIFEST;
     /// A model or option the backend listed with no id; it was left out.

@@ -100,8 +100,10 @@ pub struct Catalog {
     named: std::sync::Mutex<BTreeMap<String, t::Route>>,
     /// A pick that moved a thread, until the thread names a route: the
     /// options other than mode and effort, which the thread does not
-    /// name back, come from it.
-    moving: std::sync::Mutex<BTreeMap<String, c::SelectedEvent>>,
+    /// name back, come from it. With whether it named an account.
+    moving: std::sync::Mutex<BTreeMap<String, (c::SelectedEvent, bool)>>,
+    /// The accounts of each provider ([`Catalog::name_accounts`]).
+    accounts: std::sync::Mutex<BTreeMap<String, Vec<c::Account>>>,
     /// A fork's thread setting values, by the fork's address, until it
     /// has a Selection to keep them in ([`Catalog::forked`]).
     forks: std::sync::Mutex<BTreeMap<String, BTreeMap<String, String>>>,
@@ -184,7 +186,7 @@ pub const THREAD_CONTROL: &str = "thread:control";
 /// (owner decision, 31 Dec). The catalog's own grant holds it, so the
 /// thread lets the catalog's `set_route` through: the catalog checks its
 /// caller first.
-pub const THREAD_ACCOUNT: &str = "thread:account";
+pub const ACCOUNTS_USE: &str = "accounts:use";
 /// The option ids the thread applies itself (`set_effort`, `set_mode`).
 const EFFORT: &str = "effort";
 const MODE: &str = "mode";
@@ -211,8 +213,16 @@ fn route_of(s: &c::SelectedEvent) -> t::Route {
 /// The route to ask for. A pick that keeps the route sends it as the
 /// thread last named it: a thread on its backend's default model names
 /// none, and asking for that model by id would move it.
-fn route_for(next: &c::SelectedEvent, new_route: bool, named: Option<&t::Route>) -> t::Route {
-    match named {
+///
+/// Its account is the one the pick named, if any (empty: the default
+/// login): the thread keeps its own otherwise, whatever is known of it here.
+fn route_for(
+    next: &c::SelectedEvent,
+    new_route: bool,
+    named: Option<&t::Route>,
+    account: Option<&str>,
+) -> t::Route {
+    let route = match named {
         Some(r)
             if !new_route
                 && r.backend == next.provider
@@ -222,10 +232,14 @@ fn route_for(next: &c::SelectedEvent, new_route: bool, named: Option<&t::Route>)
             t::Route {
                 backend: r.backend.clone(),
                 model: None,
-                account: next.account.clone(),
+                account: None,
             }
         }
         _ => route_of(next),
+    };
+    t::Route {
+        account: account.map(str::to_owned),
+        ..route
     }
 }
 
@@ -271,6 +285,7 @@ struct Applied {
 /// mode goes back to the model's default mode, if it names one. Other
 /// options are only recorded. The first call the thread refuses stops the
 /// pick, with the thread's error; what it took before stays.
+#[allow(clippy::too_many_arguments)]
 async fn apply_pick(
     ctx: &CallCtx,
     thread: &Address,
@@ -279,6 +294,8 @@ async fn apply_pick(
     options: &[CatOption],
     caller: Option<&Caller>,
     named: Option<&t::Route>,
+    account: Option<&str>,
+    keep_login: bool,
 ) -> Result<Applied, CatalogError> {
     // A missing tool is the caller's to fix (error codes spec 6.4).
     if !ctx.allows(THREAD_CONTROL) {
@@ -294,7 +311,7 @@ async fn apply_pick(
         Some(r) => r.account.as_deref().filter(|a| !a.is_empty()),
         None => current.and_then(|s| s.account.as_deref()),
     };
-    if next.account.as_deref() != running && !ctx.allows(THREAD_ACCOUNT) {
+    if next.account.as_deref() != running && !ctx.allows(ACCOUNTS_USE) {
         return Err(other(
             ThreadError::ThreadRouteAccount {
                 to: route_label(next),
@@ -308,10 +325,12 @@ async fn apply_pick(
         .any(|id| current.and_then(|s| s.options.get(*id)) != next.options.get(*id));
     if new_route || settings {
         let args = t::SetRouteRequest {
-            route: Some(route_for(next, new_route, named)),
+            route: Some(route_for(next, new_route, named, account)),
             mode: next.options.get(MODE).cloned(),
             effort: next.options.get(EFFORT).cloned(),
             caller: caller.cloned(),
+            keep_account: (!ctx.allows(ACCOUNTS_USE)).then_some(true),
+            keep_login: keep_login.then_some(true),
         };
         let reply = thread_call(ctx, thread, "set_route", args.encode_to_vec()).await?;
         let reply = t::SetRouteReply::decode(reply.as_slice()).map_err(|e| {
@@ -578,6 +597,11 @@ fn fault_error(f: &OptionFault) -> CatalogError {
     CatalogError::CatalogBadValue { id, value }.with_cause(f.to_string())
 }
 
+/// The provider of a backend or an account id.
+fn provider_of(login: &str) -> &str {
+    h7_accounts::backend_of(login).unwrap_or(login)
+}
+
 impl Catalog {
     /// The catalog of `node`, with its log in `store`. `files` holds the
     /// plugins' setting values; `hook` hears every append.
@@ -635,6 +659,7 @@ impl Catalog {
             reported: std::sync::Mutex::new(BTreeMap::new()),
             named: std::sync::Mutex::new(BTreeMap::new()),
             moving: std::sync::Mutex::new(BTreeMap::new()),
+            accounts: std::sync::Mutex::default(),
             forks: std::sync::Mutex::new(BTreeMap::new()),
             notices: std::sync::OnceLock::new(),
             raised: std::sync::Mutex::new(BTreeSet::new()),
@@ -952,12 +977,30 @@ impl Catalog {
             })
             .collect();
         let _one = self.write.lock().await;
+        p.accounts = lock(&self.accounts).get(&p.id).cloned().unwrap_or_default();
         let book = self.book().await?;
         let origin = self.server();
         if book.provider(&p.id) != Some(&p) {
             self.append("provider_set", &p, &origin).await?;
         }
         self.republish(&origin).await
+    }
+
+    /// The accounts the user added, by provider: each provider carries its
+    /// own, now and in its later offers.
+    pub async fn name_accounts(
+        &self,
+        accounts: BTreeMap<String, Vec<c::Account>>,
+    ) -> Result<(), ServiceError> {
+        *lock(&self.accounts) = accounts;
+        let book = self.book().await?;
+        for p in book.providers_in_order() {
+            let named = lock(&self.accounts).get(&p.id).cloned();
+            if p.accounts != named.unwrap_or_default() {
+                self.offer_provider(p.clone()).await?;
+            }
+        }
+        Ok(())
     }
 
     /// A turn on `provider`'s `model` (unset: its default) ran with a
@@ -1213,9 +1256,12 @@ impl Catalog {
         let _one = self.write.lock().await;
         let book = self.book().await.map_err(other)?;
         let current = book.selections.get(&key);
+        // A client may name the login the thread runs on: the catalog lists
+        // each provider once, never its accounts.
         let provider_id = req
             .provider
-            .clone()
+            .as_deref()
+            .map(|id| provider_of(id).to_owned())
             .or_else(|| current.map(|s| s.provider.clone()))
             .unwrap_or_default();
         let provider =
@@ -1258,8 +1304,8 @@ impl Catalog {
         options.extend(self.carried(&book, &key, current));
         // An empty account is the default login; none named keeps the
         // current one while the provider stays.
-        let account = match req.account {
-            Some(a) => Some(a).filter(|a| !a.is_empty()),
+        let account = match &req.account {
+            Some(a) => Some(a.clone()).filter(|a| !a.is_empty()),
             None if same_provider => current.and_then(|s| s.account.clone()),
             None => None,
         };
@@ -1273,6 +1319,10 @@ impl Catalog {
         if current == Some(&next) {
             return Ok(Applied::default());
         }
+        // What is picked here may be behind the thread: a pick of a model or
+        // an option never moves it to another login.
+        let keep_login =
+            req.keep_login.unwrap_or(false) || (req.provider.is_none() && req.account.is_none());
         let named = lock(&self.named).get(&next.thread).cloned();
         let applied = apply_pick(
             ctx,
@@ -1282,12 +1332,14 @@ impl Catalog {
             &model.options,
             req.caller.as_ref(),
             named.as_ref(),
+            req.account.as_deref(),
+            keep_login,
         )
         .await?;
         if applied.routed {
             // The thread names the route back while this call still holds
             // the write lock, so its follow finds the pick here.
-            lock(&self.moving).insert(next.thread.clone(), next);
+            lock(&self.moving).insert(next.thread.clone(), (next, req.account.is_some()));
         } else {
             self.append("selected", &next, &Origin::call(ctx))
                 .await
@@ -1354,9 +1406,10 @@ impl Catalog {
         // The pick that asked for this route: its other options come
         // with it. Mode and effort are the thread's to name, and so are its
         // own setting values: a set while the pick waited is newer.
-        if let Some(pick) =
-            moving.filter(|p| p.provider == provider && p.model == model && p.account == account)
-        {
+        // Which account it is on, only a pick that named one knew.
+        if let Some((pick, _)) = moving.filter(|(p, account_named)| {
+            p.provider == provider && p.model == model && (!account_named || p.account == account)
+        }) {
             let own = thread_values(&book.settings, &pick.options);
             let others = (pick.options.into_iter())
                 .filter(|(id, _)| id != MODE && id != EFFORT && !own.contains_key(id));

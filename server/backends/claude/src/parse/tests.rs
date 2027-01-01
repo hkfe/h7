@@ -86,7 +86,7 @@ fn repeated_init_lines_of_one_session_start_it_once() {
 }
 
 #[test]
-fn a_later_init_of_the_session_reports_a_changed_mode_or_model() {
+fn a_later_init_of_the_session_begins_a_turn_and_reports_a_changed_mode_or_model() {
     let init = |mode: &str, model: &str| {
         json!({"type": "system", "subtype": "init", "session_id": "s1", "cwd": "/w",
                "model": model, "permissionMode": mode})
@@ -97,23 +97,33 @@ fn a_later_init_of_the_session_reports_a_changed_mode_or_model() {
         parser.bodies(&init("plan", "m1")).as_slice(),
         [Event::Started { .. }]
     ));
-    assert_eq!(parser.bodies(&init("plan", "m1")), vec![]);
+    // Before the model's first word, which can take long.
+    assert_eq!(parser.bodies(&init("plan", "m1")), vec![Event::TurnStarted]);
     // Claude left plan mode on its own: the next turn's init says so.
     assert_eq!(
         parser.bodies(&init("default", "m1")),
-        vec![Event::ModeChanged {
-            mode: "default".into()
-        }]
+        vec![
+            Event::TurnStarted,
+            Event::ModeChanged {
+                mode: "default".into()
+            }
+        ]
     );
     assert_eq!(
         parser.bodies(&init("default", "m2")),
-        vec![Event::ModelChanged { model: "m2".into() }]
+        vec![
+            Event::TurnStarted,
+            Event::ModelChanged { model: "m2".into() }
+        ]
     );
     // A mode H7 set and the CLI confirmed is not reported again.
     parser.bodies(
         r#"{"type":"control_response","response":{"subtype":"success","request_id":"h7-1","response":{"mode":"acceptEdits"}}}"#,
     );
-    assert_eq!(parser.bodies(&init("acceptEdits", "m2")), vec![]);
+    assert_eq!(
+        parser.bodies(&init("acceptEdits", "m2")),
+        vec![Event::TurnStarted]
+    );
 }
 
 #[test]

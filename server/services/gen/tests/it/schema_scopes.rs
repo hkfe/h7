@@ -46,6 +46,8 @@ fn column(sc: &Scope) -> Column {
 /// Every scope of the schema, by service key and scope name. A change here
 /// is a change to what plugins may hold: review it as one.
 const TABLE: &[(&str, &str, Column)] = &[
+    ("accounts", "read", Basic),
+    ("accounts", "use", NotGrantable),
     ("activity", "read", Basic),
     ("activity", "set", Listed),
     ("approvals", "read", Basic),
@@ -117,7 +119,6 @@ const TABLE: &[(&str, &str, Column)] = &[
     ("theme", "define", Basic),
     ("theme", "read", Basic),
     // Only the person's own windows move a thread to another account.
-    ("thread", "account", NotGrantable),
     ("thread", "approve", NotGrantable),
     ("thread", "close", NotGrantable),
     ("thread", "control", Sensitive),
@@ -156,7 +157,7 @@ fn every_scope_sits_in_the_column_the_plan_gives_it() {
 }
 
 /// `NEVER_GRANTED` in `server/plugins/host/src/catalog.rs` before scopes
-/// moved into the schema, `thread:account` (owner decision, 31 Dec),
+/// moved into the schema, `accounts:use` (owner decision, 31 Dec),
 /// `plugins:hooks` (plugin API v3 8.3) and `plugins:dev` (plugin API v3
 /// 16.1).
 const NEVER_GRANTED: &[&str] = &[
@@ -172,7 +173,7 @@ const NEVER_GRANTED: &[&str] = &[
     "thread:close",
     "gateway:deliver",
     "catalog:follow",
-    "thread:account",
+    "accounts:use",
     "plugins:hooks",
     "plugins:dev",
 ];

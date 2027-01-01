@@ -107,6 +107,7 @@ export class FakeLink {
   /** No "don't ask again" is offered: test/keep_rule.test.ts has the server's. */
   keeps = () => undefined
   onUpdate = () => {}
+  onAccounts = () => {}
   close = () => {}
 
   event(session_id: string, event: Event) {

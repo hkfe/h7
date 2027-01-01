@@ -6,7 +6,8 @@
 -- one status segment per thread, targeted at it, so a window shows the
 -- one of the thread it shows. It is drawn from the thread's typed events
 -- (Threads.Events): turn_ended says how full the context is and what the
--- turn cost, limits what the backend says of the account's usage windows.
+-- turn cost, limits what the backend says of the account's usage windows,
+-- route_changed that the thread left that account.
 -- The first time it hears of a thread (at start, or from an event), it
 -- reads those entries back from the thread's log, so a reopened chat shows
 -- its whole cost.
@@ -73,9 +74,43 @@ local function evict()
 	end
 end
 
-local function draw(thread: string)
+local draw: (thread: string) -> ()
+
+-- The one timer that takes a limit down at its reset, and when it fires.
+local wake: Timer? = nil
+local wakeAt = math.huge
+
+-- Draws again at `at`, unless the timer fires sooner anyway.
+local function wakeBy(at: number)
+	if at >= wakeAt then
+		return
+	end
+	if wake then
+		wake:Remove()
+	end
+	wakeAt = at
+	wake = Tasks:Delay(math.max(at - Tasks:Now(), 0), function()
+		wake, wakeAt = nil, math.huge
+		local threads = {}
+		for thread in shown do
+			if states[thread] and Parts.resetsAt(states[thread]) then
+				table.insert(threads, thread)
+			end
+		end
+		for _, thread in threads do
+			draw(thread)
+		end
+	end)
+end
+
+draw = function(thread: string)
 	local s = states[thread]
-	local line = if s then Parts.parts(s, clock) else {}
+	local now = Tasks:Now()
+	local line = if s then Parts.parts(s, clock, now) else {}
+	local resets = if s then Parts.resetsAt(s) else nil
+	if resets and resets > now then
+		wakeBy(resets)
+	end
 	if #line == 0 then
 		hide(thread)
 		return
@@ -122,7 +157,7 @@ local function skipped(thread: string): boolean
 	return string.find(thread, "/agent/", 1, true) ~= nil
 end
 
--- Reads the thread's turn ends and limits back from its log, then draws.
+-- Reads the thread's turn ends, limits and moves back from its log, then draws.
 local function readBack(thread: string)
 	if known[thread] or skipped(thread) then
 		return
@@ -177,7 +212,7 @@ local function onEvent(ev: ThreadsEvent)
 		forget(thread)
 		return
 	end
-	if ev.Kind == "thread.turn_ended" or ev.Kind == "thread.limits" then
+	if WANTED[ev.Kind] then
 		Parts.apply(stateOf(thread), ev.Kind, ev.Seq, ev.Body :: any)
 	end
 	if not known[thread] then
@@ -207,7 +242,7 @@ local function onError(code: string, lastSeq: number, message: string)
 end
 
 connect = function()
-	Threads.Events:Connect({ Kinds = { "turn_ended", "limits", "closed" } }, onEvent, onError)
+	Threads.Events:Connect({ Kinds = { "turn_ended", "limits", "route_changed", "closed" } }, onEvent, onError)
 end
 
 connect()

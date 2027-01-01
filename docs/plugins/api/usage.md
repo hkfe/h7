@@ -14,7 +14,7 @@ A plugin that declares this service gets its basic scopes, and any other it list
 
 | Scope | Allows | Granted | Consent | Includes | Calls |
 |---|---|---|---|---|---|
-| `usage:read` | See tokens used by day and model, and the plugin's own budget. | basic | none | - | `usage.budget`, `usage.days`, `usage.plugins` |
+| `usage:read` | See tokens used by day and model, and the plugin's own budget. | basic | none | - | `usage.budget`, `usage.days`, `usage.limits`, `usage.plugins` |
 
 ## Calls
 
@@ -24,6 +24,7 @@ Each returns a `Future` (a `Stream` for a stream call): `:Await()` (a Stream: `:
 |---|---|---|---|
 | `Budget()` | `Future<UsageBudget>` | `usage:read` | - |
 | `Days(since_day: string?)` | `Future<{ UsageDayUsage }>` | `usage:read` | `h7/usage_failed` |
+| `Limits()` | `Future<{ UsagePlanLimits }>` | `usage:read` | - |
 | `Plugins(since_day: string?)` | `Future<{ UsagePluginUsage }>` | `usage:read` | `h7/usage_failed` |
 
 ### Budget
@@ -32,7 +33,11 @@ The calling actor's own budget.
 
 ### Days
 
-Use by day and model from since_day (YYYY-MM-DD) on, oldest first.
+Use by day, model and backend from since_day (YYYY-MM-DD) on, oldest first. A caller without accounts:read gets the accounts of a backend summed under the backend's id.
+
+### Limits
+
+The plan limits each backend and account last reported. They belong to the login, so every thread on it has them. A limit that was hit is left out once it has reset. A caller without accounts:read gets only the main logins.
 
 ### Plugins
 
@@ -42,7 +47,12 @@ Plugins' helper calls by day, plugin and model from since_day (YYYY-MM-DD) on, o
 
 | Signal | Carries |
 |---|---|
+| `LimitsChanged` | - |
 | `PluginCalled` | `plugin: string`, `model: string`, `input_tokens: number`, `output_tokens: number`, `cost_usd: number?` |
+
+### LimitsChanged
+
+A backend or account reported other plan limits: read them again with limits.
 
 ### PluginCalled
 

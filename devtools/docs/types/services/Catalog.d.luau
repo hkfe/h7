@@ -235,7 +235,7 @@ declare extern type Catalog with
 	--- @error h7/catalog_bad_value
 	--- @error h7/catalog_disabled
 	--- @since 1.8
-	function Select(self, thread: string, provider: string?, model: string?, options: { [string]: string }, account: string?, caller: IntentsCaller?): Future<CatalogSelectReply>
+	function Select(self, thread: string, provider: string?, model: string?, options: { [string]: string }, account: string?, caller: IntentsCaller?, keep_login: boolean?): Future<CatalogSelectReply>
 	--- Sets one setting from the catalog's settings list in one layer. An empty
 	--- value clears it in that layer, so the layer below applies again. The
 	--- thread layer keeps the value in the thread's Selection.options, under the

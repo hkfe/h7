@@ -63,3 +63,15 @@ for item in source.iterdir():
     ".next-release-note{margin:0;padding:0.65rem 1rem;text-align:center;font:inherit;font-size:.875rem;background:#222;color:#fff;border-bottom:1px solid #444}\n",
     encoding="utf-8",
 )
+
+# Docs pages the snapshot has no copy of (docs/guide/debugging, most of
+# docs/plugins/api, ...) are still in the generator's old design: move them
+# into this design's frame, with an overlaid docs page as the template
+# (devtools/docs/h7docs/chrome.py reframe).
+import sys
+
+sys.path.insert(0, str(Path("devtools/docs").resolve()))
+from h7docs import chrome  # noqa: E402
+
+for page in chrome.reframe_site(target / "docs", target / "docs/guide/install/index.html"):
+    print(f"site-next-overlay: reframed {page.as_posix()}")

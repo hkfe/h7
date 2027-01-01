@@ -47,6 +47,8 @@ if (!chosen.length) usage(`no scene matches ${o.scene}`)
 const out = o.update ? BASELINES : (o.out ?? join(import.meta.dir, "out"))
 mkdirSync(out, { recursive: true })
 
+/** Every file written: two scenes must not draw the same one. */
+const written = new Set<string>()
 const results: { name: string; ok: boolean; error?: string }[] = []
 for (const scene of chosen) {
   try {
@@ -62,7 +64,12 @@ for (const scene of chosen) {
       writeFileSync(join(look, `${scene.name}.unstable-${differs + 1}.txt`), joined(plays[differs]!))
       throw new Error(`play ${differs + 1} of ${o.repeat} drew another frame`)
     }
-    for (const f of plays[0]!) writeFileSync(join(out, `${scene.name}${f.suffix}.snap`), f.text)
+    for (const f of plays[0]!) {
+      const file = `${scene.name}${f.suffix}.snap`
+      if (written.has(file)) throw new Error(`another scene draws ${file} too`)
+      written.add(file)
+      writeFileSync(join(out, file), f.text)
+    }
     results.push({ name: scene.name, ok: true })
     if (!o.json) console.log(`${scene.name}: written`)
   } catch (e) {
@@ -70,12 +77,11 @@ for (const scene of chosen) {
     if (!o.json) console.error(`${scene.name}: ${e}`)
   }
 }
-// Baselines of scenes that are gone go only when every scene played.
+// Baselines of scenes and frames that are gone go only when every scene played.
 if (o.update && !o.scene && results.every((r) => r.ok)) {
-  const names = new Set(all.map((s) => s.name))
-  for (const f of readdirSync(BASELINES).filter((f) => f.endsWith(".snap") && !names.has(f.split(".")[0]!))) {
+  for (const f of readdirSync(BASELINES).filter((f) => f.endsWith(".snap") && !written.has(f))) {
     unlinkSync(join(BASELINES, f))
-    if (!o.json) console.log(`${f}: removed (no such scene)`)
+    if (!o.json) console.log(`${f}: removed (no scene draws it)`)
   }
 }
 if (o.json) console.log(JSON.stringify({ scenes: results }))

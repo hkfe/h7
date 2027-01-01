@@ -119,6 +119,13 @@ export function fakePorts(calls: string[], gw?: FakeGateway): Ports & { delta: (
     interrupt: async () => void calls.push("interrupt"),
     queue: async () => ({}),
     swapBackend: async (thread, backend) => void calls.push(`swap ${thread} ${backend}`),
+    accounts: async () => [],
+    checkAccounts: async (backend) => void calls.push(`check ${backend}`),
+    onAccounts: () => () => {},
+    useAccount: async (req) => {
+      calls.push(`account ${req.thread} ${req.account} ${JSON.stringify(req.accepted)}`)
+      return { moved: true, needsOk: [] }
+    },
     select: async (req) => void calls.push(`select ${req.thread} ${JSON.stringify(req)}`),
     set: async (id, value) => void calls.push(`set ${id} ${value}`),
     setSecret: async (plugin, key, value) => void calls.push(`secret ${plugin} ${key} ${value}`),

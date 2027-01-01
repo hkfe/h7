@@ -95,16 +95,17 @@ export type ThreadQuestionOption = {
 	Description: string,
 }
 
---- One queued message as the queue record keeps it: what the Thread node shows (tree.QueuedMessage) and its images, stored as blobs by hash.
+--- One queued message as the queue record keeps it: what the Thread node shows (tree.QueuedMessage) and its images, stored as blobs by hash. held: it was written for an account the thread did not move to, so only queue_send_now sends it.
 export type ThreadQueueItem = {
 	Id: string,
 	Rev: number,
 	Text: string,
 	Hashes: { buffer },
 	MediaTypes: { string },
+	Held: boolean?,
 }
 
---- What runs a thread's turns. Unset model: the backend's default. Unset account: the backend's default login.
+--- What runs a thread's turns. Unset model: the backend's default. Unset account: the backend's default login; in set_route, the account the thread has, and an empty one is the default login.
 export type ThreadRoute = {
 	Backend: string,
 	Model: string?,
@@ -147,6 +148,12 @@ export type ThreadUsage = {
 	RawJson: string,
 }
 
+--- Reply of `account`.
+export type ThreadAccountReply = {
+	Account: string,
+	Told: { string },
+}
+
 --- Reply of `send`.
 export type ThreadSendReply = {
 	Seq: number,
@@ -162,6 +169,14 @@ export type ThreadSetRouteReply = {
 	Asked: boolean,
 }
 
+--- Reply of `use_account`.
+export type ThreadUseAccountReply = {
+	Moved: boolean,
+	NeedsOk: { string },
+	--- The thread is busy: it moves when its turn ends.
+	Pending: boolean,
+}
+
 --- What a `prompt.before_send` handler may answer.
 --- @since 1.9
 export type ThreadBeforeSendVerdict = "pass" | { Rewrite: string } | { AddContext: ThreadContextChip } | { Block: string }
@@ -175,6 +190,10 @@ export type ThreadOnStopVerdict = "pass" | { Continue: string }
 export type ThreadToolCheckVerdict = "pass" | "ask" | { Ask: string } | { Deny: string }
 
 declare extern type Thread with
+	--- The account the thread is on: its id, or a backend's own id for its main login. told has every account that got a message of this conversation, and the one the thread is on: moving the thread or starting an agent sends text of all of them.
+	--- @tool accounts:read
+	--- @since 1.9
+	function Account(self): Future<ThreadAccountReply>
 	--- Answers questions the agent asked.
 	--- @tool thread:approve
 	--- @error h7/thread_no_request
@@ -222,10 +241,11 @@ declare extern type Thread with
 	--- @error h7/thread_queue_changed
 	--- @since 1.9
 	function QueueMove(self, id: string, rev: number, to: number): Future<nil>
-	--- Sends a queued message now: at once when no turn runs, else first at this turn's end. A paused queue goes on sending.
+	--- Sends a queued message now: at once when no turn runs, else first at this turn's end. A paused queue goes on sending. A held message, written for an account the thread could not move to, needs accounts:use too.
 	--- @tool thread:send
 	--- @tokens
 	--- @error h7/thread_queue_changed
+	--- @error h7/thread_queue_held
 	--- @error h7/thread_closed
 	--- @since 1.9
 	function QueueSendNow(self, id: string, rev: number): Future<nil>
@@ -268,9 +288,10 @@ declare extern type Thread with
 	--- @error h7/thread_route_child
 	--- @error h7/thread_route_denied
 	--- @error h7/thread_route_account
+	--- @error h7/thread_route_changed
 	--- @error h7/thread_closed
 	--- @since 1.9
-	function SetRoute(self, route: ThreadRoute, mode: string?, effort: string?, caller: IntentsCaller?): Future<ThreadSetRouteReply>
+	function SetRoute(self, route: ThreadRoute, mode: string?, effort: string?, caller: IntentsCaller?, keep_account: boolean?, keep_login: boolean?): Future<ThreadSetRouteReply>
 	--- Starts a child thread (an agent) under this thread.
 	--- @tool thread:spawn
 	--- @tokens
@@ -285,8 +306,23 @@ declare extern type Thread with
 	function Steer(self, text: string): Future<nil>
 	--- Deprecated: use catalog.select. Removed in 0.7.
 	--- @tool thread:control
+	--- @error h7/thread_account_needs_ok
 	--- @since 1.9
 	function SwapBackend(self, backend: string, model: string?): Future<boolean>
+	--- Moves the thread to an account, by the user's own choice: an account's id, or
+	--- a backend's own id for its main login. As set_route, and a model that was
+	--- chosen stays when the backend is the same. fresh starts a new session there
+	--- with the whole conversation, also on the account the thread is on. When
+	--- needs_ok is not empty nothing changed: it has the ids of the accounts whose
+	--- text would go there and the user has not agreed to, and sentences about
+	--- settings files that can make somebody else pay. Ask the user, then call again
+	--- with that list in accepted; what was accepted is kept. For the account the
+	--- thread is on, without fresh, it only asks and moves nothing.
+	--- @tool accounts:use
+	--- @error h7/thread_cannot_swap
+	--- @error h7/thread_account_signed_out
+	--- @since 1.9
+	function UseAccount(self, account: string, model: string?, accepted: { string }, fresh: boolean): Future<ThreadUseAccountReply>
 	--- A subagent ended; written to the parent and the child.
 	--- @signal
 	--- @since 1.9
@@ -323,18 +359,18 @@ declare extern type Thread with
 	--- @signal
 	--- @since 1.9
 	ApprovalNeeded: Signal<string, string, string, string?, ThreadToolView?>
-	--- The thread moved to another backend (swap_backend). Not written since thread 1.6.0; still read. Its next session starts on it, with the model and the mode named here (unset: the backend's default) and the default effort; the first message it sends there carries the conversation so far.
+	--- The thread moved to another backend (swap_backend). Not written since thread 1.6.0; still read. Its next session starts on it, with the model and the mode named here (unset: the backend's default) and the default effort; the first message it sends there carries the conversation so far. fresh: a new session starts there, also when from and backend are the same.
 	--- @signal
 	--- @since 1.9
-	BackendSwapped: Signal<string, string, string?, string?>
+	BackendSwapped: Signal<string, string, string?, string?, boolean?>
 	--- A child thread finished; its tokens count against this thread's budget.
 	--- @signal
 	--- @since 1.9
 	ChildDone: Signal<string, string, number>
-	--- The thread started (or queued) a child thread.
+	--- The thread started (or queued) a child thread. prompted: with a first message, which its own log has only once it got it; empty: not known.
 	--- @signal
 	--- @since 1.9
-	ChildSpawned: Signal<string, string, string, boolean>
+	ChildSpawned: Signal<string, string, string, boolean, boolean?>
 	--- The thread was closed.
 	--- @signal
 	--- @since 1.9
@@ -355,10 +391,10 @@ declare extern type Thread with
 	--- @signal
 	--- @since 1.9
 	ContextSummary: Signal<string, number, ThreadSummaryMaker, ThreadRoute?, number?, ThreadRoute>
-	--- The thread was created (its first entry). kind is thread, agent or workflow (empty means thread). `chain` holds the grant limits of each level from the root to this thread (Plan 4 frozen JSON); tokens are re-minted from it, never stored. background and mirrored: empty means false. A fork names the thread it came from (forked_from, from_seq) and the backend session it forks on its first message (fork_session); fork_behind: that session may lack messages of the thread it came from.
+	--- The thread was created (its first entry). kind is thread, agent or workflow (empty means thread). `chain` holds the grant limits of each level from the root to this thread (Plan 4 frozen JSON); tokens are re-minted from it, never stored. background and mirrored: empty means false. A fork names the thread it came from (forked_from, from_seq) and the backend session it forks on its first message (fork_session); fork_behind: that session may lack messages of the thread it came from; person: as in thread.tier. seen: the logins whose text a fork or a child thread starts with.
 	--- @signal
 	--- @since 1.9
-	Created: Signal<string?, string, string?, string, string?, string?, string?, number?, string?, string?, boolean?, { buffer }, boolean?, string?, boolean?>
+	Created: Signal<string?, string, string?, string, string?, string?, string?, number?, string?, string?, boolean?, { buffer }, boolean?, string?, boolean?, { string }, number?>
 	--- The reasoning effort changed (set_effort). Empty means the backend's default. It applies from the next turn; a backend that takes it only at launch restarts its session before that turn.
 	--- @signal
 	--- @since 1.9
@@ -387,18 +423,18 @@ declare extern type Thread with
 	--- @signal
 	--- @since 1.9
 	Images: Signal<{ buffer }, { string }>
-	--- The account's usage limits as the backend reports them.
+	--- The account's usage limits as the backend reports them. limited holds until resets_at_ms has passed. paid_extra: the plan's limit is used up and turns go on with paid extra usage. They are those of the backend the thread is on: thread.backend_swapped to another one ends them.
 	--- @signal
 	--- @since 1.9
-	Limits: Signal<number?, number?, number?, boolean>
+	Limits: Signal<number?, number?, number?, boolean, boolean?>
 	--- The mode changed.
 	--- @signal
 	--- @since 1.9
 	ModeChanged: Signal<string>
-	--- The model changed. Written only when a backend reports a model change; H7's own changes write route_changed.
+	--- The model changed. Written only when a backend reports a model change; H7's own changes write route_changed. asked: older entries only: a person or client chose it.
 	--- @signal
 	--- @since 1.9
-	ModelChanged: Signal<string>
+	ModelChanged: Signal<string, boolean?>
 	--- A notice from the backend or the thread.
 	--- @signal
 	--- @since 1.9
@@ -422,7 +458,7 @@ declare extern type Thread with
 	--- The thread runs on this route from its next turn. kind = session: the next message carries a seed. The one switch fact H7 writes; model_changed stays as the fact a backend reports.
 	--- @signal
 	--- @since 1.9
-	RouteChanged: Signal<ThreadRoute, ThreadRoute, ThreadRouteChange, string, string?, string?>
+	RouteChanged: Signal<ThreadRoute, ThreadRoute, ThreadRouteChange, string, string?, string?, boolean?>
 	--- A route was asked for while the thread was busy. A request for the applied route clears the pending one.
 	--- @signal
 	--- @since 1.9
@@ -451,10 +487,10 @@ declare extern type Thread with
 	--- @signal
 	--- @since 1.9
 	Thinking: Signal<string, ThreadRoute?>
-	--- The thread changed tier: hot (backend running), warm (stopped, session kept) or cold (parked).
+	--- The thread changed tier: hot (backend running), warm (stopped, session kept) or cold (parked). person: hot on a login that another person or folder took over since, how often: a chat goes on only where it was made.
 	--- @signal
 	--- @since 1.9
-	Tier: Signal<string, string>
+	Tier: Signal<string, string, number?>
 	--- The thread got a new title from the thread actor (Plan 9), for example a generated one.
 	--- @signal
 	--- @since 1.9

@@ -167,7 +167,11 @@ export class OptionPick {
         return { method: "set", request: { id: t.id, value } }
       case "model": {
         const m = this.models.find((x) => x.address === value)
-        return m ? { method: "select", request: { thread: t.thread, provider: m.provider, model: m.id } } : undefined
+        if (!m) return undefined
+        // Another model of the agent in use: not if the thread has gone to
+        // another one since the list was drawn.
+        const keeps = this.models.find((x) => x.address === this.current)?.provider === m.provider
+        return { method: "select", request: { thread: t.thread, provider: m.provider, model: m.id, ...(keeps ? { keepLogin: true } : {}) } }
       }
     }
   }

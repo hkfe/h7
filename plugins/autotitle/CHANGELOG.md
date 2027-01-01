@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.1
+
+- The model call says which chat it is for: with several accounts of one agent, a chat's text goes only to the account the chat is on.
+
 ## 0.8.0
 
 - Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).

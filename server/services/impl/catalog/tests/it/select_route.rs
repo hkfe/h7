@@ -122,6 +122,7 @@ fn select(
             .collect(),
         account: None,
         caller: None,
+        keep_login: None,
     }
 }
 
@@ -461,10 +462,10 @@ fn select_account(account: &str) -> c::SelectRequest {
     }
 }
 
-/// Changing a thread's account needs thread:account besides
+/// Changing a thread's account needs accounts:use besides
 /// thread:control (owner decision, 31 Dec): a plugin or agent with
 /// thread:control is refused before the thread is asked, and the
-/// person's window, which names thread:account, is not.
+/// person's window, which names accounts:use, is not.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pick_of_another_account_needs_thread_account() {
     let f = fixture(Builtins::default()).await;
@@ -476,7 +477,7 @@ async fn a_pick_of_another_account_needs_thread_account() {
         .await;
     let e = got.unwrap_err();
     assert_eq!(e.code, "h7/thread_route_account");
-    assert!(e.message.contains("thread:account"), "{}", e.message);
+    assert!(e.message.contains("accounts:use"), "{}", e.message);
     assert!(methods(&out).is_empty(), "the thread is not asked");
     assert_eq!(f.selected().await.len(), before);
 
@@ -491,7 +492,7 @@ async fn a_pick_of_another_account_needs_thread_account() {
     assert_eq!(got.unwrap_err().code, "h7/thread_route_account");
     assert!(methods(&out).is_empty());
 
-    let tools = ["catalog:select", "thread:control", "thread:account"];
+    let tools = ["catalog:select", "thread:control", "accounts:use"];
     let got = f
         .select(&f.ctx_with(out.clone(), &tools), select_account("work"))
         .await;
@@ -526,14 +527,39 @@ async fn a_pick_that_keeps_the_account_needs_only_thread_control() {
     let [(_, Some(sent))] = calls.as_slice() else {
         panic!("one set_route: {calls:?}")
     };
-    let want = t::Route {
-        account: Some("work".into()),
-        ..route("claude", "haiku")
-    };
-    assert_eq!(sent.route, Some(want));
+    // The pick names no account, so nor does the route: the thread keeps
+    // its own. This caller may not change it.
+    assert_eq!(sent.route, Some(route("claude", "haiku")));
+    assert_eq!(sent.keep_account, Some(true));
+    // Nor does it name an agent, so the thread keeps its login.
+    assert_eq!(sent.keep_login, Some(true));
     // Back to the default login is another account too.
     let got = f
-        .call::<c::SelectReply>(&f.ctx(out), "select", select_account(""))
+        .call::<c::SelectReply>(&f.ctx(out.clone()), "select", select_account(""))
         .await;
     assert_eq!(got.unwrap_err().code, "h7/thread_route_account");
+    // Who may change it names it, though the name is empty.
+    let tools = ["catalog:select", "thread:control", "accounts:use"];
+    f.select(&f.ctx_with(out.clone(), &tools), select_account(""))
+        .await;
+    let calls = self::calls(&out);
+    let Some((_, Some(sent))) = calls.last() else {
+        panic!("a set_route: {calls:?}")
+    };
+    assert_eq!(sent.route.as_ref().unwrap().account.as_deref(), Some(""));
+    assert_eq!(sent.keep_account, None);
+    assert_eq!(sent.keep_login, None);
+    // Naming the agent is a word on the login, unless the caller says not.
+    for keep_login in [None, Some(true)] {
+        let req = c::SelectRequest {
+            keep_login,
+            ..select(Some("claude"), Some("haiku"), &[])
+        };
+        f.select(&f.ctx_with(out.clone(), &tools), req).await;
+        let calls = self::calls(&out);
+        let Some((_, Some(sent))) = calls.last() else {
+            panic!("a set_route: {calls:?}")
+        };
+        assert_eq!(sent.keep_login, keep_login);
+    }
 }

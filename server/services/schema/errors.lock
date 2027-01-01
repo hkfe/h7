@@ -2,6 +2,18 @@
 # Commit it with the schema. A name in it is never used for a new code. Only
 # `retired` entries (with `replaced_by` and `doc`) are written by hand.
 
+"h7/account_bad_folder" = { since = "0.6.0" }
+"h7/account_bad_name" = { since = "0.6.0" }
+"h7/account_is_main" = { since = "0.6.0" }
+"h7/account_list_changed" = { since = "0.6.0" }
+"h7/account_list_not_saved" = { since = "0.6.0" }
+"h7/account_list_unreadable" = { since = "0.6.0" }
+"h7/account_login_protected" = { since = "0.6.0" }
+"h7/account_main_changed" = { since = "0.6.0" }
+"h7/account_missing" = { since = "0.6.0" }
+"h7/account_not_ready" = { since = "0.6.0" }
+"h7/account_not_writable" = { since = "0.6.0" }
+"h7/account_unknown" = { since = "0.6.0" }
 "h7/activity_bad_app_id" = { since = "0.6.0" }
 "h7/actor_cold" = { since = "0.6.0" }
 "h7/actor_failed" = { since = "0.6.0" }
@@ -28,6 +40,7 @@
 "h7/backend_helper_timeout" = { since = "0.6.0" }
 "h7/backend_input_refused" = { since = "0.6.0" }
 "h7/backend_limited" = { since = "0.6.0" }
+"h7/backend_login_refused" = { since = "0.6.0" }
 "h7/backend_manifest" = { since = "0.6.0" }
 "h7/backend_record_failed" = { since = "0.6.0" }
 "h7/backend_refused" = { since = "0.6.0" }
@@ -398,8 +411,11 @@
 "h7/task_failed" = { since = "0.6.0", renamed = "h7/plugin_task_failed", alias_until = "0.7.0" }
 "h7/theme_contrast" = { since = "0.5.0", retired = "0.6.0", doc = "0.5 Theme API: a theme's colours had too little contrast." }
 "h7/theme_incomplete" = { since = "0.5.0", retired = "0.6.0", doc = "0.5 Theme API: a theme left out colours it must set." }
+"h7/thread_account_needs_ok" = { since = "0.6.0" }
+"h7/thread_account_signed_out" = { since = "0.6.0" }
 "h7/thread_bad_message" = { since = "0.6.0" }
 "h7/thread_cannot_fork" = { since = "0.6.0" }
+"h7/thread_cannot_swap" = { since = "0.6.0" }
 "h7/thread_closed" = { since = "0.6.0" }
 "h7/thread_cool_failed" = { since = "0.6.0" }
 "h7/thread_exists" = { since = "0.6.0" }
@@ -408,9 +424,12 @@
 "h7/thread_no_reply" = { since = "0.6.0" }
 "h7/thread_no_request" = { since = "0.6.0" }
 "h7/thread_not_created" = { since = "0.6.0" }
+"h7/thread_not_stopped" = { since = "0.6.0" }
 "h7/thread_queue_changed" = { since = "0.6.0" }
 "h7/thread_queue_full" = { since = "0.6.0" }
+"h7/thread_queue_held" = { since = "0.6.0" }
 "h7/thread_route_account" = { since = "0.6.0" }
+"h7/thread_route_changed" = { since = "0.6.0" }
 "h7/thread_route_child" = { since = "0.6.0" }
 "h7/thread_route_declined" = { since = "0.6.0" }
 "h7/thread_route_denied" = { since = "0.6.0" }
