@@ -291,7 +291,7 @@ fn copy_limits_hold_for_a_live_value() {
     let Some(Outgoing::Answer { result: Err(e), .. }) = prx.try_recv().ok() else {
         panic!()
     };
-    assert_eq!(e.code, "h7/call_failed");
+    assert_eq!(e.code, "h7/plugin_call_failed");
     assert!(
         e.message.contains("more than 1048576 bytes"),
         "{}",
