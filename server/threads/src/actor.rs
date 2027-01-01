@@ -30,8 +30,9 @@ use prost::Message;
 use tokio::sync::mpsc;
 
 use crate::ThreadError;
-use crate::approval::gate::{ApprovalHooks, NoHooks};
+use crate::approval::gate::{ApprovalHooks, Decided};
 use crate::approval::kept::{KeptRules, RULES_FILE, SharedRules};
+use crate::approval::plugins::GateHooks;
 use crate::budgets::LogBudgets;
 use crate::children::{Opened, ThreadChildren};
 use crate::codes;
@@ -58,6 +59,8 @@ pub struct ThreadDeps {
     pub tiers: Arc<dyn TierSink>,
     pub notices: Arc<dyn NoticeSink>,
     pub tools: Arc<dyn ToolCheck>,
+    /// The gate's hooks: the approvals service's rules and plugins'
+    /// `tool.check` ([`GateHooks`]).
     pub hooks: Arc<dyn ApprovalHooks>,
     pub rules: Arc<SharedRules>,
     pub kept: Arc<KeptRules>,
@@ -98,7 +101,7 @@ impl ThreadDeps {
             tiers: Arc::new(NullTier),
             notices: Arc::new(TracingNotices),
             tools: Arc::new(GrantTools),
-            hooks: Arc::new(NoHooks),
+            hooks: Arc::new(GateHooks::none()),
             rules: Arc::new(SharedRules::open(home.join(RULES_FILE))),
             kept: Arc::new(KeptRules::default()),
             isolation: Isolation {
@@ -329,6 +332,9 @@ pub struct ThreadActor {
     pub(crate) asks: BTreeMap<String, crate::approve::OpenAsk>,
     /// Each open prompt's own deadline, cancelled when it is answered.
     pub(crate) prompt_timers: BTreeMap<String, Timer>,
+    /// The gate's one decision per tool call (plugin API v3 8.6). Memory
+    /// only: it ends with the call's result or the session.
+    pub(crate) decided: Decided,
     /// Set while `cool` reads what is left on the tap: asks then deny at
     /// once instead of opening a prompt that the stop would cancel.
     pub(crate) cooling: bool,
@@ -513,6 +519,7 @@ impl ThreadActor {
             ticker: None,
             asks: BTreeMap::new(),
             prompt_timers: BTreeMap::new(),
+            decided: Decided::default(),
             cooling: false,
             summarizing: false,
             opened: Arc::new(Mutex::new(Opened::default())),
@@ -1668,6 +1675,8 @@ impl ThreadActor {
             | EventBody::ApprovalCancelled { .. }) => {
                 self.ask(ctx, agent, body).await?;
             }
+            // The call ran: a later request is another call.
+            EventBody::ToolResult { id, .. } => self.decided.end(&id),
             _ => {}
         }
         Ok(())
