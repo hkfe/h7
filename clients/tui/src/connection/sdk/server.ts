@@ -23,7 +23,9 @@ import {
   type Completion,
   type MountView,
   mounts,
+  packOf,
   noticeIdOf,
+  pickerPlugin,
   pluginCompleter,
   problemOf,
   type ProblemWarnings,
@@ -49,13 +51,14 @@ import { type Problem as PbProblem, ProblemSchema } from "@h7/client/pb/h7/svc/p
 
 import { boundActions, linkCaps } from "../../input/actions"
 import { filesIn } from "../../input/attach"
-import type { Agent, AgentState, Chat, Chip, Event, KeyBinding, Level, UiPiece, QueueGetResult, QueueOp, SessionInfo, SessionResult, Todo } from "../../model"
+import type { Agent, AgentState, Chat, Chip, Event, IntentOp, KeyBinding, Level, UiPiece, QueueGetResult, QueueOp, SessionInfo, SessionResult, Todo } from "../../model"
 import { entrySeqs } from "../../view/transcript"
-import type { Attached, BackendState, CatalogCommand, CatalogPick, ChipsMessage, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, ThreadUsage, UiMessage } from "../port"
+import type { Attached, BackendState, CatalogCommand, CatalogPick, ChipsMessage, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, SettingAt, ThreadUsage, UiMessage } from "../port"
 import { BACKEND_LIST_UI, ServerError } from "../port"
 import { homedir } from "node:os"
 
 import { toneOf, TuiIntents } from "../intents"
+import { packPick, packText } from "../../ui/pack"
 import { shownProblem } from "../problem"
 import { AgentsLists, LIST_KEYS, type ThreadInfo } from "./agents"
 import { failedWith, toServerError } from "./errors"
@@ -161,6 +164,10 @@ export class SdkServer implements LinkedServer {
    * answers their options stand for, in order.
    */
   private readonly askCards = new Map<string, string[]>()
+  /** Pack views shown in this window, by prompt address: the answer each row of their pick sends. */
+  private readonly packs = new Map<string, string[]>()
+  /** Pack views whose Prompt node has not reached the replica yet. */
+  private readonly packsWaiting = new Set<string>()
   private readonly notices = new Set<string>()
   /** How many backend lists this window opened: each its own ui id. */
   private backendLists = 0
@@ -235,9 +242,19 @@ export class SdkServer implements LinkedServer {
       asked: (prompt) => {
         if (this.askCards.delete(prompt)) this.textPromptClosed(prompt)
       },
+      pack: (prompt, op) => this.showPack(prompt, op),
       ui: (m) => this.ui(m),
     }, { warnings: client.warnings })
-    this.intentHandler = new IntentHandler(client, this.intents, { name: "tui", warnings: this.intentWarnings })
+    this.intentHandler = new IntentHandler(client, this.intents, {
+      name: "tui",
+      warnings: this.intentWarnings,
+      // The plugin the setting ui/picker names draws pick and multi asks (plugin API v3 9.3).
+      picker: {
+        provider: () => pickerPlugin(this.catalog.settings()),
+        watch: (plugin, mount, drew) => this.watchMount(plugin, mount, drew),
+        drawn: (plugin, mount) => this.mountDrawn(plugin, mount),
+      },
+    })
     this.stops.push(() => {
       this.intentHandler.dispose()
       this.intents.dispose()
@@ -304,9 +321,9 @@ export class SdkServer implements LinkedServer {
     return this.ports.select({ thread, ...pick })
   }
 
-  /** catalog.set: a setting's value. */
-  set(id: string, value: string): Promise<void> {
-    return this.ports.set(id, value)
+  /** catalog.set: a setting's value, globally or in the layer `at` names. */
+  set(id: string, value: string, at?: SettingAt): Promise<void> {
+    return this.ports.set(id, value, at)
   }
 
   /** secrets.set_plugin: a plugin's secret setting, write-only. */
@@ -383,6 +400,30 @@ export class SdkServer implements LinkedServer {
     const node = this.node(thread)
     if (node?.type !== "Thread") return undefined
     return threadRow(node, this.threadWarnings, this.catalogTree.replica.node(`${thread}/selection/current`), this.catalog)
+  }
+
+  /** The address of `plugin`'s mount `id`: plugin/<name>/ui/<id> under this node. */
+  private mountAddress(plugin: string, id: string): string {
+    return this.client.node.child("plugin", plugin).child("ui", id).toString()
+  }
+
+  /** Calls `drew` each time `plugin`'s mount `id` draws (its node changes in the replica); returns its stop. */
+  private watchMount(plugin: string, id: string, drew: () => void): () => void {
+    const at = this.mountAddress(plugin, id)
+    const stops = this.trees
+      .filter((t) => t.pattern === "plugin/**")
+      .map((t) =>
+        t.replica.changed.connect((c) => {
+          if (c.changed.has(at)) drew()
+        }),
+      )
+    return () => stops.forEach((stop) => stop())
+  }
+
+  /** Whether `plugin`'s mount `id` has a tree in the replica now. */
+  private mountDrawn(plugin: string, id: string): boolean {
+    const at = this.mountAddress(plugin, id)
+    return this.mounts().some((m) => m.address === at && m.root !== undefined)
   }
 
   /** The plugins' UI mounts, from the plugins' tree; warnings go where the tree's do. */
@@ -537,8 +578,13 @@ export class SdkServer implements LinkedServer {
         if (r.value === null) return {}
         return this.replyPrompt(r.ui_id, r.value)
       }
+      case "ui.query": {
+        // An ask's picker provider hears what is typed.
+        this.intentHandler.query(r.ui_id, r.text)
+        return {}
+      }
       case "ui.highlight": {
-        // An ask's preview hears the highlighted choice's id.
+        // An ask's preview and its picker provider hear the highlighted choice's id.
         const id = this.intents.choiceId(r.ui_id, r.value)
         if (id !== undefined) void this.intentHandler.highlight(r.ui_id, id)
         return {}
@@ -727,7 +773,9 @@ export class SdkServer implements LinkedServer {
   private async replyPrompt(address: string, value: number): Promise<object> {
     const replica = this.trees.find((t) => t.replica.node(address))?.replica
     const choices = replica?.node(address)?.props.get("choices")
-    const answer = Array.isArray(choices) ? choices[value] : undefined
+    // A pack's rows each send a list of ids; any other pick sends one choice.
+    const pack = this.packs.get(address)
+    const answer = pack ? pack[value] : Array.isArray(choices) ? choices[value] : undefined
     let out: AnswerResult = { kind: "not_open", status: "" }
     if (replica && typeof answer === "string") {
       try {
@@ -742,6 +790,7 @@ export class SdkServer implements LinkedServer {
     if (out.kind === "lost") this.say(address, serverText(out), "warn")
     // Lost or no longer open: the prompt is closed for every client.
     this.prompts.delete(address)
+    this.packs.delete(address)
     const thread = threadOf(address)
     this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address }, ...(thread ? { session_id: thread } : {}) })
     return {}
@@ -933,6 +982,7 @@ export class SdkServer implements LinkedServer {
     for (const address of c.removed) {
       if (this.revs.delete(address)) removed.push(address)
       if (this.prompts.delete(address)) this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address } })
+      if (this.packs.has(address)) this.showPack(address, "close")
       if (this.textPrompts.delete(address) || this.askCards.delete(address)) this.textPromptClosed(address)
       this.intents.promptGone(address)
       // A notice the server removed (cleared, or its cause gone) shows as resolved.
@@ -1075,6 +1125,8 @@ export class SdkServer implements LinkedServer {
    * before its choices came would stay empty.
    */
   private promptChanged(node: ReplicaNode): void {
+    if (this.packsWaiting.delete(node.address)) this.showPack(node.address, "open")
+    if (this.packs.has(node.address) && node.props.get("status") !== "open") this.showPack(node.address, "close")
     if (isAsk(node)) return this.askChanged(node)
     const piece = promptPiece(node)
     const thread = threadOf(node.address)
@@ -1122,6 +1174,31 @@ export class SdkServer implements LinkedServer {
     const question = { question: typeof asked === "string" ? asked : "", header: "", multi_select: false, options: choices.map((c) => ({ label: c.label, description: c.detail })) }
     // A pick or a confirm takes one of its choices only (no `Other`); a text ask takes what is typed.
     this.emit({ type: "event", session_id: thread, seq: this.open.get(thread)?.seq ?? 0, event: { kind: "question", request_id: address, questions: [question], ...(choices.length > 0 ? { cut: true } : {}) } })
+  }
+
+  /**
+   * A pack view (plugin API v3 spec 11.3): the list of what the folder
+   * proposes under the input, then one pick that answers it. Its Prompt
+   * may reach the replica after the intent: it shows when it does. Close,
+   * or the prompt closing anywhere, takes the pick away.
+   */
+  private showPack(address: string, op: IntentOp): void {
+    if (op === "close") {
+      this.packsWaiting.delete(address)
+      if (this.packs.delete(address)) this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address } })
+      return
+    }
+    if (this.packs.has(address)) return
+    const pack = packOf(this.node(address))
+    if (!pack) {
+      this.packsWaiting.add(address)
+      return
+    }
+    if (!pack.waiting) return
+    const pick = packPick(pack)
+    this.packs.set(address, pick.answers)
+    this.ui({ type: "ui", ui_id: `${address}:list`, piece: { kind: "reply", text: packText(pack), tone: "normal" } })
+    this.ui({ type: "ui", ui_id: address, piece: { kind: "pick", title: pick.title, options: pick.options } })
   }
 
   /** A free-text prompt closed (answered anywhere, timed out, removed): its card goes. */

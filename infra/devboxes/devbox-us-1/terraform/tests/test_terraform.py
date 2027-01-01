@@ -490,6 +490,29 @@ class DeployWorkflowTest(unittest.TestCase):
         self.assertRegex(tailscale, r"acl\s*=\s*local\.tailscale_plan_only \? .*timestamp\(\).* : local\.tailscale_acl\n")
         self.assertNotIn("TF_VAR_tailscale_oauth_client_id: plan-has-no-tailscale-access", self.apply)
 
+    def test_plan_keeps_the_startstop_owners_from_the_state(self):
+        # Only the plan job passes the owners, and identity.tf only uses them
+        # in the plan (placeholder Tailscale client), so an apply always makes
+        # the identity that runs it the owner.
+        self.assertIn("TF_VAR_plan_startstop_owners=", self.plan)
+        self.assertNotIn("plan_startstop_owners", self.apply)
+        identity = read(TF_DIR / "identity.tf")
+        self.assertIn("local.tailscale_plan_only && length(var.plan_startstop_owners) > 0", identity)
+        self.assertEqual(identity.count("owners       = local.startstop_owners") + identity.count("owners    = local.startstop_owners"), 2)
+
+    def test_apply_keeps_console_edits_to_the_tailnet_policy(self):
+        guard = self.apply[self.apply.index("name: Keep console edits to the tailnet policy") : self.apply.index("name: terraform apply")]
+        self.assertIn('[ "$acl" = update ] && [ "$policy" = no-op ]', guard)
+        self.assertIn("exit 1", guard)
+        self.assertIn("overwrite_tailnet_policy:", self.text)
+        self.assertLess(self.apply.index("name: Keep console edits"), self.apply.index("terraform apply -no-color tfplan"))
+
+    def test_json_plans_only_go_through_jq(self):
+        # terraform show -json prints sensitive values; keep them in a pipe.
+        for line in self.text.splitlines():
+            if "show -json" in line:
+                self.assertIn("| jq ", line, line)
+
     def test_phase_one_is_targeted_and_the_vm_waits_for_box_secrets(self):
         self.assertIn("-target=tls_private_key.host -target=tailscale_tailnet_key.box", self.apply)
         guard = self.apply[self.apply.index("name: Check the phase") : self.apply.index("name: terraform plan")]

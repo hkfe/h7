@@ -38,7 +38,7 @@ fn say(text: &str) -> ThreadMsg {
     })
 }
 
-async fn prompts(
+pub(crate) async fn prompts(
     r: &Rig,
     t: &Address,
 ) -> (

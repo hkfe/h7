@@ -296,6 +296,11 @@ enum Followed {
         route: Route,
         window: u64,
     },
+    /// `child` was forked from `thread`.
+    Forked {
+        thread: String,
+        child: String,
+    },
 }
 
 impl CatalogFollower {
@@ -321,6 +326,11 @@ impl CatalogFollower {
                             .await;
                         if let Err(e) = done {
                             tracing::warn!(code = %e.code, "the catalog did not take a model's window: {}", e.message);
+                        }
+                    }
+                    Followed::Forked { thread, child } => {
+                        if let Err(e) = catalog.forked(&child, &thread).await {
+                            tracing::warn!(code = %e.code, "a fork did not take its thread's settings: {}", e.message);
                         }
                     }
                 }
@@ -355,6 +365,13 @@ impl RouteFollower for CatalogFollower {
         let _ = self.tx.send(Followed::Window {
             route: route.clone(),
             window,
+        });
+    }
+
+    fn forked(&self, thread: &Address, child: &Address) {
+        let _ = self.tx.send(Followed::Forked {
+            thread: thread.to_string(),
+            child: child.to_string(),
         });
     }
 

@@ -37,7 +37,7 @@ errors = ["h7/plugin_stopped"]
 
 [calls.ui_event]
 doc = "A person used an input of one of the plugin's UI mounts (spec 9.6): runs the node's handler or sets its value. Sent to the mount owner's address, so a plugin only gets events for its own UI."
-args = { mount = { n = 1, type = "string" }, path = { n = 2, type = "string" }, kind = { n = 3, type = "string", doc = "press, toggle, select, change or submit." }, value = { n = 4, type = "string", doc = "toggle: true or false; select: the entry id; change: the new text; press and submit: empty." }, thread = { n = 5, type = "address?", doc = "The thread the client shows, if any." }, caller = { n = 6, type = "intents.Caller?", doc = "The window that used the input, stamped by the gateway; the handler's UI defaults to it." } }
+args = { mount = { n = 1, type = "string" }, path = { n = 2, type = "string" }, kind = { n = 3, type = "string", doc = "press, toggle, select, change or submit; or, to a picker provider's mount (plugin API v3 9.3), ask_shown, ask_query or ask_highlight." }, value = { n = 4, type = "string", doc = "toggle: true or false; select: the entry id; change: the new text; press and submit: empty; ask_shown, ask_query and ask_highlight: the event as a JSON object." }, thread = { n = 5, type = "address?", doc = "The thread the client shows, if any." }, caller = { n = 6, type = "intents.Caller?", doc = "The window that used the input, stamped by the gateway; the handler's UI defaults to it." } }
 returns = { handled = { n = 1, type = "bool" } }
 requires = { tool = "plugin:ui" }
 errors = ["h7/plugin_stopped", "h7/plugin_ui_unknown"]

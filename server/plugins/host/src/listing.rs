@@ -12,7 +12,8 @@
 //! Sources are left empty: the catalog sets `plugin:<name>` itself.
 
 use h7_services_api::pb::catalog::{
-    Action, ActionMode, ArgKind, Choice, Command, CommandArg, Option as CatOption, OptionKind,
+    Action, ActionMode, ArgKind, Choice, Command, CommandArg, LayerValue, Option as CatOption,
+    OptionKind, SettingLayer,
 };
 
 use crate::manifest::{ArgDecl, Decl, KeyDecl, Kind, Manifest, Setting};
@@ -216,6 +217,9 @@ pub fn option(s: &Setting) -> Option<CatOption> {
             source: String::new(),
             list: None,
             secret: Some(true),
+            origin: None,
+            // A secret is set only globally, in the vault.
+            layers: Vec::new(),
         });
     }
     let default = s.default.as_ref().and_then(|v| match v {
@@ -240,7 +244,25 @@ pub fn option(s: &Setting) -> Option<CatOption> {
         source: String::new(),
         list: list.then_some(true),
         secret: None,
+        origin: None,
+        layers: layers_of(s),
     })
+}
+
+/// The layers besides global that may set `s` (plugin API v3 spec 11):
+/// thread when it says `thread = true`, folder when a folder may set it.
+/// The catalog adds global and fills the values.
+fn layers_of(s: &Setting) -> Vec<LayerValue> {
+    let thread = s.thread.then_some(SettingLayer::Thread);
+    let folder = s.folder_refuses().is_none().then_some(SettingLayer::Folder);
+    [thread, folder]
+        .into_iter()
+        .flatten()
+        .map(|l| LayerValue {
+            layer: l as i32,
+            value: None,
+        })
+        .collect()
 }
 
 /// The Option kind (and choices) of one value of kind `k`; none for a list.

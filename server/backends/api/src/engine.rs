@@ -606,9 +606,9 @@ impl ApiRun {
             Input::SetMode { .. } => Err(DriverError::Unsupported(
                 "modes (H7's gate decides for the API backend)",
             )),
-            Input::Approval { request_id, .. } | Input::Answer { request_id, .. } => {
-                Err(DriverError::NoRequest(request_id))
-            }
+            Input::Approval { request_id, .. }
+            | Input::Answer { request_id, .. }
+            | Input::Precheck { request_id, .. } => Err(DriverError::NoRequest(request_id)),
             Input::Interrupt => Ok(()),
         }
     }
