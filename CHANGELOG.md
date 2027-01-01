@@ -8,6 +8,10 @@ the headings follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-01
+
+**Overall:** H7 0.6.0 runs on a rebuilt core: a new server and protocol that the TUI talks to through one client SDK, and your 0.5 threads, approvals and plugins carry over on first start. Threads move between Claude Code, Codex, other agents and your accounts with their history, every error says what went wrong and what to do, and h7.adam.lol is redesigned with a plugin library and a changelog. Plugin API 3 lets plugins hook into prompts and tool calls, give tools to your agents and report their health, and you can pin a plugin, roll it back, or have a bad version switched off from the registry; the desktop app is not released yet.
+
 ### 1 January 2027
 
 - **Errors say what went wrong and what to do.** Every failure carries a
@@ -153,6 +157,181 @@ the headings follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Desktop on the new core,** with a redesigned window, agents on a
   timeline and safety prompts. Not released yet.
   Done by: Ultan Breslin (@Bressie10), Adam Bell (@hkfe)
+
+### 27 December 2026
+
+- **Fix the 0.5 diff for an echoed control request id.**
+  Done by: Adam Bell (@hkfe)
+- **Fix the server-06 test build without tokio test-util.**
+  Done by: Adam Bell (@hkfe)
+- **Add the backend catalog and Claude history adapters.**
+  Done by: Adam Bell (@hkfe)
+- **Retry a second flaky 0.5 receipts test.**
+  Done by: Adam Bell (@hkfe)
+- **Ignore a busy for a copy that was resent since.**
+  Done by: Adam Bell (@hkfe)
+- **Fix where the planted code test puts its codes.**
+  Done by: Adam Bell (@hkfe)
+- **Run the App tests on an in-memory mock server.**
+  Done by: Adam Bell (@hkfe)
+- **Make /log need its own logs:read tool.**
+  Done by: Adam Bell (@hkfe)
+- **Answer free-text prompts in a question card.**
+  Done by: Adam Bell (@hkfe)
+- **Back up a 0.5 home on first start.**
+  Done by: Adam Bell (@hkfe)
+- **Host the catalog and offer each backend's provider.**
+  Done by: Adam Bell (@hkfe)
+- **Add --self-test for the updater.**
+  Done by: Adam Bell (@hkfe)
+- **Retry two known-flaky 0.5 server tests.**
+  Done by: Adam Bell (@hkfe)
+- **Show subagents live from the tree's Agent nodes.**
+  Done by: Adam Bell (@hkfe)
+- **Keep model ids with brackets in the catalog.**
+  Done by: Adam Bell (@hkfe)
+- **Fix the nightly crash image and hash chain tests.**
+  Done by: Adam Bell (@hkfe)
+- **Stop only the 0.6 server from h7 stop.**
+  Done by: Adam Bell (@hkfe)
+- **Stop running h7-server seed.**
+  Done by: Adam Bell (@hkfe)
+- **Fix the delivery simulator's tick order.**
+  Done by: Adam Bell (@hkfe)
+- **Say what the TUI's thread rename, pin and fork gaps need.**
+  Done by: Adam Bell (@hkfe)
+- **Add the secrets service.**
+  Done by: Adam Bell (@hkfe)
+- **Show a notice the server removes as resolved.**
+  Done by: Adam Bell (@hkfe)
+- **Fix the scrub property test's word filter.**
+  Done by: Adam Bell (@hkfe)
+- **Mark the fake CLI helper test as a nightly test.**
+  Done by: Adam Bell (@hkfe)
+- **Fix the 0.5 model for an update without options.**
+  Done by: Adam Bell (@hkfe)
+- **Test that a client can attach again after a relink.**
+  Done by: Adam Bell (@hkfe)
+- **Free disk space for the deep suite build.**
+  Done by: Adam Bell (@hkfe)
+- **Add the backends service.**
+  Done by: Adam Bell (@hkfe)
+- **Test services through the router's Warden gate.**
+  Done by: Adam Bell (@hkfe)
+- **Add the plugins system and start the plugin host.**
+  Done by: Adam Bell (@hkfe)
+- **Add the threads system on the one kernel.**
+  Done by: Adam Bell (@hkfe)
+- **Add the threads service.**
+  Done by: Adam Bell (@hkfe)
+- **Add the plugin host and the plugins service.**
+  Done by: Adam Bell (@hkfe)
+- **Test a Codex session end to end with fake codex.**
+  Done by: Adam Bell (@hkfe)
+- **Add the git service.**
+  Done by: Adam Bell (@hkfe)
+- **Add the Codex driver for the backend runtime.**
+  Done by: Adam Bell (@hkfe)
+- **Add the notify and activity services.**
+  Done by: Adam Bell (@hkfe)
+- **Add the approvals service.**
+  Done by: Adam Bell (@hkfe)
+- **Add the usage service.**
+  Done by: Adam Bell (@hkfe)
+- **Add the files service.**
+  Done by: Adam Bell (@hkfe)
+- **Add the storage service.**
+  Done by: Adam Bell (@hkfe)
+- **Check process liveness with ps in the launch test.**
+  Done by: Adam Bell (@hkfe)
+- **Add the services system for the merged services.**
+  Done by: Adam Bell (@hkfe)
+- **Add one supervised actor per plugin.**
+  Done by: Adam Bell (@hkfe)
+- **Test a Claude session end to end with fake-claude.**
+  Done by: Adam Bell (@hkfe)
+- **Add the search service.**
+  Done by: Adam Bell (@hkfe)
+- **Fix the nightly diff and fuzz the Claude 0.6 parser.**
+  Done by: Adam Bell (@hkfe)
+- **Add serve to wire and run the whole server.**
+  Done by: Adam Bell (@hkfe)
+- **Add the history service.**
+  Done by: Adam Bell (@hkfe)
+- **Add the schema codec for thread logs.**
+  Done by: Adam Bell (@hkfe)
+- **Add the config service.**
+  Done by: Adam Bell (@hkfe)
+- **Add the tools service.**
+  Done by: Adam Bell (@hkfe)
+- **Add the ACP driver for the backend runtime.**
+  Done by: Adam Bell (@hkfe)
+- **Add the gateway's client links to the server.**
+  Done by: Adam Bell (@hkfe)
+- **Remove devbox-eu-1.**
+  Done by: Adam Bell (@hkfe)
+- **Add the systems seam and the commands system.**
+  Done by: Adam Bell (@hkfe)
+- **Add registry install, update and remove with consent.**
+  Done by: Adam Bell (@hkfe)
+- **Add the net service.**
+  Done by: Adam Bell (@hkfe)
+- **Scan whole files and check that codes are unique.**
+  Done by: Adam Bell (@hkfe)
+- **Bring protocol.ts up to date.**
+  Done by: Adam Bell (@hkfe)
+- **Test the SDK against the real gateway.**
+  Done by: Adam Bell (@hkfe)
+- **Add the thread system wiring.**
+  Done by: Adam Bell (@hkfe)
+- **Add the workspace service and book.**
+  Done by: Adam Bell (@hkfe)
+- **Remove duplicate tests and check layering in check-deps.**
+  Done by: Adam Bell (@hkfe)
+- **Add the service catalog, plugin grants and h7 helpers.**
+  Done by: Adam Bell (@hkfe)
+- **Add the exec service and its run engine.**
+  Done by: Adam Bell (@hkfe)
+- **Add child spawns and mirrored subagents.**
+  Done by: Adam Bell (@hkfe)
+- **Test the gateway end to end over h7-wire.**
+  Done by: Adam Bell (@hkfe)
+- **Run the contract suite on the Claude parser.**
+  Done by: Adam Bell (@hkfe)
+- **Add the approval flow to the thread actor.**
+  Done by: Adam Bell (@hkfe)
+- The TUI's model, effort and mode pickers (alt+m, alt+e, alt+p), settings form (alt+s) and `/` menu come from the server's catalog.
+  Done by: Adam Bell (@hkfe)
+- **Add the backend host.**
+  Done by: Adam Bell (@hkfe)
+- **Drop the devbox-eu-1 tailnet rules.**
+  Done by: Adam Bell (@hkfe)
+- **Test node kinds and the prompt model by behaviour.**
+  Done by: Adam Bell (@hkfe)
+- **Add the notices service and the kernel notice sink.**
+  Done by: Adam Bell (@hkfe)
+- **Add the limits keeper.**
+  Done by: Adam Bell (@hkfe)
+- **Test the parser against 0.5.**
+  Done by: Adam Bell (@hkfe)
+- **Test blank lines and the codex collab stream.**
+  Done by: Adam Bell (@hkfe)
+- **Add the thread actor.**
+  Done by: Adam Bell (@hkfe)
+- **Add UI view trees, Input and the loader.**
+  Done by: Adam Bell (@hkfe)
+- **Add client sessions, the prompt desk and supervision.**
+  Done by: Adam Bell (@hkfe)
+- **Tell the node's owner when a peer's link goes down.**
+  Done by: Adam Bell (@hkfe)
+- **Test schema and lock rules at PR-gate counts.**
+  Done by: Adam Bell (@hkfe)
+- **Add the registry index, keys, tarballs and lockfile.**
+  Done by: Adam Bell (@hkfe)
+- **Add Tasks timers to the plugin VM.**
+  Done by: Adam Bell (@hkfe)
+- **Add per-client grant templates for paired clients.**
+  Done by: Adam Bell (@hkfe)
 
 ### 26 December 2026
 
