@@ -124,6 +124,8 @@ pub fn tool_check(req: &GateRequest) -> t::ToolCheck {
             verb: view.verb,
             target: view.target,
             summary: view.summary,
+            command: view.command,
+            paths: view.paths,
         }),
         tool: req.tool.clone(),
         input_json: req.input.to_string(),

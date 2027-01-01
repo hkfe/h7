@@ -33,7 +33,7 @@ pub const ISOLATION_FELL_BACK: &str = c::ISOLATION_FELL_BACK.as_str();
 /// the tool calls it asks about (plugin API v3 8.6).
 pub const THREAD_HOOK_COVERAGE: &str = c::THREAD_HOOK_COVERAGE.as_str();
 
-pub const ALL: [&str; 21] = [
+pub const ALL: [&str; 22] = [
     THREAD_NOT_CREATED,
     THREAD_EXISTS,
     THREAD_BAD_MESSAGE,
