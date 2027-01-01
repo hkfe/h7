@@ -34,6 +34,12 @@ test("a stop goes for good while a chat works, and only if idle while none does"
     await w.app.control.stop()
     expect(w.stops).toEqual([ifIdle])
   }
+  // Its turn is over, and a subagent of it still works.
+  const w = await world("idle", async () => {})
+  w.gw.set(w.app.sessions[0]!.session_id, "Thread", "busy", true, w.app.sessions[0]!.session_id)
+  await waitFor(() => w.app.sessions[0]!.works === true, "the work")
+  await w.app.control.stop()
+  expect(w.stops).toEqual([false])
 })
 
 test("a server that ends without an answer has stopped, and the window offers to start it", async () => {

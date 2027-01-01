@@ -1,1 +1,1 @@
-{"valid": true, "normalized": {"name": "my.plugin"}, "warnings": ["h7/name_legacy"]}
+{"valid": true, "normalized": {"name": "my.plugin"}, "warnings": ["h7/manifest_name_legacy"]}

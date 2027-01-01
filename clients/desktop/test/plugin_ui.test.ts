@@ -132,8 +132,8 @@ test("a grid is one path for each tone, or its characters", () => {
 })
 
 test("a form shows its own plugin's settings, and never a secret", () => {
-  const settings = [option({ id: "demo.region", label: "Region", value: "eu" }), option({ id: "demo.token", label: "Token", value: "hunter2", secret: true }), option({ id: "other.x", label: "Other", source: "plugin:other", value: "theirs" })]
-  const said = html(node(C.FORM, { options: ["demo.region", "demo.token", "other.x"] }), { settings: () => settings })
+  const settings = [option({ id: "demo/region", label: "Region", value: "eu" }), option({ id: "demo/token", label: "Token", value: "hunter2", secret: true }), option({ id: "other/x", label: "Other", source: "plugin:other", value: "theirs" })]
+  const said = html(node(C.FORM, { options: ["region", "token", "x", "other/x"] }), { settings: () => settings })
   expect(said).toContain("eu")
   expect(said).toContain("Token")
   expect(said).not.toMatch(/hunter2|theirs|Other/)

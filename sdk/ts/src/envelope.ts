@@ -9,6 +9,7 @@ import { H7Error } from "./errors.js"
 import type { MsgIdGen } from "./msgid.js"
 import { EnvelopeSchema, Kind as PbKind } from "./gen/pb/envelope_pb.js"
 import { BusySchema } from "./gen/pb/h7/wire/v1/link_pb.js"
+import { Codes } from "./gen/errors.js"
 
 export const PROTOWIRE_VERSION = 1
 
@@ -79,12 +80,12 @@ export function decodeEnvelope(bytes: Uint8Array): Envelope {
   try {
     pb = fromBinary(EnvelopeSchema, bytes)
   } catch (e) {
-    throw H7Error.sdk("h7/sdk_decode", (e as Error).message)
+    throw H7Error.sdk(Codes.SDK_DECODE, (e as Error).message)
   }
   const kind = FROM_PB.get(pb.kind)
-  if (!kind) throw H7Error.sdk("h7/sdk_decode", `envelope kind ${pb.kind}`)
-  if (pb.id.length !== 16) throw H7Error.sdk("h7/sdk_decode", `message id of ${pb.id.length} bytes`)
-  if (pb.cause.length !== 0 && pb.cause.length !== 16) throw H7Error.sdk("h7/sdk_decode", `cause of ${pb.cause.length} bytes`)
+  if (!kind) throw H7Error.sdk(Codes.SDK_DECODE, `envelope kind ${pb.kind}`)
+  if (pb.id.length !== 16) throw H7Error.sdk(Codes.SDK_DECODE, `message id of ${pb.id.length} bytes`)
+  if (pb.cause.length !== 0 && pb.cause.length !== 16) throw H7Error.sdk(Codes.SDK_DECODE, `cause of ${pb.cause.length} bytes`)
   const grant: Grant =
     pb.grant.case === "grantToken"
       ? { kind: "token", token: pb.grant.value }
@@ -119,7 +120,7 @@ export function busyRetryAfter(busy: Envelope): number {
   try {
     return Number(fromBinary(BusySchema, busy.payload).retryAfterMs)
   } catch (e) {
-    throw H7Error.sdk("h7/sdk_decode", `busy payload: ${(e as Error).message}`)
+    throw H7Error.sdk(Codes.SDK_DECODE, `busy payload: ${(e as Error).message}`)
   }
 }
 

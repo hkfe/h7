@@ -19,8 +19,8 @@ export interface IntentHost {
   /** The address of `plugin`'s mount `id`; none while the tree has none. */
   mountAddress(plugin: string, id: string): string | undefined
   hasThread(address: string): boolean
-  /** Shows a plugin's log. */
-  showLog(plugin: string): Promise<void>
+  /** What a plugin's log says. */
+  readLog(plugin: string): Promise<string>
   /** An ask came to this window, with the ids its answers are sent as. */
   asked(prompt: string, title: string, answers: readonly { id: string; label: string }[]): void
   /** Words of the window's own channel; `thread`: whose chat they belong in. */
@@ -105,6 +105,10 @@ export class Intents implements IntentSurface, IntentLink {
     this.handler.closed(named)
   }
 
+  readLog(plugin: string): Promise<string> {
+    return this.host.readLog(plugin)
+  }
+
   notes(): readonly WindowNote[] {
     return this.handler.toasts.current().map(({ id, text, tone }) => ({ id, text, level: levelOf(tone) }))
   }
@@ -172,12 +176,8 @@ export class Intents implements IntentSurface, IntentLink {
         return this.show(does, view, { kind: "plugins" })
       case ViewKind.HELP:
         return this.show(does, view, { kind: "help" })
-      case ViewKind.LOG: {
-        // It is words in the chat: nothing to close.
-        const plugin = view.pluginLog ?? ""
-        if (does === "open") void this.host.showLog(plugin).catch((e: Error) => this.warn(`Could not read ${plugin}'s log: ${e.message}`))
-        return DONE
-      }
+      case ViewKind.LOG:
+        return this.show(does, view, { kind: "log", plugin: view.pluginLog ?? "" })
       default:
         return { declined: DeclineReason.TOO_OLD, detail: `it does not know view kind ${view.kind}` }
     }

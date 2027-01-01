@@ -87,8 +87,9 @@ const DAY = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" 
 
 /** The time of day as the user's system writes it: `14:30`, or `2:30pm`. */
 export const timeOf = (at: number) => TIME.format(at).replace(/[\s\u202f]+([AP]M)$/i, (_, half: string) => half.toLowerCase())
-/** The day, or both days: `26 Dec`, `25 – 26 Dec`. */
-export const daysOf = (from: number, to: number) => DAY.formatRange(from, to)
+/** The day, or both days: `26 Dec`, `25 – 26 Dec`. Over New Year a range would name both years, for which there is no room and no need. */
+export const daysOf = (from: number, to: number) =>
+  new Date(from).getFullYear() === new Date(to).getFullYear() ? DAY.formatRange(from, to) : `${DAY.format(from)} – ${DAY.format(to)}`
 
 /** Round times of the user's clock, also on a day that has 23 or 25 hours. */
 function ticksOf(from: number, to: number, step: number): Tick[] {

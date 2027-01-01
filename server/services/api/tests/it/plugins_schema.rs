@@ -86,6 +86,7 @@ fn the_messages_have_the_fields_the_host_fills() {
         message: "m".into(),
         cause: "c".into(),
         restarts: 1,
+        problem: None,
     };
     assert_eq!(s.restarts, 1);
     let i = h7_services_api::pb::plugins::PluginInfo {
