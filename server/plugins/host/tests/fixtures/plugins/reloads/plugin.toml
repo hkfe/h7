@@ -8,3 +8,5 @@ version = "1.0.0"
 plugins = { version = "^1" }
 [load]
 eager = true
+[hooks.tool_check]
+why = "Counts as one hook for the reload tests."
