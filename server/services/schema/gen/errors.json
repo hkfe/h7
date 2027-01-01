@@ -5081,6 +5081,26 @@
       "deprecated": null,
       "replaces": []
     },
+    "h7/plugin_revoked": {
+      "area": "plugin",
+      "title": "A plugin version was revoked",
+      "message": "",
+      "next": "update it when /plugin offers a safe version, or remove it with /plugin remove",
+      "fix": "",
+      "doc": "The registry's signed revocation feed lists the installed version (plugin API v3 17.4). A disable entry stops the plugin and marks it broken, never deleted; a warn entry, and any entry for a dev plugin, only shows the reason.",
+      "class": "grant",
+      "severity": "warn",
+      "fixer": "person",
+      "retry": "no",
+      "show": "message",
+      "caller_fault": false,
+      "link": null,
+      "once": [],
+      "fields": [],
+      "since": "0.6.0",
+      "deprecated": null,
+      "replaces": []
+    },
     "h7/plugin_runs_parked": {
       "area": "plugin",
       "title": "runs = \"with-thread\" is not built yet: the plugin runs at home",

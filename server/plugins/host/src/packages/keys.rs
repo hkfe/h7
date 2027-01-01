@@ -119,6 +119,47 @@ pub fn signed_by(key: &Key, message: &[u8], signature: &[u8]) -> bool {
         .is_ok()
 }
 
+/// A whole-file signature, `<file>.sig`: `{ "key": "<id>", "signature": "<hex>" }`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Detached {
+    key: String,
+    signature: String,
+}
+
+/// Why a file signed whole does not verify.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Unsigned {
+    #[error("its signature file is malformed")]
+    Malformed,
+    #[error("key {0} is not trusted")]
+    Untrusted(String),
+    #[error("key {0} may not sign the index")]
+    NotIndex(String),
+    #[error("the signature is not hex")]
+    NotHex,
+    #[error("the signature does not match")]
+    Mismatch,
+}
+
+/// Checks `bytes` against its detached signature `sig`, made over
+/// `context` then the bytes by a key that may sign the index. The
+/// revocation feed is signed this way (plugin API v3 spec 17.4).
+pub fn detached(keys: &Keys, context: &[u8], bytes: &[u8], sig: &[u8]) -> Result<(), Unsigned> {
+    let detached: Detached = serde_json::from_slice(sig).map_err(|_| Unsigned::Malformed)?;
+    let key = (keys.usable(&detached.key)).ok_or(Unsigned::Untrusted(detached.key.clone()))?;
+    if !key.index {
+        return Err(Unsigned::NotIndex(detached.key));
+    }
+    let signature = from_hex(&detached.signature).ok_or(Unsigned::NotHex)?;
+    let mut message = context.to_vec();
+    message.extend_from_slice(bytes);
+    if !signed_by(key, &message, &signature) {
+        return Err(Unsigned::Mismatch);
+    }
+    Ok(())
+}
+
 /// Lowercase or uppercase hex to bytes; `None` for anything else.
 pub fn from_hex(text: &str) -> Option<Vec<u8>> {
     let text = text.trim();
