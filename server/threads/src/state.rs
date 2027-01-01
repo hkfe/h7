@@ -185,6 +185,10 @@ pub enum Carries {
     Missed,
     /// The conversation so far.
     Whole,
+    /// The conversation so far, as a session file the CLI resumed
+    /// (routes spec 7.8). If the CLI then says it lacks that chat, the
+    /// message carried nothing.
+    File,
 }
 
 impl Carries {
@@ -193,6 +197,7 @@ impl Carries {
             Carries::Nothing => "nothing",
             Carries::Missed => "missed",
             Carries::Whole => "whole",
+            Carries::File => "file",
         }
     }
 
@@ -606,6 +611,14 @@ impl ThreadState {
     /// conversation. A thread that waits for no seed keeps its session,
     /// as one that never changed its backend.
     fn earlier_lost(&mut self) {
+        // A session file it did not open brought nothing.
+        let sent = (self.waiting.iter_mut())
+            .chain(self.answering.as_mut())
+            .map(|m| &mut m.carries)
+            .chain(self.carries.as_mut());
+        for carries in sent.filter(|c| **c == Carries::File) {
+            *carries = Carries::Nothing;
+        }
         let lost = self.seed_due.as_mut().and_then(|d| d.since.take());
         if lost.is_some()
             && let Some(key) = self.applied_key()
@@ -620,7 +633,7 @@ impl ThreadState {
             Carries::Nothing => false,
             // Without its earlier session it needs the rest too.
             Carries::Missed => self.handoff_since().is_some(),
-            Carries::Whole => true,
+            Carries::Whole | Carries::File => true,
         };
         if !self.handoff() || !arrived {
             return;
@@ -720,11 +733,10 @@ impl ThreadState {
             .as_ref()
             .is_some_and(|d| d.route.same_session(&route))
         {
-            let delta = e.kind == pb::thread::SeedKind::Delta as i32;
-            self.carries = Some(if delta {
-                Carries::Missed
-            } else {
-                Carries::Whole
+            self.carries = Some(match pb::thread::SeedKind::try_from(e.kind) {
+                Ok(pb::thread::SeedKind::Delta) => Carries::Missed,
+                Ok(pb::thread::SeedKind::SessionFile) => Carries::File,
+                _ => Carries::Whole,
             });
         }
         true

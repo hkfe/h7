@@ -720,3 +720,20 @@ function columnOffset(text: string, start: number, column: number): number {
   }
   return end
 }
+
+/**
+ * What Tab makes of `typed`, a `/` line, given the whole lines its argument
+ * completes to: the one line and a space, or the part every line shares
+ * when that is longer than what is typed. Undefined when Tab adds nothing.
+ */
+export function completedLine(lines: readonly string[], typed: string): string | undefined {
+  if (lines.length === 1) return `${lines[0]} `
+  if (lines.length === 0) return undefined
+  let shared = lines[0]!
+  for (const line of lines) {
+    let n = 0
+    while (n < shared.length && n < line.length && shared[n] === line[n]) n++
+    shared = shared.slice(0, n)
+  }
+  return shared.length > typed.length ? shared : undefined
+}

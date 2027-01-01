@@ -54,6 +54,16 @@ Run the plugin's handler for a hook point (tool.check) with the point's input, a
 
 Since 3.1.
 
+### `H7TestHarness:CallTool`
+
+```luau
+function CallTool(self, name: string, input: { [string]: any }?, thread: string?): (string, boolean)
+```
+
+Run one of the plugin's tools ([tools.<name>], Tools:Handle) with its input, as the agent would, and return what the model reads and whether it reads it as an error. A failure or a timeout is worded for the model, not raised. A tool the plugin does not declare fails with h7/unavailable.
+
+Since 3.1.
+
 ### `H7TestHarness:Emit`
 
 ```luau
@@ -279,6 +289,16 @@ function Page(self, prompt: string | H7TestIntent, query: string?, page: number?
 ```
 
 One page of a paged ask, as the spec's window asks for it: the ask's Source runs with query (default "") and page (default 1, the first). An ask that is not open, or has no Source, raises h7/prompt_unknown; a Source that fails raises h7/plugin_error.
+
+Since 3.0.
+
+### `H7TestHarness:Complete`
+
+```luau
+function Complete(self, command: string, arg: string, partial: string?, thread: string?): { { Id: string, Label: string, Detail: string? } }
+```
+
+One argument's completions, as the spec's window asks for them through plugin.complete: the completer Input:Complete registered for command runs with arg, partial (default "") and thread. A command with no completer gives none; a completer that fails raises h7/plugin_error.
 
 Since 3.0.
 
@@ -659,16 +679,6 @@ function Narrowing(self): boolean
 ```
 
 Whether this plugin has a narrower set now (Approvals:Narrow, not yet removed).
-
-Since 2.0.
-
-### `H7TestHarness:CallTool`
-
-```luau
-function CallTool(self, name: string, input: any, session: Session?): ToolOutput
-```
-
-Call one of this plugin's tools (Tools:Register) as the agent would, past the approval gate, and run it to the end like Fire. session defaults to a fresh FakeSession; ToolContext.CallId is generated. An unregistered name raises; a bad result gives the Error the agent would get (h7/tool_output).
 
 Since 2.0.
 

@@ -489,6 +489,7 @@ impl PluginHost {
             intents: Arc::default(),
             notices: cfg.notices.clone(),
             hooks: Arc::default(),
+            tools: Arc::default(),
             threads: crate::events::Threads::default(),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.
@@ -562,6 +563,12 @@ impl PluginHost {
     /// handler (plugin API v3 8.3).
     pub fn hooks(&self) -> Arc<crate::hooks::HookRegistry> {
         Arc::clone(&self.0.shared.hooks)
+    }
+
+    /// The running plugins that give tools: the tools service's runner
+    /// calls them through it (plugin API v3 14.1).
+    pub fn tools(&self) -> Arc<crate::tools::ToolRegistry> {
+        Arc::clone(&self.0.shared.tools)
     }
 
     /// Plugins read typed thread events (`Threads.Events`) from `source`
@@ -655,6 +662,8 @@ impl PluginHost {
         let parking = s.shared.hooks.parking(name);
         kernel.park(&addr).await.map_err(HostError::Kernel)?;
         drop(parking);
+        // Its tools are offered again: a lazy one's before it loads.
+        s.shared.tools.forget(name);
         // A stop during the park is cleared too.
         kernel.revive(&addr);
         drop(kernel);
@@ -858,6 +867,7 @@ impl PluginHost {
             drop(parking);
             s.shared.books.revived(name);
             s.shared.hooks.forget(name);
+            s.shared.tools.forget(name);
             kernel.revive(&addr);
         }
         s.recompute_eager();
@@ -959,6 +969,7 @@ impl PluginHost {
         }
         s.shared.books.revived(name);
         s.shared.hooks.forget(name);
+        s.shared.tools.forget(name);
         s.recompute_eager();
         // Its event triggers go with it.
         crate::service::retrigger(s);
@@ -967,13 +978,15 @@ impl PluginHost {
 }
 
 /// What a loaded plugin's handlers and its manifest disagree on
-/// (contract spec 8.6): a declared command or key with no handler, and a
-/// handler with no declaration, which is not listed or bound. Empty when they
-/// agree. `commands` and `keys` are the names it registered handlers for.
+/// (contract spec 8.6): a declared command, key or tool with no handler,
+/// and a handler with no declaration, which is not listed or bound. Empty
+/// when they agree. `commands`, `keys` and `tools` are the names it
+/// registered handlers for (`Tools:Handle` refuses an undeclared tool).
 pub fn unhandled(
     m: &Manifest,
     commands: &BTreeSet<String>,
     keys: &BTreeSet<String>,
+    tools: &BTreeSet<String>,
 ) -> Vec<String> {
     let mut out = Vec::new();
     for (table, call, unlisted, declared, registered) in [
@@ -990,6 +1003,13 @@ pub fn unhandled(
             "no key is bound to ",
             m.keys.keys().collect(),
             keys,
+        ),
+        (
+            "tools",
+            "Tools:Handle",
+            "no agent can call ",
+            m.tools.keys().collect(),
+            tools,
         ),
     ] {
         for name in declared.iter().filter(|n| !registered.contains(**n)) {
@@ -1531,4 +1551,92 @@ fn start_reason(spec: &PluginSpec) -> Option<String> {
             .map(|t| format!("nothing fires {t} yet")),
         _ => None,
     }
+}
+
+// ---- API levels (plugin API v3 spec 16.5) --------------------------------
+
+/// The plugin API each H7 release serves, oldest first. `[h7] min` names
+/// an H7 release and a call's `since` a plugin API release: this table
+/// joins the two. The last entry serves [`PLUGIN_API`]. A release that
+/// adds plugin API adds a line.
+pub const API_RELEASES: &[(Version, Version)] = &[(Version::new(0, 6, 0), Version::new(3, 0, 0))];
+
+/// The plugin API H7 release `h7` serves: that of the last release in
+/// [`API_RELEASES`] not newer than it. An older H7 counts as the first
+/// one, since a plugin of this API cannot load on it anyway. A `-dev`
+/// build counts as its release.
+pub fn api_of(h7: &Version) -> Version {
+    let first = API_RELEASES[0].1.clone();
+    (API_RELEASES.iter())
+        .rev()
+        .find(|(release, _)| manifest::cmp_release(release, h7).is_le())
+        .map_or(first, |(_, api)| api.clone())
+}
+
+/// The first H7 release that serves plugin API `api`, or `None` when no
+/// release in [`API_RELEASES`] does.
+pub fn h7_of(api: &Version) -> Option<Version> {
+    (API_RELEASES.iter())
+        .find(|(_, served)| manifest::cmp_release(served, api).is_ge())
+        .map(|(release, _)| release.clone())
+}
+
+/// A release as the schema writes one: `3.2` or `3.2.1`.
+pub fn release(text: &str) -> Option<Version> {
+    let parts: Vec<&str> = text.split('.').collect();
+    let n = |i: usize| parts.get(i).map_or(Some(0), |p| p.parse::<u64>().ok());
+    match parts.len() {
+        2 | 3 => Some(Version::new(n(0)?, n(1)?, n(2)?)),
+        _ => None,
+    }
+}
+
+/// Why `plugin` may not make the call `info`, or `None` when it may. A
+/// `proposed` call works only for a plugin run from a dev folder (`dev`);
+/// an `internal` one only for the plugins its schema lists in
+/// `internal_for`.
+pub fn level_refusal(
+    info: &h7_services_api::rt::MethodInfo,
+    plugin: &str,
+    dev: bool,
+) -> Option<String> {
+    use h7_services_api::rt::Level as ApiLevel;
+    let call = format!("{}.{}", info.service, info.method);
+    match info.level {
+        ApiLevel::Stable => None,
+        ApiLevel::Proposed if dev => None,
+        ApiLevel::Proposed => Some(format!(
+            "{call} is proposed: only a plugin run from a dev folder may call it"
+        )),
+        ApiLevel::Internal if info.internal_for.contains(&plugin) => None,
+        ApiLevel::Internal => Some(format!(
+            "{call} is internal: only {} may call it",
+            info.internal_for.join(", ")
+        )),
+    }
+}
+
+/// Why a plugin whose `[h7] min` is `min` may not use `what`, new in
+/// plugin API `since`, or `None` when it may: the plugin would also load
+/// on an older H7, which lacks it. Without `min` the plugin loads on the
+/// first H7 of [`API_RELEASES`]. A `since` that is not a release is the
+/// generator's to refuse, so it passes here.
+pub fn since_refusal(what: &str, since: &str, min: Option<&Version>) -> Option<String> {
+    let new_in = release(since)?;
+    let floor = min.map_or_else(|| API_RELEASES[0].1.clone(), api_of);
+    if manifest::cmp_release(&new_in, &floor).is_le() {
+        return None;
+    }
+    let loads_on = match min {
+        Some(min) => format!("[h7] min = \"{min}\""),
+        None => "a plugin without [h7] min".to_string(),
+    };
+    let fix = match h7_of(&new_in) {
+        Some(h7) => format!("set [h7] min = \"{h7}\""),
+        None => format!("set [h7] min to the first H7 with plugin API {since}"),
+    };
+    Some(format!(
+        "{what} is new in plugin API {since}, but {loads_on} also loads on an H7 with plugin API {}.{}: {fix}",
+        floor.major, floor.minor
+    ))
 }

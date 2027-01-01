@@ -328,10 +328,10 @@ impl Gateway {
 
     /// Fills the caller of a client's call on its way to the router
     /// (contract spec 5.3): `commands.run`, `plugin.command`, `plugin.key`,
-    /// `plugin.ui_event` and `plugin.ask_page` get the window's caller,
-    /// with a token of its live session. A caller the client sent is
-    /// replaced; with no live session it is cleared. Every other envelope
-    /// goes on as it came.
+    /// `plugin.ui_event`, `plugin.ask_page` and `plugin.complete` get the
+    /// window's caller, with a token of its live session. A caller the
+    /// client sent is replaced; with no live session it is cleared. Every
+    /// other envelope goes on as it came.
     pub fn stamp_caller(&self, env: Envelope) -> Envelope {
         callers::stamp_with(env, |client| {
             // Only the stamped calls get here. Minted under the map

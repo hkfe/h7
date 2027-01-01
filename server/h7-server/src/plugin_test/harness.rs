@@ -18,6 +18,11 @@
 //! through the host's registry, as a chain would, and returns its verdict
 //! in the shape the handler returns it (plugin API v3 16.6).
 //!
+//! `CallTool(name, input, thread?)` runs one of the plugin's tools through
+//! the host's tool registry, as the tools service's runner does, and
+//! returns what the model would read and whether it reads it as an error
+//! (plugin API v3 14.1).
+//!
 //! Every method settles before it returns: the plugin and the fake
 //! services have done all they can at the current time. A method that
 //! the plugin or H7 refuses returns `(false, H7Error)` to the Luau
@@ -34,18 +39,20 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use h7_errors::codes;
 use h7_kernel::{Address, SendError};
 use h7_plugins_host::derive::PluginDeriver;
 use h7_plugins_host::hooks::Ran;
+use h7_plugins_host::tools::{self as host_tools, Ran as ToolRan};
 use h7_plugins_runtime::error::UNAVAILABLE;
 use h7_plugins_runtime::hooks::Outcome;
 use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugin::{
-    AskPageRequest, CommandReply, CommandRequest, InvokeReply, InvokeRequest, KeyReply, KeyRequest,
-    UiEventReply, UiEventRequest,
+    AskPageRequest, CommandReply, CommandRequest, CompleteRequest, InvokeReply, InvokeRequest,
+    KeyReply, KeyRequest, UiEventReply, UiEventRequest,
 };
 use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::pb::thread::HookVerdictOut;
@@ -480,6 +487,53 @@ async fn run_hook(
             r = &mut run => return Ok(r),
             () = parts.fakes.notify.notified() => {}
         }
+    }
+}
+
+/// Runs the plugin's handler for `tool` with `input` (JSON) through the
+/// host's tool registry, answering service calls meanwhile (a handler may
+/// wait on one). While the handler waits on nothing but time, time
+/// passes, up to the tool's timeout, as it would for the runner: a
+/// handler that waits past it is stopped and the call times out.
+async fn run_tool(
+    lua: &Lua,
+    test: &Test,
+    parts: &Parts,
+    tool: &str,
+    input: String,
+    thread: Option<String>,
+) -> mlua::Result<ToolRan> {
+    let clock = (test.node.borrow().as_ref())
+        .map(|n| n.clock.clone())
+        .ok_or_else(|| bad("the H7Test has stopped"))?;
+    let tools = parts.host.tools();
+    let ms = tools.timeout_ms(&test.plugin.name, tool).unwrap_or(0);
+    let deadline = clock.now().saturating_add(ms);
+    let run = tools.run(&test.plugin.name, tool, input, thread);
+    tokio::pin!(run);
+    loop {
+        // The first poll sends the call and starts its timeout.
+        let polled = std::future::poll_fn(|cx| Poll::Ready(run.as_mut().poll(cx))).await;
+        if let Poll::Ready(r) = polled {
+            return Ok(r);
+        }
+        settle(lua, test, parts).await?;
+        let polled = std::future::poll_fn(|cx| Poll::Ready(run.as_mut().poll(cx))).await;
+        if let Poll::Ready(r) = polled {
+            return Ok(r);
+        }
+        // Nothing more happens now: move to the next timer, the
+        // handler's or the call's timeout.
+        let now = clock.now();
+        if now >= deadline {
+            return Err(bad(format!(
+                "{}.{tool} neither answered nor timed out at its {ms} ms timeout",
+                test.plugin.name
+            )));
+        }
+        let next = clock.next_due(deadline).unwrap_or(deadline);
+        clock.set(next);
+        tokio::time::advance(Duration::from_millis(next - now)).await;
     }
 }
 
@@ -1187,6 +1241,37 @@ impl UserData for TestRef {
         });
 
         m.add_method(
+            "CallTool",
+            |lua, this, (name, input, thread): (String, Lv, Option<String>)| {
+                let json = match input {
+                    Lv::Nil => serde_json::json!({}),
+                    v => lua.from_value::<serde_json::Value>(v)?,
+                };
+                // An empty Luau table reads as a list; a tool takes an object.
+                let json = match json {
+                    serde_json::Value::Array(a) if a.is_empty() => serde_json::json!({}),
+                    other => other,
+                };
+                let input = json.to_string();
+                this.drive(lua, async |lua, test, parts| {
+                    let plugin = test.plugin.name.clone();
+                    let ran = run_tool(lua, test, parts, &name, input.clone(), thread.clone());
+                    let ran = ran.await?;
+                    if ran == ToolRan::Unknown {
+                        return failed(
+                            lua,
+                            UNAVAILABLE.as_str(),
+                            &format!("{plugin} declares no tool {name}"),
+                            &format!("declare [tools.{name}] in plugin.toml"),
+                        );
+                    }
+                    let (text, is_error) = host_tools::answer(&format!("{plugin}.{name}"), ran);
+                    done(lua, (text, is_error))
+                })
+            },
+        );
+
+        m.add_method(
             "Emit",
             |lua, this, (service, event, value): (String, String, Lv)| {
                 // A thread's address and a log kind: a typed thread event.
@@ -1663,6 +1748,40 @@ impl UserData for TestRef {
                             let desc = codec::message("h7.svc.plugin.AskPageReply")?;
                             let t = codec::decode_to_lua(lua, &desc, &b)?;
                             done(lua, t)
+                        }
+                        Err(f) => Ok(f),
+                    }
+                })
+            },
+        );
+
+        // Completes one argument of one of the plugin's commands, as a
+        // window does through plugin.complete (plugin API v3 10.1): the
+        // choices its completer gives, `{ Id, Label, ... }` each.
+        m.add_method(
+            "Complete",
+            |lua, this, (command, arg, partial, thread): (String, String, Option<String>, Option<String>)| {
+                this.drive(lua, async |lua, test, parts| {
+                    let req = CompleteRequest {
+                        name: command.clone(),
+                        arg: arg.clone(),
+                        partial: partial.clone().unwrap_or_default(),
+                        thread: thread.clone(),
+                        caller: Some(caller(parts, i::CallerKind::Window, thread.as_deref())),
+                    }
+                    .encode_to_vec();
+                    match call_plugin(lua, test, parts, "complete", req).await? {
+                        Ok(b) => {
+                            let desc = codec::message("h7.svc.plugin.CompleteReply")?;
+                            // An empty list may decode as nil: it is an empty table.
+                            let choices = match codec::decode_to_lua(lua, &desc, &b)? {
+                                Lv::Table(t) => t.get::<Option<Table>>("Choices")?,
+                                _ => None,
+                            };
+                            match choices {
+                                Some(t) => done(lua, t),
+                                None => done(lua, lua.create_table()?),
+                            }
                         }
                         Err(f) => Ok(f),
                     }

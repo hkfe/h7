@@ -27,13 +27,14 @@ pub(crate) const OBJECT_METHODS: &[(&str, &str, &str)] = &[
 ];
 
 /// Members the runtime adds to a schema service's handle beside its
-/// calls, by service key: `Plugins:Export`, `Plugins:Get` and
-/// `Plugins:Interface` (`h7_plugins_runtime::exports`), `Secrets:Get`, and 0.5's `Net:Get` and
+/// calls, by service key: `Plugins:Export`, `Plugins:Get`,
+/// `Plugins:Interface` and `Plugins:Stale` (`h7_plugins_runtime::exports`), `Secrets:Get`, and 0.5's `Net:Get` and
 /// `Net:Post` (`h7_plugins_runtime::secrets`). Keep it in step with them.
 pub(crate) const RUNTIME_MEMBERS: &[(&str, &[&str])] = &[
     ("net", &["Get", "Post"]),
-    ("plugins", &["Export", "Get", "Interface"]),
+    ("plugins", &["Export", "Get", "Interface", "Stale"]),
     ("secrets", &["Get"]),
+    ("tools", &["Handle"]),
 ];
 
 /// The scope `Session:SetMode` needs for this mode.

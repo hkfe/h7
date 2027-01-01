@@ -41,7 +41,7 @@ CI runs these on every pull request that touches `plugins/<name>/`, for each cha
 | Tests | `h7 plugin test` passes headless with at least one spec, within 120 seconds |
 | Docs and screenshots | the README covers commands, actions and settings; a UI plugin has a screenshot |
 | Version and changelog | the version is higher than the last one published, and the changelog has it |
-| Review | a maintainer approves the first publish and any new service or scope |
+| Review | a maintainer approves the first publish and any new service, scope, parameter value or hook point |
 
 A pull request that touches only `plugins/` runs these gates and skips H7's own build and tests.
 
@@ -49,11 +49,31 @@ A pull request that touches only `plugins/` runs these gates and skips H7's own 
 
 Plugins use semantic versions, and the gate holds you to them:
 
-- any change to services, scopes or their parameters needs at least a minor bump;
-- a new powerful service (Exec, Agents, Approvals, History, Model, Tools) needs a major bump;
-- users see the change in the update prompt, so they know what a new version may do.
+- a sensitive addition needs a major bump (below 1.0, a minor one): a new scope marked sensitive or asked at install, a new `net` host or program your grant holds, a new path outside your plugin's own `$data`, or a new hook point;
+- any other change to services, scopes, their parameters or hook points needs at least a minor bump;
+- H7 works out the same difference on update. An update with a sensitive addition asks the user about only what it adds. One without installs with no prompt and lists what changed in the plugin's log. What a version drops is listed, never asked.
 
 `[h7] min` and each `[services]` range say which H7 a version needs. A version whose service ranges the latest stable H7 cannot meet waits as "waits for H7 x.y" until that release.
+
+## API levels
+
+Each call is `stable`, `proposed` or `internal`, and the API reference marks the ones that are not stable.
+
+- A `proposed` call works only while the plugin runs from a dev folder (`h7 plugin dev`). `h7 plugin check` warns about it, and the gate refuses a plugin that uses one.
+- An `internal` call works only for the plugins the schema names. For any other plugin, `h7 plugin check` fails and the call is refused.
+- A call marked `@since 3.x` is newer than plugin API 3.0. `h7 plugin check` fails when `[h7] min` names an H7 older than the first one that has it; the problem names the release to set.
+
+To deprecate one of your own exports, call `h7:Deprecate(name, use, removal)` first thing in it. It logs one warning per caller, naming what to use instead (`nil` for nothing) and the version that removes it:
+
+```luau-fragment
+Plugins:Export({
+  New = New,
+  Old = function(...)
+    h7:Deprecate("Old", "New", "2.0")
+    return New(...)
+  end,
+})
+```
 
 ## After the merge
 

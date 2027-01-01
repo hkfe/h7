@@ -5,19 +5,24 @@
 //! stopped ones), so a lazy plugin's command or key is listed before it
 //! ever ran: running it is what wakes the plugin.
 //!
+//! Its `[tools.<name>]` go to the tools service instead, as
+//! `<plugin>.<name>` (plugin API v3 14.1): listed the same way, so a lazy
+//! plugin's tools are offered before it loads.
+//!
 //! Sources are left empty: the catalog sets `plugin:<name>` itself.
 
 use h7_services_api::pb::catalog::{
-    Action, ActionMode, Choice, Command, Option as CatOption, OptionKind,
+    Action, ActionMode, ArgKind, Choice, Command, CommandArg, Option as CatOption, OptionKind,
 };
 
-use crate::manifest::{KeyDecl, Kind, Manifest, Setting};
+use crate::manifest::{ArgDecl, Decl, KeyDecl, Kind, Manifest, Setting};
 
 /// One plugin's offer to the catalog.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Listing {
-    /// `[commands]`, by name, with the `usage` and `needs_thread` a schema
-    /// 3 manifest gives. The manifest has no args hint, so it is empty.
+    /// `[commands]`, by name, with what a schema 3 manifest gives: `usage`
+    /// (made from its args when unset), `needs_thread`, its args, aliases,
+    /// category and hidden. The manifest has no args hint, so it is empty.
     pub commands: Vec<Command>,
     /// `[settings]`, in file order (the order of the settings form).
     pub options: Vec<CatOption>,
@@ -25,8 +30,25 @@ pub struct Listing {
     pub actions: Vec<Action>,
     /// The setting keys no Option kind can hold: a list of lists.
     pub left_out: Vec<String>,
+    /// `[tools]`, by name.
+    pub tools: Vec<ListedTool>,
     /// `[provides]`: the named interfaces it provides, sorted.
     pub provides: Vec<String>,
+}
+
+/// One `[tools.<name>]`, as the tools service lists it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ListedTool {
+    /// Its name in `[tools]`; the service names it `<plugin>.<name>`.
+    pub name: String,
+    /// What the person reads.
+    pub description: String,
+    /// What the model reads, when it is not the description.
+    pub model_doc: Option<String>,
+    /// The approval card's text, with `{field}` holes.
+    pub confirm: Option<String>,
+    /// The input's JSON Schema, as JSON text.
+    pub input_schema_json: String,
 }
 
 /// The listing of `m`.
@@ -34,21 +56,7 @@ pub fn listing(m: &Manifest) -> Listing {
     let commands = m
         .commands
         .iter()
-        .map(|(name, decl)| Command {
-            name: name.clone(),
-            description: decl.description.clone(),
-            args_hint: String::new(),
-            source: String::new(),
-            usage: decl.usage.clone(),
-            needs_thread: decl.needs_thread,
-            // Words after `/<name>` in its usage are its arguments.
-            takes_args: decl
-                .usage
-                .as_ref()
-                .map(|u| u.trim().contains(char::is_whitespace)),
-            arg_option: None,
-            shadowed_by: None,
-        })
+        .map(|(name, decl)| command(name, decl))
         .collect();
     let mut options = Vec::new();
     let mut left_out = Vec::new();
@@ -63,12 +71,83 @@ pub fn listing(m: &Manifest) -> Listing {
         .iter()
         .map(|(name, decl)| action(&m.name, name, decl))
         .collect();
+    let tools = m
+        .tools
+        .iter()
+        .map(|(name, t)| ListedTool {
+            name: name.clone(),
+            description: t.description.clone(),
+            model_doc: t.model_doc.clone(),
+            confirm: t.confirm.clone(),
+            input_schema_json: t.input.to_string(),
+        })
+        .collect();
     Listing {
         commands,
         options,
         actions,
         left_out,
+        tools,
         provides: m.provides.keys().cloned().collect(),
+    }
+}
+
+/// `[commands.<name>]` as a catalog Command.
+fn command(name: &str, decl: &Decl) -> Command {
+    let usage = decl.usage.clone().or_else(|| usage_of(name, &decl.args));
+    Command {
+        name: name.to_owned(),
+        description: decl.description.clone(),
+        args_hint: String::new(),
+        source: String::new(),
+        // Words after `/<name>` in its usage are its arguments.
+        takes_args: usage
+            .as_ref()
+            .map(|u| u.trim().contains(char::is_whitespace)),
+        usage,
+        needs_thread: decl.needs_thread,
+        arg_option: None,
+        shadowed_by: None,
+        args: decl.args.iter().map(arg).collect(),
+        aliases: decl.aliases.clone(),
+        category: decl.category.clone(),
+        hidden: decl.hidden,
+    }
+}
+
+/// The usage made from a command's args (plugin API v3 10.1):
+/// `/review <target> [base]`, a required one in angle brackets and an
+/// optional one in square ones. None for a command with no args.
+pub fn usage_of(name: &str, args: &[ArgDecl]) -> Option<String> {
+    if args.is_empty() {
+        return None;
+    }
+    let mut usage = format!("/{name}");
+    for a in args {
+        if a.required {
+            usage.push_str(&format!(" <{}>", a.name));
+        } else {
+            usage.push_str(&format!(" [{}]", a.name));
+        }
+    }
+    Some(usage)
+}
+
+fn arg(a: &ArgDecl) -> CommandArg {
+    let kind = match a.kind.as_str() {
+        "choice" => ArgKind::Choice,
+        "thread" => ArgKind::Thread,
+        "path" => ArgKind::Path,
+        "model" => ArgKind::Model,
+        "option" => ArgKind::Option,
+        _ => ArgKind::Text,
+    };
+    CommandArg {
+        name: a.name.clone(),
+        kind: kind as i32,
+        required: a.required.then_some(true),
+        complete: a.complete.then_some(true),
+        doc: a.doc.clone().unwrap_or_default(),
     }
 }
 

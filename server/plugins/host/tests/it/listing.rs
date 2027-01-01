@@ -4,7 +4,7 @@
 
 use h7_plugins_host::listing::{Listing, listing};
 use h7_plugins_host::manifest::parse;
-use h7_services_api::pb::catalog::{ActionMode, OptionKind};
+use h7_services_api::pb::catalog::{ActionMode, ArgKind, OptionKind};
 
 fn of(rest: &str) -> Listing {
     let toml =
@@ -208,4 +208,91 @@ fn a_commands_usage_and_needs_thread_are_listed() {
             ("wt", Some("/wt new <name>"), Some(true), Some(true)),
         ]
     );
+}
+
+#[test]
+fn a_commands_args_make_its_usage_when_it_gives_none() {
+    let l = of(
+        "[commands.review]\ndescription = \"Review\"\ncategory = \"git\"\naliases = [\"rv\"]\nhidden = true\n\
+         [commands.review.args.target]\nkind = \"choice\"\nrequired = true\ncomplete = true\ndoc = \"A branch\"\n\
+         [commands.review.args.base]\nkind = \"thread\"\n\
+         [commands.wt]\ndescription = \"Worktrees\"\nusage = \"/wt new <name>\"\n\
+         [commands.wt.args.name]\n",
+    );
+    let review = &l.commands[0];
+    assert_eq!(review.usage.as_deref(), Some("/review <target> [base]"));
+    assert_eq!(review.takes_args, Some(true));
+    assert_eq!(
+        (
+            review.aliases.as_slice(),
+            review.category.as_deref(),
+            review.hidden
+        ),
+        (&["rv".to_owned()][..], Some("git"), Some(true))
+    );
+    let args: Vec<_> = review
+        .args
+        .iter()
+        .map(|a| {
+            (
+                a.name.as_str(),
+                a.kind,
+                a.required,
+                a.complete,
+                a.doc.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        args,
+        [
+            (
+                "target",
+                ArgKind::Choice as i32,
+                Some(true),
+                Some(true),
+                "A branch"
+            ),
+            ("base", ArgKind::Thread as i32, None, None, ""),
+        ]
+    );
+    // A usage the manifest gives is kept.
+    assert_eq!(l.commands[1].usage.as_deref(), Some("/wt new <name>"));
+    assert_eq!(l.commands[1].args[0].kind, ArgKind::Text as i32);
+}
+
+#[test]
+fn each_declared_tool_is_listed_with_its_model_doc_and_schema() {
+    let l = of("[services]\ntools = \"^1.0\"\n\
+         [tools.search]\ndescription = \"Search notes\"\n\
+         model_doc = \"Finds notes by words.\"\nconfirm = \"Search for {query}\"\n\
+         input = { type = \"object\", properties = { query = { type = \"string\" } } }\n\
+         [tools.count]\ndescription = \"Count notes\"\n");
+    let got: Vec<(&str, &str, Option<&str>, Option<&str>)> = l
+        .tools
+        .iter()
+        .map(|t| {
+            (
+                t.name.as_str(),
+                t.description.as_str(),
+                t.model_doc.as_deref(),
+                t.confirm.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("count", "Count notes", None, None),
+            (
+                "search",
+                "Search notes",
+                Some("Finds notes by words."),
+                Some("Search for {query}")
+            ),
+        ]
+    );
+    let schema: serde_json::Value = serde_json::from_str(&l.tools[1].input_schema_json).unwrap();
+    assert_eq!(schema["properties"]["query"]["type"], "string");
+    assert_eq!(l.tools[0].input_schema_json, r#"{"type":"object"}"#);
 }

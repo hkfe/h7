@@ -4,7 +4,9 @@
 //!
 //! The host lists every plugin it can start in the catalog (spec 9.5): its
 //! manifest commands and its settings as Options, kept current on start,
-//! reload, install, update and remove.
+//! reload, install, update and remove. Its `[tools]` go to the tools
+//! service the same way, as `<plugin>.<tool>`, and the tools service runs
+//! them through the host (plugin API v3 14.1).
 //!
 //! The host is started last (plugins call services and threads), after the
 //! kernel and before clients link. Its notice sink is the outermost one, so
@@ -14,7 +16,7 @@
 //! gateway's `deliver`, and the gateway tells it what windows say back
 //! (contract spec 5.5).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
@@ -91,6 +93,8 @@ struct Running {
     host: Option<PluginHost>,
     /// Feeds the host's listings to the catalog.
     feed: Option<tokio::task::JoinHandle<()>>,
+    /// Feeds the host's listed tools to the tools service.
+    tools_feed: Option<tokio::task::JoinHandle<()>>,
     /// Reloads a dev plugin when its folder changes.
     watch: Option<tokio::task::JoinHandle<()>>,
 }
@@ -346,11 +350,24 @@ impl PluginsSystem {
                 catalog.attach_notices(sink);
                 tokio::spawn(feed_catalog(host.listings(), catalog, self.books.clone()))
             });
+        // The tools service runs plugin tools through the host from now on.
+        let tools_feed = self.services.as_ref().and_then(|services| {
+            services.tool_runner().set(Some(host.tools()));
+            let (tools, at) = services.tools()?;
+            Some(tokio::spawn(feed_tools(
+                host.listings(),
+                host.tools().down(),
+                tools,
+                at,
+                core.node.clone(),
+            )))
+        });
         let watch = (!self.dev.is_empty()).then(|| dev_watch::spawn(&host, self.dev.clone()));
         self.chains.set(Some(host.clone()));
         let mut running = self.running();
         running.host = Some(host);
         running.feed = feed;
+        running.tools_feed = tools_feed;
         running.watch = watch;
         Ok(())
     }
@@ -377,6 +394,12 @@ impl PluginsSystem {
         running.host = None;
         if let Some(feed) = running.feed.take() {
             feed.abort();
+        }
+        if let Some(feed) = running.tools_feed.take() {
+            feed.abort();
+        }
+        if let Some(services) = self.services.as_ref() {
+            services.tool_runner().set(None);
         }
         if let Some(watch) = running.watch.take() {
             watch.abort();
@@ -522,6 +545,69 @@ async fn feed_catalog(
     }
 }
 
+/// The host's listed tools as the tools service lists them: each
+/// `<plugin>.<tool>`, owned by the plugin's address on `node`. The tools
+/// of a plugin in `down` (its last incarnation stopped) are left out.
+pub fn listed_tools(
+    listings: &Listings,
+    down: &BTreeSet<String>,
+    node: &Address,
+) -> Vec<h7_services_api::pb::tools::ToolInfo> {
+    let mut out = Vec::new();
+    for (plugin, l) in listings.iter() {
+        if down.contains(plugin) {
+            continue;
+        }
+        let Ok(owner) = node.child("plugin", plugin) else {
+            continue;
+        };
+        for t in &l.tools {
+            out.push(h7_services_api::pb::tools::ToolInfo {
+                name: format!("{plugin}.{}", t.name),
+                description: t.description.clone(),
+                input_schema_json: t.input_schema_json.clone(),
+                owner: owner.to_string(),
+                model_doc: t.model_doc.clone(),
+                confirm: t.confirm.clone(),
+            });
+        }
+    }
+    out
+}
+
+/// Lists the plugins' tools in the tools service at `at` now and after
+/// each change of the host's listings or of the plugins that are down,
+/// until the host is gone: a plugin the host can start has its tools
+/// listed, a lazy one before it loads, and the tools of a removed or
+/// stopped plugin go (plugin API v3 14.1). A refused tool is logged.
+async fn feed_tools(
+    mut listings: watch::Receiver<Listings>,
+    mut down: watch::Receiver<BTreeSet<String>>,
+    tools: Arc<h7_svc_tools::Tools>,
+    at: Address,
+    node: Address,
+) {
+    loop {
+        let gone = down.borrow_and_update().clone();
+        let now = listed_tools(&listings.borrow_and_update(), &gone, &node);
+        match tools.sync_plugins(&at, now).await {
+            Ok(refused) => {
+                for (name, e) in refused {
+                    tracing::warn!(tool = %name, "a plugin tool was not listed: {e}");
+                }
+            }
+            Err(e) => tracing::warn!("the plugins' tools were not listed: {e}"),
+        }
+        let changed = tokio::select! {
+            r = listings.changed() => r,
+            r = down.changed() => r,
+        };
+        if changed.is_err() {
+            return;
+        }
+    }
+}
+
 /// A pre-release build is `dev`, anything else `stable`.
 pub fn channel(version: &str) -> &'static str {
     if version.contains('-') {
@@ -589,7 +675,15 @@ impl System for PluginsSystem {
     }
 
     fn stop(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async move { self.undo() })
+        Box::pin(async move {
+            self.undo();
+            // With no host, no plugin runs its tools: they go.
+            if let Some((tools, at)) = self.services.as_ref().and_then(|s| s.tools())
+                && let Err(e) = tools.sync_plugins(&at, Vec::new()).await
+            {
+                tracing::warn!("the plugins' tools were not removed: {e}");
+            }
+        })
     }
 
     /// The plugins' intents go out through the gateway, and what windows

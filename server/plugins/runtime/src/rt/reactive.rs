@@ -1618,8 +1618,7 @@ impl ReadValue {
         })
     }
 
-    /// Its `Changed` signal, for host code (an export's mirror).
-    #[allow(dead_code, reason = "used by exports, Plan 10 Task 11")]
+    /// Its `Changed` signal, for host code (an exported live value).
     pub(crate) fn changed(&self, lua: &Lua) -> mlua::Result<Signal> {
         let graph = own_graph(lua, &self.graph, "value")?;
         changed_signal(lua, &graph, self.id)
