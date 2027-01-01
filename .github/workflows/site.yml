@@ -22,6 +22,7 @@ on:
       - "devtools/scripts/site-build.sh"
       - "devtools/scripts/site-next-overlay.py"
       - "site-next/**"
+      - "CHANGELOG.md"
       - "devtools/docs/**"
       - "docs/guide/**"
       - "docs/plugins/**"
@@ -41,6 +42,7 @@ on:
       - "devtools/scripts/site-build.sh"
       - "devtools/scripts/site-next-overlay.py"
       - "site-next/**"
+      - "CHANGELOG.md"
       - "devtools/docs/**"
       - "docs/guide/**"
       - "docs/plugins/**"
@@ -115,6 +117,11 @@ jobs:
       # categories, so none is in "other").
       - name: The plugin library was built
         run: test -s site/plugins/index.html && test -s site/plugins/git.html && test -s site/plugins/category/git.html
+      # Released versions only, never [Unreleased] (devtools/docs/changelog.py).
+      - name: The changelog page was built
+        run: |
+          test -s site/dist/changelog/index.html && test -s site/dist/changelog/feed.xml
+          ! grep -q 'id="vunreleased"' site/dist/changelog/index.html
       - name: The install scripts are served
         run: test -s site/install.sh && test -s site/install.ps1
       # site/dist/ is what Vercel serves: the pages, with the reviewed

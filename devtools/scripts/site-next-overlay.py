@@ -9,7 +9,8 @@ import shutil
 
 source = Path("site-next")
 target = Path("site")
-excluded = {"README.md", "_shots", "lab"}
+# The changelog page is built from CHANGELOG.md (devtools/docs/changelog.py), never a snapshot.
+excluded = {"README.md", "_shots", "lab", "changelog"}
 for item in source.iterdir():
     if item.name in excluded:
         continue
