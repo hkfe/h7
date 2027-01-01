@@ -18,6 +18,7 @@ import { TuiIntents, VIEW_WAIT_MS } from "../src/connection/intents"
 import type { UiMessage } from "../src/connection/port"
 import { PLAN_VIEW, THREADS_VIEW } from "../src/connection/sdk/agents"
 import { ctrl } from "../src/input/key"
+import { pluginRows, whichKey } from "../src/input/keymap"
 import { GUARD_MS } from "../src/state/app"
 import { changedUntil, hasText, press, type, waitFor } from "./helpers"
 import { NODE, sdkWorld, T1 } from "./sdk_fakes"
@@ -411,6 +412,33 @@ test("ctrl+b and ctrl+t still open the threads list and the plan, as the TUI's o
   w.advance(GUARD_MS)
   w.app.key(ctrl("t"))
   await waitFor(() => w!.app.popups.has(PLAN_VIEW) && !w!.app.popups.has(THREADS_VIEW), "the plan")
+})
+
+test("a person's [keys] binding on one of the TUI's own keys loses it, with a notice", async () => {
+  w = await sdkWorld()
+  await waitFor(() => w!.app.bindings.some((b) => b.key === "ctrl+b" && b.action === "actions.threads"), "the bindings")
+  // config.toml [keys] "zen.toggle" = ["ctrl+b", "ctrl+g"]: keymap puts the person's own first.
+  const zen = create(ActionSchema, { id: "zen.toggle", label: "Zen", keys: ["ctrl+b", "ctrl+g"], mode: ActionMode.GLOBAL, source: "plugin:zen", keysFrom: "user" })
+  w.gw.set(CATALOG, "Catalog", "actions", [toBinary(ActionSchema, zen)])
+  await waitFor(() => w!.app.bindings.some((b) => b.action === "zen.toggle"), "the plugin's binding")
+  expect(w.app.bindings.filter((b) => b.key === "ctrl+b").map((b) => b.action)).toEqual(["actions.threads"])
+  expect(w.app.bindings.filter((b) => b.action === "zen.toggle").map((b) => b.key)).toEqual(["ctrl+g"])
+  const conflict = () => w!.app.transcript.items.filter((i) => i.kind === "notice" && i.text.includes("the key ctrl+b"))
+  await changedUntil(w.app, () => conflict().length === 1)
+  expect(conflict()[0]).toMatchObject({ text: "two actions want the key ctrl+b: zen.toggle loses it to actions.threads", level: "warn" })
+})
+
+test("which-key and help mark a key from the person's config", async () => {
+  w = await sdkWorld()
+  const mine = create(ActionSchema, { id: "zen.toggle", label: "Zen", keys: ["ctrl+g z"], mode: ActionMode.GLOBAL, source: "plugin:zen", keysFrom: "user" })
+  const theirs = create(ActionSchema, { id: "zen.peek", label: "Peek", keys: ["ctrl+g p"], mode: ActionMode.GLOBAL, source: "plugin:zen" })
+  w.gw.set(CATALOG, "Catalog", "actions", [toBinary(ActionSchema, mine), toBinary(ActionSchema, theirs)])
+  await waitFor(() => w!.app.bindings.some((b) => b.action === "zen.peek"), "the plugin's bindings")
+  expect(whichKey(w.app.bindings, ["ctrl+g"])).toEqual([
+    ["p", "Peek"],
+    ["z", "Zen (yours)"],
+  ])
+  expect(pluginRows(w.app.bindings)).toContainEqual(["ctrl+g z", "Zen (yours)"])
 })
 
 test("a plugin's key action calls plugin.key about the thread shown; its reply shows", async () => {
