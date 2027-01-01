@@ -40,7 +40,7 @@ Their calls go to H7, and each needs a scope, listed under Permissions on its pa
 | [Net](net.md) | 1.2.0 | HTTP requests to allowed hosts. |
 | [Notices](notices.md) | 1.0.0 | Raises and clears coded notices. |
 | [Notify](notify.md) | 1.0.0 | Shows notifications from the operating system. |
-| [Plugins](plugins.md) | 1.10.0 | The plugin host (spec 12): list, log, reload, install, update and remove plugins. |
+| [Plugins](plugins.md) | 1.11.0 | The plugin host (spec 12): list, log, reload, install, update and remove plugins, and add dev folders. |
 | [Problems](problems.md) | 1.0.0 | The error envelope and code lookups (error codes spec 9). |
 | [Search](search.md) | 1.0.0 | Finds log entries by their text. |
 | [Secrets](secrets.md) | 1.1.0 | Stores secrets in the vault; tells their names, redacts them. |
