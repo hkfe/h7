@@ -280,6 +280,12 @@ NO_JOB = [
     "*.md",
     "site/*",
     "vercel.json",
+    # The reviewed design of the site, overlaid by the site build
+    # (scripts/site-next-overlay.py), and the site's Vercel Functions
+    # (api/, /api/tokens) with their tests: the Site workflow runs them.
+    "site-next/*",
+    "api/*",
+    "tests/tokens.test.mjs",
     "packaging/*",
     # Read by Anthropic's OSS Scanner, which builds it; no CI job runs it.
     ".oss-scanner/*",
@@ -289,6 +295,7 @@ NO_JOB = [
     ".gitignore",
     "scripts/check-site-links.sh",
     "scripts/site-build.sh",
+    "scripts/site-next-overlay.py",
     "scripts/pr-label.sh",
     ".github/pull_request_template.md",
     ".github/ISSUE_TEMPLATE/*",
