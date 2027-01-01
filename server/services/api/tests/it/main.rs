@@ -9,6 +9,7 @@ mod catalog_rules;
 mod intents_schema;
 mod json;
 mod plugins_schema;
+mod problem;
 mod routes_schema;
 mod schema_capabilities;
 mod schema_data;

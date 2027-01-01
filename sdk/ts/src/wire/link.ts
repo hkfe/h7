@@ -12,6 +12,7 @@ import type { Conn } from "./conn.js"
 import { type Peer, speaksFor } from "./handshake.js"
 import type { Deliver, Inbox } from "./inbox.js"
 import type { Outbox } from "./outbox.js"
+import { Codes } from "../gen/errors.js"
 
 export interface LinkEnd {
   reason: "closed" | "lost" | "timeout" | "protocol"
@@ -110,7 +111,7 @@ export class Link {
     if (this.ended) return
     const oldest = this.d.outbox.oldestUnackedAt()
     if (oldest !== undefined && this.now() - oldest >= this.d.cfg.ackTimeoutMs) {
-      this.end({ reason: "timeout", error: H7Error.sdk("h7/sdk_timeout", "no ack in time; reconnecting") })
+      this.end({ reason: "timeout", error: H7Error.sdk(Codes.SDK_TIMEOUT, "no ack in time; reconnecting") })
       return
     }
     this.kick()
@@ -125,7 +126,7 @@ export class Link {
         // A transport error (a broken frame, a decode failure) is the
         // peer's fault: report it, and let the dialer keep backing off.
         if (this.ended) return
-        return this.end({ reason: "protocol", error: asH7(e, "h7/sdk_protocol") })
+        return this.end({ reason: "protocol", error: asH7(e, Codes.SDK_PROTOCOL) })
       }
       if (this.ended) return
       if (!env) return this.end({ reason: "lost" })
@@ -136,16 +137,16 @@ export class Link {
       } catch (e) {
         // A broken busy payload: a peer fault, so the link ends and the
         // dialer starts over (deliver errors are caught in the constructor).
-        return this.end({ reason: "protocol", error: asH7(e, "h7/sdk_protocol") })
+        return this.end({ reason: "protocol", error: asH7(e, Codes.SDK_PROTOCOL) })
       }
     }
   }
 
   private check(env: Envelope): H7Error | undefined {
-    if (env.ver !== this.d.peer.ver) return H7Error.sdk("h7/sdk_protocol", `envelope version ${env.ver}`)
-    if (env.grant.kind === "ref") return H7Error.sdk("h7/sdk_protocol", "a grant reference was not negotiated")
-    if (!speaksFor(this.d.peer, env.from)) return H7Error.sdk("h7/sdk_spoofed", `${env.from}`)
-    if (!env.to.isWithin(this.d.local)) return H7Error.sdk("h7/sdk_protocol", `an envelope for ${env.to}`)
+    if (env.ver !== this.d.peer.ver) return H7Error.sdk(Codes.SDK_PROTOCOL, `envelope version ${env.ver}`)
+    if (env.grant.kind === "ref") return H7Error.sdk(Codes.SDK_PROTOCOL, "a grant reference was not negotiated")
+    if (!speaksFor(this.d.peer, env.from)) return H7Error.sdk(Codes.SDK_SPOOFED, `${env.from}`)
+    if (!env.to.isWithin(this.d.local)) return H7Error.sdk(Codes.SDK_PROTOCOL, `an envelope for ${env.to}`)
     return undefined
   }
 

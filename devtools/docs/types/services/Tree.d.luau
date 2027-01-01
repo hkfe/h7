@@ -57,7 +57,7 @@ declare extern type Tree with
 	--- A coded notice for people (spec 10.2).
 	--- @signal
 	--- @since 1.10
-	Notice: Signal<string, string, string, string, string>
+	Notice: Signal<string, string, string, string, string, ProblemsProblem?>
 	--- A notice is resolved.
 	--- @signal
 	--- @since 1.10

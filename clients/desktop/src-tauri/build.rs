@@ -14,6 +14,7 @@ fn main() {
         "drafts_keep",
         "open_link",
         "zoom",
+        "close_window",
         "account_name",
         "smoke_done",
     ]);

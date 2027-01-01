@@ -51,7 +51,7 @@ pub const DEFAULT_MAX_TOKENS: u32 = 1024;
 pub const DEFAULT_BACKEND: &str = "claude";
 
 /// The code of a helper call refused while its backend's plan limit is hit.
-pub const LIMITED: &str = h7_errors::codes::legacy::LIMITED.as_str();
+pub const LIMITED: &str = h7_errors::codes::BACKEND_LIMITED.as_str();
 
 /// How long a hit limit that names no reset time holds: the plan's short
 /// (5-hour) window, as in 0.5. A newer report replaces it sooner.

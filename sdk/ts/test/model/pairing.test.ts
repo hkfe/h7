@@ -162,7 +162,9 @@ test("refusedUnpaired finds an unpaired refusal a few causes deep", () => {
   const cases: [unknown, boolean][] = [
     [refusal, true],
     [new Error("could not reach", { cause: refusal }), true],
-    [Object.assign(new Error("attach"), { code: "h7/client_unpaired" }), true],
+    [Object.assign(new Error("attach"), { code: "h7/wire_not_admitted" }), true],
+    // Nothing raises it, so it left the set (error codes spec 10.2).
+    [Object.assign(new Error("attach"), { code: "h7/client_unpaired" }), false],
     [H7Error.sdk("h7/sdk_closed", "gone"), false],
     [undefined, false],
   ]

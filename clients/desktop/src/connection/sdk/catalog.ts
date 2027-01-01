@@ -21,6 +21,11 @@ export class PageCatalog extends Catalog {
     return super.selection(thread) ?? this.running(thread)
   }
 
+  /** Whether agent `id` can take a chat over, with its conversation. */
+  takesOver(id: string): boolean {
+    return this.nodes.nodes().some((n) => n.type === "Provider" && n.address.endsWith(`/provider/${id}`) && n.props.get("takes_over") === true)
+  }
+
   /** `pick` as the server takes it: it knows a thread's provider and model only from an earlier pick, so the first one names them. */
   named(thread: string, pick: CatalogPick): CatalogPick {
     if (pick.provider !== undefined || super.selection(thread)) return pick

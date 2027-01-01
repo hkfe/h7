@@ -144,3 +144,12 @@ severity = "error"
 fixer = "person"
 retry = "no"
 link = "fatal"
+
+[errors.sdk_not_plugin_action]
+title = "Not a plugin's action"
+next = "press only actions whose source is plugin:<name>"
+doc = "The client asked the SDK to run a catalog action as a plugin's, but the action's source is not plugin:<name> or its id does not start with that plugin's name."
+class = "input"
+severity = "error"
+fixer = "h7"
+retry = "no"
