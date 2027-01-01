@@ -1,7 +1,7 @@
 //! Where the registry comes from, and the check every build passes
 //! (decision 13): its hash, then its ed25519 signature, then that the key
 //! may sign the tier it claims. Signature failures read
-//! `h7/signature: ...`. Ported from 0.5's `server/h7-server/src/pkg/engine.rs`.
+//! `h7/registry_signature: ...`. Ported from 0.5's `server/h7-server/src/pkg/engine.rs`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ use super::keys::{self, Keys};
 pub const INDEX_URL: &str = "https://h7.adam.lol/plugins/";
 
 /// The code every refused index or build carries.
-pub const SIGNATURE: Code = codes::legacy::SIGNATURE;
+pub const SIGNATURE: Code = codes::REGISTRY_SIGNATURE;
 
 /// The most one download may be.
 const MAX_BYTES: u64 = 64 << 20;
@@ -253,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn the_signature_code_reads_as_before() {
-        assert_eq!(SIGNATURE.to_string(), "h7/signature");
+    fn the_signature_code_is_the_registry_one() {
+        assert_eq!(SIGNATURE.to_string(), "h7/registry_signature");
     }
 }

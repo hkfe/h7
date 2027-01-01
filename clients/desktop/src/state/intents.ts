@@ -4,11 +4,12 @@
 
 import { type IntentLink, viewKey, type WindowView } from "../connection/intents"
 import type { App } from "./app"
-import { pickAgent, pickModel } from "./models"
+import { pickAgent, pickEffort, pickModel } from "./models"
+import { Watch } from "./watch"
 import { LIST } from "./plugin_ui"
 
 /** The panels that intents open; the window has others. */
-export type IntentPanel = "keys" | "settings"
+export type IntentPanel = "keys" | "settings" | "log"
 
 /** What the window does for it (src/ui/window.tsx). */
 export interface WindowPlaces {
@@ -22,6 +23,9 @@ export interface WindowPlaces {
 export class IntentViews {
   /** Set by the window. */
   places: WindowPlaces | undefined
+  /** The plugin whose log the panel shows, and what it says once it is read. */
+  log: { plugin: string; text?: string; problem?: string } | undefined
+  readonly watch = new Watch()
   /** The views opened, and whether each was on the screen yet: a thread takes a moment. */
   private readonly opened = new Map<string, { view: WindowView; seen: boolean }>()
 
@@ -55,11 +59,32 @@ export class IntentViews {
       case "help":
         places?.show("keys")
         break
+      case "log":
+        this.readLog(view.plugin)
+        places?.show("log")
+        break
       case "picker":
         if (!this.pick(view.option)) return
     }
     this.opened.set(viewKey(view), { view, seen: false })
     this.look()
+  }
+
+  /** The views on the screen that intents opened, by `viewKey`. */
+  shown(): string[] {
+    return [...this.opened].flatMap(([key, { view }]) => (this.shows(view) ? [key] : []))
+  }
+
+  /** Reads `plugin`'s log for the panel, anew each time it is asked for. */
+  private readLog(plugin: string) {
+    const mine = (this.log = { plugin })
+    const put = (more: { text: string } | { problem: string }) => {
+      if (this.log !== mine) return
+      this.log = { plugin, ...more }
+      this.watch.changed()
+    }
+    this.watch.changed()
+    void this.link?.readLog(plugin).then((text) => put({ text }), (error: Error) => put({ problem: error.message }))
   }
 
   /** Opens the list of `option`; false when nothing here can be closed again. */
@@ -74,8 +99,8 @@ export class IntentViews {
     if (!app.session.info) return say("no chat is open")
     places?.clear()
     if (option === "backend") pickAgent(app)
-    // The efforts come after the model, in the same list.
-    else if (option === "model" || option === "effort") pickModel(app)
+    else if (option === "model") pickModel(app)
+    else if (option === "effort") pickEffort(app)
     else if (option === "mode") app.modeAsked.changed()
     else return say("this chat has none")
     return app.models.list !== undefined
@@ -107,6 +132,8 @@ export class IntentViews {
         return this.places?.panel() === "settings"
       case "help":
         return this.places?.panel() === "keys"
+      case "log":
+        return this.places?.panel() === "log" && this.log?.plugin === view.plugin
       case "picker":
         return app.models.list !== undefined || this.places?.panel() === "settings"
     }

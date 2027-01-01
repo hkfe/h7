@@ -2,6 +2,7 @@
 // LEB128 varint length, then the envelope bytes.
 
 import { H7Error } from "./errors.js"
+import { Codes } from "./gen/errors.js"
 
 const MAX_VARINT = 10
 
@@ -58,14 +59,14 @@ export class FrameReader {
     let i = 0
     for (const c of this.chunks) {
       for (const b of c) {
-        if (i === MAX_VARINT - 1 && b > 1) throw H7Error.sdk("h7/sdk_bad_frame", "a frame length longer than 64 bits")
+        if (i === MAX_VARINT - 1 && b > 1) throw H7Error.sdk(Codes.SDK_BAD_FRAME, "a frame length longer than 64 bits")
         len += (b & 0x7f) * 2 ** (7 * i)
         i++
         if ((b & 0x80) === 0) {
-          if (len > this.maxFrame) throw H7Error.sdk("h7/sdk_frame_too_large", `${len} bytes, the limit is ${this.maxFrame}`)
+          if (len > this.maxFrame) throw H7Error.sdk(Codes.SDK_FRAME_TOO_LARGE, `${len} bytes, the limit is ${this.maxFrame}`)
           return { varint: i, body: len }
         }
-        if (i >= MAX_VARINT) throw H7Error.sdk("h7/sdk_bad_frame", "a frame length longer than 10 bytes")
+        if (i >= MAX_VARINT) throw H7Error.sdk(Codes.SDK_BAD_FRAME, "a frame length longer than 10 bytes")
       }
     }
     return undefined

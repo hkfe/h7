@@ -26,7 +26,7 @@ Each returns a `Future` (a `Stream` for a stream call): `:Await()` (a Stream: `:
 |---|---|---|---|
 | `Clear(id: string)` | `Future<boolean>` | `notices:clear` | - |
 | `List(limit: number?)` | `Future<{ NoticesNotice }>` | `notices:read` | - |
-| `Raise(level: string, code: string, message: string, next: string)` | `Future<string>` | `notices:raise` | `h7/notices_bad_notice` |
+| `Raise(level: string, code: string, message: string, next: string, problem: ProblemsProblem?)` | `Future<string>` | `notices:raise` | `h7/notices_bad_notice` |
 
 ### Clear
 

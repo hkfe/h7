@@ -169,9 +169,9 @@ test("H7's command is run and not sent; one of Claude's, and a path, are sent", 
 
 test("a command that is refused, by the page or by the core, never goes to Claude as words", async () => {
   const w = await window()
-  await w.enter("/effort high")
-  await waitFor(() => w.box() === "/effort high", "the words back")
-  expect(w.said()).toContain("it runs in the terminal window")
+  await w.enter("/effort huge")
+  await waitFor(() => w.box() === "/effort huge", "the words back")
+  expect(w.said()).toContain("The effort is one of ")
   expect(w.mock.requests("command.run")).toEqual([])
   w.mock.refuse.set("command.run", { code: "forbidden", message: "not from this app" })
   await w.enter("/pin")

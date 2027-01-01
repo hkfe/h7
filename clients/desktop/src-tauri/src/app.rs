@@ -102,6 +102,7 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
             commands::drafts_keep,
             commands::open_link,
             commands::zoom,
+            commands::close_window,
             commands::account_name,
             commands::smoke_done,
         ])

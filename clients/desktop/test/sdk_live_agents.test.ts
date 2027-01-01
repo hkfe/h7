@@ -15,7 +15,7 @@ import { App } from "../src/state/app"
 import { swarmOf } from "../src/state/swarm"
 import { timelineOf } from "../src/state/timeline"
 import { waitFor } from "./helpers"
-import { decoders, fakeClient, fakePorts, NODE, noNative, say } from "./sdk_fakes"
+import { decoders, fakeClient, fakePorts, NODE, noNative, say, setStatus } from "./sdk_fakes"
 
 const closers: (() => unknown)[] = []
 afterEach(async () => {
@@ -51,7 +51,7 @@ async function world() {
   const parent = (at: string) => at.split("/").slice(0, -2).join("/")
   const tick = () => (now += 1000)
   gw.set(T, "Thread", "title", "one", T)
-  gw.set(T, "Thread", "status", "running", T)
+  setStatus(gw, T, "running")
   return {
     gw, set, text, tick, log,
     now: () => now,
