@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
-use h7_backend_contract::{Approval, EventBody};
+use h7_backend_contract::{Approval, EventBody, Precheck};
 use h7_backend_runtime::Input;
 use h7_kernel::{ActorFault, Address, Body, Ctx, Grant, Kind, Letter, MsgId};
 use h7_services_api::{pb, rt};
@@ -18,7 +18,8 @@ use serde_json::Value;
 use crate::ThreadError;
 use crate::actor::{SelfMsg, ThreadActor};
 use crate::approval::gate::{
-    Final, GateRequest, Offer, RuleScope, SUMMARY_TURN, ask_hooks, compose,
+    Before, Final, GateRequest, Offer, RuleScope, SUMMARY_TURN, Verdicts, ask_hooks, before,
+    compose,
 };
 use crate::approval::kept::{KeptRules, eligible, offer};
 use crate::approval::rules::{PATCH, Rule};
@@ -286,8 +287,12 @@ impl ThreadActor {
             .unwrap_or_default()
     }
 
-    /// Sends an answer to the CLI that asked (nothing when it is gone).
+    /// Sends an answer to the CLI that asked (nothing when it is gone),
+    /// or to the MCP endpoint when the ask was its call (`tool_gate.rs`).
     async fn answer(&mut self, input: Input) {
+        if self.answer_gated(&input) {
+            return;
+        }
         if let Some(hot) = &self.hot
             && let Err(e) = hot.send(input, None).await
         {
@@ -409,6 +414,20 @@ impl ThreadActor {
                     })
                     .await;
                 }
+                // A summary turn runs no tool; a stopping session decides
+                // as it would have.
+                EventBody::ToolPrecheck { request_id, .. } => {
+                    let precheck = if self.summarizing {
+                        Precheck::Deny(format!("{}: {reason}", codes::APPROVAL_DENIED))
+                    } else {
+                        Precheck::Pass
+                    };
+                    self.answer(Input::Precheck {
+                        request_id,
+                        precheck,
+                    })
+                    .await;
+                }
                 _ => {}
             }
             return Ok(());
@@ -420,6 +439,7 @@ impl ThreadActor {
                 input,
                 tool_use_id,
             } => {
+                self.note_ask(&request_id, &tool, &input);
                 self.store_flush_before_tool().await;
                 if let Err(refusal) = self.deps.tools.check_tool(
                     &self.me,
@@ -460,47 +480,21 @@ impl ThreadActor {
                     .await;
                     return Ok(());
                 }
-                let verdicts = match call.as_deref().and_then(|id| self.decided.get(id)) {
-                    // The same call asked again: one decision per call,
-                    // so `tool.check` does not run twice.
-                    Some(kept) => kept.clone(),
-                    None => {
-                        let req = GateRequest {
-                            thread: self.me.clone(),
-                            request_id: request_id.clone(),
-                            tool: tool.clone(),
-                            input: input.clone(),
-                            cwd,
-                            agent_id: agent.clone(),
-                            tool_use_id: call.clone(),
-                            mode: (self.state.mode.clone()).unwrap_or_else(|| "default".into()),
-                            // Gate requests come while a turn runs: this is
-                            // its `turn_started` seq.
-                            turn: self.state.turn_seq,
-                            backend: (self.state.route().map(|r| r.backend.clone()))
-                                .or_else(|| self.state.created.as_ref().map(|c| c.backend.clone()))
-                                .unwrap_or_default(),
-                            eligible: el.clone(),
-                            offer: off.clone(),
-                        };
-                        let verdicts = ask_hooks(self.deps.hooks.as_ref(), req).await;
-                        for ev in verdicts.iter().flat_map(|v| v.hooked.iter()) {
-                            self.append(ctx, tk::HOOKED, ev.encode_to_vec()).await?;
-                        }
-                        for rule in verdicts.iter().flat_map(|v| &v.backend_bound) {
-                            self.notice(
-                                codes::THREAD_RULE_BACKEND_BOUND,
-                                format!(
-                                    "{rule} names a tool only one backend has, so it matches only there"
-                                ),
-                            );
-                        }
-                        if let Some(id) = call.clone() {
-                            self.decided.keep(id, verdicts.clone());
-                        }
-                        verdicts
-                    }
+                let req = GateRequest {
+                    thread: self.me.clone(),
+                    request_id: request_id.clone(),
+                    tool: tool.clone(),
+                    input: input.clone(),
+                    cwd,
+                    agent_id: agent.clone(),
+                    tool_use_id: call.clone(),
+                    mode: String::new(),
+                    turn: 0,
+                    backend: String::new(),
+                    eligible: el.clone(),
+                    offer: off.clone(),
                 };
+                let verdicts = self.verdicts(ctx, req).await?;
                 match compose(&el, off, verdicts.as_ref()) {
                     Final::Allow { .. } => {
                         self.answer(Input::Approval {
@@ -539,6 +533,48 @@ impl ThreadActor {
                         self.open_prompt(ctx, question, choices, ask).await?;
                     }
                 }
+            }
+            EventBody::ToolPrecheck {
+                request_id,
+                tool,
+                input,
+                tool_use_id,
+            } => {
+                // The backend asks before it decides (Claude's
+                // `PreToolUse`): the chain runs once for the call, and an
+                // ask comes back as an approval request that reuses it.
+                let cwd = self.cwd();
+                let kept = KeptRules {
+                    session: self.state.session_rules.clone(),
+                    config: self.deps.kept.config.clone(),
+                };
+                let req = GateRequest {
+                    thread: self.me.clone(),
+                    request_id: request_id.clone(),
+                    eligible: eligible(&kept, &self.deps.rules, &cwd, &tool, &input),
+                    offer: offer(&tool, &input, self.deps.keep_rules),
+                    tool,
+                    input,
+                    cwd,
+                    agent_id: agent,
+                    tool_use_id,
+                    mode: String::new(),
+                    turn: 0,
+                    backend: String::new(),
+                };
+                let verdicts = self.verdicts(ctx, req).await?;
+                let precheck = match before(verdicts.as_ref()) {
+                    Before::Pass => Precheck::Pass,
+                    Before::Ask => Precheck::Ask,
+                    Before::Deny { by, reason } => {
+                        Precheck::Deny(format!("{}: {by}: {reason}", codes::APPROVAL_DENIED))
+                    }
+                };
+                self.answer(Input::Precheck {
+                    request_id,
+                    precheck,
+                })
+                .await;
             }
             EventBody::Question {
                 request_id,
@@ -579,6 +615,42 @@ impl ThreadActor {
         Ok(())
     }
 
+    /// The hooks' answers to `req`: the ones kept for its call, else the
+    /// chain's, logged and kept for the call. One decision per call, so
+    /// `tool.check` does not run twice (plugin API v3 8.6). The thread
+    /// fills in its mode, turn and backend.
+    async fn verdicts(
+        &mut self,
+        ctx: &Ctx,
+        mut req: GateRequest,
+    ) -> Result<Option<Verdicts>, ActorFault> {
+        let call = req.tool_use_id.clone();
+        if let Some(kept) = call.as_deref().and_then(|id| self.decided.get(id)) {
+            return Ok(kept.clone());
+        }
+        req.mode = (self.state.mode.clone()).unwrap_or_else(|| "default".into());
+        // Gate requests come while a turn runs: this is its `turn_started`
+        // seq.
+        req.turn = self.state.turn_seq;
+        req.backend = (self.state.route().map(|r| r.backend.clone()))
+            .or_else(|| self.state.created.as_ref().map(|c| c.backend.clone()))
+            .unwrap_or_default();
+        let verdicts = ask_hooks(self.deps.hooks.as_ref(), req).await;
+        for ev in verdicts.iter().flat_map(|v| v.hooked.iter()) {
+            self.append(ctx, tk::HOOKED, ev.encode_to_vec()).await?;
+        }
+        for rule in verdicts.iter().flat_map(|v| &v.backend_bound) {
+            self.notice(
+                codes::THREAD_RULE_BACKEND_BOUND,
+                format!("{rule} names a tool only one backend has, so it matches only there"),
+            );
+        }
+        if let Some(id) = call {
+            self.decided.keep(id, verdicts.clone());
+        }
+        Ok(verdicts)
+    }
+
     /// The recorder's buffer reaches disk before a tool runs (Plan 2).
     async fn store_flush_before_tool(&self) {
         if let Err(e) = self.deps.store.before_tool(&self.me).await {
@@ -595,6 +667,7 @@ impl ThreadActor {
         }
         self.asks.clear();
         self.decided.clear();
+        self.end_gated();
         for (_, timer) in std::mem::take(&mut self.prompt_timers) {
             timer.cancel();
         }

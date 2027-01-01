@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use h7_backend_contract::rpc::RpcResponse;
-use h7_backend_contract::{Approval, Backend, BackendEvent, EventBody, Image, Limits};
+use h7_backend_contract::{Approval, Backend, BackendEvent, EventBody, Image, Limits, Precheck};
 use serde::{Deserialize, Serialize};
 
 use crate::codes;
@@ -26,8 +26,38 @@ pub struct SecretEnv {
     pub secret: String,
 }
 
+/// The variable the child reads its MCP session token from. The token
+/// never goes on its command line, where other local users could read it.
+pub const MCP_TOKEN_ENV: &str = "H7_MCP_TOKEN";
+
+/// H7's MCP endpoint for one backend session (plugin API v3 14.1): the
+/// thread's URL and the session's own bearer token. No `Debug` of the
+/// token: it is a secret.
+#[derive(Clone, PartialEq, Eq)]
+pub struct McpServer {
+    pub url: String,
+    pub token: String,
+}
+
+impl McpServer {
+    /// The name the agent gives the server: its tools are
+    /// `mcp__h7__<plugin>_<tool>`.
+    pub const NAME: &'static str = "h7";
+}
+
+impl std::fmt::Debug for McpServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpServer")
+            .field("url", &self.url)
+            .field("token", &"<hidden>")
+            .finish()
+    }
+}
+
 /// Everything needed to start (or resume) one backend session. Holds no
-/// secret value: `env` is for plain settings, `secrets` names vault entries.
+/// stored secret: `env` is for plain settings, `secrets` names vault
+/// entries. `mcp` holds a token that lives only as long as the session, so
+/// it is never written: the host opens a new session at each start.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SessionStart {
     pub backend: String,
@@ -61,6 +91,10 @@ pub struct SessionStart {
     pub env: BTreeMap<String, Option<String>>,
     #[serde(default)]
     pub secrets: Vec<SecretEnv>,
+    /// H7's MCP endpoint, for a backend that takes plugin tools over MCP.
+    /// The child gets the token in [`MCP_TOKEN_ENV`].
+    #[serde(skip)]
+    pub mcp: Option<McpServer>,
 }
 
 impl SessionStart {
@@ -79,6 +113,7 @@ impl SessionStart {
             args: Vec::new(),
             env: BTreeMap::new(),
             secrets: Vec::new(),
+            mcp: None,
         }
     }
 
@@ -117,6 +152,11 @@ pub enum Input {
         request_id: String,
         approval: Approval,
         mode: Option<String>,
+    },
+    /// The answer to a `ToolPrecheck`.
+    Precheck {
+        request_id: String,
+        precheck: Precheck,
     },
     /// The answers to a `Question`: question text to the chosen label.
     Answer {

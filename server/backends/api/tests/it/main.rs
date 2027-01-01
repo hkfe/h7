@@ -8,6 +8,7 @@ mod backend;
 mod catalog;
 mod coded;
 mod engine;
+mod plugin_tools;
 mod request;
 mod stream;
 mod transport;

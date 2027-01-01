@@ -11,7 +11,8 @@ use h7_backend_contract::{
     Usage, codes,
 };
 use h7_backend_runtime::{
-    CliBackend, CliDriver, DriverError, Input, LaunchSpec, Reaction, RpcOutbox, Sent, SessionStart,
+    CliBackend, CliDriver, DriverError, Input, LaunchSpec, MCP_TOKEN_ENV, McpServer, Reaction,
+    RpcOutbox, Sent, SessionStart,
 };
 use serde_json::{Map, Value, json};
 
@@ -39,6 +40,19 @@ fn sandbox_holds(expected: &str, actual: &Value) -> bool {
         }
         kind => kind == Some(expected),
     }
+}
+
+/// H7's MCP endpoint as config overrides of a thread (plugin API v3
+/// 14.1), given at each start, resume and fork: one streamable HTTP server
+/// named `h7`, so a plugin tool is `mcp__h7__<plugin>_<tool>`. Codex reads
+/// the token from [`MCP_TOKEN_ENV`], so it is never in a request.
+pub fn mcp_config(start: &SessionStart) -> Option<Value> {
+    let mcp = start.mcp.as_ref()?;
+    let key = |field: &str| format!("mcp_servers.{}.{field}", McpServer::NAME);
+    let mut config = Map::new();
+    config.insert(key("url"), json!(mcp.url));
+    config.insert(key("bearer_token_env_var"), json!(MCP_TOKEN_ENV));
+    Some(Value::Object(config))
 }
 
 fn unknown_mode(mode: &str) -> DriverError {
@@ -173,12 +187,16 @@ impl CodexDriver {
     fn thread_params(&self) -> Value {
         let (approval, sandbox, _) =
             policy(&self.mode).unwrap_or(("on-request", "read-only", "readOnly"));
-        json!({
+        let mut params = json!({
             "cwd": self.start.cwd.to_string_lossy(),
             "approvalPolicy": approval,
             "approvalsReviewer": REVIEWER,
             "sandbox": sandbox,
-        })
+        });
+        if let Some(config) = mcp_config(&self.start) {
+            params["config"] = config;
+        }
+        params
     }
 
     fn new_thread(&self, rpc: &mut RpcOutbox) -> String {
@@ -587,6 +605,8 @@ impl CliDriver for CodexDriver {
             Input::ToolResult { .. } => Err(DriverError::Unsupported(
                 "tool results from H7 (Codex runs its own tools)",
             )),
+            // Codex asks no precheck: the answer names no request.
+            Input::Precheck { request_id, .. } => Err(DriverError::NoRequest(request_id)),
         }
     }
 }

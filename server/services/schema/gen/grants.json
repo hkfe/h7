@@ -95,7 +95,7 @@
       "params": {}
     },
     "catalog": {
-      "version": "1.7.0",
+      "version": "1.8.0",
       "local": false,
       "scopes": {
         "follow": {
@@ -872,7 +872,7 @@
       "params": {}
     },
     "settings": {
-      "version": "3.0.0",
+      "version": "3.2.0",
       "local": true,
       "scopes": {
         "read": {

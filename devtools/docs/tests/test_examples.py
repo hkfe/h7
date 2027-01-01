@@ -279,6 +279,20 @@ class Api3BundleTest(unittest.TestCase):
     def test_none_without_the_runtime_types(self):
         self.assertIsNone(examples.api3_bundle(self.root))
 
+    def test_bundle_writes_the_file_releases_ship(self):
+        self.write(self.runtime, "Core.d.luau", "-- core\n")
+        self.write(self.runtime, "Global.d.luau", "-- global\n")
+        out = self.root / "share" / "h7" / "types" / "h7.d.luau"
+        with mock.patch("sys.stdout"):
+            code = examples.main(["--root", str(self.root), "bundle", "--out", str(out)])
+        self.assertEqual(code, 0)
+        self.assertEqual(out.read_text(encoding="utf-8"), examples.api3_bundle(self.root))
+
+    def test_bundle_fails_without_the_types(self):
+        with mock.patch("sys.stderr"):
+            code = examples.main(["--root", str(self.root), "bundle", "--out", str(self.root / "h7.d.luau")])
+        self.assertEqual(code, 1)
+
     def test_the_repo_bundle_declares_each_type_once(self):
         # luau-lsp refuses a definitions file that declares a type twice.
         import re

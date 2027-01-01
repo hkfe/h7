@@ -16,7 +16,8 @@
 //!   dependencies, conflicts and cycles, and the order to load them in.
 //! - [`to_json`] is the canonical JSON form (`h7-manifest json`).
 //! - [`types_gen`] writes a plugin's generated Luau types (settings, stores,
-//!   its dependencies' exports) under `<home>/types/plugins/<name>/`.
+//!   its dependencies' exports, hook points, error codes): the one file
+//!   `types/plugin.d.luau` of `h7 plugin types`.
 //!
 //! The rules are in `docs/plugins/manifest.md` and
 //! `docs/plugins/contract.md`; the shared cases in `devtools/qa/fixtures/manifest/`.

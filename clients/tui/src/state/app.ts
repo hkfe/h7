@@ -11,12 +11,14 @@ import {
   ChoiceList,
   type DecodedOption,
   isActionId,
+  type LayerCatalog,
   type MountView,
   patternProblem,
   type PickRequest,
   pickTargetFor,
   type RouteRef,
   type SelectionLabels,
+  settingsFor,
   uiFormOptions,
   type UiNodeView,
   type UiSlot,
@@ -2979,11 +2981,19 @@ export class App {
     }
   }
 
-  /** The settings form over the catalog's settings, the whole window, until it closes. */
+  /**
+   * The settings form over the catalog's settings, the whole window, until
+   * it closes. With a thread shown, the form is for that chat: its own
+   * values (its Selection.options) show as "this chat".
+   */
   private openSettings() {
     const catalog = this.server.catalog
-    if (catalog) this.settings = new SettingsForm(catalog.settings())
-    this.settingsScope = undefined
+    const chat = this.thread()
+    this.settingsScope = chat === undefined ? undefined : (all) => settingsFor(all, this.server.catalog?.selection(chat)?.options ?? {})
+    if (catalog) {
+      const all = catalog.settings()
+      this.settings = new SettingsForm(this.settingsScope ? this.settingsScope(all) : all, chat === undefined ? {} : { chat })
+    }
   }
 
   // Plugin UI (spec 9.6).
@@ -3220,6 +3230,28 @@ export class App {
           this.changed()
         })
         .catch((error) => this.fail("could not save the setting", error))
+    } else if (step.kind === "save_chat" && where instanceof SettingsForm) {
+      where
+        .saveChat(this.layerCatalog())
+        .then((results) => {
+          for (const r of results) if (!r.ok) this.notice(`could not save the setting for this chat: ${r.error.message}`, "error")
+          this.changed()
+        })
+        .catch((error) => this.fail("could not save the setting for this chat", error))
+    } else if (step.kind === "reset_chat" && where instanceof SettingsForm) {
+      const request = where.resetChat(step.id)
+      if (request) this.layerCatalog().set(request).catch((error) => this.fail("could not reset the setting", error))
+    }
+  }
+
+  /** catalog.set in a layer (a chat's save or reset), over the port. */
+  private layerCatalog(): LayerCatalog {
+    return {
+      set: (r) => {
+        if (!r.id) return Promise.reject(new Error("the setting has no id"))
+        const at = r.layer === undefined ? undefined : { layer: r.layer, ...(r.thread === undefined ? {} : { thread: r.thread }) }
+        return this.server.set?.(r.id, r.value ?? "", at) ?? Promise.reject(new Error("this server cannot save settings"))
+      },
     }
   }
 
@@ -5370,7 +5402,7 @@ const LOG_TITLE = "log · "
 /** The pager over a folder's team pack (plugin API v3 17.7). */
 const PACK_TITLE = "team pack"
 
-/** What the pack view lists until the folder settings layer (plugin API v3 V1.13) sends the pack itself. */
+/** What the pack view lists when its intent names no Prompt to answer (a folder's settings come as a Prompt, V1.13). */
 const PACK_TEXT = [
   "This folder proposes a team pack:",
   "- plugins at fixed versions (.h7/plugins.lock)",

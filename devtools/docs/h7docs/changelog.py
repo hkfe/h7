@@ -363,7 +363,13 @@ def release_html(release: Release, latest: bool) -> str:
         if release.dated:
             n = sum(1 for d in release.days if d.date is not None)
             changes += f" over {n} day{'s' if n != 1 else ''}"
-        what.append(f'<details class="cl-more"{" open" if latest else ""}><summary>{changes}</summary>\n{body}\n</details>')
+        # The summary is a plain line with a Show/Hide toggle drawn by the
+        # stylesheet: no "+"/"-" marker, which read as a Markdown bullet.
+        what.append(
+            f'<details class="cl-more"{" open" if latest else ""}><summary>'
+            f'<span class="cl-sum">{changes}</span><span class="cl-toggle" aria-hidden="true"></span>'
+            f"</summary>\n{body}\n</details>"
+        )
     what.append("</div>")
     cls = "rl rl-latest" if latest else "rl"
     return f'<li class="{cls}" id="{aid}" aria-labelledby="{aid}-h">' + "\n".join(when + what) + "</li>"

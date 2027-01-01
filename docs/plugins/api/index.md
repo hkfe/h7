@@ -17,7 +17,7 @@ They run inside the plugin runtime.
 | [Hooks](hooks.md) | 3.1.0 | Hook points: fixed moments of a turn where plugins act as one ordered chain. Runs inside the plugin runtime. |
 | [Input](input.md) | 3.0.0 | The plugin's commands and keys. Runs inside the plugin runtime. |
 | [Log](log.md) | 3.0.0 | The plugin's own log. Runs inside the plugin runtime. |
-| [Settings](settings.md) | 3.0.0 | The plugin's own settings. Runs inside the plugin runtime. |
+| [Settings](settings.md) | 3.2.0 | The plugin's own settings: a thread's own values, then a folder's accepted [settings], then global, then the default. Runs inside the plugin runtime. |
 | [Tasks](tasks.md) | 3.0.0 | Timers and waits. Runs inside the plugin runtime. |
 | [Theme](theme.md) | 3.0.0 | The active palette and motion. Runs inside the plugin runtime. |
 | [UI](ui.md) | 3.0.0 | The plugin's own UI: mounts, panels, palettes, views, asks and toasts. Runs inside the plugin runtime. |
@@ -31,7 +31,7 @@ Their calls go to H7, and each needs a scope, listed under Permissions on its pa
 | [Activity](activity.md) | 1.0.0 | Shows what you do in H7 on your Discord profile. |
 | [Approvals](approvals.md) | 1.2.0 | Rules that answer tool approvals. |
 | [Backends](backends.md) | 1.0.0 | Backends, their models, and helper completions. |
-| [Catalog](catalog.md) | 1.7.0 | What a person can pick: providers, models, their options, commands, settings |
+| [Catalog](catalog.md) | 1.8.0 | What a person can pick: providers, models, their options, commands, settings |
 | [Commands](commands.md) | 1.4.0 | H7's built-in commands (spec 12): /help /quit /version /plugin /log /explain, the catalog's /model /mode /effort /backend (contract spec 6.5), and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, /explain `problems:read`, `stop` and `update_ready` `server:stop`. |
 | [Config](config.md) | 1.0.0 | H7's effective configuration and plugin settings. |
 | [Exec](exec.md) | 1.0.0 | Runs programs the grant allows. |

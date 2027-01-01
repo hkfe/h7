@@ -238,6 +238,16 @@
           "n": 2,
           "type": "string",
           "secret": false
+        },
+        "layer": {
+          "n": 3,
+          "type": "SettingLayer?",
+          "secret": false
+        },
+        "thread": {
+          "n": 4,
+          "type": "address?",
+          "secret": false
         }
       }
     },

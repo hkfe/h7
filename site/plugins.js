@@ -16,6 +16,7 @@
     if (!navigator.clipboard) break;
     (function (button) {
       var timer;
+      var label = button.textContent;
       button.hidden = false;
       button.setAttribute("aria-label", "Copy: " + button.getAttribute("data-copy"));
       button.addEventListener("click", function () {
@@ -28,10 +29,23 @@
             button.textContent = "Selected";
           }
         );
-        timer = setTimeout(function () { button.textContent = "Copy"; button.classList.remove("done"); }, 2000);
+        timer = setTimeout(function () { button.textContent = label; button.classList.remove("done"); }, 2000);
       });
     })(buttons[b]);
   }
+
+  // A link into a folded list of older versions opens the fold.
+  function reveal() {
+    var id = decodeURIComponent(window.location.hash.slice(1));
+    var target = id && document.getElementById(id);
+    var fold = target && target.closest("details");
+    if (fold && !fold.open) {
+      fold.open = true;
+      target.scrollIntoView();
+    }
+  }
+  window.addEventListener("hashchange", reveal);
+  reveal();
 
   var find = document.getElementById("find");
   var box = document.getElementById("q");

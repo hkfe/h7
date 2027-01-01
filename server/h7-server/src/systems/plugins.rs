@@ -38,6 +38,7 @@ use h7_plugins_host::grant::GRANT_LIFETIME;
 use h7_plugins_host::host::{Listings, PluginHost, PluginHostConfig};
 use h7_plugins_host::packages::keys::Keys;
 use h7_plugins_host::packages::{INDEX_URL, Web};
+use h7_plugins_host::settings::ThreadInfo;
 use h7_plugins_host::ui::{IntentSink, Intents, NoWindows, UiSink};
 use h7_plugins_host::watch as dev_watch;
 use h7_plugins_host::workspaces::{NoWorkspaces, WorkspaceFinder};
@@ -48,10 +49,11 @@ use h7_services_api::pb::intents as i;
 use h7_services_api::rt::ServiceError;
 use h7_services_host::now_ms;
 use h7_services_host::subscribe::Subscriptions;
+use h7_statetree::Value;
 use h7_statetree::derive::Derivers;
 use h7_statetree::replicator::Replicator;
 use h7_statetree::traits::TreeRead;
-use h7_statetree::value::Value;
+use h7_statetree::tree::View as TreeView;
 use h7_svc_catalog::{Catalog, LOG_ID, PluginOffer};
 use h7_svc_workspace::WorkspaceBook;
 use h7_warden::Classify;
@@ -100,6 +102,8 @@ struct Running {
     tools_feed: Option<tokio::task::JoinHandle<()>>,
     /// Reloads a dev plugin when its folder changes.
     watch: Option<tokio::task::JoinHandle<()>>,
+    /// Tells the host of each folder a thread works in.
+    folders: Option<tokio::task::JoinHandle<()>>,
 }
 
 /// How long a typed thread event waits for the replicator to apply its
@@ -391,11 +395,17 @@ impl PluginsSystem {
         }
         let watch = (!self.dev.is_empty()).then(|| dev_watch::spawn(&host, self.dev.clone()));
         self.chains.set(Some(host.clone()));
+        let folders = tokio::spawn(follow_folders(
+            host.clone(),
+            ctx.replicator.clone(),
+            core.node.clone(),
+        ));
         let mut running = self.running();
         running.host = Some(host);
         running.feed = feed;
         running.tools_feed = tools_feed;
         running.watch = watch;
+        running.folders = Some(folders);
         Ok(())
     }
 
@@ -434,6 +444,94 @@ impl PluginsSystem {
         if let Some(watch) = running.watch.take() {
             watch.abort();
         }
+        if let Some(folders) = running.folders.take() {
+            folders.abort();
+        }
+    }
+}
+
+/// Tells the host of the folder of each thread that opens, or moves to a
+/// new folder (plugin API v3 spec 11.3): the host watches its repo's
+/// `.h7/config.toml` and asks the person about a file it has not accepted.
+/// The host asks nothing for a folder answered or already asking, so a
+/// pack that timed out or found no window asks again on the next thread.
+/// It also tells the host each thread's folder and the setting values the
+/// thread sets for itself (its Selection's `<plugin>/<key>` options, spec
+/// 11.2), for `Settings:For(thread)`.
+async fn follow_folders(host: PluginHost, rep: Replicator, node: h7_kernel::Address) {
+    let (Ok(pattern), Ok(picks)) = (
+        AddrPattern::parse("thread/*", &node),
+        AddrPattern::parse("thread/*/selection/*", &node),
+    ) else {
+        return;
+    };
+    let mut changed = rep.subscribe();
+    // Each thread's folder when last seen, by thread address.
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    // The repo root of each folder a thread works in, by folder.
+    let mut roots: BTreeMap<String, Option<PathBuf>> = BTreeMap::new();
+    // What the host was last told of each thread.
+    let mut told: BTreeMap<String, ThreadInfo> = BTreeMap::new();
+    loop {
+        let (now, mut own): (
+            BTreeMap<String, String>,
+            BTreeMap<String, BTreeMap<String, String>>,
+        ) = {
+            let tree = rep.read();
+            let mut out = BTreeMap::new();
+            tree.visit(&pattern, TreeView::Server, &mut |n| {
+                if let Some(cwd) = n.get("cwd").and_then(|v| v.as_str())
+                    && !cwd.is_empty()
+                {
+                    out.insert(n.addr.to_string(), cwd.to_string());
+                }
+            });
+            let mut own = BTreeMap::new();
+            tree.visit(&picks, TreeView::Server, &mut |n| {
+                let (Some(thread), Some(Value::Map(options))) = (n.addr.parent(), n.get("options"))
+                else {
+                    return;
+                };
+                // A plugin setting's id is <plugin>/<key>; a model's
+                // option has no slash.
+                let values: BTreeMap<String, String> = (options.iter())
+                    .filter(|(id, _)| id.contains('/'))
+                    .filter_map(|(id, v)| Some((id.clone(), v.as_str()?.to_string())))
+                    .collect();
+                own.insert(thread.to_string(), values);
+            });
+            (out, own)
+        };
+        let fresh: BTreeSet<&String> = (now.iter())
+            .filter(|(addr, cwd)| seen.get(*addr) != Some(*cwd))
+            .map(|(_, cwd)| cwd)
+            .collect();
+        for cwd in fresh {
+            host.open_folder(std::path::Path::new(cwd), None).await;
+        }
+        roots.retain(|cwd, _| now.values().any(|c| c == cwd));
+        let threads: BTreeMap<String, ThreadInfo> = (now.iter())
+            .map(|(addr, cwd)| {
+                let root = (roots.entry(cwd.clone()))
+                    .or_insert_with(|| {
+                        h7_plugins_host::folders::repo_root(std::path::Path::new(cwd))
+                    })
+                    .clone();
+                let values = own.remove(addr).unwrap_or_default();
+                (addr.clone(), ThreadInfo { root, values })
+            })
+            .collect();
+        if threads != told {
+            host.threads_are(threads.clone()).await;
+            told = threads;
+        }
+        seen = now;
+        if changed.changed().await.is_err() {
+            return;
+        }
+        // The tree changes with each streamed token: look at most once a
+        // poll, not on every change.
+        tokio::time::sleep(h7_plugins_host::folders::POLL).await;
     }
 }
 
