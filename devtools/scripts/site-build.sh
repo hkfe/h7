@@ -94,6 +94,12 @@ if [ "$code" = "200" ]; then
 fi
 bash devtools/scripts/check-site-links.sh site
 
+# Overlay the reviewed design (site-next/, #1841); the installers, signed
+# index and other generated pages remain in place. A temporary bridge until
+# devtools/docs/build.py and library.py produce the new design.
+"$py" devtools/scripts/site-next-overlay.py
+bash devtools/scripts/check-site-links.sh site
+
 # What Vercel serves (vercel.json: outputDirectory). site/ itself holds the
 # functions' sources (site/api/), their tests (site/tests/, run with
 # node --test site/tests/*.test.mjs) and vercel.json, none of them pages.
