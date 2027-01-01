@@ -25,6 +25,7 @@ import {
   mounts,
   packOf,
   noticeIdOf,
+  pickerPlugin,
   pluginCompleter,
   problemOf,
   type ProblemWarnings,
@@ -244,7 +245,16 @@ export class SdkServer implements LinkedServer {
       pack: (prompt, op) => this.showPack(prompt, op),
       ui: (m) => this.ui(m),
     }, { warnings: client.warnings })
-    this.intentHandler = new IntentHandler(client, this.intents, { name: "tui", warnings: this.intentWarnings })
+    this.intentHandler = new IntentHandler(client, this.intents, {
+      name: "tui",
+      warnings: this.intentWarnings,
+      // The plugin the setting ui/picker names draws pick and multi asks (plugin API v3 9.3).
+      picker: {
+        provider: () => pickerPlugin(this.catalog.settings()),
+        watch: (plugin, mount, drew) => this.watchMount(plugin, mount, drew),
+        drawn: (plugin, mount) => this.mountDrawn(plugin, mount),
+      },
+    })
     this.stops.push(() => {
       this.intentHandler.dispose()
       this.intents.dispose()
@@ -390,6 +400,30 @@ export class SdkServer implements LinkedServer {
     const node = this.node(thread)
     if (node?.type !== "Thread") return undefined
     return threadRow(node, this.threadWarnings, this.catalogTree.replica.node(`${thread}/selection/current`), this.catalog)
+  }
+
+  /** The address of `plugin`'s mount `id`: plugin/<name>/ui/<id> under this node. */
+  private mountAddress(plugin: string, id: string): string {
+    return this.client.node.child("plugin", plugin).child("ui", id).toString()
+  }
+
+  /** Calls `drew` each time `plugin`'s mount `id` draws (its node changes in the replica); returns its stop. */
+  private watchMount(plugin: string, id: string, drew: () => void): () => void {
+    const at = this.mountAddress(plugin, id)
+    const stops = this.trees
+      .filter((t) => t.pattern === "plugin/**")
+      .map((t) =>
+        t.replica.changed.connect((c) => {
+          if (c.changed.has(at)) drew()
+        }),
+      )
+    return () => stops.forEach((stop) => stop())
+  }
+
+  /** Whether `plugin`'s mount `id` has a tree in the replica now. */
+  private mountDrawn(plugin: string, id: string): boolean {
+    const at = this.mountAddress(plugin, id)
+    return this.mounts().some((m) => m.address === at && m.root !== undefined)
   }
 
   /** The plugins' UI mounts, from the plugins' tree; warnings go where the tree's do. */
@@ -544,8 +578,13 @@ export class SdkServer implements LinkedServer {
         if (r.value === null) return {}
         return this.replyPrompt(r.ui_id, r.value)
       }
+      case "ui.query": {
+        // An ask's picker provider hears what is typed.
+        this.intentHandler.query(r.ui_id, r.text)
+        return {}
+      }
       case "ui.highlight": {
-        // An ask's preview hears the highlighted choice's id.
+        // An ask's preview and its picker provider hear the highlighted choice's id.
         const id = this.intents.choiceId(r.ui_id, r.value)
         if (id !== undefined) void this.intentHandler.highlight(r.ui_id, id)
         return {}

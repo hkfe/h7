@@ -362,6 +362,7 @@ pub fn start_asking(
         intents: Arc::default(),
         notices: plugin_notices.clone(),
         hooks: Arc::default(),
+        coverage: Arc::new(h7_plugins_runtime::hooks::NoCoverage),
         tools: Arc::default(),
         threads: Default::default(),
     });
@@ -791,6 +792,7 @@ pub async fn start_host_dirs_ui(
         grant_lifetime: h7_plugins_host::grant::GRANT_LIFETIME,
         workspaces: Arc::new(h7_plugins_host::workspaces::NoWorkspaces),
         ui,
+        coverage: Arc::new(h7_plugins_runtime::hooks::NoCoverage),
     };
     let host = PluginHost::start(&kernel, cfg).await.unwrap();
     Host {

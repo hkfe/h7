@@ -17,7 +17,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file h7/svc/catalog.proto.
  */
 export const file_h7_svc_catalog: GenFile = /*@__PURE__*/
-  fileDesc("ChRoNy9zdmMvY2F0YWxvZy5wcm90bxIOaDcuc3ZjLmNhdGFsb2ciJAoHQWNjb3VudBIKCgJpZBgBIAEoCRINCgVsYWJlbBgCIAEoCSKeAQoGQWN0aW9uEgoKAmlkGAEgASgJEg0KBWxhYmVsGAIgASgJEgsKA2RvYxgDIAEoCRIMCgRrZXlzGAQgAygJEigKBG1vZGUYBSABKA4yGi5oNy5zdmMuY2F0YWxvZy5BY3Rpb25Nb2RlEg4KBnNvdXJjZRgGIAEoCRIWCglrZXlzX2Zyb20YByABKAlIAIgBAUIMCgpfa2V5c19mcm9tImYKBkNob2ljZRINCgV2YWx1ZRgBIAEoCRINCgVsYWJlbBgCIAEoCRIMCgRoZWxwGAMgASgJEicKBHJpc2sYBCABKA4yFC5oNy5zdmMuY2F0YWxvZy5SaXNrSACIAQFCBwoFX3Jpc2sikgMKB0NvbW1hbmQSDAoEbmFtZRgBIAEoCRITCgtkZXNjcmlwdGlvbhgCIAEoCRIRCglhcmdzX2hpbnQYAyABKAkSDgoGc291cmNlGAQgASgJEhIKBXVzYWdlGAUgASgJSACIAQESGQoMbmVlZHNfdGhyZWFkGAYgASgISAGIAQESFwoKdGFrZXNfYXJncxgHIAEoCEgCiAEBEhcKCmFyZ19vcHRpb24YCCABKAlIA4gBARIYCgtzaGFkb3dlZF9ieRgJIAEoCUgEiAEBEigKBGFyZ3MYCiADKAsyGi5oNy5zdmMuY2F0YWxvZy5Db21tYW5kQXJnEg8KB2FsaWFzZXMYCyADKAkSFQoIY2F0ZWdvcnkYDCABKAlIBYgBARITCgZoaWRkZW4YDSABKAhIBogBAUIICgZfdXNhZ2VCDwoNX25lZWRzX3RocmVhZEINCgtfdGFrZXNfYXJnc0INCgtfYXJnX29wdGlvbkIOCgxfc2hhZG93ZWRfYnlCCwoJX2NhdGVnb3J5QgkKB19oaWRkZW4ilgEKCkNvbW1hbmRBcmcSDAoEbmFtZRgBIAEoCRIlCgRraW5kGAIgASgOMhcuaDcuc3ZjLmNhdGFsb2cuQXJnS2luZBIVCghyZXF1aXJlZBgDIAEoCEgAiAEBEhUKCGNvbXBsZXRlGAQgASgISAGIAQESCwoDZG9jGAUgASgJQgsKCV9yZXF1aXJlZEILCglfY29tcGxldGUiZAoIQ29uZmxpY3QSDAoEbmFtZRgBIAEoCRIqCgRraW5kGAIgASgOMhwuaDcuc3ZjLmNhdGFsb2cuQ29uZmxpY3RLaW5kEg4KBndpbm5lchgDIAEoCRIOCgZsb3NlcnMYBCADKAkiVwoKTGF5ZXJWYWx1ZRIrCgVsYXllchgBIAEoDjIcLmg3LnN2Yy5jYXRhbG9nLlNldHRpbmdMYXllchISCgV2YWx1ZRgCIAEoCUgAiAEBQggKBl92YWx1ZSLPAQoKTW9kZWxFbnRyeRIKCgJpZBgBIAEoCRINCgVsYWJlbBgCIAEoCRIMCgRoZWxwGAMgASgJEicKB29wdGlvbnMYBCADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24SDwoHZGVmYXVsdBgFIAEoCBIOCgZoaWRkZW4YBiABKAgSEwoGaW1hZ2VzGAcgASgISACIAQESGwoOY29udGV4dF93aW5kb3cYCCABKA1IAYgBAUIJCgdfaW1hZ2VzQhEKD19jb250ZXh0X3dpbmRvdyKrAwoGT3B0aW9uEgoKAmlkGAEgASgJEg0KBWxhYmVsGAIgASgJEgwKBGhlbHAYAyABKAkSKAoEa2luZBgEIAEoDjIaLmg3LnN2Yy5jYXRhbG9nLk9wdGlvbktpbmQSJwoHY2hvaWNlcxgFIAMoCzIWLmg3LnN2Yy5jYXRhbG9nLkNob2ljZRISCgV2YWx1ZRgGIAEoCUgAiAEBEhQKB2RlZmF1bHQYByABKAlIAYgBARIPCgdlbmFibGVkGAggASgIEhMKBnJlYXNvbhgJIAEoCUgCiAEBEg4KBnNvdXJjZRgKIAEoCRIRCgRsaXN0GAsgASgISAOIAQESEwoGc2VjcmV0GAwgASgISASIAQESMQoGb3JpZ2luGA0gASgOMhwuaDcuc3ZjLmNhdGFsb2cuU2V0dGluZ0xheWVySAWIAQESKgoGbGF5ZXJzGA4gAygLMhouaDcuc3ZjLmNhdGFsb2cuTGF5ZXJWYWx1ZUIICgZfdmFsdWVCCgoIX2RlZmF1bHRCCQoHX3JlYXNvbkIHCgVfbGlzdEIJCgdfc2VjcmV0QgkKB19vcmlnaW4ihQEKEkZvbGxvd1JvdXRlUmVxdWVzdBIOCgZ0aHJlYWQYASABKAkSIwoFcm91dGUYAiABKAsyFC5oNy5zdmMudGhyZWFkLlJvdXRlEhEKBG1vZGUYAyABKAlIAIgBARITCgZlZmZvcnQYBCABKAlIAYgBAUIHCgVfbW9kZUIJCgdfZWZmb3J0IhIKEEZvbGxvd1JvdXRlUmVwbHkimAIKDVNlbGVjdFJlcXVlc3QSDgoGdGhyZWFkGAEgASgJEhUKCHByb3ZpZGVyGAIgASgJSACIAQESEgoFbW9kZWwYAyABKAlIAYgBARI7CgdvcHRpb25zGAQgAygLMiouaDcuc3ZjLmNhdGFsb2cuU2VsZWN0UmVxdWVzdC5PcHRpb25zRW50cnkSFAoHYWNjb3VudBgFIAEoCUgCiAEBEiYKBmNhbGxlchgGIAEoCzIWLmg3LnN2Yy5pbnRlbnRzLkNhbGxlchouCgxPcHRpb25zRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4AUILCglfcHJvdmlkZXJCCAoGX21vZGVsQgoKCF9hY2NvdW50Ik0KC1NlbGVjdFJlcGx5EhQKB3BlbmRpbmcYASABKAhIAIgBARISCgVhc2tlZBgCIAEoCEgBiAEBQgoKCF9wZW5kaW5nQggKBl9hc2tlZCKDAQoKU2V0UmVxdWVzdBIKCgJpZBgBIAEoCRINCgV2YWx1ZRgCIAEoCRIwCgVsYXllchgDIAEoDjIcLmg3LnN2Yy5jYXRhbG9nLlNldHRpbmdMYXllckgAiAEBEhMKBnRocmVhZBgEIAEoCUgBiAEBQggKBl9sYXllckIJCgdfdGhyZWFkIgoKCFNldFJlcGx5IkIKF1NldFBsdWdpbkFjdGlvbnNSZXF1ZXN0EicKB2FjdGlvbnMYASADKAsyFi5oNy5zdmMuY2F0YWxvZy5BY3Rpb24iFwoVU2V0UGx1Z2luQWN0aW9uc1JlcGx5IkUKGFNldFBsdWdpbkNvbW1hbmRzUmVxdWVzdBIpCghjb21tYW5kcxgBIAMoCzIXLmg3LnN2Yy5jYXRhbG9nLkNvbW1hbmQiGAoWU2V0UGx1Z2luQ29tbWFuZHNSZXBseSJCChdTZXRQbHVnaW5PcHRpb25zUmVxdWVzdBInCgdvcHRpb25zGAEgAygLMhYuaDcuc3ZjLmNhdGFsb2cuT3B0aW9uIhcKFVNldFBsdWdpbk9wdGlvbnNSZXBseSI6Cg9BY3Rpb25zU2V0RXZlbnQSJwoHYWN0aW9ucxgBIAMoCzIWLmg3LnN2Yy5jYXRhbG9nLkFjdGlvbiI9ChBDb21tYW5kc1NldEV2ZW50EikKCGNvbW1hbmRzGAEgAygLMhcuaDcuc3ZjLmNhdGFsb2cuQ29tbWFuZCJAChFDb25mbGljdHNTZXRFdmVudBIrCgljb25mbGljdHMYASADKAsyGC5oNy5zdmMuY2F0YWxvZy5Db25mbGljdCJQChVQbHVnaW5BY3Rpb25zU2V0RXZlbnQSDgoGcGx1Z2luGAEgASgJEicKB2FjdGlvbnMYAiADKAsyFi5oNy5zdmMuY2F0YWxvZy5BY3Rpb24iUwoWUGx1Z2luQ29tbWFuZHNTZXRFdmVudBIOCgZwbHVnaW4YASABKAkSKQoIY29tbWFuZHMYAiADKAsyFy5oNy5zdmMuY2F0YWxvZy5Db21tYW5kIlAKFVBsdWdpbk9wdGlvbnNTZXRFdmVudBIOCgZwbHVnaW4YASABKAkSJwoHb3B0aW9ucxgCIAMoCzIWLmg3LnN2Yy5jYXRhbG9nLk9wdGlvbiIiChRQcm92aWRlclJlbW92ZWRFdmVudBIKCgJpZBgBIAEoCSK5AgoQUHJvdmlkZXJTZXRFdmVudBIKCgJpZBgBIAEoCRINCgVsYWJlbBgCIAEoCRIPCgdlbmFibGVkGAMgASgIEhMKBnJlYXNvbhgEIAEoCUgAiAEBEg0KBW9yZGVyGAUgASgNEioKBm1vZGVscxgGIAMoCzIaLmg3LnN2Yy5jYXRhbG9nLk1vZGVsRW50cnkSKQoIY29tbWFuZHMYByADKAsyFy5oNy5zdmMuY2F0YWxvZy5Db21tYW5kEhcKCnRha2VzX292ZXIYCCABKAhIAYgBARIUCgdkZWZhdWx0GAkgASgISAKIAQESKQoIYWNjb3VudHMYCiADKAsyFy5oNy5zdmMuY2F0YWxvZy5BY2NvdW50QgkKB19yZWFzb25CDQoLX3Rha2VzX292ZXJCCgoIX2RlZmF1bHQizwEKDVNlbGVjdGVkRXZlbnQSDgoGdGhyZWFkGAEgASgJEhAKCHByb3ZpZGVyGAIgASgJEg0KBW1vZGVsGAMgASgJEjsKB29wdGlvbnMYBCADKAsyKi5oNy5zdmMuY2F0YWxvZy5TZWxlY3RlZEV2ZW50Lk9wdGlvbnNFbnRyeRIUCgdhY2NvdW50GAUgASgJSACIAQEaLgoMT3B0aW9uc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAFCCgoIX2FjY291bnQiMAoTU2V0dGluZ0NoYW5nZWRFdmVudBIKCgJpZBgBIAEoCRINCgV2YWx1ZRgCIAEoCSI8ChBTZXR0aW5nc1NldEV2ZW50EigKCHNldHRpbmdzGAEgAygLMhYuaDcuc3ZjLmNhdGFsb2cuT3B0aW9uIrgBCgtDYXRhbG9nTm9kZRIpCghjb21tYW5kcxgBIAMoCzIXLmg3LnN2Yy5jYXRhbG9nLkNvbW1hbmQSKAoIc2V0dGluZ3MYAiADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24SJwoHYWN0aW9ucxgDIAMoCzIWLmg3LnN2Yy5jYXRhbG9nLkFjdGlvbhIrCgljb25mbGljdHMYBCADKAsyGC5oNy5zdmMuY2F0YWxvZy5Db25mbGljdCK4AQoLQ2F0YWxvZ1ZpZXcSKQoIY29tbWFuZHMYASADKAsyFy5oNy5zdmMuY2F0YWxvZy5Db21tYW5kEigKCHNldHRpbmdzGAIgAygLMhYuaDcuc3ZjLmNhdGFsb2cuT3B0aW9uEicKB2FjdGlvbnMYAyADKAsyFi5oNy5zdmMuY2F0YWxvZy5BY3Rpb24SKwoJY29uZmxpY3RzGAQgAygLMhguaDcuc3ZjLmNhdGFsb2cuQ29uZmxpY3Qi+QEKCU1vZGVsTm9kZRINCgVsYWJlbBgBIAEoCRIMCgRoZWxwGAIgASgJEicKB29wdGlvbnMYAyADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24SDwoHZGVmYXVsdBgEIAEoCBINCgVvcmRlchgFIAEoDRITCgZoaWRkZW4YBiABKAhIAIgBARITCgZpbWFnZXMYByABKAhIAYgBARIbCg5jb250ZXh0X3dpbmRvdxgIIAEoDUgCiAEBEg8KAmlkGAkgASgJSAOIAQFCCQoHX2hpZGRlbkIJCgdfaW1hZ2VzQhEKD19jb250ZXh0X3dpbmRvd0IFCgNfaWQi+QEKCU1vZGVsVmlldxINCgVsYWJlbBgBIAEoCRIMCgRoZWxwGAIgASgJEicKB29wdGlvbnMYAyADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24SDwoHZGVmYXVsdBgEIAEoCBINCgVvcmRlchgFIAEoDRITCgZoaWRkZW4YBiABKAhIAIgBARITCgZpbWFnZXMYByABKAhIAYgBARIbCg5jb250ZXh0X3dpbmRvdxgIIAEoDUgCiAEBEg8KAmlkGAkgASgJSAOIAQFCCQoHX2hpZGRlbkIJCgdfaW1hZ2VzQhEKD19jb250ZXh0X3dpbmRvd0IFCgNfaWQi0gEKDFByb3ZpZGVyTm9kZRINCgVsYWJlbBgBIAEoCRIPCgdlbmFibGVkGAIgASgIEhMKBnJlYXNvbhgDIAEoCUgAiAEBEg0KBW9yZGVyGAQgASgNEhcKCnRha2VzX292ZXIYBSABKAhIAYgBARIUCgdkZWZhdWx0GAYgASgISAKIAQESKQoIYWNjb3VudHMYByADKAsyFy5oNy5zdmMuY2F0YWxvZy5BY2NvdW50QgkKB19yZWFzb25CDQoLX3Rha2VzX292ZXJCCgoIX2RlZmF1bHQi0gEKDFByb3ZpZGVyVmlldxINCgVsYWJlbBgBIAEoCRIPCgdlbmFibGVkGAIgASgIEhMKBnJlYXNvbhgDIAEoCUgAiAEBEg0KBW9yZGVyGAQgASgNEhcKCnRha2VzX292ZXIYBSABKAhIAYgBARIUCgdkZWZhdWx0GAYgASgISAKIAQESKQoIYWNjb3VudHMYByADKAsyFy5oNy5zdmMuY2F0YWxvZy5BY2NvdW50QgkKB19yZWFzb25CDQoLX3Rha2VzX292ZXJCCgoIX2RlZmF1bHQivwEKDVNlbGVjdGlvbk5vZGUSEAoIcHJvdmlkZXIYASABKAkSDQoFbW9kZWwYAiABKAkSOwoHb3B0aW9ucxgDIAMoCzIqLmg3LnN2Yy5jYXRhbG9nLlNlbGVjdGlvbk5vZGUuT3B0aW9uc0VudHJ5EhQKB2FjY291bnQYBCABKAlIAIgBARouCgxPcHRpb25zRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4AUIKCghfYWNjb3VudCK/AQoNU2VsZWN0aW9uVmlldxIQCghwcm92aWRlchgBIAEoCRINCgVtb2RlbBgCIAEoCRI7CgdvcHRpb25zGAMgAygLMiouaDcuc3ZjLmNhdGFsb2cuU2VsZWN0aW9uVmlldy5PcHRpb25zRW50cnkSFAoHYWNjb3VudBgEIAEoCUgAiAEBGi4KDE9wdGlvbnNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBQgoKCF9hY2NvdW50IjMKFkNhdGFsb2dCYWRWYWx1ZURldGFpbHMSCgoCaWQYASABKAkSDQoFdmFsdWUYAiABKAkiNAoWQ2F0YWxvZ0Rpc2FibGVkRGV0YWlscxIKCgJpZBgBIAEoCRIOCgZyZWFzb24YAiABKAkiKwobQ2F0YWxvZ05hbWVDb2xsaXNpb25EZXRhaWxzEgwKBG5hbWUYASABKAkiKQobQ2F0YWxvZ1Vua25vd25PcHRpb25EZXRhaWxzEgoKAmlkGAEgASgJKpABCgpBY3Rpb25Nb2RlEhsKF0FDVElPTl9NT0RFX1VOU1BFQ0lGSUVEEAASFgoSQUNUSU9OX01PREVfR0xPQkFMEAESGAoUQUNUSU9OX01PREVfQ09NUE9TRVIQAhIaChZBQ1RJT05fTU9ERV9UUkFOU0NSSVBUEAMSFwoTQUNUSU9OX01PREVfU1VSRkFDRRAEKpwBCgdBcmdLaW5kEhgKFEFSR19LSU5EX1VOU1BFQ0lGSUVEEAASEQoNQVJHX0tJTkRfVEVYVBABEhMKD0FSR19LSU5EX0NIT0lDRRACEhMKD0FSR19LSU5EX1RIUkVBRBADEhEKDUFSR19LSU5EX1BBVEgQBBISCg5BUkdfS0lORF9NT0RFTBAFEhMKD0FSR19LSU5EX09QVElPThAGKpQBCgxDb25mbGljdEtpbmQSHQoZQ09ORkxJQ1RfS0lORF9VTlNQRUNJRklFRBAAEhkKFUNPTkZMSUNUX0tJTkRfQ09NTUFORBABEhkKFUNPTkZMSUNUX0tJTkRfU0VUVElORxACEhgKFENPTkZMSUNUX0tJTkRfQUNUSU9OEAMSFQoRQ09ORkxJQ1RfS0lORF9LRVkQBCqHAQoKT3B0aW9uS2luZBIbChdPUFRJT05fS0lORF9VTlNQRUNJRklFRBAAEhYKEk9QVElPTl9LSU5EX0NIT0lDRRABEhYKEk9QVElPTl9LSU5EX1RPR0dMRRACEhQKEE9QVElPTl9LSU5EX1RFWFQQAxIWChJPUFRJT05fS0lORF9OVU1CRVIQBCpRCgRSaXNrEhQKEFJJU0tfVU5TUEVDSUZJRUQQABIPCgtSSVNLX05PUk1BTBABEhEKDVJJU0tfRUxFVkFURUQQAhIPCgtSSVNLX0JZUEFTUxADKnsKDFNldHRpbmdMYXllchIdChlTRVRUSU5HX0xBWUVSX1VOU1BFQ0lGSUVEEAASGAoUU0VUVElOR19MQVlFUl9HTE9CQUwQARIYChRTRVRUSU5HX0xBWUVSX0ZPTERFUhACEhgKFFNFVFRJTkdfTEFZRVJfVEhSRUFEEAMykAQKB0NhdGFsb2cSUwoLRm9sbG93Um91dGUSIi5oNy5zdmMuY2F0YWxvZy5Gb2xsb3dSb3V0ZVJlcXVlc3QaIC5oNy5zdmMuY2F0YWxvZy5Gb2xsb3dSb3V0ZVJlcGx5EkQKBlNlbGVjdBIdLmg3LnN2Yy5jYXRhbG9nLlNlbGVjdFJlcXVlc3QaGy5oNy5zdmMuY2F0YWxvZy5TZWxlY3RSZXBseRI7CgNTZXQSGi5oNy5zdmMuY2F0YWxvZy5TZXRSZXF1ZXN0GhguaDcuc3ZjLmNhdGFsb2cuU2V0UmVwbHkSYgoQU2V0UGx1Z2luQWN0aW9ucxInLmg3LnN2Yy5jYXRhbG9nLlNldFBsdWdpbkFjdGlvbnNSZXF1ZXN0GiUuaDcuc3ZjLmNhdGFsb2cuU2V0UGx1Z2luQWN0aW9uc1JlcGx5EmUKEVNldFBsdWdpbkNvbW1hbmRzEiguaDcuc3ZjLmNhdGFsb2cuU2V0UGx1Z2luQ29tbWFuZHNSZXF1ZXN0GiYuaDcuc3ZjLmNhdGFsb2cuU2V0UGx1Z2luQ29tbWFuZHNSZXBseRJiChBTZXRQbHVnaW5PcHRpb25zEicuaDcuc3ZjLmNhdGFsb2cuU2V0UGx1Z2luT3B0aW9uc1JlcXVlc3QaJS5oNy5zdmMuY2F0YWxvZy5TZXRQbHVnaW5PcHRpb25zUmVwbHliBnByb3RvMw", [file_h7_svc_intents, file_h7_svc_thread]);
+  fileDesc("ChRoNy9zdmMvY2F0YWxvZy5wcm90bxIOaDcuc3ZjLmNhdGFsb2ciJAoHQWNjb3VudBIKCgJpZBgBIAEoCRINCgVsYWJlbBgCIAEoCSKeAQoGQWN0aW9uEgoKAmlkGAEgASgJEg0KBWxhYmVsGAIgASgJEgsKA2RvYxgDIAEoCRIMCgRrZXlzGAQgAygJEigKBG1vZGUYBSABKA4yGi5oNy5zdmMuY2F0YWxvZy5BY3Rpb25Nb2RlEg4KBnNvdXJjZRgGIAEoCRIWCglrZXlzX2Zyb20YByABKAlIAIgBAUIMCgpfa2V5c19mcm9tImYKBkNob2ljZRINCgV2YWx1ZRgBIAEoCRINCgVsYWJlbBgCIAEoCRIMCgRoZWxwGAMgASgJEicKBHJpc2sYBCABKA4yFC5oNy5zdmMuY2F0YWxvZy5SaXNrSACIAQFCBwoFX3Jpc2sikgMKB0NvbW1hbmQSDAoEbmFtZRgBIAEoCRITCgtkZXNjcmlwdGlvbhgCIAEoCRIRCglhcmdzX2hpbnQYAyABKAkSDgoGc291cmNlGAQgASgJEhIKBXVzYWdlGAUgASgJSACIAQESGQoMbmVlZHNfdGhyZWFkGAYgASgISAGIAQESFwoKdGFrZXNfYXJncxgHIAEoCEgCiAEBEhcKCmFyZ19vcHRpb24YCCABKAlIA4gBARIYCgtzaGFkb3dlZF9ieRgJIAEoCUgEiAEBEigKBGFyZ3MYCiADKAsyGi5oNy5zdmMuY2F0YWxvZy5Db21tYW5kQXJnEg8KB2FsaWFzZXMYCyADKAkSFQoIY2F0ZWdvcnkYDCABKAlIBYgBARITCgZoaWRkZW4YDSABKAhIBogBAUIICgZfdXNhZ2VCDwoNX25lZWRzX3RocmVhZEINCgtfdGFrZXNfYXJnc0INCgtfYXJnX29wdGlvbkIOCgxfc2hhZG93ZWRfYnlCCwoJX2NhdGVnb3J5QgkKB19oaWRkZW4ilgEKCkNvbW1hbmRBcmcSDAoEbmFtZRgBIAEoCRIlCgRraW5kGAIgASgOMhcuaDcuc3ZjLmNhdGFsb2cuQXJnS2luZBIVCghyZXF1aXJlZBgDIAEoCEgAiAEBEhUKCGNvbXBsZXRlGAQgASgISAGIAQESCwoDZG9jGAUgASgJQgsKCV9yZXF1aXJlZEILCglfY29tcGxldGUiZAoIQ29uZmxpY3QSDAoEbmFtZRgBIAEoCRIqCgRraW5kGAIgASgOMhwuaDcuc3ZjLmNhdGFsb2cuQ29uZmxpY3RLaW5kEg4KBndpbm5lchgDIAEoCRIOCgZsb3NlcnMYBCADKAkiRwoMSG9va0NvdmVyYWdlEg0KBXBvaW50GAEgASgJEigKBXJlYWNoGAIgASgOMhkuaDcuc3ZjLmNhdGFsb2cuSG9va1JlYWNoIs8BCgpNb2RlbEVudHJ5EgoKAmlkGAEgASgJEg0KBWxhYmVsGAIgASgJEgwKBGhlbHAYAyABKAkSJwoHb3B0aW9ucxgEIAMoCzIWLmg3LnN2Yy5jYXRhbG9nLk9wdGlvbhIPCgdkZWZhdWx0GAUgASgIEg4KBmhpZGRlbhgGIAEoCBITCgZpbWFnZXMYByABKAhIAIgBARIbCg5jb250ZXh0X3dpbmRvdxgIIAEoDUgBiAEBQgkKB19pbWFnZXNCEQoPX2NvbnRleHRfd2luZG93IsECCgZPcHRpb24SCgoCaWQYASABKAkSDQoFbGFiZWwYAiABKAkSDAoEaGVscBgDIAEoCRIoCgRraW5kGAQgASgOMhouaDcuc3ZjLmNhdGFsb2cuT3B0aW9uS2luZBInCgdjaG9pY2VzGAUgAygLMhYuaDcuc3ZjLmNhdGFsb2cuQ2hvaWNlEhIKBXZhbHVlGAYgASgJSACIAQESFAoHZGVmYXVsdBgHIAEoCUgBiAEBEg8KB2VuYWJsZWQYCCABKAgSEwoGcmVhc29uGAkgASgJSAKIAQESDgoGc291cmNlGAogASgJEhEKBGxpc3QYCyABKAhIA4gBARITCgZzZWNyZXQYDCABKAhIBIgBAUIICgZfdmFsdWVCCgoIX2RlZmF1bHRCCQoHX3JlYXNvbkIHCgVfbGlzdEIJCgdfc2VjcmV0IoUBChJGb2xsb3dSb3V0ZVJlcXVlc3QSDgoGdGhyZWFkGAEgASgJEiMKBXJvdXRlGAIgASgLMhQuaDcuc3ZjLnRocmVhZC5Sb3V0ZRIRCgRtb2RlGAMgASgJSACIAQESEwoGZWZmb3J0GAQgASgJSAGIAQFCBwoFX21vZGVCCQoHX2VmZm9ydCISChBGb2xsb3dSb3V0ZVJlcGx5IpgCCg1TZWxlY3RSZXF1ZXN0Eg4KBnRocmVhZBgBIAEoCRIVCghwcm92aWRlchgCIAEoCUgAiAEBEhIKBW1vZGVsGAMgASgJSAGIAQESOwoHb3B0aW9ucxgEIAMoCzIqLmg3LnN2Yy5jYXRhbG9nLlNlbGVjdFJlcXVlc3QuT3B0aW9uc0VudHJ5EhQKB2FjY291bnQYBSABKAlIAogBARImCgZjYWxsZXIYBiABKAsyFi5oNy5zdmMuaW50ZW50cy5DYWxsZXIaLgoMT3B0aW9uc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAFCCwoJX3Byb3ZpZGVyQggKBl9tb2RlbEIKCghfYWNjb3VudCJNCgtTZWxlY3RSZXBseRIUCgdwZW5kaW5nGAEgASgISACIAQESEgoFYXNrZWQYAiABKAhIAYgBAUIKCghfcGVuZGluZ0IICgZfYXNrZWQiJwoKU2V0UmVxdWVzdBIKCgJpZBgBIAEoCRINCgV2YWx1ZRgCIAEoCSIKCghTZXRSZXBseSJCChdTZXRQbHVnaW5BY3Rpb25zUmVxdWVzdBInCgdhY3Rpb25zGAEgAygLMhYuaDcuc3ZjLmNhdGFsb2cuQWN0aW9uIhcKFVNldFBsdWdpbkFjdGlvbnNSZXBseSJFChhTZXRQbHVnaW5Db21tYW5kc1JlcXVlc3QSKQoIY29tbWFuZHMYASADKAsyFy5oNy5zdmMuY2F0YWxvZy5Db21tYW5kIhgKFlNldFBsdWdpbkNvbW1hbmRzUmVwbHkiQgoXU2V0UGx1Z2luT3B0aW9uc1JlcXVlc3QSJwoHb3B0aW9ucxgBIAMoCzIWLmg3LnN2Yy5jYXRhbG9nLk9wdGlvbiIXChVTZXRQbHVnaW5PcHRpb25zUmVwbHkiOgoPQWN0aW9uc1NldEV2ZW50EicKB2FjdGlvbnMYASADKAsyFi5oNy5zdmMuY2F0YWxvZy5BY3Rpb24iPQoQQ29tbWFuZHNTZXRFdmVudBIpCghjb21tYW5kcxgBIAMoCzIXLmg3LnN2Yy5jYXRhbG9nLkNvbW1hbmQiQAoRQ29uZmxpY3RzU2V0RXZlbnQSKwoJY29uZmxpY3RzGAEgAygLMhguaDcuc3ZjLmNhdGFsb2cuQ29uZmxpY3QiUAoVUGx1Z2luQWN0aW9uc1NldEV2ZW50Eg4KBnBsdWdpbhgBIAEoCRInCgdhY3Rpb25zGAIgAygLMhYuaDcuc3ZjLmNhdGFsb2cuQWN0aW9uIlMKFlBsdWdpbkNvbW1hbmRzU2V0RXZlbnQSDgoGcGx1Z2luGAEgASgJEikKCGNvbW1hbmRzGAIgAygLMhcuaDcuc3ZjLmNhdGFsb2cuQ29tbWFuZCJQChVQbHVnaW5PcHRpb25zU2V0RXZlbnQSDgoGcGx1Z2luGAEgASgJEicKB29wdGlvbnMYAiADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24iIgoUUHJvdmlkZXJSZW1vdmVkRXZlbnQSCgoCaWQYASABKAki7gIKEFByb3ZpZGVyU2V0RXZlbnQSCgoCaWQYASABKAkSDQoFbGFiZWwYAiABKAkSDwoHZW5hYmxlZBgDIAEoCBITCgZyZWFzb24YBCABKAlIAIgBARINCgVvcmRlchgFIAEoDRIqCgZtb2RlbHMYBiADKAsyGi5oNy5zdmMuY2F0YWxvZy5Nb2RlbEVudHJ5EikKCGNvbW1hbmRzGAcgAygLMhcuaDcuc3ZjLmNhdGFsb2cuQ29tbWFuZBIXCgp0YWtlc19vdmVyGAggASgISAGIAQESFAoHZGVmYXVsdBgJIAEoCEgCiAEBEikKCGFjY291bnRzGAogAygLMhcuaDcuc3ZjLmNhdGFsb2cuQWNjb3VudBIzCg1ob29rX2NvdmVyYWdlGAsgAygLMhwuaDcuc3ZjLmNhdGFsb2cuSG9va0NvdmVyYWdlQgkKB19yZWFzb25CDQoLX3Rha2VzX292ZXJCCgoIX2RlZmF1bHQizwEKDVNlbGVjdGVkRXZlbnQSDgoGdGhyZWFkGAEgASgJEhAKCHByb3ZpZGVyGAIgASgJEg0KBW1vZGVsGAMgASgJEjsKB29wdGlvbnMYBCADKAsyKi5oNy5zdmMuY2F0YWxvZy5TZWxlY3RlZEV2ZW50Lk9wdGlvbnNFbnRyeRIUCgdhY2NvdW50GAUgASgJSACIAQEaLgoMT3B0aW9uc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAFCCgoIX2FjY291bnQiMAoTU2V0dGluZ0NoYW5nZWRFdmVudBIKCgJpZBgBIAEoCRINCgV2YWx1ZRgCIAEoCSI8ChBTZXR0aW5nc1NldEV2ZW50EigKCHNldHRpbmdzGAEgAygLMhYuaDcuc3ZjLmNhdGFsb2cuT3B0aW9uIrgBCgtDYXRhbG9nTm9kZRIpCghjb21tYW5kcxgBIAMoCzIXLmg3LnN2Yy5jYXRhbG9nLkNvbW1hbmQSKAoIc2V0dGluZ3MYAiADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24SJwoHYWN0aW9ucxgDIAMoCzIWLmg3LnN2Yy5jYXRhbG9nLkFjdGlvbhIrCgljb25mbGljdHMYBCADKAsyGC5oNy5zdmMuY2F0YWxvZy5Db25mbGljdCK4AQoLQ2F0YWxvZ1ZpZXcSKQoIY29tbWFuZHMYASADKAsyFy5oNy5zdmMuY2F0YWxvZy5Db21tYW5kEigKCHNldHRpbmdzGAIgAygLMhYuaDcuc3ZjLmNhdGFsb2cuT3B0aW9uEicKB2FjdGlvbnMYAyADKAsyFi5oNy5zdmMuY2F0YWxvZy5BY3Rpb24SKwoJY29uZmxpY3RzGAQgAygLMhguaDcuc3ZjLmNhdGFsb2cuQ29uZmxpY3Qi+QEKCU1vZGVsTm9kZRINCgVsYWJlbBgBIAEoCRIMCgRoZWxwGAIgASgJEicKB29wdGlvbnMYAyADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24SDwoHZGVmYXVsdBgEIAEoCBINCgVvcmRlchgFIAEoDRITCgZoaWRkZW4YBiABKAhIAIgBARITCgZpbWFnZXMYByABKAhIAYgBARIbCg5jb250ZXh0X3dpbmRvdxgIIAEoDUgCiAEBEg8KAmlkGAkgASgJSAOIAQFCCQoHX2hpZGRlbkIJCgdfaW1hZ2VzQhEKD19jb250ZXh0X3dpbmRvd0IFCgNfaWQi+QEKCU1vZGVsVmlldxINCgVsYWJlbBgBIAEoCRIMCgRoZWxwGAIgASgJEicKB29wdGlvbnMYAyADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24SDwoHZGVmYXVsdBgEIAEoCBINCgVvcmRlchgFIAEoDRITCgZoaWRkZW4YBiABKAhIAIgBARITCgZpbWFnZXMYByABKAhIAYgBARIbCg5jb250ZXh0X3dpbmRvdxgIIAEoDUgCiAEBEg8KAmlkGAkgASgJSAOIAQFCCQoHX2hpZGRlbkIJCgdfaW1hZ2VzQhEKD19jb250ZXh0X3dpbmRvd0IFCgNfaWQihwIKDFByb3ZpZGVyTm9kZRINCgVsYWJlbBgBIAEoCRIPCgdlbmFibGVkGAIgASgIEhMKBnJlYXNvbhgDIAEoCUgAiAEBEg0KBW9yZGVyGAQgASgNEhcKCnRha2VzX292ZXIYBSABKAhIAYgBARIUCgdkZWZhdWx0GAYgASgISAKIAQESKQoIYWNjb3VudHMYByADKAsyFy5oNy5zdmMuY2F0YWxvZy5BY2NvdW50EjMKDWhvb2tfY292ZXJhZ2UYCCADKAsyHC5oNy5zdmMuY2F0YWxvZy5Ib29rQ292ZXJhZ2VCCQoHX3JlYXNvbkINCgtfdGFrZXNfb3ZlckIKCghfZGVmYXVsdCKHAgoMUHJvdmlkZXJWaWV3Eg0KBWxhYmVsGAEgASgJEg8KB2VuYWJsZWQYAiABKAgSEwoGcmVhc29uGAMgASgJSACIAQESDQoFb3JkZXIYBCABKA0SFwoKdGFrZXNfb3ZlchgFIAEoCEgBiAEBEhQKB2RlZmF1bHQYBiABKAhIAogBARIpCghhY2NvdW50cxgHIAMoCzIXLmg3LnN2Yy5jYXRhbG9nLkFjY291bnQSMwoNaG9va19jb3ZlcmFnZRgIIAMoCzIcLmg3LnN2Yy5jYXRhbG9nLkhvb2tDb3ZlcmFnZUIJCgdfcmVhc29uQg0KC190YWtlc19vdmVyQgoKCF9kZWZhdWx0Ir8BCg1TZWxlY3Rpb25Ob2RlEhAKCHByb3ZpZGVyGAEgASgJEg0KBW1vZGVsGAIgASgJEjsKB29wdGlvbnMYAyADKAsyKi5oNy5zdmMuY2F0YWxvZy5TZWxlY3Rpb25Ob2RlLk9wdGlvbnNFbnRyeRIUCgdhY2NvdW50GAQgASgJSACIAQEaLgoMT3B0aW9uc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAFCCgoIX2FjY291bnQivwEKDVNlbGVjdGlvblZpZXcSEAoIcHJvdmlkZXIYASABKAkSDQoFbW9kZWwYAiABKAkSOwoHb3B0aW9ucxgDIAMoCzIqLmg3LnN2Yy5jYXRhbG9nLlNlbGVjdGlvblZpZXcuT3B0aW9uc0VudHJ5EhQKB2FjY291bnQYBCABKAlIAIgBARouCgxPcHRpb25zRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4AUIKCghfYWNjb3VudCIzChZDYXRhbG9nQmFkVmFsdWVEZXRhaWxzEgoKAmlkGAEgASgJEg0KBXZhbHVlGAIgASgJIjQKFkNhdGFsb2dEaXNhYmxlZERldGFpbHMSCgoCaWQYASABKAkSDgoGcmVhc29uGAIgASgJIisKG0NhdGFsb2dOYW1lQ29sbGlzaW9uRGV0YWlscxIMCgRuYW1lGAEgASgJIikKG0NhdGFsb2dVbmtub3duT3B0aW9uRGV0YWlscxIKCgJpZBgBIAEoCSqQAQoKQWN0aW9uTW9kZRIbChdBQ1RJT05fTU9ERV9VTlNQRUNJRklFRBAAEhYKEkFDVElPTl9NT0RFX0dMT0JBTBABEhgKFEFDVElPTl9NT0RFX0NPTVBPU0VSEAISGgoWQUNUSU9OX01PREVfVFJBTlNDUklQVBADEhcKE0FDVElPTl9NT0RFX1NVUkZBQ0UQBCqcAQoHQXJnS2luZBIYChRBUkdfS0lORF9VTlNQRUNJRklFRBAAEhEKDUFSR19LSU5EX1RFWFQQARITCg9BUkdfS0lORF9DSE9JQ0UQAhITCg9BUkdfS0lORF9USFJFQUQQAxIRCg1BUkdfS0lORF9QQVRIEAQSEgoOQVJHX0tJTkRfTU9ERUwQBRITCg9BUkdfS0lORF9PUFRJT04QBiqUAQoMQ29uZmxpY3RLaW5kEh0KGUNPTkZMSUNUX0tJTkRfVU5TUEVDSUZJRUQQABIZChVDT05GTElDVF9LSU5EX0NPTU1BTkQQARIZChVDT05GTElDVF9LSU5EX1NFVFRJTkcQAhIYChRDT05GTElDVF9LSU5EX0FDVElPThADEhUKEUNPTkZMSUNUX0tJTkRfS0VZEAQqUQoJSG9va1JlYWNoEhoKFkhPT0tfUkVBQ0hfVU5TUEVDSUZJRUQQABISCg5IT09LX1JFQUNIX0FMTBABEhQKEEhPT0tfUkVBQ0hfQVNLRUQQAiqHAQoKT3B0aW9uS2luZBIbChdPUFRJT05fS0lORF9VTlNQRUNJRklFRBAAEhYKEk9QVElPTl9LSU5EX0NIT0lDRRABEhYKEk9QVElPTl9LSU5EX1RPR0dMRRACEhQKEE9QVElPTl9LSU5EX1RFWFQQAxIWChJPUFRJT05fS0lORF9OVU1CRVIQBCpRCgRSaXNrEhQKEFJJU0tfVU5TUEVDSUZJRUQQABIPCgtSSVNLX05PUk1BTBABEhEKDVJJU0tfRUxFVkFURUQQAhIPCgtSSVNLX0JZUEFTUxADMpAECgdDYXRhbG9nElMKC0ZvbGxvd1JvdXRlEiIuaDcuc3ZjLmNhdGFsb2cuRm9sbG93Um91dGVSZXF1ZXN0GiAuaDcuc3ZjLmNhdGFsb2cuRm9sbG93Um91dGVSZXBseRJECgZTZWxlY3QSHS5oNy5zdmMuY2F0YWxvZy5TZWxlY3RSZXF1ZXN0GhsuaDcuc3ZjLmNhdGFsb2cuU2VsZWN0UmVwbHkSOwoDU2V0EhouaDcuc3ZjLmNhdGFsb2cuU2V0UmVxdWVzdBoYLmg3LnN2Yy5jYXRhbG9nLlNldFJlcGx5EmIKEFNldFBsdWdpbkFjdGlvbnMSJy5oNy5zdmMuY2F0YWxvZy5TZXRQbHVnaW5BY3Rpb25zUmVxdWVzdBolLmg3LnN2Yy5jYXRhbG9nLlNldFBsdWdpbkFjdGlvbnNSZXBseRJlChFTZXRQbHVnaW5Db21tYW5kcxIoLmg3LnN2Yy5jYXRhbG9nLlNldFBsdWdpbkNvbW1hbmRzUmVxdWVzdBomLmg3LnN2Yy5jYXRhbG9nLlNldFBsdWdpbkNvbW1hbmRzUmVwbHkSYgoQU2V0UGx1Z2luT3B0aW9ucxInLmg3LnN2Yy5jYXRhbG9nLlNldFBsdWdpbk9wdGlvbnNSZXF1ZXN0GiUuaDcuc3ZjLmNhdGFsb2cuU2V0UGx1Z2luT3B0aW9uc1JlcGx5YgZwcm90bzM", [file_h7_svc_intents, file_h7_svc_thread]);
 
 /**
  * One login of a provider, made with the backend's own tool and named in the server's config.
@@ -361,31 +361,29 @@ export const ConflictSchema: GenMessage<Conflict> = /*@__PURE__*/
   messageDesc(file_h7_svc_catalog, 5);
 
 /**
- * One layer that may set a setting, with the value it sets there.
+ * How much of a provider's work one hook point sees, from the backend's backend.toml [hooks]. prompt.before_send and turn.on_stop are all on every provider, because H7 runs them.
  *
- * @generated from message h7.svc.catalog.LayerValue
+ * @generated from message h7.svc.catalog.HookCoverage
  */
-export type LayerValue = Message<"h7.svc.catalog.LayerValue"> & {
+export type HookCoverage = Message<"h7.svc.catalog.HookCoverage"> & {
   /**
-   * The layer.
+   * The point's dotted name: tool.check.
    *
-   * @generated from field: h7.svc.catalog.SettingLayer layer = 1;
+   * @generated from field: string point = 1;
    */
-  layer: SettingLayer;
+  point: string;
 
   /**
-   * Its value in that layer; unset when the layer sets none, or when the catalog cannot know it (a folder's value differs by repo).
-   *
-   * @generated from field: optional string value = 2;
+   * @generated from field: h7.svc.catalog.HookReach reach = 2;
    */
-  value?: string | undefined;
+  reach: HookReach;
 };
 
 /**
- * Describes the message h7.svc.catalog.LayerValue.
- * Use `create(LayerValueSchema)` to create a new message.
+ * Describes the message h7.svc.catalog.HookCoverage.
+ * Use `create(HookCoverageSchema)` to create a new message.
  */
-export const LayerValueSchema: GenMessage<LayerValue> = /*@__PURE__*/
+export const HookCoverageSchema: GenMessage<HookCoverage> = /*@__PURE__*/
   messageDesc(file_h7_svc_catalog, 6);
 
 /**
@@ -553,20 +551,6 @@ export type Option = Message<"h7.svc.catalog.Option"> & {
    * @generated from field: optional bool secret = 12;
    */
   secret?: boolean | undefined;
-
-  /**
-   * A setting's layer that value comes from. Unset when the default applies, for a model's option, and before 1.7.
-   *
-   * @generated from field: optional h7.svc.catalog.SettingLayer origin = 13;
-   */
-  origin?: SettingLayer | undefined;
-
-  /**
-   * A setting's layers that may set it, the one that wins first: thread, folder, global. In the catalog's settings list only global carries a value; a client reads a thread's values from its Selection.options (see the SDK's settingsFor). A plugin lists folder and thread when its manifest allows them; the catalog adds global. Empty for a model's option and before 1.7.
-   *
-   * @generated from field: repeated h7.svc.catalog.LayerValue layers = 14;
-   */
-  layers: LayerValue[];
 };
 
 /**
@@ -716,20 +700,6 @@ export type SetRequest = Message<"h7.svc.catalog.SetRequest"> & {
    * @generated from field: string value = 2;
    */
   value: string;
-
-  /**
-   * The layer to set; unset is global.
-   *
-   * @generated from field: optional h7.svc.catalog.SettingLayer layer = 3;
-   */
-  layer?: SettingLayer | undefined;
-
-  /**
-   * The thread, for the thread layer.
-   *
-   * @generated from field: optional string thread = 4;
-   */
-  thread?: string | undefined;
 };
 
 /**
@@ -1073,6 +1043,13 @@ export type ProviderSetEvent = Message<"h7.svc.catalog.ProviderSetEvent"> & {
    * @generated from field: repeated h7.svc.catalog.Account accounts = 10;
    */
   accounts: Account[];
+
+  /**
+   * The Provider node's hook_coverage.
+   *
+   * @generated from field: repeated h7.svc.catalog.HookCoverage hook_coverage = 11;
+   */
+  hookCoverage: HookCoverage[];
 };
 
 /**
@@ -1474,6 +1451,13 @@ export type ProviderNode = Message<"h7.svc.catalog.ProviderNode"> & {
    * @generated from field: repeated h7.svc.catalog.Account accounts = 7;
    */
   accounts: Account[];
+
+  /**
+   * How much each hook point sees on it, one entry per point (plugin API v3 8.6). A guard plugin reads it with Hooks:Coverage. Empty before 1.7.
+   *
+   * @generated from field: repeated h7.svc.catalog.HookCoverage hook_coverage = 8;
+   */
+  hookCoverage: HookCoverage[];
 };
 
 /**
@@ -1537,6 +1521,13 @@ export type ProviderView = Message<"h7.svc.catalog.ProviderView"> & {
    * @generated from field: repeated h7.svc.catalog.Account accounts = 7;
    */
   accounts: Account[];
+
+  /**
+   * How much each hook point sees on it, one entry per point (plugin API v3 8.6). A guard plugin reads it with Hooks:Coverage. Empty before 1.7.
+   *
+   * @generated from field: repeated h7.svc.catalog.HookCoverage hook_coverage = 8;
+   */
+  hookCoverage: HookCoverage[];
 };
 
 /**
@@ -1549,9 +1540,8 @@ export const ProviderViewSchema: GenMessage<ProviderView> = /*@__PURE__*/
 /**
  * A thread's current pick, at h7://<owner>/<node>/thread/<id>/selection/current.
  * The server always writes a whole list (no partial merges). Its parent is a
- * tree.Thread, which lists it as a child. Only select changes it,
- * follow_route when the route changed another way, set in the thread
- * layer, and a fork, which starts with its thread's setting values. It holds the latest route
+ * tree.Thread, which lists it as a child. Only select changes it, and
+ * follow_route when the route changed another way. It holds the latest route
  * asked for, so it differs from the Thread's route while one waits.
  *
  * @generated from message h7.svc.catalog.SelectionNode
@@ -1572,7 +1562,7 @@ export type SelectionNode = Message<"h7.svc.catalog.SelectionNode"> & {
   model: string;
 
   /**
-   * Option id to value, such as effort and mode, and the thread's own setting values by setting id (catalog.set in the thread layer).
+   * Option id to value, such as effort and mode.
    *
    * @generated from field: map<string, string> options = 3;
    */
@@ -1614,7 +1604,7 @@ export type SelectionView = Message<"h7.svc.catalog.SelectionView"> & {
   model: string;
 
   /**
-   * Option id to value, such as effort and mode, and the thread's own setting values by setting id (catalog.set in the thread layer).
+   * Option id to value, such as effort and mode.
    *
    * @generated from field: map<string, string> options = 3;
    */
@@ -1849,6 +1839,34 @@ export const ConflictKindSchema: GenEnum<ConflictKind> = /*@__PURE__*/
   enumDesc(file_h7_svc_catalog, 2);
 
 /**
+ * Which tool calls a hook point sees on a provider (plugin API v3 8.6): all of them, or only those the agent asks about before it runs them.
+ *
+ * @generated from enum h7.svc.catalog.HookReach
+ */
+export enum HookReach {
+  /**
+   * @generated from enum value: HOOK_REACH_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: HOOK_REACH_ALL = 1;
+   */
+  ALL = 1,
+
+  /**
+   * @generated from enum value: HOOK_REACH_ASKED = 2;
+   */
+  ASKED = 2,
+}
+
+/**
+ * Describes the enum h7.svc.catalog.HookReach.
+ */
+export const HookReachSchema: GenEnum<HookReach> = /*@__PURE__*/
+  enumDesc(file_h7_svc_catalog, 3);
+
+/**
  * How a client draws an Option and what its value holds.
  *
  * @generated from enum h7.svc.catalog.OptionKind
@@ -1884,7 +1902,7 @@ export enum OptionKind {
  * Describes the enum h7.svc.catalog.OptionKind.
  */
 export const OptionKindSchema: GenEnum<OptionKind> = /*@__PURE__*/
-  enumDesc(file_h7_svc_catalog, 3);
+  enumDesc(file_h7_svc_catalog, 4);
 
 /**
  * How much a Choice lets the agent do without asking. A client confirms a
@@ -1919,40 +1937,6 @@ export enum Risk {
  * Describes the enum h7.svc.catalog.Risk.
  */
 export const RiskSchema: GenEnum<Risk> = /*@__PURE__*/
-  enumDesc(file_h7_svc_catalog, 4);
-
-/**
- * Where a setting's value comes from (plugin API v3 spec 11). A value
- * resolves thread, then folder, then global, then the default.
- *
- * @generated from enum h7.svc.catalog.SettingLayer
- */
-export enum SettingLayer {
-  /**
-   * @generated from enum value: SETTING_LAYER_UNSPECIFIED = 0;
-   */
-  UNSPECIFIED = 0,
-
-  /**
-   * @generated from enum value: SETTING_LAYER_GLOBAL = 1;
-   */
-  GLOBAL = 1,
-
-  /**
-   * @generated from enum value: SETTING_LAYER_FOLDER = 2;
-   */
-  FOLDER = 2,
-
-  /**
-   * @generated from enum value: SETTING_LAYER_THREAD = 3;
-   */
-  THREAD = 3,
-}
-
-/**
- * Describes the enum h7.svc.catalog.SettingLayer.
- */
-export const SettingLayerSchema: GenEnum<SettingLayer> = /*@__PURE__*/
   enumDesc(file_h7_svc_catalog, 5);
 
 /**
@@ -1989,13 +1973,7 @@ export const Catalog: GenService<{
     output: typeof SelectReplySchema;
   },
   /**
-   * Sets one setting from the catalog's settings list in one layer. An empty
-   * value clears it in that layer, so the layer below applies again. The
-   * thread layer keeps the value in the thread's Selection.options, under the
-   * setting's id; it is refused for a setting whose layers do not list thread,
-   * and for a thread with no Selection yet. A thread's setting values stay
-   * when its route changes, and a fork starts with them. The folder layer is a
-   * repo's .h7/config.toml: set refuses it.
+   * Sets one setting from the catalog's settings list.
    *
    * @generated from rpc h7.svc.catalog.Catalog.Set
    */

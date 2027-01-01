@@ -172,15 +172,23 @@ Why these:
   Tailscale API in every plan, so with the placeholders `tailscale.tf`
   leaves the policy unknown: the plan always shows `tailscale_acl.tailnet`
   as an update, and the sensitive output `tailscale_policy` shows whether
-  the policy really changes. The plan also shows the start/stop app's
-  `owners` changing to the plan identity: `identity.tf` makes the identity
-  that runs Terraform the owner, and the apply job runs as the deploy
-  identity, which already is. Any workflow run on a pull request in this repo can get this
+  the policy really changes (the plan comment says which). `identity.tf`
+  makes the identity that runs Terraform the start/stop app's owner; the
+  apply job runs as the deploy identity, so the plan job reads the owners
+  from the state (`plan_startstop_owners`) instead of showing them move to
+  the plan identity.
+  Any workflow run on a pull request in this repo can get this
   token, so it gets nothing that can change anything. It can read the state,
   which holds the box's host key, its Tailscale auth key and the start/stop
   secret: the same secrets the owner and Bressie10 can already decrypt from
   `secrets/`. Only people who can push to this repo can open such a pull
   request; fork PRs get no token.
+- The apply job's plan refreshes, so it compares with the live tailnet
+  policy. If the repo's policy is the same as at the last apply but the live
+  one differs (someone edited it in the Tailscale admin console), the job
+  stops before applying anything rather than undo those edits. Copy them
+  into `tailscale.tf`, or run devbox-deploy by hand with
+  `overwrite_tailnet_policy` to replace them.
 
 Where the secrets are:
 
