@@ -5,6 +5,8 @@ import { existsSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 
+import { Codes, isCode } from "@h7/client"
+
 /**
  * How long to wait for a server that was just started, while it runs. A
  * new server first waits up to 15 s for the one stopping before it to let
@@ -32,7 +34,7 @@ export function nothingListens(error: unknown): boolean {
   const code = codeOf(error)
   if (code === "ENOENT" || code === "ECONNREFUSED") return true
   // The SDK's pipe dial says so only in its message (Plan 12 Task 5).
-  if (code !== "h7/sdk_closed") return false
+  if (!isCode(error, Codes.SDK_CLOSED)) return false
   const said = `${(error as Error).message} ${(error as { causeText?: string }).causeText ?? ""}`
   return /ENOENT|ECONNREFUSED/.test(said)
 }

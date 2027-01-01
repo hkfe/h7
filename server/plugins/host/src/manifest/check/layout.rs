@@ -72,7 +72,7 @@ struct Layout<'a> {
 impl Layout<'_> {
     fn bad(&mut self, message: String) {
         self.out
-            .push(Problem::core(&self.m.name, codes::legacy::LAYOUT, message));
+            .push(Problem::core(&self.m.name, codes::CHECK_LAYOUT, message));
     }
 
     fn extra(&mut self, path: &str, e: &Entry) {

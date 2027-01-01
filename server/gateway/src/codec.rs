@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use h7_kernel::{AddrPattern, Address, Envelope, Hash, Kind};
+use h7_services_api::problem::{self, Caller};
 use h7_services_api::registry;
 use h7_services_api::rt::{self, RemoteInfo, Visibility};
 use h7_statetree::Value;
@@ -184,7 +185,62 @@ pub fn busy_of(code: &str, details: &[u8]) -> Option<Duration> {
 
 /// A `KIND_REPLY` payload.
 pub fn reply(result: Result<Vec<u8>, &GatewayError>) -> c::Reply {
-    rt::reply(result.map_err(service_error))
+    service_reply(result.map_err(service_error))
+}
+
+/// A call's `KIND_REPLY` payload for a window: an error goes as
+/// [`window_error`] does.
+pub fn service_reply(result: Result<Vec<u8>, rt::ServiceError>) -> c::Reply {
+    service_reply_for(result, Caller::Client)
+}
+
+/// [`service_reply`] for a call `caller` made ([`caller_of`]).
+pub fn service_reply_for(
+    result: Result<Vec<u8>, rt::ServiceError>,
+    caller: Caller<'_>,
+) -> c::Reply {
+    let result = match result {
+        Ok(bytes) => c::reply::Result::Ok(bytes),
+        Err(e) => c::reply::Result::Error(window_error_for(e, caller)),
+    };
+    c::Reply {
+        result: Some(result),
+        taint: 0,
+    }
+}
+
+/// Who made a client's call to `service.remote` (error codes spec 6.4):
+/// the person for `commands.run`, whose line they typed as a `/command`;
+/// the client itself for any other call.
+pub fn caller_of(service: &str, remote: &str) -> Caller<'static> {
+    if service == "commands" && remote == "run" {
+        Caller::Person
+    } else {
+        Caller::Client
+    }
+}
+
+/// A failed call as the window that made it gets it (error codes spec
+/// 9.4): the caller is a client, so a `caller_fault` code is H7's to fix,
+/// and `show` is applied to the envelope and the old fields alike. What
+/// `show` keeps back goes to server.log.
+pub fn window_error(e: rt::ServiceError) -> c::ServiceError {
+    window_error_for(e, Caller::Client)
+}
+
+/// [`window_error`] for a call `caller` made: a `caller_fault` code is
+/// the person's to fix when they typed it.
+pub fn window_error_for(e: rt::ServiceError, caller: Caller<'_>) -> c::ServiceError {
+    if let Some(text) = problem::withheld(&e) {
+        let code = e.code.as_str();
+        // server.log uses the severity's level (error codes spec 6.3).
+        match problem::level_of(problem::problem_of(&e).severity) {
+            "info" => tracing::info!(code, "a failed call's text, kept from the window: {text}"),
+            "warn" => tracing::warn!(code, "a failed call's text, kept from the window: {text}"),
+            _ => tracing::error!(code, "a failed call's text, kept from the window: {text}"),
+        }
+    }
+    problem::to_window(e, caller)
 }
 
 /// A `KIND_STREAM_CHUNK` payload: `Reply { ok = ServerEvent }`.
@@ -194,16 +250,33 @@ pub fn item(ev: g::ServerEvent) -> c::Reply {
 
 /// A `KIND_STREAM_CLOSE` payload.
 pub fn close(e: Option<&GatewayError>) -> c::StreamClose {
-    rt::stream_close(e.map(service_error))
+    c::StreamClose {
+        error: e.map(|e| window_error(service_error(e))),
+        taint: 0,
+    }
 }
 
 /// An in-stream refusal on the attach stream.
 pub fn failure(e: &GatewayError) -> g::Failure {
+    failure_of(service_error(e))
+}
+
+/// A failed call as an in-stream refusal: `problem` set as for
+/// [`window_error`], the old fields filled from it (error codes spec 9.3).
+pub fn failure_of(e: rt::ServiceError) -> g::Failure {
+    failure_for(e, Caller::Client)
+}
+
+/// [`failure_of`] for a call `caller` made ([`caller_of`]).
+pub fn failure_for(e: rt::ServiceError, caller: Caller<'_>) -> g::Failure {
+    let e = window_error_for(e, caller);
+    let problem = e.problem.map(|p| *p).unwrap_or_default();
     g::Failure {
-        code: e.code().to_owned(),
-        message: e.to_string(),
-        next: e.next_step().to_owned(),
-        retry_after_ms: e.retry_after().map_or(0, millis),
+        code: e.code,
+        message: e.message,
+        next: e.next,
+        retry_after_ms: problem.retry_after_ms.unwrap_or(0),
+        problem: Some(problem),
     }
 }
 

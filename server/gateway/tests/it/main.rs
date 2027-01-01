@@ -30,4 +30,5 @@ mod rate;
 mod scaffold;
 mod sdk_ts;
 mod session;
+mod show;
 mod treesub;
