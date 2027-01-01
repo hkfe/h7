@@ -321,7 +321,7 @@ impl File<'_> {
 /// For each token, the index of the bracket closing it when it opens one
 /// (`tokens.len()` when not closed), else its own index. Any closing
 /// bracket closes the innermost open one, as a depth count would.
-fn pairs(tokens: &[Token]) -> Vec<usize> {
+pub(super) fn pairs(tokens: &[Token]) -> Vec<usize> {
     let mut out: Vec<usize> = (0..tokens.len()).collect();
     let mut open = Vec::new();
     for (k, t) in tokens.iter().enumerate() {
