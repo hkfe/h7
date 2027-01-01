@@ -3,7 +3,9 @@
 //! again and sets every source; this only maps the shapes.
 
 use h7_backend_contract::catalog::{ModelOption, OptionKind, ProviderCommand, ProviderModel, Risk};
+use h7_backend_contract::{BackendManifest, PluginTools, Reach};
 use h7_services_api::pb::catalog as c;
+use h7_services_api::registry;
 
 fn kind(k: OptionKind) -> c::OptionKind {
     match k {
@@ -84,7 +86,8 @@ fn command(cmd: ProviderCommand) -> c::Command {
 
 /// A provider that answered: enabled, with the models and commands it
 /// offered (each list whole, as the provider last reported it). Its
-/// `takes_over` and `default` are left unset for the caller to fill.
+/// `takes_over`, `default`, `hook_coverage` and `plugin_tools` are left
+/// for the caller to fill.
 pub fn provider_set(
     id: &str,
     label: &str,
@@ -103,12 +106,15 @@ pub fn provider_set(
         takes_over: None,
         default: None,
         accounts: Vec::new(),
+        hook_coverage: Vec::new(),
+        plugin_tools: None,
     }
 }
 
 /// A provider that cannot run now (its CLI is missing or failed to start):
 /// disabled, with `reason` in the server's words, and nothing to pick. Its
-/// `takes_over` and `default` are left unset for the caller to fill.
+/// `takes_over`, `default`, `hook_coverage` and `plugin_tools` are left
+/// for the caller to fill.
 pub fn provider_down(id: &str, label: &str, order: u32, reason: String) -> c::ProviderSetEvent {
     c::ProviderSetEvent {
         id: id.to_owned(),
@@ -121,5 +127,43 @@ pub fn provider_down(id: &str, label: &str, order: u32, reason: String) -> c::Pr
         takes_over: None,
         default: None,
         accounts: Vec::new(),
+        hook_coverage: Vec::new(),
+        plugin_tools: None,
+    }
+}
+
+/// How much each hook point sees on the backend (plugin API v3 8.6), one
+/// entry per point: `tool.check` as its `backend.toml [hooks]` says; H7
+/// runs every other point itself, so those see all.
+pub fn hook_coverage(manifest: &BackendManifest) -> Vec<c::HookCoverage> {
+    registry::HOOKS
+        .iter()
+        .map(|h| {
+            let reach = match h.key {
+                "tool_check" => manifest.hooks.tool_check,
+                _ => Reach::All,
+            };
+            c::HookCoverage {
+                point: h.name.to_owned(),
+                reach: hook_reach(reach) as i32,
+            }
+        })
+        .collect()
+}
+
+fn hook_reach(r: Reach) -> c::HookReach {
+    match r {
+        Reach::All => c::HookReach::All,
+        Reach::Asked => c::HookReach::Asked,
+    }
+}
+
+/// How the backend's agent gets plugin tools (plugin API v3 14.1), as its
+/// `backend.toml [tools]` says.
+pub fn plugin_tools(manifest: &BackendManifest) -> c::PluginTools {
+    match manifest.tools.plugin_tools {
+        PluginTools::Mcp => c::PluginTools::Mcp,
+        PluginTools::Native => c::PluginTools::Native,
+        PluginTools::None => c::PluginTools::None,
     }
 }

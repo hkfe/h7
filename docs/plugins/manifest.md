@@ -96,6 +96,29 @@ mount. See [`api/interfaces.md`](api/interfaces.md).
 picker = "1.0"
 ```
 
+`tool.check` sees every tool call on Claude and the API backend, but only
+the calls Codex and ACP agents ask about. A thread on such a backend says
+so once (`h7/thread_hook_coverage`). `Hooks:Coverage(thread)` lists what
+each point sees on the thread's backend now, as `{ Point, Reach }` with
+`Reach` `all` or `asked`, so a guard can report the gap in its `health()`.
+
+The API backend's engine can offer a plugin's `[tools]` to the agent
+once the server builds its factory, which has not landed yet. It offers
+each one as `<plugin>_<tool>` (the API takes no dot), asks the approval
+gate about each call, runs it, and shows it as `<plugin>.<tool>`. An
+error reaches the model worded by its class. Claude Code, Codex and ACP
+agents get them through H7's MCP endpoint for the thread, over local
+HTTP, with a token for each session. Claude Code and Codex call a tool
+`mcp__h7__<plugin>_<tool>`, and the transcript and the approval card
+show `<plugin>.<tool>`. ACP agents name it their own way: OpenCode's
+`h7_<plugin>_<tool>` shows as `<plugin>.<tool>` too. Gemini names the
+tool only in its permission request, so its card shows `<plugin>.<tool>`
+but its transcript row keeps Gemini's own title. Gemini's request also
+carries no arguments, so the endpoint asks about the call again. An ACP
+agent gets plugin tools only when it declares HTTP MCP; one that takes
+only stdio gets a notice instead. The catalog's `Provider.plugin_tools` says how each backend's agent
+gets plugin tools: `native`, `mcp` or `none`. Clients do not show it yet.
+
 `h7 plugin new <name> [--with ui,tools,storage] [--dir PATH]` makes a
 schema-3 plugin that passes the check: a command, a key action and a
 setting, plus a status bar segment, a tool the agent can call, or a

@@ -8,7 +8,7 @@ The server owns every list and writes all wording (labels, help, reasons);
 clients only draw what it sends. On any change the server writes the whole
 list again: there are no partial merges.
 
-Version 1.7.0. Declare it under `[services]` in `plugin.toml` as `catalog = "^1.7"`, then get it with `local Catalog = h7:GetService("Catalog")`.
+Version 1.8.0. Declare it under `[services]` in `plugin.toml` as `catalog = "^1.8"`, then get it with `local Catalog = h7:GetService("Catalog")`.
 
 Its types are in `devtools/docs/types/services/Catalog.d.luau` in the repo.
 
@@ -97,7 +97,7 @@ and settings.
 | `PluginCommandsSet` | `plugin: string`, `commands: { CatalogCommand }` |
 | `PluginOptionsSet` | `plugin: string`, `options: { CatalogOption }` |
 | `ProviderRemoved` | `id: string` |
-| `ProviderSet` | `id: string`, `label: string`, `enabled: boolean`, `reason: string?`, `order: number`, `models: { CatalogModelEntry }`, `commands: { CatalogCommand }`, `takes_over: boolean?`, `default: boolean?`, `accounts: { CatalogAccount }` |
+| `ProviderSet` | `id: string`, `label: string`, `enabled: boolean`, `reason: string?`, `order: number`, `models: { CatalogModelEntry }`, `commands: { CatalogCommand }`, `takes_over: boolean?`, `default: boolean?`, `accounts: { CatalogAccount }`, `hook_coverage: { CatalogHookCoverage }`, `plugin_tools: CatalogPluginTools?` |
 | `Selected` | `thread: string`, `provider: string`, `model: string`, `options: { [string]: string }`, `account: string?` |
 | `SettingChanged` | `id: string`, `value: string` |
 | `SettingsSet` | `settings: { CatalogOption }` |

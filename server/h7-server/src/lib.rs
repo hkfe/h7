@@ -15,6 +15,7 @@ pub mod defaults;
 pub mod error;
 pub mod explain;
 pub mod import05;
+pub mod mcp;
 pub mod node;
 pub mod offers;
 pub mod open_chat;

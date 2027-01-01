@@ -8,6 +8,7 @@ mod backend;
 mod catalog;
 mod contract;
 mod driver;
+mod mcp_tools;
 mod parse;
 mod presets;
 mod resume;

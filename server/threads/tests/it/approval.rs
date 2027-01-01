@@ -803,3 +803,21 @@ fn a_rule_kept_by_name_before_reads_as_its_kind() {
     let read = json!({"file_path": "src/a.rs"});
     assert!(eligible(&kept, &shared, cwd, "Read", &read).is_empty());
 }
+
+/// "Always allow" on a plugin tool is kept by its H7 name (plugin API v3
+/// 14.1), so it holds on every backend: Claude and Codex both call it
+/// `mcp__h7__<plugin>_<tool>`, the `api` backend `<plugin>.<tool>`.
+#[test]
+fn always_allow_on_a_plugin_tool_made_on_claude_holds_after_a_swap_to_codex() {
+    let input = json!({"query": "todo"});
+    let on_claude = Rule::for_request("mcp__h7__notes_search", &input).unwrap();
+    let kept = on_claude.in_kind_form(&input);
+    assert_eq!(kept, Rule::Tool("notes.search".into()));
+    assert!(kept.allows("mcp__h7__notes_search", &input), "Codex's call");
+    assert!(
+        kept.allows("notes.search", &input),
+        "the api backend's call"
+    );
+    assert!(!kept.allows("mcp__h7__notes_delete", &input));
+    assert!(!kept.allows("mcp__other__notes_search", &input));
+}
