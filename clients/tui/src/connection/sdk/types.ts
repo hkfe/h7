@@ -5,6 +5,7 @@
 // services; tests give fakes.
 
 import type { MessageInitShape } from "@bufbuild/protobuf"
+import type { ToolConfirm } from "@h7/client"
 import type { RunReply, RunRequestSchema } from "@h7/client/pb/h7/svc/commands_pb"
 
 import type {
@@ -82,6 +83,8 @@ export interface Ports {
   onAccounts(fn: () => void): () => void
   /** thread.use_account. */
   useAccount(req: { thread: string; account: string; accepted: readonly string[] }): Promise<AccountMove>
+  /** tools.list: the tools plugins give, each with its confirm text. */
+  tools(): Promise<ToolConfirm[]>
 }
 
 export interface Decoders {

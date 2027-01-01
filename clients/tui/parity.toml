@@ -169,7 +169,7 @@
 "call:threads.list" = "gap until 2027-03-31: drawn, but no conformance scenario backs it yet"
 "call:threads.transcript" = "gap until 2027-03-31: drawn, but no conformance scenario backs it yet"
 "call:tools.invoke" = "no: agents and plugins run tools"
-"call:tools.list" = "gap until 2027-03-31: no tools view (plugin tools are deferred)"
+"call:tools.list" = "gap until 2027-03-31: read only for a plugin tool's confirm text on its approval card; no tools view or conformance scenario yet"
 "call:tools.register" = "no: plugin-only; a tool is owned by its caller"
 "call:tools.unregister" = "no: plugin-only; a tool is owned by its caller"
 "call:usage.budget" = "no: the calling actor's own budget, for plugins"

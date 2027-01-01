@@ -288,6 +288,7 @@ models = 9
 modes = 10
 name = 2
 resume = 5
+source = 15
 steer = 8
 subagents = 6
 why = 14
@@ -306,6 +307,7 @@ models = "list<ModelInfo>"
 modes = "list<ModeInfo>"
 name = "string"
 resume = "bool"
+source = "string?"
 steer = "bool"
 subagents = "string"
 why = "string?"
@@ -411,6 +413,7 @@ max_output = 5
 name = 2
 price_input_per_mtok = 11
 price_output_per_mtok = 12
+source = 13
 
 [messages."h7.svc.backends.ModelInfo".retired]
 
@@ -427,6 +430,7 @@ max_output = "u64"
 name = "string"
 price_input_per_mtok = "f64?"
 price_output_per_mtok = "f64?"
+source = "string?"
 
 [messages."h7.svc.backends.ModelLabelReply".live]
 label = 1

@@ -103,6 +103,7 @@ export function fakePorts(calls: string[]): Ports & { limits: Map<string, Limits
     clearNotice: async (address) => (calls.push(`clear ${address}`), address.includes("/svc/notices/")),
     runCommand: async (req) => (calls.push(`run ${req.line}${req.thread ? ` ${req.thread}` : ""}`), handled()),
     pluginLog: async (name) => [`info ${name} started`],
+    tools: async () => [],
     stop: async () => void calls.push("stop"),
     updateReady: async (version) => void calls.push(`update_ready ${version}`),
     viewEvent: async () => ({}),

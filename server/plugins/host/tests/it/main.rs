@@ -11,6 +11,7 @@ mod support;
 
 mod actor;
 mod api_levels;
+mod backends;
 mod catalog;
 mod derive;
 mod dev;

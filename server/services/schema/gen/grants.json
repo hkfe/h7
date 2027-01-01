@@ -95,7 +95,7 @@
       "params": {}
     },
     "backends": {
-      "version": "1.0.0",
+      "version": "1.1.0",
       "local": false,
       "scopes": {
         "complete": {
@@ -108,6 +108,17 @@
           "eager": false,
           "tiers": [],
           "methods": ["backends.complete"]
+        },
+        "preset": {
+          "doc": "Add agents to the backend list: each runs a program the plugin names, with the arguments it gives.",
+          "basic": false,
+          "implies": [],
+          "grantable": true,
+          "sensitive": true,
+          "consent": "install",
+          "eager": false,
+          "tiers": [],
+          "methods": []
         },
         "read": {
           "doc": "See the backends and their models.",

@@ -53,6 +53,7 @@ const TABLE: &[(&str, &str, Column)] = &[
     ("approvals", "read", Basic),
     ("approvals", "write", Sensitive),
     ("backends", "complete", Listed),
+    ("backends", "preset", Sensitive),
     ("backends", "read", Basic),
     ("catalog", "follow", NotGrantable),
     ("catalog", "plugin", NotGrantable),
