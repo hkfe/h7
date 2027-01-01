@@ -132,7 +132,7 @@ pub fn resolve(
 ) -> Result<String, (Code, String)> {
     let Some(range) = uses.get(name) else {
         return Err((
-            codes::legacy::DEP_MISSING,
+            codes::PLUGIN_DEP_MISSING,
             format!("{name} is not under [uses] in plugin.toml"),
         ));
     };
@@ -229,7 +229,7 @@ mod tests {
         let code = |r: Result<String, (Code, String)>| r.unwrap_err().0;
         assert_eq!(
             code(resolve(&defs, &uses, &two, None, "other")),
-            codes::legacy::DEP_MISSING
+            codes::PLUGIN_DEP_MISSING
         );
         assert_eq!(
             code(resolve(&defs, &uses, &BTreeMap::new(), None, "status")),

@@ -154,7 +154,7 @@ fn interface_calls_the_provider_the_host_finds_or_refuses_with_its_code() {
             "no installed plugin provides picker".to_string(),
         )),
         _ => Err((
-            codes::legacy::DEP_MISSING,
+            codes::PLUGIN_DEP_MISSING,
             format!("{name} is not under [uses] in plugin.toml"),
         )),
     });
