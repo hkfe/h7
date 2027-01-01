@@ -6,7 +6,9 @@ description: When H7 does not start, a window waits, a plugin fails, or you want
 
 ## Error codes
 
-Every error H7 reports has a code, such as `h7/backend_limited`. `h7 explain h7/backend_limited` says what a code means, who can fix it and what to do next; a bare name, as in `h7 explain busy`, works too. [Error codes](../errors.md) lists every code H7 has.
+Every error H7 reports has a code, such as `h7/backend_limited`. `h7 explain h7/backend_limited` says what a code means, who can fix it and what to do next; a bare name, as in `h7 explain busy`, works too. A plugin's codes start with its name instead (`git/no_repo`), and `h7 explain` reads them from the installed plugin. [Error codes](../errors.md) lists every code H7 has, and [Debugging](debugging.md#a-code-you-do-not-know) says more.
+
+A command that fails exits with the status of its code's class: 2 for a request that was wrong, 6 for a network failure, 1 for a bug in H7, 130 when you stopped it with Ctrl+C. [Error codes](../errors.md#classes) has the full table.
 
 ## The server
 

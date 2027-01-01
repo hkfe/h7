@@ -162,8 +162,14 @@ async fn typed_errors_travel_with_code_message_next_and_details() {
             .id,
         "missing"
     );
+    assert_eq!(e.fields, [("id".to_string(), "missing".to_string())]);
+    // The field values do not travel on their own.
     let wire: pb::common::ServiceError = e.clone().into();
-    assert_eq!(rt::ServiceError::from(wire), e);
+    let sent = rt::ServiceError {
+        fields: Vec::new(),
+        ..e
+    };
+    assert_eq!(rt::ServiceError::from(wire), sent);
     assert_eq!(unary("rename", &[]).await.unwrap_err().code, "h7/conflict");
 }
 

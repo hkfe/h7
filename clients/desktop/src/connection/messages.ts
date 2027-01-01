@@ -1,8 +1,17 @@
 // What the app asks of its link and hears from it.
 
+import type { ClientCommand } from "@h7/client"
+
 import type { AgentResult, ApproveScope, Attachment, Chat, Command, Decision, Event, QueueOp, Scope, SendResult, SessionInfo, SessionResult, UiPiece } from "../model"
 
 type Nothing = Record<string, never>
+
+/** How a `/` line settled: done by the server (`handled`), the window's own to do (`local`), or words for the agent (`send`; without it, the line as typed). */
+export interface CommandRun {
+  handled: boolean
+  local?: ClientCommand
+  send?: string
+}
 
 /** Each request by its `type`: what it says, and what its answer is. */
 interface Requests {
@@ -23,7 +32,7 @@ interface Requests {
   "sessions.list": [object, { sessions: SessionInfo[] }]
   "commands.list": [{ session_id?: string; cwd: string }, { commands: Command[] }]
   /** `handled`: false when no such command is the server's to run. */
-  "command.run": [{ session_id?: string; cwd: string; name: string; args: string }, { handled: boolean }]
+  "command.run": [{ session_id?: string; cwd: string; name: string; args: string }, CommandRun]
   /** Answers a `pick` with option `value`; null closes it. */
   "ui.reply": [{ ui_id: string; value: number | null }, Nothing]
   /** Whether the user looks at the window, and since when they did nothing. */

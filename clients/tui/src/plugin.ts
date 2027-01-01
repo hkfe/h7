@@ -19,9 +19,13 @@ import { delimiter, dirname, join } from "node:path"
 
 import { createInterface } from "node:readline/promises"
 
+import { Codes } from "@h7/client"
+
 import { h7Home } from "./connection/address"
 import type { Request, UiMessage } from "./connection/port"
+import { h7Code, linkClosed } from "./connection/sdk/errors"
 import { serverPath } from "./connection/start"
+import { childStatus, fail, failedStatus } from "./exit"
 
 /** The ways to start Python, in the order they are tried (as in h7-server's pkg.rs). */
 export const CANDIDATES: [string, string[]][] = [
@@ -31,10 +35,10 @@ export const CANDIDATES: [string, string[]][] = [
 ]
 
 export const NO_PYTHON =
-  "h7 plugin needs Python 3.9 or later, and none was found (tried py -3, python3 and python). " +
-  "Install it from https://www.python.org/downloads/ or the Microsoft Store and try again; " +
+  "h7: h7 plugin needs Python 3.9 or later, and none was found (tried py -3, python3 and python). " +
+  "It is at https://www.python.org/downloads/ or in the Microsoft Store; " +
   "if it is installed, check that it is on PATH or that its app execution aliases are turned on in Windows settings. " +
-  "Only `h7 plugin search` and `h7 plugin info` need it."
+  "Only `h7 plugin search` and `h7 plugin info` need it"
 
 export interface Python {
   program: string
@@ -160,13 +164,15 @@ export interface PluginDeps {
   err?: (text: string) => void
   /** Runs a program on this terminal: its exit code (tests give a fake). */
   run?: (program: string, args: string[], env: NodeJS.ProcessEnv) => number
+  /** Finds Python (tests give a fake). */
+  findPython?: (path: string | undefined) => Python | undefined
 }
 
-/** Runs `program` with this terminal's input and output: its exit code, or the error that stopped it starting. */
+/** Runs `program` with this terminal's input and output: its exit code (130 after Ctrl+C), or the error that stopped it starting. */
 function runHere(program: string, args: string[], env: NodeJS.ProcessEnv): number {
   const done = spawnSync(program, args, { stdio: "inherit", windowsHide: true, env })
   if (done.error) throw done.error
-  return done.status ?? 1
+  return childStatus(done)
 }
 
 /** `h7 plugin <verb> ...` as `h7-server plugin <verb> ...`: the server binary runs it, no server needs to run. Returns the exit code. */
@@ -176,20 +182,8 @@ export function runServerCli(argv: string[], env: NodeJS.ProcessEnv = process.en
   try {
     return run(server, ["plugin", ...argv], { ...env, H7_HOME: h7Home(env) })
   } catch (error) {
-    ;(deps.err ?? ((t: string) => void process.stderr.write(`${t}\n`)))(
-      `h7: could not run ${server}: ${(error as Error).message} (set H7_SERVER to the h7-server binary)`,
-    )
-    return 1
+    return fail(Codes.CLIENT_SPAWN_FAILED, `h7: could not run ${server}: ${(error as Error).message} (set H7_SERVER to the h7-server binary)`, deps.err)
   }
-}
-
-/** The SDK codes a request fails with when the link to the server closes under it. */
-const LINK_CLOSED: ReadonlySet<string> = new Set(["h7/sdk_closed", "h7/sdk_reconnected"])
-
-function codeOf(e: unknown): string | undefined {
-  const details = (e as { details?: { code?: unknown } } | null)?.details
-  const code = typeof details?.code === "string" ? details.code : (e as { code?: unknown } | null)?.code
-  return typeof code === "string" ? code : undefined
 }
 
 /** Asks on this terminal; with no terminal there is no one to ask here. */
@@ -245,7 +239,7 @@ export async function runOnServer(argv: string[], deps: PluginDeps = {}): Promis
     link = await open(home, env)
   } catch (error) {
     err(`h7: cannot reach h7-server: ${(error as Error).message}`)
-    return 1
+    return failedStatus(error)
   }
   const asking = new Map<string, AbortController>()
   link.onUi((m) => {
@@ -280,13 +274,14 @@ export async function runOnServer(argv: string[], deps: PluginDeps = {}): Promis
     }
     return 0
   } catch (error) {
-    const code = codeOf(error)
-    if (code !== undefined && LINK_CLOSED.has(code)) {
+    if (linkClosed(error)) {
       err("h7: the link to h7-server closed before /plugin finished (did the server stop?): see server.log, or run /plugin in an H7 window")
-      return 1
+      return failedStatus(error)
     }
-    err(`h7: ${(error as Error).message}${code && code.startsWith("h7/") ? ` [${code}]` : ""}`)
-    return 1
+    const code = h7Code(error)
+    err(`h7: ${(error as Error).message}${code === undefined ? "" : ` [${code}]`}`)
+    // A coded failure exits with its class's status (error codes spec 16).
+    return failedStatus(error)
   } finally {
     for (const stop of asking.values()) stop.abort()
     link.close()
@@ -309,16 +304,10 @@ export async function runPlugin(argv: string[], env: NodeJS.ProcessEnv = process
     return 1
   }
   const server = serverPath(env)
-  const python = findPython(env.PATH ?? env.Path)
-  if (!python) {
-    process.stderr.write(`${NO_PYTHON}\n`)
-    return 1
-  }
+  const python = (deps.findPython ?? findPython)(env.PATH ?? env.Path)
+  if (!python) return fail(Codes.CLIENT_NO_PYTHON, NO_PYTHON, deps.err)
   const handler = handlerPath(env)
-  if (!handler) {
-    process.stderr.write("h7: the plugin handler (h7pkg) is missing: it belongs next to h7, or set H7_PKG to its folder\n")
-    return 1
-  }
+  if (!handler) return fail(Codes.CLIENT_NO_UPDATER, "h7: the plugin handler (h7pkg) is missing: it belongs next to h7, or set H7_PKG to its folder", deps.err)
   const version = serverVersion(server)
   const done = spawnSync(python.program, [...python.args, "-I", "-B", handler, ...argv], {
     stdio: "inherit",
@@ -331,9 +320,6 @@ export async function runPlugin(argv: string[], env: NodeJS.ProcessEnv = process
       PYTHONDONTWRITEBYTECODE: "1",
     },
   })
-  if (done.error) {
-    process.stderr.write(`h7: could not run ${python.program}: ${done.error.message}\n`)
-    return 1
-  }
-  return done.status ?? 1
+  if (done.error) return fail(Codes.CLIENT_SPAWN_FAILED, `h7: could not run ${python.program}: ${done.error.message}`, deps.err)
+  return childStatus(done)
 }

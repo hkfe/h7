@@ -1,3 +1,7 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 msrv = "1.95"
+# rt::ServiceError is 144 bytes: it keeps the raise site's field values
+# for the error codes envelope (error codes spec 7.3), and every service's
+# typed errors hold one.
+large-error-threshold = 160
