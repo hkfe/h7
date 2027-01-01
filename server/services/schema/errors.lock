@@ -309,6 +309,7 @@
 "h7/plugin_overrun" = { since = "0.6.0" }
 "h7/plugin_problems" = { since = "0.6.0" }
 "h7/plugin_refused" = { since = "0.6.0" }
+"h7/plugin_revoked" = { since = "0.6.0" }
 "h7/plugin_runs_parked" = { since = "0.6.0" }
 "h7/plugin_service_undeclared" = { since = "0.6.0" }
 "h7/plugin_service_unknown" = { since = "0.6.0" }

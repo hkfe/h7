@@ -112,6 +112,17 @@ impl Source for Folder {
     }
 }
 
+/// The revocation feed's file under the index's root (plugin API v3
+/// spec 17.4); its signature is `<FEED>.sig`.
+pub const FEED: &str = "revoked.json";
+
+/// The revocation feed and its signature, as `source` has them. The error
+/// is why they could not be fetched: the last good feed stays in force.
+// h7-lint: allow(plain-error) a Source's error is its reason; the feed reader keeps it as offline
+pub fn feed(source: &dyn Source) -> Result<(Vec<u8>, Vec<u8>), String> {
+    Ok((source.get(FEED)?, source.get(&format!("{FEED}.sig"))?))
+}
+
 /// What a build's signature covers.
 pub fn build_message(name: &str, version: &Version, build: &Build, sha256: &str) -> String {
     format!(

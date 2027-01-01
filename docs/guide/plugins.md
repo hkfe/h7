@@ -49,6 +49,8 @@ h7 plugin reset-defaults [name]   bring the default plugins back
 
 Installing a plugin installs what it needs first. Every plugin comes from the signed library index: H7 checks the index's signature, then each build's hash and signature, and installs nothing that fails, or anything at all while the index cannot be read. H7 will not replace a plugin whose files you changed, or one it did not install; `h7 plugin remove --force` removes it.
 
+When a plugin version turns out to be bad, the library lists it in a signed revocation feed. H7 reads the feed at start and every 6 hours. A version the feed disables is stopped and shown as broken with the reason (`h7/plugin_revoked`); its files stay, and `/plugin update` takes the safe version when there is one. A version the feed only warns about keeps running, with the reason under it in `/plugin`. A plugin you load from a dev folder is only ever warned. `h7 plugin health` says when the feed H7 fetched did not verify, or when the one in force is out of date.
+
 ## Services and scopes
 
 A plugin reaches H7 only through services: UI, Sessions, Storage, Exec, Net and the rest. Its manifest lists each service it uses, and a call to one it did not list fails. Some services go further:
