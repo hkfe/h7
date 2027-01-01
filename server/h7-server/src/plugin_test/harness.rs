@@ -18,6 +18,11 @@
 //! through the host's registry, as a chain would, and returns its verdict
 //! in the shape the handler returns it (plugin API v3 16.6).
 //!
+//! `CallTool(name, input, thread?)` runs one of the plugin's tools through
+//! the host's tool registry, as the tools service's runner does, and
+//! returns what the model would read and whether it reads it as an error
+//! (plugin API v3 14.1).
+//!
 //! Every method settles before it returns: the plugin and the fake
 //! services have done all they can at the current time. A method that
 //! the plugin or H7 refuses returns `(false, H7Error)` to the Luau
@@ -40,6 +45,7 @@ use h7_errors::codes;
 use h7_kernel::{Address, SendError};
 use h7_plugins_host::derive::PluginDeriver;
 use h7_plugins_host::hooks::Ran;
+use h7_plugins_host::tools::{self as host_tools, Ran as ToolRan};
 use h7_plugins_runtime::error::UNAVAILABLE;
 use h7_plugins_runtime::hooks::Outcome;
 use h7_services_api::pb::intents as i;
@@ -473,6 +479,29 @@ async fn run_hook(
 ) -> mlua::Result<Ran> {
     let hooks = parts.host.hooks();
     let run = hooks.run(&test.plugin.name, point, input);
+    tokio::pin!(run);
+    loop {
+        serve(lua, test, parts)?;
+        tokio::select! {
+            r = &mut run => return Ok(r),
+            () = parts.fakes.notify.notified() => {}
+        }
+    }
+}
+
+/// Runs the plugin's handler for `tool` with `input` (JSON) through the
+/// host's tool registry, answering service calls meanwhile (a handler may
+/// wait on one).
+async fn run_tool(
+    lua: &Lua,
+    test: &Test,
+    parts: &Parts,
+    tool: &str,
+    input: String,
+    thread: Option<String>,
+) -> mlua::Result<ToolRan> {
+    let tools = parts.host.tools();
+    let run = tools.run(&test.plugin.name, tool, input, thread);
     tokio::pin!(run);
     loop {
         serve(lua, test, parts)?;
@@ -1185,6 +1214,37 @@ impl UserData for TestRef {
                 }
             })
         });
+
+        m.add_method(
+            "CallTool",
+            |lua, this, (name, input, thread): (String, Lv, Option<String>)| {
+                let json = match input {
+                    Lv::Nil => serde_json::json!({}),
+                    v => lua.from_value::<serde_json::Value>(v)?,
+                };
+                // An empty Luau table reads as a list; a tool takes an object.
+                let json = match json {
+                    serde_json::Value::Array(a) if a.is_empty() => serde_json::json!({}),
+                    other => other,
+                };
+                let input = json.to_string();
+                this.drive(lua, async |lua, test, parts| {
+                    let plugin = test.plugin.name.clone();
+                    let ran = run_tool(lua, test, parts, &name, input.clone(), thread.clone());
+                    let ran = ran.await?;
+                    if ran == ToolRan::Unknown {
+                        return failed(
+                            lua,
+                            UNAVAILABLE.as_str(),
+                            &format!("{plugin} declares no tool {name}"),
+                            &format!("declare [tools.{name}] in plugin.toml"),
+                        );
+                    }
+                    let (text, is_error) = host_tools::answer(&format!("{plugin}.{name}"), ran);
+                    done(lua, (text, is_error))
+                })
+            },
+        );
 
         m.add_method(
             "Emit",

@@ -25,7 +25,7 @@ use h7_plugins_runtime::rt::{
 };
 use h7_plugins_runtime::scrub::redact;
 use h7_plugins_runtime::ui::intent::{self, AskOutcome};
-use h7_plugins_runtime::{bridge, exports, future, hooks, loader, tasks, ui};
+use h7_plugins_runtime::{bridge, exports, future, hooks, loader, tasks, tools, ui};
 use h7_services_api::pb::common::{Call, Event, Reply, StreamClose, call::Target, reply};
 use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugin::{
@@ -128,6 +128,8 @@ pub struct Shared {
     pub notices: Arc<dyn NoticeSink>,
     /// Who holds each hook point (plugin API v3 8.3).
     pub hooks: Arc<crate::hooks::HookRegistry>,
+    /// The running plugins that give tools (plugin API v3 14.1).
+    pub tools: Arc<crate::tools::ToolRegistry>,
     /// Where typed thread events read their entries and the Thread
     /// node (plugin API v3 8.5): none until the server sets one.
     pub threads: crate::events::Threads,
@@ -173,6 +175,8 @@ pub enum Wake {
     WindowGone(String),
     /// Run the hook call the registry numbered so (plugin API v3 8.3).
     Hook(u64),
+    /// Run the tool call the registry numbered so (plugin API v3 14.1).
+    Tool(u64),
 }
 
 /// Wakes incarnation `inc`, whose context is `ctx`, to fire
@@ -552,6 +556,10 @@ impl PluginActor {
             ("Log", h7_plugins_runtime::log::local()),
             ("Notices", h7_plugins_runtime::errors::notices_local()),
             ("Hooks", hooks::hooks_local(hook_points(m))),
+            (
+                "Tools",
+                tools::tools_local(m.tools.keys().cloned().collect()),
+            ),
             ("Threads", h7_plugins_runtime::events::threads_local()),
         ];
         // Its codes, for `h7 explain` and for the plugins it hands errors.
@@ -593,10 +601,10 @@ impl PluginActor {
             exports::set_version(lua, &version);
             loader::load(lua, &code)?;
             exports::loaded(lua);
-            Ok((ui::handlers(lua), hooks::loaded(lua)))
+            Ok((ui::handlers(lua), hooks::loaded(lua), tools::loaded(lua)))
         }))
         .await;
-        let (handlers, hooked) = match load {
+        let (handlers, hooked, handled) = match load {
             Ok(h) => h,
             Err(f) => {
                 self.shared.pool.remove(&vm);
@@ -683,6 +691,15 @@ impl PluginActor {
             ctx.clone(),
             crate::hooks::holders(m, &hooked),
         );
+        // Its tools take calls from now on (plugin API v3 14.1).
+        self.shared.tools.started(
+            &self.name,
+            self.inc,
+            ctx.clone(),
+            (m.tools.iter())
+                .map(|(name, t)| (name.clone(), t.timeout_ms))
+                .collect(),
+        );
         let started = StartedEvent {
             name: self.name.clone(),
             version: m.version.to_string(),
@@ -706,12 +723,13 @@ impl PluginActor {
             }
         });
         // After `plugins.started`, which clears the notices of earlier runs.
-        self.check_handlers(ctx, m, &handlers);
+        let handled: BTreeSet<String> = handled.into_iter().collect();
+        self.check_handlers(ctx, m, &handlers, &handled);
         Ok(Ok(()))
     }
 
-    /// Compares the manifest's commands and keys with the handlers the
-    /// load registered (contract spec 8.6). What differs goes in the log
+    /// Compares the manifest's commands, keys and tools with the handlers
+    /// the load registered (contract spec 8.6). What differs goes in the log
     /// once per plugin version, a line per name, and in the plugin's
     /// `/plugin` row while it runs. The notice is raised on every start
     /// that finds it, as each start clears the last one.
@@ -720,8 +738,9 @@ impl PluginActor {
         ctx: &Ctx,
         m: &Manifest,
         (commands, keys): &(BTreeSet<String>, BTreeSet<String>),
+        tools: &BTreeSet<String>,
     ) {
-        let problems = crate::host::unhandled(m, commands, keys);
+        let problems = crate::host::unhandled(m, commands, keys, tools);
         if problems.is_empty() {
             self.shared.books.set_unhandled(&self.name, None);
             return;
@@ -875,6 +894,23 @@ impl PluginActor {
                                 let _ = reply.send(outcome);
                             });
                             hooks::serve(lua, point, &input, reply)
+                        })
+                        .await;
+                    }
+                }
+                Wake::Tool(id) => {
+                    if let Some(call) = self.shared.tools.take(id, &self.name, self.inc) {
+                        let (tool, input, thread, reply) =
+                            (call.tool, call.input, call.thread, call.reply);
+                        // Its H7 name words a failure; `tool` finds the handler.
+                        let named = format!("{}.{tool}", self.name);
+                        // A job that never runs drops `reply`: the caller
+                        // hears the plugin stopped.
+                        self.job(faults, Entry::Call, move |lua| {
+                            let reply: tools::Reply = Box::new(move |outcome| {
+                                let _ = reply.send(outcome);
+                            });
+                            tools::serve(lua, &named, &tool, &input, thread.as_deref(), reply)
                         })
                         .await;
                     }
@@ -1610,6 +1646,7 @@ impl PluginActor {
         self.shared.pool.remove(&live.vm);
         self.shared.settings.stopped(&self.name, self.inc);
         self.shared.hooks.stopped(&self.name, self.inc);
+        self.shared.tools.stopped(&self.name, self.inc);
         let ctx = live.ctx.clone();
         // The pump stops first. An open it is sending right now is not in
         // the list below; it sees `stopped` and cancels that one itself.

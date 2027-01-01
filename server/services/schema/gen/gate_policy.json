@@ -2130,11 +2130,67 @@
         }
       }
     },
+    "tools.invoke": {
+      "tool": "tools:invoke",
+      "stream": false,
+      "request": "h7.svc.tools.InvokeRequest",
+      "args": {
+        "name": {
+          "n": 1,
+          "type": "string",
+          "secret": false
+        },
+        "input_json": {
+          "n": 2,
+          "type": "string",
+          "secret": false
+        },
+        "thread": {
+          "n": 3,
+          "type": "address?",
+          "secret": false
+        }
+      }
+    },
     "tools.list": {
       "tool": "tools:read",
       "stream": false,
       "request": "h7.svc.tools.ListRequest",
       "args": {}
+    },
+    "tools.register": {
+      "tool": "tools:register",
+      "stream": false,
+      "request": "h7.svc.tools.RegisterRequest",
+      "args": {
+        "name": {
+          "n": 1,
+          "type": "string",
+          "secret": false
+        },
+        "description": {
+          "n": 2,
+          "type": "string",
+          "secret": false
+        },
+        "input_schema_json": {
+          "n": 3,
+          "type": "string",
+          "secret": false
+        }
+      }
+    },
+    "tools.unregister": {
+      "tool": "tools:register",
+      "stream": false,
+      "request": "h7.svc.tools.UnregisterRequest",
+      "args": {
+        "name": {
+          "n": 1,
+          "type": "string",
+          "secret": false
+        }
+      }
     },
     "usage.budget": {
       "tool": "usage:read",

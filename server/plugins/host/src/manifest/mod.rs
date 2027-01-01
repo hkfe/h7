@@ -223,7 +223,13 @@ pub struct Service {
 /// A tool the agent can call (`[tools.<name>]`).
 #[derive(Debug, Clone)]
 pub struct ToolDecl {
+    /// What the person reads.
     pub description: String,
+    /// What the model reads (`model_doc`), when it is not the description.
+    pub model_doc: Option<String>,
+    /// A short text for the approval card, with `{field}` holes filled
+    /// from the input (`confirm`).
+    pub confirm: Option<String>,
     /// The install prompt offers to allow it without asking.
     pub read_only: bool,
     /// The call's time limit: 30 s unless it says more, at most 600 s.

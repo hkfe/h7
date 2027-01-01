@@ -1019,6 +1019,9 @@ pub const TOOLS_FAILED: Code = Code::new("h7/tools_failed");
 /// `h7/tools_taken`
 pub const TOOLS_TAKEN: Code = Code::new("h7/tools_taken");
 
+/// `h7/tools_timeout`
+pub const TOOLS_TIMEOUT: Code = Code::new("h7/tools_timeout");
+
 /// `h7/tools_unknown`
 pub const TOOLS_UNKNOWN: Code = Code::new("h7/tools_unknown");
 

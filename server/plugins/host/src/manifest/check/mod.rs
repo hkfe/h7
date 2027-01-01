@@ -23,9 +23,9 @@ use semver::Version;
 use crate::manifest::Manifest;
 use crate::manifest::problem::{Problem, Severity};
 
-/// From this H7 on, a parked capability (a parked call, a `[tools]`
-/// table) fails the check; before it, it is a warning (contract spec 7.6,
-/// decision 13).
+/// From this H7 on, a parked capability (a parked call) fails the check;
+/// before it, it is a warning (contract spec 7.6, decision 13). `[tools]`
+/// is no longer parked (plugin API v3 14.1).
 pub const PARKED_REFUSES_FROM: Version = Version::new(0, 7, 0);
 
 /// How a parked capability shows on H7 `h7`: a warning before

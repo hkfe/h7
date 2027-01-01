@@ -489,6 +489,7 @@ impl PluginHost {
             intents: Arc::default(),
             notices: cfg.notices.clone(),
             hooks: Arc::default(),
+            tools: Arc::default(),
             threads: crate::events::Threads::default(),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.
@@ -562,6 +563,12 @@ impl PluginHost {
     /// handler (plugin API v3 8.3).
     pub fn hooks(&self) -> Arc<crate::hooks::HookRegistry> {
         Arc::clone(&self.0.shared.hooks)
+    }
+
+    /// The running plugins that give tools: the tools service's runner
+    /// calls them through it (plugin API v3 14.1).
+    pub fn tools(&self) -> Arc<crate::tools::ToolRegistry> {
+        Arc::clone(&self.0.shared.tools)
     }
 
     /// Plugins read typed thread events (`Threads.Events`) from `source`
@@ -655,6 +662,8 @@ impl PluginHost {
         let parking = s.shared.hooks.parking(name);
         kernel.park(&addr).await.map_err(HostError::Kernel)?;
         drop(parking);
+        // Its tools are offered again: a lazy one's before it loads.
+        s.shared.tools.forget(name);
         // A stop during the park is cleared too.
         kernel.revive(&addr);
         drop(kernel);
@@ -858,6 +867,7 @@ impl PluginHost {
             drop(parking);
             s.shared.books.revived(name);
             s.shared.hooks.forget(name);
+            s.shared.tools.forget(name);
             kernel.revive(&addr);
         }
         s.recompute_eager();
@@ -959,6 +969,7 @@ impl PluginHost {
         }
         s.shared.books.revived(name);
         s.shared.hooks.forget(name);
+        s.shared.tools.forget(name);
         s.recompute_eager();
         // Its event triggers go with it.
         crate::service::retrigger(s);
@@ -967,13 +978,15 @@ impl PluginHost {
 }
 
 /// What a loaded plugin's handlers and its manifest disagree on
-/// (contract spec 8.6): a declared command or key with no handler, and a
-/// handler with no declaration, which is not listed or bound. Empty when they
-/// agree. `commands` and `keys` are the names it registered handlers for.
+/// (contract spec 8.6): a declared command, key or tool with no handler,
+/// and a handler with no declaration, which is not listed or bound. Empty
+/// when they agree. `commands`, `keys` and `tools` are the names it
+/// registered handlers for (`Tools:Handle` refuses an undeclared tool).
 pub fn unhandled(
     m: &Manifest,
     commands: &BTreeSet<String>,
     keys: &BTreeSet<String>,
+    tools: &BTreeSet<String>,
 ) -> Vec<String> {
     let mut out = Vec::new();
     for (table, call, unlisted, declared, registered) in [
@@ -990,6 +1003,13 @@ pub fn unhandled(
             "no key is bound to ",
             m.keys.keys().collect(),
             keys,
+        ),
+        (
+            "tools",
+            "Tools:Handle",
+            "no agent can call ",
+            m.tools.keys().collect(),
+            tools,
         ),
     ] {
         for name in declared.iter().filter(|n| !registered.contains(**n)) {
