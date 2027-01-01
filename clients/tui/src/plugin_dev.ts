@@ -6,7 +6,9 @@
 // each reload did: the state when it changes (running, waiting, broken
 // with its code, stopped with its problem) and every new line of the
 // plugin's log, where the server writes the check results, why it loaded,
-// the plugin's own lines, its faults and its refusals. Ctrl+C takes the
+// the plugin's own lines, its faults and its refusals. It also prints the
+// plugin's trust card (plugin API v3 17.3) when it changes, so a save that
+// adds a host or a hook shows what the plugin now may do. Ctrl+C takes the
 // folder out again (`plugins.dev_remove`) and exits 0.
 //
 // A folder already loaded (by another `h7 plugin dev`, or listed in
@@ -18,9 +20,12 @@
 
 import { join, resolve } from "node:path"
 
+import type { TrustCardLike } from "@h7/client"
+
 import { h7Home } from "./connection/address"
 import { h7Code, linkClosed } from "./connection/sdk/errors"
 import { failedStatus } from "./exit"
+import { trustText } from "./ui/trust"
 
 /** How often the plugin's state and log are read. */
 export const POLL_MS = 250
@@ -33,6 +38,8 @@ export interface DevPlugin {
   code: string
   message: string
   next: string
+  /** Its trust card; unset from an older server. */
+  card?: TrustCardLike
 }
 
 /** One line of a plugin's log; `at` tells two lines with the same words apart. */
@@ -172,6 +179,7 @@ export async function runDev(argv: string[], deps: DevDeps = {}): Promise<number
   )
   const seen = new Set<string>()
   let last: string | undefined
+  let lastCard: string | undefined
   let failed: unknown
   while (!stop) {
     try {
@@ -180,6 +188,11 @@ export async function runDev(argv: string[], deps: DevDeps = {}): Promise<number
       if (line !== last) {
         last = line
         out(line)
+      }
+      const card = p?.card ? trustText(p.card) : undefined
+      if (card !== undefined && card !== lastCard) {
+        lastCard = card
+        out(card)
       }
       if (p !== undefined) {
         for (const l of await link.log(name)) {

@@ -46,6 +46,7 @@ mod secrets;
 mod service;
 mod settings;
 mod thread_settings;
+mod trust_card;
 mod ui;
 mod warden;
 mod watch;

@@ -48,8 +48,9 @@ pub const UNKNOWN_TIME: &str = "1970-01-01T00:00:00Z";
 
 /// Fields of an entry that describe where its files came from: they go
 /// when the files are replaced. The pin is the person's, not the files':
-/// it stays.
-const OF_THE_FILES: &[&str] = &["commit", "registry", "dependencies", "api"];
+/// it stays. `checks` is what the index checked of the build (the trust
+/// card's, plugin API v3 17.3).
+const OF_THE_FILES: &[&str] = &["commit", "registry", "dependencies", "api", "checks"];
 
 /// The entry key of the pin (plugin API v3 17.1): the version the plugin
 /// is held at, `pinned = "1.2.0"`. `update` passes over it.
