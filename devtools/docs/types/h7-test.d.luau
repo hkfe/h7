@@ -3820,7 +3820,9 @@ declare extern type H7TestHarness with
 	--- @since 3.1
 	function Hook(self, point: string, input: { [string]: any }): any
 	--- Send a service event to every subscriber: how many it reached. An
-	--- event with one field is that field's value.
+	--- event with one field is that field's value. Given a thread
+	--- (thread/<id>) and a log kind (text or thread.text) instead, append
+	--- that entry to the thread for Threads.Events and return its seq.
 	--- @since 2.0
 	function Emit(self, service: string, event: string, value: any): number
 	--- Move the clock on by ms, running every Tasks timer that comes due.

@@ -53,6 +53,7 @@ pub fn validate(ir: &Ir) -> Vec<Diag> {
     import_cycles(ir, &mut d);
     actions(ir, &mut d);
     client_commands(ir, &mut d);
+    reserved_keys(ir, &mut d);
     node_paths_unique(ir, &mut d);
     statics_unique(ir, &mut d);
     luau_types_unique(ir, &mut d);
@@ -1008,6 +1009,49 @@ fn actions(ir: &Ir, d: &mut Vec<Diag>) {
     }
 }
 
+/// The reserved keys (`[reserved]`): in one file only, each one key as
+/// the keymap writes it (lower case, no spaces, no `<leader>`), listed
+/// once in `core` or `input`.
+fn reserved_keys(ir: &Ir, d: &mut Vec<Diag>) {
+    let mut first: Option<&str> = None;
+    for s in ir.services.iter().filter(|s| s.reserved.is_some()) {
+        match first {
+            Some(prev) => d.push(Diag::new(
+                &s.file,
+                "reserved",
+                format!("[reserved] is already declared in `{prev}`: H7 keeps one list"),
+            )),
+            None => first = Some(s.file.as_str()),
+        }
+    }
+    let Some((s, r)) = ir.reserved() else {
+        return;
+    };
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for (list, keys) in [("core", &r.core), ("input", &r.input)] {
+        for key in keys {
+            let at = format!("reserved.{list}");
+            if key.is_empty() || key.contains(char::is_whitespace) || key.starts_with('<') {
+                d.push(Diag::new(
+                    &s.file,
+                    at,
+                    format!("`{key}` is not one key: write it as the keymap does, such as ctrl+c"),
+                ));
+            } else if key.chars().count() == 1 {
+                d.push(Diag::new(
+                    &s.file,
+                    at,
+                    format!("`{key}` is a plain character: every one is reserved outside a surface already"),
+                ));
+            } else if *key != key.to_lowercase() {
+                d.push(Diag::new(&s.file, at, format!("`{key}` is not lower case")));
+            } else if !seen.insert(key.as_str()) {
+                d.push(Diag::new(&s.file, at, format!("`{key}` is listed twice")));
+            }
+        }
+    }
+}
+
 /// Client commands (`[client_commands.<name>]`): a snake_case name no
 /// server built-in and no other service has, a label, and the id of a
 /// declared client action.
@@ -1320,6 +1364,7 @@ fn local_services(ir: &Ir, d: &mut Vec<Diag>) {
             ("nodes", !s.nodes.is_empty()),
             ("actions", !s.actions.is_empty()),
             ("client_commands", !s.client_commands.is_empty()),
+            ("reserved", s.reserved.is_some()),
             ("errors", has_errors),
             ("hooks", !s.hooks.is_empty()),
         ];

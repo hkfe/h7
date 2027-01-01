@@ -283,6 +283,9 @@ pub const CONFIG_BAD_SETTINGS: Code = Code::new("h7/config_bad_settings");
 /// `h7/config_invalid`
 pub const CONFIG_INVALID: Code = Code::new("h7/config_invalid");
 
+/// `h7/config_key_reserved`
+pub const CONFIG_KEY_RESERVED: Code = Code::new("h7/config_key_reserved");
+
 /// `h7/config_stale`
 pub const CONFIG_STALE: Code = Code::new("h7/config_stale");
 

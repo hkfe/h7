@@ -1,12 +1,15 @@
-//! One layer's `[limits]`, `[isolation]`, `[plugins] dev` and `[hooks]`,
-//! merging layers, and turning the result into checked values.
+//! One layer's `[limits]`, `[isolation]`, `[plugins] dev`, `[hooks]`,
+//! `[keys]` and `[aliases]`, merging layers, and turning the result into
+//! checked values.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::isolation::defaults as iso;
+use crate::keys::{self, Keys};
 use crate::limits::{self, Range, defaults as lim};
 use crate::rate::RateLimits;
 use crate::{ConfigError, Enforce, Host, HotMemory, Isolation, Level, Limits, Origins, Source};
@@ -93,15 +96,34 @@ impl PartialHooks {
     }
 }
 
-/// The `[limits]`, `[isolation]`, `[plugins]` and `[hooks]` parts of one
-/// layer. Other tables in the file belong to other parts of H7 and are
-/// ignored here.
+/// The `[limits]`, `[isolation]`, `[plugins]`, `[hooks]`, `[keys]` and
+/// `[aliases]` parts of one layer. Other tables in the file belong to
+/// other parts of H7 and are ignored here.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Partial {
     pub limits: PartialLimits,
     pub isolation: PartialIsolation,
     pub plugins: PartialPlugins,
     pub hooks: PartialHooks,
+    pub keys: Keys,
+    /// Each command alias, to the command it runs.
+    pub aliases: BTreeMap<String, String>,
+}
+
+/// The table `name` of `root`, if there is one.
+fn table<'a>(
+    root: &'a toml::Table,
+    name: &'static str,
+    at: &Source,
+) -> Result<Option<&'a toml::Table>, ConfigError> {
+    match root.get(name) {
+        None => Ok(None),
+        Some(toml::Value::Table(table)) => Ok(Some(table)),
+        Some(_) => Err(ConfigError::NotATable {
+            at: at.clone(),
+            section: name,
+        }),
+    }
 }
 
 fn section<T: DeserializeOwned + Default>(
@@ -157,11 +179,21 @@ impl Partial {
                 *dir = place_dev(dir, base, home.as_deref());
             }
         }
+        let keys = match table(root, "keys", at)? {
+            Some(t) => Keys::from_table(t, at)?,
+            None => Keys::default(),
+        };
+        let aliases = match table(root, "aliases", at)? {
+            Some(t) => keys::aliases(t, at)?,
+            None => BTreeMap::new(),
+        };
         Ok(Partial {
             limits,
             isolation,
             plugins,
             hooks,
+            keys,
+            aliases,
         })
     }
 
@@ -208,6 +240,8 @@ impl Partial {
         lay!(self.plugins, p, origins, at, "plugins", [dev]);
         let h = top.hooks;
         lay!(self.hooks, h, origins, at, "hooks", [max_continues]);
+        self.keys.merge(top.keys);
+        self.aliases.extend(top.aliases);
     }
 
     /// Fills defaults and checks every value; errors name the layer that
