@@ -193,8 +193,7 @@ each push to `master` builds and goes to production. Other branches are
 skipped by the project's ignored-build-step setting, so there are no
 preview deployments. `site/vercel.json` holds the build (`buildCommand`,
 `outputDirectory`) and the headers; the project's Root Directory is
-`site` (set at the first release after the move, see
-[releasing.md](../docs/contributing/releasing.md#the-site-at-the-next-release)).
+`site` (since 0.6.0), with files outside it included in the build.
 Pull requests only build and check the site (`site.yml`).
 
 ## Tests
