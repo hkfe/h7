@@ -3265,7 +3265,7 @@ end
 -- Invoke, Hook, CallTool, Emit, Advance, Now, Calls, Refused, Node, Panel, Mount, Accent,
 -- Status, Log, Notices, Reload, SetSetting, Options, Press, Change, Submit,
 -- Intents, Replies, Answer, Page, Complete, Close, EndSession, Workspace,
--- Consent, LastRefusal and ExpectRefusal. The other members (windows, sessions, mocks...) were
+-- Consent, LastRefusal, ExpectRefusal and Effects. The other members (windows, sessions, mocks...) were
 -- H7 0.5's and are not in 0.6: they stay here, as the rest of this bundle's
 -- 0.5 API does, until the official plugins are ported.
 
@@ -3689,6 +3689,10 @@ export type H7TestCall = { Service: string, Method: string, From: string, Args: 
 --- @since 2.0
 export type H7TestRefusal = { To: string, Action: string, Tool: string, Code: string, From: string }
 
+--- A call a dry run held back: what the plugin tried.
+--- @since 3.1
+export type H7TestEffect = { Method: string, Args: string, At: number }
+
 --- A notice H7 raised about the plugin.
 --- @since 2.0
 export type H7TestNotice = { Code: string, Detail: string }
@@ -3958,6 +3962,16 @@ declare extern type H7TestHarness with
 	--- so does any refusal of another plugin H7Test.new loaded.
 	--- @since 3.0
 	function ExpectRefusal(self, code: string, fn: () -> ()): H7TestRefusal
+	--- In a dry run (H7Test.new({ Dry = true })), every call H7 held back,
+	--- oldest first. A read (no workspace write, no tokens spent, nothing
+	--- spawned, and a basic or read scope that is not sensitive) goes
+	--- through; any other call gets an empty success and is listed here,
+	--- or is refused when the grant does not hold its scope.
+	--- Method is <service>.<call> (plugin.invoke for another plugin's
+	--- export), Args the call's arguments as JSON with secrets hidden, At
+	--- the clock in Unix ms. Raises when the H7Test is not dry.
+	--- @since 3.1
+	function Effects(self): { H7TestEffect }
 	--- @since 2.0
 	Clock: FakeClock
 	--- @since 2.0
@@ -4125,8 +4139,9 @@ end
 declare H7Test: {
 	--- A fresh fake H7 for this plugin; opts.Now: the clock's start, Unix
 	--- ms; opts.Plugins: other plugins to load beside it, each with its own
-	--- grant, so calls between them go the real way.
-	new: (opts: { Now: number?, Plugins: { string }? }?) -> H7TestHarness,
+	--- grant, so calls between them go the real way; opts.Dry: run the
+	--- plugin dry (see Effects).
+	new: (opts: { Now: number?, Plugins: { string }?, Dry: boolean? }?) -> H7TestHarness,
 	--- An error for a stub to fail its call with.
 	Error: (code: string, message: string?, next: string?) -> H7TestError,
 }

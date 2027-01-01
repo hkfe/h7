@@ -40,6 +40,7 @@ use h7_plugins_host::books::{Books, PluginNotices};
 use h7_plugins_host::catalog::writes_in_workspace;
 use h7_plugins_host::clock::{ClockGuard, PluginClock};
 use h7_plugins_host::consent::{self, Scope};
+use h7_plugins_host::dry::{self, DryGuard};
 use h7_plugins_host::first_use::{self, FirstUse, FirstUseGuard};
 use h7_plugins_host::grant::GRANT_LIFETIME;
 use h7_plugins_host::host::{PluginHost, PluginHostConfig};
@@ -899,6 +900,10 @@ pub(crate) struct Parts {
     refused: Arc<Mutex<Vec<Refused>>>,
     notices: Arc<NoticeLog>,
     ui: Arc<TreeUi>,
+    /// The plugin under test's dry run, when the spec asked for one.
+    pub dry: Option<DryGuard>,
+    /// How many of the dry run's refusals are in `refused`.
+    dry_refused: Mutex<usize>,
     _clock: ClockGuard,
     _answers: FirstUseGuard,
     _home: tempfile::TempDir,
@@ -938,6 +943,8 @@ impl Drop for Node {
 pub(crate) struct Gates {
     pub workspaces: Arc<SpecWorkspaces>,
     pub consents: SpecConsents,
+    /// Runs the plugin under test dry (plugin API v3 16.6).
+    pub dry: bool,
 }
 
 /// A reply the spec waits for, or why it never came.
@@ -1090,6 +1097,8 @@ impl Node {
                 refused: Arc::clone(&refused),
             }),
         );
+        // Begun before the host starts: the plugin reads it at boot.
+        let dry = gates.dry.then(|| dry::begin(&plugin));
         let registry = home.path().join("registry");
         std::fs::create_dir_all(home.path().join("plugins")).map_err(NodeError::Home)?;
         if !settings.is_empty() {
@@ -1167,6 +1176,8 @@ impl Node {
             refused,
             notices,
             ui,
+            dry,
+            dry_refused: Mutex::default(),
             _clock: guard,
             _answers: answers,
             _home: home,
@@ -1294,8 +1305,26 @@ impl Parts {
     }
 
     /// Refusals of letters the plugins sent: the plugin under test's and
-    /// those of the others it loaded.
+    /// those of the others it loaded. A dry run's own refusals (a held
+    /// call its grant does not hold) join them as they are read.
     pub(crate) fn refused(&self) -> Vec<Refused> {
+        if let Some(dry) = &self.dry {
+            let all = dry.refused();
+            let mut seen = lock(&self.dry_refused);
+            for r in all.iter().skip(*seen) {
+                let key = r.tool.split_once(':').map_or(r.tool.as_str(), |(k, _)| k);
+                let to = (self.node.child("svc", key))
+                    .map(|a| a.to_string())
+                    .unwrap_or_default();
+                lock(&self.refused).push(Refused::new(
+                    self.plugin.to_string(),
+                    to,
+                    &r.tool,
+                    &r.code,
+                ));
+            }
+            *seen = all.len();
+        }
         let ours: BTreeSet<String> = self.plugins.iter().map(ToString::to_string).collect();
         lock(&self.refused)
             .iter()
