@@ -1,5 +1,5 @@
 --!strict
--- Each line marked "want an error" must fail the type check (CI, luau
+-- Each line marked below must fail the type check (CI, luau
 -- job): a wrong argument to a dependency export, an undeclared error code
 -- and a verdict the hook point does not take.
 local groups: Exports_groups = (nil :: any)
