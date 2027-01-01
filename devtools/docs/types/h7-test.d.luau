@@ -3262,7 +3262,7 @@ end
 --
 -- H7 0.6's harness is H7Test.new, H7Test.Error, the matchers but
 -- toMatchSnapshot, and these harness members: Start, Stub, Command, Key,
--- Invoke, Emit, Advance, Now, Calls, Refused, Node, Panel, Mount, Accent,
+-- Invoke, Hook, Emit, Advance, Now, Calls, Refused, Node, Panel, Mount, Accent,
 -- Status, Log, Notices, Reload, SetSetting, Options, Press, Change, Submit,
 -- Intents, Replies, Answer, Page, Complete, Close, EndSession, Workspace,
 -- Consent, LastRefusal and ExpectRefusal. The other members (windows, sessions, mocks...) were
@@ -3814,6 +3814,13 @@ declare extern type H7TestHarness with
 	--- Call one of the plugin's exports (Plugins:Export) and return its result.
 	--- @since 2.0
 	function Invoke(self, fn: string, ...: any): any
+	--- Run the plugin's handler for a hook point (tool.check) with the
+	--- point's input, as a chain would, and return its verdict in the shape
+	--- the handler returns it: "pass", "ask" or a table such as
+	--- { Deny = reason } or { Ask = reason, Offer = { "thread" } }. A fault
+	--- fails with its code.
+	--- @since 3.1
+	function Hook(self, point: string, input: { [string]: any }): any
 	--- Send a service event to every subscriber: how many it reached. An
 	--- event with one field is that field's value. Given a thread
 	--- (thread/<id>) and a log kind (text or thread.text) instead, append

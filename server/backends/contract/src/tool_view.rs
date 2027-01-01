@@ -6,13 +6,17 @@
 //! names (Claude Code's: `Bash`, `Read`, `Edit`, `mcp__<server>__<tool>`,
 //! ...); [`ToolView::of`] says what each of those does. The schema codec
 //! stores it with every `thread.tool_call` and `thread.approval_needed`.
+//!
+//! `command` and `paths` are the input in a form every backend shares
+//! (plugin API v3 5.2): hooks and approval rules read them, never a
+//! backend's own input field.
 
 use std::path::Path;
 
 use serde_json::Value;
 
-/// The longest target, in characters: a long command is cut, not carried
-/// whole a second time beside the input.
+/// The longest target, in characters: a long command is cut in `target`.
+/// Rules and hooks read `command`, which keeps it whole.
 pub const MAX_TARGET: usize = 500;
 
 /// What a tool does: it picks the colour clients show it in.
@@ -49,6 +53,11 @@ pub struct ToolView {
     pub target: String,
     /// The verb and the target on one line, at most 120 characters.
     pub summary: String,
+    /// The whole command line of a `Run` tool, not cut.
+    pub command: Option<String>,
+    /// The files a `Look`, `Edit` or `Create` tool names, as it named
+    /// them (not made relative), not cut.
+    pub paths: Vec<String>,
 }
 
 impl ToolView {
@@ -115,7 +124,12 @@ impl ToolView {
             Value::String(raw) => first_line(raw),
             raw => first_line(&raw.to_string()),
         };
-        ToolView::new(kind, verb.to_string(), target)
+        let mut view = ToolView::new(kind, verb.to_string(), target);
+        view.command = (input["command"].as_str())
+            .filter(|_| kind == ToolKind::Run)
+            .map(str::to_string);
+        view.paths = paths(name, input);
+        view
     }
 
     fn new(kind: ToolKind, verb: String, target: String) -> ToolView {
@@ -128,7 +142,58 @@ impl ToolView {
             verb,
             target,
             summary,
+            command: None,
+            paths: Vec::new(),
         }
+    }
+}
+
+/// The files tool `name` names: a file tool's path, a search's folder, a
+/// Codex patch's files and where it moves them. Empty for other tools.
+fn paths(name: &str, input: &Value) -> Vec<String> {
+    let key = match name {
+        "Read" | "Write" | "Edit" | "MultiEdit" => "file_path",
+        "NotebookEdit" => "notebook_path",
+        "Grep" | "Glob" => "path",
+        "Patch" => return patch_paths(input),
+        _ => return Vec::new(),
+    };
+    let path = field(input, key);
+    if path.is_empty() {
+        Vec::new()
+    } else {
+        vec![path]
+    }
+}
+
+/// Every file a Codex patch names: each `changes[].path`, and each file it
+/// moves one to.
+fn patch_paths(input: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for change in input["changes"].as_array().into_iter().flatten() {
+        if let Some(p) = change["path"].as_str() {
+            out.push(p.to_string());
+        }
+        moved_to(&change["kind"], &mut out);
+    }
+    out
+}
+
+fn moved_to(kind: &Value, out: &mut Vec<String>) {
+    match kind {
+        Value::Object(map) => {
+            for (key, value) in map {
+                if key == "move_path" || key == "movePath" {
+                    if let Some(to) = value.as_str() {
+                        out.push(to.to_string());
+                    }
+                } else {
+                    moved_to(value, out);
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|i| moved_to(i, out)),
+        _ => {}
     }
 }
 

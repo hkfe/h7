@@ -610,10 +610,10 @@ describe("log decoders", () => {
   test("a tool call and an approval carry the server's view of the tool, its kind by name", () => {
     const view = (kind: th.ToolKind, verb: string, target: string) => ({ kind, verb, target, summary: `${verb} ${target}` })
     expect(ev("tool_call", th.ToolCallEventSchema, { id: "t1", name: "Grep", inputJson: '{"pattern":"x"}', view: view(th.ToolKind.LOOK, "Search", "'x' in src") })).toEqual([
-      { kind: "tool_call", id: "t1", name: "Grep", input: { pattern: "x" }, view: { kind: "look", verb: "Search", target: "'x' in src", summary: "Search 'x' in src" } },
+      { kind: "tool_call", id: "t1", name: "Grep", input: { pattern: "x" }, view: { kind: "look", verb: "Search", target: "'x' in src", summary: "Search 'x' in src", paths: [] } },
     ])
     expect(ev("approval_needed", th.ApprovalNeededEventSchema, { requestId: "r1", tool: "Edit", inputJson: "{}", view: view(th.ToolKind.EDIT, "Edit", "foo.rs") })).toEqual([
-      { kind: "approval_needed", request_id: "r1", tool: "Edit", input: {}, view: { kind: "edit", verb: "Edit", target: "foo.rs", summary: "Edit foo.rs" } },
+      { kind: "approval_needed", request_id: "r1", tool: "Edit", input: {}, view: { kind: "edit", verb: "Edit", target: "foo.rs", summary: "Edit foo.rs", paths: [] } },
     ])
   })
 

@@ -67,6 +67,25 @@ returns at most 200 `{ Id, Label, Detail? }` choices. An alias another
 command's name or an earlier alias already holds is dropped and listed in
 the catalog's conflicts, as two plugins' commands with one name are.
 
+In schema 4 (plugin API 3) a `[hooks.<point>]` table declares a hook
+point the plugin uses, by its schema key. The declaration grants the
+point's scope (`tool_check` grants `hooks:check`), which H7 asks for at
+install, and loads the plugin at start. `hooks` is never listed under
+`[services]`.
+
+```toml
+[hooks.tool_check]
+why = "Stops git push while the tests fail."   # shown at install
+priority = 0   # -100 to 100, higher runs first; 0 by default
+fail = "deny"  # what a fault counts as: one of the point's fail choices
+```
+
+The code registers one handler per point as it loads:
+`h7:GetService("Hooks"):On("tool.check", fn)`. The check refuses an
+unknown point, a `fail` the point does not take, a `Hooks:On` with no
+declaration and a declaration with no `Hooks:On`. The points are listed in
+[`api/hooks.md`](api/hooks.md) and [`api/thread.md`](api/thread.md).
+
 `h7 plugin new <name> [--with ui,tools,storage] [--dir PATH]` makes a
 schema-3 plugin that passes the check: a command, a key action and a
 setting, plus a status bar segment, a tool the agent can call, or a

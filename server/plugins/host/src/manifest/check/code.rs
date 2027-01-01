@@ -29,7 +29,11 @@
 //! - commands and keys registered (`Input:Command`, `Input:Key`) are
 //!   declared (`h7/binding_undeclared`), and each declared one has a
 //!   handler (`h7/lazy_undeclared`); a tool registered is declared, and a
-//!   declared one with no `Tools:Register` is a warning.
+//!   declared one with no `Tools:Register` is a warning;
+//! - each `Hooks:On("<point>", fn)` names a hook point the manifest
+//!   declares as `[hooks.<key>]`, mapped through `registry::HOOKS`, and
+//!   each declared point has a `Hooks:On` (`h7/check_binding_undeclared`,
+//!   `h7/check_handler_missing`; plugin API v3 8.4).
 //!
 //! The lints read names and literals: a handle is a local assigned from
 //! `h7:GetService("<Name>")`. What they cannot see statically (a name built
@@ -39,7 +43,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use h7_errors::{Code, codes};
 
-use h7_services_api::registry::METHODS;
+use h7_services_api::registry::{self, METHODS};
 use h7_services_api::rt;
 
 use super::api::{
@@ -117,7 +121,14 @@ pub(crate) struct Lints<'a> {
     /// The schema calls named on a schema service's handle, as
     /// `(service, call)`: the calls the check judged.
     calls: BTreeSet<(&'static str, &'static str)>,
+    /// The hook points `Hooks:On` registers, by schema key.
+    hooked: BTreeSet<&'static str>,
+    /// A `Hooks:On` names its point with something other than a literal.
+    hooked_dynamic: bool,
 }
+
+/// The local table hook handlers are registered on (plugin API v3 8.4).
+const HOOKS: &str = "Hooks";
 
 /// One file's tokens and the names bound in it.
 struct File<'a> {
@@ -408,6 +419,8 @@ impl<'a> Lints<'a> {
             parked: super::parked_level(&super::this_h7()),
             missing: BTreeMap::new(),
             calls: BTreeSet::new(),
+            hooked: BTreeSet::new(),
+            hooked_dynamic: false,
         }
     }
 
@@ -494,6 +507,15 @@ impl<'a> Lints<'a> {
             f.closes.insert(end, Bound::Schema(def.key));
             if let Some(local) = f.assigned(i) {
                 f.names.insert(local, Bound::Schema(def.key));
+            }
+            return;
+        }
+        // Hooks is the runtime's own table: a plugin declares the points it
+        // uses under [hooks], never the service.
+        if name == HOOKS {
+            f.closes.insert(end, Bound::Service(HOOKS));
+            if let Some(local) = f.assigned(i) {
+                f.names.insert(local, Bound::Service(HOOKS));
             }
             return;
         }
@@ -647,6 +669,7 @@ impl<'a> Lints<'a> {
             ("Input", "Key" | "Map") if call => self.binding(f, i, Binding::Key, "Action"),
             ("Input", "Complete") if call => self.completer(f, i),
             ("Tools", "Register") if call => self.binding(f, i, Binding::Tool, "Name"),
+            (HOOKS, "On") if call => self.hook_on(f, i),
             // Starting an agent with approvals off also needs Sessions bypass.
             ("Agents", "Start")
                 if f.first_table(i + 2).and_then(|t| f.field(t, "Mode"))
@@ -874,6 +897,33 @@ impl<'a> Lints<'a> {
         }
     }
 
+    /// `Hooks:On("<point>", fn)` at `i`: the point is one of the schema's,
+    /// by its dotted name, and the manifest declares it by its key.
+    fn hook_on(&mut self, f: &File<'_>, i: usize) {
+        let Some(name) = f.first_literal(i + 2, &[","]) else {
+            self.hooked_dynamic = true;
+            return;
+        };
+        let Some(point) = registry::hook_named(name) else {
+            let names: Vec<&str> = registry::HOOKS.iter().map(|h| h.name).collect();
+            let message = format!(
+                "Hooks:On({name:?}): there is no hook point {name:?}; the points are {}",
+                names.join(", ")
+            );
+            self.at(f, i + 1, codes::CHECK_BINDING_UNDECLARED, message);
+            return;
+        };
+        if !self.m.hooks.contains_key(point.key) {
+            let message = format!(
+                "Hooks:On({name:?}) uses a hook point plugin.toml does not declare; \
+                 add [hooks.{}] with why = \"...\"",
+                point.key
+            );
+            self.at(f, i + 1, codes::CHECK_BINDING_UNDECLARED, message);
+        }
+        self.hooked.insert(point.key);
+    }
+
     /// `Input:Map{...}` whose literal Keys or Mode differ from the
     /// action's `[keys.<action>]`: H7 binds the manifest's (so a lazy
     /// plugin binds before it loads), and the call's are only hints.
@@ -994,6 +1044,27 @@ impl<'a> Lints<'a> {
                 if let Some(p) = self.out.last_mut() {
                     p.level = level;
                 }
+            }
+        }
+        if !self.hooked_dynamic {
+            for key in m.hooks.keys() {
+                // An unknown point is the manifest check's problem.
+                let Some(point) = registry::hook(key) else {
+                    continue;
+                };
+                if self.hooked.contains(point.key) {
+                    continue;
+                }
+                let message = format!(
+                    "[hooks.{key}] is declared but the code never registers it with \
+                     Hooks:On({:?}, fn)",
+                    point.name
+                );
+                self.key(
+                    vec!["hooks".into(), key.clone()],
+                    codes::CHECK_HANDLER_MISSING,
+                    message,
+                );
             }
         }
         if !m.tools.is_empty() {
