@@ -8,7 +8,7 @@
 [service]
 name = "Thread"
 key = "thread"
-version = "1.7.0"
+version = "1.8.0"
 doc = "One thread: messages, turns, tools, approvals, subagents."
 
 [enums.TurnStatus]
@@ -74,6 +74,34 @@ fields = { question = { n = 1, type = "string" }, header = { n = 2, type = "stri
 [types.ContextChip]
 doc = "Context added to the next message, shown as a chip (0.5 Prompt.Attach)."
 fields = { id = { n = 1, type = "string" }, title = { n = 2, type = "string" }, kind = { n = 3, type = "string" }, body = { n = 4, type = "string" } }
+
+[enums.HookVerdict]
+doc = "What a plugin's hook answers (plugin API v3 8.1). There is no allow: a hook can only narrow what H7 does."
+values = { pass = 1, ask = 2, deny = 3, rewrite = 4, add_context = 5, block = 6, continue = 7 }
+
+[enums.SendOrigin]
+doc = "Who sent a message: the person, a plugin, the queue at a turn's end, or a turn.on_stop hook that asked the agent to keep going."
+values = { person = 1, plugin = 2, queue = 3, continue = 4 }
+
+[types.ToolCheck]
+doc = "A tool call before it runs, as the tool.check hook gets it. call is unset when the backend asks before it logs the call. A handler reads kind and view; input_json is for display."
+fields = { thread = { n = 1, type = "address" }, turn = { n = 2, type = "u64" }, call = { n = 3, type = "u64?" }, kind = { n = 4, type = "ToolKind" }, view = { n = 5, type = "ToolView?" }, tool = { n = 6, type = "string", doc = "As the backend named it. Display only." }, input_json = { n = 7, type = "string" }, backend = { n = 8, type = "string", doc = "Display only." }, mode = { n = 9, type = "string?" } }
+
+[types.BeforeSend]
+doc = "A message before it goes to the agent, as the prompt.before_send hook gets it."
+fields = { thread = { n = 1, type = "address" }, text = { n = 2, type = "string" }, images = { n = 3, type = "u32" }, context = { n = 4, type = "list<ContextChip>" }, origin = { n = 5, type = "SendOrigin" } }
+
+[types.OnStop]
+doc = "A turn that ended, as the turn.on_stop hook gets it."
+fields = { thread = { n = 1, type = "address" }, turn = { n = 2, type = "u64" }, status = { n = 3, type = "TurnStatus" }, last_text = { n = 4, type = "string", doc = "The last 4 KB of agent text." }, rounds = { n = 5, type = "u32", doc = "Continues already run for this person's message." } }
+
+[types.OfferChoice]
+doc = "How a tool.check hook shapes the approval card's \"don't ask again\" offer. It can only take the offer away or keep fewer scopes, never add one."
+fields = { suppress = { n = 1, type = "bool", doc = "Take the offer away." }, scopes = { n = 2, type = "list<string>", doc = "The rule scopes the offer may keep (session, folder, global). Empty keeps every scope it has." } }
+
+[types.HookVerdictOut]
+doc = "One hook's answer. reason goes with ask, deny and block; text with rewrite and continue; chip with add_context; offer only on tool.check, with pass or ask."
+fields = { verdict = { n = 1, type = "HookVerdict" }, reason = { n = 2, type = "string?" }, text = { n = 3, type = "string?" }, chip = { n = 4, type = "ContextChip?" }, offer = { n = 5, type = "OfferChoice?" } }
 
 [calls.init]
 doc = "Creates the thread at this address. Only the threads service calls it."
@@ -559,6 +587,45 @@ visibility = "server-only"
 log = true
 fields = { hashes = { n = 1, type = "list<bytes>" }, media_types = { n = 2, type = "list<string>" } }
 
+[events.hooked]
+doc = "A plugin's hook answered something other than pass, or faulted (plugin API v3 8.3). A fault's verdict is the plugin's fail choice, and code says what went wrong. Clients draw it as a small row: edited by autotitle."
+visibility = "replicated"
+log = true
+fields = { point = { n = 1, type = "string", doc = "The point's dotted name: tool.check." }, plugin = { n = 2, type = "string" }, verdict = { n = 3, type = "HookVerdict" }, reason = { n = 4, type = "string?" }, ms = { n = 5, type = "u32", doc = "How long the hook took." }, code = { n = 6, type = "string?", doc = "Set for a fault: h7/plugin_hook_fault, h7/plugin_hook_timeout or h7/plugin_hook_bad_verdict." } }
+
+[hooks.tool_check]
+name = "tool.check"
+doc = "Before a tool runs: a plugin may stop it or make H7 ask the person first."
+scope = "hooks:check"
+input = "ToolCheck"
+verdicts = ["pass", "ask", "deny"]
+combine = "strictest"
+deadline_ms = 250
+fail = "ask"
+fail_choices = ["ask", "deny"]
+
+[hooks.before_send]
+name = "prompt.before_send"
+doc = "Before a message goes to the agent: a plugin may rewrite it, add context, or hold it back."
+scope = "hooks:rewrite"
+input = "BeforeSend"
+verdicts = ["pass", "rewrite", "add_context", "block"]
+combine = "sequence"
+deadline_ms = 1000
+fail = "pass"
+fail_choices = ["pass", "block"]
+
+[hooks.on_stop]
+name = "turn.on_stop"
+doc = "After a turn ends: a plugin may ask the agent to keep going, with a new message."
+scope = "hooks:continue"
+input = "OnStop"
+verdicts = ["pass", "continue"]
+combine = "first"
+deadline_ms = 2000
+fail = "pass"
+fail_choices = ["pass"]
+
 [errors.thread_closed]
 title = "The thread is closed"
 doc = "The thread is closed."
@@ -741,6 +808,17 @@ next = "pick the route again to retry"
 fields = { to = { n = 1, type = "string" } }
 class = "info"
 severity = "info"
+fixer = "person"
+retry = "no"
+
+[errors.thread_hook_coverage]
+title = "A hook cannot see every tool call"
+doc = "A plugin holds tool.check, but the thread's backend in its current mode lets H7 see only the tool calls it asks about, so the hook misses the rest (plugin API v3 8.6). Raised once per thread."
+message = "{point} sees only the tools {backend} asks about in this mode"
+next = "pick a mode that asks before tools run, or a backend that lets H7 see every tool"
+fields = { point = { n = 1, type = "string" }, backend = { n = 2, type = "string" } }
+class = "config"
+severity = "warn"
 fixer = "person"
 retry = "no"
 

@@ -133,6 +133,8 @@ pub(crate) struct PumpParts {
     /// Set by the actor when the incarnation stops, before it reads
     /// `pending` for the opens to cancel.
     pub stopped: Arc<AtomicBool>,
+    /// Its `Threads.Events` connections (shared with the actor).
+    pub events: Arc<crate::events::Book>,
 }
 
 /// Aborts its task on drop.
@@ -413,6 +415,19 @@ impl PumpParts {
         self.vm.post(move |vm| {
             if let Some(vm) = vm {
                 let _ = vm.run(Entry::Event, |lua| stream::end(lua, id, Some(f)));
+            }
+        });
+    }
+
+    /// A `Threads.Events` connection the host refused: its `onError` gets
+    /// the code and why, and the plugin's log says it too.
+    fn events_closed(&self, id: CallId, code: &'static str, why: String) {
+        self.books.with(&self.name, |b| b.write(Level::Warn, &why));
+        self.vm.post(move |vm| {
+            if let Some(vm) = vm {
+                let _ = vm.run(Entry::Event, |lua| {
+                    h7_plugins_runtime::events::closed(lua, id, code, &why)
+                });
             }
         });
     }
@@ -720,6 +735,23 @@ impl PumpParts {
                     }
                 });
             }
+            Outgoing::ThreadEvents { id, kinds, thread } => {
+                // `thread/<id>` is a thread of this node.
+                let node = self.ctx.addr().node_address();
+                let thread = thread.map(|t| {
+                    let local = t.strip_prefix("thread/").map(|at| node.child("thread", at));
+                    match local {
+                        Some(Ok(a)) => a.to_string(),
+                        _ => t,
+                    }
+                });
+                let added =
+                    (self.events).add(id, kinds, thread.as_deref(), |tool| self.grants.holds(tool));
+                if let Err((code, why)) = added {
+                    self.events_closed(id, code, why);
+                }
+            }
+            Outgoing::ThreadEventsOff { id } => self.events.remove(id),
             // Only Task 16's dependency check asks for exports.
             Outgoing::Exports { .. } => {}
             Outgoing::Timer { id, after } => {

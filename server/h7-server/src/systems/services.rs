@@ -36,7 +36,9 @@ use h7_statetree::derive::Derivers;
 use h7_statetree::replicator::Replicator;
 use h7_statetree::traits::TreeRead;
 use h7_statetree::value::Value;
-use h7_svc_catalog::{AppendHook, Builtins, Catalog, CatalogDeriver, PluginSettings, TomlSettings};
+use h7_svc_catalog::{
+    AppendHook, Builtins, Catalog, CatalogDeriver, KeyBindings, PluginSettings, TomlSettings,
+};
 use h7_svc_workspace::WorkspaceBook;
 use h7_threads::budgets::LogBudgets;
 use h7_threads::limits::HelperQueue;
@@ -433,7 +435,13 @@ impl ServicesSystem {
                 }),
                 Some(hook.clone()),
             )
-            .map_err(|e| ServerError::start("the catalog", e))?,
+            .map_err(|e| ServerError::start("the catalog", e))?
+            // The person's config.toml [keys]. A folder's unbinds need a
+            // folder; the catalog's lists are the server's, so none yet.
+            .with_keys(KeyBindings {
+                user: at.booted.config.keys().bind.clone(),
+                folder: Vec::new(),
+            }),
         );
         let config = Arc::new(at.booted.config.clone());
         let search_feed = Follower::new(
