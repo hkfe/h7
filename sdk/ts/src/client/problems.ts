@@ -97,10 +97,10 @@ export function isRetryable(e: H7Error): boolean {
   return e.retry === "yes"
 }
 
-/** The process or session cannot go on: severity fatal, or an h7/ code whose CODES entry has `link` set. */
+/** The process or session cannot go on: severity fatal, or a code whose CODES entry has `link` set. A plugin's code is never in CODES. */
 export function isFatal(e: H7Error): boolean {
   if (e.severity === "fatal") return true
-  return e.code.startsWith("h7/") && (codeSpec(e.code)?.link ?? null) !== null
+  return (codeSpec(e.code)?.link ?? null) !== null
 }
 
 /** Whether `e` carries `code`. An old name and its new code match each other (RENAMED). */

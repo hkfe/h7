@@ -801,6 +801,7 @@ jobs:
           python -m unittest discover -s devtools/dev -p "test_*.py" -v
           python -m unittest discover -s devtools/registry -p "test_*.py" -v
           python -m unittest discover -s devtools/tokens -p "test_*.py" -v
+          python -m unittest discover -s devtools/lints -p "test_*.py" -v
           python -m unittest discover -s devtools/qa/parity -p "test_*.py" -v
           python -m unittest discover -s devtools/qa/fixtures -p "test_*.py" -v
       - name: devtools (the snapshot comment's checks)
@@ -865,6 +866,12 @@ jobs:
           python devtools/qa/parity/choice_lint.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+      # Error codes spec 14: no "h7/ literal in the SDK, the TUI or
+      # packaging/ (they read Codes), no prefix tests on a code (L5, L6).
+      # --docs (L7) joins with E-16.
+      - name: No code literals in TypeScript or Python
+        if: ${{ !cancelled() }}
+        run: python devtools/lints/codes.py --ts --py
       - name: Install actionlint
         if: ${{ !cancelled() && needs.changes.outputs.actionlint == 'true' }}
         run: |

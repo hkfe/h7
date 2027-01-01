@@ -39,6 +39,7 @@ import { ATTACH_FATAL } from "./problems.js"
 import { Rpc, type StreamHandle } from "./rpc.js"
 import { LogSub, SummarySub, TreeSub } from "./streams.js"
 import { type ClientWarning, Warnings } from "./warnings.js"
+import { Codes } from "../gen/errors.js"
 
 export const SDK_VERSION = "0.6.0-dev"
 /** setTimeout fires at once for a longer delay (Bun and Node). */
@@ -111,7 +112,7 @@ function failureOf(e: H7Error): Failure {
 }
 
 /** Gateway codes for a prompt that is closed for every client: the answer lost, it is not an error. */
-const PROMPT_CLOSED: ReadonlySet<string> = new Set(["h7/prompt_answered", "h7/prompt_expired", "h7/prompt_unknown"])
+const PROMPT_CLOSED: ReadonlySet<string> = new Set([Codes.PROMPT_ANSWERED, Codes.PROMPT_EXPIRED, Codes.PROMPT_UNKNOWN])
 
 /**
  * The outcome of answerPrompt. `won: false` carries the gateway's own code,
@@ -245,7 +246,7 @@ export class H7Client {
   }
 
   get info(): AttachInfo {
-    if (!this.attachInfo) throw H7Error.sdk("h7/sdk_not_attached")
+    if (!this.attachInfo) throw H7Error.sdk(Codes.SDK_NOT_ATTACHED)
     return this.attachInfo
   }
 
@@ -311,7 +312,7 @@ export class H7Client {
       const reply = await this.transport.invoke("gateway", "answer_prompt", body)
       if (fromBinary(AnswerPromptRemoteReplySchema, reply).won) return { won: true }
       // A reply that says lost without a reason: the server sent no words to show.
-      return { won: false, code: "h7/prompt_answered", message: "", next: "" }
+      return { won: false, code: Codes.PROMPT_ANSWERED, message: "", next: "" }
     } catch (e) {
       if (e instanceof H7Error && PROMPT_CLOSED.has(e.code)) return { won: false, code: e.code, message: e.message, next: e.next }
       throw e
@@ -355,7 +356,7 @@ export class H7Client {
   }
 
   async close(): Promise<void> {
-    await this.stop(H7Error.sdk("h7/sdk_closed"))
+    await this.stop(H7Error.sdk(Codes.SDK_CLOSED))
   }
 
   /** Stops everything: no more renewals, attaches or streams; subs close and a pending TreeSub.ready rejects with `why`. */
@@ -369,7 +370,7 @@ export class H7Client {
       if (s.kind === "tree") s.sub.markFailed(why)
       s.sub.close()
     }
-    this.transport.close(why.code === "h7/sdk_closed" ? undefined : why)
+    this.transport.close(why.code === Codes.SDK_CLOSED ? undefined : why)
     await this.dialer.close()
   }
 
@@ -390,7 +391,7 @@ export class H7Client {
     while (!this.closing && epoch === this.epoch) {
       const end = await this.attachOnce()
       if (!end || this.closing || epoch !== this.epoch) return
-      const why = end.error ?? H7Error.sdk("h7/sdk_not_attached", "the gateway ended the attach stream")
+      const why = end.error ?? H7Error.sdk(Codes.SDK_NOT_ATTACHED, "the gateway ended the attach stream")
       if (this.firstAttach) {
         // connect() rejects with it and closes the client.
         this.firstAttach.reject(why)
@@ -448,7 +449,7 @@ export class H7Client {
     }
     const err = await attach.ended
     // A drop (the next connection attaches again) or our own close.
-    if (err?.code === "h7/sdk_reconnected" || err?.code === "h7/sdk_closed") return undefined
+    if (err?.code === Codes.SDK_RECONNECTED || err?.code === Codes.SDK_CLOSED) return undefined
     // The link is up but this attach is over: no remotes on it, no new subs until the next one.
     this.attachedNow = false
     this.transport.setAttach(undefined)
@@ -545,9 +546,9 @@ export class H7Client {
     // Not current: this client replaced or dropped the stream itself.
     const current = this.handles.get(s) === h
     if (current) this.handles.delete(s)
-    if (s.sub.closed || err?.code === "h7/sdk_reconnected" || err?.code === "h7/sdk_closed") return
+    if (s.sub.closed || err?.code === Codes.SDK_RECONNECTED || err?.code === Codes.SDK_CLOSED) return
     if (!err && !current) return
-    this.subFailed(s, err ?? H7Error.sdk("h7/sdk_closed", `the gateway ended the ${s.kind} stream; the next attach opens it again`))
+    this.subFailed(s, err ?? H7Error.sdk(Codes.SDK_CLOSED, `the gateway ended the ${s.kind} stream; the next attach opens it again`))
   }
 
   /**
@@ -621,7 +622,7 @@ export class H7Client {
       if (this.closing) return
       const err = asH7(e)
       this.failures.fire(failureOf(err))
-      if (err.retry !== "yes" || err.code === "h7/sdk_closed" || this.renewRetries >= RENEW_RETRIES) return
+      if (err.retry !== "yes" || err.code === Codes.SDK_CLOSED || this.renewRetries >= RENEW_RETRIES) return
       this.renewRetries++
       let wait = this.renewRetries === 1 && err.retryAfterMs ? err.retryAfterMs : this.renewRetry
       this.renewRetry = Math.min(wait * 2, this.timing.retryMaxMs)

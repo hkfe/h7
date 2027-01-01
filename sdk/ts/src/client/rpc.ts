@@ -16,6 +16,7 @@ import { Signal } from "../signal.js"
 import { CallSchema, EventSchema, ReplySchema, type ServiceError, StreamCloseSchema } from "../gen/pb/h7/svc/common_pb.js"
 import { BusySchema } from "../gen/pb/h7/svc/gateway_pb.js"
 import type { Transport } from "../gen/transport.js"
+import { Codes } from "../gen/errors.js"
 
 export const CLIENT_MAILBOX = 1024
 export const ATTACH_QUEUE = 256
@@ -54,9 +55,9 @@ export function serviceAddress(node: Address, service: string): Address {
 
 /** A server's error as an H7Error, classified by its Problem, else by CODES (an unknown code warns on `warnings`). */
 export function fromServiceError(e: ServiceError | undefined, warnings?: ProblemWarnings): H7Error {
-  if (!e) return H7Error.sdk("h7/sdk_decode", "an error with no body")
+  if (!e) return H7Error.sdk(Codes.SDK_DECODE, "an error with no body")
   let retryAfterMs: number | undefined
-  if (e.code === "h7/busy" && e.details.length > 0) {
+  if (e.code === Codes.BUSY && e.details.length > 0) {
     try {
       retryAfterMs = Number(fromBinary(BusySchema, e.details).retryAfterMs)
     } catch {
@@ -217,7 +218,7 @@ export class Rpc implements Transport {
     if (!this.attach) {
       if (unreliable) this.latest.set(name, payload)
       else if (this.reliable.length < ATTACH_QUEUE) this.reliable.push({ name, body: payload })
-      else throw H7Error.sdk("h7/sdk_not_attached", `${ATTACH_QUEUE} remote events already wait`)
+      else throw H7Error.sdk(Codes.SDK_NOT_ATTACHED, `${ATTACH_QUEUE} remote events already wait`)
       return
     }
     this.sendEvent(name, payload)
@@ -262,7 +263,7 @@ export class Rpc implements Transport {
           if (r.result.case === "ok") pending.resolve(r.result.value)
           else pending.reject(fromServiceError(r.result.value, this.o.warnings))
         } catch (e) {
-          pending.reject(H7Error.sdk("h7/sdk_decode", (e as Error).message))
+          pending.reject(H7Error.sdk(Codes.SDK_DECODE, (e as Error).message))
         }
         return true
       }
@@ -278,7 +279,7 @@ export class Rpc implements Transport {
             s.end(fromServiceError(r.result.value, this.o.warnings))
           }
         } catch (e) {
-          s.end(H7Error.sdk("h7/sdk_decode", (e as Error).message))
+          s.end(H7Error.sdk(Codes.SDK_DECODE, (e as Error).message))
         }
         return true
       }
@@ -289,7 +290,7 @@ export class Rpc implements Transport {
           const c = fromBinary(StreamCloseSchema, env.payload)
           s.end(c.error ? fromServiceError(c.error, this.o.warnings) : undefined)
         } catch (e) {
-          s.end(H7Error.sdk("h7/sdk_decode", (e as Error).message))
+          s.end(H7Error.sdk(Codes.SDK_DECODE, (e as Error).message))
         }
         return true
       }
@@ -325,11 +326,11 @@ export class Rpc implements Transport {
     const ids = new Set<string>(this.streams.keys())
     if (this.attach) ids.add(idHex(this.attach))
     this.attach = undefined
-    for (const s of [...this.streams.values()]) s.end(H7Error.sdk("h7/sdk_reconnected"))
+    for (const s of [...this.streams.values()]) s.end(H7Error.sdk(Codes.SDK_RECONNECTED))
     this.o.withdraw?.(ids)
   }
 
-  close(error: H7Error = H7Error.sdk("h7/sdk_closed")): void {
+  close(error: H7Error = H7Error.sdk(Codes.SDK_CLOSED)): void {
     this.closedWith = error
     for (const [k, c] of this.calls) {
       this.calls.delete(k)
@@ -369,7 +370,7 @@ export class Rpc implements Transport {
       try {
         return await reply
       } catch (e) {
-        if (!(e instanceof H7Error) || e.code !== "h7/busy") throw e
+        if (!(e instanceof H7Error) || e.code !== Codes.BUSY) throw e
         // A hint of 0 is no hint: the default applies.
         const wait = Math.min(Math.max(e.retryAfterMs || BUSY_DEFAULT_MS, 1), BUSY_MAX_MS)
         if (this.clock.now() + wait > deadline) throw e
@@ -394,7 +395,7 @@ export class Rpc implements Transport {
         this.o.send(env)
       } catch (e) {
         this.calls.delete(key)
-        reject(e instanceof H7Error ? e : H7Error.sdk("h7/sdk_closed", (e as Error).message))
+        reject(e instanceof H7Error ? e : H7Error.sdk(Codes.SDK_CLOSED, (e as Error).message))
       }
     })
   }

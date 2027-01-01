@@ -17,6 +17,7 @@ import { type Deliver, Inbox } from "./inbox.js"
 import type { Signer } from "./keys.js"
 import { Link, type LinkEnd } from "./link.js"
 import { Outbox } from "./outbox.js"
+import { Codes } from "../gen/errors.js"
 
 export type LinkStatus = "connecting" | "up" | "down" | "closed"
 export type DialFn = (endpoint: string, cfg: WireConfig) => Promise<Conn>
@@ -106,7 +107,7 @@ export class Dialer {
 
   /** Queued in the outbox, kept across reconnects, written when credit allows. */
   send(env: Envelope): void {
-    if (this.closing || this.current === "closed") throw H7Error.sdk("h7/sdk_closed")
+    if (this.closing || this.current === "closed") throw H7Error.sdk(Codes.SDK_CLOSED)
     this.outbox.push(env)
     this.link?.kick()
   }
@@ -134,7 +135,7 @@ export class Dialer {
     const conn = await this.opts.dial(this.opts.endpoint, this.cfg)
     this.pending = conn
     try {
-      if (this.closing) throw H7Error.sdk("h7/sdk_closed", "closed while dialing")
+      if (this.closing) throw H7Error.sdk(Codes.SDK_CLOSED, "closed while dialing")
       const peer = await dialHandshake(conn, clientHello(this.opts.addr, this.opts.signer, this.opts.server), this.cfg.handshakeTimeoutMs, this.generator, this.clock)
       return { conn, peer }
     } catch (e) {
@@ -211,7 +212,7 @@ export class Dialer {
       }
     }
     this.set("closed")
-    if (!this.everUp) reject(H7Error.sdk("h7/sdk_closed", "closed before the first connection"))
+    if (!this.everUp) reject(H7Error.sdk(Codes.SDK_CLOSED, "closed before the first connection"))
   }
 
   private sleep(ms: number): Promise<void> {
