@@ -282,6 +282,9 @@ pub struct Load {
     pub on: Vec<String>,
     /// Schema 3: load at start.
     pub eager: bool,
+    /// Schema 4: why it loads at start, for the store (plugin API v3 12).
+    /// The registry warns on `eager = true` without it.
+    pub eager_why: Option<String>,
     /// Schema 3: the heap limit, in bytes.
     pub memory: u64,
 }
