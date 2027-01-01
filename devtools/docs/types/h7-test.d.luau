@@ -3685,9 +3685,9 @@ export type H7TestCall = { Service: string, Method: string, From: string, Args: 
 --- A call of the plugin's that H7 refused: by the Warden, by the service,
 --- or for want of consent. Tool is the tool it needed ("git:read"), Action
 --- the same as the Warden's audit names it ("tool:git:read"), To the
---- service's address.
+--- service's address, From the plugin's address (since 3.0).
 --- @since 2.0
-export type H7TestRefusal = { To: string, Action: string, Tool: string, Code: string }
+export type H7TestRefusal = { To: string, Action: string, Tool: string, Code: string, From: string }
 
 --- A notice H7 raised about the plugin.
 --- @since 2.0
@@ -3829,6 +3829,8 @@ declare extern type H7TestHarness with
 	function Calls(self, service: string?): { H7TestCall }
 	--- The plugin's calls that H7 refused, oldest first. Each fails the
 	--- spec at the step it happens in, unless ExpectRefusal expects it.
+	--- Only the plugin under test's: a refusal of another plugin
+	--- H7Test.new loaded (Plugins) always fails the spec at its step.
 	--- @since 2.0
 	function Refused(self): { H7TestRefusal }
 	--- The properties of the plugin's state node, or of one below it
@@ -3845,11 +3847,13 @@ declare extern type H7TestHarness with
 	--- @since 2.0
 	function Accent(self, id: string): H7TestAccent?
 	--- The plugin as /plugins lists it (Status, Origin, Restarts, Code...).
+	--- `plugin` names another plugin H7Test.new loaded (Plugins).
 	--- @since 2.0
-	function Status(self): { [string]: any }?
-	--- The plugin's log lines ("warn: ...").
+	function Status(self, plugin: string?): { [string]: any }?
+	--- The plugin's log lines ("warn: ..."). `plugin` names another plugin
+	--- H7Test.new loaded (Plugins).
 	--- @since 2.0
-	function Log(self): { string }
+	function Log(self, plugin: string?): { string }
 	--- The notices H7 raised about the plugin.
 	--- @since 2.0
 	function Notices(self): { H7TestNotice }
@@ -3920,12 +3924,14 @@ declare extern type H7TestHarness with
 	--- declined, and the call that asked is refused h7/consent_needed.
 	--- @since 3.0
 	function Consent(self, scope: string, yes: boolean): ()
-	--- The last of the plugin's calls H7 refused, or nil.
+	--- The last of the plugin's calls H7 refused, or nil. Only the
+	--- plugin under test's, as Refused.
 	--- @since 3.0
 	function LastRefusal(self): H7TestRefusal?
 	--- Run fn, in whose steps the plugin's calls may be refused with code:
 	--- those do not fail the spec, and at least one must come. Gives the
-	--- first of them. Any other refusal fails the spec at its step.
+	--- first of them. Any other refusal fails the spec at its step, and
+	--- so does any refusal of another plugin H7Test.new loaded.
 	--- @since 3.0
 	function ExpectRefusal(self, code: string, fn: () -> ()): H7TestRefusal
 	--- @since 2.0
@@ -4100,8 +4106,10 @@ declare extern type H7TestHarness with
 end
 
 declare H7Test: {
-	--- A fresh fake H7 for this plugin; opts.Now: the clock's start, Unix ms.
-	new: (opts: { Now: number? }?) -> H7TestHarness,
+	--- A fresh fake H7 for this plugin; opts.Now: the clock's start, Unix
+	--- ms; opts.Plugins: other plugins to load beside it, each with its own
+	--- grant, so calls between them go the real way.
+	new: (opts: { Now: number?, Plugins: { string }? }?) -> H7TestHarness,
 	--- An error for a stub to fail its call with.
 	Error: (code: string, message: string?, next: string?) -> H7TestError,
 }
