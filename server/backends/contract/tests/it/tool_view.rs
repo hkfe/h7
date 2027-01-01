@@ -108,6 +108,22 @@ fn each_tool_says_its_verb_target_and_kind() {
             (Mcp, "git:status", r#"{"short":true}"#),
         ),
         ("mcp__h7__a__b", json!({}), (Mcp, "h7:a__b", "")),
+        // A plugin tool shows its H7 name, as on the `api` backend.
+        (
+            "mcp__h7__notes_search",
+            json!({"query": "x"}),
+            (Mcp, "notes.search", r#"{"query":"x"}"#),
+        ),
+        (
+            "mcp__h7__my-notes_search_all",
+            json!({}),
+            (Mcp, "my-notes.search_all", ""),
+        ),
+        (
+            "mcp__h7__Notes_search",
+            json!({}),
+            (Mcp, "h7:Notes_search", ""),
+        ),
         ("ExitPlanMode", json!(null), (Other, "ExitPlanMode", "")),
         (
             "Patch",
@@ -277,4 +293,29 @@ fn command_and_paths_are_the_same_on_every_backend() {
             .paths
             .is_empty()
     );
+}
+
+#[test]
+fn plugin_tools_read_back_to_their_h7_name() {
+    use h7_backend_contract::plugin_tool_name;
+    assert_eq!(
+        plugin_tool_name("mcp__h7__notes_search").as_deref(),
+        Some("notes.search")
+    );
+    assert_eq!(
+        plugin_tool_name("mcp__h7__git_status_short").as_deref(),
+        Some("git.status_short")
+    );
+    for none in [
+        "notes.search",
+        "mcp__h7__notes",
+        "mcp__h7___search",
+        "mcp__h7__a__b",
+        "mcp__git__status",
+        "mcp__h7__Notes_search",
+        "mcp__h7__notes_sea.rch",
+        "Bash",
+    ] {
+        assert_eq!(plugin_tool_name(none), None, "{none}");
+    }
 }

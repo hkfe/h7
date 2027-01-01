@@ -13,11 +13,12 @@ use h7_warden::{SecretName, Vault, VaultError};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 
 use crate::codes;
-use crate::session::{DriverError, SecretEnv, SessionStart};
+use crate::session::{DriverError, MCP_TOKEN_ENV, SecretEnv, SessionStart};
 use crate::tree::{self, ProcessTree};
 
-/// The process to start. `env` holds plain values only; `secrets` names
-/// vault entries injected at spawn (spec 8).
+/// The process to start. `env` holds plain values only, and the MCP
+/// session token (which lives only as long as the session); `secrets`
+/// names vault entries injected at spawn (spec 8).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchSpec {
     pub program: PathBuf,
@@ -48,12 +49,17 @@ impl LaunchSpec {
     }
 
     /// `program` with `args`, in the start's folder, environment and secrets.
+    /// With H7's MCP endpoint, its session token is in [`MCP_TOKEN_ENV`].
     pub fn from_start(program: PathBuf, args: Vec<String>, start: &SessionStart) -> LaunchSpec {
+        let mut env = start.env.clone();
+        if let Some(mcp) = &start.mcp {
+            env.insert(MCP_TOKEN_ENV.to_owned(), Some(mcp.token.clone()));
+        }
         LaunchSpec {
             program,
             args,
             cwd: start.cwd.clone(),
-            env: start.env.clone(),
+            env,
             secrets: start.secrets.clone(),
             hint: None,
         }

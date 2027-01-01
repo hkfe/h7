@@ -15,6 +15,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use h7_backend_contract::Reach;
+use h7_backend_runtime::McpServer;
 use h7_backend_runtime::helper::{CliHelpers, Helpers, NoHelpers};
 use h7_errors::{Coded, H7Error};
 use h7_identity::{KeyKind, KeyStore, Keyring, TrustedIssuers};
@@ -40,7 +42,7 @@ use h7_threads::approve::WardenTools;
 use h7_threads::budgets::LogBudgets;
 use h7_threads::grants::{NodeGrants, root_limits};
 use h7_threads::hooks::HookChains;
-use h7_threads::host::{BackendHost, CliFactory, EngineFactory, ProgramFor};
+use h7_threads::host::{BackendHost, CliFactory, EngineFactory, McpSessions, ProgramFor};
 use h7_threads::keeper::{KeeperConfig, SysinfoProbe};
 use h7_threads::limits::{HelperQueue, rate_gate};
 use h7_threads::msg::ThreadKind;
@@ -396,8 +398,9 @@ pub struct ThreadsSystem {
     /// `[hooks] max_continues`.
     max_continues: u32,
     /// The MCP endpoint that serves the threads' plugin tools (plugin
-    /// API v3 14.1), once `start` made it.
-    mcp: Mutex<Option<Arc<Endpoint>>>,
+    /// API v3 14.1), once `start` made it. The backend host opens a
+    /// session on it for each backend session.
+    mcp: Arc<McpSlot>,
 }
 
 impl ThreadsSystem {
@@ -420,7 +423,7 @@ impl ThreadsSystem {
             engines: booted.engines.clone(),
             chains: Arc::default(),
             max_continues: booted.config.hooks().max_continues,
-            mcp: Mutex::new(None),
+            mcp: Arc::default(),
         }
     }
 
@@ -435,13 +438,54 @@ impl ThreadsSystem {
         self.system.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The MCP endpoint, once started: the backend adapters open a
-    /// session on it for each backend session.
+    /// The MCP endpoint, once started: the backend host opens a session
+    /// on it for each backend session.
     pub fn mcp(&self) -> Option<Arc<Endpoint>> {
-        self.mcp
+        self.mcp.get()
+    }
+}
+
+/// The MCP endpoint as the backend host sees it: empty until `start` made
+/// it and after `stop`, when a start gets no plugin tools.
+#[derive(Default)]
+struct McpSlot(Mutex<Option<Arc<Endpoint>>>);
+
+impl McpSlot {
+    fn get(&self) -> Option<Arc<Endpoint>> {
+        self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    fn set(&self, endpoint: Option<Arc<Endpoint>>) -> Option<Arc<Endpoint>> {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::replace(&mut *held, endpoint)
+    }
+}
+
+impl McpSessions for McpSlot {
+    fn open(&self, thread: &Address, reach: Reach) -> Option<McpServer> {
+        match self.get()?.open(thread, reach) {
+            Ok(session) => Some(McpServer {
+                url: session.url,
+                token: session.token,
+            }),
+            Err(e) => {
+                tracing::warn!(
+                    code = %e.code(),
+                    thread = %thread,
+                    "no MCP session for the agent, so it gets no plugin tools: {e}"
+                );
+                None
+            }
+        }
+    }
+
+    fn close(&self, token: &str) {
+        if let Some(endpoint) = self.get() {
+            endpoint.close(token);
+        }
     }
 }
 
@@ -556,6 +600,7 @@ impl System for ThreadsSystem {
             if let Some(pool) = &pool {
                 host = host.with_pool(pool.clone());
             }
+            host = host.with_mcp(self.mcp.clone());
             let rate = Arc::new(rate_gate(self.limits.rate()).map_err(coded)?);
             let backends = host.backends();
             let helpers = self.helpers.clone();
@@ -648,7 +693,7 @@ impl System for ThreadsSystem {
                     None
                 }
             };
-            *self.mcp.lock().unwrap_or_else(PoisonError::into_inner) = mcp;
+            self.mcp.set(mcp);
             Ok(())
         })
     }
@@ -659,12 +704,7 @@ impl System for ThreadsSystem {
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             // No more tool calls come in while the threads stop.
-            drop(
-                self.mcp
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .take(),
-            );
+            drop(self.mcp.set(None));
             let system = self.system().take();
             if let Some(system) = system {
                 system.shutdown().await;

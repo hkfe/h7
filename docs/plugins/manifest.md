@@ -107,10 +107,12 @@ once the server builds its factory, which has not landed yet. It offers
 each one as `<plugin>_<tool>` (the API takes no dot), asks the approval
 gate about each call, runs it, and shows it as `<plugin>.<tool>`. An
 error reaches the model worded by its class. Claude Code, Codex and ACP
-agents will get them through H7's MCP endpoint once their adapters land.
-The catalog's `Provider.plugin_tools` says how each backend's agent gets
-plugin tools: `native`, `mcp` or `none`. It is `none` on the CLI
-backends for now. Clients do not show it yet.
+agents get them through H7's MCP endpoint for the thread, over local
+HTTP, with a token for each session. The agent calls a tool
+`mcp__h7__<plugin>_<tool>`; the transcript and the approval card show
+`<plugin>.<tool>`. An ACP agent gets them only when it declares HTTP
+MCP. The catalog's `Provider.plugin_tools` says how each backend's agent
+gets plugin tools: `native`, `mcp` or `none`. Clients do not show it yet.
 
 `h7 plugin new <name> [--with ui,tools,storage] [--dir PATH]` makes a
 schema-3 plugin that passes the check: a command, a key action and a
