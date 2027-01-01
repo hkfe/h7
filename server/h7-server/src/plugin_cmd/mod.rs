@@ -19,9 +19,8 @@
 //! the plugin's specs on the plugin host (`crate::plugin_test`). `migrate`
 //! moves a plugin API 2 folder (`schema = 3`) to plugin API 3. `types`
 //! writes the plugin's own Luau types for editors (`types/plugin.d.luau`).
-//! Installing,
-//! updating and removing are the `plugins` service's (`/plugin` in a
-//! client), not commands here.
+//! Installing, updating and removing are the `plugins` service's
+//! (`/plugin` in a client), not commands here.
 
 mod check;
 mod migrate;

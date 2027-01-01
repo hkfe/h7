@@ -482,3 +482,29 @@ fn the_plugin_file_goes_into_the_folder_and_never_through_a_link() {
     let err = types_gen::write_plugin_file(file.path(), "-- x\n").unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
 }
+
+#[test]
+fn a_linked_plugin_file_is_not_written_through() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("demo");
+    std::fs::create_dir_all(dir.join("types")).unwrap();
+    let outside = root.path().join("outside.txt");
+    std::fs::write(&outside, "keep\n").unwrap();
+    let link = dir.join("types").join("plugin.d.luau");
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&outside, &link).is_ok();
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(&outside, &link).is_ok();
+    if !made {
+        // Windows without the right to make links.
+        return;
+    }
+    let err = types_gen::write_plugin_file(&dir, "-- x\n").unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
+    assert_eq!(
+        types_gen::refuse_link(&link).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    assert!(types_gen::refuse_link(&dir.join("types").join("none.luau")).is_ok());
+}

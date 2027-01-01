@@ -33,9 +33,11 @@ pub struct Written {
 
 /// The folder of the plugin API types this H7 ships: `share/h7/types`
 /// beside the running binary, as a release archive lays it out. `None`
-/// when it has none.
+/// when it has none. The binary's path is resolved first: on macOS
+/// `~/.h7/bin/h7-server` is a link into `versions/<v>/`.
 pub fn shipped() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
+    let exe = fs::canonicalize(&exe).unwrap_or(exe);
     let dir = exe.parent()?.join("share").join("h7").join("types");
     dir.join(API_FILE).is_file().then_some(dir)
 }
@@ -59,6 +61,7 @@ pub fn write(dir: &Path, m: &Manifest, api: Option<&Path>) -> Result<Written, Pl
     let api = match api {
         Some(from) => {
             let to = dir.join("types").join(API_FILE);
+            types_gen::refuse_link(&to).map_err(|e| PluginCmdError::write(&to, e))?;
             fs::copy(from.join(API_FILE), &to).map_err(|e| PluginCmdError::write(&to, e))?;
             Some(to)
         }

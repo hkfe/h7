@@ -556,7 +556,8 @@ pub fn plugin_file_with(
 }
 
 /// Writes `text` to [`PLUGIN_FILE`] in the plugin folder `dir`: the path.
-/// Refuses a `types` that is a link, so nothing is written outside `dir`.
+/// Refuses a `types` or a `types/plugin.d.luau` that is a link, so
+/// nothing is written outside `dir`.
 pub fn write_plugin_file(dir: &Path, text: &str) -> io::Result<PathBuf> {
     let types = dir.join("types");
     match std::fs::symlink_metadata(&types) {
@@ -572,8 +573,26 @@ pub fn write_plugin_file(dir: &Path, text: &str) -> io::Result<PathBuf> {
         Err(e) => return Err(e),
     }
     let path = types.join("plugin.d.luau");
+    refuse_link(&path)?;
     std::fs::write(&path, text)?;
     Ok(path)
+}
+
+/// Fails when `path` is there and is not a plain file, such as a link:
+/// writing it would write where the link points. A missing file is fine.
+pub fn refuse_link(path: &Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+            // h7-lint: allow(plain-error) io::Result API, InvalidInput names the file
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} is not a plain file", path.display()),
+            ))
+        }
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Reads the plugin folder `dir`, generates its types and writes them

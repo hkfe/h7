@@ -19,6 +19,8 @@ With `types/plugin.d.luau` loaded, `h7:Error` takes only the plugin's own codes,
 
 A build of H7 from source ships no types: in a checkout, `python devtools/docs/examples.py bundle --out types/h7.d.luau` writes the same file.
 
+`h7 plugin tools` installs the pinned luau-lsp, StyLua and selene into `~/.h7/tools/`, a folder per tool and version, and prints where each one is. On Windows, `~` is your user folder.
+
 ## VS Code
 
 `h7 plugin new` writes these settings for you, in `.vscode/settings.json`. Install the "Luau Language Server" extension and open the plugin's folder.
@@ -62,7 +64,7 @@ Install the Luau extension, then add this to the project's `.zed/settings.json`:
 
 ## Neovim
 
-With nvim-lspconfig (Neovim 0.10 or newer). Set `luau_lsp` to the luau-lsp path that `h7 plugin tools` prints; it changes when a new H7 pins a newer luau-lsp:
+With nvim-lspconfig (Neovim 0.10 or newer). Set `luau_lsp` to the luau-lsp path that `h7 plugin tools` prints; it changes when a new H7 pins a newer luau-lsp. The `types/` paths are read from Neovim's working folder, so start Neovim in the plugin's folder:
 
 ```lua
 -- The path `h7 plugin tools` prints, such as
