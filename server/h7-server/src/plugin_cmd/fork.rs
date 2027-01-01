@@ -7,7 +7,8 @@
 //! does (`plugins.dev_add`): the server stops the installed copy while the
 //! fork runs, and starts it again when the fork is taken out. The fork is
 //! a dev plugin: it gets no secrets, its trust is `dev`, and it holds
-//! nothing the person agreed to for the installed copy.
+//! nothing the person agreed to for the installed copy. The server asks
+//! again for each grant it needs, and keeps the answers in memory.
 
 use std::fs;
 use std::io;
@@ -19,8 +20,9 @@ use h7_plugins_host::packages::lockfile;
 use super::PluginCmdError;
 
 /// The file a fork records its upstream in. The check and the pack skip
-/// it, as they skip other tool files.
-pub const FORK_FILE: &str = ".h7-fork.toml";
+/// it, as they skip other tool files. The server reads it to ask a fork
+/// for its grants again.
+pub use h7_plugins_host::host::FORK_FILE;
 
 /// What `.h7-fork.toml` holds: the installed build the fork was copied
 /// from.

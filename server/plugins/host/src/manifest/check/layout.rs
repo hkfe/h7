@@ -32,7 +32,7 @@ const TOOL_FILES: &[&str] = &[
     ".gitignore",
     ".stylua.toml",
     "selene.toml",
-    ".h7-fork.toml",
+    crate::host::FORK_FILE,
 ];
 /// Root folders for tools: allowed and not looked into, never packaged.
 /// `.git` may also be a file (a worktree or a submodule).

@@ -204,13 +204,16 @@ async fn a_config_folder_added_again_stays_loaded_after_the_remove() {
 /// `h7 plugin fork` (plugin API v3 16.1): a copy of an installed plugin,
 /// added as a dev folder, stands in front of the installed copy, which
 /// stops. The fork runs as dev: trust `dev`, and nothing the person
-/// agreed to for the installed copy. A change reloads it. Taking it out
+/// agreed to for the installed copy. Unlike another dev folder, it is
+/// asked again for each grant it needs, and the answers are not written
+/// to the installed copy's lock entry. A change reloads it. Taking it out
 /// starts the installed copy again, with its consents.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fork_stops_the_installed_copy_until_it_is_taken_out() {
     use h7_plugins_host::actor::Origin;
     use h7_plugins_host::consent;
     use h7_plugins_host::host::trust_of;
+    use h7_plugins_host::packages::install::consents_of;
     use h7_plugins_host::packages::lockfile;
     use h7_plugins_host::workspaces::Consents;
     use h7_services_api::pb::plugins::Trust;
@@ -260,7 +263,16 @@ async fn a_fork_stops_the_installed_copy_until_it_is_taken_out() {
         (Origin::Dev, fork.as_path())
     );
     assert_eq!(trust_of(spec.origin, spec.tier), Some(Trust::Dev));
-    assert_eq!(spec.consents, Consents::dev(), "nothing carried over");
+    let asks = Consents {
+        may_ask: true,
+        ..Consents::default()
+    };
+    assert_eq!(spec.consents, asks, "nothing carried over");
+    // Its first use of a scope asks the person, where another dev
+    // folder is never asked.
+    let send = consent::scope("thread:send").unwrap();
+    assert!(spec.consents.may_ask(&send));
+    assert!(!Consents::dev().may_ask(&send));
     assert!(
         !(h.host.log("hello").unwrap().iter()).any(|l| l.text.contains(".h7-fork.toml")),
         "the check skips the upstream file"
@@ -277,6 +289,7 @@ async fn a_fork_stops_the_installed_copy_until_it_is_taken_out() {
     })
     .await;
     assert!(log_has(&h, "hello", "a file changed in"));
+    assert_eq!(h.host.spec("hello").unwrap().consents, asks);
     // The installed copy is untouched.
     assert!(!installed.join(".h7-fork.toml").exists());
     assert!(
@@ -295,4 +308,6 @@ async fn a_fork_stops_the_installed_copy_until_it_is_taken_out() {
     assert_eq!(spec.origin, Origin::Registry);
     assert_eq!(trust_of(spec.origin, spec.tier), Some(Trust::Official));
     assert_eq!(spec.consents.scopes, agreed.scopes);
+    let lock = lockfile::read(home.path()).unwrap();
+    assert_eq!(consents_of(&lock.plugins["hello"]).scopes, agreed.scopes);
 }

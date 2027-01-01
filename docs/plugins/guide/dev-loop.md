@@ -33,7 +33,7 @@ This copies the installed `git` plugin into `~/code/git` (with no folder, into `
 
 The fork records where it came from in `.h7-fork.toml`: the plugin's name, the version you had installed, and its `repository` when its `plugin.toml` names one. `h7 plugin check` and `h7 plugin pack` skip that file.
 
-While the fork runs, the installed copy is stopped and the fork runs in its place. The fork is a dev plugin, as any dev folder's is: Unverified, with no secrets, and what you agreed to for the installed copy does not carry over. Press Ctrl+C to take the fork out: the installed copy starts again, as you left it. Your changes stay in the folder; `h7 plugin dev ~/code/git` runs the fork again.
+While the fork runs, the installed copy is stopped and the fork runs in its place. The fork is a dev plugin: Unverified, with no secrets, and what you agreed to for the installed copy does not carry over. H7 asks you again the first time the fork needs each permission, and remembers your answers until the fork is taken out. Press Ctrl+C to take the fork out: the installed copy starts again, as you left it. Your changes stay in the folder; `h7 plugin dev ~/code/git` runs the fork again.
 
 ## Dev folders
 

@@ -9,7 +9,9 @@
 //! recorded in `lock.json` as an install consent is, with the calls the
 //! scope holds now (and `plugins.read_only` takes it back); no is recorded
 //! as a refusal, so it does not ask again until the plugin is reset:
-//! `plugins.read_only` clears its consents and refusals alike.
+//! `plugins.read_only` clears its consents and refusals alike. A fork
+//! (`h7 plugin fork`) is asked too, and its answers are kept in memory
+//! only: the lock entry of its name is the installed copy's.
 //!
 //! The plugin test harness answers for the person instead
 //! ([`install`]): every plugin of its node is asked there, and a dev

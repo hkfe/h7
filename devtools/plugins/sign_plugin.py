@@ -560,7 +560,17 @@ def build_contents(data: bytes, what: str) -> list[tuple]:
 #: What `h7-server plugin pack` leaves out of a plugin folder
 #: (server/h7-server/src/plugin_cmd/pack.rs TOOL_FILES, at the top only,
 #: and OS_FILES, at every level), and the files it packs with LF endings.
-TOOL_FILES = (".luaurc", ".vscode", ".gitignore", ".stylua.toml", "selene.toml", ".git", ".github", ".h7-types")
+TOOL_FILES = (
+    ".luaurc",
+    ".vscode",
+    ".gitignore",
+    ".stylua.toml",
+    "selene.toml",
+    ".git",
+    ".github",
+    ".h7-types",
+    ".h7-fork.toml",
+)
 OS_FILES = (".DS_Store", "Thumbs.db", "desktop.ini")
 TEXT_FILES = (".luau", ".toml", ".md", ".txt")
 
