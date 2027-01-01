@@ -750,6 +750,20 @@ h7 plugin check: the static checks a plugin passes before it ships.
 
 Prefix: `check_`. Owner: `server/plugins/host`.
 
+<a id="h7-check_api_level"></a>
+
+### `h7/check_api_level`
+
+plugin · error · plugin author · do not retry
+
+**The plugin calls something that is not stable API**
+
+The plugin calls a call whose level is not stable (plugin API v3 16.5). A proposed call is a warning: it works only for a plugin run from a dev folder, and the registry refuses a plugin that uses one. An internal call the schema does not list the plugin for is an error: it is refused for every other plugin.
+
+- Next: fix the plugin, then run h7 plugin check again
+- Fix: call a stable API instead; a proposed call works only while the plugin runs from a dev folder
+- Since: 0.6.0
+
 <a id="h7-check_binding_differs"></a>
 
 ### `h7/check_binding_differs`
@@ -1042,6 +1056,20 @@ The plugin reads a setting it does not declare, or with a getter of the wrong ty
 - Fix: declare it under [settings.&lt;key>], or use the getter the problem names
 - Since: 0.6.0
 - Renamed from: `h7/setting_getter`
+
+<a id="h7-check_since"></a>
+
+### `h7/check_since`
+
+plugin · error · plugin author · do not retry
+
+**The plugin calls something newer than its [h7] min**
+
+The plugin calls a call whose since is a newer plugin API than the H7 release in [h7] min serves (plugin API v3 16.5). The plugin would also load on that older H7, where the call is missing.
+
+- Next: fix the plugin, then run h7 plugin check again
+- Fix: set [h7] min to the H7 release the problem names
+- Since: 0.6.0
 
 <a id="h7-check_store_migration"></a>
 
@@ -2681,6 +2709,20 @@ Net (0.5's request table): a Secret header value on its way to a host its settin
 - Fix: list the host in the secret setting's hosts in plugin.toml
 - Since: 0.6.0
 - Deprecated: it goes in 0.7.0
+
+<a id="h7-plugin_api_level"></a>
+
+### `h7/plugin_api_level`
+
+plugin · error · plugin author · do not retry
+
+**A plugin called something it may not use at its API level**
+
+The plugin host refused a call whose level is not stable (plugin API v3 16.5): a proposed call from a plugin that does not run from a dev folder, or an internal call from a plugin the schema does not list. Nothing was sent.
+
+- Next: update the plugin, or tell its author: /plugin log shows the call
+- Fix: call a stable API instead; a proposed call works only while the plugin runs from a dev folder
+- Since: 0.6.0
 
 <a id="h7-plugin_api_mismatch"></a>
 

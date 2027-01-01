@@ -635,6 +635,7 @@ fn base(lua: &Lua, gate: &Rc<Gate>, oom: &Rc<Cell<bool>>, config: &VmConfig) -> 
         h7.raw_set("About", about_fn(lua, (**about).clone())?)?;
     }
     h7.raw_set("Root", reactive::root(lua)?)?;
+    crate::stdlib::install_deprecate(lua, &h7)?;
     if let Some(language) = &config.language {
         language(lua, &h7)?;
     }

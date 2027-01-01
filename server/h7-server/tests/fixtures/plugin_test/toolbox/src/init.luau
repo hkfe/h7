@@ -19,6 +19,7 @@ end)
 
 Tools:Handle("busy", function()
 	Tasks:Sleep(60000):Await()
+	print("busy woke after its timeout")
 	return "too late"
 end)
 

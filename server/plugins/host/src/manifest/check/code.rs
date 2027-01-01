@@ -18,6 +18,10 @@
 //!   (`h7/check_method_unknown`);
 //! - every member called that needs a scope has it (`h7/scope_denied`);
 //!   the problem names the scope to add;
+//! - a `proposed` call is a warning and an `internal` one the plugin is
+//!   not listed for an error (`h7/check_api_level`), and a call whose
+//!   `since` is newer than the plugin API of `[h7] min` is an error
+//!   (`h7/check_since`; plugin API v3 16.5);
 //! - a parked call (`status = "parked"`) is a warning, an error from
 //!   [`PARKED_REFUSES_FROM`](super::PARKED_REFUSES_FROM) on
 //!   (`h7/check_parked`);
@@ -608,6 +612,7 @@ impl<'a> Lints<'a> {
             return;
         };
         self.calls.insert((info.service, info.method));
+        self.levels(f, i, &format!("{name}:{member}"), info);
         if info.status == rt::Status::Parked {
             let message =
                 format!("{name}:{member} is not active in this H7 yet; the call fails until it is");
@@ -633,6 +638,31 @@ impl<'a> Lints<'a> {
             _ => format!("{name}:{member} needs {tool}, which no plugin may hold"),
         };
         self.at(f, i + 1, codes::CHECK_SCOPE_MISSING, message);
+    }
+
+    /// The call `what` at `i`, against its level and `since` (plugin API
+    /// v3 spec 16.5). A `proposed` call is a warning: it runs only from a
+    /// dev folder, and the registry refuses it. An `internal` one the
+    /// plugin is not listed for is an error, and so is a call newer than
+    /// the plugin API of the plugin's `[h7] min`.
+    fn levels(&mut self, f: &File<'_>, i: usize, what: &str, info: &rt::MethodInfo) {
+        if let Some(why) = crate::host::level_refusal(info, &self.m.name, false) {
+            let (level, message) = match info.level {
+                rt::Level::Proposed => (
+                    Severity::Warn,
+                    format!("{why}; the registry refuses a plugin that calls it"),
+                ),
+                _ => (Severity::Error, why),
+            };
+            self.at(f, i + 1, codes::CHECK_API_LEVEL, message).level = level;
+        }
+        let min = self.m.h7.min.as_ref();
+        if let Some(why) = info
+            .since
+            .and_then(|since| crate::host::since_refusal(what, since, min))
+        {
+            self.at(f, i + 1, codes::CHECK_SINCE, why);
+        }
     }
 
     /// `<handle>:<member>` at `i` names no call of the service `key`
