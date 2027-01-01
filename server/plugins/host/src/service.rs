@@ -46,8 +46,8 @@ use h7_services_api::pb::common::{Call, Event, call::Target};
 use h7_services_api::pb::config::PluginSettingsSavedEvent;
 use h7_services_api::pb::plugins::{
     DevAddReply, DevAddRequest, DevRemoveReply, DevRemoveRequest, InstallReply, InstallRequest,
-    ListReply, LogLine as PbLogLine, LogReply, LogRequest, ReadOnlyRequest, ReloadRequest,
-    RemoveRequest, RunHookRequest, UpdateReply, UpdateRequest,
+    ListReply, LogLine as PbLogLine, LogReply, LogRequest, PinReply, PinRequest, ReadOnlyRequest,
+    ReloadRequest, RemoveRequest, RunHookRequest, UnpinRequest, UpdateReply, UpdateRequest,
 };
 use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::pb::thread::{CreatedEvent, SessionStartedEvent};
@@ -727,11 +727,11 @@ impl PluginsServiceActor {
             })),
             "reply" => Some(self.on_reply(ctx, &letter.from, &args).await),
             "run_hook" => self.run_hook(ctx, &letter, &args).err().map(Err),
-            "reload" | "install" | "update" | "remove" | "read_only" | "dev_add" | "dev_remove" => {
-                self.spawn_call(ctx, &letter, method.as_str(), args)
-                    .err()
-                    .map(Err)
-            }
+            "reload" | "install" | "update" | "remove" | "read_only" | "pin" | "unpin"
+            | "dev_add" | "dev_remove" => self
+                .spawn_call(ctx, &letter, method.as_str(), args)
+                .err()
+                .map(Err),
             other => Some(Err(ServiceError::unknown_method("plugins", other))),
         };
         if let Some(result) = now {
@@ -773,7 +773,8 @@ impl PluginsServiceActor {
     }
 
     /// The manage calls (`reload`, `install`, `update`, `remove`,
-    /// `read_only`, `dev_add`, `dev_remove`) on their own task, at most
+    /// `read_only`, `pin`, `unpin`, `dev_add`, `dev_remove`) on their own
+    /// task, at most
     /// [`MANAGE_SLOTS`] at once; one more is `h7/busy`. The host's
     /// `manage` lock orders what they change.
     fn spawn_call(
@@ -797,6 +798,8 @@ impl PluginsServiceActor {
                 "install" => install(&ctx, &state, &host, &args).await,
                 "update" => update(&ctx, &state, &host, &args).await,
                 "read_only" => read_only(&host, &args).await,
+                "pin" => pin(&state, &args).await,
+                "unpin" => unpin(&state, &args).await,
                 "dev_add" => dev_add(&host, &args).await,
                 "dev_remove" => dev_remove(&host, &args).await,
                 _ => remove(&host, &args).await,
@@ -821,6 +824,39 @@ async fn read_only(host: &PluginHost, args: &[u8]) -> Result<Vec<u8>, ServiceErr
     let r: ReadOnlyRequest = decode(args)?;
     host.take_write(&r.name).await.map_err(|e| coded(&e))?;
     host.reload(&r.name).await.map_err(|e| coded(&e))?;
+    Ok(Vec::new())
+}
+
+/// Runs a blocking installer call off the async workers.
+async fn blocking<T: Send + 'static>(
+    name: &str,
+    f: impl FnOnce() -> Result<T, InstallError> + Send + 'static,
+) -> Result<T, ServiceError> {
+    let done = tokio::task::spawn_blocking(f).await.unwrap_or_else(|e| {
+        Err(InstallError::Failed {
+            name: name.to_string(),
+            why: e.to_string(),
+        })
+    });
+    done.map_err(|e| coded(&e))
+}
+
+/// Holds a plugin at its version in the lock; nothing restarts.
+async fn pin(state: &Arc<HostState>, args: &[u8]) -> Result<Vec<u8>, ServiceError> {
+    let r: PinRequest = decode(args)?;
+    let (state, name) = (Arc::clone(state), r.name.clone());
+    let version = blocking(&name, move || {
+        state.installer.pin(&r.name, r.version.as_deref())
+    })
+    .await?;
+    Ok(PinReply { version }.encode_to_vec())
+}
+
+/// Lets a pinned plugin go; nothing restarts.
+async fn unpin(state: &Arc<HostState>, args: &[u8]) -> Result<Vec<u8>, ServiceError> {
+    let r: UnpinRequest = decode(args)?;
+    let (state, name) = (Arc::clone(state), r.name.clone());
+    blocking(&name, move || state.installer.unpin(&r.name)).await?;
     Ok(Vec::new())
 }
 

@@ -28,7 +28,7 @@ fn the_plugins_service_reads_and_manages() {
         registry::method("plugins", "log").unwrap().requires.tool,
         "plugins:read"
     );
-    for m in ["reload", "install", "update", "remove"] {
+    for m in ["reload", "install", "update", "remove", "pin", "unpin"] {
         let info = registry::method("plugins", m).unwrap();
         assert_eq!(info.requires.tool, "plugins:manage");
         // I1 lets paired clients (Plan 8 pairs them at I1) manage plugins.
