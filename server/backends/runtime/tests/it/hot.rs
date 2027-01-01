@@ -306,6 +306,28 @@ async fn a_message_is_recorded_without_a_swap_handoff() {
 }
 
 #[tokio::test]
+async fn a_marked_message_is_recorded_with_its_taint() {
+    let store = Arc::new(MemStore::default());
+    let s = session(&store, Vec::new(), None);
+    let plugin = h7_kernel::taint::PLUGIN;
+    s.send_marked(user("fix it, please"), None, plugin)
+        .await
+        .unwrap();
+    s.send(user("thanks"), None).await.unwrap();
+    let entries = store.entries(&root());
+    let marks: Vec<(&str, u32)> = (entries.iter())
+        .map(|e| (e.kind.as_str(), e.taint))
+        .collect();
+    assert_eq!(
+        marks[..2],
+        [
+            (kinds::USER_MESSAGE, plugin),
+            (kinds::USER_MESSAGE, h7_kernel::taint::CLEAN)
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_message_is_recorded_without_a_seed() {
     let store = Arc::new(MemStore::default());
     let s = session(&store, Vec::new(), None);

@@ -178,13 +178,13 @@ async fn call(r: &mut Rig, t: &Address, method: &str, args: Vec<u8>) -> Result<V
 
 /// A thread whose turn waits on a question (the fake CLI's `question`):
 /// it runs until [`answer`].
-async fn asking(r: &mut Rig, t: &Address) {
+pub(crate) async fn asking(r: &mut Rig, t: &Address) {
     r.call(t, create("queue")).await;
     assert_eq!(r.call(t, say("question")).await, ThreadReply::Accepted);
 }
 
 /// Answers the open question, which ends the turn.
-async fn answer(r: &mut Rig, t: &Address) {
+pub(crate) async fn answer(r: &mut Rig, t: &Address) {
     let mut id = String::new();
     for _ in 0..500 {
         let CatchUp::Entries { entries, .. } = r
