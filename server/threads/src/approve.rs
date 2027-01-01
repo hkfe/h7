@@ -10,7 +10,7 @@ use bytes::Bytes;
 use h7_backend_contract::{Approval, EventBody, Precheck};
 use h7_backend_runtime::Input;
 use h7_kernel::{ActorFault, Address, Body, Ctx, Grant, Kind, Letter, MsgId};
-use h7_services_api::pb;
+use h7_services_api::{pb, rt};
 use h7_warden::{Action, Origin, PathAccess, Paths, Request, Warden};
 use prost::Message;
 use serde_json::Value;
@@ -733,17 +733,12 @@ impl ThreadActor {
                 .encode_to_vec(),
             ))
         };
+        // Built as a service error so the reply carries `problem`.
         let refused = |what: &str| {
-            Some(Body::wire(
-                pb::common::Reply {
-                    result: Some(pb::common::reply::Result::Error(pb::common::ServiceError {
-                        code: codes::THREAD_BAD_MESSAGE.to_owned(),
-                        message: what.to_owned(),
-                        ..pb::common::ServiceError::default()
-                    })),
-                    ..pb::common::Reply::default()
-                }
-                .encode_to_vec(),
+            crate::calls::failed(rt::ServiceError::new(
+                codes::THREAD_BAD_MESSAGE,
+                what,
+                codes::next_step(codes::THREAD_BAD_MESSAGE),
             ))
         };
         if !matches!(&call.target, Some(pb::common::call::Target::Method(m)) if m == "reply") {

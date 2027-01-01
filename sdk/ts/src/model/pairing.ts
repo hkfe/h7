@@ -4,6 +4,7 @@
 // storage: the TUI keeps its key under the home and reads clients.toml, a
 // browser could keep it in IndexedDB. Nothing here touches a file.
 
+import { NOT_PAIRED } from "../client/problems.js"
 import { newSeed, type Signer, signerFromSeed, toHex } from "../wire/keys.js"
 
 export type { Signer }
@@ -59,11 +60,10 @@ export const LOCAL_ISOLATION = "I0"
 export const DEBUG_TOOLS = "gateway:attach,debug:tap"
 
 /**
- * The refusals a running server gives a key it has not read: the wire's
- * admission refusal, the SDK's generic refusal, and the gateway's attach
- * refusal.
+ * The refusals a running server gives a key it has not read: the codes
+ * whose link key is unpaired (error codes spec 6.5).
  */
-export const NOT_PAIRED: ReadonlySet<string> = new Set(["h7/wire_not_admitted", "h7/sdk_refused", "h7/client_unpaired"])
+export { NOT_PAIRED }
 
 /** Whether `error` (or its cause) is a server's refusal of a key it has not paired. */
 export function refusedUnpaired(error: unknown): boolean {

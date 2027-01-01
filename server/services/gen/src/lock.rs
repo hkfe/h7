@@ -8,6 +8,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::emit::proto;
 use crate::error::{Diag, GenError};
 use crate::ir::Ir;
 
@@ -142,6 +143,30 @@ pub fn check(ir: &Ir, lock: &Lock) -> Result<Lock, Vec<Diag>> {
             merge(&s.file, &path, entry, &values, true, &mut diags);
         }
     }
+    // `common.ServiceError` is written by hand (`emit::proto::common`), not
+    // from a schema file, but its numbers are frozen like any other's.
+    let mut service_error: Vec<Locked<'_>> = proto::SERVICE_ERROR_FIELDS
+        .iter()
+        .map(|&(name, n, ty)| (name, n, false, Some(ty.to_string())))
+        .collect();
+    if proto::has_problems(ir) {
+        let (name, n, ty) = proto::SERVICE_ERROR_PROBLEM;
+        service_error.push((name, n, true, Some(ty.to_string())));
+    }
+    messages.insert(proto::SERVICE_ERROR.to_string());
+    let known = lock.messages.contains_key(proto::SERVICE_ERROR);
+    let entry = next
+        .messages
+        .entry(proto::SERVICE_ERROR.to_string())
+        .or_default();
+    merge(
+        "common.proto",
+        "ServiceError",
+        entry,
+        &service_error,
+        known,
+        &mut diags,
+    );
     for (full, numbers) in next.messages.iter_mut() {
         if !messages.contains(full) {
             retire_all(numbers);

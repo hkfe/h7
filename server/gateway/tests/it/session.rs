@@ -726,6 +726,12 @@ async fn a_remote_event_chunk_needs_its_tool_too() {
     })
     .await;
     assert_eq!(f.code, "h7/gateway_not_granted");
+    // The attach stream's refusal carries the envelope too.
+    let p = f.problem.expect("a failure carries problem");
+    assert_eq!(
+        (p.code.as_str(), p.from.as_str()),
+        ("h7/gateway_not_granted", "server")
+    );
     assert_ne!(
         h.rep.read().get(&a(CLIENT), "typing"),
         Some(&Value::Bool(true))

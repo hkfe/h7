@@ -4,6 +4,7 @@
 import type { Envelope } from "../envelope.js"
 import { H7Error } from "../errors.js"
 import { AsyncQueue } from "../queue.js"
+import { Codes } from "../gen/errors.js"
 
 export interface ConnInfo {
   transport: string
@@ -42,7 +43,7 @@ export function queueConn(
       return why()
     },
     async send(env) {
-      if (closed || incoming.closed) throw H7Error.sdk("h7/sdk_closed")
+      if (closed || incoming.closed) throw H7Error.sdk(Codes.SDK_CLOSED)
       await write(env)
     },
     recv: () => incoming.next(),
