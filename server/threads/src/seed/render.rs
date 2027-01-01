@@ -59,7 +59,7 @@ pub struct Input<'a> {
 #[derive(Clone, Debug)]
 enum Item {
     Agent(String),
-    Tool(Tool),
+    Tool(Box<Tool>),
     /// A result whose call is not in this turn.
     Result {
         ok: bool,
@@ -204,14 +204,14 @@ fn add(turn: &mut Turn, body: &Body) {
             if turn.origin.is_none() {
                 turn.origin.clone_from(origin);
             }
-            turn.items.push(Item::Tool(Tool {
+            turn.items.push(Item::Tool(Box::new(Tool {
                 id: id.clone(),
                 name: name.clone(),
                 input_json: input_json.clone(),
                 view: view.clone(),
                 result: None,
                 diffs: Vec::new(),
-            }));
+            })));
         }
         Body::ToolResult { id, output, ok } => {
             let call = turn.items.iter_mut().rev().find_map(|i| match i {

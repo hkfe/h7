@@ -986,6 +986,9 @@ pub const THREAD_ROUTE_MIRRORED: Code = Code::new("h7/thread_route_mirrored");
 /// `h7/thread_route_unknown`
 pub const THREAD_ROUTE_UNKNOWN: Code = Code::new("h7/thread_route_unknown");
 
+/// `h7/thread_rule_backend_bound`
+pub const THREAD_RULE_BACKEND_BOUND: Code = Code::new("h7/thread_rule_backend_bound");
+
 /// `h7/thread_session_failed`
 pub const THREAD_SESSION_FAILED: Code = Code::new("h7/thread_session_failed");
 

@@ -145,6 +145,9 @@ pub struct Verdicts {
     /// Hooks whose plugin was turned off by faults: Ask until the user
     /// fixes, disables or removes it.
     pub lost: Vec<String>,
+    /// Deny and ask rules that name a tool only one backend has, each
+    /// reported once (`h7/thread_rule_backend_bound`), as `Tool(pattern)`.
+    pub backend_bound: Vec<String>,
 }
 
 /// The bridge to plugin approval hooks; Plan 10 implements it over the
