@@ -276,7 +276,7 @@ fn the_runtime_local_services_are_at_version_3() {
             ("hooks", "3.1.0"),
             ("input", "3.0.0"),
             ("log", "3.0.0"),
-            ("settings", "3.0.0"),
+            ("settings", "3.1.0"),
             ("tasks", "3.0.0"),
             ("theme", "3.0.0"),
             ("ui", "3.0.0"),

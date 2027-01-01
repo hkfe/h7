@@ -1,0 +1,26 @@
+schema = 4
+name = "repoprefs"
+version = "1.0.0"
+description = "test"
+[exports]
+version = "1.0.0"
+[services]
+settings = "^3.0"
+[load]
+eager = true
+[settings.model]
+type = "string"
+default = "sonnet"
+title = "Model"
+folder = true
+thread = true
+[settings.count]
+type = "int"
+default = 3
+title = "Count"
+folder = true
+[settings.allow_all]
+type = "bool"
+default = false
+title = "Allow all"
+loosens = true

@@ -10,18 +10,32 @@
 //! running incarnation gets the new values in place and
 //! `Settings.Changed` fires; a change to a setting declared
 //! `reload = true` reloads the plugin instead.
+//!
+//! The folder layer (plugin API v3 spec 11): `Settings:For(folder)` reads
+//! the values the repo's `.h7/config.toml` sets and the person accepted
+//! ([`crate::folders`]) over the values above. Only a setting declared
+//! `folder = true` that is not `loosens`, a secret or a `hosts` one takes
+//! a folder value. A value that does not check keeps the layer below and
+//! is reported once (`h7/plugin_setting_invalid`). A change to the folder file
+//! fires `Settings.Changed` with the layer `folder`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use h7_kernel::Ctx;
 use h7_plugins_runtime::rt::CoreValue;
-use h7_plugins_runtime::settings::{Declared, Getter, Values};
+use h7_plugins_runtime::settings::{Declared, FolderFn, Getter, Values};
 use serde_json::Value as Json;
 
-use crate::manifest::{Kind, Manifest, effective_settings};
+use crate::folders::{self, Answered, Proposal};
+use crate::manifest::{Kind, Manifest, Setting, effective_settings, validate_value};
+
+/// The layer a value came from, as `Settings.Changed` names it.
+pub const GLOBAL: &str = "global";
+/// See [`GLOBAL`].
+pub const FOLDER: &str = "folder";
 
 /// The largest settings file read, in bytes (the config service's limit).
 pub const MAX_SETTINGS: u64 = 1 << 20;
@@ -128,11 +142,15 @@ fn getter_of(kind: &Kind) -> Getter {
 
 /// The live values a new incarnation of `m` reads.
 pub fn declare(m: &Manifest, loaded: &Loaded) -> Values {
+    values_of(&m.settings, &loaded.values)
+}
+
+fn values_of(settings: &[Setting], values: &BTreeMap<String, Json>) -> Values {
     Arc::new(
-        m.settings
+        settings
             .iter()
             .map(|s| {
-                let value = loaded.values.get(&s.key).cloned().unwrap_or(Json::Null);
+                let value = values.get(&s.key).cloned().unwrap_or(Json::Null);
                 let d = Declared {
                     getter: getter_of(&s.kind),
                     value: CoreValue::new(value),
@@ -143,20 +161,115 @@ pub fn declare(m: &Manifest, loaded: &Loaded) -> Values {
     )
 }
 
+/// One folder the host knows: what its file proposes and what the person
+/// answered for it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Folder {
+    pub proposal: Proposal,
+    pub answered: Option<Answered>,
+}
+
+impl Folder {
+    /// The folder at `root` as its files are now. Blocking: it reads the
+    /// folder file and the trust file of `home`.
+    pub fn read(root: &Path, home: Option<&Path>) -> Folder {
+        let proposal = folders::read(root);
+        let answered = home.and_then(|h| folders::Trust::load(h).get(root).cloned());
+        Folder { proposal, answered }
+    }
+}
+
+/// The folder layer of a plugin whose settings are `settings`: each value
+/// the folder sets, the person accepted, and the setting lets a folder
+/// set, by key. Each value refused for another reason (a bad value, a
+/// `loosens` setting) gives one line saying why, never the value.
+pub fn folder_layer(
+    plugin: &str,
+    settings: &[Setting],
+    folder: &Folder,
+) -> (BTreeMap<String, Json>, Vec<String>) {
+    let mut values = BTreeMap::new();
+    let mut refused = Vec::new();
+    let accepted = folders::accepted_for(&folder.proposal, folder.answered.as_ref(), plugin);
+    for (key, v) in accepted {
+        let id = format!("{plugin}/{key}");
+        let setting = settings.iter().find(|s| s.key == key);
+        if let Some(why) = folders::quiet_refusal(&id, &v, setting) {
+            refused.push(format!(
+                ".h7/config.toml sets {id}, which is not used: {why}; the value below it holds"
+            ));
+        } else if let Some(s) = setting
+            && let Ok(checked) = validate_value(s, &v)
+        {
+            values.insert(key, json_of(&checked));
+        }
+    }
+    (values, refused)
+}
+
+/// `global` with `layer` over it.
+fn over(global: &BTreeMap<String, Json>, layer: &BTreeMap<String, Json>) -> BTreeMap<String, Json> {
+    let mut out = global.clone();
+    out.extend(layer.iter().map(|(k, v)| (k.clone(), v.clone())));
+    out
+}
+
 /// One running incarnation's settings.
 struct Running {
     inc: u64,
     ctx: Ctx,
     values: Values,
-    /// Keys changed since the incarnation last fired `Settings.Changed`.
-    changed: BTreeSet<String>,
+    /// Its declared settings, for the folder views.
+    settings: Arc<Vec<Setting>>,
+    /// The values it reads with no folder, by key.
+    global: BTreeMap<String, Json>,
+    /// The views `Settings:For` gave, by repo root.
+    views: BTreeMap<PathBuf, Values>,
+    /// Keys changed since the incarnation last fired `Settings.Changed`,
+    /// with the layer that changed them.
+    changed: BTreeSet<(String, &'static str)>,
 }
 
-/// The settings of every running plugin of a node.
+impl Running {
+    /// Sets `view`'s values to `new`, noting each key that changed in
+    /// `layer`; true when one did.
+    fn set_view(
+        changed: &mut BTreeSet<(String, &'static str)>,
+        view: &Values,
+        new: &BTreeMap<String, Json>,
+        layer: &'static str,
+    ) -> bool {
+        let mut any = false;
+        for (k, d) in view.iter() {
+            if d.value.set(new.get(k).cloned().unwrap_or(Json::Null)) {
+                changed.insert((k.clone(), layer));
+                any = true;
+            }
+        }
+        any
+    }
+}
+
+/// Shows a folder setting problem of a plugin to the person: the host's
+/// `note_folder`.
+pub(crate) type NoteFn = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+/// What a change to a folder does to one running plugin.
+pub(crate) struct FolderWake {
+    pub inc: u64,
+    pub ctx: Ctx,
+}
+
+/// The settings of every running plugin of a node, and the folders they
+/// read.
 #[derive(Default)]
 pub struct SettingsBook {
     home: Option<PathBuf>,
     running: Mutex<BTreeMap<String, Running>>,
+    /// The folders `Settings:For` or a thread named, by repo root.
+    folders: Mutex<BTreeMap<PathBuf, Folder>>,
+    /// Where a problem a `Settings:For` read finds goes.
+    notes: OnceLock<NoteFn>,
 }
 
 impl SettingsBook {
@@ -165,7 +278,14 @@ impl SettingsBook {
         SettingsBook {
             home,
             running: Mutex::default(),
+            folders: Mutex::default(),
+            notes: OnceLock::new(),
         }
+    }
+
+    /// Sends the problems a `Settings:For` read finds to `note`.
+    pub(crate) fn set_notes(&self, note: NoteFn) {
+        let _ = self.notes.set(note);
     }
 
     pub fn home(&self) -> Option<&Path> {
@@ -176,16 +296,113 @@ impl SettingsBook {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn started(&self, name: &str, inc: u64, ctx: Ctx, values: Values) {
+    pub(crate) fn started(
+        &self,
+        name: &str,
+        inc: u64,
+        ctx: Ctx,
+        values: Values,
+        m: &Manifest,
+        loaded: &Loaded,
+    ) {
         self.lock().insert(
             name.to_string(),
             Running {
                 inc,
                 ctx,
                 values,
+                settings: Arc::new(m.settings.clone()),
+                global: loaded.values.clone(),
+                views: BTreeMap::new(),
                 changed: BTreeSet::new(),
             },
         );
+    }
+
+    fn lock_folders(&self) -> MutexGuard<'_, BTreeMap<PathBuf, Folder>> {
+        self.folders.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The repo roots of the folders known.
+    pub fn folder_roots(&self) -> Vec<PathBuf> {
+        self.lock_folders().keys().cloned().collect()
+    }
+
+    /// The folder at `root` as last read; `None` when it is not known.
+    pub fn folder(&self, root: &Path) -> Option<Folder> {
+        self.lock_folders().get(root).cloned()
+    }
+
+    /// The folder at `root`, read now when it is not known yet. Blocking
+    /// the first time.
+    fn folder_or_read(&self, root: &Path) -> Folder {
+        if let Some(f) = self.folder(root) {
+            return f;
+        }
+        let f = Folder::read(root, self.home());
+        self.lock_folders()
+            .entry(root.to_path_buf())
+            .or_insert(f)
+            .clone()
+    }
+
+    /// Keeps `folder` as the folder at `root` and gives each running plugin
+    /// that has a view of it the new values. Returns the plugins to wake.
+    pub(crate) fn folder_set(&self, root: &Path, folder: Folder) -> Vec<FolderWake> {
+        self.lock_folders()
+            .insert(root.to_path_buf(), folder.clone());
+        let mut out = Vec::new();
+        let mut running = self.lock();
+        for (name, r) in running.iter_mut() {
+            let Some(view) = r.views.get(root).cloned() else {
+                continue;
+            };
+            // The host shows the refused lines (`folder_is`).
+            let (layer, _) = folder_layer(name, &r.settings, &folder);
+            let new = over(&r.global, &layer);
+            if Running::set_view(&mut r.changed, &view, &new, FOLDER) {
+                out.push(FolderWake {
+                    inc: r.inc,
+                    ctx: r.ctx.clone(),
+                });
+            }
+        }
+        out
+    }
+
+    /// The values incarnation `inc` of `name` reads in the folder `dir`:
+    /// the folder's accepted values over its own. `None` outside a repo,
+    /// or when `name` is not running. The first call for a folder reads
+    /// its files; later ones give the same live view.
+    pub fn view(&self, name: &str, inc: u64, dir: &Path) -> Option<Values> {
+        let root = folders::repo_root(dir)?;
+        let (settings, global) = {
+            let running = self.lock();
+            let r = running.get(name).filter(|r| r.inc == inc)?;
+            if let Some(v) = r.views.get(&root) {
+                return Some(Arc::clone(v));
+            }
+            (Arc::clone(&r.settings), r.global.clone())
+        };
+        let folder = self.folder_or_read(&root);
+        let (layer, refused) = folder_layer(name, &settings, &folder);
+        for line in refused {
+            match self.notes.get() {
+                Some(note) => note(name, &line),
+                None => tracing::warn!(plugin = %name, "{line}"),
+            }
+        }
+        let values = values_of(&settings, &over(&global, &layer));
+        let mut running = self.lock();
+        let r = running.get_mut(name).filter(|r| r.inc == inc)?;
+        Some(Arc::clone(r.views.entry(root).or_insert(values)))
+    }
+
+    /// `Settings:For` for incarnation `inc` of `name`.
+    pub(crate) fn folder_fn(self: &Arc<Self>, name: &str, inc: u64) -> FolderFn {
+        let book = Arc::downgrade(self);
+        let name = name.to_string();
+        Arc::new(move |dir: &str| book.upgrade()?.view(&name, inc, Path::new(dir)))
     }
 
     /// Forgets incarnation `inc` of `name`; a later one is kept.
@@ -213,20 +430,31 @@ impl SettingsBook {
     /// Sets the running `name`'s values to `new`; the incarnation and its
     /// context, to wake it, when a value changed.
     pub(crate) fn apply(&self, name: &str, new: &BTreeMap<String, Json>) -> Option<(u64, Ctx)> {
+        let folders: BTreeMap<PathBuf, Folder> = self.lock_folders().clone();
         let mut running = self.lock();
         let r = running.get_mut(name)?;
-        let mut any = false;
-        for (k, d) in r.values.iter() {
-            if d.value.set(new.get(k).cloned().unwrap_or(Json::Null)) {
-                r.changed.insert(k.clone());
-                any = true;
-            }
+        let values = Arc::clone(&r.values);
+        let mut any = Running::set_view(&mut r.changed, &values, new, GLOBAL);
+        r.global = new.clone();
+        // Each folder view keeps the folder's values over the new ones.
+        let views: Vec<(PathBuf, Values)> = r
+            .views
+            .iter()
+            .map(|(k, v)| (k.clone(), Arc::clone(v)))
+            .collect();
+        for (root, view) in views {
+            let layer = folders
+                .get(&root)
+                .map(|f| folder_layer(name, &r.settings, f).0)
+                .unwrap_or_default();
+            any |= Running::set_view(&mut r.changed, &view, &over(new, &layer), GLOBAL);
         }
         any.then(|| (r.inc, r.ctx.clone()))
     }
 
-    /// The keys changed since incarnation `inc` of `name` last asked.
-    pub(crate) fn take_changed(&self, name: &str, inc: u64) -> Vec<String> {
+    /// The keys changed since incarnation `inc` of `name` last asked, with
+    /// the layer that changed each.
+    pub(crate) fn take_changed(&self, name: &str, inc: u64) -> Vec<(String, &'static str)> {
         let mut running = self.lock();
         match running.get_mut(name) {
             Some(r) if r.inc == inc => std::mem::take(&mut r.changed).into_iter().collect(),
