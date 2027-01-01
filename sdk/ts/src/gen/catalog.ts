@@ -15,6 +15,14 @@ export function decodeActionMode(raw: number | string | undefined, warnings: Enu
   return decodeEnum("ActionMode", ACTION_MODE_NAMES, raw, warnings, address);
 }
 
+/** ArgKind: the names of its values. */
+export type ArgKindName = "text" | "choice" | "thread" | "path" | "model" | "option";
+const ARG_KIND_NAMES: Readonly<Record<number, ArgKindName>> = { 1: "text", 2: "choice", 3: "thread", 4: "path", 5: "model", 6: "option" };
+/** What a command argument takes, and where its completion comes from: text completes nothing; choice asks the plugin (plugin.complete) when the argument says complete; thread, path, model and option complete in the client from what it already holds. A number or name this client does not know is "unknown" and warns. */
+export function decodeArgKind(raw: number | string | undefined, warnings: EnumWarnings, address?: string): ArgKindName | "unknown" {
+  return decodeEnum("ArgKind", ARG_KIND_NAMES, raw, warnings, address);
+}
+
 /** ConflictKind: the names of its values. */
 export type ConflictKindName = "command" | "setting" | "action" | "key";
 const CONFLICT_KIND_NAMES: Readonly<Record<number, ConflictKindName>> = { 1: "command", 2: "setting", 3: "action", 4: "key" };

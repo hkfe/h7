@@ -329,18 +329,18 @@ const MULTI: Option<i64> = Some(AskForm::Multi as i64);
 #[test]
 fn a_pattern_must_match_the_whole_answer() {
     let p = Some("[a-z]+");
-    assert!(check_answer(TEXT, &[], p, "main").is_ok());
+    assert!(check_answer(TEXT, Some(&[]), p, "main").is_ok());
     for off in ["Main", "main branch", ""] {
-        let e = check_answer(TEXT, &[], p, off).unwrap_err();
+        let e = check_answer(TEXT, Some(&[]), p, off).unwrap_err();
         assert!(
             e.to_string().contains("does not match the pattern"),
             "{off:?}: {e}"
         );
     }
-    assert!(check_answer(TEXT, &[], Some("a|b"), "ab").is_err());
-    assert!(check_answer(TEXT, &[], None, "anything").is_ok());
+    assert!(check_answer(TEXT, Some(&[]), Some("a|b"), "ab").is_err());
+    assert!(check_answer(TEXT, Some(&[]), None, "anything").is_ok());
     assert!(
-        check_answer(TEXT, &[], Some("("), "x").is_err(),
+        check_answer(TEXT, Some(&[]), Some("("), "x").is_err(),
         "a bad pattern fails closed"
     );
 }
@@ -348,17 +348,24 @@ fn a_pattern_must_match_the_whole_answer() {
 #[test]
 fn a_multi_answer_is_a_json_list_of_choice_ids() {
     let choices = ["a", "b"];
-    assert!(check_answer(MULTI, &choices, None, r#"["a","b"]"#).is_ok());
-    assert!(check_answer(MULTI, &choices, None, "[]").is_ok());
-    assert!(check_answer(MULTI, &choices, None, "a").is_err());
-    assert!(check_answer(MULTI, &choices, None, r#"{"a":1}"#).is_err());
-    let e = check_answer(MULTI, &choices, None, r#"["a","z"]"#).unwrap_err();
+    assert!(check_answer(MULTI, Some(&choices), None, r#"["a","b"]"#).is_ok());
+    assert!(check_answer(MULTI, Some(&choices), None, "[]").is_ok());
+    assert!(check_answer(MULTI, Some(&choices), None, "a").is_err());
+    assert!(check_answer(MULTI, Some(&choices), None, r#"{"a":1}"#).is_err());
+    let e = check_answer(MULTI, Some(&choices), None, r#"["a","z"]"#).unwrap_err();
     assert!(e.to_string().contains("\"z\""), "{e}");
 }
 
 #[test]
+fn a_paged_multi_is_a_json_list_of_any_ids() {
+    // A paged ask lists no ids: the client checks them against the pages.
+    assert!(check_answer(MULTI, None, None, r#"["x","y"]"#).is_ok());
+    assert!(check_answer(MULTI, None, None, "x").is_err());
+}
+
+#[test]
 fn other_prompts_take_any_answer() {
-    assert!(check_answer(None, &["yes"], None, "allow").is_ok());
+    assert!(check_answer(None, Some(&["yes"]), None, "allow").is_ok());
     let pick = Some(AskForm::Pick as i64);
-    assert!(check_answer(pick, &["a"], None, "zzz").is_ok());
+    assert!(check_answer(pick, Some(&["a"]), None, "zzz").is_ok());
 }

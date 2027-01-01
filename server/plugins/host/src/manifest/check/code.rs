@@ -18,6 +18,10 @@
 //!   (`h7/check_method_unknown`);
 //! - every member called that needs a scope has it (`h7/scope_denied`);
 //!   the problem names the scope to add;
+//! - a `proposed` call is a warning and an `internal` one the plugin is
+//!   not listed for an error (`h7/check_api_level`), and a call whose
+//!   `since` is newer than the plugin API of `[h7] min` is an error
+//!   (`h7/check_since`; plugin API v3 16.5);
 //! - a parked call (`status = "parked"`) is a warning, an error from
 //!   [`PARKED_REFUSES_FROM`](super::PARKED_REFUSES_FROM) on
 //!   (`h7/check_parked`);
@@ -28,8 +32,8 @@
 //!   (`h7/store_migration`);
 //! - commands and keys registered (`Input:Command`, `Input:Key`) are
 //!   declared (`h7/binding_undeclared`), and each declared one has a
-//!   handler (`h7/lazy_undeclared`); a tool registered is declared, and a
-//!   declared one with no `Tools:Register` is a warning;
+//!   handler (`h7/lazy_undeclared`); a tool given a handler
+//!   (`Tools:Handle`) is declared, and each declared one has one;
 //! - each `Hooks:On("<point>", fn)` names a hook point the manifest
 //!   declares as `[hooks.<key>]`, mapped through `registry::HOOKS`, and
 //!   each declared point has a `Hooks:On` (`h7/check_binding_undeclared`,
@@ -92,7 +96,7 @@ impl Binding {
         match self {
             Binding::Command => "Input:Command",
             Binding::Key => "Input:Key",
-            Binding::Tool => "Tools:Register",
+            Binding::Tool => "Tools:Handle",
         }
     }
 }
@@ -125,6 +129,10 @@ pub(crate) struct Lints<'a> {
     hooked: BTreeSet<&'static str>,
     /// A `Hooks:On` names its point with something other than a literal.
     hooked_dynamic: bool,
+    /// The mount ids `UI:Mount` makes.
+    mounts: BTreeSet<String>,
+    /// A `UI:Mount` gives its id as something other than a literal.
+    mounts_dynamic: bool,
 }
 
 /// The local table hook handlers are registered on (plugin API v3 8.4).
@@ -421,6 +429,8 @@ impl<'a> Lints<'a> {
             calls: BTreeSet::new(),
             hooked: BTreeSet::new(),
             hooked_dynamic: false,
+            mounts: BTreeSet::new(),
+            mounts_dynamic: false,
         }
     }
 
@@ -428,6 +438,12 @@ impl<'a> Lints<'a> {
     /// hold, by service key.
     pub(crate) fn missing_scopes(&self) -> BTreeMap<String, BTreeSet<String>> {
         self.missing.clone()
+    }
+
+    /// The mount ids the files read so far make with `UI:Mount`; `None`
+    /// when one is not a literal, so the set may be short.
+    pub(crate) fn mounts(&self) -> Option<BTreeSet<String>> {
+        (!self.mounts_dynamic).then(|| self.mounts.clone())
     }
 
     /// The schema calls the files read so far name, `(service, call)`.
@@ -578,9 +594,9 @@ impl<'a> Lints<'a> {
             }
             return;
         }
-        // `Tools:Register("name", ...)` on a 0.6 handle names a tool, as
-        // the 0.5 global's call does.
-        if colon && key == "tools" && member == "Register" {
+        // `Tools:Handle("name", fn)` gives a declared tool its handler
+        // (plugin API v3 14.1).
+        if colon && key == "tools" && member == "Handle" {
             self.binding(f, i, Binding::Tool, "Name");
         }
         let Some(info) = METHODS
@@ -596,6 +612,7 @@ impl<'a> Lints<'a> {
             return;
         };
         self.calls.insert((info.service, info.method));
+        self.levels(f, i, &format!("{name}:{member}"), info);
         if info.status == rt::Status::Parked {
             let message =
                 format!("{name}:{member} is not active in this H7 yet; the call fails until it is");
@@ -621,6 +638,31 @@ impl<'a> Lints<'a> {
             _ => format!("{name}:{member} needs {tool}, which no plugin may hold"),
         };
         self.at(f, i + 1, codes::CHECK_SCOPE_MISSING, message);
+    }
+
+    /// The call `what` at `i`, against its level and `since` (plugin API
+    /// v3 spec 16.5). A `proposed` call is a warning: it runs only from a
+    /// dev folder, and the registry refuses it. An `internal` one the
+    /// plugin is not listed for is an error, and so is a call newer than
+    /// the plugin API of the plugin's `[h7] min`.
+    fn levels(&mut self, f: &File<'_>, i: usize, what: &str, info: &rt::MethodInfo) {
+        if let Some(why) = crate::host::level_refusal(info, &self.m.name, false) {
+            let (level, message) = match info.level {
+                rt::Level::Proposed => (
+                    Severity::Warn,
+                    format!("{why}; the registry refuses a plugin that calls it"),
+                ),
+                _ => (Severity::Error, why),
+            };
+            self.at(f, i + 1, codes::CHECK_API_LEVEL, message).level = level;
+        }
+        let min = self.m.h7.min.as_ref();
+        if let Some(why) = info
+            .since
+            .and_then(|since| crate::host::since_refusal(what, since, min))
+        {
+            self.at(f, i + 1, codes::CHECK_SINCE, why);
+        }
     }
 
     /// `<handle>:<member>` at `i` names no call of the service `key`
@@ -667,8 +709,15 @@ impl<'a> Lints<'a> {
             ("Storage", "Migrate") if f.op(i + 2, "(") => self.migrate(f, i),
             ("Input", "Command") if call => self.binding(f, i, Binding::Command, "Name"),
             ("Input", "Key" | "Map") if call => self.binding(f, i, Binding::Key, "Action"),
-            ("Tools", "Register") if call => self.binding(f, i, Binding::Tool, "Name"),
+            ("Input", "Complete") if call => self.completer(f, i),
+            ("Tools", "Handle") if call => self.binding(f, i, Binding::Tool, "Name"),
             (HOOKS, "On") if call => self.hook_on(f, i),
+            ("UI", "Mount") if call => match f.first_table(i + 2).and_then(|t| f.field(t, "Id")) {
+                Some(Some(id)) => {
+                    self.mounts.insert(id);
+                }
+                _ => self.mounts_dynamic = true,
+            },
             // Starting an agent with approvals off also needs Sessions bypass.
             ("Agents", "Start")
                 if f.first_table(i + 2).and_then(|t| f.field(t, "Mode"))
@@ -839,9 +888,9 @@ impl<'a> Lints<'a> {
         }
     }
 
-    /// `Input:Command("name", run)`, `Input:Key("name", run)`, or 0.5's
-    /// `Input:Command({...})`, `Input:Map({...})` or
-    /// `Tools:Register({...})`, whose name is the table's `field`.
+    /// `Input:Command("name", run)`, `Input:Key("name", run)`,
+    /// `Tools:Handle("name", fn)`, or 0.5's `Input:Command({...})` or
+    /// `Input:Map({...})`, whose name is the table's `field`.
     fn binding(&mut self, f: &File<'_>, i: usize, kind: Binding, field: &str) {
         let table = f.first_table(i + 2);
         let found = match table {
@@ -869,6 +918,31 @@ impl<'a> Lints<'a> {
             self.map_differs(f, i, t, &name, decl);
         }
         self.registered.entry(kind).or_default().insert(name);
+    }
+
+    /// `Input:Complete("name", complete)` (plugin API v3 10.1): `name` is
+    /// a declared command with an argument that has `complete = true`, or
+    /// the completer is never called.
+    fn completer(&mut self, f: &File<'_>, i: usize) {
+        let Some(name) = f.first_literal(i + 2, &[","]).map(String::from) else {
+            return;
+        };
+        match self.m.commands.get(&name) {
+            None => {
+                let message = format!(
+                    "Input:Complete registers a completer for {name:?}, which plugin.toml does not declare; add [commands.{name}]"
+                );
+                self.at(f, i + 1, codes::CHECK_BINDING_UNDECLARED, message);
+            }
+            Some(decl) if !decl.args.iter().any(|a| a.complete) => {
+                let message = format!(
+                    "Input:Complete registers a completer for {name:?}, but no argument of [commands.{name}] has complete = true, so it is never called"
+                );
+                self.at(f, i + 1, codes::CHECK_BINDING_UNDECLARED, message)
+                    .level = Severity::Warn;
+            }
+            Some(_) => {}
+        }
     }
 
     /// `Hooks:On("<point>", fn)` at `i`: the point is one of the schema's,
@@ -998,12 +1072,9 @@ impl<'a> Lints<'a> {
                 Binding::Tool => m.tools.keys().cloned().collect(),
             };
             let registered = self.registered.get(&kind).cloned().unwrap_or_default();
-            // A command or key with no handler does nothing when the person
-            // uses it. Tools are parked, so one is only a warning.
-            let level = match kind {
-                Binding::Command | Binding::Key => Severity::Error,
-                Binding::Tool => Severity::Warn,
-            };
+            // A command, key or tool with no handler does nothing when
+            // the person or the agent uses it.
+            let level = Severity::Error;
             for name in declared.into_iter().filter(|n| !registered.contains(n)) {
                 let message = format!(
                     "[{}.{name}] is declared but the code never registers it with {}",
@@ -1039,14 +1110,6 @@ impl<'a> Lints<'a> {
                     codes::CHECK_HANDLER_MISSING,
                     message,
                 );
-            }
-        }
-        if !m.tools.is_empty() {
-            let message =
-                "plugin tools are not active in 0.6; this declaration does nothing yet".to_string();
-            self.key(vec!["tools".into()], codes::CHECK_PARKED, message);
-            if let Some(p) = self.out.last_mut() {
-                p.level = self.parked;
             }
         }
         if let Some(storage) = &m.storage {

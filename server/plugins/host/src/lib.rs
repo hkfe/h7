@@ -14,8 +14,10 @@ pub mod events;
 pub mod first_use;
 pub mod folders;
 pub mod grant;
+pub mod grant_diff;
 pub mod hooks;
 pub mod host;
+pub mod interfaces;
 pub mod language;
 pub mod listing;
 pub mod manifest;
@@ -27,6 +29,7 @@ pub mod service;
 pub mod settings;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod tools;
 pub mod ui;
 pub mod watch;
 pub mod workspaces;

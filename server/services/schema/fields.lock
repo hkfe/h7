@@ -477,9 +477,13 @@ risk = "Risk?"
 value = "string"
 
 [messages."h7.svc.catalog.Command".live]
+aliases = 11
 arg_option = 8
+args = 10
 args_hint = 3
+category = 12
 description = 2
+hidden = 13
 name = 1
 needs_thread = 6
 shadowed_by = 9
@@ -490,15 +494,35 @@ usage = 5
 [messages."h7.svc.catalog.Command".retired]
 
 [messages."h7.svc.catalog.Command".types]
+aliases = "list<string>"
 arg_option = "string?"
+args = "list<CommandArg>"
 args_hint = "string"
+category = "string?"
 description = "string"
+hidden = "bool?"
 name = "string"
 needs_thread = "bool?"
 shadowed_by = "string?"
 source = "string"
 takes_args = "bool?"
 usage = "string?"
+
+[messages."h7.svc.catalog.CommandArg".live]
+complete = 4
+doc = 5
+kind = 2
+name = 1
+required = 3
+
+[messages."h7.svc.catalog.CommandArg".retired]
+
+[messages."h7.svc.catalog.CommandArg".types]
+complete = "bool?"
+doc = "string"
+kind = "ArgKind"
+name = "string"
+required = "bool?"
 
 [messages."h7.svc.catalog.CommandsSetEvent".live]
 commands = 1
@@ -2363,6 +2387,7 @@ placeholder = 6
 preview = 8
 prompt = 1
 question = 3
+source = 11
 timeout_ms = 7
 who = 10
 
@@ -2379,6 +2404,7 @@ placeholder = "string?"
 preview = "View?"
 prompt = "address"
 question = "string"
+source = "string?"
 timeout_ms = "u64?"
 who = "AskWho?"
 
@@ -2824,6 +2850,32 @@ path = "string"
 surface = "string"
 value = "string"
 
+[messages."h7.svc.plugin.AskPageReply".live]
+choices = 1
+more = 2
+
+[messages."h7.svc.plugin.AskPageReply".retired]
+
+[messages."h7.svc.plugin.AskPageReply".types]
+choices = "list<intents.AskChoice>"
+more = "bool"
+
+[messages."h7.svc.plugin.AskPageRequest".live]
+caller = 5
+page = 3
+prompt = 1
+query = 2
+thread = 4
+
+[messages."h7.svc.plugin.AskPageRequest".retired]
+
+[messages."h7.svc.plugin.AskPageRequest".types]
+caller = "intents.Caller?"
+page = "u32"
+prompt = "address"
+query = "string"
+thread = "address?"
+
 [messages."h7.svc.plugin.CommandReply".live]
 ran = 1
 reply = 2
@@ -2848,6 +2900,30 @@ args = "string"
 caller = "intents.Caller?"
 name = "string"
 request = "string?"
+thread = "address?"
+
+[messages."h7.svc.plugin.CompleteReply".live]
+choices = 1
+
+[messages."h7.svc.plugin.CompleteReply".retired]
+
+[messages."h7.svc.plugin.CompleteReply".types]
+choices = "list<intents.AskChoice>"
+
+[messages."h7.svc.plugin.CompleteRequest".live]
+arg = 2
+caller = 5
+name = 1
+partial = 3
+thread = 4
+
+[messages."h7.svc.plugin.CompleteRequest".retired]
+
+[messages."h7.svc.plugin.CompleteRequest".types]
+arg = "string"
+caller = "intents.Caller?"
+name = "string"
+partial = "string"
 thread = "address?"
 
 [messages."h7.svc.plugin.ExportsReply".live]
@@ -5623,16 +5699,20 @@ input_schema_json = "string"
 name = "string"
 
 [messages."h7.svc.tools.ToolInfo".live]
+confirm = 6
 description = 2
 input_schema_json = 3
+model_doc = 5
 name = 1
 owner = 4
 
 [messages."h7.svc.tools.ToolInfo".retired]
 
 [messages."h7.svc.tools.ToolInfo".types]
+confirm = "string?"
 description = "string"
 input_schema_json = "string"
+model_doc = "string?"
 name = "string"
 owner = "address"
 
@@ -5681,6 +5761,16 @@ owner = 2
 [messages."h7.svc.tools.ToolsTakenDetails".types]
 name = "string"
 owner = "string"
+
+[messages."h7.svc.tools.ToolsTimeoutDetails".live]
+ms = 2
+name = 1
+
+[messages."h7.svc.tools.ToolsTimeoutDetails".retired]
+
+[messages."h7.svc.tools.ToolsTimeoutDetails".types]
+ms = "u64"
+name = "string"
 
 [messages."h7.svc.tools.ToolsUnknownDetails".live]
 name = 1
@@ -5980,6 +6070,7 @@ deadline_ms = 4
 form = 7
 pattern = 11
 question = 1
+source = 12
 state = 10
 status = 3
 
@@ -5995,6 +6086,7 @@ deadline_ms = "time"
 form = "intents.AskForm?"
 pattern = "string?"
 question = "string"
+source = "string?"
 state = "PromptState?"
 status = "string"
 
@@ -6022,6 +6114,7 @@ deadline_ms = 4
 form = 7
 pattern = 11
 question = 1
+source = 12
 state = 10
 status = 3
 
@@ -6037,6 +6130,7 @@ deadline_ms = "time"
 form = "intents.AskForm?"
 pattern = "string?"
 question = "string"
+source = "string?"
 state = "PromptState?"
 status = "string"
 
@@ -6597,6 +6691,16 @@ surface = 4
 transcript = 3
 
 [enums."h7.svc.catalog.ActionMode".retired]
+
+[enums."h7.svc.catalog.ArgKind".live]
+choice = 2
+model = 5
+option = 6
+path = 4
+text = 1
+thread = 3
+
+[enums."h7.svc.catalog.ArgKind".retired]
 
 [enums."h7.svc.catalog.ConflictKind".live]
 action = 3

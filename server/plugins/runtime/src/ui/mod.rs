@@ -150,6 +150,8 @@ struct Ui {
     serial: Cell<u64>,
     commands: RefCell<BTreeMap<String, Handler>>,
     keys: RefCell<BTreeMap<String, Handler>>,
+    /// Command argument completers, by command (`Input:Complete`).
+    completers: RefCell<BTreeMap<String, Handler>>,
     /// The last panel sent for each id (the panel differ). An id with no
     /// entry has no panel.
     panels: RefCell<BTreeMap<String, panel::Panel>>,
@@ -209,6 +211,7 @@ fn ensure(lua: &Lua) -> mlua::Result<Rc<Ui>> {
         serial: Cell::new(0),
         commands: RefCell::default(),
         keys: RefCell::default(),
+        completers: RefCell::default(),
         panels: RefCell::default(),
         accents: RefCell::default(),
         intents: intent::State::new(lua)?,
@@ -915,6 +918,7 @@ pub fn clear(lua: &Lua) -> Vec<String> {
     ui.shown.borrow_mut().clear();
     ui.commands.borrow_mut().clear();
     ui.keys.borrow_mut().clear();
+    ui.completers.borrow_mut().clear();
     ui.panels.borrow_mut().clear();
     ui.accents.borrow_mut().clear();
     ui.seen.set(0);
@@ -934,6 +938,7 @@ pub fn clear(lua: &Lua) -> Vec<String> {
 enum Which {
     Commands,
     Keys,
+    Completers,
 }
 
 impl Which {
@@ -941,17 +946,23 @@ impl Which {
         match self {
             Which::Commands => &ui.commands,
             Which::Keys => &ui.keys,
+            Which::Completers => &ui.completers,
         }
     }
 }
 
-/// `h7:GetService("Input")`: `Command` and `Key`. A `bridge::LocalFn`.
+/// `h7:GetService("Input")`: `Command`, `Key` and `Complete`. A
+/// `bridge::LocalFn`.
 /// Whether the manifest declares a command or key is the host's check.
 pub fn input_table(lua: &Lua, _generated: Option<Table>) -> mlua::Result<Table> {
     ensure(lua)?;
     let table = lua.create_table()?;
     let handle = table.to_pointer() as usize;
-    for (method, which) in [("Command", Which::Commands), ("Key", Which::Keys)] {
+    for (method, which) in [
+        ("Command", Which::Commands),
+        ("Key", Which::Keys),
+        ("Complete", Which::Completers),
+    ] {
         table.raw_set(
             method,
             lua.create_function(move |lua, (this, name, run): (Value, Value, Value)| {
@@ -964,13 +975,18 @@ pub fn input_table(lua: &Lua, _generated: Option<Table>) -> mlua::Result<Table> 
     Ok(table)
 }
 
-/// `Input:Command(name, run)` and `Input:Key(name, run)`: a second
-/// handler for a name replaces the first.
+/// `Input:Command(name, run)`, `Input:Key(name, run)` and
+/// `Input:Complete(command, complete)`: a second handler for a name
+/// replaces the first.
 fn register(lua: &Lua, method: &str, which: Which, name: Value, run: Value) -> mlua::Result<Table> {
     let usage = || {
-        bad_argument(format!(
-            "Input:{method} takes a name and a function: Input:{method}(\"name\", function(inv) ... end)"
-        ))
+        bad_argument(if method == "Complete" {
+            "Input:Complete takes a command's name and a function: Input:Complete(\"name\", function(arg, partial, thread) ... end)".to_owned()
+        } else {
+            format!(
+                "Input:{method} takes a name and a function: Input:{method}(\"name\", function(inv) ... end)"
+            )
+        })
     };
     let name = match name {
         Value::String(s) => s.to_str()?.to_string(),
@@ -1031,6 +1047,36 @@ pub fn handlers(lua: &Lua) -> (BTreeSet<String>, BTreeSet<String>) {
     let names =
         |which: Which| -> BTreeSet<String> { which.of(&ui).borrow().keys().cloned().collect() };
     (names(Which::Commands), names(Which::Keys))
+}
+
+/// Serves the incoming `plugin.complete` the host numbered `id` (plugin
+/// API v3 10.1): runs the completer `Input:Complete` registered for
+/// command `name` and answers with
+/// [`Outgoing::Completed`](crate::outbox::Outgoing::Completed). A
+/// command with no completer answers no choices.
+pub fn complete(
+    lua: &Lua,
+    id: crate::outbox::CallId,
+    name: &str,
+    call: intent::Completing<'_>,
+) -> mlua::Result<()> {
+    let found = ensure(lua).and_then(|ui| {
+        let handlers = ui.completers.borrow();
+        let completer = match handlers.get(name) {
+            Some(handler) => Some(lua.registry_value::<Function>(&handler.run)?),
+            None => None,
+        };
+        drop(handlers);
+        Ok((ui, completer))
+    });
+    match found {
+        Ok((ui, Some(f))) => intent::complete(lua, &ui, id, f, call),
+        Ok((_, None)) => intent::complete_none(lua, id),
+        Err(err) => {
+            intent::complete_failed(lua, id, &err);
+            Err(err)
+        }
+    }
 }
 
 /// Runs command `name`'s handler with `{ Args = args, Thread = thread }`

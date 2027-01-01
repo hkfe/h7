@@ -43,6 +43,8 @@ export type IntentsAsk = {
 	Pattern: string?,
 	--- Who may answer. Unset means any.
 	Who: IntentsAskWho?,
+	--- pick and multi: the plugin that pages the choices through plugin.ask_page, stamped by the host. When set, choices is empty.
+	Source: string?,
 }
 
 --- One answer to a pick or a multi, and the item shape of every picker.

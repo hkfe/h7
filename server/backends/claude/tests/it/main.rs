@@ -17,5 +17,6 @@ mod parse_props;
 mod reads;
 mod resume;
 mod scenarios;
+mod seedfile;
 mod session;
 mod subagents;

@@ -24,6 +24,7 @@ pub mod settings;
 pub mod stdlib;
 pub mod stream;
 pub mod tasks;
+pub mod tools;
 pub mod types;
 pub mod ui;
 pub mod view;
