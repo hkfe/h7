@@ -220,7 +220,9 @@ gh api -X POST repos/hkfe/h7/actions/runs/<run id>/pending_deployments -F "envir
 
 - About 1.99 EUR per running hour and about 90 EUR a month while off
   (disks and the public IP). The box stops itself after 5 minutes idle
-  and after 12 hours up.
+  and after 12 hours up, unless it is held (`devbox hold`, below): a
+  `forever` hold bills about 48 EUR a day until `devbox release` or
+  `devbox down`. `devbox status` shows any hold.
 - Where to look: Azure portal > Resource groups > `h7-devbox` > Cost
   analysis, and Cost Management > Budgets for the budget. The
   `devbox dashboard` shows whether the VM is up and what it runs.
@@ -232,6 +234,35 @@ gh api -X POST repos/hkfe/h7/actions/runs/<run id>/pending_deployments -F "envir
   `variables.tf`, open a PR, merge it and approve the deploy. To change
   who gets the alerts, rerun the bootstrap with `-BudgetAlertEmails`, then
   start a deploy.
+
+## The hold
+
+`devbox up --hold <duration>|forever` and `devbox hold` keep the box up
+past its idle stop and uptime cap; `devbox release` and `devbox down` end
+it (README, "The hold"). The hold is the VM tag `devbox-hold-until`. It
+needs two Azure permissions, both in
+`infra/devboxes/devbox-us-1/terraform/roles.tf` and scoped to the VM:
+
+- the start/stop service principal: `Microsoft.Resources/tags/read` and
+  `Microsoft.Resources/tags/write` (the Tags API, which changes tags only,
+  not the VM);
+- the box's own identity: `Microsoft.Resources/tags/read`, so the idle
+  check can read the tag.
+
+They reach Azure when the Terraform is applied: merging a change to
+`roles.tf` starts `devbox-deploy` on staging, and you approve it
+("Approving deploys"). Until then `devbox hold` stops with an HTTP 403
+that points here. The VM's `ignore_changes` keeps an apply from clearing
+a hold.
+
+The box reads the tag only once it runs the idle check from this change:
+its hourly self-update stages new configs for the next boot, or apply it
+now as in "Emergency maintenance". The first time, stop the idle timer
+before the rebuild so the box does not deallocate halfway:
+`sudo systemctl stop devbox-idle-stop.timer`, the rebuild, then
+`sudo systemctl start devbox-idle-stop.timer`. `journalctl -u
+devbox-idle-stop` logs each change of hold ("held up until released",
+"the hold ended at ...").
 
 ## Emergency maintenance
 
