@@ -2,6 +2,7 @@
 // same rules as h7-kernel's Address (Plan 1A).
 
 import { H7Error } from "./errors.js"
+import { Codes } from "./gen/errors.js"
 
 export const SCHEME = "h7://"
 const MAX_SEGMENT = 128
@@ -21,7 +22,7 @@ export class Address {
 
   static parse(s: string): Address {
     const a = Address.tryParse(s)
-    if (!a) throw H7Error.sdk("h7/sdk_bad_address", JSON.stringify(s))
+    if (!a) throw H7Error.sdk(Codes.SDK_BAD_ADDRESS, JSON.stringify(s))
     return a
   }
 
@@ -45,7 +46,7 @@ export class Address {
   }
 
   child(kind: string, id: string): Address {
-    if (kind === NODE_KIND || !segmentOk(kind) || !segmentOk(id)) throw H7Error.sdk("h7/sdk_bad_address", `${kind}/${id}`)
+    if (kind === NODE_KIND || !segmentOk(kind) || !segmentOk(id)) throw H7Error.sdk(Codes.SDK_BAD_ADDRESS, `${kind}/${id}`)
     return new Address(this.owner, this.node, [...this.path, [kind, id]])
   }
 

@@ -2,11 +2,14 @@
 // is decoded with its generated schema and walked into the v8 Event shape
 // (proto field names, enums by name, *_json fields parsed). Only the kinds
 // the TUI shows pass; agents, status, title and chips come from tree nodes.
+// A notice with a code is drawn through present() (error codes spec 10.1).
 
 import { type DescField, type DescMessage, fromBinary, type Message } from "@bufbuild/protobuf"
+import { problemOf, type ProblemWarnings } from "@h7/client"
 import * as th from "@h7/client/pb/h7/svc/thread_pb"
 
 import type { Event } from "../../model"
+import { shownProblem } from "../problem"
 import type { Decoders, LogRecord } from "./types"
 
 type Model = Record<string, unknown>
@@ -120,7 +123,17 @@ const ADAPT: Record<string, (m: Model, e: LogRecord) => Model> = {
   },
 }
 
-export function logDecoders(): Decoders {
+/** A notice with a code as the TUI draws a problem: its words, level and key hints; undefined when it has no code. */
+export function codedNotice(n: th.NoticeEvent, warnings?: ProblemWarnings): Event | undefined {
+  const code = n.code || n.problem?.code || ""
+  if (!code) return undefined
+  const carrier = { code, message: n.text, problem: n.problem, ...(n.next === undefined ? {} : { next: n.next }), ...(n.cause === undefined ? {} : { cause: n.cause }) }
+  const shown = shownProblem(problemOf(carrier, warnings))
+  return { kind: "notice", text: shown.text, level: shown.level, problem: shown.problem }
+}
+
+/** The log's decoders; a code this client does not know warns on `warnings` (error codes spec 10.3). */
+export function logDecoders(warnings?: ProblemWarnings): Decoders {
   return {
     decode: (entry) => {
       if (!entry.kind.startsWith("thread.")) return []
@@ -129,6 +142,10 @@ export function logDecoders(): Decoders {
       const desc = schemas[`${pascal(k)}EventSchema`]
       if (desc?.kind !== "message") return []
       try {
+        if (k === "notice") {
+          const coded = codedNotice(fromBinary(th.NoticeEventSchema, entry.payload), warnings)
+          if (coded) return [coded]
+        }
         const model = { ...messageToModel(fromBinary(desc, entry.payload), desc), kind: KIND_NAMES[k] ?? k }
         const adapt = ADAPT[k]
         return [(adapt ? adapt(model, entry) : model) as Event]

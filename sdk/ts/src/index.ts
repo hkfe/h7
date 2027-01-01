@@ -1,7 +1,10 @@
 // @h7/client: the TypeScript client of H7 0.6.0.
 export { Address, SCHEME } from "./address.js"
 export { type Clock, realClock, type Timer } from "./clock.js"
-export { H7Error, SDK_ERRORS, type SdkCode, serverText } from "./errors.js"
+export { codeSpec, currentCode, H7Error, type H7ErrorOptions, type Problem, type ProblemCarrier, problemOf, type ProblemWarnings, type SdkCode, serverText } from "./errors.js"
+// Error codes (error codes spec 10.1): the generated table, how a client shows a problem, and the link sets.
+export { CODES, Codes, type ErrorClass, type ErrorCode, type Fixer, type Link, RENAMED, RETIRED, type Retry, type Severity, type Show } from "./gen/errors.js"
+export { ATTACH_FATAL, isCode, isFatal, isRetryable, present, type ProblemAction, type ProblemPresentation } from "./client/problems.js"
 export { compareIds, idFromHex, idHex, MsgIdGen, NIL_ID, randomBytes, unixMs } from "./msgid.js"
 export {
   ackFor,

@@ -43,10 +43,10 @@ fn the_plugin_notices_is_the_generated_one_with_an_error_raise() {
         .unwrap();
     assert_eq!(
         raise,
-        "function Raise(self, level: string, code: string, message: string, next: string): Future<string>"
+        "function Raise(self, level: string, code: string, message: string, next: string, problem: ProblemsProblem?): Future<string>"
     );
     assert!(NOTICES_D_LUAU.contains(
-        "((self: Notices, level: string, code: string, message: string, next: string) -> Future<string>)"
+        "((self: Notices, level: string, code: string, message: string, next: string, problem: ProblemsProblem?) -> Future<string>)"
     ));
     assert!(NOTICES_D_LUAU.contains("((self: Notices, err: H7Error) -> Future<string>)"));
 }

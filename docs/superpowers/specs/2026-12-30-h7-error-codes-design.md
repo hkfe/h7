@@ -1396,6 +1396,7 @@ Seven codes appear in two catalogs today with different words (`config_invalid`,
 | `h7/sdk_key` | same | setup | error | person | no | message |
 | `h7/sdk_wrong_server` | same | setup | error | person | no | message |
 | `h7/sdk_node_key` | same | setup | error | person | no | message |
+| `h7/sdk_not_plugin_action` | same | input | error | h7 | no | message |
 
 #### `client` (prefix client_; today in `clients/tui`, `clients/desktop` (hand constants))
 

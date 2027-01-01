@@ -13,6 +13,7 @@ import { H7Error } from "../errors.js"
 import { idHex, type MsgIdGen } from "../msgid.js"
 import type { WireConfig } from "./config.js"
 import { DedupeWindow } from "./dedupe.js"
+import { Codes } from "../gen/errors.js"
 
 /** Hands an envelope to its mailbox; false means the mailbox is full. */
 export type Deliver = (env: Envelope) => boolean
@@ -33,7 +34,7 @@ export class Inbox {
 
   /** Decides one data envelope. The caller writes `reply` at once. */
   receive(env: Envelope, deliver: Deliver, nowMs: number): Outcome {
-    if (isControl(env.kind)) throw H7Error.sdk("h7/sdk_protocol", `a ${env.kind} reached the inbox`)
+    if (isControl(env.kind)) throw H7Error.sdk(Codes.SDK_PROTOCOL, `a ${env.kind} reached the inbox`)
     const id = idHex(env.id)
     const from = env.from.toString()
     if (this.dedupe.seen(from, id)) return { kind: "duplicate", reply: ackFor(env, this.gen) }

@@ -4,7 +4,7 @@
 //! plugin does not choose how strictly its types are checked.
 //!
 //! In the same files, no comment turns off a check: `-- selene: allow(...)`
-//! (h7/lint) and `-- stylua: ignore` (h7/style) are refused.
+//! (h7/check_lint) and `-- stylua: ignore` (h7/check_style) are refused.
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -46,7 +46,7 @@ fn file(plugin: &str, rel: &str, text: &str) -> Vec<Problem> {
     if first.trim_end() != "--!strict" {
         out.push(at(
             plugin,
-            codes::legacy::TYPES,
+            codes::CHECK_TYPES,
             rel,
             1,
             format!("{rel} does not start with --!strict; every plugin file is strict"),
@@ -60,7 +60,7 @@ fn file(plugin: &str, rel: &str, text: &str) -> Vec<Problem> {
         {
             out.push(at(
                 plugin,
-                codes::legacy::TYPES,
+                codes::CHECK_TYPES,
                 rel,
                 i + 1,
                 format!("{mode} turns strict mode off; every plugin file is strict"),
@@ -94,9 +94,9 @@ fn suppression(body: &str) -> Option<(Code, &'static str)> {
         .as_ref()?;
     let c = re.captures(body)?;
     if c.get(1).is_some() {
-        Some((codes::legacy::LINT, "selene"))
+        Some((codes::CHECK_LINT, "selene"))
     } else {
-        Some((codes::legacy::STYLE, "stylua"))
+        Some((codes::CHECK_STYLE, "stylua"))
     }
 }
 
@@ -127,7 +127,7 @@ fn luaurc(plugin: &str, dir: &Path) -> Option<Problem> {
     Some(
         Problem::core(
             plugin,
-            codes::legacy::TYPES,
+            codes::CHECK_TYPES,
             format!(".luaurc sets languageMode \"{first}\"; a plugin's languageMode is \"strict\""),
         )
         .with_key(vec![".luaurc".into(), "languageMode".into()]),
@@ -189,7 +189,7 @@ mod tests {
             "local x = 1 --selene:allow(global_usage)",
             "--[[\n# selene: allow(x)\n]]",
         ] {
-            assert_eq!(code(text), ["h7/lint"], "{text:?}");
+            assert_eq!(code(text), ["h7/check_lint"], "{text:?}");
         }
         for text in [
             "-- stylua: ignore",
@@ -197,7 +197,7 @@ mod tests {
             "--[[ stylua: ignore ]]",
             "--[==[\nstylua: ignore\n]==]",
         ] {
-            assert_eq!(code(text), ["h7/style"], "{text:?}");
+            assert_eq!(code(text), ["h7/check_style"], "{text:?}");
         }
         let multi = file(
             "p",
@@ -205,7 +205,7 @@ mod tests {
             "--!strict\n--[[\n  selene: allow(shadowing)\n]]\n",
         );
         assert_eq!(multi.len(), 1);
-        assert_eq!(multi[0].code.to_string(), "h7/lint");
+        assert_eq!(multi[0].code.to_string(), "h7/check_lint");
         assert_eq!(multi[0].at.as_ref().map(|a| a.1), Some(3));
         for text in [
             "local s = \"-- selene: allow(x)\"",
