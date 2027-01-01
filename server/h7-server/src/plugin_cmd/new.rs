@@ -2,7 +2,9 @@
 //! (spec 13.1) that this H7 starts and `plugin check --strict` passes. It
 //! is plugin API 3 (`schema = 4`) and declares only services the 0.6
 //! server has: a command `/<name>` (`Input`) that raises a notice
-//! (`Notices`).
+//! (`Notices`). For editors it writes `.luaurc`, luau-lsp settings
+//! (`.vscode/settings.json`) and the types they point at
+//! (`types/`, see [`super::types`]).
 
 use std::fs;
 use std::io::{self, Write};
@@ -46,6 +48,12 @@ pub fn create(name: &str, parent: &Path) -> Result<PathBuf, PluginCmdError> {
         let path = rel.split('/').fold(target.clone(), |p, part| p.join(part));
         write_new(&path, text.as_bytes()).map_err(|e| PluginCmdError::write(&path, e))?;
     }
+    let m = manifest::parse_dir(&target).map_err(|problems| PluginCmdError::Problems {
+        dir: target.clone(),
+        problems: problems.iter().map(ToString::to_string).collect(),
+    })?;
+    let api = super::types::shipped();
+    super::types::write(&target, &m, api.as_deref())?;
     Ok(target)
 }
 
@@ -71,7 +79,8 @@ pub fn files(name: &str) -> Vec<(String, String)> {
         ("README.md".into(), readme(name)),
         ("CHANGELOG.md".into(), CHANGELOG.into()),
         (".luaurc".into(), LUAURC.into()),
-        (".gitignore".into(), "/out\n".into()),
+        (".vscode/settings.json".into(), EDITOR.into()),
+        (".gitignore".into(), "/out\n/types/\n".into()),
     ]
 }
 
@@ -116,7 +125,8 @@ end)\n";
 
 fn readme(name: &str) -> String {
     format!(
-        "# {name}\n\nSays hello. Made by `h7-server plugin new`: change it to do what you need.\n\n\
+        "# {name}\n\nSays hello. Made by `h7-server plugin new`: change it to do what you need.\n\
+         `h7-server plugin types` writes the Luau types editors read into `types/`.\n\n\
          ## Commands\n\n- `/{name} [name]` says hello in a notice, to someone if named.\n"
     )
 }
@@ -124,3 +134,10 @@ fn readme(name: &str) -> String {
 const CHANGELOG: &str = "# Changelog\n\n## 0.1.0\n\n- First version.\n";
 
 const LUAURC: &str = "{\n  \"languageMode\": \"strict\"\n}\n";
+
+/// luau-lsp's settings: H7's shipped types and the plugin's own, both in
+/// `types/`, which `plugin types` and `plugin check` write.
+const EDITOR: &str = "{\n  \"luau-lsp.types.definitionFiles\": [\"types/h7.d.luau\", \"types/plugin.d.luau\"],\n  \
+\"luau-lsp.require.mode\": \"relativeToFile\",\n  \
+\"luau-lsp.require.useOriginalRequireByStringSemantics\": true,\n  \
+\"luau-lsp.platform.type\": \"standard\"\n}\n";

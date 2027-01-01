@@ -13,7 +13,9 @@
 //! the login of its thread ([`HelperLogins`]); without them (tests) they
 //! take Plan 7's null forms (`NoBudgets`, `h7/backends_no_helper`). `tools`
 //! runs plugin tools through the plugin host once it starts
-//! ([`PluginToolRunner`]; plugin API v3 14.1).
+//! ([`PluginToolRunner`]; plugin API v3 14.1). The schedule service fires
+//! jobs on the wall clock from `start`; none fires until the plugin host
+//! attaches itself as the jobs' owners.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -80,6 +82,7 @@ struct Built {
     home: PathBuf,
     /// The tools service and its address (`svc/tools`).
     tools: (Arc<h7_svc_tools::Tools>, Address),
+    schedule: Arc<h7_svc_schedule::Schedule>,
 }
 
 /// What `start` registered and spawned, for `stop` to undo.
@@ -403,6 +406,12 @@ impl ServicesSystem {
         self.tool_runner.clone()
     }
 
+    /// The schedule service, once `parts` built it: the plugins system
+    /// attaches the plugin host to it and clears an uninstalled plugin's jobs.
+    pub fn schedule(&self) -> Option<Arc<h7_svc_schedule::Schedule>> {
+        self.built.get().map(|b| b.schedule.clone())
+    }
+
     /// Every service this system hosts (a new schema service adds its
     /// constructor here, and a follower if it reads thread logs).
     fn build(
@@ -417,6 +426,14 @@ impl ServicesSystem {
         let tools_at = service_address(at.node, "tools")
             .map_err(|e| ServerError::start("the tools service", e))?;
         let tools = Arc::new(h7_svc_tools::Tools::new(store.clone(), tool_runner));
+        let schedule = Arc::new(
+            h7_svc_schedule::Schedule::new(
+                store.clone(),
+                at.node,
+                Arc::new(h7_svc_schedule::SystemClock),
+            )
+            .map_err(|e| ServerError::start("the schedule service", e))?,
+        );
         let config_at = service_address(at.node, "config")
             .map_err(|e| ServerError::start("the config service", e))?;
         let hook = tells(replicator.clone());
@@ -538,6 +555,7 @@ impl ServicesSystem {
                 h7_svc_activity::DiscordSink::start_h7(),
             ))),
             Arc::new(h7_svc_storage::Storage::new(store.clone())),
+            schedule.clone(),
             Arc::new(
                 h7_svc_history::History::new(vec![history]).with_opener(Arc::new(
                     crate::open_chat::StoredChats::new(
@@ -564,6 +582,7 @@ impl ServicesSystem {
             accounts_seen,
             home: at.home.to_path_buf(),
             tools: (tools, tools_at),
+            schedule,
         })
     }
 }
@@ -779,6 +798,9 @@ impl ServicesSystem {
             .clone()
             .watch(built.accounts_seen.clone(), tell);
         running.tasks.push(tokio::spawn(watch));
+        running
+            .tasks
+            .push(tokio::spawn(built.schedule.clone().run()));
         Ok(())
     }
 

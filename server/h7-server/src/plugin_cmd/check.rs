@@ -288,8 +288,28 @@ fn check_one(dir: &Path, strict: bool, h7: &Version) -> Vec<Problem> {
             Severity::Warn
         };
         out.extend(fit(&m, h7).into_iter().map(|p| p.with_level(level)));
+        out.extend(refresh_types(dir, &m));
     }
     out
+}
+
+/// Writes `types/plugin.d.luau` again when the folder has `types/`
+/// (plugin API v3 16.2), so the types editors check against match the
+/// manifest: the warnings, and why it could not be written.
+fn refresh_types(dir: &Path, m: &Manifest) -> Vec<Problem> {
+    let api = super::types::shipped();
+    match super::types::refresh(dir, m, api.as_deref()) {
+        None => Vec::new(),
+        Some(Ok(written)) => written.problems,
+        Some(Err(e)) => vec![
+            Problem::core(
+                &m.name,
+                codes::CHECK_TYPES,
+                format!("{e}, so editors check the plugin against stale types"),
+            )
+            .with_level(Severity::Warn),
+        ],
+    }
 }
 
 /// Why this H7 (`h7`) would not start plugin `m`, as the host decides at
@@ -664,6 +684,105 @@ mod render_tests {
         assert!(
             shown.contains('\u{2713}') && shown.contains("no problems"),
             "{shown}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod types_tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+    use super::*;
+
+    /// A plugin folder with a dependency beside it, whose export takes a
+    /// number, and a declared error code.
+    fn with_types(root: &Path, types: bool) -> PathBuf {
+        let dep = root.join("dep");
+        std::fs::create_dir_all(dep.join("src")).unwrap();
+        std::fs::write(
+            dep.join("plugin.toml"),
+            "schema = 4\nname = \"dep\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[exports]\nversion = \"1.0.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dep.join("src").join("exports.luau"),
+            "--!strict\nexport type Exports = {\n\tDouble: (n: number) -> number,\n}\n",
+        )
+        .unwrap();
+        let dir = root.join("user");
+        for sub in ["src", "tests"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        if types {
+            std::fs::create_dir_all(dir.join("types")).unwrap();
+            std::fs::write(dir.join("types").join("plugin.d.luau"), "-- stale\n").unwrap();
+        }
+        let manifest = "schema = 4\nname = \"user\"\nversion = \"0.1.0\"\ndescription = \"d\"\n\
+                        [dependencies]\ndep = \"^1.0\"\n\
+                        [errors.busy]\ntitle = \"Busy\"\nmessage = \"busy\"\nnext = \"wait\"\n\
+                        class = \"state\"\nseverity = \"error\"\nfixer = \"person\"\n";
+        std::fs::write(dir.join("plugin.toml"), manifest).unwrap();
+        std::fs::write(dir.join("README.md"), "# user\n").unwrap();
+        std::fs::write(dir.join("CHANGELOG.md"), "## 0.1.0\n").unwrap();
+        std::fs::write(
+            dir.join("src").join("init.luau"),
+            "--!strict\nerror(h7:Error(\"busy\"))\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("tests").join("a.spec.luau"), "--!strict\n").unwrap();
+        dir
+    }
+
+    fn check(dir: &Path) -> Vec<Problem> {
+        check_one(dir, false, &Version::parse("0.6.0").unwrap())
+    }
+
+    /// `check` writes the types again before anything reads them: the
+    /// dependency's export and the error codes are in the file, and the
+    /// `types/` folder is no layout problem.
+    #[test]
+    fn check_writes_the_types_again_when_the_folder_has_them() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = with_types(root.path(), true);
+        let problems = check(&dir);
+        let layout: Vec<_> = (problems.iter())
+            .filter(|p| p.code.as_str() == codes::CHECK_LAYOUT.as_str())
+            .collect();
+        assert!(layout.is_empty(), "{layout:?}");
+        let text = std::fs::read_to_string(dir.join("types").join("plugin.d.luau")).unwrap();
+        assert!(!text.contains("stale"), "{text}");
+        assert!(text.contains("\tDouble: (n: number) -> number,"), "{text}");
+        assert!(
+            text.contains("export type PluginErrorCode = \"busy\" | \"user/busy\"\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn check_adds_no_types_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = with_types(root.path(), false);
+        check(&dir);
+        assert!(!dir.join("types").exists());
+    }
+
+    /// An undeclared code fails `check` on its own, with or without the
+    /// types: the static pass finds it, as luau-lsp does in an editor.
+    #[test]
+    fn check_catches_an_undeclared_error_code() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = with_types(root.path(), true);
+        std::fs::write(
+            dir.join("src").join("init.luau"),
+            "--!strict\nerror(h7:Error(\"busy\"))\nerror(h7:Error(\"missing\"))\n",
+        )
+        .unwrap();
+        let problems = check(&dir);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.code.as_str() == codes::CHECK_CODE_UNDECLARED.as_str()
+                    && p.message.contains("missing")),
+            "{problems:?}"
         );
     }
 }

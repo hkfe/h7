@@ -43,4 +43,5 @@ mod swap;
 mod swap_accounts;
 mod system;
 mod tier;
+mod tool_gate;
 mod vocabulary;

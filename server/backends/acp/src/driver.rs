@@ -9,8 +9,8 @@ use h7_backend_contract::{
     TurnStatus, Usage, codes,
 };
 use h7_backend_runtime::{
-    CliBackend, CliDriver, DriverError, Input, LaunchSpec, Reaction, RpcOutbox, Sent, SessionStart,
-    session::BoxFuture,
+    CliBackend, CliDriver, DriverError, Input, LaunchSpec, McpServer, Reaction, RpcOutbox, Sent,
+    SessionStart, session::BoxFuture,
 };
 use serde_json::{Value, json};
 
@@ -49,6 +49,9 @@ pub struct AcpDriver {
     held: Vec<BackendEvent>,
     /// The preset's `[seed.windows]`: every parser gives models these.
     windows: BTreeMap<String, u64>,
+    /// The agent declared HTTP MCP servers in `initialize`, so H7's
+    /// endpoint can go in `session/new` and `session/load`.
+    http_mcp: bool,
 }
 
 /// What the agent offers and the session chose: reported during a load too.
@@ -59,6 +62,24 @@ fn catalog(body: &EventBody) -> bool {
             | EventBody::CommandsOffered { .. }
             | EventBody::SelectionReported { .. }
     )
+}
+
+/// Whether an agent's `initialize` answer declares HTTP MCP servers
+/// (`agentCapabilities.mcpCapabilities.http`). An agent that takes only
+/// stdio gets no plugin tools.
+pub fn takes_http_mcp(init: &Value) -> bool {
+    init["agentCapabilities"]["mcpCapabilities"]["http"].as_bool() == Some(true)
+}
+
+/// H7's MCP endpoint as an ACP HTTP server named `h7` (plugin API v3
+/// 14.1). The token goes over the agent's stdin, never on a command line.
+pub fn mcp_server(mcp: &McpServer) -> Value {
+    json!({
+        "type": "http",
+        "name": McpServer::NAME,
+        "url": mcp.url,
+        "headers": [{"name": "Authorization", "value": format!("Bearer {}", mcp.token)}],
+    })
 }
 
 fn ended(status: TurnStatus) -> EventBody {
@@ -122,7 +143,17 @@ impl AcpDriver {
             pending_lines: Vec::new(),
             held: Vec::new(),
             windows,
+            http_mcp: false,
         })
+    }
+
+    /// The `mcpServers` of a session: H7's endpoint when the start has one
+    /// and the agent takes HTTP MCP, else none.
+    fn mcp_servers(&self) -> Value {
+        match (&self.start.mcp, self.http_mcp) {
+            (Some(mcp), true) => json!([mcp_server(mcp)]),
+            _ => json!([]),
+        }
     }
 
     /// A fresh parser for session `session_id`, with the preset's windows.
@@ -178,8 +209,8 @@ impl AcpDriver {
 
     fn new_session(&mut self, rpc: &mut RpcOutbox) -> String {
         let cwd = self.start.cwd.display().to_string();
-        let (id, line) =
-            rpc.request_tagged("session/new", json!({"cwd": cwd, "mcpServers": []}), "new");
+        let params = json!({"cwd": cwd, "mcpServers": self.mcp_servers()});
+        let (id, line) = rpc.request_tagged("session/new", params, "new");
         // Its answer lists the agent's models and options.
         self.lines.handler_mut().session_requested(id);
         line
@@ -362,11 +393,13 @@ impl CliDriver for AcpDriver {
                     ));
                 }
                 let can_load = init["agentCapabilities"]["loadSession"].as_bool() == Some(true);
-                match (self.start.resume.clone(), can_load && !self.start.fork) {
+                self.http_mcp = takes_http_mcp(&init);
+                let mut reaction = match (self.start.resume.clone(), can_load && !self.start.fork) {
                     (Some(id), true) => {
                         self.phase = Phase::Loading;
                         let cwd = self.start.cwd.display().to_string();
-                        let params = json!({"sessionId": id, "cwd": cwd, "mcpServers": []});
+                        let servers = self.mcp_servers();
+                        let params = json!({"sessionId": id, "cwd": cwd, "mcpServers": servers});
                         let (id, line) = rpc.request_tagged("session/load", params, "load");
                         self.lines.handler_mut().session_requested(id);
                         Reaction::lines(vec![line])
@@ -381,7 +414,21 @@ impl CliDriver for AcpDriver {
                         }
                         reaction
                     }
+                };
+                // H7's endpoint is HTTP only; there is no stdio shim yet
+                // (plan task V2.2b).
+                if self.start.mcp.is_some() && !self.http_mcp {
+                    reaction.events.push(BackendEvent::main(
+                        EventBody::warn(
+                            codes::UNSUPPORTED,
+                            "this agent takes only stdio MCP servers, so plugin tools are not \
+                             available in this chat."
+                                .into(),
+                        )
+                        .with_cause("its initialize answer has no mcpCapabilities.http"),
+                    ));
                 }
+                reaction
             }
             ("initialize", Err(e)) => {
                 self.refuse(format!("the ACP agent did not start: {}", e.message))
