@@ -9,8 +9,11 @@
 
 import { atOnce, type Pace } from "../state/pace"
 import { Watch } from "../state/watch"
-import type { Event, Level, RouteTone } from "../model"
+import type { Event, Level, RouteTone, ShownProblem } from "../model"
 import { type Tool, running, serverCut } from "./tools"
+
+/** What `notice` has besides its words; nothing where it has none. */
+export const moreOf = ({ detail, steps }: ShownProblem): ShownProblem => ({ ...(detail === undefined ? {} : { detail }), ...(steps === undefined ? {} : { steps }) })
 
 interface Base {
   /**
@@ -49,7 +52,7 @@ export type Item = Base &
       }
     | { kind: "tool"; tool: Tool }
     /** `id`: the server's, for one that goes when the server takes it back. */
-    | { kind: "notice"; text: string; level: Level; id?: string }
+    | ({ kind: "notice"; text: string; level: Level; id?: string } & ShownProblem)
     /** What the chat runs on (see RouteTone); a summary opens to its text. */
     | { kind: "route"; tone: RouteTone; text: string; body?: string }
   )
@@ -275,7 +278,7 @@ export class Transcript {
         break
       }
       case "notice":
-        this.push({ kind: "notice", text: event.text, level: levelOf(event.text, event.level) })
+        this.push({ kind: "notice", text: event.text, level: levelOf(event.text, event.level), ...moreOf(event) })
         break
       case "turn_ended":
         this.finish(now)
@@ -313,14 +316,14 @@ export class Transcript {
   }
 
   /** The window says something in the chat; `id`: the server's notice it is, which shows once, with its latest words. */
-  notice(text: string, level: Level = "info", id?: string) {
+  notice(text: string, level: Level = "info", id?: string, more: ShownProblem = {}) {
     const known = id === undefined ? undefined : this.noticeOf(id)
     if (known) {
-      Object.assign(known, { text, level: levelOf(text, level) })
+      Object.assign(known, { text, level: levelOf(text, level), detail: more.detail, steps: more.steps })
       this.touched.add(known)
       return this.tell()
     }
-    const item: Item = { key: `own:${++owned}`, watch: new Watch(), kind: "notice", text, level: levelOf(text, level), ...(id === undefined ? {} : { id }) }
+    const item: Item = { key: `own:${++owned}`, watch: new Watch(), kind: "notice", text, level: levelOf(text, level), ...(id === undefined ? {} : { id }), ...moreOf(more) }
     this.own.add(item)
     this.items.push(item)
     this.group(item)

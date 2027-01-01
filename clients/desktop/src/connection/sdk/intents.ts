@@ -6,9 +6,10 @@
 // is waited for up to VIEW_WAIT_MS, then the window says so. No view is
 // declined but one of a kind this window does not know.
 
-import { type Action, type Ask, AskForm, type AskResult, type CommandReply, DeclineReason, type Declined, DONE, type Done, type H7Client, IntentHandler, type IntentSurface, Outcome, type Reply, Tone, type View, ViewKind } from "@h7/client"
+import { type Action, type Ask, AskForm, type AskResult, type CommandReply, DeclineReason, type Declined, DONE, type Done, type H7Client, IntentHandler, type IntentSurface, Outcome, problemOf, type Reply, Tone, type View, ViewKind } from "@h7/client"
 
 import type { Level, UiPiece } from "../../model"
+import { shownProblem } from "../problem"
 import { type IntentLink, viewKey, type WindowNote, type WindowView } from "../intents"
 
 /** How long an intent waits for the mount or thread it names. */
@@ -146,9 +147,10 @@ export class Intents implements IntentSurface, IntentLink {
     return { cancelled: true }
   }
 
-  reply({ text, tone, code, next }: Reply): Done {
-    const head = code ? `${text} [${code}]` : text
-    if (text !== "") this.host.say({ kind: "notice", text: next ? `${head}\n${next}` : head, level: levelOf(tone) }, this.answering)
+  reply({ text, tone, next, problem, ...reply }: Reply): Done {
+    const code = reply.code || problem?.code
+    const words = code ? shownProblem(problemOf({ code, message: text, next: next ?? "", problem })) : { text: next ? `${text}\n${next}` : text }
+    if (text !== "") this.host.say({ kind: "notice", ...words, level: levelOf(tone) }, this.answering)
     return DONE
   }
 

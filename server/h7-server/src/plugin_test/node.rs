@@ -802,6 +802,8 @@ pub(crate) struct Parts {
     pub kernel: Arc<Kernel>,
     pub host: PluginHost,
     pub fakes: Arc<Fakes>,
+    /// The thread logs typed thread events read (`h:Emit(thread, ..)`).
+    pub threads: Arc<h7_plugins_host::events::MemThreads>,
     pub subs: Arc<Subscriptions>,
     pub node: Address,
     /// The plugin under test.
@@ -1041,6 +1043,9 @@ impl Node {
             coverage: Arc::new(h7_plugins_runtime::hooks::NoCoverage),
         };
         let host = PluginHost::start(&kernel, cfg).await?;
+        // The threads `h:Emit(thread, kind, body)` writes to.
+        let threads = Arc::new(h7_plugins_host::events::MemThreads::default());
+        host.set_threads(threads.clone());
         let windows = Arc::new(Windows::new(node.clone()));
         windows.open();
         host.set_intent_sink(windows.clone());
@@ -1049,6 +1054,7 @@ impl Node {
             kernel,
             host,
             fakes,
+            threads,
             subs,
             node,
             plugin,

@@ -60,6 +60,8 @@ and including it, and its last entry is this one (threads:read). Sent live to su
 entries written while it was not subscribed. A subscriber that falls behind
 is closed with h7/svc_busy and may subscribe again.
 
+Deprecated since 3.0: use `Threads.Events` instead. Removed in 4.0.
+
 ## Errors
 
 Besides the built-in ones on the error codes page, `docs/errors.md` in the repo.

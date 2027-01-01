@@ -363,6 +363,7 @@ pub fn start_asking(
         notices: plugin_notices.clone(),
         hooks: Arc::default(),
         coverage: Arc::new(h7_plugins_runtime::hooks::NoCoverage),
+        threads: Default::default(),
     });
     kernel.register_with(
         AddrPattern::parse("h7://you/laptop/plugin/*", &node()).unwrap(),
