@@ -1503,12 +1503,20 @@ impl ThreadActor {
             "tool.check sees only the tools {} asks about in this mode",
             manifest.backend.name
         );
+        let next = codes::next_step(code);
         let ev = pb::thread::NoticeEvent {
             level: pb::thread::Level::Warn as i32,
-            code: Some(code.into()),
+            code: Some(problem::legacy_code(code).into()),
             text: text.clone(),
             cause: None,
-            next: Some(codes::next_step(code).into()),
+            next: Some(next.into()),
+            problem: Some(problem::notice_problem(
+                code,
+                &text,
+                next,
+                None,
+                problem::FROM_SERVER,
+            )),
         };
         self.append(
             ctx,
