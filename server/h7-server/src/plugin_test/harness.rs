@@ -23,6 +23,10 @@
 //! returns what the model would read and whether it reads it as an error
 //! (plugin API v3 14.1).
 //!
+//! `H7Test.new({ Dry = true })` runs the plugin under test dry (plugin
+//! API v3 16.6): a call that is not a read is not sent, gets an empty
+//! success, and `Effects()` lists it.
+//!
 //! Every method settles before it returns: the plugin and the fake
 //! services have done all they can at the current time. A method that
 //! the plugin or H7 refuses returns `(false, H7Error)` to the Luau
@@ -63,7 +67,9 @@ use h7_statetree::Value as Sv;
 use h7_statetree::derive::{Deriver, Op, Tx};
 use h7_statetree::traits::TreeRead;
 use heck::{ToSnakeCase, ToUpperCamelCase};
-use mlua::{Lua, LuaSerdeExt, MultiValue, Table, UserData, UserDataMethods, Value as Lv};
+use mlua::{
+    Lua, LuaSerdeExt, MultiValue, ObjectLike, Table, UserData, UserDataMethods, Value as Lv,
+};
 use prost::Message;
 
 use super::codec;
@@ -107,6 +113,11 @@ pub(crate) struct Test {
     expecting: RefCell<Option<Expecting>>,
     /// What failed the spec and was not raised yet.
     faults: RefCell<Vec<String>>,
+    /// The plugin under test runs dry (`Dry`).
+    dry: bool,
+    /// A call no stub answers gets an empty success, not a fault
+    /// (`h7-server plugin dry-run`, whose reads nobody stubs).
+    empty_reads: bool,
 }
 
 /// An `ExpectRefusal` under way.
@@ -144,6 +155,7 @@ impl Test {
     pub(crate) fn new(plugin: Rc<Plugin>, opts: Option<Table>) -> mlua::Result<Test> {
         let mut start_ms = EPOCH_MS;
         let mut others = Vec::new();
+        let mut dry = false;
         if let Some(opts) = opts {
             for pair in opts.pairs::<String, Lv>() {
                 let (k, v) = pair?;
@@ -151,10 +163,12 @@ impl Test {
                     ("Now", Lv::Integer(n)) if n >= 0 => start_ms = n as u64,
                     ("Now", Lv::Number(x)) if x >= 0.0 && x.fract() == 0.0 => start_ms = x as u64,
                     ("Plugins", Lv::Table(names)) => others = load_others(&plugin, &names)?,
+                    ("Dry", Lv::Boolean(b)) => dry = b,
                     (other, _) => {
                         return Err(bad(format!(
                             "H7Test.new: unknown or bad option {other} \
-                             (it takes Now, Unix ms, and Plugins, a list of plugin names)"
+                             (it takes Now, Unix ms, Plugins, a list of plugin names, \
+                             and Dry, true to run the plugin dry)"
                         )));
                     }
                 }
@@ -174,6 +188,8 @@ impl Test {
             judged: Cell::new(0),
             expecting: RefCell::default(),
             faults: RefCell::default(),
+            dry,
+            empty_reads: false,
         })
     }
 
@@ -365,6 +381,14 @@ fn run_stub(
         .get(&(inc.key.clone(), inc.method.clone()))
         .cloned();
     let Some(stub) = stub else {
+        if test.empty_reads {
+            let items = if inc.stream {
+                Vec::new()
+            } else {
+                vec![Vec::new()]
+            };
+            return Ok(Ok(items));
+        }
         let service =
             h7_plugins_host::catalog::by_key(&inc.key).map_or(inc.key.as_str(), |d| d.name);
         let method = inc.method.to_upper_camel_case();
@@ -1092,6 +1116,7 @@ impl UserData for TestRef {
             let gates = Gates {
                 workspaces: Arc::clone(&test.workspaces),
                 consents: Arc::clone(&test.consents),
+                dry: test.dry,
             };
             let mut plugins = vec![&*test.plugin];
             plugins.extend(test.others.iter());
@@ -1352,6 +1377,27 @@ impl UserData for TestRef {
                     t.raw_set("Method", c.method.as_str())?;
                     t.raw_set("From", c.from.to_string())?;
                     t.raw_set("Args", codec::decode_to_lua(lua, &req, &c.args)?)?;
+                    out.raw_push(t)?;
+                }
+                done(lua, out)
+            })
+        });
+
+        // The dry run's trace (`Dry`): each call it held back, oldest
+        // first, as `{ Method, Args, At }`.
+        m.add_method("Effects", |lua, this, ()| {
+            this.read(|_, parts| {
+                let Some(dry) = parts.dry.as_ref() else {
+                    return Err(bad(
+                        "the H7Test is not dry: H7Test.new({ Dry = true }) runs the plugin dry",
+                    ));
+                };
+                let out = lua.create_table()?;
+                for e in dry.effects() {
+                    let t = lua.create_table()?;
+                    t.raw_set("Method", e.method)?;
+                    t.raw_set("Args", e.args_summary)?;
+                    t.raw_set("At", e.at_ms)?;
                     out.raw_push(t)?;
                 }
                 done(lua, out)
@@ -1856,4 +1902,180 @@ pub(crate) fn h7test(lua: &Lua, plugin: Rc<Plugin>, made: Made) -> mlua::Result<
     lua.load(include_str!("h7test.luau"))
         .set_name("=H7Test")
         .call((new, error_mt))
+}
+
+/// The scratch thread `h7-server plugin dry-run` runs a plugin on.
+pub const SCRATCH_THREAD: &str = "thread/dry-run";
+
+/// The scratch thread's folder: a workspace the plugin may read, so its
+/// workspace reads there go through.
+pub const SCRATCH_FOLDER: &str = "/work/dry-run";
+
+/// What a dry run saw (plugin API v3 16.6).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DryTrace {
+    pub name: String,
+    /// The scratch thread it ran on.
+    pub thread: String,
+    /// The calls held back, oldest first.
+    pub effects: Vec<h7_plugins_host::dry::DryEffect>,
+    /// The reads that went through, as `<service>.<method>`, oldest first.
+    /// Each got an empty success: nobody stubs them.
+    pub reads: Vec<String>,
+    /// Its calls H7 refused, as `<code> <tool>`.
+    pub refused: Vec<String>,
+    /// The errors in its log (a handler that raised, say), oldest first.
+    pub faults: Vec<String>,
+    /// Where the plugin ended: `running`, or its status and why.
+    pub status: String,
+}
+
+/// The entries the scratch thread gets: a thread made, one turn.
+fn scratch_entries(lua: &Lua) -> mlua::Result<Vec<(&'static str, Table)>> {
+    let text = |k: &str, v: &str| -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        t.raw_set(k, v)?;
+        Ok(t)
+    };
+    let created = text("Title", "dry run")?;
+    created.raw_set("Cwd", SCRATCH_FOLDER)?;
+    Ok(vec![
+        ("created", created),
+        ("user_message", text("Text", "dry run")?),
+        ("turn_started", lua.create_table()?),
+        ("text", text("Text", "dry run")?),
+        ("turn_ended", text("Status", "completed")?),
+    ])
+}
+
+/// A native method's `(false, err)` as text.
+fn step(values: MultiValue, what: &str) -> mlua::Result<()> {
+    let mut it = values.into_iter();
+    if matches!(it.next(), Some(Lv::Boolean(true))) {
+        return Ok(());
+    }
+    let why = match it.next() {
+        Some(Lv::Table(t)) => {
+            let code: Option<String> = t.raw_get("code")?;
+            let message: Option<String> = t.raw_get("message")?;
+            format!(
+                "{}: {}",
+                code.unwrap_or_default(),
+                message.unwrap_or_default()
+            )
+        }
+        _ => "it failed".into(),
+    };
+    Err(bad(format!("{what}: {why}")))
+}
+
+/// Starts the H7Test `ud`, then makes the scratch thread and runs its turn.
+fn run_scratch(lua: &Lua, ud: &mlua::AnyUserData) -> mlua::Result<()> {
+    step(ud.call_method("Start", ())?, "start")?;
+    for (kind, body) in scratch_entries(lua)? {
+        step(
+            ud.call_method("Emit", (SCRATCH_THREAD, kind, body))?,
+            &format!("the scratch thread's {kind} entry"),
+        )?;
+    }
+    Ok(())
+}
+
+/// Runs `plugin` dry on a fresh fake H7, with the plugins it depends on
+/// (`deps`) beside it as [`find_plugin`] finds them: it starts, then a
+/// scratch thread is made and runs one turn. Reads go through and get an
+/// empty success; every other call is held back and listed.
+pub(crate) fn dry_trace(lua: &Lua, plugin: Rc<Plugin>, deps: &[String]) -> mlua::Result<DryTrace> {
+    let opts = if deps.is_empty() {
+        None
+    } else {
+        let opts = lua.create_table()?;
+        opts.raw_set(
+            "Plugins",
+            lua.create_sequence_from(deps.iter().map(String::as_str))?,
+        )?;
+        Some(opts)
+    };
+    let mut test = Test::new(Rc::clone(&plugin), opts)?;
+    test.dry = true;
+    test.empty_reads = true;
+    test.workspaces
+        .set(PathBuf::from(SCRATCH_FOLDER), false)
+        .map_err(|e| bad(format!("the scratch workspace: {e}")))?;
+    let test = Rc::new(test);
+    let ud = lua.create_userdata(TestRef(Rc::clone(&test)))?;
+    let run = run_scratch(lua, &ud);
+    let trace = {
+        let node = test.node.borrow();
+        let parts = node.as_ref().and_then(|n| n.parts.as_ref());
+        let mut trace = DryTrace {
+            name: plugin.name.clone(),
+            thread: SCRATCH_THREAD.into(),
+            ..DryTrace::default()
+        };
+        if let Some(parts) = parts {
+            trace.effects = parts.dry.as_ref().map(|d| d.effects()).unwrap_or_default();
+            trace.reads = (lock(&parts.fakes.calls).iter())
+                .filter(|c| c.from == parts.plugin)
+                .map(|c| format!("{}.{}", c.key, c.method))
+                .collect();
+            trace.refused = (ours_refused(parts).iter())
+                .map(|r| format!("{} {}", r.code, r.tool))
+                .collect();
+            // The harness's own faults are the refusals above; a handler
+            // that raised is in the plugin's log.
+            trace.faults = (parts.host.log(&plugin.name).unwrap_or_default())
+                .into_iter()
+                .filter(|l| matches!(l.level, h7_plugins_runtime::faults::Level::Error))
+                .map(|l| l.text)
+                .collect();
+            let info = parts
+                .host
+                .list()
+                .into_iter()
+                .find(|p| p.name == plugin.name);
+            trace.status = match info {
+                Some(p) if p.message.is_empty() => p.status,
+                Some(p) => format!("{}: {} {}", p.status, p.code, p.message),
+                None => "not loaded".into(),
+            };
+        }
+        trace
+    };
+    test.stop();
+    run?;
+    Ok(trace)
+}
+
+#[cfg(test)]
+mod tests {
+    use h7_services_api::pb::common::{Reply, reply};
+
+    use super::*;
+
+    /// A held call's empty success reads as the method's reply type, for
+    /// every method of the schema (plugin API v3 16.6).
+    #[test]
+    fn the_dry_reply_decodes_as_every_methods_reply() {
+        let lua = Lua::new();
+        let bytes = h7_plugins_host::dry::empty_reply();
+        let ok = match Reply::decode(bytes.as_slice()) {
+            Ok(Reply {
+                result: Some(reply::Result::Ok(ok)),
+                ..
+            }) => ok,
+            other => panic!("the dry reply is not a success: {other:?}"),
+        };
+        for info in registry::METHODS {
+            let decoded =
+                codec::message(info.reply).and_then(|desc| codec::decode_to_lua(&lua, &desc, &ok));
+            assert!(
+                decoded.is_ok(),
+                "{}.{}: {:?}",
+                info.service,
+                info.method,
+                decoded.err()
+            );
+        }
+    }
 }
