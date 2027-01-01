@@ -23,6 +23,11 @@ name: Plugins
 #   plugin under plugins/ twice: `check --strict`, and a start in the
 #   harness that makes each call the check found once. Check passes
 #   exactly when the grant refuses none of them (contract spec 7, 9.3).
+#   Last, h7-server's cross-plugin test runs, for every such registry
+#   plugin with [exports] or [dependencies], the spec of the fixture
+#   tests/fixtures/plugin_test/cross-<name>: a plugin that loads it with
+#   H7Test.new({ Plugins = { "<name>" } }) and calls across, each with
+#   its own grant (plugin API v3 spec 13.2).
 # review: on a first publish, a new service or a new scope, labels the
 #   pull request `needs-review` and fails until a maintainer (the
 #   `/plugins/` owners in .github/CODEOWNERS) approves its head commit
@@ -171,6 +176,12 @@ jobs:
         if: ${{ !cancelled() && steps.present.outputs.dirs != '' }}
         run: |
           cargo test --locked -p h7-server --test it -- check_equals_start::
+      # Every registry plugin that exports or depends is called across
+      # the boundary by another plugin, with production gates.
+      - name: Cross-plugin specs
+        if: ${{ !cancelled() && steps.present.outputs.dirs != '' }}
+        run: |
+          cargo test --locked -p h7-server --test it -- plugin_test::every_repo_plugin_that_exports_or_depends_is_called_across
 
   review:
     needs: gates
