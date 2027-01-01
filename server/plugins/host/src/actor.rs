@@ -179,9 +179,11 @@ pub enum Wake {
     Hook(u64),
     /// Run the tool call the registry numbered so (plugin API v3 14.1).
     Tool(u64),
+    /// The tool call numbered so ran past its timeout: stop its handler.
+    ToolStop(u64),
     /// Run the job run the registry numbered so (plugin API v3 23.5).
     Job(u64),
-    /// Job run `.0` passed its deadline: its task stops at its next wait.
+    /// Job run `.0` passed its deadline: stop its handler.
     JobExpired(u64),
 }
 
@@ -925,10 +927,16 @@ impl PluginActor {
                             let reply: tools::Reply = Box::new(move |outcome| {
                                 let _ = reply.send(outcome);
                             });
-                            tools::serve(lua, &named, &tool, &input, thread.as_deref(), reply)
+                            tools::serve(lua, id, &named, &tool, &input, thread.as_deref(), reply)
                         })
                         .await;
                     }
+                }
+                Wake::ToolStop(id) => {
+                    self.job(faults, Entry::Call, move |lua| {
+                        tools::stop(lua, id).map(|_| ())
+                    })
+                    .await;
                 }
                 Wake::Job(id) => {
                     if let Some(run) = self.shared.jobs.take(id, &self.name, self.inc) {
