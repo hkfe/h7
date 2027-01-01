@@ -68,3 +68,7 @@ if [ "$code" = "200" ]; then
   if [ -d "$index_tmp/x/builds" ]; then cp -R "$index_tmp/x/builds" site/plugins/; fi
 fi
 bash scripts/check-site-links.sh site
+
+# Overlay the reviewed design; the installers, signed index and other generated pages remain in place.
+"$py" scripts/site-next-overlay.py
+bash scripts/check-site-links.sh site
