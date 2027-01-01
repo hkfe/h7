@@ -184,7 +184,8 @@ export class SdkServer implements ServerLink {
       mountAddress: (plugin, id) => this.pluginUi.mounts().find((one) => one.pluginName === plugin && one.id === id)?.address,
       hasThread: (address) => this.node(address)?.type === "Thread",
       readLog: (plugin) => this.readLog(plugin),
-      asked: (prompt, title, answers) => this.prompts.asked(prompt, title, answers),
+      asked: (prompt, asked, ended) => this.prompts.asked(prompt, asked, ended),
+      pack: (prompt, does) => this.prompts.pack(prompt, does),
       say: (piece, thread) => this.ui({ type: "ui", ui_id: `h7:command:${++this.commandsRun}`, piece, ...(thread ? { session_id: thread } : {}) }),
     })
     this.stops.push(() => this.intents.dispose())
@@ -310,6 +311,11 @@ export class SdkServer implements ServerLink {
 
   replyText(uiId: string, text: string): Promise<void> {
     return this.prompts.replyText(uiId, text).catch((e) => Promise.reject(toServerError(e)))
+  }
+
+  highlight(uiId: string, value: number): void {
+    const id = this.prompts.idOf(uiId, value)
+    if (id !== undefined && this.up) this.intents.highlight(uiId, id)
   }
 
   get up(): boolean {

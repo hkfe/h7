@@ -9,7 +9,7 @@ import { Watch } from "./watch"
 import { LIST } from "./plugin_ui"
 
 /** The panels that intents open; the window has others. */
-export type IntentPanel = "keys" | "settings" | "log"
+export type IntentPanel = "keys" | "settings" | "log" | "pack"
 
 /** What the window does for it (src/ui/window.tsx). */
 export interface WindowPlaces {
@@ -59,6 +59,9 @@ export class IntentViews {
         break
       case "help":
         places?.show("keys")
+        break
+      case "pack":
+        places?.show("pack")
         break
       case "log":
         this.readLog(view.plugin)
@@ -133,6 +136,8 @@ export class IntentViews {
         return this.places?.panel() === "settings"
       case "help":
         return this.places?.panel() === "keys"
+      case "pack":
+        return this.places?.panel() === "pack"
       case "log":
         return this.places?.panel() === "log" && this.log?.plugin === view.plugin
       case "picker":
