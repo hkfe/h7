@@ -650,6 +650,8 @@ pub struct Host {
     pub home: PathBuf,
     /// The node's event bus; [`CONFIG`] answers subscriptions on it.
     pub subs: Arc<h7_services_host::subscribe::Subscriptions>,
+    /// The host's Folder registry: a test writes its revocation feed.
+    pub registry: crate::registry::Registry,
     _dirs: Vec<tempfile::TempDir>,
 }
 
@@ -738,14 +740,15 @@ pub async fn start_host_dirs_ui(
 
     let reg = tempfile::tempdir().unwrap();
     let later = std::fs::read_to_string(fixture("later").join("plugin.toml")).unwrap();
-    let keys = crate::registry::Registry::new(reg.path())
-        .add(
-            "later",
-            "1.0.0",
-            &[],
-            &[("plugin.toml", later), ("src/init.luau", String::new())],
-        )
-        .write();
+    // One key for every test host, so a feed one host kept verifies on the
+    // next host over the same home.
+    let registry = crate::registry::Registry::seeded(reg.path(), [42; 32]).add(
+        "later",
+        "1.0.0",
+        &[],
+        &[("plugin.toml", later), ("src/init.luau", String::new())],
+    );
+    let keys = registry.write();
     let key = Arc::new(Keypair::generate(KeyKind::Node).unwrap());
     let store = Arc::new(MemStore::default());
     let notices = Arc::new(Notices::default());
@@ -805,6 +808,7 @@ pub async fn start_host_dirs_ui(
         books,
         home: home.path().to_path_buf(),
         subs,
+        registry,
         _dirs: vec![home, reg],
     }
 }
