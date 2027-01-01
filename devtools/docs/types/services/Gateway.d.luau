@@ -43,6 +43,8 @@ export type GatewayFailure = {
 	Message: string,
 	Next: string,
 	RetryAfterMs: number,
+	--- The error codes envelope (error codes spec 9.3). The old fields stay filled through 0.6.x.
+	Problem: ProblemsProblem?,
 }
 
 --- Stored log entries in order. On reset, drop what you had: the log comes again from #1.

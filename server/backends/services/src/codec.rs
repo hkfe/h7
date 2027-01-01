@@ -11,6 +11,7 @@ use h7_backend_runtime::codec::{CodecError, EntryCodec};
 use h7_backend_runtime::mirror::{RecordBody, kinds};
 use h7_backend_runtime::session::SessionRoute;
 use h7_services_api::pb::thread as t;
+use h7_services_api::problem;
 use prost::Message;
 
 /// Encodes thread log records as the schema's `thread` events (Plan 7
@@ -425,14 +426,38 @@ fn event(
             text,
             cause,
             next,
-        } => t::NoticeEvent {
-            level: level(*l),
-            code: code.clone(),
-            text: text.clone(),
-            cause: cause.clone(),
-            next: next.clone(),
+        } => {
+            // A coded notice carries the error codes envelope; `code`
+            // keeps a renamed code's old name (error codes spec 9.3).
+            let envelope = code.as_deref().map(|code| {
+                let from = route.map_or_else(
+                    || problem::FROM_SERVER.to_string(),
+                    |r| format!("backend:{}", r.backend),
+                );
+                problem::notice_problem(
+                    code,
+                    text,
+                    next.as_deref().unwrap_or_default(),
+                    cause.as_deref(),
+                    &from,
+                )
+            });
+            // The old text fields follow the shown envelope (error codes
+            // spec 6.6), so they never hold text `show` keeps back.
+            let (text, cause) = match &envelope {
+                Some(p) => (p.message.clone(), p.cause.clone()),
+                None => (text.clone(), cause.clone()),
+            };
+            t::NoticeEvent {
+                level: level(*l),
+                code: code.as_deref().map(|c| problem::legacy_code(c).to_string()),
+                text,
+                cause,
+                next: next.clone(),
+                problem: envelope,
+            }
+            .encode_to_vec()
         }
-        .encode_to_vec(),
         EventBody::TextDelta { .. } => return Err(live_only("text_delta")),
         EventBody::ThinkingStarted => return Err(live_only("thinking_started")),
         EventBody::ThinkingDelta { .. } => return Err(live_only("thinking_delta")),

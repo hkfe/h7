@@ -8,7 +8,7 @@ export type Event =
   | { "kind": "user", text: string, send_id?: string, context?: Array<string> }
   | { "kind": "text_delta", text: string }
   | { "kind": "thinking_delta", text: string }
-  | { "kind": "text", text: string }
+  | { "kind": "text", text: string, origin?: string }
   | { "kind": "thinking", id: string, text: string, duration_ms?: number }
   | { "kind": "usage", output_tokens: number }
   | { "kind": "tool_output", id: string, text: string }
@@ -25,6 +25,17 @@ export type Event =
   | { "kind": "agent_event", agent_id: string, index: number, event: Event }
   | { "kind": "todos", todos: Array<Todo> }
   | { "kind": "goal", condition: string, state: GoalState, reason?: string }
+  | { "kind": "route", key: string, tone: RouteTone, text: string, body?: string, gone?: boolean }
+  | { "kind": "origin", id: string, name: string }
+
+/**
+ * A row about what the chat runs on (src/connection/sdk/routes.ts): it moved
+ * (`route`), it moves when the turn ends (`pending`), the history a message
+ * carried (`seed`), or a summary (`summary`, its text as `body`). A text's
+ * `origin` is the id of what wrote it, and the `origin` event what that is
+ * called: again when it gets another name.
+ */
+export type RouteTone = "route" | "pending" | "seed" | "summary"
 
 /** What is said or asked outside the threads' logs; `open_session`: the window shows thread `arg`. */
 export type UiPiece =
@@ -64,7 +75,10 @@ export type SessionInfo = {
   model?: string,
   mode: string,
   effort?: string,
+  /** A turn is open. */
   busy: boolean,
+  /** No turn is open, and a subagent works in the background. */
+  works?: boolean,
   waiting: boolean,
   since_ms?: number,
   attached_clients: number,

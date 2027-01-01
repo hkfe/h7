@@ -292,12 +292,14 @@ impl Hist {
     }
 
     fn lock(&self) -> Lock {
+        let mut messages: BTreeMap<String, Numbers> = self
+            .msgs
+            .iter()
+            .map(|(k, e)| (k.clone(), e.to_numbers(true)))
+            .collect();
+        messages.insert("h7.svc.common.ServiceError".to_string(), service_error());
         Lock {
-            messages: self
-                .msgs
-                .iter()
-                .map(|(k, e)| (k.clone(), e.to_numbers(true)))
-                .collect(),
+            messages,
             enums: self
                 .enums
                 .iter()
@@ -305,6 +307,24 @@ impl Hist {
                 .collect(),
         }
     }
+}
+
+/// `common.ServiceError`, which every lock holds: its numbers are frozen
+/// though no schema file declares it. The model has no `problems` service,
+/// so it has no `problem` field.
+fn service_error() -> Numbers {
+    let mut n = Numbers::default();
+    for (name, num, ty) in [
+        ("code", 1, "string"),
+        ("message", 2, "string"),
+        ("next", 3, "string"),
+        ("cause", 4, "string"),
+        ("details", 5, "bytes"),
+    ] {
+        n.live.insert(name.to_string(), num);
+        n.types.insert(name.to_string(), ty.to_string());
+    }
+    n
 }
 
 /// The history generator: the schema being edited, the oracle as of the

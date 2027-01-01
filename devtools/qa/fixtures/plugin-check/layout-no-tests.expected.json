@@ -1,6 +1,6 @@
 {
   "problems": [
-    "error h7/layout ~README.md is missing",
-    "error h7/layout ~tests/ is missing"
+    "error h7/check_layout ~README.md is missing",
+    "error h7/check_layout ~tests/ is missing"
   ]
 }

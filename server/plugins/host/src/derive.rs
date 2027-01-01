@@ -29,7 +29,7 @@ pub const KINDS: [&str; 5] = [
     "plugins.refused",
 ];
 /// Bump when the rules below change: old checkpoints and marks are rebuilt.
-pub const RULES: u32 = 4;
+pub const RULES: u32 = 5;
 
 /// Derives the `Plugin` node at `plugin/<name>` from that plugin's own log.
 pub struct PluginDeriver;
@@ -143,6 +143,14 @@ impl Deriver for PluginDeriver {
                 tx.set(plugin, "code", s.code);
                 tx.set(plugin, "message", s.message);
                 tx.set(plugin, "cause", s.cause);
+                // The envelope beside the old strings (error codes spec 9.3).
+                if let Some(p) = s.problem {
+                    tx.set(
+                        plugin,
+                        "problem",
+                        Value::Bytes(Bytes::from(p.encode_to_vec())),
+                    );
+                }
             }
             // The panel is set whole: `title` and `elements` both change.
             "plugins.panel_set" => {
