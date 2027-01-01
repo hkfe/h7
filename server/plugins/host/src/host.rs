@@ -931,30 +931,28 @@ impl PluginHost {
     /// gave: None when it could not fetch (offline), and the feed in force
     /// stays.
     pub async fn check_revocations(&self) -> Option<Offered> {
-        let source = Arc::clone(&self.0.feed_source);
-        let (tx, rx) = oneshot::channel();
-        // Its own thread, not the runtime's blocking pool: a slow network
-        // never holds up the runtime's shutdown.
-        let spawned = std::thread::Builder::new()
-            .name("h7-revoked".into())
-            .spawn(move || {
-                let _ = tx.send(fetch::feed(source.as_ref()));
-            });
-        if let Err(e) = spawned {
-            tracing::warn!(error = %e, "the revocation feed fetch could not start");
-            return None;
-        }
-        let offered = match rx.await {
-            Ok(Ok((bytes, sig))) => {
+        let fetched = fetch_feed(Arc::clone(&self.0.feed_source)).await;
+        self.take_revocations(fetched).await
+    }
+
+    /// Offers what a feed fetch gave to the feed in force, then applies
+    /// the feed in force: the second half of
+    /// [`PluginHost::check_revocations`].
+    async fn take_revocations(
+        &self,
+        fetched: Option<Result<(Vec<u8>, Vec<u8>), String>>,
+    ) -> Option<Offered> {
+        let offered = match fetched {
+            Some(Ok((bytes, sig))) => {
                 let state = Arc::clone(&self.0);
                 let offer = move || lock(&state.revoked).offer(&bytes, &sig, &state.feed_keys);
                 tokio::task::spawn_blocking(offer).await.ok()
             }
-            Ok(Err(why)) => {
+            Some(Err(why)) => {
                 tracing::debug!(error = %why, "the revocation feed was not fetched; the one in force stays");
                 None
             }
-            Err(_) => None,
+            None => None,
         };
         if let Some(Offered::Refused(why)) = &offered {
             tracing::warn!(error = %why, "the revocation feed was refused; the one in force stays");
@@ -2050,14 +2048,38 @@ async fn restarter(state: Weak<HostState>) {
 
 /// Checks the revocation feed at start and every 6 hours (plugin API v3
 /// spec 17.4). Ends when the host goes.
+/// The fetch holds only the feed's source, not the host: a slow network
+/// never keeps a stopped host (and the store it holds) alive.
 async fn revocation_watch(state: Weak<HostState>) {
     loop {
+        let Some(source) = state.upgrade().map(|s| Arc::clone(&s.feed_source)) else {
+            return;
+        };
+        let fetched = fetch_feed(source).await;
         {
             let Some(s) = state.upgrade() else { return };
-            PluginHost(s).check_revocations().await;
+            PluginHost(s).take_revocations(fetched).await;
         }
         tokio::time::sleep(crate::packages::revoked::EVERY).await;
     }
+}
+
+/// Fetches the revocation feed and its signature on a thread of its own,
+/// not the runtime's blocking pool: a slow network never holds up the
+/// runtime's shutdown. None when the thread could not start or ended
+/// without an answer.
+async fn fetch_feed(source: Arc<dyn Source>) -> Option<Result<(Vec<u8>, Vec<u8>), String>> {
+    let (tx, rx) = oneshot::channel();
+    let spawned = std::thread::Builder::new()
+        .name("h7-revoked".into())
+        .spawn(move || {
+            let _ = tx.send(fetch::feed(source.as_ref()));
+        });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "the revocation feed fetch could not start");
+        return None;
+    }
+    rx.await.ok()
 }
 
 /// How `HostState::revoke_seen` names what `action` did to `name` at
