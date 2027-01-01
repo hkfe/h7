@@ -364,6 +364,7 @@ pub fn start_asking(
         hooks: Arc::default(),
         coverage: Arc::new(h7_plugins_runtime::hooks::NoCoverage),
         tools: Arc::default(),
+        health: Arc::default(),
         threads: Default::default(),
     });
     kernel.register_with(

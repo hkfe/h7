@@ -125,6 +125,18 @@ fn the_hook_driver_returns_each_verdict_the_handler_gives() {
     );
 }
 
+/// `h:Health()` runs the plugin's health() and gives its items with the
+/// class of each code (plugin API v3 16.3).
+#[test]
+fn the_health_driver_gives_the_items_with_their_class() {
+    let report = run(&fixture("healthy"), None).unwrap();
+    assert_eq!(report.failed, 0, "{}", report.text());
+    assert_eq!(
+        names(&report),
+        ["healthy > health > gives its items with the class of each code"]
+    );
+}
+
 /// `h:CallTool(name, input, thread?)` runs a tool through the host's
 /// tool registry, as the tools service's runner does (plugin API v3
 /// 14.1), and gives what the model reads.

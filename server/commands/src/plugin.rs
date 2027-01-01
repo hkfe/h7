@@ -3,14 +3,14 @@
 use h7_services_api::errors::CommandsError;
 use h7_services_api::pb::catalog::{Conflict, ConflictKind};
 use h7_services_api::pb::plugins::{
-    InstallReply, InstallRequest, ListReply, ListRequest, LogReply, LogRequest, PluginInfo,
-    ReloadReply, ReloadRequest, RemoveReply, RemoveRequest, UpdateReply, UpdateRequest,
+    HealthItem, HealthReply, HealthRequest, InstallReply, InstallRequest, LogReply, LogRequest,
+    PluginInfo, ReloadReply, ReloadRequest, RemoveReply, RemoveRequest, UpdateReply, UpdateRequest,
 };
 use prost::Message;
 
 use crate::service::Caller;
 
-pub const USAGE: &str = "/plugin [list | install <name> [version] | update [name] | remove <name> | reload <name> | log <name> [lines]]";
+pub const USAGE: &str = "/plugin [list | install <name> [version] | update [name] | remove <name> | reload <name> | log <name> [lines] | health [name]]";
 pub const LOG_LINES: u32 = 50;
 pub const MAX_LOG_LINES: u32 = 1000;
 
@@ -29,6 +29,8 @@ pub enum PluginVerb {
         name: String,
         lines: u32,
     },
+    /// Runs health() now: every plugin's, or one's (plugin API v3 16.3).
+    Health(Option<String>),
 }
 
 // h7-lint: allow(plain-error) the error is the usage line; parse() wraps it in ParseError::Usage -> h7/command_usage
@@ -52,6 +54,8 @@ pub fn parse_words(words: &[&str]) -> Result<PluginVerb, &'static str> {
             name: name.to_string(),
             lines: LOG_LINES,
         }),
+        (Some("health"), []) => Ok(PluginVerb::Health(None)),
+        (Some("health"), [name]) => Ok(PluginVerb::Health(Some(name.to_string()))),
         (Some("log"), [name, n]) => match n.parse::<u32>() {
             Ok(0) | Err(_) => Err(USAGE),
             Ok(n) => Ok(PluginVerb::Log {
@@ -109,7 +113,67 @@ fn row(p: &PluginInfo, name_w: usize, status_w: usize) -> String {
     for c in &p.conflicts {
         out.push_str(&format!("\n  {}", conflict_line(c)));
     }
+    // What its health() says is wrong (plugin API v3 16.3).
+    for h in p.health.iter().filter(|h| red(h)) {
+        out.push_str(&format!("\n  {}", health_line(h)));
+    }
     out
+}
+
+/// A `warn` or `error` item of a plugin's health().
+fn red(h: &HealthItem) -> bool {
+    h.level == "warn" || h.level == "error"
+}
+
+/// One health() item: its level and words, its code and class, then what
+/// the person can do.
+fn health_line(h: &HealthItem) -> String {
+    let mut out = format!("health {}: {}", plain(&h.level), plain(&h.text));
+    match (&h.code, &h.class) {
+        (Some(code), Some(class)) => out.push_str(&format!(" ({}, {})", plain(code), plain(class))),
+        (Some(code), None) => out.push_str(&format!(" ({})", plain(code))),
+        _ => {}
+    }
+    if let Some(next) = h.next.as_deref().filter(|n| !n.is_empty()) {
+        out.push_str(&format!(" · {}", plain(next)));
+    }
+    out
+}
+
+/// `/plugin health`: each plugin whose health() has a `warn` or `error`
+/// item, with every item. With `name`, that plugin's items, whatever they
+/// say.
+pub fn health_text(plugins: &[PluginInfo], name: Option<&str>) -> String {
+    if let Some(name) = name {
+        let Some(p) = plugins.iter().find(|p| p.name == name) else {
+            return format!("no plugin is named {name}");
+        };
+        if p.health.is_empty() {
+            return format!("{name} reports no health");
+        }
+        let lines: Vec<String> = p
+            .health
+            .iter()
+            .map(|h| format!("  {}", health_line(h)))
+            .collect();
+        return format!("{name}\n{}", lines.join("\n"));
+    }
+    let troubled: Vec<String> = (plugins.iter())
+        .filter(|p| p.health.iter().any(red))
+        .map(|p| {
+            let lines: Vec<String> = p
+                .health
+                .iter()
+                .map(|h| format!("  {}", health_line(h)))
+                .collect();
+            format!("{}\n{}", p.name, lines.join("\n"))
+        })
+        .collect();
+    if troubled.is_empty() {
+        "no plugin reports a problem".to_string()
+    } else {
+        troubled.join("\n")
+    }
 }
 
 /// One conflict as `/plugin` shows it: the name, who keeps it, who lost it.
@@ -159,9 +223,15 @@ pub async fn run<C: Caller + ?Sized>(
     caller: &C,
 ) -> Result<String, CommandsError> {
     match verb {
+        // The list runs every plugin's health() first (plugin API v3 16.3).
         PluginVerb::List => {
-            let r: ListReply = call(caller, "list", ListRequest {}).await?;
+            let r: HealthReply = call(caller, "health", HealthRequest { name: None }).await?;
             Ok(table(&r.plugins))
+        }
+        PluginVerb::Health(name) => {
+            let r: HealthReply =
+                call(caller, "health", HealthRequest { name: name.clone() }).await?;
+            Ok(health_text(&r.plugins, name.as_deref()))
         }
         PluginVerb::Install { name, version } => {
             let r: InstallReply = call(

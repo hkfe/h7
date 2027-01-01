@@ -25,14 +25,16 @@ use h7_plugins_runtime::rt::{
 };
 use h7_plugins_runtime::scrub::redact;
 use h7_plugins_runtime::ui::intent::{self, AskOutcome};
-use h7_plugins_runtime::{bridge, exports, future, hooks, loader, tasks, tools, ui};
+use h7_plugins_runtime::{bridge, exports, future, health, hooks, loader, tasks, tools, ui};
 use h7_services_api::pb::common::{Call, Event, Reply, StreamClose, call::Target, reply};
 use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugin::{
-    AskPageRequest, CommandReply, CommandRequest, CompleteRequest, ExportsReply, InvokeReply,
-    InvokeRequest, KeyReply, KeyRequest, UiEventReply, UiEventRequest,
+    AskPageRequest, CommandReply, CommandRequest, CompleteRequest, ExportsReply, HealthReply,
+    InvokeReply, InvokeRequest, KeyReply, KeyRequest, UiEventReply, UiEventRequest,
 };
-use h7_services_api::pb::plugins::{self as plugins_pb, RefusedEvent, StartedEvent, StoppedEvent};
+use h7_services_api::pb::plugins::{
+    self as plugins_pb, HealthEvent, RefusedEvent, StartedEvent, StoppedEvent,
+};
 use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::pb::threads::{AppendedEvent, ThreadEvent};
 use h7_services_api::problem;
@@ -133,6 +135,8 @@ pub struct Shared {
     pub coverage: Arc<dyn hooks::CoverageOf>,
     /// The running plugins that give tools (plugin API v3 14.1).
     pub tools: Arc<crate::tools::ToolRegistry>,
+    /// The running plugins that have a health() (plugin API v3 16.3).
+    pub health: Arc<crate::health::HealthRegistry>,
     /// Where typed thread events read their entries and the Thread
     /// node (plugin API v3 8.5): none until the server sets one.
     pub threads: crate::events::Threads,
@@ -187,6 +191,15 @@ pub enum Wake {
     Tool(u64),
     /// The tool call numbered so ran past its timeout: stop its handler.
     ToolStop(u64),
+    /// Time to run health() again (plugin API v3 16.3): after load, then
+    /// every `health::EVERY`.
+    HealthDue,
+    /// Run the health() run the registry numbered so.
+    Health(u64),
+    /// The health() run numbered so ran past its deadline: stop it.
+    HealthStop(u64),
+    /// What a health() run gave: the node gets it when it changed.
+    HealthSeen(crate::health::Checked),
 }
 
 /// Wakes incarnation `inc`, whose context is `ctx`, to fire
@@ -259,6 +272,8 @@ struct Live {
     owed: Owed,
     /// Its `Threads.Events` connections (shared with the pump).
     events: Arc<crate::events::Book>,
+    /// It has a `src/health.luau` (plugin API v3 16.3).
+    health: bool,
 }
 
 pub struct PluginActor {
@@ -520,6 +535,7 @@ impl PluginActor {
         let Some(code) = code_dir(&spec.dir) else {
             return Ok(Err(self.load_failed("the plugin has no src/init.luau")));
         };
+        let has_health = code.join("health.luau").is_file();
 
         // The saved settings, read off the workers (a file read).
         let home = self.shared.settings.home().map(PathBuf::from);
@@ -690,6 +706,7 @@ impl PluginActor {
             asks: Arc::clone(&asks),
             owed,
             events,
+            health: has_health,
         });
         self.shared
             .intents
@@ -714,6 +731,10 @@ impl PluginActor {
                 .map(|(name, t)| (name.clone(), t.timeout_ms))
                 .collect(),
         );
+        // Its health() answers from now on (plugin API v3 16.3).
+        if has_health {
+            self.shared.health.started(m, self.inc, ctx.clone());
+        }
         let started = StartedEvent {
             name: self.name.clone(),
             version: m.version.to_string(),
@@ -739,6 +760,14 @@ impl PluginActor {
         // After `plugins.started`, which clears the notices of earlier runs.
         let handled: BTreeSet<String> = handled.into_iter().collect();
         self.check_handlers(ctx, m, &handlers, &handled);
+        // The first health() run, once the load is done.
+        if has_health {
+            let due = Stamped {
+                inc: self.inc,
+                wake: Wake::HealthDue,
+            };
+            let _ = ctx.timer_after(Duration::ZERO, Body::local(due));
+        }
         Ok(Ok(()))
     }
 
@@ -946,6 +975,37 @@ impl PluginActor {
                     })
                     .await;
                 }
+                Wake::HealthDue => {
+                    let registry = Arc::clone(&self.shared.health);
+                    let name = self.name.clone();
+                    tokio::spawn(async move { registry.check(&name).await });
+                    let due = Stamped {
+                        inc: self.inc,
+                        wake: Wake::HealthDue,
+                    };
+                    let _ = ctx.timer_after(crate::health::EVERY, Body::local(due));
+                }
+                Wake::Health(id) => {
+                    if let Some(run) = self.shared.health.take(id, &self.name, self.inc) {
+                        let reply = run.reply;
+                        // A job that never runs drops `reply`: the caller
+                        // hears the plugin stopped.
+                        self.job(faults, Entry::Call, move |lua| {
+                            let reply: health::Reply = Box::new(move |outcome| {
+                                let _ = reply.send(outcome);
+                            });
+                            health::serve(lua, id, reply)
+                        })
+                        .await;
+                    }
+                }
+                Wake::HealthStop(id) => {
+                    self.job(faults, Entry::Call, move |lua| {
+                        health::stop(lua, id).map(|_| ())
+                    })
+                    .await;
+                }
+                Wake::HealthSeen(checked) => self.write_health(ctx, checked).await,
                 Wake::WindowGone(client) => {
                     // An ask shown only there can no longer be answered.
                     let asks = self.take_asks(|_, a| a.client.as_deref() == Some(client.as_str()));
@@ -1380,6 +1440,37 @@ impl PluginActor {
                 }
                 Err(e) => Err(ServiceError::bad_request(e)),
             },
+            // health() runs as a task of its own; the reply goes once the
+            // registry has its answer or the deadline passed.
+            "health" => {
+                let has = self.live.as_ref().is_some_and(|l| l.health);
+                if self.live.is_none() {
+                    Err(self.not_running())
+                } else if !has {
+                    Ok(HealthReply::default().encode_to_vec())
+                } else {
+                    let registry = Arc::clone(&self.shared.health);
+                    let (ctx, name) = (ctx.clone(), self.name.clone());
+                    let (from, cause) = (letter.from.clone(), letter.id);
+                    tokio::spawn(async move {
+                        let reply = match registry.check(&name).await {
+                            Some(c) => Ok(HealthReply {
+                                items: c.items,
+                                at_ms: Some(c.at_ms),
+                            }
+                            .encode_to_vec()),
+                            None => Err(ServiceError::new(
+                                PLUGIN_ERROR.as_str(),
+                                format!("{name} stopped before its health() answered"),
+                                "/plugin log shows why",
+                            )),
+                        };
+                        let body = Body::wire(rt::reply(reply).encode_to_vec());
+                        let _ = ctx.follow(from, Kind::Reply, cause, body);
+                    });
+                    return;
+                }
+            }
             "exports" => {
                 let l = self
                     .job(faults, Entry::Event, |lua| Ok(exports::listing(lua)))
@@ -1632,6 +1723,24 @@ impl PluginActor {
         }
     }
 
+    /// Writes what a health() run gave to the plugin's node when the items
+    /// changed (plugin API v3 16.3), through its own log. This is
+    /// bookkeeping: a failed write is logged and never stops the plugin.
+    async fn write_health(&self, ctx: &Ctx, checked: crate::health::Checked) {
+        let ev = HealthEvent {
+            name: self.name.clone(),
+            items: checked.items.clone(),
+            at_ms: checked.at_ms,
+        };
+        if !self.shared.health.record(&self.name, self.inc, checked) {
+            return;
+        }
+        let entry = self.entry(ctx, "plugins.health", ev.encode_to_vec());
+        if let Err(f) = self.append(ctx, entry).await {
+            tracing::warn!(plugin = %self.name, error = %f, "its health was not written");
+        }
+    }
+
     /// Records every fault in order; the first that stops wins, none is
     /// dropped. The book ignores `Fault::Dead`, but a running plugin that
     /// lost its VM can do nothing, so the host stops it (review M1).
@@ -1695,6 +1804,7 @@ impl PluginActor {
         self.shared.settings.stopped(&self.name, self.inc);
         self.shared.hooks.stopped(&self.name, self.inc);
         self.shared.tools.stopped(&self.name, self.inc);
+        self.shared.health.stopped(&self.name, self.inc);
         let ctx = live.ctx.clone();
         // The pump stops first. An open it is sending right now is not in
         // the list below; it sees `stopped` and cancels that one itself.

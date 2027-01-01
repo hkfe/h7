@@ -1,0 +1,133 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+//! A plugin's `health()` (plugin API v3 16.3): the host runs
+//! `src/health.luau` after load and on demand, gives each item its class,
+//! writes the items to the plugin's log for its node, and turns a run past
+//! its deadline into an `error` item of class `plugin`.
+
+use crate::support;
+
+use h7_errors::codes;
+use h7_plugins_host::health::{DEADLINE, timeout_item};
+use h7_services_api::pb::common::{Call, call::Target, reply};
+use h7_services_api::pb::plugin::{HealthReply, HealthRequest};
+use h7_services_api::pb::plugins::{HealthEvent, HealthItem};
+use prost::Message;
+use support::{addr, start, until};
+
+fn item(level: &str, text: &str) -> HealthItem {
+    HealthItem {
+        level: level.into(),
+        text: text.into(),
+        ..HealthItem::default()
+    }
+}
+
+/// What the `health` fixture's health() gives, with the classes the host
+/// adds.
+fn expected() -> Vec<HealthItem> {
+    let repo = h7_errors::global()
+        .by_text("h7/git_not_repo")
+        .map(|s| s.class.as_str().to_string());
+    vec![
+        item("ok", "ready"),
+        HealthItem {
+            next: Some("check your connection".into()),
+            code: Some("health/offline".into()),
+            class: Some("network".into()),
+            ..item("error", "offline")
+        },
+        HealthItem {
+            code: Some("h7/git_not_repo".into()),
+            class: repo,
+            ..item("warn", "not a repo")
+        },
+        // A code nobody declares keeps no class.
+        HealthItem {
+            code: Some("health/nobody".into()),
+            ..item("info", "a code nobody declares")
+        },
+    ]
+}
+
+fn health_call() -> Call {
+    Call {
+        target: Some(Target::Method("health".into())),
+        args: HealthRequest {}.encode_to_vec(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn items_reach_the_node_with_their_class_after_load() {
+    let fx = start(&["health"]);
+    let registry = fx.shared.health.clone();
+    fx.kernel.ensure(&addr("health")).await.unwrap();
+    let checked = until("the first health() run", || registry.last("health")).await;
+    assert_eq!(checked.items, expected());
+    let store = fx.store.clone();
+    let written = until("plugins.health is written", || {
+        store.last(&addr("health"), "plugins.health")
+    })
+    .await;
+    let ev = HealthEvent::decode(written.as_slice()).unwrap();
+    assert_eq!(ev.name, "health");
+    assert_eq!(ev.items, expected());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_plugin_service_runs_it_on_demand() {
+    let fx = start(&["health"]);
+    fx.kernel.ensure(&addr("health")).await.unwrap();
+    let r = support::call(&fx.kernel, "h7://you/laptop/plugin/health", health_call()).await;
+    let Some(reply::Result::Ok(bytes)) = r.result else {
+        panic!("plugin.health failed: {r:?}")
+    };
+    let h = HealthReply::decode(bytes.as_slice()).unwrap();
+    assert_eq!(h.items, expected());
+    assert!(h.at_ms.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_timeout_is_an_error_item_of_class_plugin() {
+    let fx = start(&["health-slow"]);
+    let registry = fx.shared.health.clone();
+    fx.kernel.ensure(&addr("health-slow")).await.unwrap();
+    let started = std::time::Instant::now();
+    let checked = registry.check("health-slow").await.unwrap();
+    assert!(started.elapsed() >= DEADLINE);
+    assert_eq!(checked.items, [timeout_item("health-slow")]);
+    let t = &checked.items[0];
+    assert_eq!(t.level, "error");
+    assert_eq!(t.class.as_deref(), Some("plugin"));
+    assert_eq!(
+        t.code.as_deref(),
+        Some(codes::PLUGIN_HEALTH_TIMEOUT.as_str())
+    );
+    // The plugin keeps running: a slow health() is no fault.
+    let r = support::call(
+        &fx.kernel,
+        "h7://you/laptop/plugin/health-slow",
+        health_call(),
+    )
+    .await;
+    let Some(reply::Result::Ok(bytes)) = r.result else {
+        panic!("plugin.health failed: {r:?}")
+    };
+    let h = HealthReply::decode(bytes.as_slice()).unwrap();
+    assert_eq!(h.items, [timeout_item("health-slow")]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_without_health_reports_nothing() {
+    let fx = start(&["hello"]);
+    fx.kernel.ensure(&addr("hello")).await.unwrap();
+    assert!(fx.shared.health.check("hello").await.is_none());
+    let r = support::call(&fx.kernel, "h7://you/laptop/plugin/hello", health_call()).await;
+    let Some(reply::Result::Ok(bytes)) = r.result else {
+        panic!("plugin.health failed: {r:?}")
+    };
+    assert_eq!(
+        HealthReply::decode(bytes.as_slice()).unwrap(),
+        HealthReply::default()
+    );
+}

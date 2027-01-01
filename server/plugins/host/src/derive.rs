@@ -5,6 +5,8 @@
 //! `Panel` nodes at `plugin/<name>/panel/<id>` (spec 9.6).
 //! `plugins.refused` sets its `refusals` rows (contract spec 8.1); a stop
 //! keeps them, a start clears them until the host writes them again.
+//! `plugins.health` sets its `health` items and `health_ms` (plugin API
+//! v3 16.3); a start or a stop clears them.
 //!
 //! The typed props (contract spec 6.1) go beside the old strings: `state`
 //! beside `status`, `trust` from the started entry, and `capability`
@@ -14,22 +16,24 @@
 use bytes::Bytes;
 use h7_kernel::{Address, LogEntry};
 use h7_services_api::pb::plugins::{
-    PanelRemovedEvent, PanelSetEvent, PluginState, RefusedEvent, StartedEvent, StoppedEvent,
+    HealthEvent, PanelRemovedEvent, PanelSetEvent, PluginState, RefusedEvent, StartedEvent,
+    StoppedEvent,
 };
 use h7_statetree::Value;
 use h7_statetree::derive::{DeriveError, Deriver, Tx, child};
 use prost::Message;
 
 /// The log kinds this deriver reads.
-pub const KINDS: [&str; 5] = [
+pub const KINDS: [&str; 6] = [
     "plugins.started",
     "plugins.stopped",
     "plugins.panel_set",
     "plugins.panel_removed",
     "plugins.refused",
+    "plugins.health",
 ];
 /// Bump when the rules below change: old checkpoints and marks are rebuilt.
-pub const RULES: u32 = 5;
+pub const RULES: u32 = 6;
 
 /// Derives the `Plugin` node at `plugin/<name>` from that plugin's own log.
 pub struct PluginDeriver;
@@ -171,6 +175,13 @@ impl Deriver for PluginDeriver {
                 let r: RefusedEvent = decode(e)?;
                 own(plugin, &r.name, e)?;
                 tx.set(plugin, "refusals", list(&r.refusals));
+            }
+            // The items are set whole, with when they were found.
+            "plugins.health" => {
+                let h: HealthEvent = decode(e)?;
+                own(plugin, &h.name, e)?;
+                tx.set(plugin, "health", list(&h.items));
+                tx.set(plugin, "health_ms", Value::Time(h.at_ms));
             }
             other => {
                 return Err(DeriveError::Payload {

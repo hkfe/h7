@@ -13,7 +13,11 @@
 //! - a table literal that sets `code` to an `h7/` code or another plugin's
 //!   is an error (`h7/check_code_foreign`);
 //! - a declared code the source never raises is a warning
-//!   (`h7/check_code_unused`).
+//!   (`h7/check_code_unused`);
+//! - in `src/health.luau`, an item's `Code = "lit"` names one of the
+//!   plugin's declared codes (`h7/check_code_undeclared`) or an `h7/` code
+//!   it received (`h7/check_code_unknown`), never another plugin's
+//!   (`h7/check_code_foreign`), plugin API v3 16.3.
 //!
 //! The first check of 8.5, that each `[errors.*]` entry has its keys and
 //! passes the rules of 6.7, is the manifest parser's
@@ -148,13 +152,19 @@ impl File<'_> {
     /// value of its top-level `code` key, written `code = v` or
     /// `["code"] = v`.
     fn code_value(&self, open: usize) -> Option<usize> {
+        self.key_value(open, "code")
+    }
+
+    /// In the table constructor opening at `open`, the token holding the
+    /// value of its top-level `key`, written `key = v` or `["key"] = v`.
+    fn key_value(&self, open: usize, key: &str) -> Option<usize> {
         let end = self.close(open);
         let mut k = open + 1;
         while k < end {
             let starts = self.op(k - 1, "{") || self.op(k - 1, ",") || self.op(k - 1, ";");
             if starts
                 && self.op(k, "[")
-                && self.string(k + 1) == Some("code")
+                && self.string(k + 1) == Some(key)
                 && self.op(k + 2, "]")
                 && self.op(k + 3, "=")
             {
@@ -164,7 +174,7 @@ impl File<'_> {
                 k = self.close(k) + 1;
                 continue;
             }
-            if starts && self.name(k) == Some("code") && self.op(k + 1, "=") {
+            if starts && self.name(k) == Some(key) && self.op(k + 1, "=") {
                 return Some(k + 2);
             }
             k += 1;
@@ -285,6 +295,7 @@ impl<'a> Passes<'a> {
 
     /// Runs the passes on one source file; `path` names it in problems.
     pub(crate) fn file(&mut self, path: &str, src: &str) {
+        let health = path == "src/health.luau";
         let t = lex(src);
         let f = File {
             path,
@@ -321,6 +332,13 @@ impl<'a> Passes<'a> {
                 && let Some(v) = f.code_value(i)
             {
                 self.table(&f, v);
+            }
+            // `{ Level = ..., Code = "lit" }`: a health item's code.
+            if health
+                && f.op(i, "{")
+                && let Some(v) = f.key_value(i, "Code")
+            {
+                self.health_code(&f, v);
             }
             // `Notices:Raise(level, "<plugin>/<code>", ...)`: the
             // four-argument form raises the code it names.
@@ -434,6 +452,45 @@ impl<'a> Passes<'a> {
             "a table sets code = {lit:?}, another owner's code; raise h7:Error with a code of {plugin}'s own, or pass on the error you were given"
         );
         self.at(f, v, codes::CHECK_CODE_FOREIGN, message);
+    }
+
+    /// The value of a health item's `Code` key at `v` (plugin API v3
+    /// 16.3): a bare name is the plugin's own.
+    fn health_code(&mut self, f: &File<'_>, v: usize) {
+        let Some(lit) = f.whole(v).map(String::from) else {
+            return;
+        };
+        let plugin = self.m.name.clone();
+        let (owner, name) = lit
+            .split_once('/')
+            .unwrap_or((plugin.as_str(), lit.as_str()));
+        if owner == "h7" {
+            self.judge(f, v, &lit, &format!("a health item's Code = {lit:?}"));
+            return;
+        }
+        if owner != plugin {
+            let message = format!(
+                "a health item's Code = {lit:?} names another owner's code; use one of {plugin}'s own codes, or an h7/ code it received"
+            );
+            self.at(f, v, codes::CHECK_CODE_FOREIGN, message);
+            return;
+        }
+        match of_plugin(&self.m.errors, &plugin, name) {
+            Known::Yes => {
+                self.raised.insert(name.to_string());
+            }
+            Known::Renamed(new) => {
+                let message =
+                    format!("a health item's Code = {lit:?} names an old name of {new}; use {new}");
+                self.at(f, v, codes::CHECK_CODE_RENAMED, message);
+            }
+            Known::Undeclared(_) | Known::Unjudged => {
+                let message = format!(
+                    "a health item's Code = {lit:?}: plugin.toml declares no [errors.{name}]"
+                );
+                self.at(f, v, codes::CHECK_CODE_UNDECLARED, message);
+            }
+        }
     }
 
     /// The problems found, with a warning for each declared code the

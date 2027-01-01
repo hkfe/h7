@@ -1,5 +1,5 @@
 // `h7 plugin <command>`. On H7 0.6 the server manages plugins (its plugins
-// service): `list`, `install`, `update`, `remove`, `reload` and `log` run
+// service): `list`, `install`, `update`, `remove`, `reload`, `log` and `health` run
 // `/plugin <command>` over this window's link to the home's server, as in a
 // window, and an install's question is asked on this terminal
 // (`runOnServer`). `search` and `info` read the registry with the Python
@@ -117,13 +117,14 @@ function serverVersion(server: string): string | undefined {
 }
 
 /** `h7 plugin` commands the H7 0.6 server runs: `/plugin <command>` over the link. */
-export const SERVER_VERBS: readonly string[] = ["list", "install", "update", "remove", "reload", "log"]
+export const SERVER_VERBS: readonly string[] = ["list", "install", "update", "remove", "reload", "log", "health"]
 /** `h7 plugin` commands the Python handler runs: registry reads, no server. */
 export const PKG_VERBS: readonly string[] = ["search", "info"]
 /** `h7 plugin` commands the h7-server binary runs itself (`h7-server plugin <command>`), with no server running. */
 export const CLI_VERBS: readonly string[] = ["test", "new", "check", "pack", "publish", "defaults"]
 
 export const PLUGIN_USAGE = `usage: h7 plugin list | install <name> [version] | update [name] | remove <name> | reload <name> | log <name> [lines]
+       h7 plugin health [name]
        h7 plugin search <words> | info <name>
        h7 plugin test [dir] [--json] [-k <text>]
        h7 plugin new <name> [--dir <parent>] | check [--json] [--strict] [dir...]

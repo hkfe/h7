@@ -494,6 +494,7 @@ impl PluginHost {
             hooks: Arc::default(),
             coverage: Arc::clone(&cfg.coverage),
             tools: Arc::default(),
+            health: Arc::default(),
             threads: crate::events::Threads::default(),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.
@@ -628,6 +629,29 @@ impl PluginHost {
             });
         }
         out.into_values().collect()
+    }
+
+    /// Runs health() now on `name`, or on every running plugin when it is
+    /// None, each with its deadline (plugin API v3 16.3), then lists them
+    /// as [`PluginHost::list`] does: only `name` when it is set. A plugin
+    /// that is not running is listed as it is; it is not started for it.
+    pub async fn health(&self, name: Option<&str>) -> Result<Vec<PluginInfo>, HostError> {
+        let names: Vec<String> = match name {
+            Some(n) if !self.0.knows(n) => return Err(HostError::Unknown(n.to_string())),
+            Some(n) => vec![n.to_string()],
+            None => read(&self.0.shared.specs).keys().cloned().collect(),
+        };
+        let mut runs = tokio::task::JoinSet::new();
+        for n in names {
+            let registry = Arc::clone(&self.0.shared.health);
+            runs.spawn(async move { registry.check(&n).await });
+        }
+        while runs.join_next().await.is_some() {}
+        let list = self.list();
+        Ok(match name {
+            Some(n) => list.into_iter().filter(|p| p.name == n).collect(),
+            None => list,
+        })
     }
 
     /// Reads `name`'s folder again, revives it (its hold and restart count
@@ -1074,6 +1098,8 @@ fn info(s: &HostState, kernel: Option<&Kernel>, spec: &PluginSpec) -> PluginInfo
     let problem = (!code.is_empty()).then(|| plugin_problem(name, &code, &message, &next, ""));
     // The old message follows the shown envelope (error codes spec 6.6).
     let message = problem.as_ref().map_or(message, |p| p.message.clone());
+    // What its health() said last, while it runs (plugin API v3 16.3).
+    let health = s.shared.health.last(name);
     PluginInfo {
         name: name.clone(),
         version: spec.manifest.version.to_string(),
@@ -1088,6 +1114,8 @@ fn info(s: &HostState, kernel: Option<&Kernel>, spec: &PluginSpec) -> PluginInfo
         refusals: refused.iter().map(crate::actor::refusal_pb).collect(),
         conflicts: s.shared.books.conflicts_of(name),
         problem,
+        health: health.as_ref().map(|h| h.items.clone()).unwrap_or_default(),
+        health_ms: health.map(|h| h.at_ms),
     }
 }
 

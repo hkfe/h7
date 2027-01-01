@@ -54,6 +54,16 @@ Run the plugin's handler for a hook point (tool.check) with the point's input, a
 
 Since 3.1.
 
+### `H7TestHarness:Health`
+
+```luau
+function Health(self): { { Level: string, Text: string, Next: string?, Code: string?, Class: string? } }
+```
+
+Run the plugin's health() (src/health.luau) now and return its items, each with the class H7 gives its Code: { Level, Text, Next, Code, Class }. Empty for a plugin with no src/health.luau. The clock stands still, so a health() that waits on a timer answers after Advance.
+
+Since 3.1.
+
 ### `H7TestHarness:CallTool`
 
 ```luau
