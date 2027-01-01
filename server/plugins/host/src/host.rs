@@ -367,6 +367,14 @@ impl HostState {
         }
     }
 
+    /// Whether `name` has an incarnation, loaded or still loading.
+    pub(crate) fn is_live(&self, name: &str) -> bool {
+        match (self.kernel.upgrade(), self.plugin_addr(name)) {
+            (Some(k), Ok(addr)) => matches!(k.presence(&addr), Presence::Live),
+            _ => false,
+        }
+    }
+
     /// Writes why `name` loads at start to its log, so `/plugin log` and
     /// `h7 plugin dev` show it (plugin API v3 12). A plugin made eager
     /// late already has the fallback's line.

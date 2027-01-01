@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use h7_plugins_host::catalog;
-use h7_plugins_host::manifest::{Manifest, check_dir, parse};
+use h7_plugins_host::manifest::{Manifest, check_dir, parse, to_json};
 use h7_services_api::registry::GRANTS;
 
 fn manifest(rest: &str) -> Result<Manifest, String> {
@@ -40,6 +40,17 @@ fn a_job_grants_schedule_jobs_and_the_service() {
     // No job, no grant.
     let uses = catalog::uses(&manifest("").unwrap(), GRANTS).unwrap();
     assert!(!uses.tools.contains("schedule:jobs"), "{:?}", uses.tools);
+}
+
+#[test]
+fn the_canonical_json_keeps_each_job_and_its_why() {
+    let json = to_json(&manifest(DECLARED).unwrap());
+    assert_eq!(
+        json["schedule"]["refresh"]["why"],
+        "Refreshes the feed every hour."
+    );
+    // No job: no key.
+    assert!(to_json(&manifest("").unwrap()).get("schedule").is_none());
 }
 
 #[test]

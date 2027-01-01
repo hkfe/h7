@@ -955,7 +955,7 @@ impl PluginActor {
                 }
                 Wake::JobExpired(id) => {
                     self.job(faults, Entry::Event, move |lua| {
-                        Ok(h7_plugins_runtime::schedule::expire(lua, id))
+                        h7_plugins_runtime::schedule::expire(lua, id).map(|_| ())
                     })
                     .await;
                 }

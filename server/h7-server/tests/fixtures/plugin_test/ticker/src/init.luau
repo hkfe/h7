@@ -30,9 +30,12 @@ Schedule:On("asks", function()
 	table.insert(Runs, "send " .. (if ok then "sent" else codeOf(err)))
 end)
 
+-- It catches what its wait raises, so only a hard stop ends it.
 Schedule:On("slow", function()
 	table.insert(Runs, "slow started")
-	Tasks:Sleep(60000):Await()
+	pcall(function()
+		Tasks:Sleep(60000):Await()
+	end)
 	table.insert(Runs, "slow ended")
 end)
 

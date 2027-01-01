@@ -13,7 +13,8 @@
 //! wakes the plugin's actor, and the actor runs the Luau handler as a task
 //! ([`h7_plugins_runtime::schedule::serve`]) with caller kind `schedule`.
 //! The handler has [`RUN_DEADLINE_MS`]; past that the host stops waiting,
-//! the task stops at its next wait, and the plugin's log says so.
+//! the actor drops the task so it never runs again, and the plugin's log
+//! says so.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
@@ -178,7 +179,7 @@ impl JobRegistry {
     }
 
     /// Run `id` passed its deadline. Not taken yet: it never runs. Taken:
-    /// the actor marks its task, which stops at its next wait.
+    /// the actor drops its task, which never runs again.
     fn expire(&self, plugin: &str, id: u64) {
         let mut g = self.lock();
         if g.runs.remove(&id).is_some() {
@@ -212,7 +213,15 @@ pub async fn run(host: &PluginHost, fired: FiredEvent, clock: &dyn Clock) -> Ran
     let (plugin, job) = (fired.plugin.clone(), fired.name.clone());
     host.wake_for_job(&plugin, &job).await;
     let jobs = host.jobs();
-    let Some((id, rx)) = jobs.deliver(fired) else {
+    let mut delivered = jobs.deliver(fired.clone());
+    if delivered.is_none() && host.0.is_live(&plugin) {
+        // Live but still loading: its jobs take runs once the load ends.
+        if let Err(e) = host.ensure_plugin(&plugin).await {
+            tracing::warn!(plugin = %plugin, error = %e, "waiting for a plugin to load for its job failed");
+        }
+        delivered = jobs.deliver(fired);
+    }
+    let Some((id, rx)) = delivered else {
         host.note(
             &plugin,
             Level::Warn,
@@ -245,7 +254,7 @@ pub async fn run(host: &PluginHost, fired: FiredEvent, clock: &dyn Clock) -> Ran
         Ran::TimedOut => Some((
             Level::Warn,
             format!(
-                "the scheduled run of {job} passed its {} s deadline: it stops at its next wait",
+                "the scheduled run of {job} passed its {} s deadline, so it was stopped",
                 RUN_DEADLINE_MS / 1000
             ),
         )),

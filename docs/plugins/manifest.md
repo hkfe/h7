@@ -86,6 +86,25 @@ unknown point, a `fail` the point does not take, a `Hooks:On` with no
 declaration and a declaration with no `Hooks:On`. The points are listed in
 [`api/hooks.md`](api/hooks.md) and [`api/thread.md`](api/thread.md).
 
+In schema 4 (plugin API 3) a `[schedule.<name>]` table declares a job
+the plugin may set. Each needs a `why`, which H7 shows at install. A
+declaration grants `schedule:jobs` and the Schedule service, so
+`schedule` is never listed under `[services]`. Each job is also a
+trigger, `schedule:<name>`: a due job loads a lazy plugin. A plugin
+declares at most 16 jobs, and a name is lowercase letters, digits and
+`_`, starting with a letter. Schema 3 refuses the table.
+
+```toml
+[schedule.refresh]
+why = "Refreshes the feed every hour."   # shown at install
+```
+
+The code sets a job with `Schedule:Set("refresh", { EveryMs = 3600000 })`
+and gives it a handler with `Schedule:On("refresh", fn)`. A run has 30 s
+and may not ask, send or start a turn. The check refuses a `Schedule:On`
+or `Schedule:Set` for a name with no declaration, and warns of a
+declaration with no `Schedule:On`. See [`api/schedule.md`](api/schedule.md).
+
 In schema 4 `[provides]` and `[uses]` name the interfaces H7 defines
 that the plugin provides, at a version, or uses, in a range. The check
 asks a provider for what the interface needs, such as the `picker`

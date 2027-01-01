@@ -24,9 +24,14 @@ describe("scheduled jobs", function()
 
 	it("keeps the job when the plugin stops, and drops the handler", function()
 		h:Invoke("Arm", "refresh")
+		h:Advance(70000)
+		expect(h:Invoke("Runs")):toBe("refresh missed 0")
 		h:Reload()
-		expect(h:Invoke("Runs")):toBe("")
 		expect(h:Invoke("Jobs")):toBe("refresh")
+		-- The old handler went with the old VM: the job fires once, in
+		-- the fresh one.
+		h:Advance(70000)
+		expect(h:Invoke("Runs")):toBe("refresh missed 0")
 	end)
 
 	it("refuses a job plugin.toml does not declare", function()
@@ -53,7 +58,8 @@ describe("scheduled jobs", function()
 			end
 		end
 		expect(said):toBe(true)
-		-- The sleep ends past the deadline: the run stops there.
+		-- The sleep ends past the deadline. The handler catches errors,
+		-- but it was stopped, so it never goes on.
 		h:Advance(30000)
 		expect(string.find(h:Invoke("Runs"), "slow ended", 1, true)):toBe(nil)
 	end)

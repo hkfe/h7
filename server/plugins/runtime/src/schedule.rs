@@ -14,17 +14,20 @@
 //! recently active window, and it may not ask, start a turn or send to an
 //! agent (`h7/schedule_no_person`), nor may the tasks it spawns. Its
 //! return value is ignored. The host gives it 30 s: past that, [`expire`]
-//! marks it, and it stops at its next wait.
+//! drops its task, queued or waiting, so it never runs again, whatever
+//! it waits on and whatever it catches.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use h7_errors::codes;
 use h7_services_api::pb::schedule::FiredEvent;
-use mlua::{Function, Lua, MultiValue, RegistryKey, Table, UserData, UserDataMethods, Value};
+use mlua::thread::ThreadStatus;
+use mlua::{
+    Function, Lua, MultiValue, RegistryKey, Table, Thread, UserData, UserDataMethods, Value,
+};
 
 use crate::bridge::LocalFn;
 use crate::error::{INTERNAL, SERVICE_UNDECLARED, bad_argument, thrown};
@@ -35,8 +38,8 @@ use crate::rt::signal::{self, OnError};
 use crate::ui::intent;
 
 /// The body of a run's task. `pcall` keeps what the handler raised, so a
-/// coded error keeps its code. An overrun is not caught: the scheduler
-/// runs the task's `on_error`.
+/// coded error keeps its code. An overrun raises nothing: [`expire`]
+/// drops the task, so `reply` is never called.
 const RUNNER: &str = "local f, reply, run = ...\nreply(pcall(f, run))";
 
 /// The calls a scheduled run may not make, with what each would do: no
@@ -71,9 +74,8 @@ struct Held {
     handlers: RefCell<BTreeMap<String, (u64, RegistryKey)>>,
     next: Cell<u64>,
     /// The runs whose handler has not ended, by the host's run id: the
-    /// task's thread, and whether it is past its deadline (it then stops
-    /// at its next wait).
-    runs: RefCell<BTreeMap<u64, (*const c_void, bool)>>,
+    /// task, for [`expire`].
+    runs: RefCell<BTreeMap<u64, Thread>>,
     /// [`RUNNER`], compiled once.
     runner: Function,
 }
@@ -294,9 +296,7 @@ fn begin(
     let task = lua.create_thread(held.runner.clone())?;
     // The run and what it spawns act for no person (contract 5).
     intent::adopt_scheduled(lua, &task)?;
-    held.runs
-        .borrow_mut()
-        .insert(id, (task.to_pointer(), false));
+    held.runs.borrow_mut().insert(id, task.clone());
     let on_error: OnError = {
         let reply = Rc::clone(reply);
         let name = fired.name.clone();
@@ -329,44 +329,17 @@ fn begin(
     queued
 }
 
-/// Run `id` passed its deadline: its task stops at its next wait. False
-/// when it had ended already.
-pub fn expire(lua: &Lua, id: u64) -> bool {
-    let Ok(held) = held(lua) else {
-        return false;
+/// Run `id` passed its deadline: its task is dropped, queued or
+/// waiting, so it never runs again and answers nothing. False when it had
+/// ended already.
+pub fn expire(lua: &Lua, id: u64) -> mlua::Result<bool> {
+    let held = held(lua)?;
+    let task = held.runs.borrow_mut().remove(&id);
+    let Some(task) = task.filter(|t| t.status() == ThreadStatus::Resumable) else {
+        return Ok(false);
     };
-    let mut runs = held.runs.borrow_mut();
-    match runs.get_mut(&id) {
-        Some((_, expired)) => {
-            *expired = true;
-            true
-        }
-        None => false,
-    }
-}
-
-/// Whether the task that runs now is a scheduled run past its deadline:
-/// `Future:Await` then stops it, as it stops a cancelled task.
-pub(crate) fn stop_if_expired(lua: &Lua) -> mlua::Result<()> {
-    let Some(task) = signal::current(lua) else {
-        return Ok(());
-    };
-    let Some(held) = lua.app_data_ref::<Rc<Held>>().map(|h| Rc::clone(&h)) else {
-        return Ok(());
-    };
-    let ptr = task.to_pointer();
-    let mut runs = held.runs.borrow_mut();
-    let past = (runs.iter())
-        .find(|(_, (t, expired))| *t == ptr && *expired)
-        .map(|(id, _)| *id);
-    if let Some(id) = past {
-        runs.remove(&id);
-        return Err(thrown(
-            codes::CANCELLED,
-            "the scheduled run passed its 30 s deadline, so it stops",
-        ));
-    }
-    Ok(())
+    signal::abandon(lua, &task)?;
+    Ok(true)
 }
 
 /// How many runs have not ended.
