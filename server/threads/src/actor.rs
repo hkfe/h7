@@ -1407,7 +1407,7 @@ impl ThreadActor {
                 };
                 return Ok(Some((id, seed)));
             }
-            Ok(Err(why)) => why,
+            Ok(Err(why)) => why.to_string(),
             Err(e) => e.to_string(),
         };
         tracing::warn!(thread = %self.me, "a text seed goes: the session file was not written: {why}");

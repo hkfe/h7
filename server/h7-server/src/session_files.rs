@@ -9,7 +9,7 @@ use std::path::Path;
 
 use h7_backend_claude::seedfile::{self, Item, Transcript};
 use h7_threads::seed::Route;
-use h7_threads::seed::file::{self, SessionFiles};
+use h7_threads::seed::file::{self, SessionFileError, SessionFiles};
 
 /// The setting's id, a top-level key of `config.toml`.
 pub const SETTING: &str = "claude_session_file";
@@ -35,8 +35,10 @@ pub fn enabled_in(text: &str) -> bool {
 pub struct ClaudeFiles;
 
 /// The default login's config dir.
-fn config() -> Result<std::path::PathBuf, String> {
-    seedfile::config_dir(&BTreeMap::new()).ok_or_else(|| "there is no home folder".to_owned())
+fn config() -> Result<std::path::PathBuf, SessionFileError> {
+    seedfile::config_dir(&BTreeMap::new()).ok_or(SessionFileError::NotTaken {
+        why: "there is no home folder",
+    })
 }
 
 impl SessionFiles for ClaudeFiles {
@@ -44,9 +46,16 @@ impl SessionFiles for ClaudeFiles {
         backend == BACKEND
     }
 
-    fn write(&self, route: &Route, cwd: &Path, items: &[file::Item]) -> Result<String, String> {
+    fn write(
+        &self,
+        route: &Route,
+        cwd: &Path,
+        items: &[file::Item],
+    ) -> Result<String, SessionFileError> {
         if route.account.as_deref().is_some_and(|a| !a.is_empty()) {
-            return Err("a route with an account takes the text seed".into());
+            return Err(SessionFileError::NotTaken {
+                why: "a route with an account",
+            });
         }
         let config = config()?;
         let items: Vec<Item> = items.iter().map(item).collect();
@@ -58,12 +67,12 @@ impl SessionFiles for ClaudeFiles {
             model,
             items: &items,
         };
-        seedfile::write_session(&config, &t).map_err(|e| e.to_string())
+        seedfile::write_session(&config, &t).map_err(SessionFileError::failed)
     }
 
     fn discard(&self, cwd: &Path, id: &str) {
-        let removed =
-            config().and_then(|c| seedfile::remove_session(&c, cwd, id).map_err(|e| e.to_string()));
+        let removed = config()
+            .and_then(|c| seedfile::remove_session(&c, cwd, id).map_err(SessionFileError::failed));
         if let Err(why) = removed {
             tracing::warn!("the unused session file {id} was not removed: {why}");
         }

@@ -16,6 +16,7 @@ use h7_services_api::pb;
 
 use super::render::{self, call_text, result_text};
 use super::{Body, Entry, Route, Target};
+use crate::error::Source;
 
 /// One thing said in the history, oldest first.
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +40,30 @@ pub enum Item {
     },
 }
 
+/// Why a session file was not written or removed. The thread sends a
+/// text seed instead.
+#[derive(Debug, thiserror::Error)]
+pub enum SessionFileError {
+    /// The writer does not take this route.
+    #[error("the route takes the text seed: {why}")]
+    NotTaken { why: &'static str },
+    /// Writing or removing the file failed.
+    #[error("the session file failed: {source}")]
+    Failed {
+        #[source]
+        source: Source,
+    },
+}
+
+impl SessionFileError {
+    /// A failure of the writer, kept as the source.
+    pub fn failed(e: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::Failed {
+            source: Box::new(e),
+        }
+    }
+}
+
 /// Writes session files for the backends it takes (the server's, over
 /// `h7_backend_claude::seedfile`).
 pub trait SessionFiles: Send + Sync + 'static {
@@ -47,7 +72,7 @@ pub trait SessionFiles: Send + Sync + 'static {
 
     /// Writes `items` as a new session of `route` for the folder `cwd`,
     /// and gives its id. Never touches a file that exists. Blocking.
-    fn write(&self, route: &Route, cwd: &Path, items: &[Item]) -> Result<String, String>;
+    fn write(&self, route: &Route, cwd: &Path, items: &[Item]) -> Result<String, SessionFileError>;
 
     /// Removes the session `id` that [`SessionFiles::write`] wrote for
     /// `cwd`, when the CLI did not use it. Blocking.

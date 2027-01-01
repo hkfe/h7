@@ -25,6 +25,19 @@ use serde_json::{Value, json};
 
 use crate::history::{KEY_CUT, is_project_folder, project_key};
 
+/// Why a session file was not written or removed.
+#[derive(Debug, thiserror::Error)]
+pub enum SeedFileError {
+    #[error("the folder name of {} is too long for a new Claude Code project", .cwd.display())]
+    TooLong { cwd: PathBuf },
+    #[error("a history with no message of the person's")]
+    NoMessage,
+    #[error("{id:?} is not a session id")]
+    BadId { id: String },
+    #[error("the session file could not be written or removed")]
+    Io(#[from] io::Error),
+}
+
 /// The variable that moves Claude Code's folder.
 pub const CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
 
@@ -152,7 +165,7 @@ pub fn config_dir_from(
 /// names it. A key too long for the CLI to keep whole is cut and hashed
 /// by the CLI in a way H7 does not copy, so it fails unless the folder
 /// exists.
-pub fn project_dir(config: &Path, cwd: &Path) -> io::Result<PathBuf> {
+pub fn project_dir(config: &Path, cwd: &Path) -> Result<PathBuf, SeedFileError> {
     let projects = config.join("projects");
     let key = project_key(cwd);
     if let Ok(list) = fs::read_dir(&projects) {
@@ -165,10 +178,9 @@ pub fn project_dir(config: &Path, cwd: &Path) -> io::Result<PathBuf> {
         }
     }
     if key.len() > KEY_CUT {
-        return Err(io::Error::other(format!(
-            "the folder name of {} is too long for a new Claude Code project",
-            cwd.display()
-        )));
+        return Err(SeedFileError::TooLong {
+            cwd: cwd.to_path_buf(),
+        });
     }
     Ok(projects.join(key))
 }
@@ -371,11 +383,9 @@ pub fn write(dir: &Path, session: &str, lines: &[Value]) -> io::Result<PathBuf> 
 
 /// Writes `t` as a new session file under `config` (see [`config_dir`])
 /// and gives its id, for `--resume`.
-pub fn write_session(config: &Path, t: &Transcript) -> io::Result<String> {
+pub fn write_session(config: &Path, t: &Transcript) -> Result<String, SeedFileError> {
     if !t.items.iter().any(|i| matches!(i, Item::User(_))) {
-        return Err(io::Error::other(
-            "a history with no message of the person's",
-        ));
+        return Err(SeedFileError::NoMessage);
     }
     let dir = project_dir(config, t.cwd)?;
     let mut ids = Ids::random();
@@ -387,12 +397,13 @@ pub fn write_session(config: &Path, t: &Transcript) -> io::Result<String> {
 
 /// Removes the session file `id` that [`write_session`] wrote under
 /// `config` for `cwd`. An id that is not a plain name is left alone.
-pub fn remove_session(config: &Path, cwd: &Path, id: &str) -> io::Result<()> {
+pub fn remove_session(config: &Path, cwd: &Path, id: &str) -> Result<(), SeedFileError> {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return Err(io::Error::other(format!("{id:?} is not a session id")));
+        return Err(SeedFileError::BadId { id: id.to_owned() });
     }
     let dir = project_dir(config, cwd)?;
-    fs::remove_file(dir.join(format!("{id}.jsonl")))
+    fs::remove_file(dir.join(format!("{id}.jsonl")))?;
+    Ok(())
 }
 
 /// The keys of `line` and of its message and first content block, for

@@ -564,10 +564,12 @@ impl seed::file::SessionFiles for Files {
         _route: &t::Route,
         _cwd: &std::path::Path,
         items: &[seed::file::Item],
-    ) -> Result<String, String> {
+    ) -> Result<String, seed::file::SessionFileError> {
         self.written.lock().unwrap().push(items.to_vec());
         if self.fail {
-            return Err("the disk is full".into());
+            return Err(seed::file::SessionFileError::failed(std::io::Error::other(
+                "the disk is full",
+            )));
         }
         Ok("file-1".into())
     }
