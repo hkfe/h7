@@ -248,6 +248,15 @@ pub fn to_json(m: &Manifest) -> J {
             )
         })
         .collect();
+    let hooks: Map<String, J> = (m.hooks.iter())
+        .map(|(k, h)| {
+            let fail = h.fail.clone().map_or(J::Null, J::from);
+            (
+                k.clone(),
+                json!({"why": h.why, "priority": h.priority, "fail": fail}),
+            )
+        })
+        .collect();
     let load = if v3 {
         json!({"lazy": m.load.lazy, "on": m.load.on, "eager": m.load.eager, "memory": m.load.memory})
     } else {
@@ -280,6 +289,7 @@ pub fn to_json(m: &Manifest) -> J {
         ("commands", Some(J::Object(commands))),
         ("keys", Some(J::Object(keys))),
         ("tools", v3.then_some(J::Object(tools))),
+        ("hooks", (!hooks.is_empty()).then_some(J::Object(hooks))),
         ("settings", Some(J::Object(settings))),
         (
             "settings_order",

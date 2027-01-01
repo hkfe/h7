@@ -14,6 +14,7 @@ pub mod events;
 pub mod first_use;
 pub mod folders;
 pub mod grant;
+pub mod hooks;
 pub mod host;
 pub mod language;
 pub mod listing;

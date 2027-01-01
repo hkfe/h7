@@ -36,7 +36,7 @@ use h7_kernel::{
 };
 use h7_plugins_runtime::error::DEP_MISSING;
 use h7_plugins_runtime::faults::{Level, LogLine, next_step};
-use h7_plugins_runtime::rt::lazy::{Load, Trigger, plan};
+use h7_plugins_runtime::rt::lazy::{Cause, Happening, Load, Trigger, derived, plan};
 use h7_plugins_runtime::rt::{About, Budgets, Pool};
 use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugins::{PluginInfo, Trust};
@@ -234,6 +234,9 @@ pub(crate) struct HostState {
     pub svc_ctx: Mutex<Option<Ctx>>,
     /// The restarter's pending wakes: one per plugin.
     pub waking: Mutex<HashSet<String>>,
+    /// The plugins a `folder:` or `file:` trigger is waking now: one wake
+    /// per plugin, however many thread entries fire it at once.
+    pub opening: Mutex<HashSet<String>>,
     /// Held by `reload`, `adopt` and `forget` for their whole run.
     pub manage: tokio::sync::Mutex<()>,
     /// One permit per manage call in flight (`MANAGE_SLOTS`).
@@ -244,6 +247,31 @@ pub(crate) struct HostState {
     /// The plugins' catalog listings, sent again on every change of the
     /// specs (start, reload, install, update, remove).
     pub listings: watch::Sender<Listings>,
+}
+
+/// A claim on waking one plugin from `PluginHost::opened`, let go when
+/// dropped.
+struct Opening<'a> {
+    state: &'a HostState,
+    name: String,
+}
+
+impl<'a> Opening<'a> {
+    /// None while another claim on `name` is held.
+    fn claim(state: &'a HostState, name: &str) -> Option<Self> {
+        lock(&state.opening)
+            .insert(name.to_string())
+            .then(|| Opening {
+                state,
+                name: name.to_string(),
+            })
+    }
+}
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        lock(&self.state.opening).remove(&self.name);
+    }
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -330,6 +358,50 @@ impl HostState {
         let seen: BTreeSet<&String> = order.iter().collect();
         out.extend(eager.iter().filter(|n| !seen.contains(n)).cloned());
         out
+    }
+
+    /// Lazy plugins' `folder:` and `file:` triggers: (plugin, triggers),
+    /// for the plugins that have any.
+    pub fn folder_triggers(&self) -> Vec<(String, Vec<Trigger>)> {
+        let eager = read(&self.eager).clone();
+        let mut out = Vec::new();
+        for s in read(&self.shared.specs).values() {
+            if eager.contains(&s.name) {
+                continue;
+            }
+            if let Ok(Load::Lazy(triggers)) = load_of(s) {
+                let found: Vec<Trigger> = (triggers.into_iter())
+                    .filter(|t| matches!(t, Trigger::File(_) | Trigger::Folder(_)))
+                    .collect();
+                if !found.is_empty() {
+                    out.push((s.name.clone(), found));
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether `name` waits for its first letter: known to the kernel as
+    /// never started (or parked), not held after a stop.
+    fn waits(&self, name: &str) -> bool {
+        match (self.kernel.upgrade(), self.plugin_addr(name)) {
+            (Some(k), Ok(addr)) => matches!(k.presence(&addr), Presence::Parked),
+            _ => false,
+        }
+    }
+
+    /// Writes why `name` loads at start to its log, so `/plugin log` and
+    /// `h7 plugin dev` show it (plugin API v3 12). A plugin made eager
+    /// late already has the fallback's line.
+    fn note_start(&self, name: &str) {
+        let Some(spec) = self.spec(name) else { return };
+        let Some(why) = start_reason(&spec) else {
+            return;
+        };
+        let line = format!("loaded by {}: {why}", Cause::Start);
+        self.shared
+            .books
+            .with(name, |b| b.write(Level::Info, &line));
     }
 
     /// Lazy plugins' `event:` triggers, as written: (plugin, value).
@@ -439,6 +511,7 @@ impl PluginHost {
             first_use: Arc::clone(&first_use) as Arc<dyn crate::first_use::FirstUse>,
             intents: Arc::default(),
             notices: cfg.notices.clone(),
+            hooks: Arc::default(),
             threads: crate::events::Threads::default(),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.
@@ -467,6 +540,7 @@ impl PluginHost {
             folder_notes: Mutex::default(),
             svc_ctx: Mutex::default(),
             waking: Mutex::default(),
+            opening: Mutex::default(),
             manage: tokio::sync::Mutex::new(()),
             slots: Arc::new(Semaphore::new(MANAGE_SLOTS)),
             ready: AtomicBool::new(false),
@@ -498,6 +572,7 @@ impl PluginHost {
         state.ready.store(true, Ordering::Release);
         let host = PluginHost(state);
         for name in host.0.eager_in_order() {
+            host.0.note_start(&name);
             match host.ensure_plugin(&name).await {
                 Ok(()) => {}
                 Err(HostError::Kernel(KernelError::Stopped)) => {
@@ -517,6 +592,12 @@ impl PluginHost {
     /// intent that is not part of a reply fails `h7/intent_caller_gone`.
     pub fn set_intent_sink(&self, sink: Arc<dyn crate::ui::IntentSink>) {
         self.0.shared.intents.set_sink(sink);
+    }
+
+    /// Who holds each hook point, and the way to run one plugin's
+    /// handler (plugin API v3 8.3).
+    pub fn hooks(&self) -> Arc<crate::hooks::HookRegistry> {
+        Arc::clone(&self.0.shared.hooks)
     }
 
     /// Plugins read typed thread events (`Threads.Events`) from `source`
@@ -605,8 +686,11 @@ impl PluginHost {
         let books = &s.shared.books;
         let_go(&kernel, &addr, books.with(name, |b| b.halted())).await;
         books.revived(name);
+        s.shared.hooks.forget(name);
         kernel.revive(&addr);
+        let parking = s.shared.hooks.parking(name);
         kernel.park(&addr).await.map_err(HostError::Kernel)?;
+        drop(parking);
         // A stop during the park is cleared too.
         kernel.revive(&addr);
         drop(kernel);
@@ -614,6 +698,7 @@ impl PluginHost {
         // Its `[load] on` may have changed, and a fired trigger is gone.
         crate::service::retrigger(s);
         if s.is_eager(name) {
+            s.note_start(name);
             self.ensure_plugin(name).await?;
         }
         Ok(())
@@ -996,6 +1081,53 @@ impl PluginHost {
         self.0.spec(name)
     }
 
+    /// A thread opened in `folder`, or its folder changed: wakes each
+    /// waiting lazy plugin whose `folder:` or `file:` trigger matches
+    /// (plugin API v3 12), writes the trigger to its log, and returns
+    /// their names. A `file:` glob reads at most 2,000 entries of the
+    /// folder and of its repo's root, off the async workers. A plugin
+    /// held after a stop is not woken here.
+    pub async fn opened(&self, folder: &Path) -> Vec<String> {
+        let waiting: Vec<(String, Vec<Trigger>)> = (self.0.folder_triggers().into_iter())
+            .filter(|(name, _)| self.0.waits(name))
+            .collect();
+        if waiting.is_empty() {
+            return Vec::new();
+        }
+        let folder = folder.to_path_buf();
+        let fired = tokio::task::spawn_blocking(move || {
+            let opened = Happening::Opened(folder.as_path());
+            (waiting.into_iter())
+                .filter_map(|(name, triggers)| {
+                    let hit = triggers.into_iter().find(|t| t.matches(&name, &opened))?;
+                    Some((name, hit))
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        let mut woke = Vec::new();
+        for (name, trigger) in fired {
+            // Another entry may be waking it, or has woken it already.
+            let Some(_claim) = Opening::claim(&self.0, &name) else {
+                continue;
+            };
+            if !self.0.waits(&name) {
+                continue;
+            }
+            let line = format!("loaded by {}", Cause::Trigger(trigger));
+            self.0
+                .shared
+                .books
+                .with(&name, |b| b.write(Level::Info, &line));
+            match self.ensure_plugin(&name).await {
+                Ok(()) => woke.push(name),
+                Err(e) => tracing::warn!(plugin = %name, error = %e, "waking a lazy plugin failed"),
+            }
+        }
+        woke
+    }
+
     /// Wakes `name` and waits for its start. Its own failure to start is
     /// its stop (the kernel holds it), not an error of the host.
     pub(crate) async fn ensure_plugin(&self, name: &str) -> Result<(), HostError> {
@@ -1039,20 +1171,25 @@ impl PluginHost {
             let (Ok(kernel), Ok(addr)) = (s.kernel(), s.plugin_addr(name)) else {
                 continue;
             };
+            let parking = s.shared.hooks.parking(name);
             if matches!(kernel.presence(&addr), Presence::Live | Presence::Parking)
                 && let Err(e) = kernel.park(&addr).await
             {
                 tracing::warn!(plugin = %name, error = %e, "parking the old build failed");
             }
+            drop(parking);
             s.shared.books.revived(name);
+            s.shared.hooks.forget(name);
             kernel.revive(&addr);
         }
         s.recompute_eager();
         crate::service::retrigger(s);
         for name in names {
-            if s.is_eager(name)
-                && let Err(e) = self.ensure_plugin(name).await
-            {
+            if !s.is_eager(name) {
+                continue;
+            }
+            s.note_start(name);
+            if let Err(e) = self.ensure_plugin(name).await {
                 tracing::warn!(plugin = %name, error = %e, "starting an installed plugin failed");
             }
         }
@@ -1101,12 +1238,14 @@ impl PluginHost {
         let parks = spec.is_some() || broken.is_some();
         let kernel = s.kernel.upgrade();
         let addr = s.plugin_addr(name).ok();
+        let parking = s.shared.hooks.parking(name);
         if parks
             && let (Some(kernel), Some(addr)) = (&kernel, &addr)
             && let Err(e) = kernel.park(addr).await
         {
             tracing::warn!(plugin = %name, error = %e, "parking a removed plugin failed");
         }
+        drop(parking);
         let (state, who) = (Arc::clone(s), name.to_string());
         let removed = tokio::task::spawn_blocking(move || state.installer.remove(&who))
             .await
@@ -1141,6 +1280,7 @@ impl PluginHost {
             kernel.revive(addr);
         }
         s.shared.books.revived(name);
+        s.shared.hooks.forget(name);
         s.recompute_eager();
         // Its event triggers go with it.
         crate::service::retrigger(s);
@@ -1643,19 +1783,35 @@ fn renamed(name: &str, spec: PluginSpec) -> Result<PluginSpec, Box<Broken>> {
 }
 
 /// When `spec` loads, from `[load]` alone (`catalog::uses` is not asked:
-/// a forced plugin is eager whatever it says).
+/// a forced plugin is eager whatever it says). With no `[load] on`, its
+/// triggers come from its commands, keys and tools (plugin API v3 12).
 // h7-lint: allow(plain-error) rt::lazy::plan's message, which plugins.list shows
 fn load_of(spec: &PluginSpec) -> Result<Load, String> {
     let m = &spec.manifest;
     let on: Vec<&str> = m.load.on.iter().map(String::as_str).collect();
     // h7-lint: allow(plain-error) the same message, shown in plugins.list
+    let load = plan(&spec.name, &on, m.load.eager, None).map_err(|e| e.to_string())?;
+    if !on.is_empty() {
+        return Ok(load);
+    }
+    let on = derived(
+        &spec.name,
+        m.commands.keys().map(String::as_str),
+        m.keys.keys().map(String::as_str),
+        m.tools.keys().map(String::as_str),
+    );
+    let on: Vec<&str> = on.iter().map(String::as_str).collect();
+    // h7-lint: allow(plain-error) the same message, shown in plugins.list
     plan(&spec.name, &on, m.load.eager, None).map_err(|e| e.to_string())
 }
 
 /// Whether the manifest makes `spec` eager: `[load] eager`, a forced
-/// scope, a manifest the catalog refuses (its stop at start is the
-/// visible error, never a silent lazy plugin), or a lazy trigger nothing
-/// in 0.6.0 fires (`file:`, `folder:`, `row:`, `tool:`; decision 12).
+/// scope (a hook scope among them), a manifest the catalog refuses (its
+/// stop at start is the visible error, never a silent lazy plugin), or a
+/// written trigger nothing in 0.6 fires (`row:`, `tool:`; decision 12).
+/// `folder:` and `file:` wait for a thread to open (`PluginHost::opened`).
+/// Derived triggers never make it eager: a derived `tool:` waits, as the
+/// plugin did before triggers were derived.
 fn eager_by_manifest(spec: &PluginSpec) -> bool {
     let m = &spec.manifest;
     let forced = match catalog::uses(m, h7_services_api::registry::GRANTS) {
@@ -1665,12 +1821,36 @@ fn eager_by_manifest(spec: &PluginSpec) -> bool {
     let on: Vec<&str> = m.load.on.iter().map(String::as_str).collect();
     match plan(&spec.name, &on, m.load.eager, forced) {
         Err(_) | Ok(Load::Eager(_)) => true,
-        Ok(Load::Lazy(triggers)) => triggers.iter().any(|t| {
-            matches!(
-                t,
-                Trigger::File(_) | Trigger::Folder(_) | Trigger::Row(_) | Trigger::Tool(_)
-            )
-        }),
+        Ok(Load::Lazy(triggers)) => {
+            (triggers.iter()).any(|t| matches!(t, Trigger::Row(_) | Trigger::Tool(_)))
+        }
         Ok(Load::Library) => false,
+    }
+}
+
+/// Why the manifest loads `spec` at start, as its log says it: the scope
+/// that forces it, `[load] eager = true` (with its `eager_why`), or a
+/// trigger nothing fires yet. `None` when the manifest does not make it
+/// eager, or the catalog refuses it (its stop says why).
+fn start_reason(spec: &PluginSpec) -> Option<String> {
+    let m = &spec.manifest;
+    let forced = catalog::uses(m, h7_services_api::registry::GRANTS)
+        .ok()?
+        .forced;
+    if let Some((service, scope)) = forced {
+        return Some(format!("it holds {service} {scope}"));
+    }
+    if m.load.eager {
+        return Some(match &m.load.eager_why {
+            Some(why) => format!("[load] eager = true ({why})"),
+            None => "[load] eager = true".into(),
+        });
+    }
+    let on: Vec<&str> = m.load.on.iter().map(String::as_str).collect();
+    match plan(&spec.name, &on, false, None).ok()? {
+        Load::Lazy(triggers) => (triggers.into_iter())
+            .find(|t| matches!(t, Trigger::Row(_) | Trigger::Tool(_)))
+            .map(|t| format!("nothing fires {t} yet")),
+        _ => None,
     }
 }

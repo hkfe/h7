@@ -27,7 +27,7 @@ Their calls go to H7, and each needs a scope, listed under Permissions on its pa
 | Service | Version | What it does |
 |---|---|---|
 | [Activity](activity.md) | 1.0.0 | Shows what you do in H7 on your Discord profile. |
-| [Approvals](approvals.md) | 1.1.0 | Rules that answer tool approvals. |
+| [Approvals](approvals.md) | 1.2.0 | Rules that answer tool approvals. |
 | [Backends](backends.md) | 1.0.0 | Backends, their models, and helper completions. |
 | [Catalog](catalog.md) | 1.7.0 | What a person can pick: providers, models, their options, commands, settings |
 | [Commands](commands.md) | 1.4.0 | H7's built-in commands (spec 12): /help /quit /version /plugin /log /explain, the catalog's /model /mode /effort /backend (contract spec 6.5), and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, /explain `problems:read`, `stop` and `update_ready` `server:stop`. |
@@ -45,7 +45,7 @@ Their calls go to H7, and each needs a scope, listed under Permissions on its pa
 | [Search](search.md) | 1.0.0 | Finds log entries by their text. |
 | [Secrets](secrets.md) | 1.1.0 | Stores secrets in the vault; tells their names, redacts them. |
 | [Storage](storage.md) | 1.0.0 | A plugin's own data. |
-| [Thread](thread.md) | 1.8.0 | One thread: messages, turns, tools, approvals, subagents. |
+| [Thread](thread.md) | 1.9.0 | One thread: messages, turns, tools, approvals, subagents. |
 | [Threads](threads.md) | 1.3.0 | The threads on this node: create, list and read them. |
 | [Tools](tools.md) | 1.0.0 | Tools that plugins offer to agents. |
 | [Tree](tree.md) | 1.11.0 | State tree node types and the entries it derives from logs. |

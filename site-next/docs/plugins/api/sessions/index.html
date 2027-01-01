@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta name="robots" content="noindex">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sessions · H7 docs</title>
+<meta name="description" content="H7&#x27;s documentation: install, use, configure and extend H7.">
+<meta name="theme-color" content="#ff6a1f">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+<link rel="preload" href="/fonts/geist-pixel-Square.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/instrument-sans-wght.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/home.css?v=b782a105">
+<link rel="stylesheet" href="/pages.css?v=b50bf931">
+<script src="/h.js?v=d982c705"></script>
+<script src="/site.js?v=6ef19c5d" defer></script>
+<script src="/docs.js?v=4aed3235" defer></script>
+<link rel="next" href="/docs/plugins/api/chat/">
+</head>
+<body class="sub-page docs">
+<a class="skip" href="#content">Skip to the content</a>
+<div class="masthead" data-mast>
+  <header class="top wrap">
+    <a class="brand" href="/" aria-label="H7, home"><svg viewBox="0 0 12.9 7.9" width="52" height="32" fill="currentColor" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9"/><rect x="1" y="0" width=".9" height=".9"/><rect x="7" y="0" width=".9" height=".9"/><rect x="8" y="0" width=".9" height=".9"/><rect x="9" y="0" width=".9" height=".9"/><rect x="10" y="0" width=".9" height=".9"/><rect x="11" y="0" width=".9" height=".9"/><rect x="12" y="0" width=".9" height=".9"/><rect x="0" y="1" width=".9" height=".9"/><rect x="1" y="1" width=".9" height=".9"/><rect x="7" y="1" width=".9" height=".9"/><rect x="8" y="1" width=".9" height=".9"/><rect x="9" y="1" width=".9" height=".9"/><rect x="10" y="1" width=".9" height=".9"/><rect x="11" y="1" width=".9" height=".9"/><rect x="12" y="1" width=".9" height=".9"/><rect x="0" y="2" width=".9" height=".9"/><rect x="1" y="2" width=".9" height=".9"/><rect x="2" y="2" width=".9" height=".9"/><rect x="3" y="2" width=".9" height=".9"/><rect x="4" y="2" width=".9" height=".9"/><rect x="11" y="2" width=".9" height=".9"/><rect x="12" y="2" width=".9" height=".9"/><rect x="0" y="3" width=".9" height=".9"/><rect x="1" y="3" width=".9" height=".9"/><rect x="4" y="3" width=".9" height=".9"/><rect x="5" y="3" width=".9" height=".9"/><rect x="10" y="3" width=".9" height=".9"/><rect x="11" y="3" width=".9" height=".9"/><rect x="0" y="4" width=".9" height=".9"/><rect x="1" y="4" width=".9" height=".9"/><rect x="4" y="4" width=".9" height=".9"/><rect x="5" y="4" width=".9" height=".9"/><rect x="9" y="4" width=".9" height=".9"/><rect x="10" y="4" width=".9" height=".9"/><rect x="0" y="5" width=".9" height=".9"/><rect x="1" y="5" width=".9" height=".9"/><rect x="4" y="5" width=".9" height=".9"/><rect x="5" y="5" width=".9" height=".9"/><rect x="9" y="5" width=".9" height=".9"/><rect x="10" y="5" width=".9" height=".9"/><rect x="0" y="6" width=".9" height=".9"/><rect x="1" y="6" width=".9" height=".9"/><rect x="4" y="6" width=".9" height=".9"/><rect x="5" y="6" width=".9" height=".9"/><rect x="9" y="6" width=".9" height=".9"/><rect x="10" y="6" width=".9" height=".9"/><rect x="0" y="7" width=".9" height=".9"/><rect x="1" y="7" width=".9" height=".9"/><rect x="4" y="7" width=".9" height=".9"/><rect x="5" y="7" width=".9" height=".9"/><rect x="9" y="7" width=".9" height=".9"/><rect x="10" y="7" width=".9" height=".9"/></svg></a>
+    <nav class="top-nav" aria-label="Site">
+      <a href="/docs/" aria-current="page">Docs</a>
+      <a href="/plugins/">Plugins</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/changelog/">Changelog</a>
+    </nav>
+    <div class="top-end">
+      <a class="top-gh" href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+      <a class="key key-s key-ember" href="/#install">Install</a>
+      <details class="top-menu">
+        <summary>Menu</summary>
+        <nav aria-label="Site, on a small screen">
+          <a href="/docs/" aria-current="page">Docs</a>
+          <a href="/plugins/">Plugins</a>
+          <a href="/roadmap/">Roadmap</a>
+          <a href="/changelog/">Changelog</a>
+          <a href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+        </nav>
+      </details>
+    </div>
+  </header>
+</div>
+<div class="docs-layout">
+<details class="m-nav"><summary><span class="label">Docs menu</span><b>Sessions</b></summary><div class="side"><p class="side-home"><a href="/docs/">Docs home</a></p><details class="side-g" open><summary><span>Guide</span><i>8</i></summary><ul><li><a href="/docs/guide/install/">Install</a></li><li><a href="/docs/guide/first-thread/">Your first thread</a></li><li><a href="/docs/guide/keys/">Keys</a></li><li><a href="/docs/guide/config/">Configuration</a></li><li><a href="/docs/guide/plugins/">Plugins</a></li><li><a href="/docs/guide/update/">Update</a></li><li><a href="/docs/guide/privacy/">Privacy</a></li><li><a href="/docs/guide/troubleshooting/">Troubleshooting</a></li></ul></details><details class="side-g" open><summary><span>Plugin API</span><i>4</i></summary><ul><li><a href="/docs/api/core-and-plugins/">Core and plugins</a></li><li><a href="/docs/api/manifest/">Manifest</a></li><li><a href="/docs/api/reference/">API reference</a></li><li><a href="/docs/api/contract/">Contract</a></li></ul></details><details class="side-g" open><summary><span>Writing plugins</span><i>1</i></summary><ul><li><a href="/docs/plugins/">Writing plugins</a></li></ul></details><details class="side-g" open><summary><span>Services</span><i>30</i></summary><ul><li><a href="/docs/plugins/api/">Plugin API reference</a></li><li><a href="/docs/plugins/api/ui/">UI</a></li><li><a href="/docs/plugins/api/input/">Input</a></li><li><a href="/docs/plugins/api/theme/">Theme</a></li><li><a href="/docs/plugins/api/sessions/" aria-current="page">Sessions</a></li><li><a href="/docs/plugins/api/chat/">Chat</a></li><li><a href="/docs/plugins/api/settings/">Settings</a></li><li><a href="/docs/plugins/api/storage/">Storage</a></li><li><a href="/docs/plugins/api/net/">Net</a></li><li><a href="/docs/plugins/api/exec/">Exec</a></li><li><a href="/docs/plugins/api/fs/">Fs</a></li><li><a href="/docs/plugins/api/secrets/">Secrets</a></li><li><a href="/docs/plugins/api/notify/">Notify</a></li><li><a href="/docs/plugins/api/presence/">Presence</a></li><li><a href="/docs/plugins/api/clipboard/">Clipboard</a></li><li><a href="/docs/plugins/api/plugins/">Plugins</a></li><li><a href="/docs/plugins/api/tasks/">Tasks</a></li><li><a href="/docs/plugins/api/log/">Log</a></li><li><a href="/docs/plugins/api/agents/">Agents</a></li><li><a href="/docs/plugins/api/approvals/">Approvals</a></li><li><a href="/docs/plugins/api/history/">History</a></li><li><a href="/docs/plugins/api/model/">Model</a></li><li><a href="/docs/plugins/api/tools/">Tools</a></li><li><a href="/docs/plugins/api/prompt/">Prompt</a></li><li><a href="/docs/plugins/api/workspace/">Workspace</a></li><li><a href="/docs/plugins/api/git/">Git</a></li><li><a href="/docs/plugins/api/backends/">Backends</a></li><li><a href="/docs/plugins/api/windows/">Windows</a></li><li><a href="/docs/plugins/api/shared/">Shared types and the h7 global</a></li><li><a href="/docs/plugins/api/testing/">The test harness</a></li></ul></details><details class="side-g" open><summary><span>Plugin directory</span><i>1</i></summary><ul><li><a href="/docs/plugins/directory/">Plugin directory</a></li></ul></details></div></details>
+<main id="content" class="docs-main">
+<p class="jump"><a href="#docs-nav">All docs pages and search</a></p>
+<article class="doc">
+<header class="doc-head"><p class="label">Plugin API</p><h1>Sessions</h1></header>
+<details class="toc-inline"><summary>On this page</summary><ul><li class="l2"><a href="#scopes">Scopes</a></li><li class="l2"><a href="#session">Session</a></li><li class="l3"><a href="#session-id"><code>Session.Id</code></a></li><li class="l3"><a href="#session-cwd"><code>Session.Cwd</code></a></li><li class="l3"><a href="#session-backend"><code>Session.Backend</code></a></li><li class="l3"><a href="#session-background"><code>Session.Background</code></a></li><li class="l3"><a href="#session-chatid"><code>Session.ChatId</code></a></li><li class="l3"><a href="#session-title"><code>Session.Title</code></a></li><li class="l3"><a href="#session-name"><code>Session.Name</code></a></li><li class="l3"><a href="#session-model"><code>Session.Model</code></a></li><li class="l3"><a href="#session-mode"><code>Session.Mode</code></a></li><li class="l3"><a href="#session-effort"><code>Session.Effort</code></a></li><li class="l3"><a href="#session-state"><code>Session.State</code></a></li><li class="l3"><a href="#session-action"><code>Session.Action</code></a></li><li class="l3"><a href="#session-asks"><code>Session.Asks</code></a></li><li class="l3"><a href="#session-sincems"><code>Session.SinceMs</code></a></li><li class="l3"><a href="#session-context"><code>Session.Context</code></a></li><li class="l3"><a href="#session-costusd"><code>Session.CostUsd</code></a></li><li class="l3"><a href="#session-todos"><code>Session.Todos</code></a></li><li class="l3"><a href="#session-windows"><code>Session.Windows</code></a></li><li class="l3"><a href="#session-limits"><code>Session.Limits</code></a></li><li class="l3"><a href="#session-goal"><code>Session.Goal</code></a></li><li class="l3"><a href="#session-queued"><code>Session.Queued</code></a></li><li class="l3"><a href="#session-send"><code>Session:Send</code></a></li><li class="l3"><a href="#session-steer"><code>Session:Steer</code></a></li><li class="l3"><a href="#session-interrupt"><code>Session:Interrupt</code></a></li><li class="l3"><a href="#session-setmodel"><code>Session:SetModel</code></a></li><li class="l3"><a href="#session-setmode"><code>Session:SetMode</code></a></li><li class="l3"><a href="#session-seteffort"><code>Session:SetEffort</code></a></li><li class="l3"><a href="#session-swap"><code>Session:Swap</code></a></li><li class="l2"><a href="#sessions">Sessions</a></li><li class="l3"><a href="#sessions-all"><code>Sessions.All</code></a></li><li class="l3"><a href="#sessions-get"><code>Sessions:Get</code></a></li><li class="l3"><a href="#sessions-bychat"><code>Sessions:ByChat</code></a></li><li class="l3"><a href="#sessions-opened"><code>Sessions.Opened</code></a></li><li class="l3"><a href="#sessions-closed"><code>Sessions.Closed</code></a></li><li class="l3"><a href="#sessions-usersent"><code>Sessions.UserSent</code></a></li><li class="l3"><a href="#sessions-turnstarted"><code>Sessions.TurnStarted</code></a></li><li class="l3"><a href="#sessions-turnended"><code>Sessions.TurnEnded</code></a></li><li class="l3"><a href="#sessions-toolcalled"><code>Sessions.ToolCalled</code></a></li><li class="l3"><a href="#sessions-toolfinished"><code>Sessions.ToolFinished</code></a></li><li class="l3"><a href="#sessions-textfinished"><code>Sessions.TextFinished</code></a></li><li class="l3"><a href="#sessions-thinkingfinished"><code class="long">Sessions.ThinkingFinished</code></a></li><li class="l3"><a href="#sessions-notice"><code>Sessions.Notice</code></a></li><li class="l3"><a href="#sessions-ended"><code>Sessions.Ended</code></a></li><li class="l2"><a href="#types">Types</a></li><li class="l3"><a href="#sessionstate"><code>SessionState</code></a></li><li class="l3"><a href="#contextuse"><code>ContextUse</code></a></li><li class="l3"><a href="#todo"><code>Todo</code></a></li><li class="l3"><a href="#usagelimits"><code>UsageLimits</code></a></li><li class="l3"><a href="#sessiongoal"><code>SessionGoal</code></a></li><li class="l3"><a href="#toolkind"><code>ToolKind</code></a></li><li class="l3"><a href="#toolcall"><code>ToolCall</code></a></li><li class="l3"><a href="#toolresult"><code>ToolResult</code></a></li><li class="l3"><a href="#turnresult"><code>TurnResult</code></a></li><li class="l3"><a href="#textblock"><code>TextBlock</code></a></li><li class="l3"><a href="#thinkingblock"><code>ThinkingBlock</code></a></li><li class="l3"><a href="#usermessage"><code>UserMessage</code></a></li><li class="l3"><a href="#sessionnotice"><code>SessionNotice</code></a></li><li class="l3"><a href="#backgroundinfo"><code>BackgroundInfo</code></a></li></ul></details>
+<div class="prose"><p>Your threads</p>
+<p>Live threads. Every field that changes is a ReadValue; one-off events are Signals on the service. Text deltas are never sent to plugins.</p>
+<section class="table" data-label="Table"><table><thead><tr><th></th><th></th></tr></thead><tbody><tr><td>Version</td><td>2.1.0</td></tr><tr><td>Set</td><td>core</td></tr><tr><td>Stability</td><td>stable</td></tr><tr><td>Sensitivity</td><td>sensitive: one line each</td></tr></tbody></table></section>
+<h2 id="scopes"><a class="anchor" href="#scopes" aria-hidden="true" tabindex="-1">#</a>Scopes</h2>
+<section class="table" data-label="Scopes"><table><thead><tr><th>Scope</th><th>What it lets a plugin do</th><th>Implies</th><th>Notes</th></tr></thead><tbody><tr><td><code>read</code></td><td>Sees your threads: their folder, model, state and what the agent does, and reads your messages and the agent’s replies, including messages queued but not sent yet</td><td></td><td></td></tr><tr><td><code>drive</code></td><td>Sends messages to your threads, stops them and changes their model or mode</td><td><code>read</code></td><td></td></tr><tr><td><code>swap</code></td><td>Can change a thread’s coding agent, which sends its conversation to the other agent’s provider</td><td><code>read</code></td><td>powerful</td></tr><tr><td><code>bypass</code></td><td>Can turn approvals off for a thread (bypassPermissions)</td><td><code>drive</code></td><td>powerful</td></tr></tbody></table></section>
+<h2 id="session"><a class="anchor" href="#session" aria-hidden="true" tabindex="-1">#</a>Session</h2>
+<p>One thread. Plain fields never change, but for Backend; the rest are live. A plugin can hold a Session from Window.Session, Invocation.Session or PendingApproval.Session without Sessions; reading anything but Id still needs sessions.read.</p>
+<p>Since 2.0.</p>
+<h3 id="session-id"><a class="anchor" href="#session-id" aria-hidden="true" tabindex="-1">#</a><code>Session.Id</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Id<span class="h-p">:</span> string</span></code></pre>
+<p>H7’s thread id.</p>
+<p>Since 2.0.</p>
+<h3 id="session-cwd"><a class="anchor" href="#session-cwd" aria-hidden="true" tabindex="-1">#</a><code>Session.Cwd</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Cwd<span class="h-p">:</span> string</span></code></pre>
+<p>The folder the thread runs in (fixed for its life).</p>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="session-backend"><a class="anchor" href="#session-backend" aria-hidden="true" tabindex="-1">#</a><code>Session.Backend</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Backend<span class="h-p">:</span> string</span></code></pre>
+<p>The backend id: “claude”, “codex”... It changes when the thread changes agent in place: read it again after a wait.</p>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="session-background"><a class="anchor" href="#session-background" aria-hidden="true" tabindex="-1">#</a><code>Session.Background</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Background<span class="h-p">:</span> BackgroundInfo<span class="h-p">?</span></span></code></pre>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="session-chatid"><a class="anchor" href="#session-chatid" aria-hidden="true" tabindex="-1">#</a><code>Session.ChatId</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">ChatId<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span>string<span class="h-p">?&gt;</span></span></code></pre>
+<p>The backend’s chat id once known.</p>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="session-title"><a class="anchor" href="#session-title" aria-hidden="true" tabindex="-1">#</a><code>Session.Title</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Title<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span>string<span class="h-p">&gt;</span></span></code></pre>
+<p>The display title: the H7 name, else the first message.</p>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="session-name"><a class="anchor" href="#session-name" aria-hidden="true" tabindex="-1">#</a><code>Session.Name</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Name<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span>string<span class="h-p">?&gt;</span></span></code></pre>
+<p>The name given in H7 (by you or a plugin), if any.</p>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="session-model"><a class="anchor" href="#session-model" aria-hidden="true" tabindex="-1">#</a><code>Session.Model</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Model<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span>string<span class="h-p">?&gt;</span></span></code></pre>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="session-mode"><a class="anchor" href="#session-mode" aria-hidden="true" tabindex="-1">#</a><code>Session.Mode</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Mode<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span>string<span class="h-p">&gt;</span></span></code></pre>
+<p>The permission mode id, as the backend names it (“default”, “plan”...).</p>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="session-effort"><a class="anchor" href="#session-effort" aria-hidden="true" tabindex="-1">#</a><code>Session.Effort</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Effort<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span>string<span class="h-p">?&gt;</span></span></code></pre>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="session-state"><a class="anchor" href="#session-state" aria-hidden="true" tabindex="-1">#</a><code>Session.State</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">State<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span>SessionState<span class="h-p">&gt;</span></span></code></pre>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="session-action"><a class="anchor" href="#session-action" aria-hidden="true" tabindex="-1">#</a><code>Session.Action</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Action<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span>string<span class="h-p">?&gt;</span></span></code></pre>
+<p>The current tool action (“Run cargo test”), while busy.</p>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="session-asks"><a class="anchor" href="#session-asks" aria-hidden="true" tabindex="-1">#</a><code>Session.Asks</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Asks<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span>string<span class="h-p">?&gt;</span></span></code></pre>
+<p>Summary of the oldest pending approval or question, while waiting.</p>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="session-sincems"><a class="anchor" href="#session-sincems" aria-hidden="true" tabindex="-1">#</a><code>Session.SinceMs</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">SinceMs<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span>number<span class="h-p">&gt;</span></span></code></pre>
+<p>When it became busy, waiting or idle (Unix ms).</p>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="session-context"><a class="anchor" href="#session-context" aria-hidden="true" tabindex="-1">#</a><code>Session.Context</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Context<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span>ContextUse<span class="h-p">&gt;</span></span></code></pre>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="session-costusd"><a class="anchor" href="#session-costusd" aria-hidden="true" tabindex="-1">#</a><code>Session.CostUsd</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">CostUsd<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span>number<span class="h-p">&gt;</span></span></code></pre>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="session-todos"><a class="anchor" href="#session-todos" aria-hidden="true" tabindex="-1">#</a><code>Session.Todos</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Todos<span class="h-p">:</span> ReadValue<span class="h-p">&lt;{</span>Todo<span class="h-p">}&gt;</span></span></code></pre>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="session-windows"><a class="anchor" href="#session-windows" aria-hidden="true" tabindex="-1">#</a><code>Session.Windows</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Windows<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span>number<span class="h-p">&gt;</span></span></code></pre>
+<p>How many windows show it.</p>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="session-limits"><a class="anchor" href="#session-limits" aria-hidden="true" tabindex="-1">#</a><code>Session.Limits</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Limits<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span>UsageLimits<span class="h-p">?&gt;</span></span></code></pre>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="session-goal"><a class="anchor" href="#session-goal" aria-hidden="true" tabindex="-1">#</a><code>Session.Goal</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Goal<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span>SessionGoal<span class="h-p">?&gt;</span></span></code></pre>
+<p>The goal, once one was set; nil before. It stays after it is met or cleared, with that State.</p>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="session-queued"><a class="anchor" href="#session-queued" aria-hidden="true" tabindex="-1">#</a><code>Session.Queued</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Queued<span class="h-p">:</span> ReadValue<span class="h-p">&lt;{</span>string<span class="h-p">}&gt;</span></span></code></pre>
+<p>Messages waiting to be sent after the turn (the persistent queue).</p>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="session-send"><a class="anchor" href="#session-send" aria-hidden="true" tabindex="-1">#</a><code>Session:Send</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Send<span class="h-p">(</span>self<span class="h-p">,</span> text<span class="h-p">:</span> string<span class="h-p">):</span> <span class="h-p">()</span></span></code></pre>
+<p>Send a message: now if idle, else queued.</p>
+<p>Since 2.0. Needs <code>drive</code>.</p>
+<h3 id="session-steer"><a class="anchor" href="#session-steer" aria-hidden="true" tabindex="-1">#</a><code>Session:Steer</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Steer<span class="h-p">(</span>self<span class="h-p">,</span> text<span class="h-p">:</span> string<span class="h-p">):</span> <span class="h-p">()</span></span></code></pre>
+<p>Write into the running turn instead of queueing, where the backend’s caps allow (Backends caps.steer); else queues.</p>
+<p>Since 2.0. Needs <code>drive</code>.</p>
+<h3 id="session-interrupt"><a class="anchor" href="#session-interrupt" aria-hidden="true" tabindex="-1">#</a><code>Session:Interrupt</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Interrupt<span class="h-p">(</span>self<span class="h-p">):</span> <span class="h-p">()</span></span></code></pre>
+<p>Stop the running turn; a turn not ended 5 s later is force-stopped. The queue pauses.</p>
+<p>Since 2.0. Needs <code>drive</code>.</p>
+<h3 id="session-setmodel"><a class="anchor" href="#session-setmodel" aria-hidden="true" tabindex="-1">#</a><code>Session:SetModel</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> SetModel<span class="h-p">(</span>self<span class="h-p">,</span> model<span class="h-p">:</span> string<span class="h-p">):</span> <span class="h-p">()</span></span></code></pre>
+<p>Since 2.0. Needs <code>drive</code>.</p>
+<h3 id="session-setmode"><a class="anchor" href="#session-setmode" aria-hidden="true" tabindex="-1">#</a><code>Session:SetMode</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> SetMode<span class="h-p">(</span>self<span class="h-p">,</span> mode<span class="h-p">:</span> string<span class="h-p">):</span> <span class="h-p">()</span></span></code></pre>
+<p>“bypassPermissions” needs scope bypass; other modes scope drive.</p>
+<p>Since 2.0. Needs <code>drive</code>, <code class="long">bypass if mode is &quot;bypassPermissions&quot;</code>.</p>
+<h3 id="session-seteffort"><a class="anchor" href="#session-seteffort" aria-hidden="true" tabindex="-1">#</a><code>Session:SetEffort</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> SetEffort<span class="h-p">(</span>self<span class="h-p">,</span> effort<span class="h-p">:</span> string<span class="h-p">):</span> <span class="h-p">()</span></span></code></pre>
+<p>Since 2.0. Needs <code>drive</code>.</p>
+<h3 id="session-swap"><a class="anchor" href="#session-swap" aria-hidden="true" tabindex="-1">#</a><code>Session:Swap</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Swap<span class="h-p">(</span>self<span class="h-p">,</span> backend<span class="h-p">:</span> string<span class="h-p">):</span> Future<span class="h-p">&lt;</span>boolean<span class="h-p">&gt;</span></span></code></pre>
+<p>Change the thread’s coding agent, in place: the thread keeps its id, history, title, folder and cost, and backend (an id from Backends.All) gets the conversation, trimmed if it is long, with the user’s next message. Its model and effort are those of a new thread. H7 says in the thread what was handed over. Only “claude” and “codex” can take over a thread. The Future is true once done, which can take a few seconds (the old agent finishes writing its chat). It fails with h7/unavailable, saying why, and nothing changed: while a turn runs, an approval is open, a message is queued or a subagent works, and for a backend that is off, the thread’s own, or cannot start in the folder.</p>
+<p>Since 2.1. Needs <code>swap</code>.</p>
+<h2 id="sessions"><a class="anchor" href="#sessions" aria-hidden="true" tabindex="-1">#</a>Sessions</h2>
+<h3 id="sessions-all"><a class="anchor" href="#sessions-all" aria-hidden="true" tabindex="-1">#</a><code>Sessions.All</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">All<span class="h-p">:</span> ReadValue<span class="h-p">&lt;{</span>Session<span class="h-p">}&gt;</span></span></code></pre>
+<p>Every thread the server holds, dormant ones included.</p>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="sessions-get"><a class="anchor" href="#sessions-get" aria-hidden="true" tabindex="-1">#</a><code>Sessions:Get</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Get<span class="h-p">(</span>self<span class="h-p">,</span> id<span class="h-p">:</span> string<span class="h-p">):</span> Session<span class="h-p">?</span></span></code></pre>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="sessions-bychat"><a class="anchor" href="#sessions-bychat" aria-hidden="true" tabindex="-1">#</a><code>Sessions:ByChat</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> ByChat<span class="h-p">(</span>self<span class="h-p">,</span> chatId<span class="h-p">:</span> string<span class="h-p">):</span> Session<span class="h-p">?</span></span></code></pre>
+<p>The thread whose chat id (or earlier alias) is chatId.</p>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="sessions-opened"><a class="anchor" href="#sessions-opened" aria-hidden="true" tabindex="-1">#</a><code>Sessions.Opened</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Opened<span class="h-p">:</span> Signal<span class="h-p">&lt;</span>Session<span class="h-p">&gt;</span></span></code></pre>
+<p>A signal. Since 2.0. Needs <code>read</code>.</p>
+<h3 id="sessions-closed"><a class="anchor" href="#sessions-closed" aria-hidden="true" tabindex="-1">#</a><code>Sessions.Closed</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Closed<span class="h-p">:</span> Signal<span class="h-p">&lt;</span>Session<span class="h-p">&gt;</span></span></code></pre>
+<p>A signal. Since 2.0. Needs <code>read</code>.</p>
+<h3 id="sessions-usersent"><a class="anchor" href="#sessions-usersent" aria-hidden="true" tabindex="-1">#</a><code>Sessions.UserSent</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">UserSent<span class="h-p">:</span> Signal<span class="h-p">&lt;</span>Session<span class="h-p">,</span> UserMessage<span class="h-p">&gt;</span></span></code></pre>
+<p>You (or a plugin) sent a message.</p>
+<p>A signal. Since 2.0. Needs <code>read</code>.</p>
+<h3 id="sessions-turnstarted"><a class="anchor" href="#sessions-turnstarted" aria-hidden="true" tabindex="-1">#</a><code>Sessions.TurnStarted</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">TurnStarted<span class="h-p">:</span> Signal<span class="h-p">&lt;</span>Session<span class="h-p">&gt;</span></span></code></pre>
+<p>A signal. Since 2.0. Needs <code>read</code>.</p>
+<h3 id="sessions-turnended"><a class="anchor" href="#sessions-turnended" aria-hidden="true" tabindex="-1">#</a><code>Sessions.TurnEnded</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">TurnEnded<span class="h-p">:</span> Signal<span class="h-p">&lt;</span>Session<span class="h-p">,</span> TurnResult<span class="h-p">&gt;</span></span></code></pre>
+<p>A signal. Since 2.0. Needs <code>read</code>.</p>
+<h3 id="sessions-toolcalled"><a class="anchor" href="#sessions-toolcalled" aria-hidden="true" tabindex="-1">#</a><code>Sessions.ToolCalled</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">ToolCalled<span class="h-p">:</span> Signal<span class="h-p">&lt;</span>Session<span class="h-p">,</span> ToolCall<span class="h-p">&gt;</span></span></code></pre>
+<p>A signal. Since 2.0. Needs <code>read</code>.</p>
+<h3 id="sessions-toolfinished"><a class="anchor" href="#sessions-toolfinished" aria-hidden="true" tabindex="-1">#</a><code>Sessions.ToolFinished</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">ToolFinished<span class="h-p">:</span> Signal<span class="h-p">&lt;</span>Session<span class="h-p">,</span> ToolCall<span class="h-p">,</span> ToolResult<span class="h-p">&gt;</span></span></code></pre>
+<p>A signal. Since 2.0. Needs <code>read</code>.</p>
+<h3 id="sessions-textfinished"><a class="anchor" href="#sessions-textfinished" aria-hidden="true" tabindex="-1">#</a><code>Sessions.TextFinished</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">TextFinished<span class="h-p">:</span> Signal<span class="h-p">&lt;</span>Session<span class="h-p">,</span> TextBlock<span class="h-p">&gt;</span></span></code></pre>
+<p>An assistant text block finished.</p>
+<p>A signal. Since 2.0. Needs <code>read</code>.</p>
+<h3 id="sessions-thinkingfinished"><a class="anchor" href="#sessions-thinkingfinished" aria-hidden="true" tabindex="-1">#</a><code class="long">Sessions.ThinkingFinished</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">ThinkingFinished<span class="h-p">:</span> Signal<span class="h-p">&lt;</span>Session<span class="h-p">,</span> ThinkingBlock<span class="h-p">&gt;</span></span></code></pre>
+<p>A signal. Since 2.0. Needs <code>read</code>.</p>
+<h3 id="sessions-notice"><a class="anchor" href="#sessions-notice" aria-hidden="true" tabindex="-1">#</a><code>Sessions.Notice</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Notice<span class="h-p">:</span> Signal<span class="h-p">&lt;</span>Session<span class="h-p">,</span> SessionNotice<span class="h-p">&gt;</span></span></code></pre>
+<p>A signal. Since 2.0. Needs <code>read</code>.</p>
+<h3 id="sessions-ended"><a class="anchor" href="#sessions-ended" aria-hidden="true" tabindex="-1">#</a><code>Sessions.Ended</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Ended<span class="h-p">:</span> Signal<span class="h-p">&lt;</span>Session<span class="h-p">,</span> string<span class="h-p">&gt;</span></span></code></pre>
+<p>The backend process ended outside a close (a crash, a stop).</p>
+<p>A signal. Since 2.0. Needs <code>read</code>.</p>
+<h2 id="types"><a class="anchor" href="#types" aria-hidden="true" tabindex="-1">#</a>Types</h2>
+<h3 id="sessionstate"><a class="anchor" href="#sessionstate" aria-hidden="true" tabindex="-1">#</a><code>SessionState</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> SessionState <span class="h-p">=</span> <span class="h-s">&quot;idle&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;busy&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;waiting&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;dormant&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;ended&quot;</span></span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="contextuse"><a class="anchor" href="#contextuse" aria-hidden="true" tabindex="-1">#</a><code>ContextUse</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> ContextUse <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- Tokens in the context window now.</span>
+	Used<span class="h-p">:</span> number<span class="h-p">,</span>
+	<span class="h-c">--- The window&#x27;s size, or 0 when unknown (a reopened chat).</span>
+	Window<span class="h-p">:</span> number<span class="h-p">,</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="todo"><a class="anchor" href="#todo" aria-hidden="true" tabindex="-1">#</a><code>Todo</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> Todo <span class="h-p">=</span> <span class="h-p">{</span>
+	Content<span class="h-p">:</span> string<span class="h-p">,</span>
+	Status<span class="h-p">:</span> <span class="h-s">&quot;pending&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;in_progress&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;completed&quot;</span><span class="h-p">,</span>
+	ActiveForm<span class="h-p">:</span> string<span class="h-p">?,</span>
+<span class="h-p">}</span></code></pre>
+<p>One TodoWrite entry.</p>
+<p>Since 2.0.</p>
+<h3 id="usagelimits"><a class="anchor" href="#usagelimits" aria-hidden="true" tabindex="-1">#</a><code>UsageLimits</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> UsageLimits <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- The 5-hour window, 0 to 1.</span>
+	Session<span class="h-p">:</span> number<span class="h-p">?,</span>
+	<span class="h-c">--- The weekly window, 0 to 1.</span>
+	Weekly<span class="h-p">:</span> number<span class="h-p">?,</span>
+	<span class="h-c">--- When the 5-hour window resets, Unix ms, once the backend reported it.</span>
+	SessionResetsAtMs<span class="h-p">:</span> number<span class="h-p">?,</span>
+	<span class="h-c">--- When the weekly window resets, Unix ms, once the backend reported it.</span>
+	WeeklyResetsAtMs<span class="h-p">:</span> number<span class="h-p">?,</span>
+	<span class="h-c">--- When the limit that blocks turns resets, Unix ms: rate_limit_event&#x27;s</span>
+	<span class="h-c">--- top-level resetsAt, for the window its rateLimitType names (the</span>
+	<span class="h-c">--- status line&#x27;s &quot;limited · resets 14:05&quot;). nil until reported.</span>
+	ResetsAtMs<span class="h-p">:</span> number<span class="h-p">?,</span>
+	<span class="h-c">--- True while the backend refuses turns until ResetsAtMs.</span>
+	Limited<span class="h-p">:</span> boolean<span class="h-p">,</span>
+<span class="h-p">}</span></code></pre>
+<p>Plan usage limits the backend reported (Claude’s rate_limit_event).</p>
+<p>Since 2.0.</p>
+<h3 id="sessiongoal"><a class="anchor" href="#sessiongoal" aria-hidden="true" tabindex="-1">#</a><code>SessionGoal</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> SessionGoal <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- What the agent works toward.</span>
+	Condition<span class="h-p">:</span> string<span class="h-p">,</span>
+	<span class="h-c">--- &quot;set&quot;: it works toward it; &quot;unmet&quot;: a check at the end of a turn</span>
+	<span class="h-c">--- found it not met yet, and it goes on; &quot;met&quot;: a turn ended with it</span>
+	<span class="h-c">--- met, and it is off now; &quot;cleared&quot;: the user cleared it.</span>
+	State<span class="h-p">:</span> <span class="h-s">&quot;set&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;unmet&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;met&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;cleared&quot;</span><span class="h-p">,</span>
+	<span class="h-c">--- Why the last check found it unmet, if it said.</span>
+	Reason<span class="h-p">:</span> string<span class="h-p">?,</span>
+	<span class="h-c">--- When it reached State (Unix ms).</span>
+	AtMs<span class="h-p">:</span> number<span class="h-p">,</span>
+<span class="h-p">}</span></code></pre>
+<p>The thread’s goal (Claude Code’s <code class="nw">/goal</code>), from its last goal event.</p>
+<p>Since 2.0.</p>
+<h3 id="toolkind"><a class="anchor" href="#toolkind" aria-hidden="true" tabindex="-1">#</a><code>ToolKind</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> ToolKind <span class="h-p">=</span> <span class="h-s">&quot;run&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;look&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;edit&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;create&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;web&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;agent&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;plan&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;mcp&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;other&quot;</span></span></code></pre>
+<p>A tool call, described the same way for every backend (the canonical ToolView from h7-backend; no plugin parses Claude’s tool names).</p>
+<p>Since 2.0.</p>
+<h3 id="toolcall"><a class="anchor" href="#toolcall" aria-hidden="true" tabindex="-1">#</a><code>ToolCall</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> ToolCall <span class="h-p">=</span> <span class="h-p">{</span>
+	Id<span class="h-p">:</span> string<span class="h-p">,</span>
+	<span class="h-c">--- The backend&#x27;s own tool name (&quot;Bash&quot;, &quot;mcp__h7__git_status&quot;).</span>
+	Name<span class="h-p">:</span> string<span class="h-p">,</span>
+	Kind<span class="h-p">:</span> ToolKind<span class="h-p">,</span>
+	<span class="h-c">--- &quot;Run&quot;, &quot;Read&quot;, &quot;Edit&quot;, &quot;Task&quot;...</span>
+	Verb<span class="h-p">:</span> string<span class="h-p">,</span>
+	<span class="h-c">--- What it works on, for display: a command&#x27;s first line, a relative</span>
+	<span class="h-c">--- path, a URL. Never match a policy on it; use Subjects.</span>
+	Target<span class="h-p">:</span> string<span class="h-p">,</span>
+	<span class="h-c">--- What approval patterns match, in full: for a command, the whole</span>
+	<span class="h-c">--- command, then each part split at ;, &amp;, | and line breaks, trimmed;</span>
+	<span class="h-c">--- for a file tool, its path with \ read as /, and on Windows also</span>
+	<span class="h-c">--- lowercased (match a path pattern there after the same two steps, so</span>
+	<span class="h-c">--- C:/Repo/.ENV and c:\repo\.env are one path); for a web fetch, the</span>
+	<span class="h-c">--- URL&#x27;s host, lowercased. {} for any other tool. The approvals</span>
+	<span class="h-c">--- plugin&#x27;s v1 matcher sees the same texts, so policy is unchanged.</span>
+	Subjects<span class="h-p">:</span> <span class="h-p">{</span> string <span class="h-p">},</span>
+	<span class="h-c">--- The raw input, read-only. Prefer Kind/Verb/Subjects.</span>
+	Input<span class="h-p">:</span> any<span class="h-p">,</span>
+	<span class="h-c">--- Set for a call made inside a subagent.</span>
+	AgentId<span class="h-p">:</span> string<span class="h-p">?,</span>
+	AtMs<span class="h-p">:</span> number<span class="h-p">,</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="toolresult"><a class="anchor" href="#toolresult" aria-hidden="true" tabindex="-1">#</a><code>ToolResult</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> ToolResult <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- A short summary (&quot;6 lines&quot;, &quot;+2 -1&quot;, &quot;exit 1&quot;).</span>
+	Summary<span class="h-p">:</span> string<span class="h-p">,</span>
+	<span class="h-c">--- The first 4 KiB of the output.</span>
+	Output<span class="h-p">:</span> string<span class="h-p">,</span>
+	IsError<span class="h-p">:</span> boolean<span class="h-p">,</span>
+	DurationMs<span class="h-p">:</span> number<span class="h-p">?,</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="turnresult"><a class="anchor" href="#turnresult" aria-hidden="true" tabindex="-1">#</a><code>TurnResult</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> TurnResult <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- The turn&#x27;s id, stable across a replay: count a turn once by it.</span>
+	Id<span class="h-p">:</span> string<span class="h-p">,</span>
+	<span class="h-c">--- When it ended, Unix ms.</span>
+	AtMs<span class="h-p">:</span> number<span class="h-p">,</span>
+	IsError<span class="h-p">:</span> boolean<span class="h-p">,</span>
+	<span class="h-c">--- Interrupted by the user (Esc) or by a stop.</span>
+	Interrupted<span class="h-p">:</span> boolean<span class="h-p">,</span>
+	DurationMs<span class="h-p">:</span> number<span class="h-p">?,</span>
+	<span class="h-c">--- The model that answered, as the backend names it.</span>
+	Model<span class="h-p">:</span> string<span class="h-p">?,</span>
+	CostUsd<span class="h-p">:</span> number<span class="h-p">?,</span>
+	<span class="h-c">--- The turn&#x27;s token counts, as the backend reported them; nil when it</span>
+	<span class="h-c">--- reported none.</span>
+	InputTokens<span class="h-p">:</span> number<span class="h-p">?,</span>
+	OutputTokens<span class="h-p">:</span> number<span class="h-p">?,</span>
+	CacheReadTokens<span class="h-p">:</span> number<span class="h-p">?,</span>
+	CacheCreationTokens<span class="h-p">:</span> number<span class="h-p">?,</span>
+	<span class="h-c">--- The turn&#x27;s last assistant text, first 4 KiB.</span>
+	LastText<span class="h-p">:</span> string<span class="h-p">?,</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="textblock"><a class="anchor" href="#textblock" aria-hidden="true" tabindex="-1">#</a><code>TextBlock</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> TextBlock <span class="h-p">=</span> <span class="h-p">{</span> Id<span class="h-p">:</span> string<span class="h-p">,</span> Text<span class="h-p">:</span> string<span class="h-p">,</span> AtMs<span class="h-p">:</span> number <span class="h-p">}</span></span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="thinkingblock"><a class="anchor" href="#thinkingblock" aria-hidden="true" tabindex="-1">#</a><code>ThinkingBlock</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> ThinkingBlock <span class="h-p">=</span> <span class="h-p">{</span>
+	Id<span class="h-p">:</span> string<span class="h-p">,</span>
+	<span class="h-c">--- Empty for redacted thinking.</span>
+	Text<span class="h-p">:</span> string<span class="h-p">,</span>
+	DurationMs<span class="h-p">:</span> number<span class="h-p">?,</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="usermessage"><a class="anchor" href="#usermessage" aria-hidden="true" tabindex="-1">#</a><code>UserMessage</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> UserMessage <span class="h-p">=</span> <span class="h-p">{</span>
+	Text<span class="h-p">:</span> string<span class="h-p">,</span>
+	<span class="h-c">--- Images and context chips sent with it.</span>
+	Attachments<span class="h-p">:</span> number<span class="h-p">,</span>
+	<span class="h-c">--- &quot;user&quot;, or the plugin that sent it with Session:Send.</span>
+	From<span class="h-p">:</span> string<span class="h-p">,</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="sessionnotice"><a class="anchor" href="#sessionnotice" aria-hidden="true" tabindex="-1">#</a><code>SessionNotice</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> SessionNotice <span class="h-p">=</span> <span class="h-p">{</span> Level<span class="h-p">:</span> Level<span class="h-p">,</span> Text<span class="h-p">:</span> string <span class="h-p">}</span></span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="backgroundinfo"><a class="anchor" href="#backgroundinfo" aria-hidden="true" tabindex="-1">#</a><code>BackgroundInfo</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> BackgroundInfo <span class="h-p">=</span> <span class="h-p">{</span> By<span class="h-p">:</span> string<span class="h-p">,</span> Name<span class="h-p">:</span> string<span class="h-p">,</span> StartedAtMs<span class="h-p">:</span> number <span class="h-p">}</span></span></code></pre>
+<p>A thread started by Agents:Start.</p>
+<p>Since 2.0.</p></div>
+<footer class="doc-foot"><nav class="pager" aria-label="Previous and next page"><a class="prev" href="/docs/plugins/api/theme/" rel="prev"><span class="label">Previous</span>Theme</a><a class="next" href="/docs/plugins/api/chat/" rel="next"><span class="label">Next</span>Chat</a></nav><p class="edit"><a href="https://github.com/hkfe/h7/edit/staging/docs/plugins/api/sessions.md">Edit this page on GitHub</a> <span class="label">docs/plugins/api/sessions.md</span></p></footer>
+</article>
+</main>
+<nav class="side" id="docs-nav" aria-label="Docs"><div class="search" id="search" hidden><label class="label" for="q">Search the docs</label><input type="search" id="q" autocomplete="off" spellcheck="false" placeholder="Search" aria-controls="hits" aria-describedby="search-help"><p id="search-help" class="sr-only">Results show below as you type; Up and Down move, Enter opens.</p><ul id="hits" hidden></ul></div><p class="side-home"><a href="/docs/">Docs home</a></p><details class="side-g" open><summary><span>Guide</span><i>8</i></summary><ul><li><a href="/docs/guide/install/">Install</a></li><li><a href="/docs/guide/first-thread/">Your first thread</a></li><li><a href="/docs/guide/keys/">Keys</a></li><li><a href="/docs/guide/config/">Configuration</a></li><li><a href="/docs/guide/plugins/">Plugins</a></li><li><a href="/docs/guide/update/">Update</a></li><li><a href="/docs/guide/privacy/">Privacy</a></li><li><a href="/docs/guide/troubleshooting/">Troubleshooting</a></li></ul></details><details class="side-g" open><summary><span>Plugin API</span><i>4</i></summary><ul><li><a href="/docs/api/core-and-plugins/">Core and plugins</a></li><li><a href="/docs/api/manifest/">Manifest</a></li><li><a href="/docs/api/reference/">API reference</a></li><li><a href="/docs/api/contract/">Contract</a></li></ul></details><details class="side-g" open><summary><span>Writing plugins</span><i>1</i></summary><ul><li><a href="/docs/plugins/">Writing plugins</a></li></ul></details><details class="side-g" open><summary><span>Services</span><i>30</i></summary><ul><li><a href="/docs/plugins/api/">Plugin API reference</a></li><li><a href="/docs/plugins/api/ui/">UI</a></li><li><a href="/docs/plugins/api/input/">Input</a></li><li><a href="/docs/plugins/api/theme/">Theme</a></li><li><a href="/docs/plugins/api/sessions/" aria-current="page">Sessions</a></li><li><a href="/docs/plugins/api/chat/">Chat</a></li><li><a href="/docs/plugins/api/settings/">Settings</a></li><li><a href="/docs/plugins/api/storage/">Storage</a></li><li><a href="/docs/plugins/api/net/">Net</a></li><li><a href="/docs/plugins/api/exec/">Exec</a></li><li><a href="/docs/plugins/api/fs/">Fs</a></li><li><a href="/docs/plugins/api/secrets/">Secrets</a></li><li><a href="/docs/plugins/api/notify/">Notify</a></li><li><a href="/docs/plugins/api/presence/">Presence</a></li><li><a href="/docs/plugins/api/clipboard/">Clipboard</a></li><li><a href="/docs/plugins/api/plugins/">Plugins</a></li><li><a href="/docs/plugins/api/tasks/">Tasks</a></li><li><a href="/docs/plugins/api/log/">Log</a></li><li><a href="/docs/plugins/api/agents/">Agents</a></li><li><a href="/docs/plugins/api/approvals/">Approvals</a></li><li><a href="/docs/plugins/api/history/">History</a></li><li><a href="/docs/plugins/api/model/">Model</a></li><li><a href="/docs/plugins/api/tools/">Tools</a></li><li><a href="/docs/plugins/api/prompt/">Prompt</a></li><li><a href="/docs/plugins/api/workspace/">Workspace</a></li><li><a href="/docs/plugins/api/git/">Git</a></li><li><a href="/docs/plugins/api/backends/">Backends</a></li><li><a href="/docs/plugins/api/windows/">Windows</a></li><li><a href="/docs/plugins/api/shared/">Shared types and the h7 global</a></li><li><a href="/docs/plugins/api/testing/">The test harness</a></li></ul></details><details class="side-g" open><summary><span>Plugin directory</span><i>1</i></summary><ul><li><a href="/docs/plugins/directory/">Plugin directory</a></li></ul></details></nav>
+<nav class="toc" aria-labelledby="toc-title"><h2 class="side-sec" id="toc-title">On this page</h2><ul><li class="l2"><a href="#scopes">Scopes</a></li><li class="l2"><a href="#session">Session</a></li><li class="l3"><a href="#session-id"><code>Session.Id</code></a></li><li class="l3"><a href="#session-cwd"><code>Session.Cwd</code></a></li><li class="l3"><a href="#session-backend"><code>Session.Backend</code></a></li><li class="l3"><a href="#session-background"><code>Session.Background</code></a></li><li class="l3"><a href="#session-chatid"><code>Session.ChatId</code></a></li><li class="l3"><a href="#session-title"><code>Session.Title</code></a></li><li class="l3"><a href="#session-name"><code>Session.Name</code></a></li><li class="l3"><a href="#session-model"><code>Session.Model</code></a></li><li class="l3"><a href="#session-mode"><code>Session.Mode</code></a></li><li class="l3"><a href="#session-effort"><code>Session.Effort</code></a></li><li class="l3"><a href="#session-state"><code>Session.State</code></a></li><li class="l3"><a href="#session-action"><code>Session.Action</code></a></li><li class="l3"><a href="#session-asks"><code>Session.Asks</code></a></li><li class="l3"><a href="#session-sincems"><code>Session.SinceMs</code></a></li><li class="l3"><a href="#session-context"><code>Session.Context</code></a></li><li class="l3"><a href="#session-costusd"><code>Session.CostUsd</code></a></li><li class="l3"><a href="#session-todos"><code>Session.Todos</code></a></li><li class="l3"><a href="#session-windows"><code>Session.Windows</code></a></li><li class="l3"><a href="#session-limits"><code>Session.Limits</code></a></li><li class="l3"><a href="#session-goal"><code>Session.Goal</code></a></li><li class="l3"><a href="#session-queued"><code>Session.Queued</code></a></li><li class="l3"><a href="#session-send"><code>Session:Send</code></a></li><li class="l3"><a href="#session-steer"><code>Session:Steer</code></a></li><li class="l3"><a href="#session-interrupt"><code>Session:Interrupt</code></a></li><li class="l3"><a href="#session-setmodel"><code>Session:SetModel</code></a></li><li class="l3"><a href="#session-setmode"><code>Session:SetMode</code></a></li><li class="l3"><a href="#session-seteffort"><code>Session:SetEffort</code></a></li><li class="l3"><a href="#session-swap"><code>Session:Swap</code></a></li><li class="l2"><a href="#sessions">Sessions</a></li><li class="l3"><a href="#sessions-all"><code>Sessions.All</code></a></li><li class="l3"><a href="#sessions-get"><code>Sessions:Get</code></a></li><li class="l3"><a href="#sessions-bychat"><code>Sessions:ByChat</code></a></li><li class="l3"><a href="#sessions-opened"><code>Sessions.Opened</code></a></li><li class="l3"><a href="#sessions-closed"><code>Sessions.Closed</code></a></li><li class="l3"><a href="#sessions-usersent"><code>Sessions.UserSent</code></a></li><li class="l3"><a href="#sessions-turnstarted"><code>Sessions.TurnStarted</code></a></li><li class="l3"><a href="#sessions-turnended"><code>Sessions.TurnEnded</code></a></li><li class="l3"><a href="#sessions-toolcalled"><code>Sessions.ToolCalled</code></a></li><li class="l3"><a href="#sessions-toolfinished"><code>Sessions.ToolFinished</code></a></li><li class="l3"><a href="#sessions-textfinished"><code>Sessions.TextFinished</code></a></li><li class="l3"><a href="#sessions-thinkingfinished"><code class="long">Sessions.ThinkingFinished</code></a></li><li class="l3"><a href="#sessions-notice"><code>Sessions.Notice</code></a></li><li class="l3"><a href="#sessions-ended"><code>Sessions.Ended</code></a></li><li class="l2"><a href="#types">Types</a></li><li class="l3"><a href="#sessionstate"><code>SessionState</code></a></li><li class="l3"><a href="#contextuse"><code>ContextUse</code></a></li><li class="l3"><a href="#todo"><code>Todo</code></a></li><li class="l3"><a href="#usagelimits"><code>UsageLimits</code></a></li><li class="l3"><a href="#sessiongoal"><code>SessionGoal</code></a></li><li class="l3"><a href="#toolkind"><code>ToolKind</code></a></li><li class="l3"><a href="#toolcall"><code>ToolCall</code></a></li><li class="l3"><a href="#toolresult"><code>ToolResult</code></a></li><li class="l3"><a href="#turnresult"><code>TurnResult</code></a></li><li class="l3"><a href="#textblock"><code>TextBlock</code></a></li><li class="l3"><a href="#thinkingblock"><code>ThinkingBlock</code></a></li><li class="l3"><a href="#usermessage"><code>UserMessage</code></a></li><li class="l3"><a href="#sessionnotice"><code>SessionNotice</code></a></li><li class="l3"><a href="#backgroundinfo"><code>BackgroundInfo</code></a></li></ul></nav>
+</div>
+<footer class="foot">
+  <div class="wrap">
+    <p class="foot-say"><span>A platform for all your agents.</span> <span>We cover the infrastructure for you.</span></p>
+    <div class="foot-row">
+      <a class="foot-mark" href="/" aria-label="H7, home"><svg class="footmark" data-mark="13" viewBox="0 0 12.9 7.9" width="208" height="128" fill="#ff6a1f" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="0" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="0" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="0" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="0" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="0" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="0" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="0" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="1" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="1" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="1" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="1" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="1" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="1" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="1" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="1" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="2" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="2" width=".9" height=".9" data-c="1" data-y="1"/><rect x="2" y="2" width=".9" height=".9" data-c="2" data-y="1"/><rect x="3" y="2" width=".9" height=".9" data-c="3" data-y="1"/><rect x="4" y="2" width=".9" height=".9" data-c="4" data-y="1"/><rect x="11" y="2" width=".9" height=".9" data-c="11" data-y="1"/><rect x="12" y="2" width=".9" height=".9" data-c="12" data-y="1"/><rect x="0" y="3" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="3" width=".9" height=".9" data-c="1" data-y="1"/><rect x="4" y="3" width=".9" height=".9" data-c="4" data-y="1"/><rect x="5" y="3" width=".9" height=".9" data-c="5" data-y="1"/><rect x="10" y="3" width=".9" height=".9" data-c="10" data-y="1"/><rect x="11" y="3" width=".9" height=".9" data-c="11" data-y="1"/><rect x="0" y="4" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="4" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="4" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="4" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="4" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="4" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="5" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="5" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="5" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="5" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="5" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="5" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="6" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="6" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="6" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="6" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="6" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="6" width=".9" height=".9" data-c="10" data-y="3"/><rect x="0" y="7" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="7" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="7" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="7" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="7" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="7" width=".9" height=".9" data-c="10" data-y="3"/></svg></a>
+      <div class="foot-go">
+        <a class="key key-ember key-go" href="/#install">Install H7</a>
+        <p>Free. No account.</p>
+      </div>
+    </div>
+    <div class="foot-base">
+      <nav class="foot-nav" aria-label="Footer">
+        <a href="/docs/">Docs</a><a href="/plugins/">Plugins</a><a href="/roadmap/">Roadmap</a><a href="/changelog/">Changelog</a><a href="/status/">Status</a><a href="https://github.com/hkfe/h7">GitHub</a><a href="/docs/guide/privacy/">Privacy</a>
+      </nav>
+      <p>H7 is early. Expect changes.</p>
+    </div>
+  </div>
+  <div class="edge edge-o foot-edge" aria-hidden="true"></div>
+</footer>
+</body>
+</html>

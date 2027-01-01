@@ -13,6 +13,7 @@ local METHODS = {
 	"Command",
 	"Key",
 	"Invoke",
+	"Hook",
 	"Emit",
 	"Advance",
 	"Now",
