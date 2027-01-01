@@ -143,7 +143,7 @@ fn reply(changed: bool, pending: bool) -> t::SetRouteReply {
 }
 
 /// `swap_backend`'s `swapped`.
-async fn swap(r: &mut Rig, at: &Address, backend: &str) -> bool {
+pub(crate) async fn swap(r: &mut Rig, at: &Address, backend: &str) -> bool {
     let req = t::SwapBackendRequest {
         backend: backend.into(),
         model: None,
@@ -178,7 +178,7 @@ async fn wait_kind(r: &Rig, at: &Address, kind: &str) {
 }
 
 /// Polls (at most 5 s) until the thread runs on `backend`.
-async fn wait_on(r: &Rig, at: &Address, backend: &str) {
+pub(crate) async fn wait_on(r: &Rig, at: &Address, backend: &str) {
     for _ in 0..500 {
         if state(r, at)
             .await

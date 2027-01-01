@@ -375,3 +375,33 @@ fn the_seed_table_parses_and_says_the_backend_takes_over() {
         assert!(matches!(err(&bad), ManifestError::BadSeed { .. }), "{bad}");
     }
 }
+
+/// `[tools]` says how the agent gets plugin tools (plugin API v3 14.1).
+/// Without it a backend offers none; only an `api` backend runs them
+/// natively.
+#[test]
+fn the_tools_table_says_how_plugin_tools_reach_the_agent() {
+    let m = BackendManifest::parse(FULL).unwrap();
+    assert_eq!(m.tools.plugin_tools, PluginTools::None);
+    assert_eq!(m.tools.transport, McpTransport::Http);
+
+    let mcp = format!("{FULL}\n[tools]\nplugin_tools = \"mcp\"\ntransport = \"stdio\"\n");
+    let tools = BackendManifest::parse(&mcp).unwrap().tools;
+    assert_eq!(tools.plugin_tools, PluginTools::Mcp);
+    assert_eq!(tools.transport, McpTransport::Stdio);
+    assert_eq!(tools.plugin_tools.name(), "mcp");
+
+    let native = format!("{API}\n[tools]\nplugin_tools = \"native\"\n");
+    let tools = BackendManifest::parse(&native).unwrap().tools;
+    assert_eq!(tools.plugin_tools, PluginTools::Native);
+
+    let cli_native = format!("{FULL}\n[tools]\nplugin_tools = \"native\"\n");
+    assert!(matches!(err(&cli_native), ManifestError::BadTools { .. }));
+    for bad in [
+        format!("{FULL}\n[tools]\nplugin_tools = \"some\"\n"),
+        format!("{FULL}\n[tools]\ntransport = \"pipe\"\n"),
+        format!("{FULL}\n[tools]\nunknown = 1\n"),
+    ] {
+        assert!(matches!(err(&bad), ManifestError::Toml(_)), "{bad}");
+    }
+}

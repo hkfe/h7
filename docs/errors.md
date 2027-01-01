@@ -103,6 +103,7 @@ Most codes show their filled message. Some show less, because their text may hol
 - [problems](#problems)
 - [prompt](#prompt)
 - [registry](#registry)
+- [schedule](#schedule)
 - [sdk](#sdk)
 - [search](#search)
 - [secrets](#secrets)
@@ -3697,6 +3698,91 @@ H7 installs plugins only from its signed registry. The index, or a build in it, 
 - Since: 0.6.0
 - Renamed from: `h7/signature`
 
+## schedule
+
+Timers and recurring jobs a plugin owns, kept by the server.
+
+Prefix: `schedule_`. Owner: `server/services/schema/schedule.toml`.
+
+<a id="h7-schedule_bad_spec"></a>
+
+### `h7/schedule_bad_spec`
+
+input · error · plugin author · do not retry
+
+**Not a valid job**
+
+A job has exactly one of at, every_ms and cron, and a cron line that runs.
+
+- Message: `that job is not valid: {why}`
+- Next: update the plugin, or tell its author: /plugin log shows what it did
+- Fix: give exactly one of at, every_ms and cron
+- Caller's fault: whoever sent the request fixes it.
+- Since: 0.6.0
+
+<a id="h7-schedule_limit"></a>
+
+### `h7/schedule_limit`
+
+limit · error · plugin author · do not retry
+
+**Over a job limit**
+
+Jobs have limits: 16 per plugin, 256 per server, a period of at least 60 s, at most 366 days ahead and a payload of at most 16 KB.
+
+- Message: `{what} (the limit is {max})`
+- Next: update the plugin, or tell its author: /plugin log shows what it did
+- Fix: keep the job within the limits of plugin API v3 23.5
+- Since: 0.6.0
+
+<a id="h7-schedule_no_owner"></a>
+
+### `h7/schedule_no_owner`
+
+input · error · plugin author · do not retry
+
+**Only plugins have jobs**
+
+Only plugins have jobs.
+
+- Message: `{caller} is not a plugin, so it has no jobs`
+- Next: update the client or plugin that sent it, or tell its author
+- Fix: call schedule from a plugin
+- Caller's fault: whoever sent the request fixes it.
+- Since: 0.6.0
+
+<a id="h7-schedule_no_person"></a>
+
+### `h7/schedule_no_person`
+
+grant · error · plugin author · do not retry
+
+**No person is there for a scheduled run**
+
+A scheduled run may notify, read and write, but may not start a turn, send to an agent or ask.
+
+- Message: `a scheduled run cannot {what}: no person is there`
+- Next: update the plugin, or tell its author: /plugin log shows what it did
+- Fix: notify instead, and do the rest when the person runs a command
+- Caller's fault: whoever sent the request fixes it.
+- Since: 0.6.0
+
+<a id="h7-schedule_undeclared"></a>
+
+### `h7/schedule_undeclared`
+
+grant · error · plugin author · do not retry
+
+**The plugin did not declare this job**
+
+A plugin sets only the jobs its manifest declares.
+
+- Message: `{name} is not a job the plugin declares`
+- Next: update the plugin, or tell its author: /plugin log shows what it did
+- Fix: declare it as [schedule.&lt;name>] with a why in plugin.toml
+- Caller's fault: whoever sent the request fixes it.
+- Since: 0.6.0
+
 ## sdk
 
 The TypeScript SDK: its link, calls and streams.
@@ -4088,6 +4174,19 @@ h7 · fatal · H7 · do not retry
 Every error code is declared once across H7 and its schemas.
 
 - Next: rename one in the schema and regenerate
+- Since: 0.6.0
+
+<a id="h7-server_mcp_bad_reply"></a>
+
+### `h7/server_mcp_bad_reply`
+
+h7 · error · H7 · do not retry
+
+**The MCP endpoint could not read the tools service's answer**
+
+An agent CLI called a plugin tool through the MCP endpoint, and svc/tools gave an answer that is empty or does not decode. It is a bug in H7.
+
+- Next: it was logged in server.log; attach those lines to a bug report
 - Since: 0.6.0
 
 <a id="h7-server_old_home"></a>

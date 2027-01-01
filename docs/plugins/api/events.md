@@ -49,7 +49,7 @@ Each kind's `Body`, as Luau sees it.
 | `catalog.plugin_commands_set` | `Plugin: string`, `Commands: { CatalogCommand }` | A plugin's whole contribution to the commands list (set_plugin_commands). |
 | `catalog.plugin_options_set` | `Plugin: string`, `Options: { CatalogOption }` | A plugin's whole contribution to the settings list (set_plugin_options), with no values. |
 | `catalog.provider_removed` | `Id: string` | A provider is gone; the catalog deriver removes its node and its models. |
-| `catalog.provider_set` | `Id: string`, `Label: string`, `Enabled: boolean`, `Reason: string?`, `Order: number`, `Models: { CatalogModelEntry }`, `Commands: { CatalogCommand }`, `TakesOver: boolean?`, `Default: boolean?`, `Accounts: { CatalogAccount }`, `HookCoverage: { CatalogHookCoverage }` | A provider's whole entry changed: its state, every model and every command. |
+| `catalog.provider_set` | `Id: string`, `Label: string`, `Enabled: boolean`, `Reason: string?`, `Order: number`, `Models: { CatalogModelEntry }`, `Commands: { CatalogCommand }`, `TakesOver: boolean?`, `Default: boolean?`, `Accounts: { CatalogAccount }`, `HookCoverage: { CatalogHookCoverage }`, `PluginTools: CatalogPluginTools?` | A provider's whole entry changed: its state, every model and every command. |
 | `catalog.selected` | `Thread: string`, `Provider: string`, `Model: string`, `Options: { [string]: string }`, `Account: string?` | A thread's whole selection changed (select). |
 | `catalog.setting_changed` | `Id: string`, `Value: string` | A builtin setting's value changed (set). |
 | `catalog.settings_set` | `Settings: { CatalogOption }` | The settings list changed. |
@@ -60,6 +60,10 @@ Each kind's `Body`, as Luau sees it.
 | `plugins.refused` | `Name: string`, `Refusals: { PluginsRefusal }` | The calls the Warden refused a plugin, every row, for the Plugin node's refusals (contract spec 8.1). |
 | `plugins.started` | `Name: string`, `Version: string`, `Runs: string`, `Trust: PluginsTrust?` | A plugin started. |
 | `plugins.stopped` | `Name: string`, `Code: string`, `Message: string`, `Cause: string`, `Restarts: number`, `Problem: ProblemsProblem?` | A plugin stopped (spec 10.2). |
+| `schedule.job_advanced` | `Name: string`, `BaseMs: number?`, `RanMs: number?` | A job's next run moved on: it ran, or a run was skipped. |
+| `schedule.job_cancelled` | `Name: string` | A job was cancelled. |
+| `schedule.job_set` | `Name: string`, `Spec: ScheduleJobSpec`, `BaseMs: number` | A job was set. |
+| `schedule.jobs_cleared` | `Reason: string` | Every job of the plugin went, as it was uninstalled. |
 | `storage.removed` | `Key: string` | A value was removed. |
 | `storage.stored` | `Key: string`, `Value: buffer` | A value was set. |
 | `thread.agent_ended` | `Child: string`, `Status: ThreadAgentStatus`, `Result: string` | A subagent ended; written to the parent and the child. |

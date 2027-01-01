@@ -1480,6 +1480,8 @@ dependencies = [
  "h7-backend-contract",
  "h7-backend-runtime",
  "h7-errors",
+ "h7-services-api",
+ "h7-svc-tools",
  "h7-warden",
  "jsonschema",
  "serde",
@@ -1854,6 +1856,7 @@ dependencies = [
  "blake3",
  "bytes",
  "futures-util",
+ "getrandom 0.4.4",
  "h7-accounts",
  "h7-backend-acp",
  "h7-backend-claude",
@@ -1888,6 +1891,7 @@ dependencies = [
  "h7-svc-notices",
  "h7-svc-notify",
  "h7-svc-problems",
+ "h7-svc-schedule",
  "h7-svc-search",
  "h7-svc-secrets",
  "h7-svc-storage",
@@ -2261,6 +2265,20 @@ dependencies = [
  "h7-services-host",
  "prost",
  "tokio",
+]
+
+[[package]]
+name = "h7-svc-schedule"
+version = "0.6.0-dev"
+dependencies = [
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "prost",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

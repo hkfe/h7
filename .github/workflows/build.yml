@@ -251,6 +251,12 @@ jobs:
           cp -R dist/h7up "$out/$name/h7up"
           cp LICENSE "$out/$name/"
           if [ -f CHANGELOG.md ]; then cp CHANGELOG.md "$out/$name/"; fi
+          # The plugin API types, for plugin authors' editors: h7-server
+          # plugin types copies share/h7/types/h7.d.luau into a plugin's
+          # types/ (plugin API v3 16.2). Windows runners name it python.
+          py=python3
+          if [ "$RUNNER_OS" = "Windows" ]; then py=python; fi
+          "$py" devtools/docs/examples.py bundle --out "$out/$name/share/h7/types/h7.d.luau"
           cat > "$out/$name/README.txt" <<EOF
           h7 $VERSION ($TARGET)
 
@@ -262,6 +268,9 @@ jobs:
           fake-claude, scenarios/
                       a stand-in for Claude with scripted sessions, for
                       h7 plugin play (a playground for plugin authors)
+          share/h7/types/
+                      the plugin API's Luau types, which h7 plugin types
+                      copies into a plugin folder for editors
 
           Keep these together, and put this folder on your PATH.
 
@@ -285,6 +294,8 @@ jobs:
           mkdir -p "$out/$server"
           cp "dist/h7-server$exe" LICENSE "$out/$server/"
           cp -R dist/h7pkg "$out/$server/h7pkg"
+          mkdir -p "$out/$server/share/h7"
+          cp -R "$out/$name/share/h7/types" "$out/$server/share/h7/types"
           if [ "$RUNNER_OS" != "Windows" ]; then
             cp packaging/systemd/h7-server.service "$out/$server/"
           fi
@@ -294,6 +305,8 @@ jobs:
           h7-server   the server: clients (h7) connect to it on this machine,
                       at ~/.h7/h7.sock (a named pipe on Windows), or over SSH
           h7pkg/      the plugin install handler (needs Python 3.9+)
+          share/h7/types/
+                      the plugin API's Luau types, for plugin authors
 
           The full archive, h7-$VERSION-$TARGET, adds the terminal client
           and h7 update.
@@ -302,6 +315,12 @@ jobs:
           EOF
           cd "$out"
           for folder in "$name" "$server"; do
+            # Each archive lists the types folder, or the release fails.
+            ls -l "$folder/share/h7/types"
+            if [ ! -s "$folder/share/h7/types/h7.d.luau" ]; then
+              echo "::error::$folder has no share/h7/types/h7.d.luau."
+              exit 1
+            fi
             if [ "$RUNNER_OS" = "Windows" ]; then
               archive="$folder.zip"
               7z a -tzip "$archive" "$folder" > /dev/null

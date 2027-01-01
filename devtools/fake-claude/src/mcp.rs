@@ -9,7 +9,8 @@
 //! {...}}, ...]`; `"server"` defaults to `h7`. A server that cannot start
 //! gives `{"server", "start_error"}`. Each server's stdin is closed once
 //! its calls are done, so it exits; its stderr goes to
-//! `fake-claude.mcp-<server>.stderr`.
+//! `fake-claude.mcp-<server>.stderr`. An HTTP server is not reached: it
+//! gives `{"server", "start_error"}`.
 
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
@@ -37,6 +38,11 @@ pub fn run(config: &Value) {
 }
 
 fn serve(name: &str, server: &Value, calls: &[&Value]) {
+    // It speaks only stdio MCP: an HTTP server is named, not reached.
+    if server["type"] == "http" {
+        out(json!({"server": name, "start_error": "fake-claude speaks only stdio MCP"}));
+        return;
+    }
     let mut command = Command::new(server["command"].as_str().unwrap_or_default());
     for arg in server["args"].as_array().into_iter().flatten() {
         command.arg(arg.as_str().unwrap_or_default());
