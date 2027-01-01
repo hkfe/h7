@@ -2,7 +2,7 @@
 
 ## 0.10.0
 
-- New setting `deny_push_after_failed_tests`, off by default: denies a `git push` while the last test run in the same thread failed, on every backend. It is a `tool.check` handler and reads the thread's tool calls and results (`threads`), so this version asks for the hook permission.
+- New setting `deny_push_after_failed_tests`, off by default: denies a `git push` while the last test run in the same thread failed, on every backend. It is a `tool.check` handler and reads the thread's tool calls and results (`threads`), so H7 asks for the hook permission the first time this version runs. A test run you declined does not count, nor does a failed one a stop cut short.
 
 ## 0.9.0
 

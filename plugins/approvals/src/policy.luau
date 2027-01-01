@@ -3,7 +3,10 @@
 -- the last test run in its thread failed. init.luau feeds in each thread's
 -- tool calls and results; a call is a test run when its command starts with
 -- a test runner (`cargo test`, `npm test`, `pytest`...), and it failed when
--- its result is an error (the command exited non-zero). Commands are read
+-- its result is an error (the command exited non-zero). A test run the
+-- person declined, or one cut short by a stop, did not fail: a call whose
+-- approval was denied or cancelled is dropped, and a failed result that is
+-- the last one before a stopped turn ends is forgotten. Commands are read
 -- from the call's view, the same on every backend, and split as the gate
 -- splits them: a shell wrapper (`bash -lc '...'`) is unwrapped, and each
 -- part of a compound command counts.
@@ -20,10 +23,14 @@ export type Check = {
 	read View: { read Command: string? }?,
 }
 
---- Each thread's test calls still running, and its last test run.
+--- Per thread: its test calls still running, its approvals open for
+--- them, its last test run when it failed, and whether that failed result
+--- is the thread's latest tool result (so a stop may have cut it short).
 export type Tracker = {
 	Running: { [string]: { [string]: string } },
+	Asks: { [string]: { [string]: string } },
 	Failed: { [string]: string },
+	Latest: { [string]: boolean },
 }
 
 -- Commands that run tests. A part is a test run when it starts with one,
@@ -86,18 +93,49 @@ local function program(word: string): string
 	return (string.gsub(name, "%.exe$", ""))
 end
 
+-- The command's first word, without outer quotes, and the rest after it.
+-- A quoted program path (`"C:/Program Files/.../pwsh.exe"`) is one word.
+local function firstWord(command: string): (string, string)
+	local s = trim(command)
+	local q = string.sub(s, 1, 1)
+	if q == "'" or q == '"' then
+		local close = string.find(s, q, 2, true)
+		if close ~= nil then
+			return string.sub(s, 2, close - 1), string.sub(s, close + 1)
+		end
+	end
+	local word, rest = string.match(s, "^(%S+)(.*)$")
+	return word or "", rest or ""
+end
+
+-- What follows a shell's `-c` flag group (`-c`, `-lc`), skipping other
+-- flags before it (`-l -c`, `--login -c`), or nil.
+local function afterDashC(rest: string): string?
+	while true do
+		local flag, after = string.match(rest, "^%s+(%-%S*)(.*)$")
+		if flag == nil or after == nil then
+			return nil
+		end
+		if string.match(flag, "^%-%a*c$") then
+			return string.match(after, "^%s+(.*)$")
+		end
+		rest = after
+	end
+end
+
 --- The command a shell wrapper runs (`bash -lc 'cargo test'`,
 --- `pwsh -NoProfile -Command "..."`, `cmd /c ...`), or the command itself.
 function M.unwrap(command: string): string
-	local name = program(string.match(command, "^%s*(%S+)") or "")
+	local word, after = firstWord(command)
+	local name = program(word)
 	local rest: string? = nil
 	if SHELLS[name] then
-		rest = string.match(command, "^%s*%S+%s+%-%a*c%s+(.*)$")
+		rest = afterDashC(after)
 	elseif POWERSHELLS[name] then
-		rest = string.match(command, "^%s*%S+.-%s%-[Cc][Oo][Mm][Mm][Aa][Nn][Dd]%s+(.*)$")
-			or string.match(command, "^%s*%S+.-%s%-[Cc]%s+(.*)$")
+		rest = string.match(after, "^.-%s%-[Cc][Oo][Mm][Mm][Aa][Nn][Dd]%s+(.*)$")
+			or string.match(after, "^.-%s%-[Cc]%s+(.*)$")
 	elseif name == "cmd" then
-		rest = string.match(command, "^%s*%S+%s+/[CcKk]%s+(.*)$")
+		rest = string.match(after, "^%s+/[CcKk]%s+(.*)$")
 	end
 	if rest == nil then
 		return command
@@ -157,7 +195,7 @@ function M.isPush(command: string): boolean
 end
 
 function M.new(): Tracker
-	return { Running = {}, Failed = {} }
+	return { Running = {}, Asks = {}, Failed = {}, Latest = {} }
 end
 
 --- A tool call was logged: remember it when it runs tests.
@@ -173,25 +211,80 @@ function M.called(t: Tracker, thread: string, id: string, command: string?)
 	running[id] = command
 end
 
---- A tool call's result was logged: a test run's result is now the
---- thread's last.
-function M.finished(t: Tracker, thread: string, id: string, isError: boolean)
+-- Drops a test call: it is no longer running, or it never ran.
+local function drop(t: Tracker, thread: string, id: string): string?
 	local running = t.Running[thread]
 	local command = running and running[id]
 	if running == nil or command == nil then
-		return
+		return nil
 	end
 	running[id] = nil
 	if next(running) == nil then
 		t.Running[thread] = nil
 	end
+	return command
+end
+
+--- An approval was asked for tool call `id` (nil when the backend does not
+--- say which call).
+function M.asked(t: Tracker, thread: string, request: string, id: string?)
+	if id == nil then
+		return
+	end
+	local asks = t.Asks[thread]
+	if asks == nil then
+		asks = {}
+		t.Asks[thread] = asks
+	end
+	asks[request] = id
+end
+
+--- An approval was answered, or cancelled (`allowed` false). A test call
+--- the person declined never ran, so its result is not a test run.
+function M.answered(t: Tracker, thread: string, request: string, allowed: boolean)
+	local asks = t.Asks[thread]
+	local id = asks and asks[request]
+	if asks == nil or id == nil then
+		return
+	end
+	asks[request] = nil
+	if next(asks) == nil then
+		t.Asks[thread] = nil
+	end
+	if not allowed then
+		drop(t, thread, id)
+	end
+end
+
+--- A tool call's result was logged: a test run's result is now the
+--- thread's last.
+function M.finished(t: Tracker, thread: string, id: string, isError: boolean)
+	t.Latest[thread] = nil
+	local command = drop(t, thread, id)
+	if command == nil then
+		return
+	end
 	t.Failed[thread] = if isError then command else nil
+	if isError then
+		t.Latest[thread] = true
+	end
+end
+
+--- A turn ended. When it was stopped and its last tool result was the
+--- failed test run, the stop may have cut that run short: forget it.
+function M.turnEnded(t: Tracker, thread: string, status: string)
+	if status == "interrupted" and t.Latest[thread] then
+		t.Failed[thread] = nil
+	end
+	t.Latest[thread] = nil
 end
 
 --- The thread closed: forget it.
 function M.closed(t: Tracker, thread: string)
 	t.Running[thread] = nil
+	t.Asks[thread] = nil
 	t.Failed[thread] = nil
+	t.Latest[thread] = nil
 end
 
 --- The rule's verdict on one tool call. `on` is the plugin's setting.

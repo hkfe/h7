@@ -96,6 +96,14 @@ local function onEvent(ev: ThreadsEvent)
 		Policy.called(tracker, ev.Thread, ev.Body.Id, view and view.Command)
 	elseif ev.Kind == "thread.tool_result" then
 		Policy.finished(tracker, ev.Thread, ev.Body.Id, ev.Body.IsError)
+	elseif ev.Kind == "thread.approval_needed" then
+		Policy.asked(tracker, ev.Thread, ev.Body.RequestId, ev.Body.ToolUseId)
+	elseif ev.Kind == "thread.approval" then
+		Policy.answered(tracker, ev.Thread, ev.Body.RequestId, ev.Body.Decision ~= "deny")
+	elseif ev.Kind == "thread.approval_cancelled" then
+		Policy.answered(tracker, ev.Thread, ev.Body.RequestId, false)
+	elseif ev.Kind == "thread.turn_ended" then
+		Policy.turnEnded(tracker, ev.Thread, ev.Body.Status)
 	elseif ev.Kind == "thread.closed" then
 		Policy.closed(tracker, ev.Thread)
 	end
@@ -112,7 +120,17 @@ local function onError(code: string, lastSeq: number, message: string)
 end
 
 listen = function()
-	Threads.Events:Connect({ Kinds = { "tool_call", "tool_result", "closed" } }, onEvent, onError)
+	Threads.Events:Connect({
+		Kinds = {
+			"tool_call",
+			"tool_result",
+			"approval_needed",
+			"approval",
+			"approval_cancelled",
+			"turn_ended",
+			"closed",
+		},
+	}, onEvent, onError)
 end
 
 listen()

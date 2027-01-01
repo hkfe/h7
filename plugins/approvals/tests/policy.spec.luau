@@ -117,6 +117,67 @@ describe("the push rule", function()
 		expect(h:Hook("tool.check", edit)):toBe("pass")
 	end)
 
+	it("does not count a test run the person declined", function()
+		local h = world(true)
+		local view = runView("cargo test")
+		h:Emit(T1, "tool_call", { Id = "c1", Name = "Bash", InputJson = "{}", View = view })
+		h:Emit(
+			T1,
+			"approval_needed",
+			{ RequestId = "r1", Tool = "Bash", InputJson = "{}", ToolUseId = "c1", View = view }
+		)
+		h:Emit(T1, "approval", { RequestId = "r1", Decision = "deny", Reason = "not now" })
+		h:Emit(T1, "tool_result", { Id = "c1", Output = "declined", IsError = true })
+		expect(h:Hook("tool.check", claudePush(T1))):toBe("pass")
+		expect(h:Hook("tool.check", codexPush(T1))):toBe("pass")
+	end)
+
+	it("counts a test run the person allowed that then failed", function()
+		local h = world(true)
+		local view = runView("cargo test")
+		h:Emit(T1, "tool_call", { Id = "c1", Name = "Bash", InputJson = "{}", View = view })
+		h:Emit(
+			T1,
+			"approval_needed",
+			{ RequestId = "r1", Tool = "Bash", InputJson = "{}", ToolUseId = "c1", View = view }
+		)
+		h:Emit(T1, "approval", { RequestId = "r1", Decision = "allow" })
+		h:Emit(T1, "tool_result", { Id = "c1", Output = "1 failed", IsError = true })
+		expect(denied(h:Hook("tool.check", claudePush(T1)))):toBe(true)
+	end)
+
+	it("does not count a test run whose approval was cancelled", function()
+		local h = world(true)
+		local view = runView("npm test")
+		h:Emit(T1, "tool_call", { Id = "c1", Name = "Bash", InputJson = "{}", View = view })
+		h:Emit(
+			T1,
+			"approval_needed",
+			{ RequestId = "r1", Tool = "Bash", InputJson = "{}", ToolUseId = "c1", View = view }
+		)
+		h:Emit(T1, "approval_cancelled", { RequestId = "r1" })
+		h:Emit(T1, "tool_result", { Id = "c1", Output = "cancelled", IsError = true })
+		expect(h:Hook("tool.check", claudePush(T1))):toBe("pass")
+	end)
+
+	it("forgets a failed test run a stop cut short", function()
+		local h = world(true)
+		ran(h, T1, "c1", "cargo test", true)
+		h:Emit(T1, "turn_ended", { Status = "interrupted" })
+		expect(h:Hook("tool.check", claudePush(T1))):toBe("pass")
+	end)
+
+	it("keeps a failed test run when the turn ends or stops later", function()
+		local h = world(true)
+		ran(h, T1, "c1", "cargo test", true)
+		h:Emit(T1, "turn_ended", { Status = "completed" })
+		expect(denied(h:Hook("tool.check", claudePush(T1)))):toBe(true)
+		ran(h, T2, "c2", "cargo test", true)
+		ran(h, T2, "c3", "ls", false)
+		h:Emit(T2, "turn_ended", { Status = "interrupted" })
+		expect(denied(h:Hook("tool.check", claudePush(T2)))):toBe(true)
+	end)
+
 	it("forgets a closed thread", function()
 		local h = world(true)
 		ran(h, T1, "c1", "cargo test", true)
@@ -131,6 +192,14 @@ describe("the push rule's parts", function()
 		expect(Policy.unwrap('pwsh -NoProfile -Command "npm test"')):toBe("npm test")
 		expect(Policy.unwrap("cmd /c go test ./...")):toBe("go test ./...")
 		expect(Policy.unwrap("cargo test")):toBe("cargo test")
+		expect(Policy.unwrap("bash -l -c 'git push'")):toBe("git push")
+		expect(Policy.unwrap("/bin/bash --login -c 'git push'")):toBe("git push")
+		local ps = "'C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' -Command 'git push'"
+		expect(Policy.unwrap(ps)):toBe("git push")
+		expect(Policy.unwrap('"C:/Program Files/PowerShell/7/pwsh.exe" -NoProfile -Command "cargo test"')):toBe(
+			"cargo test"
+		)
+		expect(Policy.isPush('"C:/Program Files/PowerShell/7/pwsh.exe" -Command "git push"')):toBe(true)
 		local parts = Policy.parts("cd app && RUST_LOG=1 cargo test; git push")
 		expect(#parts):toBe(3)
 		expect(parts[2]):toBe("cargo test")

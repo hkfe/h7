@@ -68,10 +68,24 @@ command failed (a non-zero exit). While a thread's last test run failed, a
 `run` call with a part that starts `git push` is denied, and the agent is
 told which test run failed. The next passing test run lifts it.
 
-The command is read as the gate reads it, the same on every backend: a
-shell wrapper such as `bash -lc '...'` is unwrapped and each part of a
-compound command counts. It holds only for test runs the plugin saw: runs
-from before it started, or in another terminal, are not known.
+A test run you declined (you said no when H7 asked, or the ask was
+cancelled) never ran, so it does not count. A failed test run that is the
+last tool result before you stop the turn is forgotten too, as the stop
+may have cut it short; this also forgets a real failure you stopped right
+after.
 
-This rule is a `tool.check` handler, so H7 asks for the plugin's "check
-tool calls" permission at install. Off, the handler passes every call.
+Only a part that starts with the words `git push` counts.
+`git -C dir push`, `/usr/bin/git push` and `git.exe push` are not seen,
+nor is a push from a script or an alias.
+
+The command is read as the gate reads it, the same on every backend: a
+shell wrapper such as `bash -lc '...'`, `bash -l -c '...'` or
+`"C:/Program Files/PowerShell/7/pwsh.exe" -Command '...'` is unwrapped and
+each part of a compound command counts. It holds only for test runs the
+plugin saw: runs from before it started, or in another terminal, are not
+known.
+
+This rule is a `tool.check` handler, so the plugin needs H7's "check tool
+calls" permission. `approvals` comes with H7, so H7 asks for it the first
+time the plugin runs, or the first time after this update. Off, the
+handler passes every call.
