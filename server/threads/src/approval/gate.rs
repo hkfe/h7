@@ -160,6 +160,9 @@ pub struct Verdicts {
     /// The `thread.hooked` entries the hooks' chain gave, for the thread
     /// to log once.
     pub hooked: Vec<HookedEvent>,
+    /// Deny and ask rules that name a tool only one backend has, each
+    /// reported once (`h7/thread_rule_backend_bound`), as `Tool(pattern)`.
+    pub backend_bound: Vec<String>,
 }
 
 impl Verdicts {
@@ -169,6 +172,7 @@ impl Verdicts {
         self.missing.extend(other.missing);
         self.lost.extend(other.lost);
         self.hooked.extend(other.hooked);
+        self.backend_bound.extend(other.backend_bound);
         self
     }
 }
