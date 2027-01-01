@@ -272,7 +272,9 @@ pub fn check_replies(replies: &[String]) {
 }
 
 /// Claude Code's parser answers every control request of the CLI at
-/// once, but `can_use_tool` (H7 answers those later), and writes nothing
+/// once, but `can_use_tool` and the `h7-PreToolUse` hook callback (H7
+/// answers those later: the driver answers a precheck once H7's hooks
+/// have decided; every hook is registered here), and writes nothing
 /// else: one `control_response` per request, in the order asked, naming
 /// the request with the id the CLI wrote (the CLI waits for an answer to
 /// that id). A hook callback gets a success or an error, any other
@@ -293,7 +295,9 @@ pub fn check_control_replies(lines: &[Line], replies: &[String]) {
                 return None;
             }
             let subtype = value["request"]["subtype"].as_str().unwrap_or_default();
-            (subtype != "can_use_tool")
+            let precheck =
+                subtype == "hook_callback" && value["request"]["callback_id"] == "h7-PreToolUse";
+            (subtype != "can_use_tool" && !precheck)
                 .then(|| (value["request_id"].clone(), subtype == "hook_callback"))
         })
         .collect();
