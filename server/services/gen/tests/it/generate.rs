@@ -16,18 +16,28 @@ fn sample_opts(out: PathBuf, check: bool) -> Options {
         out,
         write_lock: false,
         check,
-        rust: RustOptions { luau: true },
+        rust: RustOptions {
+            luau: true,
+            codes: false,
+        },
+        errors_page: None,
     }
 }
 
 fn sample_outputs() -> Vec<(String, String)> {
     let schema = common::fixtures().join("sample");
     let ir = h7_services_gen::build::load_checked(&schema, &schema.join("fields.lock")).unwrap();
-    generate::outputs(&ir, &RustOptions { luau: true })
-        .unwrap()
-        .into_iter()
-        .map(|f| (f.path, f.contents))
-        .collect()
+    generate::outputs(
+        &ir,
+        &RustOptions {
+            luau: true,
+            codes: false,
+        },
+    )
+    .unwrap()
+    .into_iter()
+    .map(|f| (f.path, f.contents))
+    .collect()
 }
 
 #[test]
@@ -37,7 +47,6 @@ fn every_output_is_listed_in_path_order_with_its_generated_header() {
     assert_eq!(
         paths,
         [
-            "docs/errors.md",
             "docs/index.md",
             "docs/other.md",
             "docs/permissions.md",
@@ -52,8 +61,10 @@ fn every_output_is_listed_in_path_order_with_its_generated_header() {
             "rust/services.rs",
             "ts/actions.ts",
             "ts/capabilities.ts",
+            "ts/enums.ts",
             "ts/errors.ts",
             "ts/index.ts",
+            "ts/kinds.ts",
             "ts/sample.ts",
             "ts/transport.ts",
         ]
@@ -79,7 +90,7 @@ fn check_mode_passes_on_a_fresh_run() {
     let dir = tempfile::tempdir().unwrap();
     common::generate_sample(dir.path());
     match generate::run(&sample_opts(dir.path().to_path_buf(), true)) {
-        Ok(Outcome::Current(n)) => assert_eq!(n, 19),
+        Ok(Outcome::Current(n)) => assert_eq!(n, 20),
         other => panic!("{other:?}"),
     }
 }
@@ -127,7 +138,11 @@ fn an_out_of_date_lock_fails_unless_written() {
         out: dir.path().join("out"),
         write_lock: false,
         check: false,
-        rust: RustOptions { luau: false },
+        rust: RustOptions {
+            luau: false,
+            codes: false,
+        },
+        errors_page: None,
     };
     assert!(matches!(generate::run(&o), Err(GenError::Lock(_))));
     assert!(!o.out.exists(), "a failing run must write nothing");
@@ -153,7 +168,11 @@ fn invalid_schemas_list_every_problem() {
         out: dir.path().join("out"),
         write_lock: true,
         check: false,
-        rust: RustOptions { luau: false },
+        rust: RustOptions {
+            luau: false,
+            codes: false,
+        },
+        errors_page: None,
     };
     let Err(GenError::Schema(d)) = generate::run(&o) else {
         panic!("expected schema problems")
@@ -253,7 +272,7 @@ fn errors_render_as_a_diagnostic_with_line_breaks() {
     let err = generate::run(&sample_opts(dir.path().to_path_buf(), true)).unwrap_err();
     let text = generate::render_error(&err);
     assert!(
-        text.starts_with("error[h7::gen::stale]: generated files are stale:\n"),
+        text.starts_with("error[h7/gen_stale]: generated files are stale:\n"),
         "{text}"
     );
     assert!(text.contains("\n  docs/sample.md is missing\n"), "{text}");
@@ -323,6 +342,31 @@ fn rerunning_leaves_unchanged_files_alone() {
     );
     assert!(matches!(
         generate::run(&sample_opts(dir.path().to_path_buf(), true)),
-        Ok(Outcome::Current(19))
+        Ok(Outcome::Current(20))
     ));
+}
+
+#[test]
+fn errors_page_takes_a_path_and_stands_in_for_out() {
+    let o = parse_args(
+        [
+            "--schema",
+            "s",
+            "--lock",
+            "l",
+            "--errors-page",
+            "docs/errors.md",
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+    assert_eq!(o.errors_page, Some(PathBuf::from("docs/errors.md")));
+    let err = parse_args(["--schema", "s", "--lock", "l", "--errors-page"].map(String::from))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("`--errors-page` needs a value"), "{err}");
+    let err = parse_args(["--schema", "s", "--lock", "l"].map(String::from))
+        .unwrap_err()
+        .to_string();
+    assert!(err.starts_with("usage"), "{err}");
 }

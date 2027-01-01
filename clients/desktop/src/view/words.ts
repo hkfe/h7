@@ -39,19 +39,6 @@ export function shortModel(model: string | undefined): string {
   if (b) return `${b[2]} ${b[1]!.replace(/-/g, ".")}`
   return name
 }
-
-/** Names for the permission modes; the usual one is not called `default`, which beside the model would read as its. */
-export function modeName(mode: string | undefined): string {
-  const names: Record<string, string> = {
-    default: "normal",
-    acceptEdits: "accept edits",
-    plan: "plan mode",
-    auto: "auto mode",
-    bypassPermissions: "bypass permissions",
-  }
-  return names[mode ?? "default"] ?? mode!
-}
-
 /** How long ago, in words for lists: now, 2m, 1h, yesterday, 3d, 2w. */
 export function ago(time: string | number, now = Date.now()): string {
   const then = new Date(time).getTime()

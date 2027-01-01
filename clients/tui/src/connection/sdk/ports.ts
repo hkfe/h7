@@ -2,24 +2,37 @@
 // Task 12). A thread is called at its own address (thread.toml); threads,
 // commands, backends and the catalog at svc/<name>. The model, mode and
 // commands lists are the catalog's, read through the SDK Catalog: a pick
-// is catalog.select, a setting catalog.set. Requests with no 0.6 service
-// say so with UNBOUND, so nothing pretends to work.
+// is catalog.select, a setting catalog.set. A port passes the server's
+// answer through, or fails: what has no 0.6 call fails with
+// h7/unsupported (contract spec 8.3), and plugin views with UNBOUND, so
+// nothing pretends to work.
 
 import { posix, win32 } from "node:path"
 
 import { fromBinary } from "@bufbuild/protobuf"
-import { Address, clearNotice, forkThread, type H7Client, pinThread, renameThread, serviceAddress } from "@h7/client"
-import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, secrets as secretsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
-import * as commandsPb from "@h7/client/pb/h7/svc/commands_pb"
+import { Address, clearNotice, followEvent, type H7Client, H7Error, serviceAddress } from "@h7/client"
+import {
+  accounts as accountsSvc,
+  backends as backendsSvc,
+  Codes,
+  catalog as catalogSvc,
+  commands as commandsSvc,
+  plugins as pluginsSvc,
+  secrets as secretsSvc,
+  threads as threadsSvc,
+  thread as threadSvc,
+  tools as toolsSvc,
+  type Transport,
+  usage as usageSvc,
+} from "@h7/client/gen"
 import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
-import type { Chat, SendResult } from "../../model"
-import { CLIENT_VERSION } from "../../version"
+import type { Chat } from "../../model"
 import { type BackendState, ServerError } from "../port"
 import type { Ports } from "./types"
 
 /** The ServerError details code of a port that is not bound yet. */
-export const UNBOUND = "h7/tui_unbound"
+export const UNBOUND = Codes.CLIENT_UNBOUND
 
 /** How many threads listChats reads, and how many of their first entries at once. */
 export const LIST_MAX = 200
@@ -53,22 +66,10 @@ export function servicePorts(client: H7Client): Ports {
   }
   if (routed !== probe) {
     throw new ServerError("internal", "the H7 client was connected without addressOf: tuiAddressOf(node), so thread calls cannot reach a thread", false, undefined, {
-      code: "h7/tui_no_address_of",
+      code: Codes.CLIENT_NO_ADDRESS,
     })
   }
   return portsOver(client.transport)
-}
-
-export interface ClientInfo {
-  name: string
-  version: string
-}
-
-/** commands.Action as the window acts on it (0 and unknown values show the text). */
-function commandAction(action: commandsPb.Action): "show" | "quit" | "help" {
-  if (action === commandsPb.Action.QUIT) return "quit"
-  if (action === commandsPb.Action.HELP) return "help"
-  return "show"
 }
 
 function unbound(what: string): () => Promise<never> {
@@ -77,7 +78,13 @@ function unbound(what: string): () => Promise<never> {
   }
 }
 
-const codeOf = (e: unknown) => (e as { code?: unknown } | null)?.code
+/** The error of a request the server has no call for: it fails, never pretends (contract spec 8.3). */
+export function unsupported(what: string): ServerError {
+  return new ServerError("unavailable", `${what}: H7 0.6.0 has no call for it`, false, undefined, { code: Codes.UNSUPPORTED })
+}
+
+/** The image types thread.send reads from an image's bytes; the call carries no type. */
+export const IMAGE_TYPES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
 
 /** Runs fn over items, at most `n` at once, keeping their order. */
 async function pool<T, R>(items: readonly T[], n: number, fn: (item: T) => Promise<R>): Promise<R[]> {
@@ -110,14 +117,17 @@ function decodeBase64(data: string): Uint8Array {
 }
 
 /** @internal The ports over any Transport (servicePorts gives the client's). */
-export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}): Ports {
+export function portsOver(t: Transport): Ports {
   const threads = new threadsSvc.ThreadsClient(t)
   const commands = new commandsSvc.CommandsClient(t)
   const backends = new backendsSvc.BackendsClient(t)
   const catalog = new catalogSvc.CatalogClient(t)
   const secrets = new secretsSvc.SecretsClient(t)
+  const usage = new usageSvc.UsageClient(t)
+  const accounts = new accountsSvc.AccountsClient(t)
+  const plugins = new pluginsSvc.PluginsClient(t)
+  const tools = new toolsSvc.ToolsClient(t)
   const thread = (address: string) => new threadSvc.ThreadClient(at(t, address))
-  const info = opts.clientInfo ?? { name: "tui", version: CLIENT_VERSION }
   let listed: Promise<BackendState[]> | undefined
 
   /** The backends the server lists, whether each is on, read once. */
@@ -172,7 +182,13 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
       // limit 0 (the server default), not LIST_MAX: subagent threads are in
       // the list too, and they must not push chats out of the first LIST_MAX.
       const list = (await threads.list({ limit: 0 })).threads.filter((i) => isTopThread(i.address)).slice(0, LIST_MAX)
-      const chats = await pool(list, LIST_PARALLEL, (i) => chatOf(i.address, i.updatedMs))
+      // threads 1.2 says each thread's folder and title in the list; an
+      // older server says neither, and each thread's first entry is read.
+      const chats = await pool(list, LIST_PARALLEL, (i) =>
+        i.cwd === undefined
+          ? chatOf(i.address, i.updatedMs)
+          : Promise.resolve<Chat>({ id: i.address, title: i.title ?? "", cwd: i.cwd, updated_at: Number(i.updatedMs), pinned: i.pinned === true }),
+      )
       return chats.filter((c): c is Chat => c !== undefined && (scope === "all" || sameFolder(c.cwd, cwd)))
     },
     backends: backendStates,
@@ -182,41 +198,52 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
         if (req.chatId.startsWith("h7://") && Address.tryParse(req.chatId)) return openThread(req.chatId)
         throw new ServerError("not_found", `no thread ${req.chatId} (0.5 chats arrive by the 0.5 import)`)
       }
-      // env has no 0.6 field: a thread's environment is its workspace's.
+      // threads.create has no env: a thread's environment is its workspace's.
+      if (req.env && Object.keys(req.env).length > 0) throw unsupported("a new thread's own environment variables")
       const r = await threads.create({ cwd: req.cwd, backend: req.backend ?? (await backendId()), ...(req.title ? { title: req.title } : {}) })
       return { thread: r.thread }
     },
-    // SdkServer stops following the log; 0.6 keeps no attach count.
-    detach: async () => {},
+    // 0.6 keeps no attach count: SdkServer stops following the log itself.
+    detach: async () => {
+      throw unsupported("detaching from a thread")
+    },
     close: async (address) => {
       await thread(address).close({})
     },
-    send: async (req): Promise<SendResult | Record<string, never>> => {
+    send: async (req) => {
       const th = thread(req.thread)
       // thread.steer has no images: a steer with images is sent as a normal
       // (queued) message, so the images are not lost.
-      if (req.steer && req.attachments.length === 0) await th.steer({ text: req.text })
-      // media_type has no 0.6 field: the server reads the bytes.
-      else await th.send({ text: req.text, images: req.attachments.map((a) => decodeBase64(a.data)) })
-      // 0.6 thread.send has no send_id, so the server does not dedupe a retry.
-      return req.sendId ? { send_id: req.sendId, state: "accepted", duplicate: false } : {}
+      if (req.steer && req.attachments.length === 0) {
+        await th.steer({ text: req.text })
+        return {}
+      }
+      // thread.send has no media type: the server reads it from the bytes,
+      // so a type it does not read fails here rather than being sent as another.
+      const odd = req.attachments.find((a) => !IMAGE_TYPES.has(a.media_type))
+      if (odd) throw unsupported(`an image of type ${odd.media_type}`)
+      const r = await th.send({ text: req.text, images: req.attachments.map((a) => decodeBase64(a.data)) })
+      return { seq: r.seq, ...(r.queued ? { queued: r.queued } : {}) }
     },
     chipRemove: async (address, chip) => {
       await thread(address).removeContext({ id: String(chip) })
     },
     approve: async (req) => {
-      // 0.6 has no "don't ask again" scope: `mode` switches the session's
-      // permission mode, so the App's scope is not sent, and "always" is a
-      // plain allow.
+      // "always" keeps the rule at its scope: thread.approve takes the
+      // prompt's own always:<scope> choice. The App leaves the scope out
+      // when it is the session.
+      const decision = req.decision === "always" ? `always:${req.scope ?? "session"}` : req.decision
       await thread(req.thread).approve({
         requestId: req.requestId,
-        decision: req.decision === "always" ? "allow" : req.decision,
+        decision,
         ...(req.input === undefined ? {} : { editedJson: JSON.stringify(req.input) }),
         ...(req.reason ? { reason: req.reason } : {}),
       })
     },
-    // No 0.6 concept; SdkServer still sends it, so it must not fail.
-    seen: async () => {},
+    // 0.6 has no call that marks an approval as seen.
+    seen: async () => {
+      throw unsupported("marking an approval as seen")
+    },
     answer: async (address, requestId, answers) => {
       await thread(address).answerQuestion({ requestId, answers })
     },
@@ -235,40 +262,20 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
       else throw new ServerError("bad_request", "a queued message is read from the thread's node, not called for")
       return {}
     },
-    control: async (address, what, value) => {
-      const th = thread(address)
-      if (what === "model") await th.setModel({ model: value })
-      else if (what === "effort") await th.setEffort({ effort: value })
-      else await th.setMode({ mode: value })
-    },
-    swapBackend: async (address, backend) => (await thread(address).swapBackend({ backend })).swapped,
     select: async (req) => {
       await catalog.select(req)
     },
-    set: async (id, value) => {
-      await catalog.set({ id, value })
+    set: async (id, value, at) => {
+      await catalog.set({ id, value, ...at })
     },
     setSecret: async (plugin, key, value) => {
       await secrets.setPlugin({ plugin, key, value })
     },
-    rename: (address, title) => renameThread(t, address, title),
-    pin: (address, pinned) => pinThread(t, address, pinned),
-    fork: (address, title) => forkThread(t, address, title ? { title } : {}),
     clearNotice: (address) => clearNotice(t, address),
-    runCommand: async (req) => {
-      try {
-        const ran = await commands.run({
-          line: `/${req.name}${req.args ? ` ${req.args}` : ""}`,
-          ...(req.thread ? { thread: req.thread } : {}),
-          client: { kind: "tui", name: info.name, version: info.version, os: process.platform, arch: process.arch },
-        })
-        return { handled: true, text: ran.text, action: commandAction(ran.action) }
-      } catch (e) {
-        // Not a built-in: the App sends the line to the thread.
-        if (codeOf(e) === "h7/command_unknown") return { handled: false }
-        throw e
-      }
-    },
+    // The SDK's CommandRouter reads the reply: its intents, or text for the thread.
+    runCommand: (req) => commands.run(req),
+    pluginLog: async (name) => (await plugins.log({ name })).lines.map((l) => (l.level ? `${l.level} ${l.text}` : l.text)),
+    tools: async () => (await tools.list({})).tools.map((x) => ({ name: x.name, ...(x.confirm ? { confirm: x.confirm } : {}) })),
     // Needs server:stop, which only the local owner's window has (LOCAL_TOOLS).
     stop: async (ifIdle = false) => {
       await commands.stop({ ifIdle })
@@ -279,8 +286,39 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     },
     // A plugin does not describe UI in 0.6 (spec 9.3).
     viewEvent: unbound("plugin views"),
-    // No thread.delta remote: text arrives as finished thread.text blocks.
-    onDelta: () => () => {},
+    planLimits: async (backend) => {
+      const l = (await usage.limits({})).limits.find((x) => x.backend === backend)
+      if (!l) return undefined
+      return {
+        kind: "limits",
+        ...(l.session === undefined ? {} : { session: l.session }),
+        ...(l.weekly === undefined ? {} : { weekly: l.weekly }),
+        ...(l.resetsAtMs === undefined ? {} : { resets_at_ms: Number(l.resetsAtMs) }),
+        limited: l.limited,
+        ...(l.paidExtra ? { paid_extra: true } : {}),
+      }
+    },
+    onPlanLimits: (fn) => followEvent(t, "usage", "limits_changed", fn, fn),
+    accounts: async () => {
+      const [list, known] = await Promise.all([accounts.list({}), backends.list({}).catch(() => undefined)])
+      const names = new Map(known?.backends.map((b) => [b.id, b.name]))
+      return list.accounts.map(({ id, backend, name, state, billing, isDefault, removed }) => {
+        const provider = names.get(backend)
+        return { id, backend, name, state, billing, isDefault, removed, ...(provider ? { provider } : {}) }
+      })
+    },
+    checkAccounts: async (backend) => void (await accounts.check({ backend })),
+    onAccounts: (fn) => followEvent(t, "accounts", "changed", fn, fn),
+    useAccount: async (req) => {
+      const r = await thread(req.thread)
+        .useAccount({ account: req.account, accepted: [...req.accepted] })
+        .catch((e) => {
+          // The Warden speaks of a grant; the user needs to know who can give it.
+          if ((e as { code?: string }).code !== Codes.TOOL_NOT_GRANTED) throw e
+          throw new H7Error(Codes.TOOL_NOT_GRANTED, "This device may not change accounts.", { next: "the owner can pair it again with --tools '*,accounts:use'" })
+        })
+      return { moved: r.moved, needsOk: r.needsOk, ...(r.pending ? { pending: true } : {}) }
+    },
   }
   return ports
 }

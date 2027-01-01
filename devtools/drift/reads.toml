@@ -1,4 +1,4 @@
-# Paths used by h7-claude/src/parse.rs. process.rs passes stdout to it.
+# Paths used by server/backends/claude/src/parse.rs. The driver passes stdout to it.
 # A line uses its type's paths plus those of each matching discriminator.
 # Keep quoted keys and JSON arrays of strings for Python 3.9.
 
@@ -29,12 +29,13 @@
     "message.usage", "message.usage.input_tokens", "message.usage.output_tokens",
     "message.usage.cache_creation_input_tokens", "message.usage.cache_read_input_tokens",
     "message.content", "message.content[]", "message.content[].type",
-    "local_command_run", "local_command_run.command"
+    "local_command_run", "local_command_run.command", "agent_id"
 ]
 "assistant|block=text" = ["message.content[].text"]
 "assistant|block=thinking" = ["message.content[].thinking"]
 "assistant|block=tool_use" = [
-    "message.content[].id", "message.content[].name", "message.content[].input"
+    "message.content[].id", "message.content[].name", "message.content[].input",
+    "message.content[].input.run_in_background", "message.content[].input.subagent_type"
 ]
 
 # goal_not_met: a /goal's Stop hook feedback.
@@ -49,7 +50,7 @@
 ]
 
 # The plan's usage limits; status "rejected" has not been recorded yet
-# (h7-claude/tests/fixtures/limit_rejected.jsonl is hand-built). Resume
+# (server/backends/claude/tests/fixtures/limit_rejected.jsonl is hand-built). Resume
 # (h7-core/src/resume.rs) needs the result after a rejected event to have
 # is_error true: check it when a real capture exists.
 # The parser reads status and resetsAt of every window, so a `*` part
@@ -90,7 +91,8 @@
 ]
 "control_request|request=hook_callback" = [
     "request.callback_id", "request.tool_use_id", "request.input",
-    "request.input.hook_event_name", "request.input.tool_use_id"
+    "request.input.hook_event_name", "request.input.tool_use_id",
+    "request.input.tool_name", "request.input.tool_input"
 ]
 "control_request|tool=AskUserQuestion" = [
     "request.input.questions", "request.input.questions[]",

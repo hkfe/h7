@@ -4,6 +4,8 @@
 // protocol; it is now the TUI's own and is on no wire: SdkServer maps H7
 // 0.6 (the state tree and the service calls) onto it.
 
+import type { ClientCommand, ProblemAction, View } from "@h7/client"
+
 export type ClientMessage =
   | { "type": "chats.list", id: number, cwd: string, scope: Scope }
   | { "type": "session.open", id: number, session_id?: string, chat_id?: string, cwd: string, env?: Record<string, string>, full?: boolean }
@@ -22,7 +24,9 @@ export type ClientMessage =
   | { "type": "sessions.list", id: number }
   | { "type": "commands.list", id: number, session_id?: string, cwd: string }
   | { "type": "command.run", id: number, session_id?: string, cwd: string, name: string, args: string }
-  | { "type": "ui.reply", id: number, ui_id: string, value: number | null }
+  | { "type": "ui.reply", id: number, ui_id: string, value: number | null, text?: string, values?: Array<number> }
+  | { "type": "ui.highlight", id: number, ui_id: string, value: number }
+  | { "type": "ui.query", id: number, ui_id: string, text: string }
   | { "type": "ui.form.reply", id: number, ui_id: string, rev: string, op: FormOp, values?: Record<string, unknown> }
   | { "type": "ui.load", id: number, cwd: string }
   | { "type": "ui.key", id: number, session_id?: string, cwd: string, key: string, view?: string, columns: number, rows: number, row?: string }
@@ -35,6 +39,8 @@ export type ClientMessage =
   | { "type": "clipboard.reply", id: number, req: number, ok: boolean, text?: string }
   | { "type": "window.state", id: number, window: number, focused?: boolean, idle_ms?: number }
   | { "type": "notice.clear", id: number }
+  | { "type": "intent.closed", id: number, key: string }
+  | { "type": "intent.open", id: number, view: View }
 
 export type ServerMessage =
   | { "type": "ok", id: number, result: unknown }
@@ -58,7 +64,7 @@ export type Event =
   | { "kind": "user", text: string, send_id?: string, context?: Array<string> }
   | { "kind": "text_delta", text: string }
   | { "kind": "thinking_delta", text: string }
-  | { "kind": "text", text: string }
+  | { "kind": "text", text: string, origin?: string }
   | { "kind": "thinking", id: string, text: string, duration_ms?: number }
   | { "kind": "usage", output_tokens: number }
   | { "kind": "tool_output", id: string, text: string }
@@ -72,16 +78,24 @@ export type Event =
   | { "kind": "turn_ended", usage: unknown, cost_usd: number, duration_ms: number, context_used: number, context_window: number, is_error?: boolean }
   | { "kind": "status", model?: string, mode: string, effort?: string, busy: boolean }
   | { "kind": "ended", reason: string }
-  | { "kind": "notice", text: string, level: Level }
+  | { "kind": "notice", text: string, level: Level, problem?: ShownProblem }
   | { "kind": "agent", agent: Agent }
   | { "kind": "agent_event", agent_id: string, index: number, event: Event }
   | { "kind": "todos", todos: Array<Todo> }
   | { "kind": "goal", condition: string, state: GoalState, reason?: string }
+  | { "kind": "route", key: string, tone: RouteTone, text: string, body?: string, gone?: boolean }
+
+/**
+ * A thread's route rows, as the SDK's TranscriptReducer gives them (routes
+ * spec 11): it moved (`route`), it waits to move (`pending`), the history a
+ * message carried (`seed`), or a summary (`summary`, with its text as `body`).
+ */
+export type RouteTone = "route" | "pending" | "seed" | "summary"
 
 export type UiPiece =
   | { "kind": "status", key: string, text: string, style?: Style, spans?: Array<Span>, slot?: Slot }
-  | { "kind": "notice", text: string, level: Level }
-  | { "kind": "pick", title: string, options: Array<PickOption> }
+  | { "kind": "notice", text: string, level: Level, problem?: ShownProblem }
+  | { "kind": "pick", title: string, options: Array<PickOption>, text?: boolean, placeholder?: string, answer?: string, multi?: boolean, pattern?: string, preview?: AskPreview, provider?: AskPreview }
   | { "kind": "panel", key: string, title: string, lines: Array<Array<Span>> }
   | { "kind": "action", name: Action, arg?: string, session_id?: string, back?: string }
   | { "kind": "theme", name: string, colors: Record<string, string> }
@@ -92,9 +106,48 @@ export type UiPiece =
   | { "kind": "form", key: string, title: string, fields: Array<FormField>, note?: string, rev: string }
   | { "kind": "close", key: string }
   | { "kind": "answered", ui_id: string }
+  /** The picker provider drawing an ask failed: the window draws its own rows for it from now on. */
+  | { "kind": "pick_native", ui_id: string }
   | { "kind": "label", target: string, text: string, style?: Style }
   | { "kind": "words", words: Array<string>, every_ms?: number, style?: Style }
+  | { "kind": "view", op: IntentOp, key: string, view: IntentView }
+  | { "kind": "reply", text: string, tone: Tone, problem?: ShownProblem }
+  | { "kind": "notes", notes: Array<Note> }
   | { "kind": "motion", tokens: { [key in string]: number }, easings: { [key in string]: [number, number, number, number] }, presets: { [key in string]: Anim }, reduced: boolean, fps?: number }
+
+/** One action of a problem, with the key that runs it in transcript mode and its words (error codes spec 10.1). */
+export interface ProblemHint {
+  key: string
+  label: string
+  action: ProblemAction
+}
+
+/** What a notice keeps of its problem: its code, the fix and cause for the details toggle, and its actions. */
+export interface ShownProblem {
+  code: string
+  detail?: string
+  hints: ProblemHint[]
+}
+
+/** What an intent does to a view (contract spec 5.1). */
+export type IntentOp = "open" | "focus" | "close"
+
+/** A view an intent names, as the window finds it (contract spec 5.2, intents.View). */
+export type IntentView =
+  | { kind: "mount", address: string }
+  | { kind: "thread", thread: string }
+  | { kind: "picker", option: string }
+  | { kind: "settings" }
+  | { kind: "plugins" }
+  | { kind: "help" }
+  | { kind: "log", plugin: string, lines: Array<string> }
+  | { kind: "pack" }
+
+/** A meaning, not a colour (intents.Tone). */
+export type Tone = "normal" | "ok" | "warn" | "error"
+
+/** A short note that goes away by itself, as the SDK's ToastQueue holds it. */
+export type Note = { id: number, text: string, tone: Tone }
 
 export type BackendTag = {
   id: string,
@@ -220,6 +273,20 @@ export type PickOption = {
   label: string,
   description?: string,
   current?: boolean,
+  /** The heading it is listed under. */
+  group?: string,
+  /** More words the filter finds it by. */
+  keywords?: Array<string>,
+};
+
+/**
+ * A plugin's mount drawn with an ask: a preview beside its choices, or a
+ * picker provider's mount in place of them (plugin API v3 9.3). It hears
+ * the highlighted choice.
+ */
+export type AskPreview = {
+  plugin: string,
+  mount: string,
 };
 
 export type Span = {
@@ -408,8 +475,15 @@ export type CommandsListResult = {
   commands: Array<Command>,
 };
 
+/**
+ * How a `/` line went (the SDK's runCommand): handled by the server, a
+ * command this window runs itself (`local`), or text the window sends to
+ * the thread (`send`, when it is not the line as typed).
+ */
 export type CommandRunResult = {
   handled: boolean,
+  local?: ClientCommand,
+  send?: string,
 };
 
 export type AgentResult = {

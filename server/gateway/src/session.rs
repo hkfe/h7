@@ -8,10 +8,12 @@ use std::time::Duration;
 use bytes::Bytes;
 use h7_identity::VerifiedGrant;
 use h7_kernel::{AddrPattern, Address, Envelope, Kind, MsgId};
+use h7_services_api::problem::Caller;
 use h7_services_api::rt::{self, Coalesce, Dispatched, RemoteInfo, RemoteKind};
 use h7_statetree::Value;
 use h7_statetree::image::Mark;
 use h7_statetree::summary::{Summary, summarize};
+use h7_statetree::traits::TreeRead;
 use h7_warden::{Admitted, Checked};
 use prost::Message;
 use tokio::sync::mpsc;
@@ -19,10 +21,11 @@ use tokio::task::{AbortHandle, JoinError, JoinSet};
 use tokio::time::Instant;
 
 use crate::GatewayError;
-use crate::codec::{self, Inbound, Open, pb::gateway as g};
-use crate::gateway::Shared;
+use crate::codec::{self, Inbound, Open, pb::diagnostics as d, pb::gateway as g, pb::intents as i};
+use crate::deliver::{Declined, Reported};
+use crate::gateway::{OpenStream, Shared};
 use crate::logsub::{LogSub, check_marks};
-use crate::prompt::Answer;
+use crate::prompt::{Answer, BadAnswer, check_answer};
 use crate::queue::{Flush, SendQueue};
 use crate::rate::{Limiters, TokioClock};
 use crate::remotes::{RemoteCtx, from_client, rate_of, remote_id, to_client};
@@ -35,6 +38,8 @@ pub(crate) enum SessionMsg {
         info: &'static RemoteInfo,
         body: Vec<u8>,
     },
+    /// An intent for this window (`gateway.deliver`).
+    Intent(Box<i::Intent>),
     #[cfg(feature = "testing")]
     Crash,
 }
@@ -55,7 +60,13 @@ struct Held {
     due: Instant,
 }
 
-type CallResult = (Option<MsgId>, Result<Vec<u8>, rt::ServiceError>);
+/// A finished call: the request it answers, who made it (error codes spec
+/// 6.4) and its result.
+type CallResult = (
+    Option<MsgId>,
+    Caller<'static>,
+    Result<Vec<u8>, rt::ServiceError>,
+);
 
 /// The key of a coalesced remote: service, remote, outbound.
 type LatestKey = (&'static str, &'static str, bool);
@@ -89,9 +100,18 @@ pub(crate) struct Session {
     logs_dirty: HashSet<MsgId>,
     log_wake_tx: mpsc::Sender<MsgId>,
     log_wake: mpsc::Receiver<MsgId>,
+    /// The latest intents written to this window, id and sender, so a
+    /// decline reaches the sender. Bounded by `SENT_CAP`.
+    sent: VecDeque<(String, String)>,
+    /// Intents this window declined.
+    declines: u64,
 }
 
 const FAR: Duration = Duration::from_secs(3600);
+
+/// Intents a session remembers for declines. A window declines at once,
+/// so only the latest matter.
+const SENT_CAP: usize = 256;
 
 impl Session {
     pub(crate) fn new(
@@ -118,6 +138,8 @@ impl Session {
             logs_dirty: HashSet::new(),
             log_wake_tx,
             log_wake,
+            sent: VecDeque::new(),
+            declines: 0,
         }
     }
 
@@ -248,13 +270,33 @@ impl Session {
         let _ = self.send_checked(Kind::Reply, cause, codec::encode(&body));
     }
 
-    fn reply_service(&mut self, cause: MsgId, result: Result<Vec<u8>, rt::ServiceError>) {
-        let _ = self.send_checked(Kind::Reply, cause, codec::encode(&rt::reply(result)));
+    fn reply_service(
+        &mut self,
+        cause: MsgId,
+        caller: Caller<'_>,
+        result: Result<Vec<u8>, rt::ServiceError>,
+    ) {
+        let _ = self.send_checked(
+            Kind::Reply,
+            cause,
+            codec::encode(&codec::service_reply_for(result, caller)),
+        );
+    }
+
+    /// Names a stream it opened for `h7 debug`, until it closes.
+    fn book(&self, id: MsgId, kind: &'static str, target: String, client_version: Option<String>) {
+        let stream = OpenStream {
+            kind,
+            target,
+            client_version,
+        };
+        self.shared.streams.open(&self.client, id, stream);
     }
 
     /// Forgets a subscription (the client cancelled it, or its sends are
     /// refused). Ending the attach stream removes the client's presence.
     fn close_local(&mut self, id: MsgId) {
+        self.shared.streams.close(&self.client, id);
         self.trees.remove(&id);
         self.summaries.remove(&id);
         self.logs.remove(&id);
@@ -467,7 +509,9 @@ impl Session {
         let ctx = RemoteCtx {
             client: self.client.clone(),
             grant,
+            cause: reply_to,
         };
+        let caller = codec::caller_of(info.service, info.remote);
         self.calls.spawn(async move {
             let result = match svc.dispatch(&ctx, info.remote, &args) {
                 Ok(Dispatched::Unary(f)) => f.await,
@@ -480,7 +524,7 @@ impl Session {
                 }
                 Err(e) => Err(e),
             };
-            (reply_to, result)
+            (reply_to, caller, result)
         });
         Ok(())
     }
@@ -496,6 +540,14 @@ impl Session {
         }
         if info.service == "gateway" && info.remote == "presence" {
             self.presence(&args);
+            return;
+        }
+        if info.service == "intents" {
+            self.intent_remote(info, &args);
+            return;
+        }
+        if info.service == "diagnostics" && info.remote == "report" {
+            self.report(&args);
             return;
         }
         if let Err(e) = self.spawn_remote(info, args, None, None) {
@@ -522,9 +574,100 @@ impl Session {
         let _ = rep.set_ephemeral(&self.client, "seen_ms", Value::Time(self.now_ms()));
     }
 
+    /// Writes an intent into the attach stream. With no attach stream the
+    /// window is gone and the intent goes nowhere.
+    fn intent(&mut self, intent: i::Intent) {
+        let Some((id, _)) = &self.attach else {
+            tracing::debug!(client = %self.client, intent = %intent.id, "an intent for a window that is not attached");
+            return;
+        };
+        let id = *id;
+        if self.sent.len() >= SENT_CAP {
+            self.sent.pop_front();
+        }
+        self.sent
+            .push_back((intent.id.clone(), intent.from.clone()));
+        self.push_event(
+            id,
+            g::ServerEvent {
+                intent: Some(intent),
+                ..Default::default()
+            },
+        );
+    }
+
+    /// `intents.decline` and `intents.closed`: the window tells the sender.
+    fn intent_remote(&mut self, info: &'static RemoteInfo, args: &Bytes) {
+        let listener = self.shared.delivery.listener();
+        match info.remote {
+            "decline" => {
+                let Ok(d) = i::DeclineRemote::decode(args.clone()) else {
+                    return self.attach_failure(&GatewayError::BadRequest("decline".into()));
+                };
+                self.declines += 1;
+                self.shared.count_decline();
+                let from = self
+                    .sent
+                    .iter()
+                    .rev()
+                    .find(|(id, _)| *id == d.intent)
+                    .map(|(_, from)| from.clone());
+                tracing::debug!(client = %self.client, intent = %d.intent, detail = %d.detail, "a window declined an intent");
+                if let Some(l) = listener {
+                    l.declined(Declined {
+                        client: self.client.clone(),
+                        reason: d.reason(),
+                        intent: d.intent,
+                        from,
+                        detail: d.detail,
+                        count: self.declines,
+                    });
+                }
+            }
+            "closed" => {
+                let Some(view) = i::ClosedRemote::decode(args.clone())
+                    .ok()
+                    .and_then(|c| c.view)
+                else {
+                    return self.attach_failure(&GatewayError::BadRequest("closed".into()));
+                };
+                if let Some(l) = listener {
+                    l.closed(&self.client, view);
+                }
+            }
+            _ => self.attach_failure(&GatewayError::NoHandler(remote_id(info))),
+        }
+    }
+
+    /// `diagnostics.report`: what this window could not read. A report
+    /// about a plugin's output goes to that plugin's log; any other to
+    /// server.log.
+    fn report(&mut self, args: &Bytes) {
+        let Ok(r) = d::ReportRemote::decode(args.clone()) else {
+            return self.attach_failure(&GatewayError::BadRequest("report".into()));
+        };
+        match r.plugin.filter(|p| !p.is_empty()) {
+            Some(plugin) => {
+                if let Some(l) = self.shared.delivery.listener() {
+                    l.reported(Reported {
+                        client: self.client.clone(),
+                        plugin,
+                        kind: r.kind,
+                        detail: r.detail,
+                        address: r.address,
+                    });
+                }
+            }
+            None => {
+                tracing::warn!(client = %self.client, kind = %r.kind, detail = %r.detail, address = ?r.address, "a window could not read what the server sent");
+            }
+        }
+    }
+
     async fn handle(&mut self, msg: SessionMsg) {
         match msg {
             SessionMsg::ToClient(env) => self.queue.push(*env),
+            SessionMsg::Intent(intent) => self.intent(*intent),
             SessionMsg::Fire { info, body } => self.fire(info, Bytes::from(body)),
             #[cfg(feature = "testing")]
             SessionMsg::Crash => panic!("a session crashed on purpose (test)"),
@@ -582,6 +725,8 @@ impl Session {
                         Err(e) => return self.close_stream(id, &e),
                     };
                 self.attach = Some((id, adm.grant.clone()));
+                let version = Some(a.client_version.clone()).filter(|v| !v.is_empty());
+                self.book(id, "attach", a.name.clone(), version);
                 let rep = &shared.replicator;
                 let _ = rep.set_ephemeral(&self.client, "name", Value::Str(a.name));
                 let _ = rep.set_ephemeral(&self.client, "seen_ms", Value::Time(now));
@@ -593,6 +738,9 @@ impl Session {
                     mailbox: u32::try_from(cfg.mailbox).unwrap_or(u32::MAX),
                     server_version: env!("CARGO_PKG_VERSION").into(),
                     limits: crate::remotes::limits(),
+                    features: cfg.features.clone(),
+                    server_commit: cfg.server_commit.clone(),
+                    server_channel: cfg.server_channel.clone(),
                 };
                 self.push_event(
                     id,
@@ -606,6 +754,7 @@ impl Session {
                 self.close_stream(id, &GatewayError::TooManySubs(cfg.max_subs));
             }
             Open::Tree(t) => {
+                self.book(id, "tree", t.pattern.to_string(), None);
                 let ok = check_marks(&*shared.source, &t.marks).await;
                 let rules = shared.replicator.rules();
                 let valid = |th: &Address, m: &Mark| ok.contains(&(th.clone(), *m));
@@ -617,6 +766,7 @@ impl Session {
                 self.tree_dirty = true;
             }
             Open::Summary { pattern, every } => {
+                self.book(id, "summary", pattern.to_string(), None);
                 self.summaries.insert(
                     id,
                     SummarySub {
@@ -628,6 +778,7 @@ impl Session {
                 );
             }
             Open::Log { thread, from } => {
+                self.book(id, "log", thread.to_string(), None);
                 let mut signal = shared.replicator.log_signal(&thread);
                 let wake = self.log_wake_tx.clone();
                 let watcher = tokio::spawn(async move {
@@ -743,11 +894,16 @@ impl Session {
             .prompt
             .parse()
             .map_err(|_| GatewayError::PromptUnknown(a.prompt.clone()))?;
-        match self
+        // The tree before the desk's book, the order the desk's scan takes.
+        let tree = self.shared.replicator.read();
+        let r = self
             .shared
             .desk
-            .answer(&prompt, &self.client, a.answer, self.now_ms())
-        {
+            .answer(&prompt, &self.client, a.answer, self.now_ms(), |answer| {
+                check_prompt_answer(&*tree, &prompt, answer)
+            });
+        drop(tree);
+        match r.map_err(|e| GatewayError::BadRequest(e.to_string()))? {
             Answer::Won { .. } => Ok(g::AnswerPromptRemoteReply { won: true }.encode_to_vec()),
             Answer::AlreadyAnswered => Err(GatewayError::PromptAnswered),
             Answer::Expired => Err(GatewayError::PromptExpired),
@@ -757,16 +913,11 @@ impl Session {
 
     fn call_done(&mut self, done: Result<CallResult, JoinError>) {
         match done {
-            Ok((Some(id), result)) => self.reply_service(id, result),
-            Ok((None, Err(e))) => {
+            Ok((Some(id), caller, result)) => self.reply_service(id, caller, result),
+            Ok((None, caller, Err(e))) => {
                 if let Some((id, _)) = &self.attach {
                     let id = *id;
-                    let f = g::Failure {
-                        code: e.code,
-                        message: e.message,
-                        next: e.next,
-                        retry_after_ms: 0,
-                    };
+                    let f = codec::failure_for(e, caller);
                     self.push_event(
                         id,
                         g::ServerEvent {
@@ -776,11 +927,44 @@ impl Session {
                     );
                 }
             }
-            Ok((None, Ok(_))) => {}
+            Ok((None, _, Ok(_))) => {}
             Err(e) => self.shared.note_failure(format!(
-                "h7/gateway_session_failed: a remote of {} failed: {e}",
+                "{}: a remote of {} failed: {e}",
+                h7_errors::codes::GATEWAY_SESSION_FAILED,
                 self.client
             )),
         }
     }
+}
+
+/// A session that ends (its client left, or it failed) forgets the
+/// streams it named for `h7 debug`.
+impl Drop for Session {
+    fn drop(&mut self) {
+        let ids = self
+            .trees
+            .keys()
+            .chain(self.summaries.keys())
+            .chain(self.logs.keys());
+        for id in ids.chain(self.attach.as_ref().map(|(id, _)| id)) {
+            self.shared.streams.close(&self.client, *id);
+        }
+    }
+}
+
+/// Checks an answer against the Prompt node's `form`, `choices` and
+/// `pattern` ([`check_answer`]). A paged ask's ids are not in the node.
+fn check_prompt_answer(
+    tree: &impl TreeRead,
+    prompt: &Address,
+    answer: &str,
+) -> Result<(), BadAnswer> {
+    let form = tree.get(prompt, "form").and_then(Value::as_i64);
+    let pattern = tree.get(prompt, "pattern").and_then(Value::as_str);
+    let choices: Vec<&str> = match tree.get(prompt, "choices") {
+        Some(Value::List(ids)) => ids.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    let paged = tree.get(prompt, "source").and_then(Value::as_str).is_some();
+    check_answer(form, (!paged).then_some(&choices[..]), pattern, answer)
 }

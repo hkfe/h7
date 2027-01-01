@@ -2,7 +2,7 @@
 // user asks for once the link has given up. The app shown stays until the
 // new connection is up, so its chat can still be read.
 
-import type { Link } from "../connection/link"
+import type { ServerLink as Link } from "../connection/link"
 import type { App } from "./app"
 import { Watch } from "./watch"
 

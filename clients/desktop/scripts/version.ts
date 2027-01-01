@@ -18,6 +18,12 @@ export function workspaceVersion(cargoToml: string): string {
   throw new Error("no [workspace.package] version in Cargo.toml")
 }
 
+/** True when `says`, the line `h7-server --version` printed, is that of `version`; a build that knows its commit names it after a `+`. */
+export function isServer(says: string | undefined, version: string): boolean {
+  const [name, built, ...more] = (says ?? "").split(" ")
+  return name === "h7-server" && more.length === 0 && built?.replace(/\+[0-9a-f]+$/, "") === version
+}
+
 /** Below 0 when version `a` is older than `b`, by number: 2.4 is older than 2.35. */
 export function compareVersions(a: string, b: string): number {
   const [left, right] = [a.split(".").map(Number), b.split(".").map(Number)]

@@ -1,0 +1,22 @@
+schema = 4
+name = "ticker"
+version = "1.0.0"
+description = "The plugin test harness's fixture for scheduled jobs"
+
+# Lazy: it loads when called, or when one of its jobs comes due.
+[exports]
+version = "1.0.0"
+
+[services]
+plugins = { version = "^1" }
+# A scheduled run may not send: the call is refused before it leaves.
+thread = { version = "^1", scopes = ["send"] }
+
+[schedule.refresh]
+why = "Counts a run every minute"
+
+[schedule.asks]
+why = "Tries to ask and to send, which a run may not"
+
+[schedule.slow]
+why = "Waits past its deadline"

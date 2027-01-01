@@ -4,7 +4,7 @@
 //! the echo replies by address. Both letters go through the router (gate,
 //! admission, ractor mailbox) as local values, with no encoding. The id is
 //! `kernel.runtime/actor_to_actor_rtt`; the nightly job compares it with
-//! `bench/baselines/h7-kernel.json` (no `#[test]` asserts a time).
+//! `devtools/bench/baselines/h7-kernel.json` (no `#[test]` asserts a time).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

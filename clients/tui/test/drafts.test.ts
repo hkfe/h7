@@ -62,7 +62,7 @@ function fake(link?: CatalogLink) {
   }
   const info = (id: string): SessionInfo => ({ session_id: id, rev: 1, title: "", pinned: false, cwd: cwds[id] ?? `/w/${id}`, mode: "default", busy: busy.has(id), waiting: false, attached_clients: 1, chat_id: `c-${id}` })
   const server: Server = {
-    ...(link ? { ...link.port, caps: ["catalog.v1", "ui.v1"] } : {}),
+    ...(link ? { ...link.port, caps: ["catalog.v1", "actions.v1"] } : {}),
     request: ((r: Record<string, unknown> & { type: string }, attached?: Attached) => {
       if (r.type === "session.open") {
         // A stored chat named by its id (`c-<thread>`) opens that thread.

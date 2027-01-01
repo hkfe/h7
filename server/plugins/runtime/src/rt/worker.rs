@@ -16,6 +16,7 @@ use super::budget::Entry;
 use super::lazy::Cause;
 use super::profile::Report;
 use super::vm::{Fault, Vm, VmConfig};
+use crate::outbox::Trace;
 
 /// Workers when `[plugins] workers` is not set.
 pub const DEFAULT_WORKERS: usize = 2;
@@ -139,6 +140,15 @@ impl Pool {
     /// How many workers run.
     pub fn workers(&self) -> usize {
         self.workers.len()
+    }
+
+    /// How many VMs the pool holds now.
+    pub fn live(&self) -> usize {
+        self.load
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .live
+            .len()
     }
 
     /// Makes the plugin `name`'s VM on the worker with the fewest VMs.
@@ -343,6 +353,22 @@ impl VmHandle {
     /// waiting tasks, and the replies of calls to other plugins.
     pub fn deliver(&self) -> Answer<Vec<Fault>> {
         self.ask(|vm| vm.map_or_else(Vec::new, Vm::deliver), Vec::new())
+    }
+
+    /// `deliver`, with the calls the slices make part of request `trace`
+    /// (`outbox::set_trace`); cleared again after.
+    pub fn deliver_for(&self, trace: Option<Trace>) -> Answer<Vec<Fault>> {
+        self.ask(
+            move |vm| {
+                vm.map_or_else(Vec::new, |vm| {
+                    vm.set_trace(trace);
+                    let faults = vm.deliver();
+                    vm.set_trace(None);
+                    faults
+                })
+            },
+            Vec::new(),
+        )
     }
 
     /// How many jobs have run on the VM so far. A job reads the count

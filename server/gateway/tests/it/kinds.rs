@@ -49,6 +49,46 @@ fn every_schema_node_has_a_node_type() {
     }
 }
 
+/// A plugin's ask opens a live Prompt under its own Plugin node (contract
+/// spec 5.4): the plugin host writes it with `set_ephemeral` and removes
+/// it after. Under a thread a Prompt still comes from the log, and a live
+/// write there is refused.
+#[tokio::test]
+async fn a_prompt_under_a_plugin_is_live_and_under_a_thread_is_derived() {
+    let t = node_types().unwrap();
+    let asked = a("h7://you/laptop/plugin/git/prompt/ask-1");
+    let logged = a("h7://you/laptop/thread/1/prompt/p1");
+    assert_eq!(t.for_addr(&asked).unwrap().lifetime, Lifetime::Ephemeral);
+    assert_eq!(t.for_addr(&asked).unwrap().name, "Prompt");
+    assert_eq!(t.for_addr(&logged).unwrap().lifetime, Lifetime::Derived);
+
+    let rep = Replicator::new(
+        t,
+        Derivers::new(),
+        fake_entry_source(),
+        ReplicatorConfig::default(),
+    );
+    for (prop, value) in [
+        ("question", Value::from("Sure?")),
+        ("choices", Value::List(vec!["yes".into(), "no".into()])),
+        ("form", Value::I64(1)),
+        ("client", Value::Addr(a("h7://you/laptop/client/c1"))),
+        ("deadline_ms", Value::Time(9)),
+        ("status", Value::from("open")),
+    ] {
+        rep.set_ephemeral(&asked, prop, value).unwrap();
+    }
+    assert_eq!(rep.read().get(&asked, "status"), Some(&Value::from("open")));
+    // Live state is never checkpointed.
+    assert!(rep.image().nodes.iter().all(|n| n.addr != asked));
+    rep.remove_ephemeral(&asked).unwrap();
+    assert!(!rep.read().exists(&asked));
+    assert!(
+        rep.set_ephemeral(&logged, "status", Value::from("open"))
+            .is_err()
+    );
+}
+
 /// The gateway's build.rs turns schema props into node types. A prop is
 /// server-only when it says so, else it takes its node's visibility, and
 /// its coalesce flag passes through, and a dynamic `tree.Value` prop takes
@@ -238,6 +278,32 @@ async fn a_prompt_timeout_sets_the_deadline() {
 }
 
 #[tokio::test]
+async fn a_notice_node_carries_its_problem() {
+    let problem = pb::problems::Problem {
+        code: "h7/backend_limited".into(),
+        message: "m".into(),
+        from: "server".into(),
+        ..Default::default()
+    };
+    let notice = pb::tree::NoticeEvent {
+        id: "n1".into(),
+        level: "warn".into(),
+        code: "h7/limited".into(),
+        message: "m".into(),
+        next: String::new(),
+        problem: Some(problem.clone()),
+    };
+    let rep = derived(&[("tree.notice", notice.encode_to_vec(), 5)]).await;
+    let tree = rep.read();
+    let node = a("h7://you/laptop/thread/1/notice/n1");
+    assert_eq!(tree.get(&node, "code"), Some(&Value::from("h7/limited")));
+    let Some(Value::Bytes(b)) = tree.get(&node, "problem") else {
+        panic!("no problem prop")
+    };
+    assert_eq!(pb::problems::Problem::decode(b.as_ref()).unwrap(), problem);
+}
+
+#[tokio::test]
 async fn notices_come_and_go() {
     let notice = pb::tree::NoticeEvent {
         id: "n1".into(),
@@ -245,6 +311,7 @@ async fn notices_come_and_go() {
         code: "h7/x".into(),
         message: "m".into(),
         next: "do".into(),
+        problem: None,
     };
     let cleared = pb::tree::NoticeClearedEvent { id: "n1".into() };
     let rep = derived(&[("tree.notice", notice.encode_to_vec(), 5)]).await;

@@ -2,7 +2,9 @@
 // keys it keeps, chords sent whole, which-key, help from the bindings.
 
 import { afterEach, expect, test } from "bun:test"
-import { type ActionId, actionInfo, Capabilities } from "@h7/client"
+import { readdirSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+import { ACTIONS, type ActionId, actionInfo, Capabilities } from "@h7/client"
 import { KeyEvent, parseKeypress } from "@opentui/core"
 
 import type { Script } from "../mock/server"
@@ -11,6 +13,7 @@ import { GUARD_MS } from "../src/state/app"
 import { keyName } from "../src/state/keys"
 import { char } from "../src/input/key"
 import { fromTerminal } from "../src/input/terminal"
+import { LIST_KEYS } from "../src/connection/sdk/agents"
 import { actionFor, BINDINGS, boundActions, keyProblems, type KeyMode, linkCaps } from "../src/input/actions"
 import { h7Help, h7Shortcuts, keyReserved, keysFor, pluginRows, step, WHICH_KEY_MS, whichKey } from "../src/input/keymap"
 import { frameText, screen } from "../src/ui/screen"
@@ -49,24 +52,24 @@ test("every action the TUI binds is gated by a capability", () => {
 
 test("a key runs the action its mode binds it to; a plain character in a non-empty composer is text", () => {
   const cases: [KeyMode, string, boolean, ActionId | undefined][] = [
-    ["composer", "enter", false, "ui.send"],
-    ["composer", "ctrl+enter", false, "ui.steer"],
-    ["composer", "esc", true, "ui.stop"],
-    ["composer", "up", true, "ui.history_prev"],
-    ["composer", "/", true, "ui.commands"],
+    ["composer", "enter", false, "actions.send"],
+    ["composer", "ctrl+enter", false, "actions.steer"],
+    ["composer", "esc", true, "actions.stop"],
+    ["composer", "up", true, "actions.history_prev"],
+    ["composer", "/", true, "actions.commands"],
     ["composer", "/", false, undefined],
     ["composer", "?", false, undefined],
     ["composer", "y", true, undefined],
     ["composer", "y", false, undefined],
-    ["composer", "ctrl+r", false, "ui.recent_chats"],
-    ["card", "y", true, "ui.approve"],
-    ["card", "e", true, "ui.approve_edit"],
-    ["card", "n", true, "ui.deny"],
-    ["card", "esc", true, "ui.deny"],
-    ["card", "ctrl+enter", false, "ui.steer"],
+    ["composer", "ctrl+r", false, "actions.recent_chats"],
+    ["card", "y", true, "actions.approve"],
+    ["card", "e", true, "actions.approve_edit"],
+    ["card", "n", true, "actions.deny"],
+    ["card", "esc", true, "actions.deny"],
+    ["card", "ctrl+enter", false, "actions.steer"],
     ["card", "enter", true, undefined],
     ["card", "/", true, undefined],
-    ["card", "ctrl+o", true, "ui.tool_detail"],
+    ["card", "ctrl+o", true, "actions.tool_detail"],
   ]
   for (const [mode, key, empty, want] of cases) expect([mode, key, empty, actionFor(mode, key, { caps: listed, empty })]).toEqual([mode, key, empty, want])
 })
@@ -87,7 +90,7 @@ test("a server that lists no schema capability gates nothing; one that does gate
   // The 0.5 server's hello lists only its own feature names.
   const old = linkCaps(["output.delta", "errors.v2", "ui.keys"])
   expect(boundActions(old).map(([id]) => id).sort()).toEqual([...bound].sort())
-  expect(actionFor("composer", "enter", { caps: old, empty: false })).toBe("ui.send")
+  expect(actionFor("composer", "enter", { caps: old, empty: false })).toBe("actions.send")
   // A 0.6 server that lists other capabilities but not the TUI's.
   const other = linkCaps(["catalog.v1"])
   expect(boundActions(other)).toEqual([])
@@ -98,6 +101,37 @@ test("a server that lists no schema capability gates nothing; one that does gate
 test("the default keys bind only known actions, and no key twice in one mode", () => {
   expect(keyProblems()).toEqual([])
 })
+
+test("the key map binds every actions.* id, or the parity ledger says why not", () => {
+  const ids = Object.keys(ACTIONS)
+  expect(ids.filter((id) => !id.startsWith("actions."))).toEqual([])
+  // The threads list and the plan bind through keymap with the plugins' keys (SdkServer), not BINDINGS.
+  const bound = new Set<string>([...Object.values(BINDINGS).flatMap((b) => [...b.byKey.values()]), ...Object.keys(LIST_KEYS)])
+  const ledger = readFileSync(join(import.meta.dir, "..", "parity.toml"), "utf8")
+  expect(ids.filter((id) => !bound.has(id as ActionId) && !ledger.includes(`"action:${id}" = "gap`))).toEqual([])
+})
+
+/** TS, TOML and Markdown files under `dir`, leaving out installs, builds and the `skip` folders. */
+function sources(dir: string, skip: string[], out: string[] = []): string[] {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const at = join(dir, e.name)
+    if (["node_modules", "target", "dist", ".git"].includes(e.name) || skip.includes(at)) continue
+    if (e.isDirectory()) sources(at, skip, out)
+    else if (/\.(ts|tsx|toml|md)$/.test(e.name)) out.push(at)
+  }
+  return out
+}
+
+test("no ui.* action id is left outside the desktop client", () => {
+  // The registry was ui.*; it is actions.* now. A quoted old id is one a rename missed.
+  // The desktop client is its owner's to rename; the archive keeps old plans as they were.
+  const names = Object.keys(ACTIONS).map((id) => id.slice("actions.".length))
+  const old = new RegExp(`["'\`:]ui\\.(${names.join("|")})["'\`]`)
+  const root = join(import.meta.dir, "..", "..", "..")
+  const skip = [join(root, "clients", "desktop"), join(root, "docs", "archive")]
+  const left = ["clients", "sdk", "docs", "server/services/schema"].flatMap((d) => sources(join(root, d), skip)).filter((f) => old.test(readFileSync(f, "utf8")))
+  expect(left).toEqual([])
+}, 30_000)
 
 test("a plugin binding that starts with a key the TUI uses never runs; a free key does", () => {
   const own = Object.values(BINDINGS).flatMap((b) => [...b.byKey.keys()])

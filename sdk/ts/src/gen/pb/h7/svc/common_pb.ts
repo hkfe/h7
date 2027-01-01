@@ -6,13 +6,15 @@
 
 import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
+import type { Problem } from "./problems_pb.js";
+import { file_h7_svc_problems } from "./problems_pb.js";
 import type { Message } from "@bufbuild/protobuf";
 
 /**
  * Describes the file h7/svc/common.proto.
  */
 export const file_h7_svc_common: GenFile = /*@__PURE__*/
-  fileDesc("ChNoNy9zdmMvY29tbW9uLnByb3RvEg1oNy5zdmMuY29tbW9uIlsKDFNlcnZpY2VFcnJvchIMCgRjb2RlGAEgASgJEg8KB21lc3NhZ2UYAiABKAkSDAoEbmV4dBgDIAEoCRINCgVjYXVzZRgEIAEoCRIPCgdkZXRhaWxzGAUgASgMIkIKBENhbGwSEAoGbWV0aG9kGAEgASgJSAASEAoGcmVtb3RlGAMgASgJSAASDAoEYXJncxgCIAEoDEIICgZ0YXJnZXQiXAoFUmVwbHkSDAoCb2sYASABKAxIABIsCgVlcnJvchgCIAEoCzIbLmg3LnN2Yy5jb21tb24uU2VydmljZUVycm9ySAASDQoFdGFpbnQYAyABKA1CCAoGcmVzdWx0IkgKC1N0cmVhbUNsb3NlEioKBWVycm9yGAEgASgLMhsuaDcuc3ZjLmNvbW1vbi5TZXJ2aWNlRXJyb3ISDQoFdGFpbnQYAiABKA0iQAoFRXZlbnQSDwoFZXZlbnQYASABKAlIABIQCgZyZW1vdGUYAyABKAlIABIMCgRib2R5GAIgASgMQgYKBG5hbWViBnByb3RvMw");
+  fileDesc("ChNoNy9zdmMvY29tbW9uLnByb3RvEg1oNy5zdmMuY29tbW9uIoYBCgxTZXJ2aWNlRXJyb3ISDAoEY29kZRgBIAEoCRIPCgdtZXNzYWdlGAIgASgJEgwKBG5leHQYAyABKAkSDQoFY2F1c2UYBCABKAkSDwoHZGV0YWlscxgFIAEoDBIpCgdwcm9ibGVtGAYgASgLMhguaDcuc3ZjLnByb2JsZW1zLlByb2JsZW0iQgoEQ2FsbBIQCgZtZXRob2QYASABKAlIABIQCgZyZW1vdGUYAyABKAlIABIMCgRhcmdzGAIgASgMQggKBnRhcmdldCJcCgVSZXBseRIMCgJvaxgBIAEoDEgAEiwKBWVycm9yGAIgASgLMhsuaDcuc3ZjLmNvbW1vbi5TZXJ2aWNlRXJyb3JIABINCgV0YWludBgDIAEoDUIICgZyZXN1bHQiSAoLU3RyZWFtQ2xvc2USKgoFZXJyb3IYASABKAsyGy5oNy5zdmMuY29tbW9uLlNlcnZpY2VFcnJvchINCgV0YWludBgCIAEoDSJACgVFdmVudBIPCgVldmVudBgBIAEoCUgAEhAKBnJlbW90ZRgDIAEoCUgAEgwKBGJvZHkYAiABKAxCBgoEbmFtZWIGcHJvdG8z", [file_h7_svc_problems]);
 
 /**
  * The error every call, stream and remote can answer with (spec 10.2).
@@ -52,6 +54,15 @@ export type ServiceError = Message<"h7.svc.common.ServiceError"> & {
    * @generated from field: bytes details = 5;
    */
   details: Uint8Array;
+
+  /**
+   * The error codes envelope (error codes spec 9.2). The fields above stay
+   * filled through 0.6.x; code holds a renamed code's old name until its
+   * alias ends.
+   *
+   * @generated from field: h7.svc.problems.Problem problem = 6;
+   */
+  problem?: Problem | undefined;
 };
 
 /**

@@ -1,0 +1,10 @@
+schema = 4
+name = "live"
+version = "1.0.0"
+description = "Exports a live value"
+
+[exports]
+version = "1.0.0"
+
+[load]
+eager = true

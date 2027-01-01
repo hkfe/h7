@@ -25,22 +25,9 @@ local MAX_THREADS = 200
 
 local modelSetting = Settings:String("model")
 
-local notes = 0
-
--- A short note; the client hides it after a few seconds.
+-- A short note that goes away by itself, in the window that ran /wt.
 local function say(text: string, tone: string?)
-	notes += 1
-	local id = "note-" .. notes
-	UI:Mount({
-		Id = id,
-		Slot = "toast",
-		Render = function()
-			return UI.Text({ Text = text, Tone = tone or "normal" })
-		end,
-	})
-	Tasks:Delay(10000, function()
-		UI:Unmount(id)
-	end)
+	UI:Notify(text, { Tone = (tone or "normal") :: any, TtlMs = 10000, Group = "worktrees" })
 end
 
 local function why(err: any): string
@@ -87,7 +74,7 @@ local function repoOf(inv: any): Repo?
 	end
 	local trees, err = Git:Worktrees(c.cwd):Await()
 	if err or not trees or #trees == 0 then
-		if err and err.code == "h7/git_not_repo" then
+		if err and h7:Is(err, "h7/git_not_repo") then
 			say("wt: this thread's folder is not in a git repository", "warn")
 		else
 			say("wt: " .. why(err), "error")
@@ -142,7 +129,7 @@ local function add(repo: Repo, branch: string, path: string): any
 		return failed
 	end
 	if run.Code ~= 0 then
-		return { code = "h7/git_failed", message = buffer.tostring(run.Stderr) }
+		return h7:Error("git_failed", { stderr = buffer.tostring(run.Stderr) })
 	end
 	return nil
 end

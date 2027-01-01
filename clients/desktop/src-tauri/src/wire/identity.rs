@@ -1,4 +1,4 @@
-//! Who this app is on H7 0.6: a client key in the home, paired with the
+//! Who this app is to h7-server: a client key in the home, paired with the
 //! node, as the TUI does (clients/tui/src/connection/sdk/identity.ts and
 //! `@h7/client/node` keyfile.ts, the same files and rules).
 //!
@@ -18,10 +18,20 @@ use crate::error::OpenError;
 /// The client name this app links as: `client/desktop` on the node.
 pub const NAME: &str = "desktop";
 
+/// The local owner's window pairs at I0, as the TUI's does
+/// (LOCAL_ISOLATION): its threads may work in any folder it opens. The
+/// server's own default is I1, where `threads.create` has no folder.
+const ISOLATION: &str = "I0";
+
+/// Every tool, and those that `*` leaves out: `/log`, and the server's stop and
+/// a chat's account, which the gate asks the user about first (the TUI's
+/// LOCAL_TOOLS).
+const TOOLS: &str = "*,logs:read,server:stop,accounts:use";
+
 /// How long `pair` may take before the app gives up on it.
 const PAIR_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The key file (Plan 4 decision 10): `<home>/identity/client/<name>.key`,
+/// The key file: `<home>/identity/client/<name>.key`,
 /// 32 raw seed bytes.
 pub fn key_path(home: &Path) -> PathBuf {
     home.join("identity")
@@ -97,7 +107,9 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// Whether `<home>/clients.toml` has a `[[client]]` with this name and
 /// this key: the server admits a key at its own name only. Read as TOML,
 /// so an entry the user edited by hand (and narrowed) is found, and never
-/// paired again with the defaults.
+/// paired again with the defaults. One with every tool at I1, or without a
+/// tool that `*` leaves out, is an older version's own pairing: it counts
+/// as none, and is paired again.
 pub fn is_paired(home: &Path, key_hex: &str) -> bool {
     let text = fs::read_to_string(home.join("clients.toml")).unwrap_or_default();
     let Some(table) = crate::wire::home::parse(&text) else {
@@ -109,11 +121,30 @@ pub fn is_paired(home: &Path, key_hex: &str) -> bool {
     clients
         .iter()
         .filter_map(toml::Value::as_table)
-        .any(|client| {
+        .find(|client| {
             crate::wire::home::text_of(Some(client), "name").as_deref() == Some(NAME)
                 && crate::wire::home::text_of(Some(client), "key")
                     .is_some_and(|k| k.eq_ignore_ascii_case(key_hex))
         })
+        .is_some_and(|client| !from_an_older_version(client))
+}
+
+/// Whether a pairing is what `pair` wrote before it asked for I0 (every
+/// tool, at the server's default level) or for all of [`TOOLS`].
+fn from_an_older_version(client: &toml::Table) -> bool {
+    let tools: Vec<&str> = match client.get("tools") {
+        Some(toml::Value::String(one)) => vec![one],
+        Some(toml::Value::Array(names)) => names.iter().filter_map(toml::Value::as_str).collect(),
+        _ => vec![],
+    };
+    let level = crate::wire::home::text_of(Some(client), "isolation");
+    let at = |wanted: &str| {
+        level
+            .as_deref()
+            .is_some_and(|l| l.eq_ignore_ascii_case(wanted))
+    };
+    let lacks = TOOLS.split(',').any(|tool| !tools.contains(&tool));
+    tools.contains(&"*") && (level.is_none() || at("I1") || (at(ISOLATION) && lacks))
 }
 
 /// The node's own public key, as `<home>/identity/known.toml` lists it
@@ -157,11 +188,12 @@ fn unhex32(hex: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// `<server> pair desktop <key> --home <home>`, hidden, at most 30 s.
+/// `<server> pair desktop <key> --tools <TOOLS> --isolation I0 --home <home>`, hidden, at most 30 s.
 pub fn pair(server: &Path, home: &Path, key_hex: &str) -> Result<(), OpenError> {
     let mut command = Command::new(server);
     command
-        .args(["pair", NAME, key_hex, "--home"])
+        .args(["pair", NAME, key_hex, "--tools", TOOLS])
+        .args(["--isolation", ISOLATION, "--home"])
         .arg(home)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -288,6 +320,36 @@ mod tests {
         }
         fs::write(temp.path().join("clients.toml"), "not [ toml").unwrap();
         assert!(!is_paired(temp.path(), &key));
+    }
+
+    #[test]
+    fn a_pairing_of_an_older_version_is_made_again_and_a_narrowed_one_kept() {
+        let temp = tempfile::tempdir().unwrap();
+        let key = "ab".repeat(32);
+        for (lines, paired) in [
+            // What `h7-server pair` wrote for this app before it asked for I0.
+            ("tools = \"*\"\nisolation = \"I1\"", false),
+            ("tools = [\"*\", \"logs:read\"]\nisolation = \"i1\"", false),
+            ("tools = \"*\"", false),
+            // Before it asked for the tools that `*` leaves out.
+            ("tools = \"*\"\nisolation = \"I0\"", false),
+            (
+                "tools = [\"*\", \"logs:read\", \"server:stop\"]\nisolation = \"I0\"",
+                false,
+            ),
+            // What it writes now.
+            (
+                "tools = [\"*\", \"logs:read\", \"server:stop\", \"accounts:use\"]\nisolation = \"I0\"",
+                true,
+            ),
+            // Narrowed by hand: the user's choice.
+            ("tools = \"*\"\nisolation = \"I2\"", true),
+            ("tools = [\"threads:read\"]\nisolation = \"I1\"", true),
+        ] {
+            let text = format!("[[client]]\nname = \"desktop\"\nkey = \"{key}\"\n{lines}\n");
+            fs::write(temp.path().join("clients.toml"), &text).unwrap();
+            assert_eq!(is_paired(temp.path(), &key), paired, "{lines}");
+        }
     }
 
     #[test]

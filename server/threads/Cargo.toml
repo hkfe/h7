@@ -8,6 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+h7-accounts = { path = "../accounts" }
 h7-backend-contract = { path = "../backends/contract" }
 h7-backend-runtime = { path = "../backends/runtime" }
 h7-config = { path = "../config" }
@@ -33,6 +34,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 h7-backend-runtime = { path = "../backends/runtime", features = ["test-util"] }
+h7-test-support = { workspace = true, features = ["proptest"] }
 proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

@@ -144,11 +144,16 @@ local function draw()
 	UI:SetPanel(PANEL, { Title = title, Elements = elements })
 end
 
+-- What failed and why, then what to do about it when the error says.
 local function failure(what: string, err: H7Error?): string
-	if err then
-		return string.format("%s: %s", what, err.message)
+	if not err then
+		return what
 	end
-	return what
+	local text = string.format("%s: %s", what, err.message)
+	if err.next and err.next ~= "" then
+		text ..= "\n" .. err.next
+	end
+	return text
 end
 
 --- Reads both sources for view.days, then draws. A read started later wins.
@@ -175,7 +180,8 @@ local function read()
 	end)
 end
 
--- /usage [days]: the days to show, 30 by default.
+-- /usage [days]: the days to show, 30 by default, in the panel it opens
+-- in the window that ran it.
 Input:Command("usage", function(inv)
 	local args = string.match(inv.Args or "", "^%s*(.-)%s*$") or ""
 	view.note = nil
@@ -190,6 +196,7 @@ Input:Command("usage", function(inv)
 		end
 	end
 	read()
+	inv:Open("panel." .. PANEL)
 end)
 
 draw()

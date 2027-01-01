@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta name="robots" content="noindex">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Your first plugin · H7 docs</title>
+<meta name="description" content="Make a plugin with a command and a status segment, test it, and run it in H7.">
+<meta name="theme-color" content="#ff6a1f">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+<link rel="preload" href="/fonts/geist-pixel-Square.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/instrument-sans-wght.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/home.css?v=aa54d8eb">
+<link rel="stylesheet" href="/pages.css?v=fe176f66">
+<script src="/h.js?v=d982c705"></script>
+<script src="/site.js?v=6ef19c5d" defer></script>
+<script src="/docs.js?v=4aed3235" defer></script>
+<link rel="next" href="/docs/plugins/reactive-ui/">
+</head>
+<body class="sub-page docs">
+<a class="skip" href="#content">Skip to the content</a>
+<div class="masthead" data-mast>
+  <header class="top wrap">
+    <a class="brand" href="/" aria-label="H7, home"><svg viewBox="0 0 12.9 7.9" width="52" height="32" fill="currentColor" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9"/><rect x="1" y="0" width=".9" height=".9"/><rect x="7" y="0" width=".9" height=".9"/><rect x="8" y="0" width=".9" height=".9"/><rect x="9" y="0" width=".9" height=".9"/><rect x="10" y="0" width=".9" height=".9"/><rect x="11" y="0" width=".9" height=".9"/><rect x="12" y="0" width=".9" height=".9"/><rect x="0" y="1" width=".9" height=".9"/><rect x="1" y="1" width=".9" height=".9"/><rect x="7" y="1" width=".9" height=".9"/><rect x="8" y="1" width=".9" height=".9"/><rect x="9" y="1" width=".9" height=".9"/><rect x="10" y="1" width=".9" height=".9"/><rect x="11" y="1" width=".9" height=".9"/><rect x="12" y="1" width=".9" height=".9"/><rect x="0" y="2" width=".9" height=".9"/><rect x="1" y="2" width=".9" height=".9"/><rect x="2" y="2" width=".9" height=".9"/><rect x="3" y="2" width=".9" height=".9"/><rect x="4" y="2" width=".9" height=".9"/><rect x="11" y="2" width=".9" height=".9"/><rect x="12" y="2" width=".9" height=".9"/><rect x="0" y="3" width=".9" height=".9"/><rect x="1" y="3" width=".9" height=".9"/><rect x="4" y="3" width=".9" height=".9"/><rect x="5" y="3" width=".9" height=".9"/><rect x="10" y="3" width=".9" height=".9"/><rect x="11" y="3" width=".9" height=".9"/><rect x="0" y="4" width=".9" height=".9"/><rect x="1" y="4" width=".9" height=".9"/><rect x="4" y="4" width=".9" height=".9"/><rect x="5" y="4" width=".9" height=".9"/><rect x="9" y="4" width=".9" height=".9"/><rect x="10" y="4" width=".9" height=".9"/><rect x="0" y="5" width=".9" height=".9"/><rect x="1" y="5" width=".9" height=".9"/><rect x="4" y="5" width=".9" height=".9"/><rect x="5" y="5" width=".9" height=".9"/><rect x="9" y="5" width=".9" height=".9"/><rect x="10" y="5" width=".9" height=".9"/><rect x="0" y="6" width=".9" height=".9"/><rect x="1" y="6" width=".9" height=".9"/><rect x="4" y="6" width=".9" height=".9"/><rect x="5" y="6" width=".9" height=".9"/><rect x="9" y="6" width=".9" height=".9"/><rect x="10" y="6" width=".9" height=".9"/><rect x="0" y="7" width=".9" height=".9"/><rect x="1" y="7" width=".9" height=".9"/><rect x="4" y="7" width=".9" height=".9"/><rect x="5" y="7" width=".9" height=".9"/><rect x="9" y="7" width=".9" height=".9"/><rect x="10" y="7" width=".9" height=".9"/></svg></a>
+    <nav class="top-nav" aria-label="Site">
+      <a href="/docs/" aria-current="page">Docs</a>
+      <a href="/plugins/">Plugins</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/changelog/">Changelog</a>
+    </nav>
+    <div class="top-end">
+      <a class="top-gh" href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+      <a class="key key-s key-ember" href="/#install">Install</a>
+      <details class="top-menu">
+        <summary>Menu</summary>
+        <nav aria-label="Site, on a small screen">
+          <a href="/docs/" aria-current="page">Docs</a>
+          <a href="/plugins/">Plugins</a>
+          <a href="/roadmap/">Roadmap</a>
+          <a href="/changelog/">Changelog</a>
+          <a href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+        </nav>
+      </details>
+    </div>
+  </header>
+</div>
+<div class="docs-layout">
+<details class="m-nav"><summary><span class="label">Docs menu</span><b>Your first plugin</b></summary><div class="side"><p class="side-home"><a href="/docs/">Docs home</a></p><details class="side-g" open><summary><span>Guide</span><i>8</i></summary><ul><li><a href="/docs/guide/install/">Install</a></li><li><a href="/docs/guide/first-thread/">Your first thread</a></li><li><a href="/docs/guide/keys/">Keys</a></li><li><a href="/docs/guide/config/">Configuration</a></li><li><a href="/docs/guide/plugins/">Plugins</a></li><li><a href="/docs/guide/update/">Update</a></li><li><a href="/docs/guide/privacy/">Privacy</a></li><li><a href="/docs/guide/troubleshooting/">Troubleshooting</a></li></ul></details><details class="side-g" open><summary><span>Plugin API</span><i>4</i></summary><ul><li><a href="/docs/api/core-and-plugins/">Core and plugins</a></li><li><a href="/docs/api/manifest/">Manifest</a></li><li><a href="/docs/api/reference/">API reference</a></li><li><a href="/docs/api/contract/">Contract</a></li></ul></details><details class="side-g" open><summary><span>Writing plugins</span><i>8</i></summary><ul><li><a href="/docs/plugins/">Writing plugins</a></li><li><a href="/docs/plugins/first-plugin/" aria-current="page">Your first plugin</a></li><li><a href="/docs/plugins/reactive-ui/">Reactive UI</a></li><li><a href="/docs/plugins/testing/">Testing</a></li><li><a href="/docs/plugins/publishing/">Publishing</a></li><li><a href="/docs/plugins/editors/">Editors</a></li><li><a href="/docs/plugins/migrating/">Migrating from v1</a></li><li><a href="/docs/plugins/components/">Components gallery</a></li></ul></details><details class="side-g"><summary><span>Services</span><i>30</i></summary><ul><li><a href="/docs/plugins/api/">Plugin API reference</a></li><li><a href="/docs/plugins/api/ui/">UI</a></li><li><a href="/docs/plugins/api/input/">Input</a></li><li><a href="/docs/plugins/api/theme/">Theme</a></li><li><a href="/docs/plugins/api/sessions/">Sessions</a></li><li><a href="/docs/plugins/api/chat/">Chat</a></li><li><a href="/docs/plugins/api/settings/">Settings</a></li><li><a href="/docs/plugins/api/storage/">Storage</a></li><li><a href="/docs/plugins/api/net/">Net</a></li><li><a href="/docs/plugins/api/exec/">Exec</a></li><li><a href="/docs/plugins/api/fs/">Fs</a></li><li><a href="/docs/plugins/api/secrets/">Secrets</a></li><li><a href="/docs/plugins/api/notify/">Notify</a></li><li><a href="/docs/plugins/api/presence/">Presence</a></li><li><a href="/docs/plugins/api/clipboard/">Clipboard</a></li><li><a href="/docs/plugins/api/plugins/">Plugins</a></li><li><a href="/docs/plugins/api/tasks/">Tasks</a></li><li><a href="/docs/plugins/api/log/">Log</a></li><li><a href="/docs/plugins/api/agents/">Agents</a></li><li><a href="/docs/plugins/api/approvals/">Approvals</a></li><li><a href="/docs/plugins/api/history/">History</a></li><li><a href="/docs/plugins/api/model/">Model</a></li><li><a href="/docs/plugins/api/tools/">Tools</a></li><li><a href="/docs/plugins/api/prompt/">Prompt</a></li><li><a href="/docs/plugins/api/workspace/">Workspace</a></li><li><a href="/docs/plugins/api/git/">Git</a></li><li><a href="/docs/plugins/api/backends/">Backends</a></li><li><a href="/docs/plugins/api/windows/">Windows</a></li><li><a href="/docs/plugins/api/shared/">Shared types and the h7 global</a></li><li><a href="/docs/plugins/api/testing/">The test harness</a></li></ul></details><details class="side-g" open><summary><span>Plugin directory</span><i>1</i></summary><ul><li><a href="/docs/plugins/directory/">Plugin directory</a></li></ul></details></div></details>
+<main id="content" class="docs-main">
+<p class="jump"><a href="#docs-nav">All docs pages and search</a></p>
+<article class="doc">
+<header class="doc-head"><p class="label">Writing plugins</p><h1>Your first plugin</h1><p class="lede">Make a plugin with a command and a status segment, test it, and run it in H7.</p></header>
+<details class="toc-inline"><summary>On this page</summary><ul><li class="l2"><a href="#make-the-folder">Make the folder</a></li><li class="l2"><a href="#the-manifest">The manifest</a></li><li class="l2"><a href="#the-code">The code</a></li><li class="l2"><a href="#a-test">A test</a></li><li class="l2"><a href="#check-test-and-try-it">Check, test and try it</a></li></ul></details>
+<div class="prose"><blockquote><p>On H7 0.6 a plugin shows things with <code>UI:Mount</code> in a slot (<code>status</code>, <code>toast</code>, <code>sidebar</code> and more), not with <code>UI:Segment</code> or <code>UI:Toast</code>: see <a href="/docs/plugins/reactive-ui/">Reactive UI</a> and <a href="/docs/plugins/migrating/">Migrating</a> (From the 0.5 UI). This walkthrough still shows the 0.5 calls, and moves to 0.6 with the 0.6 test harness.</p></blockquote>
+<p>This guide builds <code>turns</code>: a <code class="nw">/turns</code> command that says how many turns the current thread has finished, and a status segment that shows the same count. It takes about ten minutes.</p>
+<h2 id="make-the-folder"><a class="anchor" href="#make-the-folder" aria-hidden="true" tabindex="-1">#</a>Make the folder</h2>
+<pre class="shell" tabindex="0" aria-label="Commands"><code><span class="ln"><span class="h-k">h7</span> plugin new turns <span class="nw"><span class="h-a">--with</span></span> ui</span>
+<span class="ln"><span class="h-k">cd</span> turns</span></code></pre>
+<p>This writes the fixed layout. <code>h7 plugin check</code> refuses any other file, so you never have to guess where things go:</p>
+<pre class="shell" tabindex="0" aria-label="Commands"><code><span class="ln"><span class="nw">turns/</span></span>
+<span class="ln">  plugin.toml            the manifest</span>
+<span class="ln">  <span class="nw">src/init.luau</span>          the entry point</span>
+<span class="ln">  <span class="nw">src/greet.luau</span>         a module the starter code uses</span>
+<span class="ln">  <span class="nw">tests/turns.spec.luau</span>  at least one spec</span>
+<span class="ln">  README.md              what it does, its commands, keys and settings</span>
+<span class="ln">  CHANGELOG.md           an entry per version</span>
+<span class="ln">  <span class="nw">assets/</span>                screenshots (a plugin with UI needs one to publish)</span>
+<span class="ln">  .luaurc  <span class="nw">.vscode/</span>      editor settings, never packaged</span>
+<span class="ln">  .gitignore             leaves out <span class="nw">out/,</span> where builds go</span></code></pre>
+<p>The scaffold is a small working plugin that says hello. This guide replaces <code>plugin.toml</code>, <code class="nw">src/init.luau</code> and <code class="nw">tests/turns.spec.luau</code> with the files below, and nothing uses <code class="nw">src/greet.luau</code> after that, so delete it.</p>
+<h2 id="the-manifest"><a class="anchor" href="#the-manifest" aria-hidden="true" tabindex="-1">#</a>The manifest</h2>
+<p><code>plugin.toml</code> says who the plugin is and which services it uses. Each service is a permission: H7 lists them before you install a plugin, and a call to a service the manifest does not declare fails with <code class="nw">h7/service_undeclared</code>.</p>
+<pre tabindex="0"><code class="lang-toml"><span class="h-a">schema</span> <span class="h-p">=</span> <span class="h-n">3</span>
+<span class="h-a">name</span> <span class="h-p">=</span> <span class="h-s">&quot;turns&quot;</span>
+<span class="h-a">version</span> <span class="h-p">=</span> <span class="h-s">&quot;0.1.0&quot;</span>
+<span class="h-a">description</span> <span class="h-p">=</span> <span class="h-s">&quot;Counts the turns each thread has finished&quot;</span>
+<span class="h-a">authors</span> <span class="h-p">=</span> <span class="h-p">[</span><span class="h-s">&quot;you&quot;</span><span class="h-p">]</span>
+<span class="h-a">license</span> <span class="h-p">=</span> <span class="h-s">&quot;MIT&quot;</span>
+<span class="h-a">categories</span> <span class="h-p">=</span> <span class="h-p">[</span><span class="h-s">&quot;status&quot;</span><span class="h-p">]</span>
+
+<span class="h-k">[h7]</span>
+<span class="h-a">min</span> <span class="h-p">=</span> <span class="h-s">&quot;0.5.0&quot;</span>
+
+<span class="h-k">[services]</span>
+<span class="h-a">ui</span> <span class="h-p">=</span> <span class="h-s">&quot;^2.0&quot;</span>
+<span class="h-a">input</span> <span class="h-p">=</span> <span class="h-s">&quot;^2.0&quot;</span>
+<span class="h-a">sessions</span> <span class="h-p">=</span> <span class="h-p">{</span> <span class="h-a">version</span> <span class="h-p">=</span> <span class="h-s">&quot;^2.0&quot;</span><span class="h-p">,</span> <span class="h-a">scopes</span> <span class="h-p">=</span> <span class="h-p">[</span><span class="h-s">&quot;read&quot;</span><span class="h-p">],</span> <span class="h-a">why</span> <span class="h-p">=</span> <span class="h-s">&quot;counts each thread&#x27;s turns&quot;</span> <span class="h-p">}</span>
+<span class="h-a">storage</span> <span class="h-p">=</span> <span class="h-s">&quot;^2.0&quot;</span>
+
+<span class="h-k">[load]</span>
+<span class="h-a">eager</span> <span class="h-p">=</span> <span class="h-n">true</span>
+
+<span class="h-k">[commands.turns]</span>
+<span class="h-a">description</span> <span class="h-p">=</span> <span class="h-s">&quot;How many turns this thread has finished&quot;</span>
+
+<span class="h-k">[storage.stores.turns]</span>
+<span class="h-a">scope</span> <span class="h-p">=</span> <span class="h-s">&quot;thread&quot;</span>
+<span class="h-a">version</span> <span class="h-p">=</span> <span class="h-n">1</span>
+<span class="h-a">record</span> <span class="h-p">=</span> <span class="h-n">true</span>
+<span class="h-a">schema</span> <span class="h-p">=</span> <span class="h-p">{</span> <span class="h-a">count</span> <span class="h-p">=</span> <span class="h-s">&quot;number&quot;</span> <span class="h-p">}</span></code></pre>
+<ul><li><code>[services]</code> asks for a version range per service. <code>sessions</code> needs the <code>read</code> scope to see threads, and <code>why</code> is shown in the install prompt.</li><li><code>[load] eager = true</code> loads it at start, because a status segment is always on screen. A plugin without one can be lazy instead: <code>on = [&quot;command:turns&quot;]</code> loads it the first time someone runs <code class="nw">/turns</code>.</li><li>Commands are declared in the manifest, so <code class="nw">/</code> lists <code class="nw">/turns</code> before the plugin has loaded.</li><li>The store keeps one count per thread, so it survives a restart. A thread store is keyed by the thread’s chat, so a new thread has no value until its agent starts: <code>Get</code> and <code>Watch</code> read nil, and a write gives <code>false</code> and <code class="nw">h7/store_no_chat</code>. The <a href="/docs/plugins/api/storage/">Storage reference</a> lists every key of <code>[storage.stores.&lt;name&gt;]</code> and the errors.</li></ul>
+<h2 id="the-code"><a class="anchor" href="#the-code" aria-hidden="true" tabindex="-1">#</a>The code</h2>
+<p><code class="nw">src/init.luau</code> runs once when the plugin loads. <code>h7</code> is the only global; everything else comes from <code>h7:GetService</code>.</p>
+<pre tabindex="0"><code class="lang-luau"><span class="h-c">--!strict</span>
+<span class="h-k">local</span> UI <span class="h-p">=</span> h7<span class="h-p">:</span>GetService<span class="h-p">(</span><span class="h-s">&quot;UI&quot;</span><span class="h-p">)</span>
+<span class="h-k">local</span> Input <span class="h-p">=</span> h7<span class="h-p">:</span>GetService<span class="h-p">(</span><span class="h-s">&quot;Input&quot;</span><span class="h-p">)</span>
+<span class="h-k">local</span> Sessions <span class="h-p">=</span> h7<span class="h-p">:</span>GetService<span class="h-p">(</span><span class="h-s">&quot;Sessions&quot;</span><span class="h-p">)</span>
+<span class="h-k">local</span> Storage <span class="h-p">=</span> h7<span class="h-p">:</span>GetService<span class="h-p">(</span><span class="h-s">&quot;Storage&quot;</span><span class="h-p">)</span>
+
+<span class="h-k">type</span> Count <span class="h-p">=</span> <span class="h-p">{</span> count<span class="h-p">:</span> number <span class="h-p">}</span>
+<span class="h-k">local</span> turns <span class="h-p">=</span> Storage<span class="h-p">:</span>GetRecord<span class="h-p">&lt;&lt;</span>Count<span class="h-p">&gt;&gt;(</span><span class="h-s">&quot;turns&quot;</span><span class="h-p">)</span>
+
+<span class="h-k">local</span> <span class="h-k">function</span> label<span class="h-p">(</span>count<span class="h-p">:</span> number<span class="h-p">):</span> string
+	<span class="h-k">return</span> <span class="h-k">if</span> count <span class="h-p">==</span> <span class="h-n">1</span> <span class="h-k">then</span> <span class="h-s">&quot;1 turn&quot;</span> <span class="h-k">else</span> <span class="h-s">`{count} turns`</span>
+<span class="h-k">end</span>
+
+<span class="h-c">-- Each finished turn adds one to its thread&#x27;s count.</span>
+Sessions<span class="h-p">.</span>TurnEnded<span class="h-p">:</span>Connect<span class="h-p">(</span><span class="h-k">function</span><span class="h-p">(</span>session<span class="h-p">:</span> Session<span class="h-p">,</span> _result<span class="h-p">:</span> TurnResult<span class="h-p">)</span>
+	turns<span class="h-p">:</span>Update<span class="h-p">(</span>session<span class="h-p">,</span> <span class="h-k">function</span><span class="h-p">(</span>old<span class="h-p">:</span> Count<span class="h-p">?):</span> Count<span class="h-p">?</span>
+		<span class="h-k">return</span> <span class="h-p">{</span> count <span class="h-p">=</span> <span class="h-p">(</span><span class="h-k">if</span> old <span class="h-k">then</span> old<span class="h-p">.</span>count <span class="h-k">else</span> <span class="h-n">0</span><span class="h-p">)</span> <span class="h-p">+</span> <span class="h-n">1</span> <span class="h-p">}</span>
+	<span class="h-k">end</span><span class="h-p">)</span>
+<span class="h-k">end</span><span class="h-p">)</span>
+
+Input<span class="h-p">:</span>Command<span class="h-p">({</span>
+	Name <span class="h-p">=</span> <span class="h-s">&quot;turns&quot;</span><span class="h-p">,</span>
+	Description <span class="h-p">=</span> <span class="h-s">&quot;How many turns this thread has finished&quot;</span><span class="h-p">,</span>
+	Run <span class="h-p">=</span> <span class="h-k">function</span><span class="h-p">(</span>inv<span class="h-p">:</span> Invocation<span class="h-p">)</span>
+		<span class="h-k">if</span> <span class="h-k">not</span> inv<span class="h-p">.</span>Session <span class="h-k">then</span>
+			UI<span class="h-p">:</span>Toast<span class="h-p">(</span>inv<span class="h-p">.</span>Window<span class="h-p">,</span> <span class="h-s">&quot;No thread in this window&quot;</span><span class="h-p">)</span>
+			<span class="h-k">return</span>
+		<span class="h-k">end</span>
+		<span class="h-k">local</span> found <span class="h-p">=</span> turns<span class="h-p">:</span>Get<span class="h-p">(</span>inv<span class="h-p">.</span>Session<span class="h-p">)</span>
+		UI<span class="h-p">:</span>Toast<span class="h-p">(</span>inv<span class="h-p">.</span>Window<span class="h-p">,</span> label<span class="h-p">(</span><span class="h-k">if</span> found <span class="h-k">then</span> found<span class="h-p">.</span>count <span class="h-k">else</span> <span class="h-n">0</span><span class="h-p">))</span>
+	<span class="h-k">end</span><span class="h-p">,</span>
+<span class="h-p">})</span>
+
+<span class="h-c">-- The status line&#x27;s right side: the count for the window&#x27;s thread. It</span>
+<span class="h-c">-- follows the window when it switches threads, and each new turn.</span>
+UI<span class="h-p">:</span>Segment<span class="h-p">({</span>
+	Id <span class="h-p">=</span> <span class="h-s">&quot;count&quot;</span><span class="h-p">,</span>
+	Bar <span class="h-p">=</span> <span class="h-s">&quot;status&quot;</span><span class="h-p">,</span>
+	Order <span class="h-p">=</span> <span class="h-n">50</span><span class="h-p">,</span>
+	Render <span class="h-p">=</span> <span class="h-k">function</span><span class="h-p">(</span>scope<span class="h-p">:</span> Scope<span class="h-p">,</span> win<span class="h-p">:</span> Window<span class="h-p">):</span> Rendered
+		<span class="h-k">local</span> text <span class="h-p">=</span> scope<span class="h-p">:</span>Computed<span class="h-p">(</span><span class="h-k">function</span><span class="h-p">(</span>use<span class="h-p">:</span> Use<span class="h-p">):</span> string
+			<span class="h-k">local</span> session <span class="h-p">=</span> use<span class="h-p">(</span>win<span class="h-p">.</span>Session<span class="h-p">)</span>
+			<span class="h-k">if</span> <span class="h-k">not</span> session <span class="h-k">then</span>
+				<span class="h-k">return</span> <span class="h-s">&quot;&quot;</span>
+			<span class="h-k">end</span>
+			<span class="h-k">local</span> found <span class="h-p">=</span> use<span class="h-p">(</span>turns<span class="h-p">:</span>Watch<span class="h-p">(</span>session<span class="h-p">))</span>
+			<span class="h-k">return</span> <span class="h-k">if</span> found <span class="h-k">then</span> label<span class="h-p">(</span>found<span class="h-p">.</span>count<span class="h-p">)</span> <span class="h-k">else</span> <span class="h-s">&quot;&quot;</span>
+		<span class="h-k">end</span><span class="h-p">)</span>
+		<span class="h-k">return</span> UI<span class="h-p">.</span>Text<span class="h-p">({</span> Text <span class="h-p">=</span> text<span class="h-p">,</span> Color <span class="h-p">=</span> <span class="h-s">&quot;t2&quot;</span> <span class="h-p">})</span>
+	<span class="h-k">end</span><span class="h-p">,</span>
+<span class="h-p">})</span></code></pre>
+<p>The segment’s <code>Render</code> runs once per window. After that, <code>text</code> recomputes on its own whenever something it read with <code>use</code> changes, and only the changed text goes to the client. <a href="/docs/plugins/reactive-ui/">Reactive UI</a> explains how.</p>
+<h2 id="a-test"><a class="anchor" href="#a-test" aria-hidden="true" tabindex="-1">#</a>A test</h2>
+<p>Specs run headless in a harness that fakes every service. <code class="nw">tests/turns.spec.luau</code>:</p>
+<pre tabindex="0"><code class="lang-luau"><span class="h-c">--!strict</span>
+<span class="h-c">-- tests/turns.spec.luau</span>
+describe<span class="h-p">(</span><span class="h-s">&quot;turns&quot;</span><span class="h-p">,</span> <span class="h-k">function</span><span class="h-p">()</span>
+	it<span class="h-p">(</span><span class="h-s">&quot;counts finished turns per thread&quot;</span><span class="h-p">,</span> <span class="h-k">function</span><span class="h-p">()</span>
+		<span class="h-k">local</span> h <span class="h-p">=</span> H7Test<span class="h-p">.</span>new<span class="h-p">()</span>
+		<span class="h-k">local</span> a <span class="h-p">=</span> h<span class="h-p">:</span>Session<span class="h-p">({</span> Cwd <span class="h-p">=</span> <span class="h-s">&quot;/repo&quot;</span> <span class="h-p">})</span>
+		<span class="h-k">local</span> win <span class="h-p">=</span> h<span class="h-p">:</span>Window<span class="h-p">({</span> Session <span class="h-p">=</span> a <span class="h-p">})</span>
+		h<span class="h-p">:</span>Start<span class="h-p">()</span>
+		expect<span class="h-p">(</span>win<span class="h-p">:</span>Bar<span class="h-p">(</span><span class="h-s">&quot;status&quot;</span><span class="h-p">)):</span>toBe<span class="h-p">(</span><span class="h-s">&quot;&quot;</span><span class="h-p">)</span>
+
+		h<span class="h-p">:</span>Fire<span class="h-p">(</span><span class="h-s">&quot;Sessions.TurnEnded&quot;</span><span class="h-p">,</span> a<span class="h-p">,</span> <span class="h-p">{</span> IsError <span class="h-p">=</span> <span class="h-n">false</span><span class="h-p">,</span> Interrupted <span class="h-p">=</span> <span class="h-n">false</span> <span class="h-p">})</span>
+		h<span class="h-p">:</span>Fire<span class="h-p">(</span><span class="h-s">&quot;Sessions.TurnEnded&quot;</span><span class="h-p">,</span> a<span class="h-p">,</span> <span class="h-p">{</span> IsError <span class="h-p">=</span> <span class="h-n">false</span><span class="h-p">,</span> Interrupted <span class="h-p">=</span> <span class="h-n">false</span> <span class="h-p">})</span>
+		expect<span class="h-p">(</span>win<span class="h-p">:</span>Bar<span class="h-p">(</span><span class="h-s">&quot;status&quot;</span><span class="h-p">)):</span>toBe<span class="h-p">(</span><span class="h-s">&quot;2 turns&quot;</span><span class="h-p">)</span>
+
+		win<span class="h-p">:</span>Command<span class="h-p">(</span><span class="h-s">&quot;/turns&quot;</span><span class="h-p">)</span>
+		expect<span class="h-p">(</span>win<span class="h-p">.</span>Toasts<span class="h-p">[</span><span class="h-n">1</span><span class="h-p">]):</span>toBe<span class="h-p">(</span><span class="h-s">&quot;2 turns&quot;</span><span class="h-p">)</span>
+	<span class="h-k">end</span><span class="h-p">)</span>
+
+	it<span class="h-p">(</span><span class="h-s">&quot;keeps the count after a restart&quot;</span><span class="h-p">,</span> <span class="h-k">function</span><span class="h-p">()</span>
+		<span class="h-k">local</span> h <span class="h-p">=</span> H7Test<span class="h-p">.</span>new<span class="h-p">()</span>
+		<span class="h-k">local</span> a <span class="h-p">=</span> h<span class="h-p">:</span>Session<span class="h-p">({</span> Cwd <span class="h-p">=</span> <span class="h-s">&quot;/repo&quot;</span> <span class="h-p">})</span>
+		<span class="h-k">local</span> win <span class="h-p">=</span> h<span class="h-p">:</span>Window<span class="h-p">({</span> Session <span class="h-p">=</span> a <span class="h-p">})</span>
+		h<span class="h-p">:</span>Start<span class="h-p">()</span>
+		h<span class="h-p">:</span>Fire<span class="h-p">(</span><span class="h-s">&quot;Sessions.TurnEnded&quot;</span><span class="h-p">,</span> a<span class="h-p">,</span> <span class="h-p">{</span> IsError <span class="h-p">=</span> <span class="h-n">false</span><span class="h-p">,</span> Interrupted <span class="h-p">=</span> <span class="h-n">false</span> <span class="h-p">})</span>
+		h<span class="h-p">:</span>Restart<span class="h-p">()</span>
+		expect<span class="h-p">(</span>win<span class="h-p">:</span>Bar<span class="h-p">(</span><span class="h-s">&quot;status&quot;</span><span class="h-p">)):</span>toBe<span class="h-p">(</span><span class="h-s">&quot;1 turn&quot;</span><span class="h-p">)</span>
+	<span class="h-k">end</span><span class="h-p">)</span>
+<span class="h-k">end</span><span class="h-p">)</span></code></pre>
+<p><a href="/docs/plugins/testing/">Testing</a> covers the harness: fake sessions, windows, the clock and the mocks.</p>
+<h2 id="check-test-and-try-it"><a class="anchor" href="#check-test-and-try-it" aria-hidden="true" tabindex="-1">#</a>Check, test and try it</h2>
+<pre class="shell" tabindex="0" aria-label="Commands"><code><span class="ln"><span class="h-k">h7</span> plugin check          types, style, lint and the manifest</span>
+<span class="ln"><span class="h-k">h7</span> plugin test           runs <span class="nw">tests/*.spec.luau</span></span>
+<span class="ln"><span class="h-k">h7</span> plugin play           a sandboxed H7 with this plugin and a fake Claude</span>
+<span class="ln"><span class="h-k">h7</span> plugin dev .          loads it into your own H7, reloading on save</span></code></pre>
+<p><code>h7 plugin check</code> is strict: every file starts with <code class="nw">--!strict</code> and must have no type errors. It uses the Luau tools in <code class="nw">~/.h7/tools</code> and installs them there the first time (pinned versions, checked against the hashes H7 ships). On a machine without network, <code class="long">h7 plugin tools <span class="nw">--offline</span> &lt;dir&gt;</code> installs them from their release archives; until then the check fails its type, style and lint stages and says so. <code class="long">h7 plugin check <span class="nw">--no-fetch</span></code> downloads nothing and skips those stages with a warning. Set up your editor with <a href="/docs/plugins/editors/">Editors</a> to see the same errors as you type.</p>
+<p>When it works, <a href="/docs/plugins/publishing/">Publishing</a> puts it in the library.</p></div>
+<footer class="doc-foot"><nav class="pager" aria-label="Previous and next page"><a class="prev" href="/docs/plugins/" rel="prev"><span class="label">Previous</span>Writing plugins</a><a class="next" href="/docs/plugins/reactive-ui/" rel="next"><span class="label">Next</span>Reactive UI</a></nav><p class="edit"><a href="https://github.com/hkfe/h7/edit/staging/docs/plugins/guide/first-plugin.md">Edit this page on GitHub</a> <span class="label">docs/plugins/guide/first-plugin.md</span></p></footer>
+</article>
+</main>
+<nav class="side" id="docs-nav" aria-label="Docs"><div class="search" id="search" hidden><label class="label" for="q">Search the docs</label><input type="search" id="q" autocomplete="off" spellcheck="false" placeholder="Search" aria-controls="hits" aria-describedby="search-help"><p id="search-help" class="sr-only">Results show below as you type; Up and Down move, Enter opens.</p><ul id="hits" hidden></ul></div><p class="side-home"><a href="/docs/">Docs home</a></p><details class="side-g" open><summary><span>Guide</span><i>8</i></summary><ul><li><a href="/docs/guide/install/">Install</a></li><li><a href="/docs/guide/first-thread/">Your first thread</a></li><li><a href="/docs/guide/keys/">Keys</a></li><li><a href="/docs/guide/config/">Configuration</a></li><li><a href="/docs/guide/plugins/">Plugins</a></li><li><a href="/docs/guide/update/">Update</a></li><li><a href="/docs/guide/privacy/">Privacy</a></li><li><a href="/docs/guide/troubleshooting/">Troubleshooting</a></li></ul></details><details class="side-g" open><summary><span>Plugin API</span><i>4</i></summary><ul><li><a href="/docs/api/core-and-plugins/">Core and plugins</a></li><li><a href="/docs/api/manifest/">Manifest</a></li><li><a href="/docs/api/reference/">API reference</a></li><li><a href="/docs/api/contract/">Contract</a></li></ul></details><details class="side-g" open><summary><span>Writing plugins</span><i>8</i></summary><ul><li><a href="/docs/plugins/">Writing plugins</a></li><li><a href="/docs/plugins/first-plugin/" aria-current="page">Your first plugin</a></li><li><a href="/docs/plugins/reactive-ui/">Reactive UI</a></li><li><a href="/docs/plugins/testing/">Testing</a></li><li><a href="/docs/plugins/publishing/">Publishing</a></li><li><a href="/docs/plugins/editors/">Editors</a></li><li><a href="/docs/plugins/migrating/">Migrating from v1</a></li><li><a href="/docs/plugins/components/">Components gallery</a></li></ul></details><details class="side-g"><summary><span>Services</span><i>30</i></summary><ul><li><a href="/docs/plugins/api/">Plugin API reference</a></li><li><a href="/docs/plugins/api/ui/">UI</a></li><li><a href="/docs/plugins/api/input/">Input</a></li><li><a href="/docs/plugins/api/theme/">Theme</a></li><li><a href="/docs/plugins/api/sessions/">Sessions</a></li><li><a href="/docs/plugins/api/chat/">Chat</a></li><li><a href="/docs/plugins/api/settings/">Settings</a></li><li><a href="/docs/plugins/api/storage/">Storage</a></li><li><a href="/docs/plugins/api/net/">Net</a></li><li><a href="/docs/plugins/api/exec/">Exec</a></li><li><a href="/docs/plugins/api/fs/">Fs</a></li><li><a href="/docs/plugins/api/secrets/">Secrets</a></li><li><a href="/docs/plugins/api/notify/">Notify</a></li><li><a href="/docs/plugins/api/presence/">Presence</a></li><li><a href="/docs/plugins/api/clipboard/">Clipboard</a></li><li><a href="/docs/plugins/api/plugins/">Plugins</a></li><li><a href="/docs/plugins/api/tasks/">Tasks</a></li><li><a href="/docs/plugins/api/log/">Log</a></li><li><a href="/docs/plugins/api/agents/">Agents</a></li><li><a href="/docs/plugins/api/approvals/">Approvals</a></li><li><a href="/docs/plugins/api/history/">History</a></li><li><a href="/docs/plugins/api/model/">Model</a></li><li><a href="/docs/plugins/api/tools/">Tools</a></li><li><a href="/docs/plugins/api/prompt/">Prompt</a></li><li><a href="/docs/plugins/api/workspace/">Workspace</a></li><li><a href="/docs/plugins/api/git/">Git</a></li><li><a href="/docs/plugins/api/backends/">Backends</a></li><li><a href="/docs/plugins/api/windows/">Windows</a></li><li><a href="/docs/plugins/api/shared/">Shared types and the h7 global</a></li><li><a href="/docs/plugins/api/testing/">The test harness</a></li></ul></details><details class="side-g" open><summary><span>Plugin directory</span><i>1</i></summary><ul><li><a href="/docs/plugins/directory/">Plugin directory</a></li></ul></details></nav>
+<nav class="toc" aria-labelledby="toc-title"><h2 class="side-sec" id="toc-title">On this page</h2><ul><li class="l2"><a href="#make-the-folder">Make the folder</a></li><li class="l2"><a href="#the-manifest">The manifest</a></li><li class="l2"><a href="#the-code">The code</a></li><li class="l2"><a href="#a-test">A test</a></li><li class="l2"><a href="#check-test-and-try-it">Check, test and try it</a></li></ul></nav>
+</div>
+<footer class="foot">
+  <div class="wrap">
+    <p class="foot-say"><span>A platform for all your agents.</span> <span>We cover the infrastructure for you.</span></p>
+    <div class="foot-row">
+      <a class="foot-mark" href="/" aria-label="H7, home"><svg class="footmark" data-mark="13" viewBox="0 0 12.9 7.9" width="208" height="128" fill="#ff6a1f" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="0" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="0" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="0" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="0" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="0" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="0" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="0" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="1" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="1" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="1" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="1" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="1" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="1" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="1" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="1" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="2" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="2" width=".9" height=".9" data-c="1" data-y="1"/><rect x="2" y="2" width=".9" height=".9" data-c="2" data-y="1"/><rect x="3" y="2" width=".9" height=".9" data-c="3" data-y="1"/><rect x="4" y="2" width=".9" height=".9" data-c="4" data-y="1"/><rect x="11" y="2" width=".9" height=".9" data-c="11" data-y="1"/><rect x="12" y="2" width=".9" height=".9" data-c="12" data-y="1"/><rect x="0" y="3" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="3" width=".9" height=".9" data-c="1" data-y="1"/><rect x="4" y="3" width=".9" height=".9" data-c="4" data-y="1"/><rect x="5" y="3" width=".9" height=".9" data-c="5" data-y="1"/><rect x="10" y="3" width=".9" height=".9" data-c="10" data-y="1"/><rect x="11" y="3" width=".9" height=".9" data-c="11" data-y="1"/><rect x="0" y="4" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="4" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="4" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="4" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="4" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="4" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="5" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="5" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="5" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="5" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="5" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="5" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="6" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="6" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="6" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="6" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="6" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="6" width=".9" height=".9" data-c="10" data-y="3"/><rect x="0" y="7" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="7" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="7" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="7" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="7" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="7" width=".9" height=".9" data-c="10" data-y="3"/></svg></a>
+      <div class="foot-go">
+        <a class="key key-ember key-go" href="/#install">Install H7</a>
+        <p>Free. No account.</p>
+      </div>
+    </div>
+    <div class="foot-base">
+      <nav class="foot-nav" aria-label="Footer">
+        <a href="/docs/">Docs</a><a href="/plugins/">Plugins</a><a href="/roadmap/">Roadmap</a><a href="/changelog/">Changelog</a><a href="/status/">Status</a><a href="https://github.com/hkfe/h7">GitHub</a><a href="/docs/guide/privacy/">Privacy</a>
+      </nav>
+      <p>H7 is early. Expect changes.</p>
+    </div>
+  </div>
+  <div class="edge edge-o foot-edge" aria-hidden="true"></div>
+</footer>
+</body>
+</html>

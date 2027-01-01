@@ -5,15 +5,24 @@
 //! which the dialogs need. An answer that never comes is a no.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager, WebviewWindow};
-use tokio::sync::oneshot;
+use tokio::sync::{Mutex, OwnedMutexGuard, oneshot};
 use url::Url;
 
 /// How long an ask takes no answer after it came up, here or in the page:
 /// the TUI's `GUARD_MS`. A click or key then was meant for something else.
 pub const GUARD: Duration = Duration::from_millis(1000);
+
+/// How long no dialog comes up after the second no in a row; it doubles
+/// with each one more, up to the longest.
+const PAUSE: Duration = Duration::from_secs(1);
+const LONGEST_PAUSE: Duration = Duration::from_secs(30);
+
+/// How long after a no the next one is not in a row with it.
+const FORGOTTEN: Duration = Duration::from_secs(120);
 
 /// The safe button. Escape presses it; Return does too, or on macOS nothing.
 /// Windows names its own.
@@ -75,6 +84,90 @@ pub trait Dialogs: Send + Sync + 'static {
     /// else (a file, another app's scheme) is refused, with why. It may
     /// wait for the system: not for the main thread or an async task.
     fn open_link(&self, url: &str) -> Result<(), String>;
+}
+
+/// The system's dialogs, and the right to show one: one at a time, for all
+/// links and the folder picker, and fewer after each no, so a page gone wrong
+/// cannot bury the user in them.
+#[derive(Clone)]
+pub struct Asker {
+    dialogs: Arc<dyn Dialogs>,
+    turn: Arc<Mutex<Noes>>,
+}
+
+impl Asker {
+    pub fn new(dialogs: Arc<dyn Dialogs>) -> Asker {
+        Asker {
+            dialogs,
+            turn: Arc::default(),
+        }
+    }
+
+    pub fn dialogs(&self) -> &dyn Dialogs {
+        &*self.dialogs
+    }
+
+    /// Asks `question`; see [`Dialogs::confirm`].
+    pub fn confirm(&self, question: Question) -> oneshot::Receiver<Answer> {
+        self.dialogs.confirm(question)
+    }
+
+    /// The right to show a dialog, or why there is none now.
+    pub fn turn(&self) -> Result<OwnedMutexGuard<Noes>, String> {
+        let Ok(noes) = self.turn.clone().try_lock_owned() else {
+            return Err("another dialog waits for an answer already".into());
+        };
+        if !noes.over(Instant::now()) {
+            return Err("too many dialogs were declined: wait a moment".into());
+        }
+        Ok(noes)
+    }
+}
+
+/// What a yes or no to a [`Question`] comes to, once its turn is over.
+pub fn said(noes: &mut Noes, answer: Answer) -> Result<(), &'static str> {
+    let said = match answer {
+        Answer::Yes(after) if after >= GUARD => Ok(()),
+        // A page gone wrong can time the box to come up under a click
+        // meant for the page.
+        Answer::Yes(_) => Err("answered less than a second after it came up: ask again"),
+        Answer::No => Err("declined in the system's dialog"),
+    };
+    noes.answered(said.is_ok(), Instant::now());
+    said
+}
+
+/// The user's noes in a row, to the dialogs of every link.
+#[derive(Default)]
+pub struct Noes {
+    count: u32,
+    last: Option<Instant>,
+}
+
+impl Noes {
+    pub(crate) fn answered(&mut self, yes: bool, now: Instant) {
+        if yes || self.since(now).is_none_or(|since| since >= FORGOTTEN) {
+            *self = Noes::default();
+        }
+        if !yes {
+            self.count += 1;
+            self.last = Some(now);
+        }
+    }
+
+    fn since(&self, now: Instant) -> Option<Duration> {
+        self.last.map(|last| now.saturating_duration_since(last))
+    }
+
+    /// Whether the next dialog may come up. After a single no it may: the
+    /// user may have clicked wrong, and asks again at once.
+    fn over(&self, now: Instant) -> bool {
+        let pause = match self.count {
+            0 | 1 => Duration::ZERO,
+            n => (PAUSE * 2_u32.saturating_pow((n - 2).min(5))).min(LONGEST_PAUSE),
+        };
+        self.since(now).is_none_or(|since| since >= pause)
+    }
 }
 
 /// The system's own, attached to the app's window.
@@ -504,6 +597,54 @@ pub mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pause_grows_with_each_no_and_ends_with_a_yes() {
+        let start = Instant::now();
+        let mut now = start;
+        let mut noes = Noes::default();
+        assert!(noes.over(now));
+        for pause in [0, 1, 2, 4, 8, 16, 30, 30, 30] {
+            noes.answered(false, now);
+            let pause = Duration::from_secs(pause);
+            let before = pause.checked_sub(Duration::from_millis(1));
+            assert!(before.is_none_or(|before| !noes.over(now + before)));
+            now += pause;
+            assert!(noes.over(now), "{pause:?}");
+        }
+        noes.answered(true, now);
+        noes.answered(false, now);
+        assert!(noes.over(now), "the first no after a yes");
+        noes.answered(false, now);
+        assert!(!noes.over(now));
+        noes.answered(false, now + FORGOTTEN);
+        assert!(noes.over(now + FORGOTTEN), "long after the last");
+        noes.count = u32::MAX - 1;
+        noes.answered(false, now + FORGOTTEN);
+        assert!(!noes.over(now + FORGOTTEN));
+    }
+
+    #[test]
+    fn one_dialog_shows_at_a_time_and_none_for_a_while_after_two_noes() {
+        let asker = Asker::new(Arc::new(Nobody));
+        let other = asker.clone();
+        let turn = asker.turn();
+        assert!(turn.is_ok() && other.turn().is_err());
+        drop(turn);
+        for _ in 0..2 {
+            let turn = other.turn().map(|mut noes| said(&mut noes, Answer::No));
+            assert_eq!(turn, Ok(Err("declined in the system's dialog")));
+        }
+        assert!(asker.turn().is_err_and(|why| why.starts_with("too many")));
+    }
+
+    #[test]
+    fn a_yes_in_the_dialog_s_first_second_is_none() {
+        let mut noes = Noes::default();
+        let soon = Answer::Yes(GUARD - Duration::from_millis(1));
+        assert!(said(&mut noes, soon).is_err_and(|why| why.contains("less than a second")));
+        assert_eq!(said(&mut noes, Answer::Yes(GUARD)), Ok(()));
+    }
 
     #[test]
     fn a_web_or_mail_address_opens_as_it_was_read() {

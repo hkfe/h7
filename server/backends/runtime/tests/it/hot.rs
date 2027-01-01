@@ -306,6 +306,45 @@ async fn a_message_is_recorded_without_a_swap_handoff() {
 }
 
 #[tokio::test]
+async fn a_marked_message_is_recorded_with_its_taint() {
+    let store = Arc::new(MemStore::default());
+    let s = session(&store, Vec::new(), None);
+    let plugin = h7_kernel::taint::PLUGIN;
+    s.send_marked(user("fix it, please"), None, plugin)
+        .await
+        .unwrap();
+    s.send(user("thanks"), None).await.unwrap();
+    let entries = store.entries(&root());
+    let marks: Vec<(&str, u32)> = (entries.iter())
+        .map(|e| (e.kind.as_str(), e.taint))
+        .collect();
+    assert_eq!(
+        marks[..2],
+        [
+            (kinds::USER_MESSAGE, plugin),
+            (kinds::USER_MESSAGE, h7_kernel::taint::CLEAN)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_message_is_recorded_without_a_seed() {
+    let store = Arc::new(MemStore::default());
+    let s = session(&store, Vec::new(), None);
+    let framed = format!(
+        "{}fix it",
+        h7_backend_runtime::handoff::history_frame("1-3", "2-3", "earlier talk")
+    );
+    s.send(user(&framed), None).await.unwrap();
+    let entries = store.entries(&root());
+    let v: serde_json::Value = serde_json::from_slice(&entries[0].payload).unwrap();
+    assert_eq!(
+        (entries[0].kind.as_str(), &v["text"]),
+        (kinds::USER_MESSAGE, &serde_json::json!("fix it"))
+    );
+}
+
+#[tokio::test]
 async fn the_tap_sees_every_event_first() {
     let store = Arc::new(MemStore::default());
     let (tap, mut seen) = mpsc::channel(64);
@@ -438,11 +477,89 @@ async fn an_unexpected_exit_shows_in_status() {
     );
 }
 
+/// A turn that ends while its background agent still runs.
+fn background_turn() -> Vec<BackendEvent> {
+    let id = AgentId::new("toolu_1");
+    vec![
+        BackendEvent::main(EventBody::TurnStarted),
+        BackendEvent::main(EventBody::SubagentSpawned {
+            id: id.clone(),
+            kind: SubagentKind::Task,
+            description: "watch".into(),
+            subagent_type: None,
+            background: true,
+            implicit: false,
+        }),
+        BackendEvent::sub(id, EventBody::Text { text: "on".into() }),
+        BackendEvent::main(ended()),
+    ]
+}
+
+/// The statuses of the `agent_ended` entries in the log of `thread`.
+fn ends(store: &MemStore, thread: &Address) -> Vec<serde_json::Value> {
+    store
+        .entries(thread)
+        .iter()
+        .filter(|e| e.kind == kinds::AGENT_ENDED)
+        .map(|e| {
+            let body: serde_json::Value = serde_json::from_slice(&e.payload).unwrap();
+            body["status"].clone()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_agent_still_open_when_the_session_stops_is_ended_in_both_threads() {
+    let store = Arc::new(MemStore::default());
+    let s = session(&store, vec![background_turn()], None);
+    s.send(user("go"), None).await.unwrap();
+    settle().await;
+    assert!(
+        ends(&store, &child()).is_empty(),
+        "a background agent outlives the turn"
+    );
+    let warm = s.stop(Duration::from_secs(1)).await.unwrap();
+    assert_eq!(ends(&store, &child()), ["stopped"], "once, with its status");
+    assert_eq!(ends(&store, &root()), ["stopped"]);
+    assert!(!warm.mirror.agents[0].1.open);
+}
+
+#[tokio::test]
+async fn an_agent_still_open_when_the_cli_crashes_is_ended_before_the_exit_shows() {
+    let store = Arc::new(MemStore::default());
+    let (s, tx) = session_with(vec![background_turn()], parts(&store));
+    let mut status = s.status();
+    s.send(user("go"), None).await.unwrap();
+    tx.send(SessionEvent::Exited {
+        code: Some(137),
+        expected: false,
+        stderr_tail: String::new(),
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        status.wait_for(|s| *s != SessionStatus::Running),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(ends(&store, &child()), ["interrupted"]);
+    assert_eq!(ends(&store, &root()), ["interrupted"]);
+    s.stop(Duration::from_secs(1)).await.unwrap();
+    assert_eq!(
+        ends(&store, &child()).len(),
+        1,
+        "a stop ends it no second time"
+    );
+}
+
 fn input_name(input: &Input) -> &'static str {
     match input {
         Input::User { .. } => "user",
         Input::Approval { .. } => "approval",
         Input::Answer { .. } => "answer",
+        Input::Precheck { .. } => "precheck",
         Input::ToolResult { .. } => "tool_result",
         Input::Interrupt => "interrupt",
         Input::SetModel { .. } | Input::SetMode { .. } | Input::SetEffort { .. } => "setting",
@@ -836,5 +953,159 @@ async fn an_approval_goes_to_the_thread_that_asked_unless_it_was_withdrawn() {
         1,
         "a withdrawn r2 is no longer the child's"
     );
+    s.stop(Duration::from_secs(1)).await.unwrap();
+}
+
+/// Stores each record with the route the recorder handed the codec.
+struct RouteCodec;
+
+impl h7_backend_runtime::codec::EntryCodec for RouteCodec {
+    fn encode(
+        &self,
+        body: &h7_backend_runtime::mirror::RecordBody,
+    ) -> Result<bytes::Bytes, h7_backend_runtime::codec::CodecError> {
+        let v = serde_json::json!({ "body": body, "route": null });
+        Ok(bytes::Bytes::from(v.to_string()))
+    }
+
+    fn encode_on(
+        &self,
+        _record_kind: &'static str,
+        body: &h7_backend_runtime::mirror::RecordBody,
+        _cwd: &std::path::Path,
+        route: &h7_backend_runtime::SessionRoute,
+    ) -> Result<bytes::Bytes, h7_backend_runtime::codec::CodecError> {
+        let v = serde_json::json!({ "body": body, "route": route });
+        Ok(bytes::Bytes::from(v.to_string()))
+    }
+}
+
+/// Each entry of `kind` in `thread`: its route's model, or "-" for none.
+fn models_of(store: &MemStore, thread: &Address, kind: &str) -> Vec<String> {
+    store
+        .entries(thread)
+        .into_iter()
+        .filter(|e| e.kind == kind)
+        .map(|e| {
+            let v: serde_json::Value = serde_json::from_slice(&e.payload).unwrap();
+            assert_eq!(v["route"]["backend"], "fake", "{v}");
+            assert_eq!(v["route"]["account"], "work", "{v}");
+            v["route"]["model"].as_str().unwrap_or("-").to_owned()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn every_entry_is_written_with_the_sessions_route_and_its_model_changes() {
+    let store = Arc::new(MemStore::default());
+    let mut start = SessionStart::new("fake", "/w");
+    start.model = Some("m1".into());
+    start.account = Some("work".into());
+    let text = |t: &str| BackendEvent::main(EventBody::Text { text: t.into() });
+    let first = vec![
+        BackendEvent::main(EventBody::TurnStarted),
+        text("a"),
+        // A subagent's model is not the session's.
+        BackendEvent::sub(
+            AgentId::new("toolu_1"),
+            EventBody::ModelChanged {
+                model: "small".into(),
+            },
+        ),
+        BackendEvent::main(EventBody::ModelChanged { model: "m2".into() }),
+        text("b"),
+        BackendEvent::main(ended()),
+    ];
+    // A live change moves the route once the backend reports it, as the
+    // drivers do.
+    let second = vec![
+        BackendEvent::main(EventBody::ModelChanged { model: "m3".into() }),
+        BackendEvent::main(EventBody::TurnStarted),
+        text("c"),
+        BackendEvent::main(ended()),
+    ];
+    let (tx, rx) = mpsc::channel(64);
+    let engine = FakeEngine {
+        tx: Mutex::new(Some(tx)),
+        script: Mutex::new(vec![first, second].into()),
+    };
+    let parts = SessionParts::new(root(), store.clone(), Arc::new(RouteCodec));
+    let s = BackendSession::start(Box::new(engine), rx, start, parts);
+    s.send(user("one"), None).await.unwrap();
+    settle().await;
+    s.send(Input::SetModel { model: "m3".into() }, None)
+        .await
+        .unwrap();
+    s.send(user("two"), None).await.unwrap();
+    settle().await;
+    s.stop(Duration::from_secs(1)).await.unwrap();
+    assert_eq!(models_of(&store, &root(), kinds::TEXT), ["m1", "m2", "m3"]);
+    assert_eq!(
+        models_of(&store, &root(), kinds::TURN_STARTED),
+        ["m1", "m3"]
+    );
+}
+
+fn record_of(e: &h7_kernel::store::NewEntry) -> serde_json::Value {
+    serde_json::from_slice(&e.payload).unwrap()
+}
+
+#[tokio::test]
+async fn a_summary_turn_logs_its_start_and_not_its_prompt_or_text() {
+    let store = Arc::new(MemStore::default());
+    let (tap, mut seen) = mpsc::channel(64);
+    let summary = vec![
+        BackendEvent::main(EventBody::TurnStarted),
+        BackendEvent::main(EventBody::Text {
+            text: "Goal: ship it".into(),
+        }),
+        BackendEvent::main(ended()),
+    ];
+    let next = vec![
+        BackendEvent::main(EventBody::TurnStarted),
+        BackendEvent::main(EventBody::Text {
+            text: "done".into(),
+        }),
+        BackendEvent::main(ended()),
+    ];
+    let s = session(&store, vec![summary, next], Some(tap));
+    s.send_summary("Write a summary.".into()).await.unwrap();
+    // The tap still gets the summary's text: the thread logs it.
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        if let Some(SessionEvent::Backend(e)) = seen.recv().await
+            && let EventBody::Text { text } = e.body
+        {
+            texts.push(text);
+        }
+    }
+    assert_eq!(texts, ["Goal: ship it"]);
+    s.send(user("go on"), None).await.unwrap();
+    for _ in 0..3 {
+        seen.recv().await.unwrap();
+    }
+    settle().await;
+    let log: Vec<(String, serde_json::Value)> = store
+        .entries(&root())
+        .iter()
+        .map(|e| (e.kind.clone(), record_of(e)))
+        .collect();
+    let kinds_of: Vec<&str> = log.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(
+        kinds_of,
+        [
+            kinds::TURN_STARTED,
+            kinds::TURN_ENDED,
+            kinds::USER_MESSAGE,
+            kinds::TURN_STARTED,
+            kinds::TEXT,
+            kinds::TURN_ENDED,
+        ]
+    );
+    assert_eq!(log[0].1["record"], "summary_turn");
+    // The next turn is the person's again.
+    assert_ne!(log[3].1["record"], "summary_turn");
+    assert!(log[4].1.to_string().contains("done"), "{:?}", log[4]);
+    assert!(!log.iter().any(|(_, v)| v.to_string().contains("ship it")));
     s.stop(Duration::from_secs(1)).await.unwrap();
 }

@@ -1,4 +1,4 @@
-//! The shared cases in `qa/fixtures/`: every manifest case
+//! The shared cases in `devtools/qa/fixtures/`: every manifest case
 //! (`manifest/<case>.toml` or the folder `manifest/<case>/`, with
 //! `<case>.expected.json`), and the semver cases the Python installer
 //! checks too.
@@ -12,8 +12,8 @@ use serde_json::Value as J;
 fn repo() -> PathBuf {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
     here.ancestors()
-        .find(|p| p.join("qa").join("fixtures").is_dir())
-        .expect("the repo root, with qa/fixtures")
+        .find(|p| p.join("devtools").join("qa").join("fixtures").is_dir())
+        .expect("the repo root, with devtools/qa/fixtures")
         .to_path_buf()
 }
 
@@ -23,7 +23,11 @@ fn lookup<'a>(json: &'a J, dotted: &str) -> Option<&'a J> {
 
 #[test]
 fn manifest_cases() {
-    let dir = repo().join("qa").join("fixtures").join("manifest");
+    let dir = repo()
+        .join("devtools")
+        .join("qa")
+        .join("fixtures")
+        .join("manifest");
     let mut cases: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -127,7 +131,11 @@ fn problems_name_their_line_and_column() {
 
 #[test]
 fn semver_cases_match_the_python_installer() {
-    let path = repo().join("qa").join("fixtures").join("semver.json");
+    let path = repo()
+        .join("devtools")
+        .join("qa")
+        .join("fixtures")
+        .join("semver.json");
     let cases: J = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let text = |v: &J| v.as_str().unwrap().to_string();
     for m in cases["matches"].as_array().unwrap() {
@@ -169,14 +177,26 @@ fn semver_cases_match_the_python_installer() {
     }
 }
 
-/// Every plugin of the registry reads, and so does the folder of each
-/// default setting: a default always checks against its own setting.
+/// Every plugin of the registry that starts on this H7 reads, and so does
+/// the folder of each default setting: a default always checks against its
+/// own setting. One marked incompatible in plugins/registry.toml is left
+/// out: it is built on 0.5's services (`event:Sessions.TurnEnded`).
 #[test]
 fn every_registry_plugin_reads_and_its_defaults_check() {
     let registry = repo().join("plugins");
+    let data: toml::Table =
+        toml::from_str(&std::fs::read_to_string(registry.join("registry.toml")).unwrap()).unwrap();
+    let incompatible = |name: &str| {
+        data["plugins"]
+            .get(name)
+            .is_some_and(|p| p.get("incompatible").is_some())
+    };
     let mut seen = 0;
     for entry in std::fs::read_dir(&registry).unwrap() {
         let path = entry.unwrap().path();
+        if incompatible(&path.file_name().unwrap().to_string_lossy()) {
+            continue;
+        }
         // A v1 plugin has init.luau at its top, a ported one in src/.
         if !path.join("init.luau").is_file() && !path.join("src").join("init.luau").is_file() {
             continue;
@@ -204,12 +224,16 @@ fn every_registry_plugin_reads_and_its_defaults_check() {
     assert!(seen >= 10, "only {seen} plugins in {}", registry.display());
 }
 
-/// The `--!` header cases scripts/registry.py and h7-lua check too: a
+/// The `--!` header cases devtools/scripts/registry.py and h7-lua check too: a
 /// schema-1 folder's `--! run:` line gives exactly those names (less the
 /// ones that are not program names, which it warns about).
 #[test]
 fn header_words_match_the_registry_script() {
-    let path = repo().join("qa").join("fixtures").join("header-words.json");
+    let path = repo()
+        .join("devtools")
+        .join("qa")
+        .join("fixtures")
+        .join("header-words.json");
     let cases: J = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     for case in cases["cases"].as_array().unwrap() {
         let rest = case[0].as_str().unwrap();

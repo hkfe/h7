@@ -73,6 +73,10 @@ pub enum EventBody {
         tools: Vec<String>,
         mcp_servers: Vec<String>,
         slash_commands: Vec<String>,
+        /// Whether it resumed the session `SessionStart.resume` asked for.
+        /// Unset when no resume was asked or the driver cannot tell.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resumed: Option<bool>,
     },
     /// A turn of the agent began. Synthesized by [`crate::TurnGate`]
     /// before the first event of a main-agent turn.
@@ -138,6 +142,15 @@ pub enum EventBody {
     /// The backend withdrew an approval or question.
     ApprovalCancelled {
         request_id: String,
+    },
+    /// The backend asks H7's hooks about a tool call before it decides
+    /// itself (Claude's `PreToolUse`). Answered with a [`Precheck`]; only
+    /// live, never logged.
+    ToolPrecheck {
+        request_id: String,
+        tool: String,
+        input: Value,
+        tool_use_id: Option<String>,
     },
     /// A background task that is not a mirrored subagent finished (a
     /// background shell, or any task before subagent mirroring knows it).
@@ -386,6 +399,10 @@ pub struct Limits {
     pub resets_at_ms: Option<u64>,
     /// The backend refuses turns until the reset.
     pub limited: bool,
+    /// The plan's limit is used up and turns go on with paid extra usage.
+    /// Never set while `limited`.
+    #[serde(default)]
+    pub paid_extra: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -409,6 +426,17 @@ pub enum Approval {
     /// Run the tool with this input instead.
     AllowEdited(Value),
     /// Do not run it; the agent sees the reason if its backend passes it on.
+    Deny(String),
+}
+
+/// H7's answer to a [`EventBody::ToolPrecheck`]: what its hooks said.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Precheck {
+    /// No change: the backend decides as it would have.
+    Pass,
+    /// The backend asks for approval, which comes to H7's gate.
+    Ask,
+    /// Do not run it; the agent sees the reason.
     Deny(String),
 }
 

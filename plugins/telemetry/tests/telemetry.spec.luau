@@ -67,6 +67,10 @@ end
 
 local function start(w: World, settings: { [string]: any }?): any
 	local h = H7Test.new()
+	-- The person lets the plugin reach the counter when H7 asks for net
+	-- (a scope that needs consent). The plugin's own question, /telemetry
+	-- yes or no, still decides whether anything is sent.
+	h:Consent("net:request", true)
 	h:Stub("Storage", "Get", function(args)
 		local v = w.store[args.Key]
 		return if v == nil then nil else buffer.fromstring(v)
@@ -121,6 +125,24 @@ local function asks(h: any): number
 end
 
 describe("telemetry on H7", function()
+	it("says where sharing stands in one note, a newer one replacing it", function()
+		local w = world()
+		local h = start(w, { share_tokens = false })
+		h:Command("telemetry")
+		h:Command("telemetry")
+		local notes = {}
+		for _, intent in h:Intents() do
+			if intent.Kind == "notify" then
+				table.insert(notes, intent)
+			end
+		end
+		expect(#notes):toBe(2)
+		expect(notes[1].Note.Text):toBe("Token sharing is off. Nothing is sent.")
+		expect(notes[1].Note.Group):toBe("telemetry")
+		expect(notes[2].Note.Group):toBe("telemetry")
+		expect(notes[2].To):toBe("window")
+	end)
+
 	it("sends nothing and asks nothing while share_tokens is off", function()
 		local w = world()
 		w.used = 500

@@ -46,6 +46,10 @@
 //! older `claude`. With a `<its name>.help-delay` file (milliseconds) it
 //! waits that long before it answers, like a slow `claude`.
 //!
+//! With `fake-claude.lost` present a launch with `--resume <id>` says
+//! `No conversation found with session ID: <id>` on stderr and exits 1
+//! before it reads stdin, like a `claude` whose chat is gone.
+//!
 //! With `fake-claude.stall` present it never reads stdin (like a hung
 //! `claude`), and exits after 30 seconds.
 //!
@@ -57,6 +61,12 @@
 //! Control requests H7 sends (initialize, interrupt, set_model, ...)
 //! are answered with success.
 //!
+//! Its `--version` prints one that H7 supports, and writes no file.
+//!
+//! Its `auth status` says that it is signed in, and writes no file, with
+//! `fake-claude.signed-in` in the folder `CLAUDE_CONFIG_DIR` names. Without
+//! that file it is a launch like any other, which tells H7 nothing.
+//!
 //! Its `--help` also lists `--forward-subagent-text` when
 //! `FAKE_CLAUDE_FORWARD_SUBAGENT_TEXT=1`, and the names of the `CLAUDE*`
 //! variables it was given (as `--env-<name>` options). Other launches write
@@ -67,9 +77,10 @@
 //! `--help` adds a line to that file once it has answered: the name it
 //! runs as (`old-claude` for a copy by that name).
 //!
-//! With `--mcp-config <file>` it reads the file as the real CLI does: one
-//! that is missing, or not JSON with an `mcpServers` object, exits 1 with
-//! the reason on stderr. A good one is copied, parsed, to
+//! With `--mcp-config <file>` it reads the file as the real CLI does (or
+//! the JSON itself, when the argument starts with `{`): one that is
+//! missing, or not JSON with an `mcpServers` object, exits 1 with the
+//! reason on stderr. A good one is copied, parsed, to
 //! `fake-claude.mcp-config.json`. With `fake-claude.mcp-calls.json` there
 //! too, it then talks to the config's servers as an MCP client (see
 //! `mcp.rs`) and writes their answers to `fake-claude.mcp.jsonl`.
@@ -218,10 +229,15 @@ impl Chaos {
     }
 }
 
-/// Reads `--mcp-config`'s file, or exits 1 as the real CLI does.
+/// Reads `--mcp-config`'s file, or the JSON itself when it starts with
+/// `{` (as H7 gives it), or exits 1 as the real CLI does.
 fn mcp_config(file: &str) {
-    let config = std::fs::read_to_string(file)
-        .map_err(|e| e.to_string())
+    let text = if file.trim_start().starts_with('{') {
+        Ok(file.to_owned())
+    } else {
+        std::fs::read_to_string(file).map_err(|e| e.to_string())
+    };
+    let config = text
         .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
         .and_then(|config| match config.get("mcpServers") {
             Some(Value::Object(_)) => Ok(config),
@@ -634,6 +650,9 @@ fn emit_bytes(bytes: &[u8]) {
     let _ = out.flush();
 }
 
+/// New enough for both fakes' `min_version` (`backend.toml`).
+const VERSION: &str = "2.1.346 (Claude Code)";
+
 /// The names of the `CLAUDE*` variables this process was given.
 fn claude_vars() -> Vec<String> {
     let mut names: Vec<String> = std::env::vars_os()
@@ -642,6 +661,15 @@ fn claude_vars() -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+/// Whether the login folder it was given says that it is signed in.
+fn signed_in() -> bool {
+    std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|dir| {
+        std::path::Path::new(&dir)
+            .join("fake-claude.signed-in")
+            .exists()
+    })
 }
 
 /// Whether it takes `--resume-session-at`: with `FAKE_CLAUDE_FORK_AT=1` or
@@ -664,6 +692,15 @@ fn main() {
             eprintln!("fake Codex: {error}");
             std::process::exit(1);
         }
+        return;
+    }
+    // Asked its version, as H7 does before it starts a CLI.
+    if args == ["--version"] {
+        emit(VERSION);
+        return;
+    }
+    if args.starts_with(&["auth".into(), "status".into()]) && signed_in() {
+        emit(r#"{"loggedIn": true, "authMethod": "claude.ai"}"#);
         return;
     }
     // Asked what it can do: it answers, and writes only who was asked.
@@ -783,6 +820,13 @@ fn main() {
         .any(|w| w[0] == "--output-format" && w[1] == "json")
     {
         return headless(&mut fake, &args);
+    }
+    // A chat to resume that is gone, as the real CLI says it.
+    if std::path::Path::new("fake-claude.lost").exists()
+        && let Some(id) = args.windows(2).find(|w| w[0] == "--resume").map(|w| &w[1])
+    {
+        eprintln!("No conversation found with session ID: {id}");
+        std::process::exit(1);
     }
     // Only a CLI that knows it takes `--resume-session-at`.
     if args.iter().any(|a| a == "--resume-session-at") && !forks_at() {

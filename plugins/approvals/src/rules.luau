@@ -1,14 +1,16 @@
 --!strict
--- The deny and ask lists as approval rules (pure): 0.5's `Tool(glob)`
--- entries split into the approvals service's tool and pattern, and the
--- rules to add and remove to get from what is there to what the lists say.
+-- The deny and ask lists as approval rules (pure): `kind(glob)` entries
+-- (`run(git push*)`, `edit(**/.env)`, `github.create_issue`) split into the
+-- approvals service's tool and pattern, and the rules to add and remove to
+-- get from what is there to what the lists say. H7's gate reads the kind;
+-- 0.5's tool names (`Bash(x)`) still work, read as their kind.
 
 local M = {}
 
 export type Rule = { Tool: string, Pattern: string, Decision: string }
 
---- One list entry as a rule: `Bash(rm -rf *)` or `Bash` (every call of the
---- tool). nil and why for an entry that is neither.
+--- One list entry as a rule: `run(rm -rf *)` or `web` (every call of the
+--- kind). nil and why for an entry that is neither.
 function M.parse(entry: string, decision: string): (Rule?, string?)
 	local tool, pattern = string.match(entry, "^%s*([^%s()]+)%s*%((.*)%)%s*$")
 	if tool == nil then
@@ -16,7 +18,7 @@ function M.parse(entry: string, decision: string): (Rule?, string?)
 		pattern = "*"
 	end
 	if tool == nil or pattern == nil then
-		return nil, string.format("%q is not Tool or Tool(glob)", entry)
+		return nil, string.format("%q is not kind or kind(glob)", entry)
 	end
 	pattern = string.match(pattern, "^%s*(.-)%s*$") or pattern
 	if pattern == "" then

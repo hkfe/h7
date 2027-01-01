@@ -1,80 +1,29 @@
 //! The commands the page may call (build.rs and capabilities/main.json
-//! list them too). Which requests it may send with them is `gate`'s.
+//! list them too). What it may send with them is `wire::gate`'s.
 
 use std::ops::RangeInclusive;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{State, WebviewWindow};
-use tokio::sync::oneshot;
 
 use crate::account;
-use crate::address::Address;
 use crate::app::{Smoke, VERSION, say};
-use crate::bridge::{self, CAUGHT_UP, Declared, HelloOk, Links, Page};
+use crate::dialogs::Asker;
 use crate::drafts::{Draft, Drafts};
 use crate::error::OpenError;
 use crate::files::Listed;
-use crate::gate::Reach;
-use crate::start;
+use crate::folders::Folders;
+use crate::sign_in::SignIn;
 use crate::wire::{self, relay::Relay};
 
 #[derive(Serialize)]
 pub struct AppInfo {
     version: &'static str,
     smoke: bool,
-}
-
-#[derive(Serialize)]
-pub struct Opened {
-    link: u32,
-    hello: HelloOk,
-    /// The programs that a server started just now will not find; left out
-    /// if this call started none.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    lacks: Option<Vec<&'static str>>,
-}
-
-/// The page a link's messages go to: the channel it opened the link with.
-struct WebPage {
-    channel: Channel<InvokeResponseBody>,
-    /// Told when the page answers the last `caught_up`.
-    tell: Mutex<Option<oneshot::Sender<()>>>,
-}
-
-impl WebPage {
-    fn tell(&self, next: Option<oneshot::Sender<()>>) -> Option<oneshot::Sender<()>> {
-        std::mem::replace(
-            &mut *self.tell.lock().unwrap_or_else(PoisonError::into_inner),
-            next,
-        )
-    }
-}
-
-impl Page for WebPage {
-    fn send(&self, json: String) -> bool {
-        self.channel.send(InvokeResponseBody::Json(json)).is_ok()
-    }
-
-    // Asked on the channel, which keeps its order: the page itself fetches
-    // a large message, so only its own answer says it has taken it.
-    fn caught_up(&self) -> oneshot::Receiver<()> {
-        let (tell, told) = oneshot::channel();
-        self.tell(Some(tell));
-        if !self.send(CAUGHT_UP.into()) {
-            self.tell(None);
-        }
-        told
-    }
-
-    fn has_caught_up(&self) {
-        if let Some(tell) = self.tell(None) {
-            let _ = tell.send(());
-        }
-    }
 }
 
 #[tauri::command]
@@ -85,66 +34,7 @@ pub fn app_info(smoke: State<'_, Smoke>) -> AppInfo {
     }
 }
 
-/// Connects and says hello; with `start`, starts h7-server when none
-/// listens.
-#[tauri::command]
-pub async fn link_open(
-    links: State<'_, Arc<Links>>,
-    start: bool,
-    declared: Declared,
-    on_message: Channel<InvokeResponseBody>,
-) -> Result<Opened, OpenError> {
-    let page = WebPage {
-        channel: on_message,
-        tell: Mutex::new(None),
-    };
-    open(&links, start, declared, page).await
-}
-
-/// `link_open` without the window, as a test calls it.
-pub async fn open(
-    links: &Arc<Links>,
-    start: bool,
-    declared: Declared,
-    page: impl Page,
-) -> Result<Opened, OpenError> {
-    let page_load = links.page_load();
-    let address =
-        Address::find().map_err(|e| OpenError::failed(format!("cannot use the H7 home: {e}")))?;
-    let (client, lacks) = if start {
-        start::connect_or_launch(&address).await?
-    } else {
-        (start::connect(&address).await?, None)
-    };
-    let again = || start::connect(&address);
-    let (client, hello) = bridge::hello(client, &address, declared, again).await?;
-    let link = links
-        .add(page_load, client, page)
-        .ok_or_else(|| OpenError::failed("the page that asked for the link is gone"))?;
-    links.is_window(link, hello.conn);
-    Ok(Opened { link, hello, lacks })
-}
-
-// Not async: Tauri runs such a command where it arrives, one after the
-// other, which keeps the order of the page's calls.
-#[tauri::command]
-pub fn link_send(links: State<'_, Arc<Links>>, smoke: State<'_, Smoke>, link: u32, line: String) {
-    links.send(link, &line, Reach::of(smoke.0));
-}
-
-/// The page's answer to `caught_up`: it has taken every message before it.
-#[tauri::command]
-pub fn link_caught_up(links: State<'_, Arc<Links>>, link: u32) {
-    links.caught_up(link);
-}
-
-/// Ends the connection, never the server. The channel says nothing more.
-#[tauri::command]
-pub fn link_close(links: State<'_, Arc<Links>>, link: u32) {
-    links.close(link);
-}
-
-/// The page's end of an H7 0.6 link: each envelope from the server, whole,
+/// The page's end of a link: each envelope from the server, whole,
 /// in base64, then `closed` once.
 struct WirePage {
     channel: Channel<InvokeResponseBody>,
@@ -166,7 +56,7 @@ impl wire::relay::Page for WirePage {
     }
 }
 
-/// Connects to the H7 0.6 server; with `start`, starts it when none
+/// Connects to h7-server; with `start`, starts it when none
 /// listens. The page then says the handshake through `wire_send` and
 /// `wire_sign`.
 #[tauri::command]
@@ -181,8 +71,9 @@ pub async fn wire_open(
     wire::open(relay.inner(), start, page).await
 }
 
-// Not async, as `link_send`: the page's envelopes keep their order.
 /// One envelope of the page's, in base64, checked before it goes.
+// Not async: Tauri runs such a command where it arrives, one after the
+// other, which keeps the order of the page's calls.
 #[tauri::command]
 pub fn wire_send(relay: State<'_, Arc<Relay>>, link: u32, data: String) {
     match STANDARD.decode(data) {
@@ -206,24 +97,27 @@ pub fn wire_sign(
     Ok(STANDARD.encode(signature))
 }
 
-/// Ends an H7 0.6 link, never the server.
+/// Ends the connection, never the server. The channel says nothing more.
 #[tauri::command]
 pub fn wire_close(relay: State<'_, Arc<Relay>>, link: u32) {
     relay.close(link);
 }
 
-/// The system's folder picker; null when cancelled. A new thread may use
-/// the folder from then on.
+/// The system's folder picker; null when cancelled. The files of the folder
+/// may be listed from then on.
 #[tauri::command]
-pub async fn pick_folder(links: State<'_, Arc<Links>>) -> Result<Option<String>, OpenError> {
-    links.pick_folder().await.map_err(OpenError::failed)
+pub async fn pick_folder(folders: State<'_, Arc<Folders>>) -> Result<Option<String>, OpenError> {
+    folders.pick().await.map_err(OpenError::failed)
 }
 
-/// The names of the files below a folder that a new thread may use, for
-/// `@`: never their contents.
+/// The names of the files below a folder the user picked, for `@`: never
+/// their contents.
 #[tauri::command]
-pub async fn list_files(links: State<'_, Arc<Links>>, folder: String) -> Result<Listed, OpenError> {
-    links.list_files(folder).await.map_err(OpenError::failed)
+pub async fn list_files(
+    folders: State<'_, Arc<Folders>>,
+    folder: String,
+) -> Result<Listed, OpenError> {
+    folders.files(folder).await.map_err(OpenError::failed)
 }
 
 /// What was written and not sent when the last window closed.
@@ -254,10 +148,11 @@ async fn on_disk<T: Send + 'static>(
 
 /// Opens a web or mail address in the user's browser or mail app.
 #[tauri::command]
-pub async fn open_link(links: State<'_, Arc<Links>>, url: String) -> Result<(), OpenError> {
-    let links = links.inner().clone();
+pub async fn open_link(asker: State<'_, Asker>, url: String) -> Result<(), OpenError> {
+    let asker = asker.inner().clone();
     // The system may take its time to start the program.
-    let opened = tauri::async_runtime::spawn_blocking(move || links.open_link(&url)).await;
+    let opened =
+        tauri::async_runtime::spawn_blocking(move || asker.dialogs().open_link(&url)).await;
     opened
         .unwrap_or_else(|e| Err(e.to_string()))
         .map_err(OpenError::failed)
@@ -281,12 +176,25 @@ pub fn zoom(window: WebviewWindow, percent: u32) -> Result<(), OpenError> {
     (window.set_zoom(factor(percent)?)).map_err(|e| OpenError::failed(e.to_string()))
 }
 
+/// `/quit`: closes the window as its own button does. The server runs on.
+#[tauri::command]
+pub fn close_window(window: WebviewWindow) -> Result<(), OpenError> {
+    window.close().map_err(|e| OpenError::failed(e.to_string()))
+}
+
 /// The user's first name, for the sidebar; "" when it is not known. It is
 /// neither logged nor sent on.
 #[tauri::command]
 pub async fn account_name() -> String {
     // The system may ask a directory server for it.
     (tauri::async_runtime::spawn_blocking(account::first_name).await).unwrap_or_default()
+}
+
+/// Asks, then opens a terminal window where the user adds an account of
+/// `provider`. False if they said no.
+#[tauri::command]
+pub async fn add_account(sign_in: State<'_, SignIn>, provider: String) -> Result<bool, OpenError> {
+    sign_in.add(&provider).await.map_err(OpenError::failed)
 }
 
 /// The page's report under `--smoke`; does nothing otherwise.

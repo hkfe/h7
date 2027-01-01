@@ -54,7 +54,7 @@ On Windows, pass them like this:
 
 With no terminal to ask on, the script takes the defaults; `NO_COLOR` turns the colors off. [Read the scripts](https://github.com/hkfe/h7/tree/staging/packaging/install).
 
-The uninstall asks first (not with `--yes`), then stops `h7-server`, removes the folder, chats, settings and plugins included, and takes its `bin` off your `PATH`. It removes only a folder that holds an H7 install.
+The uninstall asks first (not with `--yes`), then stops `h7-server`, removes the folder, chats, settings, plugins and [added accounts](accounts.md) with their logins included, and takes its `bin` off your `PATH`. It removes only a folder that holds an H7 install.
 
 ## With a package manager
 
@@ -68,9 +68,9 @@ The uninstall asks first (not with `--yes`), then stops `h7-server`, removes the
 
 - **winget** works once [the first manifest](https://github.com/microsoft/winget-pkgs/pull/511578) is merged into microsoft/winget-pkgs.
 - **.deb**: download `h7_<version>_amd64.deb` (or `_arm64.deb`) from the [latest release](https://github.com/hkfe/h7/releases/latest) first.
-- **Docker**: the image runs `h7-server` alone, with no TUI; see [docs/docker.md](https://github.com/hkfe/h7/blob/staging/docs/docker.md).
+- **Docker**: the image runs `h7-server` alone, with no TUI; see [docs/reference/docker.md](https://github.com/hkfe/h7/blob/staging/docs/reference/docker.md).
 
-A packaged H7 updates with its package manager: `h7 update` names the command to run. Where each recipe lives and how releases publish them: [docs/packages.md](https://github.com/hkfe/h7/blob/staging/docs/packages.md).
+A packaged H7 updates with its package manager: `h7 update` names the command to run. Where each recipe lives and how releases publish them: [docs/reference/packages.md](https://github.com/hkfe/h7/blob/staging/docs/reference/packages.md).
 
 ## From a release archive
 
@@ -114,7 +114,7 @@ H7 is not tied to one agent. Each thread runs on a backend, the agent CLI that d
 | Gemini CLI | `gemini --version` | run `gemini` once and pick Sign in with Google, or set `GEMINI_API_KEY` | `npm install -g @google/gemini-cli` |
 | OpenCode | `opencode --version` | `opencode auth login` | `npm install -g @opencode/cli` |
 
-Each agent's own site has other ways to install it. What H7 can do with each one differs, and some are turned on in `config.toml` first: the notes below say which, and [Backends](https://github.com/hkfe/h7/blob/staging/docs/backends.md) has the details.
+Each agent's own site has other ways to install it. What H7 can do with each one differs, and some are turned on in `config.toml` first: the notes below say which, and [Backends](https://github.com/hkfe/h7/blob/staging/docs/reference/backends.md) has the details.
 
 ### Claude Code
 
@@ -127,7 +127,7 @@ Off until you turn it on. H7 talks to it through `codex app-server`, so it needs
 1. Install the Codex CLI and sign in with `codex login` (with ChatGPT, or an OpenAI API key). Run `codex` on its own once in the folder you will use, to check it works.
 2. Turn it on in `config.toml` with `[backends.codex] enabled = true`. Add `default_backend = "codex"` to start new threads on it, or open one with `/backend codex --new`: see [Configuration](config.md#experimental-codex-sessions).
 
-Codex starts only in a folder you trust. What it cannot do yet is listed under [Codex limitations](https://github.com/hkfe/h7/blob/staging/docs/backends.md#codex-limitations); problems are in [Troubleshooting](troubleshooting.md#codex).
+Codex starts only in a folder you trust. What it cannot do yet is listed under [Codex limitations](https://github.com/hkfe/h7/blob/staging/docs/reference/backends.md#codex-limitations); problems are in [Troubleshooting](troubleshooting.md#codex).
 
 ### Gemini CLI (experimental)
 
@@ -139,7 +139,7 @@ Off until you turn it on with `[backends.opencode] enabled = true` in `config.to
 
 ### Any other agent (experimental)
 
-Any agent that speaks the Agent Client Protocol over stdio can be added with its own `[backends.<name>]` table (`kind = "acp"`, its `command`, `enabled = true`): see [Backends](https://github.com/hkfe/h7/blob/staging/docs/backends.md#configure).
+Any agent that speaks the Agent Client Protocol over stdio can be added with its own `[backends.<name>]` table (`kind = "acp"`, its `command`, `enabled = true`): see [Backends](https://github.com/hkfe/h7/blob/staging/docs/reference/backends.md#configure).
 
 The experimental backends are tested only against messages written from each CLI's documentation or schema, not yet against the real CLI. Expect rough edges.
 

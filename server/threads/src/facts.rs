@@ -5,7 +5,7 @@
 //! reads what the server stores: the schema codec's `thread.<record>` kinds
 //! with `pb::thread` payloads (and the JSON kinds too, so either log reads).
 
-use h7_backend_contract::{SubagentStatus, TurnStatus};
+use h7_backend_contract::{SubagentKind, SubagentStatus, TurnStatus};
 use h7_kernel::Address;
 use h7_services_api::pb::thread as t;
 use prost::Message;
@@ -19,6 +19,11 @@ pub enum Fact {
     SessionStarted {
         session_id: String,
         model: String,
+        /// The backend whose native session started; `None` in older
+        /// entries, which mean the applied route's.
+        backend: Option<String>,
+        /// Its account; `None` is the backend's default login.
+        account: Option<String>,
     },
     TurnStarted,
     TurnEnded {
@@ -37,6 +42,9 @@ pub enum Fact {
     Resumed,
     ModelChanged {
         model: String,
+        /// Someone chose it; else the backend reports what it runs. `None`:
+        /// the log is from before this was noted.
+        asked: Option<bool>,
     },
     ModeChanged {
         mode: String,
@@ -45,7 +53,7 @@ pub enum Fact {
         child: Address,
         parent: Address,
         description: String,
-        workflow: bool,
+        kind: SubagentKind,
         opaque: bool,
     },
     AgentReopened {
@@ -54,6 +62,8 @@ pub enum Fact {
     AgentEnded {
         child: Address,
         status: SubagentStatus,
+        /// Its final answer; empty when it gave none.
+        result: String,
     },
     AgentProgress {
         summary: String,
@@ -86,6 +96,8 @@ impl RecordFacts for JsonFacts {
             backend::SESSION_STARTED => Some(Fact::SessionStarted {
                 session_id: text("session_id")?,
                 model: text("model").unwrap_or_default(),
+                backend: text("backend").filter(|b| !b.is_empty()),
+                account: text("account").filter(|a| !a.is_empty()),
             }),
             backend::TURN_STARTED => Some(Fact::TurnStarted),
             backend::TURN_ENDED => {
@@ -114,6 +126,7 @@ impl RecordFacts for JsonFacts {
             }
             backend::MODEL_CHANGED => Some(Fact::ModelChanged {
                 model: text("model")?,
+                asked: Some(false),
             }),
             backend::MODE_CHANGED => Some(Fact::ModeChanged {
                 mode: text("mode")?,
@@ -122,7 +135,11 @@ impl RecordFacts for JsonFacts {
                 child: addr("child")?,
                 parent: addr("parent")?,
                 description: text("description").unwrap_or_default(),
-                workflow: text("kind").as_deref() == Some("workflow"),
+                // A kind it does not know is still an agent.
+                kind: v
+                    .get("kind")
+                    .and_then(|k| serde_json::from_value(k.clone()).ok())
+                    .unwrap_or(SubagentKind::Unknown),
                 opaque: v.get("opaque").and_then(Value::as_bool).unwrap_or(false),
             }),
             backend::AGENT_REOPENED => Some(Fact::AgentReopened {
@@ -131,6 +148,7 @@ impl RecordFacts for JsonFacts {
             backend::AGENT_ENDED => Some(Fact::AgentEnded {
                 child: addr("child")?,
                 status: serde_json::from_value(v.get("status")?.clone()).ok()?,
+                result: text("result").unwrap_or_default(),
             }),
             backend::AGENT_PROGRESS => Some(Fact::AgentProgress {
                 summary: text("summary").unwrap_or_default(),
@@ -175,6 +193,18 @@ fn agent_status(n: i32) -> Option<SubagentStatus> {
     .map(|(_, s)| s)
 }
 
+fn agent_kind(n: i32) -> SubagentKind {
+    [
+        (t::AgentKind::Task, SubagentKind::Task),
+        (t::AgentKind::Workflow, SubagentKind::Workflow),
+        (t::AgentKind::Skill, SubagentKind::Skill),
+        (t::AgentKind::Peer, SubagentKind::Peer),
+    ]
+    .into_iter()
+    .find(|(pb, _)| *pb as i32 == n)
+    .map_or(SubagentKind::Unknown, |(_, k)| k)
+}
+
 fn decode<M: Message + Default>(payload: &[u8]) -> Option<M> {
     M::decode(payload).ok()
 }
@@ -187,6 +217,8 @@ impl RecordFacts for SchemaFacts {
                 Some(Fact::SessionStarted {
                     session_id: e.session_id,
                     model: e.model,
+                    backend: e.backend.filter(|b| !b.is_empty()),
+                    account: e.account.filter(|a| !a.is_empty()),
                 })
             }
             stored::TURN_STARTED => {
@@ -235,7 +267,10 @@ impl RecordFacts for SchemaFacts {
             }
             stored::MODEL_CHANGED => {
                 let e: t::ModelChangedEvent = decode(payload)?;
-                Some(Fact::ModelChanged { model: e.model })
+                Some(Fact::ModelChanged {
+                    model: e.model,
+                    asked: e.asked,
+                })
             }
             stored::MODE_CHANGED => {
                 let e: t::ModeChangedEvent = decode(payload)?;
@@ -247,7 +282,7 @@ impl RecordFacts for SchemaFacts {
                     child: e.child.parse().ok()?,
                     parent: e.parent.parse().ok()?,
                     description: e.description,
-                    workflow: e.kind == t::AgentKind::Workflow as i32,
+                    kind: agent_kind(e.kind),
                     opaque: e.opaque,
                 })
             }
@@ -262,6 +297,7 @@ impl RecordFacts for SchemaFacts {
                 Some(Fact::AgentEnded {
                     child: e.child.parse().ok()?,
                     status: agent_status(e.status)?,
+                    result: e.result,
                 })
             }
             stored::AGENT_PROGRESS => {

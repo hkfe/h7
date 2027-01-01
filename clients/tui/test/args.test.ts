@@ -20,6 +20,9 @@ test("the command line", () => {
   expect(parseArgs(["plugin"])).toEqual({ kind: "plugin", argv: [] })
   expect(parseArgs(["bug"])).toEqual({ kind: "bug", argv: [] })
   expect(parseArgs(["bug", "--crash", "x", "--with-log"])).toEqual({ kind: "bug", argv: ["--crash", "x", "--with-log"] })
+  expect(parseArgs(["account", "add", "codex", "Work", "--", "--device-auth"])).toEqual({ kind: "account", argv: ["add", "codex", "Work", "--", "--device-auth"] })
+  expect(parseArgs(["explain", "h7/busy"])).toEqual({ kind: "explain", argv: ["h7/busy"] })
+  expect(parseArgs(["explain", "--list", "wire", "--json"])).toEqual({ kind: "explain", argv: ["--list", "wire", "--json"] })
   expect(parseArgs(["debug"])).toEqual({ kind: "debug", argv: [] })
   expect(parseArgs(["debug", "--session", "s1-2", "--out", "t.jsonl"])).toEqual({ kind: "debug", argv: ["--session", "s1-2", "--out", "t.jsonl"] })
   expect(parseArgs(["dev", "--name", "x"])).toEqual({ kind: "dev", argv: ["--name", "x"] })
@@ -28,6 +31,11 @@ test("the command line", () => {
   expect(() => parseArgs(["--nope"])).toThrow("unknown argument")
 })
 
-test("the usage lists every h7 plugin command h7-server runs", () => {
-  expect(USAGE).toContain("h7 plugin <list|install|update|remove|reload|log|search|info> ...")
+test("the usage names h7 explain", () => {
+  expect(USAGE).toContain("h7 explain CODE")
+})
+
+test("the usage lists every h7 plugin command h7-server runs, and dev", () => {
+  expect(USAGE).toContain("h7 plugin <list|install|update|remove|reload|log|search|info|dev|fork> ...")
+  expect(parseArgs(["plugin", "dev", "my-plugin"])).toEqual({ kind: "plugin", argv: ["dev", "my-plugin"] })
 })

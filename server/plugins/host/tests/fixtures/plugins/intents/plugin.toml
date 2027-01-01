@@ -1,0 +1,10 @@
+schema = 4
+name = "intents"
+version = "1.0.0"
+description = "test"
+[exports]
+version = "1.0.0"
+[load]
+eager = true
+[provides]
+picker = "1.0"

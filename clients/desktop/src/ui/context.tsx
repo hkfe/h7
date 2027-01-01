@@ -91,6 +91,8 @@ export function ContextMenu(props: { app: App }) {
     if (event.isComposing || menu() || typesIn(event.target)) return
     const asks = copyKey(event)
     if (asks === "menu") {
+      // A row that has a menu of its own opens that.
+      if (document.activeElement?.closest("[data-menu]")) return
       const target = elementOf(document.activeElement)
       const selection = getSelection()
       const box = (selection?.isCollapsed === false ? selection.getRangeAt(0) : target)?.getBoundingClientRect()

@@ -79,6 +79,39 @@ pub struct OptionChoice {
     pub label: String,
     #[serde(default)]
     pub help: String,
+    /// How much it lets the agent do without asking, when the backend
+    /// knows. Unset means normal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<Risk>,
+}
+
+/// How much a choice lets the agent do without asking (the catalog's
+/// `Risk`). A client confirms a change to `Elevated` and asks again for
+/// `Bypass`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Risk {
+    /// Asks as usual.
+    Normal,
+    /// Does more without asking, such as editing files.
+    Elevated,
+    /// Runs every tool without asking.
+    Bypass,
+}
+
+/// The risk of a mode, from which of H7's modes it is: `acceptEdits` and
+/// `auto` act without asking for some things, `bypassPermissions` for
+/// everything. A mode its manifest marks `bypass` is `Bypass` whatever it
+/// is called. `None` for any other mode.
+pub fn mode_risk(h7: Option<&str>, bypass: bool) -> Option<Risk> {
+    if bypass {
+        return Some(Risk::Bypass);
+    }
+    match h7? {
+        "acceptEdits" | "auto" => Some(Risk::Elevated),
+        "bypassPermissions" => Some(Risk::Bypass),
+        _ => None,
+    }
 }
 
 /// The id of the effort option, the same for every provider.
@@ -105,8 +138,9 @@ pub const MODE: &str = "mode";
 /// The mode option of a backend whose provider reports no modes of its
 /// own (Claude Code, Codex): its manifest's modes, in order, without
 /// those marked `bypass` (they need the person's consent, which no client
-/// asks for). `default` is the mode named `default`, if any. `None` when
-/// no mode is left, so no backend guesses one.
+/// asks for). `default` is the mode named `default`, if any. Each choice
+/// carries its [`mode_risk`]. `None` when no mode is left, so no backend
+/// guesses one.
 pub fn mode_option(modes: &[ModeSpec]) -> Option<ModelOption> {
     let choices: Vec<OptionChoice> = modes
         .iter()
@@ -115,6 +149,7 @@ pub fn mode_option(modes: &[ModeSpec]) -> Option<ModelOption> {
             value: m.id.clone(),
             label: m.name.clone(),
             help: m.description.clone(),
+            risk: mode_risk(m.h7.as_deref(), m.bypass),
         })
         .collect();
     let default = choices

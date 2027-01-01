@@ -2,8 +2,8 @@
 
 Rules for coding agents working in this repository.
 
-- Read [CONTRIBUTING.md](CONTRIBUTING.md) first: the layout, how to build
-  and test, and how pull requests work. [RELEASING.md](RELEASING.md) has
+- Read [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md) first: the layout, how to build
+  and test, and how pull requests work. [docs/contributing/releasing.md](docs/contributing/releasing.md) has
   the branches and releases.
 - **The gate is GitHub `ci`** (Linux and Windows): push, then read the
   checks. Never build or test with cargo on the local machine
@@ -17,10 +17,12 @@ Rules for coding agents working in this repository.
 - Never kill processes by name. Stop only processes you started, by pid,
   or with `h7 stop` against the home you started.
 - Keep Windows, Linux and macOS at parity.
-- Clients import only `protocol/`; `server/` never imports `clients/` or
-  `devtools/` (`python scripts/check-deps.py`).
-- Small pull requests, one change each. The title becomes the changelog
-  line. Add one `type:` label and the `area:` labels it touches.
+- `server/` never imports `clients/` or
+  `devtools/` (`python devtools/scripts/check-deps.py`).
+- Small pull requests, one change each. The description's `## Changelog`
+  block is the changelog entry (a bold product line and a sentence or two,
+  optional `Technical:`/`Upgrading:`/`Group:` lines, or `none`); without
+  it the title is. Add one `type:` label and the `area:` labels it touches.
 - Branch from `staging` and open pull requests into `staging`. Merge them
   with **Create a merge commit** (`gh pr merge --merge`); the `staging`
   and `master` rulesets refuse rebase and squash merges.

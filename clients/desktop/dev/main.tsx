@@ -7,34 +7,37 @@
 // ./scenes.ts), `?agent=<id>` its subagent, `?answer=<state>` puts its
 // card or mode in a state (`ANSWERS` there; those that a system dialog comes
 // before are there after a second), `?show=<name>` a state that comes of
-// writing (`SHOWS` there) or what lies over a
-// thread (`tasks`, `keys`, `model`, `effort`, `modes`, the list this window
-// must close at once, the bundled plugins' views `usage`, `turns`, `rename`,
-// `worktrees` and `agents`, one this window does `not-shown`, `lacks` or `tell`), `?link=reconnecting`, `stopped` or `gone` shows
-// the window without a server, and `?still` keeps everything from moving,
-// for a screenshot. `?empty` has no threads and no chats, as on a new
-// machine, and `?name=<name>` another user at the bottom of the sidebar. What is written is answered, unless `still`: `ask` with
-// an approval, `fail` with a failure. The browser's own question stands in
-// for the system's dialog. In the console, `mock` is the server
-// (`mock.kill()`, `mock.start()`, `mock.answer(..)`,
-// `mock.trust("/a/folder")`) and `start.app` the window's state.
+// writing (`SHOWS` there) or what lies over a thread (`tasks`, `keys`,
+// `model`, `effort`, `account`, `lacks` or `tell`), `?link=reconnecting`, `stopped` or
+// `gone` shows the window without a server, and `?still` keeps everything
+// from moving, for a screenshot. `?empty` has no threads and no chats, as on
+// a new machine, and `?name=<name>` another user at the bottom of the
+// sidebar. With `?plugins` a plugin shows something in every place
+// (./plugin_demo.ts): `&open=list` has the list of the plugins' panels,
+// `&open=<id>` that one, and `&palette` picks its light palette. What is
+// written is answered, unless `still`: `ask` with an approval, `fail` with a
+// failure. The browser's own question stands in for the system's dialog. In
+// the console, `mock` is the server (`mock.kill()`, `mock.start()`,
+// `mock.answer(..)`, `mock.prompt("Which one?", ["This", "That"])`) and
+// `start.app` the window's state.
 
 import { render } from "solid-js/web"
 
-import { Client } from "../src/connection/client"
-import { Link } from "../src/connection/link"
 import type { Native } from "../src/connection/native"
+import { pickAccount } from "../src/state/accounts"
 import { App } from "../src/state/app"
 import { Start } from "../src/state/start"
 import { watchPresence } from "../src/ui/presence"
 import "../src/ui/style.css"
 import { Window } from "../src/ui/window"
 import { MockServer } from "../test/mock"
+import { DEMO, fillPlugins } from "./plugin_demo"
 import { ANSWERS, fill, run, SHOWS, systemOf } from "./scenes"
 
 const asked = new URLSearchParams(location.search)
 const down = asked.get("link")
-const mock = new MockServer()
+// The window waits for the server as long as it takes, but for `gone`, which it says at once.
+const mock = new MockServer(down === "gone" ? { redials: 0 } : {})
 if (!asked.has("empty")) fill(mock)
 if (!asked.has("still") && !asked.has("empty")) run(mock)
 
@@ -49,18 +52,16 @@ mock.confirm = async ({ title, text, yes }) => {
 }
 
 const native: Native = {
-  ...systemOf(mock),
+  ...systemOf(),
   ...(asked.has("name") ? { accountName: async () => asked.get("name")! } : {}),
   openLink: async (url) => void window.open(url, "_blank", "noopener,noreferrer"),
 }
 
-const connect = () => Client.connect(mock.open)
-// The window waits for the server as long as it takes, but for `gone`, which it says at once.
 const start = new Start(
-  async () => {
+  () => {
     // As the Rust core does for the button: it starts one.
     if (mock.down) mock.start()
-    return new Link(await connect(), { connect, windowMs: down === "gone" ? 0 : Number.POSITIVE_INFINITY })
+    return mock.connect()
   },
   (link) => {
     const app = new App(link, native)
@@ -77,30 +78,9 @@ Object.assign(window, { mock, start })
 const drawn = () => new Promise<void>((resolve) => setTimeout(resolve, 20))
 const press = (key: string, more: KeyboardEventInit = {}) => void document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more }))
 
-/** Waits for the plugin's list with `title`; not for ever, as it may be closed at once. */
-async function listed(app: App, title: string) {
-  for (let i = 0; i < 100; i++, await drawn()) {
-    const float = app.views.floats()[0]
-    if (float?.tree.c?.[0]?.p?.text === title) return float
-  }
-}
-
-/** Runs `/name` in the thread shown, and waits for its view. */
-async function opened(app: App, name: string) {
-  const { session_id, cwd } = app.session.info!
-  app.surfaces.runs(name, session_id)
-  await app.link.request({ type: "command.run", session_id, cwd, name, args: "" })
-  for (let i = 0; i < 100 && !app.surfaces.top; i++) await drawn()
-  await drawn()
-}
-
-/** Presses `key` where the focus is. */
-const pressIn = (key: string) => void document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }))
-
 /** Opens `what` as the user would, over what is shown. */
 async function lay(app: App, what: string | null) {
   await drawn()
-  const id = app.session.info?.session_id
   switch (what) {
     case "tasks":
       return press("t", { ctrlKey: true })
@@ -113,35 +93,23 @@ async function lay(app: App, what: string | null) {
       // A picture may take longer than it shows.
       if (asked.has("still")) setInterval(() => app.tells.tell("Copied"), 3000)
       return
-    case "usage":
-      return opened(app, "usage")
-    case "turns": {
-      await opened(app, "usage")
-      pressIn("ArrowRight")
-      pressIn("ArrowRight")
-      // The table has the threads once the plugin has drawn them.
-      await sleep(200)
-      return pressIn("Enter")
-    }
-    case "rename":
-      return opened(app, "rename")
-    case "worktrees":
-      return opened(app, "wt")
-    case "agents":
-      return opened(app, "backend")
-    case "not-shown":
-      if (id) mock.openView(id, "other/side", { kind: "float", focus: true }, { t: "Text", p: { text: "hello" } })
-      return
-    case "modes":
-      if (id) mock.openModes(id)
-      return
+    case "account":
+      return pickAccount(app)
     case "model":
     case "effort": {
       document.querySelector<HTMLElement>("button.model")?.click()
-      const float = await listed(app, "model")
-      if (float && what === "effort") await app.link.request({ type: "view.event", view: float.view, node: [], event: "key", value: "enter", rev: float.rev })
+      await drawn()
+      if (what === "effort") app.models.key({ key: "Enter", code: "Enter", ctrlKey: false, metaKey: false, altKey: false, repeat: false, isComposing: false })
     }
   }
+}
+
+/** With `?plugins`: opens and picks what the address asks for. */
+function plugins({ pluginUi }: App) {
+  const palette = pluginUi.accents().find((accent) => accent.kind === "palette")
+  if (palette && pluginUi.isPicked(palette) !== asked.has("palette")) pluginUi.pick(palette)
+  const open = asked.get("open")
+  if (open) pluginUi.open(open === "list" ? undefined : `${DEMO}/ui/${open}`)
 }
 
 /** Shows what the address asks for. */
@@ -149,11 +117,20 @@ async function show() {
   await start.begin()
   const app = start.app!
   const state = SHOWS[asked.get("show") ?? ""]
-  const wanted = app.sessions.find((s) => s.session_id === (asked.get("thread") ?? state?.thread))
+  const scene = asked.get("thread") ?? state?.thread
+  const id = scene && mock.address(scene)
+  const found = () => app.sessions.find((s) => s.session_id === id)
+  for (let i = 0; id && !found() && i < 100; i++) await drawn()
+  const wanted = found()
   if (wanted) {
-    const { session_id, chat_id, cwd, title } = wanted
-    await app.session.open({ session_id, chat_id, cwd, title })
+    const { session_id, cwd, title } = wanted
+    await app.session.open({ session_id, cwd, title })
     app.session.view(asked.get("agent") ?? undefined)
+  }
+  if (asked.has("plugins")) {
+    fillPlugins(mock.gw!, id)
+    await drawn()
+    plugins(app)
   }
   await state?.act(app, mock)
   const answer = asked.get("answer") as keyof typeof ANSWERS | null
@@ -163,7 +140,7 @@ async function show() {
     ANSWERS[answer](mock, app)
   }
   if (!state) await lay(app, asked.get("show"))
-  if (down === "stopped") mock.stop()
+  if (down === "stopped") await mock.stop()
   else if (down) mock.kill()
 }
 void show()

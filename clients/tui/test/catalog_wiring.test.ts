@@ -48,11 +48,11 @@ type PickRow = { action: ActionId; keys: string[]; pick: CatalogPick; label: obj
 
 test.each<PickRow>([
   // The effort picker starts on the thread's value (the default, medium): down is high.
-  { action: "ui.pick_effort", keys: ["down"], pick: { options: { effort: "high" } }, label: { options: { effort: "high", mode: "default" } } },
+  { action: "actions.pick_effort", keys: ["down"], pick: { options: { effort: "high" } }, label: { options: { effort: "high", mode: "default" } } },
   // A model: the provider and the model's id, its options left to the server.
-  { action: "ui.pick_model", keys: ["down"], pick: { provider: "claude", model: "claude-sonnet-5", options: {} }, label: { model: "sonnet 5" } },
+  { action: "actions.pick_model", keys: ["down"], pick: { provider: "claude", model: "claude-sonnet-5", options: {}, keepLogin: true }, label: { model: "sonnet 5" } },
   // The mode, found by the label the server gives it.
-  { action: "ui.pick_mode", keys: ["p", "l", "a", "n"], pick: { options: { mode: "plan" } }, label: { options: { mode: "plan mode" } } },
+  { action: "actions.pick_mode", keys: ["p", "l", "a", "n"], pick: { options: { mode: "plan" } }, label: { options: { mode: "plan mode" } } },
 ])("the $action key opens its picker, a pick is catalog.select, and the labels follow the server's selection", async ({ action, keys, pick, label }) => {
   w = await catalogWorld()
   const thread = w.app.session!.session_id
@@ -69,7 +69,7 @@ test.each<PickRow>([
 test("a pick the server refuses shows the server's reason", async () => {
   w = await catalogWorld()
   w.server.catalog.refuse.set("effort", "effort is fixed for this model")
-  press(w.app, keyOf("ui.pick_effort"))
+  press(w.app, keyOf("actions.pick_effort"))
   press(w.app, "down")
   press(w.app, "enter")
   await changedUntil(w.app, () => hasText(w!.app, "effort is fixed for this model"))
@@ -78,7 +78,7 @@ test("a pick the server refuses shows the server's reason", async () => {
 
 test("the settings form saves a changed setting with catalog.set, and the server's next list drops the edit", async () => {
   w = await catalogWorld()
-  press(w.app, keyOf("ui.open_settings"))
+  press(w.app, keyOf("actions.open_settings"))
   expect(w.app.settings?.form.options.map((o) => o.id)).toEqual(["theme"])
   press(w.app, "enter")
   press(w.app, "down")
@@ -97,7 +97,7 @@ test.each<{ name: string; close: Key }>([
   { name: "ctrl+c", close: ctrl("c") },
 ])("$name with unsaved edits asks first, and a second $name closes the settings form", async ({ close }) => {
   w = await catalogWorld()
-  press(w.app, keyOf("ui.open_settings"))
+  press(w.app, keyOf("actions.open_settings"))
   press(w.app, "enter")
   press(w.app, "down")
   press(w.app, "enter")
@@ -114,7 +114,7 @@ test("ctrl+c closes the settings form and does not stop the turn", async () => {
   w.server.record(id, { busy: true })
   await changedUntil(w.app, () => w!.app.session?.busy === true)
   const sent = requests(w)
-  press(w.app, keyOf("ui.open_settings"))
+  press(w.app, keyOf("actions.open_settings"))
   press(w.app, ctrl("c"))
   expect(w.app.settings).toBeUndefined()
   expect(sent).toEqual([])
@@ -139,11 +139,11 @@ type UnlistedRow = { name: string; key: Key; draft: string }
 
 test.each<UnlistedRow>([
   { name: "ctrl+r (recent chats)", key: ctrl("r"), draft: "" },
-  { name: "alt+m (pick model)", key: keyOf("ui.pick_model"), draft: "" },
+  { name: "alt+m (pick model)", key: keyOf("actions.pick_model"), draft: "" },
   { name: "? (shortcuts)", key: char("?"), draft: "" },
   { name: "enter (send)", key: key("enter"), draft: "hi" },
 ])("$name does nothing when the server did not list its action", async ({ key: k, draft }) => {
-  w = await catalogWorld({ ...demo, without: ["ui.v1"] })
+  w = await catalogWorld({ ...demo, without: ["actions.v1"] })
   type(w.app, draft)
   const sent = requests(w)
   press(w.app, k)
@@ -153,15 +153,15 @@ test.each<UnlistedRow>([
 })
 
 test("a plain character is still text when the server lists no actions", async () => {
-  w = await catalogWorld({ ...demo, without: ["ui.v1"] })
+  w = await catalogWorld({ ...demo, without: ["actions.v1"] })
   type(w.app, "hi")
   expect(w.app.composer.text()).toBe("hi")
 })
 
 test("an action piece naming an action the server did not list opens nothing", async () => {
-  w = await catalogWorld({ ...demo, without: ["ui.v1"] })
-  w.app.runAction("ui.pick_model")
-  w.app.runAction("ui.open_settings")
+  w = await catalogWorld({ ...demo, without: ["actions.v1"] })
+  w.app.runAction("actions.pick_model")
+  w.app.runAction("actions.open_settings")
   expect(w.app.picker).toBeUndefined()
   expect(w.app.settings).toBeUndefined()
 })
@@ -171,11 +171,11 @@ test("the model picker shows the backends that are off under the models, each wi
   const off = { id: "codex", name: "Codex", enabled: false, experimental: true, why: "experimental: set enabled = true under [backends.codex] in config.toml" }
   const on = { id: "claude", name: "Claude Code", enabled: true }
   ;(w.client as Server).backends = async () => [on, off]
-  w.app.runAction("ui.pick_model")
+  w.app.runAction("actions.pick_model")
   await waitFor(() => w!.app.picker?.kind === "option" && w!.app.picker.off !== undefined, "the backends that are off")
   expect(w.app.picker?.kind === "option" ? w.app.picker.off : undefined).toEqual([off])
   // An effort picker lists no backends.
   press(w.app, key("escape"))
-  w.app.runAction("ui.pick_effort")
+  w.app.runAction("actions.pick_effort")
   expect(w.app.picker?.kind === "option" ? w.app.picker.off : "none").toBeUndefined()
 })

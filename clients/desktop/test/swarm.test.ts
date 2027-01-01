@@ -2,7 +2,7 @@
 
 import { expect, test } from "bun:test"
 
-import type { Agent } from "../src/protocol"
+import type { Agent } from "../src/model"
 import type { Card } from "../src/state/cards"
 import { activeOf, type SwarmRow, swarmOf, tableOf } from "../src/state/swarm"
 import { amount, doing, noteOf, span } from "../src/ui/agent_words"

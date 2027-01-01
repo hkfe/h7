@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use futures::FutureExt;
+use h7_errors::codes;
 use ractor::{Actor, ActorId, ActorProcessingErr, ActorRef};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -27,7 +28,7 @@ use crate::budget::{Charge, RestartPolicy};
 use crate::error::ActorFault;
 use crate::letter::Letter;
 use crate::mailbox::{Admission, Incarnation, Ticket};
-use crate::notice::{Notice, codes};
+use crate::notice::Notice;
 use crate::router::Charged;
 use crate::{Address, Grant};
 
@@ -143,7 +144,7 @@ impl CellState {
             Some(hook) => hook(&letter),
             None => Span::none(),
         };
-        self.ctx.set_current(Some(letter.id));
+        self.ctx.set_current(Some(letter.id), Some(letter.trace()));
         let failed = match self.behaviour.as_mut() {
             None => Some(String::from("the behaviour was not running")),
             Some(behaviour) => {
@@ -158,7 +159,7 @@ impl CellState {
                 }
             }
         };
-        self.ctx.set_current(None);
+        self.ctx.set_current(None, None);
         failed
     }
 

@@ -1,13 +1,17 @@
-// Driven by server/server-06/tests/catalog_e2e.rs: the real 0.6 server
+// Driven by server/h7-server/tests/catalog_e2e.rs: the real 0.6 server
 // (serve's Server, with fake backends offering their providers) and this
 // client over the local pipe. Prints PASS, or FAIL <why>.
 //
 // It checks what a client draws from: the catalog's providers, each
 // provider's models with their effort options, the commands, and a model
-// id that is not an address segment (`opus[1m]`) read back whole.
+// id that is not an address segment (`opus[1m]`) read back whole. And that
+// a service's own events arrive.
 
 import { Catalog } from "../src/client/catalog.js"
 import { H7Client } from "../src/client/client.js"
+import { followEvent } from "../src/client/events.js"
+import { AccountsClient } from "../src/gen/accounts.js"
+import { UsageClient } from "../src/gen/usage.js"
 import { Address } from "../src/address.js"
 import { dialEndpoint } from "../src/node/endpoint.js"
 import { loadClientSigner } from "../src/node/keyfile.js"
@@ -75,6 +79,20 @@ async function main() {
   const names = (source: string) => catalog.commands({ source }).map((cmd) => cmd.name)
   if (!names("builtin").includes("help")) throw new Error(`no builtin help: ${names("builtin").join(",")}`)
   expectEq("claude skills", names("skill:claude"), ["review"])
+
+  // An event of a service at its own address: the watcher of the accounts
+  // tells of a change this client made.
+  let told = 0
+  let subscribed = 0
+  const stop = followEvent(c.transport, "accounts", "changed", () => told++)
+  const accounts = new AccountsClient(c.transport)
+  await until("accounts.changed", () => {
+    // The subscription may open after the first change: change it again.
+    if (subscribed++ % 300 === 0) void accounts.agree({ from: "claude.k7fm2q9x", to: "claude", on: subscribed % 600 === 1 }).catch((e) => say(`agree: ${e}`))
+    return told > 0
+  })
+  stop()
+  expectEq("plan limits", (await new UsageClient(c.transport).limits({})).limits, [])
 
   const warned = tree.warnings.current()
   if (warned.length > 0) throw new Error(`catalog warnings: ${JSON.stringify(warned)}`)

@@ -108,6 +108,22 @@ fn each_tool_says_its_verb_target_and_kind() {
             (Mcp, "git:status", r#"{"short":true}"#),
         ),
         ("mcp__h7__a__b", json!({}), (Mcp, "h7:a__b", "")),
+        // A plugin tool shows its H7 name, as on the `api` backend.
+        (
+            "mcp__h7__notes_search",
+            json!({"query": "x"}),
+            (Mcp, "notes.search", r#"{"query":"x"}"#),
+        ),
+        (
+            "mcp__h7__my-notes_search_all",
+            json!({}),
+            (Mcp, "my-notes.search_all", ""),
+        ),
+        (
+            "mcp__h7__Notes_search",
+            json!({}),
+            (Mcp, "h7:Notes_search", ""),
+        ),
         ("ExitPlanMode", json!(null), (Other, "ExitPlanMode", "")),
         (
             "Patch",
@@ -222,4 +238,87 @@ fn a_path_outside_the_folder_is_shown_whole() {
     let root = Path::new("/");
     let at_root = ToolView::of("Read", &json!({ "file_path": "/etc/hosts" }), root).target;
     assert_eq!(at_root, "etc/hosts");
+}
+
+#[test]
+fn command_and_paths_are_the_same_on_every_backend() {
+    // Claude's shell, and Codex's and an ACP agent's, which their mappers
+    // name Bash: the whole command, not the first line the target shows.
+    for input in [
+        json!({"command": "cargo test\n--all"}),
+        json!({"command": "cargo test\n--all", "cwd": "/w"}),
+        json!({"command": "cargo test\n--all", "title": "cargo test"}),
+    ] {
+        let v = view("Bash", input);
+        assert_eq!(v.command.as_deref(), Some("cargo test\n--all"));
+        assert!(v.paths.is_empty());
+    }
+    // A file as Claude, Codex and an ACP agent name it, as it was named.
+    let edits = [
+        ("Edit", json!({"file_path": "/w/src/a.rs"})),
+        ("Write", json!({"file_path": "/w/src/a.rs"})),
+        (
+            "Patch",
+            json!({"changes": [{"path": "/w/src/a.rs", "kind": {"type": "update", "move_path": "/w/b.rs"}}]}),
+        ),
+        (
+            "Edit",
+            json!({"file_path": "/w/src/a.rs", "title": "Edit a.rs"}),
+        ),
+    ];
+    for (name, input) in edits {
+        let v = view(name, input);
+        assert_eq!(v.paths[0], "/w/src/a.rs", "{name}");
+        assert_eq!(v.command, None, "{name}");
+    }
+    let moved = view(
+        "Patch",
+        json!({"changes": [{"path": "/w/a.rs", "kind": {"type": "update", "move_path": "/w/b.rs"}}]}),
+    );
+    assert_eq!(moved.paths, ["/w/a.rs", "/w/b.rs"]);
+    assert_eq!(view("Read", json!({"file_path": "a.rs"})).paths, ["a.rs"]);
+    assert_eq!(
+        view("NotebookEdit", json!({"notebook_path": "/w/n.ipynb"})).paths,
+        ["/w/n.ipynb"]
+    );
+    assert_eq!(
+        view("Grep", json!({"pattern": "x", "path": "src"})).paths,
+        ["src"]
+    );
+    assert!(view("Grep", json!({"pattern": "x"})).paths.is_empty());
+    // Only a run tool has a command.
+    assert_eq!(view("Task", json!({"command": "x"})).command, None);
+    assert!(
+        view("WebFetch", json!({"url": "https://a"}))
+            .paths
+            .is_empty()
+    );
+}
+
+#[test]
+fn plugin_tools_read_back_to_their_h7_name() {
+    use h7_backend_contract::plugin_tool_name;
+    assert_eq!(
+        plugin_tool_name("mcp__h7__notes_search").as_deref(),
+        Some("notes.search")
+    );
+    assert_eq!(
+        plugin_tool_name("mcp__h7__git_status_short").as_deref(),
+        Some("git.status_short")
+    );
+    for none in [
+        "notes.search",
+        "mcp__h7__notes",
+        "mcp__h7___search",
+        "mcp__h7__a__b",
+        "mcp__git__status",
+        "mcp__h7__Notes_search",
+        "mcp__h7__notes_sea.rch",
+        "mcp__h7__notes_Search",
+        "mcp__h7__notes_sea-rch",
+        "mcp__h7__notes_2search",
+        "Bash",
+    ] {
+        assert_eq!(plugin_tool_name(none), None, "{none}");
+    }
 }

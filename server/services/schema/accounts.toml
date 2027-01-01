@@ -1,0 +1,53 @@
+#:schema ./schema.json
+# The logins of a provider: which there are, and what the user decides about
+# them. No call adds, renames, removes or signs in to an account, and none
+# returns a login's folder: that is `h7 account` on the computer H7 runs on.
+[service]
+name = "Accounts"
+key = "accounts"
+version = "1.0.0"
+doc = "The accounts you are signed in to with each provider."
+
+[types.AccountInfo]
+doc = """
+One login. id is the backend's own id for its main login. state is
+login_saved, signed_out, not_ready, missing or unknown; login_saved is all a
+provider's program can say, the login may have been revoked since. billing is
+plan, per_token or unknown."""
+fields = { id = { n = 1, type = "string" }, backend = { n = 2, type = "string" }, name = { n = 3, type = "string" }, state = { n = 4, type = "string" }, billing = { n = 5, type = "string" }, is_default = { n = 6, type = "bool" }, removed = { n = 7, type = "bool" } }
+
+[calls.list]
+doc = "The accounts of one backend, or of all: each backend's main login first. It starts no program and returns what was last known."
+args = { backend = { n = 1, type = "string?" } }
+returns = { accounts = { n = 1, type = "list<AccountInfo>" } }
+requires = { tool = "accounts:read" }
+
+[calls.check]
+doc = "As list, after asking each provider's program whether a login is saved. An answer is kept for a minute."
+args = { backend = { n = 1, type = "string?" } }
+returns = { accounts = { n = 1, type = "list<AccountInfo>" } }
+requires = { tool = "accounts:use" }
+
+[calls.set_default]
+doc = "Sets the account that new threads of its backend start on; a backend's own id sets its main login. An account that cannot be used now is refused."
+args = { account = { n = 1, type = "string" } }
+requires = { tool = "accounts:use" }
+
+[calls.agree]
+doc = "Records that a conversation may move from one account to another, in this direction, or takes that back."
+args = { from = { n = 1, type = "string" }, to = { n = 2, type = "string" }, on = { n = 3, type = "bool" } }
+requires = { tool = "accounts:use" }
+
+[scopes.read]
+doc = "See which accounts the person is signed in to, and what they are called."
+basic = true
+
+[scopes.use]
+doc = "Choose which account a thread or a new thread runs on, which decides whose login and plan pays. Only the person's own windows hold it: no plugin or agent does, and `*` leaves it out."
+sensitive = true
+grantable = false
+
+[events.changed]
+doc = "The accounts, a default, an agreement or a login's state changed: read the list again."
+visibility = "replicated"
+log = false

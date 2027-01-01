@@ -13,11 +13,12 @@ use h7_warden::{SecretName, Vault, VaultError};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 
 use crate::codes;
-use crate::session::{DriverError, SecretEnv, SessionStart};
+use crate::session::{DriverError, MCP_TOKEN_ENV, SecretEnv, SessionStart};
 use crate::tree::{self, ProcessTree};
 
-/// The process to start. `env` holds plain values only; `secrets` names
-/// vault entries injected at spawn (spec 8).
+/// The process to start. `env` holds plain values only, and the MCP
+/// session token (which lives only as long as the session); `secrets`
+/// names vault entries injected at spawn (spec 8).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchSpec {
     pub program: PathBuf,
@@ -48,12 +49,17 @@ impl LaunchSpec {
     }
 
     /// `program` with `args`, in the start's folder, environment and secrets.
+    /// With H7's MCP endpoint, its session token is in [`MCP_TOKEN_ENV`].
     pub fn from_start(program: PathBuf, args: Vec<String>, start: &SessionStart) -> LaunchSpec {
+        let mut env = start.env.clone();
+        if let Some(mcp) = &start.mcp {
+            env.insert(MCP_TOKEN_ENV.to_owned(), Some(mcp.token.clone()));
+        }
         LaunchSpec {
             program,
             args,
             cwd: start.cwd.clone(),
-            env: start.env.clone(),
+            env,
             secrets: start.secrets.clone(),
             hint: None,
         }
@@ -93,7 +99,7 @@ impl SpawnError {
     }
 
     /// `NotFound` with `hint` as its next step; any other error as it is.
-    fn with_hint(self, hint: Option<&String>) -> SpawnError {
+    pub(crate) fn with_hint(self, hint: Option<&String>) -> SpawnError {
         match self {
             SpawnError::NotFound { program, .. } => SpawnError::NotFound {
                 program,
@@ -167,19 +173,14 @@ fn is_shim(program: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
 }
 
-/// The common part of every backend command: piped output, killed on drop,
-/// the `.cmd` shim guard, the env changes, and its own process tree.
-fn base(
+/// `program` with the `.cmd` shim guard and the env changes.
+pub(crate) fn plain(
     program: &Path,
     args: &[String],
     env: &BTreeMap<String, Option<String>>,
 ) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(program);
-    cmd.args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    cmd.args(args);
     if cfg!(windows) && is_shim(program) {
         // A `.cmd` shim must not run a `node` from the current folder; set
         // before the launch env, which may still override it.
@@ -191,6 +192,21 @@ fn base(
             None => cmd.env_remove(key),
         };
     }
+    cmd
+}
+
+/// The common part of every backend command: [`plain`], piped output, killed
+/// on drop, and its own process tree.
+pub(crate) fn base(
+    program: &Path,
+    args: &[String],
+    env: &BTreeMap<String, Option<String>>,
+) -> tokio::process::Command {
+    let mut cmd = plain(program, args, env);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     tree::prepare(&mut cmd);
     cmd
 }
@@ -263,11 +279,20 @@ pub struct Spawned {
 /// Starts `spec`. Needs a tokio runtime.
 pub fn spawn(spec: &LaunchSpec, vault: &Vault) -> Result<Spawned, SpawnError> {
     let program = spec.program.display().to_string();
+    spawn_command(command(spec, vault)?, &program)
+}
+
+/// Starts a command [`command`] built, for `program`. Needs a tokio runtime.
+pub fn spawn_command(
+    mut cmd: tokio::process::Command,
+    program: &str,
+) -> Result<Spawned, SpawnError> {
+    let program = program.to_owned();
     let io = |source| SpawnError::Io {
         program: program.clone(),
         source,
     };
-    let mut child = command(spec, vault)?.spawn().map_err(io)?;
+    let mut child = cmd.spawn().map_err(io)?;
     // The tree first: the Job Object must hold the CLI before it starts children.
     let tree = ProcessTree::of(&child);
     let missing = |pipe: &'static str| SpawnError::NoPipe {

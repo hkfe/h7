@@ -1,0 +1,114 @@
+#:schema ../schema.json
+[area]
+name = "account"
+prefix = "account_"
+doc = "Accounts: several logins of one provider, and the list they are in."
+owner = "server/accounts"
+
+[errors.account_bad_folder]
+title = "H7 cannot use this folder for an account"
+next = "choose another folder, or leave --folder out and H7 makes one"
+doc = "A chosen login folder must be an existing folder on a local disk that is no link, lies outside the workspaces and H7's own folder, and holds no other login."
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.account_bad_name]
+title = "This cannot be an account's name"
+next = "choose another name of 1 to 32 characters"
+doc = "Names have 1 to 32 characters, none of them control characters, are unique for a provider in any case, and are no word of the account commands."
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.account_is_main]
+title = "The main login is not an added account"
+next = "name one of the accounts you added"
+doc = "Main is the provider's usual login. H7 does not rename, move or remove it."
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.account_main_changed]
+title = "H7 was started with another main login"
+next = "restart H7 from your usual shell, or accept it: h7 account main {backend}"
+doc = "The variable that names the provider's login folder is not what it was when the first account was added, so Main would be somebody else's login."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.account_missing]
+title = "The account's folder is missing or not its own"
+next = "put it back, or run h7 account folder {backend} {name} <new path>"
+doc = "H7 starts nothing in a folder that is gone or lacks the account's marker, and never uses another account instead. A removed account counts as missing."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.account_not_ready]
+title = "The account's login is not finished"
+next = "on the computer H7 runs on: h7 account login {backend} {name}"
+doc = "Nothing starts on an account until you signed in and confirmed that it is the right one."
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.account_not_writable]
+title = "H7 cannot write in the account's folder"
+next = "free some space or fix its permissions"
+doc = "The provider's program keeps the login and the chats in this folder. The cause line has the system's reason."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "yes"
+
+[errors.account_unknown]
+title = "There is no such account"
+next = "/account shows them"
+doc = "Names are compared without their case, within one provider."
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.account_login_protected]
+title = "This holds a login"
+next = "nothing to do: the login is only for the provider's own program"
+doc = "An agent or a plugin asked for the file a provider's login is in. H7 refuses that whatever rules there are. It cannot see what a command in a shell opens."
+class = "grant"
+severity = "error"
+fixer = "none"
+retry = "no"
+
+[errors.account_list_changed]
+title = "Your accounts were changed"
+next = "nothing to do if it was you; else look at h7 account list and h7 account agreed"
+doc = "An account, the default or an agreement changed. H7 says so whoever did it, because a program that runs under your name can change accounts.toml."
+class = "info"
+severity = "info"
+fixer = "none"
+retry = "no"
+
+[errors.account_list_not_saved]
+title = "accounts.toml could not be saved"
+next = "check that H7_HOME is writable and its disk is not full, then try again"
+doc = "The file is replaced whole or not at all, so the old one is as it was."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "yes"
+
+[errors.account_list_unreadable]
+title = "H7 cannot read accounts.toml"
+next = "fix the file, then try again"
+doc = "A list that cannot be read is never taken for an empty one and never overwritten. The usual logins go on working."
+class = "config"
+severity = "error"
+fixer = "person"
+retry = "no"

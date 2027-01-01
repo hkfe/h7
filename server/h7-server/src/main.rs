@@ -1,0 +1,30 @@
+//! `h7-server`: see the crate docs (`h7_server`).
+
+use std::process::ExitCode;
+
+use h7_errors::H7Error;
+use h7_server::error::ServerError;
+
+fn main() -> ExitCode {
+    let cmd = match h7_server::args::parse(std::env::args().skip(1)) {
+        Ok(cmd) => cmd,
+        Err(e) => return fail(e),
+    };
+    match h7_server::run(cmd) {
+        Ok(()) => ExitCode::SUCCESS,
+        // What happened was said already.
+        Err(ServerError::Said) => ExitCode::FAILURE,
+        Err(e) => fail(e),
+    }
+}
+
+fn fail(e: ServerError) -> ExitCode {
+    // An error that is already an `H7Error` is reported as it is, not wrapped
+    // a second time (that would repeat its code and flatten its causes).
+    let e = match e {
+        ServerError::Coded(h) => h,
+        other => H7Error::from(other),
+    };
+    h7_server::tell(&e);
+    ExitCode::from(h7_server::exit_status(&e))
+}

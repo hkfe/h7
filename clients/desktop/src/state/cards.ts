@@ -1,7 +1,7 @@
 // What Claude waits on: an approval or questions, shown in turn at the foot
 // until answered. ./asks.ts answers them, src/ui/ask.tsx draws them.
 
-import type { ApproveScope, Question, ToolView } from "../protocol"
+import type { ApproveScope, Question, ToolView } from "../model"
 
 interface Asked {
   requestId: string

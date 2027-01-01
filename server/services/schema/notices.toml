@@ -10,11 +10,11 @@ doc = "Raises and clears coded notices."
 
 [types.Notice]
 doc = "An open notice: level is info, warn or error."
-fields = { id = { n = 1, type = "string" }, level = { n = 2, type = "string" }, code = { n = 3, type = "string" }, message = { n = 4, type = "string" }, next = { n = 5, type = "string" }, at_ms = { n = 6, type = "time" }, source = { n = 7, type = "address" } }
+fields = { id = { n = 1, type = "string" }, level = { n = 2, type = "string" }, code = { n = 3, type = "string" }, message = { n = 4, type = "string" }, next = { n = 5, type = "string" }, at_ms = { n = 6, type = "time" }, source = { n = 7, type = "address" }, problem = { n = 8, type = "problems.Problem?", doc = "The error codes envelope (error codes spec 9.3). The old fields stay filled through 0.6.x." } }
 
 [calls.raise]
 doc = "Raises a notice. code is area/snake_case: a plugin raises codes in its own area; only core callers (I0) may raise an h7/... code, and the service refuses one from anyone else with h7/notices_bad_notice."
-args = { level = { n = 1, type = "string" }, code = { n = 2, type = "string" }, message = { n = 3, type = "string" }, next = { n = 4, type = "string" } }
+args = { level = { n = 1, type = "string" }, code = { n = 2, type = "string" }, message = { n = 3, type = "string" }, next = { n = 4, type = "string" }, problem = { n = 5, type = "problems.Problem?", doc = "When set, level, code, message and next are ignored (error codes spec 9.3)." } }
 returns = { id = { n = 1, type = "string" } }
 requires = { tool = "notices:raise" }
 errors = ["h7/notices_bad_notice"]
@@ -32,7 +32,24 @@ returns = { notices = { n = 1, type = "list<Notice>" } }
 requires = { tool = "notices:read" }
 
 [errors.notices_bad_notice]
+title = "The notice is not valid"
 doc = "The notice is not valid."
 message = "that notice is not valid: {why}"
-next = "level is info, warn or error; code is area/snake_case; message is not empty"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "level is info, warn or error; code is area/snake_case; message is not empty"
 fields = { why = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "author"
+retry = "no"
+caller_fault = true
+
+[scopes.read]
+doc = "See open notices."
+basic = true
+
+[scopes.raise]
+doc = "Raise notices in its own area."
+
+[scopes.clear]
+doc = "Clear notices."

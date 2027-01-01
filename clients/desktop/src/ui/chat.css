@@ -136,15 +136,21 @@
   align-items: center;
 }
 
-/* A plugin's words go on the sentence, so they look as it does. */
-.thought-line > .decor-label {
-  overflow: hidden;
-  font-family: inherit;
-  text-overflow: ellipsis;
-}
-
 .thought-line[role="button"]:hover {
   color: var(--color-t1);
+}
+
+/* The chat goes on with something else from here. */
+.route[data-tone="route"] {
+  color: var(--color-t0);
+}
+
+/* Who wrote the answer under it. */
+.answer-by {
+  margin-bottom: 4px;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+  line-height: 18px;
 }
 
 .thought-text {
@@ -164,6 +170,63 @@
 
 .notice[data-level="error"] {
   color: var(--color-err);
+}
+
+.notice-more > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.notice-details {
+  margin-left: 8px;
+  color: var(--color-t2);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.notice-more > summary:hover > .notice-details {
+  color: var(--color-t0);
+}
+
+.notice-own {
+  margin-top: 4px;
+  padding-left: 12px;
+  border-left: 1px solid var(--color-t4);
+  color: var(--color-t2);
+}
+
+.notice-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 2px;
+}
+
+.notice-steps > button {
+  color: var(--color-t2);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.notice-steps > button:hover {
+  color: var(--color-t0);
+}
+
+.notice-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-left: 6px;
+  border-radius: var(--radius-sm);
+  color: var(--color-t2);
+  vertical-align: top;
+}
+
+.notice-clear:hover {
+  background: var(--color-faint);
+  color: var(--color-t0);
 }
 
 .items[data-in="batch"] {

@@ -2,7 +2,13 @@
 
 use crate::common;
 
+use std::path::{Path, PathBuf};
+
+use h7_services_gen::GenError;
 use h7_services_gen::emit::docs;
+use h7_services_gen::emit::rust::RustOptions;
+use h7_services_gen::generate::{self, Options, Outcome};
+use h7_services_gen::{build, errlock};
 
 fn file(files: &[h7_services_gen::emit::OutFile], path: &str) -> String {
     files
@@ -23,7 +29,6 @@ fn pages_say_what_matters() {
             "docs/index.md",
             "docs/other.md",
             "docs/sample.md",
-            "docs/errors.md",
             "docs/permissions.md"
         ]
     );
@@ -45,7 +50,9 @@ fn pages_say_what_matters() {
             "| [Other](other.md) | 1.2.0 | A second service that only declares a type. |\n"
         )
     );
-    assert!(index.contains("See also [errors](errors.md) and [permissions](permissions.md).\n"));
+    assert!(index.contains(
+        "See also the error codes page, `docs/errors.md` in the repo, and [permissions](permissions.md).\n"
+    ));
     let other = file(&files, "docs/other.md");
     assert!(other.contains("# Other 1.2.0\n\nA second service that only declares a type.\n\nLuau: `h7:GetService(\"Other\")`. Protobuf package: `h7.svc.other`. Schema file: `other.toml`.\n"));
     assert!(other.contains("| `hash` | 1 | `bytes` |  |\n| `size` | 2 | `u64` |  |\n"));
@@ -58,16 +65,14 @@ fn pages_say_what_matters() {
     assert!(sample.contains("| `set_key` (vault) | `key: string` (secret) | none | `sample:secrets`, workspace read, isolation up to I1 |  |\n"));
     assert!(sample.contains("| `rename` | `id: string`, `title: string` | none | `sample:write`, workspace write | `h7/sample_missing`, `h7/conflict` |\n"));
     assert!(sample.contains("| `key_rotated` | `fingerprint: string` | server-only | no |\n"));
+    assert!(sample.contains("## Log kinds\n\nEach logged event is a `LogEntry` of this kind. The summary is the one line a client shows for it; `{field}` stands for that field's value.\n\n| Kind | Summary |\n|---|---|\n| `sample.renamed` | An item was renamed: {id}, {title} |\n"));
+    assert!(sample.contains(
+        "## Enums\n\nIn TS, this service's `decode<Enum>(raw, warnings)` gives a value's name."
+    ));
     assert!(sample.contains("| `typing` | Unreliable (latest) | client to server | `thread: address` | - | `sample:typing` | 20/s |\n"));
     assert!(sample.contains("| `measure` | RemoteFunction | client to server | `text: string` | `width: u32` | `sample:measure` | 100/m |\n"));
     assert!(sample.contains("| `Board` | `sample/{id}` | replicated | `title: string` (replicated), `phase: Phase` (replicated), `tokens: u64` (replicated, coalesced), `grant: bytes` (server-only) | `Card` |\n"));
     assert!(sample.contains("| `blob` | 15 | `other.Blob?` |  |\n"));
-    let errors = file(&files, "docs/errors.md");
-    assert!(errors.contains("| `h7/busy` | the actor is busy |  | it retries by itself after the wait it was given | built in |\n"));
-    assert!(errors.contains("| `h7/conflict` | it changed while you edited it | Someone else changed it first. | reload it and try again | shared (shared.toml) |\n"));
-    assert!(errors.contains(
-        "| `h7/sample_missing` | no item {id} | The item does not exist. | list items with Sample:Watch | sample |\n"
-    ));
     let perms = file(&files, "docs/permissions.md");
     assert!(perms.contains("| `sample:write` | `sample.rename` | write | no | no | no | any |\n"));
     assert!(perms.contains("| `sample:watch` | `sample.watch` | none | yes | yes | yes | any |\n"));
@@ -107,8 +112,6 @@ fn every_schema_doc_reaches_the_page() {
     // per-service errors show the cause and the details fields
     assert!(sample.contains("| `h7/sample_missing` | no item {id} | The item does not exist. | list items with Sample:Watch | `id: string` |\n"));
     assert!(sample.contains("| `h7/conflict` | it changed while you edited it | Someone else changed it first. | reload it and try again | - |\n"));
-    let errors = file(&files, "docs/errors.md");
-    assert!(errors.contains("| Code | Message | Cause | Next step | Declared in |\n"));
 }
 
 #[test]
@@ -130,4 +133,522 @@ fn an_empty_doc_leaves_no_empty_paragraph() {
     assert!(page.contains("### Phase\n\n| Value | # |\n"), "{page}");
     assert!(page.contains("### get\n\n### rename\n"), "{page}");
     assert!(!page.contains("\n\n\n"), "{page}");
+}
+
+/// The sample schema with its lock applied, and its errors.lock.
+fn sample_page_inputs() -> (h7_services_gen::ir::Ir, errlock::ErrorsLock) {
+    let schema = common::fixtures().join("sample");
+    let lock = schema.join("fields.lock");
+    let ir = build::load_checked(&schema, &lock).unwrap_or_else(|e| panic!("{e}"));
+    let errors = errlock::read(&errlock::beside(&lock))
+        .unwrap()
+        .expect("the sample has an errors.lock");
+    (ir, errors)
+}
+
+fn sample_page() -> String {
+    let (ir, lock) = sample_page_inputs();
+    docs::errors_page(&ir, &lock)
+}
+
+#[test]
+fn the_errors_page_is_not_written_under_out() {
+    let files = docs::emit(&common::sample_ir());
+    assert!(files.iter().all(|f| f.path != "docs/errors.md"));
+}
+
+#[test]
+fn a_code_has_an_anchor_badges_and_its_texts() {
+    let page = sample_page();
+    assert!(page.starts_with(
+        "<!-- @generated by h7-services-gen from server/services/schema. Do not edit. -->\n\n# Error codes\n\n"
+    ));
+    assert!(
+        page.contains(
+            "<a id=\"h7-demo_gone\"></a>\n\n### `h7/demo_gone`\n\nstate · error · you · do not retry\n\n**The demo is gone**\n\nA demo that stopped. It took over an older name.\n\n- Message: `{name} is gone`\n- Next: start {name} again\n- Since: 0.6.0\n- Renamed from: `h7/demo_lost`\n\n"
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains("### `h7/busy`\n\ntransient · warn · nobody · H7 retries\n\n"),
+        "{page}"
+    );
+    // A code whose raise site writes the message has no message line.
+    assert!(
+        page.contains(
+            "### `h7/internal`\n\nh7 · error · H7 · do not retry\n\n**Something inside H7 failed**\n\nA state H7 should never reach. It is a bug in H7, not in your setup.\n\n- Next: it was logged; h7 bug --with-log reports it\n- Shows: Only the title."
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains(
+            "- Fix: check the argument against the service's .d.luau types\n- Caller's fault: whoever sent the request fixes it.\n"
+        ),
+        "{page}"
+    );
+}
+
+#[test]
+fn the_page_says_how_to_read_a_code() {
+    let page = sample_page();
+    assert!(page.contains("## How to read a code\n\n"), "{page}");
+    assert!(
+        page.contains(
+            "| `limit` | A cap was hit: a budget, quota, size, queue or plan limit. | 10 |\n"
+        ),
+        "{page}"
+    );
+    assert!(page.contains("| `input` | "), "{page}");
+    assert!(page.contains("| `h7` | "), "{page}");
+    assert!(page.contains("| plugin author | "), "{page}");
+    assert!(page.contains("| try again later | "), "{page}");
+    assert!(page.contains("| `log` | "), "{page}");
+    assert!(page.contains("`h7 explain <code>`"), "{page}");
+}
+
+#[test]
+fn core_comes_first_then_the_areas_by_name() {
+    let page = sample_page();
+    let at = |heading: &str| {
+        page.find(&format!("\n## {heading}\n"))
+            .unwrap_or_else(|| panic!("no {heading} in {page}"))
+    };
+    let order = [
+        at("How to read a code"),
+        at("Areas"),
+        at("core"),
+        at("demo"),
+        at("sample"),
+        at("Shared"),
+        at("Renamed and retired codes"),
+        at("Plugin codes"),
+    ];
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+    // A service without codes has no section.
+    assert!(!page.contains("\n## other\n"), "{page}");
+    assert!(page.contains(
+        "Prefix: none, a closed list. Owner: `server/services/gen (the service runtime)`.\n"
+    ));
+    assert!(page.contains("Prefix: `demo_`. Owner: `server/services/gen`.\n"));
+    assert!(
+        page.contains(
+            "- [core](#core)\n- [demo](#demo)\n- [sample](#sample)\n- [Shared](#shared)\n"
+        )
+    );
+}
+
+#[test]
+fn renamed_and_retired_names_come_from_the_lock() {
+    let (ir, mut lock) = sample_page_inputs();
+    lock.insert(
+        "h7/demo_denied".to_string(),
+        errlock::Entry {
+            since: "0.5.0".to_string(),
+            retired: Some("0.6.0".to_string()),
+            replaced_by: Some("h7/denied".to_string()),
+            doc: Some("0.5 API: the <demo> permission was missing.".to_string()),
+            ..errlock::Entry::default()
+        },
+    );
+    let page = docs::errors_page(&ir, &lock);
+    assert!(
+        page.contains("| `h7/demo_lost` | [`h7/demo_gone`](#h7-demo_gone) | 0.7.0 |\n"),
+        "{page}"
+    );
+    assert!(
+        page.contains(
+            "| `h7/demo_denied` | 0.6.0 | [`h7/denied`](#h7-denied) | 0.5 API: the &lt;demo> permission was missing. |\n"
+        ),
+        "{page}"
+    );
+    // An old name is not a code: it gets no anchor.
+    assert!(!page.contains("id=\"h7-demo_lost\""), "{page}");
+    assert!(!page.contains("id=\"h7-demo_denied\""), "{page}");
+}
+
+/// The real schema, as the CLI loads it, and its errors.lock.
+fn real_page_inputs() -> (h7_services_gen::ir::Ir, errlock::ErrorsLock) {
+    let schema = repo_root().join("server/services/schema");
+    let lock = schema.join("fields.lock");
+    let ir = build::load_checked(&schema, &lock).unwrap_or_else(|e| panic!("{e}"));
+    let errors = errlock::read(&errlock::beside(&lock))
+        .unwrap()
+        .expect("server/services/schema/errors.lock is committed");
+    (ir, errors)
+}
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
+
+#[test]
+fn every_code_of_the_real_schema_has_exactly_one_anchor() {
+    let (ir, lock) = real_page_inputs();
+    let page = docs::errors_page(&ir, &lock);
+    for e in ir.codes() {
+        let tag = format!("<a id=\"{}\"></a>", docs::anchor(&e.code));
+        assert_eq!(page.matches(&tag).count(), 1, "{}", e.code);
+    }
+    assert_eq!(page.matches("<a id=\"").count(), ir.codes().count());
+}
+
+#[test]
+fn the_committed_errors_page_is_fresh() {
+    let (ir, lock) = real_page_inputs();
+    let page = docs::errors_page(&ir, &lock);
+    let path = repo_root().join(docs::ERRORS_PAGE);
+    // test-rules: allow(snapshot): docs/errors.md is a shipped page; the regen label rewrites it
+    if std::env::var_os("H7_BLESS").is_some() {
+        std::fs::write(&path, &page).unwrap();
+        return;
+    }
+    let have = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .replace("\r\n", "\n");
+    assert!(
+        have == page,
+        "docs/errors.md is stale: add the regen label, or run `cargo run -p h7-services-gen -- --schema server/services/schema --lock server/services/schema/fields.lock --errors-page docs/errors.md`"
+    );
+}
+
+#[test]
+fn every_link_on_the_committed_errors_page_resolves() {
+    let (ir, lock) = real_page_inputs();
+    let page = docs::errors_page(&ir, &lock);
+    let mut targets: Vec<String> = Vec::new();
+    for line in page.lines() {
+        if line.starts_with('#')
+            && let Some(text) = line.trim_start_matches('#').strip_prefix(' ')
+        {
+            targets.push(slug(text));
+        }
+    }
+    for part in page.split("<a id=\"").skip(1) {
+        targets.push(part.split('"').next().unwrap().to_string());
+    }
+    let mut links = 0;
+    for part in page.split("](").skip(1) {
+        let link = part.split(')').next().unwrap();
+        if link.starts_with("https://") {
+            continue;
+        }
+        let id = link
+            .strip_prefix('#')
+            .unwrap_or_else(|| panic!("{link} is not an in-page or https link"));
+        assert!(targets.iter().any(|t| t == id), "#{id} has no target");
+        links += 1;
+    }
+    assert!(links > 0);
+}
+
+/// A heading's anchor as GitHub makes it: lower case, only letters,
+/// digits, `-` and `_` kept, spaces made dashes.
+fn slug(heading: &str) -> String {
+    heading
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter_map(|c| match c {
+            ' ' => Some('-'),
+            c if c.is_alphanumeric() || c == '-' || c == '_' => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+fn page_opts(page: PathBuf, check: bool) -> Options {
+    let schema = common::fixtures().join("sample");
+    Options {
+        lock: schema.join("fields.lock"),
+        schema,
+        out: PathBuf::new(),
+        write_lock: false,
+        check,
+        rust: RustOptions {
+            luau: true,
+            codes: false,
+        },
+        errors_page: Some(page),
+    }
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn errors_page_writes_that_one_file_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let page = dir.path().join("errors.md");
+    let fixture = names(&common::fixtures().join("sample"));
+    let cwd = names(Path::new("."));
+    assert!(matches!(
+        generate::run(&page_opts(page.clone(), false)),
+        Ok(Outcome::Written(1))
+    ));
+    assert_eq!(names(dir.path()), ["errors.md"]);
+    assert_eq!(std::fs::read_to_string(&page).unwrap(), sample_page());
+    assert_eq!(names(&common::fixtures().join("sample")), fixture);
+    assert_eq!(names(Path::new(".")), cwd);
+}
+
+#[test]
+fn check_fails_on_an_edited_or_missing_errors_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let page = dir.path().join("errors.md");
+    generate::run(&page_opts(page.clone(), false)).unwrap();
+    assert!(matches!(
+        generate::run(&page_opts(page.clone(), true)),
+        Ok(Outcome::Current(1))
+    ));
+    // A checkout's CRLF line endings are still current.
+    let crlf = std::fs::read_to_string(&page)
+        .unwrap()
+        .replace('\n', "\r\n");
+    std::fs::write(&page, crlf).unwrap();
+    assert!(matches!(
+        generate::run(&page_opts(page.clone(), true)),
+        Ok(Outcome::Current(1))
+    ));
+    let edited = sample_page().replace("The demo is gone", "The demo went");
+    std::fs::write(&page, edited).unwrap();
+    let err = generate::run(&page_opts(page.clone(), true)).unwrap_err();
+    let GenError::Stale(list) = err else {
+        panic!("{err}")
+    };
+    assert_eq!(list, [format!("{} differs", page.display())]);
+    std::fs::remove_file(&page).unwrap();
+    let err = generate::run(&page_opts(page.clone(), true)).unwrap_err();
+    let GenError::Stale(list) = err else {
+        panic!("{err}")
+    };
+    assert_eq!(list, [format!("{} is missing", page.display())]);
+}
+
+/// A wire service with a basic and a sensitive scope, a served and a
+/// parked call (one argument is a Luau keyword) and a signal; a local
+/// service with runtime types and one without; one no plugin can hold;
+/// the host's own Plugin; one with only signals; one reached at an
+/// address; and one whose table the runtime writes.
+fn bins() -> h7_services_gen::ir::Ir {
+    let b = r#"[service]
+name = "Bin"
+key = "bin"
+version = "1.2.0"
+doc = "Keeps bins."
+
+[scopes.read]
+doc = "See the bins."
+basic = true
+
+[scopes.write]
+doc = "Fill bins."
+implies = ["read"]
+sensitive = true
+
+[calls.open]
+doc = "Opens a bin."
+args = { id = { n = 1, type = "string" } }
+returns = { size = { n = 1, type = "u32" } }
+requires = { tool = "bin:read" }
+
+[calls.fill]
+doc = "Fills a bin."
+args = { id = { n = 1, type = "string" }, end = { n = 2, type = "string?" } }
+requires = { tool = "bin:write", workspace = "write" }
+status = "parked"
+
+[events.opened]
+doc = "A bin was opened."
+visibility = "replicated"
+fields = { id = { n = 1, type = "string" } }
+"#;
+    let hidden = format!(
+        "{}[scopes.tap]\ndoc = \"Tap.\"\ngrantable = false\n[calls.tap]\nrequires = {{ tool = \"hidden:tap\" }}\n",
+        common::service_head("Hidden", "hidden")
+    );
+    let ui = "[service]\nname = \"UI\"\nkey = \"ui\"\nversion = \"3.0.0\"\ndoc = \"The plugin's own UI.\"\nlocal = true\n\n[scopes.show]\ndoc = \"Show its own views.\"\nbasic = true\n".to_string();
+    let log = "[service]\nname = \"Log\"\nkey = \"log\"\nversion = \"3.0.0\"\ndoc = \"The plugin's own log.\"\nlocal = true\n\n[scopes.write]\ndoc = \"Write to its own log.\"\nbasic = true\n".to_string();
+    // One basic scope and one call, as each of the next three needs.
+    let called = |name: &str, key: &str| {
+        format!(
+            "{}[scopes.use]\ndoc = \"Use it.\"\nbasic = true\n[calls.poke]\ndoc = \"Pokes it.\"\nrequires = {{ tool = \"{key}:use\" }}\n",
+            common::service_head(name, key)
+        )
+    };
+    let tree = format!(
+        "{}[events.changed]\ndoc = \"It changed.\"\nvisibility = \"replicated\"\nfields = {{ id = {{ n = 1, type = \"string\" }} }}\n",
+        common::service_head("Tree", "tree")
+    );
+    common::valid_ir(&[
+        ("bin.toml", b.to_string()),
+        ("hidden.toml", hidden),
+        ("local/ui.toml", ui),
+        ("local/log.toml", log),
+        ("plugin.toml", called("Plugin", "plugin")),
+        ("tree.toml", tree),
+        ("thread.toml", called("Thread", "thread")),
+        ("net.toml", called("Net", "net")),
+    ])
+}
+
+#[test]
+fn a_reference_page_shows_what_a_plugin_author_needs() {
+    let pages = docs::reference(&bins());
+    assert_eq!(
+        file(&pages, "docs/plugins/api/bin.md"),
+        r#"<!-- @generated by h7-services-gen from server/services/schema/bin.toml. Do not edit. -->
+
+# Bin
+
+Keeps bins.
+
+Version 1.2.0. Declare it under `[services]` in `plugin.toml` as `bin = "^1.2"`, then get it with `local Bin = h7:GetService("Bin")`.
+
+Its types are in `devtools/docs/types/services/Bin.d.luau` in the repo.
+
+## Permissions
+
+A plugin that declares this service gets its basic scopes, and any other it lists in `scopes = [...]`. A scope's tool is `<key>:<scope>`.
+
+| Scope | Allows | Granted | Consent | Includes | Calls |
+|---|---|---|---|---|---|
+| `bin:read` | See the bins. | basic | none | - | `bin.open` |
+| `bin:write` | Fill bins. | when listed | at install; asked again when an update adds calls | `bin:read` | `bin.fill` |
+
+## Calls
+
+Each returns a `Future` (a `Stream` for a stream call): `:Await()` (a Stream: `:Next()`) gives the value and an error.
+
+| Call | Returns | Needs | Errors |
+|---|---|---|---|
+| `Fill(id: string, end_: string?)` (parked) | `Future<nil>` | `bin:write`, workspace write | - |
+| `Open(id: string)` | `Future<number>` | `bin:read` | - |
+
+A parked call is in the types but does nothing yet in this H7. `plugin check` warns about a call to it (`h7/check_parked`).
+
+### Fill
+
+Parked. Fills a bin.
+
+### Open
+
+Opens a bin.
+
+## Signals
+
+| Signal | Carries |
+|---|---|
+| `Opened` | `id: string` |
+
+### Opened
+
+A bin was opened.
+
+"#
+    );
+}
+
+#[test]
+fn the_reference_has_a_page_per_service_a_plugin_can_use() {
+    let pages = docs::reference(&bins());
+    let paths: Vec<_> = pages.iter().map(|f| f.path.as_str()).collect();
+    // No page for a service whose every scope is not grantable, nor for
+    // Plugin, which h7:GetService never hands out; one for Tree, which has
+    // no scope but has signals.
+    assert_eq!(
+        paths,
+        [
+            "docs/plugins/api/index.md",
+            "docs/plugins/api/bin.md",
+            "docs/plugins/api/log.md",
+            "docs/plugins/api/net.md",
+            "docs/plugins/api/thread.md",
+            "docs/plugins/api/tree.md",
+            "docs/plugins/api/ui.md",
+            "docs/plugins/api/error-classes.md"
+        ]
+    );
+    for f in &pages {
+        assert!(f.contents.starts_with(docs::REFERENCE_MARK), "{}", f.path);
+    }
+    let index = file(&pages, "docs/plugins/api/index.md");
+    assert!(index.contains("## Runtime services\n\nThey run inside the plugin runtime.\n\n| Service | Version | What it does |\n|---|---|---|\n| [Log](log.md) | 3.0.0 | The plugin's own log. |\n| [UI](ui.md) | 3.0.0 | The plugin's own UI. |\n"));
+    assert!(index.contains("## H7 services\n\n"));
+    assert!(index.contains("| [Bin](bin.md) | 1.2.0 | Keeps bins. |\n"));
+    assert!(!index.contains("Hidden"));
+    assert!(!index.contains("[Plugin]"));
+    // No thread event envelope in this schema, so no events page to link.
+    assert!(!index.contains("events.md"));
+    assert!(index.contains("[Error classes](error-classes.md)"));
+    assert!(index.contains("| [Tree](tree.md) | 1.0.0 | Tree. |\n"));
+    let tree = file(&pages, "docs/plugins/api/tree.md");
+    assert!(tree.contains("## Signals\n"));
+    assert!(!tree.contains("## Permissions"));
+    // Runtime services first.
+    assert!(index.find("## Runtime services").unwrap() < index.find("## H7 services").unwrap());
+    let ui = file(&pages, "docs/plugins/api/ui.md");
+    assert!(ui.starts_with(
+        "<!-- @generated by h7-services-gen from server/services/schema/local/ui.toml. Do not edit. -->\n\n# UI\n\n"
+    ));
+    assert!(ui.contains("`ui = \"^3.0\"`"));
+    assert!(ui.contains(
+        "It runs inside the plugin runtime. Its functions and types are in `server/plugins/runtime/types/UI.d.luau` in the repo.\n"
+    ));
+    // No runtime types file for Log, so its page names none.
+    let log = file(&pages, "docs/plugins/api/log.md");
+    assert!(log.contains("It runs inside the plugin runtime.\n\n"));
+    assert!(!log.contains(".d.luau"));
+    // Thread is reached at an address.
+    let thread = file(&pages, "docs/plugins/api/thread.md");
+    assert!(thread.contains(
+        "then get one thread with `local Thread = h7:GetService(\"Thread\"):At(thread)`, where `thread` is its address. The calls below are on that table.\n"
+    ));
+    // The runtime writes Net's table, so its page names the runtime's types.
+    let net = file(&pages, "docs/plugins/api/net.md");
+    assert!(net.contains("`server/plugins/runtime/types/Net.d.luau`"));
+    assert!(!net.contains("devtools/docs/types/services/Net.d.luau"));
+    assert!(ui.contains("| `ui:show` | Show its own views. | basic | none | - | - |\n"));
+    assert!(!ui.contains("## Calls"));
+}
+
+#[test]
+fn the_reference_check_leaves_hand_written_pages_alone() {
+    let ir = bins();
+    let files = h7_services_gen::emit::committed(&ir);
+    let root = tempfile::tempdir().unwrap();
+    for f in &files {
+        let path = root.path().join(&f.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &f.contents).unwrap();
+    }
+    let api = root.path().join(docs::REFERENCE_DIR);
+    std::fs::write(api.join("testing.md"), "# The test harness\n").unwrap();
+    assert_eq!(
+        generate::stale_committed(root.path(), &files).unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        generate::leftovers(root.path(), &files).unwrap(),
+        Vec::<String>::new()
+    );
+    // A page the generator wrote for a service that is gone is left over.
+    std::fs::write(
+        api.join("gone.md"),
+        "<!-- @generated by h7-services-gen from server/services/schema/gone.toml. Do not edit. -->\n",
+    )
+    .unwrap();
+    assert_eq!(
+        generate::stale_committed(root.path(), &files).unwrap(),
+        ["docs/plugins/api/gone.md is not generated any more"]
+    );
+    assert_eq!(
+        generate::leftovers(root.path(), &files).unwrap(),
+        ["docs/plugins/api/gone.md"]
+    );
 }

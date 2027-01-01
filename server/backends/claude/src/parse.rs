@@ -50,6 +50,8 @@ pub struct Parser {
     /// The CLI ended this turn over its Stop hooks' block (they blocked it
     /// too many times in a row): the goal was not met.
     goal_capped: bool,
+    /// The provider refused the login in this turn.
+    login_refused: bool,
     /// The plan's usage limits, as `rate_limit_event`s report them.
     rate: RateLimits,
     /// The subagents open in this session (spec 7.2).
@@ -167,6 +169,10 @@ impl Parser {
                     ..
                 }
                 | Event::Question {
+                    tool_use_id: Some(call),
+                    ..
+                }
+                | Event::ToolPrecheck {
                     tool_use_id: Some(call),
                     ..
                 } = &event.body
@@ -306,9 +312,12 @@ impl Parser {
                 let model = string(&value["model"]);
                 let mode = string(&value["permissionMode"]);
                 if self.session_id.as_deref() == Some(session_id.as_str()) {
-                    // The same session again (a later turn, a compaction):
-                    // only what changed on the CLI's side.
-                    return self.changed(model, mode);
+                    // The same session again: a later turn begins, though its
+                    // first word can take long (in a compaction the turn is
+                    // open already). And what changed on the CLI's side.
+                    let mut events = vec![Event::TurnStarted];
+                    events.extend(self.changed(model, mode));
+                    return events;
                 }
                 self.session_id = Some(session_id.clone());
                 self.model = model.clone();
@@ -321,6 +330,7 @@ impl Parser {
                     tools: strings(&value["tools"]),
                     mcp_servers: names(&value["mcp_servers"]),
                     slash_commands: strings(&value["slash_commands"]),
+                    resumed: None,
                 }]
             }
             "compact_boundary" => {
@@ -394,6 +404,8 @@ impl Parser {
         if let Some(parent) = value["parent_tool_use_id"].as_str() {
             return self.nested_assistant(parent, value);
         }
+        // The documented code: the text differs by the cause.
+        self.login_refused |= value["error"] == "authentication_failed";
         if let Some(model) = value["message"]["model"].as_str()
             && model != "<synthetic>"
         {
@@ -536,10 +548,14 @@ impl Parser {
     fn result(&mut self, value: &Value) -> Vec<Event> {
         let is_error = value["is_error"].as_bool().unwrap_or(false);
         let mut events = Vec::new();
+        let login_refused = std::mem::take(&mut self.login_refused);
         if is_error {
             events.push(Event::error(
-                codes::TURN_FAILED,
-                format!("the turn failed: {}", error_reason(value)),
+                match login_refused {
+                    true => codes::LOGIN_REFUSED,
+                    false => codes::TURN_FAILED,
+                },
+                format!("{TURN_FAILED}{}", error_reason(value)),
             ));
         }
         let context_window = value["modelUsage"]
@@ -577,10 +593,11 @@ impl Parser {
     }
 
     /// A control request from the CLI. `can_use_tool` is an approval or
-    /// a question; `hook_callback` is answered at once, with no change
-    /// (`{}`), and told as [`Event::Hook`]; any other gets an error
-    /// answer (the CLI waits for one) and a notice saying what was
-    /// refused.
+    /// a question; `PreToolUse`'s `hook_callback` asks H7's hooks
+    /// ([`Event::ToolPrecheck`]), and the driver answers it; any other
+    /// `hook_callback` is answered at once, with no change (`{}`), and
+    /// told as [`Event::Hook`]; any other request gets an error answer
+    /// (the CLI waits for one) and a notice saying what was refused.
     fn control_request(&mut self, value: &Value) -> Vec<Event> {
         let subtype = value["request"]["subtype"].as_str().unwrap_or_default();
         if subtype == "can_use_tool" {
@@ -599,6 +616,9 @@ impl Parser {
                     .push(crate::wire::control_error(request_id, &why));
                 return Vec::new();
             }
+            if callback == PRE_TOOL_USE {
+                return pre_tool_use(value);
+            }
             self.replies.push(crate::wire::hook_answer(request_id));
             return hook_callback(&value["request"]);
         }
@@ -611,6 +631,9 @@ impl Parser {
         )]
     }
 }
+
+/// How the notice of a failed turn starts; the CLI's reason follows.
+pub(crate) const TURN_FAILED: &str = "the turn failed: ";
 
 /// Why a failed turn ended: the CLI's `errors`, else its `result` text,
 /// else the subtype (`error_max_turns`, ...).
@@ -804,6 +827,25 @@ fn nest(value: &Value, events: Vec<Event>) -> Vec<BackendEvent> {
 /// The main agent's events.
 fn main(events: Vec<Event>) -> Vec<BackendEvent> {
     events.into_iter().map(BackendEvent::main).collect()
+}
+
+/// H7's callback id for `PreToolUse`.
+const PRE_TOOL_USE: &str = "h7-PreToolUse";
+
+/// A `PreToolUse` callback: H7's hooks are asked about the call before
+/// Claude decides. The tool use id is the request's, else the input's.
+fn pre_tool_use(value: &Value) -> Vec<Event> {
+    let request = &value["request"];
+    let input = &request["input"];
+    let tool_use_id = (request["tool_use_id"].as_str())
+        .or_else(|| input["tool_use_id"].as_str())
+        .map(str::to_owned);
+    vec![Event::ToolPrecheck {
+        request_id: string(&value["request_id"]),
+        tool: string(&input["tool_name"]),
+        input: input["tool_input"].clone(),
+        tool_use_id,
+    }]
 }
 
 /// A `hook_callback` request: the hook's name is the input's

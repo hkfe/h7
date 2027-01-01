@@ -2,7 +2,7 @@
 
     python devtools/drift/watch.py <npm version> [README]
 
-Prints the newest version in server/h7-claude/tests/fixtures/README.md,
+Prints the newest version in server/backends/claude/tests/fixtures/README.md,
 from its "Recorded with" column or its "Last drift check" line (a check
 that found nothing breaking needs no new fixtures), and exits 0 when the npm
 version is newer (the drift check should run), 1 when it is not, 2 on
@@ -13,7 +13,7 @@ import re
 import sys
 from pathlib import Path
 
-README = Path(__file__).resolve().parents[2] / "server/h7-claude/tests/fixtures/README.md"
+README = Path(__file__).resolve().parents[2] / "server/backends/claude/tests/fixtures/README.md"
 VERSION = re.compile(r"\b(\d+)\.(\d+)\.(\d+)\b")
 CHECKED = re.compile(r"^Last drift check: (\d+)\.(\d+)\.(\d+)\b", re.MULTILINE)
 

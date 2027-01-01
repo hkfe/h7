@@ -3,7 +3,7 @@
 
 import { describe, expect, test } from "bun:test"
 
-import type { ToolKind } from "../src/protocol"
+import type { ToolKind } from "../src/model"
 import { type Bit, type Body, INLINE_DIFF, OPEN_ROWS, askedDiff, batchLine, kindColour, liveRows, outcome, serverCut, stripAnsi, type Tool, toolView } from "../src/view/tools"
 
 const tool = (name: string, input: unknown, output: string, more: Partial<Tool> = {}): Tool => ({ id: "t", name, input, result: { output, isError: false }, ended: false, ...more })

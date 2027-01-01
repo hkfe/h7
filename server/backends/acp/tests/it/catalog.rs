@@ -46,6 +46,7 @@ fn choice(value: &str, label: &str, help: &str) -> OptionChoice {
         value: value.into(),
         label: label.into(),
         help: help.into(),
+        risk: None,
     }
 }
 
@@ -439,4 +440,105 @@ fn catalog_reports_open_no_turn() {
         // The output's end fails no turn.
         assert!(parser.finish().is_empty(), "{change}");
     }
+}
+
+/// A mode named like one of H7's, or a known agent mode, carries its risk;
+/// any other mode, and any option that is not the mode, carries none.
+#[test]
+fn a_mode_named_like_an_h7_mode_carries_its_risk() {
+    let modes = json!({"id": "perm", "name": "Mode", "category": "mode", "type": "select",
+        "currentValue": "default", "options": [
+            {"value": "default"}, {"value": "acceptEdits"}, {"value": "auto"},
+            {"value": "bypassPermissions"}, {"value": "autoEdit"}, {"value": "yolo"},
+            {"value": "plan"}]});
+    let other = json!({"id": "speed", "name": "Speed", "type": "select",
+        "currentValue": "auto", "options": [{"value": "auto"}]});
+    let mut parser = parser();
+    let events = feed(
+        &mut parser,
+        &answer(json!({"sessionId": "s1",
+            "configOptions": [model_option("m", &["m"]), modes, other]})),
+    );
+    let EventBody::ModelsOffered { models } = &events[0] else {
+        panic!("the models first: {events:?}")
+    };
+    let risks = |id: &str| -> Vec<(String, Option<Risk>)> {
+        let o = models[0].options.iter().find(|o| o.id == id).unwrap();
+        o.choices
+            .iter()
+            .map(|c| (c.value.clone(), c.risk))
+            .collect()
+    };
+    assert_eq!(
+        risks("mode"),
+        [
+            ("default".to_owned(), None),
+            ("acceptEdits".to_owned(), Some(Risk::Elevated)),
+            ("auto".to_owned(), Some(Risk::Elevated)),
+            ("bypassPermissions".to_owned(), Some(Risk::Bypass)),
+            ("autoEdit".to_owned(), Some(Risk::Elevated)),
+            ("yolo".to_owned(), Some(Risk::Bypass)),
+            ("plan".to_owned(), None),
+        ]
+    );
+    assert_eq!(risks("speed"), [("auto".to_owned(), None)]);
+}
+
+#[test]
+fn an_older_mode_list_carries_the_risk_too() {
+    let mut parser = parser();
+    let events = feed(
+        &mut parser,
+        &answer(json!({"sessionId": "s1",
+            "models": {"currentModelId": "m", "availableModels": [{"modelId": "m", "name": "M"}]},
+            "modes": {"currentModeId": "default", "availableModes": [
+                {"id": "default", "name": "Default"},
+                {"id": "acceptEdits", "name": "Accept edits"}]}})),
+    );
+    let EventBody::ModelsOffered { models } = &events[0] else {
+        panic!("the models first: {events:?}")
+    };
+    let risks: Vec<Option<Risk>> = models[0].options[0]
+        .choices
+        .iter()
+        .map(|c| c.risk)
+        .collect();
+    assert_eq!(risks, [None, Some(Risk::Elevated)]);
+}
+
+/// ACP names no window: a model takes the one its preset's `[seed.windows]`
+/// gives (routes spec 7.3), and a model the preset does not name has none.
+#[test]
+fn a_model_takes_its_window_from_the_preset() {
+    let gemini = h7_backend_acp::AcpBackend::gemini().unwrap();
+    let windows = gemini.manifest().seed.clone().unwrap().windows;
+    let mut seeded = Lines::new(AcpParser::new(None).with_windows(windows));
+    seeded.handler_mut().session_requested(RpcId::Num(1));
+    let events = feed(
+        &mut seeded,
+        &answer(json!({"sessionId": "s1",
+            "configOptions": [model_option("gemini-2.5-pro", &["gemini-2.5-pro", "other"])]})),
+    );
+    let EventBody::ModelsOffered { models } = &events[0] else {
+        panic!("the models first: {events:?}")
+    };
+    let windows: Vec<(&str, Option<u64>)> = models
+        .iter()
+        .map(|m| (m.id.as_str(), m.context_window))
+        .collect();
+    assert_eq!(
+        windows,
+        [("gemini-2.5-pro", Some(1_048_576)), ("other", None)]
+    );
+    // Without a preset's windows, no model has one.
+    let mut parser = parser();
+    let events = feed(
+        &mut parser,
+        &answer(json!({"sessionId": "s1",
+            "configOptions": [model_option("gemini-2.5-pro", &["gemini-2.5-pro"])]})),
+    );
+    let EventBody::ModelsOffered { models } = &events[0] else {
+        panic!("the models first: {events:?}")
+    };
+    assert_eq!(models[0].context_window, None);
 }

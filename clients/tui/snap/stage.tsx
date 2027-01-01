@@ -8,17 +8,20 @@
 import { readdirSync } from "node:fs"
 import { join } from "node:path"
 
+import { create } from "@bufbuild/protobuf"
 import { Address } from "@h7/client"
+import { IntentKind, IntentSchema, ViewKind } from "@h7/client/pb/h7/svc/intents_pb"
 import { FakeGateway } from "@h7/client/testing"
 import type { TestRendererSetup } from "@opentui/core/testing"
 import { testRender } from "@opentui/solid"
 
 import { withView } from "../mock/view"
 import { SdkServer } from "../src/connection/sdk/server"
+import type { Ports } from "../src/connection/sdk/types"
 import { char } from "../src/input/key"
 import { App } from "../src/state/app"
 import { Window } from "../src/ui/window"
-import { decoders, fakeClient, fakePorts, say } from "../test/sdk_fakes"
+import { decoders, fakeClient, fakePorts, handled, say } from "../test/sdk_fakes"
 import { type SnapFrame, captureGrid, writeSnap } from "./grid"
 import type { Scene, Stage } from "./scene"
 import { BASE, CHATS, CWD, HOME, NODE, THREAD } from "./world"
@@ -77,7 +80,11 @@ export async function playFrames(scene: Scene): Promise<Frame[]> {
   const gw = await FakeGateway.create(Address.parse(NODE))
   const client = await fakeClient(gw)
   const chats = scene.chats ?? CHATS
-  const ports = { ...fakePorts([]), listChats: async () => chats }
+  const fakes = fakePorts([])
+  // As the server's built-in: /backend alone opens the backend picker.
+  const runCommand: Ports["runCommand"] = async (req) =>
+    handled(req.line === "/backend" ? { intents: [create(IntentSchema, { kind: IntentKind.OPEN, from: "server", view: { kind: ViewKind.PICKER, option: "backend" } })] } : {})
+  const ports = { ...fakes, listChats: async () => chats, runCommand }
   const server = new SdkServer(client, ports, decoders, { home: HOME })
   let clock = BASE
   const app = new App(server, { cwd: CWD, home: HOME, version: "0.0.0", now: () => clock, random: () => 0, clipboard: async () => undefined, clipboardText: async () => undefined })
@@ -100,6 +107,8 @@ export async function playFrames(scene: Scene): Promise<Frame[]> {
     }
     const stage: Stage = {
       app,
+      book: fakes.book,
+      limits: fakes.limits,
       type: (text) => {
         for (const c of text) app.key(char(c))
         app.changed()
@@ -110,7 +119,7 @@ export async function playFrames(scene: Scene): Promise<Frame[]> {
       },
       say: (...events) => {
         // As the server logs them: a tool call or an approval with its view (thread 1.1).
-        for (const e of events) say(gw, e.kind === "limits" ? e : withView(e, CWD), THREAD)
+        for (const e of events) say(gw, e.kind === "limits" || e.kind === "swapped" ? e : withView(e, CWD), THREAD)
       },
       set: (node, type, prop, value) => gw.set(node, type, prop, value, node.startsWith(THREAD) ? THREAD : undefined),
       until,

@@ -1,0 +1,129 @@
+#:schema ./schema.json
+[service]
+name = "Intents"
+key = "intents"
+version = "1.1.0"
+doc = "One-shot requests from the server or a plugin to one window (spec contract 5)."
+
+[enums.IntentKind]
+doc = "The fixed intents. Adding one is a spec change, a schema change and a renderer in every client."
+values = { open = 1, focus = 2, close = 3, ask = 4, reply = 5, notify = 6 }
+
+[enums.ViewKind]
+doc = "What a view is."
+values = { mount = 1, thread = 2, picker = 3, settings = 4, plugins = 5, help = 6, log = 7, pack = 8 }
+
+[enums.Tone]
+doc = "A meaning, not a colour."
+values = { normal = 1, ok = 2, warn = 3, error = 4 }
+
+[enums.AskForm]
+doc = "How the person answers. A multi answer is a JSON list of ids."
+values = { confirm = 1, pick = 2, text = 3, multi = 4 }
+
+[enums.AskWho]
+doc = "Who may answer an ask. Unset means any."
+values = { any = 1, caller = 2 }
+
+[enums.CallerKind]
+doc = "What started the work that sends the intent."
+values = { window = 1, key = 2, plugin = 3, schedule = 4, server = 5 }
+
+[enums.Outcome]
+doc = "How commands.run settled a line."
+values = { handled = 1, send_to_agent = 2, pending = 3 }
+
+[enums.DeclineReason]
+doc = "Why a window could not do an intent. Only physical limits; a client never declines by choice. no_view means the mount or thread the intent names no longer exists, never a view kind the client did not build."
+values = { no_room = 1, no_input = 2, no_view = 3, too_old = 4 }
+
+[types.Caller]
+doc = "Who asked. The gateway stamps it; a plugin sees only the opaque token."
+fields = { kind = { n = 1, type = "CallerKind" }, client = { n = 2, type = "address?", doc = "The window, h7://<owner>/<node>/client/<id>." }, thread = { n = 3, type = "address?", doc = "The thread the window showed." }, token = { n = 4, type = "string", doc = "Opaque, unguessable, valid while the window's session lives." } }
+
+[types.Target]
+doc = "Where an intent goes. At most one of caller and all is set; neither means the person's most recently active window (a notify: every window)."
+fields = { caller = { n = 1, type = "string?", doc = "A caller token." }, all = { n = 2, type = "bool", doc = "Every window of the owner. Needs the ui scope `broadcast`." } }
+
+[types.View]
+doc = "One view a window can show."
+fields = { kind = { n = 1, type = "ViewKind" }, plugin = { n = 2, type = "string?", doc = "mount: the plugin that owns it." }, mount = { n = 3, type = "string?", doc = "mount: its id (a panel is panel.<id>)." }, thread = { n = 4, type = "address?", doc = "thread: which thread." }, option = { n = 5, type = "string?", doc = "picker: the catalog Option id (model, mode, effort, backend, or <source>/<key>)." }, plugin_log = { n = 6, type = "string?", doc = "log: the plugin whose log to show." }, prompt = { n = 7, type = "address?", doc = "pack: the Prompt node that lists what a folder proposes. Its choices_detail is every value, a refused one with its reason as detail and its id left out of choices. The answer is a multi answer: the ids accepted." } }
+
+[types.AskChoice]
+doc = "One answer to a pick or a multi, and the item shape of every picker."
+fields = { id = { n = 1, type = "string" }, label = { n = 2, type = "string" }, detail = { n = 3, type = "string?" }, group = { n = 4, type = "string?", doc = "The heading the client lists it under." }, keywords = { n = 5, type = "list<string>", doc = "More words a search finds it by." } }
+
+[types.Ask]
+doc = "A question for one person. The answer comes back through gateway.answer_prompt; first answer wins. Number 12 is kept for away mode's if_away."
+fields = { prompt = { n = 1, type = "address", doc = "The Prompt node the server opened for it." }, form = { n = 2, type = "AskForm" }, question = { n = 3, type = "string" }, choices = { n = 4, type = "list<AskChoice>" }, default = { n = 5, type = "string?" }, placeholder = { n = 6, type = "string?" }, timeout_ms = { n = 7, type = "u64?" }, preview = { n = 8, type = "View?", doc = "pick and multi: a mount of the asking plugin, redrawn as the highlight moves. The client sends the highlighted id through plugin.ui_event." }, pattern = { n = 9, type = "string?", doc = "text: a regex the whole answer must match. The client checks it before it sends; the server checks it again." }, who = { n = 10, type = "AskWho?", doc = "Who may answer. Unset means any." }, source = { n = 11, type = "string?", doc = "pick and multi: the plugin that pages the choices through plugin.ask_page, stamped by the host. When set, choices is empty." } }
+
+[types.Reply]
+doc = "Text for whoever asked."
+fields = { text = { n = 1, type = "string" }, tone = { n = 2, type = "Tone" }, code = { n = 3, type = "string?", doc = "An h7/ error code when tone is error." }, next = { n = 4, type = "string?" }, problem = { n = 5, type = "problems.Problem?", doc = "The error codes envelope of an error reply (error codes spec 11.4)." } }
+
+[types.Note]
+doc = "A short note that goes away by itself."
+fields = { text = { n = 1, type = "string" }, tone = { n = 2, type = "Tone" }, ttl_ms = { n = 3, type = "u32", doc = "0 means 5000; at most 60000." }, group = { n = 4, type = "string?", doc = "A newer note of the same group replaces the older one." }, problem = { n = 5, type = "problems.Problem?", doc = "The error codes envelope of a passing problem (error codes spec 11.4)." } }
+
+[types.Intent]
+doc = "One intent. Exactly one of view, ask, reply, note is set, matching kind."
+fields = { id = { n = 1, type = "string", doc = "Unique; a window acts on an id once." }, kind = { n = 2, type = "IntentKind" }, from = { n = 3, type = "string", doc = "server or plugin:<name>, stamped by the server." }, view = { n = 4, type = "View?" }, ask = { n = 5, type = "Ask?" }, reply = { n = 6, type = "Reply?" }, note = { n = 7, type = "Note?" }, request = { n = 8, type = "string?", doc = "The commands.run request this answers, for a pending reply." }, sent_ms = { n = 9, type = "time" } }
+
+[types.CommandReply]
+doc = "What commands.run and plugin.key return."
+fields = { outcome = { n = 1, type = "Outcome" }, request = { n = 2, type = "string", doc = "Echoed in later intents of a pending reply." }, intents = { n = 3, type = "list<Intent>", doc = "Done in order by the calling window." }, message = { n = 4, type = "string?", doc = "send_to_agent: the text to send." } }
+
+[remotes.decline]
+doc = "A window could not do an intent. The server tells the sender (plugin log and the handle) and counts it."
+kind = "event"
+direction = "client-to-server"
+args = { intent = { n = 1, type = "string" }, reason = { n = 2, type = "DeclineReason" }, detail = { n = 3, type = "string" } }
+rate = "20/s"
+
+[remotes.closed]
+doc = "The person closed a view a plugin opened (esc, a close button, switching away). The server sends the owner its close event."
+kind = "event"
+direction = "client-to-server"
+args = { view = { n = 1, type = "View" } }
+rate = "20/s"
+
+[errors.intent_caller_gone]
+title = "The window that asked has closed"
+doc = "The window that asked has closed."
+message = "the window that ran this has closed"
+next = "run it again from an open window"
+class = "state"
+severity = "warn"
+fixer = "none"
+retry = "no"
+
+[errors.intent_declined]
+title = "The window cannot do this"
+doc = "The target window cannot do this intent."
+message = "{client} cannot {kind}: {detail}"
+next = "open it from a window that can, or use a smaller view"
+fields = { client = { n = 1, type = "string" }, kind = { n = 2, type = "string" }, detail = { n = 3, type = "string" } }
+class = "setup"
+severity = "warn"
+fixer = "person"
+retry = "no"
+
+[errors.intent_not_yours]
+title = "A plugin named something that is not its own"
+doc = "A plugin named a view it does not own, or a caller token it was not given."
+message = "{plugin} cannot address {what}"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "open only your own mounts, with the caller your handler got"
+fields = { plugin = { n = 1, type = "string" }, what = { n = 2, type = "string" } }
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+
+[scopes.decline]
+doc = "Say that a window could not do an intent. Only clients hold it."
+grantable = false
+
+[scopes.closed]
+doc = "Say that the person closed a view a plugin opened. Only clients hold it."
+grantable = false

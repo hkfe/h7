@@ -3,8 +3,9 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { Address } from "../src/address"
-import { type ConnectOptions, H7Client, MAX_TIMEOUT_MS } from "../src/client/client"
+import { type ConnectOptions, H7Client, MAX_TIMEOUT_MS, SDK_VERSION } from "../src/client/client"
 import { H7Error } from "../src/errors"
+import { NODES as TREE_NODES } from "../src/gen/tree"
 import type { Conn } from "../src/wire/conn"
 import { newSeed, signerFromSeed } from "../src/wire/keys"
 import { type FakeClock, fakeClock } from "../src/testing/clock"
@@ -63,6 +64,11 @@ async function pass(ms: number): Promise<void> {
   }
 }
 
+test("SDK_VERSION is the version in package.json", () => {
+  const pkg = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8"))
+  expect(SDK_VERSION).toBe(pkg.version)
+})
+
 test("connect attaches and keeps the AttachInfo and the grant", async () => {
   const { gw, c } = await setup()
   expect(c.info.client).toBe(ME.toString())
@@ -104,6 +110,24 @@ test("a tree subscription fills its replica and follows live changes", async () 
   gw.remove(`${T1}/agent/7`, "Agent")
   await settle()
   expect(sub.replica.node(`${T1}/agent/7`)).toBeUndefined()
+})
+
+test("a thread lists its selection, and a thread/*/selection/* subscription sees only the selections", async () => {
+  expect(TREE_NODES.Thread.children).toContain("catalog.Selection")
+  const { gw, c } = await setup()
+  const at = `${T1}/selection/current`
+  gw.set(T1, "Thread", "title", "first", T1)
+  gw.set(at, "Selection", "provider", "codex")
+  gw.set(at, "Selection", "options", { effort: "high", mode: "plan" })
+  const sub = c.tree("thread/*/selection/*")
+  await sub.ready
+  expect(sub.replica.node(at)?.props.get("provider")).toBe("codex")
+  expect(sub.replica.node(at)?.props.get("options")).toEqual({ effort: "high", mode: "plan" })
+  expect(sub.replica.node(T1)).toBeUndefined()
+  const changed = sub.replica.changed.next()
+  gw.set(at, "Selection", "model", "gpt-5")
+  expect((await changed).changed.has(at)).toBe(true)
+  expect(sub.replica.node(at)?.props.get("model")).toBe("gpt-5")
 })
 
 test("after a drop the client attaches again and resumes from its marks", async () => {
@@ -304,7 +328,9 @@ test("when the dialer gives up the client closes: gone fires once, no more renew
 test("the fake gateway's refusals are the real gateway's codes, messages and next steps", () => {
   const src = readFileSync(join(import.meta.dir, "../../../server/gateway/src/error.rs"), "utf8")
   for (const r of Object.values(GATEWAY_REFUSALS)) {
-    expect({ code: r.code, inRust: src.includes(`"${r.code}"`) }).toEqual({ code: r.code, inRust: true })
+    // The Rust names each code by its h7_errors::codes constant.
+    const constant = `codes::${r.code.replace(/^h7\//, "").toUpperCase()}`
+    expect({ code: r.code, inRust: src.includes(constant) }).toEqual({ code: r.code, inRust: true })
     expect({ code: r.code, next: src.includes(`"${r.next}"`) }).toEqual({ code: r.code, next: true })
     // Rust's Display text, with {0} where the argument goes.
     const display = r.message("{0}")
@@ -446,18 +472,83 @@ test("a log is not live from the drop until its reopened stream says so", async 
   expect(sub.head?.seq).toBe(2n)
 })
 
-test("a failed grant renewal fires failures and is tried again until it works", async () => {
+test("a failed grant renewal that may succeed later fires failures and is tried again until it works", async () => {
   const gw = await gateway()
   gw.grantTtlMs = 400
   gw.failGrants = 1
+  gw.failGrantsWith = "h7/sdk_timeout"
   const { c } = await setup({ timing: { renewBeforeMs: 300, renewMinMs: 10, renewRetryMs: 20, retryMaxMs: 50 } }, gw)
   const failures: string[] = []
   c.failures.connect((f) => failures.push(f.code))
   // Renewal at 100 ms (400 - 300) fails; the retry 20 ms later works.
   await pass(150)
   expect(c.grant[0]).toBe(9)
-  expect(failures).toEqual([GATEWAY_REFUSALS.grant.code])
+  expect(failures).toEqual(["h7/sdk_timeout"])
   expect(gw.grants).toBeGreaterThanOrEqual(2)
+})
+
+test("a failed grant renewal that may succeed later is tried again at most 3 times", async () => {
+  const gw = await gateway()
+  gw.grantTtlMs = 4_000
+  gw.failGrants = 10
+  gw.failGrantsWith = "h7/sdk_timeout"
+  const { c } = await setup({ timing: { renewBeforeMs: 3_900, renewMinMs: 10, renewRetryMs: 20, retryMaxMs: 50 } }, gw)
+  const failures: string[] = []
+  c.failures.connect((f) => failures.push(f.code))
+  const before = gw.grants
+  // Renewal at 100 ms, then retries 20, 40 and 50 ms apart; none after them.
+  await pass(1_000)
+  expect(gw.grants - before).toBe(4)
+  expect(failures).toEqual(["h7/sdk_timeout", "h7/sdk_timeout", "h7/sdk_timeout", "h7/sdk_timeout"])
+})
+
+test("a failed grant renewal with retry no is not tried again", async () => {
+  const gw = await gateway()
+  gw.grantTtlMs = 4_000
+  gw.failGrants = 10
+  const { c } = await setup({ timing: { renewBeforeMs: 3_900, renewMinMs: 10, renewRetryMs: 20, retryMaxMs: 50 } }, gw)
+  const failures: string[] = []
+  c.failures.connect((f) => failures.push(f.code))
+  const before = gw.grants
+  // h7/gateway_grant is an H7 bug with retry no.
+  await pass(1_000)
+  expect(failures).toEqual([GATEWAY_REFUSALS.grant.code])
+  expect(gw.grants - before).toBe(1)
+})
+
+test("a sub refused with retry yes is opened again at most 3 times, waits doubling", async () => {
+  const gw = await gateway()
+  gw.refuseLogs.set(T1, "h7/sdk_timeout")
+  const { c } = await setup({ timing: { renewBeforeMs: 60_000, renewMinMs: 30_000, renewRetryMs: 20, attachRetryMs: 20, subRetryMs: 20, retryMaxMs: 50 } }, gw)
+  const log = c.log(T1)
+  const failed: string[] = []
+  log.failed.connect((e) => failed.push(e.code))
+  // Refused, then tried again 20, 40 and 50 ms later; none after them.
+  await pass(1_000)
+  expect(gw.opens.log).toBe(4)
+  expect(failed).toEqual(["h7/sdk_timeout", "h7/sdk_timeout", "h7/sdk_timeout", "h7/sdk_timeout"])
+})
+
+test("a sub opened again after a retry yes refusal gets its data", async () => {
+  const gw = await gateway()
+  gw.refuseLogs.set(T1, "h7/sdk_timeout")
+  const { c } = await setup({ timing: { renewBeforeMs: 60_000, renewMinMs: 30_000, renewRetryMs: 20, attachRetryMs: 20, subRetryMs: 20, retryMaxMs: 50 } }, gw)
+  const log = c.log(T1)
+  await log.failed.next()
+  gw.refuseLogs.delete(T1)
+  await pass(30)
+  expect(gw.opens.log).toBe(2)
+  expect(log.live).toBe(true)
+})
+
+test("a sub refused with retry no is not opened again", async () => {
+  const gw = await gateway()
+  gw.refuseSummaries.set("secret/**", "h7/gateway_not_granted")
+  const { c } = await setup({ timing: { renewBeforeMs: 60_000, renewMinMs: 30_000, renewRetryMs: 20, attachRetryMs: 20, subRetryMs: 20, retryMaxMs: 50 } }, gw)
+  const summary = c.summary("secret/**")
+  await summary.failed.next()
+  await pass(500)
+  expect(gw.opens.summary).toBe(1)
 })
 
 test("a node removed with no thread while the client was away is gone after the resume", async () => {

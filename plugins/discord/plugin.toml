@@ -1,6 +1,6 @@
-schema = 3
+schema = 4
 name = "discord"
-version = "0.6.0"
+version = "0.8.1"
 description = "Discord Rich Presence: what you do in H7 on your Discord profile"
 authors = ["h7"]
 license = "MIT"
@@ -8,10 +8,10 @@ repository = "https://github.com/hkfe/h7"
 categories = ["presence"]
 
 [h7]
-min = "0.5.0"
+min = "0.6.0"
 
 [services]
-activity = { version = "^1.0", why = "shows what you do in H7 on your Discord profile" }
+activity = { version = "^1.0", scopes = ["set"], why = "shows what you do in H7 on your Discord profile" }
 threads = { version = "^1.1", why = "puts the thread that waits for you or works on the card" }
 
 [load]

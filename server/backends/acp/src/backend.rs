@@ -5,6 +5,8 @@
 //! their own ids, as 0.5 offered them built in: the program comes from the
 //! preset's `[install]`, and the arguments that start ACP mode are filled
 //! in by `CliBackend::prepare` when the start names none.
+//! [`AcpBackend::preset`] is a preset a plugin ships as data
+//! (`backends/<id>.toml`): its `[install] args` start ACP mode.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -12,7 +14,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use h7_backend_contract::{
-    Backend, BackendManifest, Lines, ManifestError, ParserOptions, StreamParser,
+    Backend, BackendKind, BackendManifest, Lines, ManifestError, ModelList, ParserOptions,
+    StreamParser,
 };
 use h7_backend_runtime::SessionStart;
 use h7_backend_runtime::launch::help_text;
@@ -31,12 +34,12 @@ pub const OPENCODE: &str = include_str!("../presets/opencode.toml");
 const HELP_WAIT: Duration = Duration::from_secs(10);
 
 /// How a preset starts its agent in ACP mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Preset {
     /// Any agent: the start names the arguments.
     None,
-    /// The same arguments every time.
-    Fixed(&'static [&'static str]),
+    /// The same arguments every time: the preset's `[install] args`.
+    Fixed(Vec<String>),
     /// `--acp`, or `--experimental-acp` where `--help` lists only that.
     Gemini,
 }
@@ -63,7 +66,24 @@ impl AcpBackend {
 
     /// OpenCode (`opencode acp`), 0.5's `opencode` backend.
     pub fn opencode() -> Result<AcpBackend, ManifestError> {
-        AcpBackend::with(OPENCODE, Preset::Fixed(&["acp"]))
+        AcpBackend::preset(OPENCODE)
+    }
+
+    /// A preset as data: a `backend.toml` for an ACP agent whose
+    /// `[install]` names the program and the arguments that start ACP
+    /// mode (the format a plugin's `backends/<id>.toml` uses).
+    pub fn preset(text: &str) -> Result<AcpBackend, ManifestError> {
+        AcpBackend::from_preset(BackendManifest::parse_preset(text)?)
+    }
+
+    /// [`AcpBackend::preset`] from a manifest already read, checked again.
+    pub fn from_preset(manifest: BackendManifest) -> Result<AcpBackend, ManifestError> {
+        let args = preset_args(&manifest)?;
+        Ok(AcpBackend {
+            preset: Preset::Fixed(args),
+            manifest,
+            flags: Arc::new(Mutex::new(BTreeMap::new())),
+        })
     }
 
     fn with(manifest: &str, preset: Preset) -> Result<AcpBackend, ManifestError> {
@@ -74,15 +94,22 @@ impl AcpBackend {
         })
     }
 
+    /// Adds a plugin's model list to its models (the backend's own entries
+    /// win), so the listed models' windows size a moved thread's seed.
+    /// Returns the ids it already listed.
+    pub fn add_models(&mut self, list: &ModelList) -> Result<Vec<String>, ManifestError> {
+        self.manifest.add_models(list)
+    }
+
     /// The start with the preset's ACP arguments when it names none.
     pub(crate) fn fill_args(&self, mut start: SessionStart) -> BoxFuture<'static, SessionStart> {
         if !start.args.is_empty() {
             return Box::pin(std::future::ready(start));
         }
-        match self.preset {
+        match &self.preset {
             Preset::None => Box::pin(std::future::ready(start)),
             Preset::Fixed(args) => {
-                start.args = args.iter().map(|a| (*a).to_owned()).collect();
+                start.args = args.clone();
                 Box::pin(std::future::ready(start))
             }
             Preset::Gemini => {
@@ -130,6 +157,24 @@ impl AcpBackend {
     }
 }
 
+/// The ACP arguments of a preset manifest, after the preset checks.
+fn preset_args(manifest: &BackendManifest) -> Result<Vec<String>, ManifestError> {
+    if manifest.backend.kind != BackendKind::Cli
+        || manifest.backend.protocol != h7_backend_contract::PRESET_PROTOCOL
+        || !manifest.settings.is_empty()
+    {
+        return Err(ManifestError::BadPreset {
+            why: "an ACP preset is a cli of protocol acp with no [settings]".to_owned(),
+        });
+    }
+    match &manifest.install {
+        Some(install) => Ok(install.args.clone()),
+        None => Err(ManifestError::BadPreset {
+            why: "[install] must name the program".to_owned(),
+        }),
+    }
+}
+
 /// The flag that starts the Gemini CLI in ACP mode, from its `--help`:
 /// `--experimental-acp` only when that is listed and `--acp` is not (as
 /// 0.5 chose).
@@ -151,8 +196,9 @@ impl Backend for AcpBackend {
 
     /// A line parser; a resumed session's id filters other sessions' updates.
     fn parser(&self, options: &ParserOptions) -> Option<Box<dyn StreamParser>> {
-        Some(Box::new(Lines::new(AcpParser::new(
-            options.session_id.clone(),
-        ))))
+        let windows = self.manifest.windows();
+        Some(Box::new(Lines::new(
+            AcpParser::new(options.session_id.clone()).with_windows(windows),
+        )))
     }
 }

@@ -3,6 +3,8 @@
 use std::fmt;
 use std::time::Duration;
 
+use crate::scrub::redact;
+
 /// Why an entry stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fault {
@@ -53,6 +55,25 @@ impl fmt::Display for Fault {
 impl std::error::Error for Fault {}
 
 impl Fault {
+    /// The fault with its text redacted ([`crate::scrub::redact`]): what
+    /// a fault book keeps. The host calls it before it takes the books'
+    /// lock, as the scrubber runs Luau.
+    pub fn redacted(&self) -> Fault {
+        self.hidden(redact)
+    }
+
+    /// The fault with `hide` run over its text, the stack included. The
+    /// host hides vault values with it before [`Fault::redacted`].
+    pub fn hidden(&self, hide: impl Fn(&str) -> String) -> Fault {
+        match self {
+            Fault::Error(text) => Fault::Error(hide(text)),
+            Fault::CallError(text) => Fault::CallError(hide(text)),
+            Fault::Handled(text) => Fault::Handled(hide(text)),
+            Fault::Panic(text) => Fault::Panic(hide(text)),
+            other => other.clone(),
+        }
+    }
+
     /// Whether the fault counts against the plugin in its fault book:
     /// not a failed export call, not an error the plugin handled, and not
     /// a VM that was already dead.
@@ -80,6 +101,28 @@ mod tests {
         assert!(!Fault::CallError("x".into()).counts());
         assert!(!Fault::Handled("x".into()).counts());
         assert!(!Fault::Dead.counts());
+    }
+
+    #[test]
+    fn hidden_runs_over_every_text_and_keeps_the_rest() {
+        let hide = |t: &str| t.replace("pw", "[secret]");
+        assert_eq!(
+            Fault::Error("a pw\nstack traceback: pw".into()).hidden(hide),
+            Fault::Error("a [secret]\nstack traceback: [secret]".into())
+        );
+        assert_eq!(
+            Fault::CallError("pw".into()).hidden(hide),
+            Fault::CallError("[secret]".into())
+        );
+        assert_eq!(
+            Fault::Handled("pw".into()).hidden(hide),
+            Fault::Handled("[secret]".into())
+        );
+        assert_eq!(
+            Fault::Panic("pw".into()).hidden(hide),
+            Fault::Panic("[secret]".into())
+        );
+        assert_eq!(Fault::OutOfMemory.hidden(hide), Fault::OutOfMemory);
     }
 
     #[test]

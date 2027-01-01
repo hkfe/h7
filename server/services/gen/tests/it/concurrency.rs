@@ -21,14 +21,15 @@ fn sample_opts(out: PathBuf, luau: bool) -> Options {
         out,
         write_lock: false,
         check: false,
-        rust: RustOptions { luau },
+        rust: RustOptions { luau, codes: false },
+        errors_page: None,
     }
 }
 
 fn services_rs(luau: bool) -> String {
     let schema = common::fixtures().join("sample");
     let ir = h7_services_gen::build::load_checked(&schema, &schema.join("fields.lock")).unwrap();
-    generate::outputs(&ir, &RustOptions { luau })
+    generate::outputs(&ir, &RustOptions { luau, codes: false })
         .unwrap()
         .into_iter()
         .find(|f| f.path == "rust/services.rs")
@@ -96,7 +97,7 @@ fn a_reader_never_sees_a_half_written_output() {
             if r.is_err() {
                 done.store(true, Ordering::Release);
             }
-            assert!(matches!(r, Ok(Outcome::Written(19))), "{r:?}");
+            assert!(matches!(r, Ok(Outcome::Written(20))), "{r:?}");
         }
         done.store(true, Ordering::Release);
         assert!(reader.join().unwrap() > 0, "the reader never read the file");
@@ -105,7 +106,7 @@ fn a_reader_never_sees_a_half_written_output() {
     // temporary file left in an output folder would show here.
     let mut check = sample_opts(out, true);
     check.check = true;
-    assert!(matches!(generate::run(&check), Ok(Outcome::Current(19))));
+    assert!(matches!(generate::run(&check), Ok(Outcome::Current(20))));
 }
 
 #[test]
@@ -119,10 +120,15 @@ fn writing_the_lock_and_outputs_leaves_no_temporary_files() {
         out: dir.path().join("out"),
         write_lock: true,
         check: false,
-        rust: RustOptions { luau: true },
+        rust: RustOptions {
+            luau: true,
+            codes: false,
+        },
+        errors_page: None,
     };
-    assert!(matches!(generate::run(&o), Ok(Outcome::Written(19))));
+    assert!(matches!(generate::run(&o), Ok(Outcome::Written(20))));
     let mut expected = before;
+    expected.push("errors.lock".to_string());
     expected.push("fields.lock".to_string());
     expected.sort();
     assert_eq!(names(&schema), expected);
@@ -132,7 +138,7 @@ fn writing_the_lock_and_outputs_leaves_no_temporary_files() {
         check: true,
         ..o
     };
-    assert!(matches!(generate::run(&check), Ok(Outcome::Current(19))));
+    assert!(matches!(generate::run(&check), Ok(Outcome::Current(20))));
 }
 
 #[test]
@@ -143,7 +149,10 @@ fn the_build_entry_writes_services_rs_whole_and_alone() {
         &schema,
         &schema.join("fields.lock"),
         out.path(),
-        &RustOptions { luau: true },
+        &RustOptions {
+            luau: true,
+            codes: false,
+        },
     )
     .unwrap();
     assert_eq!(names(out.path()), ["services.rs"]);
@@ -166,18 +175,24 @@ fn generating_on_many_threads_at_once_is_deterministic() {
                     let ir =
                         h7_services_gen::build::load_checked(schema, &schema.join("fields.lock"))
                             .unwrap();
-                    generate::outputs(&ir, &RustOptions { luau: i % 2 == 0 })
-                        .unwrap()
-                        .into_iter()
-                        .map(|f| (f.path, f.contents))
-                        .collect()
+                    generate::outputs(
+                        &ir,
+                        &RustOptions {
+                            luau: i % 2 == 0,
+                            codes: false,
+                        },
+                    )
+                    .unwrap()
+                    .into_iter()
+                    .map(|f| (f.path, f.contents))
+                    .collect()
                 })
             })
             .collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
     for (i, files) in all.iter().enumerate() {
-        assert_eq!(files.len(), 19);
+        assert_eq!(files.len(), 20);
         assert_eq!(files, &all[i % 2], "thread {i} generated different output");
     }
     let rust = all[0]

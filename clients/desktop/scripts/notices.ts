@@ -154,20 +154,26 @@ function apacheFrom(own: Map<string, string[]>): string | undefined {
 }
 
 interface Lock {
-  packages: Record<string, { version: string; dev?: boolean }>
+  packages: Record<string, { version: string; dev?: boolean; resolved?: string }>
 }
 
-/** The npm packages the page is built from; its fonts come from `fonts`. */
+/** The texts of npm packages that ship none, as their repositories have them. */
+const NPM_TEXTS: Record<string, string> = {
+  "@bufbuild/protobuf": "protobuf-es.txt",
+}
+
+/** The npm packages the page is built from; its fonts come from `fonts`. H7's own (`file:`, the SDK) are under its licence. */
 function pageParts(): Part[] {
   const lock = JSON.parse(readFileSync(join(DESKTOP, "package-lock.json"), "utf8")) as Lock
   return Object.entries(lock.packages)
-    .filter(([path, { dev }]) => path !== "" && !dev && !path.includes("/@fontsource/"))
+    .filter(([path, { dev, resolved }]) => path !== "" && !dev && !path.includes("/@fontsource/") && !resolved?.startsWith("file:"))
     .map(([path, { version }]): Part => {
       const folder = join(DESKTOP, path)
       const name = path.slice(path.lastIndexOf("node_modules/") + "node_modules/".length)
       if (!existsSync(folder)) throw new Error(`${folder} is missing: run npm ci in clients/desktop`)
       const { license = "" } = JSON.parse(readFileSync(join(folder, "package.json"), "utf8")) as { license?: string }
-      const texts = textsIn(folder, license)
+      const known = NPM_TEXTS[name]
+      const texts = known ? [read(join(DESKTOP, "packaging", "licenses", known))] : textsIn(folder, license)
       if (texts.length === 0 && !offersMit(license)) throw new Error(`${name} ${version} (${license}) comes without a licence text`)
       return { name: `${name} ${version}`, licence: license, source: `https://www.npmjs.com/package/${name}/v/${version}`, texts: texts.length > 0 ? texts : [mit(`the authors of ${name}`)] }
     })

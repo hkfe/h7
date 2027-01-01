@@ -1,50 +1,10 @@
-//! What the H7 lints know of the plugin API: the members that need a
-//! scope, the theme tokens and the colour props.
+//! What the H7 lints know of the plugin API: the object methods that need
+//! a 0.5 scope, the theme tokens and the colour props. What a service
+//! handle's member needs comes from the schema (`registry::METHODS` and
+//! `GRANTS`), not from here.
 //!
-//! A hand-written stand-in for the registry generated from `apis/` (plan
-//! tasks M0.7 and M1.3): the scopes come from the `Scope <name>.` doc lines
-//! of each `.d.luau`, the tokens from `apis/theme/Theme.d.luau`. Keep it in
-//! step with those files until the generated one replaces it.
-
-/// Members of a service handle that need a scope: `(service, member,
-/// scope)`. A scope that is a parameter of the service (Fs `write`) means
-/// the parameter must list something.
-pub(crate) const MEMBERS: &[(&str, &str, &str)] = &[
-    ("Agents", "Start", "start"),
-    ("Approvals", "Pending", "observe"),
-    ("Approvals", "Narrow", "narrow"),
-    ("Backends", "Hook", "hooks"),
-    ("Chat", "Get", "read"),
-    ("Chat", "Of", "read"),
-    ("Chat", "Transcript", "read"),
-    ("Chat", "Changed", "read"),
-    ("Chat", "Rename", "write"),
-    ("Chat", "Pin", "write"),
-    ("Chat", "Fork", "write"),
-    ("Clipboard", "Read", "read"),
-    ("Fs", "Write", "write"),
-    ("Git", "AddWorktree", "write"),
-    ("Git", "RemoveWorktree", "write"),
-    ("Git", "DeleteBranch", "write"),
-    ("Git", "Fetch", "write"),
-    ("History", "Usage", "usage"),
-    ("History", "PluginUsage", "usage"),
-    ("History", "Scan", "read"),
-    ("History", "Read", "read"),
-    ("Plugins", "All", "manage"),
-    ("Plugins", "Costs", "manage"),
-    ("Plugins", "Log", "manage"),
-    ("Plugins", "Health", "manage"),
-    ("Plugins", "Registry", "manage"),
-    ("Plugins", "Install", "manage"),
-    ("Plugins", "Update", "manage"),
-    ("Plugins", "Remove", "manage"),
-    ("Plugins", "Enable", "manage"),
-    ("Plugins", "Reload", "manage"),
-    ("Theme", "Register", "define"),
-    ("Theme", "Use", "define"),
-    ("Theme", "SetMotion", "define"),
-];
+//! Hand-written: the tokens come from the Theme of the frozen v1 API
+//! (`devtools/docs/types/h7.d.luau`). Keep it in step with it.
 
 /// Methods of objects (a `Session`, a `Window`) that need a scope of the
 /// service that owns the object: `(method, service key, scope)`. A call by
@@ -64,6 +24,18 @@ pub(crate) const OBJECT_METHODS: &[(&str, &str, &str)] = &[
     ("NewChat", "windows", "drive"),
     ("Resume", "windows", "drive"),
     ("SwitchBackend", "windows", "drive"),
+];
+
+/// Members the runtime adds to a schema service's handle beside its
+/// calls, by service key: `Plugins:Export`, `Plugins:Get`,
+/// `Plugins:Interface` and `Plugins:Stale` (`h7_plugins_runtime::exports`), `Secrets:Get`, and 0.5's `Net:Get` and
+/// `Net:Post` (`h7_plugins_runtime::secrets`). Keep it in step with them.
+pub(crate) const RUNTIME_MEMBERS: &[(&str, &[&str])] = &[
+    ("net", &["Get", "Post"]),
+    ("plugins", &["Export", "Get", "Interface", "Stale"]),
+    ("schedule", &["On"]),
+    ("secrets", &["Get"]),
+    ("tools", &["Handle"]),
 ];
 
 /// The scope `Session:SetMode` needs for this mode.
@@ -157,15 +129,7 @@ mod tests {
     use crate::manifest::parse::services;
 
     #[test]
-    fn every_member_names_a_known_service_and_scope() {
-        for (svc, member, scope) in MEMBERS {
-            let Some(def) = services::by_name(svc) else {
-                panic!("{svc}")
-            };
-            let known = def.scope_names().contains(scope)
-                || def.params.iter().any(|(name, _, _)| name == scope);
-            assert!(known, "{svc}.{member}: {scope}");
-        }
+    fn every_object_method_names_a_known_service_and_scope() {
         for (method, key, scope) in OBJECT_METHODS {
             let Some(def) = services::by_key(key) else {
                 panic!("{key}")
@@ -174,81 +138,17 @@ mod tests {
         }
     }
 
-    /// `(type, member, scope)` for every unconditional `@scope` tag in
-    /// `apis/*/*.d.luau`.
-    #[allow(clippy::unwrap_used)]
-    fn tagged() -> Vec<(String, String, String)> {
-        let apis = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../apis");
-        let mut found = Vec::new();
-        for dir in std::fs::read_dir(&apis).unwrap() {
-            let dir = dir.unwrap().path();
-            let Ok(files) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for file in files {
-                let file = file.unwrap().path();
-                if !file.to_string_lossy().ends_with(".d.luau") {
-                    continue;
-                }
-                let text = std::fs::read_to_string(&file).unwrap();
-                let (mut owner, mut scopes) = (None::<String>, Vec::<String>::new());
-                for line in text.lines().map(str::trim) {
-                    if let Some(rest) = line.strip_prefix("declare extern type ") {
-                        owner = rest.strip_suffix(" with").map(str::to_string);
-                    } else if line == "end" {
-                        owner = None;
-                    } else if let Some(tag) = line.strip_prefix("--- @scope ") {
-                        if !tag.contains(" if ") {
-                            scopes.push(tag.trim().to_string());
-                        }
-                    } else if !line.starts_with("---") {
-                        let name = line.strip_prefix("function ").unwrap_or(line);
-                        let end = name.find(['(', ':', ' ']).unwrap_or(name.len());
-                        if let Some(owner) = &owner
-                            && end > 0
-                        {
-                            for scope in scopes.drain(..) {
-                                found.push((owner.clone(), name[..end].to_string(), scope));
-                            }
-                        }
-                        scopes.clear();
-                    }
-                }
-            }
-        }
-        found
-    }
-
-    /// MEMBERS is a hand-kept copy of the `@scope` tags: every row is
-    /// tagged so, and for the services kept wholly in step, every tag on a
-    /// handle member has a row (a missing one lets `h7 plugin check` pass a
-    /// call that fails at run time with `h7/scope_denied`).
     #[test]
-    fn members_match_the_scope_tags_of_apis() {
-        let tags = tagged();
-        let has = |svc: &str, member: &str, scope: &str| {
-            (tags.iter()).any(|(s, m, sc)| s == svc && m == member && sc == scope)
-        };
-        assert!(
-            has("Chat", "Changed", "read"),
-            "the apis/ reader finds no tags"
-        );
-        for (svc, member, scope) in MEMBERS {
-            assert!(
-                has(svc, member, scope),
-                "{svc}:{member} is not tagged @scope {scope}"
-            );
-        }
-        const IN_STEP: &[&str] = &["Backends", "Chat", "Clipboard", "History", "Theme"];
-        for (svc, member, scope) in tags
-            .iter()
-            .filter(|(s, _, _)| IN_STEP.contains(&s.as_str()))
-        {
-            let listed = (MEMBERS.iter()).any(|(s, m, sc)| s == svc && m == member && sc == scope);
-            assert!(
-                listed,
-                "{svc}:{member} (@scope {scope}) is missing from MEMBERS"
-            );
+    fn every_runtime_member_is_beside_a_schema_service_and_none_is_a_call() {
+        use h7_services_api::registry::METHODS;
+        for (key, members) in RUNTIME_MEMBERS {
+            assert!(crate::catalog::by_key(key).is_some(), "{key}");
+            for member in *members {
+                let call = METHODS
+                    .iter()
+                    .any(|m| m.service == *key && m.method.eq_ignore_ascii_case(member));
+                assert!(!call, "{key}:{member} is a call of the schema");
+            }
         }
     }
 

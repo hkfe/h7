@@ -4,11 +4,15 @@ use std::collections::BTreeSet;
 
 use h7_backend_contract::{BackendEvent, EventBody, Limits, TurnStatus, Usage};
 use h7_backend_runtime::{
-    DriverError, EngineError, LaunchSpec, NoTaint, Observed, SecretEnv, SessionStart, TaintPolicy,
-    codes, taint,
+    DriverError, EngineError, LaunchSpec, NoTaint, Observed, SecretEnv, SessionRoute, SessionStart,
+    TaintPolicy, codes, taint,
 };
 
 fn started(session: &str, model: &str, mode: &str) -> EventBody {
+    started_resumed(session, model, mode, None)
+}
+
+fn started_resumed(session: &str, model: &str, mode: &str, resumed: Option<bool>) -> EventBody {
     EventBody::Started {
         session_id: session.into(),
         model: model.into(),
@@ -17,6 +21,7 @@ fn started(session: &str, model: &str, mode: &str) -> EventBody {
         tools: vec![],
         mcp_servers: vec![],
         slash_commands: vec![],
+        resumed,
     }
 }
 
@@ -50,6 +55,66 @@ fn a_session_start_round_trips_and_defaults_what_it_leaves_out() {
     let minimal: SessionStart = serde_json::from_str(r#"{"backend":"codex","cwd":"/w"}"#).unwrap();
     assert_eq!(minimal, SessionStart::new("codex", "/w"));
     assert!(!minimal.fork && minimal.resume.is_none() && minimal.env.is_empty());
+    assert_eq!(minimal.account, None, "no account is the default login");
+}
+
+#[test]
+fn a_start_names_its_route() {
+    let mut start = SessionStart::new("claude", "/w");
+    assert_eq!(
+        start.route(),
+        SessionRoute {
+            backend: "claude".into(),
+            model: None,
+            account: None,
+        }
+    );
+    start.model = Some("opus".into());
+    start.account = Some("work".into());
+    assert_eq!(
+        start.route(),
+        SessionRoute {
+            backend: "claude".into(),
+            model: Some("opus".into()),
+            account: Some("work".into()),
+        }
+    );
+}
+
+#[test]
+fn an_accounts_env_reaches_the_start_and_the_launch_unchanged() {
+    let mut start = SessionStart::new("claude", "/work");
+    start.account = Some("work".into());
+    start.env.insert(
+        "CLAUDE_CONFIG_DIR".into(),
+        Some("/home/me/.claude-work".into()),
+    );
+    let back: SessionStart = serde_json::from_str(&serde_json::to_string(&start).unwrap()).unwrap();
+    assert_eq!(back, start);
+    assert_eq!(back.account.as_deref(), Some("work"));
+    let spec = LaunchSpec::from_start("claude".into(), Vec::new(), &back);
+    assert_eq!(spec.env, start.env);
+}
+
+#[test]
+fn observed_keeps_whether_the_session_resumed() {
+    let mut start = SessionStart::new("codex", "/w");
+    start.resume = Some("t-1".into());
+    let mut seen = Observed::new(&start);
+    assert_eq!(seen.resumed, None, "unset until the driver says");
+    seen.observe(&BackendEvent::main(started("t-1", "", "")));
+    assert_eq!(
+        seen.resumed, None,
+        "a driver that cannot tell leaves it unset"
+    );
+    seen.observe(&BackendEvent::main(started_resumed(
+        "t-2",
+        "",
+        "",
+        Some(false),
+    )));
+    assert_eq!(seen.resumed, Some(false));
+    assert_eq!(seen.session_id.as_deref(), Some("t-2"));
 }
 
 #[test]
@@ -76,6 +141,7 @@ fn observed_follows_the_main_agent_only() {
         weekly: None,
         resets_at_ms: None,
         limited: false,
+        paid_extra: true,
     };
     seen.observe(&BackendEvent::main(EventBody::Limits(limits.clone())));
     seen.observe(&BackendEvent::main(ended()));
@@ -170,4 +236,57 @@ fn a_launch_spec_takes_cwd_env_and_secret_names_from_the_start() {
         spec.with_hint(Some("npm i -g x".into())).hint.as_deref(),
         Some("npm i -g x")
     );
+}
+
+// Vault secrets go into the process last: one for a variable the account
+// owns would put another login, or another folder, back.
+#[test]
+fn a_start_on_an_account_takes_no_secret_that_picks_a_login() {
+    let manifest = h7_backend_contract::BackendManifest::parse(
+        r#"
+[backend]
+id = "agent"
+name = "Agent"
+kind = "cli"
+protocol = "agent-json"
+[install]
+program = "agent"
+[accounts]
+folder_env = "AGENT_HOME"
+login = ["login"]
+logout = ["logout"]
+status = ["status"]
+login_files = ["auth.json"]
+clear_env = ["VENDOR_*"]
+"#,
+    )
+    .unwrap();
+    let secret = |env: &str| SecretEnv {
+        env: env.into(),
+        secret: "S".into(),
+    };
+    let mut start = SessionStart::new("agent.k7fm2q9x", "/work");
+    start.resume = Some("s1".into());
+    start.env.insert("VENDOR_MODEL".into(), Some("m".into()));
+    start.secrets = ["VENDOR_KEY", "AGENT_HOME", "DB_PASSWORD"]
+        .map(secret)
+        .into();
+    let folder = std::env::temp_dir().join("agent.k7fm2q9x");
+    let (on, left_out) = start
+        .on_account(&manifest, &folder, ["VENDOR_KEY", "PATH"])
+        .unwrap();
+    assert_eq!(on.secrets, [secret("DB_PASSWORD")]);
+    assert_eq!(left_out, ["AGENT_HOME", "VENDOR_KEY", "VENDOR_MODEL"]);
+    assert_eq!(
+        on.env,
+        [
+            ("AGENT_HOME".to_owned(), folder.to_str().map(str::to_owned)),
+            ("VENDOR_KEY".to_owned(), None),
+        ]
+        .into()
+    );
+    // The rest of the start is the same.
+    start.env = on.env.clone();
+    start.secrets = on.secrets.clone();
+    assert_eq!(on, start);
 }

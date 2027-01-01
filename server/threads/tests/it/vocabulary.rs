@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use h7_backend_contract::{SubagentStatus, TurnStatus};
+use h7_backend_contract::{SubagentKind, SubagentStatus, TurnStatus};
 use h7_identity::{Level, Limits, Tools};
 use h7_kernel::store::{ActorStore, BoxFuture, NewEntry, Since, StoreFault};
 use h7_kernel::{Address, Body, ChainHead};
@@ -55,7 +55,9 @@ fn turn_records_become_facts() {
         facts(backend::SESSION_STARTED, started),
         Some(Fact::SessionStarted {
             session_id: "s1".into(),
-            model: "m".into()
+            model: "m".into(),
+            backend: None,
+            account: None,
         })
     );
     assert_eq!(
@@ -84,7 +86,10 @@ fn turn_records_become_facts() {
             backend::MODEL_CHANGED,
             json!({"record": "event", "type": "model_changed", "model": "x"})
         ),
-        Some(Fact::ModelChanged { model: "x".into() })
+        Some(Fact::ModelChanged {
+            model: "x".into(),
+            asked: Some(false)
+        })
     );
 }
 
@@ -98,7 +103,7 @@ fn agent_records_become_facts() {
             child: a("h7://t/n/thread/1/workflow/w1"),
             parent: a("h7://t/n/thread/1"),
             description: "build".into(),
-            workflow: true,
+            kind: SubagentKind::Workflow,
             opaque: true,
         })
     );
@@ -107,7 +112,8 @@ fn agent_records_become_facts() {
         facts(backend::AGENT_ENDED, ended),
         Some(Fact::AgentEnded {
             child: a("h7://t/n/thread/1/agent/a1"),
-            status: SubagentStatus::Failed
+            status: SubagentStatus::Failed,
+            result: String::new(),
         })
     );
     let usage = json!({"record": "event", "type": "subagent_usage", "id": "a1", "total_tokens": 900, "duration_ms": 3});
@@ -169,6 +175,7 @@ fn create(levels: usize) -> ThreadMsg {
         background: false,
         mirrored: false,
         chain: (0..levels).map(|_| limits("t")).collect(),
+        seen: Vec::new(),
     })
 }
 

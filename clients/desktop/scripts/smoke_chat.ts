@@ -7,7 +7,7 @@ import { join } from "node:path"
 
 import { SMOKE_CHAT } from "../src/smoke"
 
-const REPLY = join(import.meta.dir, "..", "..", "..", "server", "h7-claude", "tests", "fixtures", "resume.jsonl")
+const REPLY = join(import.meta.dir, "..", "..", "..", "server", "backends", "claude", "tests", "fixtures", "resume.jsonl")
 /** Not the id fake-claude gives its own chat. */
 const ID = "00000000-0000-4000-8000-0000000005e7"
 
@@ -27,9 +27,21 @@ export function smokeChat(claudeDir: string): string {
   return folder
 }
 
+/** Gives fake-claude its models, which the server asks for as it starts, in `home`. The smoke run wants Opus. */
+export function fakeModels(home: string): void {
+  const models = [
+    { value: "opus", displayName: "Opus", description: "For complex work", supportsEffort: true, supportedEffortLevels: ["low", "high"] },
+    { value: "sonnet", displayName: "Sonnet", description: "For everyday tasks", supportsEffort: true, supportedEffortLevels: ["low", "high"] },
+    { value: "haiku", displayName: "Haiku", description: "For quick answers", supportsEffort: false },
+  ]
+  const commands = [{ name: "review", description: "Review a pull request", argumentHint: "[pr]" }]
+  writeFileSync(join(home, "fake-claude.control.json"), JSON.stringify({ initialize: { models, commands } }))
+}
+
 if (import.meta.main) {
-  const dir = process.env.CLAUDE_CONFIG_DIR
-  // Never in the user's own `~/.claude`.
-  if (!dir) throw new Error("set CLAUDE_CONFIG_DIR to a temporary folder first (see README.md)")
+  const { CLAUDE_CONFIG_DIR: dir, H7_HOME: home } = process.env
+  // Never in the user's own `~/.claude` or `~/.h7`.
+  if (!dir || !home) throw new Error("set CLAUDE_CONFIG_DIR and H7_HOME to temporary folders first (see README.md)")
+  fakeModels(home)
   console.log(smokeChat(dir))
 }

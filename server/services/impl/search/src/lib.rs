@@ -176,7 +176,7 @@ fn failed(code: &str, detail: &dyn std::fmt::Display) -> SearchError {
 }
 
 fn store_failed(e: StoreError) -> SearchError {
-    failed(e.code(), &e)
+    failed(e.code().as_str(), &e)
 }
 
 fn follow_failed(e: FollowError) -> SearchError {
@@ -184,7 +184,7 @@ fn follow_failed(e: FollowError) -> SearchError {
 }
 
 fn task_failed(e: tokio::task::JoinError) -> SearchError {
-    failed("h7/internal", &e)
+    failed(h7_errors::codes::INTERNAL.as_str(), &e)
 }
 
 /// Hits a query returns: unset or 0 means [`DEFAULT_LIMIT`], at most

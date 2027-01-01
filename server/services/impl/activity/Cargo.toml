@@ -8,7 +8,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-h7-discord = { path = "../../../h7-discord" }
+h7-discord = { path = "../../../discord" }
 h7-services-api = { path = "../../api" }
 h7-services-host = { path = "../../host" }
 prost.workspace = true

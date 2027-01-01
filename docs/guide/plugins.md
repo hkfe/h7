@@ -4,31 +4,31 @@ order: 5
 description: The default plugins, the library, h7 plugin, and the services a plugin asks for.
 ---
 
-Plugins are Luau programs the server runs, each in its own sandbox. They add commands, keys and their own UI: a tree of fixed components in a slot (a screen, a sidebar section, a status segment, a toast, a card or a line under a transcript entry), which every client draws in its own look. They can also offer palettes and working-line words for you to pick. Each one lists the services it uses, and H7 shows you that list before you install it. Plugins live in `~/.h7/scripts/<name>/`, and the server reloads one when a file changes. A plugin's error never stops H7: `/plugins` shows it, with the plugin's log. A chat folder's own `.h7/scripts` no longer load: H7 tells you once.
+Plugins are Luau programs the server runs, each in its own sandbox. They add commands, keys and their own UI: a tree of fixed components in a slot (a screen, a sidebar section, a status segment, a toast, a card or a line under a transcript entry), which every client draws in its own look. They can also offer palettes and working-line words for you to pick. Each one lists the services it uses, and H7 shows you that list before you install it. Plugins live in `~/.h7/plugins/<name>/`, and the server reloads one when a file changes. A plugin's error never stops H7: `/plugins` shows it, with the plugin's log. A chat folder's own `.h7/scripts` no longer load: H7 tells you once.
 
 ## The defaults
 
-H7's own look and its everyday tools are seventeen plugins. They ship inside `h7-server`, which installs them on first run into `~/.h7/scripts/<name>/`, where you can edit or remove them.
+H7's own look and its everyday tools are fifteen plugins. They ship inside `h7-server`, which installs each one it can run into `~/.h7/plugins/<name>/` when it starts, where you can edit or remove them. `h7-server plugin defaults` lists any it held back and why.
 
 | Plugin | What it does |
 | --- | --- |
-| `agents` | `ctrl+b` the threads list, `ctrl+t` the plan, and live subagent cards in the chat |
 | `approvals` | deny and ask lists for tool approvals, on top of H7's own rules |
-| `autotitle` | names each chat from what it is about |
-| `backend` | `/backend`: change this thread to another coding agent, or start a new thread on one (`--new`); offers the change at a usage limit |
-| `chats` | `/clear`, `/resume`, `/rename`, `/pin`, `/unpin` |
+| `autotitle` | names each chat from what it is about, and renames it as the topic moves |
+| `chats` | the chat commands: `/rename`, `/pin`, `/unpin` |
+| `dispatch` | `/dispatch <what went wrong>`: files an Automated Internal Dispatch issue on hkfe/h7 and has a local agent fix it, with a note when done |
 | `fork` | `/fork [name]`: branch this thread into a new chat |
-| `git` | the folder's git branch at the top right |
-| `groups` | threads grouped by repository, folder or tag: `/group`, `/tag` |
-| `manager` | `/plugins`: every plugin, its state, costs, log and health; browse and install more; turn plugins on or off |
-| `models` | `/model` and `/mode` |
-| `motion` | timings, easings and named animations |
-| `notifications` | OS notifications when a thread needs you, finishes a long turn while you are away, or fails |
-| `saver` | the Game of Life screensaver after five idle minutes |
-| `status` | the status line: model, context, cost, tasks, usage limits, the queue and agents |
-| `themes` | the ember palette |
-| `thinking` | a few words about each thinking block |
-| `working` | words on the working line while Claude thinks |
+| `git` | the thread's git branch in the status line, with a dirty marker and ahead/behind counts |
+| `manager` | the Plugins panel: every plugin, its state, its problems and its log |
+| `motion` | how plugin UI moves: the motion presets on show, and easings for plugins |
+| `notifications` | OS notifications when a thread needs you, finishes a long turn, or fails |
+| `saver` | the Game of Life screensaver |
+| `telemetry` | asks once, then shares an anonymous count of the tokens H7 processes (no prompts, no paths, no models) |
+| `themes` | H7's palettes: ember, warm and dark, and ash, its light twin |
+| `usage` | `/usage [days]`: tokens and costs by day and model, from your stored chats and H7's threads |
+| `working` | playful words on the working line while an agent thinks |
+| `worktrees` | `/wt` starts a thread in its own git worktree, lists worktrees and their threads, and removes finished worktrees |
+
+Other official plugins, such as `discord`, are in the library.
 
 H7 never overwrites your edits: a new H7 updates only the defaults you have not changed. `h7 plugin remove saver` removes one for good; `h7 plugin reset-defaults [name...]` brings removed or outdated ones back (`--force` replaces your edits too). To leave one off without removing it, use `[plugins] disabled` in [config.toml](config.md).
 

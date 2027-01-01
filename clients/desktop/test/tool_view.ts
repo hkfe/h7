@@ -2,7 +2,7 @@
 // (`h7_backend::ToolView::of`), so the mock sends what a real server
 // sends: the TUI's mock/view.ts, for the tools the scenes use.
 
-import type { Event, ToolView } from "../src/protocol"
+import type { Event, ToolView } from "../src/model"
 
 type Input = Record<string, unknown>
 

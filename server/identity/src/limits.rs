@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 
+use h7_errors::codes;
 use h7_kernel::{MAX_SEGMENT, WorkspaceRef};
 use serde::{Deserialize, Serialize};
 
@@ -19,14 +20,33 @@ pub const ALL_TOOLS: &str = "*";
 /// envelope of every client link (`h7 debug`): only the owner's own debug
 /// client is paired with it. [`CONSENT_EXEC`] and [`CONSENT_GIT`] let a
 /// plugin make calls whose schema is I0: only a plugin the person
-/// consented for at install has one.
+/// consented for at install has one. [`ACCOUNTS_USE`] is for a person's own
+/// window or device: no thread or plugin has it at all. `gateway:deliver`
+/// sends an intent to any window (`gateway.deliver`): only the plugin host
+/// and the commands service call it, so no client grant gets it from `*`.
+/// `catalog:follow` rewrites a thread's pick (`catalog.follow_route`): only
+/// a thread calls it. `plugins:hooks` runs plugins' hook
+/// chains with any input (`plugins.run_hook`): only the thread actor calls
+/// it. `plugins:dev` loads a plugin from any folder (`plugins.dev_add`,
+/// `h7 plugin dev`): only the command line of the owner's own computer is
+/// paired with it.
 pub const NAMED_ONLY_TOOLS: &[&str] = &[
     "logs:read",
     "server:stop",
     "debug:tap",
+    "gateway:deliver",
+    "catalog:follow",
+    "plugins:hooks",
+    "plugins:dev",
     CONSENT_EXEC,
     CONSENT_GIT,
+    ACCOUNTS_USE,
 ];
+
+/// Choosing which of your accounts something runs on. Only a person's own
+/// window or device has it: a thread or a plugin never does, or an agent
+/// could move your work to another login.
+pub const ACCOUNTS_USE: &str = "accounts:use";
 
 /// A plugin may run commands (`exec.run`) at I1: the person said so when
 /// they installed it (owner decision, 28 Dec).
@@ -148,6 +168,20 @@ impl Tools {
                     && host.ends_with(domain)
                     && host.as_bytes()[host.len() - domain.len() - 1] == b'.'
             })
+    }
+
+    /// These without the tool `name`. `*` itself stays whole, so this is for
+    /// the [`NAMED_ONLY_TOOLS`] and for tools held by name.
+    #[must_use]
+    pub fn without(&self, name: &str) -> Tools {
+        let others = |names: &BTreeSet<String>| -> Vec<String> {
+            names.iter().filter(|n| *n != name).cloned().collect()
+        };
+        match self {
+            Tools::All => Tools::All,
+            Tools::AllAnd(extra) => Tools::all_and(others(extra)),
+            Tools::Only(names) => Tools::only(others(names)),
+        }
     }
 
     pub fn meet(&self, other: &Tools) -> Tools {
@@ -386,13 +420,13 @@ pub enum LimitsError {
 impl LimitsError {
     pub fn code(&self) -> &'static str {
         match self {
-            LimitsError::BadHandle(_) => "h7/bad_workspace_handle",
-            LimitsError::BadSubdir(_) => "h7/bad_workspace_subdir",
-            LimitsError::BadTool(_) => "h7/bad_tool_name",
-            LimitsError::NoOwner => "h7/grant_no_owner",
-            LimitsError::BadOwner(_) => "h7/grant_bad_owner",
-            LimitsError::OwnerMismatch(_) => "h7/grant_owner_mismatch",
-            LimitsError::TooLarge(_) => "h7/grant_value_too_large",
+            LimitsError::BadHandle(_) => codes::BAD_WORKSPACE_HANDLE.as_str(),
+            LimitsError::BadSubdir(_) => codes::BAD_WORKSPACE_SUBDIR.as_str(),
+            LimitsError::BadTool(_) => codes::BAD_TOOL_NAME.as_str(),
+            LimitsError::NoOwner => codes::GRANT_NO_OWNER.as_str(),
+            LimitsError::BadOwner(_) => codes::GRANT_BAD_OWNER.as_str(),
+            LimitsError::OwnerMismatch(_) => codes::GRANT_OWNER_MISMATCH.as_str(),
+            LimitsError::TooLarge(_) => codes::GRANT_VALUE_TOO_LARGE.as_str(),
         }
     }
 
@@ -400,9 +434,9 @@ impl LimitsError {
     /// registry); a test holds the two together.
     pub fn next_step(&self) -> &'static str {
         match self {
-            LimitsError::BadHandle(_) => "write it as ws://owner/node/name[@rev]",
-            LimitsError::BadSubdir(_) => "use plain folder names joined by /",
-            LimitsError::BadTool(_) => "check the tool's name in the grant",
+            LimitsError::BadHandle(_) | LimitsError::BadSubdir(_) | LimitsError::BadTool(_) => {
+                "update the client or plugin that sent it, or tell its author"
+            }
             LimitsError::NoOwner => "give the grant an owner",
             LimitsError::BadOwner(_) => "use 1 to 128 of A-Z a-z 0-9 - _ . ~, not . or ..",
             LimitsError::OwnerMismatch(_) => "use a grant from the receiver's owner",

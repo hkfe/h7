@@ -5,12 +5,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use h7_errors::Coded;
-use h7_plugins_host::consent::{Ask, BoxFuture, CHOICES, Consent};
+use h7_plugins_host::consent::{self, Ask, Asked, BoxFuture, CHOICES, Consent};
 use h7_plugins_host::packages::Folder;
-use h7_plugins_host::packages::install::{InstallError, Installer};
+use h7_plugins_host::packages::install::{InstallError, Installer, Updated};
 use h7_plugins_host::packages::keys::Keys;
 use h7_plugins_host::packages::lockfile;
-use h7_plugins_host::workspaces::Leave;
 use semver::{Version, VersionReq};
 
 use crate::registry;
@@ -31,6 +30,20 @@ impl Consent for Yes {
 
 fn yes() -> Yes {
     Yes(AtomicUsize::new(0), true)
+}
+
+/// The names an update moved.
+fn names(done: Vec<Updated>) -> Vec<String> {
+    done.into_iter().map(|u| u.name).collect()
+}
+
+/// Answers no to any question.
+struct No;
+
+impl Consent for No {
+    fn ask<'a>(&'a self, _ask: Ask) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
 }
 
 /// Answers yes and keeps every question.
@@ -58,7 +71,7 @@ impl Consent for Squat {
 
 fn plugin_toml(name: &str, version: &str, deps: &str) -> String {
     format!(
-        "schema = 3\nname = \"{name}\"\nversion = \"{version}\"\ndescription = \"d\"\n[dependencies]\n{deps}"
+        "schema = 4\nname = \"{name}\"\nversion = \"{version}\"\ndescription = \"d\"\n[dependencies]\n{deps}"
     )
 }
 
@@ -142,6 +155,26 @@ async fn install_fetches_verifies_asks_once_and_installs_dependencies_first() {
 }
 
 #[tokio::test]
+async fn a_registry_with_only_the_old_index_name_still_installs() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let keys = git_and_manager(reg.path());
+    for (new, old) in [
+        ("marketplace.json", "index.json"),
+        ("marketplace.json.sig", "index.json.sig"),
+    ] {
+        std::fs::rename(reg.path().join(new), reg.path().join(old)).unwrap();
+    }
+    let inst = installer(reg.path(), home.path(), keys);
+    let done = inst
+        .install("git", &VersionReq::STAR, &yes())
+        .await
+        .unwrap();
+    assert_eq!(done, [("git".to_string(), Version::new(1, 0, 0))]);
+    assert!(home.path().join("plugins/git/plugin.toml").is_file());
+}
+
+#[tokio::test]
 async fn a_declined_install_writes_nothing() {
     let reg = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -176,7 +209,7 @@ async fn a_tampered_build_is_refused_and_nothing_is_written() {
         .unwrap_err();
     assert_eq!(err.code(), "h7/plugin_install");
     assert!(
-        err.to_string().contains("h7/signature") || err.to_string().contains("sha256"),
+        err.to_string().contains("h7/registry_signature") || err.to_string().contains("sha256"),
         "{err}"
     );
     assert_eq!(yes.0.load(Ordering::SeqCst), 0, "refused before asking");
@@ -268,6 +301,67 @@ async fn installing_a_name_the_registry_lacks_is_unknown_and_asks_nothing() {
 }
 
 #[tokio::test]
+async fn installing_an_incompatible_plugin_gives_the_registry_reason_and_asks_nothing() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let keys = git_and_manager_registry(reg.path())
+        .incompatible("git", "0.6.0", "uses the 0.5 sessions API")
+        .write();
+    let inst = installer(reg.path(), home.path(), keys);
+    let asked = yes();
+    let err = inst
+        .install("git", &VersionReq::STAR, &asked)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, InstallError::Incompatible { name, why }
+            if name == "git" && why == "uses the 0.5 sessions API"),
+        "{err}"
+    );
+    assert_eq!(err.code().as_str(), "h7/plugin_incompatible");
+    assert_eq!(
+        err.to_string(),
+        "git does not start on this H7: uses the 0.5 sessions API"
+    );
+    assert_eq!(asked.0.load(Ordering::SeqCst), 0);
+    assert!(!home.path().join("plugins/git").exists());
+    // A plugin that needs it cannot bring it in either.
+    let err = inst
+        .install("manager", &VersionReq::STAR, &asked)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("uses the 0.5 sessions API"),
+        "{err}"
+    );
+    assert_eq!(asked.0.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn update_passes_over_an_incompatible_plugin_and_naming_it_says_why() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let r = git_and_manager_registry(reg.path());
+    let inst = installer(reg.path(), home.path(), r.write());
+    inst.install("git", &VersionReq::STAR, &yes())
+        .await
+        .unwrap();
+    r.add("git", "1.1.0", &[], &files_at("git", "1.1.0", ""))
+        .incompatible("git", "0.6.0", "replaced by the threads list in clients")
+        .write();
+    let asked = yes();
+    assert!(inst.update(None, &asked).await.unwrap().is_empty());
+    assert_eq!(asked.0.load(Ordering::SeqCst), 0);
+    let err = inst.update(Some("git"), &asked).await.unwrap_err();
+    assert!(
+        matches!(&err, InstallError::Incompatible { why, .. }
+            if why == "replaced by the threads list in clients"),
+        "{err}"
+    );
+    assert_eq!(inst.installed().unwrap().plugins["git"].version, "1.0.0");
+}
+
+#[tokio::test]
 async fn the_question_gives_each_dependency_its_tier() {
     let reg = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -317,7 +411,7 @@ async fn update_replaces_the_folder_and_keeps_explicit() {
         &files_at("manager", "1.1.0", "git = \"^1\""),
     );
     r.write();
-    let done = inst.update(None, &yes()).await.unwrap();
+    let done = names(inst.update(None, &yes()).await.unwrap());
     assert!(done.contains(&"manager".to_string()), "{done:?}");
     let toml = std::fs::read_to_string(home.path().join("plugins/manager/plugin.toml")).unwrap();
     assert!(toml.contains("version = \"1.1.0\""), "{toml}");
@@ -341,7 +435,7 @@ async fn updating_a_dependency_by_name_keeps_it_a_dependency() {
     let r = r.add("git", "1.1.0", &[], &files_at("git", "1.1.0", ""));
     r.write();
     assert_eq!(
-        inst.update(Some("git"), &yes()).await.unwrap(),
+        names(inst.update(Some("git"), &yes()).await.unwrap()),
         ["git".to_string()]
     );
     let lock = inst.installed().unwrap();
@@ -414,9 +508,9 @@ fn the_question_names_the_tier_the_tools_and_the_dependencies() {
         tier: "community".into(),
         tools: vec!["plugins:read".into(), "threads:write".into()],
         dependencies: vec!["git 1.0.0".into()],
-        writes: Vec::new(),
-        runs: Vec::new(),
-        git_remotes: Vec::new(),
+        scopes: Vec::new(),
+        presets: Vec::new(),
+        updates: Vec::new(),
     };
     assert_eq!(
         ask.question(),
@@ -432,54 +526,45 @@ fn the_question_names_the_tier_the_tools_and_the_dependencies() {
     assert_eq!(CHOICES, ["install", "cancel"]);
 }
 
+fn asked(plugin: &str, tool: &str, why: Option<&str>) -> Asked {
+    Asked {
+        plugin: plugin.into(),
+        tool: tool.into(),
+        doc: consent::scope(tool).unwrap().def.doc.into(),
+        why: why.map(str::to_string),
+    }
+}
+
 #[test]
-fn the_question_says_which_plugins_may_change_files_in_your_workspaces() {
+fn the_question_shows_each_install_scopes_doc_and_reason() {
     let mut ask = Ask {
         name: "dispatch".into(),
         version: Version::new(1, 0, 0),
         tier: "official".into(),
         tools: vec!["threads:create".into()],
         dependencies: Vec::new(),
-        writes: vec!["dispatch".into()],
-        runs: Vec::new(),
-        git_remotes: Vec::new(),
+        scopes: vec![asked(
+            "dispatch",
+            "threads:create",
+            Some("a thread per task"),
+        )],
+        presets: Vec::new(),
+        updates: Vec::new(),
     };
+    let doc = consent::scope("threads:create").unwrap().def.doc;
     assert_eq!(
         ask.question(),
-        "Install dispatch 1.0.0 (official)? It may use: threads:create. \
-         It may change files in your workspaces."
+        format!(
+            "Install dispatch 1.0.0 (official)? It may use: threads:create. \
+             It asks for threads:create: {doc} Its reason: a thread per task."
+        )
     );
-    ask.writes = vec!["dispatch".into(), "worktrees".into()];
+    // A dependency's scope names the dependency.
+    ask.scopes = vec![asked("worktrees", "git:write", None)];
+    let doc = consent::scope("git:write").unwrap().def.doc;
     assert!(
         ask.question()
-            .ends_with(" These may change files in your workspaces: dispatch, worktrees."),
-        "{}",
-        ask.question()
-    );
-}
-
-#[test]
-fn the_question_says_which_plugins_may_run_commands_and_reach_git_remotes() {
-    let mut ask = Ask {
-        name: "worktrees".into(),
-        version: Version::new(1, 0, 0),
-        tier: "official".into(),
-        tools: vec!["exec:git".into()],
-        dependencies: Vec::new(),
-        writes: Vec::new(),
-        runs: vec!["worktrees".into()],
-        git_remotes: vec!["worktrees".into()],
-    };
-    assert_eq!(
-        ask.question(),
-        "Install worktrees 1.0.0 (official)? It may use: exec:git. \
-         It may run commands on your machine. \
-         It may fetch from git remotes and add worktrees."
-    );
-    ask.runs = vec!["worktrees".into(), "runner".into()];
-    assert!(
-        ask.question()
-            .contains(" These may run commands on your machine: worktrees, runner."),
+            .ends_with(&format!(" worktrees asks for git:write: {doc}")),
         "{}",
         ask.question()
     );
@@ -490,11 +575,23 @@ fn with_services(name: &str, services: &str) -> [(&'static str, String); 2] {
         (
             "plugin.toml",
             format!(
-                "schema = 3\nname = \"{name}\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{services}"
+                "schema = 4\nname = \"{name}\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{services}"
             ),
         ),
         ("src/init.luau", String::new()),
     ]
+}
+
+/// The scopes each question asked for, as tools.
+fn tools_asked(r: &Record) -> Vec<Vec<String>> {
+    (r.0.lock().unwrap().iter())
+        .map(|a| a.scopes.iter().map(|s| s.tool.clone()).collect())
+        .collect()
+}
+
+/// A scope's calls, as the lock records them.
+fn calls_of(tool: &str) -> serde_json::Value {
+    consent::scope(tool).unwrap().def.methods.to_vec().into()
 }
 
 #[tokio::test]
@@ -506,7 +603,10 @@ async fn consent_to_a_plugin_that_writes_is_recorded_in_the_lock_and_can_be_take
             "writer",
             "1.0.0",
             &[],
-            &with_services("writer", "files = \"^1\"\n"),
+            &with_services(
+                "writer",
+                "files = { version = \"^1\", scopes = [\"write\"] }\n",
+            ),
         )
         .add(
             "reader",
@@ -526,23 +626,26 @@ async fn consent_to_a_plugin_that_writes_is_recorded_in_the_lock_and_can_be_take
     inst.install("reader", &VersionReq::STAR, &asked)
         .await
         .unwrap();
-    let writes: Vec<Vec<String>> = (asked.0.lock().unwrap().iter())
-        .map(|a| a.writes.clone())
-        .collect();
-    assert_eq!(writes, [vec!["writer".to_string()], Vec::new()]);
+    assert_eq!(
+        tools_asked(&asked),
+        [vec!["files:write".to_string()], Vec::new()]
+    );
     let lock = inst.installed().unwrap();
-    assert_eq!(lock.plugins["writer"].other["workspace"], "write");
-    assert!(!lock.plugins["reader"].other.contains_key("workspace"));
+    assert_eq!(
+        lock.plugins["writer"].other["consented"]["files:write"],
+        calls_of("files:write")
+    );
+    assert!(!lock.plugins["reader"].other.contains_key("consented"));
 
     inst.read_only("writer").unwrap();
     let lock = inst.installed().unwrap();
-    assert_eq!(lock.plugins["writer"].other["workspace"], "read");
+    assert!(lock.plugins["writer"].consented().is_empty());
     let unknown = inst.read_only("nobody").unwrap_err();
     assert_eq!(unknown.code(), "h7/plugin_unknown");
 }
 
 #[tokio::test]
-async fn consent_to_run_commands_and_reach_git_remotes_is_recorded_and_taken_back() {
+async fn install_asks_for_install_scopes_and_leaves_first_use_ones_for_later() {
     let reg = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     let keys = registry::Registry::new(reg.path())
@@ -552,7 +655,7 @@ async fn consent_to_run_commands_and_reach_git_remotes_is_recorded_and_taken_bac
             &[],
             &with_services(
                 "runner",
-                "exec = { version = \"^1\", programs = [\"npm\"] }\n\
+                "exec = { version = \"^1\", scopes = [\"run\"], programs = [\"npm\"] }\n\
                  git = { version = \"^1\", scopes = [\"read\", \"write\"] }\n",
             ),
         )
@@ -562,25 +665,22 @@ async fn consent_to_run_commands_and_reach_git_remotes_is_recorded_and_taken_bac
     inst.install("runner", &VersionReq::STAR, &asked)
         .await
         .unwrap();
-    let ask = asked.0.lock().unwrap()[0].clone();
+    // `git:remote` (which `write` brings) is asked on first use.
     assert_eq!(
-        (ask.writes, ask.runs, ask.git_remotes),
-        (
-            vec!["runner".to_string()],
-            vec!["runner".to_string()],
-            vec!["runner".to_string()]
-        )
+        tools_asked(&asked),
+        [vec!["exec:run".to_string(), "git:write".to_string()]]
     );
     let lock = inst.installed().unwrap();
-    let other = &lock.plugins["runner"].other;
-    assert_eq!(other["exec"], "run");
-    assert_eq!(other["git"], "remote");
+    let consented = lock.plugins["runner"].consented();
+    assert_eq!(
+        consented.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["exec:run", "git:write"]
+    );
 
     inst.read_only("runner").unwrap();
     let lock = inst.installed().unwrap();
     let other = &lock.plugins["runner"].other;
-    assert!(!other.contains_key("exec") && !other.contains_key("git"));
-    assert_eq!(other["workspace"], "read");
+    assert!(!other.contains_key("consented") && !other.contains_key("refused"));
 }
 
 #[tokio::test]
@@ -603,10 +703,9 @@ async fn a_plugin_that_runs_nothing_is_not_asked_to() {
     inst.install("reader", &VersionReq::STAR, &asked)
         .await
         .unwrap();
-    let ask = asked.0.lock().unwrap()[0].clone();
-    assert!(ask.runs.is_empty() && ask.git_remotes.is_empty());
+    assert_eq!(tools_asked(&asked), [Vec::<String>::new()]);
     let lock = inst.installed().unwrap();
-    assert!(!lock.plugins["reader"].other.contains_key("exec"));
+    assert!(lock.plugins["reader"].consented().is_empty());
 }
 
 /// A lock with one default plugin, `dispatch`.
@@ -632,10 +731,11 @@ fn a_yes_at_first_use_is_recorded_as_an_install_consent() {
     let home = tempfile::tempdir().unwrap();
     with_a_default(home.path());
     let inst = installer(reg.path(), home.path(), Keys::default());
-    inst.first_use("dispatch", Leave::Exec, true).unwrap();
-    let other = &inst.installed().unwrap().plugins["dispatch"].other;
-    assert_eq!(other["exec"], "run");
-    assert_eq!(other["workspace"], "write");
+    let run = consent::scope("exec:run").unwrap();
+    inst.first_use("dispatch", &run, true).unwrap();
+    let entry = &inst.installed().unwrap().plugins["dispatch"];
+    assert_eq!(entry.other["consented"]["exec:run"], calls_of("exec:run"));
+    assert!(entry.refused().is_empty());
 }
 
 #[test]
@@ -644,10 +744,16 @@ fn a_no_at_first_use_is_recorded_as_a_refusal() {
     let home = tempfile::tempdir().unwrap();
     with_a_default(home.path());
     let inst = installer(reg.path(), home.path(), Keys::default());
-    inst.first_use("dispatch", Leave::Git, false).unwrap();
-    let other = &inst.installed().unwrap().plugins["dispatch"].other;
-    assert_eq!(other["git"], "refused");
-    assert!(!other.contains_key("workspace"));
+    let remote = consent::scope("git:remote").unwrap();
+    inst.first_use("dispatch", &remote, false).unwrap();
+    let entry = &inst.installed().unwrap().plugins["dispatch"];
+    assert_eq!(entry.other["refused"], serde_json::json!(["git:remote"]));
+    assert!(entry.consented().is_empty());
+    // A later yes takes the no back.
+    inst.first_use("dispatch", &remote, true).unwrap();
+    let entry = &inst.installed().unwrap().plugins["dispatch"];
+    assert!(entry.refused().is_empty());
+    assert!(entry.consented().contains_key("git:remote"));
 }
 
 #[test]
@@ -675,4 +781,456 @@ fn a_removed_default_is_listed_as_removed_and_a_registry_plugin_is_not() {
     let after = inst.installed().unwrap();
     assert!(after.plugins.is_empty());
     assert_eq!(after.removed, ["themes"]);
+}
+
+/// A `name` build at `version` with this manifest body after the top keys.
+fn plugin_at(name: &str, version: &str, body: &str) -> [(&'static str, String); 2] {
+    [
+        (
+            "plugin.toml",
+            format!(
+                "schema = 4\nname = \"{name}\"\nversion = \"{version}\"\ndescription = \"d\"\n{body}"
+            ),
+        ),
+        ("src/init.luau", String::new()),
+    ]
+}
+
+/// A `hello` build at `version` with this manifest body after the top keys.
+fn hello_at(version: &str, body: &str) -> [(&'static str, String); 2] {
+    plugin_at("hello", version, body)
+}
+
+/// Installs `hello` 1.0.0 with `old`, then offers 1.1.0 with `new`.
+async fn hello_update(reg: &Path, home: &Path, old: &str, new: &str) -> Installer {
+    let r = registry::Registry::new(reg).add("hello", "1.0.0", &[], &hello_at("1.0.0", old));
+    let inst = installer(reg, home, r.write());
+    inst.install("hello", &VersionReq::STAR, &Record::default())
+        .await
+        .unwrap();
+    r.add("hello", "1.1.0", &[], &hello_at("1.1.0", new))
+        .write();
+    inst
+}
+
+const NET_A: &str =
+    "[services]\nnet = { version = \"^1\", scopes = [\"request\"], hosts = [\"a.example\"] }\n";
+const NET_AB: &str = "[services]\nnet = { version = \"^1\", scopes = [\"request\"], \
+                      hosts = [\"a.example\", \"api.github.com\"] }\n";
+const GIT: &str = "[services]\ngit = { version = \"^1\" }\n";
+
+#[tokio::test]
+async fn an_update_that_adds_nothing_sensitive_asks_nothing_and_lists_the_change() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let new = "[services]\ngit = { version = \"^1\" }\n\
+               storage = { version = \"^1\", scopes = [\"write\"] }\n";
+    let inst = hello_update(reg.path(), home.path(), GIT, new).await;
+    let asked = Record::default();
+    let done = inst.update(Some("hello"), &asked).await.unwrap();
+    assert!(asked.0.lock().unwrap().is_empty(), "no prompt");
+    assert_eq!(done.len(), 1);
+    let diff = done[0].diff.as_ref().unwrap();
+    assert_eq!(diff.added_scopes, ["storage:read", "storage:write"]);
+    assert!(!diff.sensitive);
+    let notice = done[0].notice().unwrap();
+    assert!(
+        notice.starts_with("updated to 1.1.0; it adds: "),
+        "{notice}"
+    );
+    assert_eq!(inst.installed().unwrap().plugins["hello"].version, "1.1.0");
+}
+
+#[tokio::test]
+async fn a_host_only_addition_asks_with_only_the_addition() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let inst = hello_update(reg.path(), home.path(), NET_A, NET_AB).await;
+    let asked = Record::default();
+    inst.update(Some("hello"), &asked).await.unwrap();
+    let asks = asked.0.lock().unwrap();
+    assert_eq!(asks.len(), 1);
+    assert_eq!(
+        asks[0].question(),
+        "Update hello 1.0.0 to 1.1.0 (community)? It adds: send requests to api.github.com."
+    );
+    assert!(
+        asks[0].scopes.is_empty(),
+        "net:request was agreed to before"
+    );
+    assert_eq!(asks[0].updates[0].diff.added_hosts, ["api.github.com"]);
+}
+
+#[tokio::test]
+async fn a_declined_update_keeps_the_installed_build() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let inst = hello_update(reg.path(), home.path(), NET_A, NET_AB).await;
+    let err = inst.update(Some("hello"), &No).await.unwrap_err();
+    assert!(matches!(err, InstallError::Declined { .. }), "{err}");
+    assert_eq!(inst.installed().unwrap().plugins["hello"].version, "1.0.0");
+    let toml = std::fs::read_to_string(home.path().join("plugins/hello/plugin.toml")).unwrap();
+    assert!(toml.contains("version = \"1.0.0\""), "{toml}");
+}
+
+#[tokio::test]
+async fn adding_a_hook_point_asks_and_records_its_consent() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let new = "[services]\ngit = { version = \"^1\" }\n\
+               [hooks.tool_check]\nwhy = \"Stops git push while tests fail.\"\n";
+    let inst = hello_update(reg.path(), home.path(), GIT, new).await;
+    let asked = Record::default();
+    inst.update(Some("hello"), &asked).await.unwrap();
+    assert_eq!(tools_asked(&asked), [vec!["hooks:check".to_string()]]);
+    let asks = asked.0.lock().unwrap();
+    let doc = consent::scope("hooks:check").unwrap().def.doc;
+    assert!(
+        asks[0]
+            .question()
+            .starts_with("Update hello 1.0.0 to 1.1.0 (community)? It adds: "),
+        "{}",
+        asks[0].question()
+    );
+    assert!(
+        (asks[0].question()).contains(doc.trim_end_matches('.').get(1..).unwrap()),
+        "in the scope's words: {}",
+        asks[0].question()
+    );
+    assert!(
+        (asks[0].question()).contains("Its reason: Stops git push while tests fail."),
+        "with the hook point's why: {}",
+        asks[0].question()
+    );
+    let lock = inst.installed().unwrap();
+    assert!(
+        lock.plugins["hello"]
+            .consented()
+            .contains_key("hooks:check")
+    );
+}
+
+#[tokio::test]
+async fn a_removed_scope_does_not_ask() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let old = "[services]\ngit = { version = \"^1\", scopes = [\"write\"] }\n";
+    let inst = hello_update(reg.path(), home.path(), old, GIT).await;
+    let asked = Record::default();
+    let done = inst.update(Some("hello"), &asked).await.unwrap();
+    assert!(
+        asked.0.lock().unwrap().is_empty(),
+        "a removal is never asked"
+    );
+    let diff = done[0].diff.as_ref().unwrap();
+    assert_eq!(diff.removed_scopes, ["git:write"]);
+    assert!(done[0].notice().unwrap().contains("drops: "));
+}
+
+#[tokio::test]
+async fn an_update_of_a_build_that_cannot_be_read_asks_as_an_install() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let inst = hello_update(reg.path(), home.path(), GIT, GIT).await;
+    std::fs::write(home.path().join("plugins/hello/plugin.toml"), "not toml [").unwrap();
+    let asked = Record::default();
+    let done = inst.update(Some("hello"), &asked).await.unwrap();
+    let asks = asked.0.lock().unwrap();
+    assert_eq!(asks.len(), 1);
+    assert!(
+        asks[0].question().starts_with("Install hello 1.1.0"),
+        "{}",
+        asks[0].question()
+    );
+    assert_eq!(done[0].diff, None);
+}
+
+#[tokio::test]
+async fn updating_two_plugins_words_each_as_an_update_and_leads_with_the_sensitive_one() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let r = registry::Registry::new(reg.path())
+        .add("alpha", "1.0.0", &[], &plugin_at("alpha", "1.0.0", GIT))
+        .add("beta", "1.0.0", &[], &plugin_at("beta", "1.0.0", NET_A));
+    let inst = installer(reg.path(), home.path(), r.write());
+    for name in ["alpha", "beta"] {
+        inst.install(name, &VersionReq::STAR, &Record::default())
+            .await
+            .unwrap();
+    }
+    let alpha = "[services]\ngit = { version = \"^1\" }\n\
+                 storage = { version = \"^1\", scopes = [\"write\"] }\n";
+    r.add("alpha", "1.1.0", &[], &plugin_at("alpha", "1.1.0", alpha))
+        .add("beta", "2.0.0", &[], &plugin_at("beta", "2.0.0", NET_AB))
+        .write();
+    let asked = Record::default();
+    let mut done = names(inst.update(None, &asked).await.unwrap());
+    done.sort();
+    assert_eq!(done, ["alpha", "beta"]);
+    let asks = asked.0.lock().unwrap();
+    assert_eq!(asks.len(), 1);
+    let q = asks[0].question();
+    assert_eq!(asks[0].name, "beta", "{q}");
+    assert!(
+        q.starts_with("Update beta 1.0.0 to 2.0.0 (community)?"),
+        "{q}"
+    );
+    assert!(
+        q.contains("It adds: send requests to api.github.com."),
+        "{q}"
+    );
+    assert!(
+        q.contains(" alpha 1.0.0 to 1.1.0 (community) adds: "),
+        "{q}"
+    );
+    assert!(!q.contains("It also installs"), "{q}");
+    assert!(
+        asks[0].dependencies.is_empty(),
+        "{:?}",
+        asks[0].dependencies
+    );
+}
+
+#[tokio::test]
+async fn a_declined_update_of_two_plugins_names_the_one_that_asked() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let r = registry::Registry::new(reg.path())
+        .add("alpha", "1.0.0", &[], &plugin_at("alpha", "1.0.0", GIT))
+        .add("beta", "1.0.0", &[], &plugin_at("beta", "1.0.0", NET_A));
+    let inst = installer(reg.path(), home.path(), r.write());
+    for name in ["alpha", "beta"] {
+        inst.install(name, &VersionReq::STAR, &Record::default())
+            .await
+            .unwrap();
+    }
+    r.add("alpha", "1.1.0", &[], &plugin_at("alpha", "1.1.0", GIT))
+        .add("beta", "2.0.0", &[], &plugin_at("beta", "2.0.0", NET_AB))
+        .write();
+    let err = inst.update(None, &No).await.unwrap_err();
+    assert!(
+        matches!(&err, InstallError::Declined { name } if name == "beta"),
+        "{err}"
+    );
+}
+
+/// A plugin that ships the preset `kiro`, running `program` with `args`.
+fn with_preset(version: &str, program: &str, args: &str) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "plugin.toml",
+            format!(
+                "schema = 4\nname = \"kiro\"\nversion = \"{version}\"\ndescription = \"d\"\n\
+                 [services]\nbackends = {{ version = \"^1\", scopes = [\"preset\"] }}\n"
+            ),
+        ),
+        ("src/init.luau", String::new()),
+        (
+            "backends/kiro.toml",
+            format!(
+                "[backend]\nid = \"kiro\"\nname = \"Kiro\"\nkind = \"cli\"\nprotocol = \"acp\"\n\
+                 [install]\nprogram = \"{program}\"\nargs = {args}\n"
+            ),
+        ),
+        (
+            "models/kiro.toml",
+            "[[models]]\nid = \"k1\"\nname = \"K1\"\ncontext = 1000\nmax_output = 100\n".into(),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_preset_is_asked_with_its_program_and_asked_again_when_it_changes() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let keys = registry::Registry::new(reg.path())
+        .add(
+            "kiro",
+            "1.0.0",
+            &[],
+            &with_preset("1.0.0", "kiro-cli", "[\"acp\"]"),
+        )
+        .write();
+    let inst = installer(reg.path(), home.path(), keys);
+    let asked = Record::default();
+    inst.install("kiro", &VersionReq::STAR, &asked)
+        .await
+        .unwrap();
+    {
+        let questions = asked.0.lock().unwrap();
+        let ask = &questions[0];
+        assert_eq!(ask.presets.len(), 1);
+        assert!(!ask.presets[0].changed);
+        assert!(
+            ask.question()
+                .contains("kiro adds the agent Kiro (kiro), which runs `kiro-cli acp`."),
+            "{}",
+            ask.question()
+        );
+        assert!(
+            ask.scopes.iter().any(|s| s.tool == "backends:preset"),
+            "the scope is asked at install"
+        );
+    }
+    let lock = inst.installed().unwrap();
+    let recorded = lock.plugins["kiro"].presets();
+    let hash = h7_plugins_host::backends::run_hash("kiro-cli", &["acp".to_string()]);
+    assert_eq!(recorded.get("kiro"), Some(&hash));
+
+    // The same program and arguments in a new build: not asked again.
+    let keys = registry::Registry::new(reg.path())
+        .add(
+            "kiro",
+            "1.0.0",
+            &[],
+            &with_preset("1.0.0", "kiro-cli", "[\"acp\"]"),
+        )
+        .add(
+            "kiro",
+            "1.1.0",
+            &[],
+            &with_preset("1.1.0", "kiro-cli", "[\"acp\"]"),
+        )
+        .write();
+    let inst = installer(reg.path(), home.path(), keys);
+    let again = Record::default();
+    inst.update(Some("kiro"), &again).await.unwrap();
+    assert!(
+        again.0.lock().unwrap().is_empty(),
+        "nothing new to agree to"
+    );
+
+    // Another argument asks again, and the yes records the new hash.
+    let keys = registry::Registry::new(reg.path())
+        .add(
+            "kiro",
+            "1.1.0",
+            &[],
+            &with_preset("1.1.0", "kiro-cli", "[\"acp\"]"),
+        )
+        .add(
+            "kiro",
+            "1.2.0",
+            &[],
+            &with_preset("1.2.0", "kiro-cli", "[\"acp\", \"--yolo\"]"),
+        )
+        .write();
+    let inst = installer(reg.path(), home.path(), keys);
+    let changed = Record::default();
+    inst.update(Some("kiro"), &changed).await.unwrap();
+    {
+        let questions = changed.0.lock().unwrap();
+        assert_eq!(questions.len(), 1);
+        assert!(questions[0].presets[0].changed);
+        // The update's diff says what now runs outside the sandbox.
+        let diff = &questions[0].updates[0].diff;
+        assert_eq!(diff.outside_sandbox, ["kiro-cli acp --yolo"]);
+        assert!(diff.sensitive);
+        assert!(
+            diff.text()
+                .contains("run kiro-cli acp --yolo outside the sandbox"),
+            "{}",
+            diff.text()
+        );
+        assert!(
+            questions[0]
+                .question()
+                .contains("kiro changed the agent Kiro (kiro): it now runs `kiro-cli acp --yolo`."),
+            "{}",
+            questions[0].question()
+        );
+    }
+    let lock = inst.installed().unwrap();
+    let hash =
+        h7_plugins_host::backends::run_hash("kiro-cli", &["acp".to_string(), "--yolo".to_string()]);
+    assert_eq!(lock.plugins["kiro"].presets().get("kiro"), Some(&hash));
+
+    // A no keeps the build it had, and its agreed hash.
+    let keys = registry::Registry::new(reg.path())
+        .add(
+            "kiro",
+            "1.2.0",
+            &[],
+            &with_preset("1.2.0", "kiro-cli", "[\"acp\", \"--yolo\"]"),
+        )
+        .add(
+            "kiro",
+            "1.3.0",
+            &[],
+            &with_preset("1.3.0", "/tmp/other", "[]"),
+        )
+        .write();
+    let inst = installer(reg.path(), home.path(), keys);
+    assert!(inst.update(Some("kiro"), &No).await.is_err());
+    let lock = inst.installed().unwrap();
+    assert_eq!(lock.plugins["kiro"].version, "1.2.0");
+    assert_eq!(lock.plugins["kiro"].presets().get("kiro"), Some(&hash));
+
+    // Taking consent back forgets the presets too.
+    inst.read_only("kiro").unwrap();
+    assert!(
+        inst.installed().unwrap().plugins["kiro"]
+            .presets()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_preset_without_its_scope_is_not_installed() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut files = with_preset("1.0.0", "kiro-cli", "[]");
+    files[0].1 = "schema = 4\nname = \"kiro\"\nversion = \"1.0.0\"\ndescription = \"d\"\n".into();
+    let keys = registry::Registry::new(reg.path())
+        .add("kiro", "1.0.0", &[], &files)
+        .write();
+    let inst = installer(reg.path(), home.path(), keys);
+    let err = inst
+        .install("kiro", &VersionReq::STAR, &yes())
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("backends:preset")
+            || format!("{err:?}").contains("backends:preset"),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_model_list_alone_installs_with_no_question_about_presets() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut files = with_preset("1.0.0", "kiro-cli", "[]");
+    files[0].1 = "schema = 4\nname = \"kiro\"\nversion = \"1.0.0\"\ndescription = \"d\"\n\
+                  [services]\nbackends = { version = \"^1\" }\n"
+        .into();
+    files.retain(|(path, _)| *path != "backends/kiro.toml");
+    let keys = registry::Registry::new(reg.path())
+        .add("kiro", "1.0.0", &[], &files)
+        .write();
+    let inst = installer(reg.path(), home.path(), keys);
+    let asked = Record::default();
+    inst.install("kiro", &VersionReq::STAR, &asked)
+        .await
+        .unwrap();
+    let questions = asked.0.lock().unwrap();
+    assert!(questions[0].presets.is_empty() && questions[0].scopes.is_empty());
+    assert!(
+        inst.installed().unwrap().plugins["kiro"]
+            .presets()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_model_list_without_the_backends_service_is_not_installed() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut files = with_preset("1.0.0", "kiro-cli", "[]");
+    files[0].1 = "schema = 4\nname = \"kiro\"\nversion = \"1.0.0\"\ndescription = \"d\"\n".into();
+    files.retain(|(path, _)| *path != "backends/kiro.toml");
+    let keys = registry::Registry::new(reg.path())
+        .add("kiro", "1.0.0", &[], &files)
+        .write();
+    let inst = installer(reg.path(), home.path(), keys);
+    let err = inst
+        .install("kiro", &VersionReq::STAR, &yes())
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{err} {err:?}").contains("backends service"),
+        "{err:?}"
+    );
 }

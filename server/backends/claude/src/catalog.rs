@@ -4,15 +4,48 @@
 //!
 //! That answer can also hold account details: only `models` and
 //! `commands` are read from it.
+//!
+//! The answer gives no context window: each model takes its window from
+//! `backend.toml`'s `[[models]] context` by id, so a moved thread's seed
+//! is sized against it (routes spec 7.3).
 
-use h7_backend_contract::EventBody;
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
 use h7_backend_contract::catalog::{
     self, CommandSource, OptionChoice, ProviderCommand, ProviderModel,
 };
+use h7_backend_contract::{BackendManifest, EventBody};
 use serde_json::Value;
+
+use crate::backend::MANIFEST;
 
 /// The id under which the CLI lists its default model.
 const DEFAULT: &str = "default";
+
+/// The context windows of `backend.toml`'s models by id. `default` is the
+/// manifest's default model. Empty if the manifest does not parse, which
+/// its own tests rule out.
+static WINDOWS: LazyLock<BTreeMap<String, u64>> = LazyLock::new(|| {
+    let Ok(manifest) = BackendManifest::parse(MANIFEST) else {
+        return BTreeMap::new();
+    };
+    let mut windows: BTreeMap<String, u64> = manifest
+        .models
+        .iter()
+        .map(|m| (m.id.clone(), m.context))
+        .collect();
+    if let Some(m) = manifest.default_model() {
+        windows.insert(DEFAULT.to_owned(), m.context);
+    }
+    windows
+});
+
+/// The context window of the model the CLI lists as `id`, when
+/// `backend.toml` knows it.
+fn window(id: &str) -> Option<u64> {
+    WINDOWS.get(id).copied()
+}
 
 /// The events in a successful `initialize` answer (its `response`): the
 /// whole model list, then the whole command list, each followed by the
@@ -52,6 +85,7 @@ fn model(entry: &Value) -> Option<ProviderModel> {
             label: level.clone(),
             help: String::new(),
             value: level,
+            risk: None,
         })
         .collect();
     Some(ProviderModel {
@@ -62,7 +96,7 @@ fn model(entry: &Value) -> Option<ProviderModel> {
         // images.
         images: true,
         is_default: id == DEFAULT,
-        context_window: None,
+        context_window: window(&id),
         options: catalog::effort_option(choices, None).into_iter().collect(),
         id,
     })

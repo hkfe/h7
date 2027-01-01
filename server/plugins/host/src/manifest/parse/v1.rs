@@ -1,9 +1,11 @@
 //! Schema 1, read leniently.
 
+use h7_errors::codes;
+
 use super::ck::Ck;
 use super::names::program_name;
 use super::{blank, check_name};
-use crate::manifest::problem::{Level, Problem};
+use crate::manifest::problem::{Problem, Severity};
 use crate::manifest::services;
 use crate::manifest::{Dep, Listed, Manifest, Permissions};
 
@@ -83,7 +85,7 @@ pub(super) fn add_v1_permission(
 
 /// A schema-1 permission warning for plugin `name`.
 pub(super) fn v1_warning(name: &str, message: String) -> Problem {
-    Problem::core(name, "manifest_invalid", message).with_level(Level::Warn)
+    Problem::core(name, codes::MANIFEST_INVALID, message).with_level(Severity::Warn)
 }
 
 /// The message for a `run` entry that is not a [`program_name`].

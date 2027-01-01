@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use h7_backend_claude::{ClaudeBackend, ClaudeDriver, ClaudeTaint};
-use h7_backend_contract::{Approval, Backend, EventBody};
+use h7_backend_contract::{Approval, Backend, EventBody, codes};
 use h7_backend_runtime::{
     CliBackend, CliDriver, DriverError, Input, RpcOutbox, SessionStart, TaintPolicy, taint,
 };
@@ -240,4 +240,86 @@ fn web_tools_taint_their_results() {
         taint::WEB
     );
     assert!(backend.driver(&SessionStart::new("claude", "/w")).is_ok());
+}
+
+/// The code of each notice, for a driver told to resume `s-1`.
+fn notices(out: &[&str], stderr: &str) -> Vec<String> {
+    let mut start = SessionStart::new("claude", "/w");
+    start.resume = Some("s-1".into());
+    let mut d = driver(&start);
+    let mut events = Vec::new();
+    for line in out {
+        events.extend(d.feed(format!("{line}\n").as_bytes()));
+    }
+    events.extend(d.finish());
+    events.extend(d.exited(stderr));
+    let notices = events.into_iter().filter_map(|e| match e.body {
+        EventBody::Notice { code, .. } => code,
+        _ => None,
+    });
+    notices.collect()
+}
+
+#[test]
+fn only_a_missing_chat_is_a_session_not_found() {
+    let lost = "No conversation found with session ID: s-1";
+    let result = |why: &str| {
+        json!({"type": "result", "subtype": "error_during_execution", "is_error": true,
+               "errors": [why]})
+        .to_string()
+    };
+    let not_found = codes::SESSION_NOT_FOUND;
+    // On stderr, in the stream, and in both: said once.
+    assert_eq!(notices(&[], &format!("a warning\n{lost}\n")), [not_found]);
+    assert_eq!(notices(&[&result(lost)], ""), [not_found]);
+    assert_eq!(notices(&[&result(lost)], lost), [not_found]);
+    // Anything else keeps the chat.
+    for other in [
+        "Invalid API key. Please run /login",
+        "No conversation found with session ID: s-2",
+        "EACCES: permission denied",
+        "",
+    ] {
+        assert!(notices(&[], other).is_empty(), "{other}");
+        assert_eq!(
+            notices(&[&result(other)], ""),
+            [codes::TURN_FAILED],
+            "{other}"
+        );
+    }
+    // Once the chat is open the words are only words.
+    let init = json!({"type": "system", "subtype": "init", "session_id": "s-1"}).to_string();
+    assert_eq!(notices(&[&init, &result(lost)], lost), [codes::TURN_FAILED]);
+}
+
+#[test]
+fn a_refused_login_is_told_apart_from_other_failed_turns() {
+    let said = |error: Option<&str>| {
+        json!({"type": "assistant", "error": error,
+               "message": {"model": "<synthetic>", "content": []}})
+        .to_string()
+    };
+    let failed = json!({"type": "result", "is_error": true, "result": "401"}).to_string();
+    let refused = said(Some("authentication_failed"));
+    // The next turn starts afresh.
+    assert_eq!(
+        notices(&[&refused, &failed, &failed], ""),
+        [codes::LOGIN_REFUSED, codes::TURN_FAILED]
+    );
+    for other in [None, Some("rate_limit")] {
+        assert_eq!(notices(&[&said(other), &failed], ""), [codes::TURN_FAILED]);
+    }
+}
+
+#[test]
+fn without_a_chat_to_resume_none_can_be_missing() {
+    let mut d = driver(&SessionStart::new("claude", "/w"));
+    let said = d.exited("No conversation found with session ID: s-1");
+    assert!(said.is_empty(), "{said:?}");
+}
+
+#[test]
+fn claude_takes_slash_commands() {
+    // A thread that moved here sends them without the conversation.
+    assert!(backend().manifest().capabilities.commands);
 }

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use h7_backend_contract::{Approval, BackendEvent, EventBody, SubagentSupport};
+use h7_backend_contract::{Approval, BackendEvent, EventBody, SubagentStatus, SubagentSupport};
 use h7_kernel::store::ActorStore;
 use h7_kernel::{Address, MsgId, taint};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -16,7 +16,7 @@ use crate::codes;
 use crate::mirror::{Mirror, MirrorState, Record, RecordBody, Routed, kinds};
 use crate::record::{LiveEvent, RecordError, Recorder};
 use crate::session::{
-    Engine, EngineError, Input, NoTaint, SessionEvent, SessionStart, TaintPolicy,
+    Engine, EngineError, Input, Life, NoTaint, SessionEvent, SessionStart, TaintPolicy,
 };
 use crate::warm::WarmState;
 
@@ -133,6 +133,10 @@ struct Pumped {
 struct Cmd {
     input: Input,
     cause: Option<MsgId>,
+    /// A message that asks for a summary turn (`send_summary`).
+    summary: bool,
+    /// The taint a user message's entry carries (`send_marked`).
+    taint: u32,
     /// `true` when the input is durable (or records nothing).
     done: oneshot::Sender<bool>,
 }
@@ -199,10 +203,46 @@ impl BackendSession {
     /// An input that could not be recorded (the log failed, or the recorder
     /// is gone) is not sent: [`EngineError::Unrecorded`].
     pub async fn send(&self, input: Input, cause: Option<MsgId>) -> Result<(), EngineError> {
+        self.send_cmd(input, cause, false, taint::CLEAN).await
+    }
+
+    /// [`BackendSession::send`], a user message's entry marked with
+    /// `taint`: a message a plugin rewrote carries the plugin taint.
+    pub async fn send_marked(
+        &self,
+        input: Input,
+        cause: Option<MsgId>,
+        taint: u32,
+    ) -> Result<(), EngineError> {
+        self.send_cmd(input, cause, false, taint).await
+    }
+
+    /// Sends `prompt` as a summary turn (routes spec 8.2). The prompt is
+    /// not logged as the person's message, the turn's start is logged
+    /// with purpose `summary`, and the agent's text in that turn is not
+    /// logged: the thread logs it as a `context_summary`. The tap still
+    /// gets every event.
+    pub async fn send_summary(&self, prompt: String) -> Result<(), EngineError> {
+        let input = Input::User {
+            text: prompt,
+            images: Vec::new(),
+        };
+        self.send_cmd(input, None, true, taint::CLEAN).await
+    }
+
+    async fn send_cmd(
+        &self,
+        input: Input,
+        cause: Option<MsgId>,
+        summary: bool,
+        taint: u32,
+    ) -> Result<(), EngineError> {
         let (done, recorded) = oneshot::channel();
         let cmd = Cmd {
             input: input.clone(),
             cause,
+            summary,
+            taint,
             done,
         };
         let durable = match self.cmds.send(cmd).await {
@@ -215,12 +255,23 @@ impl BackendSession {
         self.engine.send(input).await
     }
 
+    /// The engine's process now, if it has one.
+    pub fn pid(&self) -> Option<u32> {
+        self.engine.pid()
+    }
+
     pub fn status(&self) -> watch::Receiver<SessionStatus> {
         self.status.clone()
     }
 
+    /// The engine's process, to know when it is gone.
+    pub fn life(&self) -> Option<Life> {
+        self.engine.life()
+    }
+
     /// Stops the engine, waits for the pump to record everything it sent,
-    /// and returns the warm state (spec 7.3: hot to warm).
+    /// and returns the warm state (spec 7.3: hot to warm). Whether the
+    /// process is gone by then is for [`Self::life`] to say.
     pub async fn stop(self, grace: Duration) -> Result<WarmState, SessionError> {
         let BackendSession {
             engine,
@@ -271,6 +322,18 @@ struct Pump {
     /// Which thread asked each open approval or question.
     asked: HashMap<String, Address>,
     cmds_open: bool,
+    /// Where a summary turn stands (`send_summary`).
+    summary: SummaryTurn,
+}
+
+/// Where a summary turn stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SummaryTurn {
+    None,
+    /// Its prompt went to the engine; the next turn is the summary turn.
+    Asked,
+    /// It runs: the agent's text is not logged.
+    Running,
 }
 
 impl Pump {
@@ -296,7 +359,10 @@ impl Pump {
             None => Mirror::new(root.clone(), taint),
         }
         .with_support(support);
-        let mut recorder = Recorder::new(store, codec, root.clone()).with_cwd(start.cwd.clone());
+        // The codec stamps the session's route on what it writes.
+        let mut recorder = Recorder::new(store, codec, root.clone())
+            .with_cwd(start.cwd.clone())
+            .with_route(start.route());
         if let Some(live) = live {
             recorder = recorder.with_live(live);
         }
@@ -314,6 +380,7 @@ impl Pump {
             turn: None,
             asked: HashMap::new(),
             cmds_open: true,
+            summary: SummaryTurn::None,
         }
     }
 
@@ -355,13 +422,15 @@ impl Pump {
                 }
             }
         }
+        // The engine closed its channel without an exit event, or said more
+        // after it.
+        let expected = self.stopping();
+        self.end_agents(expected).await;
         if self.error.is_none()
             && let Err(e) = self.recorder.flush_dirty().await
         {
             self.fail(e);
         }
-        // The engine closed its channel without an exit event.
-        let expected = self.stopping();
         self.exited(Exit {
             code: None,
             expected,
@@ -410,13 +479,31 @@ impl Pump {
         self.tap(&event, cmds).await;
         match event {
             SessionEvent::Backend(event) => {
+                // A model the backend reports is the route's from here on.
+                if event.agent.is_none()
+                    && let EventBody::ModelChanged { model } = &event.body
+                {
+                    self.recorder.set_model(model);
+                }
+                let main = event.agent.is_none();
+                let started = main && matches!(event.body, EventBody::TurnStarted);
+                let ended = main && matches!(event.body, EventBody::TurnEnded { .. });
+                if started && self.summary == SummaryTurn::Asked {
+                    self.summary = SummaryTurn::Running;
+                }
                 let routed = self.mirror.route(event);
                 let cause = self.turn;
                 for one in routed {
-                    self.record(one, cause).await;
+                    if let Some(one) = self.summary_record(one, started) {
+                        self.record(one, cause).await;
+                    }
+                }
+                if ended {
+                    self.summary = SummaryTurn::None;
                 }
             }
             SessionEvent::Exited { code, expected, .. } => {
+                self.end_agents(expected).await;
                 if self.error.is_none()
                     && let Err(e) = self.recorder.flush_dirty().await
                 {
@@ -424,6 +511,21 @@ impl Pump {
                 }
                 self.exited(Exit { code, expected });
             }
+        }
+    }
+
+    /// Records the end of every subagent still open. They ran in the engine's
+    /// process tree, which is gone, and nothing else will say that they
+    /// ended: their threads would show as running for good.
+    async fn end_agents(&mut self, expected: bool) {
+        let status = if expected {
+            SubagentStatus::Stopped
+        } else {
+            SubagentStatus::Interrupted
+        };
+        let cause = self.turn;
+        for one in self.mirror.end_all(status) {
+            self.record(one, cause).await;
         }
     }
 
@@ -448,8 +550,38 @@ impl Pump {
         });
     }
 
+    /// What a summary turn records of `one`: its start with purpose
+    /// `summary`, and none of the agent's text, which the thread logs as
+    /// the summary. Anything else as it is.
+    fn summary_record(&self, one: Routed, started: bool) -> Option<Routed> {
+        if self.summary != SummaryTurn::Running {
+            return Some(one);
+        }
+        match one {
+            Routed::Log(mut r) if r.thread == self.root => {
+                if started && matches!(r.body, RecordBody::Event(EventBody::TurnStarted)) {
+                    r.body = RecordBody::SummaryTurn;
+                } else if matches!(r.body, RecordBody::Event(EventBody::Text { .. })) {
+                    return None;
+                }
+                Some(Routed::Log(r))
+            }
+            Routed::Live { thread, body } => match body {
+                EventBody::TextDelta { .. } if thread == self.root => None,
+                body => Some(Routed::Live { thread, body }),
+            },
+            one => Some(one),
+        }
+    }
+
     async fn command(&mut self, cmd: Cmd) {
-        let Cmd { input, cause, done } = cmd;
+        let Cmd {
+            input,
+            cause,
+            summary,
+            taint: marked,
+            done,
+        } = cmd;
         let gated = matches!(input, Input::Approval { .. } | Input::Answer { .. });
         if gated
             && self.error.is_none()
@@ -459,13 +591,27 @@ impl Pump {
             self.fail(e);
         }
         let routed = match input {
-            Input::User { text, images } => {
+            // H7's own prompt is not the person's message: the turn's
+            // start says what it is.
+            Input::User { .. } if summary => {
                 if self.queued.len() >= QUEUED_MAX {
                     self.queued.remove(0);
                 }
                 self.queued.push(cause);
-                // The agent gets a swap's handoff; the log keeps only what
-                // the person wrote.
+                self.summary = SummaryTurn::Asked;
+                Vec::new()
+            }
+            Input::User { text, images } => {
+                // A summary prompt whose turn never started is over.
+                if self.summary == SummaryTurn::Asked {
+                    self.summary = SummaryTurn::None;
+                }
+                if self.queued.len() >= QUEUED_MAX {
+                    self.queued.remove(0);
+                }
+                self.queued.push(cause);
+                // The agent gets a seed's history (or an old swap's
+                // handoff); the log keeps only what the person wrote.
                 let body = RecordBody::UserMessage {
                     text: crate::handoff::without_frame(&text).to_owned(),
                     images: images.len(),
@@ -474,7 +620,7 @@ impl Pump {
                     thread: self.root.clone(),
                     kind: kinds::USER_MESSAGE,
                     body,
-                    taint: taint::CLEAN,
+                    taint: marked,
                 })]
             }
             Input::Approval {
@@ -533,7 +679,8 @@ impl Pump {
                 output,
                 is_error,
             })),
-            Input::Interrupt
+            Input::Precheck { .. }
+            | Input::Interrupt
             | Input::SetModel { .. }
             | Input::SetMode { .. }
             | Input::SetEffort { .. } => Vec::new(),

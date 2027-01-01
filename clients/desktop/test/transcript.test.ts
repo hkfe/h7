@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
-import type { Event } from "../src/protocol"
+import type { Event } from "../src/model"
 import { batchLine } from "../src/view/tools"
 import { type Item, Transcript } from "../src/view/transcript"
 
@@ -37,8 +37,8 @@ function word(item: Item): string {
 }
 const drawn = (t: Transcript) => t.blocks().map((b) => (b.folded ? `[${b.items.length}]` : b.items.map(word).join(", ")))
 const keys = (t: Transcript) => t.blocks().map((b) => b.key)
-const live = (chunks: string[], delta = true) => {
-  const t = new Transcript(() => delta)
+const live = (chunks: string[]) => {
+  const t = new Transcript()
   t.apply(bash("1", "build"), 1000)
   for (const chunk of chunks) t.apply(output(chunk), 1200)
   return t.tool("1")!
@@ -188,11 +188,6 @@ describe("a running tool's output", () => {
     const broken = live([emoji]).live
     expect(broken).toEqual(["y".repeat(64 * 1024 - 1), "😀z"])
     expect(live([emoji.slice(0, 64 * 1024 - 1), emoji.slice(64 * 1024 - 1)]).live).toEqual(broken)
-  })
-
-  test("from a server without output.delta, each event is whole lines", () => {
-    expect(live(["working", "working 50%", "a\nb\n"], false).live).toEqual(["working", "working 50%", "a", "b"])
-    expect(live(["working", " 50%"]).live).toEqual(["working 50%"])
   })
 
   test("a lone \\r redraws the open line instead of adding to it", () => {
@@ -412,7 +407,7 @@ describe("who is told", () => {
 })
 
 test("the golden scenes play whole: every tool has its result, and no key comes twice", () => {
-  const golden = join(import.meta.dir, "../../../qa/golden/v1")
+  const golden = join(import.meta.dir, "fixtures/golden/v1")
   for (const scene of ["transcript/tool-kinds", "transcript/text", "approvals/allowed", "approvals/denied", "agents/subagents"]) {
     const t = new Transcript()
     let calls = 0

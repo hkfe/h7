@@ -179,12 +179,12 @@ revolutionize, blazing, powerful, robust, cutting-edge, game-changing.
 | --- | --- | --- |
 | `/` | `site/index.html` | landing |
 | `/docs` | `render_index` in `devtools/docs/h7docs/render.py` | docs |
-| `/docs/guide/{install,first-thread,keys,config,plugins,update,troubleshooting}` | `docs/guide/*.md` | docs |
-| `/docs/plugins/*` (the registry: one page per plugin) | `plugin-registry`, `h7docs/plugins.py` | docs |
+| `/docs/guide/{install,first-thread,keys,config,accounts,plugins,update,troubleshooting}` | `docs/guide/*.md` | docs |
+| `/docs/plugins/*` (the registry: one page per plugin) | `plugins/`, `h7docs/plugins.py` | docs |
 | New: the plugin API, e.g. `/docs/api/{core-and-plugins,manifest,contract,api}` | `docs/plugins/*.md` (`api.md` is generated: render it, do not edit it) | docs |
 | Optional: `/docs/guide/{packages,docker,backends}` | `docs/{packages,docker,backends}.md` | docs |
 | `/design/specimen` | `site/design/specimen.html` | shared (S0) |
-| `/install.sh`, `/install.ps1` | copied by `scripts/site-build.sh` | unchanged |
+| `/install.sh`, `/install.ps1` | copied by `devtools/scripts/site-build.sh` | unchanged |
 
 The landing page: a headline that says what H7 is, the install command,
 then one section per idea (chats outlive the window; every thread in one
@@ -225,14 +225,14 @@ cannot do without it, in a small, separate commit that says why.
   `docs/brand/h7-logo-512.png`), `site/img/apple-touch-icon.png`
 - `site/img/landing/` (the optimised screenshots)
 - `site/design/specimen.html`, `site/design/specimen.css`, this file
-- `vercel.json`, `scripts/site-build.sh`, `.github/workflows/site.yml`
+- `site/vercel.json`, `devtools/scripts/site-build.sh`, `.github/workflows/site.yml`
 
 ## Rules for every page
 
 - Load `/style.css` first, then the page's own stylesheet. No inline
-  `style=` or `<script>`: the CSP (`vercel.json`) blocks them.
+  `style=` or `<script>`: the CSP (`site/vercel.json`) blocks them.
 - Link every stylesheet and script with `?v=` and a hash of the file:
-  `vercel.json` caches CSS and JS for a day but HTML not at all. The docs
+  `site/vercel.json` caches CSS and JS for a day but HTML not at all. The docs
   pages get it from `chrome.asset`; after changing a CSS or JS file, run
   `python devtools/docs/h7docs/chrome.py site/index.html site/design/specimen.html`
   (a test fails until you do).

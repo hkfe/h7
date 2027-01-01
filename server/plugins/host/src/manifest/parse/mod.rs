@@ -1,11 +1,14 @@
-//! Reading `plugin.toml`: schemas 3 and 2 strictly, schema 1 leniently.
+//! Reading `plugin.toml`: schemas 4, 3 and 2 strictly, schema 1 leniently.
+//! Schema 4 is plugin API 3; schema 3 is plugin API 2, read so that
+//! `plugin check` and `plugin migrate` can say what to change.
 
 use std::collections::BTreeMap;
 
+use h7_errors::codes;
 use toml::Value;
 
 use crate::manifest::doc::Doc;
-use crate::manifest::problem::{Level, Problem};
+use crate::manifest::problem::{Problem, Severity};
 use crate::manifest::{H7Req, Load, Manifest, Permissions, RESERVED, Runs};
 
 /// A key path, from string slices.
@@ -33,7 +36,7 @@ const MAX_MANIFEST: usize = 256 << 10;
 const MAX_PROBLEMS: usize = 100;
 
 /// Reads one `plugin.toml`. `file` names it in problems. Schema 1 (no
-/// `schema` key) is read leniently; schemas 2 and 3 strictly.
+/// `schema` key) is read leniently; schemas 2, 3 and 4 strictly.
 pub fn parse(text: &str, file: &str) -> Result<crate::manifest::Manifest, Vec<Problem>> {
     parse_as(text, file, false)
 }
@@ -44,7 +47,7 @@ fn parse_as(text: &str, file: &str, headers_rule: bool) -> Result<Manifest, Vec<
     if text.len() > MAX_MANIFEST {
         return Err(vec![Problem::core(
             "",
-            "manifest_invalid",
+            codes::MANIFEST_INVALID,
             format!(
                 "{file} is {} bytes; a manifest is at most {} KiB",
                 text.len(),
@@ -57,7 +60,7 @@ fn parse_as(text: &str, file: &str, headers_rule: bool) -> Result<Manifest, Vec<
         Err(e) => {
             let mut p = Problem::core(
                 "",
-                "manifest_invalid",
+                codes::MANIFEST_INVALID,
                 format!("{file} is not valid TOML: {}", e.message),
             );
             p.at = Some(e.at);
@@ -84,10 +87,11 @@ fn parse_as(text: &str, file: &str, headers_rule: bool) -> Result<Manifest, Vec<
         Some(Value::Integer(1)) => 1,
         Some(Value::Integer(2)) => 2,
         Some(Value::Integer(3)) => 3,
+        Some(Value::Integer(4)) => 4,
         Some(other) => {
             ck.bad(
                 path!["schema"],
-                format!("schema {other} is not one this H7 reads (1, 2 or 3); update H7"),
+                format!("schema {other} is not one this H7 reads (1 to 4); update H7"),
             );
             return Err(ck.problems);
         }
@@ -98,14 +102,15 @@ fn parse_as(text: &str, file: &str, headers_rule: bool) -> Result<Manifest, Vec<
             v1::v1(&mut ck)
         }
         2 => v2::v2(&mut ck),
-        _ => v3::v3(&mut ck),
+        3 => v3::v3(&mut ck, false),
+        _ => v3::v3(&mut ck, true),
     };
     finish(manifest, ck.problems)
 }
 
 fn finish(manifest: Option<Manifest>, problems: Vec<Problem>) -> Result<Manifest, Vec<Problem>> {
     match manifest {
-        Some(mut m) if !problems.iter().any(|p| p.level == Level::Error) => {
+        Some(mut m) if !problems.iter().any(|p| p.level == Severity::Error) => {
             for p in &mut m.warnings {
                 p.plugin.clone_from(&m.name);
             }
@@ -118,12 +123,12 @@ fn finish(manifest: Option<Manifest>, problems: Vec<Problem>) -> Result<Manifest
         _ => {
             let mut problems: Vec<Problem> = problems
                 .into_iter()
-                .filter(|p| p.level == Level::Error)
+                .filter(|p| p.level == Severity::Error)
                 .collect();
             if problems.is_empty() {
                 problems.push(Problem::core(
                     "",
-                    "manifest_invalid",
+                    codes::MANIFEST_INVALID,
                     "the manifest is not valid",
                 ));
             }
@@ -158,6 +163,10 @@ fn blank(name: String) -> Manifest {
         commands: BTreeMap::new(),
         keys: BTreeMap::new(),
         tools: BTreeMap::new(),
+        hooks: BTreeMap::new(),
+        schedule: BTreeMap::new(),
+        provides: BTreeMap::new(),
+        uses: BTreeMap::new(),
         settings: Vec::new(),
         errors: BTreeMap::new(),
         exports: None,
@@ -210,7 +219,7 @@ fn check_name(ck: &mut Ck<'_>, legacy: bool) -> Option<String> {
         return Some(name);
     }
     if legacy && legacy_name(&name) {
-        ck.warn("name_legacy", path!["name"], format!("the name {name:?} is allowed only in schema 1; schema 2 names are lowercase letters, digits and dashes"));
+        ck.warn(codes::MANIFEST_NAME_LEGACY, path!["name"], format!("the name {name:?} is allowed only in schema 1; schema 2 names are lowercase letters, digits and dashes"));
         return Some(name);
     }
     ck.lenient = false;

@@ -2,7 +2,7 @@
 // line that is a part of the day: the last 15 minutes to 24 hours, or as much
 // before. It is to scale, and only those that ran in it have a row.
 
-import type { Agent } from "../protocol"
+import type { Agent } from "../model"
 import { type AgentRow, type Filter, tableOf, type Totals } from "./swarm"
 
 /** In percent of the line, 0 to 100, always inside it; one that took no time has no width. */
@@ -16,6 +16,8 @@ export interface Bar {
   /** When that was. */
   from: number
   to: number
+  /** It is over, and nobody says since when: `to` is `from`. */
+  endless?: true
 }
 
 export interface TimeRow extends AgentRow {
@@ -85,8 +87,9 @@ const DAY = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" 
 
 /** The time of day as the user's system writes it: `14:30`, or `2:30pm`. */
 export const timeOf = (at: number) => TIME.format(at).replace(/[\s\u202f]+([AP]M)$/i, (_, half: string) => half.toLowerCase())
-/** The day, or both days: `26 Dec`, `25 – 26 Dec`. */
-export const daysOf = (from: number, to: number) => DAY.formatRange(from, to)
+/** The day, or both days: `26 Dec`, `25 – 26 Dec`. Over New Year a range would name both years, for which there is no room and no need. */
+export const daysOf = (from: number, to: number) =>
+  new Date(from).getFullYear() === new Date(to).getFullYear() ? DAY.formatRange(from, to) : `${DAY.format(from)} – ${DAY.format(to)}`
 
 /** Round times of the user's clock, also on a day that has 23 or 25 hours. */
 function ticksOf(from: number, to: number, step: number): Tick[] {
@@ -125,13 +128,16 @@ function longestOf(rows: readonly { depth: number; key: string; bar: Bar }[]): S
 
 /** The rows as the table has them, but by when they began. Without `range` the shortest that has them all; without `end` it goes to the last that is known. */
 export function timelineOf(
-  agents: readonly Agent[],
+  all: readonly Agent[],
   { filter = "all", chosen, past, now = Date.now(), range, end }: { filter?: Filter; chosen?: ReadonlyMap<string, boolean>; past?: ReadonlySet<string>; now?: number; range?: Range; end?: number } = {},
 ): Timeline {
+  // One that waits for its turn to start has no place on it.
+  const agents = all.filter((agent) => agent.started_at > 0)
   const table = (chosen?: ReadonlyMap<string, boolean>) => tableOf(agents, { filter, sort: { by: "start", down: false }, chosen, past, now })
-  const { rows, totals } = table(chosen)
+  const { rows } = table(chosen)
+  const { totals } = tableOf(all, { past, now })
   /** With every swarm open: a closed one covers what it hides. */
-  const all = table(new Map(agents.map(({ id }) => [id, true]))).rows
+  const every = table(new Map(agents.map(({ id }) => [id, true]))).rows
   const works = agents.some(working)
   // An end that is not known, or before the start, is no time at all.
   const endOf = (agent: Agent) => Math.max(agent.started_at, agent.ended_at ?? agent.started_at)
@@ -149,7 +155,7 @@ export function timelineOf(
   /** What each depth has come to since the last row above it. */
   const under: (Ran | undefined)[] = []
   // From the last: those under one are counted before it is.
-  for (const { agent, depth } of all.toReversed()) {
+  for (const { agent, depth } of every.toReversed()) {
     const ran: Ran = { from: agent.started_at, to: working(agent) ? last : endOf(agent), running: working(agent) }
     own.set(agent.id, ran)
     const sum = join(ran, under[depth + 1])
@@ -162,7 +168,7 @@ export function timelineOf(
   /** Those that ran in it, and all over them. */
   const shown = new Set<string>()
   const over: string[] = []
-  for (const { agent, depth } of all) {
+  for (const { agent, depth } of every) {
     over.length = depth
     over.push(agent.id)
     if (meets(own.get(agent.id)!, from, to)) for (const id of over) shown.add(id)
@@ -173,7 +179,7 @@ export function timelineOf(
     .map((row) => {
       const ran = (row.open === false ? whole : own).get(row.key)!
       const left = at(ran.from)
-      return { ...row, inside: meets(ran, from, to), bar: { left, width: percent(at(ran.to) - left), running: ran.running, ms: ran.to - ran.from, from: ran.from, to: ran.to } }
+      return { ...row, inside: meets(ran, from, to), bar: { left, width: percent(at(ran.to) - left), running: ran.running, ms: ran.to - ran.from, from: ran.from, to: ran.to, ...(row.agent.ended_at === undefined && !ran.running && ran.to === ran.from ? { endless: true as const } : {}) } }
     })
   const longest = longestOf(barred)
   const runs = [...own.values()]

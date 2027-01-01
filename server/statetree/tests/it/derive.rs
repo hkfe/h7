@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use h7_statetree::Value;
 use h7_statetree::derive::{DeriveError, Deriver, Derivers, Op, Tx, child};
 use h7_statetree::traits::TreeRead;
+use h7_statetree::tree::StateTree;
 use support::*;
 
 /// A tiny `TreeRead`, so this task does not wait for Task 3's `StateTree` (review C6).
@@ -350,5 +351,40 @@ fn tx_get_handles_null_and_ancestor_removal() {
         tx.get(&agent, "status"),
         Some(Value::from("done")),
         "a set after the remove is seen"
+    );
+}
+
+#[test]
+fn tx_children_add_what_it_wrote_and_drop_what_it_removed() {
+    let mut tree = StateTree::new(types());
+    let t = a("h7://you/laptop/thread/1");
+    let one = a("h7://you/laptop/thread/1/agent/1");
+    let deep = a("h7://you/laptop/thread/1/agent/1/agent/9");
+    tree.set(&one, "status", "running".into(), None).unwrap();
+    tree.set(&deep, "status", "running".into(), None).unwrap();
+    tree.set(
+        &a("h7://you/laptop/thread/10/agent/5"),
+        "status",
+        "running".into(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        tree.children(&t, "agent"),
+        vec![one.clone()],
+        "only direct children of that thread"
+    );
+    let two = a("h7://you/laptop/thread/1/agent/2");
+    let mut tx = Tx::new(&tree);
+    tx.set(&two, "status", "starting");
+    tx.set(&t, "status", "running");
+    assert_eq!(tx.children(&t, "agent"), vec![one.clone(), two.clone()]);
+    assert!(tx.children(&t, "prompt").is_empty());
+    tx.remove(&one);
+    assert_eq!(tx.children(&t, "agent"), vec![two.clone()]);
+    tx.remove(&t);
+    assert!(
+        tx.children(&t, "agent").is_empty(),
+        "removing the parent removes its children"
     );
 }

@@ -5,12 +5,12 @@
 [service]
 name = "Approvals"
 key = "approvals"
-version = "1.1.0"
+version = "1.2.0"
 doc = "Rules that answer tool approvals."
 
 [types.Rule]
-doc = "A rule: decision is allow, deny or ask; pattern is matched against the tool's input by the gate; folder unset means everywhere."
-fields = { id = { n = 1, type = "string" }, tool = { n = 2, type = "string" }, pattern = { n = 3, type = "string" }, decision = { n = 4, type = "string" }, folder = { n = 5, type = "string?" }, created_ms = { n = 6, type = "time" }, by = { n = 7, type = "address" } }
+doc = "A rule: decision is allow, deny or ask; pattern is matched against the tool's input by the gate; folder unset means everywhere. tool is a tool kind (run, edit, create, look, web, agent, plan, mcp, other) or a plugin tool (<plugin>.<tool>, <plugin>.*), so the rule holds on every backend. A tool name a backend gave (Bash, Write) is read as its kind; any other name matches only that name."
+fields = { id = { n = 1, type = "string" }, tool = { n = 2, type = "string", doc = "run(git push*) globs the command; edit, create and look glob each path; web globs the host." }, pattern = { n = 3, type = "string" }, decision = { n = 4, type = "string" }, folder = { n = 5, type = "string?" }, created_ms = { n = 6, type = "time" }, by = { n = 7, type = "address" } }
 
 [calls.list_rules]
 doc = "Every rule, or those for one folder and the global ones."
@@ -50,7 +50,22 @@ log = true
 fields = { id = { n = 1, type = "string" } }
 
 [errors.approvals_bad_rule]
+title = "The approval rule is not valid"
 doc = "The rule is not valid."
 message = "that rule is not valid: {why}"
 next = "decision is allow, deny or ask; tool and pattern are not empty"
 fields = { why = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[scopes.read]
+doc = "See the rules that answer tool approvals."
+basic = true
+
+[scopes.write]
+doc = "Add deny and ask rules for tool approvals, and remove the rules it added."
+implies = ["read"]
+sensitive = true
+eager = true

@@ -3,7 +3,7 @@ name: Preview
 # Pull request previews: a pull request labelled `preview` gets its builds
 # (build.yml, every target) published as the rolling pre-release
 # `preview-pr-<N>`, with SHA256SUMS and manifest.json, on every push.
-# `h7 update --pr N` installs it and follows it (tools/h7up/release.py);
+# `h7 update --pr N` installs it and follows it (packaging/h7up/release.py);
 # `h7 update --channel stable` goes back. Closing the pull request (or
 # taking the label off) deletes the release and its tag.
 #

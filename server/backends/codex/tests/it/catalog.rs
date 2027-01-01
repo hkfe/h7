@@ -296,3 +296,37 @@ fn replies_to_other_requests_are_handed_over_unchanged() {
         Ok(json!({"data": [], "nextCursor": null}))
     );
 }
+
+/// Each model's window (routes spec 7.3): the one `model/list` gives,
+/// else `[seed.windows]`. A model with neither has none here: the catalog
+/// fills it from the window a turn on it ran with.
+#[test]
+fn a_model_carries_the_listed_or_seeded_window() {
+    let mut parser = parser();
+    parser.handler_mut().set_windows(
+        [("legacy".to_owned(), 64_000), ("listed".to_owned(), 1)]
+            .into_iter()
+            .collect(),
+    );
+    let first = parser.handler_mut().list_models();
+    let mut page = pages("one_page").remove(0);
+    page["data"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"model": "listed", "contextWindow": 400_000}));
+    let (events, _) = run(&mut parser, &first, vec![page]);
+    let models = offered(&events).remove(0);
+    let windows: Vec<(&str, Option<u64>)> = models
+        .iter()
+        .map(|m| (m.id.as_str(), m.context_window))
+        .collect();
+    assert_eq!(
+        windows,
+        [
+            ("gpt-5.5-codex", None),
+            ("codex-mini", None),
+            ("legacy", Some(64_000)),
+            ("listed", Some(400_000)),
+        ]
+    );
+}

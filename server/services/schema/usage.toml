@@ -9,8 +9,16 @@ version = "1.0.0"
 doc = "Tokens used by day and model, and what the caller's budget allows."
 
 [types.DayUsage]
-doc = "One model's use on one day (UTC)."
-fields = { day = { n = 1, type = "string" }, model = { n = 2, type = "string" }, input_tokens = { n = 3, type = "u64" }, output_tokens = { n = 4, type = "u64" }, cache_read_tokens = { n = 5, type = "u64" }, cache_write_tokens = { n = 6, type = "u64" }, cost_usd = { n = 7, type = "f64" }, turns = { n = 8, type = "u32" } }
+doc = "One model's use on one day (UTC) on one backend. backend is the backend or account id the thread was on; unset when its log does not say."
+fields = { day = { n = 1, type = "string" }, model = { n = 2, type = "string" }, input_tokens = { n = 3, type = "u64" }, output_tokens = { n = 4, type = "u64" }, cache_read_tokens = { n = 5, type = "u64" }, cache_write_tokens = { n = 6, type = "u64" }, cost_usd = { n = 7, type = "f64" }, turns = { n = 8, type = "u32" }, backend = { n = 9, type = "string?" } }
+
+[types.PlanLimits]
+doc = "The plan limits one login last reported, in any thread. backend is the backend or account id. session and weekly are the shares used, 0 to 1. limited holds until resets_at_ms. paid_extra: the plan's limit is used up and turns go on with paid extra usage."
+fields = { backend = { n = 1, type = "string" }, session = { n = 2, type = "f64?" }, weekly = { n = 3, type = "f64?" }, resets_at_ms = { n = 4, type = "time?" }, limited = { n = 5, type = "bool" }, paid_extra = { n = 6, type = "bool?" }, at_ms = { n = 7, type = "time" } }
+
+[types.PlanLimitsBook]
+doc = "The stored form of the last plan limits (a derived redb value)."
+fields = { limits = { n = 1, type = "list<PlanLimits>" } }
 
 [types.UsageBook]
 doc = "The stored form of the usage index (a derived redb value)."
@@ -29,7 +37,7 @@ doc = "The caller's grant: caps, and tokens used where the limits keeper knows."
 fields = { token_budget = { n = 1, type = "u64?" }, tokens_used = { n = 2, type = "u64?" }, wall_budget_ms = { n = 3, type = "u64?" }, concurrency = { n = 4, type = "u32?" }, expires_at = { n = 5, type = "time" }, isolation = { n = 6, type = "string" } }
 
 [calls.days]
-doc = "Use by day and model from since_day (YYYY-MM-DD) on, oldest first."
+doc = "Use by day, model and backend from since_day (YYYY-MM-DD) on, oldest first. A caller without accounts:read gets the accounts of a backend summed under the backend's id."
 args = { since_day = { n = 1, type = "string?" } }
 returns = { rows = { n = 1, type = "list<DayUsage>" } }
 requires = { tool = "usage:read" }
@@ -42,6 +50,11 @@ returns = { rows = { n = 1, type = "list<PluginUsage>" } }
 requires = { tool = "usage:read" }
 errors = ["h7/usage_failed"]
 
+[calls.limits]
+doc = "The plan limits each backend and account last reported. They belong to the login, so every thread on it has them. A limit that was hit is left out once it has reset. A caller without accounts:read gets only the main logins."
+returns = { limits = { n = 1, type = "list<PlanLimits>" } }
+requires = { tool = "usage:read" }
+
 [calls.budget]
 doc = "The calling actor's own budget."
 returns = { budget = { n = 1, type = "Budget" } }
@@ -53,8 +66,22 @@ visibility = "replicated"
 log = true
 fields = { plugin = { n = 1, type = "string" }, model = { n = 2, type = "string" }, input_tokens = { n = 3, type = "u64" }, output_tokens = { n = 4, type = "u64" }, cost_usd = { n = 5, type = "f64?" } }
 
+[events.limits_changed]
+doc = "A backend or account reported other plan limits: read them again with limits."
+visibility = "replicated"
+log = false
+
 [errors.usage_failed]
+title = "Usage could not be read"
 doc = "The usage index could not be read."
 message = "usage failed: {why}"
 next = "try again; the index rebuilds from the logs"
 fields = { why = { n = 1, type = "string" } }
+class = "setup"
+severity = "warn"
+fixer = "person"
+retry = "yes"
+
+[scopes.read]
+doc = "See tokens used by day and model, and the plugin's own budget."
+basic = true

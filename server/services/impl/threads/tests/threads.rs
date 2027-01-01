@@ -4,7 +4,7 @@ use h7_services_api::pb::{thread as t, threads as th};
 use h7_services_host::Hosted;
 use h7_services_host::testing::{FakeOutbound, TestEnv, collect, unary};
 use h7_store::log::NewEntry;
-use h7_svc_threads::Threads;
+use h7_svc_threads::{Summaries, Summary, Threads};
 use h7_warden::{PathAccess, Paths};
 use prost::Message;
 
@@ -43,6 +43,25 @@ async fn create_resolves_the_folder_and_inits_the_thread() {
     let lent: h7_identity::Limits = serde_json::from_str(&init.creator_limits).unwrap();
     assert_eq!(lent, limits);
     assert_eq!(lent.isolation, h7_identity::Level::I1);
+    // A window that may choose accounts does not lend that to a thread.
+    let mut owner = limits.clone();
+    owner.tools = h7_identity::Tools::from_list(["*", "logs:read", "accounts:use"]);
+    let lending = env.ctx_out("client/tui", owner, out.clone());
+    unary(svc.dispatch(&lending, "create", &req.encode_to_vec()))
+        .await
+        .unwrap();
+    let init = t::InitRequest::decode(out.calls()[1].2.as_slice()).unwrap();
+    let lent: h7_identity::Limits = serde_json::from_str(&init.creator_limits).unwrap();
+    assert!(!lent.tools.allows("accounts:use"));
+    assert!(lent.tools.allows("logs:read") && lent.tools.allows("Bash"));
+    // Nor does this call choose one: it asks for no such right.
+    let account = th::CreateRequest {
+        backend: "claude.k7fm2q9x".into(),
+        ..req.clone()
+    };
+    let e = unary(svc.dispatch(&lending, "create", &account.encode_to_vec()));
+    assert_eq!(e.await.unwrap_err().code, "h7/bad_argument");
+    assert_eq!(out.calls().len(), 2);
     let bad = th::CreateRequest {
         cwd: "..".into(),
         ..req
@@ -69,7 +88,11 @@ async fn lists_and_pages_a_transcript() {
                 NewEntry::new(
                     thread.clone(),
                     "thread.text",
-                    t::TextEvent { text: text.into() }.encode_to_vec(),
+                    t::TextEvent {
+                        text: text.into(),
+                        origin: None,
+                    }
+                    .encode_to_vec(),
                 ),
             )
             .await
@@ -176,7 +199,11 @@ async fn transcript_never_shows_server_only_entries() {
         NewEntry::new(
             thread.clone(),
             "thread.text",
-            t::TextEvent { text: s.into() }.encode_to_vec(),
+            t::TextEvent {
+                text: s.into(),
+                origin: None,
+            }
+            .encode_to_vec(),
         )
     };
     store.logs().append(&thread, text("before")).await.unwrap();
@@ -293,7 +320,11 @@ async fn list_honours_prefix_and_refuses_foreign_ones() {
                 NewEntry::new(
                     thread.clone(),
                     "thread.text",
-                    t::TextEvent { text: "x".into() }.encode_to_vec(),
+                    t::TextEvent {
+                        text: "x".into(),
+                        origin: None,
+                    }
+                    .encode_to_vec(),
                 ),
             )
             .await
@@ -400,7 +431,11 @@ async fn the_position_before_an_entry_reads_exactly_that_entry() {
                 NewEntry::new(
                     thread.clone(),
                     kind,
-                    t::TextEvent { text: "x".into() }.encode_to_vec(),
+                    t::TextEvent {
+                        text: "x".into(),
+                        origin: None,
+                    }
+                    .encode_to_vec(),
                 ),
             )
             .await
@@ -432,4 +467,103 @@ async fn the_position_before_an_entry_reads_exactly_that_entry() {
             .collect();
         assert_eq!(got, [(seq, kind.to_owned())]);
     }
+}
+
+/// The summaries of one thread, by address.
+struct OneSummary(String);
+
+impl Summaries for OneSummary {
+    fn summary(&self, thread: &str) -> Option<Summary> {
+        (thread == self.0).then(|| Summary {
+            title: Some("Fix the build".into()),
+            state: Some(h7_services_api::pb::tree::ThreadState::Waiting as i32),
+            cwd: Some("/work".into()),
+            pinned: Some(true),
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn list_and_get_carry_the_summary_fields() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let (one, two) = (env.addr("thread/one"), env.addr("thread/two"));
+    for thread in [&one, &two] {
+        store
+            .logs()
+            .append(
+                thread,
+                NewEntry::new(
+                    thread.clone(),
+                    "thread.text",
+                    t::TextEvent {
+                        text: "hi".into(),
+                        origin: None,
+                    }
+                    .encode_to_vec(),
+                ),
+            )
+            .await
+            .unwrap();
+        store.logs().flush(thread).await.unwrap();
+    }
+    let svc = Threads::new(store.clone())
+        .unwrap()
+        .with_summaries(std::sync::Arc::new(OneSummary(one.to_string())));
+    let ctx = env.i1(&["threads:read"]);
+    let list = th::ListReply::decode(
+        unary(
+            svc.dispatch(
+                &ctx,
+                "list",
+                &th::ListRequest {
+                    prefix: None,
+                    limit: 10,
+                }
+                .encode_to_vec(),
+            ),
+        )
+        .await
+        .unwrap()
+        .as_slice(),
+    )
+    .unwrap();
+    let of = |addr: &h7_kernel::Address| {
+        list.threads
+            .iter()
+            .find(|i| i.address == addr.to_string())
+            .cloned()
+            .unwrap()
+    };
+    let summed = of(&one);
+    assert_eq!(summed.title.as_deref(), Some("Fix the build"));
+    assert_eq!(
+        summed.state,
+        Some(h7_services_api::pb::tree::ThreadState::Waiting as i32)
+    );
+    assert_eq!(summed.cwd.as_deref(), Some("/work"));
+    assert_eq!(summed.pinned, Some(true));
+    // A thread with no node yet leaves every summary field unset.
+    let bare = of(&two);
+    assert_eq!(
+        (bare.title, bare.state, bare.cwd, bare.pinned),
+        (None, None, None, None)
+    );
+    let got = th::GetReply::decode(
+        unary(
+            svc.dispatch(
+                &ctx,
+                "get",
+                &th::GetRequest {
+                    thread: one.to_string(),
+                }
+                .encode_to_vec(),
+            ),
+        )
+        .await
+        .unwrap()
+        .as_slice(),
+    )
+    .unwrap();
+    assert_eq!(got.info.unwrap().title.as_deref(), Some("Fix the build"));
 }

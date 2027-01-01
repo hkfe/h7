@@ -1,16 +1,21 @@
 //! The Rust `rt` module (what generated code needs at run time), the
-//! `registry` (the only permission list, every event, remote, node, action,
-//! capability, error and secret field) and `errors` (one thiserror + miette enum per service).
+//! `registry` (the only permission list, every event, log kind, remote,
+//! node, action, hook point, capability, error and secret field) and `errors` (one thiserror + miette enum per service).
 
 use std::fmt::Write as _;
 
 use heck::ToUpperCamelCase;
 
+use crate::emit::rust_errors::const_name;
 use crate::emit::{
-    HEADER_LINE, error_enum, event_static, method_static, node_static, remote_static, rust_ident,
+    error_enum, event_static, log_kind, method_static, node_static, remote_static, rust_ident,
+    summary,
 };
-use crate::ir::{BUILTIN_ERRORS, ErrorInfo, Ir, IrField, Requires, Service, package};
-use crate::model::{Coalesce, Direction, RemoteKind, Visibility, WorkspaceAccess};
+use crate::emit::{proto, rust_grants};
+use crate::ir::{ErrorInfo, Event, Ir, IrField, Requires, Service, Stability, package};
+use crate::model::{
+    CallStatus, Coalesce, Combine, Direction, Level, RemoteKind, Visibility, WorkspaceAccess,
+};
 use crate::types::{FieldType, Per, Scalar, TypeRef};
 
 pub const RT: &str = r#"
@@ -42,6 +47,31 @@ pub mod rt {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Per { Second, Minute }
 
+    /// Whether a call is served, or parked: in the types, failing
+    /// `h7/parked` when called (contract spec 7.1).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Status { Served, Parked }
+    /// How settled a call, event or hook point is (plugin API v3 spec
+    /// 16.5): stable for every plugin, proposed for dev plugins only,
+    /// internal for the plugins it names.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Level { Stable, Proposed, Internal }
+    /// A deprecated call, event or hook point: the release that
+    /// deprecated it, what to use instead (the schema's `use`) and the
+    /// release that removes it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Deprecated {
+        pub since: &'static str,
+        pub instead: Option<&'static str>,
+        pub removal: &'static str,
+    }
+    /// When a person is asked to agree to a scope (contract spec 7.4).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Consent { None, Install, FirstUse }
+    /// What a parameter's entries are.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ParamKind { Paths, Programs, Hosts, EnumList, ToolList }
+
     /// At most `count` per `per`, per session.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct Rate { pub count: u32, pub per: Per }
@@ -70,6 +100,68 @@ pub mod rt {
         pub vault: bool,
         pub request: &'static str,
         pub reply: &'static str,
+        pub status: Status,
+        pub level: Level,
+        /// The plugins an internal one is for, by name.
+        pub internal_for: &'static [&'static str],
+        /// The release it first appeared in, when the schema says.
+        pub since: Option<&'static str>,
+        pub deprecated: Option<Deprecated>,
+    }
+
+    /// One service's scopes and params (contract spec 7.2), local or on
+    /// the wire. A scope's tool is `<key>:<scope>`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ServiceGrant {
+        pub key: &'static str,
+        pub version: (u32, u32, u32),
+        pub local: bool,
+        pub scopes: &'static [ScopeDef],
+        pub params: &'static [ParamDef],
+    }
+
+    impl ServiceGrant {
+        /// Its scope with this name.
+        pub fn scope(&self, name: &str) -> Option<&'static ScopeDef> {
+            let scopes: &'static [ScopeDef] = self.scopes;
+            scopes.iter().find(|s| s.name == name)
+        }
+    }
+
+    /// A scope (contract spec 7.1): what a plugin may be granted.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ScopeDef {
+        pub name: &'static str,
+        /// What the person agrees to, in plain words.
+        pub doc: &'static str,
+        /// Granted when a plugin declares the service.
+        pub basic: bool,
+        /// Other scopes of the same service it includes.
+        pub implies: &'static [&'static str],
+        /// Whether a plugin may hold it at all.
+        pub grantable: bool,
+        /// Granting it on update needs fresh consent.
+        pub sensitive: bool,
+        pub consent: Consent,
+        /// Declaring it loads the plugin at start.
+        pub eager: bool,
+        /// Registry tiers that may declare it; empty for every tier.
+        pub tiers: &'static [&'static str],
+        /// The calls it holds, as `<service>.<call>`, sorted.
+        pub methods: &'static [&'static str],
+    }
+
+    /// A parameter a plugin declares next to the service (contract spec 7.1).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ParamDef {
+        pub name: &'static str,
+        pub kind: ParamKind,
+        /// A plugin that declares the service must set it.
+        pub required: bool,
+        /// The values it may hold (enum-list only).
+        pub values: &'static [&'static str],
+        /// Tokens only some tiers may use, with those tiers (paths only).
+        pub token_tiers: &'static [(&'static str, &'static [&'static str])],
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +173,27 @@ pub mod rt {
         /// `LogEntry.kind` when it is logged: `"<key>.<event>"`.
         pub log_kind: Option<&'static str>,
         pub message: &'static str,
+        pub level: Level,
+        /// The plugins an internal one is for, by name.
+        pub internal_for: &'static [&'static str],
+        /// The release it first appeared in, when the schema says.
+        pub since: Option<&'static str>,
+        pub deprecated: Option<Deprecated>,
+    }
+
+    /// A log kind (contract spec 6.4): a logged event as a `LogEntry` holds it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct KindInfo {
+        /// `<key>.<event>`, the `LogEntry.kind`.
+        pub kind: &'static str,
+        pub service: &'static str,
+        pub event: &'static str,
+        /// The event message, which the entry's payload holds.
+        pub message: &'static str,
+        /// The one line a client shows for it; `{field}` stands for that field's value.
+        pub summary: &'static str,
+        /// Server-only kinds never reach a client.
+        pub visibility: Visibility,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,14 +215,16 @@ pub mod rt {
         pub node: &'static str,
         pub path: &'static str,
         pub visibility: Visibility,
+        /// Node types that may sit below it: `Name` for this service's,
+        /// `key.Name` for another service's.
         pub children: &'static [&'static str],
         pub message: &'static str,
         /// The replicated-only message clients receive.
         pub view: Option<&'static str>,
     }
 
-    /// A client action that keys bind to. Keys stay local to each client;
-    /// the ids are shared.
+    /// A client action that keys bind to. The ids are shared; most keys
+    /// stay local to each client.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct ActionInfo {
         /// `<key>.<name>`.
@@ -118,6 +233,57 @@ pub mod rt {
         /// What clients show for it, in the server's words.
         pub label: &'static str,
         pub doc: &'static str,
+        /// Its default keys; empty leaves them to each client.
+        pub keys: &'static [&'static str],
+    }
+
+    /// A `/` command a window runs itself (contract spec 6.5). The catalog
+    /// lists it with the source `client`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ClientCommandInfo {
+        /// What the person types, without the slash.
+        pub name: &'static str,
+        pub service: &'static str,
+        pub label: &'static str,
+        pub doc: &'static str,
+        /// The id of the client action it runs.
+        pub action: &'static str,
+    }
+
+    /// How a hook point's chain ends (plugin API v3 spec 8.1): strictest
+    /// (deny over ask over pass), sequence (each hook sees the last one's
+    /// output) or first (the first verdict other than pass wins).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Combine { Strictest, Sequence, First }
+
+    /// A hook point (plugin API v3 spec 8.1): a fixed moment where plugins
+    /// act as one ordered chain.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct HookInfo {
+        /// Its schema key: what a manifest's `[hooks.<key>]` names.
+        pub key: &'static str,
+        pub service: &'static str,
+        /// Its dotted name: what Luau and docs use.
+        pub name: &'static str,
+        /// The scope a plugin must hold, `<key>:<scope>`.
+        pub scope: &'static str,
+        /// The input message a handler gets.
+        pub input: &'static str,
+        /// What a handler may answer, by `HookVerdict` value name.
+        pub verdicts: &'static [&'static str],
+        pub combine: Combine,
+        /// One deadline for the whole chain.
+        pub deadline_ms: u32,
+        /// What a fault, a timeout or a lost holder counts as, by default.
+        pub fail: &'static str,
+        /// What a plugin may pick instead in its manifest.
+        pub fail_choices: &'static [&'static str],
+        pub level: Level,
+        /// The plugins an internal one is for, by name.
+        pub internal_for: &'static [&'static str],
+        /// The release it first appeared in, when the schema says.
+        pub since: Option<&'static str>,
+        pub deprecated: Option<Deprecated>,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,16 +304,25 @@ pub mod rt {
         pub next: String,
         pub cause: String,
         pub details: Vec<u8>,
+        /// The raise site's values by field name; they fill the code's `fix`
+        /// (error codes spec 7.3). They do not travel on their own.
+        pub fields: Vec<(String, String)>,
     }
 
     impl ServiceError {
         pub fn new(code: &str, message: impl Into<String>, next: impl Into<String>) -> Self {
-            Self { code: code.to_string(), message: message.into(), next: next.into(), cause: String::new(), details: Vec::new() }
+            Self { code: code.to_string(), message: message.into(), next: next.into(), cause: String::new(), details: Vec::new(), fields: Vec::new() }
+        }
+
+        /// The same error with one more field value.
+        pub fn with_field(mut self, name: &str, value: impl Into<String>) -> Self {
+            self.fields.push((name.to_string(), value.into()));
+            self
         }
 
         /// `h7/bad_request`: the payload does not decode as the method's request.
         pub fn bad_request(why: impl std::fmt::Display) -> Self {
-            Self::new("h7/bad_request", format!("the call's arguments do not decode: {why}"), "check the call's arguments against the service docs")
+            Self::new("h7/bad_request", format!("the call's arguments do not decode: {why}"), "update the client or plugin that sent it, or tell its author")
         }
 
         /// `h7/unknown_method`.
@@ -188,18 +363,7 @@ pub mod rt {
         }
     }
 
-    impl From<ServiceError> for super::pb::common::ServiceError {
-        fn from(e: ServiceError) -> Self {
-            Self { code: e.code, message: e.message, next: e.next, cause: e.cause, details: e.details }
-        }
-    }
-
-    impl From<super::pb::common::ServiceError> for ServiceError {
-        fn from(e: super::pb::common::ServiceError) -> Self {
-            Self { code: e.code, message: e.message, next: e.next, cause: e.cause, details: e.details }
-        }
-    }
-
+__WIRE__
     /// What `dispatch` and `dispatch_remote` give back: one encoded reply, a
     /// stream of them, or nothing to send back (a one-way remote).
     pub enum Dispatched<'a> {
@@ -245,10 +409,48 @@ pub mod rt {
 }
 "#;
 
+/// How `rt::ServiceError` crosses to and from the wire, without the error
+/// codes envelope.
+pub const WIRE_PLAIN: &str = r#"    impl From<ServiceError> for super::pb::common::ServiceError {
+        fn from(e: ServiceError) -> Self {
+            Self { code: e.code, message: e.message, next: e.next, cause: e.cause, details: e.details }
+        }
+    }
+
+    impl From<super::pb::common::ServiceError> for ServiceError {
+        fn from(e: super::pb::common::ServiceError) -> Self {
+            Self { code: e.code, message: e.message, next: e.next, cause: e.cause, details: e.details, fields: Vec::new() }
+        }
+    }
+
+"#;
+
+/// The same with the envelope (error codes spec 9.2): the crate's own
+/// `problem` module fills `problem` from the registry, and reads the new
+/// name of a renamed code back from it.
+pub const WIRE_PROBLEM: &str = r#"    impl From<ServiceError> for super::pb::common::ServiceError {
+        fn from(e: ServiceError) -> Self {
+            super::problem::to_wire(e)
+        }
+    }
+
+    impl From<super::pb::common::ServiceError> for ServiceError {
+        fn from(e: super::pb::common::ServiceError) -> Self {
+            super::problem::from_wire(e)
+        }
+    }
+
+"#;
+
 const LOOKUPS: &str = r#"
     /// The call `service.method`, if the schema has it.
     pub fn method(service: &str, method: &str) -> Option<&'static MethodInfo> {
         METHODS.iter().copied().find(|m| m.service == service && m.method == method)
+    }
+
+    /// The grant table of the service with this key, local or not.
+    pub fn grant(key: &str) -> Option<&'static ServiceGrant> {
+        GRANTS.iter().find(|g| g.key == key)
     }
 
     /// The event `service.event`, if the schema has it.
@@ -266,6 +468,63 @@ const LOOKUPS: &str = r#"
         ACTIONS.iter().find(|a| a.id == id)
     }
 
+    /// True if no action takes `first`, the first key of a chord written as
+    /// the keymap writes it (`ctrl+b`), outside a plugin's own surface
+    /// (`surface` false) or in it (`surface` true). In its own surface a
+    /// plugin has the input keys and plain characters.
+    pub fn key_reserved(first: &str, surface: bool) -> bool {
+        if RESERVED_CORE_KEYS.contains(&first) {
+            return true;
+        }
+        !surface && (RESERVED_INPUT_KEYS.contains(&first) || first.chars().count() == 1)
+    }
+
+    /// The reserved first key of `chord` (`"ctrl+c"`, `"j"`, `"<leader>g"`,
+    /// `"Escape x"`), if it has one, in a plugin's own surface (`surface`
+    /// true) or outside it. A rough normal form, enough to refuse: modifiers
+    /// and names lower case, the usual aliases (`escape`, `return`, `pgup`,
+    /// `pgdn`). A chord that starts with `<leader>` starts with the leader,
+    /// which is not reserved.
+    pub fn reserved_start(chord: &str, surface: bool) -> Option<String> {
+        fn alias(name: &str) -> String {
+            match name.to_ascii_lowercase().as_str() {
+                "escape" => "esc".into(),
+                "return" => "enter".into(),
+                "pgup" => "pageup".into(),
+                "pgdn" => "pagedown".into(),
+                other => other.into(),
+            }
+        }
+        let first = chord.split_whitespace().next()?;
+        if first.len() >= 8 && first.is_char_boundary(8) && first[..8].eq_ignore_ascii_case("<leader>") {
+            return None;
+        }
+        let first = match first.rsplit_once('+') {
+            Some((mods, name)) if !name.is_empty() && name.chars().count() > 1 => {
+                format!("{}+{}", mods.to_ascii_lowercase(), alias(name))
+            }
+            Some((mods, name)) => format!("{}+{}", mods.to_ascii_lowercase(), name.to_lowercase()),
+            None if first.chars().count() == 1 => first.to_string(),
+            None => alias(first),
+        };
+        key_reserved(&first, surface).then_some(first)
+    }
+
+    /// The client command with this name (no slash), if the schema has it.
+    pub fn client_command(name: &str) -> Option<&'static ClientCommandInfo> {
+        CLIENT_COMMANDS.iter().find(|c| c.name == name)
+    }
+
+    /// The hook point with this schema key (`tool_check`), if the schema has it.
+    pub fn hook(key: &str) -> Option<&'static HookInfo> {
+        HOOKS.iter().find(|h| h.key == key)
+    }
+
+    /// The hook point with this dotted name (`tool.check`), if the schema has it.
+    pub fn hook_named(name: &str) -> Option<&'static HookInfo> {
+        HOOKS.iter().find(|h| h.name == name)
+    }
+
     /// The error with this code, built in or declared.
     pub fn error(code: &str) -> Option<&'static ErrorInfo> {
         ERRORS.iter().find(|e| e.code == code)
@@ -275,34 +534,44 @@ const LOOKUPS: &str = r#"
     pub fn event_by_log_kind(kind: &str) -> Option<&'static EventInfo> {
         EVENTS.iter().copied().find(|e| e.log_kind == Some(kind))
     }
+
+    /// The log kind with this name (`<key>.<event>`), if the schema has it.
+    pub fn kind(kind: &str) -> Option<&'static KindInfo> {
+        KINDS.iter().find(|k| k.kind == kind)
+    }
 "#;
 
 pub fn emit(ir: &Ir) -> String {
-    let mut o = String::from(RT);
-    o.push_str(&registry(ir));
-    o.push_str(&errors(ir));
+    emit_with(ir, false)
+}
+
+/// [`emit`], and with `codes` the typed errors name each code by its
+/// `h7_errors::codes` constant, so the crate then needs `h7-errors`.
+pub fn emit_with(ir: &Ir, codes: bool) -> String {
+    // GRANTS holds the local services too; nothing else here does.
+    let grants = rust_grants::emit(ir);
+    // Local services are not on the wire.
+    let ir = &ir.wire();
+    // Only the real schema has the envelope and the registry that fills it.
+    let wire = if codes && proto::has_problems(ir) {
+        WIRE_PROBLEM
+    } else {
+        WIRE_PLAIN
+    };
+    let mut o = RT.replace("__WIRE__\n", wire);
+    o.push_str(&registry(ir, &grants));
+    o.push_str(&errors(ir, codes));
     o
 }
 
-/// `error_specs.rs` for `h7-services-api`: the schema's declared errors as
-/// `h7_errors::ErrorSpec`s, for `h7_errors::Registry::from_parts` (Plan 11a).
-/// Built-in codes live in `h7_errors::BUILTIN`, so they are not repeated.
-pub fn error_specs(ir: &Ir) -> String {
-    let mut o = format!(
-        "// {HEADER_LINE}\n/// The schema's declared errors, for `h7_errors::Registry::from_parts` next to `h7_errors::BUILTIN`.\npub static SPECS: &[h7_errors::ErrorSpec] = &[\n"
-    );
-    for e in &ir.errors {
-        let _ = writeln!(
-            o,
-            "    h7_errors::ErrorSpec {{ code: h7_errors::Code::new({:?}), title: {:?}, next: {:?}, doc: {:?} }},",
-            e.code,
-            e.message,
-            e.next,
-            e.doc.trim()
-        );
+/// A code as a `&str` expression: its `h7_errors::codes` constant with
+/// `codes`, else the literal.
+fn code_text(code: &str, codes: bool) -> String {
+    if codes {
+        format!("h7_errors::codes::{}.as_str()", const_name(code))
+    } else {
+        format!("{code:?}")
     }
-    o.push_str("];\n");
-    o
 }
 
 fn full(s: &Service, message: &str) -> String {
@@ -314,6 +583,30 @@ fn some_str(v: Option<&str>) -> String {
         Some(s) => format!("Some({s:?})"),
         None => "None".to_string(),
     }
+}
+
+/// The level, `internal_for`, `since` and `deprecated` fields of a
+/// `MethodInfo`, `EventInfo` or `HookInfo` (plugin API v3 spec 16.5).
+pub fn stability(st: &Stability) -> String {
+    let level = match st.level {
+        Level::Stable => "Level::Stable",
+        Level::Proposed => "Level::Proposed",
+        Level::Internal => "Level::Internal",
+    };
+    let deprecated = match &st.deprecated {
+        Some(d) => format!(
+            "Some(Deprecated {{ since: {:?}, instead: {}, removal: {:?} }})",
+            d.since,
+            some_str(d.use_.as_deref()),
+            d.removal
+        ),
+        None => "None".to_string(),
+    };
+    format!(
+        "level: {level}, internal_for: &{:?}, since: {}, deprecated: {deprecated}",
+        st.internal_for,
+        some_str(st.since.as_deref())
+    )
 }
 
 fn requires(r: &Requires) -> String {
@@ -344,9 +637,9 @@ fn list(o: &mut String, name: &str, ty: &str, items: &[String]) {
     let _ = writeln!(o, "    pub static {name}: &[&{ty}] = &[{refs}];");
 }
 
-fn registry(ir: &Ir) -> String {
+fn registry(ir: &Ir, grants: &str) -> String {
     let mut o = String::from(
-        "#[allow(dead_code, unused_imports, clippy::all)]\npub mod registry {\n    //! The only permission list (spec 9.1): what each call and remote needs,\n    //! and every event, node, action, capability, error and secret field.\n    use super::rt::*;\n\n",
+        "#[allow(dead_code, unused_imports, clippy::all)]\npub mod registry {\n    //! The only permission list (spec 9.1): what each call and remote needs,\n    //! every scope a plugin may be granted, and every event, log kind, node,\n    //! action, capability, error and secret field.\n    use super::rt::*;\n\n",
     );
     let (mut methods, mut events, mut remotes, mut nodes) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -361,14 +654,19 @@ fn registry(ir: &Ir) -> String {
                 .join(", ");
             let _ = writeln!(
                 o,
-                "    pub static {name}: MethodInfo = MethodInfo {{ service: {:?}, method: {:?}, requires: {}, errors: &[{errors}], stream: {}, vault: {}, request: {:?}, reply: {:?} }};",
+                "    pub static {name}: MethodInfo = MethodInfo {{ service: {:?}, method: {:?}, requires: {}, errors: &[{errors}], stream: {}, vault: {}, request: {:?}, reply: {:?}, status: {}, {} }};",
                 s.key,
                 c.name,
                 requires(&c.requires),
                 c.stream,
                 c.vault,
                 full(s, &c.request),
-                full(s, &c.reply)
+                full(s, &c.reply),
+                match c.status {
+                    CallStatus::Served => "Status::Served",
+                    CallStatus::Parked => "Status::Parked",
+                },
+                stability(&c.stability)
             );
             methods.push(name);
         }
@@ -376,13 +674,14 @@ fn registry(ir: &Ir) -> String {
             let name = event_static(&s.key, &e.name);
             let _ = writeln!(
                 o,
-                "    pub static {name}: EventInfo = EventInfo {{ service: {:?}, event: {:?}, visibility: {}, log: {}, log_kind: {}, message: {:?} }};",
+                "    pub static {name}: EventInfo = EventInfo {{ service: {:?}, event: {:?}, visibility: {}, log: {}, log_kind: {}, message: {:?}, {} }};",
                 s.key,
                 e.name,
                 visibility(e.visibility),
                 e.log,
-                some_str(e.log.then(|| format!("{}.{}", s.key, e.name)).as_deref()),
-                full(s, &e.message)
+                some_str(e.log.then(|| log_kind(s, e)).as_deref()),
+                full(s, &e.message),
+                stability(&e.stability)
             );
             events.push(name);
         }
@@ -453,11 +752,78 @@ fn registry(ir: &Ir) -> String {
     for (s, a) in ir.actions() {
         let _ = writeln!(
             o,
-            "        ActionInfo {{ id: {:?}, service: {:?}, label: {:?}, doc: {:?} }},",
+            "        ActionInfo {{ id: {:?}, service: {:?}, label: {:?}, doc: {:?}, keys: &{:?} }},",
             a.id,
             s.key,
             a.label.trim(),
-            a.doc.trim()
+            a.doc.trim(),
+            a.keys
+        );
+    }
+    let (core, input) = ir.reserved().map_or((Vec::new(), Vec::new()), |(_, r)| {
+        (r.core.clone(), r.input.clone())
+    });
+    let _ = write!(
+        o,
+        "    ];\n\n    /// Keys H7 uses in every mode (`[reserved] core`): no action takes one.\n    pub static RESERVED_CORE_KEYS: &[&str] = &{core:?};\n\n    /// Keys the composer, the cards and the lists answer to (`[reserved]\n    /// input`): with any plain character, only a plugin's own surface\n    /// takes one.\n    pub static RESERVED_INPUT_KEYS: &[&str] = &{input:?};\n"
+    );
+    o.push_str("\n    /// Every log kind (contract spec 6.4): each logged event, sorted by kind.\n    pub static KINDS: &[KindInfo] = &[\n");
+    let mut kinds: Vec<(String, &Service, &Event)> = ir
+        .services
+        .iter()
+        .flat_map(|s| {
+            s.events
+                .iter()
+                .filter(|e| e.log)
+                .map(move |e| (log_kind(s, e), s, e))
+        })
+        .collect();
+    kinds.sort_by(|a, b| a.0.cmp(&b.0));
+    for (kind, s, e) in kinds {
+        let _ = writeln!(
+            o,
+            "        KindInfo {{ kind: {kind:?}, service: {:?}, event: {:?}, message: {:?}, summary: {:?}, visibility: {} }},",
+            s.key,
+            e.name,
+            full(s, &e.message),
+            summary(ir, s, e),
+            visibility(e.visibility)
+        );
+    }
+    o.push_str(
+        "    ];\n\n    /// Every client command, by name: the `/` commands a window runs itself.\n    pub static CLIENT_COMMANDS: &[ClientCommandInfo] = &[\n",
+    );
+    for (s, c) in ir.client_commands() {
+        let _ = writeln!(
+            o,
+            "        ClientCommandInfo {{ name: {:?}, service: {:?}, label: {:?}, doc: {:?}, action: {:?} }},",
+            c.name,
+            s.key,
+            c.label.trim(),
+            c.doc.trim(),
+            c.action
+        );
+    }
+    o.push_str("    ];\n\n    /// Every hook point (plugin API v3 spec 8.1), by key.\n    pub static HOOKS: &[HookInfo] = &[\n");
+    for (s, h) in ir.hooks() {
+        let combine = match h.combine {
+            Combine::Strictest => "Combine::Strictest",
+            Combine::Sequence => "Combine::Sequence",
+            Combine::First => "Combine::First",
+        };
+        let _ = writeln!(
+            o,
+            "        HookInfo {{ key: {:?}, service: {:?}, name: {:?}, scope: {:?}, input: {:?}, verdicts: &{:?}, combine: {combine}, deadline_ms: {}, fail: {:?}, fail_choices: &{:?}, {} }},",
+            h.key,
+            s.key,
+            h.name,
+            h.scope,
+            full(s, &h.input),
+            h.verdicts,
+            h.deadline_ms,
+            h.fail,
+            h.fail_choices,
+            stability(&h.stability)
         );
     }
     o.push_str("    ];\n\n    /// Every capability this schema can give, one `<key>.v<major>` per\n    /// service, sorted: an upper bound (schema README, Capabilities).\n    pub static CAPABILITIES: &[&str] = &[\n");
@@ -465,9 +831,11 @@ fn registry(ir: &Ir) -> String {
         let _ = writeln!(o, "        {c:?},");
     }
     o.push_str("    ];\n");
-    let mut errs: Vec<(String, String, String, Option<String>)> = BUILTIN_ERRORS
-        .iter()
-        .map(|(c, m, n)| (c.to_string(), m.to_string(), n.to_string(), None))
+    // The core area's codes, which any call can end in, then the declared
+    // ones. Every code is in `h7_errors::BUILTIN` with its class keys.
+    let mut errs: Vec<(String, String, String, Option<String>)> = ir
+        .core_errors()
+        .map(|e| (e.code.clone(), e.shown().to_string(), e.next.clone(), None))
         .collect();
     errs.extend(ir.errors.iter().map(|e| {
         (
@@ -478,7 +846,7 @@ fn registry(ir: &Ir) -> String {
         )
     }));
     errs.sort();
-    o.push_str("\n    /// Every error: built in and declared, by code.\n    pub static ERRORS: &[ErrorInfo] = &[\n");
+    o.push_str("\n    /// Every error: the core area's and declared, by code.\n    pub static ERRORS: &[ErrorInfo] = &[\n");
     for (code, message, next, service) in &errs {
         let _ = writeln!(
             o,
@@ -495,6 +863,7 @@ fn registry(ir: &Ir) -> String {
         }
     }
     o.push_str("    ];\n");
+    o.push_str(grants);
     o.push_str(LOOKUPS);
     o.push_str("}\n\n");
     o
@@ -527,7 +896,46 @@ fn details<'a>(ir: &'a Ir, e: &ErrorInfo) -> Option<&'a [IrField]> {
     Some(msg.fields.as_slice())
 }
 
-fn errors(ir: &Ir) -> String {
+/// A detail field as text for `rt::ServiceError::fields`, as an expression
+/// over its binding; None for bytes, which have no text.
+fn field_text(f: &IrField) -> Option<String> {
+    let name = rust_ident(&f.name);
+    let text = match (&f.ty.ty, f.ty.optional) {
+        (TypeRef::Scalar(Scalar::String | Scalar::Address), false) => format!("{name}.clone()"),
+        (TypeRef::Scalar(Scalar::String | Scalar::Address), true) => {
+            format!("{name}.clone().unwrap_or_default()")
+        }
+        (
+            TypeRef::Scalar(
+                Scalar::Bool
+                | Scalar::I32
+                | Scalar::I64
+                | Scalar::U32
+                | Scalar::U64
+                | Scalar::Time
+                | Scalar::F64,
+            ),
+            false,
+        ) => format!("{name}.to_string()"),
+        (
+            TypeRef::Scalar(
+                Scalar::Bool
+                | Scalar::I32
+                | Scalar::I64
+                | Scalar::U32
+                | Scalar::U64
+                | Scalar::Time
+                | Scalar::F64,
+            ),
+            true,
+        ) => format!("{name}.map(|v| v.to_string()).unwrap_or_default()"),
+        _ => return None,
+    };
+    Some(text)
+}
+
+fn errors(ir: &Ir, codes: bool) -> String {
+    let problem = codes && proto::has_problems(ir);
     let mut o = String::from(
         "#[allow(dead_code, unused_imports, clippy::all)]\npub mod errors {\n    //! Each service's typed errors (spec 10.2), declared in the schema.\n    use super::{pb, rt};\n\n",
     );
@@ -577,7 +985,7 @@ fn errors(ir: &Ir) -> String {
             } else {
                 format!("Self::{v}")
             };
-            let _ = writeln!(o, "                {pat} => {:?},", e.code);
+            let _ = writeln!(o, "                {pat} => {},", code_text(&e.code, codes));
         }
         o.push_str("                Self::Other(e) => &e.code,\n            }\n        }\n\n");
         o.push_str("        /// The same error with a cause (spec 10.2): what went wrong underneath.\n        pub fn with_cause(self, cause: impl Into<String>) -> Self {\n            Self::Other(rt::ServiceError::from(self).with_cause(cause))\n        }\n    }\n\n");
@@ -600,6 +1008,14 @@ fn errors(ir: &Ir) -> String {
                         "                    let message = format!({:?});",
                         e.message
                     );
+                    let texts = fields
+                        .iter()
+                        .filter_map(|f| {
+                            field_text(f).map(|x| format!("({:?}.to_string(), {x})", f.name))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let _ = writeln!(o, "                    let fields = vec![{texts}];");
                     let _ = writeln!(
                         o,
                         "                    let details = prost::Message::encode_to_vec(&pb::{}::{det} {{ {names} }});",
@@ -607,16 +1023,19 @@ fn errors(ir: &Ir) -> String {
                     );
                     let _ = writeln!(
                         o,
-                        "                    rt::ServiceError {{ details, ..rt::ServiceError::new({:?}, message, {:?}) }}",
-                        e.code, e.next
+                        "                    rt::ServiceError {{ details, fields, ..rt::ServiceError::new({}, message, {:?}) }}",
+                        code_text(&e.code, codes),
+                        e.next
                     );
                     o.push_str("                }\n");
                 }
                 _ => {
                     let _ = writeln!(
                         o,
-                        "                {en}::{v} => rt::ServiceError::new({:?}, {:?}, {:?}),",
-                        e.code, e.message, e.next
+                        "                {en}::{v} => rt::ServiceError::new({}, {:?}, {:?}),",
+                        code_text(&e.code, codes),
+                        e.message,
+                        e.next
                     );
                 }
             }
@@ -625,6 +1044,14 @@ fn errors(ir: &Ir) -> String {
             o,
             "                {en}::Other(e) => e,\n            }}\n        }}\n    }}\n"
         );
+        if problem {
+            // An `H7Error` with the same code, text and field values, so its
+            // `fix` can be filled (error codes spec 7.3).
+            let _ = writeln!(
+                o,
+                "    impl From<{en}> for h7_errors::H7Error {{\n        fn from(e: {en}) -> Self {{\n            super::problem::h7_error(rt::ServiceError::from(e))\n        }}\n    }}\n"
+            );
+        }
     }
     o.push_str("}\n\n");
     o

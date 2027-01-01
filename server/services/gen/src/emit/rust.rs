@@ -15,9 +15,16 @@ use crate::ir::{Ir, Message};
 pub struct RustOptions {
     /// Include the Luau v2 bindings (the crate then needs mlua).
     pub luau: bool,
+    /// Name each typed error's code by its `h7_errors::codes` constant (the
+    /// crate then needs h7-errors). Only the real schema has them.
+    pub codes: bool,
 }
 
 pub fn emit(ir: &Ir, opts: &RustOptions) -> Result<String, GenError> {
+    // The registry's GRANTS holds the local services too.
+    let full = ir;
+    // Local services are not on the wire.
+    let ir = &ir.wire();
     let (_dir, fds) = compile(ir)?;
     let mut src = String::from(
         "#[allow(dead_code, clippy::all, clippy::pedantic, missing_docs, unused_qualifications, unused_imports)]\npub mod pb {\n    //! Protobuf types, one module per package (`h7.svc.<key>`).\n",
@@ -30,7 +37,7 @@ pub fn emit(ir: &Ir, opts: &RustOptions) -> Result<String, GenError> {
         src.push_str(&format!("    pub mod {key} {{\n{code}\n    }}\n"));
     }
     src.push_str("}\n");
-    src.push_str(&rust_registry::emit(ir));
+    src.push_str(&rust_registry::emit_with(full, opts.codes));
     src.push_str(&rust_traits::emit(ir));
     if opts.luau {
         src.push_str(&rust_luau::emit(ir));
@@ -82,6 +89,8 @@ fn encode_descriptors(mut fds: FileDescriptorSet) -> Vec<u8> {
 
 /// The encoded `FileDescriptorSet` of every emitted `.proto`, without source info.
 pub fn descriptor_set(ir: &Ir) -> Result<Vec<u8>, GenError> {
+    // Local services are not on the wire.
+    let ir = &ir.wire();
     let (_dir, fds) = compile(ir)?;
     Ok(encode_descriptors(fds))
 }
@@ -90,6 +99,8 @@ pub fn descriptor_set(ir: &Ir) -> Result<Vec<u8>, GenError> {
 /// service. A message with a secret field gets a hand-written `Debug` that
 /// prints the secret as `<redacted>` (spec 8: secrets never reach a log).
 pub fn prost_modules(ir: &Ir) -> Result<Vec<(String, String)>, GenError> {
+    // Local services are not on the wire.
+    let ir = &ir.wire();
     let (_dir, fds) = compile(ir)?;
     prost_from(ir, fds)
 }
@@ -108,6 +119,8 @@ fn prost_from(ir: &Ir, fds: FileDescriptorSet) -> Result<Vec<(String, String)>, 
     prost_build::Config::new()
         .out_dir(out.path())
         .btree_map(["."])
+        // Boxed, so a failed call stays small (clippy's result_large_err).
+        .boxed(".h7.svc.common.ServiceError.problem")
         .skip_debug(secret.iter().map(|m| format!(".{}", m.full)))
         .compile_fds(fds)
         .map_err(|e| GenError::Proto(e.to_string()))?;

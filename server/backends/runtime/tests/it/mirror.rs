@@ -380,6 +380,98 @@ fn a_finished_agent_that_speaks_again_is_reopened() {
     assert_eq!(logs(&again)[0].1, kinds::AGENT_REOPENED);
 }
 
+#[test]
+fn reports_after_an_agent_ended_leave_it_ended() {
+    let mut m = mirror();
+    m.route(BackendEvent::main(spawn(
+        "toolu_1",
+        SubagentKind::Task,
+        false,
+    )));
+    m.route(BackendEvent::sub(
+        id("toolu_1"),
+        spawn("toolu_2", SubagentKind::Task, false),
+    ));
+    for name in ["toolu_2", "toolu_1"] {
+        m.route(BackendEvent::main(EventBody::SubagentFinished {
+            id: id(name),
+            status: SubagentStatus::Completed,
+            result: String::new(),
+        }));
+    }
+    assert!(m.open_children().is_empty());
+    let c1 = child("agent/toolu_1");
+    let c2 = child("agent/toolu_1/agent/toolu_2");
+    // Usage arrives after the end: recorded against the ended agent.
+    let usage = m.route(BackendEvent::main(EventBody::SubagentUsage {
+        id: id("toolu_1"),
+        total_tokens: 7,
+        duration_ms: 3,
+    }));
+    assert_eq!(
+        logs(&usage),
+        [(c1.to_string(), kinds::AGENT_USAGE, taint::OTHER_AGENT)]
+    );
+    // Reported by an ended parent agent, about an ended child.
+    let nested = m.route(BackendEvent::sub(
+        id("toolu_1"),
+        EventBody::SubagentUsage {
+            id: id("toolu_2"),
+            total_tokens: 5,
+            duration_ms: 9,
+        },
+    ));
+    assert_eq!(
+        logs(&nested),
+        [(c2.to_string(), kinds::AGENT_USAGE, taint::OTHER_AGENT)]
+    );
+    let progress = m.route(BackendEvent::main(EventBody::SubagentProgress {
+        id: id("toolu_1"),
+        summary: "late".into(),
+    }));
+    assert_eq!(
+        logs(&progress),
+        [(c1.to_string(), kinds::AGENT_PROGRESS, taint::OTHER_AGENT)]
+    );
+    let finished = m.route(BackendEvent::sub(
+        id("toolu_1"),
+        EventBody::SubagentFinished {
+            id: id("toolu_2"),
+            status: SubagentStatus::Completed,
+            result: String::new(),
+        },
+    ));
+    assert!(logs(&finished).is_empty(), "{finished:?}");
+    assert!(m.open_children().is_empty(), "nothing reopened");
+}
+
+#[test]
+fn a_late_report_leaves_the_folded_child_ended() {
+    let mut m = mirror().with_support(SubagentSupport::None);
+    let opaque = child("agent/opaque");
+    m.route(BackendEvent::main(spawn(
+        "toolu_1",
+        SubagentKind::Task,
+        false,
+    )));
+    m.route(BackendEvent::main(turn_ended(TurnStatus::Completed)));
+    assert!(m.open_children().is_empty());
+    let usage = m.route(BackendEvent::main(EventBody::SubagentUsage {
+        id: id("toolu_1"),
+        total_tokens: 7,
+        duration_ms: 3,
+    }));
+    assert_eq!(
+        logs(&usage),
+        [(
+            opaque.to_string(),
+            kinds::AGENT_PROGRESS,
+            taint::OTHER_AGENT
+        )]
+    );
+    assert!(m.open_children().is_empty(), "nothing reopened");
+}
+
 struct Web;
 
 impl TaintPolicy for Web {
@@ -453,7 +545,7 @@ fn ids_that_are_not_address_segments_are_hashed() {
 }
 
 #[test]
-fn state_restores_the_agent_map() {
+fn state_restores_the_agent_map_and_what_works_again_reopens() {
     let mut m = mirror();
     m.route(BackendEvent::main(spawn(
         "toolu_1",
@@ -475,9 +567,13 @@ fn state_restores_the_agent_map() {
     let back: MirrorState = serde_json::from_str(&text_form).unwrap();
     assert_eq!(back, state);
     let mut restored = Mirror::restore(root(), Arc::new(NoTaint), back);
-    assert_eq!(restored.open_children(), [child("agent/toolu_1")]);
-    let out = restored.route(BackendEvent::sub(id("toolu_2"), text("back")));
-    assert_eq!(logs(&out)[0].1, kinds::AGENT_REOPENED);
+    // The process they ran in is gone, so neither runs.
+    assert!(restored.open_children().is_empty());
+    for agent in ["toolu_1", "toolu_2"] {
+        let out = restored.route(BackendEvent::sub(id(agent), text("back")));
+        assert_eq!(logs(&out)[0].1, kinds::AGENT_REOPENED, "{agent}");
+    }
+    assert_eq!(restored.open_children().len(), 2);
 }
 
 #[test]

@@ -12,12 +12,14 @@
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
 
 import type { App, LinkStatus } from "../state/app"
+import { actionsOf, actOn, type ChatAction } from "../state/chat_actions"
 import { activeOf } from "../state/swarm"
 import { type Filter, type Group, type Line, linesOf, type Mark, moved, nextTick, type SideView, since, startOf } from "../state/threads"
 import { oneLine } from "../view/unseen"
-import { listStep, NEW_THREAD } from "./keys"
+import { copyKey, listStep, NEW_THREAD } from "./keys"
 import { Backend, Icon, Logo } from "./marks"
-import { SideMenu } from "./side_menu"
+import { PANELS } from "../state/plugin_ui"
+import { type SideItem, SideMenu } from "./side_menu"
 import { read, tick } from "./watch"
 
 /** What each mark says to a screen reader. */
@@ -90,6 +92,9 @@ export interface SidebarProps {
   hide: () => void
   /** Opens or closes the list of keys. */
   showKeys: () => void
+  /** Shows the plugins' panels. */
+  showPanels: () => void
+  showSettings: () => void
 }
 
 export function Sidebar(props: SidebarProps) {
@@ -105,9 +110,20 @@ export function Sidebar(props: SidebarProps) {
 
   const status = read(app.watch, () => app.status)
   const version = read(app.watch, () => app.serverVersion)
+  const update = read(app.control.watch, () => app.control.update)
+  /** What the menu at the bottom does. */
+  const serverItems = (): SideItem[] => [
+    { id: "settings", label: "Settings", note: "H7's and its plugins'" },
+    ...(panels() ? [{ id: "panels", label: PANELS, note: "What plugins show, palettes and words" }] : []),
+    { id: "keys", label: "Keys", note: "What each key does" },
+    ...(status() === "connected" && app.control.canStop
+      ? [update() === undefined ? { id: "stop", label: "Stop the server", note: "Every chat stops, and is kept" } : { id: "stop", label: "Update now", note: `Stops the server for H7 ${update()}, without waiting for the chats` }]
+      : []),
+  ]
   const listed = read(threads.watch, () => threads.listed)
   /** What stands in place of the archived chats while there are none. */
   const noChats = read(threads.watch, () => (threads.chats ? "Nothing archived" : (threads.chatsProblem ?? "Loading the chats")))
+  const panels = read(app.pluginUi.watch, () => app.pluginUi.any)
   const info = read(session.watch, () => session.info)
   const opening = read(session.watch, () => session.switching)
   const agents = read(session.watch, () => activeOf(session.agents))
@@ -240,6 +256,35 @@ export function Sidebar(props: SidebarProps) {
     const current = () => thread()?.current ?? false
     const works = () => thread()?.agents ?? 0
     let element: HTMLElement | undefined
+    let showMenu: (() => void) | undefined
+    const actions = createMemo(() => {
+      const row = thread()?.row
+      // Whether it is the chat shown says whether it can be closed.
+      return info(), row ? actionsOf(app, row) : []
+    })
+    const act = (action: ChatAction) => {
+      const row = thread()?.row
+      if (!row) return
+      if (action === "rename" || action === "fork") {
+        // Another chat shows, among the threads; under the sidebar of a narrow window.
+        if (view() === "archived") setView("main")
+        props.chosen(true)
+      }
+      void actOn(app, row, action)
+    }
+    const onRowKey = (event: KeyboardEvent) => {
+      // The menu's own: the list must not move too.
+      if (event.defaultPrevented) return event.stopPropagation()
+      if (copyKey(event) !== "menu" || event.target !== element || actions().length === 0) return
+      event.preventDefault()
+      showMenu?.()
+    }
+    const onRowMenu = (event: MouseEvent) => {
+      if (actions().length === 0) return
+      event.preventDefault()
+      event.stopPropagation()
+      showMenu?.()
+    }
     // In another section by now, it has a new element.
     onCleanup(() => elements.get(row.key) === element && elements.delete(row.key))
     return (
@@ -253,32 +298,52 @@ export function Sidebar(props: SidebarProps) {
           )}
         </Match>
         <Match when={!group()}>
-          <button
-            type="button"
-            class="thread button-row"
-            ref={(made) => elements.set(row.key, (element = made))}
-            data-mark={mark()}
-            data-current={current() ? "" : undefined}
-            data-all={all() ? "" : undefined}
-            aria-current={current() ? "true" : undefined}
-            tabindex={row.stop === row.key ? 0 : -1}
-            title={hint()}
-            onFocus={() => setCursor(row.key)}
-            onClick={(e) => open(line(), e.detail > 0)}
-          >
-            <Show when={!all()}>
-              <span class="mark" role="img" aria-label={MARKS[mark()]} />
+          <div class="thread-row" data-menu={actions().length > 0 ? "" : undefined} onKeyDown={onRowKey} onContextMenu={onRowMenu}>
+            <button
+              type="button"
+              class="thread button-row"
+              ref={(made) => elements.set(row.key, (element = made))}
+              data-mark={mark()}
+              data-current={current() ? "" : undefined}
+              data-all={all() ? "" : undefined}
+              aria-current={current() ? "true" : undefined}
+              tabindex={row.stop === row.key ? 0 : -1}
+              title={hint()}
+              onFocus={() => setCursor(row.key)}
+              onClick={(e) => open(line(), e.detail > 0)}
+            >
+              <Show when={!all()}>
+                <span class="mark" role="img" aria-label={MARKS[mark()]} />
+              </Show>
+              <span class="thread-title">{title()}</span>
+              <Backend name={thread()?.row.backend ?? ""} short={thread()?.row.account} />
+              <Show when={works() > 0}>
+                <span class="thread-agents">{works() === 1 ? "1 agent" : `${works()} agents`}</span>
+              </Show>
+              <Show when={thread()?.row.pinned}>
+                <span class="thread-pin">pinned</span>
+              </Show>
+              <span class="thread-time">{time() === undefined ? "" : since(time()!, now())}</span>
+              <Show when={note()}>
+                <span class="thread-note">{note()}</span>
+              </Show>
+            </button>
+            <Show when={actions().length > 0}>
+              <SideMenu
+                class="side-icon thread-more"
+                label={`What to do with ${title()}`}
+                title="Rename, pin, fork, close"
+                name={title()}
+                items={actions()}
+                choose={(id) => act(id as ChatAction)}
+                tabindex={-1}
+                reach={(show) => (showMenu = show)}
+                back={() => element?.focus({ preventScroll: true })}
+              >
+                <Icon name="more" />
+              </SideMenu>
             </Show>
-            <span class="thread-title">{title()}</span>
-            <Backend name={thread()?.row.backend ?? ""} />
-            <Show when={works() > 0}>
-              <span class="thread-agents">{works() === 1 ? "1 agent" : `${works()} agents`}</span>
-            </Show>
-            <span class="thread-time">{time() === undefined ? "" : since(time()!, now())}</span>
-            <Show when={note()}>
-              <span class="thread-note">{note()}</span>
-            </Show>
-          </button>
+          </div>
         </Match>
       </Switch>
     )
@@ -421,12 +486,13 @@ export function Sidebar(props: SidebarProps) {
           class="button-row side-user"
           title="The server and the keys"
           name="The server and the keys"
-          items={[{ id: "keys", label: "Keys", note: "What each key does" }]}
-          choose={() => props.showKeys()}
+          items={serverItems()}
+          choose={(id) => (id === "stop" ? void app.control.stop() : id === "settings" ? props.showSettings() : id === "panels" ? props.showPanels() : props.showKeys())}
           head={
             <p class="side-server">
               <span class="side-version">h7-server {version()}</span>
               <span>{LINKS[status()]}</span>
+              <Show when={status() === "connected" && update()}>{(version) => <span>H7 {version()} is ready: it switches once no chat is working</span>}</Show>
             </p>
           }
         >
@@ -439,6 +505,9 @@ export function Sidebar(props: SidebarProps) {
           <span class="side-name">{user()}</span>
           <Show when={status() !== "connected"}>
             <span class="side-link">{LINKS[status()]}</span>
+          </Show>
+          <Show when={status() === "connected" && update()}>
+            {(version) => <span class="side-link" title={`H7 ${version()} is ready: it switches once no chat is working`}>Update ready</span>}
           </Show>
         </SideMenu>
       </footer>

@@ -1,0 +1,26 @@
+{
+  "id": "route.summary",
+  "doc": "The outgoing model summarizes a long history: its turn folds into one collapsible summary row.",
+  "covers": ["event:thread.context_summary", "enum:thread.TurnPurpose.summary", "enum:thread.SummaryMaker.outgoing_session"],
+  "steps": [
+    {"catalog": {"providers": [{"id": "claude", "label": "Claude", "order": 0, "default": true, "takes_over": true}, {"id": "codex", "label": "Codex", "order": 1, "takes_over": true}], "models": [{"provider": "claude", "id": "opus", "label": "Opus", "default": true, "context_window": 1000000}, {"provider": "codex", "id": "gpt-6.3", "label": "GPT-6.3", "default": true, "context_window": 272000}]}},
+    {"log": {"kind": "thread.created", "event": {"title": "long", "backend": "claude", "cwd": "/w"}}},
+    {"log": {"kind": "thread.user_message", "event": {"text": "a", "images": 0}}},
+    {"log": {"kind": "thread.turn_started", "event": {"route": {"backend": "claude"}}}},
+    {"log": {"kind": "thread.text", "event": {"text": "A", "origin": {"backend": "claude"}}}},
+    {"log": {"kind": "thread.turn_ended", "event": {"status": "TURN_STATUS_COMPLETED"}}},
+    {"log": {"kind": "thread.user_message", "event": {"text": "b", "images": 0}}},
+    {"log": {"kind": "thread.turn_started", "event": {"route": {"backend": "claude"}}}},
+    {"log": {"kind": "thread.text", "event": {"text": "B", "origin": {"backend": "claude"}}}},
+    {"log": {"kind": "thread.route_requested", "event": {"route": {"backend": "codex"}, "by": "person"}}},
+    {"log": {"kind": "thread.turn_ended", "event": {"status": "TURN_STATUS_COMPLETED"}}},
+    {"log": {"kind": "thread.turn_started", "event": {"route": {"backend": "claude"}, "purpose": "TURN_PURPOSE_SUMMARY"}}},
+    {"log": {"kind": "thread.tool_call", "event": {"id": "s1", "name": "Read", "inputJson": "{}", "origin": {"backend": "claude"}}}},
+    {"mark": "summarizing", "expect": {"shows": ["Claude is summarizing the thread"]}},
+    {"log": {"kind": "thread.tool_result", "event": {"id": "s1", "output": "summary turn: no tools", "isError": true, "origin": {"backend": "claude"}}}},
+    {"log": {"kind": "thread.turn_ended", "event": {"status": "TURN_STATUS_COMPLETED"}}},
+    {"log": {"kind": "thread.context_summary", "event": {"text": "Goal: ship it.", "coversToSeq": "9", "maker": "SUMMARY_MAKER_OUTGOING_SESSION", "madeBy": {"backend": "claude"}, "forRoute": {"backend": "codex"}}}},
+    {"log": {"kind": "thread.route_changed", "event": {"route": {"backend": "codex"}, "from": {"backend": "claude"}, "kind": "ROUTE_CHANGE_SESSION", "by": "person"}}},
+    {"mark": "summarized", "expect": {"transcript": ["user: a", "agent: A [Claude, Opus]", "user: b", "agent: B [Claude, Opus]", "summary: Claude summarized turns 1 to 2 for Codex (1 rows folded)", "route: Now on Codex, GPT-6.3"], "shows": ["Claude summarized turns 1 to 2 for Codex"]}}
+  ]
+}

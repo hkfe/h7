@@ -47,12 +47,12 @@
 }
 
 /* What is long scrolls by itself: why an answer did not count, a question's steps and what sends it stay in sight. */
-.card:not([data-kind="trust"]) .answers {
+.card:not([data-kind="prompt"]) .answers {
   display: flex;
   flex-direction: column;
 }
 
-.card:not([data-kind="trust"]) .answers > * {
+.card:not([data-kind="prompt"]) .answers > * {
   flex: none;
 }
 

@@ -25,7 +25,7 @@ Examples:
 (server/store): Test catch-up across eviction and reopen
 (backends/claude): Add the Claude parser from 0.5
 (clients/tui): Show the server's refusal text as sent
-(infra/devbox): Stop the devbox after 5 minutes idle
+(infra/devboxes): Stop the devbox after 5 minutes idle
 (ci): Run the upgrade smoke only on PRs into staging and master
 ```
 
@@ -45,13 +45,15 @@ top-level area alone (for example `(server)` or `(docs)`).
 | `server/statetree` | `server/statetree` |
 | `server/identity` | `server/identity` |
 | `server/warden` | `server/warden` |
+| `server/accounts` | `server/accounts` |
 | `server/config` | `server/config` |
 | `server/errors` | `server/errors` |
 | `server/trace` | `server/trace` |
 | `server/plugins` | the 0.6 plugin runtime (Luau VM, bridge, loader) |
 | `server/commands` | the commands system and the 0.6 server binary |
-| `server/lints` | the core lints (`h7-lints`) |
-| `server/core` | the 0.5 crates (`server/h7-*`) |
+| `devtools/lints` | the core lints (`h7-lints`) |
+| `server/discord` | `server/discord` (Discord Rich Presence) |
+| `server/notify` | `server/notify` (desktop notifications) |
 | `services/host` | the services host |
 | `services/gen` | `server/services/gen` |
 | `services/schema` | `server/services/schema` |
@@ -64,27 +66,25 @@ top-level area alone (for example `(server)` or `(docs)`).
 | `clients/tui` | `clients/tui` |
 | `clients/desktop` | `clients/desktop` |
 | `sdk/ts` | `sdk/ts` |
-| `protocol/<sub>` | `protocol/rust`, `protocol/client`, `protocol/conformance` |
-| `apis/<name>` | one plugin API under `apis/` |
 | `plugins/<name>` | one bundled or example plugin under `plugins/` |
-| `parity` | client parity: ledger, checks, lint, `qa/parity` |
-| `tests/e2e` | end-to-end test crate and harness |
-| `tests/support` | the dev-only test support crate |
+| `parity` | client parity: ledger, checks, lint, `devtools/qa/parity` |
+| `tests/e2e` | the end-to-end scenarios, `devtools/e2e` |
+| `tests/support` | the dev-only test helpers, `devtools/test-support` |
 | `tests/fuzz` | `devtools/fuzz`, `devtools/h7-fuzz-targets` |
-| `tests/chaos` | wire fault injection crate and suites |
-| `tests/bench` | criterion benches, `bench/` |
+| `tests/chaos` | wire fault injection, `devtools/wire-chaos` and its suites |
+| `tests/bench` | criterion benches, `devtools/bench/` |
 | `tests/rules` | the test rules and their checks |
 | `tests/coverage` | coverage scripts and reports |
-| `qa` | `qa/`, `devtools/h7-qa` |
+| `qa` | `devtools/qa/` |
 | `devtools/<sub>` | other tools under `devtools/` |
-| `infra/devbox` | `infra/devbox`, `tools/devbox` |
-| `tools/<sub>` | `tools/h7up`, `tools/h7pkg`, `tools/plugin-toolchain` |
-| `packaging` | `packaging/`, `HomebrewFormula/` |
-| `ci` | `.github/`, `scripts/` (use `ci/zones`, `ci/nightly`, `ci/release` for those parts) |
-| `docs` | `docs/`, `README.md`, `CONTRIBUTING.md` (use `docs/guide` and so on for a sub-folder) |
+| `infra/devboxes` | `infra/devboxes`, `tools/devbox` (`infra/devboxes/<name>` for one deployment) |
+| `packaging/<sub>` | `packaging/h7up`, `packaging/h7pkg`, `packaging/install` and the other folders under `packaging/` |
+| `packaging` | `packaging/` as a whole, `HomebrewFormula/`, `install.py` |
+| `ci` | `.github/` (use `ci/zones`, `ci/nightly`, `ci/release` for those parts) |
+| `docs` | `docs/`, `README.md`, `.github/CONTRIBUTING.md` (use `docs/guide` and so on for a sub-folder) |
 | `spec` | the design spec |
 | `plans` | implementation plans under `docs/superpowers/plans` |
-| `site` | `site/` |
+| `site` | `site/` (`site/api/`: its Vercel functions, `site/tests/`: their tests, `site/vercel.json`) |
 | `repo` | `CODEOWNERS`, templates, repo settings |
 
 When a new top-level folder or crate family comes, add its scope here in
@@ -189,7 +189,7 @@ Merge pull requests that people open use the `(merge)` scope:
 | `TUI: show the server's refusal text as sent` | `(clients/tui): Show the server's refusal text as sent` |
 | `Client parity: ledger, check and fix, TUI parity.toml` | `(parity): Add the parity ledger and its check` |
 | `nextest: CI profiles report slow tests, never stop them` | `(ci): Stop nextest from ending slow tests in CI` |
-| `Devbox: stop after 5 minutes idle` | `(infra/devbox): Stop the devbox after 5 minutes idle` |
+| `Devbox: stop after 5 minutes idle` | `(infra/devboxes): Stop the devbox after 5 minutes idle` |
 | `Throwaway: run #1260's secret nightly tests once (do not merge)` | `(ci/nightly): Run the secret tests once (do not merge)` |
 
 What is wrong with the bad titles:

@@ -3,11 +3,9 @@
 //! The TOML errors are boxed: unboxed, `ConfigError` is over clippy's
 //! `result_large_err` limit (128 bytes).
 
-use h7_errors::Code;
+use h7_errors::{Code, codes};
 
 use crate::{Level, Source};
-
-pub const CONFIG_INVALID: Code = Code::new("h7/config_invalid");
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -40,6 +38,14 @@ pub enum ConfigError {
         min: u64,
         max: u64,
     },
+    #[error("{at}: hooks.{key} = {value} must be between {min} and {max}")]
+    HooksRange {
+        at: Source,
+        key: &'static str,
+        value: u64,
+        min: u64,
+        max: u64,
+    },
     #[error("{at}: limits.rate.{key:?}: {problem}")]
     Rate {
         at: Source,
@@ -64,11 +70,19 @@ pub enum ConfigError {
     },
     #[error("environment variable {var} is not valid text")]
     EnvNotText { var: String },
+    #[error("{at}: {key}: {problem}")]
+    Keys {
+        at: Source,
+        key: String,
+        problem: &'static str,
+    },
+    #[error("{at}: {key} binds a key, but a folder's [keys] may only unbind")]
+    FolderBinds { at: Source, key: String },
 }
 
 impl ConfigError {
     pub fn code(&self) -> Code {
-        CONFIG_INVALID
+        codes::CONFIG_INVALID
     }
 
     pub fn next_step(&self) -> String {
@@ -84,6 +98,9 @@ impl ConfigError {
             ConfigError::Range { key, min, max, .. } => {
                 format!("set limits.{key} between {min} and {max}, or remove it to use the default")
             }
+            ConfigError::HooksRange { key, min, max, .. } => {
+                format!("set hooks.{key} between {min} and {max}, or remove it to use the default")
+            }
             ConfigError::Rate { key, .. } => format!(
                 "write limits.rate.{key:?} as \"<account>/<model>\" = 50 or {{ per_minute = 50, burst = 10 }}"
             ),
@@ -94,6 +111,18 @@ impl ConfigError {
                 format!("set isolation.{key} to I0, I1 or I2 (I2 runs as I1 until worktrees ship)")
             }
             ConfigError::EnvNotText { var } => format!("set {var} to plain text, or unset it"),
+            ConfigError::Keys { key, .. } if key.starts_with("aliases.") => {
+                format!("write {key} as in the guide: \"r\" = \"review\", or remove it")
+            }
+            ConfigError::Keys { key, .. } => format!(
+                "write {key} as in the guide: \"git.status\" = [\"ctrl+b\", \"<leader>g s\"], [] to unbind, or remove it"
+            ),
+            ConfigError::FolderBinds { key, .. } if key == "keys.leader" => {
+                "remove keys.leader: only your own config.toml sets the leader".to_string()
+            }
+            ConfigError::FolderBinds { key, .. } => {
+                format!("set {key} to [] to unbind it, or bind it in your own config.toml instead")
+            }
         }
     }
 }

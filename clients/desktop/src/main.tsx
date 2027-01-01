@@ -4,11 +4,9 @@
 import { invoke } from "@tauri-apps/api/core"
 import { render } from "solid-js/web"
 
-import { Client } from "./connection/client"
-import { Link } from "./connection/link"
 import { tauriNative } from "./connection/native"
-import { tauriTransport } from "./connection/tauri"
-import { smoke } from "./smoke"
+import { connectWire } from "./connection/wire"
+import { noticeSaying, smoke } from "./smoke"
 import { App } from "./state/app"
 import { Start } from "./state/start"
 import { restoreSize } from "./state/zoom"
@@ -17,14 +15,11 @@ import { watchPresence } from "./ui/presence"
 import "./ui/style.css"
 import { Window } from "./ui/window"
 
-// A dropped connection comes back the way the first came: the server is
-// started if none listens. After `h7 stop` none is started: the window
-// waits for one (an upgrade), or for the user to ask.
-const connect = () => Client.connect(tauriTransport(true, (programs) => start.lacking(programs)))
-const find = () => Client.connect(tauriTransport(false))
-
+// The first link starts the server if none listens. A dropped connection
+// comes back through @h7/client's redials, which only find one; after them
+// the window offers to start it.
 const start: Start = new Start(
-  async () => new Link(await connect(), { connect, find }),
+  () => connectWire(undefined, (programs) => start.lacking(programs)),
   (link) => {
     const app = new App(link)
     present(app.presence)
@@ -72,8 +67,9 @@ void invoke<{ version: string; smoke: boolean }>("app_info").then((info) => {
         found?.click()
         return found !== null
       },
-      copy: (selector) => {
-        const found = document.querySelector(selector)
+      notice: (words) => noticeSaying(document, words) !== undefined,
+      copy: (words) => {
+        const found = noticeSaying(document, words)
         if (!found) return undefined
         // The row itself, not only its words: those alone the page leaves to the browser.
         const row = document.createRange()

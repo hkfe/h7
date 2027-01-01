@@ -8,14 +8,17 @@
 //! bounds how many run at once); [`ask`] bounds one run by its timeout and
 //! stops the CLI's whole process tree however the call ends.
 
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use h7_warden::Vault;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+use crate::BoxFuture;
 use crate::codes;
 use crate::io_tap::{self, IoStream};
 use crate::launch::{self, LaunchSpec, SpawnError};
@@ -100,9 +103,32 @@ pub trait HelperCli: Send + Sync + 'static {
     fn answer(&self, stdout: &str) -> Result<HelperAnswer, HelperError>;
 }
 
-/// Asks `cli` once in `cwd`, the prompt on its stdin: its answer, cut to
-/// about `ask.max_tokens`. Past `timeout` the CLI's process tree is
-/// stopped and the call is [`HelperError::TimedOut`].
+/// A helper launch that has not started: the caller may still change
+/// `spec` (the program, the login it runs on).
+pub struct HelperLaunch {
+    pub spec: LaunchSpec,
+    /// Removed when the call is over.
+    _system: Option<SystemFile>,
+}
+
+/// The launch of `ask` in `cwd`, on the server's own environment.
+pub fn prepare(
+    cli: &dyn HelperCli,
+    ask: &HelperAsk,
+    cwd: &Path,
+) -> Result<HelperLaunch, HelperError> {
+    let system = match &ask.system {
+        Some(text) => Some(SystemFile::write(text).map_err(HelperError::SystemFile)?),
+        None => None,
+    };
+    let spec = cli.launch(ask, cwd, system.as_ref().map(SystemFile::path));
+    Ok(HelperLaunch {
+        spec,
+        _system: system,
+    })
+}
+
+/// Asks `cli` once in `cwd` with the launch as [`prepare`] makes it.
 pub async fn ask(
     cli: &dyn HelperCli,
     ask: &HelperAsk,
@@ -110,11 +136,20 @@ pub async fn ask(
     vault: &Vault,
     timeout: Duration,
 ) -> Result<HelperAnswer, HelperError> {
-    let system = match &ask.system {
-        Some(text) => Some(SystemFile::write(text).map_err(HelperError::SystemFile)?),
-        None => None,
-    };
-    let spec = cli.launch(ask, cwd, system.as_ref().map(SystemFile::path));
+    run(cli, ask, prepare(cli, ask, cwd)?, vault, timeout).await
+}
+
+/// Runs `prepared` once, the prompt on its stdin: the answer, cut to about
+/// `ask.max_tokens`. Past `timeout` the CLI's process tree is stopped and
+/// the call is [`HelperError::TimedOut`].
+pub async fn run(
+    cli: &dyn HelperCli,
+    ask: &HelperAsk,
+    prepared: HelperLaunch,
+    vault: &Vault,
+    timeout: Duration,
+) -> Result<HelperAnswer, HelperError> {
+    let spec = &prepared.spec;
     let launch::Spawned {
         mut child,
         tree,
@@ -122,7 +157,7 @@ pub async fn ask(
         mut stdout,
         mut stderr,
         pid,
-    } = launch::spawn(&spec, vault)?;
+    } = launch::spawn(spec, vault)?;
     let program = spec.program.display().to_string();
     io_tap::emit_text(pid, &program, IoStream::In, &ask.prompt);
     let prompt = ask.prompt.clone().into_bytes();
@@ -154,6 +189,88 @@ pub async fn ask(
     let mut answer = cli.answer(&stdout)?;
     answer.text = cut(&answer.text, ask.max_tokens);
     Ok(answer)
+}
+
+/// The helper CLIs a server runs, by backend id. A thread asks the one
+/// of the backend it moves away from for a summary when that backend's
+/// session cannot write one (routes spec 8.3, `outgoing_helper`).
+pub trait Helpers: Send + Sync + 'static {
+    /// Whether `backend` answers helper calls (it has a [`HelperCli`]).
+    fn has(&self, backend: &str) -> bool;
+
+    /// Asks `backend`'s CLI once. An empty `ask.model` is its small one.
+    fn ask<'a>(
+        &'a self,
+        backend: &'a str,
+        ask: &'a HelperAsk,
+    ) -> BoxFuture<'a, Result<HelperAnswer, HelperError>>;
+}
+
+/// No backend answers helper calls.
+pub struct NoHelpers;
+
+impl Helpers for NoHelpers {
+    fn has(&self, _backend: &str) -> bool {
+        false
+    }
+
+    fn ask<'a>(
+        &'a self,
+        _backend: &'a str,
+        _ask: &'a HelperAsk,
+    ) -> BoxFuture<'a, Result<HelperAnswer, HelperError>> {
+        Box::pin(async { Err(HelperError::NoAnswer("no helper CLI".into())) })
+    }
+}
+
+/// Each backend's CLI, run once per call in `cwd` with the vault's
+/// secrets and stopped after `timeout`.
+pub struct CliHelpers {
+    clis: BTreeMap<String, Arc<dyn HelperCli>>,
+    vault: Arc<Vault>,
+    cwd: PathBuf,
+    timeout: Duration,
+}
+
+impl CliHelpers {
+    pub fn new(vault: Arc<Vault>, cwd: PathBuf, timeout: Duration) -> CliHelpers {
+        CliHelpers {
+            clis: BTreeMap::new(),
+            vault,
+            cwd,
+            timeout,
+        }
+    }
+
+    pub fn with(mut self, backend: impl Into<String>, cli: Arc<dyn HelperCli>) -> CliHelpers {
+        self.clis.insert(backend.into(), cli);
+        self
+    }
+}
+
+impl Helpers for CliHelpers {
+    fn has(&self, backend: &str) -> bool {
+        self.clis.contains_key(backend)
+    }
+
+    fn ask<'a>(
+        &'a self,
+        backend: &'a str,
+        ask: &'a HelperAsk,
+    ) -> BoxFuture<'a, Result<HelperAnswer, HelperError>> {
+        Box::pin(async move {
+            let Some(cli) = self.clis.get(backend) else {
+                return Err(HelperError::NoAnswer(format!(
+                    "{backend} has no helper CLI"
+                )));
+            };
+            let mut ask = ask.clone();
+            if ask.model.is_empty() {
+                ask.model = cli.small_model().to_owned();
+            }
+            crate::helper::ask(cli.as_ref(), &ask, &self.cwd, &self.vault, self.timeout).await
+        })
+    }
 }
 
 /// About `max_tokens` of `text`, at four characters a token.

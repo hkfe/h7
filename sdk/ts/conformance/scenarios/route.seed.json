@@ -1,0 +1,17 @@
+{
+  "id": "route.seed",
+  "doc": "The history sent to the new route shows as a quiet line under the next user message.",
+  "covers": ["event:thread.seed_sent", "enum:thread.SeedKind.full"],
+  "steps": [
+    {"catalog": {"providers": [{"id": "claude", "label": "Claude", "order": 0, "default": true, "takes_over": true}, {"id": "codex", "label": "Codex", "order": 1, "takes_over": true}], "models": [{"provider": "claude", "id": "opus", "label": "Opus", "default": true, "context_window": 1000000}, {"provider": "codex", "id": "gpt-6.3", "label": "GPT-6.3", "default": true, "context_window": 272000}]}},
+    {"log": {"kind": "thread.created", "event": {"title": "t", "backend": "claude", "model": "opus", "cwd": "/w"}}},
+    {"log": {"kind": "thread.user_message", "event": {"text": "one", "images": 0}}},
+    {"log": {"kind": "thread.turn_started", "event": {"route": {"backend": "claude", "model": "opus"}}}},
+    {"log": {"kind": "thread.text", "event": {"text": "first", "origin": {"backend": "claude", "model": "opus"}}}},
+    {"log": {"kind": "thread.turn_ended", "event": {"status": "TURN_STATUS_COMPLETED"}}},
+    {"log": {"kind": "thread.route_changed", "event": {"route": {"backend": "codex", "model": "gpt-6.3"}, "from": {"backend": "claude", "model": "opus"}, "kind": "ROUTE_CHANGE_SESSION", "by": "person"}}},
+    {"log": {"kind": "thread.seed_sent", "event": {"kind": "SEED_KIND_FULL", "route": {"backend": "codex", "model": "gpt-6.3"}, "fromSeq": "2", "toSeq": "5", "tokens": "950", "turnsSent": 1, "turnsLeftOut": 0, "imagesSent": 0}}},
+    {"log": {"kind": "thread.user_message", "event": {"text": "two", "images": 0}}},
+    {"mark": "seeded", "expect": {"transcript": ["user: one", "agent: first [Claude, Opus]", "route: Now on Codex, GPT-6.3", "user: two", "seed: sent turn 1, about 950 tokens"], "shows": ["sent turn 1, about 950 tokens"]}}
+  ]
+}

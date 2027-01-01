@@ -1,5 +1,5 @@
-// A user's hands and eyes on the app, with a real h7-server that the app
-// starts itself, and fake-claude as `claude` and as `codex`. Clicks and keys
+// A user's hands and eyes on the app, with a real h7-server of its own, and
+// fake-claude as `claude` and as `codex`. Clicks and keys
 // are the system's own, never events a script makes; what is on the screen
 // is found by its words.
 //
@@ -10,8 +10,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
-import { Client } from "../../src/connection/client"
-import { socketTransport } from "../socket"
+import { linkTo, listens, pair, serve, stopServer } from "../../scripts/server"
+import { fakeModels } from "../../scripts/smoke_chat"
+import type { ServerLink } from "../../src/connection/link"
 
 /** How much longer than here everything may take: a machine with many jobs needs it. */
 export const PATIENCE = Number(process.env.ROBOT_PATIENCE ?? 1)
@@ -23,6 +24,9 @@ const APP = process.env.H7_APP
 const DRIVER = process.env.WEBKIT_DRIVER
 const CORE = process.env.H7_CORE
 export const RUNS = !!SERVER && (APP ? !!DRIVER : !!CORE && process.platform === "darwin")
+
+/** The one model that fake Codex has. */
+const CODEX_MODEL = "gpt-5"
 
 type Json = Record<string, unknown>
 export interface Box {
@@ -74,15 +78,23 @@ export class World {
   readonly home = join(this.temp, "h7")
   readonly env: Record<string, string | undefined>
   readonly apps: Robot[] = []
+  private terminal: ServerLink | undefined
 
-  constructor({ codex = false, defaultBackend = "" } = {}) {
+  constructor(private readonly agents: { codex?: boolean } = {}) {
+    const { codex = false } = agents
     const fake = join(dirname(SERVER!), "fake-claude")
     if (!existsSync(fake)) throw new Error(`no ${fake}`)
     for (const dir of ["h7", "claude", "codex", "tmp"]) mkdirSync(join(this.temp, dir))
-    const top = defaultBackend && `default_backend = "${defaultBackend}"\n`
-    writeFileSync(join(this.home, "config.toml"), `${top}claude = ${JSON.stringify(fake)}\n${codex ? `[backends.codex]\nenabled = true\nprogram = ${JSON.stringify(fake)}\n` : ""}`)
+    fakeModels(this.home)
+    const model = { id: CODEX_MODEL, model: CODEX_MODEL, displayName: "GPT-5", description: "For most work", isDefault: true, hidden: false, defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "medium", description: "" }] }
+    if (codex) writeFileSync(join(this.home, "fake-codex.models.json"), JSON.stringify({ data: [model] }))
+    writeFileSync(join(this.home, "config.toml"), `[backends.claude]\nprogram = ${JSON.stringify(fake)}\n${codex ? `[backends.codex]\nenabled = true\nprogram = ${JSON.stringify(join(this.temp, "codex-cli"))}\n` : ""}`)
     const at = (name: string) => join(this.temp, name)
-    this.env = { ...process.env, H7_HOME: this.home, H7_LOCK_DIR: at("locks"), CLAUDE_CONFIG_DIR: at("claude"), CODEX_HOME: at("codex"), H7_DISCORD_IPC: at("no-discord"), H7_NOTIFY_SINK: at("notes.jsonl"), H7_TEST_MEMORY: "normal", H7_SERVER: SERVER, VIRTUAL_ENV: undefined }
+    // It tells Claude's version, as it cannot know whom it stands in for.
+    writeFileSync(at("codex-cli"), `#!/bin/sh\n[ "$1" = --version ] && exec echo "codex-cli 0.178.0"\nexec '${fake}' "$@"\n`, { mode: 0o755 })
+    this.env = { ...process.env, H7_HOME: this.home, H7_LOCK_DIR: at("locks"), CLAUDE_CONFIG_DIR: at("claude"), CODEX_HOME: at("codex"), H7_DISCORD_IPC: at("no-discord"), H7_NOTIFY_SINK: at("notes.jsonl"), H7_TEST_MEMORY: "normal", H7_SERVER: at("h7-server"), VIRTUAL_ENV: undefined }
+    // The app starts a server on the one port that servers share too: here only on the home's pipe.
+    writeFileSync(at("h7-server"), `#!/bin/sh\ncase "$1" in serve) exec '${SERVER}' ${serve(this.home).join(" ")} ;; esac\nexec '${SERVER}' "$@"\n`, { mode: 0o755 })
   }
 
   /** A folder where `claude` does `turns`, one for each message. */
@@ -93,25 +105,30 @@ export class World {
     return folder
   }
 
-  /** A chat Claude stored in `folder` earlier, so that the app lists it. */
-  chat(folder: string, title: string, id = crypto.randomUUID(), said: [user: string, claude: string][] = [[title, "Hello."]]): string {
-    const project = join(this.temp, "claude", "projects", folder.replace(/[^A-Za-z0-9]/g, "-"))
-    mkdirSync(project, { recursive: true })
-    const at = new Date().toISOString()
-    // Each names the one before it: a chat is read back along these.
-    let parentUuid: string | null = null
-    const next = (of: Json): Json => {
-      const uuid = crypto.randomUUID()
-      const whole = { parentUuid, isSidechain: false, cwd: folder, sessionId: id, timestamp: at, uuid, ...of }
-      parentUuid = uuid
-      return whole
+  /** Another client of the same server, as a terminal window is; it starts the server first. */
+  private async other(): Promise<ServerLink> {
+    if (this.terminal) return this.terminal
+    if (!(await listens(this.home))) {
+      await pair(SERVER!, this.home, "terminal")
+      await this.startServer()
     }
-    const lines = said.flatMap(([user, claude]) => [
-      next({ type: "user", message: { role: "user", content: user } }),
-      next({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: claude }] } }),
-    ])
-    writeFileSync(join(project, `${id}.jsonl`), lines.map(line).join(""))
-    return id
+    const link = (this.terminal = await linkTo(this.home, "terminal"))
+    // The server asks Codex for its models as it starts, and offers it after that.
+    if (this.agents.codex) await until("the server to offer Codex", () => link.catalog.models({ provider: "codex" }).length > 0, 30_000)
+    return link
+  }
+
+  /** A thread in `folder`, begun in the terminal, so that the app lists it; with Codex if `codex`. */
+  async thread(folder: string, title: string, { codex = false } = {}): Promise<void> {
+    const other = await this.other()
+    const { session } = await other.request({ type: "session.open", cwd: folder })
+    await other.request({ type: "command.run", cwd: folder, name: "rename", args: title, session_id: session.session_id })
+    if (codex) await other.select(session.session_id, { provider: "codex", model: CODEX_MODEL, options: {} })
+  }
+
+  /** What the terminal calls its threads. */
+  async titles(): Promise<string[]> {
+    return (await (await this.other()).request({ type: "sessions.list" })).sessions.map((one) => one.title)
   }
 
   /** What `claude` in `folder` was sent, a JSON line each. */
@@ -153,33 +170,34 @@ export class World {
 
   /** The app, opened. */
   async open(size?: { width: number; height: number }): Promise<Robot> {
+    await this.other()
     const robot = await Robot.start(this, size)
     this.apps.push(robot)
     return robot
   }
 
-  /** Another client of the same server, as a terminal window is. */
-  async terminal(): Promise<Client> {
-    return Client.connect(socketTransport(this.home))
+  /** Someone starts the server. The app may have, as it reconnects. */
+  async startServer() {
+    if (await listens(this.home)) return
+    Bun.spawn([SERVER!, ...serve(this.home)], { cwd: this.temp, env: this.env, stdio: ["ignore", "ignore", "ignore"] }).unref()
+    await until("the server to listen", () => listens(this.home))
   }
 
-  /** `h7 stop`: only the server of this home. Done once nothing answers there. */
+  /** `h7 stop`: only the server of this home, asked by the terminal, as the app has one link. Done once it has ended. */
   async stopServer() {
-    const client = await this.terminal().catch(() => undefined)
-    if (!client) return
-    // It may be gone before its answer is.
-    await client.request({ type: "server.stop" }).catch((error) => {
-      if (/unknown|bad_request/i.test(String(error))) throw error
-    })
-    client.close()
-    await until("the server to stop", () => this.terminal().then((still) => (still.close(), false), () => true))
+    if (await listens(this.home)) {
+      await (await this.other()).stopServer(false)
+      await until("the server to stop listening", async () => !(await listens(this.home)))
+    }
+    this.terminal?.close()
+    this.terminal = undefined
+    await stopServer(this.home, WAIT * PATIENCE)
   }
 
   /** Stops the server and starts it again, as an update does: the app waits for one, and starts none itself. */
   async restartServer() {
     await this.stopServer()
-    Bun.spawn([SERVER!], { cwd: this.temp, env: this.env, stdio: ["ignore", "ignore", "ignore"] }).unref()
-    await until("the server to be back", () => this.terminal().then((client) => (client.close(), true), () => false))
+    await this.startServer()
   }
 
   async end() {
@@ -239,6 +257,9 @@ export interface Body {
 }
 
 export type Modifier = "Control" | "Shift" | "Alt" | "Meta"
+
+/** What opens a thread. */
+const OPENS = ".sidebar button, .sidebar [role=treeitem]"
 
 export class Robot {
   closed = false
@@ -311,6 +332,14 @@ export class Robot {
     return this.body.press(key, modifiers)
   }
 
+  /** Opens the thread `title` from the sidebar and waits until it is there. */
+  async opens(title: string): Promise<void> {
+    await this.click(title, OPENS)
+    await until(`the thread "${title}"`, () => this.body.evaluate<boolean>(`[...document.querySelectorAll('.title, [aria-current="true"], [aria-selected="true"]')].some((e) => e.innerText.includes(${JSON.stringify(title)}))`))
+    // Enter before that sends nothing, and says so: a hand is too slow for it, this is not.
+    await this.seesNo(`Opening ${title}`)
+  }
+
   /** Starts a thread in `folder`, picked in the system's box. */
   async newThread(folder: string): Promise<void> {
     await this.click("New thread")
@@ -320,9 +349,9 @@ export class Robot {
     await until("the folder to be the new thread's", async () => (await this.screen()).includes(folder.split("/").at(-1)!))
   }
 
-  /** Writes `text` in the message box. */
+  /** Writes `text` in the message box, once it takes any: not while a thread is started. */
   async write(text: string): Promise<void> {
-    await this.click("", 'textarea[aria-label="Message"]')
+    await this.click("", 'textarea[aria-label="Message"]:not([readonly])')
     await this.types(text)
   }
 

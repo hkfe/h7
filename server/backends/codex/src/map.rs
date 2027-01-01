@@ -99,8 +99,13 @@ impl Mapper {
             "thread/compacted" => compacted(),
             "error" => {
                 let error = &params["error"];
-                let notice = Event::error(codes::BACKEND_ERROR, string(&error["message"]));
-                let limits = self.limits.error(error, params["willRetry"] == true);
+                let retries = params["willRetry"] == true;
+                let code = match error["codexErrorInfo"] == "unauthorized" && !retries {
+                    true => codes::LOGIN_REFUSED,
+                    false => codes::BACKEND_ERROR,
+                };
+                let notice = Event::error(code, string(&error["message"]));
+                let limits = self.limits.error(error, retries);
                 return [notice].into_iter().chain(limits).collect();
             }
             "account/rateLimits/updated" => {

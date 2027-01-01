@@ -1,0 +1,10 @@
+{
+  "id": "view.thread",
+  "doc": "open of another thread shows it in the window.",
+  "covers": ["enum:intents.ViewKind.thread"],
+  "steps": [
+    {"set": ["h7://you/laptop/thread/2", "Thread", "title", "the other one"]},
+    {"intent": {"kind": "INTENT_KIND_OPEN", "view": {"kind": "VIEW_KIND_THREAD", "thread": "h7://you/laptop/thread/2"}}, "expect": "done"},
+    {"mark": "open", "expect": {"views": ["thread:h7://you/laptop/thread/2"]}}
+  ]
+}

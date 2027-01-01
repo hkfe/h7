@@ -5,6 +5,10 @@
 //! `Vm::deliver`, under the event budget, so an error there is a fault the
 //! fault book counts.
 //!
+//! A spawned task keeps the caller of the code that spawned it (contract
+//! spec 5.4): what it sends goes to the same window, and a command's
+//! reply it gives is still that command's.
+//!
 //! The limits stop a runaway (a loop that arms timers and never lets them
 //! fire), not load: one more is `h7/too_many`. A timer the outbox cannot
 //! take now waits in its backlog like any other item.
@@ -18,10 +22,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 
 use crate::error::{CANCELLED, INTERNAL, TASK_FAILED, TOO_MANY, bad_argument, thrown};
+use crate::errors::valid_code;
 use crate::future::{self, Failure, Future};
 use crate::outbox::{CallId, Outbox, Outgoing};
 use crate::rt::signal::{self, OnError};
 use crate::rt::{Entry, Signal};
+use crate::ui::intent::{self, Context};
 
 /// The shortest `Every`: a shorter one is raised to it.
 pub const MIN_EVERY: Duration = Duration::from_millis(250);
@@ -97,6 +103,8 @@ struct Running {
     fut: Future,
     /// Its task, once it started.
     thread: Option<*const c_void>,
+    /// The caller of the code that spawned it.
+    context: Context,
 }
 
 /// What `Tasks` keeps in a VM's app data, set once by [`tasks_table`].
@@ -286,23 +294,36 @@ fn timer(
 /// Runs `f(args...)` as its own task after the current entry; its Future
 /// settles when the task ends. A Future cancelled before then never runs.
 fn spawn(lua: &Lua, f: Function, args: MultiValue) -> mlua::Result<mlua::AnyUserData> {
-    let run = {
+    let (run, dropped, full) = {
         let t = tasks(lua)?;
         let mut running = t.running.borrow_mut();
+        let mut dropped = Vec::new();
         if running.len() >= MAX_TASKS {
             // A cancelled task that has not started never will.
-            running.retain(|_, r| r.thread.is_some() || r.fut.is_pending());
+            let never: Vec<CallId> = running
+                .iter()
+                .filter(|(_, r)| r.thread.is_none() && !r.fut.is_pending())
+                .map(|(id, _)| *id)
+                .collect();
+            for id in never {
+                if let Some(r) = running.remove(&id) {
+                    dropped.push(r.context);
+                }
+            }
         }
-        if running.len() >= MAX_TASKS {
-            return Err(too_many(
-                "Spawn",
-                "spawned tasks",
-                MAX_TASKS,
-                "let some finish first",
-            ));
-        }
-        t.run.clone()
+        (t.run.clone(), dropped, running.len() >= MAX_TASKS)
     };
+    for context in dropped {
+        context.task_ended(lua);
+    }
+    if full {
+        return Err(too_many(
+            "Spawn",
+            "spawned tasks",
+            MAX_TASKS,
+            "let some finish first",
+        ));
+    }
     let id = Outbox::of(lua)?.next_id();
     let n = args.len();
     let packed = lua.create_sequence_from(args)?;
@@ -315,11 +336,14 @@ fn spawn(lua: &Lua, f: Function, args: MultiValue) -> mlua::Result<mlua::AnyUser
         return Err(err);
     }
     let handle = fut.handle();
+    let context = intent::current(lua);
+    context.spawned();
     tasks(lua)?.running.borrow_mut().insert(
         id,
         Running {
             fut: handle,
             thread: None,
+            context,
         },
     );
     lua.create_userdata(fut)
@@ -344,8 +368,16 @@ fn begin(lua: &Lua, id: CallId, body: Function) -> mlua::Result<()> {
         Some(true) => {}
     }
     let thread = lua.create_thread(body)?;
-    if let Some(r) = tasks(lua)?.running.borrow_mut().get_mut(&id) {
-        r.thread = Some(thread.to_pointer());
+    let context = {
+        let t = tasks(lua)?;
+        let mut running = t.running.borrow_mut();
+        running.get_mut(&id).map(|r| {
+            r.thread = Some(thread.to_pointer());
+            r.context.clone()
+        })
+    };
+    if let Some(context) = context {
+        intent::adopt(lua, &thread, &context)?;
     }
     let weak = lua.weak();
     let on_error: OnError = Box::new(move |err| {
@@ -365,11 +397,18 @@ fn begin(lua: &Lua, id: CallId, body: Function) -> mlua::Result<()> {
     )
 }
 
-/// Takes spawn `id` off the books, if it is still on them.
+/// Takes spawn `id` off the books, if it is still on them. Its caller's
+/// run learns that the task ended.
 fn finish(lua: &Lua, id: CallId) -> Option<Running> {
-    let t = lua.app_data_ref::<Tasks>()?;
-    let mut running = t.running.borrow_mut();
-    running.remove(&id)
+    let run = {
+        let t = lua.app_data_ref::<Tasks>()?;
+        let mut running = t.running.borrow_mut();
+        running.remove(&id)
+    };
+    if let Some(run) = &run {
+        run.context.task_ended(lua);
+    }
+    run
 }
 
 /// Spawn `id` ended with `answer`: frees its place and settles its
@@ -400,7 +439,7 @@ fn done(lua: &Lua, (id, packed): (CallId, Table)) -> mlua::Result<()> {
     let answer = if ok {
         Ok(first)
     } else {
-        Err(failure_of(&first))
+        Err(failure_of(&crate::errors::checked(lua, first)?))
     };
     ended(lua, id, answer, true)
 }
@@ -443,9 +482,11 @@ fn check(lua: &Lua, _: MultiValue) -> mlua::Result<()> {
         queue(lua, CHECK_SIGNAL, check)?;
     }
     match failure {
+        // Raised in the plugin's VM: a renamed code shows its old name.
         Some(failure) => Err(mlua::Error::runtime(format!(
             "{}: {} (a spawned task failed and nothing awaited its Future)",
-            failure.code, failure.message
+            h7_errors::legacy_code(&failure.code),
+            failure.message
         ))),
         None => Ok(()),
     }
@@ -477,7 +518,7 @@ pub(crate) fn stop_if_cancelled(lua: &Lua) -> mlua::Result<()> {
 /// and message when it has a valid code; else the code its text starts
 /// with, after the `file:line: ` place Luau adds; else
 /// [`TASK_FAILED`] and the text.
-fn failure_of(err: &Value) -> Failure {
+pub(crate) fn failure_of(err: &Value) -> Failure {
     match err {
         Value::Table(t) => {
             let text = |key: &str| t.raw_get::<Option<String>>(key).ok().flatten();
@@ -545,18 +586,6 @@ fn split_code(text: &str) -> Option<(&str, &str)> {
     let (code, rest) = text.split_once(':')?;
     let rest = rest.trim_start();
     valid_code(code).then_some((code, rest))
-}
-
-/// `owner/name`: owner `[a-z0-9-]+`, name `[a-z0-9_]+`.
-fn valid_code(code: &str) -> bool {
-    let Some((owner, name)) = code.split_once('/') else {
-        return false;
-    };
-    let owner_ok = !owner.is_empty()
-        && (owner.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-    let name_ok = !name.is_empty()
-        && (name.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
-    owner_ok && name_ok
 }
 
 /// The `Tasks` table (a `bridge::LocalFn` body). `Tasks` is not a schema
@@ -678,24 +707,15 @@ mod tests {
         let f = failure_from_text("[string \"x\"]:1: plain words");
         assert_eq!(
             (f.code.as_str(), f.message.as_str()),
-            ("h7/task_failed", "plain words")
+            // The new name inside H7; the plugin sees the old one
+            // (`errors::table`, error codes spec 8.2).
+            (TASK_FAILED.as_str(), "plain words")
         );
         let f = failure_from_text("h7/bad_argument: Tasks:Delay: ms is a number");
         assert_eq!(f.code, "h7/bad_argument");
         assert_eq!(f.message, "Tasks:Delay: ms is a number");
         let f = failure_from_text("C:\\p\\init.luau:3: x/y: z\nstack traceback:\n...");
         assert_eq!((f.code.as_str(), f.message.as_str()), ("x/y", "z"));
-    }
-
-    #[test]
-    fn a_code_is_owner_slash_name() {
-        assert!(valid_code("h7/too_many"));
-        assert!(valid_code("my-plugin/bad_2"));
-        assert!(!valid_code("h7/"));
-        assert!(!valid_code("/x"));
-        assert!(!valid_code("Demo/x"));
-        assert!(!valid_code("src/init.luau"));
-        assert!(!valid_code("plain"));
     }
 
     #[test]

@@ -4,7 +4,7 @@
 // held, then applied after it: each event's index says whether the copy
 // has it already.
 
-import type { Event } from "../protocol"
+import type { Event } from "../model"
 import { Transcript } from "../view/transcript"
 
 /** A subagent's own event, as `agent_event` carries it. */

@@ -193,6 +193,7 @@ impl Outbound for FakeOutbound {
         to: Address,
         method: &'a str,
         args: Vec<u8>,
+        _cause: Option<MsgId>,
     ) -> rt::BoxFuture<'a, Answered> {
         let result = (self.answer)(&to, method, &args);
         self.calls

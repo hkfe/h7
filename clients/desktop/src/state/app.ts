@@ -1,27 +1,30 @@
-// The window's state, apart from Solid: the link to h7-server, the plugin
-// views, and the two parts that have a file each, the threads
+// The window's state, apart from Solid: the link to h7-server, and the two
+// parts that have a file each, the threads
 // (./threads.ts) and the thread shown (./session.ts). It hears the link and
 // hands each message to its part. How changes reach the page: ./watch.ts.
 
-import type { SessionsChangedMessage, UiMessage, ViewMessage } from "../connection/client"
-import type { Link } from "../connection/link"
+import type { SessionsChangedMessage, UiMessage } from "../connection/messages"
+import type { ServerLink as Link } from "../connection/link"
 import { type Native, tauriNative } from "../connection/native"
-import type { SessionInfo } from "../protocol"
-import { Views } from "../view/store"
+import type { SessionInfo } from "../model"
 import { Asks } from "./asks"
 import { isEmpty } from "./attachments"
 import { Commands, Complete } from "./complete"
 import { Composer } from "./composer"
+import { Facts } from "./facts"
 import { Folders } from "./folders"
 import type { Card } from "./cards"
+import { IntentViews } from "./intents"
 import { ModelPicker } from "./models"
+import { PluginUi } from "./plugin_ui"
 import { Presence } from "./presence"
+import { ServerControl } from "./server_control"
+import { Settings } from "./settings"
 import { Sends } from "./sends"
 import { Session, targetOf } from "./session"
-import { Surfaces } from "./surfaces"
 import { Swarms } from "./swarms"
 import { Tells } from "./tells"
-import { folderOf, Threads } from "./threads"
+import { Threads } from "./threads"
 import { Watch } from "./watch"
 
 /**
@@ -30,13 +33,6 @@ import { Watch } from "./watch"
  * waits for one to appear; `gone`: none came back.
  */
 export type LinkStatus = "connected" | "reconnecting" | "stopped" | "gone"
-
-/**
- * The folder of the thread the smoke run opens: a page does not know the
- * home folder. It is a folder on every system (on Windows, the root of the
- * server's drive), and nothing ever runs in that thread.
- */
-const SMOKE_FOLDER = "/"
 
 /** The model the smoke run gives its thread; it is never asked anything. */
 const SMOKE_MODEL = "opus"
@@ -47,13 +43,11 @@ const SWARM_START = "Use a swarm of agents to "
 export class App {
   /** The link's status, reason, server version or protocol changed. */
   readonly watch = new Watch()
-  /** A plugin view came, changed or went. Views change often, so apart from `watch`. */
-  readonly viewsWatch = new Watch()
   readonly threads: Threads
   /** Which threads and chats are swarms. */
   readonly swarms = new Swarms()
   readonly session: Session
-  /** What the user answers: approvals, questions, folder trust, and the mode. */
+  /** What the user answers: approvals, questions, and the mode. */
   readonly asks: Asks
   /** What is written, and what became of it. */
   readonly composer: Composer
@@ -64,21 +58,33 @@ export class App {
   readonly folders: Folders
   /** Shows the chat list; set by the window. */
   pickChat: (() => void) | undefined
-  /** A thread a plugin asked to show before the server listed it (`/fork`). */
+  /** A thread to show that the server has not listed yet (`/fork`). */
   private wanted: string | undefined
   /** What an earlier window left unsent was read from disk; before it, `newSwarm` waits: its words would take the place of a draft there. */
   private draftsRead = false
   private swarmWaits = false
   /** `/mode` alone: the list of modes at the foot opens. */
   readonly modeAsked = new Watch()
+  /** `/rename` alone, or the sidebar's menu: the title over the chat becomes a field. */
+  readonly renameAsked = new Watch()
   /** What the window says for a moment. */
   readonly tells = new Tells()
+  /** What the chat shown used, the plan's limits, and the context for its next message. */
+  readonly facts: Facts
   /** The list of models and efforts, while it is open. */
   readonly models: ModelPicker
-  /** The bundled plugins' floats and screens. */
-  readonly surfaces: Surfaces
+  /** What the plugins show, and the palette and words picked. */
+  readonly pluginUi: PluginUi
+  /** The views the server and the plugins asked for. */
+  readonly intents: IntentViews
+  /** Their notes came or went. */
+  readonly notesChanged = new Watch()
   /** Whether someone looks at this window, as the server is told. */
   readonly presence: Presence
+  /** Stops the server, and says that an update waits. */
+  readonly control: ServerControl
+  /** H7's settings and its plugins'. */
+  readonly settings: Settings
   /** The asks the server was told are on the screen. */
   private readonly seen = new Set<string>()
   status: LinkStatus = "connected"
@@ -89,13 +95,6 @@ export class App {
   protocol = 0
   /** How often the link dropped. */
   private drops = 0
-  /** The plugin views of the connection. */
-  views = new Views()
-  /** The folders the server was asked about on this connection (`meet`), and the last of them. */
-  private met = new Map<string, Promise<void>>()
-  private meets: string | undefined
-  /** The server has answered for one of them: from here on it asks by itself on the way to another folder. */
-  private loaded = false
 
   constructor(
     readonly link: Link,
@@ -112,6 +111,7 @@ export class App {
     // It moves to another section.
     this.swarms.watch.on(() => this.threads.watch.changed())
     this.asks = new Asks(link, this.session, now)
+    this.facts = new Facts(link, this.session, this.tells)
     this.folders = new Folders(this.threads, native)
     this.commands = new Commands(link)
     this.complete = new Complete(this.commands, native)
@@ -120,9 +120,8 @@ export class App {
     this.session.onShown = (session, transcript, before) => {
       // First: what is said from here on is about the thread that shows.
       if (!before) this.composer.leaves()
-      this.sends.opened(session, transcript, before)
-      // Also when the answer for the home screen's folder is still to come: the server may not have asked about this one then.
-      if (!this.loaded) void this.meet(session.cwd)
+      this.sends.opened(session, transcript)
+      this.threads.reopened(session.session_id)
       this.shows(session, before)
     }
     this.session.onLeft = () => {
@@ -131,22 +130,25 @@ export class App {
       this.shows(undefined)
     }
     this.models = new ModelPicker(this)
-    this.surfaces = new Surfaces(this)
+    this.pluginUi = new PluginUi({ link: link.pluginUi, thread: () => this.session.info?.session_id, cardWaits: () => this.cardWaits })
+    this.intents = new IntentViews(this, link.intents)
+    link.intents?.onNotes(() => this.notesChanged.changed())
     this.presence = new Presence(link, { now })
+    this.control = new ServerControl(this)
+    this.settings = new Settings(this)
     this.connected()
     link.onSessions((message) => this.sessionsChanged(message))
-    link.onChats((message) => this.threads.chatChanged(message))
     link.onEvent((message) => {
       this.sends.event(message)
       this.session.event(message)
       this.sends.taken()
+      this.pluginUi.followed()
     })
     link.onUi((message) => {
       this.session.ui(message)
       this.asks.ui(message)
       this.act(message)
     })
-    link.onView((message) => this.view(message))
     link.onLost((stopped) => this.lost(stopped))
     link.onBack(() => void this.reconnected())
     link.onGone((error) => this.givenUp(error))
@@ -162,9 +164,9 @@ export class App {
     return this.threads.listed
   }
 
-  /** Whether a card waits for the user's answer, an approval, a question or a folder to trust: the keys are its, not the text box's. */
+  /** Whether a card waits for the user's answer, an approval or a question: the keys are its, not the text box's. */
   get cardWaits(): boolean {
-    return this.session.cards.length > 0 || this.asks.picks.length > 0
+    return this.session.cards.length > 0 || this.asks.prompts.length > 0
   }
 
   /** Asks for the threads the server holds. */
@@ -178,59 +180,44 @@ export class App {
     this.session.threadsChanged(message)
     this.sends.threadsChanged(message)
     this.composer.threadsChanged(message)
-    if (this.wanted !== undefined) this.openThread(this.wanted)
+    if (this.wanted !== undefined) this.showThread(this.wanted)
+  }
+
+  /** Resolves once the catalog lists model `id`. */
+  private lists(id: string): Promise<void> {
+    const { link } = this
+    const has = () => link.catalog.models().some((model) => model.id === id)
+    return new Promise((resolve) => {
+      if (has()) return resolve()
+      link.onCatalog(() => {
+        if (has()) resolve()
+      })
+    })
   }
 
   /**
-   * Puts the window on a new thread, for the smoke run only: opening the
-   * app must not make chats. The status plugin draws only in a window on a
-   * thread whose model is known, so this sets one. The server keeps no
-   * thread nobody wrote in: this one ends with the window.
+   * Puts the window on a new thread in `cwd`, for the smoke run only: opening
+   * the app must not make chats. Nothing ever runs in that thread. It gets a model with `catalog.select`, its
+   * provider kept.
    */
-  async openForSmoke() {
-    const { session } = await this.link.request({ type: "session.open", cwd: SMOKE_FOLDER })
-    await this.link.request({ type: "session.set_model", session_id: session.session_id, model: SMOKE_MODEL })
+  async openForSmoke(cwd: string) {
+    const { link } = this
+    const { session } = await link.request({ type: "session.open", cwd })
+    // A server just started asks its agents for their models first.
+    await this.lists(SMOKE_MODEL)
+    await link.select(session.session_id, { model: SMOKE_MODEL, options: {} })
     // Shown as the user would see it: the page is checked too, not only the link.
     // Only a thread in the list opens, and the list may come after the reply.
     await this.list()
-    await this.session.open({ session_id: session.session_id, cwd: SMOKE_FOLDER, title: "" })
+    await this.session.open({ session_id: session.session_id, cwd, title: "" })
     if (this.session.problem) throw new Error(this.session.problem)
   }
 
-  /**
-   * Has the server say what it says of `cwd` before a thread runs there:
-   * whether to trust it, if it has settings of its own. The TUI asks so as
-   * it starts (`loadUi`); by itself the server asks only on the way from
-   * one folder to another. Once for each folder and connection, unless its
-   * question was left without an answer. It never rejects.
-   */
-  meet(cwd: string): Promise<void> {
-    for (const left of this.asks.leave(cwd)) this.met.delete(folderOf(left))
-    const folder = folderOf(cwd)
-    this.meets = folder
-    const met = this.met.get(folder) ?? this.load(cwd, folder)
-    this.met.set(folder, met)
-    return met
-  }
-
-  private async load(cwd: string, folder: string): Promise<void> {
-    const { met } = this
-    try {
-      const { pieces } = await this.link.request({ type: "ui.load", cwd })
-      if (met !== this.met) return
-      this.loaded = true
-      // Another folder was chosen meanwhile: this one is asked about when it is chosen again.
-      const left = this.meets !== folder
-      if (left) met.delete(folder)
-      for (const { ui_id, piece } of pieces) {
-        const message: UiMessage = { type: "ui", ui_id, piece }
-        this.session.ui(message)
-        if (!left) this.asks.ui(message)
-      }
-    } catch {
-      // An older server, or a folder it does not know yet: the first message asks again.
-      met.delete(folder)
-    }
+  /** `/quit`: closes the window. A browser that shows the page has a button of its own. */
+  quit() {
+    const no = (why: string) => this.tells.tell(`Could not close the window: ${why}`, "warn")
+    if (this.native.closeWindow) void this.native.closeWindow().catch((error: Error) => no(error.message))
+    else no("close it as any other")
   }
 
   /** The home screen, to write the first message of a new thread in `cwd`; none: in the folder of the thread shown. */
@@ -256,6 +243,7 @@ export class App {
 
   /** Takes the place of `old`, whose connection is gone for good: its thread shows again after `enter`, and nothing written is lost. */
   takeOver(old: App) {
+    old.pluginUi.close()
     this.swarms.takeOver(old.swarms)
     this.draftsRead = old.draftsRead
     this.swarmWaits = old.swarmWaits
@@ -277,33 +265,13 @@ export class App {
     this.composer.shows(session, before)
   }
 
-  /** What a command of H7's does in the window: `/clear`, `/resume`, `/fork`, and what one says. */
+  /** `/fork` shows the thread it made. */
   private act({ session_id, piece }: UiMessage) {
-    if (piece.kind !== "action" || (session_id !== undefined && session_id !== this.session.info?.session_id)) return
-    const { arg } = piece
-    switch (piece.name) {
-      case "toast":
-        return void (arg && this.tells.toast(arg))
-      case "clear_screen":
-        return this.newThread()
-      case "resume":
-        return this.pickChat?.()
-      case "open_session":
-        return void (arg && this.openThread(arg))
-      case "compose": {
-        // What the user writes by now is not replaced.
-        const text = arg?.trim() ?? ""
-        if (text === "") return
-        if (isEmpty(this.composer.draft) && !this.composer.editing) this.composer.put({ text, chips: [] })
-        else this.tells.tell("A plugin's text did not go into the box, as something is written there", "warn")
-        return
-      }
-      // `open_chat` and `open_agent` are asked for only by plugins' views that do not show here; `help` and `quit` are the terminal's.
-    }
+    if (piece.kind === "action" && (session_id === undefined || session_id === this.session.info?.session_id)) this.showThread(piece.arg)
   }
 
   /** Shows thread `id`, once the server has listed it. */
-  private openThread(id: string) {
+  showThread(id: string) {
     const info = this.threads.get(id)
     this.wanted = info ? undefined : id
     if (info) void this.session.open(targetOf(info))
@@ -316,7 +284,7 @@ export class App {
    */
   cardShown({ requestId: request_id }: Card) {
     const session_id = this.session.info?.session_id
-    if (session_id === undefined || !this.link.caps.includes("approvals.seen")) return
+    if (session_id === undefined) return
     const key = `${session_id}\n${request_id}`
     if (this.seen.has(key)) return
     // Kept small: what no longer waits is not shown again.
@@ -337,24 +305,20 @@ export class App {
   private lost(stopped: boolean) {
     this.drops++
     this.status = stopped ? "stopped" : "reconnecting"
-    // The views were the connection's: the next one mounts its own.
-    this.views.clear()
-    this.surfaces.lost()
+    this.models.close()
     this.threads.lost()
     this.session.lost()
     this.asks.lost()
     this.seen.clear()
     this.commands.clear()
-    this.met = new Map()
-    this.loaded = false
     this.wanted = undefined
-    this.viewsWatch.changed()
     this.watch.changed()
   }
 
   /** The connection is back: the same server, or a new one after a restart. */
   private async reconnected() {
     this.status = "connected"
+    this.control.back()
     this.connected()
     this.watch.changed()
     await this.enter()
@@ -379,22 +343,12 @@ export class App {
 
   /** No connection came back: the window says why, and the user may try again. */
   private givenUp(error: Error) {
-    this.status = "gone"
-    this.reason = error.message
-    this.watch.changed()
-  }
-
-  /** A plugin view mounted, patched or unmounted; one a patch did not fit is asked for again. */
-  private view(message: ViewMessage) {
-    // Asked before it is taken in: then it is no longer awaited.
-    const resynced = message.type === "view.mount" && this.views.awaitsResync(message.view)
-    const resync = this.views.take(message)
-    if (resync !== undefined) {
-      // A failure leaves the view as it was: a later patch asks again.
-      this.link.request({ type: "view.resync", view: resync }).catch(() => this.views.resyncFailed(resync))
+    // A server stopped on purpose stays so: nothing went wrong.
+    if (this.status === "stopped") this.reason = "none was started since"
+    else {
+      this.status = "gone"
+      this.reason = error.message
     }
-    this.models.viewed(message)
-    this.surfaces.viewed(message, resynced)
-    this.viewsWatch.changed()
+    this.watch.changed()
   }
 }

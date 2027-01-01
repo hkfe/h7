@@ -1,0 +1,8 @@
+{
+  "id": "command.unknown",
+  "doc": "A line that names no command goes to the thread as it is, so an agent's own commands still work.",
+  "covers": [],
+  "steps": [
+    {"command": "/compact now", "reply": {"error": "h7/command_unknown"}, "expect": {"send": "/compact now"}}
+  ]
+}

@@ -133,6 +133,25 @@ fn the_session_answer_reports_the_catalog_after_started() {
 }
 
 #[test]
+fn a_refused_session_ends_the_turn_of_a_message_that_waits() {
+    let mut d = driver(&start());
+    let mut rpc = RpcOutbox::new(true);
+    let init = parse(&d.hello(&mut rpc)[0]);
+    let hi = Input::User {
+        text: "hi".into(),
+        images: vec![],
+    };
+    d.input(hi, &mut rpc).unwrap();
+    let (events, _) = from_agent(
+        &mut d,
+        &mut rpc,
+        json!({"jsonrpc": "2.0", "id": init["id"], "result": {"protocolVersion": 2}}),
+    );
+    let failed = |e: &EventBody| matches!(e, EventBody::TurnEnded { status, .. } if *status == TurnStatus::Failed);
+    assert!(failed(events.last().unwrap()), "{events:?}");
+}
+
+#[test]
 fn another_protocol_version_refuses_the_session() {
     let mut d = driver(&start());
     let mut rpc = RpcOutbox::new(true);
@@ -387,6 +406,8 @@ fn prompts_queue_while_one_runs_and_the_parser_ends_the_turn() {
         next[0]["params"]["prompt"],
         json!([{"type": "text", "text": "two"}])
     );
+    // Its first word can take long.
+    assert_eq!(events.last(), Some(&EventBody::TurnStarted));
 }
 
 /// An agent's config options: a model and a mode, as ACP's

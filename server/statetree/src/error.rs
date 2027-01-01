@@ -1,5 +1,7 @@
 //! Typed state-tree errors. Plan 11's registry imports `CODES`.
 
+use h7_errors::codes;
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TreeError {
     #[error("no node type for {0}")]
@@ -31,16 +33,16 @@ pub enum TreeError {
 
 impl TreeError {
     pub const CODES: [&'static str; 10] = [
-        "h7/tree_unknown_type",
-        "h7/tree_unknown_prop",
-        "h7/tree_wrong_kind",
-        "h7/tree_duplicate_kind",
-        "h7/tree_not_ephemeral",
-        "h7/tree_bad_checkpoint",
-        "h7/tree_checkpoint_version",
-        "h7/tree_source",
-        "h7/tree_stopped",
-        "h7/tree_deriver",
+        codes::TREE_UNKNOWN_TYPE.as_str(),
+        codes::TREE_UNKNOWN_PROP.as_str(),
+        codes::TREE_WRONG_KIND.as_str(),
+        codes::TREE_DUPLICATE_KIND.as_str(),
+        codes::TREE_NOT_EPHEMERAL.as_str(),
+        codes::TREE_BAD_CHECKPOINT.as_str(),
+        codes::TREE_CHECKPOINT_VERSION.as_str(),
+        codes::TREE_SOURCE.as_str(),
+        codes::TREE_STOPPED.as_str(),
+        codes::TREE_DERIVER.as_str(),
     ];
 
     pub fn code(&self) -> &'static str {

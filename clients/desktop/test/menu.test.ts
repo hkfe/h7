@@ -3,15 +3,13 @@
 
 import { expect, test } from "bun:test"
 
-import { MODES, type ModeChange, type Refusal } from "../src/state/asks"
+import type { ModeChange, Refusal } from "../src/state/asks"
 import { type Box, menuStep, placed } from "../src/ui/menus"
-import { MODE_MEANS, modeSays } from "../src/ui/says"
-import { modeName } from "../src/view/words"
+import { modeSays } from "../src/ui/says"
 
-const LABELS = MODES.map(modeName)
+const LABELS = ["normal", "plan mode", "accept edits", "auto mode"]
 
 test("the arrows go round, Home and End to the ends", () => {
-  expect(LABELS).toEqual(["normal", "plan mode", "accept edits", "auto mode"])
   expect(menuStep("ArrowDown", 0, LABELS)).toBe(1)
   expect(menuStep("ArrowDown", 3, LABELS)).toBe(0)
   expect(menuStep("ArrowUp", 0, LABELS)).toBe(3)
@@ -59,11 +57,6 @@ test("at the top it goes under its button; where it fits on neither side, it scr
   expect(placed(box(300, 120, 50, 18), { width: 340, height: 900 }, room)).toMatchObject({ side: "below", height: 248 })
   expect(placed(box(300, 280, 50, 18), { width: 340, height: 900 }, room)).toMatchObject({ side: "above", height: 266 })
   expect(placed(box(0, 5, 50, 18), MENU, box(0, 0, 100, 20)).height).toBe(0)
-})
-
-test("each mode says what it means, and the one without approvals is not among them", () => {
-  expect(Object.keys(MODE_MEANS)).toEqual([...MODES])
-  expect(MODES as readonly string[]).not.toContain("bypassPermissions")
 })
 
 test("beside the mode: the dialog while it is up, then quietly why nothing changed", () => {

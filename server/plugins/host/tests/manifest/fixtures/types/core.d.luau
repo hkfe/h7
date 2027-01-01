@@ -1,5 +1,5 @@
 --!strict
--- A stand-in for the parts of apis/_shared/Core.d.luau the expected files
+-- A stand-in for the parts of server/plugins/runtime/types/Core.d.luau the expected files
 -- use, until the apis bundle is in the repo. CI loads it with each case's
 -- expected/*.d.luau into luau-lsp (ci.yml, luau job).
 

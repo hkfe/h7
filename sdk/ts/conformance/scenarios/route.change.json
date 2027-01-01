@@ -1,0 +1,15 @@
+{
+  "id": "route.change",
+  "doc": "A model change in place gives a route row with the new label.",
+  "covers": ["event:thread.route_changed", "enum:thread.RouteChange.model"],
+  "steps": [
+    {"catalog": {"providers": [{"id": "claude", "label": "Claude", "order": 0, "default": true, "takes_over": true}, {"id": "codex", "label": "Codex", "order": 1, "takes_over": true}], "models": [{"provider": "claude", "id": "opus", "label": "Opus", "default": true, "context_window": 1000000}, {"provider": "codex", "id": "gpt-6.3", "label": "GPT-6.3", "default": true, "context_window": 272000}]}},
+    {"catalog": {"models": [{"provider": "claude", "id": "sonnet", "label": "Sonnet", "context_window": 1000000}]}},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "title", "change"]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "route", {"route": {"backend": "claude", "model": "opus"}}]},
+    {"log": {"kind": "thread.created", "event": {"title": "change", "backend": "claude", "model": "opus", "cwd": "/w"}}},
+    {"log": {"kind": "thread.route_changed", "event": {"route": {"backend": "claude", "model": "sonnet"}, "from": {"backend": "claude", "model": "opus"}, "kind": "ROUTE_CHANGE_MODEL", "by": "person"}}},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "route", {"route": {"backend": "claude", "model": "sonnet"}}]},
+    {"mark": "changed", "expect": {"thread": {"routeLabel": "Claude, Sonnet"}, "transcript": ["route: Now on Claude, Sonnet"], "shows": ["Now on Claude, Sonnet"]}}
+  ]
+}

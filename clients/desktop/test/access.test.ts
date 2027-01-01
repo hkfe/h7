@@ -87,11 +87,6 @@ test("every text can be read: 4.5 to 1 on each ground, also in the bands", () =>
   for (const [text, ground] of bands) expect({ text, ground, reads: contrast(text, ground) >= 4.5 }).toEqual({ text, ground, reads: true })
 })
 
-test("the dim grey of the plugins' palette is lifted where their words are drawn", () => {
-  expect(contrast("--h7-t3", "--color-bg")).toBeLessThan(4.5)
-  for (const where of ["segment", "float"]) expect(read("daily.css")).toMatch(new RegExp(`\\.${where} \\{\\s*--h7-t3: var\\(--(?:h7|color)-t2\\);`))
-})
-
 test("where the keys are can be seen: 3 to 1", () => {
   for (const line of ["--color-accent", "--color-accent-dim"]) for (const ground of GROUNDS) expect(contrast(line, ground)).toBeGreaterThanOrEqual(3)
 })
@@ -100,7 +95,7 @@ test("nothing moves for whoever asked for less motion", () => {
   expect(read("base.css")).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[^@]*animation: none !important;\s*transition: none !important;/)
   // It holds against every other rule, unless one is as strong.
   for (const name of sheets) {
-    expect({ name, strong: [...read(name).matchAll(/(?:animation|transition|scroll-behavior)[\w-]*:[^;]*!important/g)].length }).toEqual({ name, strong: name === "base.css" ? 2 : 0 })
+    expect({ name, strong: [...read(name).matchAll(/(?:animation|transition|scroll-behavior)[\w-]*:[^;]*!important/g)].length }).toEqual({ name, strong: name === "base.css" ? 4 : 0 })
     expect(read(name)).not.toContain("scroll-behavior")
   }
   for (const name of readdirSync(ui).filter((one) => /\.tsx?$/.test(one))) expect(readFileSync(join(ui, name), "utf8")).not.toMatch(/behavior:\s*"smooth"|\.animate\(/)

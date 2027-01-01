@@ -20,15 +20,26 @@ import type {
   UiLoadResult,
   ViewEventResult,
 } from "../model"
-import type { AccentView, Catalog, Command as CatalogCommand, MountView, UiEvent } from "@h7/client"
+import type { AccentView, Catalog, Command as CatalogCommand, MountView, SettingLayer, ThreadRow, ToolConfirm, UiEvent } from "@h7/client"
 
 export type { CatalogCommand }
+
+/** The start of the ui id of the /backend list (a `pick`): an intent's picker for `backend` is that list. */
+export const BACKEND_LIST_UI = "h7:builtin:backend:"
 
 /** What a pick changes for a thread (`catalog.select`): omitted parts keep their value; "" clears an option. */
 export interface CatalogPick {
   provider?: string
   model?: string
   options: Record<string, string>
+  /** The provider named is the one in use: refused if the thread has gone to another one. */
+  keepLogin?: boolean
+}
+
+/** The layer a `catalog.set` writes (plugin API v3 spec 11.2), and for the thread layer the thread. Without it the value is global. */
+export interface SettingAt {
+  layer: SettingLayer
+  thread?: string
 }
 
 /** The server asks this window to copy or read its clipboard (capability `clipboard`). */
@@ -77,6 +88,10 @@ export interface Results {
   "commands.list": CommandsListResult
   "command.run": CommandRunResult
   "ui.reply": Record<string, never>
+  /** The highlight of an ask's pick moved: its preview and its picker provider hear it. */
+  "ui.highlight": Record<string, never>
+  /** The filter of an ask's pick changed: its picker provider hears it. */
+  "ui.query": Record<string, never>
   "ui.form.reply": Record<string, never>
   "ui.load": UiLoadResult
   "ui.key": UiKeyResult
@@ -90,6 +105,10 @@ export interface Results {
   "window.state": Record<string, never>
   /** Clears the newest notice this window shows that the server can clear. */
   "notice.clear": { cleared: boolean }
+  /** The person closed a view an intent opened: the server tells its owner. */
+  "intent.closed": Record<string, never>
+  /** A problem's action opens a view: it goes through the window's IntentSurface (error codes spec 10.1). */
+  "intent.open": Record<string, never>
 }
 
 /** An `error` reply. */
@@ -148,7 +167,33 @@ export type Attached = (reply: SessionResult) => void
  */
 export type BackendState = { id: string; name: string; enabled?: boolean; experimental?: boolean; why?: string }
 
-export type LimitsEvent = { kind: "limits"; session?: number; weekly?: number; resets_at_ms?: number; limited: boolean }
+export type LimitsEvent = { kind: "limits"; session?: number; weekly?: number; resets_at_ms?: number; limited: boolean; paid_extra?: boolean }
+
+/** `thread.backend_swapped`: the thread moved to another backend or account, whose limits are others. */
+export type SwappedEvent = { kind: "swapped"; from: string; backend: string }
+
+/** One login of a provider (`accounts.list`). `id` is the backend's own for its main login; `state` and `billing` are the server's words. */
+export interface Account {
+  id: string
+  backend: string
+  name: string
+  state: string
+  billing: string
+  /** Its backend's name for people, when the server gave one. */
+  provider?: string
+  /** New threads of its backend start on it. */
+  isDefault: boolean
+  /** Kept in the list so that threads on it still have its name. */
+  removed: boolean
+}
+
+/** What asking for an account did (`thread.use_account`): with `needsOk`, nothing, until the user agreed to all of it. */
+export interface AccountMove {
+  moved: boolean
+  needsOk: string[]
+  /** The thread is busy: it moves when its turn ends. */
+  pending?: boolean
+}
 
 /**
  * A thread's usage as its tree.Thread node keeps it: how full its context
@@ -197,12 +242,34 @@ export interface Server {
   readonly catalog?: Catalog
   /** A thread's provider, model or model options picked (`catalog.select`). */
   select?(thread: string, pick: CatalogPick): Promise<void>
-  /** A setting from the catalog's settings list changed (`catalog.set`). */
-  set?(id: string, value: string): Promise<void>
+  /** A setting from the catalog's settings list changed (`catalog.set`), globally or in the layer `at` names. */
+  set?(id: string, value: string, at?: SettingAt): Promise<void>
   /** A plugin's secret setting from the settings form (`secrets.set_plugin`); never echoed. */
   setSecret?(plugin: string, key: string, value: string): Promise<void>
+  /** A thread as the SDK's ThreadsModel reads it (busy, needs you, route, pending route); fake servers may not have it. */
+  threadRow?(thread: string): ThreadRow | undefined
+  /** Puts the list of coding agents for `thread` on the window, as a pick with a BACKEND_LIST_UI id; fake servers may not have it. */
+  openBackends?(thread: string): void
   /** The commands the window runs itself, listed before the catalog's; older or fake servers have none. */
   localCommands?(): readonly CatalogCommand[]
+  /** Every provider's logins as last read; none before the first answer, empty when they cannot be read. */
+  readonly accounts?: readonly Account[]
+  /** `accounts` was read again. */
+  onAccounts?(handler: () => void): void
+  /** Reads the accounts now; `check` asks that provider's program first whether each login is saved, which takes a while. */
+  readAccounts?(check?: string): Promise<readonly Account[]>
+  /** The login a thread is on: its backend, or the account it moved to. */
+  login?(thread: string): string | undefined
+  /** Moves a thread to an account, which only the user asks for; `accepted` is the `needsOk` they said yes to. */
+  useAccount?(thread: string, account: string, accepted: readonly string[]): Promise<AccountMove>
+  /** What a login last reported of its limits. */
+  limitsOf?(login: string): Promise<LimitsEvent | undefined>
+  /** What the argument being typed in a `/` line completes to: each its whole line; older or fake servers have none. */
+  completeArg?(line: string, thread?: string): Promise<readonly { line: string; value: string }[]>
+  /** Whether the argument being typed in a `/` line has anything to complete; without it, any can. */
+  completesArg?(line: string, thread?: string): boolean
+  /** The tools plugins give, with their confirm texts (`tools.list`), for a plugin tool's approval card; older or fake servers have none. */
+  tools?(): Promise<readonly ToolConfirm[]>
 }
 
 /** A Server that is a live link: what main.tsx needs beyond the App's port. */

@@ -1,0 +1,14 @@
+#:schema ../schema.json
+[service]
+name = "UI"
+key = "ui"
+version = "3.0.0"
+doc = "The plugin's own UI: mounts, panels, palettes, views, asks and toasts. Runs inside the plugin runtime."
+local = true
+
+[scopes.show]
+doc = "Show its own panels, views, palettes and toasts, and ask the person questions in a window."
+basic = true
+
+[scopes.broadcast]
+doc = "Open, focus and close views in every window at once, not only the one that asked."

@@ -4,13 +4,14 @@
 // what the user does to the queue and to the turn. It is the TUI's `submit`,
 // `reconcile` and `unsent` (clients/tui/src/state/app.ts).
 
-import type { EventMessage, Results, SessionsChangedMessage } from "../connection/client"
-import type { Command, Event, Queued, SessionInfo } from "../protocol"
+import { isStored, READ_ONLY } from "../connection/read_only"
+import type { EventMessage, Results, SessionsChangedMessage } from "../connection/messages"
+import type { Command, Event, Queued, SessionInfo } from "../model"
+import { pickAccount } from "./accounts"
 import type { App } from "./app"
 import { attachmentsOf, type Draft, type Message, messageOf, type Picture, tooBig } from "./attachments"
-import { modeOf, parseCommand, routeOf } from "./complete"
-import { pickModel } from "./models"
-import { pluginOf } from "./surfaces"
+import { parseCommand, routeOf } from "./complete"
+import { effortTyped, modelTyped, pickAgent, pickEffort, pickModel } from "./models"
 import { label } from "./threads"
 import { Watch } from "./watch"
 
@@ -40,23 +41,17 @@ export type Changed = "done" | "stale" | "gone" | "failed"
 
 type Failure = Error & { code?: string }
 
-/** A message until the last word on it is known: longer than its row shows, as one the server has may still come back. */
+/** A message until the server's own row shows it. */
 interface Followed {
   one: Sending
-  /**
-   * `sending`: the server has it and Claude not yet: if Claude stops first
-   * it comes back. `accepted` and `queued`: it went, and only the
-   * server's own row is waited for.
-   */
-  state: "waiting" | "asked" | "sending" | "accepted" | "queued"
+  /** `accepted` and `queued`: it went, and only that row is waited for. */
+  state: "waiting" | "asked" | "accepted" | "queued"
   /** The server's row, or its queue, shows it: ours does not. */
   covered: boolean
   /** What was queued already when it went. */
   before: ReadonlySet<string>
-  /** Its turn started; and that turn ended, so Claude had it; or Claude stopped. */
+  /** Its row came, so the server has it, whatever becomes of the reply. */
   started: boolean
-  over: boolean
-  stopped: boolean
   /** The thread's record when it was queued: a newer one lists it, unless it left the queue already. */
   rev: number
 }
@@ -111,7 +106,8 @@ export class Sends {
 
   /** Why nothing can be sent now, if so: the words stay in the composer. */
   blocked(): string | undefined {
-    return this.unready("send once it is back", "send once it is shown")
+    const { info } = this.app.session
+    return this.unready("send once it is back", "send once it is shown") ?? (info && isStored(info) ? READ_ONLY : undefined)
   }
 
   /** Why the server cannot be asked about the thread shown now, if so. */
@@ -141,7 +137,7 @@ export class Sends {
     // Given back and not changed: the server may have it, and says so.
     const kept = draft.sent?.session_id === session.info.session_id ? draft.sent.id : undefined
     const one: Sending = { id: kept ?? crypto.randomUUID(), session: session.info, draft, message, phase: "waiting" }
-    const f: Followed = { one, state: "waiting", covered: false, before: new Set(), started: false, over: false, stopped: false, rev: 0 }
+    const f: Followed = { one, state: "waiting", covered: false, before: new Set(), started: false, rev: 0 }
     this.followed.push(f)
     this.keepPictures(one)
     this.publish()
@@ -156,6 +152,7 @@ export class Sends {
     const { id, session, message } = f.one
     const { session_id, cwd } = session
     const { text, pictures } = message
+    let words = text
     try {
       if (this.closed.has(session_id)) throw new Error("it was closed")
       if (text.startsWith("/")) {
@@ -163,34 +160,20 @@ export class Sends {
         const route = routeOf(text, commands)
         if (route.kind === "refused") throw new Error(route.why)
         if (route.kind === "run") {
-          // The `chats` plugin's opens a thread nobody wrote in yet: here the first message makes it. A script's own is run.
-          if (route.own === undefined && route.name === "clear" && commands.some(({ name, runs, detail }) => name === "clear" && runs && /^chats[\\/]/.test(detail ?? ""))) {
+          const { name, args } = route
+          const own = this.ownOf(name, args, cwd)
+          if (own) {
             this.forget(f)
-            if (this.app.session.info?.session_id === session_id) this.app.newThread(cwd)
+            // It is for the thread it was asked in.
+            if (this.app.session.info?.session_id === session_id) own()
             return
           }
-          if (route.own === undefined && route.name === "mode") {
-            this.forget(f)
-            // The button's own list and its ways: the plugin's has bypass mode too.
-            if (this.app.session.info?.session_id !== session_id) return
-            const mode = modeOf(route.args)
-            if (mode) this.app.asks.setMode(mode)
-            else this.app.modeAsked.changed()
-            return
-          }
-          if (route.own === undefined && route.name === "model" && route.args === "") {
-            this.forget(f)
-            // As the button does: the list is for the thread it was asked in.
-            if (this.app.session.info?.session_id === session_id) void pickModel(this.app)
-            return
-          }
-          this.app.surfaces.runs(route.name, session_id)
-          const { handled } = await link.request({ type: "command.run", session_id, cwd, name: route.name, args: route.args })
+          const { handled, send } = await link.request({ type: "command.run", session_id, cwd, name, args })
           if (handled) return this.forget(f)
-          // Turned off since it was listed: as words, `/wt rm old` would have Claude do it.
-          if (route.own !== undefined) throw new Error(`${route.own} has no /${route.name} any more`)
-          const plugin = pluginOf(route.name)
-          if (plugin !== undefined) throw new Error(`the ${plugin} plugin is off`)
+          // What it has for the agent goes in its place.
+          if (send !== undefined) words = send
+          // Turned off since it was listed: as words, `/wt rm old` would have the agent do it.
+          else if (route.plugin) throw new Error(`its plugin has no /${name} any more`)
         }
       }
     } catch (error) {
@@ -198,12 +181,31 @@ export class Sends {
       return void this.failed(f, error as Failure, false)
     }
     f.before = new Set(this.queued(session_id).map((item) => item.id))
+    // The row, and what is looked for in the queue, are what the server gets; the draft stays as typed.
+    if (words !== text) f.one = { ...f.one, message: { ...message, text: words } }
     this.become(f, "asked")
     const attachments = attachmentsOf(pictures)
-    void link.request({ type: "session.send", session_id, text, ...(attachments.length > 0 ? { attachments } : {}), send_id: id, ...(steer ? { steer } : {}) }).then(
+    void link.request({ type: "session.send", session_id, text: words, ...(attachments.length > 0 ? { attachments } : {}), send_id: id, ...(steer ? { steer } : {}) }).then(
       (result) => this.answered(f, result),
       (error: Failure) => this.failed(f, error, true),
     )
+  }
+
+  /** What the page itself does for `/name args`, as its button does; none for a command the server runs. It fails with why it cannot. */
+  private ownOf(name: string, args: string, cwd: string): (() => void) | undefined {
+    const { app } = this
+    if (name === "clear") return () => app.newThread(cwd)
+    if (name === "resume") return () => app.pickChat?.()
+    if (name === "backend") return () => pickAgent(app)
+    if (name === "model") return args === "" ? () => pickModel(app) : modelTyped(app, args)
+    if (name === "effort") return args === "" ? () => pickEffort(app) : effortTyped(app, args)
+    if (name === "quit") return () => app.quit()
+    if (name === "account") return () => void pickAccount(app, args)
+    if (name === "rename" && args === "") return () => app.renameAsked.changed()
+    if (name !== "mode") return undefined
+    if (args === "") return () => app.modeAsked.changed()
+    const mode = app.asks.modeNamed(args)
+    return () => app.asks.setMode(mode)
   }
 
   /** The commands where `session` is. The app's list is the shown thread's: one the user left meanwhile has its own. */
@@ -226,31 +228,10 @@ export class Sends {
   /** The server's word on a message sent. */
   private answered(f: Followed, result: Results["session.send"]): void {
     if (this.heir) return this.heir.answered(f, result)
-    const state = "state" in result ? result.state : "accepted"
-    const again = "duplicate" in result && result.duplicate === true
-    if (state === "unknown") {
-      // It may never have reached Claude: sent again, it goes under a new id.
-      const what = again ? "Sent already, but it" : "Claude stopped as it was sent: it"
-      return this.giveBack(f, "new", `${what} may not have reached Claude: check the transcript before sending it again`, "warn")
-    }
-    if (again && state === "sending") {
-      // If that send fails the server forgets the id; sent again, it says which.
-      return this.giveBack(f, "same", "Still being sent: send it again to see whether it went", "warn")
-    }
-    if (again && state === "withdrawn") {
-      // The id never goes any more, and Claude never had the words.
-      return this.giveBack(f, "new", "It was taken out of the queue before it went: send it again if it should go", "warn")
-    }
-    if (again) this.app.composer.say(`Sent already: it is ${state}`)
-    // One queued whose turn started before this reply is on its way as well.
-    if (state === "sending" || (state === "queued" && f.started)) {
-      if (f.stopped) return this.stoppedFirst(f)
-      return f.over ? this.forget(f) : this.become(f, "sending")
-    }
-    // Nothing of it is still to come, or nobody sees it.
-    if (again || f.covered || state === "withdrawn" || f.one.session.session_id !== this.app.session.info?.session_id) return this.forget(f)
+    // Its row shows already, or nobody sees it.
+    if (f.covered || f.one.session.session_id !== this.app.session.info?.session_id) return this.forget(f)
     f.rev = this.app.session.info.rev ?? 0
-    this.become(f, state === "queued" ? "queued" : "accepted")
+    this.become(f, result.state)
     if (f.state === "queued") this.listed(this.app.session.info)
   }
 
@@ -267,8 +248,7 @@ export class Sends {
       const heir = this.takenBy()
       if (heir) return heir.failed(f, error, asked)
     }
-    // Its turn started, so the server has it, whatever became of the reply: `opened` or its end says the rest.
-    if (asked && f.started && !f.stopped && !this.closed.has(session_id)) return f.over ? this.forget(f) : this.become(f, "sending")
+    if (asked && f.started) return this.forget(f)
     // Else the system's words are all a new user gets.
     const missing = NO_PROGRAM.test(error.message) ? ". Is Claude Code installed? It is at claude.com/claude-code" : ""
     this.giveBack(f, asked ? "same" : "as it was", `Could not send${this.toOther(f)}: ${error.message}${missing}`, "error")
@@ -278,24 +258,19 @@ export class Sends {
     return this.heir
   }
 
-  /** Claude stopped before it had the message. */
-  private stoppedFirst(f: Followed) {
-    this.giveBack(f, "same", "Claude stopped before it had the message: send it again", "warn")
-  }
-
   /**
    * Hands the message to the composer, and says why. `id`: sent again
-   * unchanged it goes under the `same` one, so never twice, or a `new`
-   * one; `as it was`: this time it never left.
+   * unchanged it goes under the `same` one; `as it was`: this time it never
+   * left.
    */
-  private giveBack(f: Followed, id: "same" | "new" | "as it was", why: string, level: "warn" | "error") {
+  private giveBack(f: Followed, id: "same" | "as it was", why: string, level: "warn" | "error") {
     if (!this.followed.includes(f)) return
     this.forget(f)
     const { composer } = this.app
     const { session, draft, id: sendId } = f.one
     const { sent, ...own } = draft
     const gone = this.closed.has(session.session_id)
-    const keeps = id === "same" ? { session_id: session.session_id, id: sendId } : id === "as it was" ? sent : undefined
+    const keeps = id === "same" ? { session_id: session.session_id, id: sendId } : sent
     const said = composer.said
     composer.giveBack({ session, gone, draft: gone || !keeps ? own : { ...own, sent: keeps } })
     // Where it went, if not into its box, is the composer's to say: both are told.
@@ -359,20 +334,6 @@ export class Sends {
     return this.change(item, { kind: "send_now" })
   }
 
-  /** The whole text of a queued message, which its record may have cut; none, having said why, if it cannot be had. */
-  async whole(item: Queued): Promise<Queued | undefined> {
-    if (!item.cut) return item
-    const session_id = this.changing()
-    if (session_id === undefined) return undefined
-    try {
-      const result = await this.app.link.request({ type: "session.queue", session_id, item: item.id, rev: item.rev, op: { kind: "get" } })
-      return "text" in result ? { ...item, cut: false, rev: result.rev!, text: result.text! } : undefined
-    } catch (error) {
-      this.unchanged(error as Failure)
-      return undefined
-    }
-  }
-
   private async change(item: Queued, op: { kind: "edit"; text: string } | { kind: "withdraw" | "send_now" } | { kind: "move"; to: number }): Promise<Changed> {
     const session_id = this.changing()
     if (session_id === undefined) return "failed"
@@ -427,21 +388,9 @@ export class Sends {
       case "user":
         if (event.send_id !== undefined) this.started(session_id, event.send_id)
         return
-      case "session_updated":
-        return this.listed(event.session)
       case "turn_ended":
-        for (const f of this.of(session_id)) {
-          if (f.state === "sending" || f.state === "accepted") this.forget(f)
-          else if (f.state === "asked" && f.started) f.over = true
-        }
-        return
       case "ended":
-        for (const f of this.of(session_id)) {
-          if (f.state === "sending") this.stoppedFirst(f)
-          else if (f.state === "accepted") this.forget(f)
-          // No reply yet: that says what to do.
-          else if (f.state === "asked") f.stopped = !f.over
-        }
+        for (const f of this.of(session_id)) if (f.state === "accepted") this.forget(f)
     }
   }
 
@@ -519,59 +468,23 @@ export class Sends {
     for (const f of this.followed) {
       const { session_id } = f.one.session
       if (session_id === shown) continue
-      if (f.state === "accepted" || f.state === "queued") this.forget(f)
       // One with no reply yet has it still to come.
-      else if (f.state === "sending" && this.closed.has(session_id)) this.closedOn(f)
+      if (f.state === "accepted" || f.state === "queued") this.forget(f)
     }
   }
 
-  /** The thread went with a message Claude may not have had. */
-  private closedOn(f: Followed) {
-    this.giveBack(f, "new", "A message on its way when its thread closed may not have reached Claude: check before sending it again", "warn")
-  }
-
-  /** A thread shows, from its whole transcript: what became of the messages on their way to it. `before`: the thread it takes the place of, as the same chat after a restart. */
-  opened({ session_id }: SessionInfo, transcript: readonly Event[], before: SessionInfo | undefined) {
+  /** A thread shows, from its whole transcript: what became of the messages on their way to it. */
+  opened({ session_id }: SessionInfo, transcript: readonly Event[]) {
     // One missing from the list after a drop may still open.
     this.closed.delete(session_id)
-    // An id is its thread's: in another one the message is a new one.
-    if (before && before.session_id !== session_id) {
-      // Its box is this one's now.
-      this.closed.delete(before.session_id)
-      for (const f of this.of(before.session_id)) {
-        if (f.state === "sending") this.closedOn(f)
-      }
-    }
-    /** Each message, and how its turn ended, if it did. In one pass: a thread may be very long. */
-    const users: { id: string | undefined; end?: "turn_ended" | "ended" }[] = []
-    let ended = 0
-    for (const event of transcript) {
-      if (event.kind === "user") users.push({ id: event.send_id })
-      else if (event.kind === "turn_ended" || event.kind === "ended") {
-        for (; ended < users.length; ended++) users[ended]!.end = event.kind
-      }
-    }
+    const users = transcript.flatMap((event) => (event.kind === "user" ? [event.send_id] : []))
     for (const f of this.of(session_id)) {
-      const user = users.find(({ id }) => id === f.one.id)
-      const end = user?.end
-      if (user) {
-        f.covered = true
-        f.started = true
-      }
+      if (users.includes(f.one.id)) f.covered = f.started = true
       if (f.state === "accepted" || f.state === "queued") this.forget(f)
-      else if (f.state === "asked") {
-        f.over ||= end === "turn_ended"
-        f.stopped ||= end === "ended"
-      } else if (f.state === "sending") {
-        if (end === "turn_ended") this.forget(f)
-        // Not there: a server that started again keeps no ids in it.
-        else if (end === "ended" || !user) this.stoppedFirst(f)
-      }
     }
-    // One whose turn Claude stopped may come back all the same.
-    for (const { id, end } of users) if (id !== undefined && end !== "ended") this.wentAfterAll(id)
+    for (const id of users) if (id !== undefined) this.wentAfterAll(id)
     const items = this.app.session.page?.transcript.items.filter((item) => item.kind === "user") ?? []
-    users.forEach(({ id }, i) => {
+    users.forEach((id, i) => {
       const pictures = id === undefined ? undefined : this.pictures.get(id)
       if (pictures && items[i]) this.rows.set(items[i], pictures)
     })
@@ -615,8 +528,7 @@ export class Sends {
 
 const NONE: readonly Picture[] = []
 
-/** Whether `item`, as a record lists it, is `text`: maybe only its start, and `/claude:name` without `claude:`. */
+/** Whether `item`, as a record lists it, is `text`: or `/claude:name` without `claude:`. */
 function sameWords(text: string, item: Queued): boolean {
-  const same = (text: string) => (item.cut ? text.startsWith(item.text) : text === item.text)
-  return same(text) || same(text.replace(/^\/claude:/, "/"))
+  return text === item.text || text.replace(/^\/claude:/, "/") === item.text
 }
