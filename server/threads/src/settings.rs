@@ -90,7 +90,7 @@ impl ThreadActor {
         self.settable_now().map_err(failed)
     }
 
-    fn settable_now(&self) -> Result<Created, ServiceError> {
+    pub(crate) fn settable_now(&self) -> Result<Created, ServiceError> {
         let Some(created) = self.state.created.clone() else {
             return Err(self.not_created_error());
         };
