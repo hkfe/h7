@@ -577,7 +577,8 @@ fn offered(owner: &CallCtx, name: &str, description: &str) -> t::ToolInfo {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_plugin_host_lists_each_plugins_tools_and_removes_the_rest() {
     let env = TestEnv::new();
-    let svc = Tools::new(env.store(), Arc::new(Echo));
+    let store = env.store();
+    let svc = Tools::new(store.clone(), Arc::new(Echo));
     let notes = plugin(&env, "notes");
     let git = plugin(&env, "git");
     let at = notes.service().clone();
@@ -615,12 +616,9 @@ async fn the_plugin_host_lists_each_plugins_tools_and_removes_the_rest() {
     );
     assert_eq!(search.owner, "h7://you/laptop/plugin/notes");
     // The same listing again writes nothing.
-    let before = read_all(&env.store(), &at, 1000).await.unwrap().len();
+    let before = read_all(&store, &at, 1000).await.unwrap().len();
     svc.sync_plugins(&at, first).await.unwrap();
-    assert_eq!(
-        read_all(&env.store(), &at, 1000).await.unwrap().len(),
-        before
-    );
+    assert_eq!(read_all(&store, &at, 1000).await.unwrap().len(), before);
     // git was removed and notes lost a tool.
     let second = vec![offered(&notes, "search", "Search the notes")];
     assert!(svc.sync_plugins(&at, second).await.unwrap().is_empty());

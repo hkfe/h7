@@ -139,6 +139,12 @@ impl ToolRegistry {
         self.down.send_if_modified(|d| d.remove(plugin));
     }
 
+    /// The timeout in ms of `plugin`'s `tool`, while an incarnation that
+    /// has it runs.
+    pub fn timeout_ms(&self, plugin: &str, tool: &str) -> Option<u64> {
+        self.lock().live.get(plugin)?.tools.get(tool).copied()
+    }
+
     /// The plugins whose tools are not offered, because their last
     /// incarnation stopped. It changes as plugins start and stop.
     pub fn down(&self) -> watch::Receiver<BTreeSet<String>> {

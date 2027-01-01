@@ -3257,8 +3257,9 @@ end
 -- The test harness `h7 plugin test` loads for tests/*.spec.luau. Each H7Test
 -- is a fake H7: H7 0.6's plugin host runs the plugin with its manifest's
 -- grant and the Warden's checks, the schema services are fakes the spec
--- stubs (Stub, Emit), and the clock moves only on Advance. Nothing touches
--- the network, the disk (outside a temp home) or a real CLI.
+-- stubs (Stub, Emit), and the clock moves only on Advance (and in CallTool,
+-- for a handler that waits on time). Nothing touches the network, the disk
+-- (outside a temp home) or a real CLI.
 --
 -- H7 0.6's harness is H7Test.new, H7Test.Error, the matchers but
 -- toMatchSnapshot, and these harness members: Start, Stub, Command, Key,
@@ -3824,8 +3825,9 @@ declare extern type H7TestHarness with
 	--- Run one of the plugin's tools ([tools.<name>], Tools:Handle) with
 	--- its input, as the agent would, and return what the model reads and
 	--- whether it reads it as an error. A failure or a timeout is worded
-	--- for the model, not raised. A tool the plugin does not declare fails
-	--- with h7/unavailable.
+	--- for the model, not raised. A handler that waits on time moves the
+	--- clock, up to the tool's timeout_ms. A tool the plugin does not
+	--- declare fails with h7/unavailable.
 	--- @since 3.1
 	function CallTool(self, name: string, input: { [string]: any }?, thread: string?): (string, boolean)
 	--- Send a service event to every subscriber: how many it reached. An

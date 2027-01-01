@@ -60,7 +60,7 @@ Since 3.1.
 function CallTool(self, name: string, input: { [string]: any }?, thread: string?): (string, boolean)
 ```
 
-Run one of the plugin's tools ([tools.<name>], Tools:Handle) with its input, as the agent would, and return what the model reads and whether it reads it as an error. A failure or a timeout is worded for the model, not raised. A tool the plugin does not declare fails with h7/unavailable.
+Run one of the plugin's tools ([tools.<name>], Tools:Handle) with its input, as the agent would, and return what the model reads and whether it reads it as an error. A failure or a timeout is worded for the model, not raised. A handler that waits on time moves the clock, up to the tool's timeout_ms. A tool the plugin does not declare fails with h7/unavailable.
 
 Since 3.1.
 

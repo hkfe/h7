@@ -491,7 +491,8 @@ async fn run_hook(
 
 /// Runs the plugin's handler for `tool` with `input` (JSON) through the
 /// host's tool registry, answering service calls meanwhile (a handler may
-/// wait on one).
+/// wait on one). A handler that waits on time moves the clock, as the
+/// runner's would, up to the tool's timeout.
 async fn run_tool(
     lua: &Lua,
     test: &Test,
@@ -500,15 +501,36 @@ async fn run_tool(
     input: String,
     thread: Option<String>,
 ) -> mlua::Result<ToolRan> {
+    let clock = (test.node.borrow().as_ref())
+        .map(|n| n.clock.clone())
+        .ok_or_else(|| bad("the H7Test has stopped"))?;
     let tools = parts.host.tools();
+    let ms = tools.timeout_ms(&test.plugin.name, tool).unwrap_or(0);
+    let end = clock.now().saturating_add(ms);
     let run = tools.run(&test.plugin.name, tool, input, thread);
     tokio::pin!(run);
     loop {
-        serve(lua, test, parts)?;
         tokio::select! {
+            biased;
             r = &mut run => return Ok(r),
-            () = parts.fakes.notify.notified() => {}
+            () = std::future::ready(()) => {}
         }
+        settle(lua, test, parts).await?;
+        tokio::select! {
+            biased;
+            r = &mut run => return Ok(r),
+            () = std::future::ready(()) => {}
+        }
+        // Nothing more happens at this time: move to the next timer, or
+        // to the timeout, where the runner stops waiting.
+        let now = clock.now();
+        let next = match clock.next_due(end) {
+            Some(at) => at,
+            None if now < end => end,
+            None => now + 1,
+        };
+        clock.set(next);
+        tokio::time::advance(Duration::from_millis(next - now)).await;
     }
 }
 
