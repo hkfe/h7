@@ -10,6 +10,7 @@ mod support;
 mod actor;
 mod approval;
 mod approve;
+mod before_send;
 mod budgets;
 mod calls;
 mod children;

@@ -117,13 +117,9 @@ fn escape_attr(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-fn bad_argument(message: impl Into<String>, next: &str) -> Option<Body> {
+fn bad_argument(message: impl Into<String>, next: &str) -> rt::ServiceError {
     // The plugin runtime owns the code; the text is shared.
-    failed(rt::ServiceError::new(
-        h7_errors::codes::BAD_ARGUMENT.as_str(),
-        message,
-        next,
-    ))
+    rt::ServiceError::new(h7_errors::codes::BAD_ARGUMENT.as_str(), message, next)
 }
 
 impl ThreadActor {
@@ -133,12 +129,24 @@ impl ThreadActor {
         ctx: &Ctx,
         req: pb::thread::AttachContextRequest,
     ) -> Result<Option<Body>, ActorFault> {
-        if let Err(answer) = self.settable() {
-            return Ok(answer);
+        Ok(match self.add_chip(ctx, req).await? {
+            Ok(id) => ok(pb::thread::AttachContextReply { id }.encode_to_vec()),
+            Err(e) => failed(e),
+        })
+    }
+
+    /// Attaches a chip: its id, or why the thread refuses it.
+    pub(crate) async fn add_chip(
+        &mut self,
+        ctx: &Ctx,
+        req: pb::thread::AttachContextRequest,
+    ) -> Result<Result<String, rt::ServiceError>, ActorFault> {
+        if let Err(e) = self.settable_now() {
+            return Ok(Err(e));
         }
         let title = clean_title(&req.title);
         if title.is_empty() {
-            return Ok(bad_argument("a chip needs a title", "give it a title"));
+            return Ok(Err(bad_argument("a chip needs a title", "give it a title")));
         }
         let kind = if req.kind.is_empty() {
             KINDS[0].to_owned()
@@ -146,22 +154,22 @@ impl ThreadActor {
             req.kind
         };
         if !KINDS.contains(&kind.as_str()) {
-            return Ok(bad_argument(
+            return Ok(Err(bad_argument(
                 format!("a chip's kind is one of {}, not {kind}", KINDS.join(", ")),
                 "leave the kind empty for text",
-            ));
+            )));
         }
         if req.body.len() > MAX_BODY {
-            return Ok(bad_argument(
+            return Ok(Err(bad_argument(
                 format!("a chip's body is at most {} KiB", MAX_BODY / 1024),
                 "attach a shorter body",
-            ));
+            )));
         }
         if self.state.chips.len() >= MAX_CHIPS {
-            return Ok(bad_argument(
+            return Ok(Err(bad_argument(
                 format!("a thread holds at most {MAX_CHIPS} chips"),
                 "remove a chip or send a message first",
-            ));
+            )));
         }
         let id = (self.state.chip_seq + 1).to_string();
         let ev = pb::thread::ContextAttachedEvent {
@@ -174,7 +182,7 @@ impl ThreadActor {
         };
         self.append(ctx, tk::CONTEXT_ATTACHED, ev.encode_to_vec())
             .await?;
-        Ok(ok(pb::thread::AttachContextReply { id }.encode_to_vec()))
+        Ok(Ok(id))
     }
 
     /// `thread.remove_context`: false when the chip is gone already
@@ -210,6 +218,21 @@ impl ThreadActor {
         }
         let ids = self.state.chips.iter().map(|c| c.id.clone()).collect();
         (ids, with_context(&self.state.chips, text))
+    }
+
+    /// Drops the chips of `ids` the thread still holds: a plugin added
+    /// them for a message that did not go.
+    pub(crate) async fn chips_unsent(
+        &mut self,
+        ctx: &Ctx,
+        ids: &[String],
+    ) -> Result<(), ActorFault> {
+        for id in ids {
+            if self.state.chips.iter().any(|c| &c.id == id) {
+                self.drop_chip(ctx, id).await?;
+            }
+        }
+        Ok(())
     }
 
     /// A message took these chips: they go.

@@ -163,6 +163,8 @@ pub struct Seen {
     /// Whether each heat was given a warm state.
     pub warms: Mutex<Vec<bool>>,
     pub inputs: Mutex<Vec<String>>,
+    /// The taint each message was sent with (`send_marked`), in order.
+    pub taints: Mutex<Vec<u32>>,
     pub approvals: Mutex<Vec<(String, Approval)>>,
     /// The thread log's head seq when each approval reached the CLI.
     pub approval_heads: Mutex<Vec<u64>>,
@@ -327,13 +329,26 @@ impl HotSession for FakeSession {
         Some(4242)
     }
 
+    fn send_marked(
+        &self,
+        input: Input,
+        cause: Option<MsgId>,
+        taint: u32,
+    ) -> BoxFuture<'_, Result<(), EngineError>> {
+        if matches!(input, Input::User { .. }) {
+            self.seen.taints.lock().unwrap().push(taint);
+        }
+        self.send(input, cause)
+    }
+
     fn send(&self, input: Input, _cause: Option<MsgId>) -> BoxFuture<'_, Result<(), EngineError>> {
         Box::pin(async move {
             match input {
                 Input::User { text, images } => {
                     self.seen.inputs.lock().unwrap().push(text.clone());
-                    if text == "gone" {
-                        // The write to the CLI fails: no turn starts.
+                    if text == "gone" || text.ends_with("</context>\n\ngone") {
+                        // The write to the CLI fails: no turn starts. Chips
+                        // go before the text.
                         return Err(EngineError::Gone);
                     }
                     // As Plan 6B's session does: the message is logged

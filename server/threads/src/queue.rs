@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ThreadError;
 use crate::actor::ThreadActor;
+use crate::hooks::Sending;
 use crate::kinds::thread as tk;
 use crate::msg::{Say, ThreadReply};
 
@@ -323,8 +324,9 @@ impl ThreadActor {
     }
 
     /// Sends the queue's next message, if it is not paused: the log says
-    /// it left the queue before the CLI gets it. One that cannot go is put
-    /// back first, and the queue pauses.
+    /// it left the queue before the CLI gets it. One that cannot go, or
+    /// that a plugin holds back (`prompt.before_send`), is put back
+    /// first, and the queue pauses.
     pub(crate) async fn send_next(
         &mut self,
         ctx: &Ctx,
@@ -343,11 +345,20 @@ impl ThreadActor {
                 return Ok(ThreadReply::failed(&e));
             }
         };
-        self.log_queue(ctx, queue.clone()).await?;
         let origin = pb::thread::SendOrigin::Queue;
-        let reply = self.send_say(ctx, say, cause, origin).await?;
+        let (say, taint, chips) = match self.before_send(ctx, say, origin).await? {
+            Sending::Go(say, taint, chips) => (say, taint, chips),
+            Sending::Held(_) => {
+                queue.put_back(item);
+                self.log_queue(ctx, queue).await?;
+                return Ok(ThreadReply::Accepted);
+            }
+        };
+        self.log_queue(ctx, queue.clone()).await?;
+        let reply = self.send_say(ctx, say, cause, origin, taint).await?;
         if let ThreadReply::Failed { code, message } = &reply {
             self.notice(code, message.clone());
+            self.chips_unsent(ctx, &chips).await?;
             queue.put_back(item);
             self.log_queue(ctx, queue).await?;
         }
