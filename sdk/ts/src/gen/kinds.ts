@@ -57,6 +57,7 @@ export const KINDS = {
   "thread.effort_changed": { service: "thread", event: "effort_changed", schema: pb_thread.EffortChangedEventSchema, summary: "The reasoning effort changed (set_effort): {effort}" },
   "thread.file_diff": { service: "thread", event: "file_diff", schema: pb_thread.FileDiffEventSchema, summary: "A file the turn changed: blob hashes of before and after (Plan 9): {path}" },
   "thread.goal": { service: "thread", event: "goal", schema: pb_thread.GoalEventSchema, summary: "A goal condition's state: {condition}, {state}" },
+  "thread.hooked": { service: "thread", event: "hooked", schema: pb_thread.HookedEventSchema, summary: "A plugin's hook answered something other than pass, or faulted (plugin API v3 8.3): {point}, {plugin}" },
   "thread.limits": { service: "thread", event: "limits", schema: pb_thread.LimitsEventSchema, summary: "The account's usage limits as the backend reports them: {session}, {weekly}" },
   "thread.mode_changed": { service: "thread", event: "mode_changed", schema: pb_thread.ModeChangedEventSchema, summary: "The mode changed: {mode}" },
   "thread.model_changed": { service: "thread", event: "model_changed", schema: pb_thread.ModelChangedEventSchema, summary: "The model changed: {model}" },

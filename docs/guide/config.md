@@ -104,7 +104,8 @@ writes it again; threads already running keep it, so restart them.
 
 ## Keys
 
-Plugins bind keys to actions. `[keys]` moves or removes them:
+Actions have default keys. `[keys]` in your `config.toml` moves or removes
+them:
 
 ```toml
 [keys]
@@ -114,24 +115,41 @@ leader = "ctrl+g"                   # default: ctrl+space
 "agents.plan" = []                  # unbind
 ```
 
-An action id is the plugin's name, a dot, and the key's description in
-lower case with each run of spaces or punctuation turned into `-`. A key
-described "Open the list" in plugin `agents` is `agents.open-the-list`. When
-two keys of one plugin get the same name, the second gets `-2`, the third `-3`.
-An id that names no action is ignored, so copy it with care. Quotes around
-an id are optional: `agents.threads = "<leader>t"` and a `[keys.agents]`
-table with `threads = "<leader>t"` mean the same.
+An action id is `actions.<name>` for one of H7's own (`actions.threads`) and
+`<plugin>.<name>` for a plugin's `[keys.<name>]`. An id that names no
+action is ignored, so copy it with care. Quotes around an id are optional:
+`agents.threads = "<leader>t"` and a `[keys.agents]` table with
+`threads = "<leader>t"` mean the same. A key that is not one chord or a list
+of chords stops the server with `h7/config_invalid`, naming the key.
 
 A chord is keys split by spaces; `<leader>` stands for the leader. A
 folder's `.h7/config.toml` `[keys]` may only unbind (`[]`); it cannot set the
 leader.
 
-Some keys are H7's and no action can take them: `ctrl+c`, `ctrl+d`, `ctrl+r`,
-`ctrl+n`, `ctrl+j`, `ctrl+o`, `alt+o`, `ctrl+v`, `alt+v`, `ctrl+w`, `ctrl+up`,
-`ctrl+down`, `ctrl+home` and `ctrl+end`. Outside a plugin's own screen, plain characters,
-Enter, Esc, Tab, the arrows, Home, End, Page Up, Page Down, Backspace and
-Delete are taken too. Esc cancels a chord and H7 acts on Ctrl+C first, so a
-chord with Esc or Ctrl+C after its first key is never bound.
+`[aliases]` gives a command another name, without the slash:
+
+```toml
+[aliases]
+"r" = "review"
+```
+
+H7 0.6 read neither table before this release. It now checks both and lays
+your `[keys]` over the plugins' default keys; the TUI's own keys, such as
+Ctrl+B and Ctrl+T, and the leader do not move yet, a folder's unbinds are
+not applied yet, and `/r` does not run `/review` yet.
+
+Some keys are H7's and no action can take them. A chord in `[keys]` that
+starts with one is left out, H7 shows `h7/config_key_reserved` once for it,
+and the action keeps its other keys. The list is generated from `[reserved]` in the schema's
+`actions.toml`:
+
+<!-- reserved-keys: generated from [reserved] in server/services/schema/actions.toml; clients/tui/test/keymap_parity.test.ts checks it -->
+- In every mode: `ctrl+c`, `ctrl+d`, `ctrl+r`, `ctrl+n`, `ctrl+j`, `ctrl+o`, `alt+o`, `ctrl+v`, `alt+v`, `alt+m`, `alt+e`, `alt+p`, `alt+s`, `alt+l`, `ctrl+w`, `ctrl+up`, `ctrl+down`, `ctrl+home`, `ctrl+end`.
+- Outside a plugin's own screen, also: `enter`, `shift+enter`, `alt+enter`, `ctrl+enter`, `esc`, `tab`, `shift+tab`, `up`, `down`, `left`, `right`, `home`, `end`, `pageup`, `pagedown`, `backspace`, `delete`, and every plain character.
+<!-- /reserved-keys -->
+
+Esc cancels a chord and H7 acts on Ctrl+C first, so a chord with Esc or
+Ctrl+C after its first key is never bound.
 
 On the home screen, `alt+1` to `alt+9` open a recent chat, unless an action
 is bound to that key.

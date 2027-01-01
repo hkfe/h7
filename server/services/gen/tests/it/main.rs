@@ -31,6 +31,7 @@ mod ir;
 mod levels;
 mod lock;
 mod lock_props;
+mod schema_hooks;
 mod schema_scopes;
 mod scopes;
 mod sdk_ts_fresh;
