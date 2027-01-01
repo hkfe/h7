@@ -11,9 +11,9 @@
 import { isStored } from "../connection/read_only"
 import type { EventMessage, SessionsChangedMessage, UiMessage } from "../connection/messages"
 import type { ServerLink as Link } from "../connection/link"
-import type { Agent, Event, Level, SessionInfo, Todo } from "../model"
+import type { Agent, Event, Level, SessionInfo, ShownProblem, Todo } from "../model"
 import { plainNotice } from "../view/notice_words"
-import { Transcript } from "../view/transcript"
+import { moreOf, Transcript } from "../view/transcript"
 import { AgentTranscripts } from "./agents"
 import type { Card } from "./cards"
 import { keepModel, keptModel } from "./new_model"
@@ -42,7 +42,7 @@ export interface Turn {
 }
 
 /** Something said to the user. */
-export interface Notice {
+export interface Notice extends ShownProblem {
   text: string
   level: Level
   /** The server's, by which it takes it back. */
@@ -347,9 +347,9 @@ export class Session {
       if (clearable(twin.id) || !clearable(id)) return
       this.unsay(twin.id)
     }
-    if (this.page) return this.page.transcript.notice(text, level, id)
+    if (this.page) return this.page.transcript.notice(text, level, id, message.piece)
     if (this.notices.some((notice) => notice.text === text)) return
-    this.notices = [...this.notices, { text, level, id }].slice(-MOST_NOTICES)
+    this.notices = [...this.notices, { text, level, id, ...moreOf(message.piece) }].slice(-MOST_NOTICES)
     this.watch.changed()
   }
 
@@ -592,7 +592,7 @@ export class Session {
     for (const event of transcript) this.follow(event, false)
     // The window's own notices: the replay lacks them.
     if (old) fresh.putOwn(old.transcript.ownItems())
-    for (const { text, level, id } of this.notices) fresh.notice(text, level, id)
+    for (const notice of this.notices) fresh.notice(notice.text, notice.level, notice.id, notice)
     this.notices = []
     if (!session.busy) {
       // A subagent may still ask after the main turn ends, as on

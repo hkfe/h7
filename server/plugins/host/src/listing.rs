@@ -84,6 +84,7 @@ fn action(plugin: &str, name: &str, decl: &KeyDecl) -> Action {
         keys,
         mode: mode as i32,
         source: String::new(),
+        keys_from: None,
     }
 }
 
