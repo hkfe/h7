@@ -153,7 +153,9 @@ devbox status      # power state; when running: slots, queue, memory, disk, idle
 devbox logs <id>   # a job's log from the start, following it until it ends
 devbox ci          # the Linux CI jobs this change needs, in parallel on the box
 devbox up          # start the VM and wait until it answers
-devbox down        # deallocate now (only when nobody else is building)
+devbox up --hold 2h   # the same, and keep it up 2 hours even when idle (or: forever)
+devbox hold 2h     # keep a running box up 2 hours from now; devbox release ends it
+devbox down        # deallocate now and clear the hold (only when nobody else is building)
 devbox dashboard   # a live page: VM, slots, jobs and logs, GitHub runs
 devbox doctor      # check this machine's setup
 ```
@@ -288,6 +290,10 @@ Big uncommitted changes do not fit in the command line: commit them first
   client secret in a plain file.
 - Don't call `devbox down` while other people or agents may be building.
   The box stops itself after 5 minutes idle.
+- Working on the box by hand over SSH is not a job, so the idle stop turns
+  the box off under you after 5 minutes. Hold it (`devbox up --hold 2h`)
+  and run `devbox release` or `devbox down` when you are done. The README's
+  "The hold" has the details.
 
 ## Troubleshooting
 
@@ -330,7 +336,9 @@ And from `devbox setup`, `devbox run` and the other commands:
 - About 1.99 EUR per hour while the VM runs. About 88 EUR a month while
   it's off: a 128 GB OS disk, a 512 GB data disk and the public IP.
 - The box deallocates itself after 5 minutes with nothing queued or
-  running, and after 12 hours up at most.
+  running, and after 12 hours up at most, unless someone holds it up
+  (`devbox hold`). A hold bills about 2 EUR an hour until it ends, is
+  released (`devbox release`) or the box is stopped (`devbox down`).
 - Deallocated means no compute bill. Run `devbox down` when you're sure
   nobody else is building.
 
