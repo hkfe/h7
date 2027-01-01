@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta name="robots" content="noindex">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Git · H7 docs</title>
+<meta name="description" content="H7&#x27;s documentation: install, use, configure and extend H7.">
+<meta name="theme-color" content="#ff6a1f">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+<link rel="preload" href="/fonts/geist-pixel-Square.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/instrument-sans-wght.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/home.css?v=b782a105">
+<link rel="stylesheet" href="/pages.css?v=b50bf931">
+<script src="/h.js?v=d982c705"></script>
+<script src="/site.js?v=6ef19c5d" defer></script>
+<script src="/docs.js?v=4aed3235" defer></script>
+<link rel="next" href="/docs/plugins/api/backends/">
+</head>
+<body class="sub-page docs">
+<a class="skip" href="#content">Skip to the content</a>
+<div class="masthead" data-mast>
+  <header class="top wrap">
+    <a class="brand" href="/" aria-label="H7, home"><svg viewBox="0 0 12.9 7.9" width="52" height="32" fill="currentColor" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9"/><rect x="1" y="0" width=".9" height=".9"/><rect x="7" y="0" width=".9" height=".9"/><rect x="8" y="0" width=".9" height=".9"/><rect x="9" y="0" width=".9" height=".9"/><rect x="10" y="0" width=".9" height=".9"/><rect x="11" y="0" width=".9" height=".9"/><rect x="12" y="0" width=".9" height=".9"/><rect x="0" y="1" width=".9" height=".9"/><rect x="1" y="1" width=".9" height=".9"/><rect x="7" y="1" width=".9" height=".9"/><rect x="8" y="1" width=".9" height=".9"/><rect x="9" y="1" width=".9" height=".9"/><rect x="10" y="1" width=".9" height=".9"/><rect x="11" y="1" width=".9" height=".9"/><rect x="12" y="1" width=".9" height=".9"/><rect x="0" y="2" width=".9" height=".9"/><rect x="1" y="2" width=".9" height=".9"/><rect x="2" y="2" width=".9" height=".9"/><rect x="3" y="2" width=".9" height=".9"/><rect x="4" y="2" width=".9" height=".9"/><rect x="11" y="2" width=".9" height=".9"/><rect x="12" y="2" width=".9" height=".9"/><rect x="0" y="3" width=".9" height=".9"/><rect x="1" y="3" width=".9" height=".9"/><rect x="4" y="3" width=".9" height=".9"/><rect x="5" y="3" width=".9" height=".9"/><rect x="10" y="3" width=".9" height=".9"/><rect x="11" y="3" width=".9" height=".9"/><rect x="0" y="4" width=".9" height=".9"/><rect x="1" y="4" width=".9" height=".9"/><rect x="4" y="4" width=".9" height=".9"/><rect x="5" y="4" width=".9" height=".9"/><rect x="9" y="4" width=".9" height=".9"/><rect x="10" y="4" width=".9" height=".9"/><rect x="0" y="5" width=".9" height=".9"/><rect x="1" y="5" width=".9" height=".9"/><rect x="4" y="5" width=".9" height=".9"/><rect x="5" y="5" width=".9" height=".9"/><rect x="9" y="5" width=".9" height=".9"/><rect x="10" y="5" width=".9" height=".9"/><rect x="0" y="6" width=".9" height=".9"/><rect x="1" y="6" width=".9" height=".9"/><rect x="4" y="6" width=".9" height=".9"/><rect x="5" y="6" width=".9" height=".9"/><rect x="9" y="6" width=".9" height=".9"/><rect x="10" y="6" width=".9" height=".9"/><rect x="0" y="7" width=".9" height=".9"/><rect x="1" y="7" width=".9" height=".9"/><rect x="4" y="7" width=".9" height=".9"/><rect x="5" y="7" width=".9" height=".9"/><rect x="9" y="7" width=".9" height=".9"/><rect x="10" y="7" width=".9" height=".9"/></svg></a>
+    <nav class="top-nav" aria-label="Site">
+      <a href="/docs/" aria-current="page">Docs</a>
+      <a href="/plugins/">Plugins</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/changelog/">Changelog</a>
+    </nav>
+    <div class="top-end">
+      <a class="top-gh" href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+      <a class="key key-s key-ember" href="/#install">Install</a>
+      <details class="top-menu">
+        <summary>Menu</summary>
+        <nav aria-label="Site, on a small screen">
+          <a href="/docs/" aria-current="page">Docs</a>
+          <a href="/plugins/">Plugins</a>
+          <a href="/roadmap/">Roadmap</a>
+          <a href="/changelog/">Changelog</a>
+          <a href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+        </nav>
+      </details>
+    </div>
+  </header>
+</div>
+<div class="docs-layout">
+<details class="m-nav"><summary><span class="label">Docs menu</span><b>Git</b></summary><div class="side"><p class="side-home"><a href="/docs/">Docs home</a></p><details class="side-g" open><summary><span>Guide</span><i>8</i></summary><ul><li><a href="/docs/guide/install/">Install</a></li><li><a href="/docs/guide/first-thread/">Your first thread</a></li><li><a href="/docs/guide/keys/">Keys</a></li><li><a href="/docs/guide/config/">Configuration</a></li><li><a href="/docs/guide/plugins/">Plugins</a></li><li><a href="/docs/guide/update/">Update</a></li><li><a href="/docs/guide/privacy/">Privacy</a></li><li><a href="/docs/guide/troubleshooting/">Troubleshooting</a></li></ul></details><details class="side-g" open><summary><span>Plugin API</span><i>4</i></summary><ul><li><a href="/docs/api/core-and-plugins/">Core and plugins</a></li><li><a href="/docs/api/manifest/">Manifest</a></li><li><a href="/docs/api/reference/">API reference</a></li><li><a href="/docs/api/contract/">Contract</a></li></ul></details><details class="side-g" open><summary><span>Writing plugins</span><i>1</i></summary><ul><li><a href="/docs/plugins/">Writing plugins</a></li></ul></details><details class="side-g" open><summary><span>Services</span><i>30</i></summary><ul><li><a href="/docs/plugins/api/">Plugin API reference</a></li><li><a href="/docs/plugins/api/ui/">UI</a></li><li><a href="/docs/plugins/api/input/">Input</a></li><li><a href="/docs/plugins/api/theme/">Theme</a></li><li><a href="/docs/plugins/api/sessions/">Sessions</a></li><li><a href="/docs/plugins/api/chat/">Chat</a></li><li><a href="/docs/plugins/api/settings/">Settings</a></li><li><a href="/docs/plugins/api/storage/">Storage</a></li><li><a href="/docs/plugins/api/net/">Net</a></li><li><a href="/docs/plugins/api/exec/">Exec</a></li><li><a href="/docs/plugins/api/fs/">Fs</a></li><li><a href="/docs/plugins/api/secrets/">Secrets</a></li><li><a href="/docs/plugins/api/notify/">Notify</a></li><li><a href="/docs/plugins/api/presence/">Presence</a></li><li><a href="/docs/plugins/api/clipboard/">Clipboard</a></li><li><a href="/docs/plugins/api/plugins/">Plugins</a></li><li><a href="/docs/plugins/api/tasks/">Tasks</a></li><li><a href="/docs/plugins/api/log/">Log</a></li><li><a href="/docs/plugins/api/agents/">Agents</a></li><li><a href="/docs/plugins/api/approvals/">Approvals</a></li><li><a href="/docs/plugins/api/history/">History</a></li><li><a href="/docs/plugins/api/model/">Model</a></li><li><a href="/docs/plugins/api/tools/">Tools</a></li><li><a href="/docs/plugins/api/prompt/">Prompt</a></li><li><a href="/docs/plugins/api/workspace/">Workspace</a></li><li><a href="/docs/plugins/api/git/" aria-current="page">Git</a></li><li><a href="/docs/plugins/api/backends/">Backends</a></li><li><a href="/docs/plugins/api/windows/">Windows</a></li><li><a href="/docs/plugins/api/shared/">Shared types and the h7 global</a></li><li><a href="/docs/plugins/api/testing/">The test harness</a></li></ul></details><details class="side-g" open><summary><span>Plugin directory</span><i>1</i></summary><ul><li><a href="/docs/plugins/directory/">Plugin directory</a></li></ul></details></div></details>
+<main id="content" class="docs-main">
+<p class="jump"><a href="#docs-nav">All docs pages and search</a></p>
+<article class="doc">
+<header class="doc-head"><p class="label">Plugin API</p><h1>Git</h1></header>
+<details class="toc-inline"><summary>On this page</summary><ul><li class="l2"><a href="#scopes">Scopes</a></li><li class="l2"><a href="#git">Git</a></li><li class="l3"><a href="#git-watch"><code>Git:Watch</code></a></li><li class="l3"><a href="#git-status"><code>Git:Status</code></a></li><li class="l3"><a href="#git-worktrees"><code>Git:Worktrees</code></a></li><li class="l3"><a href="#git-addworktree"><code>Git:AddWorktree</code></a></li><li class="l3"><a href="#git-removeworktree"><code>Git:RemoveWorktree</code></a></li><li class="l3"><a href="#git-pruneworktrees"><code>Git:PruneWorktrees</code></a></li><li class="l3"><a href="#git-deletebranch"><code>Git:DeleteBranch</code></a></li><li class="l3"><a href="#git-fetch"><code>Git:Fetch</code></a></li><li class="l2"><a href="#types">Types</a></li><li class="l3"><a href="#gitstatus"><code>GitStatus</code></a></li><li class="l3"><a href="#worktree"><code>Worktree</code></a></li></ul></details>
+<div class="prose"><p>Git in your threads’ folders</p>
+<p>Repository state, computed once per repository by H7 and shared.</p>
+<p>Only your threads’ folders: a string folder must be in $workspace (a folder a thread runs in, or below it), compared as Fs compares paths (see Fs.d.luau). For a tier that may not use $home, a thread in the user’s home or a folder holding it adds nothing, as in Fs.d.luau. Outside it Watch and Status give nil, and Worktrees and the write calls fail with h7/git_denied. A Session is always in it, unless its thread runs in such a home folder and the tier may not use $home. As in Fs, a network share, device or drive-relative path on Windows is refused from its text, before any file or git call, unless it is under a $workspace folder that is itself such a path.</p>
+<p>String arguments are never read as git options: <code class="long">git fetch <span class="nw">--upload-pack=&lt;cmd&gt;</span></code> would run a program, so Git write would give Exec. A branch must pass <code class="long">git <span class="nw">check-ref-format</span> <span class="nw">--branch</span></code> and not start with ‘-‘; from goes after --end-of-options; remote must be the name of a remote configured in that repository. Anything else fails with h7/git_denied before git runs.</p>
+<section class="table" data-label="Table"><table><thead><tr><th></th><th></th></tr></thead><tbody><tr><td>Version</td><td>2.0.0</td></tr><tr><td>Set</td><td>extra</td></tr><tr><td>Stability</td><td>stable</td></tr><tr><td>Sensitivity</td><td>sensitive: one line each</td></tr></tbody></table></section>
+<h2 id="scopes"><a class="anchor" href="#scopes" aria-hidden="true" tabindex="-1">#</a>Scopes</h2>
+<section class="table" data-label="Scopes"><table><thead><tr><th>Scope</th><th>What it lets a plugin do</th><th>Implies</th><th>Notes</th></tr></thead><tbody><tr><td><code>read</code></td><td>Reads the git status, branches and worktrees of your threads’ folders</td><td></td><td></td></tr><tr><td><code>write</code></td><td>Adds, removes and prunes git worktrees, deletes branches, and fetches</td><td><code>read</code></td><td></td></tr></tbody></table></section>
+<h2 id="git"><a class="anchor" href="#git" aria-hidden="true" tabindex="-1">#</a>Git</h2>
+<h3 id="git-watch"><a class="anchor" href="#git-watch" aria-hidden="true" tabindex="-1">#</a><code>Git:Watch</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Watch<span class="h-p">(</span>self<span class="h-p">,</span> folder<span class="h-p">:</span> string <span class="h-p">|</span> Session<span class="h-p">):</span> ReadValue<span class="h-p">&lt;</span>GitStatus<span class="h-p">?&gt;</span></span></code></pre>
+<p>Live status of the repository containing folder (nil outside one). Updates on git changes and after each turn in a thread there. A Session stands for its thread’s folder, so a plugin with git.read but not sessions.read can follow a window’s thread (Window.Session).</p>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="git-status"><a class="anchor" href="#git-status" aria-hidden="true" tabindex="-1">#</a><code>Git:Status</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Status<span class="h-p">(</span>self<span class="h-p">,</span> folder<span class="h-p">:</span> string <span class="h-p">|</span> Session<span class="h-p">):</span> Future<span class="h-p">&lt;</span>GitStatus<span class="h-p">?&gt;</span></span></code></pre>
+<p>A fresh read now. A Session stands for its thread’s folder.</p>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="git-worktrees"><a class="anchor" href="#git-worktrees" aria-hidden="true" tabindex="-1">#</a><code>Git:Worktrees</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Worktrees<span class="h-p">(</span>self<span class="h-p">,</span> folder<span class="h-p">:</span> string<span class="h-p">):</span> Future<span class="h-p">&lt;{</span>Worktree<span class="h-p">}&gt;</span></span></code></pre>
+<p>Since 2.0. Needs <code>read</code>.</p>
+<h3 id="git-addworktree"><a class="anchor" href="#git-addworktree" aria-hidden="true" tabindex="-1">#</a><code>Git:AddWorktree</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> AddWorktree<span class="h-p">(</span>self<span class="h-p">,</span> folder<span class="h-p">:</span> string<span class="h-p">,</span> branch<span class="h-p">:</span> string<span class="h-p">,</span> path<span class="h-p">:</span> string<span class="h-p">,</span> from<span class="h-p">:</span> string<span class="h-p">?):</span> Future<span class="h-p">&lt;</span>Worktree<span class="h-p">&gt;</span></span></code></pre>
+<p>Creates the branch when it does not exist, at from (a revision such as “origin/main”, default HEAD); from with a branch that exists fails with h7/git_branch_exists. path must be in a worktree root, else it fails with h7/git_denied. The roots: $workspace; &lt;MainRoot&gt;.worktrees/ (the folder beside the main repository that holds its worktrees); the plugin’s own $data; and the folder the calling plugin’s <code>dir</code> setting names, which the user sets in config.toml (a plugin cannot save its own settings), on any drive, but never the user’s home or a folder holding it. path is never a path Fs:Write refuses (the list in Fs.d.luau). branch and from follow the rule in the header (from goes after --end-of-options), else h7/git_denied.</p>
+<p>Since 2.0. Needs <code>write</code>.</p>
+<h3 id="git-removeworktree"><a class="anchor" href="#git-removeworktree" aria-hidden="true" tabindex="-1">#</a><code>Git:RemoveWorktree</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> RemoveWorktree<span class="h-p">(</span>self<span class="h-p">,</span> folder<span class="h-p">:</span> string<span class="h-p">,</span> path<span class="h-p">:</span> string<span class="h-p">):</span> Future<span class="h-p">&lt;</span>boolean<span class="h-p">&gt;</span></span></code></pre>
+<p>Refuses a dirty worktree or one with untracked files (git also deletes its ignored files). path must be in a worktree root, as for AddWorktree, else it fails with h7/git_denied.</p>
+<p>Since 2.0. Needs <code>write</code>.</p>
+<h3 id="git-pruneworktrees"><a class="anchor" href="#git-pruneworktrees" aria-hidden="true" tabindex="-1">#</a><code>Git:PruneWorktrees</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> PruneWorktrees<span class="h-p">(</span>self<span class="h-p">,</span> folder<span class="h-p">:</span> string <span class="h-p">|</span> Session<span class="h-p">):</span> Future<span class="h-p">&lt;</span>boolean<span class="h-p">&gt;</span></span></code></pre>
+<p>Clears git’s records of worktrees whose folder is gone (<code>git worktree prune</code>, for /wt prune). Never removes a folder. A Session stands for its thread’s folder.</p>
+<p>Since 2.0. Needs <code>write</code>.</p>
+<h3 id="git-deletebranch"><a class="anchor" href="#git-deletebranch" aria-hidden="true" tabindex="-1">#</a><code>Git:DeleteBranch</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> DeleteBranch<span class="h-p">(</span>self<span class="h-p">,</span> folder<span class="h-p">:</span> string<span class="h-p">,</span> branch<span class="h-p">:</span> string<span class="h-p">,</span> force<span class="h-p">:</span> boolean<span class="h-p">?):</span> Future<span class="h-p">&lt;</span>boolean<span class="h-p">&gt;</span></span></code></pre>
+<p>force = false keeps an unmerged branch (h7/git_unmerged). branch follows the rule in the header, else h7/git_denied.</p>
+<p>Since 2.0. Needs <code>write</code>.</p>
+<h3 id="git-fetch"><a class="anchor" href="#git-fetch" aria-hidden="true" tabindex="-1">#</a><code>Git:Fetch</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Fetch<span class="h-p">(</span>self<span class="h-p">,</span> folder<span class="h-p">:</span> string<span class="h-p">,</span> remote<span class="h-p">:</span> string<span class="h-p">?):</span> Future<span class="h-p">&lt;</span>boolean<span class="h-p">&gt;</span></span></code></pre>
+<p>remote, when given, must be the name of a remote configured in the repository, else h7/git_denied.</p>
+<p>Since 2.0. Needs <code>write</code>.</p>
+<h2 id="types"><a class="anchor" href="#types" aria-hidden="true" tabindex="-1">#</a>Types</h2>
+<h3 id="gitstatus"><a class="anchor" href="#gitstatus" aria-hidden="true" tabindex="-1">#</a><code>GitStatus</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> GitStatus <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- The repository root (a worktree&#x27;s own).</span>
+	Root<span class="h-p">:</span> string<span class="h-p">,</span>
+	<span class="h-c">--- nil when detached.</span>
+	Branch<span class="h-p">:</span> string<span class="h-p">?,</span>
+	<span class="h-c">--- The commit, full; short with string.sub(Head, 1, 7).</span>
+	Head<span class="h-p">:</span> string<span class="h-p">,</span>
+	Detached<span class="h-p">:</span> boolean<span class="h-p">,</span>
+	Upstream<span class="h-p">:</span> string<span class="h-p">?,</span>
+	Ahead<span class="h-p">:</span> number<span class="h-p">,</span>
+	Behind<span class="h-p">:</span> number<span class="h-p">,</span>
+	<span class="h-c">--- Files by bucket, as `git status` lists them. Staged and Unstaged</span>
+	<span class="h-c">--- overlap: a partially staged file counts in both. Do not add them up</span>
+	<span class="h-c">--- for a file count; use Changed.</span>
+	Staged<span class="h-p">:</span> number<span class="h-p">,</span>
+	Unstaged<span class="h-p">:</span> number<span class="h-p">,</span>
+	Untracked<span class="h-p">:</span> number<span class="h-p">,</span>
+	Conflicted<span class="h-p">:</span> number<span class="h-p">,</span>
+	<span class="h-c">--- Files with any change (staged, unstaged, untracked or conflicted),</span>
+	<span class="h-c">--- each counted once: the &quot;●3&quot; of the git segment.</span>
+	Changed<span class="h-p">:</span> number<span class="h-p">,</span>
+	<span class="h-c">--- Changed &gt; 0.</span>
+	Dirty<span class="h-p">:</span> boolean<span class="h-p">,</span>
+	<span class="h-c">--- A rebase, merge, cherry-pick or bisect in progress.</span>
+	Operation<span class="h-p">:</span> <span class="h-p">(</span><span class="h-s">&quot;rebase&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;merge&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;cherry-pick&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;bisect&quot;</span><span class="h-p">)?,</span>
+	<span class="h-c">--- The main repository&#x27;s root, for a linked worktree.</span>
+	MainRoot<span class="h-p">:</span> string<span class="h-p">?,</span>
+	<span class="h-c">--- origin&#x27;s URL, with any user or password removed.</span>
+	Remote<span class="h-p">:</span> string<span class="h-p">?,</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="worktree"><a class="anchor" href="#worktree" aria-hidden="true" tabindex="-1">#</a><code>Worktree</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> Worktree <span class="h-p">=</span> <span class="h-p">{</span>
+	Path<span class="h-p">:</span> string<span class="h-p">,</span>
+	Branch<span class="h-p">:</span> string<span class="h-p">?,</span>
+	Head<span class="h-p">:</span> string<span class="h-p">,</span>
+	Main<span class="h-p">:</span> boolean<span class="h-p">,</span>
+	Locked<span class="h-p">:</span> boolean<span class="h-p">,</span>
+	Prunable<span class="h-p">:</span> boolean<span class="h-p">,</span>
+	<span class="h-c">--- As GitStatus: files with any change, each counted once.</span>
+	Changed<span class="h-p">:</span> number<span class="h-p">?,</span>
+	<span class="h-c">--- Changed &gt; 0.</span>
+	Dirty<span class="h-p">:</span> boolean<span class="h-p">?,</span>
+	Upstream<span class="h-p">:</span> string<span class="h-p">?,</span>
+	Ahead<span class="h-p">:</span> number<span class="h-p">?,</span>
+	Behind<span class="h-p">:</span> number<span class="h-p">?,</span>
+<span class="h-p">}</span></code></pre>
+<p>One worktree of a repository, with its status: Worktrees reads it through the repository in $workspace, so a worktree outside it (a sibling in &lt;repo&gt;.worktrees/ with no thread) still has its /wt dirty marker and ahead/behind. The status fields are nil when Prunable (the folder is gone).</p>
+<p>Since 2.0.</p></div>
+<footer class="doc-foot"><nav class="pager" aria-label="Previous and next page"><a class="prev" href="/docs/plugins/api/workspace/" rel="prev"><span class="label">Previous</span>Workspace</a><a class="next" href="/docs/plugins/api/backends/" rel="next"><span class="label">Next</span>Backends</a></nav><p class="edit"><a href="https://github.com/hkfe/h7/edit/staging/docs/plugins/api/git.md">Edit this page on GitHub</a> <span class="label">docs/plugins/api/git.md</span></p></footer>
+</article>
+</main>
+<nav class="side" id="docs-nav" aria-label="Docs"><div class="search" id="search" hidden><label class="label" for="q">Search the docs</label><input type="search" id="q" autocomplete="off" spellcheck="false" placeholder="Search" aria-controls="hits" aria-describedby="search-help"><p id="search-help" class="sr-only">Results show below as you type; Up and Down move, Enter opens.</p><ul id="hits" hidden></ul></div><p class="side-home"><a href="/docs/">Docs home</a></p><details class="side-g" open><summary><span>Guide</span><i>8</i></summary><ul><li><a href="/docs/guide/install/">Install</a></li><li><a href="/docs/guide/first-thread/">Your first thread</a></li><li><a href="/docs/guide/keys/">Keys</a></li><li><a href="/docs/guide/config/">Configuration</a></li><li><a href="/docs/guide/plugins/">Plugins</a></li><li><a href="/docs/guide/update/">Update</a></li><li><a href="/docs/guide/privacy/">Privacy</a></li><li><a href="/docs/guide/troubleshooting/">Troubleshooting</a></li></ul></details><details class="side-g" open><summary><span>Plugin API</span><i>4</i></summary><ul><li><a href="/docs/api/core-and-plugins/">Core and plugins</a></li><li><a href="/docs/api/manifest/">Manifest</a></li><li><a href="/docs/api/reference/">API reference</a></li><li><a href="/docs/api/contract/">Contract</a></li></ul></details><details class="side-g" open><summary><span>Writing plugins</span><i>1</i></summary><ul><li><a href="/docs/plugins/">Writing plugins</a></li></ul></details><details class="side-g" open><summary><span>Services</span><i>30</i></summary><ul><li><a href="/docs/plugins/api/">Plugin API reference</a></li><li><a href="/docs/plugins/api/ui/">UI</a></li><li><a href="/docs/plugins/api/input/">Input</a></li><li><a href="/docs/plugins/api/theme/">Theme</a></li><li><a href="/docs/plugins/api/sessions/">Sessions</a></li><li><a href="/docs/plugins/api/chat/">Chat</a></li><li><a href="/docs/plugins/api/settings/">Settings</a></li><li><a href="/docs/plugins/api/storage/">Storage</a></li><li><a href="/docs/plugins/api/net/">Net</a></li><li><a href="/docs/plugins/api/exec/">Exec</a></li><li><a href="/docs/plugins/api/fs/">Fs</a></li><li><a href="/docs/plugins/api/secrets/">Secrets</a></li><li><a href="/docs/plugins/api/notify/">Notify</a></li><li><a href="/docs/plugins/api/presence/">Presence</a></li><li><a href="/docs/plugins/api/clipboard/">Clipboard</a></li><li><a href="/docs/plugins/api/plugins/">Plugins</a></li><li><a href="/docs/plugins/api/tasks/">Tasks</a></li><li><a href="/docs/plugins/api/log/">Log</a></li><li><a href="/docs/plugins/api/agents/">Agents</a></li><li><a href="/docs/plugins/api/approvals/">Approvals</a></li><li><a href="/docs/plugins/api/history/">History</a></li><li><a href="/docs/plugins/api/model/">Model</a></li><li><a href="/docs/plugins/api/tools/">Tools</a></li><li><a href="/docs/plugins/api/prompt/">Prompt</a></li><li><a href="/docs/plugins/api/workspace/">Workspace</a></li><li><a href="/docs/plugins/api/git/" aria-current="page">Git</a></li><li><a href="/docs/plugins/api/backends/">Backends</a></li><li><a href="/docs/plugins/api/windows/">Windows</a></li><li><a href="/docs/plugins/api/shared/">Shared types and the h7 global</a></li><li><a href="/docs/plugins/api/testing/">The test harness</a></li></ul></details><details class="side-g" open><summary><span>Plugin directory</span><i>1</i></summary><ul><li><a href="/docs/plugins/directory/">Plugin directory</a></li></ul></details></nav>
+<nav class="toc" aria-labelledby="toc-title"><h2 class="side-sec" id="toc-title">On this page</h2><ul><li class="l2"><a href="#scopes">Scopes</a></li><li class="l2"><a href="#git">Git</a></li><li class="l3"><a href="#git-watch"><code>Git:Watch</code></a></li><li class="l3"><a href="#git-status"><code>Git:Status</code></a></li><li class="l3"><a href="#git-worktrees"><code>Git:Worktrees</code></a></li><li class="l3"><a href="#git-addworktree"><code>Git:AddWorktree</code></a></li><li class="l3"><a href="#git-removeworktree"><code>Git:RemoveWorktree</code></a></li><li class="l3"><a href="#git-pruneworktrees"><code>Git:PruneWorktrees</code></a></li><li class="l3"><a href="#git-deletebranch"><code>Git:DeleteBranch</code></a></li><li class="l3"><a href="#git-fetch"><code>Git:Fetch</code></a></li><li class="l2"><a href="#types">Types</a></li><li class="l3"><a href="#gitstatus"><code>GitStatus</code></a></li><li class="l3"><a href="#worktree"><code>Worktree</code></a></li></ul></nav>
+</div>
+<footer class="foot">
+  <div class="wrap">
+    <p class="foot-say"><span>A platform for all your agents.</span> <span>We cover the infrastructure for you.</span></p>
+    <div class="foot-row">
+      <a class="foot-mark" href="/" aria-label="H7, home"><svg class="footmark" data-mark="13" viewBox="0 0 12.9 7.9" width="208" height="128" fill="#ff6a1f" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="0" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="0" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="0" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="0" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="0" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="0" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="0" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="1" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="1" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="1" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="1" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="1" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="1" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="1" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="1" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="2" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="2" width=".9" height=".9" data-c="1" data-y="1"/><rect x="2" y="2" width=".9" height=".9" data-c="2" data-y="1"/><rect x="3" y="2" width=".9" height=".9" data-c="3" data-y="1"/><rect x="4" y="2" width=".9" height=".9" data-c="4" data-y="1"/><rect x="11" y="2" width=".9" height=".9" data-c="11" data-y="1"/><rect x="12" y="2" width=".9" height=".9" data-c="12" data-y="1"/><rect x="0" y="3" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="3" width=".9" height=".9" data-c="1" data-y="1"/><rect x="4" y="3" width=".9" height=".9" data-c="4" data-y="1"/><rect x="5" y="3" width=".9" height=".9" data-c="5" data-y="1"/><rect x="10" y="3" width=".9" height=".9" data-c="10" data-y="1"/><rect x="11" y="3" width=".9" height=".9" data-c="11" data-y="1"/><rect x="0" y="4" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="4" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="4" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="4" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="4" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="4" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="5" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="5" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="5" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="5" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="5" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="5" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="6" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="6" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="6" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="6" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="6" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="6" width=".9" height=".9" data-c="10" data-y="3"/><rect x="0" y="7" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="7" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="7" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="7" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="7" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="7" width=".9" height=".9" data-c="10" data-y="3"/></svg></a>
+      <div class="foot-go">
+        <a class="key key-ember key-go" href="/#install">Install H7</a>
+        <p>Free. No account.</p>
+      </div>
+    </div>
+    <div class="foot-base">
+      <nav class="foot-nav" aria-label="Footer">
+        <a href="/docs/">Docs</a><a href="/plugins/">Plugins</a><a href="/roadmap/">Roadmap</a><a href="/changelog/">Changelog</a><a href="/status/">Status</a><a href="https://github.com/hkfe/h7">GitHub</a><a href="/docs/guide/privacy/">Privacy</a>
+      </nav>
+      <p>H7 is early. Expect changes.</p>
+    </div>
+  </div>
+  <div class="edge edge-o foot-edge" aria-hidden="true"></div>
+</footer>
+</body>
+</html>

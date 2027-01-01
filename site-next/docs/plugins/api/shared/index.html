@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta name="robots" content="noindex">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shared types and the h7 global · H7 docs</title>
+<meta name="description" content="H7&#x27;s documentation: install, use, configure and extend H7.">
+<meta name="theme-color" content="#ff6a1f">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+<link rel="preload" href="/fonts/geist-pixel-Square.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/instrument-sans-wght.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/home.css?v=b782a105">
+<link rel="stylesheet" href="/pages.css?v=b50bf931">
+<script src="/h.js?v=d982c705"></script>
+<script src="/site.js?v=6ef19c5d" defer></script>
+<script src="/docs.js?v=4aed3235" defer></script>
+<link rel="next" href="/docs/plugins/api/testing/">
+</head>
+<body class="sub-page docs">
+<a class="skip" href="#content">Skip to the content</a>
+<div class="masthead" data-mast>
+  <header class="top wrap">
+    <a class="brand" href="/" aria-label="H7, home"><svg viewBox="0 0 12.9 7.9" width="52" height="32" fill="currentColor" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9"/><rect x="1" y="0" width=".9" height=".9"/><rect x="7" y="0" width=".9" height=".9"/><rect x="8" y="0" width=".9" height=".9"/><rect x="9" y="0" width=".9" height=".9"/><rect x="10" y="0" width=".9" height=".9"/><rect x="11" y="0" width=".9" height=".9"/><rect x="12" y="0" width=".9" height=".9"/><rect x="0" y="1" width=".9" height=".9"/><rect x="1" y="1" width=".9" height=".9"/><rect x="7" y="1" width=".9" height=".9"/><rect x="8" y="1" width=".9" height=".9"/><rect x="9" y="1" width=".9" height=".9"/><rect x="10" y="1" width=".9" height=".9"/><rect x="11" y="1" width=".9" height=".9"/><rect x="12" y="1" width=".9" height=".9"/><rect x="0" y="2" width=".9" height=".9"/><rect x="1" y="2" width=".9" height=".9"/><rect x="2" y="2" width=".9" height=".9"/><rect x="3" y="2" width=".9" height=".9"/><rect x="4" y="2" width=".9" height=".9"/><rect x="11" y="2" width=".9" height=".9"/><rect x="12" y="2" width=".9" height=".9"/><rect x="0" y="3" width=".9" height=".9"/><rect x="1" y="3" width=".9" height=".9"/><rect x="4" y="3" width=".9" height=".9"/><rect x="5" y="3" width=".9" height=".9"/><rect x="10" y="3" width=".9" height=".9"/><rect x="11" y="3" width=".9" height=".9"/><rect x="0" y="4" width=".9" height=".9"/><rect x="1" y="4" width=".9" height=".9"/><rect x="4" y="4" width=".9" height=".9"/><rect x="5" y="4" width=".9" height=".9"/><rect x="9" y="4" width=".9" height=".9"/><rect x="10" y="4" width=".9" height=".9"/><rect x="0" y="5" width=".9" height=".9"/><rect x="1" y="5" width=".9" height=".9"/><rect x="4" y="5" width=".9" height=".9"/><rect x="5" y="5" width=".9" height=".9"/><rect x="9" y="5" width=".9" height=".9"/><rect x="10" y="5" width=".9" height=".9"/><rect x="0" y="6" width=".9" height=".9"/><rect x="1" y="6" width=".9" height=".9"/><rect x="4" y="6" width=".9" height=".9"/><rect x="5" y="6" width=".9" height=".9"/><rect x="9" y="6" width=".9" height=".9"/><rect x="10" y="6" width=".9" height=".9"/><rect x="0" y="7" width=".9" height=".9"/><rect x="1" y="7" width=".9" height=".9"/><rect x="4" y="7" width=".9" height=".9"/><rect x="5" y="7" width=".9" height=".9"/><rect x="9" y="7" width=".9" height=".9"/><rect x="10" y="7" width=".9" height=".9"/></svg></a>
+    <nav class="top-nav" aria-label="Site">
+      <a href="/docs/" aria-current="page">Docs</a>
+      <a href="/plugins/">Plugins</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/changelog/">Changelog</a>
+    </nav>
+    <div class="top-end">
+      <a class="top-gh" href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+      <a class="key key-s key-ember" href="/#install">Install</a>
+      <details class="top-menu">
+        <summary>Menu</summary>
+        <nav aria-label="Site, on a small screen">
+          <a href="/docs/" aria-current="page">Docs</a>
+          <a href="/plugins/">Plugins</a>
+          <a href="/roadmap/">Roadmap</a>
+          <a href="/changelog/">Changelog</a>
+          <a href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+        </nav>
+      </details>
+    </div>
+  </header>
+</div>
+<div class="docs-layout">
+<details class="m-nav"><summary><span class="label">Docs menu</span><b>Shared types and the h7 global</b></summary><div class="side"><p class="side-home"><a href="/docs/">Docs home</a></p><details class="side-g" open><summary><span>Guide</span><i>8</i></summary><ul><li><a href="/docs/guide/install/">Install</a></li><li><a href="/docs/guide/first-thread/">Your first thread</a></li><li><a href="/docs/guide/keys/">Keys</a></li><li><a href="/docs/guide/config/">Configuration</a></li><li><a href="/docs/guide/plugins/">Plugins</a></li><li><a href="/docs/guide/update/">Update</a></li><li><a href="/docs/guide/privacy/">Privacy</a></li><li><a href="/docs/guide/troubleshooting/">Troubleshooting</a></li></ul></details><details class="side-g" open><summary><span>Plugin API</span><i>4</i></summary><ul><li><a href="/docs/api/core-and-plugins/">Core and plugins</a></li><li><a href="/docs/api/manifest/">Manifest</a></li><li><a href="/docs/api/reference/">API reference</a></li><li><a href="/docs/api/contract/">Contract</a></li></ul></details><details class="side-g" open><summary><span>Writing plugins</span><i>1</i></summary><ul><li><a href="/docs/plugins/">Writing plugins</a></li></ul></details><details class="side-g" open><summary><span>Services</span><i>30</i></summary><ul><li><a href="/docs/plugins/api/">Plugin API reference</a></li><li><a href="/docs/plugins/api/ui/">UI</a></li><li><a href="/docs/plugins/api/input/">Input</a></li><li><a href="/docs/plugins/api/theme/">Theme</a></li><li><a href="/docs/plugins/api/sessions/">Sessions</a></li><li><a href="/docs/plugins/api/chat/">Chat</a></li><li><a href="/docs/plugins/api/settings/">Settings</a></li><li><a href="/docs/plugins/api/storage/">Storage</a></li><li><a href="/docs/plugins/api/net/">Net</a></li><li><a href="/docs/plugins/api/exec/">Exec</a></li><li><a href="/docs/plugins/api/fs/">Fs</a></li><li><a href="/docs/plugins/api/secrets/">Secrets</a></li><li><a href="/docs/plugins/api/notify/">Notify</a></li><li><a href="/docs/plugins/api/presence/">Presence</a></li><li><a href="/docs/plugins/api/clipboard/">Clipboard</a></li><li><a href="/docs/plugins/api/plugins/">Plugins</a></li><li><a href="/docs/plugins/api/tasks/">Tasks</a></li><li><a href="/docs/plugins/api/log/">Log</a></li><li><a href="/docs/plugins/api/agents/">Agents</a></li><li><a href="/docs/plugins/api/approvals/">Approvals</a></li><li><a href="/docs/plugins/api/history/">History</a></li><li><a href="/docs/plugins/api/model/">Model</a></li><li><a href="/docs/plugins/api/tools/">Tools</a></li><li><a href="/docs/plugins/api/prompt/">Prompt</a></li><li><a href="/docs/plugins/api/workspace/">Workspace</a></li><li><a href="/docs/plugins/api/git/">Git</a></li><li><a href="/docs/plugins/api/backends/">Backends</a></li><li><a href="/docs/plugins/api/windows/">Windows</a></li><li><a href="/docs/plugins/api/shared/" aria-current="page">Shared types and the h7 global</a></li><li><a href="/docs/plugins/api/testing/">The test harness</a></li></ul></details><details class="side-g" open><summary><span>Plugin directory</span><i>1</i></summary><ul><li><a href="/docs/plugins/directory/">Plugin directory</a></li></ul></details></div></details>
+<main id="content" class="docs-main">
+<p class="jump"><a href="#docs-nav">All docs pages and search</a></p>
+<article class="doc">
+<header class="doc-head"><p class="label">Plugin API</p><h1>Shared types and the h7 global</h1></header>
+<details class="toc-inline"><summary>On this page</summary><ul><li class="l2"><a href="#connection">Connection</a></li><li class="l3"><a href="#connection-connected"><code>Connection.Connected</code></a></li><li class="l3"><a href="#connection-disconnect"><code>Connection:Disconnect</code></a></li><li class="l2"><a href="#secret">Secret</a></li><li class="l3"><a href="#secret-format"><code>Secret:Format</code></a></li><li class="l2"><a href="#jsonnull">JsonNull</a></li><li class="l2"><a href="#h7">H7</a></li><li class="l3"><a href="#h7-getservice"><code>H7:GetService</code></a></li><li class="l3"><a href="#h7-root"><code>H7.Root</code></a></li><li class="l3"><a href="#h7-self"><code>H7.Self</code></a></li><li class="l3"><a href="#h7-null"><code>H7.null</code></a></li><li class="l3"><a href="#h7-about"><code>H7:About</code></a></li><li class="l3"><a href="#h7-array"><code>H7.Array</code></a></li><li class="l3"><a href="#h7-error"><code>H7:Error</code></a></li><li class="l2"><a href="#globals">Globals</a></li><li class="l3"><a href="#h7-1"><code>h7</code></a></li><li class="l2"><a href="#types">Types</a></li><li class="l3"><a href="#signal"><code>Signal</code></a></li><li class="l3"><a href="#anysignal"><code>AnySignal</code></a></li><li class="l3"><a href="#readvalue"><code>ReadValue</code></a></li><li class="l3"><a href="#anyreadvalue"><code>AnyReadValue</code></a></li><li class="l3"><a href="#value"><code>Value</code></a></li><li class="l3"><a href="#canbestate"><code>CanBeState</code></a></li><li class="l3"><a href="#use"><code>Use</code></a></li><li class="l3"><a href="#observer"><code>Observer</code></a></li><li class="l3"><a href="#scope"><code>Scope</code></a></li><li class="l3"><a href="#handle"><code>Handle</code></a></li><li class="l3"><a href="#h7error"><code>H7Error</code></a></li><li class="l3"><a href="#future"><code>Future</code></a></li><li class="l3"><a href="#stream"><code>Stream</code></a></li><li class="l3"><a href="#timer"><code>Timer</code></a></li><li class="l3"><a href="#json"><code>Json</code></a></li><li class="l3"><a href="#jsonarray"><code>JsonArray</code></a></li><li class="l3"><a href="#jsonobject"><code>JsonObject</code></a></li><li class="l3"><a href="#level"><code>Level</code></a></li><li class="l3"><a href="#about"><code>About</code></a></li><li class="l3"><a href="#selfinfo"><code>SelfInfo</code></a></li></ul></details>
+<div class="prose"><h2 id="connection"><a class="anchor" href="#connection" aria-hidden="true" tabindex="-1">#</a>Connection</h2>
+<p>A subscription to a Signal. Disconnecting twice is harmless.</p>
+<p>Since 2.0.</p>
+<h3 id="connection-connected"><a class="anchor" href="#connection-connected" aria-hidden="true" tabindex="-1">#</a><code>Connection.Connected</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Connected<span class="h-p">:</span> boolean</span></code></pre>
+<p>False once disconnected, or once the plugin unloads.</p>
+<p>Since 2.0.</p>
+<h3 id="connection-disconnect"><a class="anchor" href="#connection-disconnect" aria-hidden="true" tabindex="-1">#</a><code>Connection:Disconnect</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Disconnect<span class="h-p">(</span>self<span class="h-p">):</span> <span class="h-p">()</span></span></code></pre>
+<p>Stop receiving the signal.</p>
+<p>Since 2.0.</p>
+<h2 id="secret"><a class="anchor" href="#secret" aria-hidden="true" tabindex="-1">#</a>Secret</h2>
+<p>A secret setting’s value, which the plugin never sees. Only Net accepts it, as a header value, for the hosts the setting lists. Opaque: only Secrets:Get makes one, so a table with a Format function is not a Secret.</p>
+<p>Since 2.0.</p>
+<h3 id="secret-format"><a class="anchor" href="#secret-format" aria-hidden="true" tabindex="-1">#</a><code>Secret:Format</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Format<span class="h-p">(</span>self<span class="h-p">,</span> pattern<span class="h-p">:</span> string<span class="h-p">):</span> Secret</span></code></pre>
+<p>“Bearer {}” wraps the value; returns another Secret.</p>
+<p>Since 2.0.</p>
+<h2 id="jsonnull"><a class="anchor" href="#jsonnull" aria-hidden="true" tabindex="-1">#</a>JsonNull</h2>
+<p>The JSON null, h7.null: a value of its own, never nil (a Luau table cannot hold nil).</p>
+<p>Since 2.0.</p>
+<h2 id="h7"><a class="anchor" href="#h7" aria-hidden="true" tabindex="-1">#</a>H7</h2>
+<h3 id="h7-getservice"><a class="anchor" href="#h7-getservice" aria-hidden="true" tabindex="-1">#</a><code>H7:GetService</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;UI&quot;</span><span class="h-p">):</span> UI
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Input&quot;</span><span class="h-p">):</span> Input
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Theme&quot;</span><span class="h-p">):</span> Theme
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Sessions&quot;</span><span class="h-p">):</span> Sessions
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Chat&quot;</span><span class="h-p">):</span> Chat
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Settings&quot;</span><span class="h-p">):</span> Settings
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Storage&quot;</span><span class="h-p">):</span> Storage
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Net&quot;</span><span class="h-p">):</span> Net
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Exec&quot;</span><span class="h-p">):</span> Exec
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Fs&quot;</span><span class="h-p">):</span> Fs
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Secrets&quot;</span><span class="h-p">):</span> Secrets
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Notify&quot;</span><span class="h-p">):</span> Notify
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Presence&quot;</span><span class="h-p">):</span> Presence
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Clipboard&quot;</span><span class="h-p">):</span> Clipboard
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Plugins&quot;</span><span class="h-p">):</span> Plugins
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Tasks&quot;</span><span class="h-p">):</span> Tasks
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Log&quot;</span><span class="h-p">):</span> Log
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Agents&quot;</span><span class="h-p">):</span> Agents
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Approvals&quot;</span><span class="h-p">):</span> Approvals
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;History&quot;</span><span class="h-p">):</span> History
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Model&quot;</span><span class="h-p">):</span> Model
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Tools&quot;</span><span class="h-p">):</span> Tools
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Prompt&quot;</span><span class="h-p">):</span> Prompt
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Workspace&quot;</span><span class="h-p">):</span> Workspace
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Git&quot;</span><span class="h-p">):</span> Git
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Backends&quot;</span><span class="h-p">):</span> Backends
+<span class="h-k">function</span> GetService<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> <span class="h-s">&quot;Windows&quot;</span><span class="h-p">):</span> Windows</code></pre>
+<p>The service named. Fails with h7/service_undeclared unless plugin.toml [services] declares it, and with h7/service_version when this H7’s version of it does not match the declared range. Cheap: call it at the top of a module. Each plugin gets its own handle, so scopes are per plugin.</p>
+<p>Since 2.0.</p>
+<h3 id="h7-root"><a class="anchor" href="#h7-root" aria-hidden="true" tabindex="-1">#</a><code>H7.Root</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Root<span class="h-p">:</span> Scope</span></code></pre>
+<p>A scope that lives as long as the plugin: plugin-wide reactive state.</p>
+<p>Since 2.0.</p>
+<h3 id="h7-self"><a class="anchor" href="#h7-self" aria-hidden="true" tabindex="-1">#</a><code>H7.Self</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Self<span class="h-p">:</span> SelfInfo</span></code></pre>
+<p>This plugin’s name, version, tier and declared services.</p>
+<p>Since 2.0.</p>
+<h3 id="h7-null"><a class="anchor" href="#h7-null" aria-hidden="true" tabindex="-1">#</a><code>H7.null</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">null<span class="h-p">:</span> JsonNull</span></code></pre>
+<p>The JSON null.</p>
+<p>Since 2.0.</p>
+<h3 id="h7-about"><a class="anchor" href="#h7-about" aria-hidden="true" tabindex="-1">#</a><code>H7:About</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> About<span class="h-p">(</span>self<span class="h-p">):</span> About</span></code></pre>
+<p>H7’s version, channel and system.</p>
+<p>Since 2.0.</p>
+<h3 id="h7-array"><a class="anchor" href="#h7-array" aria-hidden="true" tabindex="-1">#</a><code>H7.Array</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Array<span class="h-p">:</span> <span class="h-p">((</span>self<span class="h-p">:</span> H7<span class="h-p">)</span> <span class="nw"><span class="h-p">-&gt;</span></span> <span class="h-p">{</span>Json<span class="h-p">})</span> <span class="h-p">&amp;</span> <span class="h-p">(&lt;</span>T<span class="h-p">&gt;(</span>self<span class="h-p">:</span> H7<span class="h-p">,</span> t<span class="h-p">:</span> <span class="h-p">{</span>T<span class="h-p">})</span> <span class="nw"><span class="h-p">-&gt;</span></span> <span class="h-p">{</span>T<span class="h-p">})</span></span></code></pre>
+<p>Mark t (or a new table) as a JSON array, so {} encodes as [], and return it. Keeps t’s element type: h7:Array(names) is still a { string }. For an empty array write h7:Array(), not h7:Array({}): an empty literal has no element type, so it gives { unknown }, which is not Json. A property, not a method, because only a property’s type can be generic in a <code>declare extern type</code>.</p>
+<p>Since 2.0.</p>
+<h3 id="h7-error"><a class="anchor" href="#h7-error" aria-hidden="true" tabindex="-1">#</a><code>H7:Error</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Error<span class="h-p">(</span>self<span class="h-p">,</span> code<span class="h-p">:</span> string<span class="h-p">,</span> vars<span class="h-p">:</span> <span class="h-p">{[</span>string<span class="h-p">]:</span> any<span class="h-p">}?):</span> H7Error</span></code></pre>
+<p>A plugin error value “&lt;plugin&gt;/&lt;code&gt;”, filled from vars.</p>
+<p>Since 2.0.</p>
+<h2 id="globals"><a class="anchor" href="#globals" aria-hidden="true" tabindex="-1">#</a>Globals</h2>
+<h3 id="h7-1"><a class="anchor" href="#h7-1" aria-hidden="true" tabindex="-1">#</a><code>h7</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">declare h7<span class="h-p">:</span> H7</span></code></pre>
+<h2 id="types"><a class="anchor" href="#types" aria-hidden="true" tabindex="-1">#</a>Types</h2>
+<h3 id="signal"><a class="anchor" href="#signal" aria-hidden="true" tabindex="-1">#</a><code>Signal</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> Signal<span class="h-p">&lt;</span>T<span class="h-p">...&gt;</span> <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- Call fn every time the signal fires, until disconnected or unload.</span>
+	read Connect<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> AnySignal<span class="h-p">,</span> fn<span class="h-p">:</span> <span class="h-p">(</span>T<span class="h-p">...)</span> <span class="h-p">-&gt;</span> <span class="h-p">())</span> <span class="h-p">-&gt;</span> Connection<span class="h-p">,</span>
+	<span class="h-c">--- Call fn the next time only.</span>
+	read Once<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> AnySignal<span class="h-p">,</span> fn<span class="h-p">:</span> <span class="h-p">(</span>T<span class="h-p">...)</span> <span class="h-p">-&gt;</span> <span class="h-p">())</span> <span class="h-p">-&gt;</span> Connection<span class="h-p">,</span>
+	<span class="h-c">--- Yield the current task until the signal fires; returns its arguments.</span>
+	<span class="h-c">--- Only inside a task (a handler, command, Tasks:Spawn); errors elsewhere.</span>
+	read Wait<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> AnySignal<span class="h-p">)</span> <span class="h-p">-&gt;</span> T<span class="h-p">...,</span>
+<span class="h-p">}</span></code></pre>
+<p>A one-off event, Roblox style. Handlers run as tasks of the plugin, under the event budget, after the code that fired the signal has returned. Signal and ReadValue fields are <code>read</code>, and <code>self</code> does not name T, so both are covariant: a ReadValue&lt;number&gt; is accepted where a ReadValue&lt;number?&gt; or a CanBeState&lt;Length&gt; is expected. The cost: <code>self</code> is checked by shape only (AnySignal, AnyReadValue), so a call without a receiver is an error but another signal or value of a different T is not.</p>
+<p>Since 2.0.</p>
+<h3 id="anysignal"><a class="anchor" href="#anysignal" aria-hidden="true" tabindex="-1">#</a><code>AnySignal</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> AnySignal <span class="h-p">=</span> <span class="h-p">{</span>
+	read Connect<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> any<span class="h-p">,</span> fn<span class="h-p">:</span> any<span class="h-p">)</span> <span class="h-p">-&gt;</span> Connection<span class="h-p">,</span>
+	read Once<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> any<span class="h-p">,</span> fn<span class="h-p">:</span> any<span class="h-p">)</span> <span class="h-p">-&gt;</span> Connection<span class="h-p">,</span>
+	read Wait<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> any<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">...</span>any<span class="h-p">,</span>
+<span class="h-p">}</span></code></pre>
+<p>The receiver of a Signal’s methods: any signal, whatever it carries.</p>
+<p>Since 2.0.</p>
+<h3 id="readvalue"><a class="anchor" href="#readvalue" aria-hidden="true" tabindex="-1">#</a><code>ReadValue</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> ReadValue<span class="h-p">&lt;</span>T<span class="h-p">&gt;</span> <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- The current value. Never yields.</span>
+	read Get<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> AnyReadValue<span class="h-p">)</span> <span class="h-p">-&gt;</span> T<span class="h-p">,</span>
+	<span class="h-c">--- Fires after the value changed, with the new value.</span>
+	read Changed<span class="h-p">:</span> Signal<span class="h-p">&lt;</span>T<span class="h-p">&gt;,</span>
+<span class="h-p">}</span></code></pre>
+<p>Live state owned by H7 or another plugin. Read with :Get() once, or with use() inside a Computed or a ForValues/ForPairs callback, which then re-runs on change. A render function runs once and gets no use(): for a live part, return (or pass as a prop) scope:Computed(function(use) ...).</p>
+<p>Since 2.0.</p>
+<h3 id="anyreadvalue"><a class="anchor" href="#anyreadvalue" aria-hidden="true" tabindex="-1">#</a><code>AnyReadValue</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> AnyReadValue <span class="h-p">=</span> <span class="h-p">{</span>
+	read Get<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> any<span class="h-p">)</span> <span class="h-p">-&gt;</span> unknown<span class="h-p">,</span>
+	read Changed<span class="h-p">:</span> AnySignal<span class="h-p">,</span>
+<span class="h-p">}</span></code></pre>
+<p>The receiver of ReadValue.Get: any live value, whatever it holds.</p>
+<p>Since 2.0.</p>
+<h3 id="value"><a class="anchor" href="#value" aria-hidden="true" tabindex="-1">#</a><code>Value</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> Value<span class="h-p">&lt;</span>T<span class="h-p">&gt;</span> <span class="h-p">=</span> <span class="h-p">{</span>
+	read Get<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> AnyReadValue<span class="h-p">)</span> <span class="h-p">-&gt;</span> T<span class="h-p">,</span>
+	read Changed<span class="h-p">:</span> Signal<span class="h-p">&lt;</span>T<span class="h-p">&gt;,</span>
+	Set<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Value<span class="h-p">&lt;</span>T<span class="h-p">&gt;,</span> value<span class="h-p">:</span> T<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+<span class="h-p">}</span></code></pre>
+<p>State a plugin owns. Setting an equal value (==, or deep-equal for plain tables) does not fire Changed. It is a ReadValue with Set, spelled out because Luau rejects w:Get() on an intersection with ReadValue&lt;T&gt;.</p>
+<p>Since 2.0.</p>
+<h3 id="canbestate"><a class="anchor" href="#canbestate" aria-hidden="true" tabindex="-1">#</a><code>CanBeState</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> CanBeState<span class="h-p">&lt;</span>T<span class="h-p">&gt;</span> <span class="h-p">=</span> T <span class="h-p">|</span> ReadValue<span class="h-p">&lt;</span>T<span class="h-p">&gt;</span></span></code></pre>
+<p>A prop that accepts a constant or live state.</p>
+<p>Since 2.0.</p>
+<h3 id="use"><a class="anchor" href="#use" aria-hidden="true" tabindex="-1">#</a><code>Use</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> Use <span class="h-p">=</span> <span class="h-p">&lt;</span>T<span class="h-p">&gt;(</span>value<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span>T<span class="h-p">&gt;)</span> <span class="nw"><span class="h-p">-&gt;</span></span> T</span></code></pre>
+<p>Reads a value and records it as a dependency of the running Computed or ForValues/ForPairs callback. Render functions get none: they build the tree once, and a scope:Computed inside them re-runs on change.</p>
+<p>Since 2.0.</p>
+<h3 id="observer"><a class="anchor" href="#observer" aria-hidden="true" tabindex="-1">#</a><code>Observer</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> Observer <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- Run fn after each change; returns the disconnect function.</span>
+	OnChange<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Observer<span class="h-p">,</span> fn<span class="h-p">:</span> <span class="h-p">()</span> <span class="h-p">-&gt;</span> <span class="h-p">())</span> <span class="h-p">-&gt;</span> <span class="h-p">()</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- Run fn now and after each change.</span>
+	OnBind<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Observer<span class="h-p">,</span> fn<span class="h-p">:</span> <span class="h-p">()</span> <span class="h-p">-&gt;</span> <span class="h-p">())</span> <span class="h-p">-&gt;</span> <span class="h-p">()</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+<span class="h-p">}</span></code></pre>
+<p>Watches values for changes outside rendering.</p>
+<p>Since 2.0.</p>
+<h3 id="scope"><a class="anchor" href="#scope" aria-hidden="true" tabindex="-1">#</a><code>Scope</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> Scope <span class="h-p">=</span> <span class="h-p">{</span>
+	Value<span class="h-p">:</span> <span class="h-p">&lt;</span>T<span class="h-p">&gt;(</span>self<span class="h-p">:</span> Scope<span class="h-p">,</span> initial<span class="h-p">:</span> T<span class="h-p">)</span> <span class="h-p">-&gt;</span> Value<span class="h-p">&lt;</span>T<span class="h-p">&gt;,</span>
+	<span class="h-c">--- A value derived from others. fn must not yield or have side effects.</span>
+	<span class="h-c">--- `scope` is fresh for each run: create the nodes and values of a</span>
+	<span class="h-c">--- conditional subtree there. The last run&#x27;s scope is cleaned once the</span>
+	<span class="h-c">--- next run succeeds, so both are live while it runs; a run that fails</span>
+	<span class="h-c">--- keeps the last one. fn may leave it out</span>
+	<span class="h-c">--- (function(use) ... end); the scope is variadic so the result type is</span>
+	<span class="h-c">--- still inferred then. Annotate it to call its methods,</span>
+	<span class="h-c">--- function(use, scope: Scope): Luau does not infer a callback&#x27;s</span>
+	<span class="h-c">--- parameters through a generic method. A parameter of another type is</span>
+	<span class="h-c">--- refused (apis/_fail/computed-extra-parameter.luau). Known gap: a</span>
+	<span class="h-c">--- second Scope parameter type-checks, and is nil at run time; no</span>
+	<span class="h-c">--- signature luau-lsp 1.71.0 accepts both refuses it and keeps the</span>
+	<span class="h-c">--- result inferred for function(use).</span>
+	Computed<span class="h-p">:</span> <span class="h-p">&lt;</span>T<span class="h-p">&gt;(</span>self<span class="h-p">:</span> Scope<span class="h-p">,</span> fn<span class="h-p">:</span> <span class="h-p">(</span>use<span class="h-p">:</span> Use<span class="h-p">,</span> <span class="h-p">...</span>Scope<span class="h-p">)</span> <span class="h-p">-&gt;</span> T<span class="h-p">)</span> <span class="h-p">-&gt;</span> ReadValue<span class="h-p">&lt;</span>T<span class="h-p">&gt;,</span>
+	<span class="h-c">--- A list derived item by item: fn re-runs only for changed items.</span>
+	<span class="h-c">--- Name all three parameters and annotate item (function(use, _scope,</span>
+	<span class="h-c">--- item: string)), or annotate the result local: an unannotated</span>
+	<span class="h-c">--- callback that returns its item is made generic and O is not found.</span>
+	<span class="h-c">--- Annotate scope to use it.</span>
+	ForValues<span class="h-p">:</span> <span class="h-p">&lt;</span>I<span class="h-p">,</span> O<span class="h-p">&gt;(</span>self<span class="h-p">:</span> Scope<span class="h-p">,</span> list<span class="h-p">:</span> CanBeState<span class="h-p">&lt;{</span> I <span class="h-p">}&gt;,</span> fn<span class="h-p">:</span> <span class="h-p">(</span>use<span class="h-p">:</span> Use<span class="h-p">,</span> scope<span class="h-p">:</span> Scope<span class="h-p">,</span> item<span class="h-p">:</span> I<span class="h-p">)</span> <span class="h-p">-&gt;</span> O<span class="h-p">)</span> <span class="h-p">-&gt;</span> ReadValue<span class="h-p">&lt;{</span> O <span class="h-p">}&gt;,</span>
+	<span class="h-c">--- A map derived pair by pair. Name all four parameters and annotate key</span>
+	<span class="h-c">--- and value (function(use, _scope, k: string, v: number)), or annotate</span>
+	<span class="h-c">--- the result local: an unannotated `return k, v` is made generic, and</span>
+	<span class="h-c">--- indexing the result gives *error-type* (ui/examples/for-pairs.luau).</span>
+	ForPairs<span class="h-p">:</span> <span class="h-p">&lt;</span>K<span class="h-p">,</span> V<span class="h-p">,</span> KO<span class="h-p">,</span> VO<span class="h-p">&gt;(</span>
+		self<span class="h-p">:</span> Scope<span class="h-p">,</span>
+		map<span class="h-p">:</span> CanBeState<span class="h-p">&lt;{</span> <span class="h-p">[</span>K<span class="h-p">]:</span> V <span class="h-p">}&gt;,</span>
+		fn<span class="h-p">:</span> <span class="h-p">(</span>use<span class="h-p">:</span> Use<span class="h-p">,</span> scope<span class="h-p">:</span> Scope<span class="h-p">,</span> key<span class="h-p">:</span> K<span class="h-p">,</span> value<span class="h-p">:</span> V<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(</span>KO<span class="h-p">,</span> VO<span class="h-p">)</span>
+	<span class="h-p">)</span> <span class="h-p">-&gt;</span> ReadValue<span class="h-p">&lt;{</span> <span class="h-p">[</span>KO<span class="h-p">]:</span> VO <span class="h-p">}&gt;,</span>
+	Observer<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Scope<span class="h-p">,</span> value<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span>any<span class="h-p">&gt;)</span> <span class="h-p">-&gt;</span> Observer<span class="h-p">,</span>
+	<span class="h-c">--- Run fn when the scope is cleaned (not on unload). Also accepts a</span>
+	<span class="h-c">--- Connection or Handle.</span>
+	Cleanup<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Scope<span class="h-p">,</span> what<span class="h-p">:</span> <span class="h-p">(()</span> <span class="h-p">-&gt;</span> <span class="h-p">())</span> <span class="h-p">|</span> Connection <span class="h-p">|</span> Handle<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- A child scope, cleaned with this one or on its own.</span>
+	Inner<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Scope<span class="h-p">)</span> <span class="h-p">-&gt;</span> Scope<span class="h-p">,</span>
+	<span class="h-c">--- Clean now: disconnect, destroy and run cleanups, newest first. Inside</span>
+	<span class="h-c">--- a Computed, it cleans once the outermost update ends.</span>
+	Destroy<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Scope<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+<span class="h-p">}</span></code></pre>
+<p>Owns reactive objects and cleanups. A render function gets a fresh scope each time its surface opens; the scope is cleaned when the surface closes or the window goes. h7.Root lives as long as the plugin. When the plugin unloads, its scopes are dropped without being cleaned: cleanup functions do not run, and Connections and Handles are dropped.</p>
+<p>Since 2.0.</p>
+<h3 id="handle"><a class="anchor" href="#handle" aria-hidden="true" tabindex="-1">#</a><code>Handle</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> Handle <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- Undo the registration. The plugin&#x27;s unload does it for every handle.</span>
+	Remove<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Handle<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+<span class="h-p">}</span></code></pre>
+<p>Something registered with a service (a segment, a tool, a key map).</p>
+<p>Since 2.0.</p>
+<h3 id="h7error"><a class="anchor" href="#h7error" aria-hidden="true" tabindex="-1">#</a><code>H7Error</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> H7Error <span class="h-p">=</span> <span class="h-p">{</span>
+	code<span class="h-p">:</span> string<span class="h-p">,</span>
+	message<span class="h-p">:</span> string<span class="h-p">,</span>
+	<span class="h-c">--- What to do about it, when H7 knows.</span>
+	next<span class="h-p">:</span> string<span class="h-p">?,</span>
+	vars<span class="h-p">:</span> <span class="h-p">{</span> <span class="h-p">[</span>string<span class="h-p">]:</span> any <span class="h-p">}?,</span>
+<span class="h-p">}</span></code></pre>
+<p>An error value. code is “h7/&lt;code&gt;” for H7’s own, “&lt;plugin&gt;/&lt;code&gt;” for a plugin’s (declared in plugin.toml [errors]).</p>
+<p>Since 2.0.</p>
+<h3 id="future"><a class="anchor" href="#future" aria-hidden="true" tabindex="-1">#</a><code>Future</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> Future<span class="h-p">&lt;</span>T<span class="h-p">&gt;</span> <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- Yield until done: the value, or nil and the error. Only in a task H7</span>
+	<span class="h-c">--- runs (a handler, a timer, Spawn or Then): while a file loads or in</span>
+	<span class="h-c">--- a coroutine of the plugin&#x27;s own it raises h7/not_async. The task</span>
+	<span class="h-c">--- still ends 60 s after it started (h7/deadline_exceeded), and at most</span>
+	<span class="h-c">--- 256 tasks of a plugin wait at once (one more ends h7/too_many).</span>
+	Await<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Future<span class="h-p">&lt;</span>T<span class="h-p">&gt;)</span> <span class="h-p">-&gt;</span> <span class="h-p">(</span>T<span class="h-p">?,</span> H7Error<span class="h-p">?),</span>
+	<span class="h-c">--- Call fn, as a task of its own, once done.</span>
+	Then<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Future<span class="h-p">&lt;</span>T<span class="h-p">&gt;,</span> fn<span class="h-p">:</span> <span class="h-p">(</span>value<span class="h-p">:</span> T<span class="h-p">?,</span> err<span class="h-p">:</span> H7Error<span class="h-p">?)</span> <span class="h-p">-&gt;</span> <span class="h-p">())</span> <span class="h-p">-&gt;</span> Future<span class="h-p">&lt;</span>T<span class="h-p">&gt;,</span>
+	<span class="h-c">--- Give up: Await returns h7/cancelled. A Spawn that has not run yet</span>
+	<span class="h-c">--- never runs and one running stops at its next Await; a Sleep&#x27;s timer</span>
+	<span class="h-c">--- goes too.</span>
+	Cancel<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Future<span class="h-p">&lt;</span>T<span class="h-p">&gt;)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- &quot;pending&quot;, &quot;done&quot;, &quot;failed&quot; or &quot;cancelled&quot;.</span>
+	State<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Future<span class="h-p">&lt;</span>T<span class="h-p">&gt;)</span> <span class="h-p">-&gt;</span> <span class="h-s">&quot;pending&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;done&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;failed&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;cancelled&quot;</span><span class="h-p">,</span>
+<span class="h-p">}</span></code></pre>
+<p>A result that comes later. Await yields the current task.</p>
+<p>Since 2.0.</p>
+<h3 id="stream"><a class="anchor" href="#stream" aria-hidden="true" tabindex="-1">#</a><code>Stream</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> Stream<span class="h-p">&lt;</span>T<span class="h-p">&gt;</span> <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- Waits for the next item: (item, nil), then (nil, nil) at a clean end or (nil, H7Error).</span>
+	Next<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Stream<span class="h-p">&lt;</span>T<span class="h-p">&gt;)</span> <span class="h-p">-&gt;</span> <span class="h-p">(</span>T<span class="h-p">?,</span> H7Error<span class="h-p">?),</span>
+	<span class="h-c">--- Ends the stream early.</span>
+	Close<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Stream<span class="h-p">&lt;</span>T<span class="h-p">&gt;)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+<span class="h-p">}</span></code></pre>
+<p>The replies of a stream call, one at a time.</p>
+<p>Since 2.0.</p>
+<h3 id="timer"><a class="anchor" href="#timer" aria-hidden="true" tabindex="-1">#</a><code>Timer</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> Timer <span class="h-p">=</span> Handle <span class="h-p">&amp;</span> <span class="h-p">{</span>
+	<span class="h-c">--- When it fires next, in server milliseconds, or nil once done.</span>
+	Next<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Timer<span class="h-p">)</span> <span class="h-p">-&gt;</span> number<span class="h-p">?,</span>
+<span class="h-p">}</span></code></pre>
+<p>A repeating or one-off timer from Tasks.</p>
+<p>Since 2.0.</p>
+<h3 id="json"><a class="anchor" href="#json" aria-hidden="true" tabindex="-1">#</a><code>Json</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> Json <span class="h-p">=</span> boolean <span class="h-p">|</span> number <span class="h-p">|</span> string <span class="h-p">|</span> JsonNull <span class="h-p">|</span> JsonArray <span class="h-p">|</span> JsonObject</span></code></pre>
+<p>JSON data as plugins store, send and receive it. h7.null and h7:Array() round-trip null and []. nil is not JSON: write h7.null (a JsonNull) for null, and Json? where a value may be absent, so { Json = nil } is not a tool output and { 1, nil, 2 } is not an array. What type-checks as Json (luau-lsp 1.71.0; the same for ToolOutput.Json and Net bodies, apis/tools/examples/json-shapes.luau):</p>
+<ul><li>a table literal, inline or in a local with no annotation;</li><li>an array { T } or a map { [string]: T } whose T is JSON;</li><li>a value typed Json, JsonObject or JsonArray.</li></ul>
+<p>A value typed as a record with named fields, such as local r: { dirty: boolean }, is refused: type it JsonObject instead (apis/_fail/json-typed-record<em>.luau). A function is refused at the top, in an array and in any typed array or map (apis/_fail/json-no-function</em>.luau). Known gap: Luau does not check the named fields of a table with no annotation against Json, so { callback = fn }, inline or in such a local, type-checks; H7 refuses it at run time with an error naming its path (callback), as every non-JSON value.</p>
+<p>Since 2.0.</p>
+<h3 id="jsonarray"><a class="anchor" href="#jsonarray" aria-hidden="true" tabindex="-1">#</a><code>JsonArray</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> JsonArray <span class="h-p">=</span> <span class="h-p">{</span> read Json <span class="h-p">}</span></span></code></pre>
+<p>A JSON array: { 1, 2 }, or h7:Array() for an empty one.</p>
+<p>Since 2.0.</p>
+<h3 id="jsonobject"><a class="anchor" href="#jsonobject" aria-hidden="true" tabindex="-1">#</a><code>JsonObject</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> JsonObject <span class="h-p">=</span> <span class="h-p">{</span> read <span class="h-p">[</span>string<span class="h-p">]:</span> Json <span class="h-p">}</span></span></code></pre>
+<p>A JSON object: { dirty = true }.</p>
+<p>Since 2.0.</p>
+<h3 id="level"><a class="anchor" href="#level" aria-hidden="true" tabindex="-1">#</a><code>Level</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> Level <span class="h-p">=</span> <span class="h-s">&quot;info&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;warn&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;error&quot;</span></span></code></pre>
+<p>A level for notices and log lines.</p>
+<p>Since 2.0.</p>
+<h3 id="about"><a class="anchor" href="#about" aria-hidden="true" tabindex="-1">#</a><code>About</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> About <span class="h-p">=</span> <span class="h-p">{</span>
+	Version<span class="h-p">:</span> string<span class="h-p">,</span>
+	Channel<span class="h-p">:</span> <span class="h-s">&quot;stable&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;pre&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;nightly&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;dev&quot;</span><span class="h-p">,</span>
+	Os<span class="h-p">:</span> <span class="h-s">&quot;windows&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;macos&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;linux&quot;</span><span class="h-p">,</span>
+	Arch<span class="h-p">:</span> string<span class="h-p">,</span>
+	Home<span class="h-p">:</span> string<span class="h-p">,</span>
+<span class="h-p">}</span></code></pre>
+<p>Build and system facts.</p>
+<p>Since 2.0.</p>
+<h3 id="selfinfo"><a class="anchor" href="#selfinfo" aria-hidden="true" tabindex="-1">#</a><code>SelfInfo</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> SelfInfo <span class="h-p">=</span> <span class="h-p">{</span>
+	Name<span class="h-p">:</span> string<span class="h-p">,</span>
+	Version<span class="h-p">:</span> string<span class="h-p">,</span>
+	Tier<span class="h-p">:</span> <span class="h-s">&quot;official&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;verified&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;community&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;unverified&quot;</span><span class="h-p">,</span>
+	<span class="h-c">--- True while loaded from a local folder with `h7 plugin dev`.</span>
+	Dev<span class="h-p">:</span> boolean<span class="h-p">,</span>
+	<span class="h-c">--- The services it was granted, by manifest key, each with the exact</span>
+	<span class="h-c">--- version H7 provides (&quot;2.1.0&quot;), not the range it declared. This is the</span>
+	<span class="h-c">--- feature probe: compare it before calling a member added later.</span>
+	Services<span class="h-p">:</span> <span class="h-p">{</span> <span class="h-p">[</span>string<span class="h-p">]:</span> string <span class="h-p">},</span>
+<span class="h-p">}</span></code></pre>
+<p>This plugin, as H7 loaded it.</p>
+<p>Since 2.0.</p></div>
+<footer class="doc-foot"><nav class="pager" aria-label="Previous and next page"><a class="prev" href="/docs/plugins/api/windows/" rel="prev"><span class="label">Previous</span>Windows</a><a class="next" href="/docs/plugins/api/testing/" rel="next"><span class="label">Next</span>The test harness</a></nav><p class="edit"><a href="https://github.com/hkfe/h7/edit/staging/docs/plugins/api/shared.md">Edit this page on GitHub</a> <span class="label">docs/plugins/api/shared.md</span></p></footer>
+</article>
+</main>
+<nav class="side" id="docs-nav" aria-label="Docs"><div class="search" id="search" hidden><label class="label" for="q">Search the docs</label><input type="search" id="q" autocomplete="off" spellcheck="false" placeholder="Search" aria-controls="hits" aria-describedby="search-help"><p id="search-help" class="sr-only">Results show below as you type; Up and Down move, Enter opens.</p><ul id="hits" hidden></ul></div><p class="side-home"><a href="/docs/">Docs home</a></p><details class="side-g" open><summary><span>Guide</span><i>8</i></summary><ul><li><a href="/docs/guide/install/">Install</a></li><li><a href="/docs/guide/first-thread/">Your first thread</a></li><li><a href="/docs/guide/keys/">Keys</a></li><li><a href="/docs/guide/config/">Configuration</a></li><li><a href="/docs/guide/plugins/">Plugins</a></li><li><a href="/docs/guide/update/">Update</a></li><li><a href="/docs/guide/privacy/">Privacy</a></li><li><a href="/docs/guide/troubleshooting/">Troubleshooting</a></li></ul></details><details class="side-g" open><summary><span>Plugin API</span><i>4</i></summary><ul><li><a href="/docs/api/core-and-plugins/">Core and plugins</a></li><li><a href="/docs/api/manifest/">Manifest</a></li><li><a href="/docs/api/reference/">API reference</a></li><li><a href="/docs/api/contract/">Contract</a></li></ul></details><details class="side-g" open><summary><span>Writing plugins</span><i>1</i></summary><ul><li><a href="/docs/plugins/">Writing plugins</a></li></ul></details><details class="side-g" open><summary><span>Services</span><i>30</i></summary><ul><li><a href="/docs/plugins/api/">Plugin API reference</a></li><li><a href="/docs/plugins/api/ui/">UI</a></li><li><a href="/docs/plugins/api/input/">Input</a></li><li><a href="/docs/plugins/api/theme/">Theme</a></li><li><a href="/docs/plugins/api/sessions/">Sessions</a></li><li><a href="/docs/plugins/api/chat/">Chat</a></li><li><a href="/docs/plugins/api/settings/">Settings</a></li><li><a href="/docs/plugins/api/storage/">Storage</a></li><li><a href="/docs/plugins/api/net/">Net</a></li><li><a href="/docs/plugins/api/exec/">Exec</a></li><li><a href="/docs/plugins/api/fs/">Fs</a></li><li><a href="/docs/plugins/api/secrets/">Secrets</a></li><li><a href="/docs/plugins/api/notify/">Notify</a></li><li><a href="/docs/plugins/api/presence/">Presence</a></li><li><a href="/docs/plugins/api/clipboard/">Clipboard</a></li><li><a href="/docs/plugins/api/plugins/">Plugins</a></li><li><a href="/docs/plugins/api/tasks/">Tasks</a></li><li><a href="/docs/plugins/api/log/">Log</a></li><li><a href="/docs/plugins/api/agents/">Agents</a></li><li><a href="/docs/plugins/api/approvals/">Approvals</a></li><li><a href="/docs/plugins/api/history/">History</a></li><li><a href="/docs/plugins/api/model/">Model</a></li><li><a href="/docs/plugins/api/tools/">Tools</a></li><li><a href="/docs/plugins/api/prompt/">Prompt</a></li><li><a href="/docs/plugins/api/workspace/">Workspace</a></li><li><a href="/docs/plugins/api/git/">Git</a></li><li><a href="/docs/plugins/api/backends/">Backends</a></li><li><a href="/docs/plugins/api/windows/">Windows</a></li><li><a href="/docs/plugins/api/shared/" aria-current="page">Shared types and the h7 global</a></li><li><a href="/docs/plugins/api/testing/">The test harness</a></li></ul></details><details class="side-g" open><summary><span>Plugin directory</span><i>1</i></summary><ul><li><a href="/docs/plugins/directory/">Plugin directory</a></li></ul></details></nav>
+<nav class="toc" aria-labelledby="toc-title"><h2 class="side-sec" id="toc-title">On this page</h2><ul><li class="l2"><a href="#connection">Connection</a></li><li class="l3"><a href="#connection-connected"><code>Connection.Connected</code></a></li><li class="l3"><a href="#connection-disconnect"><code>Connection:Disconnect</code></a></li><li class="l2"><a href="#secret">Secret</a></li><li class="l3"><a href="#secret-format"><code>Secret:Format</code></a></li><li class="l2"><a href="#jsonnull">JsonNull</a></li><li class="l2"><a href="#h7">H7</a></li><li class="l3"><a href="#h7-getservice"><code>H7:GetService</code></a></li><li class="l3"><a href="#h7-root"><code>H7.Root</code></a></li><li class="l3"><a href="#h7-self"><code>H7.Self</code></a></li><li class="l3"><a href="#h7-null"><code>H7.null</code></a></li><li class="l3"><a href="#h7-about"><code>H7:About</code></a></li><li class="l3"><a href="#h7-array"><code>H7.Array</code></a></li><li class="l3"><a href="#h7-error"><code>H7:Error</code></a></li><li class="l2"><a href="#globals">Globals</a></li><li class="l3"><a href="#h7-1"><code>h7</code></a></li><li class="l2"><a href="#types">Types</a></li><li class="l3"><a href="#signal"><code>Signal</code></a></li><li class="l3"><a href="#anysignal"><code>AnySignal</code></a></li><li class="l3"><a href="#readvalue"><code>ReadValue</code></a></li><li class="l3"><a href="#anyreadvalue"><code>AnyReadValue</code></a></li><li class="l3"><a href="#value"><code>Value</code></a></li><li class="l3"><a href="#canbestate"><code>CanBeState</code></a></li><li class="l3"><a href="#use"><code>Use</code></a></li><li class="l3"><a href="#observer"><code>Observer</code></a></li><li class="l3"><a href="#scope"><code>Scope</code></a></li><li class="l3"><a href="#handle"><code>Handle</code></a></li><li class="l3"><a href="#h7error"><code>H7Error</code></a></li><li class="l3"><a href="#future"><code>Future</code></a></li><li class="l3"><a href="#stream"><code>Stream</code></a></li><li class="l3"><a href="#timer"><code>Timer</code></a></li><li class="l3"><a href="#json"><code>Json</code></a></li><li class="l3"><a href="#jsonarray"><code>JsonArray</code></a></li><li class="l3"><a href="#jsonobject"><code>JsonObject</code></a></li><li class="l3"><a href="#level"><code>Level</code></a></li><li class="l3"><a href="#about"><code>About</code></a></li><li class="l3"><a href="#selfinfo"><code>SelfInfo</code></a></li></ul></nav>
+</div>
+<footer class="foot">
+  <div class="wrap">
+    <p class="foot-say"><span>A platform for all your agents.</span> <span>We cover the infrastructure for you.</span></p>
+    <div class="foot-row">
+      <a class="foot-mark" href="/" aria-label="H7, home"><svg class="footmark" data-mark="13" viewBox="0 0 12.9 7.9" width="208" height="128" fill="#ff6a1f" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="0" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="0" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="0" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="0" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="0" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="0" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="0" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="1" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="1" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="1" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="1" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="1" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="1" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="1" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="1" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="2" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="2" width=".9" height=".9" data-c="1" data-y="1"/><rect x="2" y="2" width=".9" height=".9" data-c="2" data-y="1"/><rect x="3" y="2" width=".9" height=".9" data-c="3" data-y="1"/><rect x="4" y="2" width=".9" height=".9" data-c="4" data-y="1"/><rect x="11" y="2" width=".9" height=".9" data-c="11" data-y="1"/><rect x="12" y="2" width=".9" height=".9" data-c="12" data-y="1"/><rect x="0" y="3" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="3" width=".9" height=".9" data-c="1" data-y="1"/><rect x="4" y="3" width=".9" height=".9" data-c="4" data-y="1"/><rect x="5" y="3" width=".9" height=".9" data-c="5" data-y="1"/><rect x="10" y="3" width=".9" height=".9" data-c="10" data-y="1"/><rect x="11" y="3" width=".9" height=".9" data-c="11" data-y="1"/><rect x="0" y="4" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="4" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="4" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="4" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="4" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="4" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="5" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="5" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="5" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="5" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="5" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="5" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="6" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="6" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="6" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="6" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="6" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="6" width=".9" height=".9" data-c="10" data-y="3"/><rect x="0" y="7" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="7" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="7" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="7" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="7" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="7" width=".9" height=".9" data-c="10" data-y="3"/></svg></a>
+      <div class="foot-go">
+        <a class="key key-ember key-go" href="/#install">Install H7</a>
+        <p>Free. No account.</p>
+      </div>
+    </div>
+    <div class="foot-base">
+      <nav class="foot-nav" aria-label="Footer">
+        <a href="/docs/">Docs</a><a href="/plugins/">Plugins</a><a href="/roadmap/">Roadmap</a><a href="/changelog/">Changelog</a><a href="/status/">Status</a><a href="https://github.com/hkfe/h7">GitHub</a><a href="/docs/guide/privacy/">Privacy</a>
+      </nav>
+      <p>H7 is early. Expect changes.</p>
+    </div>
+  </div>
+  <div class="edge edge-o foot-edge" aria-hidden="true"></div>
+</footer>
+</body>
+</html>
