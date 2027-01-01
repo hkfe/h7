@@ -1455,6 +1455,41 @@
         }
       }
     },
+    "schedule.cancel": {
+      "tool": "schedule:jobs",
+      "stream": false,
+      "request": "h7.svc.schedule.CancelRequest",
+      "args": {
+        "name": {
+          "n": 1,
+          "type": "string",
+          "secret": false
+        }
+      }
+    },
+    "schedule.list": {
+      "tool": "schedule:jobs",
+      "stream": false,
+      "request": "h7.svc.schedule.ListRequest",
+      "args": {}
+    },
+    "schedule.set": {
+      "tool": "schedule:jobs",
+      "stream": false,
+      "request": "h7.svc.schedule.SetRequest",
+      "args": {
+        "name": {
+          "n": 1,
+          "type": "string",
+          "secret": false
+        },
+        "spec": {
+          "n": 2,
+          "type": "JobSpec",
+          "secret": false
+        }
+      }
+    },
     "search.query": {
       "tool": "search:query",
       "stream": false,

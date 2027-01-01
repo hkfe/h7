@@ -800,6 +800,21 @@ pub const RULE_INVALID: Code = Code::new("h7/rule_invalid");
 /// `h7/rule_save_failed`
 pub const RULE_SAVE_FAILED: Code = Code::new("h7/rule_save_failed");
 
+/// `h7/schedule_bad_spec`
+pub const SCHEDULE_BAD_SPEC: Code = Code::new("h7/schedule_bad_spec");
+
+/// `h7/schedule_limit`
+pub const SCHEDULE_LIMIT: Code = Code::new("h7/schedule_limit");
+
+/// `h7/schedule_no_owner`
+pub const SCHEDULE_NO_OWNER: Code = Code::new("h7/schedule_no_owner");
+
+/// `h7/schedule_no_person`
+pub const SCHEDULE_NO_PERSON: Code = Code::new("h7/schedule_no_person");
+
+/// `h7/schedule_undeclared`
+pub const SCHEDULE_UNDECLARED: Code = Code::new("h7/schedule_undeclared");
+
 /// `h7/sdk_bad_address`
 pub const SDK_BAD_ADDRESS: Code = Code::new("h7/sdk_bad_address");
 
