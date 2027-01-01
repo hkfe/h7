@@ -102,6 +102,14 @@ so once (`h7/thread_hook_coverage`). `Hooks:Coverage(thread)` lists what
 each point sees on the thread's backend now, as `{ Point, Reach }` with
 `Reach` `all` or `asked`, so a guard can report the gap in its `health()`.
 
+A plugin's `[tools]` reach the agent on the API backend now: H7 offers
+each one as `<plugin>_<tool>` (the API takes no dot), asks the approval
+gate about each call, runs it, and shows it as `<plugin>.<tool>`. An
+error reaches the model worded by its class. Claude Code, Codex and ACP
+agents get them through H7's MCP endpoint once their adapters land;
+until then the catalog's `Provider.plugin_tools` is `none` there and a
+client shows the tools as not available on this agent.
+
 `h7 plugin new <name> [--with ui,tools,storage] [--dir PATH]` makes a
 schema-3 plugin that passes the check: a command, a key action and a
 setting, plus a status bar segment, a tool the agent can call, or a

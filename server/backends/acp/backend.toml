@@ -23,6 +23,12 @@ model_live = true
 [hooks]
 tool_check = "asked"
 
+# How the agent gets plugin tools (plugin API v3 14.1): not yet. The MCP
+# adapter (plan V2.3b) turns this to "mcp" once the CLI is handed the
+# endpoint; until then a thread shows them as not available on this agent.
+[tools]
+plugin_tools = "none"
+
 [settings.command]
 type = "string"
 description = "The agent's program (for example gemini or opencode)"
