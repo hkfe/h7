@@ -538,7 +538,7 @@ impl HostState {
     /// Marks what `action` did to `name` at `version` as shown; false
     /// when it already was.
     fn first_sight(&self, action: Action, name: &str, version: &str) -> bool {
-        lock(&self.revoke_seen).insert(format!("{action:?} {name} {version}"))
+        lock(&self.revoke_seen).insert(seen_key(action, name, version))
     }
 
     /// Raises `h7/plugin_revoked` for a disabled plugin, once per version,
@@ -562,6 +562,24 @@ impl HostState {
         (self.notices).notice(Notice::kernel(codes::PLUGIN_REVOKED, addr, detail));
     }
 
+    /// The revoked plugins the feed in force no longer disables, as
+    /// `(name, version)`: an entry a later feed dropped.
+    fn lifted(&self) -> Vec<(String, String)> {
+        let broken: Vec<(String, String)> = (read(&self.broken).values())
+            .filter(|b| b.code == codes::PLUGIN_REVOKED)
+            .map(|b| (b.name.clone(), b.version.clone()))
+            .collect();
+        let revoked = lock(&self.revoked);
+        (broken.into_iter())
+            .filter(|(name, version)| {
+                let entry = Version::parse(version)
+                    .ok()
+                    .and_then(|v| revoked.find(name, &v));
+                entry.is_none_or(|e| e.action != Action::Disable)
+            })
+            .collect()
+    }
+
     /// What the person can do about a revoked `name` at `version`.
     fn revoke_next(&self, name: &str, version: &str) -> String {
         let entry = Version::parse(version)
@@ -578,12 +596,18 @@ impl HostState {
         let revoked = lock(&self.revoked);
         let mut out = Vec::new();
         if let Some(entry) = revoked.find(&spec.name, &spec.manifest.version) {
+            // A dev folder cannot be updated from the registry.
+            let next = if spec.origin == Origin::Dev {
+                entry.dev_next_step()
+            } else {
+                entry.next_step()
+            };
             out.push(revoke_item(
                 format!(
                     "version {} is revoked: {}",
                     spec.manifest.version, entry.reason
                 ),
-                entry.next_step(),
+                next,
                 Some(codes::PLUGIN_REVOKED),
             ));
         }
@@ -940,31 +964,42 @@ impl PluginHost {
     }
 
     /// Applies the feed in force: each registry plugin a `disable` entry
-    /// names is stopped and marked broken, never deleted. A `warn` entry,
-    /// or any entry for a dev plugin, goes to the plugin's log once.
+    /// names is stopped and marked broken, never deleted, and one the
+    /// feed no longer names runs again. A `warn` entry, or any entry for
+    /// a dev plugin, goes to the plugin's log once.
     async fn apply_revocations(&self) {
         let s = &self.0;
-        let _manage = s.manage.lock().await;
-        let hit = s.disabled_specs();
-        for spec in &hit {
-            let name = spec.name.clone();
-            s.place(&name, Ok(spec.clone()));
-            let (Ok(kernel), Ok(addr)) = (s.kernel(), s.plugin_addr(&name)) else {
-                continue;
-            };
-            let parking = s.shared.hooks.parking(&name);
-            if matches!(kernel.presence(&addr), Presence::Live | Presence::Parking)
-                && let Err(e) = kernel.park(&addr).await
-            {
-                tracing::warn!(plugin = %name, error = %e, "parking a revoked plugin failed");
+        {
+            let _manage = s.manage.lock().await;
+            let hit = s.disabled_specs();
+            for spec in &hit {
+                let name = spec.name.clone();
+                s.place(&name, Ok(spec.clone()));
+                let (Ok(kernel), Ok(addr)) = (s.kernel(), s.plugin_addr(&name)) else {
+                    continue;
+                };
+                let parking = s.shared.hooks.parking(&name);
+                if matches!(kernel.presence(&addr), Presence::Live | Presence::Parking)
+                    && let Err(e) = kernel.park(&addr).await
+                {
+                    tracing::warn!(plugin = %name, error = %e, "parking a revoked plugin failed");
+                }
+                drop(parking);
+                s.shared.hooks.forget(&name);
+                s.shared.tools.forget(&name);
             }
-            drop(parking);
-            s.shared.hooks.forget(&name);
-            s.shared.tools.forget(&name);
+            if !hit.is_empty() {
+                s.recompute_eager();
+                crate::service::retrigger(s);
+            }
         }
-        if !hit.is_empty() {
-            s.recompute_eager();
-            crate::service::retrigger(s);
+        // A revocation a later feed lifted: the folder is read again and
+        // the plugin runs. A new revocation of it raises a new notice.
+        for (name, version) in s.lifted() {
+            lock(&s.revoke_seen).remove(&seen_key(Action::Disable, &name, &version));
+            if let Err(e) = self.reload(&name).await {
+                tracing::warn!(plugin = %name, error = %e, "reloading a plugin no longer revoked failed");
+            }
         }
         // The specs first, then the feed: `info` takes them in that order.
         let specs: Vec<PluginSpec> = read(&s.shared.specs).values().cloned().collect();
@@ -2023,6 +2058,12 @@ async fn revocation_watch(state: Weak<HostState>) {
         }
         tokio::time::sleep(crate::packages::revoked::EVERY).await;
     }
+}
+
+/// How `HostState::revoke_seen` names what `action` did to `name` at
+/// `version`.
+fn seen_key(action: Action, name: &str, version: &str) -> String {
+    format!("{action:?} {name} {version}")
 }
 
 /// The broken entry of a registry plugin a `disable` entry stops.

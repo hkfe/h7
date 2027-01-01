@@ -138,8 +138,36 @@ async fn a_dev_plugin_is_only_warned() {
     taken(h.host.check_revocations().await);
     let p = hello(&h);
     assert_eq!((p.status.as_str(), p.origin.as_str()), ("running", "dev"));
-    assert!(item(&p, "is revoked").is_some());
+    let warn = item(&p, "is revoked").expect("a revoked item");
+    assert_eq!(
+        warn.next.as_deref(),
+        Some("load a fixed version (1.2.0 or newer) of the folder: /plugin reload hello"),
+        "a dev folder is not updated from the registry"
+    );
     assert_eq!(revoked_notices(&h), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_feed_without_the_entry_lets_the_plugin_run_again() {
+    let h = host_with_hello().await;
+    h.registry
+        .feed(8, LATER, serde_json::json!([entry("disable")]));
+    taken(h.host.check_revocations().await);
+    assert_eq!(hello(&h).status, "broken");
+    // The revocation is lifted: the folder is read again and it runs.
+    h.registry.feed(9, LATER, serde_json::json!([]));
+    assert_eq!(h.host.check_revocations().await, Some(Offered::Taken));
+    until("hello runs again", || {
+        (hello(&h).status == "running").then_some(())
+    })
+    .await;
+    assert!(hello(&h).code.is_empty(), "{}", hello(&h).code);
+    // Revoked again: a new notice.
+    h.registry
+        .feed(10, LATER, serde_json::json!([entry("disable")]));
+    assert_eq!(h.host.check_revocations().await, Some(Offered::Taken));
+    assert_eq!(hello(&h).status, "broken");
+    assert_eq!(revoked_notices(&h), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -79,11 +79,11 @@ fn one_line<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> 
 }
 
 impl Entry {
-    /// Whether it names `version`. A pre-release counts as its release
-    /// too, as semver ranges match no pre-release unless they name one.
+    /// Whether it names `version`. Plain semver, as
+    /// `devtools/registry/revoke.py` checks the floor: a range names no
+    /// pre-release unless it says one.
     pub fn matches(&self, version: &Version) -> bool {
-        let release = Version::new(version.major, version.minor, version.patch);
-        self.versions.matches(version) || self.versions.matches(&release)
+        self.versions.matches(version)
     }
 
     /// What the person can do: take the floor as the update, else remove
@@ -93,6 +93,21 @@ impl Entry {
             Some(floor) => format!("update to {floor} or newer: /plugin update {}", self.name),
             None => format!(
                 "no safe version yet; remove it with /plugin remove {}",
+                self.name
+            ),
+        }
+    }
+
+    /// What the person can do for a dev plugin: the registry cannot
+    /// update a folder, so load a fixed one.
+    pub fn dev_next_step(&self) -> String {
+        match &self.floor {
+            Some(floor) => format!(
+                "load a fixed version ({floor} or newer) of the folder: /plugin reload {}",
+                self.name
+            ),
+            None => format!(
+                "load a fixed version of the folder: /plugin reload {}",
                 self.name
             ),
         }
@@ -405,13 +420,17 @@ mod tests {
         );
         assert!(feed.find("notes", &v("0.9.0")).is_none());
         assert!(
-            feed.find("notes", &v("1.1.0-rc.1")).is_some(),
-            "a pre-release of a bad version"
+            feed.find("notes", &v("1.1.0-rc.1")).is_none(),
+            "plain semver, as revoke.py reads it: no pre-release"
         );
         let warn = feed.find("todo", &v("1.0.0")).unwrap();
         assert_eq!(warn.action, Action::Warn);
         assert_eq!(warn.reason, "slow\\nstart", "the reason stays one line");
         assert!(warn.next_step().contains("/plugin remove todo"));
+        assert_eq!(
+            hit.dev_next_step(),
+            "load a fixed version (1.2.3 or newer) of the folder: /plugin reload notes"
+        );
     }
 
     #[test]
