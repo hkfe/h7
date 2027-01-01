@@ -24,7 +24,8 @@ export type ClientMessage =
   | { "type": "sessions.list", id: number }
   | { "type": "commands.list", id: number, session_id?: string, cwd: string }
   | { "type": "command.run", id: number, session_id?: string, cwd: string, name: string, args: string }
-  | { "type": "ui.reply", id: number, ui_id: string, value: number | null, text?: string }
+  | { "type": "ui.reply", id: number, ui_id: string, value: number | null, text?: string, values?: Array<number> }
+  | { "type": "ui.highlight", id: number, ui_id: string, value: number }
   | { "type": "ui.form.reply", id: number, ui_id: string, rev: string, op: FormOp, values?: Record<string, unknown> }
   | { "type": "ui.load", id: number, cwd: string }
   | { "type": "ui.key", id: number, session_id?: string, cwd: string, key: string, view?: string, columns: number, rows: number, row?: string }
@@ -93,7 +94,7 @@ export type RouteTone = "route" | "pending" | "seed" | "summary"
 export type UiPiece =
   | { "kind": "status", key: string, text: string, style?: Style, spans?: Array<Span>, slot?: Slot }
   | { "kind": "notice", text: string, level: Level, problem?: ShownProblem }
-  | { "kind": "pick", title: string, options: Array<PickOption>, text?: boolean, placeholder?: string, answer?: string }
+  | { "kind": "pick", title: string, options: Array<PickOption>, text?: boolean, placeholder?: string, answer?: string, multi?: boolean, pattern?: string, preview?: AskPreview }
   | { "kind": "panel", key: string, title: string, lines: Array<Array<Span>> }
   | { "kind": "action", name: Action, arg?: string, session_id?: string, back?: string }
   | { "kind": "theme", name: string, colors: Record<string, string> }
@@ -137,6 +138,7 @@ export type IntentView =
   | { kind: "plugins" }
   | { kind: "help" }
   | { kind: "log", plugin: string, lines: Array<string> }
+  | { kind: "pack" }
 
 /** A meaning, not a colour (intents.Tone). */
 export type Tone = "normal" | "ok" | "warn" | "error"
@@ -268,6 +270,16 @@ export type PickOption = {
   label: string,
   description?: string,
   current?: boolean,
+  /** The heading it is listed under. */
+  group?: string,
+  /** More words the filter finds it by. */
+  keywords?: Array<string>,
+};
+
+/** A plugin's mount drawn beside an ask's choices; it hears the highlighted choice. */
+export type AskPreview = {
+  plugin: string,
+  mount: string,
 };
 
 export type Span = {

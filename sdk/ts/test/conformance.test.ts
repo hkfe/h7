@@ -8,6 +8,7 @@ import { expect, test } from "bun:test"
 import { create } from "@bufbuild/protobuf"
 import {
   type Ask,
+  askGroups,
   type AskResult,
   Catalog,
   CommandRouter,
@@ -52,8 +53,13 @@ class Recorder implements IntentSurface {
   close(view: View): Done | Declined {
     return this.view(view, false)
   }
+  /** Set once the window's IntentHandler exists: an ask's preview hears the first choice as highlighted. */
+  intents: IntentHandler | undefined
   ask(ask: Ask): Promise<AskResult> {
-    this.lines.push(ask.question, ...ask.choices.map((c) => c.label))
+    const first = ask.choices[0]
+    if (ask.preview && first) queueMicrotask(() => void this.intents?.highlight(ask.prompt, first.id))
+    // Each group's heading over its choices (intents 1.1.0).
+    this.lines.push(ask.question, ...askGroups(ask.choices).flatMap((g) => [...(g.group ? [g.group] : []), ...g.choices.map((c) => c.label)]))
     return new Promise(() => {})
   }
   reply(reply: Reply): Done {
@@ -89,6 +95,7 @@ function sdkWindow(opts: Options = {}): ConformanceAdapter {
       const client = await H7Client.connect({ endpoint: "mem:", client: address, signer: await signerFromSeed(newSeed()), dial: gw.dial, addressOf: fullAddressOf(NODE) })
       const rec = new Recorder(opts.decline)
       const intents = new IntentHandler(client, rec, { name: "sdk" })
+      rec.intents = intents
       const tree = client.tree("**")
       const catalog = new Catalog(tree.replica, tree.warnings)
       const threads = new ThreadsModel(client, { catalog })

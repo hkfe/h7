@@ -18,7 +18,9 @@ h7-services-api = { path = "../services/api" }
 h7-statetree = { path = "../statetree" }
 h7-warden = { path = "../warden" }
 prost.workspace = true
+regex-lite.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 toml.workspace = true

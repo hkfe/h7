@@ -550,6 +550,7 @@ pub fn confirm_ask(choice: &Choice, risk: i32) -> Intent {
             default: Some("no".to_string()),
             placeholder: None,
             timeout_ms: None,
+            ..Default::default()
         }),
         ..builtin::intent(IntentKind::Ask)
     }

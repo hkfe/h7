@@ -590,6 +590,103 @@ async fn the_first_answer_wins_and_the_owner_hears_it() {
     );
 }
 
+const GIT: &str = "h7://you/laptop/plugin/git";
+
+/// Opens a plugin's ask as the plugin host does: a live Prompt node under
+/// the plugin, with these props before its deadline and status.
+async fn plugin_prompt(h: &H, id: &str, props: Vec<(&str, Value)>) -> String {
+    let at = a(&format!("{GIT}/prompt/{id}"));
+    let deadline = Value::Time(h.now() + 60_000);
+    for (prop, value) in props
+        .into_iter()
+        .chain([("deadline_ms", deadline), ("status", Value::from("open"))])
+    {
+        h.rep.set_ephemeral(&at, prop, value).unwrap();
+    }
+    until("the desk", || (h.gw.open_prompts() == 1).then_some(())).await;
+    at.to_string()
+}
+
+/// The answers the desk sent the plugin.
+fn plugin_answers(h: &H) -> Vec<Option<String>> {
+    h.server
+        .got
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| e.kind == Kind::Call && e.to == a(GIT))
+        .map(|e| {
+            let call = c::Call::decode(e.payload.clone()).unwrap();
+            pb::prompt::ReplyRequest::decode(call.args.as_slice())
+                .unwrap()
+                .answer
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_off_the_pattern_is_refused_and_the_prompt_stays_open() {
+    let h = harness(Tools::All, |_| {});
+    let p = plugin_prompt(
+        &h,
+        "ask-1",
+        vec![
+            ("question", Value::from("Branch?")),
+            ("form", Value::I64(pb::intents::AskForm::Text as i64)),
+            ("pattern", Value::from("[a-z][a-z0-9-]*")),
+        ],
+    )
+    .await;
+    let off = h
+        .call(CLIENT, "answer_prompt", answer(&p, "Main branch"))
+        .unwrap();
+    let refused = err_of(until("the refusal", || h.reply(off)).await);
+    assert_eq!(refused.code, "h7/gateway_bad_request");
+    assert!(refused.message.contains("pattern"), "{refused:?}");
+    assert_eq!(h.gw.open_prompts(), 1, "still open");
+    let on = h
+        .call(CLIENT, "answer_prompt", answer(&p, "fix-42"))
+        .unwrap();
+    let won = until("the winner's reply", || h.reply(on)).await;
+    assert!(
+        g::AnswerPromptRemoteReply::decode(ok_bytes(won).as_slice())
+            .unwrap()
+            .won
+    );
+    let sent = until("the plugin's answer", || plugin_answers(&h).pop()).await;
+    assert_eq!(sent.as_deref(), Some("fix-42"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_multi_answer_is_a_json_list_of_the_choices() {
+    let h = harness(Tools::All, |_| {});
+    let p = plugin_prompt(
+        &h,
+        "ask-2",
+        vec![
+            ("question", Value::from("Which ones?")),
+            ("form", Value::I64(pb::intents::AskForm::Multi as i64)),
+            ("choices", Value::List(vec!["a".into(), "b".into()])),
+        ],
+    )
+    .await;
+    for bad in ["a", r#"["a","c"]"#, r#"[1]"#] {
+        let id = h.call(CLIENT, "answer_prompt", answer(&p, bad)).unwrap();
+        let refused = err_of(until("the refusal", || h.reply(id)).await);
+        assert_eq!(refused.code, "h7/gateway_bad_request", "{bad}");
+    }
+    let ok = h
+        .call(CLIENT, "answer_prompt", answer(&p, r#"["b","a"]"#))
+        .unwrap();
+    until("the winner's reply", || h.reply(ok)).await;
+    let sent = until("the plugin's answer", || plugin_answers(&h).pop()).await;
+    assert_eq!(sent.as_deref(), Some(r#"["b","a"]"#));
+    // Once answered, a late answer hears so, even a badly shaped one.
+    let late = h.call(CLIENT, "answer_prompt", answer(&p, "a")).unwrap();
+    let refused = err_of(until("the late refusal", || h.reply(late)).await);
+    assert_eq!(refused.code, "h7/prompt_answered");
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_unanswered_prompt_times_out() {
     let h = harness(Tools::All, |_| {});

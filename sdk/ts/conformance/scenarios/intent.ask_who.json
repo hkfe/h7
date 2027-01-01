@@ -1,0 +1,11 @@
+{
+  "id": "intent.ask_who",
+  "doc": "an ask for any window and one for the caller's window both show in this window.",
+  "covers": ["enum:intents.AskWho.any", "enum:intents.AskWho.caller"],
+  "steps": [
+    {"intent": {"kind": "INTENT_KIND_ASK", "ask": {"prompt": "h7://you/laptop/plugin/conformance/prompt/1", "form": "ASK_FORM_CONFIRM", "question": "Anyone: deploy?", "who": "ASK_WHO_ANY"}}, "expect": "done"},
+    {"mark": "any", "expect": {"shows": ["Anyone: deploy?"]}},
+    {"intent": {"kind": "INTENT_KIND_ASK", "ask": {"prompt": "h7://you/laptop/plugin/conformance/prompt/2", "form": "ASK_FORM_CONFIRM", "question": "You: delete the branch?", "who": "ASK_WHO_CALLER"}}, "expect": "done"},
+    {"mark": "caller", "expect": {"shows": ["You: delete the branch?"]}}
+  ]
+}
