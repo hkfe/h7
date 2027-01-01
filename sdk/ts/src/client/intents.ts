@@ -421,7 +421,7 @@ export class IntentHandler {
   async askPage(prompt: string, query: string, page: number): Promise<AskPage> {
     const ask = this.asking.get(prompt)
     if (!ask?.source) {
-      const code = "h7/prompt_unknown"
+      const code = Codes.PROMPT_UNKNOWN
       throw new H7Error(code, CODES[code].message, { next: CODES[code].next })
     }
     const req = create(AskPageRequestSchema, { prompt, query, page })
