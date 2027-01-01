@@ -161,8 +161,11 @@ the tailnet policy allows) or an OpenSSH key listed in
 
 ```sh
 devbox up        # start the VM and wait until it answers on Tailscale
-devbox status    # power state; when running, slots, queue, free memory, idle time
-devbox down      # deallocate the VM now
+devbox up --hold forever   # the same, and keep it up until you release it
+devbox hold 3h   # keep the box up for 3 hours from now, idle or not (or: forever)
+devbox release   # end the hold: the box stops after 5 minutes idle again
+devbox status    # power state, the hold; when running, slots, queue, free memory, idle time
+devbox down      # deallocate the VM now and clear the hold
 devbox run -- cargo test -p h7-server
 devbox run --backend justrust -- cargo build --workspace
 devbox run --timeout 1200 -- cargo clippy --workspace --all-targets
@@ -176,6 +179,32 @@ devbox doctor    # the same checks, changing nothing
 waits, then the command's output. It exits with the command's exit code,
 124 when the job timed out and 125 for devbox's own errors (bad config, the
 VM did not start, git).
+
+### The hold
+
+The box stops itself after 5 minutes without a devbox job, which is what
+you want for `devbox run` and `devbox ci` but not when you work on the box
+by hand (`ssh admin@h7-devbox`, or an agent logged in over SSH): that is not
+a job, so the box turns off under you. A hold keeps it up:
+
+- `devbox up --hold <duration>` starts the box and holds it; `devbox hold
+  <duration>` holds a box that is already up (or the next time it starts).
+  A duration is `30m`, `2h`, `1h30m`, `3d` (at most 366 days), or
+  `forever`. A new hold replaces the old one.
+- While held, the box skips both the 5-minute idle stop and the 12-hour
+  uptime cap. It bills about 2 EUR an hour the whole time.
+- `devbox release` ends the hold: the idle clock starts from the box's
+  next check, so it stops 5 minutes later if nothing runs. A dated hold
+  ends by itself at its time, the same way. `devbox down` deallocates at
+  once and clears the hold.
+- `devbox status` shows the hold and when it ends.
+
+The hold is the VM's Azure tag `devbox-hold-until` (epoch seconds or
+`forever`). `devbox` writes it as the start/stop service principal; the
+box's idle check reads it every 30 seconds as root with the box's own
+identity (`nixos/modules/idle-stop.nix`), so code running on the box as
+`builder` can neither set nor clear it. Anything else in the tag counts as
+no hold.
 
 `run` needs a git checkout of hkfe/h7. It runs the command at the root of a
 checkout of your commit plus your uncommitted changes, untracked files
@@ -290,6 +319,9 @@ the slot strip and the slot timeline. The settings are `devbox.scheduler.setting
   keep it awake past 60 minutes. As a backstop it also deallocates after 12
   hours up, busy or not (`devbox.idleStop.maxUptimeSeconds`). Run
   `devbox down` when you know you are done.
+- A hold (`devbox up --hold`, `devbox hold`) turns both stops off until it
+  ends: about 48 EUR a day, and a `forever` hold bills until someone runs
+  `devbox release` or `devbox down`. Use `devbox down` when you are done.
 - The monthly budget in Terraform emails at 80% of actual and 100% of
   forecast spend.
 
