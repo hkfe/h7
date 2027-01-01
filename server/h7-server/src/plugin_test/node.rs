@@ -1,6 +1,7 @@
 //! One fake H7 for a spec: a real kernel with the Warden as its gate, the
-//! real plugin host running the plugin under test as a dev plugin, the
-//! real `svc/plugins`, and a fake actor at `svc/<key>` for every other
+//! real plugin host running the plugin under test as a dev plugin (and
+//! any other plugins the spec loads beside it, each with its own grant),
+//! the real `svc/plugins`, and a fake actor at `svc/<key>` for every other
 //! schema service. Time is tokio's paused clock, moved only by `Advance`.
 //!
 //! The fakes answer nothing themselves: each call waits in the inbox
@@ -61,6 +62,7 @@ use h7_warden::{
 use prost::Message;
 use tokio::sync::{Notify, oneshot};
 
+use super::harness::Plugin;
 use crate::systems::plugins::PLUGINS_CLASSIFY;
 use crate::systems::{ChainClassify, unknown};
 
@@ -804,7 +806,10 @@ pub(crate) struct Parts {
     pub threads: Arc<h7_plugins_host::events::MemThreads>,
     pub subs: Arc<Subscriptions>,
     pub node: Address,
+    /// The plugin under test.
     pub plugin: Address,
+    /// Every plugin it runs: the plugin under test first.
+    pub plugins: Vec<Address>,
     pub driver: Address,
     /// Where the spec answers asks from, as the prompt desk.
     pub desk: Address,
@@ -864,12 +869,12 @@ pub(crate) enum Answer {
 }
 
 impl Node {
-    /// Starts a fake H7 running the plugin in `dir`, its clock at `now`
-    /// (Unix ms), `settings` saved in its settings file, and the spec's
-    /// workspaces and consents as its gates.
+    /// Starts a fake H7 running `plugins` (the plugin under test first),
+    /// its clock at `now` (Unix ms), `settings` saved in the settings file
+    /// of the plugin under test, and the spec's workspaces and consents as
+    /// its gates.
     pub(crate) fn start(
-        dir: &Path,
-        name: &str,
+        plugins: &[&Plugin],
         now: u64,
         settings: &toml::Table,
         gates: Gates,
@@ -884,22 +889,22 @@ impl Node {
             let _ = rx.recv();
         });
         let clock = Arc::new(TestClock::new(now));
+        let name = plugins.first().map(|p| p.name.clone()).unwrap_or_default();
         let mut node = Node {
             rt: None,
             inhibit: Some(tx),
             parts: None,
             clock: Arc::clone(&clock),
-            name: name.to_string(),
+            name,
         };
-        let parts = rt.block_on(Self::boot(dir.to_path_buf(), name, clock, settings, gates));
+        let parts = rt.block_on(Self::boot(plugins, clock, settings, gates));
         node.rt = Some(rt);
         node.parts = Some(parts?);
         Ok(node)
     }
 
     async fn boot(
-        dir: PathBuf,
-        name: &str,
+        plugins: &[&Plugin],
         clock: Arc<TestClock>,
         settings: &toml::Table,
         gates: Gates,
@@ -907,7 +912,12 @@ impl Node {
         let home = tempfile::tempdir().map_err(NodeError::Home)?;
         let n = NODES.fetch_add(1, Ordering::Relaxed);
         let node = Address::new("you", &format!("test-{n}"))?;
+        let name = plugins.first().map_or("", |p| p.name.as_str());
         let plugin = node.child("plugin", name)?;
+        let addresses = plugins
+            .iter()
+            .map(|p| node.child("plugin", &p.name))
+            .collect::<Result<Vec<_>, _>>()?;
         let driver = node.child("client", "spec")?;
         // The prompt desk lives under the node's gateway.
         let desk = node.child("gateway", "desk")?;
@@ -1002,7 +1012,7 @@ impl Node {
         let ui = Arc::new(TreeUi::default());
         let cfg = PluginHostConfig {
             home: home.path().to_path_buf(),
-            dev: vec![dir],
+            dev: plugins.iter().map(|p| p.dir.clone()).collect(),
             node: node.clone(),
             owner: "you".into(),
             key: Arc::clone(&key),
@@ -1046,6 +1056,7 @@ impl Node {
             subs,
             node,
             plugin,
+            plugins: addresses,
             driver,
             desk,
             windows,
@@ -1084,24 +1095,36 @@ impl Parts {
         self.activity.load(Ordering::SeqCst)
     }
 
-    pub(crate) fn plugin_live(&self) -> bool {
-        matches!(self.kernel.presence(&self.plugin), Presence::Live)
+    /// Whether the plugin at `plugin` is running.
+    pub(crate) fn live(&self, plugin: &Address) -> bool {
+        matches!(self.kernel.presence(plugin), Presence::Live)
     }
 
-    /// Sends `method` to the plugin from the spec's address.
+    /// Sends `method` to the plugin under test from the spec's address.
     pub(crate) fn send_plugin(
         &self,
         method: &str,
         args: Vec<u8>,
     ) -> Result<oneshot::Receiver<Bytes>, h7_kernel::error::SendError> {
-        self.send_plugin_from(&self.driver, method, args)
+        self.send_from(&self.driver, &self.plugin, method, args)
     }
 
-    /// Sends `method` to the plugin from `from`: the spec's address or the
-    /// desk's.
+    /// Sends `method` to the plugin under test from `from`: the spec's
+    /// address or the desk's.
     pub(crate) fn send_plugin_from(
         &self,
         from: &Address,
+        method: &str,
+        args: Vec<u8>,
+    ) -> Result<oneshot::Receiver<Bytes>, h7_kernel::error::SendError> {
+        self.send_from(from, &self.plugin, method, args)
+    }
+
+    /// Sends `method` to the plugin at `to` from `from`.
+    pub(crate) fn send_from(
+        &self,
+        from: &Address,
+        to: &Address,
         method: &str,
         args: Vec<u8>,
     ) -> Result<oneshot::Receiver<Bytes>, h7_kernel::error::SendError> {
@@ -1112,7 +1135,7 @@ impl Parts {
         let letter = Envelope::new(
             Kind::Call,
             from.clone(),
-            self.plugin.clone(),
+            to.clone(),
             Body::wire(call.encode_to_vec()),
         )
         .with_grant(self.grant.clone());
@@ -1170,12 +1193,13 @@ impl Parts {
         self.log.entries(&self.plugin)
     }
 
-    /// Refusals of letters the plugin sent.
+    /// Refusals of letters the plugins sent: the plugin under test's and
+    /// those of the others it loaded.
     pub(crate) fn refused(&self) -> Vec<Refused> {
-        let me = self.plugin.to_string();
+        let ours: BTreeSet<String> = self.plugins.iter().map(ToString::to_string).collect();
         lock(&self.refused)
             .iter()
-            .filter(|r| r.from == me)
+            .filter(|r| ours.contains(&r.from))
             .cloned()
             .collect()
     }
