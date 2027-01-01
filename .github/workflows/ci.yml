@@ -920,12 +920,12 @@ jobs:
                 exit 1
               fi
               echo "$out"
-              for line in $(grep -n 'want an error' "$case_dir/wrong.luau" | cut -d: -f1); do
+              while read -r line; do
                 if ! grep -q "wrong.luau($line," <<< "$out"; then
                   echo "::error::$case_dir/wrong.luau:$line is not a type error"
                   exit 1
                 fi
-              done
+              done < <(grep -n 'want an error' "$case_dir/wrong.luau" | cut -d: -f1)
             fi
             echo "::endgroup::"
           done
