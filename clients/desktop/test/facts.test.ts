@@ -6,7 +6,7 @@
 
 import { afterEach, expect, test } from "bun:test"
 import { create, type MessageInitShape, toBinary } from "@bufbuild/protobuf"
-import { H7Error } from "@h7/client"
+import { CODES, H7Error } from "@h7/client"
 import { BackendSwappedEventSchema, RouteChange, RouteChangedEventSchema, LimitsEventSchema, ToolCallEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 import type { FakeGateway } from "@h7/client/testing"
 
@@ -192,7 +192,7 @@ test("what the server keeps twice shows once, as the one that can be cleared, wh
     for (const at of [service, limits]) w.gw.set(at, "Notice", "code", "h7/account_list_changed")
     return { service: () => raise(w.gw, service, message), limits: () => raise(w.gw, limits, `${NODE}/svc/accounts: ${message}`), at: service, twin: limits }
   }
-  const shown = (message: string) => `${message} [h7/account_list_changed]`
+  const shown = (message: string) => `${message} [h7/account_list_changed]\n${CODES["h7/account_list_changed"].next}`
   const one = both(1, "an account was added")
   one.limits()
   await waitFor(() => texts().length === 1, "the first")
