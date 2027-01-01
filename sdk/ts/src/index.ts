@@ -136,6 +136,10 @@ export {
 } from "./client/ui.js"
 // Intents (contract spec 5.6): one-shot requests to this window, its IntentSurface, and notes.
 export {
+  type AskGroup,
+  askChoiceMatches,
+  askGroups,
+  askProblem,
   type AskResult,
   commandReplyOf,
   type Declined,
@@ -144,9 +148,12 @@ export {
   IntentHandler,
   type IntentHandlerOptions,
   type IntentSurface,
+  multiAnswer,
   NOTE_CAP,
   NOTE_MAX_TTL_MS,
   NOTE_TTL_MS,
+  patternProblem,
+  PREVIEW_EVENT,
   SEEN_INTENTS,
   type Toast,
   ToastQueue,
@@ -169,6 +176,7 @@ export {
   type Ask,
   type AskChoice,
   AskForm,
+  AskWho,
   type Caller,
   CallerKind,
   type CommandReply,

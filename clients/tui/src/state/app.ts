@@ -12,6 +12,7 @@ import {
   type DecodedOption,
   isActionId,
   type MountView,
+  patternProblem,
   type PickRequest,
   pickTargetFor,
   type RouteRef,
@@ -45,7 +46,7 @@ import { Composer, type Draft, draftText, keptOf, sameDraft, unedited } from "..
 import { actionFor, BINDINGS, type KeyMode, linkCaps } from "../input/actions"
 import type { Key } from "../input/key"
 import { h7Help, keyReserved, pluginRows, step as keyStep, WHICH_KEY_MS, whichKey as whichKeyRows } from "../input/keymap"
-import type { Agent, ApproveScope, Chat, Chip, Command, Decision, Event, IntentOp, IntentView, KeyBinding, Note, ProblemHint, QueueOp, Queued, SessionInfo, ShownProblem, Tone, Transition, UiPiece } from "../model"
+import type { Agent, ApproveScope, AskPreview, Chat, Chip, Command, Decision, Event, IntentOp, IntentView, KeyBinding, Note, ProblemHint, QueueOp, Queued, SessionInfo, ShownProblem, Tone, Transition, UiPiece } from "../model"
 import { Blends } from "../view/blend"
 import { Animator, FALLBACK_MOTION, type Motion, motionFrom, spinAt } from "../view/motion"
 import { FALLBACK, type Palette, themeColors } from "../view/palette"
@@ -236,9 +237,29 @@ export type OptionPick = { kind: "option"; option: OptionPicker; off?: BackendSt
 /**
  * A server's question: its choices in a ChoiceList, or with `text` an
  * answer the person types (an intent's ask of form text): what is typed
- * is then the list's filter, and Enter sends it.
+ * is then the list's filter, and Enter sends it once it matches the
+ * pattern, if there is one (`problem` says why it does not).
+ *
+ * Intents 1.1.0: `groups` is each choice's heading by its place; `ticked`
+ * (a multi) the places Space ticked, sent together on Enter; `preview` the
+ * asking plugin's mount drawn under the list (`previewMount` finds it in
+ * the replica), which hears each new highlight (`highlit`, the last sent).
  */
-export type PromptPick = { kind: "pick"; uiId: string; title: string; list: ChoiceList; sessionId?: string; asked?: string; text?: { placeholder?: string } }
+export type PromptPick = {
+  kind: "pick"
+  uiId: string
+  title: string
+  list: ChoiceList
+  sessionId?: string
+  asked?: string
+  text?: { placeholder?: string; pattern?: string }
+  problem?: string
+  groups?: (string | undefined)[]
+  ticked?: Set<number>
+  preview?: AskPreview
+  previewMount?: () => MountView | undefined
+  highlit?: number
+}
 export type PickerState = { kind: "chats"; picker: Picker<Chat> } | OptionPick | PromptPick
 
 export interface AppOptions {
@@ -2370,7 +2391,7 @@ export class App {
         const list = new ChoiceList({
           id: uiId,
           enabled: true,
-          choices: piece.options.map((o, i) => ({ value: String(i), label: o.label, help: o.description ?? "" })),
+          choices: piece.options.map((o, i) => ({ value: String(i), label: o.label, help: o.description ?? "", ...(o.keywords ? { keywords: o.keywords } : {}) })),
           ...(piece.options.some((o) => o.current) ? { value: String(piece.options.findIndex((o) => o.current)) } : {}),
         })
         if (piece.text) for (const c of piece.answer ?? "") list.typeChar(c)
@@ -2383,12 +2404,16 @@ export class App {
           title: piece.title,
           list,
           ...(message.session_id !== undefined ? { sessionId: message.session_id } : {}),
-          ...(piece.text ? { text: piece.placeholder ? { placeholder: piece.placeholder } : {} } : {}),
+          ...(piece.text ? { text: { ...(piece.placeholder ? { placeholder: piece.placeholder } : {}), ...(piece.pattern ? { pattern: piece.pattern } : {}) } } : {}),
+          ...(piece.options.some((o) => o.group) ? { groups: piece.options.map((o) => o.group) } : {}),
+          ...(piece.multi ? { ticked: new Set<number>() } : {}),
+          ...(piece.preview ? { preview: piece.preview, previewMount: this.previewOf(piece.preview) } : {}),
         }
         // An open picker (another question, the chats, an option) is not
         // replaced: the question waits until it closes.
         if (this.picker) this.picks.push(state)
         else this.picker = this.titled(state)
+        this.highlight()
         break
       }
       case "answered":
@@ -2439,6 +2464,23 @@ export class App {
     const next = this.picks.shift()
     this.picker = next ? this.titled(next) : undefined
     if (closing) this.pickerGone(closing)
+    this.highlight()
+  }
+
+  /** Finds the preview mount `p` in the replica as it is now. */
+  private previewOf(p: AskPreview): () => MountView | undefined {
+    return () => this.uiMounts().find((m) => m.pluginName === p.plugin && m.id === p.mount)
+  }
+
+  /** The shown question's preview hears its highlighted choice, once per move. */
+  private highlight() {
+    const state = this.picker
+    if (state?.kind !== "pick" || !state.preview || state.text) return
+    const on = state.list.highlighted()
+    const value = on === undefined ? undefined : Number(on.value)
+    if (value === undefined || value === state.highlit) return
+    state.highlit = value
+    this.server.request({ type: "ui.highlight", ui_id: state.uiId, value }).catch((error) => this.fail("could not update the preview", error))
   }
 
   /**
@@ -2784,6 +2826,9 @@ export class App {
       case "log":
         if (focus && this.pager?.title === `${LOG_TITLE}${view.plugin}`) return
         return this.openPager(textPage(`${LOG_TITLE}${view.plugin}`, view.lines.length > 0 ? view.lines.join("\n") : `${view.plugin} has logged nothing`))
+      case "pack":
+        if (focus && this.pager?.title === PACK_TITLE) return
+        return this.openPager(textPage(PACK_TITLE, PACK_TEXT))
     }
   }
 
@@ -2808,6 +2853,9 @@ export class App {
         return
       case "log":
         if (this.pager?.title === `${LOG_TITLE}${view.plugin}`) this.pager = undefined
+        return
+      case "pack":
+        if (this.pager?.title === PACK_TITLE) this.pager = undefined
         return
       // A window always shows a thread; help is a notice in the chat.
       default:
@@ -2891,10 +2939,11 @@ export class App {
     this.server.request({ type: "intent.closed", key: mine.key }).catch(() => {})
   }
 
-  /** The pager went from a plugin's log (esc, ctrl+c, a thread switch, another page): as a view closed by hand. */
+  /** The pager went from a plugin's log or the pack (esc, ctrl+c, a thread switch, another page): as a view closed by hand. */
   private pagerGone(old: Pager | undefined) {
-    if (!old || this.pager === old || !old.title.startsWith(LOG_TITLE)) return
-    this.closedByHand({ kind: "log", plugin: old.title.slice(LOG_TITLE.length), lines: [] })
+    if (!old || this.pager === old) return
+    if (old.title === PACK_TITLE) this.closedByHand({ kind: "pack" })
+    else if (old.title.startsWith(LOG_TITLE)) this.closedByHand({ kind: "log", plugin: old.title.slice(LOG_TITLE.length), lines: [] })
   }
 
   /** The person closed a view (esc, ctrl+c): when an intent opened it, the server tells its owner. */
@@ -4425,30 +4474,62 @@ export class App {
    * question waiting opens after it.
    */
   private promptKey(state: PromptPick, key: Key) {
+    this.promptStep(state, key)
+    this.highlight()
+  }
+
+  private promptStep(state: PromptPick, key: Key) {
     const list = state.list
     if (key.name === "escape") {
       this.closePicker()
       return this.reply(state.uiId, null)
     }
-    // A question answered with text: what is typed is the answer.
+    // A question answered with text: what is typed is the answer, once it matches the pattern.
     if (state.text) {
+      if (key.name === "backspace" || (key.name === "char" && key.char && !key.ctrl && !key.alt)) delete state.problem
       if (key.name === "backspace") return list.backspace()
       if (key.name === "char" && key.char && !key.ctrl && !key.alt) return list.typeChar(key.char)
-      if (key.name !== "enter" || list.filter.trim() === "") return
+      const text = list.filter.trim()
+      if (key.name !== "enter" || text === "") return
+      const problem = patternProblem({ ...(state.text.pattern ? { pattern: state.text.pattern } : {}) }, text)
+      if (problem !== undefined) {
+        state.problem = problem
+        return
+      }
       this.closePicker()
-      this.server.request({ type: "ui.reply", ui_id: state.uiId, value: null, text: list.filter.trim() }).catch((error) => this.fail("could not answer", error))
+      this.server.request({ type: "ui.reply", ui_id: state.uiId, value: null, text }).catch((error) => this.fail("could not answer", error))
       return
     }
     if (key.name === "up" || key.name === "down") return list.moveBy(key.name === "up" ? -1 : 1)
     if (key.name === "backspace") return list.backspace()
+    // A multi: Space ticks or unticks the highlighted choice.
+    const ticked = state.ticked
+    if (ticked && key.name === "char" && key.char === " " && !key.ctrl && !key.alt) {
+      const on = list.highlighted()
+      if (on && on.enabled !== false) {
+        const at = Number(on.value)
+        if (!ticked.delete(at)) ticked.add(at)
+      }
+      return
+    }
     // A digit with no filter typed highlights that choice (Enter answers); other characters filter.
     const n = key.name === "char" && key.char && /^[1-9]$/.test(key.char) && !list.filter ? Number(key.char) : 0
     if (n > 0 && n <= list.choices.length) return list.moveBy(n - 1 - list.selected)
     if (key.name === "char" && key.char && !key.ctrl && !key.alt) return list.typeChar(key.char)
     if (key.name !== "enter") return
+    // A multi sends what is ticked, in the list's order; nothing ticked sends the highlighted one.
+    if (ticked && ticked.size > 0) {
+      this.closePicker()
+      this.server.request({ type: "ui.reply", ui_id: state.uiId, value: null, values: [...ticked].sort((a, b) => a - b) }).catch((error) => this.fail("could not answer", error))
+      return
+    }
     const result = list.enter()
     if (result?.kind !== "chosen") return
     this.closePicker()
+    if (ticked) {
+      this.server.request({ type: "ui.reply", ui_id: state.uiId, value: null, values: [Number(result.value)] }).catch((error) => this.fail("could not answer", error))
+      return
+    }
     this.reply(state.uiId, Number(result.value))
   }
 
@@ -5228,6 +5309,19 @@ export class App {
 
 /** The title of the pager over a plugin's log, before the plugin's name. */
 const LOG_TITLE = "log · "
+
+/** The pager over a folder's team pack (plugin API v3 17.7). */
+const PACK_TITLE = "team pack"
+
+/** What the pack view lists until the folder settings layer (plugin API v3 V1.13) sends the pack itself. */
+const PACK_TEXT = [
+  "This folder proposes a team pack:",
+  "- plugins at fixed versions (.h7/plugins.lock)",
+  "- folder settings and approval rules (.h7/config.toml)",
+  "",
+  "Nothing in it applies or installs until you accept it.",
+  "This window cannot list or accept a pack yet.",
+].join("\n")
 
 /** An intent's picker: its view key, and the option picker or the /backend list's ui id (neither while that list is on its way). */
 type IntentPicker = { key: string; option?: OptionPicker; uiId?: string }
