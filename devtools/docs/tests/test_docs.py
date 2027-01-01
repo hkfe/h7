@@ -411,6 +411,38 @@ class ChromeTest(unittest.TestCase):
         self.assertEqual(chrome.stamp('<link href="/style.css">'), f'<link href="/style.css?v={chrome.version("/style.css")}">')
         self.assertEqual(chrome.stamp('<script src="/nope.js">'), '<script src="/nope.js">')
 
+    def test_reframe_moves_an_old_docs_page_into_the_current_frame(self):
+        template = (
+            "<head>\n<title>T</title>\n<meta name=\"description\" content=\"t\">\n<link rel=\"next\" href=\"/x\">\n</head>"
+            '<div class="masthead">NEW</div><div class="docs-layout">'
+            '<details class="m-nav"><summary><span class="label">Docs menu</span><b>Install</b></summary>'
+            '<details class="side-g" open><ul><li><a href="/i" aria-current="page">Install</a></li></ul></details></details>'
+            '<main id="content" class="docs-main">TEMPLATE</main><nav class="side"></nav>'
+            '<nav class="toc" aria-labelledby="toc-title">TOC</nav></div><footer class="foot">F</footer>'
+        )
+        old = (
+            "<head>\n<title>Debugging</title>\n<meta name=\"description\" content=\"d\">\n"
+            '<link rel="prev" href="/p">\n<link rel="next" href="/n">\n</head><header class="site-header">OLD</header>'
+            '<div class="docs-layout"><main id="content" class="docs-main">\n<p class="jump"><a href="#docs-nav">All docs pages and search</a></p>\n'
+            "<article><h1>Debugging</h1>BODY</article></main>"
+            '<nav class="toc" aria-labelledby="toc-title">OLDTOC</nav></div><footer class="site-footer">X</footer>'
+        )
+        out = chrome.reframe(old, template)
+        self.assertIn("NEW", out)
+        self.assertNotIn("site-header", out)
+        self.assertNotIn("site-footer", out)
+        self.assertIn("<article><h1>Debugging</h1>BODY</article>", out)
+        self.assertNotIn("TEMPLATE", out)
+        self.assertNotIn("class=\"jump\"", out)
+        self.assertIn("OLDTOC", out)
+        self.assertIn("<title>Debugging</title>", out)
+        self.assertIn('content="d"', out)
+        self.assertIn('<link rel="prev" href="/p">', out)
+        self.assertIn('<link rel="next" href="/n">', out)
+        self.assertNotIn('href="/x"', out)
+        self.assertNotIn('aria-current="page">Install', out)
+        self.assertIn("<b>Debugging</b>", out)
+
 
 def luminance(hex_colour):
     value = hex_colour.lstrip("#")
