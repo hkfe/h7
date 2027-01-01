@@ -18,3 +18,113 @@ A plugin gets a point's scope by declaring the point under `[hooks]` in `plugin.
 | `hooks:continue` | Ask the agent to keep going after a turn ends, which spends your plan's tokens. | when listed; loads the plugin at start | at install; asked again when an update adds calls | - | - |
 | `hooks:rewrite` | Change what you send to the agent, add context to it, or hold it back. | when listed; loads the plugin at start | at install; asked again when an update adds calls | - | - |
 
+## Points
+
+Each point is declared in the schema file of the thing it guards. `plugin.toml` names a point by its key, Luau by its dotted name.
+
+### prompt.before_send
+
+Before a message goes to the agent: a plugin may rewrite it, add context, or hold it back.
+
+| Key | Scope | Chain | Deadline | On a fault |
+|---|---|---|---|---|
+| `before_send` | `hooks:rewrite` | sequence: each hook sees the last one's output | 1000 ms | `pass`; a plugin may pick `pass`, `block` |
+
+Declared in `server/services/schema/thread.toml`. The handler gets a `ThreadBeforeSend`.
+
+A message before it goes to the agent, as the prompt.before_send hook gets it.
+
+| Field | Type | What it is |
+|---|---|---|
+| `Thread` | `string` | - |
+| `Text` | `string` | - |
+| `Images` | `number` | - |
+| `Context` | `{ ThreadContextChip }` | - |
+| `Origin` | `ThreadSendOrigin` | - |
+
+It answers a `ThreadBeforeSendVerdict`: `"pass" | { Rewrite: string } | { AddContext: ThreadContextChip } | { Block: string }`.
+
+```toml
+[hooks.before_send]
+why = "What your plugin does with it. H7 shows this at install."
+fail = "pass"
+```
+
+```luau-fragment
+Hooks:On("prompt.before_send", function(req: ThreadBeforeSend): ThreadBeforeSendVerdict
+	return "pass"
+end)
+```
+
+### turn.on_stop
+
+After a turn ends: a plugin may ask the agent to keep going, with a new message.
+
+| Key | Scope | Chain | Deadline | On a fault |
+|---|---|---|---|---|
+| `on_stop` | `hooks:continue` | first: the first verdict other than pass wins | 2000 ms | `pass`; a plugin may pick `pass` |
+
+Declared in `server/services/schema/thread.toml`. The handler gets a `ThreadOnStop`.
+
+A turn that ended, as the turn.on_stop hook gets it.
+
+| Field | Type | What it is |
+|---|---|---|
+| `Thread` | `string` | - |
+| `Turn` | `number` | - |
+| `Status` | `ThreadTurnStatus` | - |
+| `LastText` | `string` | The last 4 KB of agent text. |
+| `Rounds` | `number` | Continues already run for this person's message. |
+
+It answers a `ThreadOnStopVerdict`: `"pass" | { Continue: string }`.
+
+```toml
+[hooks.on_stop]
+why = "What your plugin does with it. H7 shows this at install."
+fail = "pass"
+```
+
+```luau-fragment
+Hooks:On("turn.on_stop", function(req: ThreadOnStop): ThreadOnStopVerdict
+	return "pass"
+end)
+```
+
+### tool.check
+
+Before a tool runs: a plugin may stop it or make H7 ask the person first.
+
+| Key | Scope | Chain | Deadline | On a fault |
+|---|---|---|---|---|
+| `tool_check` | `hooks:check` | strictest: deny wins over ask, and ask over pass; the chain stops at the first deny | 250 ms | `ask`; a plugin may pick `ask`, `deny` |
+
+Declared in `server/services/schema/thread.toml`. The handler gets a `ThreadToolCheck`.
+
+A tool call before it runs, as the tool.check hook gets it. call is unset when the backend asks before it logs the call. A handler reads kind and view; input_json is for display.
+
+| Field | Type | What it is |
+|---|---|---|
+| `Thread` | `string` | - |
+| `Turn` | `number` | - |
+| `Call` | `number?` | - |
+| `Kind` | `ThreadToolKind` | - |
+| `View` | `ThreadToolView?` | - |
+| `Tool` | `string` | As the backend named it. Display only. |
+| `InputJson` | `string` | - |
+| `Backend` | `string` | Display only. |
+| `Mode` | `string?` | - |
+
+It answers a `ThreadToolCheckVerdict`: `"pass" | "ask" | { Ask: string } | { Deny: string }`.
+
+```toml
+[hooks.tool_check]
+why = "What your plugin does with it. H7 shows this at install."
+fail = "ask"
+```
+
+```luau-fragment
+Hooks:On("tool.check", function(req: ThreadToolCheck): ThreadToolCheckVerdict
+	return "pass"
+end)
+```
+

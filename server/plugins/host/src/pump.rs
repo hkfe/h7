@@ -42,6 +42,8 @@ use crate::workspaces::{WorkspaceFinder, WorkspaceGrants, folder_arg};
 /// A call a plugin made without a consent it needs: asked the first time
 /// when the plugin may be asked, else refused (`first_use`).
 pub const CONSENT_NEEDED: &str = codes::CONSENT_NEEDED.as_str();
+/// A call above the plugin's API level (plugin API v3 spec 16.5).
+pub const API_LEVEL: &str = codes::PLUGIN_API_LEVEL.as_str();
 
 /// What each letter the plugin sent waits for, by the letter's id.
 pub(crate) type Pending = Arc<Mutex<HashMap<MsgId, Waiting>>>;
@@ -108,6 +110,9 @@ pub(crate) struct PumpParts {
     pub vm: VmHandle,
     pub books: Books,
     pub name: String,
+    /// It runs from a dev folder: it may make `proposed` calls (plugin API
+    /// v3 spec 16.5).
+    pub dev: bool,
     /// The incarnation's stamp: wake letters carry it (design D4).
     pub inc: u64,
     /// The node's workspaces and this plugin's grants for them (G6).
@@ -539,7 +544,8 @@ impl PumpParts {
     /// gained since), is held while the person is asked the first time,
     /// and comes back with their `answer`; when it may not be asked, it is
     /// refused `h7/consent_needed`. The calls already agreed to keep going
-    /// meanwhile.
+    /// meanwhile. Before all that, a call the plugin's API level does not
+    /// reach is refused `h7/plugin_api_level` (plugin API v3 spec 16.5).
     async fn checked(&mut self, out: Outgoing, answer: Option<Answer>, held: &mut Held) {
         let Some(out) = self.dry_run(out) else {
             return;
@@ -562,6 +568,19 @@ impl PumpParts {
         let Some((id, service, method, stream)) = call else {
             return self.one(out).await;
         };
+        // A call the plugin's API level does not reach never leaves, and
+        // nobody is asked for it (plugin API v3 spec 16.5).
+        let refused = registry::method(service, method)
+            .and_then(|info| crate::host::level_refusal(info, &self.name, self.dev));
+        if let Some(why) = refused {
+            let why = format!("{}: {why}", self.name);
+            if stream {
+                self.failed_stream(id, API_LEVEL, why);
+            } else {
+                self.failed(id, API_LEVEL, why);
+            }
+            return;
+        }
         // A scope its grant does not hold is the Warden's to refuse.
         let Some(scope) =
             consent::scope_of(service, method).filter(|s| self.grants.holds(&s.tool()))

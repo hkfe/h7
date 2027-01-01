@@ -18,7 +18,11 @@
 #   - with the idle limit at 60 seconds and deallocate replaced by a stub
 #     that writes a file, the idle timer fires once the box has been idle
 #     for 60 seconds, and not before, even while builder keeps writing the
-#     current time to /run/devbox/idle_since.
+#     current time to /run/devbox/idle_since;
+#   - with the hold tag read from a root-only stub file, `forever` keeps the
+#     box up past the idle limit, a dated hold keeps it up until its time
+#     and the idle clock then starts from there, and a malformed tag counts
+#     as no hold.
 { pkgs, devboxModule }:
 
 let
@@ -59,6 +63,11 @@ let
   deallocateStub = pkgs.writeShellScript "devbox-deallocate-stub" ''
     mkdir -p /run/devbox-test
     ${pkgs.coreutils}/bin/date +%s >> /run/devbox-test/deallocated
+  '';
+
+  # Stands in for reading the VM's devbox-hold-until tag from Azure.
+  holdStub = pkgs.writeShellScript "devbox-read-hold-stub" ''
+    ${pkgs.coreutils}/bin/cat /run/devbox-test/hold 2>/dev/null || true
   '';
 
   # The test VM cannot reach GitHub, so the mirror comes from a local repo.
@@ -107,6 +116,7 @@ pkgs.testers.runNixOSTest {
           idleSeconds = 60;
           checkInterval = "5s";
           deallocateCommand = "${deallocateStub}";
+          readHoldCommand = "${holdStub}";
         };
       };
 
@@ -290,5 +300,46 @@ pkgs.testers.runNixOSTest {
         assert first <= since + 60 + 30, (since, fired)
         box.succeed("systemctl stop idle-liar")
         box.succeed("systemctl list-timers devbox-idle-stop.timer | grep -q devbox-idle-stop")
+
+    def deallocations():
+        return [int(t) for t in box.succeed("cat /run/devbox-test/deallocated").split()]
+
+    def journal_has(text):
+        box.wait_until_succeeds(f"journalctl -u devbox-idle-stop | grep -qF '{text}'", timeout=60)
+
+    with subtest("a forever hold keeps the box up past the idle limit"):
+        # The box is still idle, so the stub keeps firing until the hold.
+        box.succeed("echo forever > /run/devbox-test/hold")
+        journal_has("held up until released")
+        mark = int(box.succeed("date +%s"))
+        box.succeed("sleep 80")
+        assert not [t for t in deallocations() if t > mark], (mark, deallocations())
+        box.succeed("test ! -e /run/devbox-idle-stop/idle_since")
+        # Agent code can neither read nor change the hold.
+        box.fail(as_builder("cat /run/devbox-idle-stop/hold_tag"))
+        box.fail(as_builder("sh -c 'echo 0 > /run/devbox-idle-stop/hold_tag'"))
+
+    with subtest("a dated hold ends on time and the idle clock starts then"):
+        until = int(box.succeed("date +%s")) + 20
+        box.succeed(f"echo {until} > /run/devbox-test/hold")
+        journal_has("held up until 2")
+        journal_has("the hold ended at")
+        box.wait_until_succeeds(
+            f"while read t; do [ \"$t\" -gt {until} ] && exit 0; done < /run/devbox-test/deallocated; exit 1",
+            timeout=300,
+        )
+        first = min(t for t in deallocations() if t > until)
+        assert first >= until + 60, (until, deallocations())
+        assert first <= until + 60 + 30, (until, deallocations())
+
+    with subtest("a malformed hold tag is no hold"):
+        box.succeed("echo soon > /run/devbox-test/hold")
+        journal_has("the hold tag is not epoch seconds or forever")
+        mark = int(box.succeed("date +%s"))
+        box.wait_until_succeeds(
+            f"while read t; do [ \"$t\" -gt {mark} ] && exit 0; done < /run/devbox-test/deallocated; exit 1",
+            timeout=60,
+        )
+        box.succeed("rm /run/devbox-test/hold")
   '';
 }

@@ -195,6 +195,16 @@ fixer = "author"
 retry = "no"
 replaces = ["h7/runs_parked"]
 
+[errors.plugin_api_level]
+title = "A plugin called something it may not use at its API level"
+next = "update the plugin, or tell its author: /plugin log shows the call"
+fix = "call a stable API instead; a proposed call works only while the plugin runs from a dev folder"
+doc = "The plugin host refused a call whose level is not stable (plugin API v3 16.5): a proposed call from a plugin that does not run from a dev folder, or an internal call from a plugin the schema does not list. Nothing was sent."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+
 [errors.plugin_api_mismatch]
 title = "The plugin needs a plugin API this H7 does not have"
 next = "update H7, or install a version of the plugin made for this API"

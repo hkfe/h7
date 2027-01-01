@@ -14,6 +14,7 @@ pub mod dry;
 pub mod events;
 pub mod first_use;
 pub mod grant;
+pub mod grant_diff;
 pub mod hooks;
 pub mod host;
 pub mod interfaces;

@@ -26,7 +26,8 @@ from pathlib import Path
 SITE = Path(__file__).resolve().parents[3] / "site"
 
 GITHUB = "https://github.com/hkfe/h7"
-CHANGELOG = f"{GITHUB}/blob/staging/CHANGELOG.md"
+# The changelog page (devtools/docs/changelog.py), built from CHANGELOG.md.
+CHANGELOG = "/changelog"
 
 NAV = [
     ("docs", "/docs", "Docs"),
@@ -67,7 +68,7 @@ def footer(extra: str = "") -> str:
         f'<a href="{GITHUB}/releases/latest">Latest release</a>'
         f'<a href="{CHANGELOG}">Changelog</a>'
         f'<a href="{GITHUB}">GitHub</a>'
-        f'<a href="{GITHUB}/blob/staging/LICENSE">MIT license</a>'
+        f'<a href="{GITHUB}/blob/staging/LICENSE">License</a>'
         "</nav>\n"
         f"<p>H7 is preview software. Expect changes, including to the plugin API.{extra}</p>\n"
         "</div>\n"

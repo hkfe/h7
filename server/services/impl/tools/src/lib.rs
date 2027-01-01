@@ -225,6 +225,10 @@ impl Tools {
 /// `tool` checked as a plugin's tool: named `<plugin>.<tool>`, owned by
 /// `plugin/<plugin>`, with a valid description and schema (the schema in
 /// its canonical form). Refused, the tool's name and why.
+#[allow(
+    clippy::result_large_err,
+    reason = "a refusal is listed with its tool, once per listing"
+)]
 fn plugin_tool(mut tool: t::ToolInfo) -> Result<t::ToolInfo, (String, ToolsError)> {
     let name = tool.name.clone();
     let fail = |why: String| Err((name.clone(), bad(why)));
