@@ -1,6 +1,6 @@
 schema = 4
 name = "manager"
-version = "0.13.0"
+version = "0.14.0"
 description = "The Plugins panel: every plugin, its state, its problems and its log"
 authors = ["h7"]
 license = "MIT"
@@ -19,4 +19,4 @@ plugins = { version = "^1.0", why = "lists every plugin, its state and its log" 
 eager = true
 
 [commands.manager]
-description = "Read the plugins again, in the Plugins panel: /manager [log <name>]"
+description = "Read the plugins again, in the Plugins panel: /manager [log <name> | card <name>]"

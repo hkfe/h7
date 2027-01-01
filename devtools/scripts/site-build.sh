@@ -67,10 +67,16 @@ if [ -n "$index_py" ]; then
     # works_with. Without it, or when it does not read, the library is
     # built without works_with.
     compat_url="${H7_PLUGIN_COMPAT_URL:-https://raw.githubusercontent.com/hkfe/h7/plugin-compat/compat.json}"
+    # The signed index fetched above gives each trust card the scan and
+    # provenance publishing recorded for its build.
+    published=""
+    if [ -f "$index_tmp/x/marketplace.json" ] || [ -f "$index_tmp/x/index.json" ]; then
+        published="$index_tmp/x"
+    fi
     compat_code="$(curl -sSL -o "$index_dir/compat.json" -w '%{http_code}' "$compat_url" || true)"
     if [ "$compat_code" = "200" ] \
         && "$index_py" devtools/registry/build_index.py build --compat "$index_dir/compat.json" \
-            --out "$index_dir/marketplace.json"; then
+            --out "$index_dir/marketplace.json" ${published:+--published "$published"}; then
         :
     else
         if [ "$compat_code" = "200" ]; then
@@ -78,7 +84,8 @@ if [ -n "$index_py" ]; then
         else
             echo "site-build: no compat matrix (HTTP ${compat_code:-none}); building the library without works_with"
         fi
-        "$index_py" devtools/registry/build_index.py build --out "$index_dir/marketplace.json"
+        "$index_py" devtools/registry/build_index.py build --out "$index_dir/marketplace.json" \
+            ${published:+--published "$published"}
     fi
     "$py" devtools/docs/library.py --index "$index_dir/marketplace.json" --out site/plugins
     rm -rf "$index_dir"

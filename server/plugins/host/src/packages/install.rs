@@ -30,6 +30,7 @@ use crate::backends::{MODELS_SCOPE, PRESET_SCOPE, Shipped};
 use crate::consent::{self, Ask, Asked, AskedPreset, Consent, Scope, Update};
 use crate::grant_diff::{GrantDiff, Held};
 use crate::manifest::Manifest;
+use crate::trust_card::{Checks, Facts, TrustCard};
 use crate::workspaces::Consents;
 
 pub const PLUGIN_INSTALL: Code = codes::PLUGIN_INSTALL;
@@ -54,6 +55,7 @@ const OF_THE_BUILD: &[&str] = &[
     "registry",
     "commit",
     "api",
+    Checks::KEY,
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -760,6 +762,7 @@ fn prepare(
     let mut presets = Vec::new();
     let mut updates = Vec::new();
     let mut diffs = BTreeMap::new();
+    let mut cards = BTreeMap::new();
     // A new plugin always asks; an update only when it adds something
     // sensitive (plugin API v3 17.2).
     let mut needs_yes = false;
@@ -785,9 +788,22 @@ fn prepare(
         // so the diff lists it.
         let shipped = Shipped::from_files(files.iter().map(|(r, b)| (r.as_str(), b.as_slice())))
             .map_err(|problems| failed(&name, problems.join("; ")))?;
-        let diff = (before.as_ref()).map(|(_, old)| {
-            GrantDiff::between(old, &Held::of(&manifest, &uses).with_presets(&shipped))
+        let held = Held::of(&manifest, &uses).with_presets(&shipped);
+        let diff = (before.as_ref()).map(|(_, old)| GrantDiff::between(old, &held));
+        // Its trust card (plugin API v3 17.3), for the question.
+        let from = before.as_ref().map(|(v, _)| v.to_string());
+        let checks = Checks::of(&pick.build);
+        let card = TrustCard::build(&Facts {
+            manifest: &manifest,
+            held: &held,
+            shipped: &shipped,
+            since: from.as_deref().zip(diff.as_ref()),
+            tier: pick.build.tier.as_str(),
+            checks: &checks,
+            dev: false,
+            revoked: false,
         });
+        cards.insert(name.clone(), card);
         let scopes: Vec<Scope> = (consent::held(&uses).into_iter())
             .filter(Scope::at_install)
             .filter(|s| {
@@ -886,6 +902,7 @@ fn prepare(
         scopes: asked,
         presets,
         updates,
+        card: cards.remove(&lead_name),
         name: lead_name,
         version: lead_version,
         tier: lead_tier,
@@ -1055,6 +1072,12 @@ fn entry(lock: &lockfile::Lock, p: &Pick, registry: &str, mark_explicit: bool) -
     other.insert("dependencies".into(), deps.into());
     other.insert("registry".into(), registry.into());
     other.insert("installed_at".into(), lockfile::now_rfc3339().into());
+    // What the index checked of the build, for the trust card of the
+    // installed plugin (plugin API v3 17.3).
+    let checks = Checks::of(&p.build);
+    if !checks.is_empty() {
+        other.insert(Checks::KEY.into(), checks.to_value());
+    }
     lockfile::Entry {
         version: p.version.to_string(),
         hash: String::new(),

@@ -32,4 +32,28 @@ describe("/manager on H7", function()
 		end
 		expect(opens):toBe(2)
 	end)
+
+	it("shows a plugin's trust card", function()
+		-- svc/plugins is the real host here, so the card is the one it
+		-- builds for the manager itself, a dev plugin.
+		local h = H7Test.new()
+		h:Start()
+		h:Command("manager", "card manager")
+		h:Advance(0)
+		local panel = h:Panel("plugins")
+		assert(panel, "no panel")
+		local items: { any }? = nil
+		for _, e in panel.Elements do
+			if e.Id == "card" then
+				items = e.Items
+			end
+		end
+		assert(items, "no card")
+		local lines: { [string]: string } = {}
+		for _, item in items do
+			lines[item.Label] = item.Detail
+		end
+		expect(lines["Author"]):toBe("h7")
+		assert(string.find(lines["Labels"] or "", "dev", 1, true), "no dev label")
+	end)
 end)

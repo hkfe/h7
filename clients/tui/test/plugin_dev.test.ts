@@ -111,6 +111,40 @@ test("the command adds the folder, prints each new state and log line once, and 
   expect(fake.closed()).toBe(true)
 })
 
+test("the trust card prints when it changes, not on every poll", async () => {
+  const card = {
+    name: "hello",
+    version: "1.0.0",
+    canDo: [],
+    network: [],
+    programs: [],
+    outsideSandbox: [],
+    hooks: [],
+    tools: [],
+    jobs: [],
+    since: "",
+    adds: [],
+    drops: [],
+    authors: [],
+    verified: false,
+    scan: "",
+    quality: "",
+    worksWith: [],
+    commit: "",
+    attestation: "",
+    labels: ["sandboxed", "dev"],
+  }
+  const wider = { ...card, network: ["api.example.com"] }
+  const fake = fakeDev({ states: [{ ...running, card }, { ...running, card }, { ...running, card: wider }] })
+  const { code, out } = await run(fake, 3)
+  expect(code).toBe(0)
+  expect(out.slice(1, 4)).toEqual([
+    "hello: running",
+    "Trust card: hello 1.0.0\nLabels  sandboxed, dev",
+    "Trust card: hello 1.0.0\nNetwork  api.example.com\nLabels   sandboxed, dev",
+  ])
+})
+
 test("a stopped plugin's log is still shown (the real link reads it with peek, which never revives it)", async () => {
   const fake = fakeDev({ states: [stopped], logs: [[{ at: "1", level: "error", text: "init.luau:3: boom" }]] })
   const { code, out } = await run(fake, 3)

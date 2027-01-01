@@ -181,6 +181,47 @@ class LibraryTest(unittest.TestCase):
         self.assertIn("Yanked: broke the panel", page)
         self.assertIn("<strong>panel</strong>", page)
 
+    def test_a_plugin_page_shows_its_trust_card(self):
+        idx = sample()
+        idx["plugins"]["ghpr"]["trust_card"] = {
+            "name": "ghpr",
+            "version": "1.2.0",
+            "can_do": ["Send HTTP requests to the hosts it lists."],
+            "network": ["api.github.com"],
+            "programs": ["gh", "kiro-cli"],
+            "outside_sandbox": ["kiro-cli acp"],
+            "hooks": [{"label": "tool_check", "detail": "Stops <pushes>."}],
+            "tools": [],
+            "jobs": [],
+            "since": "",
+            "adds": [],
+            "drops": [],
+            "authors": ["Ann"],
+            "verified": True,
+            "scan": "passed",
+            "quality": "gold",
+            "works_with": ["0.6.0"],
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "attestation": "42",
+            "labels": [],
+        }
+        self.build(idx)
+        page = self.f.page("ghpr.html")
+        self.assertIn('id="trust">Trust card</h2>', page)
+        self.assertIn("<dt>What it can do</dt><dd>Send HTTP requests to the hosts it lists.</dd>", page)
+        self.assertIn("<dt>Network</dt><dd><code>api.github.com</code></dd>", page)
+        self.assertIn("<dt>Outside the sandbox</dt><dd><code>kiro-cli acp</code></dd>", page)
+        self.assertIn("<code>tool_check</code> Stops &lt;pushes&gt;.", page)
+        self.assertIn("<dt>Author</dt><dd>Ann, verified</dd>", page)
+        self.assertIn(
+            "<dt>Checks</dt><dd>scan passed; gold; works with H7 0.6.0; built by H7 CI from "
+            f'<a href="{library.GITHUB}/commit/0123456789abcdef0123456789abcdef01234567"><code>0123456789ab</code></a></dd>',
+            page,
+        )
+        self.assertNotIn("<dt>Labels</dt>", page)
+        # A plugin without a card shows none.
+        self.assertNotIn("Trust card", self.f.page("git.html"))
+
     def test_each_plugin_has_a_health_tab(self):
         self.build()
         page = self.f.page("ghpr.html")

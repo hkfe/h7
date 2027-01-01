@@ -43,7 +43,7 @@ Their calls go to H7, and each needs a scope, listed under Permissions on its pa
 | [Net](net.md) | 1.2.0 | HTTP requests to allowed hosts. |
 | [Notices](notices.md) | 1.0.0 | Raises and clears coded notices. |
 | [Notify](notify.md) | 1.0.0 | Shows notifications from the operating system. |
-| [Plugins](plugins.md) | 1.13.0 | The plugin host (spec 12): list, log, reload, install, update, pin, roll back and remove plugins, read their health, and add dev folders. |
+| [Plugins](plugins.md) | 1.14.0 | The plugin host (spec 12): list, log, reload, install, update, pin, roll back and remove plugins, read their health and trust cards, and add dev folders. |
 | [Problems](problems.md) | 1.0.0 | The error envelope and code lookups (error codes spec 9). |
 | [Schedule](schedule.md) | 1.0.0 | Timers and recurring jobs a plugin owns, kept by the server. |
 | [Search](search.md) | 1.0.0 | Finds log entries by their text. |

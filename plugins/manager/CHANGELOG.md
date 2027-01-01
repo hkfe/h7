@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.0
+
+- `/manager card <name>` shows a plugin's trust card in the panel: what it may do, who wrote it and what the registry checked.
+
 ## 0.13.0
 
 - The panel lists each warn or error item of a plugin's health(), with its code and what to do. A plugin with one gets a log button.

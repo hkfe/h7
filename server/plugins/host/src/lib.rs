@@ -34,6 +34,7 @@ pub mod settings;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod tools;
+pub mod trust_card;
 pub mod ui;
 pub mod watch;
 pub mod workspaces;

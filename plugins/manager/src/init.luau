@@ -1,7 +1,8 @@
 --!strict
 -- manager: the Plugins panel. Every plugin this H7 holds and its state,
 -- problems first, with what went wrong and what to do; a button shows a
--- plugin's last log lines.
+-- plugin's last log lines, and /manager card <name> its trust card
+-- (plugin API v3 17.3): what it may do and what checked it.
 --
 --   Plugins            running 12 · lazy 3 · broken 1
 --   my-weather: repeated errors (h7/plugin_error) · /plugin reload my-weather
@@ -29,6 +30,7 @@ local view = {
 	logOf = nil :: string?,
 	log = {} :: { PluginsLogLine },
 	logErr = nil :: string?,
+	cardOf = nil :: string?,
 }
 
 local function draw()
@@ -91,6 +93,21 @@ local function draw()
 		end
 	end
 	add({ Id = "again", Kind = "button", Label = "Read again", Command = "manager", Args = "" })
+	if view.cardOf then
+		add({ Id = "card-title", Kind = "text", Text = "Trust card of " .. view.cardOf, Tone = "dim" })
+		local found: PluginsPluginInfo? = nil
+		for _, p in view.list do
+			if p.Name == view.cardOf then
+				found = p
+			end
+		end
+		local lines = if found then Rows.card(found) else {}
+		if #lines == 0 then
+			add({ Id = "card-empty", Kind = "text", Text = "No trust card for it.", Tone = "dim" })
+		else
+			add({ Id = "card", Kind = "list", Items = lines })
+		end
+	end
 	if view.logOf then
 		add({ Id = "log-title", Kind = "text", Text = "Last log lines of " .. view.logOf, Tone = "dim" })
 		if view.logErr then
@@ -141,15 +158,18 @@ local function readLog(name: string)
 	end)
 end
 
--- "manager": read again; "manager log <name>": also show its log. Either
--- opens the panel in the window that ran it.
+-- "manager": read again; "manager log <name>": also show its log;
+-- "manager card <name>": also show its trust card. Each opens the panel
+-- in the window that ran it.
 Input:Command("manager", function(inv)
-	local name = string.match(inv.Args or "", "^%s*log%s+(%S+)%s*$")
+	local args = inv.Args or ""
+	local name = string.match(args, "^%s*log%s+(%S+)%s*$")
 	if name then
 		readLog(name)
 	else
 		view.logOf = nil
 	end
+	view.cardOf = string.match(args, "^%s*card%s+(%S+)%s*$")
 	read()
 	inv:Open("panel." .. PANEL)
 end)
