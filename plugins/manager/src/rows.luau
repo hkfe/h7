@@ -192,6 +192,67 @@ function M.summary(list: { PluginsPluginInfo }): string
 	return table.concat(parts, " · ")
 end
 
+-- A trust card line's entries: "tool_check (Stops pushes.)".
+local function entries(items: { PluginsTrustEntry }?): string
+	local out = {}
+	for _, e in items or {} do
+		table.insert(out, if e.Detail ~= "" then `{e.Label} ({e.Detail})` else e.Label)
+	end
+	return table.concat(out, "; ")
+end
+
+-- What the registry checked: "scan passed; gold; works with H7 0.6.0".
+local function checks(c: PluginsTrustCard): string
+	local parts = {}
+	if c.Scan ~= "" then
+		table.insert(parts, "scan " .. c.Scan)
+	end
+	if c.Quality ~= "" then
+		table.insert(parts, c.Quality)
+	end
+	local works = c.WorksWith or {}
+	if #works > 0 then
+		table.insert(parts, "works with H7 " .. table.concat(works, ", "))
+	end
+	if c.Commit ~= "" then
+		table.insert(parts, "built by H7 CI from " .. string.sub(c.Commit, 1, 12))
+	end
+	return table.concat(parts, "; ")
+end
+
+--- The lines of a plugin's trust card (plugin API v3 17.3), in the
+--- host's words and order, each as { Label, Detail }. A line with
+--- nothing to say is left out; an older H7 sends no card.
+function M.card(p: PluginsPluginInfo): { { Label: string, Detail: string } }
+	local c = p.Card
+	if not c then
+		return {}
+	end
+	local lines = {
+		{ Label = "What it can do", Detail = table.concat(c.CanDo or {}, " ") },
+		{ Label = "Network", Detail = table.concat(c.Network or {}, ", ") },
+		{ Label = "Programs", Detail = table.concat(c.Programs or {}, ", ") },
+		{ Label = "Outside the sandbox", Detail = table.concat(c.OutsideSandbox or {}, "; ") },
+		{ Label = "Hooks", Detail = entries(c.Hooks) },
+		{ Label = "Model tools", Detail = entries(c.Tools) },
+		{ Label = "Jobs", Detail = entries(c.Jobs) },
+	}
+	local authors = table.concat(c.Authors or {}, ", ")
+	if c.Verified then
+		authors = if authors ~= "" then authors .. ", verified" else "verified"
+	end
+	table.insert(lines, { Label = "Author", Detail = authors })
+	table.insert(lines, { Label = "Checks", Detail = checks(c) })
+	table.insert(lines, { Label = "Labels", Detail = table.concat(c.Labels or {}, ", ") })
+	local out = {}
+	for _, line in lines do
+		if line.Detail ~= "" then
+			table.insert(out, line)
+		end
+	end
+	return out
+end
+
 --- The panel's tone for a plugin's status.
 function M.tone(p: PluginsPluginInfo): string
 	return statusOf(p).Tone

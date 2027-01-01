@@ -37,6 +37,7 @@ fn info(name: &str, status: &str, code: &str) -> PluginInfo {
         problem: None,
         health: Vec::new(),
         health_ms: None,
+        card: None,
     }
 }
 
