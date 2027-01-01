@@ -7,9 +7,10 @@
 //! The host keeps the kernel weakly: `svc/plugins` lives in the kernel's
 //! routes and holds the host, so a strong handle would be a cycle.
 //!
-//! `reload`, `adopt` and `forget` change the specs and park or start
-//! plugins, so they take the `manage` lock (a `tokio` mutex) for their
-//! whole run: a reload never puts back a plugin a remove is taking out.
+//! `reload`, `adopt`, `forget`, `dev_add` and `dev_remove` change the
+//! specs and park or start plugins, so they take the `manage` lock (a
+//! `tokio` mutex) for their whole run: a reload never puts back a plugin a
+//! remove is taking out.
 //! Install and update take it only inside `adopt`, never across the
 //! consent prompt.
 //!
@@ -135,12 +136,17 @@ pub enum HostError {
     Address(#[from] AddressError),
     #[error("the plugin route is not valid: {0}")]
     Pattern(#[from] PatternError),
+    #[error("{} cannot be a dev folder: {why}", dir.display())]
+    DevFolder { dir: PathBuf, why: &'static str },
+    #[error("{name} already runs from the dev folder {}", dir.display())]
+    DevTaken { name: String, dir: PathBuf },
 }
 
 impl Coded for HostError {
     fn code(&self) -> Code {
         match self {
             HostError::Unknown(_) => PLUGIN_UNKNOWN,
+            HostError::DevFolder { .. } | HostError::DevTaken { .. } => codes::BAD_ARGUMENT,
             HostError::Kernel(KernelError::Cold { .. }) => codes::BUSY,
             HostError::Kernel(_)
             | HostError::Io(_)
@@ -159,6 +165,12 @@ impl Coded for HostError {
             HostError::Kernel(_) => "try again; h7 bug --with-log if it keeps failing".into(),
             HostError::Io(_) => "check that the plugins folder is readable".into(),
             HostError::Address(_) | HostError::Pattern(_) => "h7 bug --with-log reports it".into(),
+            HostError::DevFolder { .. } => {
+                "give the folder that holds plugin.toml, as an absolute path".into()
+            }
+            HostError::DevTaken { name, .. } => format!(
+                "stop the other h7 plugin dev, or take {name} out of [plugins] dev in config.toml"
+            ),
         })
     }
 }
@@ -178,6 +190,12 @@ pub(crate) struct Broken {
 /// Every plugin the host can start, eager, lazy and stopped ones (not the
 /// broken ones), with what its manifest offers the catalog, by name.
 pub type Listings = Arc<BTreeMap<String, Listing>>;
+
+/// A folder `plugins.dev_add` loaded: its plugin and its watcher.
+pub(crate) struct Added {
+    pub name: String,
+    pub watcher: tokio::task::JoinHandle<()>,
+}
 
 /// The prompts an install or a first-use consent waits on, by prompt id
 /// (first answer wins), with the choice that means yes.
@@ -224,6 +242,8 @@ pub(crate) struct HostState {
     /// The plugins' catalog listings, sent again on every change of the
     /// specs (start, reload, install, update, remove).
     pub listings: watch::Sender<Listings>,
+    /// The folders `plugins.dev_add` loaded, by the path it was given.
+    pub added: Mutex<BTreeMap<PathBuf, Added>>,
 }
 
 /// A claim on waking one plugin from `PluginHost::opened`, let go when
@@ -521,6 +541,7 @@ impl PluginHost {
             slots: Arc::new(Semaphore::new(MANAGE_SLOTS)),
             ready: AtomicBool::new(false),
             listings: watch::Sender::new(Arc::default()),
+            added: Mutex::default(),
         });
         first_use.attach(&state);
         state.send_listings();
@@ -881,6 +902,143 @@ impl PluginHost {
                 tracing::warn!(plugin = %name, error = %e, "starting an installed plugin failed");
             }
         }
+    }
+
+    /// Loads the plugin in `dir` for the life of the server
+    /// (`plugins.dev_add`, plugin API v3 16.1), in front of an installed
+    /// plugin of the same name, which stops. It starts now if it is eager,
+    /// and reloads 200 ms after each change to its files. A folder already
+    /// loaded (added before, or in `[plugins] dev`) changes nothing.
+    /// Returns the plugin's name, broken or not.
+    pub async fn dev_add(&self, dir: &Path) -> Result<String, HostError> {
+        let s = &self.0;
+        let refuse = |why| HostError::DevFolder {
+            dir: dir.to_path_buf(),
+            why,
+        };
+        if !dir.is_absolute() {
+            return Err(refuse("it is not an absolute path"));
+        }
+        let at = dir.to_path_buf();
+        let is_dir = tokio::task::spawn_blocking(move || at.is_dir())
+            .await
+            .unwrap_or(false);
+        if !is_dir {
+            return Err(refuse("it is not a folder"));
+        }
+        let _manage = s.manage.lock().await;
+        if let Some(name) = s.dev_name(dir) {
+            return Ok(name);
+        }
+        let fresh = {
+            let dir = dir.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                read_one(&dir, Origin::Dev, UNVERIFIED, Consents::dev())
+            })
+            .await
+            .map_err(std::io::Error::other)?
+        };
+        let name = match &fresh {
+            Ok(spec) => spec.name.clone(),
+            Err(b) => b.name.clone(),
+        };
+        if let Some((other, Origin::Dev, _)) = s.source_of(&name) {
+            return Err(HostError::DevTaken { name, dir: other });
+        }
+        let addr = s.plugin_addr(&name)?;
+        let kernel = s.kernel()?;
+        s.place(&name, fresh);
+        // An installed copy of the same name stops while the folder runs.
+        let parking = s.shared.hooks.parking(&name);
+        if matches!(kernel.presence(&addr), Presence::Live | Presence::Parking)
+            && let Err(e) = kernel.park(&addr).await
+        {
+            tracing::warn!(plugin = %name, error = %e, "parking the installed copy failed");
+        }
+        drop(parking);
+        s.shared.books.revived(&name);
+        s.shared.hooks.forget(&name);
+        s.shared.tools.forget(&name);
+        kernel.revive(&addr);
+        drop(kernel);
+        s.recompute_eager();
+        crate::service::retrigger(s);
+        let watcher = crate::watch::spawn(self, vec![dir.to_path_buf()]);
+        let added = Added {
+            name: name.clone(),
+            watcher,
+        };
+        if let Some(old) = lock(&s.added).insert(dir.to_path_buf(), added) {
+            old.watcher.abort();
+        }
+        let line = format!("loaded from the dev folder {}", dir.display());
+        s.shared.books.with(&name, |b| b.write(Level::Info, &line));
+        crate::watch::write_check(s, &name, dir).await;
+        if s.is_eager(&name) {
+            s.note_start(&name);
+            self.ensure_plugin(&name).await?;
+        }
+        Ok(name)
+    }
+
+    /// Stops and drops the plugin `plugins.dev_add` loaded from `dir`,
+    /// and stops watching the folder (`plugins.dev_remove`). An installed
+    /// plugin of the same name starts again. A folder `[plugins] dev`
+    /// lists stays loaded. Returns the plugin's name.
+    pub async fn dev_remove(&self, dir: &Path) -> Result<String, HostError> {
+        let s = &self.0;
+        let manage = s.manage.lock().await;
+        let Some(added) = lock(&s.added).remove(dir) else {
+            return s.dev_name(dir).ok_or_else(|| HostError::DevFolder {
+                dir: dir.to_path_buf(),
+                why: "plugins.dev_add did not load it",
+            });
+        };
+        added.watcher.abort();
+        let name = added.name;
+        let ours = |origin: Origin, at: &Path| origin == Origin::Dev && at == dir;
+        let spec = {
+            let mut specs = write(&s.shared.specs);
+            match specs.get(&name) {
+                Some(spec) if ours(spec.origin, &spec.dir) => specs.remove(&name),
+                _ => None,
+            }
+        };
+        let broken = {
+            let mut b = write(&s.broken);
+            match b.get(&name) {
+                Some(e) if ours(e.origin, &e.dir) => b.remove(&name),
+                _ => None,
+            }
+        };
+        if spec.is_none() && broken.is_none() {
+            return Ok(name);
+        }
+        if let (Ok(kernel), Ok(addr)) = (s.kernel(), s.plugin_addr(&name)) {
+            let parking = s.shared.hooks.parking(&name);
+            if let Err(e) = kernel.park(&addr).await {
+                tracing::warn!(plugin = %name, error = %e, "parking a dev plugin failed");
+            }
+            drop(parking);
+            kernel.revive(&addr);
+        }
+        crate::codes::clear(&name);
+        s.shared.books.revived(&name);
+        s.shared.hooks.forget(&name);
+        s.shared.tools.forget(&name);
+        s.send_listings();
+        s.recompute_eager();
+        crate::service::retrigger(s);
+        drop(manage);
+        // The installed copy it stood in front of comes back.
+        let installed = s.home.join("plugins").join(&name);
+        let has = tokio::task::spawn_blocking(move || installed.join("plugin.toml").is_file())
+            .await
+            .unwrap_or(false);
+        if has {
+            self.adopt(std::slice::from_ref(&name)).await;
+        }
+        Ok(name)
     }
 
     /// Takes back what the person let an installed plugin do: change

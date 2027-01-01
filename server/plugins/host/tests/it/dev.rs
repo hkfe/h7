@@ -1,0 +1,194 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+//! `plugins.dev_add` and `plugins.dev_remove` (plugin API v3 16.1): `h7
+//! plugin dev` loads a folder for the life of the server, it reloads on
+//! change, and the folder goes when the command ends.
+
+use crate::support;
+
+use std::path::Path;
+use std::time::Duration;
+
+use h7_kernel::Presence;
+use h7_kernel::budget::RestartPolicy;
+use h7_services_api::pb::common::{Call, Reply, call::Target, reply};
+use h7_services_api::pb::plugins::{DevAddReply, DevAddRequest, DevRemoveReply, DevRemoveRequest};
+use prost::Message;
+use support::{addr, fixture, start_host_dirs, until};
+
+const SVC: &str = "h7://you/laptop/svc/plugins";
+
+/// Copies `from` into `to`, folders and files.
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let at = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy(&entry.path(), &at);
+        } else {
+            std::fs::copy(entry.path(), at).unwrap();
+        }
+    }
+}
+
+fn starts(h: &support::Host, name: &str) -> usize {
+    h.store
+        .kinds(&addr(name))
+        .iter()
+        .filter(|k| *k == "plugins.started")
+        .count()
+}
+
+fn method(m: &str, args: Vec<u8>) -> Call {
+    Call {
+        target: Some(Target::Method(m.into())),
+        args,
+    }
+}
+
+fn answer(reply: Reply) -> Result<Vec<u8>, String> {
+    match reply.result {
+        Some(reply::Result::Ok(ok)) => Ok(ok),
+        Some(reply::Result::Error(e)) => Err(e.code),
+        None => panic!("no result"),
+    }
+}
+
+async fn add(h: &support::Host, dir: &Path) -> Result<String, String> {
+    let r = DevAddRequest {
+        dir: dir.display().to_string(),
+    };
+    let reply = support::call(&h.kernel, SVC, method("dev_add", r.encode_to_vec())).await;
+    answer(reply).map(|b| DevAddReply::decode(b.as_slice()).unwrap().name)
+}
+
+async fn remove(h: &support::Host, dir: &Path) -> Result<String, String> {
+    let r = DevRemoveRequest {
+        dir: dir.display().to_string(),
+    };
+    let reply = support::call(&h.kernel, SVC, method("dev_remove", r.encode_to_vec())).await;
+    answer(reply).map(|b| DevRemoveReply::decode(b.as_slice()).unwrap().name)
+}
+
+fn origin(h: &support::Host, name: &str) -> Option<String> {
+    (h.host.list().into_iter())
+        .find(|p| p.name == name)
+        .map(|p| p.origin)
+}
+
+fn log_has(h: &support::Host, name: &str, text: &str) -> bool {
+    (h.host.log(name).unwrap().iter()).any(|l| l.text.contains(text))
+}
+
+/// A host with no dev folders, and a copy of the `hello` fixture.
+async fn empty() -> (support::Host, tempfile::TempDir, std::path::PathBuf) {
+    let dev = tempfile::tempdir().unwrap();
+    let dir = dev.path().join("hello");
+    copy(&fixture("hello"), &dir);
+    let h = start_host_dirs(
+        tempfile::tempdir().unwrap(),
+        Vec::new(),
+        RestartPolicy::plugin(),
+    )
+    .await;
+    (h, dev, dir)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_added_folder_loads_and_a_change_reloads_it() {
+    let (h, _dev, dir) = empty().await;
+    assert_eq!(origin(&h, "hello"), None);
+    assert_eq!(add(&h, &dir).await.unwrap(), "hello");
+    until("started", || (starts(&h, "hello") == 1).then_some(())).await;
+    assert_eq!(origin(&h, "hello").as_deref(), Some("dev"));
+    assert!(log_has(&h, "hello", "loaded from the dev folder"));
+    // Adding it again changes nothing.
+    assert_eq!(add(&h, &dir).await.unwrap(), "hello");
+    // The watcher has taken its first look.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let init = dir.join("src").join("init.luau");
+    let mut code = std::fs::read_to_string(&init).unwrap();
+    code.push_str("\n-- changed\n");
+    std::fs::write(&init, code).unwrap();
+    until("a second start", || {
+        (starts(&h, "hello") == 2).then_some(())
+    })
+    .await;
+    assert!(log_has(&h, "hello", "a file changed in"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_the_folder_stops_its_plugin_and_stops_watching() {
+    let (h, _dev, dir) = empty().await;
+    add(&h, &dir).await.unwrap();
+    until("started", || (starts(&h, "hello") == 1).then_some(())).await;
+    assert_eq!(remove(&h, &dir).await.unwrap(), "hello");
+    assert_eq!(origin(&h, "hello"), None, "it is not listed any more");
+    assert!(!matches!(h.kernel.presence(&addr("hello")), Presence::Live));
+    // A change after the remove reloads nothing.
+    std::fs::write(dir.join("src").join("init.luau"), "-- changed\n").unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(starts(&h, "hello"), 1);
+    // It is gone: removing it again is refused.
+    assert_eq!(remove(&h, &dir).await.unwrap_err(), "h7/bad_argument");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_is_not_an_absolute_folder_is_refused() {
+    let (h, dev, _dir) = empty().await;
+    assert_eq!(
+        add(&h, Path::new("relative/hello")).await.unwrap_err(),
+        "h7/bad_argument"
+    );
+    assert_eq!(
+        add(&h, &dev.path().join("missing")).await.unwrap_err(),
+        "h7/bad_argument"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_folder_with_the_same_plugin_is_refused() {
+    let (h, dev, dir) = empty().await;
+    add(&h, &dir).await.unwrap();
+    let other = dev.path().join("copy");
+    copy(&dir, &other);
+    assert_eq!(add(&h, &other).await.unwrap_err(), "h7/bad_argument");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_folder_is_listed_broken_with_its_check_in_the_log() {
+    let (h, _dev, dir) = empty().await;
+    std::fs::write(
+        dir.join("plugin.toml"),
+        "schema = 4\nname = \"hello\"\nversion = \n",
+    )
+    .unwrap();
+    assert_eq!(add(&h, &dir).await.unwrap(), "hello");
+    let broken = (h.host.list().into_iter())
+        .find(|p| p.name == "hello")
+        .unwrap();
+    assert_eq!(
+        (broken.status.as_str(), broken.code.as_str()),
+        ("broken", "h7/manifest_invalid")
+    );
+    assert!(log_has(&h, "hello", "check: "));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_config_folder_added_again_stays_loaded_after_the_remove() {
+    let dev = tempfile::tempdir().unwrap();
+    let dir = dev.path().join("hello");
+    copy(&fixture("hello"), &dir);
+    let h = start_host_dirs(
+        tempfile::tempdir().unwrap(),
+        vec![dir.clone()],
+        RestartPolicy::plugin(),
+    )
+    .await;
+    until("started", || (starts(&h, "hello") == 1).then_some(())).await;
+    assert_eq!(add(&h, &dir).await.unwrap(), "hello");
+    assert_eq!(remove(&h, &dir).await.unwrap(), "hello");
+    assert_eq!(origin(&h, "hello").as_deref(), Some("dev"));
+    assert_eq!(starts(&h, "hello"), 1, "neither call restarted it");
+}

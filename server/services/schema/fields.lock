@@ -3098,6 +3098,38 @@ name = 1
 call = "string"
 name = "string"
 
+[messages."h7.svc.plugins.DevAddReply".live]
+name = 1
+
+[messages."h7.svc.plugins.DevAddReply".retired]
+
+[messages."h7.svc.plugins.DevAddReply".types]
+name = "string"
+
+[messages."h7.svc.plugins.DevAddRequest".live]
+dir = 1
+
+[messages."h7.svc.plugins.DevAddRequest".retired]
+
+[messages."h7.svc.plugins.DevAddRequest".types]
+dir = "string"
+
+[messages."h7.svc.plugins.DevRemoveReply".live]
+name = 1
+
+[messages."h7.svc.plugins.DevRemoveReply".retired]
+
+[messages."h7.svc.plugins.DevRemoveReply".types]
+name = "string"
+
+[messages."h7.svc.plugins.DevRemoveRequest".live]
+dir = 1
+
+[messages."h7.svc.plugins.DevRemoveRequest".retired]
+
+[messages."h7.svc.plugins.DevRemoveRequest".types]
+dir = "string"
+
 [messages."h7.svc.plugins.HookAnswer".live]
 code = 4
 lost = 5

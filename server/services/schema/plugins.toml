@@ -2,8 +2,8 @@
 [service]
 name = "Plugins"
 key = "plugins"
-version = "1.10.0"
-doc = "The plugin host (spec 12): list, log, reload, install, update and remove plugins."
+version = "1.11.0"
+doc = "The plugin host (spec 12): list, log, reload, install, update and remove plugins, and add dev folders."
 
 [types.PluginInfo]
 doc = "One plugin as the host sees it."
@@ -177,6 +177,18 @@ args = { name = { n = 1, type = "string" } }
 returns = {}
 requires = { tool = "plugins:manage", isolation = "I1" }
 errors = ["h7/plugin_unknown", "h7/plugin_install"]
+
+[calls.dev_add]
+doc = "Loads a plugin from a folder for the life of the server (h7 plugin dev, plugin API v3 16.1), in front of an installed plugin of the same name, and reloads it 200 ms after each change to its files. Adding the same folder again, or one config.toml lists, changes nothing. A dev plugin gets no secrets."
+args = { dir = { n = 1, type = "string", doc = "The folder, an absolute path. plugin.toml is at its top." } }
+returns = { name = { n = 1, type = "string", doc = "The plugin's name, for plugins.log and plugins.list." } }
+requires = { tool = "plugins:dev", isolation = "I1" }
+
+[calls.dev_remove]
+doc = "Stops and drops a plugin that plugins.dev_add loaded from this folder, and stops watching it. An installed plugin of the same name starts again. A folder config.toml lists stays loaded."
+args = { dir = { n = 1, type = "string", doc = "The folder, as plugins.dev_add was given it." } }
+returns = { name = { n = 1, type = "string" } }
+requires = { tool = "plugins:dev", isolation = "I1" }
 
 [calls.reply]
 doc = "The prompt desk's answer to an install prompt (prompt.reply): the first answer settles it."
@@ -384,6 +396,10 @@ basic = true
 
 [scopes.manage]
 doc = "Reload, install, update and remove plugins. Only your own windows hold it."
+grantable = false
+
+[scopes.dev]
+doc = "Load plugins from folders for the life of the server (h7 plugin dev). Only the command line of your own computer holds it."
 grantable = false
 
 [scopes.hooks]

@@ -8,6 +8,10 @@
 //!
 //! A reload that finds the folder broken leaves the plugin stopped and
 //! broken, with its coded notice, until the next change fixes it.
+//!
+//! Each reload writes to the plugin's own log which folder changed and
+//! what `h7 plugin check` finds in it, so `h7 plugin dev` and
+//! `/plugin log` show them beside the plugin's lines.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -15,10 +19,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, Weak};
 use std::time::{Duration, Instant};
 
+use h7_plugins_runtime::faults::Level;
 use tokio::task::JoinHandle;
 
 use crate::actor::Origin;
 use crate::host::{HostState, PluginHost};
+use crate::manifest::{self, Severity};
 
 /// How often each dev folder is looked at.
 pub const POLL: Duration = Duration::from_millis(100);
@@ -96,16 +102,41 @@ async fn reload(host: &PluginHost, dir: &Path) {
         tracing::warn!(dir = %dir.display(), "a dev folder changed but no plugin was read from it");
         return;
     };
+    let line = format!("a file changed in {}: reloading", dir.display());
+    host.0
+        .shared
+        .books
+        .with(&name, |b| b.write(Level::Info, &line));
     if let Err(e) = host.reload(&name).await {
         tracing::warn!(plugin = %name, error = %e, "reloading a dev plugin failed");
         return;
     }
+    write_check(&host.0, &name, dir).await;
     match host.0.broken_code(&name) {
         Some((code, message)) => {
             tracing::warn!(plugin = %name, %code, "a dev plugin is broken after a change: {message}");
         }
         None => tracing::info!(plugin = %name, "a dev plugin reloaded after a change"),
     }
+}
+
+/// Writes what `h7 plugin check` finds in `dir` to `name`'s log, a line
+/// per problem.
+pub(crate) async fn write_check(state: &HostState, name: &str, dir: &Path) {
+    let at = dir.to_path_buf();
+    let Ok(problems) = tokio::task::spawn_blocking(move || manifest::check_dir(&at)).await else {
+        return;
+    };
+    state.shared.books.with(name, |b| {
+        for p in &problems {
+            let level = if p.level == Severity::Error {
+                Level::Error
+            } else {
+                Level::Warn
+            };
+            b.write(level, &format!("check: {p}"));
+        }
+    });
 }
 
 /// A hash of every file's path, size and modified time under `dir`. A
