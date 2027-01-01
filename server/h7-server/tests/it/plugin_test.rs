@@ -68,6 +68,7 @@ fn the_window_drivers_go_through_the_real_intent_and_ui_event_paths() {
         [
             "intents > replies > keeps a handler's return value as its reply to the window",
             "intents > replies > keeps a later reply with the request it answers",
+            "intents > replies > keeps the plugin's own code on a failed reply",
             "intents > replies > runs a key for the window",
             "intents > intents > lists the view a command opens, for its window",
             "intents > UI events > presses a panel button as the window that shows it",

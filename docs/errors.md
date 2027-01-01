@@ -1243,7 +1243,7 @@ Canonical JSON was asked for a message the schema does not have.
 
 ## commands
 
-H7's built-in commands (spec 12): /help /quit /version /plugin /log, the catalog's /model /mode /effort /backend (contract spec 6.5), and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, `stop` and `update_ready` `server:stop`.
+H7's built-in commands (spec 12): /help /quit /version /plugin /log /explain, the catalog's /model /mode /effort /backend (contract spec 6.5), and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, /explain `problems:read`, `stop` and `update_ready` `server:stop`.
 
 Prefix: `commands_`. Owner: `server/services/schema/commands.toml`.
 
@@ -2311,6 +2311,20 @@ The plugin's manifest is schema 1 or 2 (plugin API v1); H7 loads only schema 3 p
 - Since: 0.6.0
 - Renamed from: `h7/needs_migrate`
 
+<a id="h7-manifest_reserved"></a>
+
+### `h7/manifest_reserved`
+
+plugin · error · plugin author · do not retry
+
+**A plugin's plugin.toml uses a key kept for a later H7**
+
+[triggers], [shell_hooks], [mcp_servers], [import] and [bridge] are kept for features this H7 does not have. A manifest that uses one is refused, so it never ships a key that does nothing.
+
+- Next: update the plugin, or tell its author; h7 plugin check &lt;folder> names the key
+- Fix: remove the key the problem names: the feature is not in this H7
+- Since: 0.6.0
+
 ## net
 
 HTTP requests to allowed hosts.
@@ -3321,9 +3335,9 @@ No plugin has that name.
 
 ## problems
 
-Looking codes up: h7 explain and /explain.
+The error envelope and code lookups (error codes spec 9).
 
-Prefix: `problems_`. Owner: `server/h7-server`.
+Prefix: `problems_`. Owner: `server/services/schema/problems.toml`.
 
 <a id="h7-problems_unknown_code"></a>
 
@@ -3333,9 +3347,10 @@ input · error · you · do not retry
 
 **No such error code**
 
-h7 explain or /explain was given a code that neither H7 nor an installed plugin declares.
+Neither H7 nor a loaded plugin declares this code.
 
-- Next: check the spelling; h7 explain --list lists every code
+- Message: `{code} is not a code H7 or a loaded plugin knows`
+- Next: check the spelling; h7 explain --list shows every code
 - Since: 0.6.0
 
 ## prompt
@@ -3527,6 +3542,19 @@ transient · warn · nobody · H7 retries
 A call that needs the gateway's attach stream was made before the attach finished.
 
 - Next: wait for the attach to finish
+- Since: 0.6.0
+
+<a id="h7-sdk_not_plugin_action"></a>
+
+### `h7/sdk_not_plugin_action`
+
+input · error · H7 · do not retry
+
+**Not a plugin's action**
+
+The client asked the SDK to run a catalog action as a plugin's, but the action's source is not plugin:&lt;name> or its id does not start with that plugin's name.
+
+- Next: press only actions whose source is plugin:&lt;name>
 - Since: 0.6.0
 
 <a id="h7-sdk_protocol"></a>

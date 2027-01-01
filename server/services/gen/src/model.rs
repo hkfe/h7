@@ -41,6 +41,81 @@ pub struct SchemaFile {
     pub scopes: BTreeMap<String, ScopeDef>,
     #[serde(default)]
     pub params: BTreeMap<String, ParamDef>,
+    #[serde(default)]
+    pub hooks: BTreeMap<String, HookDef>,
+}
+
+/// `[hooks.<key>]`: a hook point (plugin API v3 spec 8.1), a fixed moment
+/// where plugins act as one ordered chain. A manifest names it by its key.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HookDef {
+    /// Its public name in Luau and docs, dotted: `tool.check`.
+    pub name: String,
+    /// Required: what a plugin may do there, in plain words.
+    #[serde(default)]
+    pub doc: String,
+    /// The scope a plugin must hold, `<key>:<scope>`.
+    pub scope: String,
+    /// What a handler gets: a type in the same file.
+    pub input: String,
+    /// What a handler may answer: values of the file's `HookVerdict` enum.
+    pub verdicts: Vec<String>,
+    pub combine: Combine,
+    /// One deadline for the whole chain, at most 5000.
+    pub deadline_ms: u32,
+    /// What a fault, a timeout or a lost holder counts as, by default.
+    pub fail: String,
+    /// What a plugin may pick instead with `fail = ...` in its manifest.
+    pub fail_choices: Vec<String>,
+    /// stable (the default), proposed or internal (plugin API v3 spec 16.5).
+    #[serde(default)]
+    pub level: Level,
+    /// The plugins an `internal` point is for, by name. Required with
+    /// `internal`, and only with it.
+    #[serde(default)]
+    pub internal_for: Vec<String>,
+    /// The plugin API release it first appeared in, such as `3.2`.
+    pub since: Option<String>,
+    /// When it was deprecated, what to use instead and the release that
+    /// removes it.
+    pub deprecated: Option<Deprecation>,
+}
+
+/// How settled a call, event or hook point is (plugin API v3 spec 16.5):
+/// stable for every plugin, proposed for dev plugins only, internal for
+/// the plugins the schema names.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    #[default]
+    Stable,
+    Proposed,
+    Internal,
+}
+
+/// `deprecated = { since, use, removal }` on a call, event or hook point.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Deprecation {
+    /// The release that deprecated it, such as `3.4`.
+    pub since: String,
+    /// What to use instead, if anything: `Threads.Events`.
+    #[serde(rename = "use")]
+    pub use_: Option<String>,
+    /// The release that removes it, such as `4.0`.
+    pub removal: String,
+}
+
+/// How a hook point's chain ends: strictest (deny over ask over pass),
+/// sequence (each hook sees the last one's output) or first (the first
+/// verdict other than pass wins).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Combine {
+    Strictest,
+    Sequence,
+    First,
 }
 
 /// `[scopes.<name>]`: a part of the service a plugin may be granted. Its
@@ -297,6 +372,18 @@ pub struct CallDef {
     /// Served, or parked: in the types but failing `h7/parked` when called.
     #[serde(default)]
     pub status: CallStatus,
+    /// stable (the default), proposed or internal (plugin API v3 spec 16.5).
+    #[serde(default)]
+    pub level: Level,
+    /// The plugins an `internal` call is for, by name. Required with
+    /// `internal`, and only with it.
+    #[serde(default)]
+    pub internal_for: Vec<String>,
+    /// The plugin API release it first appeared in, such as `3.2`.
+    pub since: Option<String>,
+    /// When it was deprecated, what to use instead and the release that
+    /// removes it.
+    pub deprecated: Option<Deprecation>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -329,6 +416,18 @@ pub struct EventDef {
     /// field's value. Unset, it is the doc's first sentence and up to two
     /// of the first fields.
     pub summary: Option<String>,
+    /// stable (the default), proposed or internal (plugin API v3 spec 16.5).
+    #[serde(default)]
+    pub level: Level,
+    /// The plugins an `internal` event is for, by name. Required with
+    /// `internal`, and only with it.
+    #[serde(default)]
+    pub internal_for: Vec<String>,
+    /// The plugin API release it first appeared in, such as `3.2`.
+    pub since: Option<String>,
+    /// When it was deprecated, what to use instead and the release that
+    /// removes it.
+    pub deprecated: Option<Deprecation>,
 }
 
 /// `[errors.<name>]`: one error code. The class keys (`class`, `severity`,

@@ -12,7 +12,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use h7_plugins_host::manifest::{self, Level, check_dir, index_entry, parse_dir, to_json};
+use h7_plugins_host::manifest::{self, Severity, check_dir, index_entry, parse_dir, to_json};
 
 const USAGE: &str = "usage: h7-manifest check <dir>... | json <dir> | index-entry <dir> | services";
 
@@ -32,7 +32,7 @@ fn main() -> ExitCode {
                 for p in &problems {
                     println!("{dir}: {p}");
                 }
-                failed |= problems.iter().any(|p| p.level == Level::Error);
+                failed |= problems.iter().any(|p| p.level == Severity::Error);
             }
             if failed {
                 ExitCode::FAILURE

@@ -24,7 +24,7 @@ use toml::{Table, Value};
 
 use crate::manifest::doc::Doc;
 use crate::manifest::parse::valid_name;
-use crate::manifest::problem::{Level, Problem};
+use crate::manifest::problem::{Problem, Severity};
 use crate::manifest::settings::{Kind, Setting};
 
 pub use exports::exports_types;
@@ -330,8 +330,8 @@ pub fn generate(
     let mut taken: BTreeMap<String, &String> = BTreeMap::new();
     for dep in &input.dependencies {
         let warn = |why: String| {
-            Problem::core(&input.name, codes::legacy::EXPORTS_TYPES, why)
-                .with_level(Level::Warn)
+            Problem::core(&input.name, codes::CHECK_EXPORTS_TYPES, why)
+                .with_level(Severity::Warn)
                 .with_key(vec!["dependencies".into(), dep.clone()])
         };
         let src = match exports(dep) {

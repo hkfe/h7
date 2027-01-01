@@ -160,6 +160,13 @@
   color: var(--color-err);
 }
 
+.plugin-log {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font: var(--text-xs) / 1.5 var(--font-mono);
+  white-space: pre-wrap;
+}
+
 .shortcuts > div {
   display: flex;
   gap: 16px;
@@ -284,7 +291,7 @@
 }
 
 /* An answer's own stands beside it, where a tool has its mark. */
-.answer > .copy-at {
+.answer > .copy-box > .copy-at {
   justify-self: start;
   margin: 2px 0 0 -24px;
 }

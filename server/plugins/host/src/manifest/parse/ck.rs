@@ -5,7 +5,7 @@ use toml::{Table, Value};
 
 use super::MAX_PROBLEMS;
 use crate::manifest::doc::Doc;
-use crate::manifest::problem::{Level, Problem};
+use crate::manifest::problem::{Problem, Severity};
 
 /// The checker: collects problems as it reads, each at its key.
 pub(super) struct Ck<'a> {
@@ -25,9 +25,9 @@ impl Ck<'_> {
             return;
         }
         let level = if self.lenient {
-            Level::Warn
+            Severity::Warn
         } else {
-            Level::Error
+            Severity::Error
         };
         let at = self.doc.at(&key);
         let mut p = Problem::core(&self.plugin, codes::MANIFEST_INVALID, message)
@@ -37,11 +37,25 @@ impl Ck<'_> {
         self.problems.push(p);
     }
 
+    /// An error with its own code, where [`Ck::bad`] gives
+    /// `h7/manifest_invalid`.
+    pub(super) fn refuse(&mut self, code: Code, key: Vec<String>, message: impl Into<String>) {
+        if self.problems.len() >= MAX_PROBLEMS {
+            return;
+        }
+        let at = self.doc.at(&key);
+        let mut p = Problem::core(&self.plugin, code, message)
+            .with_key(key)
+            .with_level(Severity::Error);
+        p.at = at;
+        self.problems.push(p);
+    }
+
     pub(super) fn warn(&mut self, code: Code, key: Vec<String>, message: impl Into<String>) {
         let at = self.doc.at(&key);
         let mut p = Problem::core(&self.plugin, code, message)
             .with_key(key)
-            .with_level(Level::Warn);
+            .with_level(Severity::Warn);
         p.at = at;
         self.problems.push(p);
     }

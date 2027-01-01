@@ -82,7 +82,10 @@ fn invalid_values_fall_back_with_a_problem() {
     assert_eq!(e.values["every_s"], Some(toml::Value::Float(4.0)));
     assert_eq!(e.values["client_id"], None);
     let codes: Vec<&str> = e.problems.iter().map(|p| p.code.as_str()).collect();
-    assert_eq!(codes, ["h7/setting_invalid", "h7/setting_invalid"]);
+    assert_eq!(
+        codes,
+        ["h7/plugin_setting_invalid", "h7/plugin_setting_invalid"]
+    );
     assert_eq!(e.problems[0].key, ["plugins", "working", "every_s"]);
 }
 
@@ -91,7 +94,7 @@ fn unknown_keys_suggest_the_right_one() {
     let m = manifest("working", "0.1.0", SETTINGS);
     let e = effective_settings(&m, &config("[plugins.working]\nevery_ss = 2\n"));
     assert_eq!(e.problems.len(), 1);
-    assert_eq!(e.problems[0].code.as_str(), "h7/setting_unknown");
+    assert_eq!(e.problems[0].code.as_str(), "h7/plugin_setting_unknown");
     assert!(
         e.problems[0].message.contains("did you mean every_s?"),
         "{}",
@@ -104,7 +107,7 @@ fn legacy_and_renamed_keys_are_read() {
     let m = manifest("working", "0.1.0", SETTINGS);
     let e = effective_settings(&m, &config("[working]\nevery_s = 7\n"));
     assert_eq!(e.values["every_s"], Some(toml::Value::Float(7.0)));
-    assert_eq!(e.problems[0].code.as_str(), "h7/legacy_setting");
+    assert_eq!(e.problems[0].code.as_str(), "h7/plugin_setting_legacy");
     let e = effective_settings(&m, &config("[plugins.working]\nevery = 9\n"));
     assert_eq!(e.values["count"], Some(toml::Value::Integer(9)));
     assert!(e.problems.is_empty(), "{:?}", e.problems);
@@ -169,9 +172,9 @@ fn missing_and_mismatched_dependencies_block_their_dependents() {
     );
     let o = Origin::Home;
     let check = check_set(&[(&a, &o), (&b, &o), (&c, &o), (&d, &o)], &api(), &h7());
-    assert_eq!(codes(&check, "a"), ["h7/dep_version"]);
-    assert_eq!(codes(&check, "c"), ["h7/dep_blocked"]);
-    assert_eq!(codes(&check, "d"), ["h7/dep_missing"]);
+    assert_eq!(codes(&check, "a"), ["h7/plugin_dep_version"]);
+    assert_eq!(codes(&check, "c"), ["h7/plugin_dep_blocked"]);
+    assert_eq!(codes(&check, "d"), ["h7/plugin_dep_missing"]);
     assert_eq!(check.order, ["b"]);
 }
 
@@ -189,9 +192,9 @@ fn cycles_are_blocked() {
         &h7(),
     );
     for n in ["a", "b", "c"] {
-        assert_eq!(codes(&check, n), ["h7/dep_cycle"], "{n}");
+        assert_eq!(codes(&check, n), ["h7/plugin_dep_cycle"], "{n}");
     }
-    assert_eq!(codes(&check, "d"), ["h7/dep_blocked"]);
+    assert_eq!(codes(&check, "d"), ["h7/plugin_dep_blocked"]);
     assert_eq!(check.order, ["e"]);
 }
 
@@ -224,7 +227,7 @@ fn conflicts_block_the_later_name() {
     let c = manifest("c", "1.0.0", "[conflicts]\nb = \"^2\"\n");
     let o = Origin::Home;
     let check = check_set(&[(&a, &o), (&b, &o), (&c, &o)], &api(), &h7());
-    assert_eq!(codes(&check, "b"), ["h7/conflict"]);
+    assert_eq!(codes(&check, "b"), ["h7/plugin_conflict"]);
     assert!(
         check.blocked["b"][0]
             .message
@@ -234,7 +237,7 @@ fn conflicts_block_the_later_name() {
     // Declared on the later name, the later name still loses.
     let z = manifest("z", "1.0.0", "[conflicts]\na = \"*\"\n");
     let check = check_set(&[(&a, &o), (&z, &o)], &api(), &h7());
-    assert_eq!(codes(&check, "z"), ["h7/conflict"]);
+    assert_eq!(codes(&check, "z"), ["h7/plugin_conflict"]);
 }
 
 #[test]
@@ -248,8 +251,8 @@ fn api_and_h7_versions() {
     d.h7.min = Some(semver::Version::new(0, 4, 0));
     let o = Origin::Home;
     let check = check_set(&[(&a, &o), (&b, &o), (&c, &o), (&d, &o)], &api(), &h7());
-    assert_eq!(codes(&check, "b"), ["h7/api_mismatch"]);
-    assert_eq!(codes(&check, "d"), ["h7/h7_too_old"]);
+    assert_eq!(codes(&check, "b"), ["h7/plugin_api_mismatch"]);
+    assert_eq!(codes(&check, "d"), ["h7/plugin_needs_newer_h7"]);
     assert_eq!(check.order, ["a", "c"]);
 }
 
@@ -273,14 +276,14 @@ fn a_schema_4_plugin_for_another_api_blocks_only_what_requires_it() {
         &api(),
         &h7(),
     );
-    assert_eq!(codes(&check, "newer"), ["h7/api_mismatch"]);
+    assert_eq!(codes(&check, "newer"), ["h7/plugin_api_mismatch"]);
     assert_eq!(check.blocked["newer"][0].key, ["schema"]);
     assert!(
         !check.blocked.contains_key("optional"),
         "{:?}",
         check.blocked
     );
-    assert_eq!(codes(&check, "required"), ["h7/dep_blocked"]);
+    assert_eq!(codes(&check, "required"), ["h7/plugin_dep_blocked"]);
     assert_eq!(check.order, ["optional"]);
 }
 
@@ -332,8 +335,11 @@ fn lazy_lasting_finds_top_level_calls() {
     assert_eq!(found.iter().map(|(l, _)| *l).collect::<Vec<_>>(), [2, 6]);
 }
 
+/// Every code the host reports about plugins is in the core registry
+/// (`core_errors.toml` is gone, error codes plan E-11), by its old name
+/// while the alias lasts.
 #[test]
-fn the_core_catalog_has_every_code_used() {
+fn the_core_registry_has_every_code_used() {
     for code in [
         "manifest_invalid",
         "name_legacy",
@@ -374,9 +380,11 @@ fn the_core_catalog_has_every_code_used() {
         "lint",
         "needs_migrate",
     ] {
-        let doc = h7_plugins_host::manifest::core_error(code)
-            .unwrap_or_else(|| panic!("h7/{code} is not in core_errors.toml"));
-        assert!(!doc.message.is_empty() && !doc.help.is_empty(), "{code}");
+        let spec = h7_errors::global()
+            .by_text(&format!("h7/{code}"))
+            .unwrap_or_else(|| panic!("h7/{code} is not in the registry"));
+        assert!(!spec.title.is_empty(), "{code}");
+        assert!(!spec.next.is_empty() || !spec.fix.is_empty(), "{code}");
     }
 }
 
@@ -401,19 +409,19 @@ fn a_blocked_plugin_neither_wins_nor_loses_a_conflict() {
     let b = manifest("b", "1.0.0", "");
     let o = Origin::Home;
     let check = check_set(&[(&a, &o), (&b, &o)], &api(), &h7());
-    assert_eq!(codes(&check, "a"), ["h7/api_mismatch"]);
+    assert_eq!(codes(&check, "a"), ["h7/plugin_api_mismatch"]);
     assert_eq!(codes(&check, "b"), Vec::<String>::new());
     assert_eq!(check.order, ["b"]);
     // A chain a - b - c: b loses to a, so c no longer conflicts.
     let a = manifest("a", "1.0.0", "[conflicts]\nb = \"*\"\n");
     let c = manifest("c", "1.0.0", "[conflicts]\nb = \"*\"\n");
     let check = check_set(&[(&a, &o), (&b, &o), (&c, &o)], &api(), &h7());
-    assert_eq!(codes(&check, "b"), ["h7/conflict"]);
+    assert_eq!(codes(&check, "b"), ["h7/plugin_conflict"]);
     assert_eq!(check.order, ["a", "c"]);
     // A conflict's loser takes its dependents with it.
     let d = manifest("d", "1.0.0", "[dependencies]\nb = \"*\"\n");
     let check = check_set(&[(&a, &o), (&b, &o), (&d, &o)], &api(), &h7());
-    assert_eq!(codes(&check, "d"), ["h7/dep_blocked"]);
+    assert_eq!(codes(&check, "d"), ["h7/plugin_dep_blocked"]);
 }
 
 #[test]
@@ -519,4 +527,87 @@ fn a_schema_2_plugin_can_ask_for_every_permission_the_api_checks() {
         "[permissions]\nnotify = \"tells you when a thread needs you\"",
     );
     assert!(m.permissions.has("notify"));
+}
+
+/// The problems of a schema-4 manifest with one `[errors.x]` table.
+fn error_problems(keys: &str) -> Vec<String> {
+    let text = format!(
+        "schema = 4\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"t\"\n[errors.x]\n{keys}"
+    );
+    match parse(&text, "plugin.toml") {
+        Ok(_) => Vec::new(),
+        Err(problems) => problems.iter().map(ToString::to_string).collect(),
+    }
+}
+
+const SOUND: &str = "title = \"X\"\nmessage = \"{folder} broke\"\nnext = \"n\"\n\
+                     class = \"input\"\nseverity = \"warn\"\nfixer = \"person\"\nfields = [\"folder\"]\n";
+
+#[test]
+fn a_plugin_api_3_code_passes_the_rules() {
+    assert_eq!(error_problems(SOUND), Vec::<String>::new());
+    let refused = |keys: &str, why: &str| {
+        let problems = error_problems(keys);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("h7/manifest_invalid") && p.contains(why)),
+            "{keys}: {problems:?}"
+        );
+    };
+    // Rule 1: `h7` is for bugs in H7.
+    refused(
+        &SOUND.replace("\"input\"", "\"h7\""),
+        "a plugin code cannot be class `h7`",
+    );
+    // Rule 8: only H7 may end a session or the process.
+    refused(
+        &SOUND.replace("\"warn\"", "\"fatal\""),
+        "a plugin code cannot be `fatal`",
+    );
+    refused(
+        &format!("{SOUND}caller_fault = true\n"),
+        "cannot set `caller_fault`",
+    );
+    refused(&format!("{SOUND}link = \"fatal\"\n"), "cannot set `link`");
+    // Rule 6: every hole is a field.
+    refused(
+        &SOUND.replace("fields = [\"folder\"]\n", ""),
+        "`{folder}` in `message` names no field",
+    );
+    // The keys API 3 requires, and API 2's that it replaced.
+    refused(
+        &SOUND.replace("class = \"input\"\n", ""),
+        "class is required",
+    );
+    refused(&SOUND.replace("title = \"X\"\n", ""), "title is required");
+    refused(
+        &format!("{SOUND}level = \"warn\"\n"),
+        "writes severity instead of level",
+    );
+    refused(
+        &SOUND.replace("\"input\"", "\"oops\""),
+        "class \"oops\" is not one of input",
+    );
+    // The author fixes it by default, so it needs a fix.
+    refused(
+        &SOUND.replace("fixer = \"person\"\n", ""),
+        "fixer `author` needs a `fix`",
+    );
+}
+
+#[test]
+fn a_problem_is_at_its_codes_key_path() {
+    let text = "schema = 4\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"t\"\n\
+                [errors.x]\ntitle = \"X\"\nmessage = \"m\"\nclass = \"h7\"\nseverity = \"warn\"\n\
+                fixer = \"h7\"\n";
+    let problems = parse(text, "plugin.toml").unwrap_err();
+    assert!(
+        problems.iter().any(|p| p.key == ["errors", "x", "class"]),
+        "{problems:?}"
+    );
+    assert!(
+        problems.iter().any(|p| p.key == ["errors", "x", "fixer"]),
+        "{problems:?}"
+    );
 }

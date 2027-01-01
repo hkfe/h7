@@ -1,6 +1,6 @@
 [package]
 name = "h7-lints"
-description = "H7 0.6 core lints (spec 18), run as tests: no plain-string errors, no error code literals."
+description = "H7 0.6 core lints (spec 18), run as tests: no plain-string errors, no error code literals, clients hard-code only client facts, default plugins use stable API."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,10 +8,15 @@ publish = false
 
 [dev-dependencies]
 h7-errors.workspace = true
+# client_facts.rs and plugin_levels.rs read the service schema.
+h7-services-gen = { path = "../../server/services/gen" }
+heck.workspace = true
 regex.workspace = true
 walkdir.workspace = true
 # imports.rs reads `cargo metadata`.
 serde_json.workspace = true
+# The plugin manifests and plugins/registry.toml.
+toml.workspace = true
 
 [lints]
 workspace = true

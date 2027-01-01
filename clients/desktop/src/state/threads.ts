@@ -107,7 +107,7 @@ const ARCHIVED_ROWS = 50
 function markOf(info: SessionInfo): Mark {
   if (info.dormant) return "dormant"
   if (info.waiting) return "needs"
-  return info.busy ? "working" : "idle"
+  return info.busy || info.works ? "working" : "idle"
 }
 
 /** What the row says of it: the server says no more than that it works or waits. */

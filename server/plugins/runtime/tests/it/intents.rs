@@ -436,7 +436,7 @@ fn every_window_needs_broadcast() {
         })
         .unwrap_err()
         .to_string();
-    assert!(err.contains("h7/denied"), "{err}");
+    assert!(err.contains("h7/tool_not_granted"), "{err}");
     vm.run(Entry::Event, |lua| {
         intent::allow_broadcast(lua, true);
         lua.load(r#"UI:Open("m", "all")"#).exec()
@@ -609,6 +609,26 @@ fn a_mount_made_in_a_handler_is_drawn_by_the_callers_window() {
         [("mine".to_string(), None)],
         "only its own mount goes"
     );
+}
+
+#[test]
+fn fail_takes_an_error() {
+    let (mut vm, _rx) = vm();
+    load(
+        &mut vm,
+        r#"
+        Input:Command("coded", function(inv)
+            inv:Fail({ code = "git/no_repo", message = "not a repo", next = "open one" })
+        end)
+    "#,
+    );
+    let reply = command(&mut vm, "coded", call(None, None)).unwrap();
+    let r = (reply.intents.iter())
+        .find_map(|it| it.reply.clone())
+        .expect("a reply");
+    assert_eq!((r.text.as_str(), r.tone()), ("not a repo", i::Tone::Error));
+    assert_eq!(r.code.as_deref(), Some("git/no_repo"));
+    assert_eq!(r.next.as_deref(), Some("open one"));
 }
 
 #[test]

@@ -68,8 +68,9 @@ EXTRA = {
     "devtools/fuzz/regressions/wire_*": ["h7-wire"],
     # The stand-in for `claude`: these packages' tests start the binary.
     "devtools/fake-claude/*": ["fake-claude", "h7-backend-claude", "h7-backend-codex"],
-    # The plugin host's manifest tests check every registry plugin.
-    "plugins/*": ["h7-plugins-host"],
+    # The plugin host's manifest tests check every registry plugin, and
+    # h7-lints' plugin_levels.rs the default plugins' Luau.
+    "plugins/*": ["h7-plugins-host", "h7-lints"],
     # The shared manifest and plugin check cases (the host's manifest tests
     # read them).
     "devtools/qa/fixtures/*": ["h7-plugins-host"],
@@ -112,9 +113,10 @@ EXTRA = {
     # Plan 11b: the import-rules lint (imports.rs) also covers these.
     "server/threads/*": ["h7-lints"],
     "server/h7-server/*": ["h7-lints"],
-    # h7-lints checks SDK_ERRORS stays deleted (spec 7.5). It lives here
-    # until error codes plan E-9 removes it.
-    "sdk/ts/src/errors.ts": ["h7-lints"],
+    # h7-lints checks SDK_ERRORS stays deleted (spec 7.5), and that the
+    # TUI and the TS SDK hard-code only client facts (client_facts.rs).
+    "sdk/ts/src/*": ["h7-lints"],
+    "clients/tui/src/*": ["h7-lints"],
 }
 
 # Release-layer packages: never in a package list (devtools/e2e).

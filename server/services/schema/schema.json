@@ -61,6 +61,17 @@
           },
           "type": "object"
         },
+        "deprecated": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deprecation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When it was deprecated, what to use instead and the release that\nremoves it."
+        },
         "doc": {
           "default": "",
           "type": "string"
@@ -73,6 +84,18 @@
           },
           "type": "array"
         },
+        "internal_for": {
+          "default": [],
+          "description": "The plugins an `internal` call is for, by name. Required with\n`internal`, and only with it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "level": {
+          "$ref": "#/$defs/Level",
+          "description": "stable (the default), proposed or internal (plugin API v3 spec 16.5)."
+        },
         "requires": {
           "$ref": "#/$defs/Requires"
         },
@@ -81,6 +104,13 @@
             "$ref": "#/$defs/Field"
           },
           "type": "object"
+        },
+        "since": {
+          "description": "The plugin API release it first appeared in, such as `3.2`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "status": {
           "$ref": "#/$defs/CallStatus",
@@ -141,6 +171,15 @@
         }
       ]
     },
+    "Combine": {
+      "description": "How a hook point's chain ends: strictest (deny over ask over pass),\nsequence (each hook sees the last one's output) or first (the first\nverdict other than pass wins).",
+      "enum": [
+        "strictest",
+        "sequence",
+        "first"
+      ],
+      "type": "string"
+    },
     "Consent": {
       "description": "When a person is asked to agree to a scope: never, at install, or the\nfirst time a default plugin uses it.",
       "enum": [
@@ -149,6 +188,32 @@
         "first_use"
       ],
       "type": "string"
+    },
+    "Deprecation": {
+      "additionalProperties": false,
+      "description": "`deprecated = { since, use, removal }` on a call, event or hook point.",
+      "properties": {
+        "removal": {
+          "description": "The release that removes it, such as `4.0`.",
+          "type": "string"
+        },
+        "since": {
+          "description": "The release that deprecated it, such as `3.4`.",
+          "type": "string"
+        },
+        "use": {
+          "description": "What to use instead, if anything: `Threads.Events`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "since",
+        "removal"
+      ],
+      "type": "object"
     },
     "Direction": {
       "enum": [
@@ -312,6 +377,17 @@
     "EventDef": {
       "additionalProperties": false,
       "properties": {
+        "deprecated": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deprecation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When it was deprecated, what to use instead and the release that\nremoves it."
+        },
         "doc": {
           "default": "",
           "type": "string"
@@ -322,10 +398,29 @@
           },
           "type": "object"
         },
+        "internal_for": {
+          "default": [],
+          "description": "The plugins an `internal` event is for, by name. Required with\n`internal`, and only with it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "level": {
+          "$ref": "#/$defs/Level",
+          "description": "stable (the default), proposed or internal (plugin API v3 spec 16.5)."
+        },
         "log": {
           "default": false,
           "description": "Written to the thread's event log.",
           "type": "boolean"
+        },
+        "since": {
+          "description": "The plugin API release it first appeared in, such as `3.2`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "summary": {
           "description": "The one line a client shows for a logged event, with `{field}` for a\nfield's value. Unset, it is the doc's first sentence and up to two\nof the first fields.",
@@ -373,6 +468,97 @@
       ],
       "type": "object"
     },
+    "HookDef": {
+      "additionalProperties": false,
+      "description": "`[hooks.<key>]`: a hook point (plugin API v3 spec 8.1), a fixed moment\nwhere plugins act as one ordered chain. A manifest names it by its key.",
+      "properties": {
+        "combine": {
+          "$ref": "#/$defs/Combine"
+        },
+        "deadline_ms": {
+          "description": "One deadline for the whole chain, at most 5000.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "deprecated": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deprecation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When it was deprecated, what to use instead and the release that\nremoves it."
+        },
+        "doc": {
+          "default": "",
+          "description": "Required: what a plugin may do there, in plain words.",
+          "type": "string"
+        },
+        "fail": {
+          "description": "What a fault, a timeout or a lost holder counts as, by default.",
+          "type": "string"
+        },
+        "fail_choices": {
+          "description": "What a plugin may pick instead with `fail = ...` in its manifest.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "input": {
+          "description": "What a handler gets: a type in the same file.",
+          "type": "string"
+        },
+        "internal_for": {
+          "default": [],
+          "description": "The plugins an `internal` point is for, by name. Required with\n`internal`, and only with it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "level": {
+          "$ref": "#/$defs/Level",
+          "description": "stable (the default), proposed or internal (plugin API v3 spec 16.5)."
+        },
+        "name": {
+          "description": "Its public name in Luau and docs, dotted: `tool.check`.",
+          "type": "string"
+        },
+        "scope": {
+          "description": "The scope a plugin must hold, `<key>:<scope>`.",
+          "type": "string"
+        },
+        "since": {
+          "description": "The plugin API release it first appeared in, such as `3.2`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verdicts": {
+          "description": "What a handler may answer: values of the file's `HookVerdict` enum.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "scope",
+        "input",
+        "verdicts",
+        "combine",
+        "deadline_ms",
+        "fail",
+        "fail_choices"
+      ],
+      "type": "object"
+    },
     "Isolation": {
       "description": "Isolation levels (spec 8, shape frozen): I0 trusted, I1 scoped, I2 own\nworktree, I3 OS sandbox, I4 remote container or VM.",
       "enum": [
@@ -381,6 +567,15 @@
         "I2",
         "I3",
         "I4"
+      ],
+      "type": "string"
+    },
+    "Level": {
+      "description": "How settled a call, event or hook point is (plugin API v3 spec 16.5):\nstable for every plugin, proposed for dev plugins only, internal for\nthe plugins the schema names.",
+      "enum": [
+        "stable",
+        "proposed",
+        "internal"
       ],
       "type": "string"
     },
@@ -787,6 +982,12 @@
     "events": {
       "additionalProperties": {
         "$ref": "#/$defs/EventDef"
+      },
+      "type": "object"
+    },
+    "hooks": {
+      "additionalProperties": {
+        "$ref": "#/$defs/HookDef"
       },
       "type": "object"
     },

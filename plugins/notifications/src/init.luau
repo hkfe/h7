@@ -136,7 +136,7 @@ local function catchUp(address: string)
 						local entry, err = stream:Next()
 						if err then
 							print("threads.transcript " .. address .. ": " .. err.message)
-							if err.code == "h7/threads_bad_position" and at.seq > 0 then
+							if h7:Is(err, "h7/threads_bad_position") and at.seq > 0 then
 								-- The log is not where it was: read it again, as history up
 								-- to the last entry heard.
 								cursor[address] = nil

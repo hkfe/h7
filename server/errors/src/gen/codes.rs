@@ -535,6 +535,9 @@ pub const MANIFEST_NAME_LEGACY: Code = Code::new("h7/manifest_name_legacy");
 /// `h7/manifest_needs_migrate`
 pub const MANIFEST_NEEDS_MIGRATE: Code = Code::new("h7/manifest_needs_migrate");
 
+/// `h7/manifest_reserved`
+pub const MANIFEST_RESERVED: Code = Code::new("h7/manifest_reserved");
+
 /// `h7/net_bad_url`
 pub const NET_BAD_URL: Code = Code::new("h7/net_bad_url");
 
@@ -802,6 +805,9 @@ pub const SDK_NODE_KEY: Code = Code::new("h7/sdk_node_key");
 
 /// `h7/sdk_not_attached`
 pub const SDK_NOT_ATTACHED: Code = Code::new("h7/sdk_not_attached");
+
+/// `h7/sdk_not_plugin_action`
+pub const SDK_NOT_PLUGIN_ACTION: Code = Code::new("h7/sdk_not_plugin_action");
 
 /// `h7/sdk_protocol`
 pub const SDK_PROTOCOL: Code = Code::new("h7/sdk_protocol");

@@ -17,10 +17,14 @@
 //!   [`ToolRunner`] port (Plan 10) and cuts its output to [`MAX_OUTPUT`].
 //!   A runner's error reaches the agent as its first line, at most
 //!   [`MAX_WHY`] characters.
+//! - **Errors for models.** [`model_text`] words a coded error for a
+//!   model by its class: what failed, and whether to retry or tell the
+//!   person. A model never sees the `next` step written for people.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use h7_errors::{Class, ErrorSpec, H7Error, Retry, Show};
 use h7_kernel::Address;
 use h7_services_api::errors::ToolsError;
 use h7_services_api::pb::tools as t;
@@ -199,6 +203,73 @@ fn first_line(message: &str) -> String {
     out
 }
 
+/// `err` worded for a model (plugin API v3 spec 7.3): what failed, its
+/// code, and what the model should do, chosen by the code's class and
+/// retry in the installed registry, or in the plugin's manifest for a
+/// plugin's own code. A code the registry does not know is treated as a
+/// bug in H7, as clients treat it.
+pub fn model_text(err: &H7Error) -> String {
+    if let Some(k) = err.plugin_keys() {
+        return worded(err, k.class, k.retry, Some((k.show, &k.title)));
+    }
+    model_words(err, h7_errors::global().get(err.code()))
+}
+
+/// [`model_text`] with the code's spec given, for tests.
+pub fn model_words(err: &H7Error, spec: Option<&ErrorSpec>) -> String {
+    let (class, retry) = spec.map_or((Class::H7, Retry::No), |s| (s.class, s.retry));
+    worded(err, class, retry, spec.map(|s| (s.show, s.title)))
+}
+
+/// `err` worded for a model as an error of `class` and `retry`; `shown`
+/// is the code's `show` and title, when its keys are known.
+fn worded(err: &H7Error, class: Class, retry: Retry, shown: Option<(Show, &str)>) -> String {
+    // A code whose message may hold text H7 cannot vet shows its title,
+    // to a model as to a window (error codes spec 6.6).
+    let what = match shown {
+        Some((show, title)) if show != Show::Message || err.message().trim().is_empty() => title,
+        _ => err.message(),
+    };
+    // With no message and no title, say something rather than nothing.
+    let what = if what.trim().is_empty() {
+        "An error"
+    } else {
+        what
+    };
+    let line = what.lines().next().unwrap_or_default().trim_end();
+    let what = first_line(line.trim_end_matches('.'));
+    let advice = model_advice(class, retry);
+    let code = err.code_text();
+    if advice.is_empty() {
+        format!("{what}: {code}.")
+    } else {
+        format!("{what}: {code}. {advice}")
+    }
+}
+
+/// What a model should do about an error of `class`.
+fn model_advice(class: Class, retry: Retry) -> &'static str {
+    let later = retry != Retry::No;
+    match class {
+        Class::Input => "The call was not valid; change it before you call again.",
+        Class::Grant => "The person's rules do not allow this; do not retry.",
+        Class::Config => "H7's settings are wrong; tell the person and do not retry.",
+        Class::Setup => "Something the tool needs is missing on this machine; tell the person.",
+        Class::Plugin => "This tool is broken; tell the person.",
+        Class::H7 => "H7 failed; tell the person and do not retry.",
+        Class::Info => "",
+        Class::Network | Class::Limit | Class::Transient | Class::Backend if later => {
+            "Try again later."
+        }
+        Class::Network => "The network failed; tell the person.",
+        Class::Limit => "A limit was reached; do not retry, tell the person.",
+        Class::Transient => "Do not retry now; tell the person.",
+        Class::Backend => "The backend failed; tell the person.",
+        Class::State if later => "It may work later; check the target again first.",
+        Class::State => "The target is not in a state that allows this; check it before you act.",
+    }
+}
+
 impl ToolsService<CallCtx> for Tools {
     fn list<'a>(
         &'a self,
@@ -359,6 +430,8 @@ impl Hosted for Tools {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
     use super::*;
 
     #[test]
@@ -381,6 +454,206 @@ mod tests {
         let long = first_line(&"\u{e9}".repeat(MAX_WHY + 1));
         assert_eq!(long.chars().count(), MAX_WHY + 3);
         assert!(long.ends_with("\u{e9}..."));
+    }
+
+    /// One code of each class, worded for a model (golden).
+    #[test]
+    fn errors_are_worded_for_a_model_by_class() {
+        use h7_errors::codes as c;
+        let cases = [
+            (
+                c::BAD_ARGUMENT,
+                "path must be a string",
+                "path must be a string: h7/bad_argument. The call was not valid; change it before you call again.",
+            ),
+            (
+                c::DENIED,
+                "the grant does not allow git.push",
+                "the grant does not allow git.push: h7/denied. The person's rules do not allow this; do not retry.",
+            ),
+            (
+                c::CONFIG_INVALID,
+                "theme is not a theme",
+                "theme is not a theme: h7/config_invalid. H7's settings are wrong; tell the person and do not retry.",
+            ),
+            (
+                c::BACKEND_SPAWN_FAILED,
+                "claude was not found",
+                "claude was not found: h7/backend_spawn_failed. Something the tool needs is missing on this machine; tell the person.",
+            ),
+            (
+                c::NET_FAILED,
+                "https://example.com: timed out",
+                "https://example.com: timed out: h7/net_failed. Try again later.",
+            ),
+            (
+                c::GRANT_SENDER_MISMATCH,
+                "node a sent as node b",
+                "The sender is not the node this link authenticated: h7/grant_sender_mismatch. The network failed; tell the person.",
+            ),
+            (
+                c::BACKEND_ERROR,
+                "the CLI said no.",
+                "the CLI said no: h7/backend_error. The backend failed; tell the person.",
+            ),
+            (
+                c::PLUGIN_TASK_FAILED,
+                "attempt to index nil\n  at init.luau:3",
+                "A spawned task raised an error without a code: h7/plugin_task_failed. This tool is broken; tell the person.",
+            ),
+            (
+                c::BACKENDS_UNKNOWN,
+                "no backend foo",
+                "no backend foo: h7/backends_unknown. The target is not in a state that allows this; check it before you act.",
+            ),
+            (
+                c::BACKEND_LIMITED,
+                "the plan limit is hit",
+                "the plan limit is hit: h7/backend_limited. Try again later.",
+            ),
+            (
+                c::BUDGET_TOKENS,
+                "the token budget is used up",
+                "the token budget is used up: h7/budget_tokens. A limit was reached; do not retry, tell the person.",
+            ),
+            (
+                c::BUSY,
+                "the actor is busy",
+                "the actor is busy: h7/busy. Try again later.",
+            ),
+            (
+                c::INTERNAL,
+                "index out of range in fold",
+                "Something inside H7 failed: h7/internal. H7 failed; tell the person and do not retry.",
+            ),
+            (
+                c::CANCELLED,
+                "the call was cancelled",
+                "the call was cancelled: h7/cancelled.",
+            ),
+        ];
+        for (code, message, want) in cases {
+            let err = H7Error::new(code, message).with_next("a step written for people");
+            assert_eq!(model_text(&err), want, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_plugin_code_is_worded_by_its_manifest_class() {
+        use h7_errors::{PluginCode, PluginKeys};
+        let raised =
+            |text: &str, class: Class, retry: Retry, show: Show, title: &str, message: &str| {
+                let keys = PluginKeys {
+                    class,
+                    retry,
+                    show,
+                    title: title.to_string(),
+                };
+                H7Error::plugin(PluginCode::parse(text).unwrap(), keys, message)
+            };
+        let cases = [
+            (
+                raised(
+                    "github/rate_limited",
+                    Class::Network,
+                    Retry::Yes,
+                    Show::Message,
+                    "GitHub is busy",
+                    "GitHub said to wait 30 s",
+                ),
+                "GitHub said to wait 30 s: github/rate_limited. Try again later.",
+            ),
+            (
+                raised(
+                    "git/no_repo",
+                    Class::Input,
+                    Retry::No,
+                    Show::Message,
+                    "Not a repo",
+                    "not a repo",
+                ),
+                "not a repo: git/no_repo. The call was not valid; change it before you call again.",
+            ),
+            // A code shown by its title never shows its message.
+            (
+                raised(
+                    "mail/send_failed",
+                    Class::Backend,
+                    Retry::No,
+                    Show::Title,
+                    "The mail server refused the message",
+                    "rejected: token sk-123 expired",
+                ),
+                "The mail server refused the message: mail/send_failed. The backend failed; tell the person.",
+            ),
+            // A blank message falls back to the title.
+            (
+                raised(
+                    "notes/broken",
+                    Class::Plugin,
+                    Retry::No,
+                    Show::Message,
+                    "Notes broke",
+                    " ",
+                ),
+                "Notes broke: notes/broken. This tool is broken; tell the person.",
+            ),
+            // With no title either, it says something.
+            (
+                raised(
+                    "notes/blank",
+                    Class::Plugin,
+                    Retry::No,
+                    Show::Message,
+                    "",
+                    " ",
+                ),
+                "An error: notes/blank. This tool is broken; tell the person.",
+            ),
+        ];
+        for (err, want) in cases {
+            let err = err.with_next("a step written for people");
+            assert_eq!(model_text(&err), want);
+        }
+    }
+
+    #[test]
+    fn a_code_with_no_spec_is_worded_as_a_bug_in_h7() {
+        let err = H7Error::new(h7_errors::codes::BUSY, "lost");
+        assert_eq!(
+            model_words(&err, None),
+            "lost: h7/busy. H7 failed; tell the person and do not retry."
+        );
+    }
+
+    #[test]
+    fn no_spec_and_no_message_still_names_the_error() {
+        let err = H7Error::new(h7_errors::codes::BUSY, " ");
+        assert_eq!(
+            model_words(&err, None),
+            "An error: h7/busy. H7 failed; tell the person and do not retry."
+        );
+    }
+
+    #[test]
+    fn an_empty_message_gives_the_title() {
+        let err = H7Error::new(h7_errors::codes::DENIED, " ");
+        let spec = h7_errors::global().get(err.code());
+        let title = spec.map(|s| s.title).unwrap_or_default();
+        assert_eq!(
+            model_words(&err, spec),
+            format!("{title}: h7/denied. The person's rules do not allow this; do not retry.")
+        );
+    }
+
+    #[test]
+    fn a_long_message_keeps_its_first_line_cut_short() {
+        let err = H7Error::new(h7_errors::codes::BAD_ARGUMENT, "x".repeat(MAX_WHY + 1));
+        let text = model_text(&err);
+        assert!(
+            text.starts_with(&format!("{}...: h7/bad_argument.", "x".repeat(MAX_WHY))),
+            "{text}"
+        );
     }
 
     #[test]

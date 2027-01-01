@@ -339,6 +339,10 @@ mod tests {
             request: "",
             reply: "",
             status: rt::Status::Served,
+            level: rt::Level::Stable,
+            internal_for: &[],
+            since: None,
+            deprecated: None,
         }
     }
 

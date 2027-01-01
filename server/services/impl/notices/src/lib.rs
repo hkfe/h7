@@ -13,7 +13,8 @@ use h7_kernel::notice::{Notice, NoticeSink};
 use h7_kernel::{Address, MsgId};
 use h7_services_api::errors::NoticesError;
 use h7_services_api::notices::{self, NoticesService};
-use h7_services_api::pb::{notices as n, tree};
+use h7_services_api::pb::{notices as n, problems as pp, tree};
+use h7_services_api::problem;
 use h7_services_api::rt;
 use h7_services_host::own_log::{append_event, folded};
 use h7_services_host::{CallCtx, Hosted};
@@ -43,14 +44,18 @@ const CLEARED: &str = "tree.notice_cleared";
 /// Only core callers raise codes in this area.
 const CORE_AREA: &str = "h7";
 
-/// `^[a-z0-9_]+/[a-z0-9_]+$`.
+/// `<owner>/<name>`: the owner is `h7` or a plugin's name, as written
+/// (lowercase letters, digits and dashes); the name is lowercase letters,
+/// digits and `_` (error codes spec 5.1). Through 0.6.x the owner may also
+/// hold `_`, the old form of a dashed name (spec 18.2).
 pub fn valid_code(code: &str) -> bool {
-    let part = |s: &str| {
+    let part = |s: &str, dash: bool| {
         !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            && s.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || (dash && b == b'-')
+            })
     };
-    matches!(code.split_once('/'), Some((area, name)) if part(area) && part(name))
+    matches!(code.split_once('/'), Some((owner, name)) if part(owner, true) && part(name, false))
 }
 
 /// One line, as 0.5's `one_line`: every run of whitespace (line breaks,
@@ -96,6 +101,7 @@ pub fn apply(state: &mut n::ListReply, e: &StoredEntry) {
                     next: ev.next,
                     at_ms: e.entry.time_ms,
                     source: e.entry.actor.to_string(),
+                    problem: ev.problem,
                 });
             }
         }
@@ -114,45 +120,51 @@ fn bad(why: &str) -> NoticesError {
     }
 }
 
-/// The code area of a plugin: its name with `-` as `_` (plugin names allow
-/// dashes, code areas do not), so plugin `git-sync` raises `git_sync/...`.
-fn plugin_area(plugin: &str) -> String {
-    plugin.replace('-', "_")
-}
-
 fn code_area(code: &str) -> &str {
     code.split_once('/').map_or(code, |(area, _)| area)
 }
 
-/// The schema's area rule: a plugin raises codes in its own area (see
-/// [`plugin_area`]); only core callers (I0, not a plugin) raise `h7/...`
-/// codes. Other callers (agent threads, clients) may raise any other area,
-/// a plugin's included: the schema forbids them only `h7/`, and the
+/// Whether `owner` is plugin `plugin`'s owner: its name as written, or,
+/// through 0.6.x, the old form with `-` as `_` (`git_sync` for
+/// `git-sync`, error codes spec 18.2).
+fn owns(plugin: &str, owner: &str) -> bool {
+    owner == plugin || (plugin.contains('-') && owner == plugin.replace('-', "_"))
+}
+
+/// The schema's owner rule, and the code to keep: a plugin raises codes
+/// it owns, under its own name as written (error codes spec 5.1); an old
+/// underscore owner from a dashed plugin is rewritten to the dash form.
+/// Only core callers (I0, not a plugin) raise `h7/...` codes. Other
+/// callers (agent threads, clients) may raise any other owner, a
+/// plugin's included: the schema forbids them only `h7/`, and the
 /// notice's `source` names who raised it.
-fn check_area(ctx: &CallCtx, code: &str) -> Result<(), NoticesError> {
-    let area = code_area(code);
+fn check_owner(ctx: &CallCtx, code: String) -> Result<String, NoticesError> {
+    let area = code_area(&code);
     match ctx.plugin_name() {
-        Some(plugin) if area != plugin_area(plugin) => Err(bad(&format!(
-            "a plugin raises codes in its own area: {}/...",
-            plugin_area(plugin)
-        ))),
-        Some(_) => Ok(()),
+        Some(plugin) if !owns(plugin, area) => {
+            Err(bad(&format!("a plugin raises codes it owns: {plugin}/...")))
+        }
+        Some(plugin) if area != plugin => {
+            let name = code.split_once('/').map_or("", |(_, name)| name);
+            Ok(format!("{plugin}/{name}"))
+        }
+        Some(_) => Ok(code),
         None if area == CORE_AREA && ctx.runs_as() != Level::I0 => {
             Err(bad("only core raises h7/ codes"))
         }
-        None => Ok(()),
+        None => Ok(code),
     }
 }
 
-/// Whether `ctx` may clear `notice`: a plugin clears only notices in its own
-/// code area raised at or below its own address, so it cannot hide the
-/// kernel's `h7/...` notices about itself; any other caller holding
+/// Whether `ctx` may clear `notice`: a plugin clears only notices it owns
+/// raised at or below its own address, so it cannot hide the kernel's
+/// `h7/...` notices about itself; any other caller holding
 /// `notices:clear` clears any.
 fn may_clear(ctx: &CallCtx, notice: &n::Notice) -> bool {
     let Some(plugin) = ctx.plugin_name() else {
         return true;
     };
-    if code_area(&notice.code) != plugin_area(plugin) {
+    if !owns(plugin, code_area(&notice.code)) {
         return false;
     }
     let own = ctx.caller().to_string();
@@ -161,6 +173,74 @@ fn may_clear(ctx: &CallCtx, notice: &n::Notice) -> bool {
         || source
             .strip_prefix(own.as_str())
             .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Who raised a notice, as `Problem.from` names it.
+fn from_of(ctx: &CallCtx) -> String {
+    match ctx.plugin_name() {
+        Some(plugin) => format!("plugin:{plugin}"),
+        None => problem::FROM_SERVER.to_string(),
+    }
+}
+
+/// `req` with its envelope and old fields agreeing (error codes spec
+/// 9.3). With `problem` set, level, code, message and next come from it;
+/// the old code field keeps a renamed code's old name. Without it, a code
+/// H7's registry knows gets an envelope; another (a plugin's own) goes
+/// without one until plugin codes are read here. Either way `show` is
+/// applied first (spec 6.6), so the old fields never carry text it keeps
+/// back.
+fn with_problem(ctx: &CallCtx, mut req: n::RaiseRequest) -> n::RaiseRequest {
+    if let Some(p) = req.problem.take() {
+        req.problem = Some(problem::shown(p));
+    }
+    match req.problem.as_mut() {
+        Some(p) => {
+            p.from = from_of(ctx);
+            p.code = problem::current_code(&p.code).to_string();
+            p.message = one_line(&p.message);
+            p.next = one_line(&p.next);
+            req.level = problem::level_of(p.severity).to_string();
+            req.code = problem::legacy_code(&p.code).to_string();
+            req.message = p.message.clone();
+            req.next = p.next.clone();
+        }
+        None if problem::known(&req.code) => {
+            let p = problem::notice_problem(
+                &req.code,
+                &one_line(&req.message),
+                &one_line(&req.next),
+                None,
+                &from_of(ctx),
+            );
+            req.code = problem::legacy_code(&p.code).to_string();
+            req.message = p.message.clone();
+            req.problem = Some(p);
+        }
+        None => {}
+    }
+    req
+}
+
+/// Whether `req` goes to server.log instead of becoming a notice: its
+/// code is `show = "log"` (error codes spec 6.6). It is logged here.
+fn kept_in_log(req: &n::RaiseRequest, raised: &str) -> bool {
+    let Some(p) = req.problem.as_ref().filter(|p| problem::log_only(p)) else {
+        return false;
+    };
+    log_only_notice(p, raised);
+    true
+}
+
+/// Writes a notice kept from windows to server.log at its severity's
+/// level (error codes spec 6.3).
+fn log_only_notice(p: &pp::Problem, text: &str) {
+    let code = p.code.as_str();
+    match problem::level_of(p.severity) {
+        "info" => tracing::info!(code, "a notice for the log only: {text}"),
+        "warn" => tracing::warn!(code, "a notice for the log only: {text}"),
+        _ => tracing::error!(code, "a notice for the log only: {text}"),
+    }
 }
 
 /// The open notices of `log`, oldest first.
@@ -209,13 +289,26 @@ impl NoticesService<CallCtx> for Notices {
         req: n::RaiseRequest,
     ) -> rt::BoxFuture<'a, Result<n::RaiseReply, NoticesError>> {
         Box::pin(async move {
+            // The text as raised, for server.log when `show` keeps it back.
+            let raised = match &req.problem {
+                Some(p) => one_line(&p.message),
+                None => one_line(&req.message),
+            };
+            let req = with_problem(ctx, req);
             if !matches!(req.level.as_str(), "info" | "warn" | "error") {
                 return Err(bad("level is info, warn or error"));
             }
-            if !valid_code(&req.code) {
-                return Err(bad("code is area/snake_case"));
+            // The envelope's code is the current name; the old field may
+            // keep a renamed code's old name.
+            let current = (req.problem.as_ref()).map_or(req.code.as_str(), |p| p.code.as_str());
+            if !valid_code(current) {
+                return Err(bad("code is owner/snake_case"));
             }
-            check_area(ctx, &req.code)?;
+            check_owner(ctx, current.to_string())?;
+            if kept_in_log(&req, &raised) {
+                return Ok(n::RaiseReply { id: String::new() });
+            }
+            let code = check_owner(ctx, req.code)?;
             let message = one_line(&req.message);
             if message.is_empty() {
                 return Err(bad("message is not empty"));
@@ -224,9 +317,10 @@ impl NoticesService<CallCtx> for Notices {
             let ev = tree::NoticeEvent {
                 id: id.clone(),
                 level: req.level,
-                code: req.code,
+                code,
                 message,
                 next: one_line(&req.next),
+                problem: req.problem,
             };
             append_event(
                 &self.store,
@@ -349,6 +443,16 @@ impl NoticesSink {
     }
 }
 
+/// Who a kernel notice is from: the plugin when it is about a plugin (a
+/// plugin stop, say), so it agrees with the plugin's other carriers; else
+/// the server.
+fn notice_from(addr: &Address) -> String {
+    match (addr.kind(), addr.id()) {
+        (Some("plugin"), Some(name)) => format!("plugin:{name}"),
+        _ => problem::FROM_SERVER.to_owned(),
+    }
+}
+
 impl NoticeSink for NoticesSink {
     fn notice(&self, notice: Notice) {
         let Ok(permit) = Arc::clone(&self.in_flight).try_acquire_owned() else {
@@ -366,15 +470,26 @@ impl NoticeSink for NoticesSink {
         }
         let (store, log) = (Arc::clone(&self.store), self.log.clone());
         let hook = self.hook.clone();
+        let message = match one_line(&notice.detail) {
+            m if m.is_empty() => notice.code.to_owned(),
+            m => m,
+        };
+        let next = one_line(notice.next);
+        let from = notice_from(&notice.addr);
+        let envelope = problem::notice_problem(notice.code, &message, &next, None, &from);
+        // A `log` code never becomes a notice (error codes spec 6.6).
+        if problem::log_only(&envelope) {
+            log_only_notice(&envelope, &format!("{}: {message}", notice.addr));
+            drop(permit);
+            return;
+        }
         let ev = tree::NoticeEvent {
             id: MsgId::generate().to_string(),
-            level: "warn".into(),
-            code: notice.code.to_owned(),
-            message: match one_line(&notice.detail) {
-                m if m.is_empty() => notice.code.to_owned(),
-                m => m,
-            },
-            next: one_line(notice.next),
+            level: problem::level_of(envelope.severity).into(),
+            code: problem::legacy_code(&envelope.code).to_string(),
+            message: envelope.message.clone(),
+            next,
+            problem: Some(envelope),
         };
         self.handle.spawn(async move {
             match append_event(&store, &log, &notice.addr, RAISED, &ev, None, 0).await {
@@ -447,10 +562,12 @@ mod tests {
     }
 
     #[test]
-    fn plugin_areas_map_dashes() {
-        assert_eq!(plugin_area("git-sync"), "git_sync");
-        assert_eq!(plugin_area("notes"), "notes");
-        assert_eq!(code_area("git_sync/x"), "git_sync");
+    fn a_plugin_owns_its_name_and_the_old_underscore_form() {
+        assert!(owns("git-sync", "git-sync") && owns("git-sync", "git_sync"));
+        assert!(owns("notes", "notes") && !owns("notes", "other"));
+        // Only a dashed name has an old form.
+        assert!(!owns("git_sync", "git-sync"));
+        assert_eq!(code_area("git-sync/x"), "git-sync");
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -95,7 +95,7 @@ fn strict_errors(dir: &Path) -> Vec<Problem> {
     checked[0]
         .problems
         .iter()
-        .filter(|p| p.level == manifest::Level::Error)
+        .filter(|p| p.level == manifest::Severity::Error)
         .cloned()
         .collect()
 }
@@ -375,7 +375,7 @@ fn a_call_outside_the_grant_fails_the_check_and_is_refused_at_start() {
     let errors = strict_errors(&dir);
     let scope: Vec<&Problem> = errors
         .iter()
-        .filter(|p| p.code.as_str() == codes::legacy::SCOPE_DENIED.as_str())
+        .filter(|p| p.code.as_str() == codes::CHECK_SCOPE_MISSING.as_str())
         .collect();
     assert_eq!(scope.len(), 1, "{}", codes_of(&errors));
     assert!(

@@ -70,8 +70,9 @@ pub fn no_approvals(thread: &str, named: &str) -> Question {
     }
 }
 
-/// A mode set for `thread` that asks less. None for another mode.
-pub fn mode(thread: &str, mode: &str, named: &str) -> Option<Question> {
+/// A mode set for `thread` that asks less, `label` in the server's words.
+pub fn mode(thread: &str, mode: &str, label: &str, named: &str) -> Question {
+    let other = format!("Change the mode to {}?", inline(label, NAME));
     let (title, may) = match mode {
         "acceptEdits" => (
             "Accept edits without asking?",
@@ -82,14 +83,17 @@ pub fn mode(thread: &str, mode: &str, named: &str) -> Option<Question> {
             "Turn on auto mode?",
             "Most of what the agent does, commands included, then runs without asking you.",
         ),
-        _ => return None,
+        _ => (
+            other.as_str(),
+            "The agent may then do more there without asking you.",
+        ),
     };
-    Some(Question {
+    Question {
         title: title.into(),
         text: format!("{named}\n\n{may} It stays so there until the mode is changed."),
         yes: "Turn on".into(),
         about: format!("mode {thread} {mode}"),
-    })
+    }
 }
 
 /// Another coding agent for `thread`: it gets the conversation, and only

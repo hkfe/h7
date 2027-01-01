@@ -222,6 +222,7 @@
 "h7/manifest_invalid" = { since = "0.6.0" }
 "h7/manifest_name_legacy" = { since = "0.6.0" }
 "h7/manifest_needs_migrate" = { since = "0.6.0" }
+"h7/manifest_reserved" = { since = "0.6.0" }
 "h7/mode_reserved" = { since = "0.6.0", renamed = "h7/check_mode_reserved", alias_until = "0.7.0" }
 "h7/model_failed" = { since = "0.5.0", retired = "0.6.0", doc = "0.5 Model API: the model call failed." }
 "h7/model_invalid" = { since = "0.5.0", retired = "0.6.0", doc = "0.5 Model API: the model request was not valid." }
@@ -324,6 +325,7 @@
 "h7/sdk_key" = { since = "0.6.0" }
 "h7/sdk_node_key" = { since = "0.6.0" }
 "h7/sdk_not_attached" = { since = "0.6.0" }
+"h7/sdk_not_plugin_action" = { since = "0.6.0" }
 "h7/sdk_protocol" = { since = "0.6.0" }
 "h7/sdk_reconnected" = { since = "0.6.0" }
 "h7/sdk_refused" = { since = "0.6.0" }
