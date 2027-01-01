@@ -1415,6 +1415,14 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("permissions: {}", jobs["key"])
         self.assertNotIn("uses:", jobs["key"])
 
+    def test_pack_checks_each_plugin_that_starts_strictly(self):
+        pack = self.jobs()["pack"]
+        self.assertIn('gates.py starts > "$RUNNER_TEMP/starts"', pack)
+        self.assertIn('grep -qxF "plugins/$name" "$RUNNER_TEMP/starts"', pack)
+        self.assertIn("strict=(--strict)", pack)
+        self.assertIn('h7-server plugin check "${strict[@]}" "$dir"', pack)
+        self.assertIn('"$RUNNER_TEMP/packed/$name/check-failed.txt"', pack)
+
     def test_only_the_attest_job_can_mint_an_attestation(self):
         jobs = self.jobs()
         for name, job in jobs.items():
