@@ -39,8 +39,9 @@ filters (each but --grep may repeat, or take a comma-separated list):
                    prints; claude, claude_in, claude_out and claude_err
                    name the same) and plugin (each plugin entry, its time
                    and fault; each letter a plugin sends or gets, as
-                   plugin_out and plugin_in, with its refusal): these two
-                   come only when named
+                   plugin_out and plugin_in, with its refusal) and hook
+                   (each hook chain: its point, time and each plugin's
+                   verdict): these three come only when named
   --type GLOB      what it was: call commands.*, *threads.*, reply;
                    a gateway stream's item by what it carries:
                    stream_chunk gateway.tree (a state-tree batch),
@@ -79,7 +80,7 @@ text. Without --out it prints the trace.`
 const BACKEND_KINDS = ["backend_in", "backend_out", "backend_err"] as const
 /** What `--kind plugin` asks for: the entries, and the letters plugins send and get. */
 const PLUGIN_KINDS = ["plugin", "plugin_out", "plugin_in"] as const
-const KINDS = ["in", "out", "link", "unlink", "log", "lost", ...BACKEND_KINDS, ...PLUGIN_KINDS] as const
+const KINDS = ["in", "out", "link", "unlink", "log", "lost", "hook", ...BACKEND_KINDS, ...PLUGIN_KINDS] as const
 const GROUPS: Record<string, readonly string[]> = {
   wire: ["in", "out"],
   life: ["link", "unlink"],
@@ -514,7 +515,7 @@ export interface ServerState {
 export interface TapAsk {
   logs: boolean
   includeSelf: boolean
-  /** The kinds that come only when named: `backend`, `plugin`. */
+  /** The kinds that come only when named: `backend`, `plugin`, `hook`. */
   kinds: string[]
 }
 
@@ -713,6 +714,7 @@ export function tapAsk(f: Filter): TapAsk {
   const kinds: string[] = []
   if ([...f.kinds].some(isBackend)) kinds.push("backend")
   if (PLUGIN_KINDS.some((k) => f.kinds.has(k))) kinds.push("plugin")
+  if (f.kinds.has("hook")) kinds.push("hook")
   return { logs: f.kinds.size === 0 || f.kinds.has("log"), includeSelf: f.self, kinds }
 }
 
