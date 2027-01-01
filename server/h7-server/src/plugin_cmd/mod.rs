@@ -213,7 +213,7 @@ impl Coded for PluginCmdError {
             }
             PluginCmdError::Layout { .. } => {
                 "move or remove the files named; a plugin folder holds plugin.toml, README.md, \
-                 CHANGELOG.md, src/, tests/ and assets/"
+                 CHANGELOG.md, src/, tests/, assets/, backends/ and models/"
                     .into()
             }
             PluginCmdError::BadName { .. } => "pick a name such as my-plugin".into(),
@@ -503,7 +503,7 @@ pub const VERBS: &[Verb] = &[
     gone_verb(
         "dev",
         false,
-        "list the folder under [plugins] dev in config.toml: H7 loads it and reloads it on save",
+        "run h7 plugin dev on the folder, or list it under [plugins] dev in config.toml: H7 loads it and reloads it on save",
     ),
     gone_verb(
         "play",

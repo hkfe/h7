@@ -3,8 +3,9 @@
 //! Lazy loading on the host (plugin API v3 12): `folder:` and `file:`
 //! triggers wait for a thread to open in a matching folder instead of
 //! loading at start, triggers come from commands, keys and tools when the
-//! manifest writes no `[load] on`, a hook scope loads the plugin at start,
-//! and the plugin log says what loaded it.
+//! manifest writes no `[load] on`, a tool's first call wakes its plugin,
+//! a hook scope loads the plugin at start, and the plugin log says what
+//! loaded it.
 
 use crate::support;
 
@@ -14,6 +15,8 @@ use std::time::Duration;
 use h7_kernel::Address;
 use h7_kernel::budget::RestartPolicy;
 use h7_plugins_host::manifest::{Manifest, parse};
+use h7_plugins_host::tools::Ran;
+use h7_plugins_runtime::tools::Outcome;
 use support::{THREADS, start_host, start_host_dirs, until};
 
 /// A schema-4 plugin folder `name` under `root` with `extra` in its
@@ -166,6 +169,104 @@ async fn with_no_folder_trigger_nothing_follows_the_threads() {
     assert_eq!(status(&h, "derived").as_deref(), Some("waiting"));
     let threads: Address = THREADS.parse().unwrap();
     assert_eq!(h.subs.count(&threads, "appended"), 0);
+}
+
+/// A plugin folder `name` with a `search` and an `other` tool, `load`
+/// in its manifest, and handlers that answer.
+fn tool_plugin(root: &Path, name: &str, load: &str) -> PathBuf {
+    let extra = format!(
+        "{load}[services]\ntools = {{ version = \"^1\" }}\n\
+         [tools.search]\ndescription = \"Finds notes\"\n\
+         input = {{ type = \"object\", properties = {{ text = {{ type = \"string\" }} }} }}\n\
+         [tools.other]\ndescription = \"Does something else\"\n"
+    );
+    let dir = plugin(root, name, &extra);
+    let code = "local Tools = h7:GetService(\"Tools\")\n\
+        Tools:Handle(\"search\", function(input)\n\treturn \"found \" .. input.text\nend)\n\
+        Tools:Handle(\"other\", function()\n\treturn \"other\"\nend)\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    dir
+}
+
+fn output(text: &str) -> Ran {
+    Ran::Outcome(Outcome::Output {
+        text: text.into(),
+        is_error: false,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lazy_tool_plugin_loads_on_its_first_call_and_answers_it() {
+    let plugins = tempfile::tempdir().unwrap();
+    // Derived triggers: its tools, no [load] table.
+    let dir = tool_plugin(plugins.path(), "notes", "");
+    let h = start_host_dirs(
+        tempfile::tempdir().unwrap(),
+        vec![dir],
+        RestartPolicy::plugin(),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(status(&h, "notes").as_deref(), Some("waiting"));
+
+    let tools = h.host.tools();
+    let ran = tools
+        .run("notes", "search", r#"{"text":"milk"}"#.into(), None)
+        .await;
+    assert_eq!(ran, output("found milk"));
+    assert_eq!(status(&h, "notes").as_deref(), Some("running"));
+    assert!(
+        log(&h, "notes").contains(&"loaded by tool:search".to_string()),
+        "{:?}",
+        log(&h, "notes")
+    );
+    // A running plugin takes its other tool's call as it is.
+    let ran = tools.run("notes", "other", "{}".into(), None).await;
+    assert_eq!(ran, output("other"));
+    let causes = (log(&h, "notes").into_iter())
+        .filter(|t| t.starts_with("loaded by"))
+        .count();
+    assert_eq!(causes, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_written_tool_trigger_waits_for_its_own_tool() {
+    let plugins = tempfile::tempdir().unwrap();
+    let dir = tool_plugin(plugins.path(), "picky", "[load]\non = [\"tool:search\"]\n");
+    let h = start_host_dirs(
+        tempfile::tempdir().unwrap(),
+        vec![dir],
+        RestartPolicy::plugin(),
+    )
+    .await;
+    // A written tool: trigger no longer loads it at start.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(status(&h, "picky").as_deref(), Some("waiting"));
+    assert_eq!(fell_back(&h, "picky"), Vec::<String>::new());
+
+    let tools = h.host.tools();
+    // Its other tool is no trigger: the call does not wake it.
+    assert_eq!(
+        tools.run("picky", "other", "{}".into(), None).await,
+        Ran::NotRunning
+    );
+    assert_eq!(status(&h, "picky").as_deref(), Some("waiting"));
+    // Nor does another plugin's tool of the same name.
+    assert_eq!(
+        tools.run("nobody", "search", "{}".into(), None).await,
+        Ran::NotRunning
+    );
+
+    // Two calls at once wake it once, and both are answered.
+    let (a, b) = tokio::join!(
+        tools.run("picky", "search", r#"{"text":"a"}"#.into(), None),
+        tools.run("picky", "search", r#"{"text":"b"}"#.into(), None),
+    );
+    assert_eq!((a, b), (output("found a"), output("found b")));
+    let causes: Vec<String> = (log(&h, "picky").into_iter())
+        .filter(|t| t.starts_with("loaded by"))
+        .collect();
+    assert_eq!(causes, ["loaded by tool:search"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

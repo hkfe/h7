@@ -60,7 +60,7 @@ H7 asks once, before you install a plugin. The install prompt says in plain word
 
 From the shell, `h7 plugin install` and `h7 plugin update` ask in the terminal before they write anything, and `--yes` allows without asking. Where nothing can ask (from a script, or with `/plugin install` inside H7), an install that needs your yes is refused unless you add `--yes`. `h7 plugin consent <name>` shows the prompt of a plugin you loaded yourself and allows what it asks.
 
-Each plugin also shows its tier: Official (H7's own), Verified (a maintainer reviewed it), Community (it passed the library's automated checks), or Unverified (a folder you load yourself from `[plugins] dev` in `config.toml`). [Publishing](../plugins/guide/publishing.md#tiers) has the details.
+Each plugin also shows its tier: Official (H7's own), Verified (a maintainer reviewed it), Community (it passed the library's automated checks), or Unverified (a folder you load yourself with `h7 plugin dev`). [Publishing](../plugins/guide/publishing.md#tiers) has the details.
 
 > Exec checks the program, not its arguments: a plugin allowed to run `git`, `gh` or a shell can run any command as you. Read a plugin before you install it, as you would any script.
 

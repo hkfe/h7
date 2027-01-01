@@ -157,17 +157,37 @@ pub fn engines(
     vault: Arc<Vault>,
     home: Option<&Path>,
 ) -> Result<Vec<Arc<dyn EngineFactory>>, ServerError> {
-    let claude = h7_backend_claude::ClaudeBackend::new()
+    let mut claude = h7_backend_claude::ClaudeBackend::new()
         .map_err(|e| ServerError::start("the claude backend", e))?;
-    let codex = h7_backend_codex::CodexBackend::new()
+    let mut codex = h7_backend_codex::CodexBackend::new()
         .map_err(|e| ServerError::start("the codex backend", e))?;
-    let acp =
+    let mut acp =
         h7_backend_acp::AcpBackend::new().map_err(|e| ServerError::start("the acp backend", e))?;
     // 0.5's built-in ACP agents, under the same ids.
-    let gemini = h7_backend_acp::AcpBackend::gemini()
+    let mut gemini = h7_backend_acp::AcpBackend::gemini()
         .map_err(|e| ServerError::start("the gemini backend", e))?;
-    let opencode = h7_backend_acp::AcpBackend::opencode()
+    let mut opencode = h7_backend_acp::AcpBackend::opencode()
         .map_err(|e| ServerError::start("the opencode backend", e))?;
+    // What installed plugins add (plugin API v3 V2.8): model lists, whose
+    // windows size a moved thread's seed, and the presets the person
+    // agreed to run. Read once, at start.
+    let offered = home
+        .map(h7_plugins_host::backends::offered)
+        .unwrap_or_default();
+    // Every backend takes its lists, as the catalog lists them.
+    with_models(
+        &offered,
+        &mut claude,
+        h7_backend_claude::ClaudeBackend::add_models,
+    );
+    with_models(
+        &offered,
+        &mut codex,
+        h7_backend_codex::CodexBackend::add_models,
+    );
+    for backend in [&mut acp, &mut gemini, &mut opencode] {
+        with_models(&offered, backend, h7_backend_acp::AcpBackend::add_models);
+    }
     let program_for: Option<ProgramFor> = home.map(|home| {
         let home = home.to_path_buf();
         Arc::new(move |id: &str| crate::programs::program_for(&home, id)) as ProgramFor
@@ -180,13 +200,56 @@ pub fn engines(
         };
         Arc::new(f) as Arc<dyn EngineFactory>
     };
-    Ok(vec![
+    let mut built = vec![
         factory(Arc::new(claude)),
         factory(Arc::new(codex)),
         factory(Arc::new(acp)),
         factory(Arc::new(gemini)),
         factory(Arc::new(opencode)),
-    ])
+    ];
+    let ids: Vec<String> = (built.iter())
+        .map(|f| f.manifest().backend.id.clone())
+        .collect();
+    let taken: Vec<&str> = ids.iter().map(String::as_str).collect();
+    for (plugin, preset) in offered.presets_without(&taken) {
+        match h7_backend_acp::AcpBackend::from_preset(preset.manifest.clone()) {
+            Ok(mut backend) => {
+                with_models(
+                    &offered,
+                    &mut backend,
+                    h7_backend_acp::AcpBackend::add_models,
+                );
+                built.push(factory(Arc::new(backend)));
+            }
+            Err(e) => tracing::warn!(
+                plugin = %plugin,
+                backend = %preset.id(),
+                error = %e,
+                "a plugin's preset is not valid; it is left out"
+            ),
+        }
+    }
+    Ok(built)
+}
+
+/// The way a backend takes a model list (each backend's `add_models`).
+type AddModels<B> = fn(
+    &mut B,
+    &h7_backend_contract::ModelList,
+) -> Result<Vec<String>, h7_backend_contract::ManifestError>;
+
+/// Adds the model lists plugins ship for `backend` to it, with `add`.
+fn with_models<B: h7_backend_contract::Backend>(
+    offered: &h7_plugins_host::backends::Offered,
+    backend: &mut B,
+    add: AddModels<B>,
+) {
+    let id = backend.id().to_owned();
+    for (plugin, list) in offered.lists_for(&id) {
+        if let Err(e) = add(backend, list) {
+            h7_plugins_host::backends::not_added(plugin, &id, &e);
+        }
+    }
 }
 
 /// The process pool `[limits] process_pool` asks for: `None` when it is 0

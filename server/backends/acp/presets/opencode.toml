@@ -32,6 +32,7 @@ transport = "http"
 
 [install]
 program = "opencode"
+args = ["acp"]
 hint = "Install OpenCode: npm install -g @opencode/cli"
 
 # How a thread's history reaches OpenCode when a thread moves here

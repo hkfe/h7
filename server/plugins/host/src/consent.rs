@@ -7,6 +7,10 @@
 //! `consent = "install"` is asked at install, one with `"first_use"` the
 //! first time the plugin calls into it. A default plugin is never
 //! installed through a prompt, so it is asked both kinds on first use.
+//!
+//! A preset a plugin ships (`backends/<id>.toml`, plugin API v3 V2.8) is
+//! asked with its program and arguments, and asked again whenever they
+//! change: the lock keeps a hash of them per preset.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -95,11 +99,53 @@ pub struct Ask {
     /// install agrees to each, and the lock records it until the person
     /// takes it back. For an update, only the ones it adds.
     pub scopes: Vec<Asked>,
+    /// The presets a yes lets run: new ones, and ones whose program or
+    /// arguments changed since the person agreed.
+    pub presets: Vec<AskedPreset>,
     /// The installed plugins it updates (plugin API v3 17.2): the
     /// question shows only what each adds and drops. When the plugin
     /// asked for adds nothing sensitive, `name` is the first update that
     /// does, so the question leads with what needs the yes.
     pub updates: Vec<Update>,
+}
+
+/// One preset an install asks about: the agent a plugin adds and the
+/// program it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskedPreset {
+    /// The plugin that ships it.
+    pub plugin: String,
+    /// Its backend id.
+    pub id: String,
+    /// Its name, as the backend list shows it.
+    pub name: String,
+    pub program: String,
+    pub args: Vec<String>,
+    /// The person agreed to another program or other arguments before.
+    pub changed: bool,
+}
+
+impl AskedPreset {
+    /// The sentence the question adds for it.
+    pub fn text(&self) -> String {
+        let who = &self.plugin;
+        let run = if self.args.is_empty() {
+            format!("`{}`", self.program)
+        } else {
+            format!("`{} {}`", self.program, self.args.join(" "))
+        };
+        if self.changed {
+            format!(
+                " {who} changed the agent {} ({}): it now runs {run}.",
+                self.name, self.id
+            )
+        } else {
+            format!(
+                " {who} adds the agent {} ({}), which runs {run}.",
+                self.name, self.id
+            )
+        }
+    }
 }
 
 /// An installed plugin a change moves to a new build.
@@ -179,6 +225,9 @@ impl Ask {
             };
             q.push_str(&format!(" {who} asks for {}: {}", s.tool, s.doc));
             q.push_str(&reason(s.why.as_deref()));
+        }
+        for p in &self.presets {
+            q.push_str(&p.text());
         }
         q
     }

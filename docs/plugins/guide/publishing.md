@@ -59,7 +59,7 @@ Plugins use semantic versions, and the gate holds you to them:
 
 Each call is `stable`, `proposed` or `internal`, and the API reference marks the ones that are not stable.
 
-- A `proposed` call works only while the plugin runs from a dev folder (listed under `[plugins] dev` in `config.toml`). `h7 plugin check` warns about it, and the gate refuses a plugin that uses one.
+- A `proposed` call works only while the plugin runs from a dev folder (`h7 plugin dev`). `h7 plugin check` warns about it, and the gate refuses a plugin that uses one.
 - An `internal` call works only for the plugins the schema names. For any other plugin, `h7 plugin check` fails and the call is refused.
 - A call marked `@since 3.x` is newer than plugin API 3.0. `h7 plugin check` fails when `[h7] min` names an H7 older than the first one that has it; the problem names the release to set.
 
@@ -88,6 +88,6 @@ Your GitHub account is listed as the owner of `plugins/<name>/` in `.github/CODE
 | Official | H7's own plugins |
 | Verified | a community plugin a maintainer has reviewed; checked again when it adds a service or scope |
 | Community | any other plugin in the library |
-| Unverified | a folder loaded from `[plugins] dev`; never in the library |
+| Unverified | a folder loaded with `h7 plugin dev`; never in the library |
 
 A higher tier wins a key or row conflict with a lower one.

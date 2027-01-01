@@ -25,6 +25,7 @@ mod mcp;
 mod node;
 mod offers;
 mod pair;
+mod plugin_backends;
 mod plugin_cmd;
 mod plugin_settings;
 mod plugin_test;
