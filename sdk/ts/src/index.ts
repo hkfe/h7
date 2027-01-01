@@ -78,7 +78,7 @@ export {
   type Where,
 } from "./client/catalog.js"
 export { decodeCommand, type DecodedOption, decodeOption } from "./client/option.js"
-export { type Action, ActionMode, ArgKind, type Choice, type Command, type CommandArg, type Option, OptionKind } from "./gen/pb/h7/svc/catalog_pb.js"
+export { type Action, ActionMode, ArgKind, type Choice, type Command, type CommandArg, type LayerValue, type Option, OptionKind, SettingLayer } from "./gen/pb/h7/svc/catalog_pb.js"
 // Client parity: the generic Option form and choice list (non-drawing logic shared by every client).
 export {
   type ChangeResult,
@@ -157,11 +157,28 @@ export {
   NOTE_MAX_TTL_MS,
   NOTE_TTL_MS,
   patternProblem,
+  type PickerHost,
   PREVIEW_EVENT,
   SEEN_INTENTS,
   type Toast,
   ToastQueue,
 } from "./client/intents.js"
+// The replaceable picker (plugin API v3 9.3): a plugin draws pick and multi asks, the window answers.
+export {
+  askShown,
+  PICKER_CLIENT,
+  PICKER_DRAW_MS,
+  PICKER_MOUNT,
+  PICKER_SETTING,
+  type PickerChoice,
+  pickerChoice,
+  type PickerEventKind,
+  type PickerFault,
+  type PickerFeed,
+  pickerPlugin,
+  ProvidedPicker,
+  providerDraws,
+} from "./model/picker.js"
 // Presentation policy (contract spec 6.4): which mounts and toasts a window draws now.
 export {
   forWindow,
@@ -226,6 +243,17 @@ export {
   UNKNOWN_WINDOW,
 } from "./model/routes.js"
 export { type QueuedRow, QueueEdits, queueOf } from "./model/queue.js"
+export { type Pack, packAnswer, type PackGroup, type PackItem, packOf } from "./model/pack.js"
+export {
+  type LayerCatalog,
+  layerValue,
+  originOf,
+  resetRequest,
+  saveThreadSettings,
+  setRequest,
+  settingsFor,
+  takesLayer,
+} from "./model/settings.js"
 export { send, type SendOptions, type SendResult, type SendTransport } from "./model/send.js"
 // Pairing (contract spec 6.4): the key store and pairing steps; each platform supplies storage.
 export {

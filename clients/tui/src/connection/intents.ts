@@ -13,6 +13,11 @@
 // then shows as a pick that filters what came; its title says when more
 // were left.
 //
+// A pick or multi a picker provider draws (plugin API v3 9.3) carries the
+// provider's mount: the App draws it in place of its own rows, and still
+// moves, filters and answers over the ask's own choices. When the
+// provider fails later, a `pick_native` piece puts the rows back.
+//
 // A mount or thread an intent names may reach the replica after the intent
 // (the plugin wrote the mount, then replied): it waits for it up to
 // VIEW_WAIT_MS, then says so in this window. The TUI declines nothing
@@ -36,6 +41,7 @@ import {
   type Note,
   problemOf,
   type ProblemWarnings,
+  type ProvidedPicker,
   type Reply,
   Tone,
   type View,
@@ -66,6 +72,8 @@ export interface IntentWindow {
   pluginLog(plugin: string): Promise<string[]>
   /** An ask for the prompt at `prompt` came to this window: it pops up here, not as a card in its chat. */
   asked(prompt: string): void
+  /** A pack view (plugin API v3 spec 11.3) for the Prompt at `prompt`: shown here, or taken away on close. */
+  pack(prompt: string, op: IntentOp): void
   ui(message: UiMessage): void
 }
 
@@ -172,14 +180,16 @@ export class TuiIntents implements IntentSurface {
     return this.view("close", view)
   }
 
-  ask(ask: Ask, pages?: AskPages): Promise<AskResult> {
-    if (!ask.source || !pages) return this.show(ask, ask.choices)
+  ask(ask: Ask, pages?: AskPages, picker?: ProvidedPicker): Promise<AskResult> {
+    if (!ask.source || !pages) return this.show(ask, ask.choices, picker)
     return loadAskPages(pages, "", PAGED_ROWS).then(
       (page) => {
         // A paged ask that gave nothing has nothing to pick.
         if (page.choices.length === 0) return this.failed(ask, "it has no choices")
+        // The provider draws the rows this window lists, and no others.
+        picker?.listed(page.choices, page.more)
         // The TUI does not page again as the person types: it says the list is cut.
-        return this.show(page.more ? { ...ask, question: `${ask.question} (only the first ${PAGED_ROWS.toLocaleString("en")} are listed)` } : ask, page.choices)
+        return this.show(page.more ? { ...ask, question: `${ask.question} (only the first ${PAGED_ROWS.toLocaleString("en")} are listed)` } : ask, page.choices, picker)
       },
       (error: unknown) => this.failed(ask, error instanceof Error ? error.message : String(error)),
     )
@@ -191,7 +201,7 @@ export class TuiIntents implements IntentSurface {
     return { cancelled: true }
   }
 
-  private show(ask: Ask, listed: readonly AskChoice[]): Promise<AskResult> {
+  private show(ask: Ask, listed: readonly AskChoice[], picker?: ProvidedPicker): Promise<AskResult> {
     const confirm = ask.form === AskForm.CONFIRM
     // A group's choices together, each group where its first choice is.
     const choices = confirm ? [{ id: "yes", label: "Yes", detail: undefined }, { id: "no", label: "No", detail: undefined }] : askGroups(listed).flatMap((g) => g.choices)
@@ -204,6 +214,11 @@ export class TuiIntents implements IntentSurface {
       ...("keywords" in c && c.keywords.length > 0 ? { keywords: [...c.keywords] } : {}),
     }))
     const preview = ask.preview?.plugin && ask.preview.mount ? { plugin: ask.preview.plugin, mount: ask.preview.mount } : undefined
+    const provider = picker && !confirm && !text ? { plugin: picker.plugin, mount: picker.mount } : undefined
+    // The provider failed: this window's own rows from now on.
+    picker?.fellBack.connect(() => {
+      if (this.asks.has(ask.prompt)) this.window.ui({ type: "ui", ui_id: ask.prompt, piece: { kind: "pick_native", ui_id: ask.prompt } })
+    })
     return new Promise((resolve) => {
       // Asked again with the same prompt: the older ask is cancelled, the newer one shows.
       this.asks.get(ask.prompt)?.resolve({ cancelled: true })
@@ -222,6 +237,7 @@ export class TuiIntents implements IntentSurface {
           ...(ask.form === AskForm.MULTI ? { multi: true } : {}),
           ...(text && ask.pattern ? { pattern: ask.pattern } : {}),
           ...(preview && !text ? { preview } : {}),
+          ...(provider ? { provider } : {}),
         },
       })
     })
@@ -343,7 +359,10 @@ export class TuiIntents implements IntentSurface {
         this.send(op, view, { kind: "help" }, told)
         return DONE
       case ViewKind.PACK:
-        this.send(op, view, { kind: "pack" }, told)
+        // A pack with a Prompt (folder settings, spec 11.3) is listed and
+        // answered here; without one the window shows what a pack holds.
+        if (view.prompt) this.window.pack(view.prompt, op)
+        else this.send(op, view, { kind: "pack" }, told)
         return DONE
       case ViewKind.LOG: {
         const plugin = view.pluginLog ?? ""

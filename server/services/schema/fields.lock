@@ -582,6 +582,16 @@ reach = 2
 point = "string"
 reach = "HookReach"
 
+[messages."h7.svc.catalog.LayerValue".live]
+layer = 1
+value = 2
+
+[messages."h7.svc.catalog.LayerValue".retired]
+
+[messages."h7.svc.catalog.LayerValue".types]
+layer = "SettingLayer"
+value = "string?"
+
 [messages."h7.svc.catalog.ModelEntry".live]
 context_window = 8
 default = 5
@@ -660,7 +670,9 @@ help = 3
 id = 1
 kind = 4
 label = 2
+layers = 14
 list = 11
+origin = 13
 reason = 9
 secret = 12
 source = 10
@@ -676,7 +688,9 @@ help = "string"
 id = "string"
 kind = "OptionKind"
 label = "string"
+layers = "list<LayerValue>"
 list = "bool?"
+origin = "SettingLayer?"
 reason = "string?"
 secret = "bool?"
 source = "string"
@@ -912,12 +926,16 @@ options = "list<Option>"
 
 [messages."h7.svc.catalog.SetRequest".live]
 id = 1
+layer = 3
+thread = 4
 value = 2
 
 [messages."h7.svc.catalog.SetRequest".retired]
 
 [messages."h7.svc.catalog.SetRequest".types]
 id = "string"
+layer = "SettingLayer?"
+thread = "address?"
 value = "string"
 
 [messages."h7.svc.catalog.SettingChangedEvent".live]
@@ -2588,6 +2606,7 @@ mount = 3
 option = 5
 plugin = 2
 plugin_log = 6
+prompt = 7
 thread = 4
 
 [messages."h7.svc.intents.View".retired]
@@ -2598,6 +2617,7 @@ mount = "string?"
 option = "string?"
 plugin = "string?"
 plugin_log = "string?"
+prompt = "address?"
 thread = "address?"
 
 [messages."h7.svc.limits.ChangedEvent".live]
@@ -6757,6 +6777,13 @@ elevated = 2
 normal = 1
 
 [enums."h7.svc.catalog.Risk".retired]
+
+[enums."h7.svc.catalog.SettingLayer".live]
+folder = 2
+global = 1
+thread = 3
+
+[enums."h7.svc.catalog.SettingLayer".retired]
 
 [enums."h7.svc.commands.Action".live]
 help = 3
