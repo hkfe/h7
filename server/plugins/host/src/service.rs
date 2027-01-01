@@ -24,6 +24,10 @@
 //! as `[calls.reply]` so the Warden can check it (Task 9); here a plugin
 //! sender is refused, and `by` is taken from the body only when the desk
 //! sends it.
+//!
+//! `run_hook` (plugin API v3 8.3) runs a hook point's chain for the
+//! thread actor, the only holder of `plugins:hooks`. It waits on plugins,
+//! so it runs on its own task too, bounded by the chain's deadline.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -41,7 +45,7 @@ use h7_services_api::pb::common::{Call, Event, call::Target};
 use h7_services_api::pb::config::PluginSettingsSavedEvent;
 use h7_services_api::pb::plugins::{
     InstallReply, InstallRequest, ListReply, LogLine as PbLogLine, LogReply, LogRequest,
-    ReadOnlyRequest, ReloadRequest, RemoveRequest, UpdateReply, UpdateRequest,
+    ReadOnlyRequest, ReloadRequest, RemoveRequest, RunHookRequest, UpdateReply, UpdateRequest,
 };
 use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::pb::thread::{CreatedEvent, SessionStartedEvent};
@@ -708,6 +712,7 @@ impl PluginsServiceActor {
                     .map_err(|e| coded(&e))
             })),
             "reply" => Some(self.on_reply(ctx, &letter.from, &args).await),
+            "run_hook" => self.run_hook(ctx, &letter, &args).err().map(Err),
             "reload" | "install" | "update" | "remove" | "read_only" => self
                 .spawn_call(ctx, &letter, method.as_str(), args)
                 .err()
@@ -717,6 +722,38 @@ impl PluginsServiceActor {
         if let Some(result) = now {
             let _ = ctx.reply(&letter, reply_body(result));
         }
+        Ok(())
+    }
+
+    /// `run_hook` on its own task: the chain waits on plugins, and its
+    /// deadline bounds it. A plugin never runs a chain.
+    fn run_hook(&self, ctx: &Ctx, letter: &Letter, args: &[u8]) -> Result<(), ServiceError> {
+        if is_plugin(&letter.from) {
+            return Err(ServiceError::new(
+                codes::DENIED.as_str(),
+                "a plugin cannot run a hook chain",
+                "only the thread actor runs hook chains",
+            ));
+        }
+        let req: RunHookRequest = decode(args)?;
+        // No time left would starve every hook and run none.
+        if req.deadline_ms == 0 {
+            return Err(ServiceError::new(
+                codes::BAD_ARGUMENT.as_str(),
+                "deadline_ms is 0, so no hook could run",
+                "send what is left of the chain's deadline, more than 0",
+            ));
+        }
+        let (ctx, from, id) = (ctx.clone(), letter.from.clone(), letter.id);
+        let host = self.host();
+        tokio::spawn(async move {
+            let deadline = Duration::from_millis(u64::from(req.deadline_ms));
+            let result = host
+                .run_hook(&req.point, req.input, deadline)
+                .await
+                .map(|r| r.encode_to_vec());
+            answer(&ctx, from, id, result).await;
+        });
         Ok(())
     }
 
