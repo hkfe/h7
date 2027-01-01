@@ -1,5 +1,9 @@
 # approvals
 
+## 0.10.0
+
+- New setting `deny_push_after_failed_tests`, off by default: denies a `git push` while the last test run in the same thread failed, on every backend. It is a `tool.check` handler and reads the thread's tool calls and results (`threads`), so this version asks for the hook permission.
+
 ## 0.9.0
 
 - Teaches rules by tool kind, which hold on every backend: `run(git push*)`, `edit(**/.env)`, `create(...)`, `look(...)`, `web`, and `<plugin>.<tool>` for a plugin's tools. H7 reads the old names as kinds (`Bash(x)` as `run(x)`, `Write(x)` and `Edit(x)` as `edit(x)` plus `create(x)`, `Read(x)` as `look(x)`), so existing lists keep working, on every backend. Any other tool name matches only that name, and H7 says so once.
