@@ -9,10 +9,16 @@ pub enum Line {
     Help,
     Quit,
     Version,
+    /// `/account ...`: the words as typed, since a name can have spaces.
+    Account(String),
     /// `/log [lines] [warn|error] [h7/<code>]`.
     Log(crate::log::LogQuery),
     /// `/plugin ...`.
     Plugin(crate::plugin::PluginVerb),
+    /// `/explain <code>`.
+    Explain(String),
+    /// `/model`, `/mode`, `/effort` or `/backend`.
+    Catalog(crate::catalog_cmds::CatalogLine),
 }
 
 /// Why a line is not a built-in command.
@@ -55,6 +61,7 @@ pub fn parse(line: &str) -> Result<Line, ParseError> {
     let Some(name) = words.next() else {
         return Err(ParseError::NotACommand);
     };
+    let typed = line.trim_start().strip_prefix(name).unwrap_or_default();
     let rest: Vec<&str> = words.collect();
     let bare = |l: Line, usage: &'static str| {
         if rest.is_empty() {
@@ -63,15 +70,23 @@ pub fn parse(line: &str) -> Result<Line, ParseError> {
             Err(ParseError::Usage(usage))
         }
     };
-    match name.to_ascii_lowercase().as_str() {
+    let lower = name.to_ascii_lowercase();
+    if let Some(line) = crate::catalog_cmds::parse_words(&lower, &rest) {
+        return line.map(Line::Catalog).map_err(ParseError::Usage);
+    }
+    match lower.as_str() {
         "help" => bare(Line::Help, "/help"),
         "quit" => bare(Line::Quit, "/quit"),
         "version" => bare(Line::Version, "/version"),
+        "account" => Ok(Line::Account(typed.trim().to_string())),
         "log" => crate::log::parse_words(&rest)
             .map(Line::Log)
             .map_err(ParseError::Usage),
         "plugin" | "plugins" => crate::plugin::parse_words(&rest)
             .map(Line::Plugin)
+            .map_err(ParseError::Usage),
+        "explain" => crate::explain::parse_words(&rest)
+            .map(Line::Explain)
             .map_err(ParseError::Usage),
         _ => Err(ParseError::Unknown(name.to_string())),
     }

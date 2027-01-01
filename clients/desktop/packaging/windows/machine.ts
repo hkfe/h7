@@ -6,7 +6,8 @@ import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 import { DESKTOP } from "../../scripts/installers"
-import { answers, type Env, stopServer, trialHome, tryApp } from "../../scripts/try_app"
+import { answers, pair, serve, stopServer } from "../../scripts/server"
+import { type Env, trialHome, tryApp } from "../../scripts/try_app"
 
 export interface State {
   /** H7's line in the list of installed apps. */
@@ -138,13 +139,14 @@ export function windowsMachine(): Machine {
     },
     async startServer(path, folder) {
       const { home, env } = trialHome(folder)
-      const child = spawn(path, [], { env, cwd: home, stdio: "ignore", windowsHide: true })
+      await pair(path, home)
+      const child = spawn(path, serve(home), { env, cwd: home, stdio: "ignore", windowsHide: true })
       let ended: string | undefined
       child.on("error", (error) => (ended = error.message))
       child.on("exit", (code) => (ended = `it ended with ${code}`))
       child.unref()
       const deadline = Date.now() + 30_000
-      while (!(await answers(home))) {
+      while (!(await answers(home).catch(() => false))) {
         if (ended !== undefined || Date.now() > deadline) {
           child.kill()
           throw new Error(`${path} does not answer: ${ended ?? "30 s have passed"}`)

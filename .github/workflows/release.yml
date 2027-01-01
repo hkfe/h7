@@ -3,7 +3,7 @@ name: Release
 # Builds H7 for every supported target from tag vX.Y.Z and publishes the
 # GitHub Release. Tag release calls this after it creates the tag. Run it by
 # hand (Actions > Release > Run workflow) only to retry a release whose tag
-# exists but whose GitHub Release does not. See RELEASING.md.
+# exists but whose GitHub Release does not. See docs/contributing/releasing.md.
 #
 # The build itself is build.yml (workflow_call): h7 and h7-server for each
 # target, smoke tested, one archive per target with its SHA-256.
@@ -106,7 +106,7 @@ jobs:
           merge-multiple: true
 
       # A Homebrew formula, a Scoop manifest, winget manifests and .debs,
-      # as release assets (docs/packages.md says how they are published).
+      # as release assets (docs/reference/packages.md says how they are published).
       - name: Package recipes
         run: |
           set -euo pipefail

@@ -6,6 +6,7 @@
 import { afterEach, expect, test } from "bun:test"
 
 import { create, toBinary } from "@bufbuild/protobuf"
+import { H7Error } from "@h7/client"
 import { CommandSchema, OptionKind, OptionSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 import { GATEWAY_REFUSALS } from "@h7/client/testing"
 
@@ -177,13 +178,13 @@ async function onOpus(world: World, options: (typeof EFFORT & { value?: string }
   await changedUntil(world.app, () => world.app.selectionLabels().model === "Opus")
 }
 
-test("catalog: the / menu is the window's own commands, then the catalog's; a catalog row of an own name is left out", async () => {
+test("catalog: the / menu is the window's own commands the catalog does not list, then the catalog's", async () => {
   w = await sdkWorld()
-  const row = (name: string) => toBinary(CommandSchema, create(CommandSchema, { name, description: `the ${name} command`, source: "plugin:x" }))
-  w.gw.set(CATALOG, "Catalog", "commands", [row("plan"), row("model")])
+  const row = (name: string, source = "plugin:x") => toBinary(CommandSchema, create(CommandSchema, { name, description: `the ${name} command`, source }))
+  w.gw.set(CATALOG, "Catalog", "commands", [row("plan"), row("model", "builtin"), row("quit", "client")])
   await changedUntil(w.app, () => w!.app.commandList().some((c) => c.name === "plan"))
   type(w.app, "/")
-  expect(w.app.menu()!.map((c) => c.name)).toEqual(["clear", "resume", "model", "effort", "mode", "backend", "plan"])
+  expect(w.app.menu()!.map((c) => c.name)).toEqual(["clear", "resume", "plan", "model", "quit"])
   expect(w.app.menu()!.find((c) => c.name === "model")!.source).toBe("builtin")
 })
 
@@ -348,9 +349,71 @@ test("usage limits: the window keeps the account's limits as the thread's backen
   say(w.gw, { kind: "limits", session: 0.42, weekly: 0.18, limited: false })
   await waitFor(() => w!.app.usageLimits?.session === 0.42, "the limits")
   expect(w.app.usageLimits).toEqual({ session: 0.42, weekly: 0.18, resetsAtMs: undefined, limited: false })
-  say(w.gw, { kind: "limits", session: 1, resets_at_ms: 1_800_000, limited: true })
+  const reset = Date.now() + 3_600_000
+  say(w.gw, { kind: "limits", session: 1, resets_at_ms: reset, limited: true })
   await waitFor(() => w!.app.usageLimits?.limited === true, "limited")
-  expect(w.app.usageLimits).toEqual({ session: 1, weekly: undefined, resetsAtMs: 1_800_000, limited: true })
+  expect(w.app.usageLimits).toEqual({ session: 1, weekly: undefined, resetsAtMs: reset, limited: true })
+})
+
+test("usage limits: a move to another backend or account clears those of the one it left", async () => {
+  w = await sdkWorld()
+  say(w.gw, { kind: "limits", limited: false, paid_extra: true })
+  await waitFor(() => w!.app.usageLimits?.paidExtra === true, "paid extra usage")
+  say(w.gw, { kind: "swapped", from: "claude", backend: "claude.k7fm2q9x" })
+  await waitFor(() => w!.app.usageLimits === undefined, "no limits")
+  say(w.gw, { kind: "limits", session: 0.1, limited: false })
+  await waitFor(() => w!.app.usageLimits?.session === 0.1, "the new account's limits")
+  expect(w.app.usageLimits?.paidExtra).toBeUndefined()
+})
+
+test("usage limits: a new chat on the same account keeps its limits", async () => {
+  w = await sdkWorld()
+  say(w.gw, { kind: "limits", session: 0.5, limited: false })
+  await waitFor(() => w!.app.usageLimits?.session === 0.5, "the limits")
+  say(w.gw, { kind: "swapped", from: "claude", backend: "claude" })
+  say(w.gw, { kind: "text", text: "after the swap" })
+  await waitFor(() => hasText(w!.app, "after the swap"), "the entry after the swap")
+  expect(w.app.usageLimits?.session).toBe(0.5)
+})
+
+test("usage limits: a thread shows what another thread on its account was told last", async () => {
+  w = await sdkWorld()
+  w.gw.set(T1, "Thread", "backend", "claude")
+  say(w.gw, { kind: "limits", session: 0.1, limited: false })
+  await waitFor(() => w!.app.usageLimits?.session === 0.1, "the thread's own limits")
+  w.ports.limits.set("claude", { kind: "limits", session: 0.6, limited: false })
+  w.ports.limits.set("claude.k7fm2q9x", { kind: "limits", session: 0.9, limited: false })
+  w.ports.limitsChanged()
+  await waitFor(() => w!.app.usageLimits?.session === 0.6, "the limits of its account")
+})
+
+test("usage limits: a move shows the last limits of the account it goes to", async () => {
+  w = await sdkWorld()
+  const work = "claude.k7fm2q9x"
+  w.ports.limits.set("claude", { kind: "limits", session: 1, limited: true })
+  // The window learns the thread's backend after its log.
+  w.gw.set(T1, "Thread", "backend", "claude")
+  await waitFor(() => w!.app.usageLimits?.limited === true, "limited")
+  w.ports.limits.set(work, { kind: "limits", session: 0.2, limited: false })
+  // The log says it before the thread's node does.
+  say(w.gw, { kind: "swapped", from: "claude", backend: work })
+  await waitFor(() => w!.app.usageLimits?.session === 0.2, "the limits of the new account")
+  expect(w.app.usageLimits?.limited).toBe(false)
+  // Back to one that reported nothing: no numbers, and none of the other's.
+  w.ports.limits.clear()
+  say(w.gw, { kind: "swapped", from: work, backend: "claude" })
+  await waitFor(() => w!.app.usageLimits === undefined, "no limits")
+})
+
+test("usage limits: opening a thread asks for the limits of the account it moved to", async () => {
+  w = await sdkWorld()
+  w.gw.set(T1, "Thread", "backend", "claude")
+  say(w.gw, { kind: "limits", session: 1, limited: true })
+  say(w.gw, { kind: "swapped", from: "claude", backend: "codex.k7fm2q9x" })
+  w.ports.limits.set("codex.k7fm2q9x", { kind: "limits", weekly: 0.3, limited: false })
+  await w.app.open(T1)
+  await waitFor(() => w!.app.usageLimits?.weekly === 0.3, "its limits")
+  expect(w.app.usageLimits?.limited).toBe(false)
 })
 
 test("thread usage: the window reads the shown thread's context and cost from its Thread node", async () => {
@@ -371,28 +434,69 @@ test("limits waits: the window keeps what waits on the server's Limits nodes", a
   await waitFor(() => w!.app.serverWaits === 0, "none waiting")
 })
 
-test("rename: the action puts /rename and the title in the input, and Enter is thread.rename", async () => {
+test("rename: the action puts /rename and the title in the input, and Enter is commands.run (the chats plugin's)", async () => {
   w = await sdkWorld()
-  w.app.runAction("ui.rename_thread")
+  w.app.runAction("actions.rename_thread")
   expect(w.app.composer.text()).toStartWith("/rename ")
   w.app.composer.clear()
   type(w.app, "/rename the new name")
   press(w.app, "enter")
-  await waitFor(() => w!.calls.includes(`rename ${T1} the new name`), "the rename")
+  await waitFor(() => w!.calls.includes(`run /rename the new name ${T1}`), "the rename")
   expect(w.calls.some((c) => c.startsWith("send"))).toBe(false)
 })
 
-test("pin and fork: the actions are thread.pin and thread.fork on the open thread", async () => {
+test("pin and fork: the actions are /pin and /fork through commands.run, for the plugins", async () => {
   w = await sdkWorld()
-  w.app.runAction("ui.pin_thread")
-  await waitFor(() => w!.calls.includes(`pin ${T1} true`), "the pin")
-  w.app.runAction("ui.fork_thread")
-  await waitFor(() => w!.calls.includes(`fork ${T1}`), "the fork")
+  w.app.runAction("actions.pin_thread")
+  await waitFor(() => w!.calls.includes(`run /pin ${T1}`), "the pin")
+  w.app.runAction("actions.fork_thread")
+  await waitFor(() => w!.calls.includes(`run /fork ${T1}`), "the fork")
+})
+
+test("pin and fork with no plugin to run them: a toast says so and nothing goes to the agent", async () => {
+  w = await sdkWorld()
+  w.ports.runCommand = async () => {
+    throw new H7Error("h7/command_unknown", "no such command")
+  }
+  w.app.runAction("actions.pin_thread")
+  await waitFor(() => w!.app.toast?.text === "No plugin runs /pin", "the pin toast")
+  w.app.runAction("actions.fork_thread")
+  await waitFor(() => w!.app.toast?.text === "No plugin runs /fork", "the fork toast")
+  expect(w.calls.some((c) => c.startsWith("send"))).toBe(false)
+})
+
+test("/quit and /clear run in the window: the server is not asked", async () => {
+  w = await sdkWorld()
+  type(w.app, "/clear")
+  press(w.app, "enter")
+  await waitFor(() => w!.calls.filter((c) => c.startsWith("open ")).length === 2, "the new chat")
+  type(w.app, "/quit")
+  press(w.app, "enter")
+  await untilApp(w.app, () => w!.app.quit)
+  expect(w.calls.some((c) => c.startsWith("run "))).toBe(false)
+})
+
+test("/backend codex --new reaches the server as typed", async () => {
+  w = await sdkWorld()
+  type(w.app, "/backend codex --new")
+  press(w.app, "enter")
+  await waitFor(() => w!.calls.includes(`run /backend codex --new ${T1}`), "the command")
+  expect(w.calls.some((c) => c.startsWith("send"))).toBe(false)
+})
+
+test("an agent's command the server does not know goes to the thread as typed", async () => {
+  w = await sdkWorld()
+  w.ports.runCommand = async () => {
+    throw new H7Error("h7/command_unknown", "no such command")
+  }
+  type(w.app, "/compact now")
+  press(w.app, "enter")
+  await waitFor(() => w!.calls.includes("send /compact now"), "the send")
 })
 
 test("clear notice: with nothing the server can clear, the action says so", async () => {
   w = await sdkWorld()
-  w.app.runAction("ui.clear_notice")
+  w.app.runAction("actions.clear_notice")
   await waitFor(() => w!.app.toast?.text.includes("No notice") === true, "the toast")
 })
 

@@ -12,6 +12,7 @@ import type { Address } from "../address.js"
 import { H7Error } from "../errors.js"
 import type { ExpectedServer } from "../wire/handshake.js"
 import { fromHex } from "../wire/keys.js"
+import { Codes } from "../gen/errors.js"
 
 export function knownKeysPath(home: string): string {
   return join(home, "identity", "known.toml")
@@ -45,9 +46,9 @@ function keyTables(text: string): string[] {
  */
 export function nodeKeyIn(text: string, node: Address, where = "identity/known.toml"): Uint8Array {
   const entry = keyTables(text).find((t) => field(t, "kind") === "node" && field(t, "petname") === node.node)
-  if (!entry) throw H7Error.sdk("h7/sdk_node_key", `${where} lists no node key named ${node.node}`)
+  if (!entry) throw H7Error.sdk(Codes.SDK_NODE_KEY, `${where} lists no node key named ${node.node}`)
   const hex = field(entry, "public") ?? ""
-  if (!/^[0-9a-fA-F]{64}$/.test(hex)) throw H7Error.sdk("h7/sdk_node_key", `${where}: the key of ${node.node} is not 64 hex characters`)
+  if (!/^[0-9a-fA-F]{64}$/.test(hex)) throw H7Error.sdk(Codes.SDK_NODE_KEY, `${where}: the key of ${node.node} is not 64 hex characters`)
   return fromHex(hex)
 }
 
@@ -63,7 +64,7 @@ export async function loadNodeKey(home: string, node: Address): Promise<Uint8Arr
     text = await readFile(path, "utf8")
   } catch (e) {
     const code = (e as { code?: unknown }).code
-    const err = H7Error.sdk("h7/sdk_node_key", `${path}: ${(e as Error).message}`)
+    const err = H7Error.sdk(Codes.SDK_NODE_KEY, `${path}: ${(e as Error).message}`)
     throw typeof code === "string" ? new H7Error(err.code, err.message, { next: err.next, cause: code }) : err
   }
   return nodeKeyIn(text, node, path)

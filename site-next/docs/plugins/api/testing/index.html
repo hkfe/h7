@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta name="robots" content="noindex">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The test harness · H7 docs</title>
+<meta name="description" content="H7&#x27;s documentation: install, use, configure and extend H7.">
+<meta name="theme-color" content="#ff6a1f">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+<link rel="preload" href="/fonts/geist-pixel-Square.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/instrument-sans-wght.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/home.css?v=aa54d8eb">
+<link rel="stylesheet" href="/pages.css?v=fe176f66">
+<script src="/h.js?v=d982c705"></script>
+<script src="/site.js?v=6ef19c5d" defer></script>
+<script src="/docs.js?v=4aed3235" defer></script>
+<link rel="next" href="/docs/plugins/directory/">
+</head>
+<body class="sub-page docs">
+<a class="skip" href="#content">Skip to the content</a>
+<div class="masthead" data-mast>
+  <header class="top wrap">
+    <a class="brand" href="/" aria-label="H7, home"><svg viewBox="0 0 12.9 7.9" width="52" height="32" fill="currentColor" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9"/><rect x="1" y="0" width=".9" height=".9"/><rect x="7" y="0" width=".9" height=".9"/><rect x="8" y="0" width=".9" height=".9"/><rect x="9" y="0" width=".9" height=".9"/><rect x="10" y="0" width=".9" height=".9"/><rect x="11" y="0" width=".9" height=".9"/><rect x="12" y="0" width=".9" height=".9"/><rect x="0" y="1" width=".9" height=".9"/><rect x="1" y="1" width=".9" height=".9"/><rect x="7" y="1" width=".9" height=".9"/><rect x="8" y="1" width=".9" height=".9"/><rect x="9" y="1" width=".9" height=".9"/><rect x="10" y="1" width=".9" height=".9"/><rect x="11" y="1" width=".9" height=".9"/><rect x="12" y="1" width=".9" height=".9"/><rect x="0" y="2" width=".9" height=".9"/><rect x="1" y="2" width=".9" height=".9"/><rect x="2" y="2" width=".9" height=".9"/><rect x="3" y="2" width=".9" height=".9"/><rect x="4" y="2" width=".9" height=".9"/><rect x="11" y="2" width=".9" height=".9"/><rect x="12" y="2" width=".9" height=".9"/><rect x="0" y="3" width=".9" height=".9"/><rect x="1" y="3" width=".9" height=".9"/><rect x="4" y="3" width=".9" height=".9"/><rect x="5" y="3" width=".9" height=".9"/><rect x="10" y="3" width=".9" height=".9"/><rect x="11" y="3" width=".9" height=".9"/><rect x="0" y="4" width=".9" height=".9"/><rect x="1" y="4" width=".9" height=".9"/><rect x="4" y="4" width=".9" height=".9"/><rect x="5" y="4" width=".9" height=".9"/><rect x="9" y="4" width=".9" height=".9"/><rect x="10" y="4" width=".9" height=".9"/><rect x="0" y="5" width=".9" height=".9"/><rect x="1" y="5" width=".9" height=".9"/><rect x="4" y="5" width=".9" height=".9"/><rect x="5" y="5" width=".9" height=".9"/><rect x="9" y="5" width=".9" height=".9"/><rect x="10" y="5" width=".9" height=".9"/><rect x="0" y="6" width=".9" height=".9"/><rect x="1" y="6" width=".9" height=".9"/><rect x="4" y="6" width=".9" height=".9"/><rect x="5" y="6" width=".9" height=".9"/><rect x="9" y="6" width=".9" height=".9"/><rect x="10" y="6" width=".9" height=".9"/><rect x="0" y="7" width=".9" height=".9"/><rect x="1" y="7" width=".9" height=".9"/><rect x="4" y="7" width=".9" height=".9"/><rect x="5" y="7" width=".9" height=".9"/><rect x="9" y="7" width=".9" height=".9"/><rect x="10" y="7" width=".9" height=".9"/></svg></a>
+    <nav class="top-nav" aria-label="Site">
+      <a href="/docs/" aria-current="page">Docs</a>
+      <a href="/plugins/">Plugins</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/changelog/">Changelog</a>
+    </nav>
+    <div class="top-end">
+      <a class="top-gh" href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+      <a class="key key-s key-ember" href="/#install">Install</a>
+      <details class="top-menu">
+        <summary>Menu</summary>
+        <nav aria-label="Site, on a small screen">
+          <a href="/docs/" aria-current="page">Docs</a>
+          <a href="/plugins/">Plugins</a>
+          <a href="/roadmap/">Roadmap</a>
+          <a href="/changelog/">Changelog</a>
+          <a href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+        </nav>
+      </details>
+    </div>
+  </header>
+</div>
+<div class="docs-layout">
+<details class="m-nav"><summary><span class="label">Docs menu</span><b>The test harness</b></summary><div class="side"><p class="side-home"><a href="/docs/">Docs home</a></p><details class="side-g" open><summary><span>Guide</span><i>8</i></summary><ul><li><a href="/docs/guide/install/">Install</a></li><li><a href="/docs/guide/first-thread/">Your first thread</a></li><li><a href="/docs/guide/keys/">Keys</a></li><li><a href="/docs/guide/config/">Configuration</a></li><li><a href="/docs/guide/plugins/">Plugins</a></li><li><a href="/docs/guide/update/">Update</a></li><li><a href="/docs/guide/privacy/">Privacy</a></li><li><a href="/docs/guide/troubleshooting/">Troubleshooting</a></li></ul></details><details class="side-g" open><summary><span>Plugin API</span><i>4</i></summary><ul><li><a href="/docs/api/core-and-plugins/">Core and plugins</a></li><li><a href="/docs/api/manifest/">Manifest</a></li><li><a href="/docs/api/reference/">API reference</a></li><li><a href="/docs/api/contract/">Contract</a></li></ul></details><details class="side-g" open><summary><span>Writing plugins</span><i>1</i></summary><ul><li><a href="/docs/plugins/">Writing plugins</a></li></ul></details><details class="side-g" open><summary><span>Services</span><i>30</i></summary><ul><li><a href="/docs/plugins/api/">Plugin API reference</a></li><li><a href="/docs/plugins/api/ui/">UI</a></li><li><a href="/docs/plugins/api/input/">Input</a></li><li><a href="/docs/plugins/api/theme/">Theme</a></li><li><a href="/docs/plugins/api/sessions/">Sessions</a></li><li><a href="/docs/plugins/api/chat/">Chat</a></li><li><a href="/docs/plugins/api/settings/">Settings</a></li><li><a href="/docs/plugins/api/storage/">Storage</a></li><li><a href="/docs/plugins/api/net/">Net</a></li><li><a href="/docs/plugins/api/exec/">Exec</a></li><li><a href="/docs/plugins/api/fs/">Fs</a></li><li><a href="/docs/plugins/api/secrets/">Secrets</a></li><li><a href="/docs/plugins/api/notify/">Notify</a></li><li><a href="/docs/plugins/api/presence/">Presence</a></li><li><a href="/docs/plugins/api/clipboard/">Clipboard</a></li><li><a href="/docs/plugins/api/plugins/">Plugins</a></li><li><a href="/docs/plugins/api/tasks/">Tasks</a></li><li><a href="/docs/plugins/api/log/">Log</a></li><li><a href="/docs/plugins/api/agents/">Agents</a></li><li><a href="/docs/plugins/api/approvals/">Approvals</a></li><li><a href="/docs/plugins/api/history/">History</a></li><li><a href="/docs/plugins/api/model/">Model</a></li><li><a href="/docs/plugins/api/tools/">Tools</a></li><li><a href="/docs/plugins/api/prompt/">Prompt</a></li><li><a href="/docs/plugins/api/workspace/">Workspace</a></li><li><a href="/docs/plugins/api/git/">Git</a></li><li><a href="/docs/plugins/api/backends/">Backends</a></li><li><a href="/docs/plugins/api/windows/">Windows</a></li><li><a href="/docs/plugins/api/shared/">Shared types and the h7 global</a></li><li><a href="/docs/plugins/api/testing/" aria-current="page">The test harness</a></li></ul></details><details class="side-g" open><summary><span>Plugin directory</span><i>1</i></summary><ul><li><a href="/docs/plugins/directory/">Plugin directory</a></li></ul></details></div></details>
+<main id="content" class="docs-main">
+<p class="jump"><a href="#docs-nav">All docs pages and search</a></p>
+<article class="doc">
+<header class="doc-head"><p class="label">Plugin API</p><h1>The test harness</h1></header>
+<details class="toc-inline"><summary>On this page</summary><ul><li class="l2"><a href="#h7testharness">H7TestHarness</a></li><li class="l3"><a href="#h7testharness-stub"><code>H7TestHarness:Stub</code></a></li><li class="l3"><a href="#h7testharness-command"><code>H7TestHarness:Command</code></a></li><li class="l3"><a href="#h7testharness-key"><code>H7TestHarness:Key</code></a></li><li class="l3"><a href="#h7testharness-invoke"><code>H7TestHarness:Invoke</code></a></li><li class="l3"><a href="#h7testharness-emit"><code>H7TestHarness:Emit</code></a></li><li class="l3"><a href="#h7testharness-advance"><code>H7TestHarness:Advance</code></a></li><li class="l3"><a href="#h7testharness-now"><code>H7TestHarness:Now</code></a></li><li class="l3"><a href="#h7testharness-calls"><code>H7TestHarness:Calls</code></a></li><li class="l3"><a href="#h7testharness-refused"><code>H7TestHarness:Refused</code></a></li><li class="l3"><a href="#h7testharness-node"><code>H7TestHarness:Node</code></a></li><li class="l3"><a href="#h7testharness-panel"><code>H7TestHarness:Panel</code></a></li><li class="l3"><a href="#h7testharness-mount"><code>H7TestHarness:Mount</code></a></li><li class="l3"><a href="#h7testharness-accent"><code>H7TestHarness:Accent</code></a></li><li class="l3"><a href="#h7testharness-status"><code>H7TestHarness:Status</code></a></li><li class="l3"><a href="#h7testharness-log"><code>H7TestHarness:Log</code></a></li><li class="l3"><a href="#h7testharness-notices"><code>H7TestHarness:Notices</code></a></li><li class="l3"><a href="#h7testharness-reload"><code>H7TestHarness:Reload</code></a></li><li class="l3"><a href="#h7testharness-setsetting"><code>H7TestHarness:SetSetting</code></a></li><li class="l3"><a href="#h7testharness-options"><code>H7TestHarness:Options</code></a></li><li class="l3"><a href="#h7testharness-clock"><code>H7TestHarness.Clock</code></a></li><li class="l3"><a href="#h7testharness-workspace"><code>H7TestHarness.Workspace</code></a></li><li class="l3"><a href="#h7testharness-model"><code>H7TestHarness.Model</code></a></li><li class="l3"><a href="#h7testharness-clipboard"><code>H7TestHarness.Clipboard</code></a></li><li class="l3"><a href="#h7testharness-exec"><code>H7TestHarness.Exec</code></a></li><li class="l3"><a href="#h7testharness-fs"><code>H7TestHarness.Fs</code></a></li><li class="l3"><a href="#h7testharness-net"><code>H7TestHarness.Net</code></a></li><li class="l3"><a href="#h7testharness-git"><code>H7TestHarness.Git</code></a></li><li class="l3"><a href="#h7testharness-theme"><code>H7TestHarness.Theme</code></a></li><li class="l3"><a href="#h7testharness-chat"><code>H7TestHarness.Chat</code></a></li><li class="l3"><a href="#h7testharness-history"><code>H7TestHarness.History</code></a></li><li class="l3"><a href="#h7testharness-backends"><code>H7TestHarness.Backends</code></a></li><li class="l3"><a href="#h7testharness-plugins"><code>H7TestHarness.Plugins</code></a></li><li class="l3"><a href="#h7testharness-agents"><code>H7TestHarness.Agents</code></a></li><li class="l3"><a href="#h7testharness-logs"><code>H7TestHarness.Logs</code></a></li><li class="l3"><a href="#h7testharness-problems"><code>H7TestHarness.Problems</code></a></li><li class="l3"><a href="#h7testharness-notes"><code>H7TestHarness.Notes</code></a></li><li class="l3"><a href="#h7testharness-presence"><code>H7TestHarness.Presence</code></a></li><li class="l3"><a href="#h7testharness-setsecret"><code>H7TestHarness:SetSecret</code></a></li><li class="l3"><a href="#h7testharness-session"><code>H7TestHarness:Session</code></a></li><li class="l3"><a href="#h7testharness-window"><code>H7TestHarness:Window</code></a></li><li class="l3"><a href="#h7testharness-fire"><code>H7TestHarness:Fire</code></a></li><li class="l3"><a href="#h7testharness-approval"><code>H7TestHarness:Approval</code></a></li><li class="l3"><a href="#h7testharness-seeapproval"><code class="long">H7TestHarness:SeeApproval</code></a></li><li class="l3"><a href="#h7testharness-resolveapproval"><code class="long">H7TestHarness:ResolveApproval</code></a></li><li class="l3"><a href="#h7testharness-renameasuser"><code class="long">H7TestHarness:RenameAsUser</code></a></li><li class="l3"><a href="#h7testharness-start"><code>H7TestHarness:Start</code></a></li><li class="l3"><a href="#h7testharness-restart"><code>H7TestHarness:Restart</code></a></li><li class="l3"><a href="#h7testharness-nameof"><code>H7TestHarness:NameOf</code></a></li><li class="l3"><a href="#h7testharness-pinnedof"><code>H7TestHarness:PinnedOf</code></a></li><li class="l3"><a href="#h7testharness-store"><code>H7TestHarness:Store</code></a></li><li class="l3"><a href="#h7testharness-setstore"><code>H7TestHarness:SetStore</code></a></li><li class="l3"><a href="#h7testharness-grant"><code>H7TestHarness:Grant</code></a></li><li class="l3"><a href="#h7testharness-deny"><code>H7TestHarness:Deny</code></a></li><li class="l3"><a href="#h7testharness-approve"><code>H7TestHarness:Approve</code></a></li><li class="l3"><a href="#h7testharness-narrowing"><code>H7TestHarness:Narrowing</code></a></li><li class="l3"><a href="#h7testharness-calltool"><code>H7TestHarness:CallTool</code></a></li><li class="l3"><a href="#h7testharness-bind"><code>H7TestHarness:Bind</code></a></li><li class="l3"><a href="#h7testharness-provide"><code>H7TestHarness:Provide</code></a></li><li class="l3"><a href="#h7testharness-exported"><code>H7TestHarness:Exported</code></a></li><li class="l3"><a href="#h7testharness-setabout"><code>H7TestHarness:SetAbout</code></a></li><li class="l3"><a href="#h7testharness-setreduced"><code>H7TestHarness:SetReduced</code></a></li><li class="l3"><a href="#h7testharness-workingwords"><code class="long">H7TestHarness:WorkingWords</code></a></li><li class="l2"><a href="#globals">Globals</a></li><li class="l3"><a href="#describe"><code>describe</code></a></li><li class="l3"><a href="#it"><code>it</code></a></li><li class="l3"><a href="#beforeeach"><code>beforeEach</code></a></li><li class="l3"><a href="#expect"><code>expect</code></a></li><li class="l3"><a href="#h7test"><code>H7Test</code></a></li><li class="l2"><a href="#types">Types</a></li><li class="l3"><a href="#expectation"><code>Expectation</code></a></li><li class="l3"><a href="#fakesessionspec"><code>FakeSessionSpec</code></a></li><li class="l3"><a href="#fakesession"><code>FakeSession</code></a></li><li class="l3"><a href="#fakesubagent"><code>FakeSubagent</code></a></li><li class="l3"><a href="#fakewindow"><code>FakeWindow</code></a></li><li class="l3"><a href="#fakeclock"><code>FakeClock</code></a></li><li class="l3"><a href="#clipboardmock"><code>ClipboardMock</code></a></li><li class="l3"><a href="#modelmock"><code>ModelMock</code></a></li><li class="l3"><a href="#execmock"><code>ExecMock</code></a></li><li class="l3"><a href="#netmock"><code>NetMock</code></a></li><li class="l3"><a href="#historymock"><code>HistoryMock</code></a></li><li class="l3"><a href="#gitmock"><code>GitMock</code></a></li><li class="l3"><a href="#chatmock"><code>ChatMock</code></a></li><li class="l3"><a href="#agentsmock"><code>AgentsMock</code></a></li><li class="l3"><a href="#thememock"><code>ThemeMock</code></a></li><li class="l3"><a href="#presencemock"><code>PresenceMock</code></a></li><li class="l3"><a href="#fakeapprovalspec"><code>FakeApprovalSpec</code></a></li><li class="l3"><a href="#backendsmock"><code>BackendsMock</code></a></li><li class="l3"><a href="#pluginsmock"><code>PluginsMock</code></a></li><li class="l3"><a href="#workspacemock"><code>WorkspaceMock</code></a></li><li class="l3"><a href="#h7testerror"><code>H7TestError</code></a></li><li class="l3"><a href="#h7testcall"><code>H7TestCall</code></a></li><li class="l3"><a href="#h7testrefusal"><code>H7TestRefusal</code></a></li><li class="l3"><a href="#h7testnotice"><code>H7TestNotice</code></a></li><li class="l3"><a href="#h7testpanel"><code>H7TestPanel</code></a></li><li class="l3"><a href="#h7testmount"><code>H7TestMount</code></a></li><li class="l3"><a href="#h7testaccent"><code>H7TestAccent</code></a></li><li class="l3"><a href="#h7testoption"><code>H7TestOption</code></a></li></ul></details>
+<div class="prose"><p>Only in the test bundle, for <code class="nw">tests/*.spec.luau</code>.</p>
+<h2 id="h7testharness"><a class="anchor" href="#h7testharness" aria-hidden="true" tabindex="-1">#</a>H7TestHarness</h2>
+<h3 id="h7testharness-stub"><a class="anchor" href="#h7testharness-stub" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Stub</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Stub<span class="h-p">(</span>self<span class="h-p">,</span> service<span class="h-p">:</span> string<span class="h-p">,</span> call<span class="h-p">:</span> string<span class="h-p">,</span> answer<span class="h-p">:</span> any<span class="h-p">):</span> <span class="h-p">()</span></span></code></pre>
+<p>How a fake service answers <code>call</code> (<code>&quot;Days&quot;</code> or <code>&quot;days&quot;</code>) of <code>service</code> (<code>&quot;Usage&quot;</code> or <code>&quot;usage&quot;</code>): a value for every call, a function of the call’s arguments, or H7Test.Error(...). A reply with one field is that field’s value; a streaming call’s answer is a list of items. A call with no stub fails with h7/unavailable.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-command"><a class="anchor" href="#h7testharness-command" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Command</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Command<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">,</span> args<span class="h-p">:</span> string<span class="h-p">?):</span> boolean</span></code></pre>
+<p>Run a plugin command as a person would: whether a handler ran.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-key"><a class="anchor" href="#h7testharness-key" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Key</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Key<span class="h-p">(</span>self<span class="h-p">,</span> action<span class="h-p">:</span> string<span class="h-p">):</span> boolean</span></code></pre>
+<p>Run a key action: whether a handler ran.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-invoke"><a class="anchor" href="#h7testharness-invoke" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Invoke</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Invoke<span class="h-p">(</span>self<span class="h-p">,</span> fn<span class="h-p">:</span> string<span class="h-p">,</span> <span class="h-p">...:</span> any<span class="h-p">):</span> any</span></code></pre>
+<p>Call one of the plugin’s exports (Plugins:Export) and return its result.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-emit"><a class="anchor" href="#h7testharness-emit" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Emit</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Emit<span class="h-p">(</span>self<span class="h-p">,</span> service<span class="h-p">:</span> string<span class="h-p">,</span> event<span class="h-p">:</span> string<span class="h-p">,</span> value<span class="h-p">:</span> any<span class="h-p">):</span> number</span></code></pre>
+<p>Send a service event to every subscriber: how many it reached. An event with one field is that field’s value.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-advance"><a class="anchor" href="#h7testharness-advance" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Advance</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Advance<span class="h-p">(</span>self<span class="h-p">,</span> ms<span class="h-p">:</span> number<span class="h-p">):</span> <span class="h-p">()</span></span></code></pre>
+<p>Move the clock on by ms, running every Tasks timer that comes due.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-now"><a class="anchor" href="#h7testharness-now" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Now</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Now<span class="h-p">(</span>self<span class="h-p">):</span> number</span></code></pre>
+<p>The clock, in Unix ms (2026-01-01T00:00:00Z unless H7Test.new said).</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-calls"><a class="anchor" href="#h7testharness-calls" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Calls</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Calls<span class="h-p">(</span>self<span class="h-p">,</span> service<span class="h-p">:</span> string<span class="h-p">?):</span> <span class="h-p">{</span>H7TestCall<span class="h-p">}</span></span></code></pre>
+<p>The calls the fake services got (of one service, if named), oldest first.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-refused"><a class="anchor" href="#h7testharness-refused" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Refused</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Refused<span class="h-p">(</span>self<span class="h-p">):</span> <span class="h-p">{</span>H7TestRefusal<span class="h-p">}</span></span></code></pre>
+<p>The plugin’s calls that H7 refused.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-node"><a class="anchor" href="#h7testharness-node" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Node</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Node<span class="h-p">(</span>self<span class="h-p">,</span> path<span class="h-p">:</span> string<span class="h-p">?):</span> <span class="h-p">{[</span>string<span class="h-p">]:</span> any<span class="h-p">}?</span></span></code></pre>
+<p>The properties of the plugin’s state node, or of one below it (“ui/usage”); nil when there is none.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-panel"><a class="anchor" href="#h7testharness-panel" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Panel</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Panel<span class="h-p">(</span>self<span class="h-p">,</span> id<span class="h-p">:</span> string<span class="h-p">):</span> H7TestPanel<span class="h-p">?</span></span></code></pre>
+<p>A panel of the plugin’s, or nil.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-mount"><a class="anchor" href="#h7testharness-mount" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Mount</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Mount<span class="h-p">(</span>self<span class="h-p">,</span> id<span class="h-p">:</span> string<span class="h-p">):</span> H7TestMount<span class="h-p">?</span></span></code></pre>
+<p>Mount <code>id</code> of the plugin’s (UI:Mount), or nil.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-accent"><a class="anchor" href="#h7testharness-accent" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Accent</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Accent<span class="h-p">(</span>self<span class="h-p">,</span> id<span class="h-p">:</span> string<span class="h-p">):</span> H7TestAccent<span class="h-p">?</span></span></code></pre>
+<p>Palette or words accent <code>id</code> of the plugin’s, or nil.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-status"><a class="anchor" href="#h7testharness-status" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Status</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Status<span class="h-p">(</span>self<span class="h-p">):</span> <span class="h-p">{[</span>string<span class="h-p">]:</span> any<span class="h-p">}?</span></span></code></pre>
+<p>The plugin as /plugins lists it (Status, Origin, Restarts, Code...).</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-log"><a class="anchor" href="#h7testharness-log" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Log</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Log<span class="h-p">(</span>self<span class="h-p">):</span> <span class="h-p">{</span>string<span class="h-p">}</span></span></code></pre>
+<p>The plugin’s log lines (“warn: ...”).</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-notices"><a class="anchor" href="#h7testharness-notices" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Notices</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Notices<span class="h-p">(</span>self<span class="h-p">):</span> <span class="h-p">{</span>H7TestNotice<span class="h-p">}</span></span></code></pre>
+<p>The notices H7 raised about the plugin.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-reload"><a class="anchor" href="#h7testharness-reload" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Reload</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Reload<span class="h-p">(</span>self<span class="h-p">):</span> <span class="h-p">()</span></span></code></pre>
+<p>Reload the plugin, as /plugin reload does.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-setsetting"><a class="anchor" href="#h7testharness-setsetting" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:SetSetting</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> SetSetting<span class="h-p">(</span>self<span class="h-p">,</span> key<span class="h-p">:</span> string<span class="h-p">,</span> value<span class="h-p">:</span> any<span class="h-p">):</span> <span class="h-p">()</span></span></code></pre>
+<p>Save a setting as the person does (nil removes it). Before Start it is saved when the plugin starts; after, the plugin gets the new value and Settings.Changed fires.</p>
+<p>Since 2.0.</p>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> SetSetting<span class="h-p">(</span>self<span class="h-p">,</span> key<span class="h-p">:</span> string<span class="h-p">,</span> value<span class="h-p">:</span> any<span class="h-p">,</span> folder<span class="h-p">:</span> string<span class="h-p">?):</span> <span class="h-p">()</span></span></code></pre>
+<p>Settings, as config.toml would set them; with folder, as that folder’s .h7/config.toml would (Settings:For).</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-options"><a class="anchor" href="#h7testharness-options" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Options</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Options<span class="h-p">(</span>self<span class="h-p">):</span> <span class="h-p">{</span>H7TestOption<span class="h-p">}</span></span></code></pre>
+<p>The plugin’s settings as clients list them, with their saved values.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-clock"><a class="anchor" href="#h7testharness-clock" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness.Clock</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Clock<span class="h-p">:</span> FakeClock</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-workspace"><a class="anchor" href="#h7testharness-workspace" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness.Workspace</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Workspace<span class="h-p">:</span> WorkspaceMock</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-model"><a class="anchor" href="#h7testharness-model" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness.Model</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Model<span class="h-p">:</span> ModelMock</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-clipboard"><a class="anchor" href="#h7testharness-clipboard" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness.Clipboard</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Clipboard<span class="h-p">:</span> ClipboardMock</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-exec"><a class="anchor" href="#h7testharness-exec" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness.Exec</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Exec<span class="h-p">:</span> ExecMock</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-fs"><a class="anchor" href="#h7testharness-fs" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness.Fs</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Fs<span class="h-p">:</span> <span class="h-p">{</span>SetFile<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> any<span class="h-p">,</span> path<span class="h-p">:</span> string<span class="h-p">,</span> text<span class="h-p">:</span> string<span class="h-p">?)</span> <span class="nw"><span class="h-p">-&gt;</span></span> <span class="h-p">(),</span> File<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> any<span class="h-p">,</span> path<span class="h-p">:</span> string<span class="h-p">)</span> <span class="nw"><span class="h-p">-&gt;</span></span> string<span class="h-p">?}</span></span></code></pre>
+<p>The files Fs sees: an in-memory tree, with H7’s rules (apis/fs): the read and write paths plugin.toml lists, $workspace as the live threads’ Cwd, $data at <code class="long">&lt;Home&gt;/<wbr>plugin-data/<wbr>&lt;name&gt;/<wbr>files</code> and $home as the folder that holds Home (h7:About; /home/tester by default). H7’s home but $data, the agents’ folders in $home and, for Write, the protected names (.git, .claude, .mcp.json...) are refused as in H7: Write gives (false, { code = “h7/fs_denied” }), Read nil, Exists false. SetFile puts a file in the tree (nil text removes it; its folders exist while it does); File gives a file’s text as SetFile or the plugin’s Fs:Write left it, or nil. Either path may start with $data or $home.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-net"><a class="anchor" href="#h7testharness-net" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness.Net</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Net<span class="h-p">:</span> NetMock</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-git"><a class="anchor" href="#h7testharness-git" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness.Git</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Git<span class="h-p">:</span> GitMock</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-theme"><a class="anchor" href="#h7testharness-theme" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness.Theme</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Theme<span class="h-p">:</span> ThemeMock</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-chat"><a class="anchor" href="#h7testharness-chat" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness.Chat</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Chat<span class="h-p">:</span> ChatMock</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-history"><a class="anchor" href="#h7testharness-history" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness.History</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">History<span class="h-p">:</span> HistoryMock</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-backends"><a class="anchor" href="#h7testharness-backends" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness.Backends</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Backends<span class="h-p">:</span> BackendsMock</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-plugins"><a class="anchor" href="#h7testharness-plugins" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness.Plugins</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Plugins<span class="h-p">:</span> PluginsMock</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-agents"><a class="anchor" href="#h7testharness-agents" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness.Agents</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Agents<span class="h-p">:</span> AgentsMock</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-logs"><a class="anchor" href="#h7testharness-logs" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness.Logs</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Logs<span class="h-p">:</span> <span class="h-p">{</span>string<span class="h-p">}</span></span></code></pre>
+<p>Log lines and problems the plugin wrote.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-problems"><a class="anchor" href="#h7testharness-problems" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness.Problems</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Problems<span class="h-p">:</span> <span class="h-p">{</span>string<span class="h-p">}</span></span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-notes"><a class="anchor" href="#h7testharness-notes" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness.Notes</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Notes<span class="h-p">:</span> <span class="h-p">{</span>Note<span class="h-p">}</span></span></code></pre>
+<p>OS notifications sent.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-presence"><a class="anchor" href="#h7testharness-presence" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness.Presence</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Presence<span class="h-p">:</span> PresenceMock</span></code></pre>
+<p>The Presence mock.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-setsecret"><a class="anchor" href="#h7testharness-setsecret" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:SetSecret</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> SetSecret<span class="h-p">(</span>self<span class="h-p">,</span> key<span class="h-p">:</span> string<span class="h-p">,</span> value<span class="h-p">:</span> string<span class="h-p">?):</span> <span class="h-p">()</span></span></code></pre>
+<p>A secret setting’s value, as the user would enter it (nil unsets it). Secrets:Get then gives a Secret, never the value, and Net sends the value (wrapped by Format) only to the hosts the setting lists, as H7 does: an unset secret or one with no hosts fails the request with h7/bad_argument, another host with h7/perm_denied. Calls keeps the Secret, which prints as Secret(&lt;key&gt;).</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-session"><a class="anchor" href="#h7testharness-session" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Session</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Session<span class="h-p">(</span>self<span class="h-p">,</span> spec<span class="h-p">:</span> FakeSessionSpec<span class="h-p">):</span> FakeSession</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-window"><a class="anchor" href="#h7testharness-window" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Window</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Window<span class="h-p">(</span>self<span class="h-p">,</span> spec<span class="h-p">:</span> <span class="h-p">{</span>Columns<span class="h-p">:</span> number<span class="h-p">?,</span> Rows<span class="h-p">:</span> number<span class="h-p">?,</span> Session<span class="h-p">:</span> Session<span class="h-p">?}?):</span> FakeWindow</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-fire"><a class="anchor" href="#h7testharness-fire" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Fire</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Fire<span class="h-p">(</span>self<span class="h-p">,</span> signal<span class="h-p">:</span> string<span class="h-p">,</span> <span class="h-p">...:</span> any<span class="h-p">):</span> <span class="h-p">()</span></span></code></pre>
+<p>Fire a service signal: h:Fire(“Sessions.TurnEnded”, s, { IsError = false, ... }). Runs the handlers and every task they start until all are done or parked on the clock; mock futures (Model, Exec, Net, Git) resolve at once. Sessions.ToolCalled/ThinkingFinished/TextFinished/UserSent also add the row to the thread’s fake transcript; Sessions.Closed takes the thread out of Sessions.All.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-approval"><a class="anchor" href="#h7testharness-approval" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Approval</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Approval<span class="h-p">(</span>self<span class="h-p">,</span> session<span class="h-p">:</span> Session<span class="h-p">,</span> spec<span class="h-p">:</span> FakeApprovalSpec<span class="h-p">?):</span> PendingApproval</span></code></pre>
+<p>Add a request to Approvals.Pending and fire Approvals.Requested.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-seeapproval"><a class="anchor" href="#h7testharness-seeapproval" aria-hidden="true" tabindex="-1">#</a><code class="long">H7TestHarness:SeeApproval</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> SeeApproval<span class="h-p">(</span>self<span class="h-p">,</span> approval<span class="h-p">:</span> PendingApproval<span class="h-p">):</span> <span class="h-p">()</span></span></code></pre>
+<p>Mark a pending approval Seen, as a window showing it on screen does.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-resolveapproval"><a class="anchor" href="#h7testharness-resolveapproval" aria-hidden="true" tabindex="-1">#</a><code class="long">H7TestHarness:ResolveApproval</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> ResolveApproval<span class="h-p">(</span>self<span class="h-p">,</span> approval<span class="h-p">:</span> PendingApproval<span class="h-p">,</span> how<span class="h-p">:</span> <span class="h-p">(</span><span class="h-s">&quot;allowed&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;denied&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;cancelled&quot;</span><span class="h-p">)?):</span> <span class="h-p">()</span></span></code></pre>
+<p>Take it out of Approvals.Pending and fire Approvals.Resolved.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-renameasuser"><a class="anchor" href="#h7testharness-renameasuser" aria-hidden="true" tabindex="-1">#</a><code class="long">H7TestHarness:RenameAsUser</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> RenameAsUser<span class="h-p">(</span>self<span class="h-p">,</span> session<span class="h-p">:</span> Session<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">):</span> <span class="h-p">()</span></span></code></pre>
+<p>Rename a chat as the user would (Chat NamedBy = “user”).</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-start"><a class="anchor" href="#h7testharness-start" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Start</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Start<span class="h-p">(</span>self<span class="h-p">):</span> <span class="h-p">()</span></span></code></pre>
+<p>Start the plugin host with the plugin: an eager plugin loads now, a lazy one on its triggers, as in H7.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-restart"><a class="anchor" href="#h7testharness-restart" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Restart</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Restart<span class="h-p">(</span>self<span class="h-p">):</span> <span class="h-p">()</span></span></code></pre>
+<p>Unload and load again with the same store contents (tests persistence and migrations).</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-nameof"><a class="anchor" href="#h7testharness-nameof" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:NameOf</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> NameOf<span class="h-p">(</span>self<span class="h-p">,</span> session<span class="h-p">:</span> Session<span class="h-p">):</span> string<span class="h-p">?</span></span></code></pre>
+<p>The chat names set through Chat:Rename, by session id.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-pinnedof"><a class="anchor" href="#h7testharness-pinnedof" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:PinnedOf</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> PinnedOf<span class="h-p">(</span>self<span class="h-p">,</span> session<span class="h-p">:</span> Session<span class="h-p">):</span> boolean</span></code></pre>
+<p>Whether Chat:Pin pinned the thread’s chat.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-store"><a class="anchor" href="#h7testharness-store" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Store</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Store<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">):</span> <span class="h-p">{[</span>string<span class="h-p">]:</span> any<span class="h-p">}</span></span></code></pre>
+<p>A store’s raw contents: by key, or for a record store by target (a thread’s chat id, a folder path, “”).</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-setstore"><a class="anchor" href="#h7testharness-setstore" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:SetStore</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> SetStore<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">,</span> version<span class="h-p">:</span> number<span class="h-p">,</span> contents<span class="h-p">:</span> <span class="h-p">{[</span>string<span class="h-p">]:</span> any<span class="h-p">}?):</span> <span class="h-p">()</span></span></code></pre>
+<p>Seed a store as an older version wrote it (its contents as Store gives them), to test migrations: the plugin’s first read runs its Storage:Migrate steps from that version.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-grant"><a class="anchor" href="#h7testharness-grant" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Grant</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Grant<span class="h-p">(</span>self<span class="h-p">,</span> scope<span class="h-p">:</span> string<span class="h-p">):</span> <span class="h-p">()</span></span></code></pre>
+<p>Grant a scope the manifest declares (“fs.write”, “net.hosts”), as the user’s consent would. A bare service key (“net”) means the service itself and every scope of it the manifest declares. Every declared scope starts granted. A scope the manifest does not declare raises an error naming it.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-deny"><a class="anchor" href="#h7testharness-deny" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Deny</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Deny<span class="h-p">(</span>self<span class="h-p">,</span> scope<span class="h-p">:</span> string<span class="h-p">):</span> <span class="h-p">()</span></span></code></pre>
+<p>Refuse one of a service’s parameters (“fs.write”, “net.hosts”), as a user who declined it. As in H7, a declined parameter leaves its whole service out: GetService fails with h7/service_undeclared. A bare service key (“net”) refuses the whole service, as a user who declined it. Call it before Start (or Restart). A named scope (“history.read”) is declined as in H7: the service stays and what needs the scope fails with h7/scope_denied, unless another granted scope implies it. Only History’s mock checks named scopes yet; a scope of another service raises.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-approve"><a class="anchor" href="#h7testharness-approve" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Approve</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Approve<span class="h-p">(</span>self<span class="h-p">,</span> req<span class="h-p">:</span> ApprovalRequest<span class="h-p">):</span> Verdict<span class="h-p">?</span></span></code></pre>
+<p>Ask this plugin’s narrower (Approvals:Narrow) about req, as core does before it shows a prompt. nil: no narrower, or it passed. An error or an overrun in the narrower gives { Verdict = “ask” }, as in H7. The verdict is what the gate takes: a deny’s Reason trimmed and cut to 500 characters (“no reason given” when empty), and an Offer only of the scopes req.Offer holds.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-narrowing"><a class="anchor" href="#h7testharness-narrowing" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Narrowing</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Narrowing<span class="h-p">(</span>self<span class="h-p">):</span> boolean</span></code></pre>
+<p>Whether this plugin has a narrower set now (Approvals:Narrow, not yet removed).</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-calltool"><a class="anchor" href="#h7testharness-calltool" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:CallTool</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> CallTool<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">,</span> input<span class="h-p">:</span> any<span class="h-p">,</span> session<span class="h-p">:</span> Session<span class="h-p">?):</span> ToolOutput</span></code></pre>
+<p>Call one of this plugin’s tools (Tools:Register) as the agent would, past the approval gate, and run it to the end like Fire. session defaults to a fresh FakeSession; ToolContext.CallId is generated. An unregistered name raises; a bad result gives the Error the agent would get (h7/tool_output).</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-bind"><a class="anchor" href="#h7testharness-bind" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Bind</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Bind<span class="h-p">(</span>self<span class="h-p">,</span> action<span class="h-p">:</span> string<span class="h-p">,</span> keys<span class="h-p">:</span> <span class="h-p">{</span>string<span class="h-p">}):</span> <span class="h-p">()</span></span></code></pre>
+<p>Bind keys to an action id (“agents.threads”), as config.toml [keys] or the plugin that declares it would: Input:KeysFor gives them. An empty list unbinds it. An action with no Bind has the keys this plugin’s own Input:Map gave it.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-provide"><a class="anchor" href="#h7testharness-provide" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Provide</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Provide<span class="h-p">(</span>self<span class="h-p">,</span> plugin<span class="h-p">:</span> string<span class="h-p">,</span> api<span class="h-p">:</span> <span class="h-p">{}):</span> <span class="h-p">()</span></span></code></pre>
+<p>Stand in for a dependency: Plugins:Get(plugin) returns api, passed as Export’s would be (its functions return Futures to the caller). A dependency with no Provide acts as one that is not installed.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-exported"><a class="anchor" href="#h7testharness-exported" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:Exported</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Exported<span class="h-p">(</span>self<span class="h-p">):</span> any</span></code></pre>
+<p>What this plugin gave Plugins:Export, as a consumer gets it: its functions return Futures, its live values stay live.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-setabout"><a class="anchor" href="#h7testharness-setabout" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:SetAbout</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> SetAbout<span class="h-p">(</span>self<span class="h-p">,</span> fields<span class="h-p">:</span> <span class="h-p">{[</span>string<span class="h-p">]:</span> any<span class="h-p">}):</span> <span class="h-p">()</span></span></code></pre>
+<p>What h7:About() returns: these fields over the test defaults (Version “0.5.0-test”, Os “linux”, Home “/home/tester/.h7”...).</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-setreduced"><a class="anchor" href="#h7testharness-setreduced" aria-hidden="true" tabindex="-1">#</a><code>H7TestHarness:SetReduced</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> SetReduced<span class="h-p">(</span>self<span class="h-p">,</span> on<span class="h-p">:</span> boolean<span class="h-p">):</span> <span class="h-p">()</span></span></code></pre>
+<p>Theme.Reduced: the user asked for reduced motion (false at first).</p>
+<p>Since 2.0.</p>
+<h3 id="h7testharness-workingwords"><a class="anchor" href="#h7testharness-workingwords" aria-hidden="true" tabindex="-1">#</a><code class="long">H7TestHarness:WorkingWords</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> WorkingWords<span class="h-p">(</span>self<span class="h-p">):</span> <span class="h-p">({</span>string<span class="h-p">}?,</span> WorkingWordsOptions<span class="h-p">?)</span></span></code></pre>
+<p>The words UI:SetWorkingWords set last (nil if none), and its options.</p>
+<p>Since 2.0.</p>
+<h2 id="globals"><a class="anchor" href="#globals" aria-hidden="true" tabindex="-1">#</a>Globals</h2>
+<h3 id="describe"><a class="anchor" href="#describe" aria-hidden="true" tabindex="-1">#</a><code>describe</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">declare <span class="h-k">function</span> describe<span class="h-p">(</span>name<span class="h-p">:</span> string<span class="h-p">,</span> body<span class="h-p">:</span> <span class="h-p">()</span> <span class="nw"><span class="h-p">-&gt;</span></span> <span class="h-p">()):</span> <span class="h-p">()</span></span></code></pre>
+<h3 id="it"><a class="anchor" href="#it" aria-hidden="true" tabindex="-1">#</a><code>it</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">declare <span class="h-k">function</span> it<span class="h-p">(</span>name<span class="h-p">:</span> string<span class="h-p">,</span> body<span class="h-p">:</span> <span class="h-p">()</span> <span class="nw"><span class="h-p">-&gt;</span></span> <span class="h-p">()):</span> <span class="h-p">()</span></span></code></pre>
+<h3 id="beforeeach"><a class="anchor" href="#beforeeach" aria-hidden="true" tabindex="-1">#</a><code>beforeEach</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">declare <span class="h-k">function</span> beforeEach<span class="h-p">(</span>body<span class="h-p">:</span> <span class="h-p">()</span> <span class="nw"><span class="h-p">-&gt;</span></span> <span class="h-p">()):</span> <span class="h-p">()</span></span></code></pre>
+<h3 id="expect"><a class="anchor" href="#expect" aria-hidden="true" tabindex="-1">#</a><code>expect</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">declare <span class="h-k">function</span> expect<span class="h-p">(</span>value<span class="h-p">:</span> any<span class="h-p">,</span> <span class="h-p">...:</span> any<span class="h-p">):</span> Expectation</span></code></pre>
+<p>Extra arguments are ignored, so expect(string.find(s, “x”)) checks the first value a call returns.</p>
+<h3 id="h7test"><a class="anchor" href="#h7test" aria-hidden="true" tabindex="-1">#</a><code>H7Test</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">declare H7Test<span class="h-p">:</span> <span class="h-p">{</span>new<span class="h-p">:</span> <span class="h-p">(</span>opts<span class="h-p">:</span> <span class="h-p">{</span>Now<span class="h-p">:</span> number<span class="h-p">?}?)</span> <span class="nw"><span class="h-p">-&gt;</span></span> H7TestHarness<span class="h-p">,</span> Error<span class="h-p">:</span> <span class="h-p">(</span>code<span class="h-p">:</span> string<span class="h-p">,</span> message<span class="h-p">:</span> string<span class="h-p">?,</span> next<span class="h-p">:</span> string<span class="h-p">?)</span> <span class="nw"><span class="h-p">-&gt;</span></span> H7TestError<span class="h-p">}</span></span></code></pre>
+<h2 id="types"><a class="anchor" href="#types" aria-hidden="true" tabindex="-1">#</a>Types</h2>
+<h3 id="expectation"><a class="anchor" href="#expectation" aria-hidden="true" tabindex="-1">#</a><code>Expectation</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> Expectation <span class="h-p">=</span> <span class="h-p">{</span>
+	toBe<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Expectation<span class="h-p">,</span> expected<span class="h-p">:</span> any<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- Deep equality for tables.</span>
+	toEqual<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Expectation<span class="h-p">,</span> expected<span class="h-p">:</span> any<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	toMatch<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Expectation<span class="h-p">,</span> pattern<span class="h-p">:</span> string<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	toContain<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Expectation<span class="h-p">,</span> part<span class="h-p">:</span> any<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	toBeNil<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Expectation<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	toBeTruthy<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Expectation<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	toThrow<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Expectation<span class="h-p">,</span> code<span class="h-p">:</span> string<span class="h-p">?)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- 0.5. H7 0.6 has no snapshots: it raises an error.</span>
+	toMatchSnapshot<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> Expectation<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	never<span class="h-p">:</span> Expectation<span class="h-p">,</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="fakesessionspec"><a class="anchor" href="#fakesessionspec" aria-hidden="true" tabindex="-1">#</a><code>FakeSessionSpec</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> FakeSessionSpec <span class="h-p">=</span> <span class="h-p">{</span>
+	Cwd<span class="h-p">:</span> string<span class="h-p">,</span>
+	Id<span class="h-p">:</span> string<span class="h-p">?,</span>
+	<span class="h-c">--- The chat&#x27;s id (default &quot;chat-&lt;n&gt;&quot;). false: a new thread whose agent</span>
+	<span class="h-c">--- has not started, so it has no chat yet.</span>
+	ChatId<span class="h-p">:</span> <span class="h-p">(</span>string <span class="h-p">|</span> <span class="h-n">false</span><span class="h-p">)?,</span>
+	Title<span class="h-p">:</span> string<span class="h-p">?,</span>
+	Name<span class="h-p">:</span> string<span class="h-p">?,</span>
+	Model<span class="h-p">:</span> string<span class="h-p">?,</span>
+	Mode<span class="h-p">:</span> string<span class="h-p">?,</span>
+	State<span class="h-p">:</span> SessionState<span class="h-p">?,</span>
+	Backend<span class="h-p">:</span> string<span class="h-p">?,</span>
+	<span class="h-c">--- A thread a plugin started (Agents:Start).</span>
+	Background<span class="h-p">:</span> BackgroundInfo<span class="h-p">?,</span>
+	<span class="h-c">--- The stored transcript Chat:Transcript returns.</span>
+	Transcript<span class="h-p">:</span> <span class="h-p">{</span> Entry <span class="h-p">}?,</span>
+<span class="h-p">}</span></code></pre>
+<p>A thread under test: a real Session handle whose values the test sets.</p>
+<p>Since 2.0.</p>
+<h3 id="fakesession"><a class="anchor" href="#fakesession" aria-hidden="true" tabindex="-1">#</a><code>FakeSession</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> FakeSession <span class="h-p">=</span> Session <span class="h-p">&amp;</span> <span class="h-p">{</span>
+	<span class="h-c">--- Set a live field: s:Set(&quot;State&quot;, &quot;busy&quot;).</span>
+	Set<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> FakeSession<span class="h-p">,</span> field<span class="h-p">:</span> string<span class="h-p">,</span> value<span class="h-p">:</span> any<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- What plugins sent with Send/Steer, in order.</span>
+	Sent<span class="h-p">:</span> <span class="h-p">{</span> string <span class="h-p">},</span>
+	<span class="h-c">--- The backends plugins changed it to with Swap, in order.</span>
+	Swaps<span class="h-p">:</span> <span class="h-p">{</span> string <span class="h-p">},</span>
+	<span class="h-c">--- The chips on the thread (Prompt:Attach), oldest first. Send takes the</span>
+	<span class="h-c">--- ones not Sticky, as a message does in H7.</span>
+	Chips<span class="h-p">:</span> <span class="h-p">{</span> Block <span class="h-p">},</span>
+	<span class="h-c">--- Add a subagent (Agents mock); returns it, with settable values.</span>
+	AddAgent<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> FakeSession<span class="h-p">,</span> spec<span class="h-p">:</span> <span class="h-p">{</span> Id<span class="h-p">:</span> string<span class="h-p">,</span> Name<span class="h-p">:</span> string<span class="h-p">,</span> State<span class="h-p">:</span> SubagentState<span class="h-p">?,</span> Todo<span class="h-p">:</span> string<span class="h-p">?</span> <span class="h-p">})</span> <span class="h-p">-&gt;</span> FakeSubagent<span class="h-p">,</span>
+	<span class="h-c">--- Close the thread, as the user would: it leaves Sessions.All (with its</span>
+	<span class="h-c">--- subagents), Sessions:Get no longer finds it, and Sessions.Closed fires.</span>
+	Close<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> FakeSession<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="fakesubagent"><a class="anchor" href="#fakesubagent" aria-hidden="true" tabindex="-1">#</a><code>FakeSubagent</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> FakeSubagent <span class="h-p">=</span> Subagent <span class="h-p">&amp;</span> <span class="h-p">{</span>
+	Set<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> FakeSubagent<span class="h-p">,</span> field<span class="h-p">:</span> string<span class="h-p">,</span> value<span class="h-p">:</span> any<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- Take it off its thread&#x27;s list (as a cleared chat drops its</span>
+	<span class="h-c">--- subagents): Agents:For and Agents:Get no longer have it.</span>
+	Remove<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> FakeSubagent<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="fakewindow"><a class="anchor" href="#fakewindow" aria-hidden="true" tabindex="-1">#</a><code>FakeWindow</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> FakeWindow <span class="h-p">=</span> Window <span class="h-p">&amp;</span> <span class="h-p">{</span>
+	<span class="h-c">--- Set it as the terminal would on losing or getting the focus</span>
+	<span class="h-c">--- (win.Focused:Set(false)); its Changed fires.</span>
+	Focused<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span>boolean<span class="h-p">&gt;</span> <span class="h-p">&amp;</span> <span class="h-p">{</span> Set<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> any<span class="h-p">,</span> value<span class="h-p">:</span> boolean<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">()</span> <span class="h-p">},</span>
+	<span class="h-c">--- Set it as the client&#x27;s input reports would.</span>
+	IdleMs<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span>number<span class="h-p">&gt;</span> <span class="h-p">&amp;</span> <span class="h-p">{</span> Set<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> any<span class="h-p">,</span> value<span class="h-p">:</span> number<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">()</span> <span class="h-p">},</span>
+	<span class="h-c">--- A bar&#x27;s text (&quot;top&quot;, &quot;status&quot;...), segments joined as the TUI joins them.</span>
+	Bar<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> FakeWindow<span class="h-p">,</span> bar<span class="h-p">:</span> BarName<span class="h-p">)</span> <span class="h-p">-&gt;</span> string<span class="h-p">,</span>
+	<span class="h-c">--- The transcript as drawn, decorations included.</span>
+	Transcript<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> FakeWindow<span class="h-p">)</span> <span class="h-p">-&gt;</span> string<span class="h-p">,</span>
+	<span class="h-c">--- The top-most open float or screen, or &quot;&quot; if none.</span>
+	Front<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> FakeWindow<span class="h-p">)</span> <span class="h-p">-&gt;</span> string<span class="h-p">,</span>
+	<span class="h-c">--- Everything, as the TUI would lay it out.</span>
+	Screen<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> FakeWindow<span class="h-p">)</span> <span class="h-p">-&gt;</span> string<span class="h-p">,</span>
+	<span class="h-c">--- Press a key, through the keymap (&quot;enter&quot;, &quot;ctrl+b&quot;, &quot;&lt;leader&gt;g&quot;).</span>
+	<span class="h-c">--- While a float, screen or split is open, its Keys come first; then</span>
+	<span class="h-c">--- &quot;up&quot;, &quot;down&quot; and &quot;enter&quot; move and activate its first Table or List</span>
+	<span class="h-c">--- with a Selected value, and &quot;esc&quot; closes it.</span>
+	Press<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> FakeWindow<span class="h-p">,</span> key<span class="h-p">:</span> string<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- Run a slash command as if typed.</span>
+	Command<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> FakeWindow<span class="h-p">,</span> line<span class="h-p">:</span> string<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- Enter transcript mode with this row focused: a ChatRow.Id, so</span>
+	<span class="h-c">--- &quot;batch:&lt;first tool call id&gt;&quot; for a folded batch&#x27;s own row.</span>
+	FocusRow<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> FakeWindow<span class="h-p">,</span> rowId<span class="h-p">:</span> string<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- What OpenSession/OpenAgent/Compose did, in order: &quot;agent &lt;session&gt; &lt;id&gt;&quot;,</span>
+	<span class="h-c">--- with &quot; back &lt;action&gt;&quot; when OpenAgent got opts.Back. SwitchBackend adds</span>
+	<span class="h-c">--- &quot;switch &lt;session&gt; &lt;backend&gt; &lt;new session&gt;&quot; and shows the new thread, a</span>
+	<span class="h-c">--- FakeSession; a backend Backends does not list, or lists as not</span>
+	<span class="h-c">--- Enabled, fails with h7/unavailable.</span>
+	Actions<span class="h-p">:</span> <span class="h-p">{</span> string <span class="h-p">},</span>
+	Toasts<span class="h-p">:</span> <span class="h-p">{</span> string <span class="h-p">},</span>
+	Resize<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> FakeWindow<span class="h-p">,</span> columns<span class="h-p">:</span> number<span class="h-p">,</span> rows<span class="h-p">:</span> number<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- Run what Input:Idle set, as the window&#x27;s idle key would.</span>
+	Idle<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> FakeWindow<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- Type into the first visible TextField of the top-most float or</span>
+	<span class="h-c">--- screen, as the user would once it has the focus: the text goes on</span>
+	<span class="h-c">--- the end of its Value.</span>
+	Type<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> FakeWindow<span class="h-p">,</span> text<span class="h-p">:</span> string<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- Set the Value of the visible field (TextField, NumberField, Toggle or</span>
+	<span class="h-c">--- Select) with this Label in the top-most float or screen.</span>
+	Fill<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> FakeWindow<span class="h-p">,</span> label<span class="h-p">:</span> string<span class="h-p">,</span> value<span class="h-p">:</span> any<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- Submit the first visible Form of the top-most float or screen, as</span>
+	<span class="h-c">--- ctrl+s does: its OnSubmit runs.</span>
+	Submit<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> FakeWindow<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- Close the window, as the user would: it leaves Windows.All, Get and</span>
+	<span class="h-c">--- Showing, Open turns false and Windows.Closed fires (as</span>
+	<span class="h-c">--- h:Fire(&quot;Windows.Closed&quot;, w) does). Ids are never reused.</span>
+	Close<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> FakeWindow<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+<span class="h-p">}</span></code></pre>
+<p>A window that renders to plain text (no colours), a cell per character. The test calling its methods acts as the user: OpenSession then needs no Windows scope. Plugin code gets the same window from Windows (All, Get, Showing, Focused, Opened) and from invocations, and is checked as in H7: OpenSession, OpenAgent, Compose, NewChat and Resume raise h7/scope_denied without the drive scope, OpenSession and OpenAgent take only a Session from Sessions (else h7/bad_argument), and NewChat takes only an open thread’s folder, or none on a window showing a thread (else h7/unavailable). Its Session reads nil to plugin code without sessions read. Once closed, Open and Focused are false, Session reads nil to plugin code, and its methods do nothing. Windows.Focused is the window last given a Press or Command, a focused one before one set unfocused; with none given input, the one made last. IdleMs is 0 until set, and a Press or Command sets it to 0, as the window’s input reports do in H7. A window made once the plugin runs fires Windows.Opened.</p>
+<p>Since 2.0.</p>
+<h3 id="fakeclock"><a class="anchor" href="#fakeclock" aria-hidden="true" tabindex="-1">#</a><code>FakeClock</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> FakeClock <span class="h-p">=</span> <span class="h-p">{</span>
+	Now<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> FakeClock<span class="h-p">)</span> <span class="h-p">-&gt;</span> number<span class="h-p">,</span>
+	<span class="h-c">--- Move time on, running due timers and tasks in order.</span>
+	Advance<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> FakeClock<span class="h-p">,</span> ms<span class="h-p">:</span> number<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="clipboardmock"><a class="anchor" href="#clipboardmock" aria-hidden="true" tabindex="-1">#</a><code>ClipboardMock</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> ClipboardMock <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- What a read gives (nil: the clipboard is empty).</span>
+	Set<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> ClipboardMock<span class="h-p">,</span> text<span class="h-p">:</span> string<span class="h-p">?)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- True: the window cannot copy or read, as one without OSC 52 or a</span>
+	<span class="h-c">--- system clipboard: Copy gives false and Read nil. False undoes it.</span>
+	Refuse<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> ClipboardMock<span class="h-p">,</span> on<span class="h-p">:</span> boolean<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- The texts copied, in order (not those refused).</span>
+	Copied<span class="h-p">:</span> <span class="h-p">{</span> string <span class="h-p">},</span>
+<span class="h-p">}</span></code></pre>
+<p>The clipboard of every FakeWindow. Clipboard:Copy adds to Copied, and the text becomes what a read gives; over 1 MiB it fails with h7/bad_argument, and with no window it gives false. Clipboard:Read gives the text only in the Run of a key or command the test pressed (FakeWindow:Press or Command) in that window, before the Run returns; anywhere else (an IdleSpec.Run, a task, a Then) it gives nil at once, as in H7. As in H7 the window answers Copy and that Read later, so a Run takes the answer with Then: a Run is called, not run as a task, and its Await raises h7/not_async. Without the read scope Read raises h7/scope_denied. A value that is not a Window raises h7/bad_argument.</p>
+<p>Since 2.0.</p>
+<h3 id="modelmock"><a class="anchor" href="#modelmock" aria-hidden="true" tabindex="-1">#</a><code>ModelMock</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> ModelMock <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- Answer every Complete with fn&#x27;s result: a string is the answer&#x27;s</span>
+	<span class="h-c">--- text (or, after &quot;!&quot;, an h7/model_failed message); an Answer gives</span>
+	<span class="h-c">--- its fields (Model defaults to the spec&#x27;s, else &quot;haiku&quot;); an H7Error</span>
+	<span class="h-c">--- makes Complete fail with it (h7/model_timeout, h7/too_many,</span>
+	<span class="h-c">--- h7/limited...). Before fn runs, a spec H7 refuses fails with</span>
+	<span class="h-c">--- h7/model_invalid, as in H7 (a blank Prompt, a bad Model, MaxTokens</span>
+	<span class="h-c">--- or TimeoutMs, a Backend other than &quot;claude&quot;). With no Reply set,</span>
+	<span class="h-c">--- Complete fails with h7/model_failed.</span>
+	Reply<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> ModelMock<span class="h-p">,</span> fn<span class="h-p">:</span> <span class="h-p">(</span>spec<span class="h-p">:</span> CompleteSpec<span class="h-p">)</span> <span class="h-p">-&gt;</span> string <span class="h-p">|</span> Answer <span class="h-p">|</span> H7Error<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- What Model:List gives (default none); a ReadValue already read</span>
+	<span class="h-c">--- changes too.</span>
+	SetModels<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> ModelMock<span class="h-p">,</span> models<span class="h-p">:</span> <span class="h-p">{</span> ModelInfo <span class="h-p">})</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- Every Complete call, refused ones too.</span>
+	Calls<span class="h-p">:</span> <span class="h-p">{</span> CompleteSpec <span class="h-p">},</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="execmock"><a class="anchor" href="#execmock" aria-hidden="true" tabindex="-1">#</a><code>ExecMock</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> ExecMock <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- What Run returns for program (and args, if given; nil matches any).</span>
+	<span class="h-c">--- An H7Error makes Run fail with it (h7/exec_not_found,</span>
+	<span class="h-c">--- h7/exec_timeout...). An unstubbed program fails with</span>
+	<span class="h-c">--- h7/exec_not_found. Exec:Has is true only for a stubbed program</span>
+	<span class="h-c">--- whose stub is not h7/exec_not_found. A function result is called</span>
+	<span class="h-c">--- with the RunSpec and returns the RunResult or H7Error. Run checks</span>
+	<span class="h-c">--- the RunSpec as H7 does: what H7 throws it throws, and a refused Env</span>
+	<span class="h-c">--- variable, a wrong TimeoutMs or Cwd fails the same way.</span>
+	Stub<span class="h-p">:</span> <span class="h-p">(</span>
+		self<span class="h-p">:</span> ExecMock<span class="h-p">,</span>
+		program<span class="h-p">:</span> string<span class="h-p">,</span>
+		args<span class="h-p">:</span> <span class="h-p">{</span> string <span class="h-p">}?,</span>
+		result<span class="h-p">:</span> RunResult <span class="h-p">|</span> H7Error <span class="h-p">|</span> <span class="h-p">(</span>RunSpec<span class="h-p">)</span> <span class="h-p">-&gt;</span> RunResult <span class="h-p">|</span> H7Error
+	<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	Calls<span class="h-p">:</span> <span class="h-p">{</span> RunSpec <span class="h-p">},</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="netmock"><a class="anchor" href="#netmock" aria-hidden="true" tabindex="-1">#</a><code>NetMock</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> NetMock <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- What a request to url returns: Headers default to {} (give names in</span>
+	<span class="h-c">--- lowercase, as H7 does), Url to url. method (default: any) lets a GET</span>
+	<span class="h-c">--- and a POST to one url answer differently. An H7Error makes the</span>
+	<span class="h-c">--- request fail with it (h7/net_timeout, h7/net_failed...). An unstubbed</span>
+	<span class="h-c">--- url fails with h7/net_failed.</span>
+	Stub<span class="h-p">:</span> <span class="h-p">(</span>
+		self<span class="h-p">:</span> NetMock<span class="h-p">,</span>
+		url<span class="h-p">:</span> string<span class="h-p">,</span>
+		response<span class="h-p">:</span> <span class="h-p">{</span> Status<span class="h-p">:</span> number<span class="h-p">,</span> Body<span class="h-p">:</span> string<span class="h-p">,</span> Headers<span class="h-p">:</span> <span class="h-p">{</span> <span class="h-p">[</span>string<span class="h-p">]:</span> string <span class="h-p">}?</span> <span class="h-p">}</span> <span class="h-p">|</span> H7Error<span class="h-p">,</span>
+		method<span class="h-p">:</span> <span class="h-p">(</span><span class="h-s">&quot;GET&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;POST&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;PUT&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;PATCH&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;DELETE&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;HEAD&quot;</span><span class="h-p">)?</span>
+	<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	Calls<span class="h-p">:</span> <span class="h-p">{</span> Request <span class="h-p">},</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="historymock"><a class="anchor" href="#historymock" aria-hidden="true" tabindex="-1">#</a><code>HistoryMock</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> HistoryMock <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- What History:Usage returns. A row may add AtMs (Unix ms) to test</span>
+	<span class="h-c">--- SinceMs: Usage leaves out a row with AtMs before it, and drops AtMs.</span>
+	SetUsage<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> HistoryMock<span class="h-p">,</span> rows<span class="h-p">:</span> <span class="h-p">{</span> UsageRow <span class="h-p">})</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- What History:PluginUsage returns, filtered the same way.</span>
+	SetPluginUsage<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> HistoryMock<span class="h-p">,</span> rows<span class="h-p">:</span> <span class="h-p">{</span> PluginUsageRow <span class="h-p">})</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- What Scan lists, in any order: it sorts them by Backend, then ChatId,</span>
+	<span class="h-c">--- 200 a batch. Backend defaults to &quot;claude&quot;, Cwd and Title to &quot;&quot;,</span>
+	<span class="h-c">--- UpdatedAtMs to 0. Scan and Read need the read scope, Usage and</span>
+	<span class="h-c">--- PluginUsage need usage (read implies it); see H7Test:Deny.</span>
+	SetChats<span class="h-p">:</span> <span class="h-p">(</span>
+		self<span class="h-p">:</span> HistoryMock<span class="h-p">,</span>
+		chats<span class="h-p">:</span> <span class="h-p">{</span> <span class="h-p">{</span> ChatId<span class="h-p">:</span> string<span class="h-p">,</span> Backend<span class="h-p">:</span> string<span class="h-p">?,</span> Cwd<span class="h-p">:</span> string<span class="h-p">?,</span> Title<span class="h-p">:</span> string<span class="h-p">?,</span> UpdatedAtMs<span class="h-p">:</span> number<span class="h-p">?</span> <span class="h-p">}</span> <span class="h-p">}</span>
+	<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- What Read returns for chatId, oldest first; Read keeps the newest</span>
+	<span class="h-c">--- limit (default 500, at most 5000). nil clears them. Read of a chat</span>
+	<span class="h-c">--- with no entries and not in SetChats fails with h7/not_found; one</span>
+	<span class="h-c">--- only in SetChats gives {}.</span>
+	SetEntries<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> HistoryMock<span class="h-p">,</span> chatId<span class="h-p">:</span> string<span class="h-p">,</span> entries<span class="h-p">:</span> <span class="h-p">{</span> Entry <span class="h-p">}?)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- The methods called, in order: &quot;Usage&quot;, &quot;PluginUsage&quot;, &quot;Scan&quot;, &quot;Read&quot;.</span>
+	Calls<span class="h-p">:</span> <span class="h-p">{</span> string <span class="h-p">},</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="gitmock"><a class="anchor" href="#gitmock" aria-hidden="true" tabindex="-1">#</a><code>GitMock</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> GitMock <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- Set the status Git:Watch/Status return for folder (nil: not a repo).</span>
+	SetStatus<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> GitMock<span class="h-p">,</span> folder<span class="h-p">:</span> string<span class="h-p">,</span> status<span class="h-p">:</span> GitStatus<span class="h-p">?)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- Set the worktrees of the repository at repo: Git:Worktrees for any</span>
+	<span class="h-c">--- folder in one of them gives this list, and the write calls change it</span>
+	<span class="h-c">--- (AddWorktree adds a clean one; RemoveWorktree refuses a Dirty one</span>
+	<span class="h-c">--- with h7/git_dirty; PruneWorktrees drops the Prunable ones). Both</span>
+	<span class="h-c">--- check Git.d.luau&#x27;s worktree roots: $workspace, &lt;MainRoot&gt;.worktrees/,</span>
+	<span class="h-c">--- $data (&lt;Home&gt;/plugin-data/&lt;name&gt;/files) and the `dir` setting.</span>
+	SetWorktrees<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> GitMock<span class="h-p">,</span> repo<span class="h-p">:</span> string<span class="h-p">,</span> trees<span class="h-p">:</span> <span class="h-p">{</span> Worktree <span class="h-p">})</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- The next call of a write method (&quot;AddWorktree&quot;, &quot;RemoveWorktree&quot;,</span>
+	<span class="h-c">--- &quot;PruneWorktrees&quot;, &quot;DeleteBranch&quot;, &quot;Fetch&quot;) fails with err.</span>
+	Fail<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> GitMock<span class="h-p">,</span> method<span class="h-p">:</span> string<span class="h-p">,</span> err<span class="h-p">:</span> H7Error<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- The write calls, in order: &quot;add &lt;folder&gt; &lt;branch&gt; &lt;path&gt; [from]&quot;,</span>
+	<span class="h-c">--- &quot;remove &lt;folder&gt; &lt;path&gt;&quot;, &quot;prune &lt;folder&gt;&quot;, &quot;delete &lt;folder&gt;</span>
+	<span class="h-c">--- &lt;branch&gt; [force]&quot;, &quot;fetch &lt;folder&gt; [remote]&quot;.</span>
+	Calls<span class="h-p">:</span> <span class="h-p">{</span> string <span class="h-p">},</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="chatmock"><a class="anchor" href="#chatmock" aria-hidden="true" tabindex="-1">#</a><code>ChatMock</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> ChatMock <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- Each Chat:Fork: the thread forked, the new one, its name, AtEntry</span>
+	<span class="h-c">--- and how many entries it got.</span>
+	Forks<span class="h-p">:</span> <span class="h-p">{</span> <span class="h-p">{</span> From<span class="h-p">:</span> string<span class="h-p">,</span> To<span class="h-p">:</span> string<span class="h-p">,</span> Name<span class="h-p">:</span> string<span class="h-p">,</span> AtEntry<span class="h-p">:</span> string<span class="h-p">?,</span> Entries<span class="h-p">:</span> number <span class="h-p">}</span> <span class="h-p">},</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="agentsmock"><a class="anchor" href="#agentsmock" aria-hidden="true" tabindex="-1">#</a><code>AgentsMock</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> AgentsMock <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- Each Agents:Start spec, in order. A started thread is a FakeSession.</span>
+	Started<span class="h-p">:</span> <span class="h-p">{</span> StartSpec <span class="h-p">},</span>
+	<span class="h-c">--- The threads Start made, in order, to Fire their signals on.</span>
+	Threads<span class="h-p">:</span> <span class="h-p">{</span> FakeSession <span class="h-p">},</span>
+	<span class="h-c">--- Every Start fails with err from now on; nil starts threads again.</span>
+	Fail<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> AgentsMock<span class="h-p">,</span> err<span class="h-p">:</span> H7Error<span class="h-p">?)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="thememock"><a class="anchor" href="#thememock" aria-hidden="true" tabindex="-1">#</a><code>ThemeMock</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> ThemeMock <span class="h-p">=</span> <span class="h-p">{</span>
+	Palettes<span class="h-p">:</span> <span class="h-p">{</span> <span class="h-p">[</span>string<span class="h-p">]:</span> Palette <span class="h-p">},</span>
+	Current<span class="h-p">:</span> string<span class="h-p">?,</span>
+	Motion<span class="h-p">:</span> MotionSpec<span class="h-p">?,</span>
+	<span class="h-c">--- The client asks for reduced motion (Theme.Reduced follows).</span>
+	SetClientReduced<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> ThemeMock<span class="h-p">,</span> reduced<span class="h-p">:</span> boolean<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+<span class="h-p">}</span></code></pre>
+<p>What the plugin did with Theme. Palettes and Motion are what it passed to Register and SetMotion; Current is the name it last passed to Use.</p>
+<p>Since 2.0.</p>
+<h3 id="presencemock"><a class="anchor" href="#presencemock" aria-hidden="true" tabindex="-1">#</a><code>PresenceMock</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> PresenceMock <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- What the provider shows now: nil once cleared or disconnected.</span>
+	Activity<span class="h-p">:</span> Activity<span class="h-p">?,</span>
+	<span class="h-c">--- Every Set (its Activity) and Clear (&quot;clear&quot;), in order.</span>
+	Sent<span class="h-p">:</span> <span class="h-p">{</span> Activity <span class="h-p">|</span> <span class="h-s">&quot;clear&quot;</span> <span class="h-p">},</span>
+	<span class="h-c">--- Each Connect&#x27;s options, in order.</span>
+	Connects<span class="h-p">:</span> <span class="h-p">{</span> <span class="h-p">{</span> Provider<span class="h-p">:</span> string<span class="h-p">,</span> AppId<span class="h-p">:</span> string<span class="h-p">?</span> <span class="h-p">}</span> <span class="h-p">},</span>
+	<span class="h-c">--- Set every connection&#x27;s Status, as the provider would. It starts</span>
+	<span class="h-c">--- &quot;off&quot;, as H7&#x27;s does before anything is shown.</span>
+	SetStatus<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> PresenceMock<span class="h-p">,</span> state<span class="h-p">:</span> <span class="h-s">&quot;connecting&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;connected&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;unavailable&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;off&quot;</span><span class="h-p">,</span> detail<span class="h-p">:</span> string<span class="h-p">?)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+<span class="h-p">}</span></code></pre>
+<p>One slot per plugin, as in H7: a new Connect retires the older connection (its Set, Clear and Remove then do nothing). Set checks the Activity as H7 does. The 4 s gap between updates is left out.</p>
+<p>Since 2.0.</p>
+<h3 id="fakeapprovalspec"><a class="anchor" href="#fakeapprovalspec" aria-hidden="true" tabindex="-1">#</a><code>FakeApprovalSpec</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> FakeApprovalSpec <span class="h-p">=</span> <span class="h-p">{</span>
+	Id<span class="h-p">:</span> string<span class="h-p">?,</span>
+	Tool<span class="h-p">:</span> <span class="h-p">{</span> Name<span class="h-p">:</span> string<span class="h-p">?,</span> Kind<span class="h-p">:</span> ToolKind<span class="h-p">?,</span> Verb<span class="h-p">:</span> string<span class="h-p">?,</span> Target<span class="h-p">:</span> string<span class="h-p">?,</span> Subjects<span class="h-p">:</span> <span class="h-p">{</span> string <span class="h-p">}?,</span> Input<span class="h-p">:</span> any<span class="h-p">?</span> <span class="h-p">}?,</span>
+	AgentId<span class="h-p">:</span> string<span class="h-p">?,</span>
+	Seen<span class="h-p">:</span> boolean<span class="h-p">?,</span>
+<span class="h-p">}</span></code></pre>
+<p>An approval the test made with h:Approval: its Tool fields default to a Bash call (“run”, “Run”).</p>
+<p>Since 2.0.</p>
+<h3 id="backendsmock"><a class="anchor" href="#backendsmock" aria-hidden="true" tabindex="-1">#</a><code>BackendsMock</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> BackendsMock <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- Add a backend, or replace the one with its Id. Claude Code (&quot;claude&quot;)</span>
+	<span class="h-c">--- is there from the start, with the models, modes and efforts H7&#x27;s</span>
+	<span class="h-c">--- catalog gives it.</span>
+	Set<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> BackendsMock<span class="h-p">,</span> info<span class="h-p">:</span> BackendInfo<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- What Backends:Usage gives for a backend: nil (as from the start) if</span>
+	<span class="h-c">--- nothing is known, a text to fail with h7/unavailable saying it.</span>
+	SetUsage<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> BackendsMock<span class="h-p">,</span> id<span class="h-p">:</span> string<span class="h-p">,</span> usage<span class="h-p">:</span> <span class="h-p">(</span>UsageLimits <span class="h-p">|</span> string<span class="h-p">)?)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="pluginsmock"><a class="anchor" href="#pluginsmock" aria-hidden="true" tabindex="-1">#</a><code>PluginsMock</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> PluginsMock <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- What Plugins.All lists: every installed plugin.</span>
+	Set<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> PluginsMock<span class="h-p">,</span> plugins<span class="h-p">:</span> <span class="h-p">{</span> PluginInfo <span class="h-p">})</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- What Plugins:Registry returns. An H7Error makes it fail with it.</span>
+	SetRegistry<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> PluginsMock<span class="h-p">,</span> entries<span class="h-p">:</span> <span class="h-p">{</span> RegistryEntry <span class="h-p">}</span> <span class="h-p">|</span> H7Error<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- True: Plugins:Registry waits, each read keeping the registry as it</span>
+	<span class="h-c">--- was when asked. False answers every read that waits.</span>
+	HoldRegistry<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> PluginsMock<span class="h-p">,</span> on<span class="h-p">:</span> boolean<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- True: Plugins:Health waits, each read keeping the checks as they</span>
+	<span class="h-c">--- were when asked. False answers every read that waits, the newest</span>
+	<span class="h-c">--- first, so the oldest answer lands last.</span>
+	HoldHealth<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> PluginsMock<span class="h-p">,</span> on<span class="h-p">:</span> boolean<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- Move the newest Job for name on to step; err is its Error for</span>
+	<span class="h-c">--- &quot;failed&quot;. Every Job starts at &quot;fetching&quot;. &quot;done&quot; resolves Done true,</span>
+	<span class="h-c">--- and a removed plugin leaves All; &quot;failed&quot; and &quot;declined&quot; resolve it</span>
+	<span class="h-c">--- false.</span>
+	Step<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> PluginsMock<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">,</span> step<span class="h-p">:</span> string<span class="h-p">,</span> err<span class="h-p">:</span> string<span class="h-p">?)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- What Plugins:Detail returns for name, at any version. An H7Error</span>
+	<span class="h-c">--- makes it fail with it; a name with none fails h7/plugin_unknown.</span>
+	SetDetail<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> PluginsMock<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">,</span> detail<span class="h-p">:</span> PluginDetail <span class="h-p">|</span> H7Error<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- What Plugins:Health returns for name (default: no checks). An</span>
+	<span class="h-c">--- H7Error makes it fail with it.</span>
+	SetHealth<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> PluginsMock<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">,</span> checks<span class="h-p">:</span> <span class="h-p">{</span> HealthCheck <span class="h-p">}</span> <span class="h-p">|</span> H7Error<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- What Plugins:Costs holds, by plugin name.</span>
+	SetCosts<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> PluginsMock<span class="h-p">,</span> costs<span class="h-p">:</span> <span class="h-p">{</span> <span class="h-p">[</span>string<span class="h-p">]:</span> PluginCost <span class="h-p">})</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- Every plugin&#x27;s log lines, in any order: Plugins:Log sorts them newest</span>
+	<span class="h-c">--- first and narrows them by its query.</span>
+	SetLog<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> PluginsMock<span class="h-p">,</span> lines<span class="h-p">:</span> <span class="h-p">{</span> LogEntry <span class="h-p">})</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- What Plugins:SettingsOf holds for name. SaveSettings fails with</span>
+	<span class="h-c">--- h7/stale_form unless its rev is the form&#x27;s Rev, and with</span>
+	<span class="h-c">--- h7/setting_invalid when a value&#x27;s type is not its field&#x27;s (a list&#x27;s</span>
+	<span class="h-c">--- items checked by Item.Type); otherwise it sets each value (removing</span>
+	<span class="h-c">--- one equal to its default, and each key in reset) and changes the Rev.</span>
+	SetSettings<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> PluginsMock<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">,</span> form<span class="h-p">:</span> SettingsForm<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- What Plugins:KeysOf holds for name; each binding&#x27;s Keys here are the</span>
+	<span class="h-c">--- plugin&#x27;s defaults. Rebind sets an action&#x27;s Keys ({} unbinds) and its</span>
+	<span class="h-c">--- Source &quot;user&quot;; nil puts the defaults back, with Source &quot;default&quot;.</span>
+	SetKeys<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> PluginsMock<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">,</span> bindings<span class="h-p">:</span> <span class="h-p">{</span> Binding <span class="h-p">})</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- What Plugins:Grants holds for name. Revoke removes the rule, or</span>
+	<span class="h-c">--- fails with h7/grant_unknown.</span>
+	SetGrants<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> PluginsMock<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">,</span> grants<span class="h-p">:</span> <span class="h-p">{</span> InstallGrant <span class="h-p">})</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- The next call of method (&quot;Rebind&quot; or &quot;Revoke&quot;) fails with err. The</span>
+	<span class="h-c">--- call is still recorded in Calls.</span>
+	Fail<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> PluginsMock<span class="h-p">,</span> method<span class="h-p">:</span> string<span class="h-p">,</span> err<span class="h-p">:</span> H7Error<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- Serve the members as an H7 that does not wire them yet: reading or</span>
+	<span class="h-c">--- calling one throws h7/unavailable, as H7 0.5.0 does for its preview</span>
+	<span class="h-c">--- members (&quot;Registry&quot;, &quot;Detail&quot;, &quot;SettingsOf&quot;, &quot;SaveSettings&quot;,</span>
+	<span class="h-c">--- &quot;KeysOf&quot;, &quot;Rebind&quot;, &quot;Grants&quot;, &quot;Revoke&quot;). An empty list serves them</span>
+	<span class="h-c">--- all again.</span>
+	Unavailable<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> PluginsMock<span class="h-p">,</span> members<span class="h-p">:</span> <span class="h-p">{</span> string <span class="h-p">})</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- What the plugin asked, in order: &quot;Enable git false&quot;, &quot;Install x&quot;,</span>
+	<span class="h-c">--- &quot;Update x&quot;, &quot;Update&quot; (all: a Job for each registry entry whose</span>
+	<span class="h-c">--- version is newer than the installed one, by semver), &quot;Remove x&quot;,</span>
+	<span class="h-c">--- &quot;Reload x&quot;, &quot;Health x&quot;, &quot;Detail x &lt;version&gt;&quot; (no version when</span>
+	<span class="h-c">--- nil), &quot;SaveSettings x a=1 b=on &lt;rev&gt;&quot; (keys</span>
+	<span class="h-c">--- sorted, a list joined by commas, reset keys as -key), &quot;Rebind</span>
+	<span class="h-c">--- x.action ctrl+g&quot; (&quot;none&quot; for {}, &quot;default&quot; for nil) and &quot;Revoke x</span>
+	<span class="h-c">--- &lt;rule&gt;&quot;. Enable sets the plugin&#x27;s State to &quot;loaded&quot; or &quot;disabled&quot;;</span>
+	<span class="h-c">--- Reload resolves true.</span>
+	Calls<span class="h-p">:</span> <span class="h-p">{</span> string <span class="h-p">},</span>
+<span class="h-p">}</span></code></pre>
+<p>The manage half of the Plugins mock.</p>
+<p>Since 2.0.</p>
+<h3 id="workspacemock"><a class="anchor" href="#workspacemock" aria-hidden="true" tabindex="-1">#</a><code>WorkspaceMock</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> WorkspaceMock <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- Whether the user trusted folder (and the folders below it; the</span>
+	<span class="h-c">--- nearest one set wins). A folder never set is trusted.</span>
+	SetTrusted<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> WorkspaceMock<span class="h-p">,</span> folder<span class="h-p">:</span> string<span class="h-p">,</span> trusted<span class="h-p">:</span> boolean<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- Put a file or folder at path for Workspace:FindUp to find (false</span>
+	<span class="h-c">--- takes it away). FindUp sees nothing else.</span>
+	SetFile<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> WorkspaceMock<span class="h-p">,</span> path<span class="h-p">:</span> string<span class="h-p">,</span> present<span class="h-p">:</span> boolean<span class="h-p">?)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+<span class="h-p">}</span></code></pre>
+<p>The Workspace mock. It counts every thread the test made, dormant ones too (“ended” stands for a closed one); Folders are sorted by Key. Key follows h7:About’s Os (“windows”: backslashes, lower case; else the path as given, case kept), so compare Keys with each other, never with a literal. Describe, FindUp and Inside check their arguments as H7 does. Without sessions read, Folder.Sessions holds read-only tables with only an Id, as in H7.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testerror"><a class="anchor" href="#h7testerror" aria-hidden="true" tabindex="-1">#</a><code>H7TestError</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> H7TestError <span class="h-p">=</span> <span class="h-p">{</span> code<span class="h-p">:</span> string<span class="h-p">,</span> message<span class="h-p">:</span> string<span class="h-p">,</span> next<span class="h-p">:</span> string <span class="h-p">}</span></span></code></pre>
+<p>What a stub returns to fail the call it answers: H7Test.Error(code).</p>
+<p>Since 2.0.</p>
+<h3 id="h7testcall"><a class="anchor" href="#h7testcall" aria-hidden="true" tabindex="-1">#</a><code>H7TestCall</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> H7TestCall <span class="h-p">=</span> <span class="h-p">{</span> Service<span class="h-p">:</span> string<span class="h-p">,</span> Method<span class="h-p">:</span> string<span class="h-p">,</span> From<span class="h-p">:</span> string<span class="h-p">,</span> Args<span class="h-p">:</span> <span class="h-p">{</span> <span class="h-p">[</span>string<span class="h-p">]:</span> any <span class="h-p">}</span> <span class="h-p">}</span></span></code></pre>
+<p>A call a fake service got: its arguments by field (<code>{ SinceDay = ... }</code>).</p>
+<p>Since 2.0.</p>
+<h3 id="h7testrefusal"><a class="anchor" href="#h7testrefusal" aria-hidden="true" tabindex="-1">#</a><code>H7TestRefusal</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> H7TestRefusal <span class="h-p">=</span> <span class="h-p">{</span> To<span class="h-p">:</span> string<span class="h-p">,</span> Action<span class="h-p">:</span> string<span class="h-p">,</span> Code<span class="h-p">:</span> string <span class="h-p">}</span></span></code></pre>
+<p>A call of the plugin’s that H7 refused: the grant’s tool in Action.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testnotice"><a class="anchor" href="#h7testnotice" aria-hidden="true" tabindex="-1">#</a><code>H7TestNotice</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> H7TestNotice <span class="h-p">=</span> <span class="h-p">{</span> Code<span class="h-p">:</span> string<span class="h-p">,</span> Detail<span class="h-p">:</span> string <span class="h-p">}</span></span></code></pre>
+<p>A notice H7 raised about the plugin.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testpanel"><a class="anchor" href="#h7testpanel" aria-hidden="true" tabindex="-1">#</a><code>H7TestPanel</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> H7TestPanel <span class="h-p">=</span> <span class="h-p">{</span> Title<span class="h-p">:</span> string<span class="h-p">?,</span> Elements<span class="h-p">:</span> <span class="h-p">{</span> <span class="h-p">{</span> <span class="h-p">[</span>string<span class="h-p">]:</span> any <span class="h-p">}</span> <span class="h-p">}</span> <span class="h-p">}</span></span></code></pre>
+<p>A panel (spec 9.6) as clients see it: the listed screen mount “panel.&lt;id&gt;”. Each element is its node (see H7TestMount) with Id and Kind (“text”, “list”, “table”, “progress”, “form” or “button”); a button’s words are its Label.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testmount"><a class="anchor" href="#h7testmount" aria-hidden="true" tabindex="-1">#</a><code>H7TestMount</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> H7TestMount <span class="h-p">=</span> <span class="h-p">{</span>
+	Slot<span class="h-p">:</span> string<span class="h-p">?,</span>
+	Show<span class="h-p">:</span> string<span class="h-p">?,</span>
+	Title<span class="h-p">:</span> string<span class="h-p">,</span>
+	Order<span class="h-p">:</span> number<span class="h-p">,</span>
+	Target<span class="h-p">:</span> string<span class="h-p">,</span>
+	At<span class="h-p">:</span> number<span class="h-p">,</span>
+	Problem<span class="h-p">:</span> string<span class="h-p">,</span>
+	Nodes<span class="h-p">:</span> <span class="h-p">{</span> <span class="h-p">{</span> <span class="h-p">[</span>string<span class="h-p">]:</span> any <span class="h-p">}</span> <span class="h-p">},</span>
+<span class="h-p">}</span></code></pre>
+<p>A plugin UI mount (spec 9.6) as clients see it. Slot and Show are names (“sidebar”, “listed”; Show nil when not set); Problem is why the latest draw failed, “” when it drew; Nodes is the tree in pre-order, each node with Path, Depth, Component (“text”), Text, Tone, Motion, Events and the rest of its component’s fields.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testaccent"><a class="anchor" href="#h7testaccent" aria-hidden="true" tabindex="-1">#</a><code>H7TestAccent</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> H7TestAccent <span class="h-p">=</span> <span class="h-p">{</span>
+	Kind<span class="h-p">:</span> string<span class="h-p">?,</span>
+	Label<span class="h-p">:</span> string<span class="h-p">,</span>
+	Colors<span class="h-p">:</span> <span class="h-p">{</span> <span class="h-p">{</span> Tone<span class="h-p">:</span> string<span class="h-p">,</span> Color<span class="h-p">:</span> string <span class="h-p">}</span> <span class="h-p">},</span>
+	Words<span class="h-p">:</span> <span class="h-p">{</span> string <span class="h-p">},</span>
+<span class="h-p">}</span></code></pre>
+<p>A palette or words accent (spec 9.6) as clients see it. Kind is “palette” or “words”; each colour is { Tone, Color }.</p>
+<p>Since 2.0.</p>
+<h3 id="h7testoption"><a class="anchor" href="#h7testoption" aria-hidden="true" tabindex="-1">#</a><code>H7TestOption</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> H7TestOption <span class="h-p">=</span> <span class="h-p">{</span>
+	Id<span class="h-p">:</span> string<span class="h-p">,</span>
+	Label<span class="h-p">:</span> string<span class="h-p">,</span>
+	Help<span class="h-p">:</span> string<span class="h-p">,</span>
+	Kind<span class="h-p">:</span> string<span class="h-p">,</span>
+	Choices<span class="h-p">:</span> <span class="h-p">{</span> <span class="h-p">{</span> Value<span class="h-p">:</span> string<span class="h-p">,</span> Label<span class="h-p">:</span> string<span class="h-p">,</span> Help<span class="h-p">:</span> string <span class="h-p">}</span> <span class="h-p">},</span>
+	Value<span class="h-p">:</span> string<span class="h-p">?,</span>
+	Default<span class="h-p">:</span> string<span class="h-p">?,</span>
+	Enabled<span class="h-p">:</span> boolean<span class="h-p">,</span>
+<span class="h-p">}</span></code></pre>
+<p>One of the plugin’s settings as clients list it: a catalog Option. Kind is “toggle”, “number”, “text” or “choice”; Value and Default are strings (“true”, “15”, the text or the choice).</p>
+<p>Since 2.0.</p></div>
+<footer class="doc-foot"><nav class="pager" aria-label="Previous and next page"><a class="prev" href="/docs/plugins/api/shared/" rel="prev"><span class="label">Previous</span>Shared types and the h7 global</a><a class="next" href="/docs/plugins/directory/" rel="next"><span class="label">Next</span>Plugin directory</a></nav><p class="edit"><a href="https://github.com/hkfe/h7/edit/staging/docs/plugins/api/testing.md">Edit this page on GitHub</a> <span class="label">docs/plugins/api/testing.md</span></p></footer>
+</article>
+</main>
+<nav class="side" id="docs-nav" aria-label="Docs"><div class="search" id="search" hidden><label class="label" for="q">Search the docs</label><input type="search" id="q" autocomplete="off" spellcheck="false" placeholder="Search" aria-controls="hits" aria-describedby="search-help"><p id="search-help" class="sr-only">Results show below as you type; Up and Down move, Enter opens.</p><ul id="hits" hidden></ul></div><p class="side-home"><a href="/docs/">Docs home</a></p><details class="side-g" open><summary><span>Guide</span><i>8</i></summary><ul><li><a href="/docs/guide/install/">Install</a></li><li><a href="/docs/guide/first-thread/">Your first thread</a></li><li><a href="/docs/guide/keys/">Keys</a></li><li><a href="/docs/guide/config/">Configuration</a></li><li><a href="/docs/guide/plugins/">Plugins</a></li><li><a href="/docs/guide/update/">Update</a></li><li><a href="/docs/guide/privacy/">Privacy</a></li><li><a href="/docs/guide/troubleshooting/">Troubleshooting</a></li></ul></details><details class="side-g" open><summary><span>Plugin API</span><i>4</i></summary><ul><li><a href="/docs/api/core-and-plugins/">Core and plugins</a></li><li><a href="/docs/api/manifest/">Manifest</a></li><li><a href="/docs/api/reference/">API reference</a></li><li><a href="/docs/api/contract/">Contract</a></li></ul></details><details class="side-g" open><summary><span>Writing plugins</span><i>1</i></summary><ul><li><a href="/docs/plugins/">Writing plugins</a></li></ul></details><details class="side-g" open><summary><span>Services</span><i>30</i></summary><ul><li><a href="/docs/plugins/api/">Plugin API reference</a></li><li><a href="/docs/plugins/api/ui/">UI</a></li><li><a href="/docs/plugins/api/input/">Input</a></li><li><a href="/docs/plugins/api/theme/">Theme</a></li><li><a href="/docs/plugins/api/sessions/">Sessions</a></li><li><a href="/docs/plugins/api/chat/">Chat</a></li><li><a href="/docs/plugins/api/settings/">Settings</a></li><li><a href="/docs/plugins/api/storage/">Storage</a></li><li><a href="/docs/plugins/api/net/">Net</a></li><li><a href="/docs/plugins/api/exec/">Exec</a></li><li><a href="/docs/plugins/api/fs/">Fs</a></li><li><a href="/docs/plugins/api/secrets/">Secrets</a></li><li><a href="/docs/plugins/api/notify/">Notify</a></li><li><a href="/docs/plugins/api/presence/">Presence</a></li><li><a href="/docs/plugins/api/clipboard/">Clipboard</a></li><li><a href="/docs/plugins/api/plugins/">Plugins</a></li><li><a href="/docs/plugins/api/tasks/">Tasks</a></li><li><a href="/docs/plugins/api/log/">Log</a></li><li><a href="/docs/plugins/api/agents/">Agents</a></li><li><a href="/docs/plugins/api/approvals/">Approvals</a></li><li><a href="/docs/plugins/api/history/">History</a></li><li><a href="/docs/plugins/api/model/">Model</a></li><li><a href="/docs/plugins/api/tools/">Tools</a></li><li><a href="/docs/plugins/api/prompt/">Prompt</a></li><li><a href="/docs/plugins/api/workspace/">Workspace</a></li><li><a href="/docs/plugins/api/git/">Git</a></li><li><a href="/docs/plugins/api/backends/">Backends</a></li><li><a href="/docs/plugins/api/windows/">Windows</a></li><li><a href="/docs/plugins/api/shared/">Shared types and the h7 global</a></li><li><a href="/docs/plugins/api/testing/" aria-current="page">The test harness</a></li></ul></details><details class="side-g" open><summary><span>Plugin directory</span><i>1</i></summary><ul><li><a href="/docs/plugins/directory/">Plugin directory</a></li></ul></details></nav>
+<nav class="toc" aria-labelledby="toc-title"><h2 class="side-sec" id="toc-title">On this page</h2><ul><li class="l2"><a href="#h7testharness">H7TestHarness</a></li><li class="l3"><a href="#h7testharness-stub"><code>H7TestHarness:Stub</code></a></li><li class="l3"><a href="#h7testharness-command"><code>H7TestHarness:Command</code></a></li><li class="l3"><a href="#h7testharness-key"><code>H7TestHarness:Key</code></a></li><li class="l3"><a href="#h7testharness-invoke"><code>H7TestHarness:Invoke</code></a></li><li class="l3"><a href="#h7testharness-emit"><code>H7TestHarness:Emit</code></a></li><li class="l3"><a href="#h7testharness-advance"><code>H7TestHarness:Advance</code></a></li><li class="l3"><a href="#h7testharness-now"><code>H7TestHarness:Now</code></a></li><li class="l3"><a href="#h7testharness-calls"><code>H7TestHarness:Calls</code></a></li><li class="l3"><a href="#h7testharness-refused"><code>H7TestHarness:Refused</code></a></li><li class="l3"><a href="#h7testharness-node"><code>H7TestHarness:Node</code></a></li><li class="l3"><a href="#h7testharness-panel"><code>H7TestHarness:Panel</code></a></li><li class="l3"><a href="#h7testharness-mount"><code>H7TestHarness:Mount</code></a></li><li class="l3"><a href="#h7testharness-accent"><code>H7TestHarness:Accent</code></a></li><li class="l3"><a href="#h7testharness-status"><code>H7TestHarness:Status</code></a></li><li class="l3"><a href="#h7testharness-log"><code>H7TestHarness:Log</code></a></li><li class="l3"><a href="#h7testharness-notices"><code>H7TestHarness:Notices</code></a></li><li class="l3"><a href="#h7testharness-reload"><code>H7TestHarness:Reload</code></a></li><li class="l3"><a href="#h7testharness-setsetting"><code>H7TestHarness:SetSetting</code></a></li><li class="l3"><a href="#h7testharness-options"><code>H7TestHarness:Options</code></a></li><li class="l3"><a href="#h7testharness-clock"><code>H7TestHarness.Clock</code></a></li><li class="l3"><a href="#h7testharness-workspace"><code>H7TestHarness.Workspace</code></a></li><li class="l3"><a href="#h7testharness-model"><code>H7TestHarness.Model</code></a></li><li class="l3"><a href="#h7testharness-clipboard"><code>H7TestHarness.Clipboard</code></a></li><li class="l3"><a href="#h7testharness-exec"><code>H7TestHarness.Exec</code></a></li><li class="l3"><a href="#h7testharness-fs"><code>H7TestHarness.Fs</code></a></li><li class="l3"><a href="#h7testharness-net"><code>H7TestHarness.Net</code></a></li><li class="l3"><a href="#h7testharness-git"><code>H7TestHarness.Git</code></a></li><li class="l3"><a href="#h7testharness-theme"><code>H7TestHarness.Theme</code></a></li><li class="l3"><a href="#h7testharness-chat"><code>H7TestHarness.Chat</code></a></li><li class="l3"><a href="#h7testharness-history"><code>H7TestHarness.History</code></a></li><li class="l3"><a href="#h7testharness-backends"><code>H7TestHarness.Backends</code></a></li><li class="l3"><a href="#h7testharness-plugins"><code>H7TestHarness.Plugins</code></a></li><li class="l3"><a href="#h7testharness-agents"><code>H7TestHarness.Agents</code></a></li><li class="l3"><a href="#h7testharness-logs"><code>H7TestHarness.Logs</code></a></li><li class="l3"><a href="#h7testharness-problems"><code>H7TestHarness.Problems</code></a></li><li class="l3"><a href="#h7testharness-notes"><code>H7TestHarness.Notes</code></a></li><li class="l3"><a href="#h7testharness-presence"><code>H7TestHarness.Presence</code></a></li><li class="l3"><a href="#h7testharness-setsecret"><code>H7TestHarness:SetSecret</code></a></li><li class="l3"><a href="#h7testharness-session"><code>H7TestHarness:Session</code></a></li><li class="l3"><a href="#h7testharness-window"><code>H7TestHarness:Window</code></a></li><li class="l3"><a href="#h7testharness-fire"><code>H7TestHarness:Fire</code></a></li><li class="l3"><a href="#h7testharness-approval"><code>H7TestHarness:Approval</code></a></li><li class="l3"><a href="#h7testharness-seeapproval"><code class="long">H7TestHarness:SeeApproval</code></a></li><li class="l3"><a href="#h7testharness-resolveapproval"><code class="long">H7TestHarness:ResolveApproval</code></a></li><li class="l3"><a href="#h7testharness-renameasuser"><code class="long">H7TestHarness:RenameAsUser</code></a></li><li class="l3"><a href="#h7testharness-start"><code>H7TestHarness:Start</code></a></li><li class="l3"><a href="#h7testharness-restart"><code>H7TestHarness:Restart</code></a></li><li class="l3"><a href="#h7testharness-nameof"><code>H7TestHarness:NameOf</code></a></li><li class="l3"><a href="#h7testharness-pinnedof"><code>H7TestHarness:PinnedOf</code></a></li><li class="l3"><a href="#h7testharness-store"><code>H7TestHarness:Store</code></a></li><li class="l3"><a href="#h7testharness-setstore"><code>H7TestHarness:SetStore</code></a></li><li class="l3"><a href="#h7testharness-grant"><code>H7TestHarness:Grant</code></a></li><li class="l3"><a href="#h7testharness-deny"><code>H7TestHarness:Deny</code></a></li><li class="l3"><a href="#h7testharness-approve"><code>H7TestHarness:Approve</code></a></li><li class="l3"><a href="#h7testharness-narrowing"><code>H7TestHarness:Narrowing</code></a></li><li class="l3"><a href="#h7testharness-calltool"><code>H7TestHarness:CallTool</code></a></li><li class="l3"><a href="#h7testharness-bind"><code>H7TestHarness:Bind</code></a></li><li class="l3"><a href="#h7testharness-provide"><code>H7TestHarness:Provide</code></a></li><li class="l3"><a href="#h7testharness-exported"><code>H7TestHarness:Exported</code></a></li><li class="l3"><a href="#h7testharness-setabout"><code>H7TestHarness:SetAbout</code></a></li><li class="l3"><a href="#h7testharness-setreduced"><code>H7TestHarness:SetReduced</code></a></li><li class="l3"><a href="#h7testharness-workingwords"><code class="long">H7TestHarness:WorkingWords</code></a></li><li class="l2"><a href="#globals">Globals</a></li><li class="l3"><a href="#describe"><code>describe</code></a></li><li class="l3"><a href="#it"><code>it</code></a></li><li class="l3"><a href="#beforeeach"><code>beforeEach</code></a></li><li class="l3"><a href="#expect"><code>expect</code></a></li><li class="l3"><a href="#h7test"><code>H7Test</code></a></li><li class="l2"><a href="#types">Types</a></li><li class="l3"><a href="#expectation"><code>Expectation</code></a></li><li class="l3"><a href="#fakesessionspec"><code>FakeSessionSpec</code></a></li><li class="l3"><a href="#fakesession"><code>FakeSession</code></a></li><li class="l3"><a href="#fakesubagent"><code>FakeSubagent</code></a></li><li class="l3"><a href="#fakewindow"><code>FakeWindow</code></a></li><li class="l3"><a href="#fakeclock"><code>FakeClock</code></a></li><li class="l3"><a href="#clipboardmock"><code>ClipboardMock</code></a></li><li class="l3"><a href="#modelmock"><code>ModelMock</code></a></li><li class="l3"><a href="#execmock"><code>ExecMock</code></a></li><li class="l3"><a href="#netmock"><code>NetMock</code></a></li><li class="l3"><a href="#historymock"><code>HistoryMock</code></a></li><li class="l3"><a href="#gitmock"><code>GitMock</code></a></li><li class="l3"><a href="#chatmock"><code>ChatMock</code></a></li><li class="l3"><a href="#agentsmock"><code>AgentsMock</code></a></li><li class="l3"><a href="#thememock"><code>ThemeMock</code></a></li><li class="l3"><a href="#presencemock"><code>PresenceMock</code></a></li><li class="l3"><a href="#fakeapprovalspec"><code>FakeApprovalSpec</code></a></li><li class="l3"><a href="#backendsmock"><code>BackendsMock</code></a></li><li class="l3"><a href="#pluginsmock"><code>PluginsMock</code></a></li><li class="l3"><a href="#workspacemock"><code>WorkspaceMock</code></a></li><li class="l3"><a href="#h7testerror"><code>H7TestError</code></a></li><li class="l3"><a href="#h7testcall"><code>H7TestCall</code></a></li><li class="l3"><a href="#h7testrefusal"><code>H7TestRefusal</code></a></li><li class="l3"><a href="#h7testnotice"><code>H7TestNotice</code></a></li><li class="l3"><a href="#h7testpanel"><code>H7TestPanel</code></a></li><li class="l3"><a href="#h7testmount"><code>H7TestMount</code></a></li><li class="l3"><a href="#h7testaccent"><code>H7TestAccent</code></a></li><li class="l3"><a href="#h7testoption"><code>H7TestOption</code></a></li></ul></nav>
+</div>
+<footer class="foot">
+  <div class="wrap">
+    <p class="foot-say"><span>A platform for all your agents.</span> <span>We cover the infrastructure for you.</span></p>
+    <div class="foot-row">
+      <a class="foot-mark" href="/" aria-label="H7, home"><svg class="footmark" data-mark="13" viewBox="0 0 12.9 7.9" width="208" height="128" fill="#ff6a1f" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="0" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="0" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="0" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="0" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="0" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="0" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="0" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="1" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="1" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="1" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="1" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="1" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="1" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="1" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="1" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="2" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="2" width=".9" height=".9" data-c="1" data-y="1"/><rect x="2" y="2" width=".9" height=".9" data-c="2" data-y="1"/><rect x="3" y="2" width=".9" height=".9" data-c="3" data-y="1"/><rect x="4" y="2" width=".9" height=".9" data-c="4" data-y="1"/><rect x="11" y="2" width=".9" height=".9" data-c="11" data-y="1"/><rect x="12" y="2" width=".9" height=".9" data-c="12" data-y="1"/><rect x="0" y="3" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="3" width=".9" height=".9" data-c="1" data-y="1"/><rect x="4" y="3" width=".9" height=".9" data-c="4" data-y="1"/><rect x="5" y="3" width=".9" height=".9" data-c="5" data-y="1"/><rect x="10" y="3" width=".9" height=".9" data-c="10" data-y="1"/><rect x="11" y="3" width=".9" height=".9" data-c="11" data-y="1"/><rect x="0" y="4" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="4" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="4" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="4" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="4" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="4" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="5" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="5" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="5" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="5" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="5" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="5" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="6" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="6" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="6" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="6" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="6" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="6" width=".9" height=".9" data-c="10" data-y="3"/><rect x="0" y="7" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="7" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="7" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="7" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="7" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="7" width=".9" height=".9" data-c="10" data-y="3"/></svg></a>
+      <div class="foot-go">
+        <a class="key key-ember key-go" href="/#install">Install H7</a>
+        <p>Free. No account.</p>
+      </div>
+    </div>
+    <div class="foot-base">
+      <nav class="foot-nav" aria-label="Footer">
+        <a href="/docs/">Docs</a><a href="/plugins/">Plugins</a><a href="/roadmap/">Roadmap</a><a href="/changelog/">Changelog</a><a href="/status/">Status</a><a href="https://github.com/hkfe/h7">GitHub</a><a href="/docs/guide/privacy/">Privacy</a>
+      </nav>
+      <p>H7 is early. Expect changes.</p>
+    </div>
+  </div>
+  <div class="edge edge-o foot-edge" aria-hidden="true"></div>
+</footer>
+</body>
+</html>

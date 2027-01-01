@@ -15,16 +15,17 @@ export type KeyMode = "composer" | "card"
 const PASTE_IMAGE = process.platform === "win32" ? ["alt+v", "ctrl+v"] : ["ctrl+v", "alt+v"]
 
 /** Keys that do the same in every mode. An action's first key is the one the shortcuts box shows. */
+// h7-lint: mirrors ACTIONS: the TUI's default keys name the action ids.
 const GLOBAL: Partial<Record<ActionId, string[]>> = {
-  "ui.recent_chats": ["ctrl+r"],
-  "ui.next_waiting_thread": ["ctrl+n"],
-  "ui.paste_image": PASTE_IMAGE,
-  "ui.scroll_up": ["pageup", "ctrl+up"],
-  "ui.scroll_down": ["pagedown", "ctrl+down"],
-  "ui.scroll_bottom": ["ctrl+end"],
-  "ui.tool_detail": ["ctrl+o"],
-  "ui.expand_tools": ["alt+o"],
-  "ui.quit": ["ctrl+d"],
+  "actions.recent_chats": ["ctrl+r"],
+  "actions.next_waiting_thread": ["ctrl+n"],
+  "actions.paste_image": PASTE_IMAGE,
+  "actions.scroll_up": ["pageup", "ctrl+up"],
+  "actions.scroll_down": ["pagedown", "ctrl+down"],
+  "actions.scroll_bottom": ["ctrl+end"],
+  "actions.tool_detail": ["ctrl+o"],
+  "actions.expand_tools": ["alt+o"],
+  "actions.quit": ["ctrl+d"],
 }
 
 /**
@@ -32,30 +33,31 @@ const GLOBAL: Partial<Record<ActionId, string[]>> = {
  * `?`, `y`) are actions only where the mode says so; see `actionFor`.
  * ctrl+enter steers in both modes: it is never a card's answer.
  */
+// h7-lint: mirrors ACTIONS: the TUI's default keys name the action ids.
 export const DEFAULT_KEYS: Record<KeyMode, Partial<Record<ActionId, string[]>>> = {
   composer: {
-    "ui.send": ["enter"],
-    "ui.steer": ["ctrl+enter"],
-    "ui.newline": ["shift+enter", "alt+enter", "ctrl+j"],
-    "ui.history_prev": ["up"],
-    "ui.history_next": ["down"],
-    "ui.stop": ["esc"],
-    "ui.commands": ["/"],
-    "ui.attach_file": ["@"],
-    "ui.shortcuts": ["?"],
+    "actions.send": ["enter"],
+    "actions.steer": ["ctrl+enter"],
+    "actions.newline": ["shift+enter", "alt+enter", "ctrl+j"],
+    "actions.history_prev": ["up"],
+    "actions.history_next": ["down"],
+    "actions.stop": ["esc"],
+    "actions.commands": ["/"],
+    "actions.attach_file": ["@"],
+    "actions.shortcuts": ["?"],
     // The catalog's pickers and the settings form open over the composer, never over a card.
-    "ui.pick_model": ["alt+m"],
-    "ui.pick_effort": ["alt+e"],
-    "ui.pick_mode": ["alt+p"],
-    "ui.open_settings": ["alt+s"],
-    "ui.open_panels": ["alt+l"],
+    "actions.pick_model": ["alt+m"],
+    "actions.pick_effort": ["alt+e"],
+    "actions.pick_mode": ["alt+p"],
+    "actions.open_settings": ["alt+s"],
+    "actions.open_panels": ["alt+l"],
     ...GLOBAL,
   },
   card: {
-    "ui.approve": ["y"],
-    "ui.approve_edit": ["e"],
-    "ui.deny": ["n", "esc"],
-    "ui.steer": ["ctrl+enter"],
+    "actions.approve": ["y"],
+    "actions.approve_edit": ["e"],
+    "actions.deny": ["n", "esc"],
+    "actions.steer": ["ctrl+enter"],
     ...GLOBAL,
   },
 }

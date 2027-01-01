@@ -6,18 +6,20 @@
 
 import { describe, expect, test } from "bun:test"
 
-import { type DecodedOption, type ModelEntry, type Option, OptionKind, type PickSource, type Selection } from "@h7/client"
+import { type DecodedOption, type ModelEntry, type Option, OptionKind, type PickSource, type Selection, SettingLayer } from "@h7/client"
 import { catalog, type Transport } from "@h7/client/gen"
 
 import { char, ctrl, key, type Key } from "../src/input/key"
 import { OptionPicker, type OptionStep, SettingsForm } from "../src/state/options"
+import { optionScreen } from "../src/ui/options"
+import { plain } from "../src/view/text"
 
 const THREAD = "h7://o/n/thread/t1"
 
 const choice = (value: string, label = value) => ({ $typeName: "h7.svc.catalog.Choice" as const, value, label, help: "" })
 
 function option(o: Partial<Omit<Option, "kind">> & { id: string; kind?: OptionKind | "unknown" }): DecodedOption {
-  return { $typeName: "h7.svc.catalog.Option", label: o.id, help: "", kind: OptionKind.CHOICE, choices: [], enabled: true, source: "builtin", ...o }
+  return { $typeName: "h7.svc.catalog.Option", label: o.id, help: "", kind: OptionKind.CHOICE, choices: [], enabled: true, source: "builtin", layers: [], ...o }
 }
 
 function model(provider: string, id: string, more: Partial<ModelEntry> = {}): ModelEntry {
@@ -147,5 +149,50 @@ describe("settings form", () => {
       await form.save(new catalog.CatalogClient(transport))
       expect([c.name, methods]).toEqual([c.name, c.want])
     }
+  })
+})
+
+describe("the settings form", () => {
+  test("a value set for this chat or by this repo says where it comes from", () => {
+    const form = new SettingsForm([
+      option({ id: "notes/style", kind: OptionKind.TEXT, value: "long", origin: SettingLayer.THREAD, source: "plugin:notes" }),
+      option({ id: "notes/depth", kind: OptionKind.TEXT, value: "2", origin: SettingLayer.FOLDER, source: "plugin:notes" }),
+      option({ id: "notes/days", kind: OptionKind.TEXT, value: "7", origin: SettingLayer.GLOBAL, source: "plugin:notes" }),
+    ])
+    const rows = optionScreen(form, "Settings", 80, 20).lines.map(plain)
+    const row = (id: string) => rows.find((r) => r.includes(id)) ?? ""
+    expect(row("notes/style")).toContain("plugin:notes · this chat")
+    expect(row("notes/depth")).toContain("plugin:notes · this repo")
+    expect(row("notes/days")).toContain("plugin:notes")
+    expect(row("notes/days")).not.toContain("·")
+  })
+  test("a form for one chat saves for it and resets its values to global", async () => {
+    const style = option({ id: "notes/style", kind: OptionKind.TEXT, value: "long", origin: SettingLayer.THREAD, source: "plugin:notes", layers: [{ $typeName: "h7.svc.catalog.LayerValue", layer: SettingLayer.THREAD, value: "long" }] })
+    const days = option({ id: "notes/days", kind: OptionKind.TEXT, value: "7", origin: SettingLayer.GLOBAL, source: "plugin:notes" })
+    // A form for no chat has neither key.
+    expect(new SettingsForm([style, days]).key(ctrl("g"))).toEqual({ kind: "none" })
+    const form = new SettingsForm([style, days], { chat: THREAD })
+    // The selected setting is set for this chat: reset it there.
+    expect(form.key(ctrl("g"))).toEqual({ kind: "reset_chat", id: "notes/style" })
+    expect(form.resetChat("notes/style")).toEqual({ id: "notes/style", value: "", layer: SettingLayer.THREAD, thread: THREAD })
+    // One only global has nothing to reset for this chat.
+    form.key(key("down"))
+    expect(form.key(ctrl("g"))).toEqual({ kind: "none" })
+    // Nothing edited: nothing to save.
+    expect(form.key(ctrl("t"))).toEqual({ kind: "none" })
+    form.key(key("up"))
+    form.key(key("enter"))
+    form.key(char("s"))
+    form.key(key("enter"))
+    form.key(key("down"))
+    form.key(key("enter"))
+    form.key(char("1"))
+    form.key(key("enter"))
+    expect(form.key(ctrl("t"))).toEqual({ kind: "save_chat" })
+    const sent: unknown[] = []
+    const results = await form.saveChat({ set: async (r) => sent.push(r) })
+    // Only the setting a thread may set goes, in the thread layer; the other edit is not sent.
+    expect(sent).toEqual([{ id: "notes/style", value: "longs", layer: SettingLayer.THREAD, thread: THREAD }])
+    expect(results.map((r) => r.id)).toEqual(["notes/style"])
   })
 })

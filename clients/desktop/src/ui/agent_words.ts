@@ -1,10 +1,10 @@
 // What the agents' sidebar and page say of one: what it does, its tokens
 // and its time, each short enough for a narrow column.
 
-import type { Agent } from "../protocol"
+import type { Agent } from "../model"
 import type { Card } from "../state/cards"
 import type { Under } from "../state/swarm"
-import { wasStopped } from "../state/tasks"
+import { isOver, wasStopped } from "../state/tasks"
 import { oneLine } from "../view/unseen"
 import { clock } from "../view/words"
 import { titleOf } from "./says"
@@ -42,6 +42,12 @@ export function amount(n: number): string {
   if (n < 9950) return `${Number((n / 1000).toFixed(1))}k`
   if (n < 999_500) return `${Math.round(n / 1000)}k`
   return `${n < 9_950_000 ? (n / 1_000_000).toFixed(1) : Math.round(n / 1_000_000)}M`
+}
+
+/** How long `agent` has worked, or did; empty while its start, or the end of one that is over, is not known. */
+export function lasted(agent: Agent, now: number): string {
+  const end = agent.ended_at ?? (isOver(agent) ? undefined : now)
+  return end === undefined || agent.started_at === 0 ? "" : span(end - agent.started_at)
 }
 
 const HOUR = 3_600_000

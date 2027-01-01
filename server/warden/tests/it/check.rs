@@ -443,6 +443,25 @@ fn i2_runs_as_i1_and_i3_is_refused() {
 }
 
 #[test]
+fn the_audit_entry_says_when_i2_ran_as_i1() {
+    let f = fx();
+    let i2 = token(&f, &limits(Tools::All, Level::I2, false));
+    check(&f, THREAD, FILES, &i2, &Action::Call, NOW_MS).unwrap();
+    let e = f.audit.last().unwrap();
+    assert_eq!(e.decision, Decision::Admitted);
+    assert!(e.isolation.unwrap().fell_back());
+    assert_eq!(e.isolation_label(), "I2 as I1");
+    let i1 = token(&f, &limits(Tools::All, Level::I1, false));
+    check(&f, THREAD, FILES, &i1, &Action::Call, NOW_MS).unwrap();
+    assert_eq!(f.audit.last().unwrap().isolation_label(), "I1");
+    let i3 = token(&f, &limits(Tools::All, Level::I3, false));
+    check(&f, THREAD, FILES, &i3, &Action::Call, NOW_MS).unwrap_err();
+    let refused = f.audit.last().unwrap();
+    assert_eq!(refused.isolation, None, "a refusal ran at no level");
+    assert_eq!(refused.isolation_label(), "");
+}
+
+#[test]
 fn taint_marks_plugins_web_and_other_agents() {
     let f = fx();
     let g = token(&f, &limits(Tools::All, Level::I0, false));

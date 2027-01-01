@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta name="robots" content="noindex">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Editors · H7 docs</title>
+<meta name="description" content="Completion and type errors as you type, with luau-lsp in VS Code, Zed and Neovim.">
+<meta name="theme-color" content="#ff6a1f">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+<link rel="preload" href="/fonts/geist-pixel-Square.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/instrument-sans-wght.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/home.css?v=aa54d8eb">
+<link rel="stylesheet" href="/pages.css?v=fe176f66">
+<script src="/h.js?v=d982c705"></script>
+<script src="/site.js?v=6ef19c5d" defer></script>
+<script src="/docs.js?v=4aed3235" defer></script>
+<link rel="next" href="/docs/plugins/migrating/">
+</head>
+<body class="sub-page docs">
+<a class="skip" href="#content">Skip to the content</a>
+<div class="masthead" data-mast>
+  <header class="top wrap">
+    <a class="brand" href="/" aria-label="H7, home"><svg viewBox="0 0 12.9 7.9" width="52" height="32" fill="currentColor" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9"/><rect x="1" y="0" width=".9" height=".9"/><rect x="7" y="0" width=".9" height=".9"/><rect x="8" y="0" width=".9" height=".9"/><rect x="9" y="0" width=".9" height=".9"/><rect x="10" y="0" width=".9" height=".9"/><rect x="11" y="0" width=".9" height=".9"/><rect x="12" y="0" width=".9" height=".9"/><rect x="0" y="1" width=".9" height=".9"/><rect x="1" y="1" width=".9" height=".9"/><rect x="7" y="1" width=".9" height=".9"/><rect x="8" y="1" width=".9" height=".9"/><rect x="9" y="1" width=".9" height=".9"/><rect x="10" y="1" width=".9" height=".9"/><rect x="11" y="1" width=".9" height=".9"/><rect x="12" y="1" width=".9" height=".9"/><rect x="0" y="2" width=".9" height=".9"/><rect x="1" y="2" width=".9" height=".9"/><rect x="2" y="2" width=".9" height=".9"/><rect x="3" y="2" width=".9" height=".9"/><rect x="4" y="2" width=".9" height=".9"/><rect x="11" y="2" width=".9" height=".9"/><rect x="12" y="2" width=".9" height=".9"/><rect x="0" y="3" width=".9" height=".9"/><rect x="1" y="3" width=".9" height=".9"/><rect x="4" y="3" width=".9" height=".9"/><rect x="5" y="3" width=".9" height=".9"/><rect x="10" y="3" width=".9" height=".9"/><rect x="11" y="3" width=".9" height=".9"/><rect x="0" y="4" width=".9" height=".9"/><rect x="1" y="4" width=".9" height=".9"/><rect x="4" y="4" width=".9" height=".9"/><rect x="5" y="4" width=".9" height=".9"/><rect x="9" y="4" width=".9" height=".9"/><rect x="10" y="4" width=".9" height=".9"/><rect x="0" y="5" width=".9" height=".9"/><rect x="1" y="5" width=".9" height=".9"/><rect x="4" y="5" width=".9" height=".9"/><rect x="5" y="5" width=".9" height=".9"/><rect x="9" y="5" width=".9" height=".9"/><rect x="10" y="5" width=".9" height=".9"/><rect x="0" y="6" width=".9" height=".9"/><rect x="1" y="6" width=".9" height=".9"/><rect x="4" y="6" width=".9" height=".9"/><rect x="5" y="6" width=".9" height=".9"/><rect x="9" y="6" width=".9" height=".9"/><rect x="10" y="6" width=".9" height=".9"/><rect x="0" y="7" width=".9" height=".9"/><rect x="1" y="7" width=".9" height=".9"/><rect x="4" y="7" width=".9" height=".9"/><rect x="5" y="7" width=".9" height=".9"/><rect x="9" y="7" width=".9" height=".9"/><rect x="10" y="7" width=".9" height=".9"/></svg></a>
+    <nav class="top-nav" aria-label="Site">
+      <a href="/docs/" aria-current="page">Docs</a>
+      <a href="/plugins/">Plugins</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/changelog/">Changelog</a>
+    </nav>
+    <div class="top-end">
+      <a class="top-gh" href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+      <a class="key key-s key-ember" href="/#install">Install</a>
+      <details class="top-menu">
+        <summary>Menu</summary>
+        <nav aria-label="Site, on a small screen">
+          <a href="/docs/" aria-current="page">Docs</a>
+          <a href="/plugins/">Plugins</a>
+          <a href="/roadmap/">Roadmap</a>
+          <a href="/changelog/">Changelog</a>
+          <a href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+        </nav>
+      </details>
+    </div>
+  </header>
+</div>
+<div class="docs-layout">
+<details class="m-nav"><summary><span class="label">Docs menu</span><b>Editors</b></summary><div class="side"><p class="side-home"><a href="/docs/">Docs home</a></p><details class="side-g" open><summary><span>Guide</span><i>8</i></summary><ul><li><a href="/docs/guide/install/">Install</a></li><li><a href="/docs/guide/first-thread/">Your first thread</a></li><li><a href="/docs/guide/keys/">Keys</a></li><li><a href="/docs/guide/config/">Configuration</a></li><li><a href="/docs/guide/plugins/">Plugins</a></li><li><a href="/docs/guide/update/">Update</a></li><li><a href="/docs/guide/privacy/">Privacy</a></li><li><a href="/docs/guide/troubleshooting/">Troubleshooting</a></li></ul></details><details class="side-g" open><summary><span>Plugin API</span><i>4</i></summary><ul><li><a href="/docs/api/core-and-plugins/">Core and plugins</a></li><li><a href="/docs/api/manifest/">Manifest</a></li><li><a href="/docs/api/reference/">API reference</a></li><li><a href="/docs/api/contract/">Contract</a></li></ul></details><details class="side-g" open><summary><span>Writing plugins</span><i>8</i></summary><ul><li><a href="/docs/plugins/">Writing plugins</a></li><li><a href="/docs/plugins/first-plugin/">Your first plugin</a></li><li><a href="/docs/plugins/reactive-ui/">Reactive UI</a></li><li><a href="/docs/plugins/testing/">Testing</a></li><li><a href="/docs/plugins/publishing/">Publishing</a></li><li><a href="/docs/plugins/editors/" aria-current="page">Editors</a></li><li><a href="/docs/plugins/migrating/">Migrating from v1</a></li><li><a href="/docs/plugins/components/">Components gallery</a></li></ul></details><details class="side-g"><summary><span>Services</span><i>30</i></summary><ul><li><a href="/docs/plugins/api/">Plugin API reference</a></li><li><a href="/docs/plugins/api/ui/">UI</a></li><li><a href="/docs/plugins/api/input/">Input</a></li><li><a href="/docs/plugins/api/theme/">Theme</a></li><li><a href="/docs/plugins/api/sessions/">Sessions</a></li><li><a href="/docs/plugins/api/chat/">Chat</a></li><li><a href="/docs/plugins/api/settings/">Settings</a></li><li><a href="/docs/plugins/api/storage/">Storage</a></li><li><a href="/docs/plugins/api/net/">Net</a></li><li><a href="/docs/plugins/api/exec/">Exec</a></li><li><a href="/docs/plugins/api/fs/">Fs</a></li><li><a href="/docs/plugins/api/secrets/">Secrets</a></li><li><a href="/docs/plugins/api/notify/">Notify</a></li><li><a href="/docs/plugins/api/presence/">Presence</a></li><li><a href="/docs/plugins/api/clipboard/">Clipboard</a></li><li><a href="/docs/plugins/api/plugins/">Plugins</a></li><li><a href="/docs/plugins/api/tasks/">Tasks</a></li><li><a href="/docs/plugins/api/log/">Log</a></li><li><a href="/docs/plugins/api/agents/">Agents</a></li><li><a href="/docs/plugins/api/approvals/">Approvals</a></li><li><a href="/docs/plugins/api/history/">History</a></li><li><a href="/docs/plugins/api/model/">Model</a></li><li><a href="/docs/plugins/api/tools/">Tools</a></li><li><a href="/docs/plugins/api/prompt/">Prompt</a></li><li><a href="/docs/plugins/api/workspace/">Workspace</a></li><li><a href="/docs/plugins/api/git/">Git</a></li><li><a href="/docs/plugins/api/backends/">Backends</a></li><li><a href="/docs/plugins/api/windows/">Windows</a></li><li><a href="/docs/plugins/api/shared/">Shared types and the h7 global</a></li><li><a href="/docs/plugins/api/testing/">The test harness</a></li></ul></details><details class="side-g" open><summary><span>Plugin directory</span><i>1</i></summary><ul><li><a href="/docs/plugins/directory/">Plugin directory</a></li></ul></details></div></details>
+<main id="content" class="docs-main">
+<p class="jump"><a href="#docs-nav">All docs pages and search</a></p>
+<article class="doc">
+<header class="doc-head"><p class="label">Writing plugins</p><h1>Editors</h1><p class="lede">Completion and type errors as you type, with luau-lsp in VS Code, Zed and Neovim.</p></header>
+<details class="toc-inline"><summary>On this page</summary><ul><li class="l2"><a href="#the-type-files">The type files</a></li><li class="l2"><a href="#vs-code">VS Code</a></li><li class="l2"><a href="#zed">Zed</a></li><li class="l2"><a href="#neovim">Neovim</a></li><li class="l2"><a href="#formatting-and-lint">Formatting and lint</a></li></ul></details>
+<div class="prose"><p>H7 ships its API as Luau type definitions, so an editor running <a href="https://github.com/JohnnyMorganz/luau-lsp">luau-lsp</a> completes every service, method and component prop, and shows the same type errors <code>h7 plugin check</code> does.</p>
+<h2 id="the-type-files"><a class="anchor" href="#the-type-files" aria-hidden="true" tabindex="-1">#</a>The type files</h2>
+<p>H7 keeps them up to date in its home folder, <code class="nw">~/.h7/types/</code>, at start and after each update:</p>
+<section class="table" data-label="The type files"><table><thead><tr><th>File</th><th>What it holds</th></tr></thead><tbody><tr><td><code>h7.d.luau</code></td><td>every service, the reactive values and the components</td></tr><tr><td><code class="nw">h7-test.d.luau</code></td><td>the test harness, for <code class="nw">tests/*.spec.luau</code></td></tr><tr><td><code class="nw">plugins/&lt;name&gt;/</code></td><td>per plugin: its settings, stores and the exports of plugins it depends on, written by <code>h7 plugin check</code></td></tr></tbody></table></section>
+<p><code class="nw">h7-test.d.luau</code> is <code>h7.d.luau</code> plus the test harness, so an editor loads only <code class="nw">h7-test.d.luau</code>: it covers both <code class="nw">src/</code> and <code class="nw">tests/</code>, and loading both files declares every class twice.</p>
+<p><code>h7 plugin tools</code> installs the pinned luau-lsp, StyLua and selene into <code class="nw">~/.h7/tools/</code>, a folder per tool and version, and prints where each one is. On Windows, <code>~</code> is your user folder.</p>
+<h2 id="vs-code"><a class="anchor" href="#vs-code" aria-hidden="true" tabindex="-1">#</a>VS Code</h2>
+<p><code>h7 plugin new</code> writes these settings for you, in <code class="nw">.vscode/settings.json</code>, with the full path to your home folder where this shows <code>~</code>. Install the “Luau Language Server” extension and open the plugin’s folder.</p>
+<pre tabindex="0"><code class="lang-json"><span class="h-p">{</span>
+  <span class="h-a">&quot;luau-lsp.types.definitionFiles&quot;</span><span class="h-p">:</span> <span class="h-p">[</span><span class="h-s">&quot;~/.h7/types/h7-test.d.luau&quot;</span><span class="h-p">],</span>
+  <span class="h-a">&quot;luau-lsp.require.mode&quot;</span><span class="h-p">:</span> <span class="h-s">&quot;relativeToFile&quot;</span><span class="h-p">,</span>
+  <span class="h-a">&quot;luau-lsp.require.useOriginalRequireByStringSemantics&quot;</span><span class="h-p">:</span> <span class="h-n">true</span><span class="h-p">,</span>
+  <span class="h-a">&quot;luau-lsp.platform.type&quot;</span><span class="h-p">:</span> <span class="h-s">&quot;standard&quot;</span>
+<span class="h-p">}</span></code></pre>
+<p><code class="long">useOriginalRequireByStringSemantics</code> makes <code class="nw">require(&quot;./greet&quot;)</code> in <code class="nw">src/init.luau</code> mean <code class="nw">src/greet.luau</code>, as H7 loads it; without it, luau-lsp looks for <code>greet</code> next to the plugin’s folder. <code>h7 plugin check</code> runs luau-lsp the same way.</p>
+<p><code>h7 plugin new</code> also writes <code>.luaurc</code>, which makes strict mode the default:</p>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-json"><span class="ln"><span class="h-p">{</span> <span class="h-a">&quot;languageMode&quot;</span><span class="h-p">:</span> <span class="h-s">&quot;strict&quot;</span> <span class="h-p">}</span></span></code></pre>
+<h2 id="zed"><a class="anchor" href="#zed" aria-hidden="true" tabindex="-1">#</a>Zed</h2>
+<p>Install the Luau extension, then add this to the project’s <code class="nw">.zed/settings.json</code>, with the full path in place of <code>~</code> if your setup does not expand it:</p>
+<pre tabindex="0"><code class="lang-json"><span class="h-p">{</span>
+  <span class="h-a">&quot;lsp&quot;</span><span class="h-p">:</span> <span class="h-p">{</span>
+    <span class="h-a">&quot;luau-lsp&quot;</span><span class="h-p">:</span> <span class="h-p">{</span>
+      <span class="h-a">&quot;settings&quot;</span><span class="h-p">:</span> <span class="h-p">{</span>
+        <span class="h-a">&quot;luau-lsp&quot;</span><span class="h-p">:</span> <span class="h-p">{</span>
+          <span class="h-a">&quot;types&quot;</span><span class="h-p">:</span> <span class="h-p">{</span> <span class="h-a">&quot;definitionFiles&quot;</span><span class="h-p">:</span> <span class="h-p">[</span><span class="h-s">&quot;~/.h7/types/h7-test.d.luau&quot;</span><span class="h-p">]</span> <span class="h-p">},</span>
+          <span class="h-a">&quot;require&quot;</span><span class="h-p">:</span> <span class="h-p">{</span> <span class="h-a">&quot;mode&quot;</span><span class="h-p">:</span> <span class="h-s">&quot;relativeToFile&quot;</span><span class="h-p">,</span> <span class="h-a">&quot;useOriginalRequireByStringSemantics&quot;</span><span class="h-p">:</span> <span class="h-n">true</span> <span class="h-p">},</span>
+          <span class="h-a">&quot;platform&quot;</span><span class="h-p">:</span> <span class="h-p">{</span> <span class="h-a">&quot;type&quot;</span><span class="h-p">:</span> <span class="h-s">&quot;standard&quot;</span> <span class="h-p">}</span>
+        <span class="h-p">}</span>
+      <span class="h-p">}</span>
+    <span class="h-p">}</span>
+  <span class="h-p">}</span>
+<span class="h-p">}</span></code></pre>
+<h2 id="neovim"><a class="anchor" href="#neovim" aria-hidden="true" tabindex="-1">#</a>Neovim</h2>
+<p>With nvim-lspconfig (Neovim 0.10 or newer). Set <code>luau_lsp</code> to the luau-lsp path that <code>h7 plugin tools</code> prints; it changes when a new H7 pins a newer luau-lsp:</p>
+<pre tabindex="0"><code class="lang-lua"><span class="h-k">local</span> home <span class="h-p">=</span> vim<span class="h-p">.</span>fn<span class="h-p">.</span>expand<span class="h-p">(</span><span class="h-s">&quot;~/.h7&quot;</span><span class="h-p">)</span>
+<span class="h-c">-- The path `h7 plugin tools` prints, such as</span>
+<span class="h-c">-- ~/.h7/tools/luau-lsp-1.71.0-linux-x86_64-8da6ed202c57/luau-lsp</span>
+<span class="h-k">local</span> luau_lsp <span class="h-p">=</span> vim<span class="h-p">.</span>fn<span class="h-p">.</span>expand<span class="h-p">(</span><span class="h-s">&quot;~/.h7/tools/&lt;the folder it prints&gt;/luau-lsp&quot;</span><span class="h-p">)</span>
+require<span class="h-p">(</span><span class="h-s">&quot;lspconfig&quot;</span><span class="h-p">).</span>luau_lsp<span class="h-p">.</span>setup<span class="h-p">({</span>
+	cmd <span class="h-p">=</span> <span class="h-p">{</span>
+		luau_lsp<span class="h-p">,</span>
+		<span class="h-s">&quot;lsp&quot;</span><span class="h-p">,</span>
+		<span class="h-s">&quot;--definitions=@h7=&quot;</span> <span class="h-p">..</span> home <span class="h-p">..</span> <span class="h-s">&quot;/types/h7-test.d.luau&quot;</span><span class="h-p">,</span>
+	<span class="h-p">},</span>
+	settings <span class="h-p">=</span> <span class="h-p">{</span>
+		<span class="h-p">[</span><span class="h-s">&quot;luau-lsp&quot;</span><span class="h-p">]</span> <span class="h-p">=</span> <span class="h-p">{</span>
+			require <span class="h-p">=</span> <span class="h-p">{</span> mode <span class="h-p">=</span> <span class="h-s">&quot;relativeToFile&quot;</span><span class="h-p">,</span> useOriginalRequireByStringSemantics <span class="h-p">=</span> <span class="h-n">true</span> <span class="h-p">},</span>
+			platform <span class="h-p">=</span> <span class="h-p">{</span> <span class="h-k">type</span> <span class="h-p">=</span> <span class="h-s">&quot;standard&quot;</span> <span class="h-p">},</span>
+		<span class="h-p">},</span>
+	<span class="h-p">},</span>
+<span class="h-p">})</span></code></pre>
+<h2 id="formatting-and-lint"><a class="anchor" href="#formatting-and-lint" aria-hidden="true" tabindex="-1">#</a>Formatting and lint</h2>
+<p><code>h7 plugin check</code> runs StyLua (tabs, 120 columns, double quotes) and selene with H7’s rules. <code>h7 plugin check <span class="nw">--fix</span></code> formats for you. If your editor formats on save, point it at the same StyLua in <code class="nw">~/.h7/tools/</code> (the path <code>h7 plugin tools</code> prints), so the two never disagree. A <code>.stylua.toml</code> or <code>selene.toml</code> in the folder must match H7’s, or the check fails.</p></div>
+<footer class="doc-foot"><nav class="pager" aria-label="Previous and next page"><a class="prev" href="/docs/plugins/publishing/" rel="prev"><span class="label">Previous</span>Publishing</a><a class="next" href="/docs/plugins/migrating/" rel="next"><span class="label">Next</span>Migrating from v1</a></nav><p class="edit"><a href="https://github.com/hkfe/h7/edit/staging/docs/plugins/guide/editors.md">Edit this page on GitHub</a> <span class="label">docs/plugins/guide/editors.md</span></p></footer>
+</article>
+</main>
+<nav class="side" id="docs-nav" aria-label="Docs"><div class="search" id="search" hidden><label class="label" for="q">Search the docs</label><input type="search" id="q" autocomplete="off" spellcheck="false" placeholder="Search" aria-controls="hits" aria-describedby="search-help"><p id="search-help" class="sr-only">Results show below as you type; Up and Down move, Enter opens.</p><ul id="hits" hidden></ul></div><p class="side-home"><a href="/docs/">Docs home</a></p><details class="side-g" open><summary><span>Guide</span><i>8</i></summary><ul><li><a href="/docs/guide/install/">Install</a></li><li><a href="/docs/guide/first-thread/">Your first thread</a></li><li><a href="/docs/guide/keys/">Keys</a></li><li><a href="/docs/guide/config/">Configuration</a></li><li><a href="/docs/guide/plugins/">Plugins</a></li><li><a href="/docs/guide/update/">Update</a></li><li><a href="/docs/guide/privacy/">Privacy</a></li><li><a href="/docs/guide/troubleshooting/">Troubleshooting</a></li></ul></details><details class="side-g" open><summary><span>Plugin API</span><i>4</i></summary><ul><li><a href="/docs/api/core-and-plugins/">Core and plugins</a></li><li><a href="/docs/api/manifest/">Manifest</a></li><li><a href="/docs/api/reference/">API reference</a></li><li><a href="/docs/api/contract/">Contract</a></li></ul></details><details class="side-g" open><summary><span>Writing plugins</span><i>8</i></summary><ul><li><a href="/docs/plugins/">Writing plugins</a></li><li><a href="/docs/plugins/first-plugin/">Your first plugin</a></li><li><a href="/docs/plugins/reactive-ui/">Reactive UI</a></li><li><a href="/docs/plugins/testing/">Testing</a></li><li><a href="/docs/plugins/publishing/">Publishing</a></li><li><a href="/docs/plugins/editors/" aria-current="page">Editors</a></li><li><a href="/docs/plugins/migrating/">Migrating from v1</a></li><li><a href="/docs/plugins/components/">Components gallery</a></li></ul></details><details class="side-g"><summary><span>Services</span><i>30</i></summary><ul><li><a href="/docs/plugins/api/">Plugin API reference</a></li><li><a href="/docs/plugins/api/ui/">UI</a></li><li><a href="/docs/plugins/api/input/">Input</a></li><li><a href="/docs/plugins/api/theme/">Theme</a></li><li><a href="/docs/plugins/api/sessions/">Sessions</a></li><li><a href="/docs/plugins/api/chat/">Chat</a></li><li><a href="/docs/plugins/api/settings/">Settings</a></li><li><a href="/docs/plugins/api/storage/">Storage</a></li><li><a href="/docs/plugins/api/net/">Net</a></li><li><a href="/docs/plugins/api/exec/">Exec</a></li><li><a href="/docs/plugins/api/fs/">Fs</a></li><li><a href="/docs/plugins/api/secrets/">Secrets</a></li><li><a href="/docs/plugins/api/notify/">Notify</a></li><li><a href="/docs/plugins/api/presence/">Presence</a></li><li><a href="/docs/plugins/api/clipboard/">Clipboard</a></li><li><a href="/docs/plugins/api/plugins/">Plugins</a></li><li><a href="/docs/plugins/api/tasks/">Tasks</a></li><li><a href="/docs/plugins/api/log/">Log</a></li><li><a href="/docs/plugins/api/agents/">Agents</a></li><li><a href="/docs/plugins/api/approvals/">Approvals</a></li><li><a href="/docs/plugins/api/history/">History</a></li><li><a href="/docs/plugins/api/model/">Model</a></li><li><a href="/docs/plugins/api/tools/">Tools</a></li><li><a href="/docs/plugins/api/prompt/">Prompt</a></li><li><a href="/docs/plugins/api/workspace/">Workspace</a></li><li><a href="/docs/plugins/api/git/">Git</a></li><li><a href="/docs/plugins/api/backends/">Backends</a></li><li><a href="/docs/plugins/api/windows/">Windows</a></li><li><a href="/docs/plugins/api/shared/">Shared types and the h7 global</a></li><li><a href="/docs/plugins/api/testing/">The test harness</a></li></ul></details><details class="side-g" open><summary><span>Plugin directory</span><i>1</i></summary><ul><li><a href="/docs/plugins/directory/">Plugin directory</a></li></ul></details></nav>
+<nav class="toc" aria-labelledby="toc-title"><h2 class="side-sec" id="toc-title">On this page</h2><ul><li class="l2"><a href="#the-type-files">The type files</a></li><li class="l2"><a href="#vs-code">VS Code</a></li><li class="l2"><a href="#zed">Zed</a></li><li class="l2"><a href="#neovim">Neovim</a></li><li class="l2"><a href="#formatting-and-lint">Formatting and lint</a></li></ul></nav>
+</div>
+<footer class="foot">
+  <div class="wrap">
+    <p class="foot-say"><span>A platform for all your agents.</span> <span>We cover the infrastructure for you.</span></p>
+    <div class="foot-row">
+      <a class="foot-mark" href="/" aria-label="H7, home"><svg class="footmark" data-mark="13" viewBox="0 0 12.9 7.9" width="208" height="128" fill="#ff6a1f" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="0" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="0" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="0" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="0" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="0" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="0" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="0" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="1" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="1" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="1" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="1" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="1" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="1" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="1" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="1" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="2" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="2" width=".9" height=".9" data-c="1" data-y="1"/><rect x="2" y="2" width=".9" height=".9" data-c="2" data-y="1"/><rect x="3" y="2" width=".9" height=".9" data-c="3" data-y="1"/><rect x="4" y="2" width=".9" height=".9" data-c="4" data-y="1"/><rect x="11" y="2" width=".9" height=".9" data-c="11" data-y="1"/><rect x="12" y="2" width=".9" height=".9" data-c="12" data-y="1"/><rect x="0" y="3" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="3" width=".9" height=".9" data-c="1" data-y="1"/><rect x="4" y="3" width=".9" height=".9" data-c="4" data-y="1"/><rect x="5" y="3" width=".9" height=".9" data-c="5" data-y="1"/><rect x="10" y="3" width=".9" height=".9" data-c="10" data-y="1"/><rect x="11" y="3" width=".9" height=".9" data-c="11" data-y="1"/><rect x="0" y="4" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="4" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="4" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="4" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="4" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="4" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="5" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="5" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="5" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="5" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="5" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="5" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="6" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="6" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="6" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="6" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="6" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="6" width=".9" height=".9" data-c="10" data-y="3"/><rect x="0" y="7" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="7" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="7" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="7" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="7" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="7" width=".9" height=".9" data-c="10" data-y="3"/></svg></a>
+      <div class="foot-go">
+        <a class="key key-ember key-go" href="/#install">Install H7</a>
+        <p>Free. No account.</p>
+      </div>
+    </div>
+    <div class="foot-base">
+      <nav class="foot-nav" aria-label="Footer">
+        <a href="/docs/">Docs</a><a href="/plugins/">Plugins</a><a href="/roadmap/">Roadmap</a><a href="/changelog/">Changelog</a><a href="/status/">Status</a><a href="https://github.com/hkfe/h7">GitHub</a><a href="/docs/guide/privacy/">Privacy</a>
+      </nav>
+      <p>H7 is early. Expect changes.</p>
+    </div>
+  </div>
+  <div class="edge edge-o foot-edge" aria-hidden="true"></div>
+</footer>
+</body>
+</html>

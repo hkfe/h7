@@ -18,6 +18,10 @@ export default {
     set(thread(2), { title: "Add rate limiting to the login route", status: "waiting", cwd: CWD, updated_ms: BigInt(BASE - 7_200_000) })
     set(thread(3), { title: "Why do billing webhooks retry?", status: "idle", cwd: `${HOME}/work/billing`, backend: "codex", updated_ms: BigInt(BASE - 600_000) })
     set(thread(4), { title: "Move the session store to Redis", status: "dormant", cwd: CWD, updated_ms: BigInt(BASE - 259_200_000) })
+    // Busy and needs you are the server's (Thread.busy, needs_you).
+    s.set(THREAD, "Thread", "busy", true)
+    s.set(thread(2), "Thread", "busy", true)
+    s.set(thread(2), "Thread", "needs_you", true)
     const agent = (id: string, name: string, status: string) => {
       s.set(`${THREAD}/agent/${id}`, "Agent", "name", name)
       s.set(`${THREAD}/agent/${id}`, "Agent", "status", status)

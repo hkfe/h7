@@ -13,3 +13,11 @@ doc = "The first answer to a prompt, or that it timed out."
 args = { prompt = { n = 1, type = "address" }, answer = { n = 2, type = "string?" }, by = { n = 3, type = "address?" }, timed_out = { n = 4, type = "bool" } }
 returns = {}
 requires = { tool = "prompt:reply", isolation = "I0" }
+
+[scopes.reply]
+doc = "Answer a prompt for the actor that asked. Only the prompt desk does this."
+grantable = false
+
+[scopes.answer]
+doc = "Answer a prompt as the person. Only clients hold it."
+grantable = false

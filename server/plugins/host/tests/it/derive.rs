@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 
 use h7_kernel::{Address, LogEntry};
-use h7_plugins_host::derive::{KINDS, PluginDeriver};
+use h7_plugins_host::derive::{KINDS, PluginDeriver, capability};
 use h7_services_api::pb::plugins::{
-    PanelElement, PanelElementKind, PanelRemovedEvent, PanelSetEvent, StartedEvent, StoppedEvent,
+    PanelElement, PanelElementKind, PanelRemovedEvent, PanelSetEvent, PluginState, Refusal,
+    RefusedEvent, StartedEvent, StoppedEvent, Trust,
 };
 use h7_statetree::Value;
 use h7_statetree::derive::{DeriveError, Deriver, Op, Tx};
@@ -79,6 +80,7 @@ fn started_clears_the_old_subtree_and_sets_the_node() {
             name: "manager".into(),
             version: "1.2.0".into(),
             runs: "home".into(),
+            trust: None,
         }
         .encode_to_vec(),
     );
@@ -118,6 +120,7 @@ fn started_keeps_the_restart_count() {
             name: "manager".into(),
             version: "1.2.0".into(),
             runs: "home".into(),
+            trust: None,
         }
         .encode_to_vec(),
     );
@@ -142,6 +145,7 @@ fn stopped_keeps_the_version_and_shows_code_message_cause_and_restarts() {
         message: "manager stopped after 5 errors in a minute".into(),
         cause: "src/profile.luau:38 floor() got nil".into(),
         restarts: 2,
+        problem: None,
     }
     .encode_to_vec();
     let mut tx = Tx::new(&tree);
@@ -167,6 +171,51 @@ fn stopped_keeps_the_version_and_shows_code_message_cause_and_restarts() {
         Value::from("src/profile.luau:38 floor() got nil")
     )));
     assert!(ops.contains(&set("restarts", Value::U64(2))));
+}
+
+#[test]
+fn a_stop_sets_its_problem_beside_the_old_strings() {
+    let tree = Tree::default();
+    let problem = h7_services_api::problem::notice_problem(
+        "h7/plugin_error",
+        "manager stopped",
+        "",
+        None,
+        "plugin:manager",
+    );
+    let stop = StoppedEvent {
+        name: "manager".into(),
+        code: "h7/plugin_error".into(),
+        message: "manager stopped".into(),
+        cause: String::new(),
+        restarts: 1,
+        problem: Some(problem.clone()),
+    }
+    .encode_to_vec();
+    let mut tx = Tx::new(&tree);
+    PluginDeriver
+        .derive(&plugin(), &entry("plugins.stopped", stop), &mut tx)
+        .unwrap();
+    let ops = tx.into_ops();
+    assert!(ops.contains(&set("code", Value::from("h7/plugin_error"))));
+    assert!(ops.contains(&set(
+        "problem",
+        Value::Bytes(bytes::Bytes::from(problem.encode_to_vec()))
+    )));
+    assert_eq!(
+        (problem.code.as_str(), problem.from.as_str()),
+        ("h7/plugin_error", "plugin:manager")
+    );
+    // A stop with no envelope (an older entry) sets none.
+    let mut tx = Tx::new(&tree);
+    PluginDeriver
+        .derive(&plugin(), &stopped(), &mut tx)
+        .unwrap();
+    assert!(
+        !tx.into_ops()
+            .iter()
+            .any(|op| matches!(op, Op::Set { prop, .. } if prop == "problem"))
+    );
 }
 
 #[test]
@@ -205,6 +254,7 @@ fn a_log_that_is_not_a_plugins_is_an_address_error_with_no_ops() {
             name: "manager".into(),
             version: "1.2.0".into(),
             runs: "home".into(),
+            trust: None,
         }
         .encode_to_vec(),
     );
@@ -329,6 +379,7 @@ fn a_start_removes_the_last_incarnations_panels() {
             name: "manager".into(),
             version: "1.2.0".into(),
             runs: "home".into(),
+            trust: None,
         }
         .encode_to_vec(),
     );
@@ -340,4 +391,175 @@ fn a_start_removes_the_last_incarnations_panels() {
             .all(|op| !matches!(op, Op::Set { addr, .. } if *addr == panel("status"))),
         "the panel is not set again: {ops:?}"
     );
+}
+
+fn enum_value(n: i32) -> Value {
+    Value::I64(i64::from(n))
+}
+
+fn started(version: &str, trust: Option<Trust>) -> LogEntry {
+    let e = StartedEvent {
+        name: "manager".into(),
+        version: version.into(),
+        runs: "home".into(),
+        trust: trust.map(|t| t as i32),
+    };
+    entry("plugins.started", e.encode_to_vec())
+}
+
+fn stopped() -> LogEntry {
+    let e = StoppedEvent {
+        name: "manager".into(),
+        code: "h7/plugin_error".into(),
+        message: "manager stopped".into(),
+        cause: String::new(),
+        restarts: 1,
+        problem: None,
+    };
+    entry("plugins.stopped", e.encode_to_vec())
+}
+
+/// Applies `ops` to `tree`, as the replicator would.
+fn apply(tree: &mut Tree, ops: Vec<Op>) {
+    for op in ops {
+        match op {
+            Op::Set { addr, prop, value } => {
+                tree.0.insert((addr.to_string(), prop), value);
+            }
+            Op::Remove { addr } => {
+                let a = addr.to_string();
+                tree.0
+                    .retain(|(at, _), _| *at != a && !at.starts_with(&format!("{a}/")));
+            }
+            Op::Add { .. } => {}
+        }
+    }
+}
+
+fn derive_into(tree: &mut Tree, e: &LogEntry) {
+    let mut tx = Tx::new(&*tree);
+    PluginDeriver.derive(&plugin(), e, &mut tx).unwrap();
+    let ops = tx.into_ops();
+    apply(tree, ops);
+}
+
+fn prop(tree: &Tree, name: &str) -> Option<Value> {
+    tree.get(&plugin(), name).cloned()
+}
+
+#[test]
+fn state_follows_start_and_stop_beside_status() {
+    let mut tree = Tree::default();
+    derive_into(&mut tree, &started("1.2.0", None));
+    assert_eq!(
+        prop(&tree, "state"),
+        Some(enum_value(PluginState::Running as i32))
+    );
+    assert_eq!(prop(&tree, "status"), Some(Value::from("running")));
+    derive_into(&mut tree, &stopped());
+    assert_eq!(
+        prop(&tree, "state"),
+        Some(enum_value(PluginState::Stopped as i32))
+    );
+    assert_eq!(prop(&tree, "status"), Some(Value::from("stopped")));
+    derive_into(&mut tree, &started("1.2.0", None));
+    assert_eq!(
+        prop(&tree, "state"),
+        Some(enum_value(PluginState::Running as i32)),
+        "a restart runs again"
+    );
+}
+
+#[test]
+fn trust_comes_from_the_started_entry_and_stays_after_a_stop() {
+    for trust in [Trust::Official, Trust::Community, Trust::Dev] {
+        let mut tree = Tree::default();
+        derive_into(&mut tree, &started("1.2.0", Some(trust)));
+        assert_eq!(prop(&tree, "trust"), Some(enum_value(trust as i32)));
+        derive_into(&mut tree, &stopped());
+        assert_eq!(
+            prop(&tree, "trust"),
+            Some(enum_value(trust as i32)),
+            "{trust:?} stays"
+        );
+    }
+    let mut tree = Tree::default();
+    derive_into(&mut tree, &started("1.2.0", None));
+    assert_eq!(prop(&tree, "trust"), None, "an unknown source is unset");
+}
+
+#[test]
+fn the_capability_is_set_on_start_and_cleared_on_stop() {
+    let mut tree = Tree::default();
+    derive_into(&mut tree, &started("2.4.1", None));
+    assert_eq!(
+        prop(&tree, "capability"),
+        Some(Value::from("plugin:manager.v2"))
+    );
+    derive_into(&mut tree, &stopped());
+    assert_eq!(prop(&tree, "capability"), None);
+}
+
+#[test]
+fn a_capability_takes_the_major_of_a_semver_version() {
+    assert_eq!(capability("git", "1.0.0").as_deref(), Some("plugin:git.v1"));
+    assert_eq!(
+        capability("git", "0.3.0-dev").as_deref(),
+        Some("plugin:git.v0")
+    );
+    assert_eq!(capability("git", "latest"), None);
+}
+
+fn refused(name: &str, count: u64) -> LogEntry {
+    let e = RefusedEvent {
+        name: name.into(),
+        refusals: vec![Refusal {
+            tool: "git:write".into(),
+            code: "h7/tool_not_granted".into(),
+            count,
+            scope_hint: "declare scopes = [\"write\"] for git in [services] in plugin.toml".into(),
+            first_ms: 1,
+            last_ms: 2,
+        }],
+    };
+    entry("plugins.refused", e.encode_to_vec())
+}
+
+/// The `refusals` rows, decoded.
+fn refusals(tree: &Tree) -> Vec<Refusal> {
+    match prop(tree, "refusals") {
+        Some(Value::List(items)) => (items.iter())
+            .map(|v| match v {
+                Value::Bytes(b) => Refusal::decode(b.as_ref()).unwrap(),
+                other => panic!("not bytes: {other:?}"),
+            })
+            .collect(),
+        None => Vec::new(),
+        other => panic!("not a list: {other:?}"),
+    }
+}
+
+#[test]
+fn refusals_are_set_whole_kept_on_stop_and_cleared_on_start() {
+    let mut tree = Tree::default();
+    derive_into(&mut tree, &started("1.2.0", None));
+    derive_into(&mut tree, &refused("manager", 1));
+    derive_into(&mut tree, &refused("manager", 312));
+    let rows = refusals(&tree);
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].tool.as_str(), rows[0].count), ("git:write", 312));
+    derive_into(&mut tree, &stopped());
+    assert_eq!(refusals(&tree)[0].count, 312, "a stop keeps them");
+    derive_into(&mut tree, &started("1.2.0", None));
+    assert!(refusals(&tree).is_empty(), "the host writes them again");
+}
+
+#[test]
+fn refusals_for_another_plugin_are_refused() {
+    let tree = Tree::default();
+    let mut tx = Tx::new(&tree);
+    let err = PluginDeriver
+        .derive(&plugin(), &refused("git", 1), &mut tx)
+        .unwrap_err();
+    assert!(matches!(err, DeriveError::Payload { .. }), "{err:?}");
 }

@@ -4,7 +4,7 @@
 use serde_json::{Map, Value as J, json};
 
 use crate::manifest::settings::{Kind, Setting};
-use crate::manifest::{Listed, Manifest, StoreType};
+use crate::manifest::{ErrorDoc, Listed, Manifest, StoreType};
 
 pub(crate) fn toml_to_json(v: &toml::Value) -> J {
     match v {
@@ -114,6 +114,10 @@ fn setting_json(s: &Setting, schema: u32) -> J {
     }
     if schema >= 3 {
         out.insert("folder".into(), J::Bool(s.folder));
+        out.insert("thread".into(), J::Bool(s.thread));
+        if let Some(l) = s.loosens {
+            out.insert("loosens".into(), J::Bool(l));
+        }
     }
     J::Object(out)
 }
@@ -179,7 +183,36 @@ pub fn to_json(m: &Manifest) -> J {
     let commands: Map<String, J> = m
         .commands
         .iter()
-        .map(|(k, c)| (k.clone(), json!({"description": c.description})))
+        .map(|(k, c)| {
+            let v = object(vec![
+                ("description", Some(J::from(c.description.clone()))),
+                ("usage", c.usage.clone().map(J::from)),
+                ("needs_thread", c.needs_thread.map(J::from)),
+                ("category", c.category.clone().map(J::from)),
+                ("aliases", (!c.aliases.is_empty()).then(|| json!(c.aliases))),
+                ("hidden", c.hidden.map(J::from)),
+                (
+                    "args",
+                    (!c.args.is_empty()).then(|| {
+                        J::Array(
+                            c.args
+                                .iter()
+                                .map(|a| {
+                                    object(vec![
+                                        ("name", Some(J::from(a.name.clone()))),
+                                        ("kind", Some(J::from(a.kind.clone()))),
+                                        ("required", a.required.then_some(J::Bool(true))),
+                                        ("complete", a.complete.then_some(J::Bool(true))),
+                                        ("doc", a.doc.clone().map(J::from)),
+                                    ])
+                                })
+                                .collect(),
+                        )
+                    }),
+                ),
+            ]);
+            (k.clone(), v)
+        })
         .collect();
     let keys: Map<String, J> = (m.keys.iter())
         .map(|(k, d)| {
@@ -201,12 +234,7 @@ pub fn to_json(m: &Manifest) -> J {
         .map(|s| (s.key.clone(), setting_json(s, m.schema)))
         .collect();
     let errors: Map<String, J> = (m.errors.iter())
-        .map(|(k, e)| {
-            (
-                k.clone(),
-                json!({"level": e.level.as_str(), "message": e.message, "help": e.help}),
-            )
-        })
+        .map(|(k, e)| (k.clone(), error_json(e, m.schema)))
         .collect();
     let events: Map<String, J> = (m.events.iter())
         .map(|(k, e)| {
@@ -236,11 +264,32 @@ pub fn to_json(m: &Manifest) -> J {
         .collect();
     let tools: Map<String, J> = (m.tools.iter())
         .map(|(k, t)| {
+            let mut out = json!({"description": t.description, "read_only": t.read_only, "timeout_ms": t.timeout_ms, "input": t.input});
+            for (key, text) in [("model_doc", &t.model_doc), ("confirm", &t.confirm)] {
+                if let (Some(text), Some(o)) = (text, out.as_object_mut()) {
+                    o.insert(key.to_string(), J::from(text.clone()));
+                }
+            }
+            (k.clone(), out)
+        })
+        .collect();
+    let hooks: Map<String, J> = (m.hooks.iter())
+        .map(|(k, h)| {
+            let fail = h.fail.clone().map_or(J::Null, J::from);
             (
                 k.clone(),
-                json!({"description": t.description, "read_only": t.read_only, "timeout_ms": t.timeout_ms, "input": t.input}),
+                json!({"why": h.why, "priority": h.priority, "fail": fail}),
             )
         })
+        .collect();
+    let schedule: Map<String, J> = (m.schedule.iter())
+        .map(|(k, j)| (k.clone(), json!({"why": j.why})))
+        .collect();
+    let provides: Map<String, J> = (m.provides.iter())
+        .map(|(k, v)| (k.clone(), J::from(format!("{}.{}", v.major, v.minor))))
+        .collect();
+    let uses: Map<String, J> = (m.uses.iter())
+        .map(|(k, r)| (k.clone(), J::from(r.to_string())))
         .collect();
     let load = if v3 {
         json!({"lazy": m.load.lazy, "on": m.load.on, "eager": m.load.eager, "memory": m.load.memory})
@@ -274,6 +323,16 @@ pub fn to_json(m: &Manifest) -> J {
         ("commands", Some(J::Object(commands))),
         ("keys", Some(J::Object(keys))),
         ("tools", v3.then_some(J::Object(tools))),
+        ("hooks", (!hooks.is_empty()).then_some(J::Object(hooks))),
+        (
+            "schedule",
+            (!schedule.is_empty()).then_some(J::Object(schedule)),
+        ),
+        (
+            "provides",
+            (!provides.is_empty()).then_some(J::Object(provides)),
+        ),
+        ("uses", (!uses.is_empty()).then_some(J::Object(uses))),
         ("settings", Some(J::Object(settings))),
         (
             "settings_order",
@@ -383,4 +442,30 @@ pub fn index_entry(m: &Manifest) -> Result<J, String> {
         "settings": m.settings.len(),
         "errors": m.errors.len(),
     }))
+}
+
+/// One `[errors.<code>]`: schema 4's keys (error codes spec 8.1), or the
+/// API 2 form it was written in.
+fn error_json(e: &ErrorDoc, schema: u32) -> J {
+    if schema < 4 {
+        return json!({"level": e.severity.as_str(), "message": e.message, "help": e.next});
+    }
+    let text = |t: &str| (!t.is_empty()).then(|| J::from(t));
+    let list = |l: &[String]| (!l.is_empty()).then(|| json!(l));
+    object(vec![
+        ("title", Some(J::from(e.title.clone()))),
+        ("message", Some(J::from(e.message.clone()))),
+        ("next", text(&e.next)),
+        ("fix", text(&e.fix)),
+        ("doc", text(&e.doc)),
+        ("class", Some(J::from(e.class.as_str()))),
+        ("severity", Some(J::from(e.severity.as_str()))),
+        ("fixer", Some(J::from(e.fixer.as_str()))),
+        ("retry", Some(J::from(e.retry.as_str()))),
+        ("show", Some(J::from(e.show.as_str()))),
+        ("fields", list(&e.fields)),
+        ("once", list(&e.once)),
+        ("replaces", list(&e.replaces)),
+        ("deprecated", e.deprecated.clone().map(J::from)),
+    ])
 }

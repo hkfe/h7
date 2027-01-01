@@ -217,72 +217,76 @@ fn failed(service: &str, method: &str) -> ServiceError {
 }
 
 impl LetterCaller {
-    /// Calls `method` at `<node>/<kind>/<id>`; `service` names it in errors.
-    async fn call_at(
+    /// The address `<node>/<kind>/<id>`; `service` and `method` name the
+    /// call in the error.
+    fn at(
         &self,
         kind: &str,
         id: &str,
         service: &str,
         method: &str,
+    ) -> Result<Address, ServiceError> {
+        let to = self.out.sender().node_address().child(kind, id);
+        to.map_err(|_| failed(service, method))
+    }
+
+    /// Calls `method` at `to`; `service` names it in errors.
+    async fn call_at(
+        &self,
+        to: Address,
+        service: &str,
+        method: &str,
         args: Vec<u8>,
     ) -> Result<Vec<u8>, ServiceError> {
-        {
-            let to = self
-                .out
-                .sender()
-                .node_address()
-                .child(kind, id)
-                .map_err(|_| failed(service, method))?;
-            let body = Call {
-                target: Some(Target::Method(method.to_string())),
-                args,
-            };
-            // Built here, not with `Ctx::letter`: that would stamp the actor's
-            // own grant, and the Warden must check the caller's (decision 3).
-            let mut letter = Envelope::new(
-                Kind::Call,
-                self.out.sender().clone(),
-                to,
-                Body::wire(body.encode_to_vec()),
-            )
-            .with_grant(self.grant.clone());
-            if let Some(cause) = self.cause {
-                letter = letter.caused_by(cause);
-            }
-            // Wait before sending, so a fast reply cannot race past us. The
-            // guard forgets the call on every way out, a dropped future too.
-            let (_waiting, rx) = self.pending.wait(letter.id, letter.to.clone());
-            if let Err(e) = self.send_waiting(letter).await {
-                return Err(match e {
-                    SendError::Refused { code, message } => {
-                        ServiceError::new(code, message, "check the grant")
-                    }
-                    other => {
-                        // No route (the service is not running), still busy, or
-                        // the kernel stopped: the person sees "did not answer",
-                        // the log says why. Never the payload or the grant.
-                        tracing::debug!(service, method, error = %other, "command call not sent");
-                        failed(service, method)
-                    }
-                });
-            }
-            let wait = timeout_for(service, method, self.timeout);
-            let body = match tokio::time::timeout(wait, rx).await {
-                Ok(Ok(body)) => body,
-                _ => return Err(failed(service, method)),
-            };
-            let reply = match body.get::<Reply>() {
-                Some(r) => r.clone(),
-                None => {
-                    let bytes = body.as_wire().ok_or_else(|| failed(service, method))?;
-                    Reply::decode(bytes.as_ref()).map_err(|_| failed(service, method))?
+        let body = Call {
+            target: Some(Target::Method(method.to_string())),
+            args,
+        };
+        // Built here, not with `Ctx::letter`: that would stamp the actor's
+        // own grant, and the Warden must check the caller's (decision 3).
+        let mut letter = Envelope::new(
+            Kind::Call,
+            self.out.sender().clone(),
+            to,
+            Body::wire(body.encode_to_vec()),
+        )
+        .with_grant(self.grant.clone());
+        if let Some(cause) = self.cause {
+            letter = letter.caused_by(cause);
+        }
+        // Wait before sending, so a fast reply cannot race past us. The
+        // guard forgets the call on every way out, a dropped future too.
+        let (_waiting, rx) = self.pending.wait(letter.id, letter.to.clone());
+        if let Err(e) = self.send_waiting(letter).await {
+            return Err(match e {
+                SendError::Refused { code, message } => {
+                    ServiceError::new(code, message, "check the grant")
                 }
-            };
-            match reply.result {
-                Some(ReplyResult::Ok(bytes)) => Ok(bytes),
-                Some(ReplyResult::Error(e)) => Err(e.into()),
-                None => Err(failed(service, method)),
+                other => {
+                    // No route (the service is not running), still busy, or
+                    // the kernel stopped: the person sees "did not answer",
+                    // the log says why. Never the payload or the grant.
+                    tracing::debug!(service, method, error = %other, "command call not sent");
+                    failed(service, method)
+                }
+            });
+        }
+        let wait = timeout_for(service, method, self.timeout);
+        let body = match tokio::time::timeout(wait, rx).await {
+            Ok(Ok(body)) => body,
+            _ => return Err(failed(service, method)),
+        };
+        let reply = match body.get::<Reply>() {
+            Some(r) => r.clone(),
+            None => {
+                let bytes = body.as_wire().ok_or_else(|| failed(service, method))?;
+                Reply::decode(bytes.as_ref()).map_err(|_| failed(service, method))?
             }
+        };
+        match reply.result {
+            Some(ReplyResult::Ok(bytes)) => Ok(bytes),
+            Some(ReplyResult::Error(e)) => Err(e.into()),
+            None => Err(failed(service, method)),
         }
     }
 }
@@ -294,7 +298,10 @@ impl Caller for LetterCaller {
         method: &'a str,
         args: Vec<u8>,
     ) -> BoxFuture<'a, Result<Vec<u8>, ServiceError>> {
-        Box::pin(self.call_at("svc", service, service, method, args))
+        Box::pin(async move {
+            let to = self.at("svc", service, service, method)?;
+            self.call_at(to, service, method, args).await
+        })
     }
 
     fn call_plugin<'a>(
@@ -305,7 +312,32 @@ impl Caller for LetterCaller {
     ) -> BoxFuture<'a, Result<Vec<u8>, ServiceError>> {
         Box::pin(async move {
             let service = format!("plugin/{plugin}");
-            self.call_at("plugin", plugin, &service, method, args).await
+            let to = self.at("plugin", plugin, &service, method)?;
+            self.call_at(to, &service, method, args).await
+        })
+    }
+
+    fn call_thread<'a>(
+        &'a self,
+        thread: &'a str,
+        method: &'a str,
+        args: Vec<u8>,
+    ) -> BoxFuture<'a, Result<Vec<u8>, ServiceError>> {
+        Box::pin(async move {
+            // The client names it: only a thread of this node will do.
+            let to: Option<Address> = thread.parse().ok();
+            let to = to.filter(|to| {
+                let first = to.pairs().next().map(|(kind, _)| kind);
+                first == Some("thread") && to.is_within(&self.out.sender().node_address())
+            });
+            let Some(to) = to else {
+                return Err(ServiceError::new(
+                    h7_errors::codes::BAD_ARGUMENT.as_str(),
+                    format!("{thread:?} is not a thread of this server"),
+                    "open a thread, then try again",
+                ));
+            };
+            self.call_at(to, "thread", method, args).await
         })
     }
 }

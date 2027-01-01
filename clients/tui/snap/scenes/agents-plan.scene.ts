@@ -16,6 +16,7 @@ export default {
   async play(s) {
     s.set(THREAD, "Thread", "title", "Fix the token expiry check")
     s.set(THREAD, "Thread", "status", "running")
+    s.set(THREAD, "Thread", "busy", true)
     s.say({ kind: "user", text: ASK }, { kind: "tool_call", id: "t1", name: "TodoWrite", input: { todos } }, { kind: "tool_result", id: "t1", output: "Todos updated", is_error: false })
     await s.until(() => s.app.transcript.items.some((i) => i.kind === "tool"), "the todos")
     await s.until(() => s.app.bindings.some((b) => b.key === "ctrl+t"), "ctrl+t")

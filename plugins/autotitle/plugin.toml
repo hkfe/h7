@@ -1,6 +1,6 @@
-schema = 3
+schema = 4
 name = "autotitle"
-version = "0.6.0"
+version = "0.8.1"
 description = "Names each chat from what it is about, and renames it as the topic moves"
 authors = ["h7"]
 license = "MIT"
@@ -9,13 +9,13 @@ categories = ["chats"]
 default = true
 
 [h7]
-min = "0.5.0"
+min = "0.6.0"
 
 [services]
 threads = { version = "^1.1", why = "reads your chats to name them (your messages and the agent's text)" }
-thread = { version = "^1.0", why = "renames a chat it titles" }
-backends = { version = "^1.0", why = "asks a small model for a 3 to 6 word title" }
-storage = { version = "^1.0", why = "remembers when it last titled each chat, and the title it gave" }
+thread = { version = "^1.0", scopes = ["edit"], why = "renames a chat it titles" }
+backends = { version = "^1.0", scopes = ["complete"], why = "asks a small model for a 3 to 6 word title" }
+storage = { version = "^1.0", scopes = ["write"], why = "remembers when it last titled each chat, and the title it gave" }
 
 # It hears every chat from the start.
 [load]

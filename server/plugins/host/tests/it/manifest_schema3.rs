@@ -111,9 +111,15 @@ fn an_empty_required_parameter_says_it_is_needed() {
 }
 
 #[test]
-fn signals_and_row_kinds_are_listed() {
+fn events_and_row_kinds_are_listed() {
     let on = &["load", "on", "0"];
-    assert!(said("[load]\non = [\"event:Sessions.Get\"]\n", on).contains("TurnEnded"));
+    // Events come from the schema (registry::EVENTS): 0.5's Sessions
+    // signals are gone.
+    assert!(said("[load]\non = [\"event:plugins.nope\"]\n", on).contains("started"));
+    assert!(
+        said("[load]\non = [\"event:Sessions.TurnEnded\"]\n", on)
+            .contains("not a service with events")
+    );
     // A 0.6 schema event is a trigger too (the plugin host subscribes).
     assert!(read("[load]\non = [\"event:plugins.started\"]\n").is_ok());
     assert!(read("[load]\non = [\"event:Plugins.Started\"]\n").is_ok());
@@ -238,10 +244,10 @@ fn a_reserved_default_key_or_mode_is_a_warning() {
         .map(|p| (p.code.as_str().to_string(), p.key.join(".")))
         .collect();
     let want = [
-        ("h7/key_reserved", "keys.a.keys"),
-        ("h7/mode_reserved", "keys.b.mode"),
-        ("h7/key_reserved", "keys.b.keys"),
-        ("h7/key_reserved", "keys.d.keys"),
+        ("h7/check_key_reserved", "keys.a.keys"),
+        ("h7/check_mode_reserved", "keys.b.mode"),
+        ("h7/check_key_reserved", "keys.b.keys"),
+        ("h7/check_key_reserved", "keys.d.keys"),
     ];
     let want: Vec<(String, String)> = (want.iter())
         .map(|(c, k)| (c.to_string(), k.to_string()))
@@ -287,6 +293,64 @@ fn a_tool_input_is_an_inline_json_schema() {
     assert_eq!(to_json(&m)["tools"]["t"]["input"], want);
     let nested = "input = { type = \"object\", properties = { tags = { type = \"array\", items = { type = \"string\", enum = [\"a\", \"b\"] } }, n = { type = [\"integer\", \"null\"], default = 1 } } }\n";
     assert!(read(&tool_with(nested)).is_ok());
+}
+
+#[test]
+fn a_tool_has_a_model_doc_and_a_confirm_text() {
+    let input = "model_doc = \"Finds notes that hold the words.\"\n\
+                 confirm = \"Search notes for {query}\"\n\
+                 input = { type = \"object\", properties = { query = { type = \"string\" } } }\n";
+    let m = read(&tool_with(input)).unwrap();
+    let t = &m.tools["t"];
+    assert_eq!(
+        t.model_doc.as_deref(),
+        Some("Finds notes that hold the words.")
+    );
+    assert_eq!(t.confirm.as_deref(), Some("Search notes for {query}"));
+    assert_eq!(
+        to_json(&m)["tools"]["t"]["confirm"],
+        "Search notes for {query}"
+    );
+    // Neither is required.
+    let m = read(&tool_with("")).unwrap();
+    assert_eq!(
+        (
+            m.tools["t"].model_doc.as_ref(),
+            m.tools["t"].confirm.as_ref()
+        ),
+        (None, None)
+    );
+}
+
+#[test]
+fn a_confirm_hole_names_a_field_of_the_input() {
+    let at = &["tools", "t", "confirm"];
+    let said = |rest: &str| {
+        let problems = read(&tool_with(rest)).unwrap_err();
+        problems
+            .iter()
+            .find(|p| p.key == at)
+            .unwrap_or_else(|| panic!("no problem at {at:?}: {problems:?}"))
+            .message
+            .clone()
+    };
+    let e = said("confirm = \"Delete {path}\"\n");
+    assert!(e.contains("{path} names no field"), "{e}");
+    let e = said(
+        "confirm = \"Delete {path\"\ninput = { type = \"object\", properties = { path = { type = \"string\" } } }\n",
+    );
+    assert!(e.contains("with no }"), "{e}");
+    let e = said(&format!("confirm = \"{}\"\n", "x".repeat(201)));
+    assert!(e.contains("at most 200 bytes"), "{e}");
+    let e = read(&tool_with(&format!(
+        "model_doc = \"{}\"\n",
+        "x".repeat(4097)
+    )))
+    .unwrap_err();
+    assert!(
+        e.iter().any(|p| p.key == ["tools", "t", "model_doc"]),
+        "{e:?}"
+    );
 }
 
 #[test]
@@ -354,4 +418,157 @@ fn a_tool_input_is_at_most_16_kib() {
             .any(|p| p.key == ["tools", "t", "input"] && p.message.contains("at most 16 KiB")),
         "{problems:?}"
     );
+}
+
+#[test]
+fn a_command_may_declare_its_usage_and_that_it_needs_a_thread() {
+    let m = read(
+        "[commands.wt]\ndescription = \"Worktrees\"\nusage = \"/wt new <name>\"\nneeds_thread = true\n\
+         [commands.plain]\ndescription = \"Plain\"\n",
+    )
+    .unwrap();
+    let wt = &m.commands["wt"];
+    assert_eq!(
+        (wt.usage.as_deref(), wt.needs_thread),
+        (Some("/wt new <name>"), Some(true))
+    );
+    let plain = &m.commands["plain"];
+    assert_eq!((plain.usage.as_deref(), plain.needs_thread), (None, None));
+    assert_eq!(to_json(&m)["commands"]["wt"]["usage"], "/wt new <name>");
+    assert_eq!(to_json(&m)["commands"]["wt"]["needs_thread"], true);
+    assert!(to_json(&m)["commands"]["plain"].get("usage").is_none());
+}
+
+#[test]
+fn a_command_declares_its_args_aliases_category_and_hidden() {
+    let m = read(
+        "[commands.review]\ndescription = \"Review\"\ncategory = \"git\"\naliases = [\"rv\"]\nhidden = false\n\
+         [commands.review.args.target]\nkind = \"choice\"\nrequired = true\ncomplete = true\ndoc = \"A branch\"\n\
+         [commands.review.args.base]\nkind = \"thread\"\n\
+         [commands.review.args.note]\n",
+    )
+    .unwrap();
+    let r = &m.commands["review"];
+    assert_eq!(
+        (r.category.as_deref(), r.aliases.as_slice(), r.hidden),
+        (Some("git"), &["rv".to_owned()][..], Some(false))
+    );
+    // In file order; kind is text when unset.
+    let args: Vec<(&str, &str, bool, bool, Option<&str>)> = r
+        .args
+        .iter()
+        .map(|a| {
+            (
+                a.name.as_str(),
+                a.kind.as_str(),
+                a.required,
+                a.complete,
+                a.doc.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        args,
+        [
+            ("target", "choice", true, true, Some("A branch")),
+            ("base", "thread", false, false, None),
+            ("note", "text", false, false, None),
+        ]
+    );
+    let json = to_json(&m);
+    assert_eq!(json["commands"]["review"]["aliases"][0], "rv");
+    assert_eq!(json["commands"]["review"]["args"][0]["complete"], true);
+}
+
+#[test]
+fn a_command_arg_and_alias_are_checked() {
+    let cmd = "[commands.review]\ndescription = \"d\"\n";
+    let bad_kind = format!("{cmd}[commands.review.args.target]\nkind = \"branch\"\n");
+    assert!(said(&bad_kind, &["commands", "review", "args", "target", "kind"]).contains("choice"));
+    let completes =
+        format!("{cmd}[commands.review.args.target]\nkind = \"path\"\ncomplete = true\n");
+    assert!(
+        said(
+            &completes,
+            &["commands", "review", "args", "target", "complete"]
+        )
+        .contains("only a choice")
+    );
+    let late =
+        format!("{cmd}[commands.review.args.a]\n[commands.review.args.b]\nrequired = true\n");
+    assert!(said(&late, &["commands", "review", "args", "b", "required"]).contains("after"));
+    let unknown = format!("{cmd}[commands.review.args.a]\nkinds = \"text\"\n");
+    assert!(read(&unknown).is_err());
+    let bad_alias = "[commands.review]\ndescription = \"d\"\naliases = [\"Bad Name\"]\n";
+    assert!(said(bad_alias, &["commands", "review", "aliases", "0"]).contains("command name"));
+    let own = "[commands.review]\ndescription = \"d\"\naliases = [\"review\"]\n";
+    assert!(said(own, &["commands", "review", "aliases", "0"]).contains("its own name"));
+    // One name runs one command of a plugin.
+    let other = "[commands.review]\ndescription = \"d\"\naliases = [\"rv\"]\n\
+                 [commands.rv]\ndescription = \"d\"\n";
+    assert!(said(other, &["commands", "review", "aliases", "0"]).contains("/rv"));
+    let twice = "[commands.a]\ndescription = \"d\"\naliases = [\"x\"]\n\
+                 [commands.b]\ndescription = \"d\"\naliases = [\"x\"]\n";
+    assert!(said(twice, &["commands", "b", "aliases", "0"]).contains("alias of /a"));
+}
+
+#[test]
+fn a_usage_names_its_own_command() {
+    for usage in ["wt new", "/other <name>", "/wtx"] {
+        let extra = format!("[commands.wt]\ndescription = \"d\"\nusage = \"{usage}\"\n");
+        let said = said(&extra, &["commands", "wt", "usage"]);
+        assert!(said.contains("/wt"), "{usage}: {said}");
+    }
+    let bad_type = "[commands.wt]\ndescription = \"d\"\nneeds_thread = \"yes\"\n";
+    assert!(said(bad_type, &["commands", "wt", "needs_thread"]).contains("true or false"));
+}
+
+#[test]
+fn schema_2_keeps_a_command_to_its_description() {
+    let text = "schema = 2\nname = \"demo\"\nversion = \"0.1.0\"\ndescription = \"d\"\n\
+                [h7]\napi = \"^1\"\n[commands.wt]\ndescription = \"d\"\nusage = \"/wt\"\n";
+    let problems = parse(text, "plugin.toml").unwrap_err();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.key == ["commands", "wt", "usage"]),
+        "{problems:?}"
+    );
+}
+
+/// Plugin API v3 spec 18.3: these keys are kept for later features, so a
+/// manifest that uses one is refused with its own code, at the key.
+#[test]
+fn a_reserved_key_is_refused_with_its_code() {
+    for schema in [3, 4] {
+        let head = HEAD.replace("schema = 3", &format!("schema = {schema}"));
+        for key in ["triggers", "shell_hooks", "mcp_servers", "import", "bridge"] {
+            let text = format!("{head}[{key}]\nx = 1\n");
+            let problems = parse(&text, "plugin.toml").unwrap_err();
+            let at: Vec<_> = problems.iter().filter(|p| p.key == [key]).collect();
+            assert_eq!(at.len(), 1, "schema {schema}, {key}: {problems:?}");
+            let p = at[0];
+            assert_eq!(p.code.as_str(), "h7/manifest_reserved", "{key}");
+            assert_eq!(p.level.as_str(), "error", "{key}");
+            assert!(p.message.contains(&format!("[{key}]")), "{}", p.message);
+            assert!(p.message.contains("not in this H7"), "{}", p.message);
+        }
+    }
+    // A plain value is refused too, not only a table.
+    let problems = read("import = \"x\"\n").unwrap_err();
+    assert!(
+        (problems.iter()).any(|p| p.key == ["import"] && p.code.as_str() == "h7/manifest_reserved"),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn a_manifest_without_reserved_keys_reads_as_before() {
+    for schema in [3, 4] {
+        let text = HEAD.replace("schema = 3", &format!("schema = {schema}"));
+        let m = parse(&text, "plugin.toml").unwrap();
+        assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    }
+    // An `x-` key of the same name is still free.
+    assert!(read("[x-triggers]\na = 1\n").is_ok());
 }

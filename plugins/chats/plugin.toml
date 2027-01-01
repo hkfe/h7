@@ -1,6 +1,6 @@
-schema = 3
+schema = 4
 name = "chats"
-version = "0.6.0"
+version = "0.8.0"
 description = "The chat commands: /rename, /pin, /unpin"
 authors = ["h7"]
 license = "MIT"
@@ -9,10 +9,10 @@ categories = ["chats"]
 default = true
 
 [h7]
-min = "0.5.0"
+min = "0.6.0"
 
 [services]
-thread = { version = "^1.0", why = "names and pins the thread you ran the command in" }
+thread = { version = "^1.0", scopes = ["edit"], why = "names and pins the thread you ran the command in" }
 
 [load]
 on = ["command:rename", "command:pin", "command:unpin"]

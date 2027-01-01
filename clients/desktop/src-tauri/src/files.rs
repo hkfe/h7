@@ -1,7 +1,7 @@
 //! The names of the files below a folder, for `@` in the composer: no
 //! request of the server gives them, and the page cannot look itself. It is
 //! the TUI's `filesIn` (clients/tui/src/input/attach.ts), and never more
-//! than names. Which folders may be listed, `bridge` decides.
+//! than names. Which folders may be listed, `folders` decides.
 
 use std::fs;
 use std::path::Path;

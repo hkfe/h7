@@ -35,6 +35,7 @@ fn init_becomes_started_with_its_inventory() {
         tools,
         mcp_servers,
         slash_commands,
+        resumed,
     } = &events[0]
     else {
         panic!("first event is not Started: {events:?}");
@@ -46,6 +47,7 @@ fn init_becomes_started_with_its_inventory() {
     assert_eq!(tools, &["Bash", "Read"]);
     assert_eq!(mcp_servers, &["example-server"]);
     assert_eq!(slash_commands, &["example-command", "review"]);
+    assert_eq!(*resumed, None);
 }
 
 #[test]
@@ -84,7 +86,7 @@ fn repeated_init_lines_of_one_session_start_it_once() {
 }
 
 #[test]
-fn a_later_init_of_the_session_reports_a_changed_mode_or_model() {
+fn a_later_init_of_the_session_begins_a_turn_and_reports_a_changed_mode_or_model() {
     let init = |mode: &str, model: &str| {
         json!({"type": "system", "subtype": "init", "session_id": "s1", "cwd": "/w",
                "model": model, "permissionMode": mode})
@@ -95,23 +97,33 @@ fn a_later_init_of_the_session_reports_a_changed_mode_or_model() {
         parser.bodies(&init("plan", "m1")).as_slice(),
         [Event::Started { .. }]
     ));
-    assert_eq!(parser.bodies(&init("plan", "m1")), vec![]);
+    // Before the model's first word, which can take long.
+    assert_eq!(parser.bodies(&init("plan", "m1")), vec![Event::TurnStarted]);
     // Claude left plan mode on its own: the next turn's init says so.
     assert_eq!(
         parser.bodies(&init("default", "m1")),
-        vec![Event::ModeChanged {
-            mode: "default".into()
-        }]
+        vec![
+            Event::TurnStarted,
+            Event::ModeChanged {
+                mode: "default".into()
+            }
+        ]
     );
     assert_eq!(
         parser.bodies(&init("default", "m2")),
-        vec![Event::ModelChanged { model: "m2".into() }]
+        vec![
+            Event::TurnStarted,
+            Event::ModelChanged { model: "m2".into() }
+        ]
     );
     // A mode H7 set and the CLI confirmed is not reported again.
     parser.bodies(
         r#"{"type":"control_response","response":{"subtype":"success","request_id":"h7-1","response":{"mode":"acceptEdits"}}}"#,
     );
-    assert_eq!(parser.bodies(&init("acceptEdits", "m2")), vec![]);
+    assert_eq!(
+        parser.bodies(&init("acceptEdits", "m2")),
+        vec![Event::TurnStarted]
+    );
 }
 
 #[test]
@@ -714,13 +726,13 @@ fn an_answer_names_the_request_with_the_id_the_cli_sent() {
 fn a_hook_callback_is_answered_at_once_and_told() {
     let mut parser = Parser::new();
     parser.initialize(crate::wire::HookEvent::ALL);
-    let line = r#"{"type":"control_request","request_id":"cli-7","request":{"subtype":"hook_callback","callback_id":"h7-PreToolUse","input":{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}},"tool_use_id":"toolu_1"}}"#;
+    let line = r#"{"type":"control_request","request_id":"cli-7","request":{"subtype":"hook_callback","callback_id":"h7-PostToolUse","input":{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls"}},"tool_use_id":"toolu_1"}}"#;
     let events = parser.bodies(line);
     assert_eq!(
         events,
         [Event::Hook {
-            event: "PreToolUse".into(),
-            input: serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}),
+            event: "PostToolUse".into(),
+            input: serde_json::json!({"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}),
             tool_use_id: Some("toolu_1".into()),
         }]
     );
@@ -730,6 +742,23 @@ fn a_hook_callback_is_answered_at_once_and_told() {
     assert_eq!(reply["response"]["request_id"], "cli-7");
     assert_eq!(reply["response"]["subtype"], "success");
     assert_eq!(reply["response"]["response"], serde_json::json!({}));
+}
+
+#[test]
+fn pre_tool_use_asks_h7s_hooks_and_waits_for_their_answer() {
+    let mut parser = Parser::new();
+    parser.initialize(&[crate::wire::HookEvent::PreToolUse]);
+    let line = r#"{"type":"control_request","request_id":"cli-9","request":{"subtype":"hook_callback","callback_id":"h7-PreToolUse","input":{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm -rf build"}},"tool_use_id":"toolu_2"}}"#;
+    assert_eq!(
+        parser.bodies(line),
+        [Event::ToolPrecheck {
+            request_id: "cli-9".into(),
+            tool: "Bash".into(),
+            input: serde_json::json!({"command": "rm -rf build"}),
+            tool_use_id: Some("toolu_2".into()),
+        }]
+    );
+    assert!(parser.take_replies().is_empty(), "the driver answers it");
 }
 
 #[test]

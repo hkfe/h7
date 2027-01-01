@@ -5,9 +5,10 @@
 
 import { Show } from "solid-js"
 
-import type { Agent } from "../protocol"
+import type { Agent } from "../model"
 import type { App } from "../state/app"
 import { renames } from "../state/rename"
+import { isOver } from "../state/tasks"
 import { label } from "../state/threads"
 import { oneLine } from "../view/unseen"
 import { beside } from "./keys"
@@ -62,7 +63,7 @@ function State(props: { agent: Agent }) {
   }
   return (
     <span class="agent-state">
-      <Show when={props.agent.ended_at === undefined} fallback={agentState(props.agent, 0)}>
+      <Show when={!isOver(props.agent)} fallback={agentState(props.agent, 0)}>
         <Running />
       </Show>
     </span>

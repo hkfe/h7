@@ -4,12 +4,15 @@
 //! `action_of` (the server chains it into its `Classify<Body>`).
 
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 
-use h7_backend_contract::Image;
+use h7_backend_contract::{Approval, Image};
 use h7_identity::{Level, Limits, Tools};
 use h7_kernel::{Address, Body};
 use h7_warden::Action;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::sync::oneshot;
 
 use crate::ThreadError;
 
@@ -77,6 +80,9 @@ pub struct CreateThread {
     pub mirrored: bool,
     /// The limits of every level from the root to this thread (Decision 5).
     pub chain: Vec<Limits>,
+    /// The logins whose text it starts with: a fork has its parent's
+    /// conversation, a child's prompt was made from it.
+    pub seen: Vec<String>,
 }
 
 /// Where a fork starts (`thread.fork`): the thread it continues, the
@@ -87,6 +93,10 @@ pub struct ForkOf {
     pub thread: Address,
     pub seq: u64,
     pub session: String,
+    /// The session may lack messages of the thread.
+    pub behind: bool,
+    /// Whose login has the session (`ThreadState::person`).
+    pub person: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -138,6 +148,9 @@ pub enum ThreadMsg {
     Say(Say),
     Interrupt,
     Cool,
+    /// Starts a new session on the backend the thread is on; the next
+    /// message brings the whole conversation from the log.
+    Fresh,
     Status,
     Spawn(SpawnChild),
     ChildDone(ChildDone),
@@ -150,6 +163,8 @@ pub struct ThreadInfo {
     pub status: String,
     pub tier: Tier,
     pub tokens: u64,
+    /// It was sent a message.
+    pub asked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -167,6 +182,70 @@ impl ThreadReply {
         ThreadReply::Failed {
             code: e.code(),
             message: e.to_string(),
+        }
+    }
+}
+
+/// The MCP endpoint asks the thread's approval gate about a call of the
+/// plugin tool `tool` (`<plugin>.<tool>`, plugin API v3 14.1). The thread
+/// answers `ThreadReply::Accepted` at once, or `Failed` when it cannot
+/// take it; the decision comes on the receiver [`GateTool::new`] gives,
+/// when the gate has one. A dropped receiver end means no decision: deny.
+/// Not a [`ThreadMsg`], so `action_of` does not admit it: the server
+/// admits it only from its MCP endpoint.
+pub struct GateTool {
+    pub tool: String,
+    /// The call's input, a JSON object.
+    pub input: Value,
+    /// The backend's tool use id, when the request carried one.
+    pub call: Option<String>,
+    answer: Mutex<Option<oneshot::Sender<Gated>>>,
+}
+
+impl GateTool {
+    /// The call, and where its decision comes.
+    pub fn new(
+        tool: String,
+        input: Value,
+        call: Option<String>,
+    ) -> (GateTool, oneshot::Receiver<Gated>) {
+        let (tx, rx) = oneshot::channel();
+        let msg = GateTool {
+            tool,
+            input,
+            call,
+            answer: Mutex::new(Some(tx)),
+        };
+        (msg, rx)
+    }
+
+    /// Where the decision goes; `None` once taken.
+    pub(crate) fn take_answer(&self) -> Option<oneshot::Sender<Gated>> {
+        self.answer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+}
+
+/// The gate's decision on a [`GateTool`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Gated {
+    /// Run it; with the input the person edited, when they did.
+    Allow { input: Option<Value> },
+    /// Do not run it; the model reads why.
+    Deny { why: String },
+}
+
+impl Gated {
+    /// The answer the backend would have got, as a decision.
+    pub fn of(approval: &Approval) -> Gated {
+        match approval {
+            Approval::Allow => Gated::Allow { input: None },
+            Approval::AllowEdited(input) => Gated::Allow {
+                input: Some(input.clone()),
+            },
+            Approval::Deny(why) => Gated::Deny { why: why.clone() },
         }
     }
 }

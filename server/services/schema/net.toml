@@ -35,25 +35,53 @@ max_bytes = { n = 6, type = "u64?" }
 secret_headers = { n = 7, type = "list<SecretHeader>", doc = "Only a plugin, for its own secret settings; the plugin runtime fills it from Secret header values." }
 
 [errors.net_host_not_allowed]
+title = "Connecting to this host is not allowed"
 doc = "The grant does not name this host."
 message = "connecting to {host} is not allowed"
 next = "ask for the net:<host> permission"
 fields = { host = { n = 1, type = "string" } }
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.net_private_address]
+title = "Not a public address"
 doc = "Only a grant that names the host itself (net:<host>) reaches a loopback, private, link-local or metadata address; an all-tools grant never does."
 message = "{host} is not a public address"
 next = "ask for the net:<host> permission by name"
 fields = { host = { n = 1, type = "string" } }
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.net_bad_url]
+title = "Not an http or https URL"
 doc = "Not an http or https URL with a host. url has its userinfo and query removed."
 message = "{url} is not an http(s) URL"
 next = "use a full http:// or https:// URL"
 fields = { url = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.net_failed]
+title = "The request failed"
 doc = "The request failed before an answer came. url has its userinfo and query removed."
 message = "{url}: {why}"
 next = "check the address and the network, then try again"
 fields = { url = { n = 1, type = "string" }, why = { n = 2, type = "string" } }
+class = "network"
+severity = "error"
+fixer = "none"
+retry = "yes"
+
+[scopes.request]
+doc = "Send HTTP requests to the hosts it lists."
+sensitive = true
+
+[params.hosts]
+kind = "hosts"
+required = true

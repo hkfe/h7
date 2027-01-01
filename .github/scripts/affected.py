@@ -50,7 +50,6 @@ ALL = [
     "rust-toolchain.toml",
     "rust-toolchain",
     ".cargo/*",
-    "clippy.toml",
     "rustfmt.toml",
     ".rustfmt.toml",
     ".config/nextest.toml",
@@ -68,28 +67,34 @@ EXTRA = {
     "devtools/fuzz/regressions/trace_*": ["h7-trace"],
     "devtools/fuzz/regressions/wire_*": ["h7-wire"],
     # The stand-in for `claude`: these packages' tests start the binary.
-    "devtools/fake-claude/*": ["fake-claude", "h7-backend-claude", "h7-backend-codex", "h7-claude"],
-    # Generated from h7-protocol, which checks it is current.
-    "clients/desktop/src/protocol.ts": ["h7-protocol"],
-    "plugins/*": ["h7-manifest"],
-    # h7-manifest's tests check scaffold.py's copy of the reserved names.
-    "tools/h7pkg/*": ["h7-manifest"],
-    # The shared manifest and semver cases (h7-manifest's tests read them,
-    # and every registry plugin's manifest).
-    "qa/fixtures/*": ["h7-manifest"],
+    "devtools/fake-claude/*": ["fake-claude", "h7-backend-claude", "h7-backend-codex"],
+    # The plugin host's manifest tests check every registry plugin, and
+    # h7-lints' plugin_levels.rs the default plugins' Luau.
+    "plugins/*": ["h7-plugins-host", "h7-lints"],
+    # The shared manifest and plugin check cases (the host's manifest tests
+    # read them).
+    "devtools/qa/fixtures/*": ["h7-plugins-host"],
     # h7-backend-claude's scenarios test checks backend.toml's
     # checked_version against this README's "Last drift check" line.
-    "server/h7-claude/tests/fixtures/README.md": ["h7-backend-claude"],
-    # h7-claude's reads.rs checks the parser against the drift manifest.
-    "devtools/drift/reads.toml": ["h7-claude"],
-    # h7-api's method-set test reads apis/<key>/*.d.luau.
-    "apis/*": ["h7-api"],
+    "server/backends/claude/tests/fixtures/README.md": ["h7-backend-claude"],
+    # h7-backend-claude's reads.rs checks the parser against the drift manifest.
+    "devtools/drift/reads.toml": ["h7-backend-claude"],
     # h7-services-gen's tests read the service schema, which sits under no
     # crate, and sdk_ts_fresh checks the committed TS SDK against it.
     "server/services/schema/*": ["h7-services-gen"],
     "sdk/ts/src/gen/*": ["h7-services-gen"],
-    # h7-lints scans the 0.6 core folders (no plain-string errors, every
-    # error code registered); nothing depends on it, so map them to it.
+    # code_tables_are_fresh checks the generated error code tables.
+    "packaging/h7up/codes.py": ["h7-services-gen"],
+    "packaging/h7pkg/codes.py": ["h7-services-gen"],
+    "devtools/docs/types/services/*": ["h7-services-gen"],
+    # The errors page is generated too; emit_docs checks it is current.
+    "docs/errors.md": ["h7-services-gen"],
+    # So is the plugin reference, which code_tables_are_fresh checks.
+    "docs/plugins/api/*": ["h7-services-gen"],
+    # h7-server's plugin_cmd tests check the guide's table of commands.
+    "docs/plugins/guide/first-plugin.md": ["h7-server"],
+    # h7-lints scans the 0.6 core folders (no plain-string errors, no error
+    # code literals); nothing depends on it, so map them to it.
     "server/kernel/*": ["h7-lints"],
     "server/wire/*": ["h7-lints"],
     "server/identity/*": ["h7-lints"],
@@ -107,10 +112,15 @@ EXTRA = {
     "server/trace/*": ["h7-lints"],
     # Plan 11b: the import-rules lint (imports.rs) also covers these.
     "server/threads/*": ["h7-lints"],
-    "server/server-06/*": ["h7-lints"],
+    "server/accounts/*": ["h7-lints"],
+    "server/h7-server/*": ["h7-lints"],
+    # h7-lints checks SDK_ERRORS stays deleted (spec 7.5), and that the
+    # TUI and the TS SDK hard-code only client facts (client_facts.rs).
+    "sdk/ts/src/*": ["h7-lints"],
+    "clients/tui/src/*": ["h7-lints"],
 }
 
-# Release-layer packages: never in a package list (tests/e2e-06).
+# Release-layer packages: never in a package list (devtools/e2e).
 RELEASE_ONLY = {"h7-e2e"}
 
 

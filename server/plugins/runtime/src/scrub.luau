@@ -5,7 +5,7 @@
 --   scrub(text, { "extra-name" })  -- the text, scrubbed
 --   names(text)                    -- the user names in its home paths
 --
--- h7 bug runs it in a sandboxed Luau of its own (server-06 src/scrub.rs);
+-- h7 bug runs it in a sandboxed Luau of its own (server/h7-server/src/scrub.rs);
 -- plugins run it as Secrets:Redact and Secrets:NamesIn (src/scrub.rs).
 
 local sanitize = {}

@@ -15,6 +15,7 @@ export default {
   async play(s) {
     s.set(THREAD, "Thread", "title", "Fix the token expiry check")
     s.set(THREAD, "Thread", "status", "running")
+    s.set(THREAD, "Thread", "busy", true)
     s.say(...FIRST_STEP)
     s.set(THREAD, "Thread", "queued", [queued("q1", "Then add a test for a token that expires this very second"), queued("q2", "And check the refresh path the same way", 1)])
     await s.until(() => (s.app.session?.queued?.length ?? 0) === 2, "the queue")

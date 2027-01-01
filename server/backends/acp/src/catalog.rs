@@ -9,13 +9,17 @@
 //! (`ModelsOffered`) holds only what the agent offers, with no current
 //! values, and the session's current model and option values go out
 //! apart as `SelectionReported`, which belongs to the thread.
+//!
+//! ACP names no context window: a model takes the one its preset's
+//! `[seed.windows]` gives, so a moved thread's seed is sized against it
+//! (routes spec 7.3).
 
 use std::collections::{BTreeMap, HashSet};
 
-use h7_backend_contract::catalog::{tidy, tidy_commands};
+use h7_backend_contract::catalog::{mode_risk, tidy, tidy_commands};
 use h7_backend_contract::{
     CommandSource, EventBody, ModelOption, OptionChoice, OptionKind, ProviderCommand,
-    ProviderModel, codes,
+    ProviderModel, Risk, codes,
 };
 use serde_json::Value;
 
@@ -33,9 +37,16 @@ pub(crate) struct Catalog {
     /// Warnings already given in this session (code and text): each is
     /// given once, not again with every update.
     warned: HashSet<(String, String)>,
+    /// The preset's `[seed.windows]`, by model id.
+    windows: BTreeMap<String, u64>,
 }
 
 impl Catalog {
+    /// The windows the preset gives models, by id.
+    pub(crate) fn set_windows(&mut self, windows: BTreeMap<String, u64>) {
+        self.windows = windows;
+    }
+
     /// The answer to `session/new` or `session/load`: a new session, the
     /// whole list.
     pub(crate) fn session(&mut self, result: &Value) -> Vec<EventBody> {
@@ -113,6 +124,7 @@ impl Catalog {
                     // which sets the agent's option (`config_id`).
                     if option["category"] == "mode" {
                         kept.0.id = "mode".into();
+                        with_risk(&mut kept.0.choices);
                     }
                     options.push(kept);
                 }
@@ -164,6 +176,7 @@ impl Catalog {
         // reach the thread only through the selection.
         for model in &mut models {
             model.options = options.iter().map(|(o, _)| o.clone()).collect();
+            model.context_window = self.windows.get(&model.id).copied();
         }
         let (models, fixes) = tidy(models);
         notices.extend(fixes);
@@ -240,6 +253,7 @@ fn legacy_mode(modes: &Value) -> Option<ModelOption> {
             let value = text(&m["id"]);
             OptionChoice {
                 label: label_or(&m["name"], &value),
+                risk: mode_risk(Some(value.as_str()), false),
                 value,
                 help: text(&m["description"]),
             }
@@ -258,6 +272,21 @@ fn legacy_mode(modes: &Value) -> Option<ModelOption> {
     })
 }
 
+/// Each mode choice with the risk of the H7 mode of the same id: an agent
+/// that names a mode `acceptEdits` or `bypassPermissions` means what
+/// Claude Code means by it. Gemini CLI's `yolo` runs every tool without
+/// asking and its `autoEdit` edits without asking, so they carry the same
+/// risks (contract spec 6.2). Other ids say nothing.
+fn with_risk(choices: &mut [OptionChoice]) {
+    for c in choices {
+        c.risk = match c.value.as_str() {
+            "yolo" => Some(Risk::Bypass),
+            "autoEdit" => Some(Risk::Elevated),
+            id => mode_risk(Some(id), false),
+        };
+    }
+}
+
 /// A select option's values, its groups flattened in order.
 fn choices(options: &Value) -> Vec<OptionChoice> {
     let mut out = Vec::new();
@@ -270,6 +299,7 @@ fn choices(options: &Value) -> Vec<OptionChoice> {
                 label: label_or(&choice["name"], &value),
                 value,
                 help: text(&choice["description"]),
+                risk: None,
             });
         }
     }

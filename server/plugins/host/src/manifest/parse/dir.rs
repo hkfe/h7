@@ -3,14 +3,16 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use h7_errors::codes;
+
 use super::names::{legacy_name, program_name, shaped_name};
 use super::v1::{add_v1_permission, not_a_program, v1_warning};
 use super::{MAX_PROBLEMS, blank, parse_as};
-use crate::manifest::problem::{Level, Problem};
+use crate::manifest::problem::{Problem, Severity};
 use crate::manifest::{Manifest, Permissions, RESERVED};
 
 /// Whether `c` separates the names on a `--!` header line: a comma or
-/// ASCII whitespace, as `scripts/registry.py` splits them. Any other
+/// ASCII whitespace, as `devtools/scripts/registry.py` splits them. Any other
 /// character, Unicode spaces too, is part of a name.
 pub fn header_separator(c: char) -> bool {
     matches!(c, ',' | ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
@@ -145,14 +147,14 @@ pub fn parse_dir(dir: &Path) -> Result<Manifest, Vec<Problem>> {
             if !dir.join("init.luau").is_file() {
                 return Err(vec![Problem::core(
                     &folder,
-                    "manifest_invalid",
+                    codes::MANIFEST_INVALID,
                     format!("{} has neither plugin.toml nor init.luau", dir.display()),
                 )]);
             }
             if !legacy_name(&folder) || RESERVED.contains(&folder.as_str()) {
                 return Err(vec![Problem::core(
                     &folder,
-                    "manifest_invalid",
+                    codes::MANIFEST_INVALID,
                     format!("the folder name {folder:?} is not a plugin name"),
                 )]);
             }
@@ -161,10 +163,10 @@ pub fn parse_dir(dir: &Path) -> Result<Manifest, Vec<Problem>> {
                 m.warnings.push(
                     Problem::core(
                         &folder,
-                        "name_legacy",
+                        codes::MANIFEST_NAME_LEGACY,
                         format!("the name {folder:?} is allowed only in schema 1"),
                     )
-                    .with_level(Level::Warn),
+                    .with_level(Severity::Warn),
                 );
             }
             m
@@ -172,7 +174,7 @@ pub fn parse_dir(dir: &Path) -> Result<Manifest, Vec<Problem>> {
         Err(e) => {
             return Err(vec![Problem::core(
                 &folder,
-                "manifest_invalid",
+                codes::MANIFEST_INVALID,
                 format!("cannot read {}: {e}", file.display()),
             )]);
         }
@@ -197,14 +199,14 @@ pub fn parse_loose(file: &Path) -> Result<Manifest, Vec<Problem>> {
     if !legacy_name(&name) || RESERVED.contains(&name.as_str()) {
         return Err(vec![Problem::core(
             &name,
-            "manifest_invalid",
+            codes::MANIFEST_INVALID,
             format!("{name:?} is not a plugin name"),
         )]);
     }
     let code = std::fs::read_to_string(file).map_err(|e| {
         vec![Problem::core(
             &name,
-            "manifest_invalid",
+            codes::MANIFEST_INVALID,
             format!("cannot read {}: {e}", file.display()),
         )]
     })?;
@@ -213,10 +215,10 @@ pub fn parse_loose(file: &Path) -> Result<Manifest, Vec<Problem>> {
         m.warnings.push(
             Problem::core(
                 &name,
-                "name_legacy",
+                codes::MANIFEST_NAME_LEGACY,
                 format!("the name {name:?} is allowed only in schema 1"),
             )
-            .with_level(Level::Warn),
+            .with_level(Severity::Warn),
         );
     }
     v1_headers(&mut m, [(file.to_string_lossy().into_owned(), code)]);

@@ -21,7 +21,7 @@ What it does:
   restarts the window, back on its chat (noted in the dev home's
   ``dev-window.json``).
 - **Watching** (unless ``--no-watch``):
-  - a change under ``protocol/``, ``server/``, ``Cargo.toml`` or
+  - a change under ``server/``, ``Cargo.toml`` or
     ``Cargo.lock`` rebuilds the server. A failed build keeps the old
     server. A good one replaces it, but only once no turn runs and no
     approval waits (it polls; ``dev.py stop`` then a new run forces it);
@@ -59,8 +59,8 @@ ROOT = Path(__file__).resolve().parents[2]
 EXE = ".exe" if os.name == "nt" else ""
 
 #: What a change rebuilds the server for (the toolchain files are embedded).
-SERVER_SOURCES = ("protocol", "server", "tools/plugin-toolchain")
-SERVER_FILES = ("Cargo.toml", "Cargo.lock", "tools/plugin-toolchain.toml")
+SERVER_SOURCES = ("server", "devtools/plugins/plugin-toolchain")
+SERVER_FILES = ("Cargo.toml", "Cargo.lock", "devtools/plugins/plugin-toolchain.toml")
 
 #: How often the watcher looks, and how long a change must settle.
 POLL = 1.0
@@ -814,17 +814,50 @@ class Watcher:
 # --- commands ---------------------------------------------------------------
 
 
-def status(home: Path) -> int:
+def look():
+    """h7up's ``ui`` (packaging/h7up), the look of ``h7 update``; None when the
+    checkout has none."""
+    tools = str(ROOT / "packaging")
+    if tools not in sys.path:
+        sys.path.append(tools)
+    try:
+        from h7up import ui
+    except ImportError:
+        return None
+    return ui
+
+
+def status(home: Path, stream=None) -> int:
+    """What runs in the dev home. Plain ``key  value`` lines off a terminal
+    (and with NO_COLOR, TERM=dumb, CI, H7_PLAIN); on one, a check or a
+    cross for the server and whether it answers."""
+    stream = stream or sys.stdout
     state = read_state(home)
     pid = int(state.get("server_pid") or 0)
-    print(f"home     {home}")
-    print(f"server   {state.get('server', '-')}")
-    print(f"pid      {pid or '-'} ({'running' if pid_alive(pid) else 'not running'})")
+    alive = pid_alive(pid)
+    server = str(state.get("server", "-"))
     try:
         sessions = ask(home, "sessions.list").get("sessions", [])
-        print(f"answers  yes; {len(sessions)} thread(s), {live_turns(sessions)} running")
+        answers, said = True, f"{len(sessions)} thread(s), {live_turns(sessions)} running"
     except (NoServer, OSError, ValueError) as e:
-        print(f"answers  no ({e})")
+        answers, said = False, str(e)
+    ui = look()
+    out = ui.Output(stream) if ui else None
+    if out is None or not out.rich:
+        print(f"home     {home}", file=stream)
+        print(f"server   {server}", file=stream)
+        print(f"pid      {pid or '-'} ({'running' if alive else 'not running'})", file=stream)
+        print(f"answers  {'yes; ' + said if answers else 'no (' + said + ')'}", file=stream)
+        return 0
+
+    def row(ok: bool, title: str, detail: str) -> None:
+        mark = out.green(out.sym.ok) if ok else out.red(out.sym.fail)
+        print(f"  {mark} {title.ljust(22)}  {out.grey(detail)}", file=stream)
+
+    ui.header(out, "h7 dev status", str(home))
+    row(alive, "h7-server running" if alive else "h7-server not running", f"pid {pid or '-'} \u00b7 {server}")
+    row(answers, "It answers" if answers else "It does not answer", said.replace(", ", " \u00b7 ") if answers else said)
+    print("", file=stream)
     return 0
 
 

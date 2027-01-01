@@ -241,6 +241,13 @@ function Table(props: { block: Of<"table">; openLink: OpenLink }) {
 /** Lines past these are not coloured: a page of a file is read, a dump is not, and each colour is an element. */
 const COLOURED_LINES = 2000
 
+/** A block of code that is not in a text (./plugin_ui.tsx). */
+export const CodeBlock = (props: { text: string; lang: string; tells?: Tells }) => (
+  <Told.Provider value={props.tells}>
+    <Code block={{ kind: "code", lang: props.lang, text: props.text }} />
+  </Told.Provider>
+)
+
 function Code(props: { block: Of<"code"> }) {
   let box!: HTMLPreElement
   scrollsSideways(() => box, "Code", () => props.block)

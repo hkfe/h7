@@ -8,10 +8,11 @@ import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-j
 
 import type { App } from "../state/app"
 import { backendName, chatTitle } from "../state/threads"
-import { oneLine, straight } from "../view/unseen"
+import { oneLine } from "../view/unseen"
 import { ago, base } from "../view/words"
 import { recentAt, recentName } from "./keys"
 import { Backend, Key, Logo } from "./marks"
+import { NoticeText } from "./notice"
 import { nowEvery, read } from "./watch"
 
 export function Home(props: { app: App; pickChat: () => void }) {
@@ -33,12 +34,6 @@ export function Home(props: { app: App; pickChat: () => void }) {
 
   /** On a new machine there is no folder to start in yet. */
   const nowhere = read(threads.watch, () => threads.chatsListed && folders.current() === undefined)
-
-  // Whether to trust it is asked before anything is written for it.
-  createEffect(() => {
-    const cwd = next()
-    if (cwd !== undefined) void props.app.meet(cwd)
-  })
 
   const open = (at: number) => {
     const chat = recent().chats[at]
@@ -67,9 +62,9 @@ export function Home(props: { app: App; pickChat: () => void }) {
       </Show>
       <For each={notices()}>
         {(notice) => (
-          <p class="notice" data-level={notice.level} role="status">
-            {straight(notice.text)}
-          </p>
+          <div class="notice" data-level={notice.level} role="status">
+            <NoticeText app={props.app} text={notice.text} id={notice.id} detail={notice.detail} steps={notice.steps} />
+          </div>
         )}
       </For>
       <Show when={nowhere()}>

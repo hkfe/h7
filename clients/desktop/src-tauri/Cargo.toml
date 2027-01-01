@@ -1,22 +1,20 @@
 [package]
 name = "h7-desktop"
 description = "The H7 desktop app's Rust core: finds or starts h7-server and passes messages between it and the page."
-version = "0.5.0"
+version = "0.6.0-dev"
 edition = "2024"
 license = "MIT"
 rust-version = "1.95"
 publish = false
 
 # A workspace of its own, so building H7 needs none of Tauri's system
-# libraries (scripts/check-deps.py, STANDALONE).
+# libraries (devtools/scripts/check-deps.py, STANDALONE).
 [workspace]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-h7-client = { path = "../../../protocol/client" }
-h7-protocol = { path = "../../../protocol/rust" }
 base64 = "0.22"
 blake3 = "1"
 ed25519-dalek = "3"

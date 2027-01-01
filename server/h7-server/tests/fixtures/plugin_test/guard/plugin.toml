@@ -1,0 +1,11 @@
+schema = 4
+name = "guard"
+version = "1.0.0"
+description = "The plugin test harness's fixture for hook points"
+
+[hooks.tool_check]
+why = "Stops git push while tests fail."
+fail = "deny"
+
+[hooks.on_stop]
+why = "Asks the agent to finish the list."

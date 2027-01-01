@@ -38,6 +38,7 @@ import { inputBox, MAX_INPUT_ROWS, queueBox } from "./composer"
 import { homeScreen } from "./home"
 import { MENU_ROWS, mentionRows, menuRows } from "./menu"
 import { optionScreen } from "./options"
+import { accountAskBox, accountBox } from "./accounts"
 import { browserScreen } from "./browser"
 import { pickerBox } from "./picker"
 import { toolView } from "../view/tools"
@@ -75,7 +76,8 @@ const ACCENT: Style = { fg: "accent" }
 
 /** The settings form, the whole window: its rows, an open choice list over them, its keys line at the bottom. */
 function settingsScreen(form: SettingsForm, columns: number, rows: number): Screen {
-  const { lines, hint, cursor, overlay } = optionScreen(form, actionInfo("ui.open_settings").label, columns, rows)
+  // h7-lint: mirrors ACTIONS: the title is the action's label.
+  const { lines, hint, cursor, overlay } = optionScreen(form, actionInfo("actions.open_settings").label, columns, rows)
   const chat = lines.slice(0, Math.max(0, rows - hint.length))
   while (chat.length < rows - hint.length) chat.push([])
   return { columns, rows, top: [], chat, chatTop: 0, owners: [], overlay: overlay ?? [], bottom: hint, cursor }
@@ -181,7 +183,12 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   // Over the bottom of the chat, without moving it: what the composer opened.
   let overlay: Line[] = []
   const room = Math.max(0, chatHeight - 1)
-  if (app.picker) overlay = indent(pickerBox(app.picker, app.here(), bw, now, room - 2, app.home))
+  if (app.picker?.kind === "accounts") overlay = indent(accountBox(app, app.picker.accounts, bw, room - 2))
+  else if (app.picker?.kind === "account_ask") {
+    const guard = app.guardLeft(now)
+    if (guard > 0) app.animator.need(guard)
+    overlay = indent(accountAskBox(app, app.picker.ask, bw, room - 2, guard > 0))
+  } else if (app.picker) overlay = indent(pickerBox(app.picker, app.here(), bw, now, room - 2, app.home))
   else if (entries) overlay = menuRows(app, entries, columns, Math.min(MENU_ROWS + 2, room - 2))
   else if (files) overlay = mentionRows(app, files, columns, Math.min(MENU_ROWS, room - 2))
   else if (app.shortcuts && !waiting) overlay = indent(shortcuts(bw, app.bindings, app.actionCaps()))

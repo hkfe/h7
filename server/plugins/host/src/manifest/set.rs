@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use h7_errors::codes;
+
 use crate::manifest::problem::{Fix, Problem};
 use crate::manifest::{Manifest, Origin};
 
@@ -43,7 +45,9 @@ pub fn check_set(
         .collect();
 
     for (name, m) in &plugins {
-        if no_api.contains(name) {
+        if let Some(p) = no_api.contains(name).then(|| api_old(m)).flatten() {
+            block(name, p);
+        } else if no_api.contains(name) {
             // Schema 3 has no [h7] api: its schema sets the API.
             let key = if m.schema >= 3 {
                 vec!["schema".into()]
@@ -54,7 +58,7 @@ pub fn check_set(
                 name,
                 Problem::core(
                     name,
-                    "api_mismatch",
+                    codes::PLUGIN_API_MISMATCH,
                     format!("{name} needs plugin API {}; this H7 has {api}", m.h7.api),
                 )
                 .with_key(key),
@@ -65,7 +69,7 @@ pub fn check_set(
                 name,
                 Problem::core(
                     name,
-                    "h7_too_old",
+                    codes::PLUGIN_NEEDS_NEWER_H7,
                     format!("{name} needs H7 {min} or newer; this is {h7}"),
                 )
                 .with_key(vec!["h7".into(), "min".into()]),
@@ -79,7 +83,7 @@ pub fn check_set(
                     name,
                     Problem::core(
                         name,
-                        "dep_missing",
+                        codes::PLUGIN_DEP_MISSING,
                         format!("{name} needs {dep} ({}), which is not installed", d.req),
                     )
                     .with_key(key)
@@ -90,7 +94,7 @@ pub fn check_set(
                     name,
                     Problem::core(
                         name,
-                        "dep_version",
+                        codes::PLUGIN_DEP_VERSION,
                         format!(
                             "{name} needs {dep} {}; {} is installed",
                             d.req, other.version
@@ -116,7 +120,7 @@ pub fn check_set(
         for name in &cycle {
             blocked.entry(name.clone()).or_default().push(Problem::core(
                 name,
-                "dep_cycle",
+                codes::PLUGIN_DEP_CYCLE,
                 format!("{text} need each other in a cycle"),
             ));
         }
@@ -161,7 +165,7 @@ pub fn check_set(
                 .or_default()
                 .push(Problem::core(
                     loser,
-                    "conflict",
+                    codes::PLUGIN_CONFLICT,
                     format!("{why}; {loser} is not loaded, {winner} is"),
                 ));
         }
@@ -215,8 +219,26 @@ pub fn check_set(
 
 /// Compares versions as releases: `0.3.0-dev` counts as `0.3.0`, so a
 /// development build meets its own version's floor.
-fn cmp_release(a: &semver::Version, b: &semver::Version) -> std::cmp::Ordering {
+pub fn cmp_release(a: &semver::Version, b: &semver::Version) -> std::cmp::Ordering {
     (a.major, a.minor, a.patch).cmp(&(b.major, b.minor, b.patch))
+}
+
+/// Why this H7 refuses `m` as plugin API 2 (contract spec 7.7): its
+/// manifest says `schema = 3`. The problem names `plugin migrate`, which
+/// moves it to schema 4. `None` for any other schema.
+pub fn api_old(m: &Manifest) -> Option<Problem> {
+    (m.schema == 3).then(|| {
+        Problem::core(
+            &m.name,
+            codes::PLUGIN_API_OLD,
+            format!(
+                "{} is written for plugin API 2 (schema = 3); this H7 starts plugin API 3 \
+                 (schema = 4): run h7-server plugin migrate on its folder",
+                m.name
+            ),
+        )
+        .with_key(vec!["schema".into()])
+    })
 }
 
 /// The groups of plugins that need each other in a cycle (strongly
@@ -283,7 +305,7 @@ fn propagate(plugins: &BTreeMap<&str, &Manifest>, blocked: &mut BTreeMap<String,
         for (name, dep) in more {
             let p = Problem::core(
                 &name,
-                "dep_blocked",
+                codes::PLUGIN_DEP_BLOCKED,
                 format!("{name} needs {dep}, which cannot load"),
             )
             .with_key(vec!["dependencies".into(), dep]);

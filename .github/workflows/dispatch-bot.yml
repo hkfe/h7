@@ -49,10 +49,10 @@ name: Dispatch bot
 # has it, with this repo's secrets, so a dispatch/* branch that edits this
 # file can read the App's private key. The dispatch agent is told never to
 # change anything under .github/, and the key is safer in an environment
-# whose deployment branches exclude dispatch/* (docs/dispatch.md). Without
+# whose deployment branches exclude dispatch/* (docs/reference/dispatch.md). Without
 # the App's secrets the job fails, saying which.
 #
-# Setup and how to check it: docs/dispatch.md.
+# Setup and how to check it: docs/reference/dispatch.md.
 
 # `pull_request_review` runs like `pull_request`: from the pull request's
 # branch, with secrets only when it is in this repo (forks get a read-only
@@ -105,7 +105,7 @@ jobs:
           [ -n "$APP_ID" ] || missing="$missing DISPATCH_APP_ID"
           [ -n "$APP_KEY" ] || missing="$missing DISPATCH_APP_PRIVATE_KEY"
           if [ -n "$missing" ]; then
-            echo "::error title=Dispatch bot::the H7 Dispatch App's secrets are not set:$missing (docs/dispatch.md, The dispatch bot)"
+            echo "::error title=Dispatch bot::the H7 Dispatch App's secrets are not set:$missing (docs/reference/dispatch.md, The dispatch bot)"
             exit 1
           fi
 
@@ -157,7 +157,7 @@ jobs:
           [ -n "$APP_ID" ] || missing="$missing DISPATCH_APP_ID"
           [ -n "$APP_KEY" ] || missing="$missing DISPATCH_APP_PRIVATE_KEY"
           if [ -n "$missing" ]; then
-            echo "::error title=Dispatch bot::the H7 Dispatch App's secrets are not set:$missing (docs/dispatch.md, The dispatch bot)"
+            echo "::error title=Dispatch bot::the H7 Dispatch App's secrets are not set:$missing (docs/reference/dispatch.md, The dispatch bot)"
             exit 1
           fi
 

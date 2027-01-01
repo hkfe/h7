@@ -26,6 +26,12 @@ export interface SideMenuProps {
   /** Over the items: words, nothing to press. */
   head?: JSX.Element
   choose: (id: string) => void
+  /** Out of Tab's way: something else opens it by its key. */
+  tabindex?: number
+  /** Given a function that opens it. */
+  reach?: (show: () => void) => void
+  /** Takes the focus back in place of the button. */
+  back?: () => void
   /** What the button shows. */
   children: JSX.Element
 }
@@ -42,7 +48,8 @@ export function SideMenu(props: SideMenuProps) {
   const close = (back: boolean) => {
     if (!open()) return
     // First: a row that goes with the focus on it would lose it.
-    if (back) button.focus({ preventScroll: true })
+    if (back && props.back) props.back()
+    else if (back) button.focus({ preventScroll: true })
     setOpen(false)
   }
   const place = () => {
@@ -58,11 +65,14 @@ export function SideMenu(props: SideMenuProps) {
     menu.style.maxHeight = `${to.height}px`
   }
   const show = () => {
+    if (open()) return
     setOpen(true)
     place()
     const all = rows()
     ;(all[props.items.findIndex((item) => item.current)] ?? all[0])?.focus()
   }
+
+  props.reach?.(show)
 
   const keydown = (e: KeyboardEvent) => {
     if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return
@@ -97,7 +107,7 @@ export function SideMenu(props: SideMenuProps) {
 
   return (
     <div class="side-menu-root" ref={root} onKeyDown={keydown} onFocusOut={left}>
-      <button type="button" ref={button} class={props.class} aria-label={props.label} title={props.title} aria-haspopup="menu" aria-expanded={open()} onClick={() => (open() ? close(true) : show())}>
+      <button type="button" ref={button} class={props.class} tabindex={props.tabindex} aria-label={props.label} title={props.title} aria-haspopup="menu" aria-expanded={open()} onClick={() => (open() ? close(true) : show())}>
         {props.children}
       </button>
       <Show when={open()}>

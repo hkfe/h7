@@ -1,115 +1,113 @@
-# H7
+<div align="center">
 
-[![Release](https://img.shields.io/github/v/release/hkfe/h7)](https://github.com/hkfe/h7/releases/latest)
-[![CI](https://github.com/hkfe/h7/actions/workflows/ci.yml/badge.svg?branch=staging)](https://github.com/hkfe/h7/actions/workflows/ci.yml)
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/h7-mark-light.svg">
+  <img src="site/img/h7-mark.svg" width="120" alt="H7">
+</picture>
 
-A full-screen terminal app for running many coding-agent threads on one
-machine. It runs the agent CLI you already use underneath, such as Claude
-Code, Codex, Gemini CLI or OpenCode, so your login, settings, MCP servers,
-commands and skills work as they are.
+<h3>A full-screen terminal app for your coding agents.</h3>
 
-![A chat in H7: Claude finds a bug, edits the file and runs the tests](docs/images/readme/chat.png)
+<p>Keep the agent CLI you already use. H7 runs it behind one server per machine.<br>
+Every thread in one list, every command shown before it runs.</p>
 
-H7 is early. Expect changes, including to the plugin API.
+<p>
+  <a href="https://github.com/hkfe/h7/releases/latest"><img src="docs/assets/readme/badge-release.svg" alt="Latest release"></a>
+  <a href="https://h7.adam.lol/docs"><img src="docs/assets/readme/badge-docs.svg" alt="Docs at h7.adam.lol"></a>
+  <a href="docs/guide/install.md"><img src="docs/assets/readme/badge-platforms.svg" alt="Runs on Linux, macOS and Windows"></a>
+  <a href="docs/guide/plugins.md"><img src="docs/assets/readme/badge-plugins.svg" alt="Plugins in Luau"></a>
+</p>
 
-## Install
-
-You need at least one agent CLI installed and signed in, and Python 3.9 or
-newer for installing and updating. Claude Code works with no settings;
-Codex, Gemini CLI, OpenCode and other ACP agents are experimental and are
-turned on in `config.toml`. How to check each one is in
-[Install](docs/guide/install.md#agents).
-
-Linux and macOS:
-
-```
+```sh
 curl -fsSL https://h7.adam.lol/install.sh | sh
 ```
 
-Windows (PowerShell):
+<a href="#install"><b>Install</b></a> &nbsp;·&nbsp; <a href="#use"><b>Use</b></a> &nbsp;·&nbsp; <a href="https://h7.adam.lol/docs"><b>Docs</b></a> &nbsp;·&nbsp; <a href="docs/guide/plugins.md"><b>Plugins</b></a>
 
-```
+<img src="docs/assets/readme/desktop.webp" width="100%" alt="The H7 desktop app. The sidebar lists threads by folder, with two that need you at the top. The open thread shows Claude finding a token refresh race, editing src/auth/refresh.ts and asking to run bun test test/auth: Yes, No, or edit the command first.">
+
+<sub>The desktop app, in development. The terminal app has the same threads and approvals.</sub>
+
+</div>
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/head-threads-light.png"><img src="docs/assets/readme/head-threads-dark.png" width="216" alt="Threads. Every thread. One list."></picture>
+
+Chats from every folder, the agents they started, and the one waiting on you. <kbd>Ctrl+B</kbd> opens the list. Close the window mid-turn and the turn keeps going.
+
+<br>
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/head-approval-light.png"><img src="docs/assets/readme/head-approval-dark.png" width="222" alt="Approvals. See it first. Then say yes."></picture>
+
+Before an agent edits a file or runs a command, H7 shows you exactly what and asks. Say yes once, stop it asking about a command for the session, the folder or everywhere, or say no and tell it what to do instead.
+
+<br>
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/head-plan-light.png"><img src="docs/assets/readme/head-plan-dark.png" width="209" alt="Subagents. One plan. Agents on it."></picture>
+
+<kbd>Ctrl+T</kbd> shows the plan. Each subagent sits under its step, live, and gets its own row in the threads list.
+
+<br>
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/head-plugins-light.png"><img src="docs/assets/readme/head-plugins-dark.png" width="229" alt="Extend. Plugins make it yours."></picture>
+
+Plugins are Luau files the server runs. They add commands, keys, status segments, whole screens and panels.
+
+[Write your first plugin →](docs/plugins/guide/first-plugin.md)
+
+
+Claude Code works as it is, with your settings, MCP servers and skills. Codex, Gemini CLI and OpenCode are [experimental backends](docs/reference/backends.md).
+
+## Install
+
+The line at the top works on macOS and Linux. On Windows, in PowerShell:
+
+```powershell
 irm https://h7.adam.lol/install.ps1 | iex
 ```
 
-Or with a package manager ([docs/packages.md](docs/packages.md)):
+You need one agent CLI installed and signed in, and Python 3.9 or newer. Homebrew, Scoop, `.deb` and Docker are in [packages](docs/reference/packages.md).
 
-| Where | Command |
+## Use
+
+```sh
+h7                       # a new chat in this folder
+h7 -c                    # carry on with the newest chat here
+h7 --resume              # pick an earlier chat, Claude Code's or H7's
+h7 plugin search theme   # find a plugin in the registry
+h7 update                # update to the latest release
+h7 stop                  # stop the server
+```
+
+<kbd>Enter</kbd> sends, <kbd>Esc</kbd> stops the turn, <kbd>/</kbd> opens the commands and <kbd>?</kbd> shows every other key.
+
+<details>
+<summary><b>All keys</b></summary>
+<br>
+
+| Key | What it does |
 | --- | --- |
-| Homebrew | `brew tap hkfe/h7 https://github.com/hkfe/h7`, then `brew install hkfe/h7/h7` |
-| Scoop | `scoop install https://raw.githubusercontent.com/hkfe/h7/staging/packaging/scoop/h7.json` |
-| winget | `winget install hkfe.H7` (once [the first manifest](https://github.com/microsoft/winget-pkgs/pull/511578) is merged) |
-| Debian, Ubuntu | `sudo apt install ./h7_<version>_amd64.deb`, with the `.deb` from the [latest release](https://github.com/hkfe/h7/releases/latest) |
-| Docker (server only) | `docker pull ghcr.io/hkfe/h7-server` ([docs/docker.md](docs/docker.md)) |
+| <kbd>Enter</kbd> | send (queued while the agent works) |
+| <kbd>Shift+Enter</kbd> | a new line |
+| <kbd>Esc</kbd> | stop the turn |
+| <kbd>/</kbd> | the command menu |
+| <kbd>@</kbd> | complete a path |
+| <kbd>Ctrl+R</kbd> | the chat list |
+| <kbd>Ctrl+B</kbd> | every thread |
+| <kbd>Ctrl+N</kbd> | the thread that has waited longest for you |
+| <kbd>Ctrl+T</kbd> | the plan |
+| <kbd>Ctrl+O</kbd> | the newest tool, whole, in the pager |
 
-## First run
+More in [keys](docs/guide/keys.md).
 
-```
-h7                 a new chat in this folder
-h7 --resume        pick an earlier chat, Claude Code's or H7's
-h7 update          update to the latest release
-h7 stop            stop the server
-```
+</details>
 
-Enter sends, Esc stops the turn, `/` opens the command menu, `ctrl+b`
-lists every thread and `?` shows the rest of the keys.
+## Learn more
 
-## What it does
+- **Guide:** [install](docs/guide/install.md) · [first thread](docs/guide/first-thread.md) · [keys](docs/guide/keys.md) · [config](docs/guide/config.md) · [several accounts](docs/guide/accounts.md) · [troubleshooting](docs/guide/troubleshooting.md)
+- **Plugins:** [using plugins](docs/guide/plugins.md) · [your first plugin](docs/plugins/guide/first-plugin.md) · [the API](docs/plugins/api.md) · [the registry](plugins/)
+- **Project:** [contributing](.github/CONTRIBUTING.md) · [security](.github/SECURITY.md) · [releases](https://github.com/hkfe/h7/releases)
 
-**Chats outlive the window.** One `h7-server` per machine owns every
-chat. Close the terminal and the turn keeps going; open the chat again,
-from one window or several, and it is still live.
+H7 is early, so expect changes, the plugin API included. Pull requests branch from `staging`.
 
-**Every thread in one list.** `ctrl+b` lists all threads on the server,
-the ones waiting on you first, with each thread's subagents under it.
-Enter opens a thread, or a subagent's transcript.
+<sub>Free to use, change and share under the terms in [LICENSE](LICENSE).</sub>
 
-![The threads list: a thread waiting on an approval, with its subagents under it: one waiting, one running, one done](docs/images/readme/threads.png)
-
-**Approvals in the chat.** When the agent, or one of its subagents, asks to
-run a tool, the input box turns into the question: `1` allows, `2` allows
-for the rest of the session, `n` or Esc says no.
-
-![A subagent asks to run a command; the approval box takes the input's place](docs/images/readme/approval.png)
-
-**Nothing to migrate.** H7 keeps no copy of your chats, unless you let
-`/search` index them (`/search purge` deletes the index). With Claude
-Code, it reads Claude Code's own session files, so `h7 --resume` opens any Claude Code chat and
-Claude Code's `/resume` sees H7's.
-
-## Plugins
-
-Plugins are Luau scripts run by the server. They add commands, keys,
-status segments, panels and full screens. H7's own status line, threads
-list, themes and screensaver are plugins you can edit or turn off; more
-are in the [registry](plugins/) (`h7 plugin search`).
-See [the plugins guide](docs/guide/plugins.md) and [the API](docs/plugins/api.md).
-
-## Docs
-
-- [Install](docs/guide/install.md) and [update](docs/guide/update.md)
-- [Your first thread](docs/guide/first-thread.md)
-- [Keys](docs/guide/keys.md)
-- [Configuration](docs/guide/config.md)
-- [Troubleshooting](docs/guide/troubleshooting.md)
-- [Backends](docs/backends.md)
-
-## Building from source
-
-You need git, Python 3.9+, Rust 1.95+, Node.js with npm, and `claude` on
-the `PATH`.
-
-```
-git clone -b staging https://github.com/hkfe/h7.git
-cd h7
-python install.py
-```
-
-Use `python3` on Linux and macOS. `install.py` builds into `~/.h7` and
-links `~/.h7/bin` to it; `h7 update` then follows that branch.
-[CONTRIBUTING.md](CONTRIBUTING.md) covers tests, `h7 dev` and pull
-requests.
-
-## License
-
-MIT. See [LICENSE](LICENSE).
+<img src="docs/assets/readme/strip.svg" width="100%" alt="">

@@ -1,8 +1,8 @@
 // A small, honest gateway for tests: attach, tree (with resume by marks),
-// summary, log, first-wins prompts, presence, other services' calls, and
-// server-to-client remotes, over TestPeer, for one client or several at
-// once (each connection its own streams, as on the real gateway). Not
-// exported from "@h7/client".
+// summary, log, first-wins prompts, presence, other services' calls,
+// server-to-client remotes and intents for each attached window, over
+// TestPeer, for one client or several at once (each connection its own
+// streams, as on the real gateway). Not exported from "@h7/client".
 //
 // Its refusals use the real gateway's codes, messages and next steps
 // (server/gateway/src/error.rs), listed in GATEWAY_REFUSALS; a test checks
@@ -26,6 +26,8 @@ import {
   SummaryRequestSchema,
   TreeRequestSchema,
 } from "../gen/pb/h7/svc/gateway_pb.js"
+import { ReportRemoteSchema } from "../gen/pb/h7/svc/diagnostics_pb.js"
+import { ClosedRemoteSchema, DeclineRemoteSchema, type DeclineReason, type IntentSchema, type View } from "../gen/pb/h7/svc/intents_pb.js"
 import { LogEntrySchema } from "../gen/pb/log_entry_pb.js"
 import { generatedNodeTypes } from "../replica/types.js"
 import { type Prop, toPbValue } from "../replica/value.js"
@@ -33,11 +35,12 @@ import type { DialFn } from "../wire/dialer.js"
 import { Signal } from "../signal.js"
 import { type Connection, TestPeer } from "./peer.js"
 
-export type CallHandler = (args: Uint8Array, from: Address) => Uint8Array | Promise<Uint8Array>
+/** `id` is the call envelope's id: a handler that logs passes it to `append` as the cause, as the server does. */
+export type CallHandler = (args: Uint8Array, from: Address, id: Uint8Array) => Uint8Array | Promise<Uint8Array>
 
 type DeltaInit = MessageInitShape<typeof DeltaSchema>
 interface Stream { kind: "attach" | "tree" | "summary" | "log"; open: Envelope; conn?: Connection; pattern?: string; thread?: string; held?: boolean }
-interface Logged { seq: bigint; kind: string; actor: string; payload: Uint8Array }
+interface Logged { seq: bigint; kind: string; actor: string; payload: Uint8Array; cause?: Uint8Array; timeMs?: number }
 
 const types = generatedNodeTypes()
 const ZERO = new Uint8Array(32)
@@ -75,9 +78,17 @@ function matches(node: Address, pattern: string, address: string): boolean {
 export class FakeGateway {
   readonly presences: { from: string; focus?: string; typing: boolean; name?: string }[] = []
   readonly answers: { prompt: string; answer: string; from: string }[] = []
+  /** intents.decline events the windows sent, in order. */
+  readonly declines: { intent: string; reason: DeclineReason; detail: string; from: string }[] = []
+  /** intents.closed events the windows sent, in order. */
+  readonly closes: { view: View | undefined; from: string }[] = []
+  /** diagnostics.report events the windows sent, in order (a client sends them when `features` lists diagnostics.v1). */
+  readonly reports: { kind: string; detail: string; address?: string; plugin?: string; from: string }[] = []
   attaches = 0
   rules = 1
   limits: { remote: string; count: number; perSecs: number }[] = []
+  /** AttachInfo.features: the service capabilities the attach lists. */
+  features: string[] = []
   /** Streams opened, by kind (refused and held ones count). */
   readonly opens = { attach: 0, tree: 0, summary: 0, log: 0 }
   /** Fires with the method of each stream open it receives, before it answers. */
@@ -96,8 +107,10 @@ export class FakeGateway {
   holdLogs = false
   /** The grant's life, from attach or a grant call. */
   grantTtlMs = 3_600_000
-  /** How many of the next grant calls fail (h7/gateway_grant). */
+  /** How many of the next grant calls fail (h7/gateway_grant, or failGrantsWith). */
   failGrants = 0
+  /** A code the failed grant calls answer with in place of h7/gateway_grant. */
+  failGrantsWith = ""
   /** Grant calls answered, failed ones too. */
   grants = 0
   private readonly nodes = new Map<string, { type: string; props: Map<string, { value: Prop; src?: string }> }>()
@@ -161,10 +174,11 @@ export class FakeGateway {
     this.publish(node, srcThread, { removed: { node, nodeType: type } })
   }
 
-  append(thread: string, kind: string, payload: Uint8Array, actor = `${thread}/agent/main`): void {
+  /** Logs an entry; `cause` is the id of the call that caused it, `timeMs` its time (default the clock's now). */
+  append(thread: string, kind: string, payload: Uint8Array, actor = `${thread}/agent/main`, more: { cause?: Uint8Array; timeMs?: number } = {}): void {
     const log = this.logs.get(thread) ?? []
     this.logs.set(thread, log)
-    const entry: Logged = { seq: BigInt(log.length + 1), kind, actor, payload }
+    const entry: Logged = { seq: BigInt(log.length + 1), kind, actor, payload, ...more }
     log.push(entry)
     for (const s of this.streams.values()) if (s.kind === "log" && s.thread === thread) this.sendLog(s, [entry])
   }
@@ -176,6 +190,11 @@ export class FakeGateway {
   remote(service: string, remote: string, body: Uint8Array): void {
     const payload = toBinary(EventSchema, create(EventSchema, { name: { case: "remote", value: `${service}.${remote}` }, body }))
     for (const s of this.streams.values()) if (s.kind === "attach") this.peer.reply(s.open, "event", payload, this.gw)
+  }
+
+  /** Sends an intent on every attach stream, as gateway.deliver does for the windows its target names. */
+  intent(intent: MessageInitShape<typeof IntentSchema>): void {
+    for (const s of this.streams.values()) if (s.kind === "attach") this.chunk(s, { intent })
   }
 
   failure(code: string, message: string): void {
@@ -248,6 +267,7 @@ export class FakeGateway {
       this.grants++
       if (this.failGrants > 0) {
         this.failGrants--
+        if (this.failGrantsWith) return this.fail(env, this.failGrantsWith, "the grant call failed")
         return this.refuse(env, GATEWAY_REFUSALS.grant, "the keyring is locked")
       }
       return this.ok(env, toBinary(GrantReplySchema, create(GrantReplySchema, { grant: Uint8Array.of(9, this.grants), expiresMs: BigInt(this.clock.now() + this.grantTtlMs) })))
@@ -255,7 +275,7 @@ export class FakeGateway {
     const h = this.handlers.get(`${service}.${method}`)
     if (!h) return this.refuse(env, GATEWAY_REFUSALS.noHandler, `${service}.${method}`)
     try {
-      this.ok(env, await h(call.args, env.from))
+      this.ok(env, await h(call.args, env.from, env.id))
     } catch (e) {
       this.fail(env, (e as { code?: string }).code ?? "h7/fake_failed", (e as Error).message)
     }
@@ -308,7 +328,7 @@ export class FakeGateway {
 
   private sendAttach(s: Stream): void {
     s.held = false
-    this.chunk(s, { attach: { client: s.open.from.toString(), grant: Uint8Array.of(1, 2, 3), grantExpiresMs: BigInt(this.clock.now() + this.grantTtlMs), rules: this.rules, mailbox: 1024, serverVersion: "0.6.0-fake", limits: this.limits } })
+    this.chunk(s, { attach: { client: s.open.from.toString(), grant: Uint8Array.of(1, 2, 3), grantExpiresMs: BigInt(this.clock.now() + this.grantTtlMs), rules: this.rules, mailbox: 1024, serverVersion: "0.6.0-fake", limits: this.limits, features: this.features } })
   }
 
   private close(env: Envelope, code: string, message: string): void {
@@ -342,7 +362,7 @@ export class FakeGateway {
   private sendLog(s: Stream, entries: Logged[]): void {
     const all = this.logs.get(s.thread ?? "") ?? []
     const last = all.at(-1)
-    const bytes = entries.map((e) => toBinary(LogEntrySchema, create(LogEntrySchema, { seq: e.seq, kind: e.kind, actor: e.actor, payload: e.payload, timeMs: BigInt(this.clock.now()) })))
+    const bytes = entries.map((e) => toBinary(LogEntrySchema, create(LogEntrySchema, { seq: e.seq, kind: e.kind, actor: e.actor, payload: e.payload, timeMs: BigInt(e.timeMs ?? this.clock.now()), ...(e.cause ? { cause: e.cause } : {}) })))
     this.chunk(s, { log: { thread: s.thread ?? "", entries: bytes, reset: false, live: true, ...(last ? { head: { thread: s.thread ?? "", seq: last.seq, hash: ZERO } } : {}) } })
   }
 
@@ -364,9 +384,19 @@ export class FakeGateway {
 
   private onRemoteEvent(env: Envelope): void {
     const ev = fromBinary(EventSchema, env.payload)
-    if (ev.name.case === "remote" && ev.name.value === "gateway.presence") {
+    if (ev.name.case !== "remote") return
+    const from = env.from.toString()
+    if (ev.name.value === "gateway.presence") {
       const p = fromBinary(PresenceRemoteSchema, ev.body)
-      this.presences.push({ from: env.from.toString(), typing: p.typing, ...(p.focus ? { focus: p.focus } : {}), ...(p.name ? { name: p.name } : {}) })
+      this.presences.push({ from, typing: p.typing, ...(p.focus ? { focus: p.focus } : {}), ...(p.name ? { name: p.name } : {}) })
+    } else if (ev.name.value === "intents.decline") {
+      const d = fromBinary(DeclineRemoteSchema, ev.body)
+      this.declines.push({ intent: d.intent, reason: d.reason, detail: d.detail, from })
+    } else if (ev.name.value === "intents.closed") {
+      this.closes.push({ view: fromBinary(ClosedRemoteSchema, ev.body).view, from })
+    } else if (ev.name.value === "diagnostics.report") {
+      const r = fromBinary(ReportRemoteSchema, ev.body)
+      this.reports.push({ kind: r.kind, detail: r.detail, ...(r.address ? { address: r.address } : {}), ...(r.plugin ? { plugin: r.plugin } : {}), from })
     }
   }
 

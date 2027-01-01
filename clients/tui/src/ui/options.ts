@@ -12,17 +12,20 @@
 //    Settings
 //   ────────────────────────────────────────────
 //   ▌ Show the model              [x]         builtin
-//     Discord application id      1234        plugin:discord
+//     Discord application id      1234        plugin:discord · this chat
 //       Leave empty to use H7's own app.
 //
 // A value that is unset or cleared ("") shows the option's default, dim.
+// A value set for this chat or by this repo says so after its source
+// (plugin API v3 spec 11.2): those two words are written here, as the
+// schema gives only the layer.
 // An Option of a kind this client does not know is a dim row with no value;
 // the warning about it is raised through @h7/client's Warnings.
 
-import { type ChoiceList, type FormOption, knownOptionKind, OptionKind, optionEditable, type Refusal } from "@h7/client"
+import { type ChoiceList, type FormOption, knownOptionKind, OptionKind, optionEditable, originOf, type Refusal, SettingLayer } from "@h7/client"
 
 import type { BackendState } from "../connection/port"
-import type { OptionPicker, SettingsForm } from "../state/options"
+import type { OptionPicker, RouteMarks, SettingsForm } from "../state/options"
 import { type Line, type Style, clip, cutTo, fill, span, width, wrap } from "../view/text"
 import { box } from "./box"
 
@@ -50,12 +53,16 @@ function listBox(
   rows: number,
   refusal?: Refusal,
   off: readonly BackendState[] = [],
+  routes?: RouteMarks,
 ): Line[] {
   const inner = Math.max(8, columns - 4)
   const visible = list.choices
   const listRows = Math.max(1, Math.min(CHOICE_ROWS, rows))
   const first = Math.max(0, list.selected - (listRows - 1))
   const labels = Math.min(24, Math.max(0, ...visible.map((c) => width(c.label))))
+  // Models of more than one provider in one list: each says whose it is.
+  const providers = routes && new Set(Object.values(routes.providers)).size > 1 ? routes.providers : undefined
+  const current = routes?.applied ?? head.current
   const lines: Line[] = []
   if (head.reason) lines.push(...wrap([span(head.reason, T3)], inner))
   for (let i = first; i < Math.min(visible.length, first + listRows); i++) {
@@ -64,9 +71,11 @@ function listBox(
     const off = choice.enabled === false || head.reason !== undefined
     const label = cutTo(choice.label, 24)
     const line: Line = [span(on ? "❯ " : "  ", ACCENT), span(label, off ? T3 : on ? { fg: "accent", bold: true } : LABEL)]
-    const about = choice.enabled === false && choice.reason ? choice.reason : choice.help
+    const help = choice.enabled === false && choice.reason ? choice.reason : choice.help
+    const about = [providers?.[choice.value], help].filter((t) => t).join(" · ")
     if (about) line.push(span(" ".repeat(labels - width(label) + 2)), span(about, off || !on ? T3 : LABEL))
-    if (head.current !== undefined && choice.value === head.current) line.push(span(" ✓", { fg: "ok" }))
+    if (current !== undefined && choice.value === current) line.push(span(" ✓", { fg: "ok" }))
+    if (routes?.pending !== undefined && choice.value === routes.pending) line.push(span(" next", { fg: "accent" }))
     lines.push(line)
   }
   // Backends that are off: not pickable, dimmed, with how to turn each on.
@@ -91,9 +100,9 @@ function listBox(
 /**
  * A picker's box, `columns` wide, showing at most `rows` choices, with the
  * picker's last refusal under them; `off`, the backends that are off, under
- * the models.
+ * the models. `routes` marks the models by the thread's route, not its selection.
  */
-export function choiceBox(picker: OptionPicker, columns: number, rows = CHOICE_ROWS, off: readonly BackendState[] = []): Line[] {
+export function choiceBox(picker: OptionPicker, columns: number, rows = CHOICE_ROWS, off: readonly BackendState[] = [], routes?: RouteMarks): Line[] {
   const pick = picker.pick
   return listBox(
     pick.list,
@@ -102,6 +111,7 @@ export function choiceBox(picker: OptionPicker, columns: number, rows = CHOICE_R
     rows,
     picker.refusal,
     off,
+    routes,
   )
 }
 
@@ -123,6 +133,24 @@ function valueCell(form: SettingsForm, option: FormOption): { text: string; dim:
   return option.default ? { text: shown(option, option.default), dim: true } : { text: "", dim: true }
 }
 
+/** Where a value comes from, when it is not the usual place: set for this chat, or by this repo. */
+export function originWord(option: FormOption): string | undefined {
+  switch (originOf(option)) {
+    case SettingLayer.THREAD:
+      return "this chat"
+    case SettingLayer.FOLDER:
+      return "this repo"
+    default:
+      return undefined
+  }
+}
+
+/** What follows the source: where the value comes from, or nothing. */
+function originText(option: FormOption): string {
+  const origin = originWord(option)
+  return origin === undefined ? "" : ` · ${origin}`
+}
+
 /** The keys line under the form. */
 export function optionHint(form: SettingsForm): Line {
   const open = form.form.editing !== undefined || form.form.picking !== undefined
@@ -130,7 +158,9 @@ export function optionHint(form: SettingsForm): Line {
     ? [["esc", "drop the changes"], ["ctrl+s", "save"], ["other keys", "keep editing"]]
     : open
       ? [["enter", "keep"], ["esc", "cancel"]]
-      : [["↑↓", "move"], ["enter", "change"], ["ctrl+r", "reset"], ["ctrl+s", "save"], ["esc", "close"]]
+      : form.chat !== undefined
+        ? [["↑↓", "move"], ["enter", "change"], ["ctrl+r", "reset"], ["ctrl+s", "save"], ["ctrl+t", "save for this chat"], ["ctrl+g", "reset to global"], ["esc", "close"]]
+        : [["↑↓", "move"], ["enter", "change"], ["ctrl+r", "reset"], ["ctrl+s", "save"], ["esc", "close"]]
   const out: Line = [span(" ")]
   for (const [k, label] of keys) {
     out.push(span(k, { fg: "t0", bold: true, bg: "head_bg" }))
@@ -159,7 +189,8 @@ export function optionScreen(
   const options = draft.options
   const labelWidth = Math.min(32, Math.floor(columns / 2), Math.max(8, ...options.map((o) => width(o.label) + 2)))
   const sourceWidth = Math.min(24, Math.max(0, ...options.map((o) => width(o.source))))
-  const valueWidth = Math.max(4, columns - labelWidth - sourceWidth - 8)
+  const originWidth = Math.max(0, ...options.map((o) => width(originText(o))))
+  const valueWidth = Math.max(4, columns - labelWidth - sourceWidth - originWidth - 8)
   const body: Line[] = []
   let selectedRow = 0
   let selectedEnd = 0
@@ -178,6 +209,7 @@ export function optionScreen(
       ...fill([span(cutTo(value.text, valueWidth), valueStyle)], valueWidth),
       span("  "),
       span(cutTo(option.source, sourceWidth), T3),
+      ...(originText(option) ? [span(originText(option), T3)] : []),
     ])
     if (selected && draft.editing?.id === option.id) {
       const inner = Math.max(8, columns - 8)

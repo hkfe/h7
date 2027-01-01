@@ -2,7 +2,7 @@
 // under the todo it took, the others under "other agents". It is the agents
 // plugin's plan (plugins/agents/src/plan.luau), which the terminal shows.
 
-import type { Agent, Todo } from "../protocol"
+import type { Agent, Todo } from "../model"
 import type { Mark } from "./threads"
 
 export type TaskRow =
@@ -24,6 +24,9 @@ const MARKS: Record<Agent["state"], Mark> = { running: "working", waiting: "need
 export function wasStopped(agent: Agent): boolean {
   return agent.state === "failed" && agent.result === "stopped"
 }
+
+/** Whether it works no more. */
+export const isOver = (agent: Agent) => agent.state === "done" || agent.state === "failed"
 
 export function agentMark(agent: Agent): Mark {
   return wasStopped(agent) ? "stopped" : MARKS[agent.state]

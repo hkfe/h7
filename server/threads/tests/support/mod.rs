@@ -8,9 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use h7_backend_contract::{Approval, BackendEvent, EventBody, TurnStatus};
+use h7_backend_contract::{Approval, BackendEvent, EventBody, Precheck, TurnStatus};
+use h7_backend_runtime::codec::{CodecError, EntryCodec};
 use h7_backend_runtime::hot::Children;
-use h7_backend_runtime::mirror::MirrorState;
+use h7_backend_runtime::mirror::{MirrorState, RecordBody};
 use h7_backend_runtime::warm::WarmState;
 use h7_backend_runtime::{BoxFuture, EngineError, Input, RunEnd, SessionEvent, SessionStart};
 use h7_config::{Isolation, Level};
@@ -22,6 +23,7 @@ use h7_kernel::{
     ActorFault, AddrPattern, Address, Behaviour, Body, Ctx, Envelope, Factory, Kernel,
     KernelConfig, Kind, Letter, MsgId,
 };
+use h7_services_api::pb;
 use h7_store::StoreConfig;
 use h7_store::catchup::CatchUp;
 use h7_store::store::Store;
@@ -31,6 +33,7 @@ use h7_threads::grants::{NodeGrants, root_limits};
 use h7_threads::msg::{CreateThread, ThreadKind, ThreadMsg, ThreadReply};
 use h7_threads::session::{BackendState, HeatRequest, HotSession, SessionHost};
 use h7_threads::signals::{TierEvent, TierSink};
+use prost::Message as _;
 use tokio::sync::mpsc;
 
 pub fn a(s: &str) -> Address {
@@ -75,6 +78,7 @@ pub fn create(title: &str) -> ThreadMsg {
         background: false,
         mirrored: false,
         chain: root_chain(),
+        seen: Vec::new(),
     })
 }
 
@@ -94,6 +98,7 @@ pub fn create_with(title: &str, concurrency: Option<u32>, isolation: Level) -> T
         background: false,
         mirrored: false,
         chain,
+        seen: Vec::new(),
     })
 }
 
@@ -160,8 +165,14 @@ impl RecNotices {
 pub struct Seen {
     pub heats: AtomicUsize,
     pub starts: Mutex<Vec<SessionStart>>,
+    /// Whether each heat was given a warm state.
+    pub warms: Mutex<Vec<bool>>,
     pub inputs: Mutex<Vec<String>>,
+    /// The taint each message was sent with (`send_marked`), in order.
+    pub taints: Mutex<Vec<u32>>,
     pub approvals: Mutex<Vec<(String, Approval)>>,
+    /// The thread's answers to prechecks (Claude's `PreToolUse`).
+    pub prechecks: Mutex<Vec<(String, Precheck)>>,
     /// The thread log's head seq when each approval reached the CLI.
     pub approval_heads: Mutex<Vec<u64>>,
     pub answers: Mutex<Vec<(String, std::collections::BTreeMap<String, String>)>>,
@@ -170,18 +181,24 @@ pub struct Seen {
     /// Live settings a running session took: `model:<m>`, `mode:<m>`,
     /// `effort:<e>`.
     pub settings: Mutex<Vec<String>>,
+    /// The model the backend reports it resolved, kept in the warm state.
+    pub resolved: Mutex<Option<String>>,
 }
 
 /// A backend that answers each user message with one turn: it records
 /// `turn_started` and `turn_ended` (Plan 6B's JSON shape) into the
 /// thread's log and sends the same events on the tap. A message `ask:<tool>`
-/// asks for approval of `<tool>` instead (request id `r1`); `question`
+/// asks for approval of `<tool>` instead (request id `r1`); `pre:<tool>`
+/// asks H7's hooks first, as Claude's `PreToolUse` does (request id `h1`,
+/// the same call `tu1`), and an ask answer then asks for approval as
+/// `ask:` does; `question`
 /// asks a question (request id `q1`); `exit` makes the process exit;
 /// `gone` makes the write itself fail (`EngineError::Gone`); `askcancel`
 /// asks for `Bash` and takes the ask back; `askexit` asks for `Bash` and
 /// then exits; `wait` starts a turn that runs until interrupted (an
 /// interrupt ends it); `sub` opens the mirrored subagent `agent/x` (Plan 6B
-/// `Children::opened`) and ends the turn.
+/// `Children::opened`) and ends the turn; `failturn` ends its turn failed;
+/// `say:<text>` answers `<text>` and ends the turn.
 pub struct FakeHost {
     pub store: Arc<dyn ActorStore>,
     pub seen: Arc<Seen>,
@@ -218,8 +235,24 @@ impl SessionHost for FakeHost {
 
     /// `launch` takes its effort at launch (Claude), `turn` per turn
     /// (Codex), `noeffort` none; each switches model and mode live and
-    /// takes `low` and `high`. `fake` and others: no manifest.
+    /// takes `low` and `high`. `listed` lists the models `m1` and `m2`,
+    /// takes a model only at launch and its effort per turn. `fake` and
+    /// others: no manifest.
     fn manifest(&self, backend: &str) -> Option<h7_backend_contract::BackendManifest> {
+        if backend == "listed" {
+            let mut m = fake_manifest(
+                backend,
+                "mode_live = true\nefforts = [\"low\", \"high\"]\neffort = \"per-turn\"",
+            );
+            let model = |id: &str| -> h7_backend_contract::ModelSpec {
+                toml::from_str(&format!(
+                    "id = \"{id}\"\nname = \"{id}\"\ncontext = 1000\nmax_output = 100"
+                ))
+                .unwrap()
+            };
+            m.models = vec![model("m1"), model("m2")];
+            return Some(m);
+        }
         let live = "mode_live = true\nmodel_live = true\nefforts = [\"low\", \"high\"]";
         let effort = match backend {
             "launch" => "at-launch",
@@ -251,6 +284,7 @@ impl SessionHost for FakeHost {
     ) -> BoxFuture<'static, Result<Box<dyn HotSession>, ThreadError>> {
         self.seen.heats.fetch_add(1, Ordering::SeqCst);
         self.seen.starts.lock().unwrap().push(req.start.clone());
+        self.seen.warms.lock().unwrap().push(req.warm.is_some());
         let fail = self.fail.load(Ordering::SeqCst);
         let session = FakeSession {
             store: self.store.clone(),
@@ -305,13 +339,26 @@ impl HotSession for FakeSession {
         Some(4242)
     }
 
+    fn send_marked(
+        &self,
+        input: Input,
+        cause: Option<MsgId>,
+        taint: u32,
+    ) -> BoxFuture<'_, Result<(), EngineError>> {
+        if matches!(input, Input::User { .. }) {
+            self.seen.taints.lock().unwrap().push(taint);
+        }
+        self.send(input, cause)
+    }
+
     fn send(&self, input: Input, _cause: Option<MsgId>) -> BoxFuture<'_, Result<(), EngineError>> {
         Box::pin(async move {
             match input {
                 Input::User { text, images } => {
                     self.seen.inputs.lock().unwrap().push(text.clone());
-                    if text == "gone" {
-                        // The write to the CLI fails: no turn starts.
+                    if text == "gone" || text.ends_with("</context>\n\ngone") {
+                        // The write to the CLI fails: no turn starts. Chips
+                        // go before the text.
                         return Err(EngineError::Gone);
                     }
                     // As Plan 6B's session does: the message is logged
@@ -373,6 +420,16 @@ impl HotSession for FakeSession {
                         .await;
                         return Ok(());
                     }
+                    if let Some(tool) = text.strip_prefix("pre:") {
+                        self.emit(EventBody::ToolPrecheck {
+                            request_id: "h1".into(),
+                            tool: tool.into(),
+                            input: serde_json::json!({"command": "cargo test", "file_path": "src/a.rs"}),
+                            tool_use_id: Some("tu1".into()),
+                        })
+                        .await;
+                        return Ok(());
+                    }
                     if text == "askcancel" || text == "askexit" {
                         self.emit(EventBody::ApprovalNeeded {
                             request_id: "r1".into(),
@@ -401,6 +458,13 @@ impl HotSession for FakeSession {
                     if text == "wait" {
                         return Ok(());
                     }
+                    if text == "failturn" {
+                        self.end_turn_as("failed").await;
+                        return Ok(());
+                    }
+                    if let Some(said) = text.strip_prefix("say:") {
+                        self.emit(EventBody::Text { text: said.into() }).await;
+                    }
                     if text == "question" {
                         self.record(
                             "question",
@@ -425,6 +489,29 @@ impl HotSession for FakeSession {
                         .unwrap()
                         .push((request_id, approval));
                     self.end_turn().await;
+                }
+                Input::Precheck {
+                    request_id,
+                    precheck,
+                } => {
+                    let ask = precheck == Precheck::Ask;
+                    self.seen
+                        .prechecks
+                        .lock()
+                        .unwrap()
+                        .push((request_id, precheck));
+                    if ask {
+                        // As Claude does: it asks for approval of the call.
+                        self.emit(EventBody::ApprovalNeeded {
+                            request_id: "r1".into(),
+                            tool: "Bash".into(),
+                            input: serde_json::json!({"command": "cargo test", "file_path": "src/a.rs"}),
+                            tool_use_id: Some("tu1".into()),
+                        })
+                        .await;
+                    } else {
+                        self.end_turn().await;
+                    }
                 }
                 Input::SetModel { model } if model == "refused" => {
                     return Err(EngineError::Gone);
@@ -478,6 +565,7 @@ impl HotSession for FakeSession {
         self.seen.stops.fetch_add(1, Ordering::SeqCst);
         let end = RunEnd {
             session_id: Some("s-1".into()),
+            model: self.seen.resolved.lock().unwrap().clone(),
             ..RunEnd::default()
         };
         let warm = WarmState::new(self.start.clone(), end, MirrorState::default(), 1);
@@ -487,11 +575,18 @@ impl HotSession for FakeSession {
 
 impl FakeSession {
     async fn end_turn(&self) {
-        self.record("turn_ended", serde_json::json!({"record": "event", "type": "turn_ended", "status": "completed",
+        self.end_turn_as("completed").await;
+    }
+
+    /// Ends the turn with `status` (`completed`, `failed`, `interrupted`).
+    async fn end_turn_as(&self, status: &str) {
+        let ended = serde_json::json!({"type": "turn_ended", "status": status,
             "usage": {"input_tokens": 100, "output_tokens": 20, "cache_read_tokens": 0, "cache_write_tokens": 0, "raw": null},
-            "context_tokens": 0, "context_window": 0, "cost_usd": null, "duration_ms": 1}))
-            .await;
-        self.emit(fake_turn_ended()).await;
+            "context_tokens": 0, "context_window": 0, "cost_usd": null, "duration_ms": 1});
+        let mut record = ended.clone();
+        record["record"] = serde_json::json!("event");
+        self.record("turn_ended", record).await;
+        self.emit(body(ended)).await;
     }
 }
 
@@ -557,6 +652,14 @@ pub fn client_grant(grants: &NodeGrants) -> h7_kernel::Grant {
 /// A rig with the default deps, changed by `tweak` (Tasks 14 to 18 swap
 /// in their own sinks and seams).
 pub async fn rig_with(tweak: impl FnOnce(ThreadDeps) -> ThreadDeps) -> Rig {
+    rig_over(|store| store, tweak).await
+}
+
+/// `rig_with` whose actors append through what `wrap` makes of the store.
+pub async fn rig_over(
+    wrap: impl FnOnce(Arc<dyn ActorStore>) -> Arc<dyn ActorStore>,
+    tweak: impl FnOnce(ThreadDeps) -> ThreadDeps,
+) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(StoreConfig::new(dir.path())).unwrap());
     let actor_store: Arc<dyn ActorStore> = Arc::new(store.logs().clone());
@@ -567,10 +670,11 @@ pub async fn rig_with(tweak: impl FnOnce(ThreadDeps) -> ThreadDeps) -> Rig {
         .with_tiers(tiers.clone())
         .with_notices(notices.clone())
         .with_isolation(iso())
-        .with_grace(Duration::from_millis(10));
+        .with_grace(Duration::from_millis(10))
+        .with_open_wait(Duration::from_millis(100));
     let deps = Arc::new(tweak(deps));
     let grant = client_grant(&deps.grants);
-    let kernel = Kernel::start(KernelConfig::new(actor_store, Arc::new(AllowAll))).unwrap();
+    let kernel = Kernel::start(KernelConfig::new(wrap(actor_store), Arc::new(AllowAll))).unwrap();
     let factory: Arc<dyn Factory> = Arc::new(ThreadFactory::new(deps.clone()));
     kernel.register(thread_pattern(&home()), factory);
     let (tx, replies) = mpsc::unbounded_channel();
@@ -686,5 +790,58 @@ impl Rig {
             CatchUp::Entries { entries, .. } => entries.into_iter().map(|e| e.entry.kind).collect(),
             other => panic!("unexpected {other:?}"),
         }
+    }
+}
+
+/// The log's encoding of what a fake engine says and is told. The real
+/// codec is beside the backends, which this crate must not name; its own
+/// tests hold it to the schema.
+pub struct SwapCodec;
+
+impl EntryCodec for SwapCodec {
+    fn encode(&self, body: &RecordBody) -> Result<Bytes, CodecError> {
+        let bytes = match body {
+            RecordBody::UserMessage { text, images } => pb::thread::UserMessageEvent {
+                text: text.clone(),
+                images: *images as u32,
+            }
+            .encode_to_vec(),
+            RecordBody::Event(EventBody::Started { session_id, .. }) => {
+                pb::thread::SessionStartedEvent {
+                    session_id: session_id.clone(),
+                    ..Default::default()
+                }
+                .encode_to_vec()
+            }
+            RecordBody::Event(EventBody::TurnStarted) => {
+                pb::thread::TurnStartedEvent::default().encode_to_vec()
+            }
+            RecordBody::Event(EventBody::Text { text }) => pb::thread::TextEvent {
+                text: text.clone(),
+                ..Default::default()
+            }
+            .encode_to_vec(),
+            RecordBody::Event(EventBody::TurnEnded { status, .. }) => pb::thread::TurnEndedEvent {
+                status: match status {
+                    TurnStatus::Completed => pb::thread::TurnStatus::Completed,
+                    TurnStatus::Failed => pb::thread::TurnStatus::Failed,
+                    TurnStatus::Interrupted => pb::thread::TurnStatus::Interrupted,
+                } as i32,
+                ..Default::default()
+            }
+            .encode_to_vec(),
+            RecordBody::Event(EventBody::Notice { text, code, .. }) => pb::thread::NoticeEvent {
+                text: text.clone(),
+                code: code.clone(),
+                ..Default::default()
+            }
+            .encode_to_vec(),
+            other => panic!("no fake engine says {other:?}"),
+        };
+        Ok(Bytes::from(bytes))
+    }
+
+    fn kind(&self, record_kind: &'static str) -> String {
+        format!("thread.{record_kind}")
     }
 }

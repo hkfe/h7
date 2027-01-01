@@ -1,0 +1,13 @@
+{
+  "id": "intent.close",
+  "doc": "close closes a view; closing a closed view is done, not an error.",
+  "covers": ["intent:close"],
+  "steps": [
+    {"intent": {"kind": "INTENT_KIND_OPEN", "view": {"kind": "VIEW_KIND_HELP"}}, "expect": "done"},
+    {"mark": "open", "expect": {"views": ["help"]}},
+    {"intent": {"kind": "INTENT_KIND_CLOSE", "view": {"kind": "VIEW_KIND_HELP"}}, "expect": "done"},
+    {"mark": "closed", "expect": {"views": []}},
+    {"intent": {"kind": "INTENT_KIND_CLOSE", "view": {"kind": "VIEW_KIND_HELP"}}, "expect": "done"},
+    {"mark": "closed again", "expect": {"views": []}}
+  ]
+}

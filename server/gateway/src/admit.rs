@@ -12,7 +12,8 @@
 //!                       # (h7_identity::NAMED_ONLY_TOOLS: logs:read,
 //!                       # server:stop): list them beside it,
 //!                       # ["*", "logs:read", "server:stop"]
-//! isolation = "I1"      # I0, I1 or I2; default I1
+//! isolation = "I1"      # I0, I1 or I2 (runs as I1, with a notice,
+//!                       # until worktrees ship); default I1
 //!
 //! [websocket]
 //! origins = []          # browser origins allowed to open the bridge

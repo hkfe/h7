@@ -8,9 +8,10 @@
     "./gen": "./src/gen/index.ts",
     "./pb/*": "./src/gen/pb/*.ts",
     "./node": "./src/node/index.ts",
-    "./testing": "./src/testing/index.ts"
+    "./testing": "./src/testing/index.ts",
+    "./conformance": "./conformance/runner.ts"
   },
-  "files": ["src"],
+  "files": ["src", "conformance"],
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit -p .",

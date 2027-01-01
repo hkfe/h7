@@ -67,6 +67,12 @@ input {
   }
 }
 
+/* The same by H7's own setting, `motion.reduced`. */
+:root[data-still] :is(*, ::before, ::after) {
+  animation: none !important;
+  transition: none !important;
+}
+
 /* Small pieces */
 
 .key {
@@ -384,34 +390,6 @@ button.key:disabled {
   color: var(--color-t0);
 }
 
-/* A plugin's view counts in cells, so its font is a monospace one. */
-.segments {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 16px;
-  min-width: 0;
-  /* One row: a segment that does not fit wraps out of sight, the last first. */
-  height: 1lh;
-  overflow: hidden;
-  font: var(--text-xs) / 18px var(--font-mono);
-  font-variant-ligatures: none;
-}
-
-.segments:empty {
-  display: none;
-}
-
-/* No wider than the room it has, so what is too long ends in an ellipsis. */
-.segment {
-  min-width: 0;
-  max-width: 100%;
-}
-
-.segments[data-bar="winbar"] {
-  flex: none;
-  margin: 8px 24px 0;
-}
-
 /* Narrower than 700px beside the sidebar's 272px, or without it. No container
    query: with one, WebKit lays the window out once before what is new in the
    foot has its style, and the thread's scroll loses the end. */
@@ -441,17 +419,6 @@ button.key:disabled {
   min-height: 0;
   margin: auto auto 0;
   padding: 6px calc(var(--side) + var(--beside)) 8px;
-}
-
-/* Not taken out: the box keeps its words, and where one was in them. */
-.foot[data-covered] > .composer,
-.foot[data-covered] > .under,
-.foot[data-covered]:not([data-offline]) > .meta {
-  display: none;
-}
-
-.foot[data-covered]:not([data-offline]):not(:has(> .card, > .foot-problem, > .say)) {
-  padding-block: 0;
 }
 
 .foot-problem {
@@ -532,10 +499,6 @@ button.key:disabled {
   flex: none;
 }
 
-.meta .segments {
-  flex: 0 1 auto;
-}
-
 /* Under the box: where the work is done, and what it took. */
 .under {
   display: flex;
@@ -557,10 +520,6 @@ button.key:disabled {
   gap: 6px;
   min-width: 0;
   margin-left: auto;
-}
-
-.under .segments {
-  flex: none;
 }
 
 /* A plugin's own words may still be too long, with all else gone. */
@@ -611,6 +570,22 @@ button.key:disabled {
   align-items: center;
   gap: 8px;
   font-variant-numeric: tabular-nums;
+}
+
+/* The plan's limits, and what waits on the server's. */
+.usage {
+  display: flex;
+  gap: 8px;
+  margin-left: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage [data-level="near"] {
+  color: var(--color-t0);
+}
+
+.usage [data-level="full"] {
+  color: var(--color-err);
 }
 
 .meter {

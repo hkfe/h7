@@ -3,7 +3,7 @@ name: Nightly of a branch
 # One branch's night, called by nightly.yml for each branch it builds:
 # builds BRANCH (build.yml, every target) and publishes it as the rolling
 # pre-release TAG, with SHA256SUMS and manifest.json. `h7 update --channel
-# TAG` follows it (tools/h7up/release.py). staging gives `nightly` (and
+# TAG` follows it (packaging/h7up/release.py). staging gives `nightly` (and
 # install.sh / install.ps1 install it with --channel nightly); v2 gives
 # `nightly-v2` (decision D8).
 #
@@ -11,7 +11,9 @@ name: Nightly of a branch
 #   UTC time of the build: v0.4.2 gives 0.5.0-nightly.202612190341 and
 #   0.5.0-nightly-v2.202612190341. It sorts after 0.4.2 and before
 #   0.5.0-rc.1 and 0.5.0, and each night after the last.
-#   Cargo.toml is not touched: the binaries' --version says the Cargo one.
+#   Cargo.toml is not touched: build.yml bakes the version into the
+#   binaries (H7_BUILD_VERSION), and --version says it with the short
+#   commit (h7-server 0.5.0-nightly.202612190341+1a2b3c4).
 # - It skips a night when BRANCH has not moved since the last TAG release
 #   (the TAG tag), unless run by hand with `force`, and when BRANCH does
 #   not exist (v2 before it is cut).
@@ -23,7 +25,7 @@ name: Nightly of a branch
 # - A red scheduled night opens or updates the issue ISSUE (label
 #   `nightly`); the next green night closes it.
 #
-# Not part of the `ci` check. See RELEASING.md, "Nightly builds".
+# Not part of the `ci` check. See docs/contributing/releasing.md, "Nightly builds".
 
 on:
   workflow_call:

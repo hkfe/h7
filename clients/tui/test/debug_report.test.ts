@@ -59,6 +59,26 @@ test("stats pair each request with its first answer, count errors, plugins, and 
   expect([report.links, report.lost, report.span_ms]).toEqual([1, 3, 400])
 })
 
+test("stats count what tree batches changed, by node type, even when their stream opened before the recording", () => {
+  const batch = (at: number, tree: unknown): DebugRecord => ({
+    at,
+    kind: "out",
+    client: WINDOW,
+    name: "stream_chunk gateway.tree",
+    link: 1,
+    body: { kind: "stream_chunk", id: `t${at}`, cause: "missed", payload: { frame: "h7.svc.common.Reply", target: null, body: null }, tree },
+  })
+  const records = [
+    batch(1, { full: true, live: false, changes: [{ node: THREAD, type: "Thread", set: { status: "idle", title: "x" } }, { node: "h7://you/laptop/catalog/main", type: "Catalog", set: ["providers"] }] }),
+    batch(2, { full: false, live: true, changes: [{ node: THREAD, type: "Thread", removed: true }], more: 5 }),
+  ]
+  const report = statsOf(records, filterOf(["--type", "*gateway.tree"])).toJSON()
+  expect(report.tree).toEqual({ batches: 2, full: 1, set: 3, removed: 1, cut: 5, types: { Catalog: 1, Thread: 2 } })
+  const text = statsOf(records, filterOf([])).toText()
+  expect(text).toContain("tree: 2 batch(es), 1 full; 3 prop(s) set, 1 node(s) removed; 5 change(s) cut by the server")
+  expect(text).toContain("  changes by node type: Thread 2, Catalog 1")
+})
+
 test("a filter still lets answers pair with the requests it kept", () => {
   const report = statsOf(RECORDING, filterOf(["--type", "call threads.*"])).toJSON()
   expect(Object.keys(report.requests).sort()).toEqual(["call threads.send", "call threads.stop"])

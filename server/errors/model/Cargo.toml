@@ -1,0 +1,11 @@
+[package]
+name = "h7-errors-model"
+description = "The classification of H7 error codes: class, severity, fixer, retry, show and link, and the rules they follow. No dependencies, so the generator can use it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

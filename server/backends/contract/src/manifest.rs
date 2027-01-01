@@ -1,5 +1,9 @@
 //! `backend.toml`: what a backend can do, its models and limits, how it
 //! is installed and detected, and its settings schema (spec 11).
+//!
+//! A plugin may ship the same format as a preset (`backends/<id>.toml`,
+//! [`BackendManifest::parse_preset`]) and model lists
+//! (`models/<backend>.toml`, [`ModelList`]); plugin API v3 V2.8.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
@@ -8,6 +12,7 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::accounts::{self, Accounts};
 use crate::codes;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -21,8 +26,19 @@ pub struct BackendManifest {
     #[serde(default)]
     pub modes: Vec<ModeSpec>,
     pub install: Option<Install>,
+    /// Several logins side by side; without it, only the main login.
+    pub accounts: Option<Accounts>,
     #[serde(default)]
     pub settings: BTreeMap<String, SettingField>,
+    /// How a thread's history reaches it when a thread moves to it
+    /// (routes spec 7.3). A backend with this table takes a thread over.
+    pub seed: Option<SeedSpec>,
+    /// How much of its tool use H7's hook points see (plugin API v3 8.6).
+    #[serde(default)]
+    pub hooks: HooksSpec,
+    /// How its agent gets the tools plugins give (plugin API v3 14.1).
+    #[serde(default)]
+    pub tools: ToolsSpec,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -55,6 +71,8 @@ pub struct Capabilities {
     pub text_deltas: bool,
     pub thinking: bool,
     pub steer: bool,
+    /// A message that starts with `/` and a name is a command of its own.
+    pub commands: bool,
     /// The backend reports cost (or H7 computes it from prices).
     pub cost: bool,
     pub context: bool,
@@ -65,6 +83,103 @@ pub struct Capabilities {
     pub effort: EffortWhen,
     /// Efforts every model takes; a model's own add to them.
     pub efforts: Vec<String>,
+    /// Its agent can continue a thread another backend started, in place
+    /// (the catalog's `Provider.takes_over`), so `/backend` moves the
+    /// thread instead of starting a new one. A `[seed]` table says so too
+    /// ([`BackendManifest::takes_over`]).
+    pub takes_over: bool,
+}
+
+/// `[seed]`: what sizes the history H7 sends a backend when a thread
+/// moves to it (routes spec 7.3).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeedSpec {
+    /// The tokens the CLI's own system prompt and tool list take.
+    pub reserve_tokens: u64,
+    /// The largest seed in bytes, when the CLI caps one input message.
+    /// Unset is no cap.
+    pub max_bytes: Option<u64>,
+    /// Context windows in tokens by model id, for models the live list
+    /// gives none for.
+    #[serde(default)]
+    pub windows: BTreeMap<String, u64>,
+}
+
+/// `[hooks]`: how much of its tool use the backend lets H7 see (plugin
+/// API v3 8.6). A backend without the table claims nothing: `asked`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct HooksSpec {
+    /// Which tool calls reach H7's approval gate, where `tool.check` runs.
+    pub tool_check: Reach,
+}
+
+/// How many tool calls a hook point sees on a backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reach {
+    /// Every tool call reaches the gate before it runs.
+    All,
+    /// Only the tool calls the backend asks about reach the gate; the
+    /// others run without H7 seeing them first.
+    #[default]
+    Asked,
+}
+
+impl Reach {
+    /// Its name in `backend.toml` and in the catalog: `all` or `asked`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Reach::All => "all",
+            Reach::Asked => "asked",
+        }
+    }
+}
+
+/// `[tools]`: how the backend's agent gets plugin tools (plugin API v3
+/// 14.1). A backend without the table offers none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ToolsSpec {
+    pub plugin_tools: PluginTools,
+    /// How its CLI reaches H7's MCP endpoint, with `plugin_tools = "mcp"`.
+    pub transport: McpTransport,
+}
+
+/// How an agent gets plugin tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginTools {
+    /// Through H7's MCP endpoint for the thread.
+    Mcp,
+    /// H7 runs them itself: only a backend with no process can.
+    Native,
+    /// Not at all: a thread shows them as not available on this agent.
+    #[default]
+    None,
+}
+
+impl PluginTools {
+    /// Its name in `backend.toml` and in the catalog.
+    pub fn name(self) -> &'static str {
+        match self {
+            PluginTools::Mcp => "mcp",
+            PluginTools::Native => "native",
+            PluginTools::None => "none",
+        }
+    }
+}
+
+/// How a CLI reaches H7's MCP endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum McpTransport {
+    /// Streamable HTTP on loopback.
+    #[default]
+    Http,
+    /// Standard input and output, through `h7-mcp-shim`.
+    Stdio,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -140,6 +255,14 @@ pub struct Install {
     pub version_args: Vec<String>,
     #[serde(default)]
     pub hint: String,
+    /// Variables a running copy of the program sets for the programs it
+    /// starts. A new copy never gets them (`BackendManifest::without_nested`).
+    #[serde(default)]
+    pub nested_env: Vec<String>,
+    /// The arguments that start the program's agent mode when a start
+    /// names none (`acp` for `opencode acp`).
+    #[serde(default)]
+    pub args: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -217,9 +340,25 @@ pub enum ManifestError {
     /// would turn the install check off, so it is refused.
     #[error("install: {why}")]
     BadInstall { why: String },
+    #[error("accounts: {why}")]
+    BadAccounts { why: String },
     #[error("setting {name}: {why}")]
     Setting { name: String, why: String },
+    #[error("seed: {why}")]
+    BadSeed { why: String },
+    /// A plugin's preset is not one H7 runs: not an ACP agent over a
+    /// CLI, no program, or settings to fill in.
+    #[error("preset: {why}")]
+    BadPreset { why: String },
+    /// A plugin's model list is malformed.
+    #[error("model list: {why}")]
+    BadModelList { why: String },
+    #[error("tools: {why}")]
+    BadTools { why: String },
 }
+
+/// The protocol of every plugin preset: a preset is an ACP agent.
+pub const PRESET_PROTOCOL: &str = "acp";
 
 /// The next step comes from the error registry, which holds `BUILTIN`
 /// unless a registry without it was installed.
@@ -250,6 +389,75 @@ impl BackendManifest {
         Ok(manifest)
     }
 
+    /// A plugin's preset (`backends/<id>.toml`): a `backend.toml` for an
+    /// ACP agent over a CLI, whose `[install]` names its program. It has
+    /// no settings, so it can be picked as it comes.
+    pub fn parse_preset(text: &str) -> Result<BackendManifest, ManifestError> {
+        let manifest = BackendManifest::parse(text)?;
+        let bad = |why: &str| {
+            Err(ManifestError::BadPreset {
+                why: why.to_owned(),
+            })
+        };
+        if manifest.backend.kind != BackendKind::Cli {
+            return bad("kind must be cli");
+        }
+        if manifest.backend.protocol != PRESET_PROTOCOL {
+            return bad("protocol must be acp");
+        }
+        let Some(install) = &manifest.install else {
+            return bad("[install] must name the program");
+        };
+        if install.args.iter().any(|a| a.contains('\0')) {
+            return bad("an argument holds a NUL byte");
+        }
+        // The version check runs before every start, and consent covers
+        // only the program and its arguments: a preset keeps the default.
+        if install.version_args != version_flag() {
+            return bad("version_args must be left out (it is always --version)");
+        }
+        if !manifest.settings.is_empty() {
+            return bad("a preset has no [settings]");
+        }
+        // Its login, logout and status commands would run without the
+        // person having agreed to them, and its folder could be another
+        // provider's login.
+        if manifest.accounts.is_some() {
+            return bad("a preset has no [accounts]");
+        }
+        Ok(manifest)
+    }
+
+    /// Adds the models of `list` this backend does not list yet, and
+    /// returns the ids it already listed (the backend's own entry wins).
+    /// Nothing is added when a model does not fit the backend.
+    pub fn add_models(&mut self, list: &ModelList) -> Result<Vec<String>, ManifestError> {
+        let mut kept = Vec::new();
+        let mut skipped = Vec::new();
+        for model in &list.models {
+            if self.model(&model.id).is_some() {
+                skipped.push(model.id.clone());
+                continue;
+            }
+            check_model(model, &self.capabilities.efforts)?;
+            kept.push(model.clone());
+        }
+        self.models.extend(kept);
+        Ok(skipped)
+    }
+
+    /// Every context window it knows, by model id: `[seed.windows]`, then
+    /// each `[[models]]` entry's `context` over it.
+    pub fn windows(&self) -> BTreeMap<String, u64> {
+        let mut windows = (self.seed.as_ref())
+            .map(|s| s.windows.clone())
+            .unwrap_or_default();
+        for model in &self.models {
+            windows.insert(model.id.clone(), model.context);
+        }
+        windows
+    }
+
     pub fn load(path: &Path) -> Result<BackendManifest, ManifestError> {
         let text = std::fs::read_to_string(path).map_err(|source| ManifestError::Io {
             path: path.display().to_string(),
@@ -268,6 +476,23 @@ impl BackendManifest {
 
     pub fn model(&self, id: &str) -> Option<&ModelSpec> {
         self.models.iter().find(|m| m.id == id)
+    }
+
+    /// Whether its agent continues a thread another backend started (the
+    /// catalog's `Provider.takes_over`). A `[seed]` table says yes (routes
+    /// spec 12, T3); without one, `capabilities.takes_over` says.
+    pub fn takes_over(&self) -> bool {
+        self.seed.is_some() || self.capabilities.takes_over
+    }
+
+    /// A model's context window in tokens: its `[[models]] context`, else
+    /// its `[seed.windows]` entry.
+    pub fn window(&self, model: &str) -> Option<u64> {
+        self.model(model).map(|m| m.context).or_else(|| {
+            self.seed
+                .as_ref()
+                .and_then(|s| s.windows.get(model).copied())
+        })
     }
 
     /// `found` (a `--version` answer) against `install.min_version` and
@@ -375,11 +600,78 @@ impl BackendManifest {
         if let Some(install) = &self.install {
             check_install(install)?;
         }
+        if let Some(accounts) = &self.accounts {
+            accounts.check(self)?;
+        }
         for (name, field) in &self.settings {
             check_setting(name, field)?;
         }
+        if let Some(seed) = &self.seed {
+            check_seed(seed)?;
+        }
+        // Only H7 runs a tool natively, so only a backend with no process
+        // of its own can claim it.
+        if self.tools.plugin_tools == PluginTools::Native && self.backend.kind != BackendKind::Api {
+            return Err(ManifestError::BadTools {
+                why: "plugin_tools = \"native\" needs kind = \"api\"".to_owned(),
+            });
+        }
         Ok(())
     }
+}
+
+/// `models/<backend>.toml`: models a plugin adds to a backend's list,
+/// each as a `backend.toml` `[[models]]` entry. A list never marks a
+/// default: the backend's own default stays.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelList {
+    pub models: Vec<ModelSpec>,
+}
+
+impl ModelList {
+    /// The list, with each model checked as a `[[models]]` entry. An
+    /// effort is checked when the list is added to its backend.
+    pub fn parse(text: &str) -> Result<ModelList, ManifestError> {
+        let list: ModelList = toml::from_str(text).map_err(ManifestError::Toml)?;
+        let bad = |why: String| Err(ManifestError::BadModelList { why });
+        if list.models.is_empty() {
+            return bad("it lists no [[models]]".to_owned());
+        }
+        let mut ids = HashSet::new();
+        for model in &list.models {
+            if !ids.insert(model.id.as_str()) {
+                return Err(ManifestError::DuplicateModel(model.id.clone()));
+            }
+            if model.default {
+                return bad(format!(
+                    "model {} is marked default; only the backend picks its default",
+                    model.id
+                ));
+            }
+            // Any effort passes here; `add_models` checks it against the
+            // backend's.
+            let efforts: Vec<String> = model.default_effort.iter().cloned().collect();
+            check_model(model, &efforts)?;
+        }
+        Ok(list)
+    }
+}
+
+fn check_seed(seed: &SeedSpec) -> Result<(), ManifestError> {
+    let bad = |why: String| Err(ManifestError::BadSeed { why });
+    if seed.max_bytes == Some(0) {
+        return bad("max_bytes must be above zero".to_owned());
+    }
+    for (model, window) in &seed.windows {
+        if model.is_empty() {
+            return bad("a window names no model".to_owned());
+        }
+        if *window == 0 {
+            return bad(format!("the window of {model} must be above zero"));
+        }
+    }
+    Ok(())
 }
 
 fn check_model(model: &ModelSpec, backend_efforts: &[String]) -> Result<(), ManifestError> {
@@ -443,6 +735,13 @@ fn check_install(install: &Install) -> Result<(), ManifestError> {
     }
     if install.version_args.is_empty() {
         return bad("version_args must not be empty".to_owned());
+    }
+    if let Some(name) = install
+        .nested_env
+        .iter()
+        .find(|n| !accounts::is_env_name(n))
+    {
+        return bad(format!("nested_env {name:?} is not a variable name"));
     }
     let mut parsed = Vec::new();
     for (name, version) in [

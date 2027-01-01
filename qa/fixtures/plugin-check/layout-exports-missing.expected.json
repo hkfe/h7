@@ -1,5 +1,0 @@
-{
-  "problems": [
-    "error h7/layout ~[exports] needs src/exports.luau"
-  ]
-}

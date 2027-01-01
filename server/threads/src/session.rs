@@ -3,13 +3,16 @@
 //! `BackendHost` is the real host over Plan 6B's `BackendSession`; tests
 //! use a fake.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use h7_accounts::Shield;
 use h7_backend_contract::BackendManifest;
 use h7_backend_runtime::hot::Children;
+use h7_backend_runtime::login::SignedIn;
 use h7_backend_runtime::warm::WarmState;
-use h7_backend_runtime::{BoxFuture, EngineError, Input, SessionEvent, SessionStart};
+use h7_backend_runtime::{BoxFuture, EngineError, Input, Life, SessionEvent, SessionStart};
 use h7_kernel::{Address, MsgId};
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -17,6 +20,8 @@ use tokio::sync::mpsc;
 use crate::ThreadError;
 use crate::codes;
 use crate::grants::IssuedGrant;
+use crate::logins::{Login, Logins};
+use crate::payers::Payer;
 
 pub const TAP_TICK: Duration = Duration::from_millis(50);
 pub const TAP_CAPACITY: usize = 1024;
@@ -29,11 +34,44 @@ pub struct HeatRequest {
     pub fresh: bool,
     pub children: Arc<dyn Children>,
     pub tap: mpsc::Sender<SessionEvent>,
+    /// Keeps the folders of the user's logins out of its notices.
+    pub shield: Option<Arc<Shield>>,
 }
 
 pub trait HotSession: Send + Sync + 'static {
     fn pid(&self) -> Option<u32>;
     fn send(&self, input: Input, cause: Option<MsgId>) -> BoxFuture<'_, Result<(), EngineError>>;
+    /// Sends `input` as [`HotSession::send`] does, a user message's entry
+    /// marked with `taint` (bits): a message a plugin rewrote. A session
+    /// that cannot mark it sends it unmarked.
+    fn send_marked(
+        &self,
+        input: Input,
+        cause: Option<MsgId>,
+        taint: u32,
+    ) -> BoxFuture<'_, Result<(), EngineError>> {
+        let _ = taint;
+        self.send(input, cause)
+    }
+    /// Sends H7's prompt for a summary turn (routes spec 8.2): the prompt
+    /// is not logged as the person's message, the turn's start is logged
+    /// with purpose `summary`, and the agent's text in it is not logged.
+    /// A session that cannot do so refuses, and the thread asks the next
+    /// maker.
+    fn send_summary(&self, prompt: String) -> BoxFuture<'_, Result<(), EngineError>> {
+        let _ = prompt;
+        Box::pin(async { Err(EngineError::Gone) })
+    }
+    /// Its process, to know when it is gone; `None` without one.
+    fn life(&self) -> Option<Life> {
+        None
+    }
+    /// The login it started on.
+    fn login(&self) -> Login {
+        Login::default()
+    }
+    /// Stops it within a fixed time after `grace`. An error means that the
+    /// end of what it said is not in the log.
     fn stop(self: Box<Self>, grace: Duration)
     -> BoxFuture<'static, Result<WarmState, ThreadError>>;
 }
@@ -62,7 +100,8 @@ pub trait SessionHost: Send + Sync + 'static {
         false
     }
 
-    /// The manifest of `backend`: which modes and efforts it takes, and
+    /// The manifest of `backend` (or of the provider of an account, with
+    /// the account in its name): which modes and efforts it takes, and
     /// what a running session can change live. `None` when the host does
     /// not know it; the thread then checks nothing and lets the session
     /// answer.
@@ -76,6 +115,82 @@ pub trait SessionHost: Send + Sync + 'static {
     fn backend_state(&self, backend: &str) -> BackendState {
         let _ = backend;
         BackendState::On
+    }
+
+    /// The login of `backend` (a backend's own id, or an added account's) a
+    /// process would start on now, or why none may: its folder is gone, its
+    /// login is not finished, the main login is another one. Asked before
+    /// every message; answers within a few seconds.
+    fn login(
+        &self,
+        thread: &Address,
+        backend: &str,
+    ) -> BoxFuture<'static, Result<Login, ThreadError>> {
+        let _ = (thread, backend);
+        Box::pin(async { Ok(Login::default()) })
+    }
+
+    /// After a process or a turn failed: why nothing can be written in the
+    /// login folder of `backend`, if that is so.
+    fn not_writable(
+        &self,
+        thread: &Address,
+        backend: &str,
+    ) -> BoxFuture<'static, Option<ThreadError>> {
+        let _ = (thread, backend);
+        Box::pin(async { None })
+    }
+
+    /// Whether a process that started on `login` may go on, as far as is
+    /// known without looking at a disk. Asked all the time while one runs.
+    fn holds(&self, backend: &str, login: Login) -> bool {
+        let _ = (backend, login);
+        true
+    }
+
+    /// Whether the user removed the account `backend`: then nothing may go
+    /// on there, a running turn included. As cheap as [`Self::holds`].
+    fn removed(&self, backend: &str) -> bool {
+        let _ = backend;
+        false
+    }
+
+    /// How often another person or folder took over the login `backend`: a
+    /// chat goes on only where it was made. `None` when nobody knows.
+    fn person(&self, backend: &str) -> Option<u32> {
+        self.logins()?.person(backend)
+    }
+
+    /// The accounts of the backends, for what the user agreed to and which
+    /// one new threads start on. `None`: each backend has its one login.
+    fn logins(&self) -> Option<Arc<Logins>> {
+        None
+    }
+
+    /// Whether `backend` can have several logins.
+    fn has_accounts(&self, backend: &str) -> bool {
+        let _ = backend;
+        false
+    }
+
+    /// What the program of `backend` says of its login. Answers within a
+    /// few seconds; `Unknown` when it does not say clearly.
+    fn signed_in(&self, backend: &str) -> BoxFuture<'static, SignedIn> {
+        let _ = backend;
+        Box::pin(async { SignedIn::Unknown })
+    }
+
+    /// The settings for a process of `backend` in `cwd` that can make
+    /// somebody else pay and that the user has not accepted. `None`: a disk
+    /// did not answer.
+    fn payers(
+        &self,
+        thread: &Address,
+        backend: &str,
+        cwd: &Path,
+    ) -> BoxFuture<'static, Result<Option<Vec<Payer>>, ThreadError>> {
+        let _ = (thread, backend, cwd);
+        Box::pin(async { Ok(Some(Vec::new())) })
     }
 }
 

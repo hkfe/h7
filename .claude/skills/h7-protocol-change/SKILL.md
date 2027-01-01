@@ -36,7 +36,7 @@ the schema, never from its own copy.
 - **Something a client asks for** is a `[calls.<name>]` with `requires`
   (the grant facts the Warden checks) and its `errors`.
 - **A user setting** is a catalog Option: a builtin one in
-  `server/server-06/src/systems/services.rs` `builtins()`, or a plugin's.
+  `server/h7-server/src/systems/services.rs` `builtins()`, or a plugin's.
 - **Wording** (labels, help, reasons, `why`) comes from the server.
 
 ## Compatibility
@@ -73,13 +73,17 @@ the schema, never from its own copy.
    `sdk/model.ts` and `SdkServer`, new client types in
    `src/connection/port.ts`). Locally, `clients/tui/node_modules/@h7/client`
    is a copy: copy `sdk/ts` over it after regen to typecheck.
-6. Parity: `python tools/client_parity.py check` (CI's `client-parity` job).
-   A new call, event, node, remote, option kind, ui component or slot is a
-   new ledger item: `python tools/client_parity.py fix --client tui` (and
-   `desktop`) adds the rows; mark each `supported`, `no: <reason>` or
-   `gap: <reason>` in `clients/<client>/parity.toml`. New fields and props
-   add no item; when a client does not show them yet, say so in that item's
-   mark (`gap: ...`), and set it back to `supported` when it does.
+6. Parity: `python devtools/qa/parity/client_parity.py check` (CI's `client-parity` job).
+   A new call, event, node, replicated prop, enum value, intent kind, option
+   kind, ui component or slot is a new ledger item:
+   `python devtools/qa/parity/client_parity.py fix --client tui` adds the rows
+   (never for `desktop`, which its owner keeps); mark each
+   `supported: <scenario id>` (a conformance scenario in
+   `sdk/ts/conformance/scenarios/` that covers it and the client passes),
+   `no: <reason>` or `gap until <YYYY-MM-DD>: <reason>` in
+   `clients/<client>/parity.toml`. The release check
+   (`client_parity.py check --release`) fails on an untriaged, undated or
+   expired gap.
 7. UI changes: snap scenes and baselines (the `h7-snap` skill).
 
 Examples: #1645 (a `ToolView` field on `thread.tool_call`, filled by the

@@ -2,7 +2,7 @@
 
 In an h7 clone it builds that clone (or the one ``--clone`` names). Run on
 its own, as the only file, it first clones hkfe/h7 into ``<home>/src``
-(``--branch`` picks the branch). The work is done by ``tools/h7up``;
+(``--branch`` picks the branch). The work is done by ``packaging/h7up``;
 ``python install.py --help`` lists the options. Later updates:
 ``h7 update``.
 """
@@ -169,7 +169,7 @@ def main() -> int:
 
     if opts.clone:
         clone = Path(opts.clone).resolve()
-    elif (HERE / ".git").exists() and (HERE / "tools" / "h7up").is_dir():
+    elif (HERE / ".git").exists() and any((HERE / d / "h7up").is_dir() for d in ("packaging", "tools")):
         clone = HERE
     elif "-h" in rest or "--help" in rest:
         clone = HERE
@@ -177,9 +177,14 @@ def main() -> int:
         home = Path(opts.home or os.environ.get("H7_HOME") or Path.home() / ".h7").resolve()
         clone = clone_standalone(home, opts.branch or BRANCH, opts.branch is not None)
 
-    tools = HERE / "tools" if (HERE / "tools" / "h7up").is_dir() else clone / "tools"
-    if not (tools / "h7up").is_dir():
-        print(f"error: {clone} has no tools/h7up; check out a newer h7", file=sys.stderr)
+    # h7up is in packaging/ from 0.6.1 on, and in tools/ in older branches
+    # and tags, which this file can still install.
+    tools = next(
+        (base / d for base in (HERE, clone) for d in ("packaging", "tools") if (base / d / "h7up").is_dir()),
+        None,
+    )
+    if tools is None:
+        print(f"error: {clone} has no packaging/h7up (or tools/h7up); check out a newer h7", file=sys.stderr)
         return 1
     sys.path.insert(0, str(tools))
     from h7up import cli  # noqa: E402

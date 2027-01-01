@@ -1,0 +1,30 @@
+#:schema ../schema.json
+# The scopes of the hook points (plugin API v3 8.1). The points live in the
+# file of the thing they guard (thread.toml). A plugin gets a point's scope
+# by declaring the point in its manifest ([hooks.tool_check]), never by
+# listing this service. Every scope is sensitive, asked at install and
+# eager: a guard must never be missed by a lazy load.
+[service]
+name = "Hooks"
+key = "hooks"
+version = "3.1.0"
+doc = "Hook points: fixed moments of a turn where plugins act as one ordered chain. Runs inside the plugin runtime."
+local = true
+
+[scopes.check]
+doc = "See every command and file change the agent makes, with its full input, and stop one or make H7 ask you first. It can never let anything through."
+sensitive = true
+consent = "install"
+eager = true
+
+[scopes.rewrite]
+doc = "Change what you send to the agent, add context to it, or hold it back."
+sensitive = true
+consent = "install"
+eager = true
+
+[scopes.continue]
+doc = "Ask the agent to keep going after a turn ends, which spends your plan's tokens."
+sensitive = true
+consent = "install"
+eager = true

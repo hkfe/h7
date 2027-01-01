@@ -1,0 +1,20 @@
+{
+  "id": "thread.needs_you",
+  "doc": "A turn waits on the person: the server sets needs_you, and clears it once they answer.",
+  "covers": ["prop:tree.Thread.needs_you", "enum:tree.ThreadState.waiting"],
+  "steps": [
+    {"set": ["h7://you/laptop/thread/1", "Thread", "title", "deploy"]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "status", "running"]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "state", 2]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "busy", true]},
+    {"mark": "running", "expect": {"thread": {"state": "running", "busy": true, "needsYou": false}}},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "status", "waiting"]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "state", 3]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "needs_you", true]},
+    {"mark": "waiting", "expect": {"thread": {"state": "waiting", "busy": true, "needsYou": true}}},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "needs_you", false]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "status", "running"]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "state", 2]},
+    {"mark": "answered", "expect": {"thread": {"state": "running", "busy": true, "needsYou": false}}}
+  ]
+}

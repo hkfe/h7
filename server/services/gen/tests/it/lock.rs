@@ -315,3 +315,230 @@ fn only_a_missing_lock_reads_as_empty() {
     let e = lock::read(dir.path()).unwrap_err();
     assert!(matches!(e, GenError::Io { .. }), "{e:?}");
 }
+
+/// The contract's fields on messages that were already locked (spec
+/// contract 5.2), as `(message, field)`.
+const CONTRACT_FIELDS: &[(&str, &str)] = &[
+    ("h7.svc.commands.RunRequest", "caller"),
+    ("h7.svc.commands.RunReply", "reply"),
+    ("h7.svc.plugin.CommandRequest", "caller"),
+    ("h7.svc.plugin.CommandRequest", "request"),
+    ("h7.svc.plugin.CommandReply", "reply"),
+    ("h7.svc.plugin.KeyRequest", "caller"),
+    ("h7.svc.plugin.KeyRequest", "request"),
+    ("h7.svc.plugin.KeyReply", "reply"),
+    ("h7.svc.plugin.UiEventRequest", "caller"),
+    ("h7.svc.gateway.ServerEvent", "intent"),
+    ("h7.svc.tree.PromptNode", "form"),
+    ("h7.svc.tree.PromptNode", "client"),
+    ("h7.svc.tree.PromptNode", "choices_detail"),
+    ("h7.svc.tree.PromptView", "form"),
+    ("h7.svc.tree.PromptView", "client"),
+    ("h7.svc.tree.PromptView", "choices_detail"),
+    ("h7.svc.plugins.MountNode", "client"),
+    ("h7.svc.plugins.MountView", "client"),
+];
+
+/// The committed lock as it was before the contract: without the
+/// contract's fields and the intents service.
+fn lock_before_contract(schema: &std::path::Path) -> Lock {
+    let mut lock = lock::read(&schema.join("fields.lock")).unwrap();
+    for (message, field) in CONTRACT_FIELDS {
+        if let Some(m) = lock.messages.get_mut(*message) {
+            m.live.remove(*field);
+            m.types.remove(*field);
+        }
+    }
+    lock.messages
+        .retain(|k, _| !k.starts_with("h7.svc.intents."));
+    lock.enums.retain(|k, _| !k.starts_with("h7.svc.intents."));
+    lock
+}
+
+/// The real schema with `commands.toml` rewritten by `edit`.
+fn real_schema_ir(schema: &std::path::Path, edit: impl Fn(String) -> String) -> ir::Ir {
+    let files: Vec<_> = load::load_dir(schema)
+        .unwrap()
+        .into_iter()
+        .map(|(name, file)| {
+            if name != "commands.toml" {
+                return (name, file);
+            }
+            let text = std::fs::read_to_string(schema.join(&name)).unwrap();
+            load::parse_str(&name, &edit(text)).unwrap()
+        })
+        .collect();
+    ir::lower(&files).unwrap()
+}
+
+#[test]
+fn the_contract_adds_only_optional_fields() {
+    let schema = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema");
+    let before = lock_before_contract(&schema);
+    let ir = real_schema_ir(&schema, |t| t);
+    lock::check(&ir, &before).unwrap_or_else(|d| panic!("{d:#?}"));
+    // A required caller on commands.run would break every older peer.
+    let required = real_schema_ir(&schema, |t| {
+        let optional = "caller = { n = 4, type = \"intents.Caller?\"";
+        assert!(t.contains(optional));
+        t.replace(optional, "caller = { n = 4, type = \"intents.Caller\"")
+    });
+    let d = lock::check(&required, &before).unwrap_err();
+    assert!(
+        d.iter()
+            .any(|d| d.path == "calls.run.args.caller" && d.message.contains("must be optional")),
+        "{d:#?}"
+    );
+}
+
+/// The routes fields on messages that were already locked (routes spec
+/// 6.1), as `(message, field)`.
+const ROUTE_FIELDS: &[(&str, &str)] = &[
+    ("h7.svc.thread.TextEvent", "origin"),
+    ("h7.svc.thread.ThinkingEvent", "origin"),
+    ("h7.svc.thread.ToolCallEvent", "origin"),
+    ("h7.svc.thread.ToolResultEvent", "origin"),
+    ("h7.svc.thread.TurnStartedEvent", "route"),
+    ("h7.svc.thread.TurnStartedEvent", "purpose"),
+    ("h7.svc.thread.SessionStartedEvent", "backend"),
+    ("h7.svc.thread.SessionStartedEvent", "account"),
+    ("h7.svc.thread.SessionStartedEvent", "resumed"),
+    ("h7.svc.tree.ThreadNode", "route"),
+    ("h7.svc.tree.ThreadNode", "pending_route"),
+    ("h7.svc.tree.ThreadNode", "history_tokens"),
+    ("h7.svc.tree.ThreadView", "route"),
+    ("h7.svc.tree.ThreadView", "pending_route"),
+    ("h7.svc.tree.ThreadView", "history_tokens"),
+    ("h7.svc.catalog.ProviderNode", "accounts"),
+    ("h7.svc.catalog.ProviderView", "accounts"),
+    ("h7.svc.catalog.ProviderSetEvent", "accounts"),
+    ("h7.svc.catalog.SelectionNode", "account"),
+    ("h7.svc.catalog.SelectionView", "account"),
+    ("h7.svc.catalog.SelectedEvent", "account"),
+    ("h7.svc.catalog.SelectRequest", "account"),
+    ("h7.svc.catalog.SelectRequest", "caller"),
+    ("h7.svc.catalog.SelectReply", "pending"),
+    ("h7.svc.catalog.SelectReply", "asked"),
+];
+
+/// The messages and enums the routes add.
+const ROUTE_NEW: &[&str] = &[
+    "h7.svc.thread.Route",
+    "h7.svc.thread.SetRouteRequest",
+    "h7.svc.thread.SetRouteReply",
+    "h7.svc.thread.RouteRequestedEvent",
+    "h7.svc.thread.RouteChangedEvent",
+    "h7.svc.thread.ContextSummaryEvent",
+    "h7.svc.thread.SeedSentEvent",
+    "h7.svc.thread.ThreadRouteUnknownDetails",
+    "h7.svc.thread.ThreadRouteDeniedDetails",
+    "h7.svc.thread.ThreadRouteDeclinedDetails",
+    "h7.svc.thread.RouteChange",
+    "h7.svc.thread.TurnPurpose",
+    "h7.svc.thread.SeedKind",
+    "h7.svc.thread.SummaryMaker",
+    "h7.svc.catalog.Account",
+    "h7.svc.catalog.FollowRouteRequest",
+    "h7.svc.catalog.FollowRouteReply",
+];
+
+#[test]
+fn the_routes_add_only_optional_fields() {
+    let schema = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema");
+    let mut before = lock::read(&schema.join("fields.lock")).unwrap();
+    for (message, field) in ROUTE_FIELDS {
+        let m = before.messages.get_mut(*message).unwrap();
+        assert!(m.live.remove(*field).is_some(), "{message}.{field}");
+        m.types.remove(*field);
+    }
+    for name in ROUTE_NEW {
+        let gone = before
+            .messages
+            .remove(*name)
+            .or_else(|| before.enums.remove(*name));
+        assert!(gone.is_some(), "{name}");
+    }
+    let ir = real_schema_ir(&schema, |t| t);
+    let after = lock::check(&ir, &before).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(after, lock::read(&schema.join("fields.lock")).unwrap());
+}
+
+/// Plugin API v3 8.5: the event envelope and the Thread's `turn`.
+#[test]
+fn the_thread_event_adds_only_optional_fields() {
+    let schema = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema");
+    let mut before = lock::read(&schema.join("fields.lock")).unwrap();
+    for message in ["h7.svc.tree.ThreadNode", "h7.svc.tree.ThreadView"] {
+        let m = before.messages.get_mut(message).unwrap();
+        assert!(m.live.remove("turn").is_some(), "{message}.turn");
+        m.types.remove("turn");
+    }
+    assert!(
+        before
+            .messages
+            .remove("h7.svc.threads.ThreadEvent")
+            .is_some()
+    );
+    let ir = real_schema_ir(&schema, |t| t);
+    let after = lock::check(&ir, &before).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(after, lock::read(&schema.join("fields.lock")).unwrap());
+}
+
+/// The `problem` field each carrier gains (error codes spec 9.2, 9.3).
+const PROBLEM_FIELDS: &[&str] = &[
+    "h7.svc.common.ServiceError",
+    "h7.svc.gateway.Failure",
+    "h7.svc.intents.Note",
+    "h7.svc.intents.Reply",
+    "h7.svc.notices.Notice",
+    "h7.svc.notices.RaiseRequest",
+    "h7.svc.plugins.PluginInfo",
+    "h7.svc.plugins.PluginNode",
+    "h7.svc.plugins.PluginView",
+    "h7.svc.plugins.StoppedEvent",
+    "h7.svc.thread.NoticeEvent",
+    "h7.svc.tree.NoticeEvent",
+    "h7.svc.tree.NoticeNode",
+    "h7.svc.tree.NoticeView",
+];
+
+/// The messages and enums the `problems` service adds.
+const PROBLEM_NEW: &[&str] = &[
+    "h7.svc.problems.Problem",
+    "h7.svc.problems.CodeInfo",
+    "h7.svc.problems.ExplainRequest",
+    "h7.svc.problems.ExplainReply",
+    "h7.svc.problems.ListRequest",
+    "h7.svc.problems.ListReply",
+    "h7.svc.problems.ProblemsUnknownCodeDetails",
+    "h7.svc.problems.ErrorClass",
+    "h7.svc.problems.Severity",
+    "h7.svc.problems.Fixer",
+    "h7.svc.problems.Retry",
+    "h7.svc.problems.Show",
+];
+
+#[test]
+fn the_problems_envelope_adds_only_optional_fields() {
+    let schema = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema");
+    let mut before = lock::read(&schema.join("fields.lock")).unwrap();
+    for message in PROBLEM_FIELDS {
+        let m = before.messages.get_mut(*message).unwrap();
+        assert!(m.live.remove("problem").is_some(), "{message}.problem");
+        assert_eq!(
+            m.types.remove("problem").as_deref(),
+            Some("problems.Problem?"),
+            "{message}.problem is optional"
+        );
+    }
+    for name in PROBLEM_NEW {
+        let gone = before
+            .messages
+            .remove(*name)
+            .or_else(|| before.enums.remove(*name));
+        assert!(gone.is_some(), "{name}");
+    }
+    let ir = real_schema_ir(&schema, |t| t);
+    let after = lock::check(&ir, &before).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(after, lock::read(&schema.join("fields.lock")).unwrap());
+}

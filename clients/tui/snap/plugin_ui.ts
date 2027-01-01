@@ -37,7 +37,7 @@ export function galleryNodes() {
     n({ path: "4", depth: 1, component: C.TABLE, columns: ["Job", "Runner", "Time"], rows: [{ cells: ["lint", "linux-1", "12s"] }, { cells: ["unit", "linux-2", "2m 40s"] }, { cells: ["e2e", "windows-1", "4m 01s"] }] }),
     n({ path: "5", depth: 1, component: C.MARKDOWN, text: "**Note:** deploys run after `main` is green. See the *runbook*." }),
     n({ path: "6", depth: 1, component: C.CODE, language: "ts", text: "const ok = await deploy(\"staging\")\nif (!ok) throw new Error(\"failed\")" }),
-    n({ path: "7", depth: 1, component: C.FORM, options: ["demo.region", "demo.notify"], submit: "Save", events: ["submit"] }),
+    n({ path: "7", depth: 1, component: C.FORM, options: ["region", "notify"], submit: "Save", events: ["submit"] }),
     n({ path: "8", depth: 1, component: C.SCROLL }),
     n({ path: "8.0", depth: 2, component: C.TEXT, text: "Scroll content." }),
     n({ path: "9", depth: 1, component: 42 as C, fallback: "A heat map (needs a newer h7)." }),
@@ -52,7 +52,7 @@ const opt = (id: string, label: string, kind: OptionKind, value: string, choices
 
 /** The gallery: a screen mount with every component, and the catalog settings its form names. */
 export function setGallery(set: (node: string, type: string, prop: string, value: Prop) => void, show = UiShow.LISTED) {
-  set(CATALOG, "Catalog", "settings", [opt("demo.region", "Region", OptionKind.CHOICE, "eu-west", ["eu-west", "us-east"]), opt("demo.notify", "Notify on fail", OptionKind.TOGGLE, "true")])
+  set(CATALOG, "Catalog", "settings", [opt("demo/region", "Region", OptionKind.CHOICE, "eu-west", ["eu-west", "us-east"]), opt("demo/notify", "Notify on fail", OptionKind.TOGGLE, "true")])
   set(GALLERY, "Mount", "slot", UiSlot.SCREEN)
   set(GALLERY, "Mount", "show", show)
   set(GALLERY, "Mount", "title", "Deploys")
@@ -142,5 +142,19 @@ export function setIdle(set: (node: string, type: string, prop: string, value: P
       ],
     }),
     n({ path: "1", depth: 1, component: C.TEXT, text: "Any key wakes the window.", tone: "dim" }),
+  ])
+}
+
+/** What the status plugin draws for `thread`: its context, cost and usage windows. */
+export function setStatusSegment(set: (node: string, type: string, prop: string, value: Prop) => void, thread: string) {
+  const at = "h7://you/laptop/plugin/status/ui/status"
+  set(at, "Mount", "slot", UiSlot.STATUS)
+  set(at, "Mount", "target", thread)
+  set(at, "Mount", "nodes", [
+    n({ path: "", depth: 0, component: C.ROW }),
+    n({ path: "0", depth: 1, component: C.TEXT, text: "━───── 23%", tone: "normal" }),
+    n({ path: "1", depth: 1, component: C.TEXT, text: "$0.38", tone: "normal" }),
+    n({ path: "2", depth: 1, component: C.TEXT, text: "5h 97%", tone: "warn" }),
+    n({ path: "3", depth: 1, component: C.TEXT, text: "week 83%", tone: "normal" }),
   ])
 }

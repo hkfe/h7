@@ -24,7 +24,7 @@ local filing: { [string]: Filing } = {}
 local function begin(thread: string): Filing?
 	local current = filing[thread]
 	if current and not current.confirming then
-		Shared.toast("A dispatch from this thread is still being filed", "warn")
+		Shared.note("A dispatch from this thread is still being filed", "warn")
 		return nil
 	end
 	local f: Filing = { key = thread, confirming = false }
@@ -80,7 +80,7 @@ local function post(p: Pending)
 	local n, url, err = create(issue)
 	if not n then
 		drop(f)
-		Shared.toast("Dispatch failed: " .. (err :: string), "error")
+		Shared.note("Dispatch failed: " .. (err :: string), "error")
 		return
 	end
 	local record: Shared.Record = {
@@ -98,7 +98,7 @@ local function post(p: Pending)
 		record.state = "failed"
 		record.error = why
 		Shared.save(record)
-		Shared.toast("Dispatch #" .. n .. " failed: " .. (why :: string), "error")
+		Shared.note("Dispatch #" .. n .. " failed: " .. (why :: string), "error")
 		-- Filed already: the issue must not promise a fix nobody works on.
 		local note = "H7 could not start the local agent for this issue ("
 			.. Shared.scrub(why)
@@ -108,7 +108,7 @@ local function post(p: Pending)
 	end
 	record.session = thread
 	Shared.save(record)
-	Shared.toast("Dispatched #" .. n .. (if why then "; " .. why else ""), if why then "warn" else "ok")
+	Shared.note("Dispatched #" .. n .. (if why then "; " .. why else ""), if why then "warn" else "ok")
 end
 
 -- ---------------------------------------------------------------- the question
@@ -162,7 +162,7 @@ local function confirm(f: Filing, p: Pending)
 									answered = true
 									UI:Unmount(id)
 									drop(f)
-									Shared.toast("Dispatch cancelled")
+									Shared.note("Dispatch cancelled")
 								end,
 							}),
 						},
@@ -180,7 +180,7 @@ function M.report(thread: string, message: string)
 	local repo = Shared.repo()
 	local clone, missing = Agent.clone(thread, repo)
 	if not clone then
-		Shared.toast("Dispatch: " .. (missing :: string), "warn")
+		Shared.note("Dispatch: " .. (missing :: string), "warn")
 		return
 	end
 	local f = begin(thread)
@@ -191,7 +191,9 @@ function M.report(thread: string, message: string)
 	local clean = Shared.scrub(message, raw)
 	-- The model sees the details without the base; the issue gets both.
 	local info = Shared.scrub(raw, message)
-	local answer, err = Backends:Complete(nil, Shared.setting("model"), nil, Prompt.summary(clean, info), 300):Await()
+	-- With the thread: its text goes only to the account the thread is on.
+	local prompt = Prompt.summary(clean, info)
+	local answer, err = Backends:Complete(nil, Shared.setting("model"), nil, prompt, 300, thread):Await()
 	local text: string? = nil
 	if answer then
 		local a: any = answer
@@ -232,13 +234,13 @@ function M.edit(thread: string, text: string)
 		body = string.gsub(string.gsub(body, "^%s+", ""), "%s+$", "")
 	end
 	if not title or title == "" or not body or body == "" then
-		Shared.toast("dispatch edit: the first line is the title, then the body", "warn")
+		Shared.note("dispatch edit: the first line is the title, then the body", "warn")
 		return
 	end
 	local repo = Shared.repo()
 	local clone, missing = Agent.clone(thread, repo)
 	if not clone then
-		Shared.toast("Dispatch: " .. (missing :: string), "warn")
+		Shared.note("Dispatch: " .. (missing :: string), "warn")
 		return
 	end
 	local f = begin(thread)

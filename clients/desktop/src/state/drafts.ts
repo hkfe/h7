@@ -25,7 +25,13 @@ const LONG_PAUSE_MS = 2000
 const LONG = 100_000
 
 /** The name `one` has on disk. */
-export const nameOf = (one: OnDisk): string => (one.up === undefined ? (one.chat_id ?? one.session_id ?? HOME_NAME) : `_up-${one.up}`)
+export const nameOf = (one: OnDisk): string => (one.up === undefined ? fileOf(one.chat_id ?? one.session_id ?? HOME_NAME) : `_up-${one.up}`)
+
+/** `id` as part of a file's name, as the core takes it. It is the thread's address: its last part tells it from the others. */
+function fileOf(id: string): string {
+  const own = id.startsWith("h7://") ? id.slice(id.lastIndexOf("/") + 1) : id
+  return own.replace(/[^A-Za-z0-9_-]/g, (c) => `_${c.codePointAt(0)!.toString(16)}`)
+}
 
 const same = (a: OnDisk | undefined, b: OnDisk) => a !== undefined && a.draft === b.draft && a.session_id === b.session_id && a.label === b.label
 

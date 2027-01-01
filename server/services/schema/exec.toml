@@ -14,7 +14,7 @@ doc = "Runs programs the grant allows."
 doc = "Runs program with args in cwd (default: the workspace folder); kills it after timeout_ms (default 60000)."
 returns = { code = { n = 1, type = "i32?" }, stdout = { n = 2, type = "bytes" }, stderr = { n = 3, type = "bytes" }, truncated = { n = 4, type = "bool" } }
 # I0; a plugin the person consented for at install makes it at I1
-# (`consent:exec`, h7_services_host::I1_WITH_CONSENT), jailed to its workspace.
+# (`consent:exec`, h7_services_host::consent_tool), jailed to its workspace.
 requires = { tool = "exec:run", workspace = "write", isolation = "I0" }
 errors = ["h7/exec_not_allowed", "h7/exec_not_found", "h7/exec_timed_out"]
 
@@ -34,19 +34,42 @@ returns = { found = { n = 1, type = "bool" } }
 requires = { tool = "exec:run", isolation = "I0" }
 
 [errors.exec_not_allowed]
+title = "Running this program is not allowed"
 doc = "The grant does not name this program."
 message = "running {program} is not allowed"
 next = "ask for the exec:<program> permission"
 fields = { program = { n = 1, type = "string" } }
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.exec_not_found]
+title = "The program was not found"
 doc = "The program is not on PATH."
 message = "{program} was not found"
 next = "install it or put it on PATH"
 fields = { program = { n = 1, type = "string" } }
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.exec_timed_out]
+title = "The program ran too long"
 doc = "The program ran longer than allowed and was killed."
 message = "{program} ran longer than {ms} ms and was stopped"
 next = "raise timeout_ms, or make the command shorter"
 fields = { program = { n = 1, type = "string" }, ms = { n = 2, type = "u32" } }
+class = "limit"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[scopes.run]
+doc = "Run the programs it lists, in your workspaces."
+sensitive = true
+
+[params.programs]
+kind = "programs"
+required = true

@@ -5,7 +5,7 @@
 // that a multi-select's answer is always its ticks and the user's own words,
 // also after a look back at it, and that a click may leave an open `Other`.
 
-import type { Question } from "../protocol"
+import type { Question } from "../model"
 
 /** What a key did: moved on, sent the answers, or cancelled. */
 export type Step = "stay" | "submit" | "cancel"

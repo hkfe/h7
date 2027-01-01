@@ -14,7 +14,9 @@ mod tree_support;
 mod warden_support;
 
 mod admit;
+mod callers;
 mod codec;
+mod deliver;
 mod e2e;
 mod error_next;
 mod kinds;
@@ -29,4 +31,5 @@ mod rate;
 mod scaffold;
 mod sdk_ts;
 mod session;
+mod show;
 mod treesub;

@@ -1,4 +1,4 @@
-//! The page's links to the H7 0.6 server. A page cannot open a pipe, so
+//! The page's links to h7-server. A page cannot open a pipe, so
 //! the core opens it and passes ProtoWire envelopes both ways, each one
 //! whole (the pipe's length-prefixed frames, sdk/ts/src/frame.ts). The page
 //! runs `@h7/client` over them; the core keeps the client key, signs only
@@ -7,17 +7,19 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::sync::mpsc;
 
 use ed25519_dalek::{Signature, VerifyingKey};
 
+use crate::dialogs::{self, Answer, Asker, Nobody, Question};
 use crate::wire::gate::{self, HANDSHAKE, Seen, Verdict};
 use crate::wire::identity::Key;
+use crate::wire::lasting::{self, Said};
 use crate::wire::launch::Pipe;
-use crate::wire::pb::{self, kind};
+use crate::wire::pb::{self, Target, kind};
 
 /// The largest envelope either side sends (sdk/ts wire config `maxFrame`).
 pub const MAX_FRAME: u64 = 16 * 1024 * 1024;
@@ -51,6 +53,10 @@ struct State {
     /// Answers the core made to refused envelopes: the page's acks of them
     /// are not the server's business.
     ours: HashSet<Vec<u8>>,
+    /// Envelopes the core acked itself while they waited for the user's
+    /// yes, then passed on: a busy of the server's for one is the core's to
+    /// answer, as the page has forgotten it.
+    passed: HashSet<Vec<u8>>,
     /// What the gate keeps of the link.
     seen: Seen,
     ended: bool,
@@ -62,6 +68,8 @@ struct Wire {
     /// prove it holds it before this app signs anything.
     node_key: [u8; 32],
     key: Arc<Key>,
+    /// The system's dialogs, for what waits for the user's yes.
+    asker: Asker,
     out: mpsc::UnboundedSender<Out>,
     page: Box<dyn Page>,
     state: Mutex<State>,
@@ -73,14 +81,34 @@ impl Wire {
     }
 
     /// An envelope from the server: its welcome and proof are kept, to
-    /// check before the core signs.
+    /// check before the core signs; after the handshake, what it puts in
+    /// front of the user.
     fn on_server(&self, bytes: &[u8]) -> bool {
-        {
+        if let Ok(env) = pb::envelope(bytes) {
             let mut state = self.state();
-            if !state.linked
-                && let Ok(env) = pb::envelope(bytes)
-                && env.to == HANDSHAKE
-            {
+            if state.linked {
+                for thread in state.seen.asks.heard(&env, Instant::now()) {
+                    state.seen.said.forget(&thread);
+                }
+                let passed =
+                    matches!(env.kind, kind::ACK | kind::BUSY) && state.passed.remove(env.cause);
+                if passed && env.kind == kind::BUSY {
+                    // The call's failed reply, as from where it went.
+                    let id = new_id();
+                    let reply = pb::encode(&pb::Out {
+                        ver: env.ver,
+                        kind: kind::REPLY,
+                        id: &id,
+                        from: env.from,
+                        to: env.to,
+                        cause: env.cause,
+                        payload: &denied("h7-server was busy: answer again"),
+                    });
+                    state.ours.insert(id.to_vec());
+                    drop(state);
+                    return self.page.frame(&reply);
+                }
+            } else if env.to == HANDSHAKE {
                 if state.welcome.is_none() {
                     state.welcome = Some(env.payload.to_vec());
                 } else if state.proof.is_none() {
@@ -92,7 +120,7 @@ impl Wire {
     }
 
     /// An envelope from the page: the handshake's pass; after it, the gate's.
-    fn on_page(&self, bytes: Vec<u8>) -> Result<(), String> {
+    fn on_page(self: &Arc<Self>, bytes: Vec<u8>) -> Result<(), String> {
         let env = pb::envelope(&bytes)
             .map_err(|pb::Bad(why)| format!("the page sent an unreadable envelope: {why}"))?;
         let mut state = self.state();
@@ -113,7 +141,7 @@ impl Wire {
         if env.kind == kind::ACK && state.ours.remove(env.cause) {
             return Ok(());
         }
-        let verdict = gate::check(&self.node, &env, &state.seen);
+        let verdict = gate::check(&self.node, &env, &state.seen, Instant::now());
         let (code, said) = match verdict {
             Verdict::Pass => {
                 if let Some(thread) = gate::follows(&self.node, &env) {
@@ -123,7 +151,20 @@ impl Wire {
                 let _ = self.out.send(Out::Frame(bytes));
                 return Ok(());
             }
+            Verdict::Confirm(question) if env.kind == kind::CALL => {
+                // Acked now: the dialog may be up longer than the page
+                // waits for an ack.
+                let (_, ack) = answer_to(&env, kind::ACK, &[]);
+                drop(state);
+                self.page.frame(&ack);
+                self.ask(bytes, question);
+                return Ok(());
+            }
             Verdict::Refuse(why) => ("h7/denied", format!("refused by the desktop app: {why}")),
+            Verdict::Confirm(_) => (
+                "h7/denied",
+                "refused by the desktop app: it asks only about calls".into(),
+            ),
             Verdict::Fail(code, message) => (code, message),
         };
         let answers = refusal(&env, code, &said);
@@ -135,6 +176,63 @@ impl Wire {
             self.page.frame(&answer);
         }
         Ok(())
+    }
+
+    /// Asks the user about the page's call `bytes`, acked already; it goes on
+    /// after a yes.
+    fn ask(self: &Arc<Self>, bytes: Vec<u8>, question: Question) {
+        let mut turn = match self.asker.turn() {
+            Ok(turn) => turn,
+            Err(why) => return self.held(&bytes, Err(why)),
+        };
+        let answer = self.asker.confirm(question.clone());
+        let wire = self.clone();
+        tauri::async_runtime::spawn(async move {
+            // The box stays up if the link ends: only its answer frees the
+            // next one.
+            let said = dialogs::said(&mut turn, answer.await.unwrap_or(Answer::No));
+            drop(turn);
+            wire.held(&bytes, said.map(|()| question).map_err(String::from));
+        });
+    }
+
+    /// What became of a call that waited for the user's yes to a question.
+    /// A yes is checked again: the ask may be gone by now, or another.
+    fn held(&self, bytes: &[u8], said: Result<Question, String>) {
+        let Ok(env) = pb::envelope(bytes) else { return };
+        let mut state = self.state();
+        if state.ended {
+            return;
+        }
+        let checked =
+            said.and_then(
+                |yes| match gate::check(&self.node, &env, &state.seen, Instant::now()) {
+                    Verdict::Pass => Ok(()),
+                    Verdict::Confirm(asked) if lasting::holds(&yes.about, &asked.about) => Ok(()),
+                    Verdict::Confirm(_) => Err("what the user said yes to has changed".into()),
+                    Verdict::Refuse(why) | Verdict::Fail(_, why) => Err(why),
+                },
+            );
+        match checked {
+            Ok(()) => {
+                // The first words to a thread without approvals: the next
+                // ones are not asked about.
+                if matches!(pb::target(env.payload), Ok(Target::Method(m)) if gate::WORDS.contains(&m))
+                {
+                    state.seen.said.allow_writes(env.to);
+                }
+                state.passed.insert(env.id.to_vec());
+                drop(state);
+                let _ = self.out.send(Out::Frame(bytes.to_vec()));
+            }
+            Err(why) => {
+                let said = format!("refused by the desktop app: {why}");
+                let (id, reply) = answer_to(&env, kind::REPLY, &denied(&said));
+                state.ours.insert(id.to_vec());
+                drop(state);
+                self.page.frame(&reply);
+            }
+        }
     }
 
     /// Signs this link's own handshake transcript, once, and nothing else.
@@ -235,23 +333,32 @@ fn new_id() -> [u8; 16] {
     id
 }
 
+/// An envelope of `kind` that answers `env`, as from where it went, with
+/// its id.
+fn answer_to(env: &pb::Envelope<'_>, kind: u64, payload: &[u8]) -> ([u8; 16], Vec<u8>) {
+    let id = new_id();
+    let bytes = pb::encode(&pb::Out {
+        ver: env.ver,
+        kind,
+        id: &id,
+        from: env.to,
+        to: env.from,
+        cause: env.id,
+        payload,
+    });
+    (id, bytes)
+}
+
+/// A failed reply's payload, refused as the server refuses.
+fn denied(why: &str) -> Vec<u8> {
+    pb::reply_error("h7/denied", why)
+}
+
 /// What the page is told of a refused envelope, as the server would tell
 /// it: an ack (so the page does not send it again), then for a call its
 /// failed reply, for a stream its failed close. Each with its id.
 fn refusal(env: &pb::Envelope<'_>, code: &str, said: &str) -> Vec<([u8; 16], Vec<u8>)> {
-    let answer = |kind: u64, payload: &[u8]| {
-        let id = new_id();
-        let bytes = pb::encode(&pb::Out {
-            ver: env.ver,
-            kind,
-            id: &id,
-            from: env.to,
-            to: env.from,
-            cause: env.id,
-            payload,
-        });
-        (id, bytes)
-    };
+    let answer = |kind: u64, payload: &[u8]| answer_to(env, kind, payload);
     let mut out = vec![answer(kind::ACK, &[])];
     match env.kind {
         kind::CALL => out.push(answer(kind::REPLY, &pb::reply_error(code, said))),
@@ -273,13 +380,32 @@ pub struct Opened {
     pub key: String,
 }
 
-#[derive(Default)]
 pub struct Relay {
     links: Mutex<HashMap<u32, Arc<Wire>>>,
     next: AtomicU32,
+    /// The system's dialogs, shared with the folder picker: one at a time.
+    asker: Asker,
+    /// What the user said yes to, on every link.
+    said: Arc<Said>,
+}
+
+impl Default for Relay {
+    /// Shows no dialog: what would be asked is a no.
+    fn default() -> Relay {
+        Relay::new(Asker::new(Arc::new(Nobody)))
+    }
 }
 
 impl Relay {
+    pub fn new(asker: Asker) -> Relay {
+        Relay {
+            links: Mutex::default(),
+            next: AtomicU32::default(),
+            asker,
+            said: Arc::default(),
+        }
+    }
+
     fn links(&self) -> MutexGuard<'_, HashMap<u32, Arc<Wire>>> {
         self.links.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -301,13 +427,21 @@ impl Relay {
         let link = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (out, rx) = mpsc::unbounded_channel();
         let public = key.public_hex();
+        let seen = Seen {
+            said: self.said.clone(),
+            ..Seen::default()
+        };
         let wire = Arc::new(Wire {
             node: node.clone(),
             node_key,
             key,
+            asker: self.asker.clone(),
             out,
             page: Box::new(page),
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State {
+                seen,
+                ..State::default()
+            }),
         });
         self.links().insert(link, wire.clone());
         let (read, write) = tokio::io::split(pipe);
@@ -433,6 +567,8 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::dialogs::GUARD;
+    use crate::dialogs::fake::Shown;
     use crate::wire::identity::ensure_key;
     use crate::wire::pb::put_bytes;
     use ed25519_dalek::{Signer, SigningKey};
@@ -499,17 +635,25 @@ mod tests {
         msg(3, &msg(1, &sig))
     }
 
-    fn wire(temp: &std::path::Path) -> (Wire, mpsc::UnboundedReceiver<Out>, Arc<Heard>) {
+    fn wire(temp: &std::path::Path) -> (Arc<Wire>, mpsc::UnboundedReceiver<Out>, Arc<Heard>) {
+        wire_asking(temp, Asker::new(Arc::new(Nobody)))
+    }
+
+    fn wire_asking(
+        temp: &std::path::Path,
+        asker: Asker,
+    ) -> (Arc<Wire>, mpsc::UnboundedReceiver<Out>, Arc<Heard>) {
         let (out, rx) = mpsc::unbounded_channel();
         let seen = Arc::new(Heard::default());
-        let wire = Wire {
+        let wire = Arc::new(Wire {
             node: NODE.into(),
             node_key: server().verifying_key().to_bytes(),
             key: Arc::new(ensure_key(temp).unwrap()),
+            asker,
             out,
             page: Box::new(TestPage(seen.clone())),
             state: Mutex::new(State::default()),
-        };
+        });
         (wire, rx, seen)
     }
 
@@ -522,7 +666,7 @@ mod tests {
     }
 
     /// Hello out, welcome and proof in, signed, proof out: the link is up.
-    fn handshake(wire: &Wire) {
+    fn handshake(wire: &Arc<Wire>) {
         wire.on_page(env(kind::CALL, 1, HANDSHAKE, &[], b"hello"))
             .unwrap();
         let welcome = welcome();
@@ -624,6 +768,129 @@ mod tests {
         let ack = env(kind::ACK, 6, &format!("{NODE}/svc/exec"), reply.id, &[]);
         wire.on_page(ack).unwrap();
         assert_eq!(sent(&mut rx), 0);
+    }
+
+    #[test]
+    fn an_answer_waits_for_what_the_server_put_up_a_second_ago() {
+        let temp = tempfile::tempdir().unwrap();
+        let (wire, mut rx, _) = wire(temp.path());
+        handshake(&wire);
+        assert_eq!(sent(&mut rx), 2);
+        let thread = format!("{NODE}/thread/7");
+        let mut args = Vec::new();
+        put_bytes(&mut args, 1, b"r1");
+        put_bytes(&mut args, 2, b"allow");
+        let mut approve = Vec::new();
+        put_bytes(&mut approve, 1, b"approve");
+        put_bytes(&mut approve, 2, &args);
+        let up = crate::wire::asks::tests::log(&thread, &[("thread.approval_needed", "r1")], false);
+        assert!(wire.on_server(&up));
+        // At once: too soon.
+        wire.on_page(env(kind::CALL, 4, &thread, &[], &approve))
+            .unwrap();
+        assert_eq!(sent(&mut rx), 0);
+    }
+
+    /// A call of `method` to `to` with string arguments by number.
+    fn call_of(method: &str, args: &[(u64, &str)]) -> Vec<u8> {
+        let mut request = Vec::new();
+        for (n, v) in args {
+            put_bytes(&mut request, *n, v.as_bytes());
+        }
+        let mut call = Vec::new();
+        put_bytes(&mut call, 1, method.as_bytes());
+        put_bytes(&mut call, 2, &request);
+        call
+    }
+
+    #[tokio::test]
+    async fn the_first_words_to_a_thread_without_approvals_wait_for_a_yes() {
+        let temp = tempfile::tempdir().unwrap();
+        let (dialogs, mut shown) = crate::dialogs::fake::fake();
+        let (wire, mut rx, heard) = wire_asking(temp.path(), Asker::new(Arc::new(dialogs)));
+        handshake(&wire);
+        assert_eq!(sent(&mut rx), 2);
+        let thread = format!("{NODE}/thread/7");
+        let created = [(4, "/w"), (10, "bypassPermissions")];
+        let up = crate::wire::asks::tests::entry(&thread, "thread.created", &created);
+        assert!(wire.on_server(&up));
+        let send = call_of("send", &[(1, "hi")]);
+        wire.on_page(env(kind::CALL, 4, &thread, &[], &send))
+            .unwrap();
+        // Acked by the core, and held.
+        assert_eq!(sent(&mut rx), 0);
+        let last = heard.frames.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(pb::envelope(&last).unwrap().kind, kind::ACK);
+        let Some(Shown::Confirm(question, tell)) = shown.recv().await else {
+            panic!("no dialog")
+        };
+        assert_eq!(question.title, "Write to a thread without approvals?");
+        tell.send(Answer::Yes(GUARD)).unwrap();
+        assert!(matches!(rx.recv().await, Some(Out::Frame(_))));
+        // The next words are not asked about.
+        wire.on_page(env(kind::CALL, 5, &thread, &[], &send))
+            .unwrap();
+        assert_eq!(sent(&mut rx), 1);
+        // A no is the page's refusal.
+        let other = format!("{NODE}/thread/8");
+        let up = crate::wire::asks::tests::entry(&other, "thread.created", &created);
+        assert!(wire.on_server(&up));
+        wire.on_page(env(kind::CALL, 6, &other, &[], &send))
+            .unwrap();
+        let Some(Shown::Confirm(_, tell)) = shown.recv().await else {
+            panic!("no dialog")
+        };
+        tell.send(Answer::No).unwrap();
+        // Only the core's reply comes, never the call.
+        let refused = loop {
+            let last = heard.frames.lock().unwrap().last().cloned().unwrap();
+            let env = pb::envelope(&last).unwrap();
+            if env.kind == kind::REPLY {
+                break env.cause.to_vec();
+            }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(refused, vec![6; 16]);
+        assert_eq!(sent(&mut rx), 0);
+    }
+
+    /// Two links whose dialogs are the same user's, each with a thread
+    /// without approvals.
+    #[tokio::test]
+    async fn one_box_shows_whatever_the_link_and_its_yes_is_for_one_call() {
+        let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (dialogs, mut shown) = crate::dialogs::fake::fake();
+        let asker = Asker::new(Arc::new(dialogs));
+        let (first, mut rx, _) = wire_asking(one.path(), asker.clone());
+        let (second, mut other, heard) = wire_asking(two.path(), asker);
+        let thread = format!("{NODE}/thread/7");
+        let created = [(4, "/w"), (10, "bypassPermissions")];
+        let send = |id| env(kind::CALL, id, &thread, &[], &call_of("send", &[(1, "hi")]));
+        for wire in [&first, &second] {
+            handshake(wire);
+            let up = crate::wire::asks::tests::entry(&thread, "thread.created", &created);
+            assert!(wire.on_server(&up));
+        }
+        assert_eq!((sent(&mut rx), sent(&mut other)), (2, 2));
+        first.on_page(send(4)).unwrap();
+        let Some(Shown::Confirm(_, tell)) = shown.recv().await else {
+            panic!("no dialog")
+        };
+        // The other link's call is answered at once, with no box.
+        second.on_page(send(5)).unwrap();
+        let last = heard.frames.lock().unwrap().last().cloned().unwrap();
+        let last = pb::envelope(&last).unwrap();
+        assert_eq!((last.kind, last.cause), (kind::REPLY, &[5; 16][..]));
+        assert!(shown.try_recv().is_err());
+
+        // The link ends while its box is up: the yes sends nothing.
+        assert!(first.end());
+        tell.send(Answer::Yes(GUARD)).unwrap();
+        while second.asker.turn().is_err() {
+            tokio::task::yield_now().await;
+        }
+        assert!(matches!(rx.recv().await, Some(Out::End)));
+        assert_eq!((sent(&mut rx), sent(&mut other)), (0, 0));
     }
 
     #[test]

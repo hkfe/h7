@@ -63,31 +63,73 @@ requires = { tool = "files:write", workspace = "write" }
 errors = ["h7/files_is_dir", "h7/files_io"]
 
 [errors.files_not_found]
+title = "Nothing is at this path"
 doc = "Nothing is at this path."
 message = "{path} does not exist"
 next = "check the path; relative paths start at the workspace folder"
 fields = { path = { n = 1, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.files_is_dir]
+title = "The path is a folder"
 doc = "The path is a folder where a file was expected."
 message = "{path} is a folder"
 next = "name a file, or use files.list for a folder"
 fields = { path = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.files_not_text]
+title = "The file is not UTF-8 text"
 doc = "The file is not UTF-8 text."
 message = "{path} is not UTF-8 text"
 next = "read it with files.read to get its bytes"
 fields = { path = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.files_too_large]
+title = "The file is too large to read at once"
 doc = "The file is larger than the call reads."
 message = "{path} is larger than {max} bytes"
 next = "read it with files.read and max_bytes, in parts"
 fields = { path = { n = 1, type = "string" }, max = { n = 2, type = "u64" } }
+class = "limit"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.files_io]
+title = "The operating system refused or failed"
 doc = "The operating system refused or failed."
 message = "{path}: {why}"
 next = "check the file's permissions and that the disk is not full"
 fields = { path = { n = 1, type = "string" }, why = { n = 2, type = "string" } }
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "yes"
+
+[scopes.read]
+doc = "Read files in your workspaces."
+basic = true
+
+[scopes.write]
+doc = "Write and remove files in your workspaces."
+implies = ["read"]
+sensitive = true
+
+[params.read]
+kind = "paths"
+token_tiers = { "$home" = ["official", "verified", "unverified"] }
+
+[params.write]
+kind = "paths"
+token_tiers = { "$home" = ["official", "verified", "unverified"] }

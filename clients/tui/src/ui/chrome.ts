@@ -13,7 +13,7 @@
 import { PICK_OPTIONS } from "@h7/client"
 
 import type { App } from "../state/app"
-import { statusSegments } from "./mounts"
+import { statusSegments, toneStyle } from "./mounts"
 import { measure, renderView } from "../view/node"
 import type { Bar } from "../view/store"
 import { type Line, type Span, type Style, clip, cutTo, plain, span, width } from "../view/text"
@@ -127,9 +127,10 @@ const SEGMENT_GAP = "   │   "
  * The segments joined by a bar, in `room` columns. When they do not fit,
  * parts go one at a time, the first ones first (a part is what lies
  * between ` · ` or the bar): the model before the agents waiting on you.
- * The last part left is cut with `…` rather than lost.
+ * The last part left is cut with `…` rather than lost. The part that holds
+ * `keep` goes after all the others.
  */
-export function fitParts(segments: Line[], room: number): Line {
+export function fitParts(segments: Line[], room: number, keep?: Span): Line {
   // Parts, each with the gap before it.
   const parts: { gap?: Span; part: Line }[] = []
   segments.forEach((segment, i) => {
@@ -144,110 +145,64 @@ export function fitParts(segments: Line[], room: number): Line {
     }
     if (part.length > 0) parts.push({ gap, part })
   })
-  const join = (from: number): Line => parts.slice(from).flatMap(({ gap, part }, i) => [...(i > 0 && gap ? [gap] : []), ...part])
-  for (let from = 0; from < parts.length; from++) {
-    const line = join(from)
+  const kept = keep && parts.find((p) => p.part.includes(keep))
+  const left = [...parts]
+  while (left.length > 0) {
+    const line = left.flatMap(({ gap, part }, i) => [...(i > 0 && gap ? [gap] : []), ...part])
     if (width(plain(line)) <= room) return line
+    if (left.length === 1) break
+    left.splice(left[0] === kept ? 1 : 0, 1)
   }
-  if (parts.length === 0 || room < 2) return []
+  if (left.length === 0 || room < 2) return []
   // One part, still too wide: its start, and `…`.
-  return [...clip(parts[parts.length - 1]!.part, room - 1), span("…", T3)]
+  return [...clip(left[0]!.part, room - 1), span("…", T3)]
 }
 
 const ERR: Style = { fg: "err" }
 
-/** `14:05`, local time. */
-function timeOfDay(ms: number): string {
-  const d = new Date(ms)
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`
+/** The widest an account's name is in the status line. */
+const ACCOUNT_COLUMNS = 24
+
+/** The account the thread is on, when its provider has more than one: `Work`, or `Work (removed)`. */
+export function accountSpan(app: App): Span | undefined {
+  const on = app.account()
+  return on && span(`${cutTo(on.name, ACCOUNT_COLUMNS)}${on.removed ? " (removed)" : ""}`, on.removed ? ERR : T2)
 }
 
-/** A window's share used: dim below 80%, plain to 95%, then red. */
-function share(label: string, used: number): Span[] {
-  const pct = Math.round(Math.min(1, Math.max(0, used)) * 100)
-  return [span(`${label} `, T3), span(`${pct}%`, used >= 0.95 ? ERR : used >= 0.8 ? T2 : T3)]
-}
+/** The mode option the status line names: the one `actions.pick_mode` opens. */
+// h7-lint: mirrors ACTIONS: the option the pick action opens.
+const MODE_OPTION = PICK_OPTIONS["actions.pick_mode"] ?? ""
+
+/** The effort option named after the model: the one `actions.pick_effort` opens. */
+// h7-lint: mirrors ACTIONS: the option the pick action opens.
+const EFFORT_OPTION = PICK_OPTIONS["actions.pick_effort"] ?? ""
 
 /**
- * The account's usage limits, as the thread's backend reports them:
- * `5h 42% · week 18%`, or `limited · resets 14:05` while the backend
- * refuses turns. Nothing before the backend reported any.
- */
-export function usageSegment(app: App): Line | undefined {
-  const l = app.usageLimits
-  if (!l) return undefined
-  if (l.limited) return [span("limited", ERR), ...(l.resetsAtMs ? [span(" · resets ", T3), span(timeOfDay(l.resetsAtMs), T2)] : [])]
-  const parts: Span[][] = []
-  if (l.session !== undefined) parts.push(share("5h", l.session))
-  if (l.weekly !== undefined) parts.push(share("week", l.weekly))
-  if (parts.length === 0) return undefined
-  return parts.flatMap((p, i) => (i > 0 ? [span(PART_GAP, T4), ...p] : p))
-}
-
-/** The mode option the status line names: the one `ui.pick_mode` opens. */
-const MODE_OPTION = PICK_OPTIONS["ui.pick_mode"] ?? ""
-
-/** The effort option named after the model: the one `ui.pick_effort` opens. */
-const EFFORT_OPTION = PICK_OPTIONS["ui.pick_effort"] ?? ""
-
-/** The context meter's cells. */
-const METER = 6
-
-/** Cells of a `cells`-wide meter that are on at `pct`: at least one above 0, all at 100. */
-export function meterOn(pct: number, cells = METER): number {
-  const on = Math.floor((pct / 100) * cells + 0.5)
-  return Math.min(pct > 0 ? Math.max(on, 1) : on, cells)
-}
-
-/** How full the context is, 0 to 100; none when the window is not known. */
-export function contextPercent(used: number | undefined, window: number | undefined): number | undefined {
-  if (!window || window <= 0) return undefined
-  return Math.floor((Math.min(used ?? 0, window) * 100) / window + 0.5)
-}
-
-/** `950`, `12k`. */
-function roundTokens(n: number): string {
-  return n >= 1000 ? `${Math.floor(n / 1000 + 0.5)}k` : String(Math.floor(n))
-}
-
-/**
- * The thread's own part of the status line, as 0.5's status plugin drew
- * it: `opus 5.5 high · ────── 21% · $1.84`. The model as the catalog
- * labels it (else the Thread node's model id) and its effort; how full the
- * context is (or `12k context` while the window is not known); what the
- * thread has cost. Parts with nothing to say are left out.
+ * The thread's own part of the status line: `opus 5.5 high`, the model as
+ * the catalog labels it (else the Thread node's model id) and its effort.
+ * The status plugin draws the context, the cost and the usage limits.
  */
 export function threadSegment(app: App): Line | undefined {
-  const parts: Span[][] = []
   const labels = app.selectionLabels()
   const model = labels.model ?? app.session?.model
-  if (model) {
-    const effort = labels.options[EFFORT_OPTION]
-    parts.push([span(model, T2), ...(effort ? [span(` ${effort}`, T3)] : [])])
-  }
-  const usage = app.threadUsage()
-  const pct = contextPercent(usage?.contextTokens, usage?.contextWindow)
-  if (pct !== undefined) {
-    const on = meterOn(pct)
-    parts.push([span("─".repeat(on), { fg: "meter_on" }), span("─".repeat(METER - on), { fg: "meter_off" }), span(` ${pct}%`, T2)])
-  } else if ((usage?.contextTokens ?? 0) > 0) parts.push([span(`${roundTokens(usage!.contextTokens!)} context`, T2)])
-  if ((usage?.costUsd ?? 0) > 0) parts.push([span(`$${usage!.costUsd!.toFixed(2)}`, T2)])
-  if (parts.length === 0) return undefined
-  return parts.flatMap((p, i) => (i > 0 ? [span(PART_GAP, T4), ...p] : p))
+  if (!model) return undefined
+  const effort = labels.options[EFFORT_OPTION]
+  return [span(model, T2), ...(effort ? [span(` ${effort}`, T3)] : [])]
 }
 
 /**
  * The status line: the thread's mode as the server labels it (or a toast, or that the window
- * reconnects) on the left; on the right the plugins' `status` segment
- * views (by order), then the thread's model, context and cost
- * (`threadSegment`), then the scripts' segments, in order
+ * reconnects) on the left; on the right the thread's model
+ * (`threadSegment`), then the plugins' `status` segment views (by order),
+ * then their `status` mounts (the status plugin's context, cost and usage
+ * limits among them), then the scripts' segments, in order
  * of their keys, joined by `│`, then `update 0.5.1 ready, switches when
  * idle` while `h7 update` waits, then `◆ 2 need you ctrl+n` while threads
  * no window shows wait for an answer, then `3 waiting on limits` while
- * calls wait on the server's limits, then the account's usage windows
- * (`5h 42% · week 18%`), then H7's own (keys from `~`, such
- * as `~h7.health`). When room is short the views go first, then the
- * scripts', then the count, and H7's own last.
+ * calls wait on the server's limits, then the name of the account the
+ * thread is on, then H7's own (keys from `~`, such as `~h7.health`). When
+ * room is short the views go first, then the scripts', then the count, then
+ * H7's own; the account's name stays longest, as it says where the text goes.
  * Its key is H7's ctrl+n, which opens the one that has waited longest.
  */
 export function statusLine(app: App, columns: number, own?: Line): Line {
@@ -255,7 +210,7 @@ export function statusLine(app: App, columns: number, own?: Line): Line {
   const left: Line = app.reconnecting
     ? [span("  "), span(app.serverStopped ? "h7-server stopped, waiting for it to start again…" : "reconnecting to h7-server…", T2)]
     : toast
-      ? [span("  "), span(toast, T1)]
+      ? [span("  "), span(toast, toneStyle(app.toast?.tone))]
       : app.cursor
         ? [span("  "), span("transcript", ACCB), span("  j k move · enter open · ? who drew it · esc back", T3)]
         : [span("  "), ...(own ?? [span(app.selectionLabels().options[MODE_OPTION] ?? "", ACCB)])]
@@ -265,19 +220,19 @@ export function statusLine(app: App, columns: number, own?: Line): Line {
   const waiting = app.needYou()
   if (app.updateReady) segments.push([span(`update ${app.updateReady} ready`, ACCB), span(", switches when idle", T2)])
   if (waiting > 0) segments.push([span("◆", ACCB), span(` ${waiting} need you`, T1), span(" ctrl+n", T3)])
-  // The server's limits: what waits on them (spec 10.1), then the account's usage windows.
+  // What waits on the server's limits (spec 10.1).
   if (app.serverWaits > 0) segments.push([span(`${app.serverWaits} waiting`, T2), span(" on limits", T3)])
-  const usage = usageSegment(app)
-  if (usage) segments.push(usage)
+  const account = accountSpan(app)
+  if (account) segments.push([account])
   segments.push(...keyed.filter(([k]) => k.startsWith("~")).map(([, s]) => s.spans))
   const room = Math.max(0, columns - width(plain(left)) - 4)
-  const pieces = fitParts(segments, room)
+  const pieces = fitParts(segments, room, account)
   // The plugins' views, before the rest, in what the rest leaves: they go first when room is short.
   const bar = span(SEGMENT_GAP, T4)
   const views = barSegments(app, "status", room - width(plain(pieces)) - (pieces.length > 0 ? width(SEGMENT_GAP) : 0), bar)
   const drawn: Line = views.length > 0 && pieces.length > 0 ? [...views, bar, ...pieces] : [...views, ...pieces]
-  // The thread's model, context and cost (0.5's status plugin), first, in
-  // what the rest leaves: they go before the plugins' views.
+  // The thread's model, first, in what the rest leaves: it goes before the
+  // plugins' views.
   const thread = threadSegment(app)
   const threadRoom = room - width(plain(drawn)) - (drawn.length > 0 ? width(SEGMENT_GAP) : 0)
   const mine = thread ? fitParts([thread], threadRoom) : []

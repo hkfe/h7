@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta name="robots" content="noindex">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dispatch · H7 plugins</title>
+<meta name="description" content="/dispatch &lt;what went wrong&gt;: files an Automated Internal Dispatch issue on hkfe/h7 and has a local agent fix it, with a toast when done">
+<meta name="theme-color" content="#ff6a1f">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+<link rel="preload" href="/fonts/geist-pixel-Square.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/instrument-sans-wght.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/home.css?v=aa54d8eb">
+<link rel="stylesheet" href="/pages.css?v=fe176f66">
+<script src="/h.js?v=d982c705"></script>
+<script src="/site.js?v=6ef19c5d" defer></script>
+</head>
+<body class="sub-page plugins plug-one has-hb">
+<a class="skip" href="#content">Skip to the content</a>
+<div class="masthead" data-mast>
+  <header class="top wrap">
+    <a class="brand" href="/" aria-label="H7, home"><svg viewBox="0 0 12.9 7.9" width="52" height="32" fill="currentColor" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9"/><rect x="1" y="0" width=".9" height=".9"/><rect x="7" y="0" width=".9" height=".9"/><rect x="8" y="0" width=".9" height=".9"/><rect x="9" y="0" width=".9" height=".9"/><rect x="10" y="0" width=".9" height=".9"/><rect x="11" y="0" width=".9" height=".9"/><rect x="12" y="0" width=".9" height=".9"/><rect x="0" y="1" width=".9" height=".9"/><rect x="1" y="1" width=".9" height=".9"/><rect x="7" y="1" width=".9" height=".9"/><rect x="8" y="1" width=".9" height=".9"/><rect x="9" y="1" width=".9" height=".9"/><rect x="10" y="1" width=".9" height=".9"/><rect x="11" y="1" width=".9" height=".9"/><rect x="12" y="1" width=".9" height=".9"/><rect x="0" y="2" width=".9" height=".9"/><rect x="1" y="2" width=".9" height=".9"/><rect x="2" y="2" width=".9" height=".9"/><rect x="3" y="2" width=".9" height=".9"/><rect x="4" y="2" width=".9" height=".9"/><rect x="11" y="2" width=".9" height=".9"/><rect x="12" y="2" width=".9" height=".9"/><rect x="0" y="3" width=".9" height=".9"/><rect x="1" y="3" width=".9" height=".9"/><rect x="4" y="3" width=".9" height=".9"/><rect x="5" y="3" width=".9" height=".9"/><rect x="10" y="3" width=".9" height=".9"/><rect x="11" y="3" width=".9" height=".9"/><rect x="0" y="4" width=".9" height=".9"/><rect x="1" y="4" width=".9" height=".9"/><rect x="4" y="4" width=".9" height=".9"/><rect x="5" y="4" width=".9" height=".9"/><rect x="9" y="4" width=".9" height=".9"/><rect x="10" y="4" width=".9" height=".9"/><rect x="0" y="5" width=".9" height=".9"/><rect x="1" y="5" width=".9" height=".9"/><rect x="4" y="5" width=".9" height=".9"/><rect x="5" y="5" width=".9" height=".9"/><rect x="9" y="5" width=".9" height=".9"/><rect x="10" y="5" width=".9" height=".9"/><rect x="0" y="6" width=".9" height=".9"/><rect x="1" y="6" width=".9" height=".9"/><rect x="4" y="6" width=".9" height=".9"/><rect x="5" y="6" width=".9" height=".9"/><rect x="9" y="6" width=".9" height=".9"/><rect x="10" y="6" width=".9" height=".9"/><rect x="0" y="7" width=".9" height=".9"/><rect x="1" y="7" width=".9" height=".9"/><rect x="4" y="7" width=".9" height=".9"/><rect x="5" y="7" width=".9" height=".9"/><rect x="9" y="7" width=".9" height=".9"/><rect x="10" y="7" width=".9" height=".9"/></svg></a>
+    <nav class="top-nav" aria-label="Site">
+      <a href="/docs/">Docs</a>
+      <a href="/plugins/" aria-current="page">Plugins</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/changelog/">Changelog</a>
+    </nav>
+    <div class="top-end">
+      <a class="top-gh" href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+      <a class="key key-s key-ember" href="/#install">Install</a>
+      <details class="top-menu">
+        <summary>Menu</summary>
+        <nav aria-label="Site, on a small screen">
+          <a href="/docs/">Docs</a>
+          <a href="/plugins/" aria-current="page">Plugins</a>
+          <a href="/roadmap/">Roadmap</a>
+          <a href="/changelog/">Changelog</a>
+          <a href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+        </nav>
+      </details>
+    </div>
+  </header>
+</div>
+<div class="hb" aria-hidden="true" style="--art:url(/img/art/block-dispatch.svg);--ah:8"></div>
+<div class="pv-hero"><div class="wrap">
+  <div class="pv-id">
+    <p class="pv-crumb"><a href="/plugins/">Plugins</a></p>
+    <h1>dispatch</h1>
+    <p class="pv-lede">/dispatch &lt;what went wrong&gt;: files an Automated Internal Dispatch issue on hkfe/h7 and has a local agent fix it, with a toast when done.</p>
+    <p class="pv-meta"><span class="chip on"><i></i>Ships with H7</span><a class="pp-gh" href="https://github.com/hkfe/h7/tree/staging/plugins/dispatch">View on GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a></p>
+  </div>
+  <div class="pv-get"><p class="pv-get-h pv-have">Already installed. <span>It ships with H7.</span></p><div class="inst-cmd pq-bar"><code><span class="pr" aria-hidden="true">$ </span>h7 plugin reset-defaults dispatch</code><button type="button" class="key key-ink copy" data-copy="h7 plugin reset-defaults dispatch" hidden>Copy</button></div><p class="pv-get-n">Only if you removed or changed it: this brings the shipped one back.</p></div>
+</div></div>
+
+<main id="content" class="wrap pv">
+  <div class="pv-main"><figure class="pv-shot" style="--w:815px"><img src="/plugins/dispatch/assets/status.png" width="815" height="252" decoding="async" alt="A capture of what the dispatch plugin draws in the terminal app."><figcaption>A capture from the H7 terminal app.</figcaption></figure><section class="pv-does"><h2>What it does</h2><p>Run it in a thread inside a clone of the repository (or set <code>clone</code>). Where H7 refuses a step (running <code>git</code> or <code>gh</code>, setting the agent's permission mode, giving it its instructions), dispatch says why in a toast and stops. An issue already filed gets a comment that no fix is being worked on, and the worktree goes again.</p></section></div>
+  <aside class="pv-side tall"><section class="pv-perm" aria-labelledby="perm"><header><h2 id="perm">What it may use</h2><span>7 services</span></header><ul><li><div class="pv-s"><code>backends</code></div><p>Writes the issue&#x27;s title and summary from your report.</p></li><li><div class="pv-s"><code>exec</code><span class="tg hot">powerful</span><span class="tg">runs gh, git</span></div><p>Files the issue and fills the pull request with gh; reads your clone&#x27;s remote and upstream, and counts a worktree&#x27;s unpushed commits, with git.</p></li><li><div class="pv-s"><code>git</code><span class="tg">scope: write</span></div><p>Makes the agent&#x27;s worktree from the fetched base, and removes it once its pull request is merged or closed.</p></li><li><div class="pv-s"><code>files</code></div><p>Keeps .worktrees/ out of git status with a .gitignore inside it.</p></li><li><div class="pv-s"><code>threads</code></div><p>Reads the thread you report from (its folder and recent events) and the agent&#x27;s run, and starts the agent&#x27;s thread.</p></li><li><div class="pv-s"><code>thread</code></div><p>Gives the agent its instructions, and sets its permission mode.</p></li><li><div class="pv-s"><code>storage</code></div><p>Keeps the last 20 dispatches for /dispatch status.</p></li></ul><p class="pv-perm-n">H7 shows you this list before you install a plugin. An update asks again only when it adds to the list. The install prompt marks the powerful services too.</p></section><dl class="pv-facts"><div><dt>Version</dt><dd>0.6.1</dd></div><div><dt>Publisher</dt><dd>Official, H7's own</dd></div><div><dt>Category</dt><dd>git, workflow</dd></div><div><dt>Folder</dt><dd><code>~/.h7/plugins/dispatch/</code></dd></div></dl></aside>
+  <div class="pv-ref"><section class="pv-sec"><h2>Commands</h2><dl><div><dt><code>/dispatch</code></dt><dd>Report a problem: files an issue and has an agent fix it</dd></div></dl></section><section class="pv-sec"><h2>Settings</h2><dl><div><dt><code>repo</code></dt><dd><b>Repository</b>Where issues and pull requests go.<span class="pv-tags"><span class=tg>string</span><span class=tg>default &quot;hkfe/h7&quot;</span></span></dd></div><div><dt><code>base</code></dt><dd><b>Base branch</b>The branch to fix. Empty: this folder&#x27;s upstream when it is a clone of the repository and GitHub has it, else the repository&#x27;s default branch.<span class="pv-tags"><span class=tg>string</span><span class=tg>default &quot;&quot;</span></span></dd></div><div><dt><code>clone</code></dt><dd><b>Clone</b>A clone of the repository to make worktrees in. Empty: the thread&#x27;s folder, when it is one.<span class="pv-tags"><span class=tg>path</span></span></dd></div><div><dt><code>model</code></dt><dd><b>Summary model</b>The model that writes the issue&#x27;s title and summary.<span class="pv-tags"><span class=tg>model</span><span class=tg>default &quot;haiku&quot;</span></span></dd></div><div><dt><code>agent_model</code></dt><dd><b>Agent model</b>The agent&#x27;s model. Empty: your default.<span class="pv-tags"><span class=tg>model</span></span></dd></div><div><dt><code>agent_mode</code></dt><dd><b>Agent permission mode</b>bypassPermissions: the agent never asks. Any other mode stops it at each approval.<span class="pv-tags"><span class=tg>enum</span><span class=tg>default &quot;bypassPermissions&quot;</span><span class=tg>advanced</span></span></dd></div><div><dt><code>events</code></dt><dd><b>Recent events in the issue</b>Kinds only: event kinds, tool names and sizes. Full: also prompts, commands, paths and error output, scrubbed.<span class="pv-tags"><span class=tg>enum</span><span class=tg>default &quot;default&quot;</span></span></dd></div></dl></section></div>
+  <nav class="pager" aria-label="Other plugins"><a class="prev" href="/plugins/discord/"><span class="label">Previous</span>discord</a><a class="next" href="/plugins/fork/"><span class="label">Next</span>fork</a></nav>
+</main>
+<footer class="foot">
+  <div class="wrap">
+    <p class="foot-say"><span>A platform for all your agents.</span> <span>We cover the infrastructure for you.</span></p>
+    <div class="foot-row">
+      <a class="foot-mark" href="/" aria-label="H7, home"><svg class="footmark" data-mark="13" viewBox="0 0 12.9 7.9" width="208" height="128" fill="#ff6a1f" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="0" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="0" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="0" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="0" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="0" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="0" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="0" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="1" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="1" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="1" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="1" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="1" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="1" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="1" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="1" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="2" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="2" width=".9" height=".9" data-c="1" data-y="1"/><rect x="2" y="2" width=".9" height=".9" data-c="2" data-y="1"/><rect x="3" y="2" width=".9" height=".9" data-c="3" data-y="1"/><rect x="4" y="2" width=".9" height=".9" data-c="4" data-y="1"/><rect x="11" y="2" width=".9" height=".9" data-c="11" data-y="1"/><rect x="12" y="2" width=".9" height=".9" data-c="12" data-y="1"/><rect x="0" y="3" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="3" width=".9" height=".9" data-c="1" data-y="1"/><rect x="4" y="3" width=".9" height=".9" data-c="4" data-y="1"/><rect x="5" y="3" width=".9" height=".9" data-c="5" data-y="1"/><rect x="10" y="3" width=".9" height=".9" data-c="10" data-y="1"/><rect x="11" y="3" width=".9" height=".9" data-c="11" data-y="1"/><rect x="0" y="4" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="4" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="4" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="4" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="4" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="4" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="5" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="5" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="5" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="5" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="5" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="5" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="6" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="6" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="6" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="6" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="6" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="6" width=".9" height=".9" data-c="10" data-y="3"/><rect x="0" y="7" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="7" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="7" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="7" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="7" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="7" width=".9" height=".9" data-c="10" data-y="3"/></svg></a>
+      <div class="foot-go">
+        <a class="key key-ember key-go" href="/#install">Install H7</a>
+        <p>Free. No account.</p>
+      </div>
+    </div>
+    <div class="foot-base">
+      <nav class="foot-nav" aria-label="Footer">
+        <a href="/docs/">Docs</a><a href="/plugins/">Plugins</a><a href="/roadmap/">Roadmap</a><a href="/changelog/">Changelog</a><a href="/status/">Status</a><a href="https://github.com/hkfe/h7">GitHub</a><a href="/docs/guide/privacy/">Privacy</a>
+      </nav>
+      <p>H7 is early. Expect changes.</p>
+    </div>
+  </div>
+  <div class="edge edge-o foot-edge" aria-hidden="true"></div>
+</footer>
+</body>
+</html>

@@ -33,7 +33,11 @@ test("a program that is no h7-server of the version is refused", () => {
 
 test("a testkit build is refused, and a right server is not", () => {
   checkServer("h7-server", "1.2.3", () => "h7-server 1.2.3")
+  // A build that knows its commit names it.
+  checkServer("h7-server", "1.2.3-dev", () => "h7-server 1.2.3-dev+cf747ae")
+  expect(() => checkServer("h7-server", "1.2.3", () => "h7-server 1.2.3-dev+cf747ae")).toThrow("-dev")
   expect(() => checkServer("h7-server", "1.2.3", () => "h7-server 1.2.3+testkit")).toThrow("+testkit")
+  expect(() => checkServer("h7-server", "1.2.3", () => "h7-server 1.2.3+cf747ae+testkit")).toThrow("+testkit")
 })
 
 test("a home without a server does not answer", async () => {

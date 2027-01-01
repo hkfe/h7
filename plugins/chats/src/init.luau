@@ -11,42 +11,24 @@ local Thread = h7:GetService("Thread")
 
 local Name = require("./name")
 
-local notes = 0
+-- What a command answers: its text and tone.
+type Said = { Text: string, Tone: "normal" | "warn" }
 
--- A short note; the client hides it after a few seconds.
-local function toast(text: string, tone: string?)
-	notes += 1
-	local id = "note-" .. notes
-	UI:Mount({
-		Id = id,
-		Slot = "toast",
-		Render = function()
-			return UI.Text({ Text = text, Tone = tone or "normal" })
-		end,
-	})
-	Tasks:Delay(10000, function()
-		UI:Unmount(id)
-	end)
+local function failed(what: string, err: any): Said
+	return { Text = what .. ": " .. (if err and err.message then err.message else "it failed"), Tone = "warn" }
 end
 
-local function failed(what: string, err: any)
-	toast(what .. ": " .. (if err and err.message then err.message else "it failed"), "warn")
-end
-
-local function rename(thread: string, text: string)
+-- Names the thread; waits for H7, so call it in a handler or a task.
+local function rename(thread: string, text: string): Said
 	local name = Name.clean(text)
 	if name == "" then
-		toast("a chat's name cannot be empty", "warn")
-		return
+		return { Text = "a chat's name cannot be empty", Tone = "warn" }
 	end
-	Tasks:Spawn(function()
-		local _, err = Thread:At(thread):Rename(name):Await()
-		if err then
-			failed("rename", err)
-		else
-			toast("renamed to " .. name)
-		end
-	end)
+	local _, err = Thread:At(thread):Rename(name):Await()
+	if err then
+		return failed("rename", err)
+	end
+	return { Text = "renamed to " .. name, Tone = "normal" }
 end
 
 -- /rename alone: a field on the thread, until enter.
@@ -71,49 +53,47 @@ local function openField(thread: string)
 				Value = name,
 				OnSubmit = function()
 					closeField(thread)
-					rename(thread, name:Get())
+					-- Not a command: the answer is a note, in the window
+					-- that typed it.
+					Tasks:Spawn(function()
+						local said = rename(thread, name:Get())
+						UI:Notify(said.Text, { Tone = said.Tone, Group = "chats" })
+					end)
 				end,
 			})
 		end,
 	})
 end
 
-local function threadOf(inv: any): string?
-	if not inv.Thread or inv.Thread == "" then
-		toast("open a chat first", "warn")
-		return nil
-	end
-	return inv.Thread
-end
+local NO_CHAT: Said = { Text = "open a chat first", Tone = "warn" }
 
-Input:Command("rename", function(inv)
-	local thread = threadOf(inv)
-	if not thread then
-		return
+-- Each command's return value is its reply, in the window that ran it.
+Input:Command("rename", function(inv): Said?
+	local thread = inv.Thread
+	if not thread or thread == "" then
+		return NO_CHAT
 	end
 	if Name.clean(inv.Args or "") ~= "" then
-		rename(thread, inv.Args)
+		return rename(thread, inv.Args)
 	elseif field[thread] then
 		closeField(thread)
 	else
 		openField(thread)
 	end
+	return nil
 end)
 
 local function pin(pinned: boolean)
-	return function(inv)
-		local thread = threadOf(inv)
-		if not thread then
-			return
+	return function(inv): Said
+		local thread = inv.Thread
+		if not thread or thread == "" then
+			return NO_CHAT
 		end
-		Tasks:Spawn(function()
-			local _, err = Thread:At(thread):Pin(pinned):Await()
-			if err then
-				failed(if pinned then "pin" else "unpin", err)
-			else
-				toast(if pinned then "pinned" else "unpinned")
-			end
-		end)
+		local _, err = Thread:At(thread):Pin(pinned):Await()
+		if err then
+			return failed(if pinned then "pin" else "unpin", err)
+		end
+		return { Text = if pinned then "pinned" else "unpinned", Tone = "normal" }
 	end
 end
 

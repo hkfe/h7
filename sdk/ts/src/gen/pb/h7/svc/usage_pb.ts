@@ -13,7 +13,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file h7/svc/usage.proto.
  */
 export const file_h7_svc_usage: GenFile = /*@__PURE__*/
-  fileDesc("ChJoNy9zdmMvdXNhZ2UucHJvdG8SDGg3LnN2Yy51c2FnZSLfAQoGQnVkZ2V0EhkKDHRva2VuX2J1ZGdldBgBIAEoBEgAiAEBEhgKC3Rva2Vuc191c2VkGAIgASgESAGIAQESGwoOd2FsbF9idWRnZXRfbXMYAyABKARIAogBARIYCgtjb25jdXJyZW5jeRgEIAEoDUgDiAEBEhIKCmV4cGlyZXNfYXQYBSABKAQSEQoJaXNvbGF0aW9uGAYgASgJQg8KDV90b2tlbl9idWRnZXRCDgoMX3Rva2Vuc191c2VkQhEKD193YWxsX2J1ZGdldF9tc0IOCgxfY29uY3VycmVuY3kiqwEKCERheVVzYWdlEgsKA2RheRgBIAEoCRINCgVtb2RlbBgCIAEoCRIUCgxpbnB1dF90b2tlbnMYAyABKAQSFQoNb3V0cHV0X3Rva2VucxgEIAEoBBIZChFjYWNoZV9yZWFkX3Rva2VucxgFIAEoBBIaChJjYWNoZV93cml0ZV90b2tlbnMYBiABKAQSEAoIY29zdF91c2QYByABKAESDQoFdHVybnMYCCABKA0iNQoKUGx1Z2luQm9vaxInCgRyb3dzGAEgAygLMhkuaDcuc3ZjLnVzYWdlLlBsdWdpblVzYWdlIocBCgtQbHVnaW5Vc2FnZRILCgNkYXkYASABKAkSDgoGcGx1Z2luGAIgASgJEg0KBW1vZGVsGAMgASgJEg0KBWNhbGxzGAQgASgNEhQKDGlucHV0X3Rva2VucxgFIAEoBBIVCg1vdXRwdXRfdG9rZW5zGAYgASgEEhAKCGNvc3RfdXNkGAcgASgBIjEKCVVzYWdlQm9vaxIkCgRyb3dzGAEgAygLMhYuaDcuc3ZjLnVzYWdlLkRheVVzYWdlIg8KDUJ1ZGdldFJlcXVlc3QiMwoLQnVkZ2V0UmVwbHkSJAoGYnVkZ2V0GAEgASgLMhQuaDcuc3ZjLnVzYWdlLkJ1ZGdldCIzCgtEYXlzUmVxdWVzdBIWCglzaW5jZV9kYXkYASABKAlIAIgBAUIMCgpfc2luY2VfZGF5IjEKCURheXNSZXBseRIkCgRyb3dzGAEgAygLMhYuaDcuc3ZjLnVzYWdlLkRheVVzYWdlIjYKDlBsdWdpbnNSZXF1ZXN0EhYKCXNpbmNlX2RheRgBIAEoCUgAiAEBQgwKCl9zaW5jZV9kYXkiNwoMUGx1Z2luc1JlcGx5EicKBHJvd3MYASADKAsyGS5oNy5zdmMudXNhZ2UuUGx1Z2luVXNhZ2UigwEKEVBsdWdpbkNhbGxlZEV2ZW50Eg4KBnBsdWdpbhgBIAEoCRINCgVtb2RlbBgCIAEoCRIUCgxpbnB1dF90b2tlbnMYAyABKAQSFQoNb3V0cHV0X3Rva2VucxgEIAEoBBIVCghjb3N0X3VzZBgFIAEoAUgAiAEBQgsKCV9jb3N0X3VzZCIhChJVc2FnZUZhaWxlZERldGFpbHMSCwoDd2h5GAEgASgJMsoBCgVVc2FnZRJACgZCdWRnZXQSGy5oNy5zdmMudXNhZ2UuQnVkZ2V0UmVxdWVzdBoZLmg3LnN2Yy51c2FnZS5CdWRnZXRSZXBseRI6CgREYXlzEhkuaDcuc3ZjLnVzYWdlLkRheXNSZXF1ZXN0GhcuaDcuc3ZjLnVzYWdlLkRheXNSZXBseRJDCgdQbHVnaW5zEhwuaDcuc3ZjLnVzYWdlLlBsdWdpbnNSZXF1ZXN0GhouaDcuc3ZjLnVzYWdlLlBsdWdpbnNSZXBseWIGcHJvdG8z");
+  fileDesc("ChJoNy9zdmMvdXNhZ2UucHJvdG8SDGg3LnN2Yy51c2FnZSLfAQoGQnVkZ2V0EhkKDHRva2VuX2J1ZGdldBgBIAEoBEgAiAEBEhgKC3Rva2Vuc191c2VkGAIgASgESAGIAQESGwoOd2FsbF9idWRnZXRfbXMYAyABKARIAogBARIYCgtjb25jdXJyZW5jeRgEIAEoDUgDiAEBEhIKCmV4cGlyZXNfYXQYBSABKAQSEQoJaXNvbGF0aW9uGAYgASgJQg8KDV90b2tlbl9idWRnZXRCDgoMX3Rva2Vuc191c2VkQhEKD193YWxsX2J1ZGdldF9tc0IOCgxfY29uY3VycmVuY3kizQEKCERheVVzYWdlEgsKA2RheRgBIAEoCRINCgVtb2RlbBgCIAEoCRIUCgxpbnB1dF90b2tlbnMYAyABKAQSFQoNb3V0cHV0X3Rva2VucxgEIAEoBBIZChFjYWNoZV9yZWFkX3Rva2VucxgFIAEoBBIaChJjYWNoZV93cml0ZV90b2tlbnMYBiABKAQSEAoIY29zdF91c2QYByABKAESDQoFdHVybnMYCCABKA0SFAoHYmFja2VuZBgJIAEoCUgAiAEBQgoKCF9iYWNrZW5kItMBCgpQbGFuTGltaXRzEg8KB2JhY2tlbmQYASABKAkSFAoHc2Vzc2lvbhgCIAEoAUgAiAEBEhMKBndlZWtseRgDIAEoAUgBiAEBEhkKDHJlc2V0c19hdF9tcxgEIAEoBEgCiAEBEg8KB2xpbWl0ZWQYBSABKAgSFwoKcGFpZF9leHRyYRgGIAEoCEgDiAEBEg0KBWF0X21zGAcgASgEQgoKCF9zZXNzaW9uQgkKB193ZWVrbHlCDwoNX3Jlc2V0c19hdF9tc0INCgtfcGFpZF9leHRyYSI6Cg5QbGFuTGltaXRzQm9vaxIoCgZsaW1pdHMYASADKAsyGC5oNy5zdmMudXNhZ2UuUGxhbkxpbWl0cyI1CgpQbHVnaW5Cb29rEicKBHJvd3MYASADKAsyGS5oNy5zdmMudXNhZ2UuUGx1Z2luVXNhZ2UihwEKC1BsdWdpblVzYWdlEgsKA2RheRgBIAEoCRIOCgZwbHVnaW4YAiABKAkSDQoFbW9kZWwYAyABKAkSDQoFY2FsbHMYBCABKA0SFAoMaW5wdXRfdG9rZW5zGAUgASgEEhUKDW91dHB1dF90b2tlbnMYBiABKAQSEAoIY29zdF91c2QYByABKAEiMQoJVXNhZ2VCb29rEiQKBHJvd3MYASADKAsyFi5oNy5zdmMudXNhZ2UuRGF5VXNhZ2UiDwoNQnVkZ2V0UmVxdWVzdCIzCgtCdWRnZXRSZXBseRIkCgZidWRnZXQYASABKAsyFC5oNy5zdmMudXNhZ2UuQnVkZ2V0IjMKC0RheXNSZXF1ZXN0EhYKCXNpbmNlX2RheRgBIAEoCUgAiAEBQgwKCl9zaW5jZV9kYXkiMQoJRGF5c1JlcGx5EiQKBHJvd3MYASADKAsyFi5oNy5zdmMudXNhZ2UuRGF5VXNhZ2UiDwoNTGltaXRzUmVxdWVzdCI3CgtMaW1pdHNSZXBseRIoCgZsaW1pdHMYASADKAsyGC5oNy5zdmMudXNhZ2UuUGxhbkxpbWl0cyI2Cg5QbHVnaW5zUmVxdWVzdBIWCglzaW5jZV9kYXkYASABKAlIAIgBAUIMCgpfc2luY2VfZGF5IjcKDFBsdWdpbnNSZXBseRInCgRyb3dzGAEgAygLMhkuaDcuc3ZjLnVzYWdlLlBsdWdpblVzYWdlIhQKEkxpbWl0c0NoYW5nZWRFdmVudCKDAQoRUGx1Z2luQ2FsbGVkRXZlbnQSDgoGcGx1Z2luGAEgASgJEg0KBW1vZGVsGAIgASgJEhQKDGlucHV0X3Rva2VucxgDIAEoBBIVCg1vdXRwdXRfdG9rZW5zGAQgASgEEhUKCGNvc3RfdXNkGAUgASgBSACIAQFCCwoJX2Nvc3RfdXNkIiEKElVzYWdlRmFpbGVkRGV0YWlscxILCgN3aHkYASABKAkyjAIKBVVzYWdlEkAKBkJ1ZGdldBIbLmg3LnN2Yy51c2FnZS5CdWRnZXRSZXF1ZXN0GhkuaDcuc3ZjLnVzYWdlLkJ1ZGdldFJlcGx5EjoKBERheXMSGS5oNy5zdmMudXNhZ2UuRGF5c1JlcXVlc3QaFy5oNy5zdmMudXNhZ2UuRGF5c1JlcGx5EkAKBkxpbWl0cxIbLmg3LnN2Yy51c2FnZS5MaW1pdHNSZXF1ZXN0GhkuaDcuc3ZjLnVzYWdlLkxpbWl0c1JlcGx5EkMKB1BsdWdpbnMSHC5oNy5zdmMudXNhZ2UuUGx1Z2luc1JlcXVlc3QaGi5oNy5zdmMudXNhZ2UuUGx1Z2luc1JlcGx5YgZwcm90bzM");
 
 /**
  * The caller's grant: caps, and tokens used where the limits keeper knows.
@@ -60,7 +60,7 @@ export const BudgetSchema: GenMessage<Budget> = /*@__PURE__*/
   messageDesc(file_h7_svc_usage, 0);
 
 /**
- * One model's use on one day (UTC).
+ * One model's use on one day (UTC) on one backend. backend is the backend or account id the thread was on; unset when its log does not say.
  *
  * @generated from message h7.svc.usage.DayUsage
  */
@@ -104,6 +104,11 @@ export type DayUsage = Message<"h7.svc.usage.DayUsage"> & {
    * @generated from field: uint32 turns = 8;
    */
   turns: number;
+
+  /**
+   * @generated from field: optional string backend = 9;
+   */
+  backend?: string | undefined;
 };
 
 /**
@@ -112,6 +117,74 @@ export type DayUsage = Message<"h7.svc.usage.DayUsage"> & {
  */
 export const DayUsageSchema: GenMessage<DayUsage> = /*@__PURE__*/
   messageDesc(file_h7_svc_usage, 1);
+
+/**
+ * The plan limits one login last reported, in any thread. backend is the backend or account id. session and weekly are the shares used, 0 to 1. limited holds until resets_at_ms. paid_extra: the plan's limit is used up and turns go on with paid extra usage.
+ *
+ * @generated from message h7.svc.usage.PlanLimits
+ */
+export type PlanLimits = Message<"h7.svc.usage.PlanLimits"> & {
+  /**
+   * @generated from field: string backend = 1;
+   */
+  backend: string;
+
+  /**
+   * @generated from field: optional double session = 2;
+   */
+  session?: number | undefined;
+
+  /**
+   * @generated from field: optional double weekly = 3;
+   */
+  weekly?: number | undefined;
+
+  /**
+   * @generated from field: optional uint64 resets_at_ms = 4;
+   */
+  resetsAtMs?: bigint | undefined;
+
+  /**
+   * @generated from field: bool limited = 5;
+   */
+  limited: boolean;
+
+  /**
+   * @generated from field: optional bool paid_extra = 6;
+   */
+  paidExtra?: boolean | undefined;
+
+  /**
+   * @generated from field: uint64 at_ms = 7;
+   */
+  atMs: bigint;
+};
+
+/**
+ * Describes the message h7.svc.usage.PlanLimits.
+ * Use `create(PlanLimitsSchema)` to create a new message.
+ */
+export const PlanLimitsSchema: GenMessage<PlanLimits> = /*@__PURE__*/
+  messageDesc(file_h7_svc_usage, 2);
+
+/**
+ * The stored form of the last plan limits (a derived redb value).
+ *
+ * @generated from message h7.svc.usage.PlanLimitsBook
+ */
+export type PlanLimitsBook = Message<"h7.svc.usage.PlanLimitsBook"> & {
+  /**
+   * @generated from field: repeated h7.svc.usage.PlanLimits limits = 1;
+   */
+  limits: PlanLimits[];
+};
+
+/**
+ * Describes the message h7.svc.usage.PlanLimitsBook.
+ * Use `create(PlanLimitsBookSchema)` to create a new message.
+ */
+export const PlanLimitsBookSchema: GenMessage<PlanLimitsBook> = /*@__PURE__*/
+  messageDesc(file_h7_svc_usage, 3);
 
 /**
  * The folded form of the plugin calls log (a derived redb value).
@@ -130,7 +203,7 @@ export type PluginBook = Message<"h7.svc.usage.PluginBook"> & {
  * Use `create(PluginBookSchema)` to create a new message.
  */
 export const PluginBookSchema: GenMessage<PluginBook> = /*@__PURE__*/
-  messageDesc(file_h7_svc_usage, 2);
+  messageDesc(file_h7_svc_usage, 4);
 
 /**
  * One plugin's helper calls to one model on one day (UTC).
@@ -179,7 +252,7 @@ export type PluginUsage = Message<"h7.svc.usage.PluginUsage"> & {
  * Use `create(PluginUsageSchema)` to create a new message.
  */
 export const PluginUsageSchema: GenMessage<PluginUsage> = /*@__PURE__*/
-  messageDesc(file_h7_svc_usage, 3);
+  messageDesc(file_h7_svc_usage, 5);
 
 /**
  * The stored form of the usage index (a derived redb value).
@@ -198,7 +271,7 @@ export type UsageBook = Message<"h7.svc.usage.UsageBook"> & {
  * Use `create(UsageBookSchema)` to create a new message.
  */
 export const UsageBookSchema: GenMessage<UsageBook> = /*@__PURE__*/
-  messageDesc(file_h7_svc_usage, 4);
+  messageDesc(file_h7_svc_usage, 6);
 
 /**
  * Arguments of `budget`.
@@ -213,7 +286,7 @@ export type BudgetRequest = Message<"h7.svc.usage.BudgetRequest"> & {
  * Use `create(BudgetRequestSchema)` to create a new message.
  */
 export const BudgetRequestSchema: GenMessage<BudgetRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_usage, 5);
+  messageDesc(file_h7_svc_usage, 7);
 
 /**
  * Reply of `budget`.
@@ -232,7 +305,7 @@ export type BudgetReply = Message<"h7.svc.usage.BudgetReply"> & {
  * Use `create(BudgetReplySchema)` to create a new message.
  */
 export const BudgetReplySchema: GenMessage<BudgetReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_usage, 6);
+  messageDesc(file_h7_svc_usage, 8);
 
 /**
  * Arguments of `days`.
@@ -251,7 +324,7 @@ export type DaysRequest = Message<"h7.svc.usage.DaysRequest"> & {
  * Use `create(DaysRequestSchema)` to create a new message.
  */
 export const DaysRequestSchema: GenMessage<DaysRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_usage, 7);
+  messageDesc(file_h7_svc_usage, 9);
 
 /**
  * Reply of `days`.
@@ -270,7 +343,41 @@ export type DaysReply = Message<"h7.svc.usage.DaysReply"> & {
  * Use `create(DaysReplySchema)` to create a new message.
  */
 export const DaysReplySchema: GenMessage<DaysReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_usage, 8);
+  messageDesc(file_h7_svc_usage, 10);
+
+/**
+ * Arguments of `limits`.
+ *
+ * @generated from message h7.svc.usage.LimitsRequest
+ */
+export type LimitsRequest = Message<"h7.svc.usage.LimitsRequest"> & {
+};
+
+/**
+ * Describes the message h7.svc.usage.LimitsRequest.
+ * Use `create(LimitsRequestSchema)` to create a new message.
+ */
+export const LimitsRequestSchema: GenMessage<LimitsRequest> = /*@__PURE__*/
+  messageDesc(file_h7_svc_usage, 11);
+
+/**
+ * Reply of `limits`.
+ *
+ * @generated from message h7.svc.usage.LimitsReply
+ */
+export type LimitsReply = Message<"h7.svc.usage.LimitsReply"> & {
+  /**
+   * @generated from field: repeated h7.svc.usage.PlanLimits limits = 1;
+   */
+  limits: PlanLimits[];
+};
+
+/**
+ * Describes the message h7.svc.usage.LimitsReply.
+ * Use `create(LimitsReplySchema)` to create a new message.
+ */
+export const LimitsReplySchema: GenMessage<LimitsReply> = /*@__PURE__*/
+  messageDesc(file_h7_svc_usage, 12);
 
 /**
  * Arguments of `plugins`.
@@ -289,7 +396,7 @@ export type PluginsRequest = Message<"h7.svc.usage.PluginsRequest"> & {
  * Use `create(PluginsRequestSchema)` to create a new message.
  */
 export const PluginsRequestSchema: GenMessage<PluginsRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_usage, 9);
+  messageDesc(file_h7_svc_usage, 13);
 
 /**
  * Reply of `plugins`.
@@ -308,7 +415,22 @@ export type PluginsReply = Message<"h7.svc.usage.PluginsReply"> & {
  * Use `create(PluginsReplySchema)` to create a new message.
  */
 export const PluginsReplySchema: GenMessage<PluginsReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_usage, 10);
+  messageDesc(file_h7_svc_usage, 14);
+
+/**
+ * A backend or account reported other plan limits: read them again with limits.
+ *
+ * @generated from message h7.svc.usage.LimitsChangedEvent
+ */
+export type LimitsChangedEvent = Message<"h7.svc.usage.LimitsChangedEvent"> & {
+};
+
+/**
+ * Describes the message h7.svc.usage.LimitsChangedEvent.
+ * Use `create(LimitsChangedEventSchema)` to create a new message.
+ */
+export const LimitsChangedEventSchema: GenMessage<LimitsChangedEvent> = /*@__PURE__*/
+  messageDesc(file_h7_svc_usage, 15);
 
 /**
  * A plugin's helper call ran (backends.complete), with the tokens it used. model is empty when the backend did not say.
@@ -347,7 +469,7 @@ export type PluginCalledEvent = Message<"h7.svc.usage.PluginCalledEvent"> & {
  * Use `create(PluginCalledEventSchema)` to create a new message.
  */
 export const PluginCalledEventSchema: GenMessage<PluginCalledEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_usage, 11);
+  messageDesc(file_h7_svc_usage, 16);
 
 /**
  * Details of `h7/usage_failed`.
@@ -366,7 +488,7 @@ export type UsageFailedDetails = Message<"h7.svc.usage.UsageFailedDetails"> & {
  * Use `create(UsageFailedDetailsSchema)` to create a new message.
  */
 export const UsageFailedDetailsSchema: GenMessage<UsageFailedDetails> = /*@__PURE__*/
-  messageDesc(file_h7_svc_usage, 12);
+  messageDesc(file_h7_svc_usage, 17);
 
 /**
  * Tokens used by day and model, and what the caller's budget allows.
@@ -385,7 +507,7 @@ export const Usage: GenService<{
     output: typeof BudgetReplySchema;
   },
   /**
-   * Use by day and model from since_day (YYYY-MM-DD) on, oldest first.
+   * Use by day, model and backend from since_day (YYYY-MM-DD) on, oldest first. A caller without accounts:read gets the accounts of a backend summed under the backend's id.
    *
    * @generated from rpc h7.svc.usage.Usage.Days
    */
@@ -393,6 +515,16 @@ export const Usage: GenService<{
     methodKind: "unary";
     input: typeof DaysRequestSchema;
     output: typeof DaysReplySchema;
+  },
+  /**
+   * The plan limits each backend and account last reported. They belong to the login, so every thread on it has them. A limit that was hit is left out once it has reset. A caller without accounts:read gets only the main logins.
+   *
+   * @generated from rpc h7.svc.usage.Usage.Limits
+   */
+  limits: {
+    methodKind: "unary";
+    input: typeof LimitsRequestSchema;
+    output: typeof LimitsReplySchema;
   },
   /**
    * Plugins' helper calls by day, plugin and model from since_day (YYYY-MM-DD) on, oldest first.

@@ -14,6 +14,18 @@
 //! by its element Id. A button answers `press` by running its command
 //! with its Args ([`press`]); a form opens the settings it names.
 //!
+//! The spec's `To`, `OnClose` and `Show` work as on `UI:Mount`: `To`
+//! picks the window that draws it (by default the caller of the handler
+//! that sets it), `OnClose` runs when the person closes it or that
+//! window's session ends, and `Show` overrides `listed`. So every intent
+//! that works on a mount works on a panel. A set with no `To` keeps the
+//! window the panel has; the default is for a panel that has none.
+//!
+//! A panel that went with its window's session is new when set again.
+//! So a task of that window's handler that sets it afterwards sends it
+//! for the gone window, as `UI:Mount` from such a task would. The host
+//! has no such window to draw it, and `UI:RemovePanel` takes it down.
+//!
 //! Fields are read raw (no metamethods): no Lua runs while a panel is
 //! checked, so no borrow of the UI state can be held across Lua.
 
@@ -23,9 +35,11 @@ use h7_services_api::pb::plugins::{
     PanelElement, PanelElementKind, PanelItem, PanelRow, UiComponent, UiItem, UiNode, UiRow,
     UiShow, UiSlot,
 };
-use mlua::{Lua, Table, Value};
+use mlua::{Function, Lua, RegistryKey, Table, Value};
 
-use super::{Acted, MAX_NAME, MAX_TITLE, Ui, Which, ensure, invoke, state, valid_id};
+use super::{
+    Acted, MAX_NAME, MAX_TITLE, SHOWS, Ui, Which, ensure, intent, invoke, state, valid_id,
+};
 use crate::error::bad_argument;
 use crate::outbox::{MountOut, Outbox, Outgoing};
 
@@ -38,11 +52,21 @@ pub const PANEL_PREFIX: &str = "panel.";
 pub const MAX_PANEL_ID: usize = 128 - PANEL_PREFIX.len();
 
 /// A panel as `UI:SetPanel` set it: its title and its elements, checked
-/// and built into the schema's `PanelElement`s.
-#[derive(Debug, Clone, PartialEq, Default)]
+/// and built into the schema's `PanelElement`s, when it shows and the
+/// window that draws it.
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct PanelOut {
     pub title: String,
     pub elements: Vec<PanelElement>,
+    pub show: UiShow,
+    /// The one window that draws it; empty for every window.
+    pub client: String,
+}
+
+/// A panel that was sent, and what runs when it is closed.
+pub(super) struct Panel {
+    pub out: PanelOut,
+    pub on_close: Option<RegistryKey>,
 }
 
 /// The mount id of panel `id`.
@@ -119,11 +143,12 @@ fn mount_of(p: &PanelOut) -> MountOut {
     }
     MountOut {
         slot: UiSlot::Screen,
-        show: UiShow::Listed,
+        show: p.show,
         title: p.title.clone(),
         order: 0.0,
         target: String::new(),
         at: 0,
+        client: p.client.clone(),
         nodes,
         problem: String::new(),
     }
@@ -137,7 +162,7 @@ pub(super) fn press(
     id: &str,
     path: &str,
     kind: &str,
-    thread: Option<&str>,
+    call: super::intent::Call<'_>,
 ) -> mlua::Result<Acted> {
     let Some(ui) = state(lua) else {
         return Ok(Acted::Unknown);
@@ -148,7 +173,7 @@ pub(super) fn press(
             .parse::<usize>()
             .ok()
             .filter(|i| i.to_string() == path)
-            .and_then(|i| panels.get(id)?.elements.get(i));
+            .and_then(|i| panels.get(id)?.out.elements.get(i));
         match element {
             Some(e) if kind == "press" && e.kind == PanelElementKind::Button as i32 => {
                 Some((e.command.clone(), e.args.clone()))
@@ -159,9 +184,10 @@ pub(super) fn press(
     let Some((command, args)) = button else {
         return Ok(Acted::Unknown);
     };
-    // No borrow is held while the handler runs.
+    // No borrow is held while the handler runs. Nothing reads a reply
+    // to a press: what the command sends goes to the pressing window.
     Ok(
-        if invoke(lua, Which::Commands, &command, Some(&args), thread)? {
+        if invoke(lua, Which::Commands, &command, Some(&args), call, false)?.is_some() {
             Acted::Ran
         } else {
             Acted::Unknown
@@ -201,6 +227,9 @@ pub const TONES: [&str; 5] = ["normal", "dim", "ok", "warn", "error"];
 
 const SET_USAGE: &str =
     "UI:SetPanel takes an id and a table: UI:SetPanel(\"id\", { Title = ..., Elements = { ... } })";
+
+/// The fields a panel takes.
+const PANEL_FIELDS: [&str; 5] = ["Title", "Elements", "To", "OnClose", "Show"];
 
 /// A kind, the fields it takes besides `Id` and `Kind`, and which of them
 /// it needs.
@@ -266,12 +295,38 @@ pub(super) fn set(lua: &Lua, id: Value, panel: Value) -> mlua::Result<()> {
         return Err(bad_argument(SET_USAGE));
     };
     let ui = ensure(lua)?;
-    let panel = Build::new(&ui).panel(&spec)?;
+    let mut panel = Build::new(&ui).panel(&spec)?;
+    // A panel is set again on every change, from whatever code runs. With
+    // no To it keeps its window; the caller default is for a new panel.
+    let to: Value = spec.raw_get("To")?;
+    let kept = match &to {
+        Value::Nil => ui.panels.borrow().get(&id).map(|p| p.out.client.clone()),
+        _ => None,
+    };
+    panel.client = match kept {
+        Some(client) => client,
+        None => intent::client_of(lua, to, "UI:SetPanel")?,
+    };
+    let on_close = match spec.raw_get::<Value>("OnClose")? {
+        Value::Nil => None,
+        Value::Function(f) => Some(lua.create_registry_value(f)?),
+        other => {
+            return Err(refused(format!(
+                "OnClose is a function, got {}",
+                other.type_name()
+            )));
+        }
+    };
     {
-        let panels = ui.panels.borrow();
-        match panels.get(&id) {
-            Some(last) if *last == panel => return Ok(()),
-            None if panels.len() >= MAX_PANELS => {
+        let mut panels = ui.panels.borrow_mut();
+        let full = panels.len() >= MAX_PANELS;
+        match panels.get_mut(&id) {
+            // Nothing to send, but the latest OnClose is the one to run.
+            Some(last) if last.out == panel => {
+                last.on_close = on_close;
+                return Ok(());
+            }
+            None if full => {
                 return Err(refused(format!(
                     "a plugin has at most {MAX_PANELS} panels; remove one first"
                 )));
@@ -286,7 +341,13 @@ pub(super) fn set(lua: &Lua, id: Value, panel: Value) -> mlua::Result<()> {
             mount: Some(Box::new(mount_of(&panel))),
         },
     )?;
-    ui.panels.borrow_mut().insert(id, panel);
+    ui.panels.borrow_mut().insert(
+        id,
+        Panel {
+            out: panel,
+            on_close,
+        },
+    );
     Ok(())
 }
 
@@ -309,6 +370,51 @@ pub(super) fn remove(lua: &Lua, id: Value) -> mlua::Result<()> {
     Ok(())
 }
 
+/// The person closed panel `id` (`intents.closed` on its mount): its
+/// `OnClose`, if it has one. None when there is no such panel.
+pub(super) fn closed(lua: &Lua, ui: &Ui, id: &str) -> mlua::Result<Option<Option<Function>>> {
+    let panels = ui.panels.borrow();
+    let Some(p) = panels.get(id) else {
+        return Ok(None);
+    };
+    Ok(Some(match &p.on_close {
+        Some(key) => Some(lua.registry_value::<Function>(key)?),
+        None => None,
+    }))
+}
+
+/// The session of window `client` ended: every panel only it draws goes
+/// now. Returns the `OnClose` of each, and how many went.
+pub(super) fn window_gone(
+    lua: &Lua,
+    ui: &Ui,
+    client: &str,
+) -> mlua::Result<(Vec<Function>, usize)> {
+    let ids: Vec<String> = ui
+        .panels
+        .borrow()
+        .iter()
+        .filter(|(_, p)| p.out.client == client)
+        .map(|(id, _)| id.clone())
+        .collect();
+    let mut closers = Vec::new();
+    for id in &ids {
+        Outbox::post(
+            lua,
+            Outgoing::Mount {
+                id: mount_id(id),
+                mount: None,
+            },
+        )?;
+        if let Some(p) = ui.panels.borrow_mut().remove(id)
+            && let Some(key) = p.on_close
+        {
+            closers.push(lua.registry_value::<Function>(&key)?);
+        }
+    }
+    Ok((closers, ids.len()))
+}
+
 /// Checks a panel table and builds it, counting its bytes.
 struct Build<'a> {
     ui: &'a Ui,
@@ -321,8 +427,22 @@ impl<'a> Build<'a> {
     }
 
     fn panel(&mut self, spec: &Table) -> mlua::Result<PanelOut> {
-        let mut f = fields(spec, "the panel", &["Title", "Elements"])?;
+        let mut f = fields(spec, "the panel", &PANEL_FIELDS)?;
         let title = self.string(need(&mut f, "the panel", "Title")?, "Title", MAX_TITLE)?;
+        let show = match f.remove("Show") {
+            None => UiShow::Listed,
+            Some(v) => match self.string(v, "Show", MAX_NAME)?.as_str() {
+                "listed" => UiShow::Listed,
+                "now" => UiShow::Now,
+                "idle" => UiShow::Idle,
+                other => {
+                    return Err(refused(format!(
+                        "Show is one of {}, got {other:?}",
+                        SHOWS.join(", ")
+                    )));
+                }
+            },
+        };
         let list = seq(
             need(&mut f, "the panel", "Elements")?,
             "Elements",
@@ -341,7 +461,12 @@ impl<'a> Build<'a> {
             }
             elements.push(e);
         }
-        Ok(PanelOut { title, elements })
+        Ok(PanelOut {
+            title,
+            elements,
+            show,
+            client: String::new(),
+        })
     }
 
     fn element(&mut self, value: Value, at: &str) -> mlua::Result<PanelElement> {

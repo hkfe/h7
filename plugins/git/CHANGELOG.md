@@ -1,5 +1,23 @@
 # git
 
+## 0.10.1
+
+- Specs only: they run with H7's gates. Git reads in a workspace the spec gives, and a declined consent for `gh` is expected as a refusal again. No change in behaviour.
+
+## 0.10.0
+
+- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
+- Lists the `thread` scopes `edit` (the PR follower's chip) and `send` (`auto_send`). H7 0.6 grants `thread` no scope a plugin does not list.
+- No longer lists `git` `read`: it is the service's basic scope, held by declaring `git`.
+
+## 0.9.0
+
+- Lists the scopes its calls need: `exec` `run`, `notify` `send`, `storage` `write`. H7 0.6 grants a scope that is not basic only when the plugin lists it.
+
+## 0.8.0
+
+- Asks for the Git service's `read` scope. Without it H7 0.6 refused every status read (`h7/tool_not_granted` in server.log every 2 s) and no branch showed.
+
 ## 0.7.1
 
 - Specs only: a run H7 will not make is no longer expected to show as a Warden refusal; with first-use consent (#1749) it can fail before the Warden sees it. No change in behaviour.

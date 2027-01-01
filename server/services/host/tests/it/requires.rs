@@ -66,6 +66,26 @@ fn isolation_and_workspace_rules() {
     );
 }
 
+/// Only a thread tells the catalog which route it runs: a caller above I0
+/// is refused even when its grant names the tool, and `*` never covers it.
+#[test]
+fn follow_route_is_for_i0_callers_only() {
+    let env = TestEnv::new();
+    let follow = req("catalog", "follow_route");
+    let i1 = env.limits(Level::I1, &["catalog:follow"], false);
+    assert_eq!(
+        check_requires(follow, &i1, Level::I1).unwrap_err().code,
+        "h7/denied"
+    );
+    let all = env.limits(Level::I0, &["*"], false);
+    assert_eq!(
+        check_requires(follow, &all, Level::I0).unwrap_err().code,
+        "h7/tool_not_granted"
+    );
+    let trusted = env.limits(Level::I0, &["catalog:follow"], false);
+    assert!(check_requires(follow, &trusted, Level::I0).is_ok());
+}
+
 fn thread_letter(env: &TestEnv, limits: &Limits) -> Letter {
     Envelope::new(
         Kind::Call,
@@ -199,7 +219,7 @@ fn a_plugin_without_exec_consent_is_denied_commands() {
 #[test]
 fn a_plugin_with_git_consent_fetches_and_adds_worktrees_at_i1() {
     let env = TestEnv::new();
-    let tools = ["git:write", CONSENT_GIT];
+    let tools = ["git:write", "git:remote", CONSENT_GIT];
     assert_eq!(
         admit_from(&env, "plugin/notes", &tools, "git", "fetch"),
         Ok(())
@@ -236,15 +256,42 @@ fn every_tool_leaves_out_the_consent_tools() {
     assert!(!Tools::All.allows(CONSENT_GIT));
 }
 
+/// The I1 rule over `GRANTS` (contract spec 7.2): a call has a consent
+/// tool exactly when its schema is I0 and the grantable scope that holds
+/// it asks for consent, and the tool is a named-only `consent:<service>`.
 #[test]
-fn only_i0_calls_have_a_consent_tool() {
-    for (key, method, _) in h7_services_host::I1_WITH_CONSENT {
-        assert_eq!(
-            req(key, method).isolation,
-            rt::Isolation::I0,
-            "{key}.{method}"
-        );
+fn a_consented_scope_admits_its_i0_calls_at_i1() {
+    let mut found = Vec::new();
+    for m in registry::METHODS {
+        let tool = h7_services_host::consent_tool(m.service, m.method);
+        let (service, scope) = m.requires.tool.split_once(':').unwrap_or_default();
+        let scope = registry::grant(service).and_then(|g| g.scope(scope));
+        let consented = scope.is_some_and(|s| {
+            s.grantable
+                && !matches!(s.consent, rt::Consent::None)
+                && s.methods
+                    .contains(&format!("{}.{}", m.service, m.method).as_str())
+        });
+        let named = h7_identity::is_named_only(&format!("consent:{service}"));
+        let want = m.requires.isolation == rt::Isolation::I0 && consented && named;
+        assert_eq!(tool.is_some(), want, "{}.{}", m.service, m.method);
+        if let Some(tool) = tool {
+            assert_eq!(tool, format!("consent:{service}"));
+            found.push(format!("{}.{}", m.service, m.method));
+        }
     }
+    for call in ["exec.run", "git.add_worktree", "git.fetch"] {
+        assert!(found.iter().any(|f| f == call), "{call}: {found:?}");
+    }
+}
+
+#[test]
+fn a_scope_no_plugin_may_hold_gives_no_consent_tool() {
+    // thread.init is I0, but thread:init is not grantable.
+    assert_eq!(h7_services_host::consent_tool("thread", "init"), None);
+    // workspace.open is I0 in a consented scope, but no consent tool is
+    // minted for workspace.
+    assert_eq!(h7_services_host::consent_tool("workspace", "open"), None);
 }
 
 #[test]

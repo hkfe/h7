@@ -4,8 +4,8 @@
 // closed swarm hides it; what works is a tree, each under the one that
 // started it; what is finished is under the swarm it was of.
 
-import type { Agent } from "../protocol"
-import { agentMark } from "./tasks"
+import type { Agent } from "../model"
+import { agentMark, isOver } from "./tasks"
 import type { Mark } from "./threads"
 
 /** `failed`: since the user's last message, and not stopped; older ones are finished. */
@@ -210,7 +210,7 @@ function worth(by: Sort["by"], agent: Agent, stands: number, under: Under | unde
     case "tokens":
       return agent.tokens + (under?.tokens ?? 0)
     case "time":
-      return (agent.ended_at ?? now) - agent.started_at
+      return agent.ended_at === undefined && isOver(agent) ? 0 : (agent.ended_at ?? now) - (agent.started_at || now)
     case "start":
       return agent.started_at
   }

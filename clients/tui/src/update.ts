@@ -1,5 +1,5 @@
 // `h7 update [--check | --rollback] [--channel NAME | --pr N] [--path]`: runs the Python
-// updater (`tools/h7up`), found and started the way `h7 plugin` runs h7pkg.
+// updater (`packaging/h7up`), found and started the way `h7 plugin` runs h7pkg.
 // An H7 that `python install.py` installed is rebuilt from its clone; one
 // unpacked from a release archive gets the latest GitHub release (checked
 // against SHA256SUMS). Either way the new version goes into
@@ -13,55 +13,61 @@
 // approvals, tells the windows the version is ready (their status line
 // says so), and stops the server once none is left.
 
-import { spawnSync } from "node:child_process"
+import { type SpawnSyncOptions, type SpawnSyncReturns, spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import { dirname, join } from "node:path"
+
+import { Codes } from "@h7/client"
 
 import { h7Home } from "./connection/address"
 import type { Request } from "./connection/port"
 import type { Identity } from "./connection/sdk/identity"
-import { h7Code, linkToStop, type StopDeps, stopOutcome } from "./connection/stop"
-import { findPython, repoTool } from "./plugin"
+import { failedWith } from "./connection/sdk/errors"
+import { linkToStop, type StopDeps, stopOutcome } from "./connection/stop"
+import { childStatus, fail } from "./exit"
+import { findPython, type Python, repoTool } from "./plugin"
 import type { SessionInfo, SessionsListResult } from "./model"
 
 /** How often a waiting update looks at the threads. */
 export const IDLE_POLL_MS = 500
 
 /** What the server's stop says when a thread got busy after the last look (it keeps running). */
-export const THREADS_BUSY = "h7/command_threads_busy"
+export const THREADS_BUSY = Codes.COMMAND_THREADS_BUSY
 
 export const NO_PYTHON_UPDATE =
-  "h7 update needs Python 3.9 or later, and none was found (tried py -3, python3 and python). " +
-  "Install it from https://www.python.org/downloads/ and try again."
+  "h7: h7 update needs Python 3.9 or later, and none was found (tried py -3, python3 and python); " +
+  "it is at https://www.python.org/downloads/"
 
-/** `H7_UP`, else `h7up` next to this executable, else (from the sources) the repo's `tools/h7up`. */
+/** What runUpdate runs through; tests give fakes. */
+export interface UpdateDeps {
+  findPython?: (path: string | undefined) => Python | undefined
+  /** The updater's folder (default updaterPath). */
+  updater?: () => string | undefined
+  spawn?: (program: string, args: string[], options: SpawnSyncOptions) => Pick<SpawnSyncReturns<string | Buffer>, "status" | "signal" | "error">
+  /** Where a failure is said; default stderr. */
+  err?: (text: string) => void
+}
+
+/** `H7_UP`, else `h7up` next to this executable, else (from the sources) the repo's `packaging/h7up`. */
 export function updaterPath(env: NodeJS.ProcessEnv = process.env, exe = process.execPath): string | undefined {
   const options = [env.H7_UP, join(dirname(exe), "h7up"), repoTool("h7up")]
   return options.find((dir) => dir && existsSync(join(dir, "__main__.py")))
 }
 
 /** Runs `h7 update <argv>`; returns the exit code. Output goes to this terminal. */
-export function runUpdate(argv: string[], env: NodeJS.ProcessEnv = process.env, exe = process.execPath): number {
-  const python = findPython(env.PATH ?? env.Path)
-  if (!python) {
-    process.stderr.write(`${NO_PYTHON_UPDATE}\n`)
-    return 1
-  }
-  const updater = updaterPath(env, exe)
-  if (!updater) {
-    process.stderr.write("h7: the updater (h7up) is missing: it belongs next to h7, or set H7_UP to its folder\n")
-    return 1
-  }
-  const done = spawnSync(python.program, [...python.args, "-I", "-B", updater, "update", ...argv], {
+export function runUpdate(argv: string[], env: NodeJS.ProcessEnv = process.env, exe = process.execPath, deps: UpdateDeps = {}): number {
+  const python = (deps.findPython ?? findPython)(env.PATH ?? env.Path)
+  if (!python) return fail(Codes.CLIENT_NO_PYTHON, NO_PYTHON_UPDATE, deps.err)
+  const updater = deps.updater ? deps.updater() : updaterPath(env, exe)
+  if (!updater) return fail(Codes.CLIENT_NO_UPDATER, "h7: the updater (h7up) is missing: it belongs next to h7, or set H7_UP to its folder", deps.err)
+  const spawn: NonNullable<UpdateDeps["spawn"]> = deps.spawn ?? spawnSync
+  const done = spawn(python.program, [...python.args, "-I", "-B", updater, "update", ...argv], {
     stdio: "inherit",
     windowsHide: true,
     env: { ...env, H7_HOME: h7Home(env), H7_UPDATE_EXE: exe, PYTHONDONTWRITEBYTECODE: "1" },
   })
-  if (done.error) {
-    process.stderr.write(`h7: could not run ${python.program}: ${done.error.message}\n`)
-    return 1
-  }
-  return done.status ?? 1
+  if (done.error) return fail(Codes.CLIENT_SPAWN_FAILED, `h7: could not run ${python.program}: ${done.error.message}`, deps.err)
+  return childStatus(done)
 }
 
 /** What an update waits for, one line per thread: a running turn, or a question or approval open. */
@@ -122,7 +128,7 @@ export async function waitIdleAndStop(server: IdleServer, options: IdleOptions):
         // this look keeps it running, and the wait goes on.
         await server.stopIfIdle()
       } catch (error) {
-        if (h7Code(error) !== THREADS_BUSY) throw error
+        if (!failedWith(error, THREADS_BUSY)) throw error
         await pause()
         continue
       }

@@ -1,0 +1,11 @@
+{
+  "id": "view.mount",
+  "doc": "open of a plugin's mount shows it in the window.",
+  "covers": ["enum:intents.ViewKind.mount"],
+  "steps": [
+    {"set": ["h7://you/laptop/plugin/demo/ui/main", "Mount", "slot", 1]},
+    {"set": ["h7://you/laptop/plugin/demo/ui/main", "Mount", "title", "Demo"]},
+    {"intent": {"kind": "INTENT_KIND_OPEN", "view": {"kind": "VIEW_KIND_MOUNT", "plugin": "demo", "mount": "main"}}, "expect": "done"},
+    {"mark": "open", "expect": {"views": ["mount:demo/main"]}}
+  ]
+}

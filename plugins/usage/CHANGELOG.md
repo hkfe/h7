@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.1
+
+- A read that fails also shows what to do about it, from the error's next step.
+
+## 0.9.0
+
+- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
+- No longer lists `history` `usage`: it is the service's basic scope, held by declaring `history`.
+
+## 0.8.0
+
+- `/usage` opens the Usage panel in the window that ran it.
+
 ## 0.7.1
 
 - A spec on the 0.6 test harness checks that H7 grants both reads `/usage` makes. No change in behaviour.

@@ -1,7 +1,7 @@
 //! The Claude Code backend as the contract sees it.
 
 use h7_backend_contract::{
-    Backend, BackendManifest, Lines, ManifestError, ParserOptions, StreamParser,
+    Backend, BackendManifest, Lines, ManifestError, ModelList, ParserOptions, StreamParser,
 };
 
 use crate::Parser;
@@ -22,6 +22,12 @@ impl ClaudeBackend {
         Ok(ClaudeBackend {
             manifest: BackendManifest::parse(MANIFEST)?,
         })
+    }
+
+    /// Adds a plugin's model list to its models (the backend's own entries
+    /// win), and returns the ids it already listed.
+    pub fn add_models(&mut self, list: &ModelList) -> Result<Vec<String>, ManifestError> {
+        self.manifest.add_models(list)
     }
 }
 

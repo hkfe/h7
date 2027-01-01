@@ -1,18 +1,23 @@
 import { afterEach, expect, test } from "bun:test"
-import { create, toBinary } from "@bufbuild/protobuf"
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf"
 import { H7Error } from "@h7/client"
+import { ArgKind, CommandSchema } from "@h7/client/pb/h7/svc/catalog_pb"
+import { RunReplySchema } from "@h7/client/pb/h7/svc/commands_pb"
+import { CompleteReplySchema, CompleteRequestSchema } from "@h7/client/pb/h7/svc/plugin_pb"
+import { IntentKind, IntentSchema, Outcome, Tone, ViewKind, ViewSchema } from "@h7/client/pb/h7/svc/intents_pb"
+import { type ErrorClass, ProblemSchema } from "@h7/client/pb/h7/svc/problems_pb"
 import { QueuedMessageSchema } from "@h7/client/pb/h7/svc/tree_pb"
 import { FakeGateway } from "@h7/client/testing"
 
 import type { ChipsMessage, EventMessage, SessionsChangedMessage, UiMessage } from "../src/connection/port"
 import { ServerError } from "../src/connection/port"
-import { toServerError } from "../src/connection/sdk/errors"
-import { threadOf } from "../src/connection/sdk/model"
+import { KIND_OF_CLASS, toServerError } from "../src/connection/sdk/errors"
+import { threadOf } from "../src/connection/sdk/server"
 import type { SdkServerOptions } from "../src/connection/sdk/server"
 import { SdkServer, TREE_PATTERNS, WAITING_UI } from "../src/connection/sdk/server"
 import type { Ports } from "../src/connection/sdk/types"
 import { waitFor } from "./helpers"
-import { decoders, fakeClient, fakePorts, NODE, T1 } from "./sdk_fakes"
+import { decoders, fakeClient, fakePorts, handled, NODE, T1 } from "./sdk_fakes"
 
 const closers: (() => Promise<void> | void)[] = []
 afterEach(async () => {
@@ -51,6 +56,8 @@ test("session.open answers the session and the transcript so far; later entries 
   const { gw, server, events, calls } = await setup()
   gw.set(T1, "Thread", "title", "hello", T1)
   gw.set(T1, "Thread", "status", "running", T1)
+  // Busy is the server's (Thread.busy), not read from the status.
+  gw.set(T1, "Thread", "busy", true, T1)
   gw.append(T1, "thread.text", new TextEncoder().encode("first"))
   let early: string | undefined
   const opened = await server.request({ type: "session.open", cwd: "/work" }, (r) => (early = r.session.session_id))
@@ -67,6 +74,29 @@ test("session.open answers the session and the transcript so far; later entries 
   expect(calls).toContain("send hi")
 })
 
+test("session.send says what the server said: queued behind a turn, or gone at once", async () => {
+  const { server } = await setup({
+    ports: (p) => {
+      p.send = async (req) => (req.text === "later" ? { seq: 5n, queued: "q1" } : { seq: 4n })
+    },
+  })
+  expect(await server.request({ type: "session.send", session_id: T1, text: "now", send_id: "s1" })).toEqual({ send_id: "s1", state: "accepted" })
+  expect(await server.request({ type: "session.send", session_id: T1, text: "later", send_id: "s2" })).toEqual({ send_id: "s2", state: "queued" })
+  // No send_id: nothing to say it by.
+  expect(await server.request({ type: "session.send", session_id: T1, text: "now" })).toEqual({})
+})
+
+test("session.detach drops the thread here and calls nothing; approvals.seen is not claimed", async () => {
+  const { server, ports, calls } = await setup()
+  ports.detach = async () => {
+    throw new Error("detach called")
+  }
+  expect(server.caps).not.toContain("approvals.seen")
+  await server.request({ type: "session.open", cwd: "/work" })
+  expect(await server.request({ type: "session.detach", session_id: T1 })).toEqual({})
+  expect(calls).toEqual(["open /work"])
+})
+
 test("sessions come from Thread nodes, with a rev per change", async () => {
   const { gw, server, sessions } = await setup()
   gw.set(T1, "Thread", "title", "one", T1)
@@ -78,6 +108,19 @@ test("sessions come from Thread nodes, with a rev per change", async () => {
   expect(sessions.at(-1)!.sessions[0]!.rev).toBeGreaterThan(all[0]!.rev)
   gw.remove(T1, "Thread")
   await waitFor(() => (sessions.at(-1)?.removed ?? []).includes(T1), "the removal")
+})
+
+test("a parked thread, or an old server's dormant one, is dormant: it waits for nobody", async () => {
+  const { gw, server, sessions } = await setup()
+  gw.set(T1, "Thread", "needs_you", true, T1)
+  gw.set(T1, "Thread", "heat", 3, T1)
+  await waitFor(() => sessions.some((m) => m.sessions.some((x) => x.dormant === true)), "the parked thread")
+  gw.set(T1, "Thread", "heat", 1, T1)
+  await waitFor(() => sessions.at(-1)?.sessions[0]?.dormant === undefined, "the hot thread")
+  gw.set(T1, "Thread", "status", "dormant", T1)
+  await waitFor(() => sessions.at(-1)?.sessions[0]?.dormant === true, "the old dormant status")
+  const { sessions: all } = await server.request({ type: "sessions.list" })
+  expect(all[0]).toMatchObject({ waiting: true, dormant: true })
 })
 
 test("a prompt is a pick; ui.reply answers it with the chosen choice; then it is answered", async () => {
@@ -102,15 +145,13 @@ test("a prompt is a pick; ui.reply answers it with the chosen choice; then it is
   await waitFor(() => ui.some((m) => m.piece.kind === "answered"), "the answered piece")
 })
 
-test("notices and live deltas", async () => {
-  const { gw, ports, ui, events } = await setup()
+test("notices", async () => {
+  const { gw, ui } = await setup()
   gw.set(`${T1}/notice/n1`, "Notice", "level", "warn", T1)
   gw.set(`${T1}/notice/n1`, "Notice", "message", "disk almost full", T1)
   await waitFor(() => ui.some((m) => m.piece.kind === "notice"), "the notice")
   const notice = ui.find((m) => m.piece.kind === "notice")!.piece
   expect(notice).toMatchObject({ kind: "notice", level: "warn" })
-  ports.delta({ thread: T1, kind: "text", text: "par" })
-  expect(events.at(-1)).toEqual({ type: "event", session_id: T1, seq: 0, event: { kind: "text_delta", text: "par" } })
 })
 
 test("nodes outside thread/** reach the window: other clients and node notices", async () => {
@@ -136,7 +177,9 @@ test("a limits keeper's notice reaches the window in the server's words, with no
   await waitFor(() => ui.some((m) => m.ui_id === at), "the limits notice")
   const told = ui.find((m) => m.ui_id === at)!
   expect(told.session_id).toBeUndefined()
-  expect(told.piece).toMatchObject({ kind: "notice", text: "an approval rule does not parse [h7/rule_invalid]" })
+  // Drawn through present(): the server's words and code, then the code's next step.
+  expect(told.piece).toMatchObject({ kind: "notice", level: "error" })
+  expect((told.piece as { text: string }).text).toStartWith("an approval rule does not parse [h7/rule_invalid]\n")
 })
 
 test("a Notice node the server removes is answered, under its thread", async () => {
@@ -150,6 +193,22 @@ test("a Notice node the server removes is answered, under its thread", async () 
     ["notice", T1],
     ["answered", T1],
   ])
+})
+
+test("a problem's action opens its view through the window's IntentSurface", async () => {
+  const { server, ui } = await setup()
+  await server.request({ type: "intent.open", view: create(ViewSchema, { kind: ViewKind.SETTINGS }) })
+  expect(ui.map((m) => m.piece)).toContainEqual({ kind: "view", op: "open", key: "settings", view: { kind: "settings" } })
+})
+
+test("a coded Notice node is drawn through present(): its class from the code gives its key hint", async () => {
+  const { gw, ui } = await setup()
+  const at = "h7://you/laptop/limits/main/notice/r2"
+  gw.set(at, "Notice", "code", "h7/config_invalid")
+  gw.set(at, "Notice", "message", "config.toml does not parse")
+  await waitFor(() => ui.some((m) => m.ui_id === at), "the notice")
+  const piece = ui.find((m) => m.ui_id === at)!.piece as Extract<UiMessage["piece"], { kind: "notice" }>
+  expect(piece.problem?.hints.map((h) => [h.key, h.label])).toEqual([["s", "settings"]])
 })
 
 test("rate-limited calls show as N waiting (spec 10.1): shown on a rise, closed at 0", async () => {
@@ -227,26 +286,34 @@ test("a drop is lost then back; server.stop marks the loss as a stop", async () 
   await waitFor(() => seen.includes("lost true"), "the stop")
 })
 
-test("H7Errors become the TUI's ServerErrors", () => {
+test("H7Errors become the TUI's ServerErrors: the kind comes from the class", () => {
   expect(toServerError(new H7Error("h7/busy", "slow", { retryAfterMs: 40 }))).toMatchObject({ code: "busy", retry: true, afterMs: 40 })
+  // network, state, grant, input, setup, limit, plugin.
   expect(toServerError(H7Error.sdk("h7/sdk_closed")).code).toBe("unavailable")
-  expect(toServerError(new H7Error("h7/thread_not_found", "gone")).code).toBe("not_found")
-  expect(toServerError(new H7Error("h7/gateway_not_granted", "no")).code).toBe("forbidden")
-  expect(toServerError(new H7Error("h7/strange", "?")).code).toBe("internal")
-  expect(toServerError(new Error("plain")).code).toBe("internal")
-  // Plan 5's built-in codes.
+  expect(toServerError(new H7Error("h7/threads_not_found", "gone")).code).toBe("not_found")
   expect(toServerError(new H7Error("h7/denied", "no")).code).toBe("forbidden")
   expect(toServerError(new H7Error("h7/bad_request", "no")).code).toBe("bad_request")
-  expect(toServerError(new H7Error("h7/unknown_method", "no")).code).toBe("unavailable")
-  expect(toServerError(new H7Error("h7/conflict", "no")).code).toBe("bad_request")
-  // Transient gateway states.
-  expect(toServerError(new H7Error("h7/gateway_not_attached", "no")).code).toBe("unavailable")
-  expect(toServerError(new H7Error("h7/gateway_session_failed", "no")).code).toBe("unavailable")
-  expect(toServerError(new H7Error("h7/gateway_too_many_subs", "no")).code).toBe("unavailable")
-  // The next step stays in the message and the details.
-  const e = toServerError(new H7Error("h7/thread_not_found", "gone", { next: "run h7 threads" }))
+  expect(toServerError(new H7Error("h7/gateway_no_handler", "no")).code).toBe("unavailable")
+  expect(toServerError(new H7Error("h7/files_too_large", "no")).code).toBe("too_large")
+  expect(toServerError(new H7Error("h7/manifest_invalid", "no")).code).toBe("internal")
+  // A code this client does not know is class h7; a plain error has none.
+  expect(toServerError(new H7Error("h7/strange", "?")).code).toBe("internal")
+  expect(toServerError(new Error("plain")).code).toBe("internal")
+  // Transient gateway states: busy, and the request may be sent again.
+  expect(toServerError(new H7Error("h7/gateway_not_attached", "no"))).toMatchObject({ code: "busy", retry: true })
+  // A class the server sent that this client does not know.
+  const newer = new H7Error("h7/strange", "?", { problem: create(ProblemSchema, { code: "h7/strange", class: 99 as ErrorClass }) })
+  expect(toServerError(newer).code).toBe("internal")
+  // The next step stays in the message; the code, next and problem in the details.
+  const e = toServerError(new H7Error("h7/threads_not_found", "gone", { next: "run h7 threads" }))
   expect(e.message).toBe("gone (run h7 threads)")
-  expect(e.details).toEqual({ code: "h7/thread_not_found", next: "run h7 threads" })
+  expect(e.details).toMatchObject({ code: "h7/threads_not_found", next: "run h7 threads", problem: { code: "h7/threads_not_found", class: "state" } })
+})
+
+test("each class has a ServerError kind", () => {
+  for (const cls of ["input", "grant", "config", "setup", "network", "backend", "plugin", "state", "limit", "transient", "h7", "info", "unknown"] as const) {
+    expect(KIND_OF_CLASS[cls]).toBeDefined()
+  }
 })
 
 const T2 = "h7://you/laptop/thread/2"
@@ -401,45 +468,57 @@ test("a thread opened after its agents ran gets them in its transcript", async (
   expect(agents[0]).toMatchObject({ kind: "agent", agent: { id: "a1", n: 1, name: "explore", state: "running" } })
 })
 
-test("a built-in command's words show in the thread it ran in; /quit and /help act in the window", async () => {
-  const said: Record<string, { text: string; action: "show" | "quit" | "help" }> = {
-    version: { text: "H7 0.6.0", action: "show" },
-    quit: { text: "", action: "quit" },
-    help: { text: "/help  Keys and commands", action: "help" },
-    silent: { text: "", action: "show" },
-  }
-  const { server, ui } = await setup({
+test("a command's reply goes to the surface; /clear, /resume and /quit are the window's; anything else is text for the thread", async () => {
+  const { server, ui, calls } = await setup({
     ports: (p) => {
-      p.runCommand = async (req) => (said[req.name] ? { handled: true, ...said[req.name] } : { handled: false })
+      p.runCommand = async (req) => {
+        calls.push(`run ${req.line}`)
+        if (req.line === "/version") return handled({ intents: [create(IntentSchema, { id: "v1", kind: IntentKind.REPLY, from: "server", reply: { text: "H7 0.6.0", tone: Tone.NORMAL } })] })
+        if (req.line?.startsWith("/review")) return create(RunReplySchema, { reply: { outcome: Outcome.SEND_TO_AGENT, message: "review the parser" } })
+        throw new H7Error("h7/command_unknown", "no such command")
+      }
     },
   })
-  const run = (name: string) => server.request({ type: "command.run", session_id: T1, cwd: "/w", name, args: "" })
+  const run = (name: string, args = "") => server.request({ type: "command.run", session_id: T1, cwd: "/w", name, args })
   expect(await run("version")).toEqual({ handled: true })
-  expect(await run("silent")).toEqual({ handled: true })
-  expect(await run("quit")).toEqual({ handled: true })
-  expect(await run("help")).toEqual({ handled: true })
-  expect(await run("nope")).toEqual({ handled: false })
-  expect(ui.map((m) => [m.piece, m.session_id])).toEqual([
-    [{ kind: "notice", text: "H7 0.6.0", level: "info" }, T1],
-    [{ kind: "action", name: "quit" }, T1],
-    [{ kind: "action", name: "help" }, T1],
-  ])
+  for (const name of ["clear", "resume", "quit"] as const) expect(await run(name)).toEqual({ handled: false, local: name })
+  expect(await run("review", "parser")).toEqual({ handled: false, send: "review the parser" })
+  expect(await run("nope", "x")).toEqual({ handled: false, send: "/nope x" })
+  // The window's own commands never reach the server.
+  expect(calls).toEqual(["run /version", "run /review parser", "run /nope x"])
+  expect(ui.map((m) => m.piece)).toEqual([{ kind: "reply", text: "H7 0.6.0", tone: "normal" }])
 })
 
-test("/rename, /pin, /unpin and /fork are thread calls, not server commands", async () => {
+test("/rename, /pin, /fork and the agent commands go to commands.run with their whole line", async () => {
   const { server, calls } = await setup()
   const run = (name: string, args = "") => server.request({ type: "command.run", session_id: T1, cwd: "/w", name, args })
-  for (const [name, args] of [["rename", "new name"], ["pin", ""], ["unpin", ""], ["fork", "try b"], ["fork", ""]] as const) {
+  for (const [name, args] of [["rename", "new name"], ["pin", ""], ["fork", "try b"], ["model", "opus high"], ["mode", "plan"], ["backend", "codex --new"]] as const) {
     expect(await run(name, args)).toEqual({ handled: true })
   }
-  expect(calls).toEqual([`rename ${T1} new name`, `pin ${T1} true`, `pin ${T1} false`, `fork ${T1} try b`, `fork ${T1}`])
+  expect(calls).toEqual([`run /rename new name ${T1}`, `run /pin ${T1}`, `run /fork try b ${T1}`, `run /model opus high ${T1}`, `run /mode plan ${T1}`, `run /backend codex --new ${T1}`])
 })
 
-test("a thread command with no open thread is refused before any call", async () => {
-  const { server, calls } = await setup()
-  const e = await server.request({ type: "command.run", cwd: "/w", name: "pin", args: "" }).catch((x: unknown) => x)
-  expect(e).toBeInstanceOf(ServerError)
-  expect(calls).toEqual([])
+test("the window lists its own commands for the menu only while the catalog does not", async () => {
+  const { gw, server } = await setup()
+  expect(server.localCommands().map((c) => [c.name, c.source])).toEqual([["clear", "client"], ["quit", "client"], ["resume", "client"]])
+  const clear = toBinary(CommandSchema, create(CommandSchema, { name: "clear", description: "New chat", source: "client" }))
+  gw.set(`${NODE}/catalog/main`, "Catalog", "commands", [clear])
+  await waitFor(() => server.localCommands().length === 2, "clear in the catalog")
+})
+
+test("a plugin command's argument completes through plugin.complete at its plugin", async () => {
+  const { gw, server } = await setup()
+  const asked: string[] = []
+  gw.handle("git", "complete", (args) => {
+    const req = fromBinary(CompleteRequestSchema, args)
+    asked.push(`${req.name} ${req.arg} ${req.partial} ${req.thread ?? ""}`)
+    return toBinary(CompleteReplySchema, create(CompleteReplySchema, { choices: [{ id: "main", label: "main" }, { id: "master", label: "master" }] }))
+  })
+  const review = create(CommandSchema, { name: "review", description: "Review", source: "plugin:git", args: [{ name: "target", kind: ArgKind.CHOICE, complete: true }] })
+  gw.set(`${NODE}/catalog/main`, "Catalog", "commands", [toBinary(CommandSchema, review)])
+  await waitFor(() => server.catalog.commands().some((c) => c.name === "review"), "review in the catalog")
+  expect((await server.completeArg("/review ma", T1)).map((c) => c.line)).toEqual(["/review main", "/review master"])
+  expect(asked).toEqual([`review target ma ${T1}`])
 })
 
 test("recent chats show the title and pin their Thread node has now", async () => {

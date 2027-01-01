@@ -136,6 +136,7 @@ export function toolView(name: string, view?: ToolView): ToolView {
   return view ?? { kind: "other", verb: name, target: "", summary: name }
 }
 
+// h7-lint: mirrors enum thread.ToolKind: the kinds with a colour of their own.
 const COLOURED = new Set<string>(["run", "look", "edit", "create", "web", "agent", "plan", "mcp"])
 
 /** The colour of a kind: any other tool, or a kind from a newer server, looks like an MCP one. */

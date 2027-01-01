@@ -19,6 +19,10 @@ fn the_manifest_loads_and_says_what_codex_can_do() {
         m.check_version("codex-cli 0.178.0"),
         VersionCheck::Supported
     );
+    // A moved thread's seed leaves Codex its reserve; it takes threads over.
+    assert_eq!(m.seed.as_ref().unwrap().reserve_tokens, 16_000);
+    assert!(m.takes_over());
+    assert_eq!(m.window("gpt-5-codex"), Some(272_000));
 }
 
 #[test]
@@ -160,4 +164,35 @@ fn versions_around_the_checked_one_are_flagged() {
     let install = m.install.as_ref().unwrap();
     assert_eq!(install.program, "codex");
     assert_eq!(install.version_args, ["--version"]);
+}
+
+#[test]
+fn an_added_account_takes_no_key_provider_or_state_from_the_server() {
+    let backend = CodexBackend::new().unwrap();
+    let gone = [
+        "CODEX_ACCESS_TOKEN",
+        "CODEX_API_KEY",
+        "CODEX_NEW_THING",
+        "CODEX_SQLITE_HOME",
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+        "OPENAI_ORGANIZATION",
+    ];
+    let kept = ["CODEX_CA_CERTIFICATE", "SSL_CERT_FILE", "RUST_LOG", "PATH"];
+    let folder = std::env::temp_dir().join("codex.k7fm2q9x");
+    let made = backend
+        .manifest()
+        .account_env(&folder, gone.iter().chain(&kept), &EnvChanges::new())
+        .unwrap();
+    assert_eq!(made.left_out, gone);
+    for name in kept {
+        assert!(!made.env.contains_key(name), "{name}");
+    }
+    assert_eq!(
+        made.env["CODEX_HOME"].as_deref(),
+        Some(folder.to_str().unwrap())
+    );
+    // The main login's environment is the server's own.
+    let own = EnvChanges::new();
+    assert_eq!(backend.manifest().without_nested(&own), own);
 }

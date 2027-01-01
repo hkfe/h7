@@ -2,7 +2,7 @@
 // One line (the verb, what it works on, what came of it), a small diff
 // under an edit, and what opens with a click. src/ui/rows.tsx draws it.
 
-import type { ToolKind, ToolView } from "../protocol"
+import type { ToolKind, ToolView } from "../model"
 import { lineEndings } from "./unseen"
 import { dur } from "./words"
 

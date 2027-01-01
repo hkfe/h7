@@ -20,7 +20,7 @@ use h7_kernel::{
 };
 use h7_plugins_host::actor::{Origin, PluginFactory, PluginSpec, Shared};
 use h7_plugins_host::books::{Books, PluginNotices};
-use h7_plugins_host::workspaces::WorkspaceFinder;
+use h7_plugins_host::workspaces::{Consents, WorkspaceFinder};
 use h7_plugins_runtime::rt::{About, Budgets, Pool};
 use h7_services_api::pb::common::{Call, Event, call::Target, event};
 use h7_services_api::{registry, rt};
@@ -174,13 +174,18 @@ impl Gate<Body> for ToolGate {
     }
 }
 
-/// Every notice the kernel and the host raised, after `PluginNotices`.
+/// Every notice the kernel and the host raised, after `PluginNotices`, and
+/// every address that recovered.
 #[derive(Default)]
-pub struct Notices(pub Mutex<Vec<Notice>>);
+pub struct Notices(pub Mutex<Vec<Notice>>, pub Mutex<Vec<Address>>);
 
 impl NoticeSink for Notices {
     fn notice(&self, n: Notice) {
         self.0.lock().unwrap().push(n)
+    }
+
+    fn recovered(&self, addr: &Address) {
+        self.1.lock().unwrap().push(addr.clone());
     }
 }
 
@@ -259,7 +264,8 @@ impl WorkspaceFinder for OneWorkspace {
     }
 }
 
-/// `start` with the node's workspaces and the plugins' write consent.
+/// `start` with the node's workspaces and, with `write`, the person's
+/// consent to every scope; without it, what a dev plugin may do.
 pub fn start_opts(
     names: &[&str],
     check: Check,
@@ -267,27 +273,30 @@ pub fn start_opts(
     workspaces: Arc<dyn WorkspaceFinder>,
     write: bool,
 ) -> Fx {
+    let consents = if write {
+        Consents::all()
+    } else {
+        Consents::dev()
+    };
     start_asking(
         names,
         check,
         grant_lifetime,
         workspaces,
-        write,
+        consents,
         Arc::new(h7_plugins_host::first_use::NoFirstUse),
-        h7_plugins_host::workspaces::AskFirst::default(),
     )
 }
 
-/// `start_opts` with who asks for a default plugin's consent the first
-/// time it needs it, and what the plugins may still be asked for.
+/// `start_opts` with what the person agreed to (and whether they may be
+/// asked for the rest), and who asks them on first use.
 pub fn start_asking(
     names: &[&str],
     check: Check,
     grant_lifetime: Duration,
     workspaces: Arc<dyn WorkspaceFinder>,
-    write: bool,
+    consents: Consents,
     first_use: Arc<dyn h7_plugins_host::first_use::FirstUse>,
-    ask_first: h7_plugins_host::workspaces::AskFirst,
 ) -> Fx {
     let key = Arc::new(Keypair::generate(KeyKind::Node).unwrap());
     let gate: Arc<dyn Gate<Body>> = match check {
@@ -319,11 +328,7 @@ pub fn start_asking(
                 manifest,
                 origin: Origin::Dev,
                 tier: "unverified",
-                consents: h7_plugins_host::workspaces::Consents {
-                    write,
-                    ..Default::default()
-                },
-                ask_first,
+                consents: consents.clone(),
             },
         );
     }
@@ -354,6 +359,13 @@ pub fn start_asking(
         secrets_file: None,
         settings: Arc::default(),
         first_use,
+        intents: Arc::default(),
+        notices: plugin_notices.clone(),
+        hooks: Arc::default(),
+        coverage: Arc::new(h7_plugins_runtime::hooks::NoCoverage),
+        tools: Arc::default(),
+        jobs: Arc::default(),
+        threads: Default::default(),
     });
     kernel.register_with(
         AddrPattern::parse("h7://you/laptop/plugin/*", &node()).unwrap(),
@@ -413,6 +425,29 @@ pub fn record(kernel: &Kernel, at: &str, reply_ok: Vec<u8>) -> Arc<Mutex<Vec<Vec
         if let Body::Wire(b) = &letter.payload {
             log.lock().unwrap().push(b.to_vec());
         }
+        let _ = ctx.reply(
+            &letter,
+            Body::wire(rt::reply(Ok(reply_ok.clone())).encode_to_vec()),
+        );
+    });
+    let at: Address = at.parse().unwrap();
+    kernel.register(AddrPattern::exact(&at), Arc::new(StandFactory(f)));
+    seen
+}
+
+/// Like [`record`], keeping each call's cause instead of its bytes.
+pub fn record_causes(
+    kernel: &Kernel,
+    at: &str,
+    reply_ok: Vec<u8>,
+) -> Arc<Mutex<Vec<Option<MsgId>>>> {
+    let seen: Arc<Mutex<Vec<Option<MsgId>>>> = Arc::default();
+    let log = seen.clone();
+    let f: Handler = Arc::new(move |ctx, letter| {
+        if letter.kind != Kind::Call {
+            return;
+        }
+        log.lock().unwrap().push(letter.cause);
         let _ = ctx.reply(
             &letter,
             Body::wire(rt::reply(Ok(reply_ok.clone())).encode_to_vec()),
@@ -607,6 +642,8 @@ pub struct Host {
     pub host: h7_plugins_host::host::PluginHost,
     pub store: Arc<MemStore>,
     pub notices: Arc<Notices>,
+    /// The plugins' fault books, the host's own.
+    pub books: Books,
     /// H7's home: a plugin's saved settings are
     /// `<home>/plugins/<name>/settings.toml`.
     pub home: PathBuf,
@@ -619,6 +656,33 @@ pub struct Host {
 /// that keeps every subscription on [`Host::subs`], so a test publishes
 /// `plugin_settings_saved` as the config service would.
 pub const CONFIG: &str = "h7://you/laptop/svc/config";
+/// The stand-in threads service: `svc/plugins` follows its `appended`
+/// while a lazy plugin has a `folder:` or `file:` trigger.
+pub const THREADS: &str = "h7://you/laptop/svc/threads";
+
+/// Registers a service at `at` that only takes `subscribe` opens.
+fn register_subscribable(
+    kernel: &Kernel,
+    subs: &Arc<h7_services_host::subscribe::Subscriptions>,
+    at: Address,
+) {
+    let (keep, svc) = (subs.clone(), at.clone());
+    let f: Handler = Arc::new(move |_, letter| {
+        let Body::Wire(b) = &letter.payload else {
+            return;
+        };
+        if letter.kind != Kind::StreamOpen {
+            return;
+        }
+        if let Ok(call) = Call::decode(b.as_ref())
+            && call.target == Some(Target::Method("subscribe".into()))
+        {
+            let event = String::from_utf8_lossy(&call.args).into_owned();
+            keep.add(&svc, &event, letter.from.clone(), letter.id);
+        }
+    });
+    kernel.register(AddrPattern::exact(&at), Arc::new(StandFactory(f)));
+}
 
 /// A short hold list for tests (review I4): real time, 400 ms holds,
 /// which the kernel clamps to `MIN_HOLD` (1 s).
@@ -637,6 +701,36 @@ pub async fn start_host(dev: &[&str], policy: RestartPolicy) -> Host {
 
 /// [`start_host`] over `home`, which a test may fill first.
 pub async fn start_host_in(home: tempfile::TempDir, dev: &[&str], policy: RestartPolicy) -> Host {
+    start_host_ui(home, dev, policy, Arc::new(h7_plugins_host::ui::NoUi)).await
+}
+
+/// [`start_host_in`] with the plugins' UI mounts going to `ui`.
+pub async fn start_host_ui(
+    home: tempfile::TempDir,
+    dev: &[&str],
+    policy: RestartPolicy,
+    ui: Arc<dyn h7_plugins_host::ui::UiSink>,
+) -> Host {
+    let dev = dev.iter().map(|d| fixture(d)).collect();
+    start_host_dirs_ui(home, dev, policy, ui).await
+}
+
+/// [`start_host_in`] with dev folders anywhere (a test's own copies).
+pub async fn start_host_dirs(
+    home: tempfile::TempDir,
+    dev: Vec<PathBuf>,
+    policy: RestartPolicy,
+) -> Host {
+    start_host_dirs_ui(home, dev, policy, Arc::new(h7_plugins_host::ui::NoUi)).await
+}
+
+/// [`start_host_dirs`] with the plugins' UI mounts going to `ui`.
+pub async fn start_host_dirs_ui(
+    home: tempfile::TempDir,
+    dev: Vec<PathBuf>,
+    policy: RestartPolicy,
+    ui: Arc<dyn h7_plugins_host::ui::UiSink>,
+) -> Host {
     use h7_plugins_host::host::{PluginHost, PluginHostConfig};
     use h7_plugins_host::packages::Folder;
     use h7_services_host::subscribe::Subscriptions;
@@ -666,33 +760,21 @@ pub async fn start_host_in(home: tempfile::TempDir, dev: &[&str], policy: Restar
     plugin_notices.attach(&kernel);
     let subs = Arc::new(Subscriptions::default());
     subs.attach(kernel.router());
-    let config: Address = CONFIG.parse().unwrap();
-    let (keep, at) = (subs.clone(), config.clone());
-    let f: Handler = Arc::new(move |_, letter| {
-        let Body::Wire(b) = &letter.payload else {
-            return;
-        };
-        if letter.kind != Kind::StreamOpen {
-            return;
-        }
-        if let Ok(call) = Call::decode(b.as_ref())
-            && call.target == Some(Target::Method("subscribe".into()))
-        {
-            let event = String::from_utf8_lossy(&call.args).into_owned();
-            keep.add(&at, &event, letter.from.clone(), letter.id);
-        }
-    });
-    kernel.register(AddrPattern::exact(&config), Arc::new(StandFactory(f)));
+    // A stand-in config and threads service: each takes subscriptions,
+    // so a test publishes their events with `subs.publish`.
+    for at in [CONFIG, THREADS] {
+        register_subscribable(&kernel, &subs, at.parse().unwrap());
+    }
     let cfg = PluginHostConfig {
         home: home.path().to_path_buf(),
-        dev: dev.iter().map(|d| fixture(d)).collect(),
+        dev,
         node: node(),
         owner: "you".into(),
         key,
         plugin_agents: 3,
         workers: 1,
         budgets: Budgets::default(),
-        books,
+        books: books.clone(),
         notices: plugin_notices,
         appended: Arc::new(|_| {}),
         source: Arc::new(Folder::new(reg.path())),
@@ -710,7 +792,8 @@ pub async fn start_host_in(home: tempfile::TempDir, dev: &[&str], policy: Restar
         policy,
         grant_lifetime: h7_plugins_host::grant::GRANT_LIFETIME,
         workspaces: Arc::new(h7_plugins_host::workspaces::NoWorkspaces),
-        ui: Arc::new(h7_plugins_host::ui::NoUi),
+        ui,
+        coverage: Arc::new(h7_plugins_runtime::hooks::NoCoverage),
     };
     let host = PluginHost::start(&kernel, cfg).await.unwrap();
     Host {
@@ -718,6 +801,7 @@ pub async fn start_host_in(home: tempfile::TempDir, dev: &[&str], policy: Restar
         host,
         store,
         notices,
+        books,
         home: home.path().to_path_buf(),
         subs,
         _dirs: vec![home, reg],

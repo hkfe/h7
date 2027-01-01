@@ -1,6 +1,5 @@
-//! Reaching the H7 0.6 server: its pipe, or, when nothing listens, the
-//! server started (`serve --home <home>`) and waited for, as `start.rs`
-//! does for 0.5.
+//! Reaching h7-server: its pipe, or, when nothing listens, the server
+//! started (`serve --home <home>`) and waited for.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -20,25 +19,18 @@ pub type Pipe = tokio::net::windows::named_pipe::NamedPipeClient;
 
 const RETRY: Duration = Duration::from_millis(100);
 
-/// The 0.6 server's name while `h7-server` is the 0.5 one. The cutover
-/// renames it to `h7-server`; this app then finds 0.6 by that name (and by
-/// `H7_SERVER`), and no longer falls back to the 0.5 link.
-pub const SERVER_NAMES: [&str; 1] = ["h7-server-06"];
-
-/// Names the 0.6 server while `H7_SERVER` names the 0.5 one.
-pub const SERVER_VAR: &str = "H7_SERVER_06";
+/// Names the server to start, wherever it is.
+pub const SERVER_VAR: &str = "H7_SERVER";
 
 /// The server to start: [`SERVER_VAR`], else the installed H7's, else one
-/// beside this executable (`start::server_path`'s order), by
-/// [`SERVER_NAMES`].
+/// beside this executable.
 pub fn server_path(home: &Path) -> Result<PathBuf, OpenError> {
     let set = std::env::var_os(SERVER_VAR).filter(|v| !v.is_empty());
     let exe = std::env::current_exe().ok();
-    start::find_server_named(
+    start::find_server(
         set.map(PathBuf::from),
         home,
         exe.as_deref().and_then(Path::parent),
-        &SERVER_NAMES,
     )
 }
 
@@ -81,11 +73,20 @@ pub async fn connect_or_launch(
     home: &Home,
     server: &Path,
 ) -> Result<(Pipe, Option<Vec<&'static str>>), OpenError> {
+    launch(home, server, search_path::find(&home.path)).await
+}
+
+async fn launch(
+    home: &Home,
+    server: &Path,
+    found: impl Future<Output = Found>,
+) -> Result<(Pipe, Option<Vec<&'static str>>), OpenError> {
+    // First of all: a server that runs needs no PATH worked out.
     match connect(home).await {
         Err(e) if e.kind == Kind::NothingListens => {}
         done => return done.map(|pipe| (pipe, None)),
     }
-    let Found { vars, path, lacks } = search_path::find(&home.path).await;
+    let Found { vars, path, lacks } = found.await;
     let mut command = start::command(server, &home.path);
     command.arg("serve").arg("--home").arg(&home.path);
     command.envs(vars);
@@ -133,7 +134,7 @@ pub async fn connect_or_launch(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic)]
 
     use super::*;
 
@@ -147,18 +148,96 @@ mod tests {
         assert_eq!(error.kind, Kind::NothingListens);
     }
 
-    #[test]
-    fn only_the_0_6_server_is_found() {
+    #[cfg(unix)]
+    fn home(temp: &Path) -> Home {
+        let home = Home {
+            path: temp.join("h7"),
+        };
+        std::fs::create_dir_all(home.endpoint().parent().unwrap()).unwrap();
+        std::fs::create_dir_all(home.log().parent().unwrap()).unwrap();
+        home
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_started_here_gets_its_home_and_the_path_that_was_found() {
         let temp = tempfile::tempdir().unwrap();
-        let beside = temp.path().join("app");
-        std::fs::create_dir_all(&beside).unwrap();
-        let exe = |name: &str| beside.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        // The 0.5 server, which the 0.5 link starts.
-        std::fs::write(exe("h7-server"), "").unwrap();
-        let found = start::find_server_named(None, temp.path(), Some(&beside), &SERVER_NAMES);
-        assert!(found.is_err());
-        std::fs::write(exe("h7-server-06"), "").unwrap();
-        let found = start::find_server_named(None, temp.path(), Some(&beside), &SERVER_NAMES);
-        assert_eq!(found.unwrap(), exe("h7-server-06"));
+        let home = home(temp.path());
+        let (script, out) = (temp.path().join("server"), temp.path().join("got"));
+        let body = format!("echo \"$* $PATH $SOME_KEY\" > '{}'", out.display());
+        search_path::tests::fake::script(&script, &body);
+        let found = async {
+            Found {
+                path: Some("/found/bin:/bin".into()),
+                vars: vec![("SOME_KEY".into(), "a key".into())],
+                lacks: Vec::new(),
+            }
+        };
+        assert!(launch(&home, &script, found).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(&out).unwrap(),
+            format!(
+                "serve --home {} /found/bin:/bin a key\n",
+                home.path.display()
+            )
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_that_runs_already_needs_no_path_and_lacks_nothing_known() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = home(temp.path());
+        let _server = tokio::net::UnixListener::bind(home.endpoint()).unwrap();
+        let found = async { panic!("the PATH was worked out") };
+        let done = launch(&home, Path::new("not started"), found).await;
+        assert_eq!(done.map(|(_, lacks)| lacks).ok(), Some(None));
+    }
+
+    // Another window started one while the PATH was worked out: what that
+    // server lacks is not known here.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_another_window_started_meanwhile_lacks_nothing_known() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = home(temp.path());
+        let mut other = None;
+        let found = async {
+            other = tokio::net::UnixListener::bind(home.endpoint()).ok();
+            Found {
+                path: None,
+                vars: Vec::new(),
+                lacks: vec!["claude"],
+            }
+        };
+        let done = launch(&home, Path::new("not started"), found).await;
+        assert_eq!(done.map(|(_, lacks)| lacks).ok(), Some(None));
+        assert!(other.is_some());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_that_exits_ends_the_wait_and_its_last_line_says_why() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = home(temp.path());
+        let script = temp.path().join("server");
+        let line = "2026-12-30T03:44:18.03Z ERROR config.toml does not parse";
+        let body = format!("echo '{line}' > '{}'\nexit 3", home.log().display());
+        search_path::tests::fake::script(&script, &body);
+        let found = async {
+            Found {
+                path: None,
+                vars: Vec::new(),
+                lacks: Vec::new(),
+            }
+        };
+        let begun = Instant::now();
+        let error = launch(&home, &script, found).await.err().unwrap();
+        assert!(begun.elapsed() < START_TIMEOUT);
+        assert_eq!(error.kind, Kind::Failed);
+        assert!(
+            (error.message).contains("it exited with code 3: ERROR config.toml does not parse"),
+            "{error}"
+        );
     }
 }

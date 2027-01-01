@@ -71,4 +71,43 @@ describe("/usage on H7", function()
 		expect(#h:Calls("Usage")):toBe(1)
 		expect(h:Panel("usage")).never:toBeNil()
 	end)
+
+	it("opens the Usage panel in the window that ran it", function()
+		local h = H7Test.new()
+		h:Stub("History", "Usage", {})
+		h:Stub("Usage", "Days", {})
+		h:Start()
+		expect(#h:Intents()):toBe(0)
+		h:Command("usage")
+		local open = h:Intents()[1]
+		expect(open.Kind):toBe("open")
+		expect(open.View.Kind):toBe("mount")
+		expect(open.View.Plugin):toBe("usage")
+		expect(open.View.Mount):toBe("panel.usage")
+		expect(open.To):toBe("window")
+	end)
+
+	it("says what to do when a read fails, from the error's next step", function()
+		local h = H7Test.new()
+		h:Stub(
+			"History",
+			"Usage",
+			H7Test.Error("h7/history_failed", "reading stored chats failed: denied", "check the CLI's data folder can be read")
+		)
+		h:Stub("Usage", "Days", {})
+		h:Start()
+		h:Command("usage", "7")
+		h:Advance(0)
+		local panel = h:Panel("usage")
+		assert(panel, "no panel")
+		local text: string? = nil
+		for _, e in panel.Elements do
+			if e.Id == "stored-error" then
+				text = e.Text
+			end
+		end
+		expect(text):toBe(
+			"Your stored chats could not be read: reading stored chats failed: denied\ncheck the CLI's data folder can be read"
+		)
+	end)
 end)

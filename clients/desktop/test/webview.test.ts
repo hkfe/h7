@@ -65,7 +65,7 @@ async function open(query: string, width = 1200, height = 800, page = new Bun.We
   await until("window.start?.app?.listed")
   await get(HELP)
   const thread = new URLSearchParams(query).get("thread")
-  if (thread) await until(`start.app.session.info?.session_id === "${thread}" && $(".transcript article")`)
+  if (thread) await until(`start.app.session.info?.session_id === mock.address("${thread}") && $(".transcript article")`)
   // The text box has the keys of a window that opens: these tests are of the others.
   await get(`(document.activeElement.blur(), chat()?.focus())`)
   await Bun.sleep(100)
@@ -150,6 +150,24 @@ if (process.platform === "darwin") {
       expect(await get(`document.activeElement.tagName`)).not.toBe("TEXTAREA")
     })
 
+    test("the list of accounts has a button that adds one, which Tab reaches and Enter does not press by itself", async () => {
+      const { get, until, key } = await open("thread=agents&show=account")
+      await until(`$(".pick-row")`)
+      await get(`(() => { window.added = []; start.app.native.addAccount = async (provider) => added.push(provider) > 0 })()`)
+      const at = () => get<string>(`document.activeElement.textContent.trim()`)
+      await get(`$('.model-room [role="listbox"]').focus()`)
+      await key("Tab")
+      expect(await at()).toBe("Add an account")
+      await key("Tab")
+      expect(await at()).toBe("Close")
+      await key("Tab")
+      expect(await get(`document.activeElement.role`)).toBe("listbox")
+      expect(await get(`added.length`)).toBe(0)
+      await get(`press($(".model-room .button"))`)
+      await until(`added.length === 1 && !$(".model-room")`)
+      expect(await get(`added[0]`)).toBe("claude")
+    })
+
     test("Enter opens a subagent from the tasks, and Esc there goes back to it in the tasks, but not from the next one", async () => {
       const { get, until, key } = await open("thread=agents")
       const viewing = () => get("start.app.session.viewing ?? null")
@@ -180,11 +198,11 @@ if (process.platform === "darwin") {
 
     test("ctrl+tab goes to the thread under it, with shift back", async () => {
       const { get, until, key } = await open("thread=tools")
-      const next = await get<string>(`(() => { const rows = start.app.threads.groups().flatMap((g) => g.rows.map((r) => r.key)); return rows[(rows.indexOf("tools") + 1) % rows.length] })()`)
+      const next = await get<string>(`(() => { const rows = start.app.threads.groups().flatMap((g) => g.rows.map((r) => r.key)); return rows[(rows.indexOf(mock.address("tools")) + 1) % rows.length] })()`)
       await key("Tab", CTRL)
       await until(`start.app.session.info.session_id === "${next}" && !start.app.session.switching`)
       await key("Tab", { ...CTRL, shiftKey: true })
-      await until(`start.app.session.info.session_id === "tools"`)
+      await until(`start.app.session.info.session_id === mock.address("tools")`)
     })
 
     test("the page keys scroll a long chat, and ctrl+a is all of it though little is drawn", async () => {
@@ -236,7 +254,7 @@ if (process.platform === "darwin") {
 
     test("what does not show is said of a copy, though its row is not drawn", async () => {
       const { get, until, key } = await open("thread=tools")
-      await get(`(mock.play("tools", { kind: "tool_call", id: "rlo", name: "Bash", input: { command: "echo a\\u202eb" } }, ...Array.from({ length: 60 }, (_, i) => ({ kind: "text", text: "Answer " + i }))), 0)`)
+      await get(`(mock.play("tools", { kind: "tool_call", id: "rlo", name: "Bash", input: { command: "echo a\\u202eb" }, view: { kind: "run", verb: "Run", target: "echo a\\u202eb", summary: "Run echo a\\u202eb" } }, ...Array.from({ length: 60 }, (_, i) => ({ kind: "text", text: "Answer " + i }))), 0)`)
       await until(`chat().textContent.includes("Answer 59") && !$(".escape")`)
       await key("a", CTRL)
       await get(`document.execCommand("copy")`)
@@ -306,7 +324,7 @@ if (process.platform === "darwin") {
         const { session } = start.app
         let told = 0
         session.watch.on(() => told++)
-        for (let i = 0; i < 50; i++) session.event({ type: "event", session_id: "agents", seq: 0, event: { kind: "agent", agent: { ...session.agents[0], tools: i } } })
+        for (let i = 0; i < 50; i++) session.event({ type: "event", session_id: mock.address("agents"), seq: 0, event: { kind: "agent", agent: { ...session.agents[0], tools: i } } })
         return told
       })()`)
       expect(told).toBe(0)
@@ -445,7 +463,7 @@ if (process.platform === "darwin") {
       // Closed it stays closed, until it is asked for.
       await get(`press($(".swarm-close"))`)
       await until(`!$(".swarm")`)
-      await get(`start.app.session.event({ type: "event", session_id: "swarm", seq: 0, event: { kind: "agent", agent: { ...start.app.session.agents[0], tools: 9 } } })`)
+      await get(`start.app.session.event({ type: "event", session_id: mock.address("swarm"), seq: 0, event: { kind: "agent", agent: { ...start.app.session.agents[0], tools: 9 } } })`)
       await Bun.sleep(100)
       expect(await get(`Boolean($(".swarm"))`)).toBe(false)
       await get(`press($(".swarm-button"))`)
@@ -474,12 +492,11 @@ if (process.platform === "darwin") {
       expect([await stands("x7"), await stands("x5")]).toEqual([["failed", red!], ["finished", grey!]])
       // One line high: the word is whole.
       expect(await get<number>(`(() => { const range = document.createRange(); range.selectNodeContents($(".md td")); return range.getClientRects().length })()`)).toBe(1)
-      const bar = `$('.under [data-view^="status/"]')`
-      expect(await get(`${bar}.innerText.replace(/\\s+/g, " ").trim()`)).toMatch(/^[─ ]*\d+%/)
+      expect(await get(`$(".under .own").innerText.replace(/\\s+/g, " ").trim()`)).toMatch(/^\d+%/)
     })
 
     test("nothing in the line under the box is cut but the folder: what has no room is not there, the usual agent's name first", async () => {
-      for (const [width, words] of [[1440, ["main", "Claude Code"]], [1100, []], [600, []], [320, []]] as const) {
+      for (const [width, words] of [[1440, ["412.0k tokens", "Claude Code"]], [1100, []], [600, []], [320, []]] as const) {
         const { page, get, until } = await open("thread=swarm", width, 700)
         await until(`document.fonts.status === "loaded"`)
         await Bun.sleep(100)
@@ -492,9 +509,9 @@ if (process.platform === "darwin") {
         page.close()
       }
       view = undefined
-      // The status line is of a thread.
+      // It is of a thread.
       const { get } = await open("", 1440, 900)
-      expect(await get(`$('.under [data-view^="status/"]').getClientRects().length`)).toBe(0)
+      expect(await get(`!$(".under .own")`)).toBe(true)
     })
 
     test("a list of models too long for its room is cut in the middle of a row, its lines end where its rows do", async () => {
@@ -648,6 +665,27 @@ if (process.platform === "darwin") {
       await until(`$(".time-bar")`)
       return opened
     }
+
+    test("who wrote an answer stands over it, a summary opens where it is, and the move that waits comes last", async () => {
+      const { get, until } = await open("thread=live")
+      await get(`[
+        { kind: "origin", id: "claude", name: "Claude, Opus" },
+        { kind: "origin", id: "codex", name: "Codex, GPT-6.3" },
+        { kind: "text", text: "First.", origin: "claude" },
+        { kind: "route", key: "a", tone: "summary", text: "Claude summarized turn 1 for Codex", body: "Goal: ship it." },
+        { kind: "route", key: "b", tone: "route", text: "Now on Codex, GPT-6.3" },
+        { kind: "route", key: "c", tone: "pending", text: "Next: Claude, Opus, after this turn" },
+        { kind: "user", text: "Go on." },
+        { kind: "text", text: "Second.", origin: "codex" },
+      ].forEach((event) => mock.play("live", event))`)
+      await until(`document.querySelectorAll(".answer-by").length === 2`)
+      await get(`press($('.route[data-tone="summary"] .thought-line'))`)
+      await until(`$('.route[data-tone="summary"] .thought-text')`)
+      expect(await get(`[...document.querySelectorAll(".answer-by")].map((by) => by.getBoundingClientRect().bottom <= by.parentElement.querySelector(".md").getBoundingClientRect().top)`)).toEqual([true, true])
+      const tops = await get<number[]>(`[".answer-by", '[data-tone="summary"] .thought-line', '[data-tone="summary"] .thought-text', '[data-tone="route"]', '[data-tone="pending"]'].map((each) => $(each).getBoundingClientRect().top)`)
+      expect(tops).toEqual([...tops].sort((a, b) => a - b))
+      expect(await get(`[...document.querySelectorAll(".transcript article")].at(-1).textContent`)).toContain("Next: Claude, Opus")
+    })
 
     test("the times over it stand clear of each other, of the day and of now, in every window and range, all day long", async () => {
       for (const width of [1440, 1200, 1000, 760, 640]) {
@@ -918,7 +956,7 @@ if (process.platform === "darwin") {
       await key("Escape")
       expect(await get(`!$(".side-menu") && document.activeElement === ${user}`)).toBe(true)
       await get(`${user}.click()`)
-      await get(`document.activeElement.click()`)
+      await get(`[...document.querySelectorAll(".side-menu .menu-item")].find((row) => row.textContent.includes("eyboard") || row.textContent.includes("Keys")).click()`)
       await until(`${PANEL} === "Keys"`)
       await key("Escape")
       expect(await get(`!$(".panel") && document.activeElement === ${user}`)).toBe(true)

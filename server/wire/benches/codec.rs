@@ -2,7 +2,7 @@
 //! CPU-only h7-wire hot paths: the envelope codec, varint framing, the
 //! per-sender dedupe window and the JSON dump. Groups: `wire.codec`,
 //! `wire.frame`, `wire.dedupe`, `wire.json`. Baselines:
-//! `bench/baselines/h7-wire.json` (nightly only).
+//! `devtools/bench/baselines/h7-wire.json` (nightly only).
 
 use std::hint::black_box;
 use std::time::Duration;

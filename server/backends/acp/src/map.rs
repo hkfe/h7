@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use h7_backend_contract::EventBody as Event;
+use h7_backend_contract::{H7_MCP_PREFIX, plugin_tool_name};
 use serde_json::{Map, Value, json};
 
 /// The H7 tool name for an ACP tool kind: the shared tool names (Claude
@@ -25,6 +26,49 @@ pub fn canonical(kind: &str, title: &str) -> String {
         _ => title,
     }
     .to_string()
+}
+
+/// The name H7's MCP server goes by in each session it is given to.
+const H7_SERVER: &str = "h7";
+
+/// A plugin tool's name as Claude and H7's rules know it,
+/// `mcp__h7__<plugin>_<tool>`, when `tool_call` is a call of one of H7's
+/// plugin tools. No ACP agent names them so, so each form is read:
+///
+/// - Gemini names the server and the MCP tool in a permission request's
+///   `_meta["gemini-cli"].mcp`. Its tool calls carry only a title such as
+///   `notes_search(query: todo)`, which names no server, so they keep it.
+/// - OpenCode names them `h7_<plugin>_<tool>`, in `name` and, when the
+///   tool has no title of its own, in `title`.
+/// - Gemini's own tool name is `mcp_h7_<plugin>_<tool>`, and an agent
+///   that follows Claude sends `mcp__h7__<plugin>_<tool>`.
+///
+/// Only a call of no known kind: a shell command that reads `h7_x` stays
+/// a shell command.
+pub fn h7_tool(tool_call: &Value) -> Option<String> {
+    let kind = tool_call["kind"].as_str().unwrap_or_default();
+    if !matches!(kind, "" | "other") {
+        return None;
+    }
+    let mcp = &tool_call["_meta"]["gemini-cli"]["mcp"];
+    if mcp["server_name"].as_str() == Some(H7_SERVER) {
+        return h7_named(mcp["tool_name"].as_str()?);
+    }
+    [&tool_call["name"], &tool_call["title"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .find_map(|name| {
+            let tool = (name.strip_prefix(H7_MCP_PREFIX))
+                .or_else(|| name.strip_prefix("mcp_h7_"))
+                .or_else(|| name.strip_prefix("h7_"))?;
+            h7_named(tool)
+        })
+}
+
+/// `mcp__h7__<tool>`, when `tool` is `<plugin>_<tool>`.
+fn h7_named(tool: &str) -> Option<String> {
+    let name = format!("{H7_MCP_PREFIX}{tool}");
+    plugin_tool_name(&name).map(|_| name)
 }
 
 /// One permission option the agent offered.
@@ -164,20 +208,7 @@ impl Mapper {
         let Some(id) = update["toolCallId"].as_str() else {
             return Vec::new();
         };
-        let title = update["title"].as_str().unwrap_or_default();
-        let name = canonical(update["kind"].as_str().unwrap_or_default(), title);
-        let mut input = match &update["rawInput"] {
-            Value::Object(map) => map.clone(),
-            Value::Null => Map::new(),
-            other => Map::from_iter([("input".to_string(), other.clone())]),
-        };
-        if !title.is_empty() {
-            input
-                .entry("title")
-                .or_insert_with(|| Value::String(title.into()));
-        }
-        add_path(&mut input, &name, update);
-        let input = Value::Object(input);
+        let (name, input) = tool_of(update);
         self.open_tools.insert(id.into());
         self.tools.insert(id.into(), (name.clone(), input.clone()));
         let mut events = vec![Event::ToolCall {
@@ -313,20 +344,27 @@ impl Mapper {
         let known = (tool_call["toolCallId"].as_str()).and_then(|id| self.tools.get(id));
         match known {
             Some(known) if !described => known.clone(),
-            _ => permission_tool(tool_call),
+            _ => tool_of(tool_call),
         }
     }
 }
 
-/// A permission request's tool call as an approval's tool and input.
-fn permission_tool(tool_call: &Value) -> (String, Value) {
+/// A tool call, or a permission request's tool call, as H7's tool and
+/// input. A plugin tool's input is its arguments alone ([`h7_tool`]), so
+/// the endpoint's call of it matches the agent's ask and is not asked
+/// again.
+fn tool_of(tool_call: &Value) -> (String, Value) {
+    let h7 = h7_tool(tool_call);
     let title = tool_call["title"].as_str().unwrap_or_default();
-    let name = canonical(tool_call["kind"].as_str().unwrap_or_default(), title);
     let mut input = match &tool_call["rawInput"] {
         Value::Object(map) => map.clone(),
         Value::Null => Map::new(),
         other => Map::from_iter([("input".to_string(), other.clone())]),
     };
+    if let Some(name) = h7 {
+        return (name, Value::Object(input));
+    }
+    let name = canonical(tool_call["kind"].as_str().unwrap_or_default(), title);
     if !title.is_empty() {
         input
             .entry("title")
@@ -336,13 +374,18 @@ fn permission_tool(tool_call: &Value) -> (String, Value) {
     (name, Value::Object(input))
 }
 
-/// An edit's first location as its `file_path`, when its input has none,
-/// so its view and rules see the file.
+/// An edit's or a read's location as its `file_path`, when its input has
+/// none, so its view (`ToolView.paths`) and rules see the file. A call with
+/// more than one location gets none: a rule must not judge it by its first
+/// file alone, so it stays asked.
 fn add_path(input: &mut Map<String, Value>, name: &str, tool_call: &Value) {
-    if name != "Edit" {
+    if name != "Edit" && name != "Read" {
         return;
     }
-    if let Some(path) = tool_call["locations"][0]["path"].as_str() {
+    let Some([location]) = tool_call["locations"].as_array().map(Vec::as_slice) else {
+        return;
+    };
+    if let Some(path) = location["path"].as_str() {
         (input.entry("file_path")).or_insert_with(|| Value::String(path.into()));
     }
 }
@@ -450,7 +493,7 @@ mod tests {
     }
 
     #[test]
-    fn a_delete_is_an_edit_of_its_first_location() {
+    fn a_delete_is_an_edit_of_its_location() {
         let mut map = Mapper::new();
         let events = map.update(&json!({"sessionUpdate": "tool_call", "toolCallId": "t9",
             "kind": "delete", "title": "Delete old.rs",
@@ -460,11 +503,31 @@ mod tests {
         };
         assert_eq!(name, "Edit");
         assert_eq!(input["file_path"], "/w/old.rs");
-        let (name, input) = permission_tool(&json!({"toolCallId": "t8", "kind": "move",
+        let (name, input) = tool_of(&json!({"toolCallId": "t8", "kind": "move",
             "title": "Move a.rs", "locations": [{"path": "/w/a.rs"}],
             "rawInput": {"file_path": "/w/kept.rs"}}));
         assert_eq!(name, "Edit");
         assert_eq!(input["file_path"], "/w/kept.rs");
+    }
+
+    #[test]
+    fn a_read_names_its_location() {
+        let (name, input) = tool_of(&json!({"toolCallId": "t7", "kind": "read",
+            "title": "Read a.rs", "locations": [{"path": "/w/a.rs"}]}));
+        assert_eq!(name, "Read");
+        assert_eq!(input["file_path"], "/w/a.rs");
+        let view = h7_backend_contract::ToolView::of(&name, &input, std::path::Path::new("/w"));
+        assert_eq!(view.paths, ["/w/a.rs"]);
+    }
+
+    #[test]
+    fn a_call_with_two_locations_names_no_path() {
+        for kind in ["read", "edit"] {
+            let (_, input) = tool_of(&json!({"toolCallId": "t6", "kind": kind,
+                "title": "Two files",
+                "locations": [{"path": "/w/a.rs"}, {"path": "/w/secrets/key"}]}));
+            assert!(input.get("file_path").is_none(), "{kind}: {input}");
+        }
     }
 
     #[test]
@@ -872,5 +935,68 @@ mod tests {
         );
         assert!(matches!(&events[1], Event::ToolCall { name, .. } if name == "TodoWrite"));
         assert!(map.flush().is_empty());
+    }
+
+    #[test]
+    fn plugin_tools_go_by_their_h7_name_in_the_forms_agents_send() {
+        let h7 = Some("mcp__h7__notes_search".to_string());
+        // OpenCode: `h7_<plugin>_<tool>` in `name`, and as the title.
+        let opencode = json!({"toolCallId": "c1", "name": "h7_notes_search",
+            "title": "h7_notes_search", "kind": "other"});
+        assert_eq!(h7_tool(&opencode), h7);
+        assert_eq!(h7_tool(&json!({"title": "h7_notes_search"})), h7);
+        // Gemini: the server and the MCP tool in the ask's `_meta`.
+        let gemini = json!({"toolCallId": "c1", "title": "notes_search(query: todo)",
+            "kind": "other",
+            "_meta": {"gemini-cli": {"mcp": {"server_name": "h7", "tool_name": "notes_search"}}}});
+        assert_eq!(h7_tool(&gemini), h7);
+        assert_eq!(h7_tool(&json!({"name": "mcp_h7_notes_search"})), h7);
+        assert_eq!(h7_tool(&json!({"title": "mcp__h7__notes_search"})), h7);
+        for other in [
+            // Gemini's tool call names no server.
+            json!({"title": "notes_search(query: todo)", "kind": "other"}),
+            // Another server's tools.
+            json!({"name": "git_status", "kind": "other"}),
+            json!({"kind": "other",
+                "_meta": {"gemini-cli": {"mcp": {"server_name": "git", "tool_name": "h7_x_y"}}}}),
+            // A known kind, or no `<plugin>_<tool>`.
+            json!({"title": "h7_notes_search", "kind": "execute"}),
+            json!({"title": "h7_notes"}),
+            json!({"title": "h7_notes_search now"}),
+        ] {
+            assert_eq!(h7_tool(&other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_plugin_tool_call_and_its_ask_carry_its_arguments_alone() {
+        let mut map = Mapper::new();
+        let events = map.update(&json!({"sessionUpdate": "tool_call", "toolCallId": "c1",
+            "name": "h7_notes_search", "title": "h7_notes_search", "kind": "other",
+            "status": "pending", "rawInput": {"query": "todo"}}));
+        assert_eq!(
+            events,
+            [Event::ToolCall {
+                id: "c1".into(),
+                name: "mcp__h7__notes_search".into(),
+                input: json!({"query": "todo"}),
+            }]
+        );
+        // OpenCode's ask: the same name and input as the endpoint's call.
+        let (tool, input) = map.permission_tool(&json!({"toolCallId": "c1",
+            "name": "h7_notes_search", "title": "h7_notes_search", "kind": "other",
+            "rawInput": {"query": "todo"}}));
+        assert_eq!(tool, "mcp__h7__notes_search");
+        assert_eq!(input, json!({"query": "todo"}));
+        // An ask that names only the call gets what the call said.
+        let (tool, input) = map.permission_tool(&json!({"toolCallId": "c1"}));
+        assert_eq!(tool, "mcp__h7__notes_search");
+        assert_eq!(input, json!({"query": "todo"}));
+        // Gemini's ask names the tool but sends no arguments.
+        let (tool, input) = map.permission_tool(&json!({"toolCallId": "c2",
+            "title": "notes_search(query: todo)", "kind": "other",
+            "_meta": {"gemini-cli": {"mcp": {"server_name": "h7", "tool_name": "notes_search"}}}}));
+        assert_eq!(tool, "mcp__h7__notes_search");
+        assert_eq!(input, json!({}));
     }
 }

@@ -38,7 +38,7 @@ fn seed_and_replay(
 #[ignore = "nightly"]
 fn claude_fixtures() -> io::Result<()> {
     let fixtures =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../server/h7-claude/tests/fixtures");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../server/backends/claude/tests/fixtures");
     let mut paths = Vec::new();
     for entry in fs::read_dir(fixtures)? {
         let path = entry?.path();

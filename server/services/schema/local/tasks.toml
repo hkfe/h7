@@ -1,0 +1,11 @@
+#:schema ../schema.json
+[service]
+name = "Tasks"
+key = "tasks"
+version = "3.0.0"
+doc = "Timers and waits. Runs inside the plugin runtime."
+local = true
+
+[scopes.schedule]
+doc = "Run its own code later or on a timer."
+basic = true

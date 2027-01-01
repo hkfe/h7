@@ -10,13 +10,14 @@ library only (Python 3.9).
   the snapshot's `# Without colour` part: the coloured part's text drops
   the marks a client without colour draws (Badge's `[dev]`, a button's
   `[Save]`, the cursor and the selected tab).
-- **The reference:** `docs/plugins/api/<service>.md`, which apigen writes
-  from `apis/`, at `/docs/plugins/api/<service>`. A page's title is its
-  front matter `title` or else its first `# ` line, after apigen's leading
-  `<!-- @generated ... -->` comment, which is dropped. apigen's `index.md`
-  is the section's index page; without one a list of the pages is. The
-  order is `apis/apis.toml`'s `[sets]`, then the file name. Without that
-  folder there is no reference section.
+- **The reference:** `docs/plugins/api/<service>.md`, at
+  `/docs/plugins/api/<service>`. h7-services-gen writes them and their
+  index from the service schema; `testing.md` is written by hand. A page's
+  title is its front matter `title` or else its first
+  `# ` line, after a leading `<!-- @generated ... -->` comment, which is
+  dropped. `index.md` is the section's index page; without one a list of
+  the pages is. The order is SERVICE_ORDER, then the file name. Without
+  that folder there is no reference section.
 """
 
 import html
@@ -105,22 +106,18 @@ def gallery_page(root: Path) -> Optional[Page]:
     )
 
 
+#: The reference pages' order in the site's menu: the runtime services,
+#: then the H7 services most plugins use. The rest follow by name.
+SERVICE_ORDER = [
+    "ui", "input", "theme", "settings", "storage", "tasks", "log",
+    "thread", "threads", "notices", "notify", "net", "exec", "files", "secrets",
+    "git", "workspace", "history", "usage",
+]
+
+
 def service_order(root: Path) -> List[str]:
-    """The services in `apis/apis.toml`'s `[sets]`, lower-cased, in order
-    (no tomllib on Python 3.9: its `name = ["A", "B"]` lines are enough)."""
-    path = root / "apis" / "apis.toml"
-    if not path.is_file():
-        return []
-    names: List[str] = []
-    in_sets = False
-    for line in path.read_text(encoding="utf-8").splitlines():
-        stripped = line.split("#", 1)[0].strip()
-        if stripped.startswith("["):
-            in_sets = stripped == "[sets]"
-            continue
-        if in_sets and "=" in stripped:
-            names += [n.lower() for n in re.findall(r'"([^"]+)"', stripped.split("=", 1)[1])]
-    return names
+    """The services in the reference's order, lower-cased."""
+    return list(SERVICE_ORDER)
 
 
 _LEADING_COMMENT = re.compile(r"\s*<!--.*?-->[ \t]*\n?", re.S)
@@ -169,7 +166,7 @@ def load_reference(root: Path) -> Optional[Section]:
     if generated.is_file():
         index = reference_page(generated, f"{API_FOLDER}/index.md")
         index.order = 0
-        index.description = index.description or "The reference, generated from apis/."
+        index.description = index.description or "The reference: one page per service."
         return Section("api", "Plugin API", [index] + pages)
     rows = "".join(
         f'<li><a href="{esc(p.url)}">{esc(p.title)}</a>' + (f" <span>{esc(p.description)}</span>" if p.description else "") + "</li>"
@@ -186,7 +183,7 @@ def load_reference(root: Path) -> Optional[Section]:
             "<code>plugin.toml</code>'s <code>[services]</code>.</p>"
             f'<ul class="pages">{rows}</ul>'
         ),
-        description="The reference, generated from apis/.",
+        description="The reference: one page per service.",
         html=True,
     )
     return Section("api", "Plugin API", [index] + pages)

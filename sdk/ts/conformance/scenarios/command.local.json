@@ -1,0 +1,10 @@
+{
+  "id": "command.local",
+  "doc": "/quit, /clear and /resume are the window's own: they never reach commands.run.",
+  "covers": [],
+  "steps": [
+    {"command": "/quit", "reply": {}, "expect": {"local": "quit"}},
+    {"command": "/clear", "reply": {}, "expect": {"local": "clear"}},
+    {"command": "/resume", "reply": {}, "expect": {"local": "resume"}}
+  ]
+}

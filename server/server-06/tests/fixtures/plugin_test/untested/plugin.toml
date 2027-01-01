@@ -1,7 +1,0 @@
-schema = 3
-name = "untested"
-version = "1.0.0"
-description = "A plugin with no specs, for the harness's tests"
-
-[load]
-eager = true

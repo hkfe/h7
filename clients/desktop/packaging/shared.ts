@@ -4,7 +4,8 @@ import { spawnSync } from "node:child_process"
 import { readdirSync } from "node:fs"
 import { join } from "node:path"
 
-import { answers } from "../scripts/try_app"
+import { answers } from "../scripts/server"
+import { isServer } from "../scripts/version"
 
 /** Throws with all of `problems`, unless there are none. */
 export function must(problems: string[], what: string): void {
@@ -39,7 +40,7 @@ export function filesIn(folder: string): string[] {
 /** Throws unless the h7-server at `path` is of `version`, and no testkit build. */
 export function checkServer(path: string, version: string, run: Run = output): void {
   const says = run(path, ["--version"])
-  if (says !== `h7-server ${version}`) throw new Error(`${path} --version says "${says}", not "h7-server ${version}"`)
+  if (!isServer(says, version)) throw new Error(`${path} --version says "${says}", not "h7-server ${version}"`)
 }
 
 /** Throws unless the server of `home` still answers, after what is said in `when`. */

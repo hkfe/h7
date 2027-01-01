@@ -24,7 +24,9 @@ export type WindowKey =
   | "previous-thread"
   | Place
   | "tasks"
+  | "panels"
   | "keys"
+  | "settings"
   | Resize
   | "back"
   | "previous"
@@ -35,7 +37,7 @@ export type WindowKey =
 export type Pressed = Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "isComposing"> & Partial<Pick<KeyboardEvent, "code" | "repeat">>
 
 /** What ctrl or cmd with a letter asks for. */
-const LETTERS: Record<string, WindowKey> = { r: "chats", b: "threads", t: "tasks" }
+const LETTERS: Record<string, WindowKey> = { r: "chats", b: "threads", t: "tasks", l: "panels", ",": "settings" }
 
 /** What a key alone scrolls to, unless a text box has the keys. */
 const ALONE: Record<string, Scroll> = { Home: "start", End: "end" }
@@ -119,17 +121,6 @@ export function windowKey(e: Pressed, inside: boolean, typing = false): WindowKe
   return undefined
 }
 
-/** The keys with a name of h7-protocol's, by a KeyboardEvent's. */
-const PLUGIN_KEYS: Record<string, string> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", PageUp: "pageup", PageDown: "pagedown", Home: "home", End: "end", Enter: "enter", Escape: "esc", Tab: "tab", " ": "space" }
-
-/** `e` as a plugin's view names it (`down`, `shift+tab`, `r`); none with ctrl, alt or cmd, and for a key that has no name there. */
-export function pluginKey(e: Pressed): string | undefined {
-  if (e.ctrlKey || e.metaKey || e.altKey) return undefined
-  if (e.shiftKey && e.key.length === 1) return e.key
-  const name = Object.hasOwn(PLUGIN_KEYS, e.key) ? PLUGIN_KEYS[e.key] : e.key.length === 1 ? character(e) : undefined
-  return name !== undefined && e.shiftKey ? `shift+${name}` : name
-}
-
 /** Whether `e` closes what `key` opened. Not while it is held down: that press opened it. */
 const closes = (e: Pressed, key: WindowKey) => !e.isComposing && !e.repeat && (e.key === "Escape" || windowKey(e, false) === key)
 
@@ -193,6 +184,9 @@ export const closesPicker = (e: Pressed) => closes(e, "chats")
 /** The same for the task list. */
 export const closesTasks = (e: Pressed) => closes(e, "tasks")
 
+/** The same for the settings. */
+export const closesSettings = (e: Pressed) => closes(e, "settings")
+
 /** The same for the list of keys. */
 export const closesShortcuts = (e: Pressed) => closes(e, "keys")
 
@@ -227,6 +221,19 @@ export function typesIn(target: EventTarget | null): boolean {
   return target instanceof HTMLTextAreaElement || target.isContentEditable
 }
 
+const NAMES: Record<string, string> = { Escape: "esc", " ": "space", ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" }
+
+/** `e` as plugins name a key (`ctrl+g`, `alt+shift+k`, `f6`; ../state/plugin_keys.ts); none for one no plugin has. `altGraph`: AltGr is held, which types. */
+export function pluginKey(e: Pressed, altGraph: boolean, mac = MAC): string | undefined {
+  if (e.isComposing || e.metaKey || altGraph || ["Shift", "Control", "Alt", "CapsLock", "Unidentified"].includes(e.key)) return undefined
+  // On a Mac option types another character, or a dead key: the key's place says which it is.
+  const placed = mac && e.altKey ? /^(?:Key|Digit)([A-Z0-9])$/.exec(e.code ?? "")?.[1]?.toLowerCase() : undefined
+  if (e.key === "Dead" && !placed) return undefined
+  const name = placed ?? NAMES[e.key] ?? character(e).toLowerCase()
+  const shift = e.shiftKey && (name.length > 1 || /^\p{L}$/u.test(name))
+  return `${e.ctrlKey ? "ctrl+" : ""}${e.altKey ? "alt+" : ""}${shift ? "shift+" : ""}${name}`
+}
+
 /** What the list of keys says, in its order. */
 export interface Shortcut {
   /** Each a key's name as the user reads it (`ctrl+1-9`: each of the nine); any one of them does it. */
@@ -252,6 +259,8 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { keys: ["ctrl+shift+tab", "ctrl+pgup"], what: "the previous thread" },
   { keys: ["alt+1-4"], what: "on the home screen, while nothing is written: a recent chat", mac: ["cmd+alt+1-4"], by: "home.tsx" },
   { keys: ["ctrl+t"], what: "this thread's tasks", cmd: true },
+  { keys: ["ctrl+l"], what: "the plugins' panels, palettes and words", cmd: true },
+  { keys: ["ctrl+,"], what: "the settings of H7 and its plugins", cmd: true },
   { keys: ["pgup", "pgdn"], what: "scroll the chat by a page" },
   { keys: ["ctrl+up", "ctrl+down"], what: "scroll it by three lines", mac: [] /* The system takes both, for its own windows. */ },
   { keys: ["home", "ctrl+home"], what: "the start of the chat", mac: ["home", "cmd+up"] },
@@ -268,6 +277,12 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { keys: ["ctrl+plus", "ctrl+minus", "ctrl+0"], what: "larger text, smaller, the usual size", cmd: true },
   { keys: ["?", "F1", "ctrl+/"], what: "this list", cmd: true },
 ]
+
+/** The app's own keys, on every system: no plugin has one of them. */
+export const OWN_KEYS: readonly string[] = SHORTCUTS.flatMap(({ keys }) => keys).flatMap((key) => {
+  const range = /^(.*\+)(\d)-(\d)$/.exec(key)
+  return range ? Array.from({ length: Number(range[3]) - Number(range[2]) + 1 }, (_, i) => `${range[1]}${Number(range[2]) + i}`) : [key]
+})
 
 /** The names of `row`'s keys as this system has them; none when it has no such keys. */
 export const keyNames = (row: Shortcut, mac: boolean): string[] => ((mac && row.mac) || row.keys).map((key) => (mac && row.cmd ? key.replace(/^ctrl\+/, "cmd+") : key))

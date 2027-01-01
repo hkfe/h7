@@ -1,9 +1,18 @@
-//! Schema 3, for plugin system v2: `[services]` instead of permissions,
-//! `[load] on` triggers, actions under `[keys]`, `[tools]`, named stores
-//! and an exports version. Read strictly.
+//! Schemas 3 and 4, for plugin system v2: `[services]` instead of
+//! permissions, `[load] on` triggers, actions under `[keys]`, `[tools]`,
+//! named stores and an exports version. Read strictly.
+//!
+//! Schema 4 is plugin API 3 (contract spec 7.7): every service is a
+//! schema service, at a range its schema version meets. Schema 3 is
+//! plugin API 2, which also took 0.5 services and ranges; it is read so
+//! that `plugin check` and `plugin migrate` can say what to change, and
+//! the host refuses it.
 
 use std::collections::BTreeMap;
 
+use h7_errors::{Class, ErrorDecl, Fixer, Link, Retry, Severity, Show, Word, codes};
+use h7_services_api::registry;
+use h7_services_api::rt::{ParamKind, ServiceGrant};
 use toml::{Table, Value};
 
 use super::ck::{Ck, path_of};
@@ -12,8 +21,10 @@ use super::services::{self, Param};
 use super::v2::{QUOTA_DEFAULT, QUOTA_MAX, commands, errors, header, relations, settings};
 use super::{blank, check_name};
 use crate::manifest::hosts::{normalize_host, parse_size};
+use crate::manifest::problem::{ErrorDoc, valid_local_code};
 use crate::manifest::{
-    Exports, KeyDecl, Manifest, Runs, Service, Storage, Store, StoreType, ToolDecl,
+    Exports, HookDecl, KeyDecl, Manifest, Runs, ScheduleDecl, Service, Storage, Store, StoreType,
+    ToolDecl,
 };
 
 const TOP: &[&str] = &[
@@ -37,6 +48,10 @@ const TOP: &[&str] = &[
     "commands",
     "keys",
     "tools",
+    "hooks",
+    "schedule",
+    "provides",
+    "uses",
     "settings",
     "errors",
     "exports",
@@ -54,6 +69,11 @@ const REPLACED: &[(&str, &str)] = &[
         "schema 3 has no [events]; share values and functions through [exports]",
     ),
 ];
+
+/// Top-level keys kept for features this H7 does not have (plugin API v3
+/// spec 18.3). A manifest that uses one is refused, so the name stays
+/// free and no plugin ships a key that does nothing.
+const RESERVED_KEYS: &[&str] = &["triggers", "shell_hooks", "mcp_servers", "import", "bridge"];
 
 /// Schema-2 keys inside a table that schema 3 dropped, and what to write
 /// instead: (table, key, hint).
@@ -96,6 +116,10 @@ const MEMORY_DEFAULT: u64 = 64 << 20;
 const MEMORY_MAX: u64 = 256 << 20;
 const TOOL_TIMEOUT_DEFAULT: u64 = 30_000;
 const TOOL_TIMEOUT_MAX: u64 = 600_000;
+/// The longest `model_doc`, as the tools service takes it.
+const TOOL_DOC_MAX: usize = 4 * 1024;
+/// The longest `confirm` text, as the tools service takes it.
+const TOOL_CONFIRM_MAX: usize = 200;
 const MAX_TOOLS: usize = 32;
 /// The longest tool name Claude takes; H7 names a plugin's tools
 /// `mcp__h7__<plugin>_<tool>`.
@@ -120,8 +144,15 @@ const JSON_TYPES: &[&str] = &[
 ];
 /// The longest `why`, in characters.
 const WHY_MAX: usize = 200;
+/// A hook's `priority` runs from -100 to 100 (plugin API v3 8.3).
+const PRIORITY_MAX: i64 = 100;
 const MODES: &[&str] = &["global", "composer", "transcript", "surface"];
-const TRIGGERS: &[&str] = &["command", "key", "event", "file", "folder", "row", "tool"];
+const TRIGGERS: &[&str] = &[
+    "command", "key", "event", "file", "folder", "row", "tool", "schedule",
+];
+/// Jobs one plugin may declare: the schedule service keeps at most 16
+/// per plugin (plugin API v3 23.5).
+const MAX_JOBS: usize = 16;
 
 /// Whether `<service>.<event>` is an event of a 0.6 schema service, by
 /// key and name with case and `_` ignored (`plugins.started`).
@@ -138,6 +169,23 @@ fn schema_event(service: &str, event: &str) -> bool {
             .iter()
             .any(|e| fold(e.service) == service && fold(e.event) == event)
 }
+
+/// The events of the schema service `service` (by key or name, case and
+/// `_` ignored), from `registry::EVENTS`; empty for none.
+fn schema_events(service: &str) -> Vec<&'static str> {
+    let fold = |s: &str| -> String {
+        s.chars()
+            .filter(|c| *c != '_')
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let service = fold(service);
+    (registry::EVENTS.iter())
+        .filter(|e| fold(e.service) == service)
+        .map(|e| e.event)
+        .collect()
+}
+
 /// The kinds of transcript row (`RowKind` in `UI.d.luau`).
 const ROW_KINDS: &[&str] = &["user", "assistant", "thinking", "tool", "notice", "custom"];
 /// The kinds of tool (`ToolKind` in `Sessions.d.luau`): a `row:tool:`
@@ -154,14 +202,25 @@ const PATH_ROOTS: &[&str] = &["$workspace", "$data", "$home"];
 /// The longest Fs path part, in bytes.
 const PART_MAX: usize = 255;
 
-pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
+/// Reads schema 3, or schema 4 (plugin API 3) when `api3`.
+pub(super) fn v3(ck: &mut Ck<'_>, api3: bool) -> Option<Manifest> {
     let t = &ck.doc.table;
     let mut known = TOP.to_vec();
     known.extend(REPLACED.iter().map(|(k, _)| *k));
+    known.extend(RESERVED_KEYS);
     ck.only(t, &[], &known);
     for (key, why) in REPLACED {
         if t.contains_key(*key) {
             ck.bad(path![*key], *why);
+        }
+    }
+    for key in RESERVED_KEYS {
+        if t.contains_key(*key) {
+            ck.refuse(
+                codes::MANIFEST_RESERVED,
+                path![*key],
+                format!("[{key}] is not in this H7: remove it; the name is kept for a later H7"),
+            );
         }
     }
     let mut name = check_name(ck, false);
@@ -175,8 +234,11 @@ pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
         name = None;
     }
     let mut m = blank(name.clone().unwrap_or_default());
-    m.schema = 3;
-    m.h7.api = semver::VersionReq::parse("^2").unwrap_or(semver::VersionReq::STAR);
+    // The schema key selects the plugin API; no range does (contract spec
+    // 7.5).
+    m.schema = if api3 { 4 } else { 3 };
+    let api = if api3 { "^3" } else { "^2" };
+    m.h7.api = semver::VersionReq::parse(api).unwrap_or(semver::VersionReq::STAR);
     header(ck, t, &mut m);
     if let Some(v) = t.get("runs") {
         match v.as_str() {
@@ -184,7 +246,7 @@ pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
             Some("with-thread") => {
                 m.runs = Runs::WithThread;
                 ck.warn(
-                    "runs_parked",
+                    codes::PLUGIN_RUNS_PARKED,
                     path!["runs"],
                     "runs = \"with-thread\" is not built yet: the plugin runs at home",
                 );
@@ -195,14 +257,17 @@ pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
     m.categories = ck.strings(t, &[], "categories", false).unwrap_or_default();
     if let Some(h7) = ck.table(t, &[], "h7") {
         let at = path!["h7"];
-        only(ck, h7, "h7", &["min"]);
+        only(ck, h7, "h7", &["min"], api3);
         m.h7.min = ck.version(h7, &at, "min");
     }
     relations(ck, t, &mut m, name.as_deref(), true);
     commands(ck, t, &mut m, true);
     keys(ck, t, &mut m);
     tools(ck, t, &mut m);
-    services_table(ck, t, &mut m);
+    hooks(ck, t, &mut m, api3);
+    schedule(ck, t, &mut m, api3);
+    interfaces(ck, t, &mut m, api3);
+    services_table(ck, t, &mut m, api3);
     load(ck, t, &mut m);
     let network = (m.services.get("net"))
         .and_then(|s| s.params.get("hosts"))
@@ -214,24 +279,41 @@ pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
         for s in m.settings.iter().filter(|s| s.secret) {
             ck.bad(
                 path!["settings", s.key.as_str(), "secret"],
-                "a secret setting needs the Secrets service: add secrets = \"^2.0\" to [services]",
+                format!(
+                    "a secret setting needs the Secrets service: add secrets = \"{}\" to [services]",
+                    range_for("secrets", api3)
+                ),
             );
         }
     }
-    errors(ck, t, &mut m, true);
+    if api3 {
+        api3_errors(ck, t, &mut m);
+    } else {
+        errors(ck, t, &mut m, true);
+    }
     exports(ck, t, &mut m);
     storage(ck, t, &mut m);
     name.map(|_| m)
 }
 
 /// [`Ck::only`] for a top-level table, naming what replaced a schema-2 key.
-fn only(ck: &mut Ck<'_>, t: &Table, table: &str, allowed: &[&str]) {
+fn only(ck: &mut Ck<'_>, t: &Table, table: &str, allowed: &[&str], api3: bool) {
     let mut known = allowed.to_vec();
     for (in_table, key, hint) in REPLACED_KEYS {
         if *in_table == table {
             known.push(*key);
             if t.contains_key(*key) {
-                ck.bad(path![table, *key], *hint);
+                // Schema 4 has no `fs`: its files service is `files`.
+                let hint = if api3 && (table, *key) == ("storage", "files") {
+                    format!(
+                        "schema 4 has no [storage] files: declare files = {{ version = \"{}\", \
+                         scopes = [\"write\"] }} under [services]",
+                        range_for("files", true)
+                    )
+                } else {
+                    hint.to_string()
+                };
+                ck.bad(path![table, *key], hint);
             }
         }
     }
@@ -289,7 +371,7 @@ fn keys(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         }
         if matches!(mode.as_str(), "composer" | "transcript") {
             ck.warn(
-                "mode_reserved",
+                codes::CHECK_MODE_RESERVED,
                 path_of(&p, "mode"),
                 format!(
                     "mode {mode:?} resolves as \"global\" in plugin API 2.0, so the key acts everywhere; \
@@ -300,7 +382,7 @@ fn keys(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         for key in &bound {
             if let Some(first) = crate::manifest::keys::reserved_first(key, &mode) {
                 ck.warn(
-                    "key_reserved",
+                    codes::CHECK_KEY_RESERVED,
                     path_of(&p, "keys"),
                     format!("{key:?}: H7 keeps {first} in {mode} mode, so this key is never bound"),
                 );
@@ -353,8 +435,27 @@ fn tools(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
             ck.bad(p, "a tool is a table: [tools.<name>] description = \"...\"");
             continue;
         };
-        ck.only(d, &p, &["description", "read_only", "timeout_ms", "input"]);
+        ck.only(
+            d,
+            &p,
+            &[
+                "description",
+                "model_doc",
+                "confirm",
+                "read_only",
+                "timeout_ms",
+                "input",
+            ],
+        );
         let description = ck.required_string(d, &p, "description").unwrap_or_default();
+        let model_doc = ck.string(d, &p, "model_doc");
+        if model_doc.as_ref().is_some_and(|t| t.len() > TOOL_DOC_MAX) {
+            ck.bad(
+                path_of(&p, "model_doc"),
+                format!("model_doc has at most {TOOL_DOC_MAX} bytes"),
+            );
+        }
+        let confirm = ck.string(d, &p, "confirm");
         let read_only = ck.boolean(d, &p, "read_only").unwrap_or(false);
         let timeout_ms = match ck.integer(d, &p, "timeout_ms") {
             None => TOOL_TIMEOUT_DEFAULT,
@@ -377,15 +478,278 @@ fn tools(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
                 serde_json::json!({"type": "object"})
             }
         };
+        if let Some(e) = (confirm.as_deref()).and_then(|text| confirm_problem(text, &input)) {
+            ck.bad(path_of(&p, "confirm"), e);
+        }
         m.tools.insert(
             tool.clone(),
             ToolDecl {
                 description,
+                model_doc,
+                confirm,
                 read_only,
                 timeout_ms,
                 input,
             },
         );
+    }
+}
+
+/// What is wrong with a tool's `confirm` text, if anything: it has at
+/// most [`TOOL_CONFIRM_MAX`] bytes, and each `{field}` hole names a
+/// property of the tool's `input`.
+fn confirm_problem(text: &str, input: &serde_json::Value) -> Option<String> {
+    if text.len() > TOOL_CONFIRM_MAX {
+        return Some(format!("confirm has at most {TOOL_CONFIRM_MAX} bytes"));
+    }
+    let props = input
+        .get("properties")
+        .and_then(serde_json::Value::as_object);
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            return Some("confirm has a { with no }".into());
+        };
+        let hole = &after[..close];
+        if !props.is_some_and(|p| p.contains_key(hole)) {
+            return Some(format!(
+                "confirm's {{{hole}}} names no field of the tool's input: add it under input properties"
+            ));
+        }
+        rest = &after[close + 1..];
+    }
+    None
+}
+
+/// The `[services]` key of the hook scopes; a plugin never lists it.
+const HOOKS_KEY: &str = "hooks";
+
+/// `[hooks.<key>]`: a hook point the plugin uses, by its schema key
+/// (`tool_check`), with `why`, `priority` and `fail` (plugin API v3 8.4).
+/// Plugin API 3 only.
+fn hooks(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
+    let Some(hooks) = ck.table(t, &[], "hooks") else {
+        return;
+    };
+    if !api3 {
+        ck.bad(
+            path!["hooks"],
+            "[hooks] is plugin API 3: write schema = 4 (h7-server plugin migrate rewrites it)",
+        );
+        return;
+    }
+    let keys: Vec<&str> = registry::HOOKS.iter().map(|h| h.key).collect();
+    for (key, v) in hooks {
+        // `x-` keys are free and declare nothing.
+        if key.starts_with("x-") {
+            continue;
+        }
+        let p = path!["hooks", key];
+        let Some(point) = registry::hook(key) else {
+            let hint = crate::manifest::did_you_mean(key, &keys)
+                .map(|k| format!("; did you mean {k}?"))
+                .unwrap_or_default();
+            ck.bad(
+                p,
+                format!(
+                    "{key:?} is not a hook point{hint}; the points are {}",
+                    keys.join(", ")
+                ),
+            );
+            continue;
+        };
+        let Some(d) = v.as_table() else {
+            ck.bad(p, "a hook point is a table: [hooks.<point>] why = \"...\"");
+            continue;
+        };
+        ck.only(d, &p, &["why", "priority", "fail"]);
+        if !d.contains_key("why") {
+            ck.bad(
+                path_of(&p, "why"),
+                format!("[hooks.{key}] needs why = \"...\": the reason shown at install"),
+            );
+        }
+        let why = why(ck, d, &p, true).unwrap_or_default();
+        let priority = match ck.integer(d, &p, "priority") {
+            None => 0,
+            Some(n) if (-PRIORITY_MAX..=PRIORITY_MAX).contains(&n) => {
+                i32::try_from(n).unwrap_or_default()
+            }
+            Some(_) => {
+                ck.bad(
+                    path_of(&p, "priority"),
+                    format!("priority is from -{PRIORITY_MAX} to {PRIORITY_MAX}"),
+                );
+                0
+            }
+        };
+        let fail = ck.string(d, &p, "fail");
+        if let Some(f) = &fail
+            && !point.fail_choices.contains(&f.as_str())
+        {
+            ck.bad(
+                path_of(&p, "fail"),
+                format!(
+                    "{} takes fail = {}, not {f:?}",
+                    point.name,
+                    point
+                        .fail_choices
+                        .iter()
+                        .map(|c| format!("{c:?}"))
+                        .collect::<Vec<_>>()
+                        .join(" or ")
+                ),
+            );
+        }
+        m.hooks.insert(
+            key.clone(),
+            HookDecl {
+                why,
+                priority,
+                fail,
+            },
+        );
+    }
+}
+
+/// The `[services]` key of the schedule service; a plugin never lists it.
+const SCHEDULE_KEY: &str = "schedule";
+
+/// `[schedule.<name>]`: a job the plugin may set, with `why` (plugin API
+/// v3 23.5). Declaring one grants `schedule:jobs`, and the job is a
+/// trigger that wakes a lazy plugin. Plugin API 3 only.
+fn schedule(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
+    let Some(jobs) = ck.table(t, &[], "schedule") else {
+        return;
+    };
+    if !api3 {
+        ck.bad(
+            path!["schedule"],
+            "[schedule] is plugin API 3: write schema = 4 (h7-server plugin migrate rewrites it)",
+        );
+        return;
+    }
+    // `x-` keys are free and declare nothing.
+    let jobs: Vec<_> = jobs.iter().filter(|(k, _)| !k.starts_with("x-")).collect();
+    if jobs.len() > MAX_JOBS {
+        ck.bad(
+            path!["schedule"],
+            format!("a plugin declares at most {MAX_JOBS} jobs"),
+        );
+    }
+    for (job, v) in jobs {
+        let p = path!["schedule", job];
+        if !setting_key(job) {
+            ck.bad(
+                p.clone(),
+                format!("{job:?} is not a job name: lowercase letters, digits and _, starting with a letter"),
+            );
+        }
+        let Some(d) = v.as_table() else {
+            ck.bad(p, "a job is a table: [schedule.<name>] why = \"...\"");
+            continue;
+        };
+        ck.only(d, &p, &["why"]);
+        if !d.contains_key("why") {
+            ck.bad(
+                path_of(&p, "why"),
+                format!("[schedule.{job}] needs why = \"...\": the reason shown at install"),
+            );
+        }
+        let why = why(ck, d, &p, true).unwrap_or_default();
+        m.schedule.insert(job.clone(), ScheduleDecl { why });
+    }
+}
+
+/// `[provides]` and `[uses]`: the named interfaces H7 defines that the
+/// plugin provides, at a version such as `"1.0"`, or uses, in a range
+/// such as `"^1.0"` (plugin API v3 13.2). Plugin API 3 only. What a
+/// provider must have for each one is the check's (`check/interfaces.rs`).
+fn interfaces(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
+    let defs = crate::interfaces::INTERFACES;
+    let known = crate::interfaces::names(defs);
+    let unknown = |name: &str| {
+        let hint = crate::manifest::did_you_mean(name, &known)
+            .map(|k| format!("; did you mean {k}?"))
+            .unwrap_or_default();
+        format!(
+            "{name:?} is not an interface H7 defines{hint}; the interfaces are {}",
+            known.join(", ")
+        )
+    };
+    for table in ["provides", "uses"] {
+        let Some(entries) = ck.table(t, &[], table) else {
+            continue;
+        };
+        if !api3 {
+            ck.bad(
+                path![table],
+                format!(
+                    "[{table}] is plugin API 3: write schema = 4 (h7-server plugin migrate rewrites it)"
+                ),
+            );
+            continue;
+        }
+        for (name, v) in entries {
+            // `x-` keys are free and declare nothing.
+            if name.starts_with("x-") {
+                continue;
+            }
+            let p = path![table, name];
+            if crate::interfaces::named(defs, name).next().is_none() {
+                ck.bad(p, unknown(name));
+                continue;
+            }
+            let Some(text) = v.as_str() else {
+                let want = if table == "provides" {
+                    "a version such as \"1.0\""
+                } else {
+                    "a version range such as \"^1.0\""
+                };
+                ck.bad(p, format!("{name}: {table} {want}"));
+                continue;
+            };
+            if table == "provides" {
+                match crate::interfaces::parse_version(text) {
+                    Some(version) => {
+                        if crate::interfaces::provided(defs, name, &version).is_none() {
+                            let have: Vec<String> = crate::interfaces::named(defs, name)
+                                .map(|i| format!("{}.{}", i.major, i.minor))
+                                .collect();
+                            ck.bad(
+                                p,
+                                format!(
+                                    "H7 defines {name} {}, so it cannot be provided at {text}",
+                                    have.join(" and ")
+                                ),
+                            );
+                            continue;
+                        }
+                        m.provides.insert(name.clone(), version);
+                    }
+                    None => ck.bad(
+                        p,
+                        format!("{name}: provides a version such as \"1.0\", not {text:?}"),
+                    ),
+                }
+                continue;
+            }
+            let Some(range) = ck.req(text, p.clone()) else {
+                continue;
+            };
+            if crate::interfaces::accepted(defs, name, &range)
+                .next()
+                .is_none()
+            {
+                ck.bad(
+                    p,
+                    format!("no version of {name} that H7 defines is in {text:?}"),
+                );
+                continue;
+            }
+            m.uses.insert(name.clone(), range);
+        }
     }
 }
 
@@ -482,38 +846,75 @@ fn schema_shape(schema: &serde_json::Value, at: &str) -> Result<(), String> {
 
 /// `[services]`: each service with its range, scopes and parameters.
 /// Runs after `[tools]`, which fills the Tools parameter.
-fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
+/// With `api3` (schema 4), every key is a schema service at a range its
+/// schema version meets; a 0.5 key or range fails with a `migrate` hint.
+fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
     let declared = ck.table(t, &[], "services");
     if !declared.is_some_and(|s| s.contains_key("tools")) {
         for tool in m.tools.keys() {
             ck.bad(
                 path!["tools", tool],
-                "a tool needs the Tools service: add tools = \"^2.0\" under [services]",
+                format!(
+                    "a tool needs the Tools service: add tools = \"{}\" under [services]",
+                    range_for("tools", api3)
+                ),
             );
         }
     }
     let Some(declared) = declared else {
         return;
     };
-    let keys: Vec<&str> = services::SERVICES.iter().map(|s| s.key).collect();
+    let mut keys: Vec<&str> = (registry::GRANTS.iter().map(|g| g.key))
+        .chain(services::SERVICES.iter().map(|s| s.key))
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
     for (key, v) in declared {
         // `x-` keys are free and grant nothing.
         if key.starts_with("x-") {
             continue;
         }
         let p = path!["services", key];
+        // A hook point's scope comes from its `[hooks.<key>]` table only
+        // (plugin API v3 8.4): one way to say it.
+        if key == HOOKS_KEY {
+            ck.bad(
+                p,
+                "hooks is not listed under [services]: declare each hook point you use as \
+                 [hooks.<point>], such as [hooks.tool_check], which grants its scope",
+            );
+            continue;
+        }
+        // Jobs come from their `[schedule.<name>]` tables only (plugin API
+        // v3 23.5): one way to say it.
+        if key == SCHEDULE_KEY && api3 {
+            ck.bad(
+                p,
+                "schedule is not listed under [services]: declare each job you set as \
+                 [schedule.<name>] with why = \"...\", which grants schedule:jobs",
+            );
+            continue;
+        }
+        if api3 {
+            api3_service(ck, key, v, &p, &keys, m);
+            continue;
+        }
+        // A schema service takes the schema's scopes and params (contract
+        // spec 7.1), unless it is also a 0.5 key asked for at a range the
+        // schema's version does not meet (`git = "^2.0"`): that one is
+        // read with the 0.5 vocabulary below, and refused at start
+        // (catalog::uses).
+        if let Some(grant) = registry::grant(key)
+            && (services::by_key(key).is_none() || meets(grant, v))
+        {
+            schema_service(ck, key, grant, v, &p, m);
+            continue;
+        }
         let Some(def) = services::by_key(key) else {
-            if crate::catalog::by_key(key).is_some() {
-                // A 0.6 schema service the 0.5 vocabulary does not know: only
-                // a range and why; the host checks the range at start
-                // (catalog::uses).
-                schema_only(ck, key, v, &p, m);
-            } else {
-                let hint = crate::manifest::did_you_mean(key, &keys)
-                    .map(|k| format!("; did you mean {k}?"))
-                    .unwrap_or_default();
-                ck.bad(p, format!("{key:?} is not a service{hint}"));
-            }
+            let hint = crate::manifest::did_you_mean(key, &keys)
+                .map(|k| format!("; did you mean {k}?"))
+                .unwrap_or_default();
+            ck.bad(p, format!("{key:?} is not a service{hint}"));
             continue;
         };
         let (range, range_path, table) = match v {
@@ -561,7 +962,7 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
                     }
                 }
             }
-            svc.why = why(ck, d, &p);
+            svc.why = why(ck, d, &p, false);
             for (param, kind, _) in def.params {
                 if !d.contains_key(*param) {
                     continue;
@@ -610,43 +1011,210 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
     }
 }
 
-/// `[services] <key>` for a 0.6-only key: a range, or `{ version, why }`.
-fn schema_only(ck: &mut Ck<'_>, key: &str, v: &Value, p: &[String], m: &mut Manifest) {
-    let (range, range_path, why_text) = match v {
-        Value::String(s) => (Some(s.clone()), p.to_vec(), None),
-        Value::Table(d) => {
-            ck.only(d, p, &["version", "why"]);
-            (
-                ck.required_string(d, p, "version"),
-                path_of(p, "version"),
-                why(ck, d, p),
-            )
+/// `[services] <key>` in schema 4: a schema service at a range its
+/// schema version meets. A 0.5 range or a 0.5 service fails, naming what
+/// to write and `h7-server plugin migrate`, which rewrites it.
+fn api3_service(
+    ck: &mut Ck<'_>,
+    key: &str,
+    v: &Value,
+    p: &[String],
+    keys: &[&str],
+    m: &mut Manifest,
+) {
+    match registry::grant(key) {
+        Some(grant) if meets(grant, v) => schema_service(ck, key, grant, v, p, m),
+        Some(grant) => {
+            let (major, minor, patch) = grant.version;
+            ck.bad(
+                p.to_vec(),
+                format!(
+                    "{key} is {major}.{minor}.{patch} in plugin API 3, which this range does not \
+                     match; write \"^{major}.0\" (h7-server plugin migrate rewrites it)"
+                ),
+            );
         }
+        None if services::by_key(key).is_some() => ck.bad(
+            p.to_vec(),
+            format!(
+                "{key} is a 0.5 service with no plugin API 3 path; remove it and its calls \
+                 (h7-server plugin migrate lists what to change)"
+            ),
+        ),
+        None => {
+            let schema: Vec<&str> = (keys.iter().copied())
+                .filter(|k| registry::grant(k).is_some())
+                .collect();
+            let hint = crate::manifest::did_you_mean(key, &schema)
+                .map(|k| format!("; did you mean {k}?"))
+                .unwrap_or_default();
+            ck.bad(p.to_vec(), format!("{key:?} is not a service{hint}"));
+        }
+    }
+}
+
+/// The range to suggest for service `key`: its schema version's major in
+/// schema 4, the 0.5 range in schema 3.
+fn range_for(key: &str, api3: bool) -> String {
+    match registry::grant(key) {
+        Some(grant) if api3 => format!("^{}.0", grant.version.0),
+        _ => "^2.0".to_string(),
+    }
+}
+
+/// Whether the range `v` asks for meets the schema's version of `grant`.
+/// A range that does not parse counts as met: the schema reading reports
+/// it.
+fn meets(grant: &ServiceGrant, v: &Value) -> bool {
+    let range = match v {
+        Value::String(s) => Some(s.as_str()),
+        Value::Table(d) => d.get("version").and_then(Value::as_str),
+        _ => None,
+    };
+    let (major, minor, patch) = grant.version;
+    let have = semver::Version::new(major.into(), minor.into(), patch.into());
+    range
+        .and_then(|r| semver::VersionReq::parse(r).ok())
+        .is_none_or(|req| req.matches(&have))
+}
+
+/// `[services] <key>` for a schema service: a range, or `{ version, why,
+/// scopes, <params> }` with the scopes and params `GRANTS` gives it. A
+/// listed scope must be one a plugin may hold; the host checks the range
+/// and the tier at start (catalog::uses).
+fn schema_service(
+    ck: &mut Ck<'_>,
+    key: &str,
+    grant: &'static ServiceGrant,
+    v: &Value,
+    p: &[String],
+    m: &mut Manifest,
+) {
+    let name = crate::catalog::by_key(key).map_or(key, |d| d.name);
+    let (range, range_path, table) = match v {
+        Value::String(s) => (Some(s.clone()), p.to_vec(), None),
+        Value::Table(d) => (
+            ck.required_string(d, p, "version"),
+            path_of(p, "version"),
+            Some(d),
+        ),
         _ => {
             ck.bad(
                 p.to_vec(),
-                "a service is a version range such as \"^2.0\", or { version = \"^2.0\", ... }",
+                "a service is a version range such as \"^1.0\", or { version = \"^1.0\", ... }",
             );
             return;
         }
     };
-    let svc = Service {
+    let mut svc = Service {
         req: range
             .and_then(|r| ck.req(&r, range_path))
             .unwrap_or(semver::VersionReq::STAR),
         scopes: Vec::new(),
         params: BTreeMap::new(),
-        why: why_text,
+        why: None,
     };
+    if let Some(d) = table {
+        let mut allowed = vec!["version", "scopes", "why"];
+        allowed.extend(grant.params.iter().map(|q| q.name));
+        ck.only(d, p, &allowed);
+        if let Some(scopes) = ck.strings(d, p, "scopes", false) {
+            match listed_scopes(grant, name, &scopes) {
+                Ok(s) => svc.scopes = s,
+                Err(message) => ck.bad(path_of(p, "scopes"), message),
+            }
+        }
+        svc.why = why(ck, d, p, false);
+        for param in grant.params {
+            if !d.contains_key(param.name) {
+                continue;
+            }
+            if let Some(items) = ck.strings(d, p, param.name, false) {
+                let kind = match param.kind {
+                    ParamKind::Programs => Param::Programs,
+                    ParamKind::Hosts => Param::Hosts,
+                    ParamKind::Paths => Param::Paths,
+                    ParamKind::EnumList => Param::OneOf(param.values),
+                    ParamKind::ToolList => Param::Tools,
+                };
+                match check_param(kind, &items, param.required.then_some(name)) {
+                    Ok(items) => {
+                        svc.params.insert(param.name.to_string(), items);
+                    }
+                    Err(e) => ck.bad(path_of(p, param.name), e),
+                }
+            }
+        }
+    }
+    for param in grant.params.iter().filter(|q| q.required) {
+        if !table.is_some_and(|d| d.contains_key(param.name)) {
+            let (major, minor, _) = grant.version;
+            ck.bad(
+                path_of(p, param.name),
+                format!(
+                    "{name} needs {0} = [...]: write {key} = {{ version = \"^{major}.{minor}\", {0} = [...] }}",
+                    param.name
+                ),
+            );
+        }
+    }
     m.services.insert(key.to_string(), svc);
 }
 
-/// The optional `why`, refused when empty or longer than [`WHY_MAX`].
-fn why(ck: &mut Ck<'_>, d: &Table, p: &[String]) -> Option<String> {
+/// `scopes` with every scope they imply, sorted. `Err` names the first
+/// listed one that is not a scope of the service, or that no plugin may
+/// hold, with the scopes a plugin may list. An implied scope no plugin may
+/// hold is left out, as `catalog::held` does.
+fn listed_scopes(
+    grant: &ServiceGrant,
+    name: &str,
+    scopes: &[String],
+    // h7-lint: allow(plain-error) the text is the Problem message
+) -> Result<Vec<String>, String> {
+    let choices = crate::catalog::choices(grant);
+    let said = if choices.is_empty() {
+        format!("{name} has no scopes a plugin may list")
+    } else {
+        format!("the scopes of {name} are {}", choices.join(", "))
+    };
+    let mut todo: Vec<String> = Vec::new();
+    for s in scopes {
+        let Some(scope) = grant.scope(s) else {
+            // h7-lint: allow(plain-error) the text is the Problem message
+            return Err(format!("{s:?} is not a scope of {name}; {said}"));
+        };
+        if !scope.grantable {
+            // h7-lint: allow(plain-error) the text is the Problem message
+            return Err(format!("no plugin may hold {name} scope {s:?}; {said}"));
+        }
+        todo.push(s.clone());
+    }
+    let mut out: Vec<String> = Vec::new();
+    while let Some(s) = todo.pop() {
+        let Some(scope) = grant.scope(&s).filter(|scope| scope.grantable) else {
+            continue;
+        };
+        if !out.contains(&s) {
+            todo.extend(scope.implies.iter().map(|i| (*i).to_string()));
+            out.push(s);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// The `why`, refused when empty or longer than [`WHY_MAX`]. `required`:
+/// the table needs one, so leaving it out is no fix.
+fn why(ck: &mut Ck<'_>, d: &Table, p: &[String], required: bool) -> Option<String> {
     let why = ck.string(d, p, "why");
     if let Some(text) = &why {
         if text.trim().is_empty() {
-            ck.bad(path_of(p, "why"), "why is empty: say why, or leave it out");
+            let fix = if required {
+                "why is empty: say why"
+            } else {
+                "why is empty: say why, or leave it out"
+            };
+            ck.bad(path_of(p, "why"), fix);
         } else if text.chars().count() > WHY_MAX {
             ck.bad(
                 path_of(p, "why"),
@@ -742,7 +1310,11 @@ fn load(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
     let at = path!["load"];
     let mut eager_set = None;
     if let Some(load) = ck.table(t, &[], "load") {
-        only(ck, load, "load", &["on", "eager", "memory"]);
+        let keys: &[&str] = match m.schema {
+            4 => &["on", "eager", "eager_why", "memory"],
+            _ => &["on", "eager", "memory"],
+        };
+        only(ck, load, "load", keys, m.schema == 4);
         for (i, trigger) in (ck.strings(load, &at, "on", false).unwrap_or_default())
             .into_iter()
             .enumerate()
@@ -753,6 +1325,7 @@ fn load(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
             }
         }
         eager_set = ck.boolean(load, &at, "eager");
+        m.load.eager_why = ck.string(load, &at, "eager_why");
         if let Some(v) = load.get("memory") {
             match parse_size(v) {
                 Ok(n) if (MEMORY_MIN..=MEMORY_MAX).contains(&n) => m.load.memory = n,
@@ -768,10 +1341,15 @@ fn load(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
             }
         }
     }
-    let forced = m.services.iter().find_map(|(key, s)| {
-        let def = services::by_key(key)?;
-        def.eager(&s.scopes).map(|scope| format!("{key} {scope}"))
-    });
+    // The schema's `eager` scopes (contract spec 7.1), or a 0.5 key's,
+    // then the scope of a declared hook point (`hooks check`).
+    let forced = (m.services.iter())
+        .find_map(|(key, s)| {
+            let scope = crate::catalog::eager_scope(key, &s.scopes)
+                .or_else(|| services::by_key(key).and_then(|def| def.eager(&s.scopes)))?;
+            Some(format!("{key} {scope}"))
+        })
+        .or_else(|| m.hooks.keys().find_map(|key| eager_hook(key)));
     m.load.eager = eager_set.unwrap_or(false);
     if let Some(why) = forced {
         if eager_set == Some(false) {
@@ -783,6 +1361,14 @@ fn load(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         m.load.eager = true;
     }
     m.load.lazy = !m.load.eager;
+}
+
+/// `hooks check` when the hook point with schema key `key` (`tool_check`)
+/// needs a scope that loads the plugin at start (plugin API v3 8.1).
+fn eager_hook(key: &str) -> Option<String> {
+    let (service, name) = registry::hook(key)?.scope.split_once(':')?;
+    let scope = registry::grant(service)?.scope(name)?;
+    scope.eager.then(|| format!("{service} {name}"))
 }
 
 /// Checks one `[load] on` trigger against the rest of the manifest.
@@ -823,22 +1409,17 @@ fn check_trigger(trigger: &str, m: &Manifest) -> Result<(), String> {
             if schema_event(service, signal) {
                 return Ok(());
             }
-            // Core watches the signal, so the plugin need not declare
-            // the service to load on it.
-            if services::by_name(service).is_none() {
+            // The plugin need not declare the service to load on it.
+            let known = schema_events(service);
+            if known.is_empty() {
                 // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
-                return Err(format!("{service:?} is not a service, such as Sessions"));
-            }
-            let known = services::signals(service);
-            if known.contains(&signal) {
-                Ok(())
-            } else if known.is_empty() {
-                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
-                Err(format!("{service} has no signals"))
+                Err(format!(
+                    "{service:?} is not a service with events, such as plugins"
+                ))
             } else {
                 // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 Err(format!(
-                    "{signal:?} is not a signal of {service}: {}",
+                    "{signal:?} is not an event of {service}: {}",
                     known.join(", ")
                 ))
             }
@@ -895,12 +1476,171 @@ fn check_trigger(trigger: &str, m: &Manifest) -> Result<(), String> {
         "tool" if m.tools.contains_key(value) => Ok(()),
         // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         "tool" => Err(format!("{value:?} is not declared in [tools]")),
+        "schedule" if m.schedule.contains_key(value) => Ok(()),
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
+        "schedule" => Err(format!("{value:?} is not declared in [schedule]")),
         // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         _ => Err(format!(
             "{kind:?} is not a trigger kind: {}",
             TRIGGERS.join(", ")
         )),
     }
+}
+
+/// The keys of a schema-4 `[errors.<code>]` (error codes spec 8.1), and
+/// API 2's two, which are refused with what replaced them.
+/// `caller_fault` and `link` are read so the rules can refuse them.
+const ERROR_KEYS: &[&str] = &[
+    "title",
+    "message",
+    "next",
+    "fix",
+    "doc",
+    "class",
+    "severity",
+    "fixer",
+    "retry",
+    "show",
+    "fields",
+    "once",
+    "replaces",
+    "deprecated",
+    "caller_fault",
+    "link",
+    "level",
+    "help",
+];
+
+/// `[errors]` in schema 4 (plugin API 3, error codes spec 8.1): each code
+/// takes the core keys and passes the rules of spec 6.7. `x-` keys are
+/// free and declare nothing.
+fn api3_errors(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
+    let Some(errors) = ck.table(t, &[], "errors") else {
+        return;
+    };
+    for (code, v) in errors {
+        if code.starts_with("x-") {
+            continue;
+        }
+        let p = path!["errors", code];
+        if !valid_local_code(code) {
+            ck.bad(
+                p,
+                format!("{code:?} is not an error code: lowercase letters, digits and _"),
+            );
+            continue;
+        }
+        let Some(e) = v.as_table() else {
+            ck.bad(p, "an error is a table: [errors.<code>] title = \"...\"");
+            continue;
+        };
+        let full = format!("{}/{code}", m.name);
+        if let Some(doc) = api3_error(ck, e, &p, &full) {
+            m.errors.insert(code.clone(), doc);
+        }
+    }
+}
+
+/// One schema-4 `[errors.<code>]`; `full` is `<plugin>/<code>`. None when
+/// a required key is missing or a value does not read.
+fn api3_error(ck: &mut Ck<'_>, e: &Table, p: &[String], full: &str) -> Option<ErrorDoc> {
+    ck.only(e, p, ERROR_KEYS);
+    for (old, new) in [
+        ("level", "severity"),
+        ("help", "next (the person's step) and fix (the author's)"),
+    ] {
+        if e.contains_key(old) {
+            ck.bad(
+                path_of(p, old),
+                format!(
+                    "plugin API 3 writes {new} instead of {old}; h7 plugin migrate rewrites it"
+                ),
+            );
+        }
+    }
+    let title = ck.required_string(e, p, "title");
+    let message = ck.required_string(e, p, "message");
+    let class = word::<Class>(ck, e, p, "class", true);
+    let severity = word::<Severity>(ck, e, p, "severity", true);
+    let fixer = word(ck, e, p, "fixer", false).unwrap_or(Fixer::Author);
+    // H7 never retries a plugin's call for it (error codes spec 21, risk 6).
+    let retry = match word(ck, e, p, "retry", false).unwrap_or(Retry::No) {
+        Retry::Auto => Retry::Yes,
+        retry => retry,
+    };
+    let show = word(ck, e, p, "show", false).unwrap_or(Show::Message);
+    let link = word::<Link>(ck, e, p, "link", false);
+    let caller_fault = ck.boolean(e, p, "caller_fault").unwrap_or(false);
+    let next = ck.string(e, p, "next").unwrap_or_default();
+    let fix = ck.string(e, p, "fix").unwrap_or_default();
+    let doc = ck.string(e, p, "doc").unwrap_or_default();
+    let fields = ck.strings(e, p, "fields", false).unwrap_or_default();
+    let once = ck.strings(e, p, "once", false).unwrap_or_default();
+    let replaces = ck.strings(e, p, "replaces", false).unwrap_or_default();
+    let deprecated = ck.version(e, p, "deprecated").map(|v| v.to_string());
+    let (title, message, class, severity) = (title?, message?, class?, severity?);
+    if next.trim().is_empty() && !matches!(fixer, Fixer::Author | Fixer::Nobody) {
+        ck.bad(
+            path_of(p, "next"),
+            "next is required unless fixer is author or none: what the person can do now",
+        );
+    }
+    let field_refs: Vec<&str> = fields.iter().map(String::as_str).collect();
+    let once_refs: Vec<&str> = once.iter().map(String::as_str).collect();
+    let decl = ErrorDecl {
+        code: full,
+        area: full.split_once('/').map_or(full, |(owner, _)| owner),
+        class,
+        severity,
+        fixer,
+        retry,
+        show,
+        caller_fault,
+        link,
+        message: &message,
+        next: &next,
+        fix: &fix,
+        fields: &field_refs,
+        once: &once_refs,
+    };
+    for broken in h7_errors::rules::check(&decl) {
+        ck.bad(path_of(p, broken.key), broken.message);
+    }
+    Some(ErrorDoc {
+        title,
+        message,
+        next,
+        fix,
+        doc,
+        class,
+        severity,
+        fixer,
+        retry,
+        show,
+        fields,
+        once,
+        replaces,
+        deprecated,
+    })
+}
+
+/// A key whose value is one of the words `W` takes; with `required`, a
+/// missing key is a problem too.
+fn word<W: Word>(ck: &mut Ck<'_>, e: &Table, p: &[String], key: &str, required: bool) -> Option<W> {
+    let text = if required {
+        ck.required_string(e, p, key)?
+    } else {
+        ck.string(e, p, key)?
+    };
+    let found = W::from_word(&text);
+    if found.is_none() {
+        let words: Vec<&str> = W::all().iter().map(|w| w.word()).collect();
+        ck.bad(
+            path_of(p, key),
+            format!("{key} {text:?} is not one of {}", words.join(", ")),
+        );
+    }
+    found
 }
 
 /// `[exports] version`: the version of what it exports.
@@ -928,7 +1668,7 @@ fn storage(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         return;
     };
     let at = path!["storage"];
-    only(ck, storage, "storage", &["quota", "stores"]);
+    only(ck, storage, "storage", &["quota", "stores"], m.schema == 4);
     let quota = match storage.get("quota") {
         None => QUOTA_DEFAULT,
         Some(v) => match parse_size(v) {

@@ -11,17 +11,26 @@
 <!-- Client parity: one line per client, with the state of this change in that client:
 `supported`, `no: <reason>`, `gap: <reason>`, or `n/a` (the change touches nothing a client shows).
 One line for each clients/<name>/parity.toml; add a line when you add a client. desktop: n/a until clients/desktop is on core-0.6.
-If this PR adds or removes a state node, call, remote or action, run `python tools/client_parity.py fix`
+If this PR adds or removes a state node, call, remote or action, run `python devtools/qa/parity/client_parity.py fix`
 and set the marks in clients/<name>/parity.toml. CI checks that file against the schema (see clients/PARITY.md).
-Clients must not hard-code choice lists such as efforts, models, modes or commands (tools/choice_lint.py). -->
+Clients must not hard-code choice lists such as efforts, models, modes or commands (devtools/qa/parity/choice_lint.py). -->
 
 - tui:
 - desktop:
 
 ## Changelog
 
-<!-- One bullet per line the CHANGELOG should get, written for users. Empty: the title is used.
-"None" leaves this PR out. The type: label picks the section (feature: Added, fix: Fixed, ...). -->
+<!-- The CHANGELOG entry, for users: one bold line ending with a period, then one or two short
+sentences on what they get. Plain English, no task ids. Optional lines after it:
+  Technical: one line for plugin or client authors (new calls, schema or config changes).
+  Upgrading: one line of upgrade steps, for a breaking change.
+  Group: <key>  (several PRs of one day with the same key become one entry; the first one's text wins)
+Write "none" for internal PRs (CI, chores, refactors, tests). type:ci, type:chore and changelog:skip
+get no entry anyway. The release adds the merge day and "Done by:" from the PR author itself.
+Example:
+**Plugins show their health.** The manager lists each plugin's problems and what to do about them.
+Technical: new `plugin.health()` call.
+-->
 
 ## UI preview
 

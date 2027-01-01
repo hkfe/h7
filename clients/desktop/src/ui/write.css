@@ -4,7 +4,7 @@
    composer    .foot[data-writes][data-offline] .composer .composer-said[data-level] .composer-text[data-editing] .composer-measure .offline .send
    queue       .queue[data-picked](-head -waits -keys -list) .queue-row[data-current][data-editing](-n -text -more -acts)
    menus       .complete > .complete-box > .complete-list(-group -row[data-current] -name[data-file] -folder -base -does -source) .complete-note .complete-foot(-count)
-   attachments .attach(-drop -add) .chips .chip[data-kind=image|text](-name -words) .pictures .user[data-sending]
+   attachments .attach(-drop -add) .chips .chip[data-kind=image|text|context](-name -words -open -body) .pictures .user[data-sending]
    folder      .folder .folder-is .folder-says .folder-starts .folder-name .folder-menu .folder-base .folder-path .folder-other .folder-problem */
 
 /* The text box and the row under it look like one box. */
@@ -64,7 +64,7 @@
   min-height: 140px;
 }
 
-.foot[data-writes] > .card[data-kind="trust"] {
+.foot[data-writes] > .card[data-kind="prompt"] {
   min-height: 120px;
 }
 
@@ -84,7 +84,7 @@
 
 /* Only a low window comes to these: in a high one a short command would have a gap under it. */
 @media (max-height: 640px) {
-  .foot[data-writes] > .card:not([data-kind="trust"]) {
+  .foot[data-writes] > .card:not([data-kind="prompt"]) {
     min-height: 168px;
   }
 
@@ -565,6 +565,38 @@
   font-family: var(--font-mono);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Context for the next message, which is not in the text: its name is a button. */
+.chip[data-kind="context"] {
+  padding-left: 2px;
+  color: var(--color-agent);
+}
+
+.chip .chip-open {
+  display: block;
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+  max-width: 320px;
+  padding: 0 8px;
+  overflow: hidden;
+  color: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chip-body {
+  max-height: 180px;
+  margin-bottom: 6px;
+  padding: 6px 10px;
+  overflow: auto;
+  border: 1px solid var(--color-t4);
+  border-radius: var(--radius-sm);
+  color: var(--color-t1);
+  font: var(--text-xs) / 18px var(--font-mono);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .chip button {

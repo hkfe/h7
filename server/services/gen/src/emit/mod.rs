@@ -2,10 +2,17 @@
 
 use heck::ToShoutySnakeCase;
 
+use crate::ir::{Event, Ir, IrField, Service};
+use crate::types::{FieldType, Scalar, TypeRef};
+
 pub mod dluau;
 pub mod docs;
+pub mod json_errors;
 pub mod proto;
+pub mod py_errors;
 pub mod rust;
+pub mod rust_errors;
+pub mod rust_grants;
 pub mod rust_luau;
 pub mod rust_registry;
 pub mod rust_traits;
@@ -81,4 +88,103 @@ pub fn error_enum(name: &str) -> String {
 
 pub fn first_line(doc: &str) -> &str {
     doc.lines().next().unwrap_or("")
+}
+
+/// The log kind of a logged event: `<key>.<event>`, as `LogEntry.kind` holds it.
+pub fn log_kind(s: &Service, e: &Event) -> String {
+    format!("{}.{}", s.key, e.name)
+}
+
+/// A logged event's one-line summary template (contract spec 6.4), where
+/// `{field}` stands for that field's value. It is the event's `summary`
+/// when set. Else it is the doc's first sentence, then up to two of the
+/// first fields that show as one value.
+pub fn summary(ir: &Ir, s: &Service, e: &Event) -> String {
+    if let Some(t) = &e.summary {
+        return t.trim().to_string();
+    }
+    let words = e.doc.split_whitespace().collect::<Vec<_>>().join(" ");
+    let sentence = match words.find(". ") {
+        Some(i) => &words[..i],
+        None => words.trim_end_matches('.'),
+    };
+    // Braces in prose are not placeholders.
+    let mut line = sentence.replace('{', "(").replace('}', ")");
+    if line.is_empty() {
+        line = log_kind(s, e);
+    }
+    let mut fields: Vec<&IrField> = s
+        .message(&e.message)
+        .map(|m| {
+            m.fields
+                .iter()
+                .filter(|f| shows_as_one(ir, &f.ty))
+                .collect()
+        })
+        .unwrap_or_default();
+    fields.sort_by_key(|f| f.n);
+    let names: Vec<String> = fields
+        .iter()
+        .take(2)
+        .map(|f| format!("{{{}}}", f.name))
+        .collect();
+    if names.is_empty() {
+        line
+    } else {
+        format!("{line}: {}", names.join(", "))
+    }
+}
+
+/// A field a summary can show as one value: a scalar other than bytes, or
+/// an enum (shown by its value's name).
+pub fn shows_as_one(ir: &Ir, t: &FieldType) -> bool {
+    match &t.ty {
+        TypeRef::Scalar(Scalar::Bytes) | TypeRef::List(_) | TypeRef::Map(_) => false,
+        TypeRef::Scalar(_) => true,
+        TypeRef::Named { service, name } => ir
+            .enum_(service.as_deref().unwrap_or_default(), name)
+            .is_some(),
+    }
+}
+
+/// The committed code tables beside the TS one (error codes spec 7.3), each
+/// with its path from the repository root: `errors.json`, the two copies of
+/// `codes.py` and `Errors.d.luau`.
+pub fn code_tables(ir: &crate::ir::Ir) -> Vec<OutFile> {
+    let mut out = vec![OutFile {
+        path: json_errors::PATH.to_string(),
+        contents: json_errors::emit(ir),
+    }];
+    let py = py_errors::emit(ir);
+    for path in py_errors::PATHS {
+        out.push(OutFile {
+            path: (*path).to_string(),
+            contents: py.clone(),
+        });
+    }
+    out.push(OutFile {
+        path: dluau::ERRORS_PATH.to_string(),
+        contents: dluau::errors(ir),
+    });
+    out
+}
+
+/// Every generated file committed outside `--out`, each with its path from
+/// the repository root: the code tables, `grants.json`, `gate_policy.json`,
+/// one `.d.luau` per service (contract spec 7.2) and the plugin author
+/// reference ([`docs::reference`]). Tools outside the Rust build read them.
+pub fn committed(ir: &crate::ir::Ir) -> Vec<OutFile> {
+    let mut out = code_tables(ir);
+    out.push(OutFile {
+        path: rust_grants::GRANTS_PATH.to_string(),
+        contents: rust_grants::grants_json(ir),
+    });
+    out.push(OutFile {
+        path: rust_grants::GATE_POLICY_PATH.to_string(),
+        contents: rust_grants::gate_policy_json(ir),
+    });
+    out.extend(dluau::services(ir));
+    out.extend(docs::reference(ir));
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
 }

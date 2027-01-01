@@ -1,15 +1,24 @@
-//! The link to the H7 0.6 server: the home and its pipe (`home`), this
+//! The link to h7-server: the home and its pipe (`home`), this
 //! app's client key and its pairing (`identity`), starting the server
 //! (`launch`), and the relay that passes ProtoWire envelopes between the
-//! pipe and the page (`relay`), each one read by `gate` first. The few
+//! pipe and the page (`relay`), each one read by `gate` first, with what
+//! waits for the user's answer (`asks`) and what is asked again in a
+//! system dialog (`lasting`). The few
 //! Protobuf messages the core reads itself are in `pb`.
 
+mod accounts;
+pub mod asks;
+mod commands;
 pub mod gate;
 pub mod home;
 pub mod identity;
+pub mod lasting;
 pub mod launch;
+pub mod modes;
 pub mod pb;
 pub mod relay;
+mod settings;
+pub mod ui_event;
 
 use std::sync::Arc;
 
@@ -43,11 +52,9 @@ fn on_disk<T>(done: Result<std::io::Result<T>, tauri::Error>, what: &str) -> Res
         .map_err(|e| OpenError::failed(format!("{what}: {e}")))
 }
 
-/// Connects to the home's 0.6 server; with `start`, starts it when none
+/// Connects to the home's server; with `start`, starts it when none
 /// listens. The client key is made and paired first, when it has to be.
-///
-/// Until the cutover, with no 0.6 server running and none to start this
-/// fails as [`Kind::NothingListens`]: the page then takes the 0.5 link.
+/// With none running and none to start it fails as [`Kind::NothingListens`].
 pub async fn open(relay: &Arc<Relay>, start: bool, page: impl Page) -> Result<Opened, OpenError> {
     let home = Home::find();
     let server = launch::server_path(&home.path);
@@ -60,7 +67,7 @@ pub async fn open(relay: &Arc<Relay>, start: bool, page: impl Page) -> Result<Op
             return Err(OpenError::new(
                 Kind::NothingListens,
                 format!(
-                    "no H7 0.6 server runs, and none is installed: {}",
+                    "no h7-server runs, and none was found to start: {}",
                     missing.message
                 ),
             ));

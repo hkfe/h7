@@ -1,6 +1,6 @@
 --!strict
 -- What the other modules share: settings, scrubbing, gh and git runs, the
--- dispatch records and toasts.
+-- dispatch records and notes.
 
 local Settings = h7:GetService("Settings")
 local Exec = h7:GetService("Exec")
@@ -218,24 +218,13 @@ function M.now(): number
 	return Tasks:Now()
 end
 
--- ---------------------------------------------------------------- toasts
+-- ----------------------------------------------------------------- notes
 
-local notes = 0
-
---- One short note; the client hides it after a few seconds.
-function M.toast(text: string, tone: string?)
-	notes += 1
-	local id = "note-" .. notes
-	UI:Mount({
-		Id = id,
-		Slot = "toast",
-		Render = function()
-			return UI.Text({ Text = text, Tone = (tone or "normal") :: any })
-		end,
-	})
-	Tasks:Delay(10000, function()
-		UI:Unmount(id)
-	end)
+--- One short note that goes away by itself. It goes to the window that
+--- ran the command, or to every window when no window did. A newer note
+--- of the same group replaces the older one: "dispatch" unless named.
+function M.note(text: string, tone: string?, group: string?)
+	UI:Notify(text, { Tone = (tone or "normal") :: any, TtlMs = 10000, Group = group or "dispatch" })
 end
 
 return M

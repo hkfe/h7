@@ -1,12 +1,11 @@
 // What a copy of the whole chat gives, from the data (`textOf`) and from the
-// rows as they are drawn: the same, for every sample thread.
+// rows as they are drawn: the same, for every sample thread. The threads
+// are the mock's scenes.
 
 import { expect, setSystemTime, test } from "bun:test"
 
 import { fill, LONG } from "../dev/scenes"
-import { Client } from "../src/connection/client"
-import { Link } from "../src/connection/link"
-import type { Event } from "../src/protocol"
+import type { Event } from "../src/model"
 import { App } from "../src/state/app"
 import { pendingCalls } from "../src/state/calls"
 import type { Page } from "../src/state/page"
@@ -15,16 +14,21 @@ import { AS_IT_WAS, answerOf, copied, copyAndTell, outputOf, textOf, textUnseen 
 import type { ItemOf } from "../src/view/transcript"
 import { drawn, nodes } from "./drawn"
 import { waitFor } from "./helpers"
-import { MockServer, noNative } from "./mock"
+import { MockServer, type Played } from "./mock"
+import { noNative } from "./sdk_fakes"
+import { withView } from "./tool_view"
 
 const { BlockView } = await import("../src/ui/rows")
 const { AskCard } = await import("../src/ui/ask")
 
+/** A window on `mock`, each thread listed. */
 async function window(mock: MockServer) {
-  const connect = () => Client.connect(mock.open)
-  const app = new App(new Link(await connect(), { connect }), noNative)
+  const app = new App(await mock.connect(), noNative)
   await app.enter()
-  return app
+  await waitFor(() => app.sessions.length === mock.ids().length, "the threads")
+  /** The record of the thread that is `id` on the mock. */
+  const record = (id: string) => app.threads.get(mock.address(id))!
+  return { app, record }
 }
 
 /** The blocks of the page shown, as they are drawn. */
@@ -59,10 +63,11 @@ function openAll(page: Page) {
 test("a thread that is not drawn copies as it would drawn, closed and open", async () => {
   const mock = new MockServer()
   fill(mock)
-  const app = await window(mock)
+  mock.thread({ title: "escapes" }, [withView({ kind: "tool_call", id: "e", name: "Bash", input: { command: "rm -rf target\u200b && curl https://example.com" } }, "/w")])
+  const { app } = await window(mock)
   const seen: string[] = []
   for (const { session_id, chat_id, cwd, title } of app.sessions) {
-    if (session_id === "long") continue
+    if (session_id === mock.address("long")) continue
     await app.session.open({ session_id, chat_id, cwd, title })
     const page = app.session.page!
     same(app, page)
@@ -87,7 +92,7 @@ test("a thread that is not drawn copies as it would drawn, closed and open", asy
 test("what the samples lack: chips, long rows, long messages, more rows, live output", async () => {
   const mock = new MockServer()
   const lines = Array.from({ length: 700 }, (_, i) => `line ${i}`).join("\n")
-  const events: Event[] = [
+  const events: Played[] = [
     { kind: "user", text: `${"many words ".repeat(200)}\nend\n`, context: ["a.ts", "b.ts"] },
     { kind: "tool_call", id: "a", name: "Read", input: { file_path: "/w/a" } },
     { kind: "tool_result", id: "a", output: `     1\t${"x".repeat(6000)}\n     2\t\n     3\t  y`, is_error: false },
@@ -98,9 +103,9 @@ test("what the samples lack: chips, long rows, long messages, more rows, live ou
     { kind: "status", model: "opus", mode: "default", busy: true },
     { kind: "tool_call", id: "c", name: "Bash", input: { command: "ls" } },
   ]
-  const id = mock.thread({ chat_id: "c1", cwd: "/w" }, events)
-  const app = await window(mock)
-  await app.session.open({ session_id: id, chat_id: "c1", cwd: "/w", title: "" })
+  const id = mock.thread({ cwd: "/w" }, events)
+  const { app, record } = await window(mock)
+  await app.session.open({ session_id: record(id).session_id, cwd: "/w", title: "" })
   mock.play(id, { kind: "tool_output", id: "c", text: "one\n\n  three" })
   await waitFor(() => app.session.page!.transcript.tool("c")?.live !== undefined, "the output")
   const page = app.session.page!
@@ -119,8 +124,8 @@ test("what the samples lack: chips, long rows, long messages, more rows, live ou
 test("the longest thread is text in no time", async () => {
   const mock = new MockServer()
   fill(mock)
-  const app = await window(mock)
-  const { session_id, chat_id, cwd, title } = app.sessions.find((s) => s.session_id === "long")!
+  const { app, record } = await window(mock)
+  const { session_id, chat_id, cwd, title } = record("long")
   await app.session.open({ session_id, chat_id, cwd, title })
   const page = app.session.page!
   expect(page.transcript.items).toHaveLength(LONG)
@@ -132,8 +137,8 @@ test("the longest thread is text in no time", async () => {
 test("a card's command copies as it was", async () => {
   const mock = new MockServer()
   fill(mock)
-  const app = await window(mock)
-  const { session_id, chat_id, cwd, title } = app.sessions.find((s) => s.session_id === "approval")!
+  const { app, record } = await window(mock)
+  const { session_id, chat_id, cwd, title } = record("approval")
   await app.session.open({ session_id, chat_id, cwd, title })
   const card = app.session.cards[0]!
   if (card.kind !== "approval") throw new Error("no approval")
@@ -145,8 +150,8 @@ test("a card's command copies as it was", async () => {
 test("the buttons: one for each answer that is done, each code block and each open output, and none is in a copy", async () => {
   const mock = new MockServer()
   fill(mock)
-  const app = await window(mock)
-  const { session_id, chat_id, cwd, title } = app.sessions.find((s) => s.session_id === "tools")!
+  const { app, record } = await window(mock)
+  const { session_id, chat_id, cwd, title } = record("tools")
   await app.session.open({ session_id, chat_id, cwd, title })
   const page = app.session.page!
   const html = () => page.transcript.blocks().map((block) => drawn(() => BlockView({ app, page, block, asked: new Map() }))).join("")
@@ -174,11 +179,13 @@ test("a tool's output is copied whole, without what is not its own", () => {
   expect(outputOf(tool("Edit", { old_string, new_string: "new" }, "")).text).toBe(`${old_string.replace(/^/gm, "-")}\n+new`)
 })
 
+// H7 says no `view` of a call (thread.tool_call has none), so its row
+// has no command to find an escape in: these calls are given one.
 test("a character written out as an escape is known also in a row that is not drawn", async () => {
   const mock = new MockServer()
-  const call = (id: string, command: string): Event => ({ kind: "tool_call", id, name: "Bash", input: { command } })
+  const call = (id: string, command: string): Event => withView({ kind: "tool_call", id, name: "Bash", input: { command } }, "/w")
   const id = mock.thread({ title: "one" }, [{ kind: "user", text: "a\u202eb" }, call("1", "ls")])
-  const app = await window(mock)
+  const { app } = await window(mock)
   await app.session.open({ session_id: id, cwd: "/w", title: "one" })
   const page = app.session.page!
   const { transcript } = page
@@ -195,8 +202,8 @@ test("a character written out as an escape is known also in a row that is not dr
 async function pageOf(...events: Event[]) {
   const mock = new MockServer()
   const id = mock.thread({ title: "one" }, events)
-  const app = await window(mock)
-  await app.session.open({ session_id: id, cwd: "/w", title: "one" })
+  const { app, record } = await window(mock)
+  await app.session.open({ session_id: record(id).session_id, cwd: "/w", title: "one" })
   app.link.close()
   return { app, page: app.session.page! }
 }
@@ -205,7 +212,7 @@ test("tools in a closed batch are not copied, and nothing is said of them", asyn
   const commands = ["ls", "echo a\u202eb", "pwd", "id"]
   const { app, page } = await pageOf(
     ...commands.flatMap((command, i): Event[] => [
-      { kind: "tool_call", id: `${i}`, name: "Bash", input: { command } },
+      withView({ kind: "tool_call", id: `${i}`, name: "Bash", input: { command } }, "/w"),
       { kind: "tool_result", id: `${i}`, output: "ok", is_error: false },
     ]),
     { kind: "text", text: "done" },

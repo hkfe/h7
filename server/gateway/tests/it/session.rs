@@ -20,6 +20,7 @@ use h7_gateway::remotes::RemoteServices;
 use h7_gateway::{GatewayConfig, GatewayError};
 use h7_identity::Tools;
 use h7_kernel::{Address, Envelope, Kind, LogEntry, MsgId};
+use h7_services_api::registry;
 use h7_statetree::Value;
 use h7_statetree::derive::{DeriveError, Deriver, Derivers, Tx};
 use h7_statetree::replicator::{Replicator, ReplicatorConfig, TracingNotices};
@@ -351,11 +352,57 @@ async fn attach_answers_with_a_grant_and_shows_presence() {
             .any(|l| l.remote == "gateway.answer_prompt" && l.count == 20),
         "limits reach the client (spec 10.1)"
     );
+    let all: Vec<String> = registry::CAPABILITIES
+        .iter()
+        .map(|c| (*c).to_owned())
+        .collect();
+    assert_eq!(info.features, all, "every service by default");
+    assert_eq!(info.server_commit, None, "unset shows as unknown");
+    assert_eq!(info.server_channel, None);
     assert_eq!(
         h.rep.read().get(&a(CLIENT), "name"),
         Some(&Value::from("tui"))
     );
     assert_eq!(h.gw.sessions(), 1);
+}
+
+/// `h7 debug` reads what each open stream is from the gateway, so a chunk
+/// it sees mid-stream still names its subscription (contract spec 8.5).
+#[tokio::test(start_paused = true)]
+async fn each_open_stream_is_named_until_it_closes() {
+    let h = harness(Tools::All, |_| {});
+    let attach = h.attach(CLIENT);
+    let sub = h.subscribe(CLIENT, "thread/**", vec![], false);
+    let book = h.gw.streams();
+    let tree = until("the tree stream", || book.get(&a(CLIENT), sub)).await;
+    assert_eq!(tree.kind, "tree");
+    assert!(tree.target.ends_with("/thread/**"), "{}", tree.target);
+    let attached = book.get(&a(CLIENT), attach).unwrap();
+    assert_eq!((attached.kind, attached.target.as_str()), ("attach", "tui"));
+    assert_eq!(book.client_version(&a(CLIENT)).as_deref(), Some("0.6.0"));
+    h.gw.client_gone(&a(CLIENT));
+    until("the session to end", || {
+        book.get(&a(CLIENT), sub).is_none().then_some(())
+    })
+    .await;
+    assert_eq!(book.client_version(&a(CLIENT)), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn attach_carries_the_nodes_features_commit_and_channel() {
+    let h = harness(Tools::All, |c| {
+        c.features = vec!["thread.v1".into(), "intents.v1".into()];
+        c.server_commit = Some("1a2b3c4".into());
+        c.server_channel = Some("nightly".into());
+    });
+    let id = h.attach(CLIENT);
+    let info = until("attach info", || {
+        h.events(CLIENT, id).into_iter().find_map(|e| e.attach)
+    })
+    .await;
+    assert_eq!(info.features, ["thread.v1", "intents.v1"]);
+    assert_eq!(info.server_commit.as_deref(), Some("1a2b3c4"));
+    assert_eq!(info.server_channel.as_deref(), Some("nightly"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -543,6 +590,103 @@ async fn the_first_answer_wins_and_the_owner_hears_it() {
     );
 }
 
+const GIT: &str = "h7://you/laptop/plugin/git";
+
+/// Opens a plugin's ask as the plugin host does: a live Prompt node under
+/// the plugin, with these props before its deadline and status.
+async fn plugin_prompt(h: &H, id: &str, props: Vec<(&str, Value)>) -> String {
+    let at = a(&format!("{GIT}/prompt/{id}"));
+    let deadline = Value::Time(h.now() + 60_000);
+    for (prop, value) in props
+        .into_iter()
+        .chain([("deadline_ms", deadline), ("status", Value::from("open"))])
+    {
+        h.rep.set_ephemeral(&at, prop, value).unwrap();
+    }
+    until("the desk", || (h.gw.open_prompts() == 1).then_some(())).await;
+    at.to_string()
+}
+
+/// The answers the desk sent the plugin.
+fn plugin_answers(h: &H) -> Vec<Option<String>> {
+    h.server
+        .got
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| e.kind == Kind::Call && e.to == a(GIT))
+        .map(|e| {
+            let call = c::Call::decode(e.payload.clone()).unwrap();
+            pb::prompt::ReplyRequest::decode(call.args.as_slice())
+                .unwrap()
+                .answer
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_off_the_pattern_is_refused_and_the_prompt_stays_open() {
+    let h = harness(Tools::All, |_| {});
+    let p = plugin_prompt(
+        &h,
+        "ask-1",
+        vec![
+            ("question", Value::from("Branch?")),
+            ("form", Value::I64(pb::intents::AskForm::Text as i64)),
+            ("pattern", Value::from("[a-z][a-z0-9-]*")),
+        ],
+    )
+    .await;
+    let off = h
+        .call(CLIENT, "answer_prompt", answer(&p, "Main branch"))
+        .unwrap();
+    let refused = err_of(until("the refusal", || h.reply(off)).await);
+    assert_eq!(refused.code, "h7/gateway_bad_request");
+    assert!(refused.message.contains("pattern"), "{refused:?}");
+    assert_eq!(h.gw.open_prompts(), 1, "still open");
+    let on = h
+        .call(CLIENT, "answer_prompt", answer(&p, "fix-42"))
+        .unwrap();
+    let won = until("the winner's reply", || h.reply(on)).await;
+    assert!(
+        g::AnswerPromptRemoteReply::decode(ok_bytes(won).as_slice())
+            .unwrap()
+            .won
+    );
+    let sent = until("the plugin's answer", || plugin_answers(&h).pop()).await;
+    assert_eq!(sent.as_deref(), Some("fix-42"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_multi_answer_is_a_json_list_of_the_choices() {
+    let h = harness(Tools::All, |_| {});
+    let p = plugin_prompt(
+        &h,
+        "ask-2",
+        vec![
+            ("question", Value::from("Which ones?")),
+            ("form", Value::I64(pb::intents::AskForm::Multi as i64)),
+            ("choices", Value::List(vec!["a".into(), "b".into()])),
+        ],
+    )
+    .await;
+    for bad in ["a", r#"["a","c"]"#, r#"[1]"#] {
+        let id = h.call(CLIENT, "answer_prompt", answer(&p, bad)).unwrap();
+        let refused = err_of(until("the refusal", || h.reply(id)).await);
+        assert_eq!(refused.code, "h7/gateway_bad_request", "{bad}");
+    }
+    let ok = h
+        .call(CLIENT, "answer_prompt", answer(&p, r#"["b","a"]"#))
+        .unwrap();
+    until("the winner's reply", || h.reply(ok)).await;
+    let sent = until("the plugin's answer", || plugin_answers(&h).pop()).await;
+    assert_eq!(sent.as_deref(), Some(r#"["b","a"]"#));
+    // Once answered, a late answer hears so, even a badly shaped one.
+    let late = h.call(CLIENT, "answer_prompt", answer(&p, "a")).unwrap();
+    let refused = err_of(until("the late refusal", || h.reply(late)).await);
+    assert_eq!(refused.code, "h7/prompt_answered");
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_unanswered_prompt_times_out() {
     let h = harness(Tools::All, |_| {});
@@ -679,6 +823,12 @@ async fn a_remote_event_chunk_needs_its_tool_too() {
     })
     .await;
     assert_eq!(f.code, "h7/gateway_not_granted");
+    // The attach stream's refusal carries the envelope too.
+    let p = f.problem.expect("a failure carries problem");
+    assert_eq!(
+        (p.code.as_str(), p.from.as_str()),
+        ("h7/gateway_not_granted", "server")
+    );
     assert_ne!(
         h.rep.read().get(&a(CLIENT), "typing"),
         Some(&Value::Bool(true))
@@ -817,4 +967,71 @@ async fn service_replies_reach_the_client_through_its_session() {
             .then_some(())
     })
     .await;
+}
+
+/// Stamps a window's `commands.run` that carries a forged caller and
+/// returns the caller the gateway left in it.
+fn stamped_run(h: &H, from: &str) -> Option<pb::intents::Caller> {
+    let run = pb::commands::RunRequest {
+        line: "/help".into(),
+        thread: Some(T1.into()),
+        caller: Some(pb::intents::Caller {
+            kind: pb::intents::CallerKind::Window as i32,
+            client: Some(OTHER.into()),
+            thread: None,
+            token: "guessed".into(),
+        }),
+        ..Default::default()
+    };
+    let call = c::Call {
+        target: Some(c::call::Target::Method("run".into())),
+        args: run.encode_to_vec(),
+    };
+    let env = Envelope::new(
+        Kind::Call,
+        a(from),
+        a("h7://you/laptop/svc/commands"),
+        encode(&call),
+    );
+    let out = h.gw.stamp_caller(env);
+    let call = c::Call::decode(out.payload).unwrap();
+    pb::commands::RunRequest::decode(call.args.as_slice())
+        .unwrap()
+        .caller
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_call_gets_a_caller_of_its_live_session() {
+    let h = harness(Tools::All, |_| {});
+    assert_eq!(stamped_run(&h, CLIENT), None, "no session, no caller");
+    h.attach(CLIENT);
+    until("presence", || h.rep.read().exists(&a(CLIENT)).then_some(())).await;
+    let caller = stamped_run(&h, CLIENT).unwrap();
+    assert_eq!(caller.client.as_deref(), Some(CLIENT));
+    assert_eq!(caller.thread.as_deref(), Some(T1));
+    let owner = h.gw.resolve_caller(&caller.token).unwrap();
+    assert_eq!(owner.client, a(CLIENT));
+    assert_eq!(h.gw.caller_tokens(&a(CLIENT)), 1);
+    assert_eq!(h.gw.resolve_caller("guessed"), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn caller_tokens_die_with_the_session() {
+    let h = harness(Tools::All, |_| {});
+    h.attach(CLIENT);
+    until("presence", || h.rep.read().exists(&a(CLIENT)).then_some(())).await;
+    let old = stamped_run(&h, CLIENT).unwrap().token;
+    h.gw.client_gone(&a(CLIENT));
+    assert_eq!(stamped_run(&h, CLIENT), None, "a gone session mints none");
+    // A quick reconnect is a new session: the old tokens still die.
+    h.attach(CLIENT);
+    until("the old session to end", || {
+        (h.gw.stats().ended == 1).then_some(())
+    })
+    .await;
+    assert_eq!(h.gw.resolve_caller(&old), None);
+    let new = stamped_run(&h, CLIENT).unwrap().token;
+    let owner = h.gw.resolve_caller(&new).unwrap();
+    assert_eq!(owner.client, a(CLIENT));
+    assert_eq!(h.gw.caller_tokens(&a(CLIENT)), 1);
 }

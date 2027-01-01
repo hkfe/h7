@@ -248,6 +248,7 @@ impl Warden {
             action: action_label(req.action),
             decision,
             taint,
+            isolation: result.as_ref().ok().map(|a| a.isolation),
         });
         result
     }

@@ -24,7 +24,7 @@
 # 7457 on every address inside the container (`--public`), so a published
 # port reaches it. Only paired client keys link (`h7-server pair`); the
 # WebSocket is plain, so publish it on the host's 127.0.0.1 or put TLS in
-# front. See docs/docker.md.
+# front. See docs/reference/docker.md.
 
 # glibc 2.41: newer than any release build needs.
 FROM debian:trixie-slim

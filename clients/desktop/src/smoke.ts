@@ -1,11 +1,11 @@
 // The smoke run (`--smoke`): the app starts for real, and this checks from
-// inside the page that it connected, heard the server's threads, drew a
-// plugin's segment, loaded its own fonts, and that the window's keys, a
+// inside the page that it connected, heard the server's threads,
+// loaded its own fonts, and that the window's keys, a
 // copy, larger text and the list of models work in this webview. Then it
 // writes one message in a new thread, as the user does, and waits for the
 // whole reply. The Rust core prints the result and exits 0 or 1. It answers
 // no approval: nothing asks in its thread, and it shows no system dialog.
-// test/server.e2e.test.ts and src-tauri/tests/server.rs answer real ones.
+// test/server.e2e.test.ts and the robot (test/robot/) answer real ones.
 //
 // A message starts `claude`, so it is written only in a folder that was
 // made for it: the one of the stored chat `SMOKE_CHAT`, which
@@ -20,9 +20,6 @@ export const SMOKE_MS = 30_000
 
 /** How often the page is looked at. */
 const POLL_MS = 50
-
-/** The status plugin's segments, as src/ui/segments.tsx marks them. */
-export const STATUS_SEGMENT = '[data-view^="status/"]'
 
 /** The title of the stored chat whose folder may be written in. */
 export const SMOKE_CHAT = "h7 desktop smoke test"
@@ -47,12 +44,19 @@ export interface SmokeHands {
   inChat: () => boolean
   /** Clicks what `selector` finds; false when there is none. */
   click: (selector: string) => boolean
-  /** Selects what `selector` finds and copies it: the text that would be on the clipboard, which stays as it is. */
-  copy: (selector: string) => string | undefined
+  /** Whether the chat shows a notice that says `words`. */
+  notice: (words: string) => boolean
+  /** Selects the notice that says `words` and copies it: the text that would be on the clipboard, which stays as it is. */
+  copy: (words: string) => string | undefined
   /** How wide the page is, in its own pixels: larger text leaves fewer. */
   width: () => number
   /** Whether the window can be seen. One that cannot draws nothing new. */
   seen: () => boolean
+}
+
+/** The notice in `page` that says `words`. Others may be above it: a plugin's refusal comes when it comes. */
+export function noticeSaying(page: ParentNode, words: string): Element | undefined {
+  return [...page.querySelectorAll(".notice")].find((one) => one.textContent?.includes(words))
 }
 
 export interface SmokeOptions {
@@ -82,11 +86,7 @@ function missing(options: SmokeOptions, opened: boolean): string | undefined {
   if (app.status !== "connected") return `the link is ${app.status}${app.reason ? `: ${app.reason}` : ""}`
   if (!app.listed) return "no answer to sessions.list"
   if (!opened) return "no answer to session.open"
-  const drawn = options.text(STATUS_SEGMENT)
-  if (drawn !== undefined && drawn.trim() !== "") return undefined
-  const mounted = app.views.segments("status").some((v) => v.view.startsWith("status/"))
-  if (!mounted) return "the server mounted no segment of the status plugin"
-  return drawn === undefined ? "the status plugin's segment is not in the page" : "the status plugin's segment is in the page but empty"
+  return undefined
 }
 
 const DIALOG = '[role="dialog"]'
@@ -107,9 +107,9 @@ async function handle(app: App, hands: SmokeHands, text: SmokeOptions["text"], w
   let copy = "copy not tried in a hidden window"
   if (hands.seen()) {
     app.session.page?.transcript.notice(COPIED, "info")
-    await wait(() => text(".notice")?.includes(COPIED) === true || !hands.seen(), "a new line did not show in the chat")
+    await wait(() => hands.notice(COPIED) || !hands.seen(), "a new line did not show in the chat")
     if (hands.seen()) {
-      const got = hands.copy(".notice")
+      const got = hands.copy(COPIED)
       if (got !== COPIED) throw new Error(`a copy gave ${JSON.stringify(got)}`)
       copy = "copy works"
     }
@@ -124,9 +124,11 @@ async function handle(app: App, hands: SmokeHands, text: SmokeOptions["text"], w
 
   app.tells.clear()
   if (!hands.click("button.model")) throw new Error("no button for the model")
-  await wait(() => app.models.float !== undefined || app.tells.now !== undefined, "the list of models did not open")
-  if (!app.models.float) throw new Error(app.tells.now?.text)
-  await wait(says("opus"), "the list of models is not in the page")
+  await wait(() => app.models.list !== undefined || app.tells.now !== undefined, "the list of models did not open")
+  if (!app.models.list) throw new Error(app.tells.now?.text)
+  // A model shows under the label the server gives it.
+  const label = app.link.catalog.models().find((model) => model.id === "opus")?.label || "opus"
+  await wait(says(label), "the list of models is not in the page")
   hands.press("Escape")
   await wait(() => text(DIALOG) === undefined, "Esc did not close the list of models")
   return `${copy}, models listed`
@@ -145,10 +147,13 @@ export async function smoke(options: SmokeOptions): Promise<void> {
     const app = options.app()
     if (app?.listed && !opening) {
       opening = true
-      app.openForSmoke().then(
-        () => (opened = true),
-        (error: Error) => (failure = `could not open a thread: ${error.message}`),
-      )
+      const open = async () => {
+        const folder = await folderOf(app)
+        if (!folder) return void (failure = NO_FOLDER)
+        await app.openForSmoke(folder)
+        opened = true
+      }
+      open().catch((error: Error) => (failure = `could not open a thread: ${error.message}`))
     }
     const lacks = missing(options, opened)
     if (app && lacks === undefined) {
@@ -157,7 +162,6 @@ export async function smoke(options: SmokeOptions): Promise<void> {
       } catch (error) {
         return void (await options.done(false, `a font did not load: ${(error as Error).message}`))
       }
-      const drawn = options.text(STATUS_SEGMENT)?.trim()
       let handled = ""
       if (options.hands) {
         const wait = async (done: () => boolean, what: string) => {
@@ -172,7 +176,7 @@ export async function smoke(options: SmokeOptions): Promise<void> {
           return void (await options.done(false, (error as Error).message))
         }
       }
-      const said = `h7-server ${app.serverVersion}, protocol ${app.protocol}, threads ${app.sessions.length}, status segment "${drawn}"${handled}`
+      const said = `h7-server ${app.serverVersion}, protocol ${app.protocol}, threads ${app.sessions.length}${handled}`
       const wrote = await write(app, options, { now, sleep, deadline, limit })
       return void (await options.done(wrote.ok, wrote.ok ? `${said}, reply "${wrote.detail}"` : wrote.detail))
     }
@@ -204,11 +208,18 @@ function unanswered(app: App, options: SmokeOptions): string | undefined {
   return undefined
 }
 
+const NO_FOLDER = `nothing was sent: no stored chat "${SMOKE_CHAT}" says where (scripts/smoke_chat.ts makes it)`
+
+/** The folder made for the smoke run, which its stored chat names. */
+async function folderOf(app: App): Promise<string | undefined> {
+  await app.threads.loadChats()
+  return app.threads.chats?.find((chat) => chat.title === SMOKE_CHAT)?.cwd
+}
+
 /** Writes the message on the home screen, and waits for the whole reply. */
 async function write(app: App, options: SmokeOptions, clock: { now: () => number; sleep: (ms: number) => Promise<void>; deadline: number; limit: number }): Promise<{ ok: boolean; detail: string }> {
-  await app.threads.loadChats()
-  const folder = app.threads.chats?.find((chat) => chat.title === SMOKE_CHAT)?.cwd
-  if (!folder) return { ok: false, detail: `nothing was sent: no stored chat "${SMOKE_CHAT}" says where (scripts/smoke_chat.ts makes it)` }
+  const folder = await folderOf(app)
+  if (!folder) return { ok: false, detail: NO_FOLDER }
   // From the thread the smoke run opened to the home screen.
   if (app.session.info) app.newThread(folder)
   else app.folders.choose(folder)

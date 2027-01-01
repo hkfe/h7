@@ -1,0 +1,9 @@
+{
+  "id": "command.pending",
+  "doc": "A server command that waits on the person: its ask shows in the window.",
+  "covers": ["enum:intents.Outcome.pending"],
+  "steps": [
+    {"command": "/mode bypass", "reply": {"outcome": "OUTCOME_PENDING", "intents": [{"id": "c1", "kind": "INTENT_KIND_ASK", "from": "server", "ask": {"prompt": "h7://you/laptop/svc/commands/prompt/1", "form": "ASK_FORM_CONFIRM", "question": "Skip every approval in this thread?"}}]}, "expect": {"handled": true}},
+    {"mark": "asked", "expect": {"shows": ["Skip every approval in this thread?"]}}
+  ]
+}

@@ -1,6 +1,6 @@
-schema = 3
+schema = 4
 name = "motion"
-version = "0.6.0"
+version = "0.7.0"
 description = "How plugin UI moves: the motion presets on show, and easings for plugins"
 authors = ["h7"]
 license = "MIT"
@@ -9,7 +9,7 @@ categories = ["themes"]
 default = true
 
 [h7]
-min = "0.5.0"
+min = "0.6.0"
 
 # `Ease`, for plugins that work out a frame themselves.
 [exports]

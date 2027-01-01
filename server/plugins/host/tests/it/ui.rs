@@ -10,11 +10,16 @@ use std::time::{Duration, Instant};
 
 use h7_kernel::Address;
 use h7_plugins_host::testing::{UiWrite, fake_ui_sink};
-use h7_plugins_host::ui::{UiChange, UiWriter, WRITES_PER_SECOND};
+use h7_plugins_host::ui::{
+    ASK_WAIT_MS, Callers, MAX_ASK_WAIT_MS, MIN_ASK_WAIT_MS, UiChange, UiWriter, WRITES_PER_SECOND,
+    ask_wait_ms, check_target, mount_props, prompt_props, sender_of, stamp, stopped_reply,
+};
 use h7_plugins_runtime::outbox::{AccentOut, MountOut};
 use h7_services_api::pb::common::{Call, Reply, call::Target, reply};
+use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugin::{UiEventReply, UiEventRequest};
 use h7_services_api::pb::plugins::{AccentKind, UiNode, UiShow, UiSlot};
+use h7_services_api::pb::tree::PromptState;
 use h7_statetree::Value;
 use prost::Message;
 use support::{addr, start};
@@ -37,6 +42,7 @@ fn mount(text: &str) -> Option<Box<MountOut>> {
         order: 1.0,
         target: String::new(),
         at: 0,
+        client: String::new(),
         nodes: vec![UiNode {
             text: text.into(),
             ..UiNode::default()
@@ -197,6 +203,7 @@ fn ui_event(mount: &str, path: &str, kind: &str) -> Call {
             kind: kind.into(),
             value: String::new(),
             thread: None,
+            caller: None,
         }
         .encode_to_vec(),
     }
@@ -346,4 +353,348 @@ async fn a_press_on_a_panel_button_runs_its_command() {
     // The button's command `hide` removes the panel.
     let gone = UiWrite::Remove(addr("panel").child("ui", "panel.status").unwrap());
     fx.ui.until(|w| w.contains(&gone).then_some(())).await;
+}
+
+fn caller_to(token: &str) -> i::Target {
+    i::Target {
+        caller: Some(token.into()),
+        all: false,
+    }
+}
+
+#[test]
+fn a_plugin_addresses_only_callers_it_was_given() {
+    let callers = Callers::default();
+    callers.remember("t1");
+    assert!(check_target("git", &caller_to("t1"), &callers, false).is_ok());
+    let e = check_target("git", &caller_to("t2"), &callers, false).unwrap_err();
+    assert_eq!(e.code, "h7/intent_not_yours", "{e:?}");
+    // No caller: the gateway's default window.
+    assert!(check_target("git", &i::Target::default(), &callers, false).is_ok());
+}
+
+#[test]
+fn every_window_needs_broadcast() {
+    let all = i::Target {
+        caller: None,
+        all: true,
+    };
+    let callers = Callers::default();
+    let e = check_target("git", &all, &callers, false).unwrap_err();
+    assert_eq!(e.code, "h7/tool_not_granted", "{e:?}");
+    assert!(check_target("manager", &all, &callers, true).is_ok());
+}
+
+fn mount_view(plugin: Option<&str>, mount: &str) -> i::Intent {
+    i::Intent {
+        kind: i::IntentKind::Open as i32,
+        view: Some(i::View {
+            kind: i::ViewKind::Mount as i32,
+            plugin: plugin.map(String::from),
+            mount: Some(mount.into()),
+            ..i::View::default()
+        }),
+        ..i::Intent::default()
+    }
+}
+
+#[test]
+fn the_host_stamps_the_sender_an_id_and_its_own_mount() {
+    let mut it = mount_view(None, "status");
+    stamp("git", &mut it, 1_000).unwrap();
+    assert_eq!(it.from, "plugin:git");
+    assert_eq!(it.sent_ms, 1_000);
+    assert_eq!(sender_of(&it.id), Some("git"));
+    assert_eq!(it.view.unwrap().plugin.as_deref(), Some("git"));
+    let mut again = mount_view(None, "status");
+    stamp("git", &mut again, 1_000).unwrap();
+    let mut first = mount_view(None, "status");
+    stamp("git", &mut first, 1_000).unwrap();
+    assert_ne!(again.id, first.id, "each id is fresh");
+}
+
+#[test]
+fn an_error_reply_gets_the_envelope_and_keeps_the_old_name() {
+    let mut it = i::Intent {
+        kind: i::IntentKind::Reply as i32,
+        reply: Some(i::Reply {
+            text: "it set a theme as it loaded".into(),
+            tone: i::Tone::Error as i32,
+            code: Some("h7/plugin_lazy_lasting".into()),
+            next: Some("load it eagerly".into()),
+            problem: None,
+        }),
+        ..i::Intent::default()
+    };
+    stamp("git", &mut it, 1).unwrap();
+    let reply = it.reply.unwrap();
+    assert_eq!(reply.code.as_deref(), Some("h7/lazy_lasting"));
+    let p = reply.problem.unwrap();
+    assert_eq!(p.code, "h7/plugin_lazy_lasting");
+    assert_eq!(p.from, "plugin:git");
+    assert_eq!(p.next, "load it eagerly");
+    // A plain reply has no envelope.
+    let mut plain = i::Intent {
+        kind: i::IntentKind::Reply as i32,
+        reply: Some(i::Reply {
+            text: "done".into(),
+            ..i::Reply::default()
+        }),
+        ..i::Intent::default()
+    };
+    stamp("git", &mut plain, 1).unwrap();
+    assert!(plain.reply.unwrap().problem.is_none());
+}
+
+/// `inv:Fail(err)` with a failed call's error: the window gets the
+/// code's title in the envelope and in the old text alike, never the raw
+/// message `show` keeps back (error codes spec 6.6).
+#[test]
+fn an_error_reply_sends_only_what_show_lets_through() {
+    let reply = |code: &str| i::Intent {
+        kind: i::IntentKind::Reply as i32,
+        reply: Some(i::Reply {
+            text: "panicked at src/secret.rs: token abc".into(),
+            tone: i::Tone::Error as i32,
+            code: Some(code.into()),
+            next: None,
+            problem: None,
+        }),
+        ..i::Intent::default()
+    };
+    for code in ["h7/internal", "h7/keeper_lagging"] {
+        let mut it = reply(code);
+        stamp("git", &mut it, 1).unwrap();
+        let r = it.reply.unwrap();
+        let title = h7_errors::global().by_text(code).unwrap().title;
+        assert_eq!(r.text, title, "{code}");
+        assert_eq!(r.problem.unwrap().message, title, "{code}");
+    }
+}
+
+#[test]
+fn a_stopped_reply_carries_the_envelope() {
+    let reply = stopped_reply("git", "r1").reply.unwrap();
+    let p = reply.problem.unwrap();
+    assert_eq!(p.code, "h7/plugin_command_unhandled");
+    assert_eq!(p.from, "plugin:git");
+    assert_eq!(p.message, "git stopped before it answered");
+}
+
+#[test]
+fn another_plugins_mount_is_not_yours() {
+    let mut it = mount_view(Some("manager"), "panel.plugins");
+    let e = stamp("git", &mut it, 1).unwrap_err();
+    assert_eq!(e.code, "h7/intent_not_yours", "{e:?}");
+    let mut own = mount_view(Some("git"), "status");
+    assert!(stamp("git", &mut own, 1).is_ok());
+}
+
+fn previewed(plugin: Option<&str>) -> i::Intent {
+    i::Intent {
+        kind: i::IntentKind::Ask as i32,
+        ask: Some(i::Ask {
+            form: i::AskForm::Pick as i32,
+            preview: Some(i::View {
+                kind: i::ViewKind::Mount as i32,
+                plugin: plugin.map(String::from),
+                mount: Some("preview".into()),
+                ..i::View::default()
+            }),
+            ..Default::default()
+        }),
+        ..i::Intent::default()
+    }
+}
+
+#[test]
+fn an_asks_preview_is_the_plugins_own_mount() {
+    let mut it = previewed(None);
+    stamp("git", &mut it, 1).unwrap();
+    let preview = it.ask.unwrap().preview.unwrap();
+    assert_eq!(preview.plugin.as_deref(), Some("git"), "filled in");
+    assert_eq!(preview.mount.as_deref(), Some("preview"));
+    let mut it = previewed(Some("manager"));
+    let e = stamp("git", &mut it, 1).unwrap_err();
+    assert_eq!(e.code, "h7/intent_not_yours", "{e:?}");
+}
+
+#[test]
+fn an_ask_waits_within_bounds() {
+    let ask = |ms: Option<u64>| i::Ask {
+        timeout_ms: ms,
+        ..Default::default()
+    };
+    assert_eq!(ask_wait_ms(&ask(None)), ASK_WAIT_MS);
+    assert_eq!(ask_wait_ms(&ask(Some(1))), MIN_ASK_WAIT_MS);
+    assert_eq!(ask_wait_ms(&ask(Some(u64::MAX))), MAX_ASK_WAIT_MS);
+    assert_eq!(ask_wait_ms(&ask(Some(5_000))), 5_000);
+}
+
+fn prop<'a>(props: &'a [(&'static str, Value)], name: &str) -> &'a Value {
+    &props.iter().find(|(p, _)| *p == name).expect(name).1
+}
+
+#[test]
+fn an_asks_prompt_node_carries_form_client_and_choices() {
+    let confirm = i::Ask {
+        form: i::AskForm::Confirm as i32,
+        question: "Sure?".into(),
+        ..Default::default()
+    };
+    let client = "h7://you/laptop/client/c1";
+    let props = prompt_props(&confirm, Some(client), 9);
+    assert_eq!(*prop(&props, "question"), Value::Str("Sure?".into()));
+    assert_eq!(
+        *prop(&props, "choices"),
+        Value::List(vec![Value::Str("yes".into()), Value::Str("no".into())])
+    );
+    assert_eq!(
+        *prop(&props, "form"),
+        Value::I64(i::AskForm::Confirm as i64)
+    );
+    assert_eq!(
+        *prop(&props, "client"),
+        Value::Addr(client.parse().unwrap())
+    );
+    assert_eq!(*prop(&props, "deadline_ms"), Value::Time(9));
+    assert_eq!(
+        *prop(&props, "state"),
+        Value::I64(i64::from(PromptState::Open as i32))
+    );
+    let names: Vec<&str> = props.iter().map(|(p, _)| *p).collect();
+    assert_eq!(names.last(), Some(&"status"), "status goes last");
+
+    let pick = i::Ask {
+        form: i::AskForm::Pick as i32,
+        question: "Which?".into(),
+        choices: vec![
+            i::AskChoice {
+                id: "a".into(),
+                label: "A".into(),
+                ..Default::default()
+            },
+            i::AskChoice {
+                id: "b".into(),
+                label: "B".into(),
+                detail: Some("the second".into()),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let props = prompt_props(&pick, None, 9);
+    assert_eq!(
+        *prop(&props, "choices"),
+        Value::List(vec![Value::Str("a".into()), Value::Str("b".into())])
+    );
+    assert_eq!(*prop(&props, "client"), Value::Null);
+    let Value::List(detail) = prop(&props, "choices_detail") else {
+        panic!("{props:?}")
+    };
+    assert_eq!(detail.len(), 2);
+}
+
+#[test]
+fn a_text_asks_prompt_node_carries_its_pattern() {
+    let text = i::Ask {
+        form: i::AskForm::Text as i32,
+        question: "Branch?".into(),
+        pattern: Some("[a-z]+".into()),
+        ..Default::default()
+    };
+    let props = prompt_props(&text, None, 9);
+    assert_eq!(*prop(&props, "pattern"), Value::Str("[a-z]+".into()));
+    assert_eq!(*prop(&props, "choices"), Value::List(Vec::new()));
+    let plain = i::Ask {
+        form: i::AskForm::Text as i32,
+        ..Default::default()
+    };
+    assert_eq!(
+        *prop(&prompt_props(&plain, None, 9), "pattern"),
+        Value::Null
+    );
+}
+
+#[test]
+fn a_multi_asks_prompt_node_lists_each_id() {
+    let multi = i::Ask {
+        form: i::AskForm::Multi as i32,
+        question: "Which ones?".into(),
+        choices: vec![
+            i::AskChoice {
+                id: "a".into(),
+                label: "A".into(),
+                group: Some("first".into()),
+                ..Default::default()
+            },
+            i::AskChoice {
+                id: "b".into(),
+                label: "B".into(),
+                keywords: vec!["bee".into()],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let props = prompt_props(&multi, None, 9);
+    assert_eq!(
+        *prop(&props, "choices"),
+        Value::List(vec![Value::Str("a".into()), Value::Str("b".into())])
+    );
+    assert_eq!(*prop(&props, "form"), Value::I64(i::AskForm::Multi as i64));
+    let Value::List(detail) = prop(&props, "choices_detail") else {
+        panic!("{props:?}")
+    };
+    let Value::Bytes(second) = &detail[1] else {
+        panic!("{detail:?}")
+    };
+    assert_eq!(
+        i::AskChoice::decode(second.clone()).unwrap().keywords,
+        ["bee"]
+    );
+}
+
+#[test]
+fn a_paged_ask_names_its_plugin_and_lists_no_choices() {
+    let mut it = i::Intent {
+        kind: i::IntentKind::Ask as i32,
+        ask: Some(i::Ask {
+            form: i::AskForm::Pick as i32,
+            question: "Which worktree?".into(),
+            source: Some("manager".into()),
+            ..Default::default()
+        }),
+        ..i::Intent::default()
+    };
+    stamp("git", &mut it, 1).unwrap();
+    let ask = it.ask.unwrap();
+    assert_eq!(
+        ask.source.as_deref(),
+        Some("git"),
+        "a plugin pages its own asks"
+    );
+    let props = prompt_props(&ask, None, 9);
+    assert_eq!(*prop(&props, "source"), Value::Str("git".into()));
+    assert_eq!(*prop(&props, "choices"), Value::List(Vec::new()));
+    assert_eq!(*prop(&props, "choices_detail"), Value::List(Vec::new()));
+
+    let plain = i::Ask {
+        form: i::AskForm::Pick as i32,
+        ..Default::default()
+    };
+    assert_eq!(*prop(&prompt_props(&plain, None, 9), "source"), Value::Null);
+}
+
+#[test]
+fn a_mount_drawn_by_one_window_names_it() {
+    let mut m = *mount("x").unwrap();
+    m.client = "h7://you/laptop/client/c1".into();
+    let props = mount_props(m);
+    assert_eq!(
+        *prop(&props, "client"),
+        Value::Addr("h7://you/laptop/client/c1".parse().unwrap())
+    );
+    let props = mount_props(*mount("x").unwrap());
+    assert_eq!(*prop(&props, "client"), Value::Null);
 }

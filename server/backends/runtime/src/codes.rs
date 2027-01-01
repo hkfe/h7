@@ -1,25 +1,28 @@
-//! Notice codes of the backend runtime (spec 10.2). They are the `code` of
-//! warnings and errors in [`h7_backend_contract::EventBody::Notice`]. Each is
-//! registered in `h7_errors::BUILTIN` (Plan 11a Decision 8) by the task that
-//! adds it; the API backend's codes live in `h7-backend-api`.
+//! Notice codes of the backend runtime (spec 10.2), as text. They are the
+//! `code` of warnings and errors in
+//! [`h7_backend_contract::EventBody::Notice`]. Each is a constant of
+//! `h7_errors::codes`, generated from the schema; the API backend's codes
+//! live in `h7-backend-api`.
+
+use h7_errors::codes as c;
 
 /// A backend process could not be started (program missing, secret missing).
-pub const SPAWN_FAILED: &str = "h7/backend_spawn_failed";
+pub const SPAWN_FAILED: &str = c::BACKEND_SPAWN_FAILED.as_str();
 /// A backend process ended without being asked to.
-pub const EXITED: &str = "h7/backend_exited";
+pub const EXITED: &str = c::BACKEND_EXITED.as_str();
 /// A backend answered one of H7's requests with an error, or never did.
-pub const RPC_ERROR: &str = "h7/backend_rpc_error";
+pub const RPC_ERROR: &str = c::BACKEND_RPC_ERROR.as_str();
 /// A backend has not answered a request for longer than the stall limit.
-pub const STALLED: &str = "h7/backend_stalled";
+pub const STALLED: &str = c::BACKEND_STALLED.as_str();
 /// H7 could not pass an input to the backend (unknown request, unsupported).
-pub const INPUT_REFUSED: &str = "h7/backend_input_refused";
+pub const INPUT_REFUSED: &str = c::BACKEND_INPUT_REFUSED.as_str();
 /// The session could not write its events to the thread log.
-pub const RECORD_FAILED: &str = "h7/backend_record_failed";
+pub const RECORD_FAILED: &str = c::BACKEND_RECORD_FAILED.as_str();
 /// A backend's CLI is older than the oldest version H7 supports, or printed
 /// no version H7 can read.
-pub const VERSION: &str = "h7/backend_version";
+pub const VERSION: &str = c::BACKEND_VERSION.as_str();
 /// A helper call (a short one-off model call) ran but gave no answer.
-pub const HELPER_FAILED: &str = "h7/backend_helper_failed";
+pub const HELPER_FAILED: &str = c::BACKEND_HELPER_FAILED.as_str();
 
 /// Every code above.
 pub const ALL: [&str; 8] = [

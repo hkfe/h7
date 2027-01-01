@@ -1,0 +1,15 @@
+#:schema ../schema.json
+[service]
+name = "Theme"
+key = "theme"
+version = "3.0.0"
+doc = "The active palette and motion. Runs inside the plugin runtime."
+local = true
+
+[scopes.read]
+doc = "See the active palette and whether motion is reduced."
+basic = true
+
+[scopes.define]
+doc = "Define palettes and motion."
+basic = true

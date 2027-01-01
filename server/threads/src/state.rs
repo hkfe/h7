@@ -7,10 +7,11 @@
 //! `#[serde(default)]` so older snapshots still decode; when `decode`
 //! fails the actor replays the log from seq 1.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 
-use h7_backend_contract::{SubagentStatus, TurnStatus};
+use h7_backend_contract::codes::SESSION_NOT_FOUND;
+use h7_backend_contract::{SubagentKind, SubagentStatus, TurnStatus};
 use h7_identity::Limits;
 use h7_kernel::{Address, Hash, LogEntry, genesis_hash};
 use h7_services_api::pb;
@@ -20,10 +21,12 @@ use serde::{Deserialize, Serialize};
 use crate::ThreadError;
 use crate::approval::rules::Rule;
 use crate::budgets::Restored;
+use crate::codes::THREAD_HOOK_COVERAGE;
 use crate::facts::{Fact, RecordFacts};
 use crate::kinds::{backend, thread, tree};
 use crate::msg::{CreateThread, ForkOf, ThreadInfo, ThreadKind, Tier};
 use crate::queue::Queue;
+use crate::route::{Native, Pending, Route, Routes, SeedDue, native_key};
 
 /// The thread's first entry, as read back.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -45,6 +48,10 @@ pub struct Created {
     /// A fork: the backend session its first heat forks.
     #[serde(default)]
     pub fork_session: Option<String>,
+    /// A fork from a log that does not say whose text it starts with: the
+    /// thread it came from, and the entry it ends at there.
+    #[serde(default)]
+    pub seen_in: Option<(Address, u64)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +91,12 @@ pub struct ChildInfo {
     /// A subagent the backend runs and H7 mirrors: it holds no spawn slot.
     pub mirrored: bool,
     pub tokens: u64,
+    /// It was started with a first message.
+    #[serde(default)]
+    pub prompted: bool,
+    /// A mirrored one that the process which runs, or ran last, had.
+    #[serde(default)]
+    pub ran: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -96,7 +109,6 @@ pub struct ThreadState {
     pub title: String,
     pub status: Status,
     pub tier: Tier,
-    pub session_id: Option<String>,
     pub model: Option<String>,
     pub tokens: u64,
     pub child_tokens: u64,
@@ -115,6 +127,9 @@ pub struct ThreadState {
     /// conversation from here on.
     #[serde(default)]
     pub turn_seq: u64,
+    /// The seq of the last turn start: the turn `turn.on_stop` names.
+    #[serde(default)]
+    pub turn_start: u64,
     /// The send queue, as the last `thread.queue` left it.
     #[serde(default)]
     pub queue: Queue,
@@ -126,36 +141,111 @@ pub struct ThreadState {
     /// backend's default.
     #[serde(default)]
     pub effort: Option<String>,
-    /// The thread moved to another backend and that backend has no
-    /// session yet: its first message carries the conversation so far
-    /// (the handoff). Cleared when the new session starts.
+    /// The routes the thread ran on; the last is the applied one
+    /// (routes spec 6.5).
     #[serde(default)]
-    pub handoff: bool,
-    /// While `handoff`: the backend goes on in its earlier chat, and the
-    /// handoff is what happened after this entry (its last swap away).
-    /// `None`: a new chat, and the whole conversation.
+    pub routes: Routes,
+    /// A route asked for while the thread was busy, with its mode and
+    /// effort. It applies when the thread is no longer busy.
     #[serde(default)]
-    pub handoff_since: Option<u64>,
-    /// The chats of the backends the thread left, one per backend, each
-    /// with the entry it was left at (0.5's `SwapMemory::earlier`): a swap
-    /// back resumes that chat with only what it missed.
+    pub pending_route: Option<Pending>,
+    /// Each backend's own session, keyed by backend and account
+    /// ([`native_key`]): a move back resumes it with only what it missed
+    /// (routes spec 7.1).
     #[serde(default)]
-    pub earlier: Vec<EarlierChat>,
+    pub native: BTreeMap<String, Native>,
+    /// The thread moved to another native session and no message brought
+    /// it the conversation yet: the next one carries it. While set, the
+    /// target's `synced_to` stays where it was.
+    #[serde(default)]
+    pub seed_due: Option<SeedDue>,
+    /// What the next message carries, once the actor logged it
+    /// (`thread.seed_sent`, or `thread.handoff` in older logs and for a
+    /// command that goes alone).
+    #[serde(default)]
+    pub carries: Option<Carries>,
+    /// The messages no turn has started for yet, oldest first.
+    #[serde(default)]
+    pub waiting: VecDeque<SentMessage>,
+    /// The message whose turn runs.
+    #[serde(default)]
+    pub answering: Option<SentMessage>,
+    /// The first message the backend it is on may lack: its turn did not
+    /// complete, or its process died first. 0: one of the thread that
+    /// this one was forked from.
+    #[serde(default)]
+    pub unheard: Option<u64>,
+    /// Whose login the applied session was started on (`Accounts::person`):
+    /// another person can sign in on an account. A chat goes on only where
+    /// it was made.
+    #[serde(default)]
+    pub person: u32,
+    /// Per provider, the login the thread was on last.
+    #[serde(default)]
+    pub last: BTreeMap<String, String>,
+    /// Every login that may have some of the conversation: a message was
+    /// sent there, though its turn may have failed. With those of the
+    /// thread this one was forked from or started by.
+    #[serde(default)]
+    pub seen: BTreeSet<String>,
     /// The context chips the next message takes, oldest first.
     #[serde(default)]
     pub chips: Vec<crate::context::Chip>,
     /// The highest chip id given so far.
     #[serde(default)]
     pub chip_seq: u64,
+    /// The thread said once that a guard cannot see every tool call
+    /// (`h7/thread_hook_coverage`, plugin API v3 8.6).
+    #[serde(default)]
+    pub coverage_told: bool,
 }
 
-/// A backend's chat the thread left (`ThreadState::earlier`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EarlierChat {
-    pub backend: String,
-    pub session_id: String,
-    /// The `thread.backend_swapped` entry that left it.
+/// `thread.tier` reasons of a process that ended without this server: the
+/// time until the entry says nothing about it.
+pub const RESTART: &str = "restart";
+pub const UNSAVED: &str = "unsaved";
+
+/// `thread.handoff` after a message that the backend did not take.
+pub const REFUSED: &str = "refused";
+
+/// What a message brings to the backend the thread moved to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Carries {
+    /// Nothing: no swap waits for it, or it is a slash command.
+    Nothing,
+    /// What the backend's earlier chat lacks.
+    Missed,
+    /// The conversation so far.
+    Whole,
+    /// The conversation so far, as a session file the CLI resumed
+    /// (routes spec 7.8). If the CLI then says it lacks that chat, the
+    /// message carried nothing.
+    File,
+}
+
+impl Carries {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Carries::Nothing => "nothing",
+            Carries::Missed => "missed",
+            Carries::Whole => "whole",
+            Carries::File => "file",
+        }
+    }
+
+    fn read(s: &str) -> Option<Carries> {
+        let all = [Carries::Nothing, Carries::Missed, Carries::Whole];
+        all.into_iter().find(|c| c.as_str() == s)
+    }
+}
+
+/// A message the session was given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentMessage {
+    /// Its `thread.user_message` entry.
     pub seq: u64,
+    pub carries: Carries,
 }
 
 fn subagent_status(s: SubagentStatus) -> &'static str {
@@ -204,6 +294,8 @@ pub fn encode_fork(c: &CreateThread, me: &Address, of: &ForkOf) -> Result<Vec<u8
     e.forked_from = Some(of.thread.to_string());
     e.from_seq = Some(of.seq);
     e.fork_session = Some(of.session.clone());
+    e.fork_behind = of.behind.then_some(true);
+    e.person = Some(of.person).filter(|n| *n > 0);
     Ok(e.encode_to_vec())
 }
 
@@ -229,6 +321,7 @@ fn created_event(
         chain,
         parent: parent.map(|p| p.to_string()),
         mirrored: Some(c.mirrored),
+        seen: c.seen.clone(),
         ..Default::default()
     })
 }
@@ -243,7 +336,6 @@ impl ThreadState {
             title: String::new(),
             status: Status::New,
             tier: Tier::Warm,
-            session_id: None,
             model: None,
             tokens: 0,
             child_tokens: 0,
@@ -257,14 +349,24 @@ impl ThreadState {
             bad_entries: 0,
             pinned: false,
             turn_seq: 0,
+            turn_start: 0,
             queue: Queue::default(),
             mode: None,
             effort: None,
-            handoff: false,
             chips: Vec::new(),
             chip_seq: 0,
-            handoff_since: None,
-            earlier: Vec::new(),
+            routes: Routes::default(),
+            pending_route: None,
+            native: BTreeMap::new(),
+            seed_due: None,
+            carries: None,
+            waiting: VecDeque::new(),
+            answering: None,
+            unheard: None,
+            person: 0,
+            last: BTreeMap::new(),
+            seen: BTreeSet::new(),
+            coverage_told: false,
         }
     }
 
@@ -274,6 +376,15 @@ impl ThreadState {
     pub fn apply(&mut self, me: &Address, entry: &LogEntry, hash: Hash, facts: &dyn RecordFacts) {
         self.head_seq = entry.seq;
         self.head_hash = hash;
+        self.synced(entry.seq);
+        // An import writes answers without turns: those messages were heard.
+        if entry.kind == backend::stored::TEXT && self.turns == 0 && !self.turn_open {
+            self.waiting.clear();
+        }
+        if entry.kind == backend::stored::USER_MESSAGE {
+            self.message_sent(entry.seq);
+            self.seen.insert(self.login());
+        }
         let payload = entry.payload.as_ref();
         let ok = match entry.kind.as_str() {
             thread::CREATED => self.created(entry),
@@ -292,6 +403,33 @@ impl ThreadState {
             thread::BACKEND_SWAPPED => pb::thread::BackendSwappedEvent::decode(payload)
                 .map(|e| self.swapped(e, entry.seq))
                 .is_ok(),
+            thread::ROUTE_CHANGED => pb::thread::RouteChangedEvent::decode(payload)
+                .is_ok_and(|e| self.route_changed(e, entry.seq)),
+            thread::ROUTE_REQUESTED => pb::thread::RouteRequestedEvent::decode(payload)
+                .is_ok_and(|e| self.route_requested(e)),
+            thread::SEED_SENT => {
+                pb::thread::SeedSentEvent::decode(payload).is_ok_and(|e| self.seed_sent(&e))
+            }
+            thread::CONTEXT_SUMMARY => true,
+            thread::HANDOFF => match pb::thread::HandoffEvent::decode(payload) {
+                Ok(e) if e.carries == REFUSED => {
+                    let message = self.waiting.pop_back();
+                    self.may_lack(message);
+                    true
+                }
+                Ok(e) => {
+                    self.carries = Carries::read(&e.carries);
+                    self.carries.is_some()
+                }
+                Err(_) => false,
+            },
+            backend::stored::NOTICE => pb::thread::NoticeEvent::decode(payload)
+                .map(|e| match e.code.as_deref() {
+                    Some(SESSION_NOT_FOUND) => self.earlier_lost(),
+                    Some(THREAD_HOOK_COVERAGE) => self.coverage_told = true,
+                    _ => {}
+                })
+                .is_ok(),
             thread::CONTEXT_ATTACHED => pb::thread::ContextAttachedEvent::decode(payload)
                 .map(|e| self.chip_attached(e))
                 .is_ok(),
@@ -302,12 +440,14 @@ impl ThreadState {
                 .map(|e| self.effort = Some(e.effort).filter(|x| !x.is_empty()))
                 .is_ok(),
             thread::TIER => {
-                let tier = pb::thread::TierEvent::decode(payload)
-                    .ok()
-                    .and_then(|e| tier_of(&e.tier));
-                match tier {
-                    Some(t) => {
+                let read = pb::thread::TierEvent::decode(payload).ok();
+                match read.and_then(|e| Some((tier_of(&e.tier)?, e.person))) {
+                    Some((t, person)) => {
                         self.tier = t;
+                        self.person = person.unwrap_or(self.person);
+                        if t != Tier::Hot {
+                            self.process_gone();
+                        }
                         true
                     }
                     None => false,
@@ -388,12 +528,25 @@ impl ThreadState {
         let title = e.title.unwrap_or_default();
         self.title = title.clone();
         self.model = e.model.clone();
+        let route = Route::on_login(&e.backend, e.model.clone());
+        let from = e.forked_from.and_then(|t| t.parse::<Address>().ok());
+        let mut seen_in = None;
+        if let Some(from) = from.filter(|_| e.seen.is_empty()) {
+            // Its session has text already, whoever else's there is.
+            self.seen.insert(route.login());
+            seen_in = Some((from, e.from_seq.unwrap_or(u64::MAX)));
+        }
+        self.seen.extend(e.seen);
+        self.person = e.person.unwrap_or(0);
+        self.last.insert(route.backend.clone(), route.login());
+        self.routes.push(entry.seq, route.clone());
         self.mode = e.mode.clone();
         self.status = Status::Idle;
+        self.unheard = (e.fork_behind == Some(true)).then_some(0);
         self.created = Some(Created {
             kind,
             title,
-            backend: e.backend,
+            backend: route.backend,
             model: e.model,
             mode: e.mode,
             cwd: PathBuf::from(e.cwd),
@@ -403,13 +556,11 @@ impl ThreadState {
             parent,
             at_ms: entry.time_ms,
             fork_session: e.fork_session.filter(|s| !s.is_empty()),
+            seen_in,
         });
         true
     }
 
-    /// A swap: `created` now names the backend the thread runs on, with
-    /// the swap's model and mode (what every later start reads), and the
-    /// old backend's session is gone. The effort goes back to default.
     fn chip_attached(&mut self, e: pb::thread::ContextAttachedEvent) {
         let Some(chip) = e.chip else { return };
         if let Ok(n) = chip.id.parse::<u64>() {
@@ -420,33 +571,296 @@ impl ThreadState {
         }
     }
 
-    fn swapped(&mut self, e: pb::thread::BackendSwappedEvent, seq: u64) {
-        // The backend left keeps its chat, if it had settled on one (a
-        // backend still waiting for its first session leaves no trace).
-        if !self.handoff
-            && let Some(session_id) = self.session_id.clone()
+    /// The session was given a message.
+    fn message_sent(&mut self, seq: u64) {
+        let carries = match (self.carries.take(), self.handoff()) {
+            (Some(carries), true) => carries,
+            (_, false) => Carries::Nothing,
+            // A log from before `thread.handoff`: each one carried it.
+            (None, true) if self.handoff_since().is_some() => Carries::Missed,
+            (None, true) => Carries::Whole,
+        };
+        self.waiting.push_back(SentMessage { seq, carries });
+    }
+
+    /// The thread's process ended, and its turn with it.
+    fn process_gone(&mut self) {
+        if std::mem::take(&mut self.turn_open)
+            && matches!(self.status, Status::Running | Status::Waiting)
         {
-            self.earlier.retain(|c| c.backend != e.from);
-            self.earlier.push(EarlierChat {
-                backend: e.from.clone(),
-                session_id,
-                seq,
+            self.status = Status::Idle;
+        }
+        self.unanswered();
+        for child in self.children.values_mut() {
+            child.ran = false;
+        }
+    }
+
+    /// No turn of the messages so far can complete any more.
+    fn unanswered(&mut self) {
+        let waiting = std::mem::take(&mut self.waiting);
+        let first = self.answering.take().or(waiting.front().copied());
+        self.may_lack(first);
+    }
+
+    /// Whether the backend may lack a message.
+    pub fn behind(&self) -> bool {
+        self.unheard.is_some() || self.answering.is_some() || !self.waiting.is_empty()
+    }
+
+    /// The backend may lack the conversation from this message on.
+    fn may_lack(&mut self, message: Option<SentMessage>) {
+        let known = self.unheard.into_iter().chain(message.map(|m| m.seq));
+        self.unheard = known.min();
+    }
+
+    /// The route the thread runs on now.
+    pub fn route(&self) -> Option<&Route> {
+        self.routes.applied()
+    }
+
+    /// The route that wrote the entry `seq`, for one that names none.
+    pub fn origin_at(&self, seq: u64) -> Option<&Route> {
+        self.routes.origin_at(seq)
+    }
+
+    /// The login the thread is on: a backend's own id for its main one, else
+    /// the id of an account. Empty before it was created.
+    pub fn login(&self) -> String {
+        self.route().map(Route::login).unwrap_or_default()
+    }
+
+    fn applied_key(&self) -> Option<String> {
+        self.route().map(Route::key)
+    }
+
+    /// The applied route's native session.
+    pub fn native_session(&self) -> Option<&Native> {
+        self.native.get(&self.applied_key()?)
+    }
+
+    /// The applied route's native session id.
+    pub fn session_id(&self) -> Option<&str> {
+        self.native_session().map(|n| n.session_id.as_str())
+    }
+
+    /// Whether the next message carries the conversation to a native
+    /// session that lacks it (the handoff).
+    pub fn handoff(&self) -> bool {
+        self.seed_due.is_some()
+    }
+
+    /// While a seed is due: the backend goes on in its earlier session,
+    /// and the seed is what happened after this entry. `None`: a new
+    /// session, and the whole conversation.
+    pub fn handoff_since(&self) -> Option<u64> {
+        self.seed_due.as_ref().and_then(|d| d.since)
+    }
+
+    /// While no seed is due, the applied native session took part in
+    /// every entry.
+    fn synced(&mut self, seq: u64) {
+        if self.seed_due.is_some() {
+            return;
+        }
+        if let Some(key) = self.applied_key()
+            && let Some(n) = self.native.get_mut(&key)
+        {
+            n.synced_to = seq;
+        }
+    }
+
+    /// The backend does not have its earlier session: it needs all of the
+    /// conversation. A thread that waits for no seed keeps its session,
+    /// as one that never changed its backend.
+    fn earlier_lost(&mut self) {
+        // A session file it did not open brought nothing.
+        let sent = (self.waiting.iter_mut())
+            .chain(self.answering.as_mut())
+            .map(|m| &mut m.carries)
+            .chain(self.carries.as_mut());
+        for carries in sent.filter(|c| **c == Carries::File) {
+            *carries = Carries::Nothing;
+        }
+        let lost = self.seed_due.as_mut().and_then(|d| d.since.take());
+        if lost.is_some()
+            && let Some(key) = self.applied_key()
+        {
+            self.native.remove(&key);
+        }
+    }
+
+    /// The turn of `message` completed: what it carried has arrived.
+    fn heard(&mut self, message: SentMessage) {
+        let arrived = match message.carries {
+            Carries::Nothing => false,
+            // Without its earlier session it needs the rest too.
+            Carries::Missed => self.handoff_since().is_some(),
+            Carries::Whole | Carries::File => true,
+        };
+        if !self.handoff() || !arrived {
+            return;
+        }
+        // Its session has the conversation now.
+        self.seed_due = None;
+        self.synced(self.head_seq);
+        // It had every message before this one. A later one can have failed
+        // already.
+        self.unheard.take_if(|seq| *seq < message.seq);
+    }
+
+    /// The session a new process goes on in: of a backend that waits for
+    /// its seed only one from before, as a first turn that failed can leave
+    /// a session that does not open.
+    pub fn resume(&self) -> Option<&str> {
+        if self.handoff() && self.handoff_since().is_none() {
+            return None;
+        }
+        self.session_id()
+    }
+
+    /// An old swap (`thread.backend_swapped`, still read): a move to the
+    /// backend's default login, with the swap's model and mode and the
+    /// default effort.
+    fn swapped(&mut self, e: pb::thread::BackendSwappedEvent, seq: u64) {
+        self.switch(Route::on_login(&e.backend, e.model), seq, seq);
+        self.set_mode(e.mode);
+        self.effort = None;
+    }
+
+    /// `thread.route_changed`. A change of model goes on in the same
+    /// native session; any other change is a switch, frozen at the entry
+    /// before it.
+    fn route_changed(&mut self, e: pb::thread::RouteChangedEvent, seq: u64) -> bool {
+        let Some(to) = e.route.as_ref().map(Route::of) else {
+            return false;
+        };
+        let switch = e.kind == pb::thread::RouteChange::Session as i32
+            || self.route().is_some_and(|r| !r.same_session(&to));
+        if switch {
+            let key = to.key();
+            let named = self.model.clone().filter(|_| to.model.is_none());
+            self.switch(to, seq, seq.saturating_sub(1));
+            if e.fresh.unwrap_or(false) {
+                // A new session there, whatever it had before.
+                self.native.remove(&key);
+                self.model = named.or(self.model.take());
+                self.person = 0;
+                if let Some(d) = &mut self.seed_due {
+                    d.since = None;
+                }
+            }
+            self.set_mode(e.mode);
+        } else {
+            // Starts read the created model when none is set: it moves too.
+            if let Some(c) = &mut self.created {
+                c.model = to.model.clone();
+            }
+            self.model = to.model.clone();
+            if let Some(d) = &mut self.seed_due {
+                d.route = to.clone();
+            }
+            self.routes.push(seq, to);
+            self.pending_route = None;
+            if e.mode.is_some() {
+                self.set_mode(e.mode);
+            }
+        }
+        self.effort = e.effort.filter(|x| !x.is_empty());
+        true
+    }
+
+    /// The mode every later start reads.
+    fn set_mode(&mut self, mode: Option<String>) {
+        if let Some(c) = &mut self.created {
+            c.mode = mode.clone();
+        }
+        self.mode = mode;
+    }
+
+    /// `thread.route_requested`: a route waits, or asking for the applied
+    /// one clears the one that waited.
+    fn route_requested(&mut self, e: pb::thread::RouteRequestedEvent) -> bool {
+        let Some(route) = e.route.as_ref().map(Route::of) else {
+            return false;
+        };
+        self.pending_route = (self.route() != Some(&route)).then(|| Pending {
+            route,
+            mode: e.mode.filter(|m| !m.is_empty()),
+            effort: e.effort.filter(|x| !x.is_empty()),
+            by: Some(e.by).filter(|b| !b.is_empty()),
+        });
+        true
+    }
+
+    /// `thread.seed_sent`: the next message carries the seed. A delta is
+    /// what the earlier session missed, a full seed the whole history.
+    /// The seed is paid, and its session synced, once a turn of a message
+    /// that had it completes (`heard`): a turn can fail, or
+    /// its process die, and then the next message carries it again.
+    fn seed_sent(&mut self, e: &pb::thread::SeedSentEvent) -> bool {
+        let Some(route) = e.route.as_ref().map(Route::of) else {
+            return false;
+        };
+        if self
+            .seed_due
+            .as_ref()
+            .is_some_and(|d| d.route.same_session(&route))
+        {
+            self.carries = Some(match pb::thread::SeedKind::try_from(e.kind) {
+                Ok(pb::thread::SeedKind::Delta) => Carries::Missed,
+                Ok(pb::thread::SeedKind::SessionFile) => Carries::File,
+                _ => Carries::Whole,
             });
         }
-        let back = self.earlier.iter().find(|c| c.backend == e.backend);
-        self.handoff_since = back.map(|c| c.seq);
-        let resume = back.map(|c| c.session_id.clone());
+        true
+    }
+
+    /// A move to another native session (routes spec 6.3): the outgoing
+    /// one keeps what it had seen, up to `at`, and the next message seeds
+    /// `to`. The effort goes back to default.
+    fn switch(&mut self, to: Route, seq: u64, at: u64) {
+        self.unanswered();
+        self.carries = None;
+        let unheard = self.unheard.take();
+        // The session left keeps what it had seen, if it had settled (one
+        // still waiting for its seed is left as it was found, and a new one
+        // that never got it is dropped). One that lacks messages from before
+        // the fork would need more than this log holds: coming back, it
+        // starts a new session.
+        let keep = match &self.seed_due {
+            Some(due) => due.since.is_some(),
+            None => unheard != Some(0),
+        };
+        let settled = self.seed_due.is_none();
+        if let Some(out) = self.applied_key() {
+            if !keep {
+                self.native.remove(&out);
+            } else if settled && let Some(n) = self.native.get_mut(&out) {
+                n.synced_to = unheard.map_or(at, |first| first.saturating_sub(1));
+            }
+        }
+        // An approval given in the thread was given to that login.
+        let accounts = |r: &Route| r.account.is_some();
+        if accounts(&to) || self.route().is_some_and(accounts) {
+            self.session_rules.clear();
+        }
+        self.last.insert(to.backend.clone(), to.login());
+        self.person = self.native.get(&to.key()).map_or(0, |n| n.person);
+        let since = self.native.get(&to.key()).map(|n| n.synced_to);
         if let Some(c) = &mut self.created {
-            c.backend = e.backend;
-            c.model = e.model.clone();
-            c.mode = e.mode.clone();
+            c.backend = to.backend.clone();
+            c.model = to.model.clone();
             c.fork_session = None;
         }
-        self.model = e.model;
-        self.mode = e.mode;
+        self.model = to.model.clone();
+        self.seed_due = Some(SeedDue {
+            route: to.clone(),
+            since,
+        });
+        self.routes.push(seq, to);
+        self.pending_route = None;
         self.effort = None;
-        self.session_id = resume;
-        self.handoff = true;
     }
 
     fn child_spawned(&mut self, payload: &[u8]) -> bool {
@@ -465,6 +879,8 @@ impl ThreadState {
                 done: None,
                 mirrored: false,
                 tokens: 0,
+                prompted: e.prompted.unwrap_or(false),
+                ran: false,
             },
         );
         true
@@ -493,27 +909,26 @@ impl ThreadState {
 
     fn fact(&mut self, me: &Address, fact: Fact) {
         match fact {
-            Fact::SessionStarted { session_id, model } => {
-                self.session_id = Some(session_id);
-                // Settled: the backend's earlier chat is its current one.
-                if self.handoff
-                    && let Some(c) = &self.created
-                {
-                    let backend = c.backend.clone();
-                    self.earlier.retain(|e| e.backend != backend);
-                }
-                self.handoff = false;
-                self.handoff_since = None;
-                if !model.is_empty() {
-                    self.model = Some(model);
-                }
-            }
+            Fact::SessionStarted {
+                session_id,
+                model,
+                backend,
+                account,
+            } => self.session_started(session_id, model, backend, account),
             Fact::TurnStarted => {
+                let last = self.answering.take();
+                self.may_lack(last);
+                self.answering = self.waiting.pop_front();
                 self.turn_open = true;
                 self.turn_seq = self.head_seq;
+                self.turn_start = self.head_seq;
                 self.status = Status::Running;
             }
             Fact::TurnEnded { status, tokens, .. } => {
+                match self.answering.take() {
+                    Some(m) if status == TurnStatus::Completed => self.heard(m),
+                    lost => self.may_lack(lost),
+                }
                 self.turn_open = false;
                 self.turn_seq = self.head_seq;
                 self.turns = self.turns.saturating_add(1);
@@ -531,13 +946,13 @@ impl ThreadState {
                     self.status = Status::Running;
                 }
             }
-            Fact::ModelChanged { model } => self.model = Some(model),
+            Fact::ModelChanged { model, asked } => self.model_changed(model, asked),
             Fact::ModeChanged { mode } => self.mode = Some(mode),
             Fact::AgentStarted {
                 child,
                 parent,
                 description,
-                workflow,
+                kind,
                 ..
             } => {
                 if child == *me {
@@ -547,7 +962,11 @@ impl ThreadState {
                         self.title = description;
                     }
                 } else if parent == *me {
-                    let kind = if workflow { "workflow" } else { "agent" };
+                    let kind = if kind == SubagentKind::Workflow {
+                        "workflow"
+                    } else {
+                        "agent"
+                    };
                     self.children.insert(
                         child,
                         ChildInfo {
@@ -557,6 +976,8 @@ impl ThreadState {
                             done: None,
                             mirrored: true,
                             tokens: 0,
+                            prompted: false,
+                            ran: true,
                         },
                     );
                 }
@@ -566,9 +987,10 @@ impl ThreadState {
                     self.status = Status::Running;
                 } else if let Some(info) = self.children.get_mut(&child) {
                     info.done = None;
+                    info.ran = true;
                 }
             }
-            Fact::AgentEnded { child, status } => {
+            Fact::AgentEnded { child, status, .. } => {
                 if child == *me {
                     self.status = match status {
                         SubagentStatus::Completed => Status::Done,
@@ -582,6 +1004,79 @@ impl ThreadState {
             Fact::AgentProgress { summary } => self.progress = Some(summary),
             Fact::AgentUsage { total_tokens } => self.tokens = self.tokens.max(total_tokens),
             Fact::ToolCalled { .. } => {}
+        }
+    }
+
+    /// A native session started. An older entry names no backend: it is
+    /// the applied route's.
+    fn session_started(
+        &mut self,
+        session_id: String,
+        model: String,
+        backend: Option<String>,
+        account: Option<String>,
+    ) {
+        let applied = self.applied_key();
+        let key = match backend {
+            Some(backend) => native_key(&backend, account.as_deref()),
+            None => match &applied {
+                Some(key) => key.clone(),
+                None => return,
+            },
+        };
+        let model = Some(model).filter(|m| !m.is_empty());
+        if applied.as_ref() == Some(&key) {
+            // Another session than the earlier one it was asked for: that
+            // one is lost.
+            if self.handoff() && self.resume().is_some_and(|id| id != session_id) {
+                self.earlier_lost();
+            }
+            if model.is_some() {
+                self.model = model.clone();
+            }
+        }
+        let due = self.seed_due.is_some() && applied.as_ref() == Some(&key);
+        let seq = self.head_seq;
+        let person = self.person;
+        let n = self.native.entry(key).or_insert_with(|| Native {
+            session_id: session_id.clone(),
+            synced_to: 0,
+            model: None,
+            person,
+        });
+        n.person = person;
+        if n.session_id != session_id {
+            n.session_id = session_id;
+            n.synced_to = 0;
+        }
+        // A new session that waits for its seed has seen nothing yet.
+        if !due {
+            n.synced_to = n.synced_to.max(seq);
+        }
+        if model.is_some() {
+            n.model = model;
+        }
+    }
+
+    /// A model change the backend reported: the applied route runs it now.
+    fn model_changed(&mut self, model: String, asked: Option<bool>) {
+        self.model = Some(model.clone());
+        // The name of a default is no choice. Nor is what an account's plan
+        // fell back to: the next process would start with it. One that was
+        // asked for and waits is.
+        let waits = self.pending_route.as_ref().map(|p| p.route.clone());
+        let chosen = |r: &&Route| {
+            asked == Some(true)
+                || (r.model.is_some() && r.account.is_none())
+                || (waits.as_ref()).is_some_and(|w| w.same_session(r) && w.model == self.model)
+        };
+        if let Some(route) = self.route().filter(chosen) {
+            let mut route = route.clone();
+            route.model = Some(model);
+            if let Some(d) = &mut self.seed_due {
+                d.route = route.clone();
+            }
+            self.routes.push(self.head_seq, route);
         }
     }
 
@@ -611,6 +1106,7 @@ impl ThreadState {
             status: self.status.as_str().to_owned(),
             tier: self.tier,
             tokens: self.tokens,
+            asked: self.turns > 0 || self.behind(),
         }
     }
 

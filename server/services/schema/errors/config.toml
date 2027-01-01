@@ -1,0 +1,21 @@
+#:schema ../schema.json
+# More codes of the `config` service's area (error codes spec 7.1). The area
+# is the service's, so the file has no [area].
+
+[errors.config_invalid]
+title = "config.toml has a setting H7 cannot use"
+next = "fix the setting shown, or remove it to use the default"
+doc = "A value in config.toml or an H7_LIMITS_ / H7_ISOLATION_ variable is missing its table, has the wrong type, is out of range, is a malformed limits.rate entry, or names an isolation level this build cannot enforce. When config.toml does not parse at all, H7 does not write to it until the file is fixed by hand; the problem names the line."
+class = "config"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.config_key_reserved]
+title = "A key in [keys] is one H7 keeps for itself"
+next = "bind the action to another key in config.toml [keys]; the guide lists the keys H7 keeps"
+doc = "A chord in config.toml [keys] starts with a key H7 keeps for itself (the [reserved] list of actions.toml, such as ctrl+c or enter), so the binding is left out and the action keeps its other keys."
+class = "config"
+severity = "warn"
+fixer = "person"
+retry = "no"

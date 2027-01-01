@@ -1,12 +1,21 @@
 # Registry data for each plugin in plugins/: what its author does not set.
-# devtools/registry/build_index.py checks this file and builds index.json
+# devtools/registry/build_index.py checks this file and builds marketplace.json
 # from it and the folders.
 #
 #   tier      "official" (hkfe, in hkfe/h7) or "community". Required.
-#   default   H7 ships it (server/server-06/build.rs) and installs it on start
+#   default   H7 ships it (server/h7-server/build.rs) and installs it on start
 #             when that H7 can run it (`h7-server plugin defaults`). Official only.
 #   verified  a maintainer checked the publisher. Community only.
 #   yanked    a table of "version" = "reason".
+#   h7        the H7 versions its builds run on, when not every H7 its
+#             manifest allows: "<0.6.0" marks a plugin built on H7 0.5's
+#             services, which does not start on 0.6. Search says so, and
+#             install refuses it on an H7 outside the range. Not on a default.
+#   incompatible  the first H7 version it does not start on ("0.6.0"), with
+#             reason, one line on why. The index writes both and starts_on;
+#             H7 hides it from search and install says the reason. Its h7
+#             range, if any, must leave that version out. Not on a default.
+#   reason    why it is incompatible. Only with incompatible.
 #
 # A new plugin's pull request adds its entry with only tier = "community"
 # (check fails for a folder without one). Only a maintainer sets or changes
@@ -14,6 +23,9 @@
 
 [plugins.agents]
 tier = "official"
+h7 = "<0.6.0"
+incompatible = "0.6.0"
+reason = "replaced by the threads list in clients"
 
 [plugins.approvals]
 tier = "official"
@@ -25,6 +37,9 @@ default = true
 
 [plugins.backend]
 tier = "official"
+h7 = "<0.6.0"
+incompatible = "0.6.0"
+reason = "replaced by the /backend built-in"
 
 [plugins.chats]
 tier = "official"
@@ -47,6 +62,9 @@ default = true
 
 [plugins.groups]
 tier = "official"
+h7 = "<0.6.0"
+incompatible = "0.6.0"
+reason = "uses the 0.5 sessions API"
 
 [plugins.manager]
 tier = "official"
@@ -54,6 +72,9 @@ default = true
 
 [plugins.models]
 tier = "official"
+h7 = "<0.6.0"
+incompatible = "0.6.0"
+reason = "replaced by the /model built-in"
 
 [plugins.motion]
 tier = "official"
@@ -69,6 +90,7 @@ default = true
 
 [plugins.status]
 tier = "official"
+default = true
 
 [plugins.telemetry]
 tier = "official"
@@ -80,6 +102,9 @@ default = true
 
 [plugins.thinking]
 tier = "official"
+h7 = "<0.6.0"
+incompatible = "0.6.0"
+reason = "uses the 0.5 sessions API"
 
 [plugins.usage]
 tier = "official"

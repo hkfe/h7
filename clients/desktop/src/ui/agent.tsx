@@ -3,9 +3,9 @@
 
 import { createMemo, For, Show } from "solid-js"
 
-import type { Agent } from "../protocol"
+import type { Agent } from "../model"
 import type { App } from "../state/app"
-import { taskList, wasStopped } from "../state/tasks"
+import { isOver, taskList, wasStopped } from "../state/tasks"
 import { oneLine, straight } from "../view/unseen"
 import { tokens } from "../view/words"
 import { type Todo, TodoLine } from "./tasks"
@@ -29,7 +29,7 @@ function Facts(props: { agent: Agent }) {
   const counts = () => agentCounts(props.agent)
   const todos = createMemo(() => taskList(props.agent.todos, []).rows.filter((row): row is Todo => row.kind === "todo"))
   // The server cuts it: the whole of it is the last answer below.
-  const result = () => (props.agent.ended_at === undefined ? "" : oneLine(props.agent.result ?? "").trim())
+  const result = () => (!isOver(props.agent) ? "" : oneLine(props.agent.result ?? "").trim())
   return (
     <Show when={counts() || result()}>
       <div class="agent-facts">

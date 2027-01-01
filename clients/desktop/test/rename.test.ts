@@ -1,11 +1,12 @@
-// Renaming a chat from its title in the top bar, on the mock server.
+// Renaming a chat from its title in the top bar,: `/rename` is
+// thread.rename, and the name shown is the Thread node's title.
 
 import { afterEach, expect, test } from "bun:test"
 
 import { nameFrom } from "../src/state/rename"
 import { waitFor } from "./helpers"
-import { MockServer } from "./mock"
-import { Clock, openWindow } from "./page"
+import { Clock, openSdkWindow } from "./page"
+import { say } from "./sdk_fakes"
 
 let end = () => {}
 afterEach(() => {
@@ -16,14 +17,19 @@ afterEach(() => {
 const NAME = "button.title-name"
 const FIELD = "input.title-field"
 
-async function world(first: object = {}) {
-  const clock = new Clock()
-  const mock = new MockServer({ now: clock.now })
-  mock.thread({ session_id: "one", chat_id: "c1", title: "Fix the rows", ...first }, [{ kind: "user", text: "Fix the rows" }, { kind: "text", text: "Done." }])
-  mock.thread({ session_id: "two", chat_id: "c2", title: "Write docs" })
-  const w = await openWindow(mock, clock, "one")
+async function world() {
+  const w = await openSdkWindow(new Clock(), ["Fix the rows", "Write docs"], 1)
   end = w.end
-  const sent = () => mock.received.flatMap((m) => (m.type === "command.run" ? [[m.session_id, m.name, m.args]] : []))
+  const [one, two] = w.threads as [string, string]
+  /** The names given, by thread. */
+  const runs: [string, string][] = []
+  /** Refuses the next ones; by default the thread is named. */
+  let answer: () => Promise<void> = async () => {}
+  w.ports.rename = async (thread, title) => {
+    runs.push([thread, title])
+    await answer()
+    w.gw.set(thread, "Thread", "title", title, thread)
+  }
   /** Opens the field and writes `name` in it. */
   const type = (name: string) => {
     // As a press does in WebKit.
@@ -31,7 +37,23 @@ async function world(first: object = {}) {
     w.get(NAME).click()
     w.write(name)
   }
-  return { ...w, mock, sent, type, title: () => w.text("h1.title"), told: () => w.app.tells.now?.text }
+  /** Named elsewhere: a thread's name is its title. */
+  const named = (thread: string, name: string) => w.gw.set(thread, "Thread", "title", name, thread)
+  return {
+    ...w,
+    one,
+    two,
+    runs,
+    answer: (next: typeof answer) => void (answer = next),
+    named,
+    sent: async () => {
+      await w.settle()
+      return runs
+    },
+    type,
+    title: () => w.text("h1.title"),
+    told: () => w.app.tells.now?.text,
+  }
 }
 
 test("a press on the title makes it a field with the name; Enter names the chat, and the name shows at once", async () => {
@@ -43,9 +65,8 @@ test("a press on the title makes it a field with the name; Enter names the chat,
   w.press("Enter")
   expect(w.has(FIELD)).toBe(false)
   expect(w.title()).toBe("Rows of a CSV")
-  await w.settle()
-  expect(w.sent()).toEqual([["one", "rename", "Rows of a CSV"]])
-  expect(w.mock.record("one").name).toBe("Rows of a CSV")
+  expect(await w.sent()).toEqual([[w.one, "Rows of a CSV"]])
+  await waitFor(() => w.app.session.info?.title === "Rows of a CSV", "the name in the tree")
   expect(w.title()).toBe("Rows of a CSV")
 })
 
@@ -68,8 +89,7 @@ test("Esc puts the old name back and does no more; empty or unchanged sends noth
     w.press("Enter")
     expect(w.title()).toBe("Fix the rows")
   }
-  await w.settle()
-  expect(w.sent()).toEqual([])
+  expect(await w.sent()).toEqual([])
 })
 
 test("the Enter that ends a word of an input method saves nothing", async () => {
@@ -84,33 +104,34 @@ test("leaving the field saves, once", async () => {
   w.type("Rows")
   w.get("textarea").focus()
   expect(w.title()).toBe("Rows")
-  await w.settle()
-  expect(w.sent()).toEqual([["one", "rename", "Rows"]])
+  expect(await w.sent()).toEqual([[w.one, "Rows"]])
   expect(w.focused()).toBe(w.get("textarea"))
 })
 
 test("another thread shown meanwhile: the name is for the one it was written for", async () => {
   const w = await world()
   w.type("Rows")
-  await w.open("two")
+  await w.open(w.two)
   await waitFor(() => w.title() === "Write docs", "the other thread")
-  await w.settle()
-  expect(w.sent()).toEqual([["one", "rename", "Rows"]])
-  expect(w.mock.record("two").name).toBeUndefined()
+  expect(await w.sent()).toEqual([[w.one, "Rows"]])
+  expect(w.app.threads.get(w.two)?.title).toBe("Write docs")
 })
 
-test("with the plugin off, or refused, it is told and the words are back in the field", async () => {
+test("refused, it is told and the words are back in the field", async () => {
   const w = await world()
-  w.mock.off.add("rename")
+  w.answer(async () => {
+    throw new Error("it is gone")
+  })
   w.type("Rows")
   w.press("Enter")
   await waitFor(() => w.has(FIELD), "the field")
-  expect(w.told()).toBe("Could not rename the chat: the chats plugin is off")
+  expect(w.told()).toBe("Could not rename the chat: it is gone")
   expect([w.focused(), w.focused().value]).toEqual([w.get(FIELD), "Rows"])
   w.press("Escape")
   expect(w.title()).toBe("Fix the rows")
-  w.mock.off.clear()
-  w.mock.refuse.set("command.run", { code: "internal", message: "the disk is full" })
+  w.answer(async () => {
+    throw new Error("the disk is full")
+  })
   w.type("Rows")
   // Written on elsewhere: the keys stay there.
   w.get("textarea").focus()
@@ -121,9 +142,11 @@ test("with the plugin off, or refused, it is told and the words are back in the 
 
 test("a refusal that comes once another thread shows says which name was lost", async () => {
   const w = await world()
-  w.mock.off.add("rename")
+  w.answer(async () => {
+    throw new Error("it is gone")
+  })
   w.type("Rows")
-  await w.open("two")
+  await w.open(w.two)
   await waitFor(() => w.told() !== undefined, "the words")
   expect(w.told()).toContain("“Rows”")
   expect(w.has(FIELD)).toBe(false)
@@ -131,32 +154,24 @@ test("a refusal that comes once another thread shows says which name was lost", 
 
 test("a rename from elsewhere shows, and leaves what is being written alone", async () => {
   const w = await world()
-  w.mock.update("one", { name: "Rows", title: "Rows" })
+  w.named(w.one, "Rows")
   await waitFor(() => w.title() === "Rows", "the name")
   w.type("Mine")
-  w.mock.update("one", { name: "Theirs", title: "Theirs" })
-  await w.settle()
+  w.named(w.one, "Theirs")
+  await waitFor(() => w.app.session.info?.title === "Theirs", "the other name")
   expect(w.get(FIELD).value).toBe("Mine")
   w.press("Escape")
   expect(w.title()).toBe("Theirs")
 })
 
-test("no field at home, on a subagent's page, for a thread without a chat, or for one that has a plugin's name", async () => {
+test("no field at home, nor on a subagent's page", async () => {
   const w = await world()
-  w.mock.play("one", { kind: "agent", agent: { id: "a1", n: 1, name: "look", kind: "", state: "running", started_at: 0, tools: 0, tokens: 0, todos: [] } })
+  say(w.gw, { kind: "agent", agent: { id: "a1", n: 1, name: "look", kind: "", state: "running", started_at: 0, tools: 0, tokens: 0, todos: [] } } as never, w.one)
   await waitFor(() => w.app.session.agents.length === 1, "the agent")
   w.app.session.view("a1")
   expect([w.title(), w.has(NAME)]).toEqual(["look", false])
   w.app.session.home()
   expect([w.text(".topbar h1"), w.has(NAME)]).toEqual(["Home", false])
-  w.end()
-  for (const first of [{ chat_id: undefined }, { background: { name: "review" } }]) {
-    const other = await world(first)
-    expect(other.has(NAME)).toBe(false)
-    expect(other.has("h1.title")).toBe(true)
-    other.end()
-  }
-  end = () => {}
 })
 
 test("a name is one line without control characters", () => {

@@ -11,15 +11,21 @@ import {
   ChoiceList,
   type DecodedOption,
   isActionId,
+  type LayerCatalog,
   type MountView,
+  patternProblem,
   type PickRequest,
   pickTargetFor,
+  pluginToolAsk,
+  type RouteRef,
   type SelectionLabels,
+  settingsFor,
   uiFormOptions,
   type UiNodeView,
   type UiSlot,
 } from "@h7/client"
 import type {
+  Account,
   BackendState,
   CatalogCommand,
   CatalogPick,
@@ -28,6 +34,7 @@ import type {
   ClipboardRequest,
   EventMessage,
   LimitsEvent,
+  SwappedEvent,
   Request,
   Server,
   SessionsChangedMessage,
@@ -35,13 +42,16 @@ import type {
   UiMessage,
   ViewMessage,
 } from "../connection/port"
+import { BACKEND_LIST_UI } from "../connection/port"
+import { shownProblem } from "../connection/problem"
+import { problemOfError } from "../connection/sdk/errors"
 import { Burst, type Input } from "../input/burst"
 import { MAX_CLIPBOARD_READ, clipboardImage, clipboardText, cutUtf8, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
-import { Composer, type Draft, draftText, keptOf, sameDraft, unedited } from "../input/composer"
+import { completedLine, Composer, type Draft, draftText, keptOf, sameDraft, unedited } from "../input/composer"
 import { actionFor, BINDINGS, type KeyMode, linkCaps } from "../input/actions"
 import type { Key } from "../input/key"
 import { h7Help, keyReserved, pluginRows, step as keyStep, WHICH_KEY_MS, whichKey as whichKeyRows } from "../input/keymap"
-import type { Agent, ApproveScope, Chat, Chip, Command, Decision, Event, KeyBinding, QueueOp, Queued, SessionInfo, Transition, UiPiece } from "../model"
+import type { Agent, ApproveScope, AskPreview, Chat, Chip, Command, Decision, Event, IntentOp, IntentView, KeyBinding, Note, ProblemHint, QueueOp, Queued, SessionInfo, ShownProblem, Tone, Transition, UiPiece } from "../model"
 import { Blends } from "../view/blend"
 import { Animator, FALLBACK_MOTION, type Motion, motionFrom, spinAt } from "../view/motion"
 import { FALLBACK, type Palette, themeColors } from "../view/palette"
@@ -54,13 +64,14 @@ import { customOf, viewsOn } from "../view/decorations"
 import { viewEvent } from "../view/node"
 import { viewKey } from "../view/collections"
 import { FIELDS } from "../view/forms"
+import { AccountAsk, AccountPicker, oneLogin, providerOf, shownAccount, UNKNOWN_ACCOUNT } from "./accounts"
 import { activityOf } from "./activity"
 import { AgentTranscripts } from "./agents"
 import { type Approval, type ApprovalAnswer, type Card, answers, approvalOptions, cardId } from "./cards"
 import { keyName } from "./keys"
 import { type ListView, move as moveList } from "./list"
 import { exactAt, exactOnly, parseCommand, query } from "./menu"
-import { type OptionStep, OptionPicker, type SaveCatalog, SettingsForm } from "./options"
+import { type OptionStep, OptionPicker, type RouteMarks, type SaveCatalog, SettingsForm } from "./options"
 import { type BrowserStep, UiBrowser } from "./browser"
 import { type AccentPicks, type AccentStore, accentKey } from "./accent_store"
 import { IDLE_SCREEN_MS, MountFocus, SLOT_NAMES, stopsOf, TOAST_SHOW_MS, type UiStep } from "./plugin_ui"
@@ -83,6 +94,8 @@ const RECENT = 4
 
 /** How long a toast shows. */
 export const TOAST_MS = 2500
+/** How long a command's or a key's reply shows under the input. */
+export const REPLY_MS = 6000
 /** A plugin's working-line words change this often. */
 const WORDS_EVERY_MS = 4000
 
@@ -125,6 +138,8 @@ export interface UsageLimits {
   resetsAtMs?: number
   /** The backend refuses turns until the reset. */
   limited: boolean
+  /** The plan's limit is used up: turns go on with paid extra usage. */
+  paidExtra?: boolean
 }
 
 /** The chat text the mouse selected, as the window has it. */
@@ -145,7 +160,7 @@ function sameCommand(a: CatalogCommand, b: CatalogCommand): boolean {
 const QUESTION_TOOL = "AskUserQuestion"
 
 /** The pager's title on a row's own text (ctrl+o on a focused row that is not a tool). */
-const TEXT_TITLE = { user: "your message", assistant: "answer", thinking: "thought", notice: "notice" } as const
+const TEXT_TITLE = { user: "your message", assistant: "answer", thinking: "thought", notice: "notice", route: "route" } as const
 
 /**
  * The ids of the tool calls a card asks the user about: an approval's, or
@@ -215,19 +230,56 @@ const asked = new WeakMap<Card, string>()
  * before it takes its keys. The settings form (`settings`) does not: the
  * user opened it, and what it hides waits until it closes.
  */
-const guardedFront = (front: string) => front.startsWith("card:") || front.startsWith("popup:") || front.startsWith("pick:") || front.startsWith("surface:")
+const guardedFront = (front: string) => front.startsWith("card:") || front.startsWith("popup:") || front.startsWith("pick:") || front.startsWith("ask:") || front.startsWith("surface:")
 
 /** A choice the catalog offers for the thread: a model, or one of its options (`state/options`). */
 /** `off`: for the model picker, the backends that are off, each with how to turn it on (backends.list). */
-export type OptionPick = { kind: "option"; option: OptionPicker; off?: BackendState[] }
+/** `routes`: for the models, the thread's route and pending route as the list's values (routes spec 11). */
+export type OptionPick = { kind: "option"; option: OptionPicker; off?: BackendState[]; routes?: () => RouteMarks }
 /**
  * A question the server asks with choices (a 0.6 Prompt node): its choices
  * in an SDK ChoiceList, each valued by its place. Enter answers it once the
  * guard is over; another window's answer closes it. `sessionId`: the thread
  * it is about; `asked`: its own title, before the name of another thread.
  */
-export type PromptPick = { kind: "pick"; uiId: string; title: string; list: ChoiceList; sessionId?: string; asked?: string }
-export type PickerState = { kind: "chats"; picker: Picker<Chat> } | OptionPick | PromptPick
+/**
+ * A server's question: its choices in a ChoiceList, or with `text` an
+ * answer the person types (an intent's ask of form text): what is typed
+ * is then the list's filter, and Enter sends it once it matches the
+ * pattern, if there is one (`problem` says why it does not).
+ *
+ * Intents 1.1.0: `groups` is each choice's heading by its place; `ticked`
+ * (a multi) the places Space ticked, sent together on Enter; `preview` the
+ * asking plugin's mount drawn under the list (`previewMount` finds it in
+ * the replica), which hears each new highlight (`highlit`, the last sent).
+ *
+ * A picker provider (plugin API v3 9.3): `provider` is its mount, drawn in
+ * place of the rows (`providerMount` finds it). The window still moves,
+ * filters and answers over the ask's own choices; the provider hears the
+ * highlight and what is typed (`queried`, the last sent).
+ */
+export type PromptPick = {
+  kind: "pick"
+  uiId: string
+  title: string
+  list: ChoiceList
+  sessionId?: string
+  asked?: string
+  text?: { placeholder?: string; pattern?: string }
+  problem?: string
+  groups?: (string | undefined)[]
+  ticked?: Set<number>
+  preview?: AskPreview
+  previewMount?: () => MountView | undefined
+  highlit?: number
+  provider?: AskPreview
+  providerMount?: () => MountView | undefined
+  queried?: string
+}
+export type ChatPick = { kind: "chats"; picker: Picker<Chat> }
+/** `/account`: the accounts of the thread's provider, and the question before a move to one. */
+export type AccountPick = { kind: "accounts"; accounts: AccountPicker } | { kind: "account_ask"; ask: AccountAsk }
+export type PickerState = ChatPick | OptionPick | PromptPick | AccountPick
 
 export interface AppOptions {
   cwd: string
@@ -318,11 +370,11 @@ export class App {
   picker: PickerState | undefined
   /** Server questions that came while a picker was open, oldest first: each opens when the one before it closes. */
   picks: PromptPick[] = []
-  /** The settings form (`ui.open_settings`), the whole window while open. */
+  /** The settings form (`actions.open_settings`), the whole window while open. */
   settings: SettingsForm | undefined
   /** Which of the catalog's settings the form shows: a plugin form shows only its own (undefined: all). */
   private settingsScope: ((all: DecodedOption[]) => DecodedOption[]) | undefined
-  /** The plugin UI list (`ui.open_panels`), the whole window while open; the settings form opens over it. */
+  /** The plugin UI list (`actions.open_panels`), the whole window while open; the settings form opens over it. */
   uiBrowser: UiBrowser | undefined
   /** Plugin UI (spec 9.6): each screen mount's focus, by the mount's address. */
   private readonly mountFoci = new Map<string, MountFocus>()
@@ -383,8 +435,20 @@ export class App {
   scroll = new Scroll()
   /** Unfolded tools and thinking, by item index. */
   expanded = new Set<number>()
-  /** A brief message under the input, until `until`. */
-  toast: { text: string; until: number } | undefined
+  /** What `r` sends again for a problem a failed request of this window showed. */
+  private readonly retries = new WeakMap<ShownProblem, () => void>()
+  /** A brief message under the input, until `until`; a reply has its tone. */
+  toast: { text: string; until: number; tone?: Tone } | undefined
+  /** The notes (intents' notify), as the SDK's ToastQueue holds them: it expires them. */
+  notes: Note[] = []
+  /** Views an intent opened, by key (`viewKey`), but a picker: the person closing one tells the server. */
+  private readonly intentViews = new Map<string, IntentView>()
+  /**
+   * The picker an intent opened, while it shows or waits: its key, and the
+   * option picker, or the ui id of the /backend list (a question the
+   * server sends once the command runs; unset until it comes).
+   */
+  private intentPicker: IntentPicker | undefined
   /** The mouse selection, once a window is drawn. */
   selection: Selection | undefined
   /** The pager, over the whole window while it is open. */
@@ -631,6 +695,7 @@ export class App {
       this.serverWaits = waits
       this.changed()
     })
+    server.onAccounts?.(() => this.accountsChanged())
     server.onChips?.((message) => this.chipsChanged(message))
     server.onUpdate?.((version) => {
       this.updateReady = version
@@ -758,6 +823,7 @@ export class App {
     const popup = this.popupOnTop()
     if (popup !== undefined) return `popup:${popup}`
     if (this.agentShown() !== undefined) return "view"
+    if (this.picker?.kind === "account_ask") return `ask:${this.picker.ask.serial}`
     if (this.picker) return this.picker.kind === "pick" ? `pick:${this.picker.uiId}` : "picker"
     if (this.editing !== undefined) return "edit"
     const card = this.cards[0]
@@ -870,8 +936,8 @@ export class App {
     return this.toast && this.now() < this.toast.until ? this.toast.text : undefined
   }
 
-  showToast(text: string, ms = TOAST_MS) {
-    this.toast = { text, until: this.now() + ms }
+  showToast(text: string, ms = TOAST_MS, tone?: Tone) {
+    this.toast = { text, until: this.now() + ms, ...(tone ? { tone } : {}) }
     this.changed()
   }
 
@@ -1062,8 +1128,12 @@ export class App {
     this.threads.set(info.session_id, info)
     const session = this.session
     if (session?.session_id === info.session_id && (info.rev ?? 0) > (session.rev ?? -1)) {
+      const was = session.busy
       this.session = { ...info }
       this.followQueue()
+      // A 0.6 server sends no `status` event: the thread's record says when
+      // its turn starts and ends, and the working line follows it.
+      if (info.busy !== was) this.setBusy(info.busy)
     }
   }
 
@@ -1716,9 +1786,11 @@ export class App {
     // The chat picker was ranked and labelled for the chat left, open or
     // still on its way. The composer is shared: keys held for the picker
     // are dropped, and Enter waits before it sends there.
-    const underPicker = !rejoin && (this.picker?.kind === "chats" || this.chatsAsked.size > 0)
+    // So was the account picker: it moves the chat left, and no other.
+    const ofChat = this.picker?.kind === "chats" || this.picker?.kind === "accounts" || this.picker?.kind === "account_ask"
+    const underPicker = !rejoin && (ofChat || this.chatsAsked.size > 0)
     if (underPicker) {
-      if (this.picker?.kind === "chats") {
+      if (ofChat) {
         this.closePicker()
         this.burst.flush()
       }
@@ -1772,8 +1844,10 @@ export class App {
     // The pager shows the chat it was opened on: another thread's card or tool is not the one it shows.
     // Back in the same thread, a subagent's tool closes too: the subagent's chat is loaded again, and its view is closed.
     if (!rejoin || this.pagerTool?.agent !== undefined) {
+      const old = this.pager
       this.pager = undefined
       this.pagerTool = undefined
+      this.pagerGone(old)
     }
     // A card with the same request id in another thread is another card: it starts on its first option.
     if (!rejoin) this.topCard = undefined
@@ -2134,33 +2208,49 @@ export class App {
     if (live && this.editing === id) this.endEdit()
   }
 
-  private follow(event: Event | LimitsEvent, live = true) {
+  private follow(event: Event | LimitsEvent | SwappedEvent, live = true) {
     if (event.kind === "limits") {
-      this.usageLimits = { session: event.session, weekly: event.weekly, resetsAtMs: event.resets_at_ms, limited: event.limited }
+      this.usageLimits = {
+        session: event.session,
+        weekly: event.weekly,
+        resetsAtMs: event.resets_at_ms,
+        limited: event.limited,
+        ...(event.paid_extra ? { paidExtra: true } : {}),
+      }
+      return
+    }
+    // They were those of the backend or account it left. A new chat on the
+    // same one (`/account fresh`) changes no limits.
+    if (event.kind === "swapped") {
+      if (event.from !== event.backend) this.usageLimits = undefined
+      this.adoptAccounts()
       return
     }
     const session = this.session
     switch (event.kind) {
-      case "approval_needed":
+      case "approval_needed": {
         if (live) this.closeIdleScreen()
-        this.addCard(
-          {
-            kind: "approval",
-            at: this.now(),
-            requestId: event.request_id,
-            tool: event.tool,
-            input: event.input,
-            view: event.view,
-            always: event.always,
-            scopes: event.always_scopes,
-            agentId: event.agent_id,
-            toolUseId: event.tool_use_id,
-            cut: event.cut,
-          },
-          event,
-          live,
-        )
+        // A plugin's tool goes by its H7 name, and its rule is kept on it.
+        const plugin = pluginToolAsk(event.tool, event.input, event.view)
+        const card: Approval = {
+          kind: "approval",
+          at: this.now(),
+          requestId: event.request_id,
+          tool: event.tool,
+          input: event.input,
+          view: event.view,
+          always: event.always,
+          scopes: event.always_scopes,
+          agentId: event.agent_id,
+          toolUseId: event.tool_use_id,
+          cut: event.cut,
+          ...(plugin ? { plugin } : {}),
+        }
+        this.addCard(card, event, live)
+        // After a replay's batch: a card it also answered is gone by then.
+        if (plugin) queueMicrotask(() => this.toolConfirm(card))
         break
+      }
       case "question":
         if (live) this.closeIdleScreen()
         this.addCard(
@@ -2302,10 +2392,10 @@ export class App {
     }
     switch (piece.kind) {
       case "notice":
-        this.transcript.notice(piece.text, piece.level, message.ui_id)
+        this.transcript.notice(piece.text, piece.level, message.ui_id, piece.problem)
         break
       case "action":
-        // A shared action id (`ui.pick_model`): the server asks for a picker or a form.
+        // A shared action id (`actions.pick_model`): the server asks for a picker or a form.
         if (isActionId(piece.name)) this.runAction(piece.name)
         else this.action(piece.name, piece.arg, piece.session_id, piece.back)
         break
@@ -2337,26 +2427,59 @@ export class App {
         const uiId = message.ui_id
         if (this.picker?.kind === "pick" && this.picker.uiId === uiId) break
         if (this.picks.some((p) => p.uiId === uiId)) break
+        const list = new ChoiceList({
+          id: uiId,
+          enabled: true,
+          choices: piece.options.map((o, i) => ({ value: String(i), label: o.label, help: o.description ?? "", ...(o.keywords ? { keywords: o.keywords } : {}) })),
+          ...(piece.options.some((o) => o.current) ? { value: String(piece.options.findIndex((o) => o.current)) } : {}),
+        })
+        if (piece.text) for (const c of piece.answer ?? "") list.typeChar(c)
+        // The /backend list an intent's picker asked for.
+        const mine = this.intentPicker
+        if (mine && mine.option === undefined && mine.uiId === undefined && uiId.startsWith(BACKEND_LIST_UI)) mine.uiId = uiId
         const state: PromptPick = {
           kind: "pick",
           uiId,
           title: piece.title,
-          list: new ChoiceList({
-            id: uiId,
-            enabled: true,
-            choices: piece.options.map((o, i) => ({ value: String(i), label: o.label, help: o.description ?? "" })),
-            ...(piece.options.some((o) => o.current) ? { value: String(piece.options.findIndex((o) => o.current)) } : {}),
-          }),
+          list,
           ...(message.session_id !== undefined ? { sessionId: message.session_id } : {}),
+          ...(piece.text ? { text: { ...(piece.placeholder ? { placeholder: piece.placeholder } : {}), ...(piece.pattern ? { pattern: piece.pattern } : {}) } } : {}),
+          ...(piece.options.some((o) => o.group) ? { groups: piece.options.map((o) => o.group) } : {}),
+          ...(piece.multi ? { ticked: new Set<number>() } : {}),
+          ...(piece.preview ? { preview: piece.preview, previewMount: this.previewOf(piece.preview) } : {}),
+          ...(piece.provider ? { provider: piece.provider, providerMount: this.previewOf(piece.provider), queried: "" } : {}),
         }
         // An open picker (another question, the chats, an option) is not
         // replaced: the question waits until it closes.
         if (this.picker) this.picks.push(state)
         else this.picker = this.titled(state)
+        this.highlight()
         break
       }
       case "answered":
         this.answered(piece.ui_id)
+        break
+      case "pick_native":
+        // The provider failed: the question's own rows from now on.
+        for (const p of [this.picker, ...this.picks]) {
+          if (p?.kind !== "pick" || p.uiId !== piece.ui_id) continue
+          delete p.provider
+          delete p.providerMount
+        }
+        break
+      case "view":
+        this.intentView(piece.op, piece.key, piece.view)
+        break
+      case "reply": {
+        // One line under the input; a longer reply, or one with key hints, goes in the chat.
+        const problem = piece.problem && (piece.problem.hints.length > 0 || piece.problem.detail) ? piece.problem : undefined
+        const level = piece.tone === "error" ? "error" : piece.tone === "warn" ? "warn" : "info"
+        if (problem || piece.text.includes("\n")) this.transcript.notice(piece.text, level, message.ui_id, problem)
+        else this.showToast(piece.text, REPLY_MS, piece.tone)
+        break
+      }
+      case "notes":
+        this.notes = piece.notes
         break
       default:
         break
@@ -2383,10 +2506,36 @@ export class App {
 
   /** Closes the picker; the next waiting question, if any, opens. */
   private closePicker() {
+    const closing = this.picker
     // A list asked for again before it closed does not open it again.
     if (this.picker?.kind === "chats") this.chatsAsked.clear()
     const next = this.picks.shift()
     this.picker = next ? this.titled(next) : undefined
+    if (closing) this.pickerGone(closing)
+    this.highlight()
+  }
+
+  /** Finds the preview mount `p` in the replica as it is now. */
+  private previewOf(p: AskPreview): () => MountView | undefined {
+    return () => this.uiMounts().find((m) => m.pluginName === p.plugin && m.id === p.mount)
+  }
+
+  /**
+   * The shown question's preview and picker provider hear its highlighted
+   * choice, once per move; the provider also hears what is typed.
+   */
+  private highlight() {
+    const state = this.picker
+    if (state?.kind !== "pick" || (!state.preview && !state.provider) || state.text) return
+    if (state.provider && state.queried !== state.list.filter) {
+      state.queried = state.list.filter
+      this.server.request({ type: "ui.query", ui_id: state.uiId, text: state.queried }).catch((error) => this.fail("could not update the picker", error))
+    }
+    const on = state.list.highlighted()
+    const value = on === undefined ? undefined : Number(on.value)
+    if (value === undefined || value === state.highlit) return
+    state.highlit = value
+    this.server.request({ type: "ui.highlight", ui_id: state.uiId, value }).catch((error) => this.fail("could not update the preview", error))
   }
 
   /**
@@ -2395,8 +2544,10 @@ export class App {
    * this picker closes.
    */
   private showPicker(state: PickerState) {
-    if (this.picker?.kind === "pick") this.picks.unshift(this.picker)
+    const replaced = this.picker
+    if (replaced?.kind === "pick") this.picks.unshift(replaced)
     this.picker = state
+    if (replaced && replaced.kind !== "pick") this.pickerGone(replaced)
   }
 
   /** Answers a server's question with the choice at `value`, or leaves it unanswered (`null`). */
@@ -2492,6 +2643,107 @@ export class App {
     this.changed()
   }
 
+  /** The login the shown thread is on. */
+  login(): string | undefined {
+    const thread = this.thread()
+    return thread === undefined ? undefined : this.server.login?.(thread)
+  }
+
+  /** The account the shown thread is on, when its provider has more than one. */
+  account(): { name: string; removed: boolean } | undefined {
+    return shownAccount(this.server.accounts, this.login())
+  }
+
+  /** The server's name for the provider of a login. */
+  providerName(login: string): string {
+    const id = providerOf(login)
+    // The catalog has a provider only once its program has answered.
+    return this.server.catalog?.providers().find((p) => p.id === id)?.label || this.server.accounts?.find((a) => a.backend === id)?.provider || id
+  }
+
+  /**
+   * `/account`: the accounts of the thread's provider, to move the thread to
+   * one. False when this server has none to show, so the command is its own.
+   */
+  private async openAccounts(thread: string): Promise<boolean> {
+    if (!this.server.readAccounts || !this.server.useAccount) return false
+    let accounts: readonly Account[]
+    try {
+      accounts = await this.server.readAccounts()
+    } catch (error) {
+      if ((error as { code?: string }).code === "unavailable") return false
+      this.notice((error as Error).message, "warn")
+      return true
+    }
+    // Another chat shows now, or the user opened something else meanwhile.
+    if (thread !== this.thread() || (this.picker && this.picker.kind !== "pick")) return true
+    const login = this.login()
+    if (login === undefined) return false
+    const one = oneLogin(accounts, login, (p) => this.providerName(p))
+    if (one !== undefined) {
+      this.notice(one)
+      return true
+    }
+    this.showPicker({ kind: "accounts", accounts: new AccountPicker(thread, accounts, login) })
+    this.changed()
+    // Whether each login is saved takes a while: the rows say it once it is known.
+    this.server.readAccounts(providerOf(login)).catch(() => {})
+    return true
+  }
+
+  /** The server's list of accounts came again: the status line and an open picker show it. */
+  private accountsChanged() {
+    this.adoptAccounts()
+    this.changed()
+  }
+
+  private adoptAccounts() {
+    const login = this.login()
+    if (this.picker?.kind === "accounts" && login !== undefined) this.picker.accounts.adopt(this.server.accounts ?? [], login)
+  }
+
+  private accountKey(state: AccountPick, key: Key) {
+    const step = state.kind === "accounts" ? state.accounts.key(key) : state.ask.key(key)
+    if (step.kind === "close") this.closePicker()
+    else if (step.kind === "pick") void this.useAccount(state, step.id)
+  }
+
+  /**
+   * Asks the server to move the thread, as the user chose. The picker stays
+   * until the answer, so nothing is typed into the thread before it is
+   * known where the text goes. What needs the user's word is asked; a
+   * refusal shows in place, with nothing changed. The server itself notes a
+   * move in the thread.
+   */
+  private async useAccount(state: AccountPick, to: string) {
+    const from = state.kind === "accounts" ? state.accounts : state.ask
+    const shown = () => this.picker === state
+    const stays = this.login() === to
+    from.busy = to
+    this.changed()
+    try {
+      const { moved, needsOk, pending } = await this.server.useAccount!(from.thread, to, state.kind === "account_ask" ? state.ask.needsOk : [])
+      if (needsOk.length > 0) {
+        // Closed meanwhile is no answer: nothing was changed.
+        if (!shown()) return
+        const limits = await this.server.limitsOf?.(to).catch(() => undefined)
+        if (shown()) this.picker = { kind: "account_ask", ask: new AccountAsk(from.thread, to, needsOk, limits) }
+        return
+      }
+      if (shown()) this.closePicker()
+      // The transcript names a route that waits, and one that applied.
+      if (moved || pending) return
+      const name = this.server.accounts?.find((a) => a.id === to)?.name ?? UNKNOWN_ACCOUNT
+      this.showToast(stays && state.kind === "account_ask" ? `This thread goes on with ${name}` : `already on ${name}`)
+    } catch (error) {
+      if (shown()) from.refusal = (error as Error).message
+      else this.notice((error as Error).message, "warn")
+    } finally {
+      from.busy = undefined
+      this.changed()
+    }
+  }
+
   /** which-key: once a chord has waited WHICH_KEY_MS, its keys so far and the next keys with what they do. */
   whichKey(now = this.now()): { keys: string[]; next: [string, string][] } | undefined {
     const chord = this.chordKeys
@@ -2527,39 +2779,77 @@ export class App {
     this.changed()
   }
 
-  private fail(what: string, error: unknown) {
+  /**
+   * A request failed: said as a notice. A coded failure is drawn through
+   * present() (error codes spec 10.1), with its key hints; `again` sends
+   * the same request again, for a problem that may succeed later.
+   */
+  private fail(what: string, error: unknown, again?: () => void) {
     this.sentAt = undefined
-    this.notice(`${what}: ${(error as Error).message ?? error}`, "error")
+    const problem = problemOfError(error)
+    if (!problem) return this.notice(`${what}: ${(error as Error).message ?? error}`, "error")
+    const shown = shownProblem(problem, { canRetry: again !== undefined })
+    if (again) this.retries.set(shown.problem, again)
+    this.transcript.notice(`${what}: ${shown.text}`, shown.level, undefined, shown.problem)
+    this.changed()
+  }
+
+  /** `key` on a notice with a problem in transcript mode: runs the action it hints. False when it hints none. */
+  private problemKey(problem: ShownProblem, key: string): boolean {
+    const hint = problem.hints.find((h) => h.key === key)
+    if (!hint) return false
+    this.problemAction(problem, hint)
+    return true
+  }
+
+  private problemAction(problem: ShownProblem, hint: ProblemHint) {
+    const action = hint.action
+    switch (action.kind) {
+      case "retry": {
+        const again = this.retries.get(problem)
+        if (again) again()
+        return
+      }
+      case "report":
+        return this.showToast("Run h7 bug in a terminal: it reports this to H7's maintainers")
+      case "open":
+        // Through the window's IntentSurface, as a server's intent opens a view.
+        this.server.request({ type: "intent.open", view: action.view }).catch((error) => this.fail("could not open the view", error))
+        return
+    }
   }
 
   /**
    * The thread and notice actions (no default key yet: a new reserved key
    * would take it from plugins; the server's `action` piece runs them, and
    * `/rename`, `/pin`, `/unpin` and `/fork` are typed). Rename puts `/rename <title>` in an empty
-   * input to edit and send; pin, unpin and fork send their `/name` at once
-   * (the server port runs them as thread calls); clear clears the newest
-   * notice the server can clear.
+   * input to edit and send; pin, unpin and fork run their `/name` at once
+   * through the SDK's router, which hands them to the plugin that owns
+   * them; with no such plugin a toast says so and nothing reaches the
+   * agent. Clear clears the newest notice the server can clear.
    */
-  private threadAction(action: "ui.rename_thread" | "ui.pin_thread" | "ui.fork_thread" | "ui.clear_notice") {
-    if (action === "ui.clear_notice") {
+  // h7-lint: mirrors ACTIONS: the thread actions, typed ActionId.
+  private threadAction(action: "actions.rename_thread" | "actions.pin_thread" | "actions.fork_thread" | "actions.clear_notice") {
+    if (action === "actions.clear_notice") {
       this.server
         .request({ type: "notice.clear" })
         .then(({ cleared }) => cleared || this.showToast("No notice here can be cleared"))
-        .catch((error) => this.fail("could not clear the notice", error))
+        .catch((error) => this.fail("could not clear the notice", error, () => this.threadAction(action)))
       return
     }
     const session = this.session
     if (!session) return this.showToast("Open a thread first")
-    if (action === "ui.rename_thread") {
+    if (action === "actions.rename_thread") {
       if (!this.composer.isEmpty()) return this.showToast("Empty the input first: the new title goes there")
       this.composer.insert(`/rename ${this.title()}`)
       this.changed()
       return
     }
-    const name = action === "ui.fork_thread" ? "fork" : session.pinned ? "unpin" : "pin"
+    const name = action === "actions.fork_thread" ? "fork" : session.pinned ? "unpin" : "pin"
     this.server
       .request({ type: "command.run", session_id: session.session_id, cwd: this.cwd, name, args: "" })
-      .catch((error) => this.fail(`could not ${name} the thread`, error))
+      .then((ran) => ran.handled || this.showToast(`No plugin runs /${name}`))
+      .catch((error) => this.fail(`could not ${name} the thread`, error, () => this.threadAction(action)))
   }
 
   // Input.
@@ -2583,7 +2873,7 @@ export class App {
 
   /**
    * The thread's model and each of its choice options as the server labels
-   * them (`Catalog.selectionLabels`): nothing when the catalog does not list
+   * them (`Catalog.selectionLabels`): nothing when the server has no name for
    * what the thread has.
    */
   selectionLabels(): SelectionLabels {
@@ -2597,13 +2887,14 @@ export class App {
    * or the server's `action` piece). An action the server did not list runs
    * nothing, as its key does nothing.
    */
+  // h7-lint: mirrors ACTIONS: the actions that open a picker or a form.
   runAction(action: ActionId) {
     if (!availableActions(this.actionCaps()).includes(action)) return
-    if (action === "ui.rename_thread" || action === "ui.pin_thread" || action === "ui.fork_thread" || action === "ui.clear_notice") return this.threadAction(action)
+    if (action === "actions.rename_thread" || action === "actions.pin_thread" || action === "actions.fork_thread" || action === "actions.clear_notice") return this.threadAction(action)
     // The settings form is the whole window: a picker opened under it could not be seen.
     if (this.settings) return
-    if (action === "ui.open_settings") this.openSettings()
-    else if (action === "ui.open_panels") this.uiBrowser = new UiBrowser()
+    if (action === "actions.open_settings") this.openSettings()
+    else if (action === "actions.open_panels") this.uiBrowser = new UiBrowser()
     else if (this.uiBrowser) return
     else this.openOptionPicker(action)
     this.changed()
@@ -2621,7 +2912,7 @@ export class App {
     if (!catalog || !target) return
     const picker = OptionPicker.open(catalog, target)
     if (!picker) return
-    const state: OptionPick = { kind: "option", option: picker }
+    const state: OptionPick = { kind: "option", option: picker, ...(target.kind === "model" ? { routes: () => this.routeMarks(target.thread) } : {}) }
     this.showPicker(state)
     // Under the models, the backends that are off, dimmed, with how to turn each on (0.5 showed them so).
     if (target.kind === "model")
@@ -2636,11 +2927,203 @@ export class App {
         .catch(() => {})
   }
 
-  /** The settings form over the catalog's settings, the whole window, until it closes. */
+  /**
+   * The model picker's marks: every provider's models are one list, the
+   * model the thread runs on and the one it waits for marked, from its
+   * route (an unset model is the provider's default).
+   */
+  routeMarks(thread: string): RouteMarks {
+    const models = this.server.catalog?.models({ thread }) ?? []
+    const row = this.server.threadRow?.(thread)
+    const valueOf = (route: RouteRef | undefined) =>
+      route && models.find((m) => m.provider === route.backend && (route.model === undefined ? m.default : m.id === route.model))?.address
+    const labels = new Map((this.server.catalog?.providers(thread) ?? []).map((p) => [p.id, p.label || p.id]))
+    const providers = Object.fromEntries(models.map((m) => [m.address, labels.get(m.provider) ?? m.provider]))
+    const applied = valueOf(row?.route)
+    const pending = valueOf(row?.pendingRoute)
+    return { providers, ...(applied === undefined ? {} : { applied }), ...(pending === undefined ? {} : { pending }) }
+  }
+
+  /**
+   * An intent opens, focuses or closes a view in this window (contract spec
+   * 5.1). Opening an open view brings it forward; focusing a closed one
+   * opens it; closing a closed one does nothing. A view an intent opened
+   * and the person closes tells the server (`intent.closed`).
+   */
+  private intentView(op: IntentOp, key: string, view: IntentView) {
+    if (view.kind === "picker") this.pickerIntent(op, key, view.option)
+    else if (op === "close") {
+      this.intentViews.delete(key)
+      this.closeView(view)
+    } else {
+      this.intentViews.set(key, view)
+      this.openView(view, op === "focus")
+    }
+    this.changed()
+  }
+
+  private openView(view: IntentView, focus: boolean) {
+    switch (view.kind) {
+      case "mount":
+        return this.openMount(view.address)
+      case "thread":
+        if (view.thread !== this.session?.session_id) void this.openSession(view.thread).catch((error) => this.fail("could not open that thread", error))
+        return
+      case "settings":
+        if (!this.settings) this.openSettings()
+        return
+      case "plugins":
+        if (this.uiBrowser?.direct) this.uiBrowser = undefined
+        this.uiBrowser ??= new UiBrowser()
+        this.uiBrowser.shown = undefined
+        return
+      case "help":
+        return this.help()
+      case "log":
+        if (focus && this.pager?.title === `${LOG_TITLE}${view.plugin}`) return
+        return this.openPager(textPage(`${LOG_TITLE}${view.plugin}`, view.lines.length > 0 ? view.lines.join("\n") : `${view.plugin} has logged nothing`))
+      case "pack":
+        if (focus && this.pager?.title === PACK_TITLE) return
+        return this.openPager(textPage(PACK_TITLE, PACK_TEXT))
+    }
+  }
+
+  private closeView(view: IntentView) {
+    switch (view.kind) {
+      case "mount": {
+        if (this.uiBrowser?.shown === view.address) {
+          if (this.uiBrowser.direct) this.uiBrowser = undefined
+          else this.uiBrowser.shown = undefined
+        }
+        if (this.inlineMount === view.address) this.inlineMount = undefined
+        const mount = this.uiMounts().find((m) => m.address === view.address)
+        if (mount?.slot === "screen" && mount.show === "now") this.dismissed.add(mount.address)
+        return
+      }
+      case "settings":
+        this.settings = undefined
+        this.settingsScope = undefined
+        return
+      case "plugins":
+        this.uiBrowser = undefined
+        return
+      case "log":
+        if (this.pager?.title === `${LOG_TITLE}${view.plugin}`) this.pager = undefined
+        return
+      case "pack":
+        if (this.pager?.title === PACK_TITLE) this.pager = undefined
+        return
+      // A window always shows a thread; help is a notice in the chat.
+      default:
+        return
+    }
+  }
+
+  /**
+   * A mount an intent opened: a screen shows over the window (a now screen
+   * shows again, once closed); a mount elsewhere that takes keys gets them.
+   */
+  private openMount(address: string) {
+    const mount = this.uiMounts().find((m) => m.address === address)
+    if (!mount) return
+    if (mount.slot === "screen") {
+      if (mount.show === "now") {
+        this.dismissed.delete(address)
+        return
+      }
+      this.uiBrowser = new UiBrowser()
+      this.uiBrowser.shown = address
+      this.uiBrowser.direct = true
+      this.mountFocus(address).adopt(mount)
+      return
+    }
+    if (stopsOf(mount.root).length > 0) {
+      this.inlineMount = address
+      this.mountFocus(address).adopt(mount)
+    }
+  }
+
+  /**
+   * An intent's picker over catalog option `option`: the models, the
+   * backends (the /backend list), one of the thread's options, else a
+   * setting. Open or focus shows it once: shown or waiting, it stays.
+   * Close takes it away, a /backend list unanswered.
+   */
+  private pickerIntent(op: IntentOp, key: string, option: string) {
+    const mine = this.intentPicker?.key === key ? this.intentPicker : undefined
+    if (op === "close") {
+      if (!mine) return
+      this.intentPicker = undefined
+      if (mine.uiId !== undefined) {
+        const shown = this.picker?.kind === "pick" && this.picker.uiId === mine.uiId
+        const waiting = this.picks.some((p) => p.uiId === mine.uiId)
+        this.picks = this.picks.filter((p) => p.uiId !== mine.uiId)
+        if (shown) this.closePicker()
+        if (shown || waiting) this.reply(mine.uiId, null)
+      } else if (this.picker && ownsPicker(mine, this.picker)) this.closePicker()
+      return
+    }
+    // The /backend list on its way, or this picker shown or waiting.
+    if (mine && mine.option === undefined && mine.uiId === undefined) return
+    if (mine && ((this.picker && ownsPicker(mine, this.picker)) || this.picks.some((p) => ownsPicker(mine, p)))) return
+    const thread = this.thread()
+    if (option === "backend") {
+      if (thread === undefined || !this.server.openBackends) return
+      // The list comes as a pick with a backend list's ui id, which the picker takes.
+      this.intentPicker = { key }
+      this.server.openBackends(thread)
+      return
+    }
+    const before = this.picker
+    // h7-lint: mirrors ACTIONS: the model option opens the model picker.
+    if (option === "model") this.runAction("actions.pick_model")
+    else {
+      const catalog = this.server.catalog
+      if (!catalog) return
+      const own = thread === undefined ? undefined : OptionPicker.open(catalog, { kind: "option", thread, id: option })
+      const picker = own ?? OptionPicker.open(catalog, { kind: "setting", id: option })
+      if (picker) this.showPicker({ kind: "option", option: picker })
+    }
+    if (this.picker !== before && this.picker?.kind === "option") this.intentPicker = { key, option: this.picker.option }
+  }
+
+  /** A picker went (picked, esc, ctrl+c, another in its place): when an intent opened it, the server tells its owner. */
+  private pickerGone(state: PickerState) {
+    const mine = this.intentPicker
+    if (!mine || !ownsPicker(mine, state)) return
+    this.intentPicker = undefined
+    this.server.request({ type: "intent.closed", key: mine.key }).catch(() => {})
+  }
+
+  /** The pager went from a plugin's log or the pack (esc, ctrl+c, a thread switch, another page): as a view closed by hand. */
+  private pagerGone(old: Pager | undefined) {
+    if (!old || this.pager === old) return
+    if (old.title === PACK_TITLE) this.closedByHand({ kind: "pack" })
+    else if (old.title.startsWith(LOG_TITLE)) this.closedByHand({ kind: "log", plugin: old.title.slice(LOG_TITLE.length), lines: [] })
+  }
+
+  /** The person closed a view (esc, ctrl+c): when an intent opened it, the server tells its owner. */
+  private closedByHand(view: IntentView) {
+    for (const [key, v] of this.intentViews) {
+      if (!sameView(v, view)) continue
+      this.intentViews.delete(key)
+      this.server.request({ type: "intent.closed", key }).catch(() => {})
+    }
+  }
+
+  /**
+   * The settings form over the catalog's settings, the whole window, until
+   * it closes. With a thread shown, the form is for that chat: its own
+   * values (its Selection.options) show as "this chat".
+   */
   private openSettings() {
     const catalog = this.server.catalog
-    if (catalog) this.settings = new SettingsForm(catalog.settings())
-    this.settingsScope = undefined
+    const chat = this.thread()
+    this.settingsScope = chat === undefined ? undefined : (all) => settingsFor(all, this.server.catalog?.selection(chat)?.options ?? {})
+    if (catalog) {
+      const all = catalog.settings()
+      this.settings = new SettingsForm(this.settingsScope ? this.settingsScope(all) : all, chat === undefined ? {} : { chat })
+    }
   }
 
   // Plugin UI (spec 9.6).
@@ -2811,11 +3294,21 @@ export class App {
     }
   }
 
+  /** Esc on a screen shown from the plugin UI list: back to the list, or, when an intent opened the screen, out of it. */
+  private closeBrowserMount(browser: UiBrowser, address: string) {
+    if (browser.direct) this.uiBrowser = undefined
+    else browser.shown = undefined
+    this.closedByHand({ kind: "mount", address })
+  }
+
   /** What a key in the plugin UI list did: close it, or open or pick an entry. */
   private browserStep(step: BrowserStep) {
     const browser = this.uiBrowser
     if (!browser) return
-    if (step.kind === "close") this.uiBrowser = undefined
+    if (step.kind === "close") {
+      this.uiBrowser = undefined
+      this.closedByHand({ kind: "plugins" })
+    }
     else if (step.kind === "entry") {
       const accent = this.pluginAccents().find((a) => a.address === step.address)
       const inline = this.inlineMounts().find((m) => m.address === step.address)
@@ -2823,6 +3316,7 @@ export class App {
       else if (inline) {
         // The list closes; the keys go to the mount where it shows.
         this.uiBrowser = undefined
+        this.closedByHand({ kind: "plugins" })
         this.inlineMount = inline.address
         this.mountFocus(inline.address).adopt(inline)
       } else {
@@ -2849,12 +3343,15 @@ export class App {
       if (where instanceof SettingsForm) {
         this.settings = undefined
         this.settingsScope = undefined
-      }
-      else this.closePicker()
+        this.closedByHand({ kind: "settings" })
+      } else this.closePicker()
     } else if (step.kind === "pick" && where instanceof OptionPicker) {
       const call = where.pick.request(step.value)
       this.closePicker()
-      if (call) this.catalogCall(call)?.catch((error) => this.fail("could not pick", error))
+      if (call) {
+        const pick = () => void this.catalogCall(call)?.catch((error) => this.fail("could not pick", error, pick))
+        pick()
+      }
     } else if (step.kind === "save" && where instanceof SettingsForm) {
       where
         .save(this.saveCatalog())
@@ -2863,6 +3360,28 @@ export class App {
           this.changed()
         })
         .catch((error) => this.fail("could not save the setting", error))
+    } else if (step.kind === "save_chat" && where instanceof SettingsForm) {
+      where
+        .saveChat(this.layerCatalog())
+        .then((results) => {
+          for (const r of results) if (!r.ok) this.notice(`could not save the setting for this chat: ${r.error.message}`, "error")
+          this.changed()
+        })
+        .catch((error) => this.fail("could not save the setting for this chat", error))
+    } else if (step.kind === "reset_chat" && where instanceof SettingsForm) {
+      const request = where.resetChat(step.id)
+      if (request) this.layerCatalog().set(request).catch((error) => this.fail("could not reset the setting", error))
+    }
+  }
+
+  /** catalog.set in a layer (a chat's save or reset), over the port. */
+  private layerCatalog(): LayerCatalog {
+    return {
+      set: (r) => {
+        if (!r.id) return Promise.reject(new Error("the setting has no id"))
+        const at = r.layer === undefined ? undefined : { layer: r.layer, ...(r.thread === undefined ? {} : { thread: r.thread }) }
+        return this.server.set?.(r.id, r.value ?? "", at) ?? Promise.reject(new Error("this server cannot save settings"))
+      },
     }
   }
 
@@ -2888,7 +3407,7 @@ export class App {
     }
     const r = call.request
     if (!r.thread) return Promise.reject(new Error("no thread to change"))
-    return this.server.select?.(r.thread, { ...(r.provider !== undefined ? { provider: r.provider } : {}), ...(r.model !== undefined ? { model: r.model } : {}), options: { ...r.options } })
+    return this.server.select?.(r.thread, { ...(r.provider !== undefined ? { provider: r.provider } : {}), ...(r.model !== undefined ? { model: r.model } : {}), options: { ...r.options }, ...(r.keepLogin ? { keepLogin: true } : {}) })
   }
 
   /** Keys of the settings form. */
@@ -2898,9 +3417,10 @@ export class App {
     this.optionStep(step, form)
   }
 
-  /** The commands the server lists, in its order, those matching `filter` (the SDK catalog's `commands`). */
+  /** The commands the server lists, in its order, those matching `filter` (the SDK catalog's `commands`), less hidden ones. */
   commandList(filter = ""): CatalogCommand[] {
-    const listed = this.server.catalog?.commands(filter ? { text: filter } : {}) ?? []
+    // A hidden command still runs when typed; it is not offered.
+    const listed = (this.server.catalog?.commands(filter ? { text: filter } : {}) ?? []).filter((c) => !c.hidden)
     // The window's own commands come first, and a catalog row of the same name is left out: it would not run.
     const own = this.server.localCommands?.() ?? []
     if (own.length === 0) return listed
@@ -3104,7 +3624,12 @@ export class App {
     if (this.pickerSwitching(at)) return this.typed()
     // Fast typing comes as a paste: a server's question in its guard when it
     // began, or held while a chosen chat opens, takes none of it, as with keys.
-    if (this.picker?.kind === "pick" && (this.guardLeft(at) > 0 || this.chatChosen)) return this.typed()
+    if ((this.picker?.kind === "pick" || this.picker?.kind === "account_ask") && (this.guardLeft(at) > 0 || this.chatChosen)) return this.typed()
+    if (this.picker?.kind === "account_ask") return
+    if (this.picker?.kind === "accounts") {
+      for (const c of text) if (!/\p{Cc}/u.test(c)) this.picker.accounts.typeChar(c)
+      return
+    }
     if (this.picker) {
       const list = this.picker.kind === "chats" ? this.picker.picker : this.picker.kind === "option" ? this.picker.option.pick.list : this.picker.list
       for (const c of text) if (!/\p{Cc}/u.test(c)) list.typeChar(c)
@@ -3264,23 +3789,34 @@ export class App {
     if (this.uiBrowser) {
       const browser = this.uiBrowser
       const mount = this.browserMount()
-      if (ctrlC) this.uiBrowser = undefined
-      else if (mount) this.mountKey(mount, key, () => (browser.shown = undefined))
+      if (ctrlC) {
+        this.uiBrowser = undefined
+        if (mount) this.closedByHand({ kind: "mount", address: mount.address })
+        this.closedByHand({ kind: "plugins" })
+      } else if (mount) this.mountKey(mount, key, () => this.closeBrowserMount(browser, mount.address))
       else this.browserStep(browser.key(key, this.browserOthers()))
       return
     }
     // A plugin's screen shown at once (show now): the whole window until closed.
     const nowScreen = this.nowMount()
     if (nowScreen) {
-      if (ctrlC) this.dismissed.add(nowScreen.address)
-      else this.mountKey(nowScreen, key, () => this.dismissed.add(nowScreen.address))
+      const close = () => {
+        this.dismissed.add(nowScreen.address)
+        this.closedByHand({ kind: "mount", address: nowScreen.address })
+      }
+      if (ctrlC) close()
+      else this.mountKey(nowScreen, key, close)
       return this.changed()
     }
     // A sidebar, toast, card or decoration mount picked from the list takes the keys until esc (or ctrl+c).
     const inline = this.inlineFocused()
     if (inline) {
-      if (ctrlC) this.inlineMount = undefined
-      else this.mountKey(inline, key, () => (this.inlineMount = undefined))
+      const close = () => {
+        this.inlineMount = undefined
+        this.closedByHand({ kind: "mount", address: inline.address })
+      }
+      if (ctrlC) close()
+      else this.mountKey(inline, key, close)
       return this.changed()
     }
     if (shown) {
@@ -3340,7 +3876,7 @@ export class App {
       return this.openPager(approvalPage(top, this.transcript.cwd))
     }
     if (this.scrollKey(key)) return
-    if (this.picker?.kind === "pick") {
+    if (this.picker?.kind === "pick" || this.picker?.kind === "account_ask") {
       // A server's question just come into sight, or one the user is typing
       // at, takes no Enter, Esc or characters yet: a reflex Enter or the rest
       // of a sentence must not answer it (its first choice is often Allow).
@@ -3366,7 +3902,8 @@ export class App {
     }
     // ctrl+enter is never a card's answer: it steers the draft in the input into the turn the card holds.
     // The card hides the input, but a draft typed before it came is kept and is what goes.
-    const steerKey = this.actionOf(card ? "card" : "composer", key) === "ui.steer"
+    // h7-lint: mirrors ACTIONS: the steer key.
+    const steerKey = this.actionOf(card ? "card" : "composer", key) === "actions.steer"
     // An approval's edited input is answered with Enter, never steered.
     if (steerKey && this.editing !== undefined) return this.showToast("ctrl+enter does not answer an approval: press enter to allow it")
     // The card's guard holds its answer keys; ctrl+enter answers nothing, so it goes through.
@@ -3396,8 +3933,11 @@ export class App {
     if (entries && this.menuKey(key, entries)) return
     const files = entries ? undefined : this.mentions()
     if (files && this.mentionKey(key, files)) return
+    // Tab in the chips moves out of them, never into an argument.
+    if (!entries && !files && this.chipFocus === undefined && this.argKey(key)) return
     if (this.chipKey(key)) return
-    if (this.actionOf("composer", key) === "ui.paste_image") return this.pasteImage()
+    // h7-lint: mirrors ACTIONS: the image paste key.
+    if (this.actionOf("composer", key) === "actions.paste_image") return this.pasteImage()
     this.inputKey(key)
   }
 
@@ -3415,6 +3955,36 @@ export class App {
     const name = keyName(key)
     if (mode === "composer" && [...name].length === 1 && !this.composer.isEmpty()) return false
     return BINDINGS[mode].byKey.has(name) && this.actionOf(mode, key) === undefined
+  }
+
+  /**
+   * Tab at the end of a `/command ` line completes the argument being
+   * typed (plugin API v3 10.1): to the one choice, or as far as every
+   * choice agrees. A plugin's choices come from plugin.complete, so the
+   * line changes when they come, if it is still what was typed. Tab on
+   * an argument with nothing to complete goes on to the chips.
+   */
+  private argKey(key: Key): boolean {
+    if (key.name !== "tab" || key.shift || key.ctrl || key.alt || this.editing !== undefined) return false
+    const text = this.composer.text()
+    const complete = this.server.completeArg?.bind(this.server)
+    if (!complete || !text.startsWith("/") || !/\s/.test(text) || text.includes("\n") || this.composer.beforeCursor() !== text) return false
+    const thread = this.session?.session_id
+    if (this.server.completesArg?.(text, thread) === false) return false
+    void complete(text, thread).then(
+      (found) => {
+        if (this.composer.text() !== text) return
+        const line = completedLine(
+          found.map((c) => c.line),
+          text,
+        )
+        if (line === undefined) return
+        this.composer.set(line)
+        this.changed()
+      },
+      () => {},
+    )
+    return true
   }
 
   /** The context chips of the thread shown, oldest first. */
@@ -3749,6 +4319,7 @@ export class App {
   }
 
   /** Keys that scroll the chat or unfold tools, whatever has the focus. False if not one. */
+  // h7-lint: mirrors ACTIONS: key dispatch names the action ids, typed ActionId.
   private scrollKey(key: Key): boolean {
     const pickerOpen = this.picker !== undefined
     const scroll = this.agentShown() !== undefined ? this.agentScroll : this.scroll
@@ -3756,13 +4327,13 @@ export class App {
     // The page keys move the picker's list while it is open.
     const page = !key.ctrl && (key.name === "pageup" || key.name === "pagedown")
     if (page && pickerOpen) return false
-    if (action === "ui.scroll_up") page ? scroll.page(-1) : scroll.by(-3)
-    else if (action === "ui.scroll_down") page ? scroll.page(1) : scroll.by(3)
+    if (action === "actions.scroll_up") page ? scroll.page(-1) : scroll.by(-3)
+    else if (action === "actions.scroll_down") page ? scroll.page(1) : scroll.by(3)
     // No action id for this one yet (see `UNBOUND_KEYS`).
     else if (key.ctrl && key.name === "home") scroll.by(-Number.MAX_SAFE_INTEGER)
-    else if (action === "ui.scroll_bottom") scroll.toBottom()
-    else if (action === "ui.tool_detail") this.openTool()
-    else if (action === "ui.expand_tools") this.toggleAll()
+    else if (action === "actions.scroll_bottom") scroll.toBottom()
+    else if (action === "actions.tool_detail") this.openTool()
+    else if (action === "actions.expand_tools") this.toggleAll()
     else return this.unlisted("composer", key) && (page || key.ctrl === true || key.alt === true)
     return true
   }
@@ -3793,6 +4364,7 @@ export class App {
     return true
   }
 
+  // h7-lint: mirrors ACTIONS: key dispatch names the action ids, typed ActionId.
   private inputKey(key: Key) {
     if (this.recentKey(key)) return
     const c = key.name === "char" ? key.char : undefined
@@ -3805,27 +4377,27 @@ export class App {
     // `?` on an empty input shows the shortcuts; any key hides them.
     if (this.shortcuts) {
       this.shortcuts = false
-      if (action === "ui.shortcuts" || key.name === "escape") return
-    } else if (action === "ui.shortcuts" && this.editing === undefined) {
+      if (action === "actions.shortcuts" || key.name === "escape") return
+    } else if (action === "actions.shortcuts" && this.editing === undefined) {
       this.shortcuts = true
       return
     }
     if (c !== undefined && !key.ctrl) this.recentSelected = undefined
-    if (action === "ui.quit") {
+    if (action === "actions.quit") {
       if (this.composer.isEmpty()) this.quit = true
-    } else if (action === "ui.recent_chats") void this.openChatPicker()
-    else if (action === "ui.next_waiting_thread") void this.nextNeedingYou()
-    else if (action === "ui.pick_model" || action === "ui.pick_effort" || action === "ui.pick_mode" || action === "ui.open_settings" || action === "ui.open_panels") this.runAction(action)
-    else if (action === "ui.newline" || c === "\n") this.composer.insert("\n")
+    } else if (action === "actions.recent_chats") void this.openChatPicker()
+    else if (action === "actions.next_waiting_thread") void this.nextNeedingYou()
+    else if (action === "actions.pick_model" || action === "actions.pick_effort" || action === "actions.pick_mode" || action === "actions.open_settings" || action === "actions.open_panels") this.runAction(action)
+    else if (action === "actions.newline" || c === "\n") this.composer.insert("\n")
     // Just back after a card or a popup: Enter waits, so a second press does not send the draft.
     // ctrl+enter steers (D10): into the running turn, or first in the queue.
-    else if (action === "ui.send" || action === "ui.steer") {
-      if (!this.held) this.submit(action === "ui.steer")
+    else if (action === "actions.send" || action === "actions.steer") {
+      if (!this.held) this.submit(action === "actions.steer")
     } else if (leaveEdit && this.editing !== undefined) this.endEdit()
     else if (leaveEdit) this.endQueueEdit()
     // Idle, Esc still goes to the server: it cancels a wait to resume
     // after a usage limit ("esc cancels"), which the TUI cannot see.
-    else if (action === "ui.stop" && this.session) {
+    else if (action === "actions.stop" && this.session) {
       this.interrupt()
       // Idle with nothing typed: transcript mode.
       if (!this.session.busy && this.composer.isEmpty()) this.enterTranscript()
@@ -3845,9 +4417,9 @@ export class App {
     }
     else if (key.name === "left") this.composer.left()
     else if (key.name === "right") this.composer.right()
-    else if (action === "ui.history_prev" && this.canPickQueue()) this.pickQueue(this.queued().length - 1)
-    else if (action === "ui.history_prev") this.composer.up()
-    else if (action === "ui.history_next") this.composer.down()
+    else if (action === "actions.history_prev" && this.canPickQueue()) this.pickQueue(this.queued().length - 1)
+    else if (action === "actions.history_prev") this.composer.up()
+    else if (action === "actions.history_next") this.composer.down()
     else if (key.name === "home") this.composer.home()
     else if (key.name === "end") this.composer.end()
   }
@@ -3907,6 +4479,7 @@ export class App {
    * what to do instead. A subagent's no stops nothing else: the main turn
    * and the other subagents go on. e edits the input first.
    */
+  // h7-lint: mirrors ACTIONS: an approval card's answer keys.
   private approvalKey(key: Key, card: Approval) {
     if (card.confirm) return this.confirmKey(key, card)
     const options = approvalOptions(card)
@@ -3920,9 +4493,9 @@ export class App {
     const action = this.actionOf("card", key)
     if (key.name === "enter" && !key.ctrl) ({ answer, scope } = options[Math.min(last, this.cardChoice)]!)
     else if (n !== undefined && n <= last) ({ answer, scope } = options[n]!)
-    else if (action === "ui.approve") answer = "yes"
-    else if (action === "ui.deny") answer = "no"
-    else if (action === "ui.approve_edit") {
+    else if (action === "actions.approve") answer = "yes"
+    else if (action === "actions.deny") answer = "no"
+    else if (action === "actions.approve_edit") {
       // Its input was cut to fit: editing it would send the cut text back.
       if (card.cut) return this.showToast("This input is too large to edit here: allow or deny it as it is")
       answer = "edit"
@@ -3935,6 +4508,24 @@ export class App {
       return
     }
     this.answerApproval(card, answer, scope)
+  }
+
+  /**
+   * A plugin tool's confirm text, from the tools the server lists, with
+   * the input filled in: the card shows it once it comes. A server that
+   * cannot list them leaves the card as it is.
+   */
+  private toolConfirm(card: Approval) {
+    if (!this.cards.includes(card)) return
+    this.server
+      .tools?.()
+      .then((tools) => {
+        const ask = pluginToolAsk(card.tool, card.input, card.view, tools)
+        if (!ask?.says || !this.cards.includes(card)) return
+        card.plugin = ask
+        this.changed()
+      })
+      .catch(() => {})
   }
 
   /** Typing `allow` for a cut approval: Enter allows once it is typed, Esc goes back to the options. */
@@ -4009,7 +4600,28 @@ export class App {
         this.answering.delete(requestId)
         taken?.()
       })
-      .catch((error) => this.unanswered("could not answer", error, session.session_id, requestId))
+      .catch((error) => {
+        if (answer.decision === "always" && this.offerGone(error, session.session_id, requestId)) return
+        void this.unanswered("could not answer", error, session.session_id, requestId)
+      })
+  }
+
+  /**
+   * The server refused "always" for a plugin tool whose offer the card made
+   * up (a 0.6 server sends none): a hook took the offer away. The card
+   * comes back without the option, so the person can allow or deny it.
+   */
+  private offerGone(error: unknown, sessionId: string, requestId: string): boolean {
+    const card = this.answering.get(requestId)
+    if (card?.kind !== "approval" || !card.plugin || card.always !== undefined) return false
+    if ((error as { code?: string }).code !== "bad_request") return false
+    this.answering.delete(requestId)
+    if (this.session?.session_id !== sessionId || this.cards.some((c) => cardId(c) === requestId)) return true
+    card.scopes = []
+    this.cards.push(card)
+    this.showToast("This approval does not offer always allow: allow or deny it")
+    this.changed()
+    return true
   }
 
   /** An item put in at `at`: the unfolded items at or after it move one on (a batch's key is `-(first + 1)`). */
@@ -4125,26 +4737,68 @@ export class App {
    * question waiting opens after it.
    */
   private promptKey(state: PromptPick, key: Key) {
+    this.promptStep(state, key)
+    this.highlight()
+  }
+
+  private promptStep(state: PromptPick, key: Key) {
     const list = state.list
     if (key.name === "escape") {
       this.closePicker()
       return this.reply(state.uiId, null)
     }
+    // A question answered with text: what is typed is the answer, once it matches the pattern.
+    if (state.text) {
+      if (key.name === "backspace" || (key.name === "char" && key.char && !key.ctrl && !key.alt)) delete state.problem
+      if (key.name === "backspace") return list.backspace()
+      if (key.name === "char" && key.char && !key.ctrl && !key.alt) return list.typeChar(key.char)
+      const text = list.filter.trim()
+      if (key.name !== "enter" || text === "") return
+      const problem = patternProblem({ ...(state.text.pattern ? { pattern: state.text.pattern } : {}) }, text)
+      if (problem !== undefined) {
+        state.problem = problem
+        return
+      }
+      this.closePicker()
+      this.server.request({ type: "ui.reply", ui_id: state.uiId, value: null, text }).catch((error) => this.fail("could not answer", error))
+      return
+    }
     if (key.name === "up" || key.name === "down") return list.moveBy(key.name === "up" ? -1 : 1)
     if (key.name === "backspace") return list.backspace()
+    // A multi: Space ticks or unticks the highlighted choice.
+    const ticked = state.ticked
+    if (ticked && key.name === "char" && key.char === " " && !key.ctrl && !key.alt) {
+      const on = list.highlighted()
+      if (on && on.enabled !== false) {
+        const at = Number(on.value)
+        if (!ticked.delete(at)) ticked.add(at)
+      }
+      return
+    }
     // A digit with no filter typed highlights that choice (Enter answers); other characters filter.
     const n = key.name === "char" && key.char && /^[1-9]$/.test(key.char) && !list.filter ? Number(key.char) : 0
     if (n > 0 && n <= list.choices.length) return list.moveBy(n - 1 - list.selected)
     if (key.name === "char" && key.char && !key.ctrl && !key.alt) return list.typeChar(key.char)
     if (key.name !== "enter") return
+    // A multi sends what is ticked, in the list's order; nothing ticked sends the highlighted one.
+    if (ticked && ticked.size > 0) {
+      this.closePicker()
+      this.server.request({ type: "ui.reply", ui_id: state.uiId, value: null, values: [...ticked].sort((a, b) => a - b) }).catch((error) => this.fail("could not answer", error))
+      return
+    }
     const result = list.enter()
     if (result?.kind !== "chosen") return
     this.closePicker()
+    if (ticked) {
+      this.server.request({ type: "ui.reply", ui_id: state.uiId, value: null, values: [Number(result.value)] }).catch((error) => this.fail("could not answer", error))
+      return
+    }
     this.reply(state.uiId, Number(result.value))
   }
 
   private pickerKey(key: Key) {
     const state = this.picker!
+    if (state.kind === "accounts" || state.kind === "account_ask") return this.accountKey(state, key)
     if (state.kind === "option") return this.optionStep(state.option.key(key), state.option)
     if (state.kind === "pick") return this.promptKey(state, key)
     const picker = state.picker
@@ -4193,8 +4847,10 @@ export class App {
 
   /** Opens `pager` over the whole window. */
   openPager(pager: Pager) {
+    const old = this.pager
     this.pager = pager
     this.pagerTool = undefined
+    this.pagerGone(old)
     this.changed()
   }
 
@@ -4216,11 +4872,13 @@ export class App {
     const item = transcript.items[at]
     // A focused row that is not a tool: its own text, as a plugin may have drawn over it.
     if (index === undefined && focused !== undefined && item && item.kind !== "tool" && "text" in item) {
-      return this.openPager(textPage(TEXT_TITLE[item.kind], item.text))
+      return this.openPager(textPage(TEXT_TITLE[item.kind], item.kind === "route" && item.body !== undefined ? item.body : item.text))
     }
     if (item?.kind !== "tool") return this.showToast("No tool to show yet")
     const id = item.tool.id
+    const old = this.pager
     this.pager = toolPage(item.tool, transcript.cwd, true)
+    this.pagerGone(old)
     this.pagerTool = { id, nth: transcript.items.slice(0, at).filter((i) => i.kind === "tool" && i.tool.id === id).length, agent }
     this.pagerFrom = pagedOf(item.tool)
     this.changed()
@@ -4279,7 +4937,10 @@ export class App {
   private pagerKey(key: Key, ctrlC: boolean) {
     const pager = this.pager!
     const did = ctrlC ? "close" : pager.key(key)
-    if (did === "close") this.pager = undefined
+    if (did === "close") {
+      this.pager = undefined
+      this.pagerGone(pager)
+    }
     else if (did === "prev" || did === "next") return this.stepTool(did === "prev" ? -1 : 1)
     else if (did === "copy") {
       const copied = this.selection?.copy(pager.text()) ?? false
@@ -4376,6 +5037,8 @@ export class App {
     } else if (c === "?") {
       this.whoDrew(targets[at]!)
       return true
+    } else if (c !== undefined && this.problemKeyAt(targets[at]!, c)) {
+      return true
     } else {
       this.cursor = undefined
       this.changed()
@@ -4403,6 +5066,14 @@ export class App {
 
   private activateView(view: View) {
     this.server.request(viewEvent(view.view, view.rev, [], "activate")).catch(() => {})
+  }
+
+  /** A problem's key on its notice in transcript mode (error codes spec 10.1). */
+  private problemKeyAt(target: Target, key: string): boolean {
+    const item = "item" in target && target.item >= 0 ? this.transcript.items[target.item] : undefined
+    if (item?.kind !== "notice" || !item.problem || item.resolved) return false
+    // Only its hinted keys: any other plain key leaves the mode.
+    return this.problemKey(item.problem, key)
   }
 
   /** `?` in transcript mode: which plugin drew the row, if one replaced it. */
@@ -4715,20 +5386,31 @@ export class App {
     void (async () => {
       try {
         if (before) await before
+        let line = text
         if (command) {
-          const { handled } = await this.server.request({
+            // `/account` alone chooses in this window; with a name it is the server's.
+            if (command.name === "account" && command.args === "" && (await this.openAccounts(session.session_id))) {
+              this.stopContinuing(session.session_id)
+              this.changed()
+              return
+            }
+          const ran = await this.server.request({
             type: "command.run",
             session_id: session.session_id,
             cwd: this.cwd,
             name: command.name,
             args: command.args,
           })
-          if (handled) {
+          if (ran.handled || ran.local) {
             // No turn started: Enter on an empty input goes on again.
             this.stopContinuing(session.session_id)
+            // /clear, /resume and /quit are this window's to do (contract spec 6.5).
+            if (ran.local) this.action(ran.local === "clear" ? "clear_screen" : ran.local)
             this.changed()
             return
           }
+          // An agent's command, or a command's message for the thread.
+          if (ran.send) line = ran.send
           if (!session.busy) this.sentAt ??= this.now()
           this.changed()
         }
@@ -4738,7 +5420,7 @@ export class App {
         const sent = this.server.request({
           type: "session.send",
           session_id: session.session_id,
-          text,
+          text: line,
           ...(attachments.length > 0 ? { attachments } : {}),
           send_id: sendId,
           ...(steer ? { steer } : {}),
@@ -4786,7 +5468,9 @@ export class App {
         // Not sent (a thread that is gone, a dropped connection): the
         // message, images too, goes back to its thread's input, or if that
         // holds another, it is kept (see `unsent`).
-        const gone = await this.failed(`could not send to ${label(session)}`, error, session.session_id)
+        // A command the server refused: its own words say what to do.
+        const refused = command !== undefined && !sending && (error as { details?: { code?: unknown } }).details?.code !== undefined
+        const gone = await this.failed(refused ? `/${command.name}` : `could not send to ${label(session)}`, error, session.session_id)
         // Its thread was replaced first: it waits in the new one already.
         if (entry?.movedOn) return
         // Sent again as it was, in its thread, it keeps its id: the one it
@@ -4893,4 +5577,38 @@ export class App {
     const all = shown ? [{ label: this.session ? label(this.session) : "this window", text: shown }, ...others] : others
     return all.map((d) => `[${d.label}]\n${d.text}`).join("\n\n")
   }
+}
+
+/** The title of the pager over a plugin's log, before the plugin's name. */
+const LOG_TITLE = "log · "
+
+/** The pager over a folder's team pack (plugin API v3 17.7). */
+const PACK_TITLE = "team pack"
+
+/** What the pack view lists when its intent names no Prompt to answer (a folder's settings come as a Prompt, V1.13). */
+const PACK_TEXT = [
+  "This folder proposes a team pack:",
+  "- plugins at fixed versions (.h7/plugins.lock)",
+  "- folder settings and approval rules (.h7/config.toml)",
+  "",
+  "Nothing in it applies or installs until you accept it.",
+  "This window cannot list or accept a pack yet.",
+].join("\n")
+
+/** An intent's picker: its view key, and the option picker or the /backend list's ui id (neither while that list is on its way). */
+type IntentPicker = { key: string; option?: OptionPicker; uiId?: string }
+
+/** Whether `state` is the picker an intent opened. */
+function ownsPicker(mine: IntentPicker, state: PickerState): boolean {
+  if (state.kind === "option") return mine.option !== undefined && state.option === mine.option
+  return state.kind === "pick" && mine.uiId !== undefined && state.uiId === mine.uiId
+}
+
+/** Whether two views are the same view of this window: a log of any lines, a mount by address. */
+function sameView(a: IntentView, b: IntentView): boolean {
+  if (a.kind !== b.kind) return false
+  if (a.kind === "mount" && b.kind === "mount") return a.address === b.address
+  if (a.kind === "thread" && b.kind === "thread") return a.thread === b.thread
+  if (a.kind === "log" && b.kind === "log") return a.plugin === b.plugin
+  return true
 }

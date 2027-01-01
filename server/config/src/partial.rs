@@ -1,10 +1,15 @@
-//! One layer's `[limits]` and `[isolation]`, merging layers, and turning
-//! the result into checked values.
+//! One layer's `[limits]`, `[isolation]`, `[plugins] dev`, `[hooks]`,
+//! `[keys]` and `[aliases]`, merging layers, and turning the result into
+//! checked values.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::isolation::defaults as iso;
+use crate::keys::{self, Keys};
 use crate::limits::{self, Range, defaults as lim};
 use crate::rate::RateLimits;
 use crate::{ConfigError, Enforce, Host, HotMemory, Isolation, Level, Limits, Origins, Source};
@@ -35,12 +40,90 @@ pub struct PartialIsolation {
     pub max: Option<Level>,
 }
 
-/// The `[limits]` and `[isolation]` parts of one layer. Other tables in
-/// the file belong to other parts of H7 and are ignored here.
+/// The `[plugins]` keys read here. The table's other keys belong to
+/// other parts of H7 and are ignored.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct PartialPlugins {
+    /// Folders loaded as dev plugins, one plugin each. A later layer's
+    /// list replaces an earlier one.
+    pub dev: Option<Vec<PathBuf>>,
+}
+
+/// `[hooks]`: what plugins' hook points may do (plugin API v3 8.3).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartialHooks {
+    pub max_continues: Option<u32>,
+}
+
+/// `[hooks]`, checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hooks {
+    /// How many times `turn.on_stop` may keep the agent going after one
+    /// message of the person's. 0 turns continues off.
+    pub max_continues: u32,
+}
+
+impl Hooks {
+    /// The built-in `hooks.max_continues`.
+    pub const MAX_CONTINUES: u32 = 3;
+    /// The most `hooks.max_continues` may be.
+    pub const MAX_CONTINUES_MAX: u32 = 100;
+}
+
+impl Default for Hooks {
+    fn default() -> Hooks {
+        Hooks {
+            max_continues: Hooks::MAX_CONTINUES,
+        }
+    }
+}
+
+impl PartialHooks {
+    /// Fills defaults and checks every value.
+    pub fn resolve(&self, origins: &Origins) -> Result<Hooks, ConfigError> {
+        let max_continues = self.max_continues.unwrap_or(Hooks::MAX_CONTINUES);
+        if max_continues > Hooks::MAX_CONTINUES_MAX {
+            return Err(ConfigError::HooksRange {
+                at: origins.of("hooks.max_continues"),
+                key: "max_continues",
+                value: u64::from(max_continues),
+                min: 0,
+                max: u64::from(Hooks::MAX_CONTINUES_MAX),
+            });
+        }
+        Ok(Hooks { max_continues })
+    }
+}
+
+/// The `[limits]`, `[isolation]`, `[plugins]`, `[hooks]`, `[keys]` and
+/// `[aliases]` parts of one layer. Other tables in the file belong to
+/// other parts of H7 and are ignored here.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Partial {
     pub limits: PartialLimits,
     pub isolation: PartialIsolation,
+    pub plugins: PartialPlugins,
+    pub hooks: PartialHooks,
+    pub keys: Keys,
+    /// Each command alias, to the command it runs.
+    pub aliases: BTreeMap<String, String>,
+}
+
+/// The table `name` of `root`, if there is one.
+fn table<'a>(
+    root: &'a toml::Table,
+    name: &'static str,
+    at: &Source,
+) -> Result<Option<&'a toml::Table>, ConfigError> {
+    match root.get(name) {
+        None => Ok(None),
+        Some(toml::Value::Table(table)) => Ok(Some(table)),
+        Some(_) => Err(ConfigError::NotATable {
+            at: at.clone(),
+            section: name,
+        }),
+    }
 }
 
 fn section<T: DeserializeOwned + Default>(
@@ -79,10 +162,38 @@ macro_rules! lay {
 }
 
 impl Partial {
+    /// A dev folder is placed as it is read: `~` is the home folder, and
+    /// a relative path is relative to the file that names it.
     pub fn from_root(root: &toml::Table, at: &Source) -> Result<Partial, ConfigError> {
+        let limits = section(root, "limits", at)?;
+        let isolation = section(root, "isolation", at)?;
+        let mut plugins: PartialPlugins = section(root, "plugins", at)?;
+        let hooks = section(root, "hooks", at)?;
+        if let Some(dev) = plugins.dev.as_mut() {
+            let base = match at {
+                Source::File(file) => file.parent(),
+                _ => None,
+            };
+            let home = std::env::home_dir();
+            for dir in dev.iter_mut() {
+                *dir = place_dev(dir, base, home.as_deref());
+            }
+        }
+        let keys = match table(root, "keys", at)? {
+            Some(t) => Keys::from_table(t, at)?,
+            None => Keys::default(),
+        };
+        let aliases = match table(root, "aliases", at)? {
+            Some(t) => keys::aliases(t, at)?,
+            None => BTreeMap::new(),
+        };
         Ok(Partial {
-            limits: section(root, "limits", at)?,
-            isolation: section(root, "isolation", at)?,
+            limits,
+            isolation,
+            plugins,
+            hooks,
+            keys,
+            aliases,
         })
     }
 
@@ -125,6 +236,12 @@ impl Partial {
             "isolation",
             [default, swarm_workers, max]
         );
+        let p = top.plugins;
+        lay!(self.plugins, p, origins, at, "plugins", [dev]);
+        let h = top.hooks;
+        lay!(self.hooks, h, origins, at, "hooks", [max_continues]);
+        self.keys.merge(top.keys);
+        self.aliases.extend(top.aliases);
     }
 
     /// Fills defaults and checks every value; errors name the layer that
@@ -205,6 +322,23 @@ impl Partial {
             rate: RateLimits::parse(&p.rate.unwrap_or_default(), origins)?,
         };
         Ok((limits, resolve_isolation(self.isolation, origins)?))
+    }
+}
+
+/// `dir` with a leading `~` made the home folder and a relative path
+/// joined to `base`. Without a home folder `~` stays as written.
+pub fn place_dev(dir: &Path, base: Option<&Path>, home: Option<&Path>) -> PathBuf {
+    let mut parts = dir.components();
+    if parts.next().is_some_and(|c| c.as_os_str() == "~") {
+        return match home {
+            Some(home) if parts.as_path().as_os_str().is_empty() => home.to_path_buf(),
+            Some(home) => home.join(parts.as_path()),
+            None => dir.to_path_buf(),
+        };
+    }
+    match base {
+        Some(base) if dir.is_relative() => base.join(dir),
+        _ => dir.to_path_buf(),
     }
 }
 

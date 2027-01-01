@@ -16,6 +16,7 @@ import { UiEventReplySchema, UiEventRequestSchema } from "../gen/pb/h7/svc/plugi
 import { AccentKindSchema, UiColorSchema, UiComponentSchema, UiMotionSchema, type UiNode, UiNodeSchema, UiShowSchema, UiSlotSchema } from "../gen/pb/h7/svc/plugins_pb.js"
 import type { Replica, ReplicaNode } from "../replica/replica.js"
 import type { H7Client } from "./client.js"
+import { settingId } from "./catalog.js"
 import type { DecodedOption } from "./option.js"
 import { bool, field, list, num, type Prop, str } from "./tolerant.js"
 import type { Warnings } from "./warnings.js"
@@ -60,7 +61,10 @@ export type UiComponent =
   | "form"
   | "unknown"
 
+// h7-lint: mirrors enum plugins.UiSlot: the UI checks list the slots.
 export const UI_SLOTS: readonly UiSlot[] = ["screen", "sidebar", "status", "toast", "decoration", "card"]
+// h7-lint: mirrors enum plugins.UiComponent: the UI checks list the components.
+// h7-lint: mirrors enum plugins.PanelElementKind: the component list holds its names too.
 export const UI_COMPONENTS: readonly Exclude<UiComponent, "unknown">[] = [
   "stack",
   "row",
@@ -85,7 +89,9 @@ export const UI_COMPONENTS: readonly Exclude<UiComponent, "unknown">[] = [
   "form",
 ]
 
+// h7-lint: mirrors enum intents.Tone: the UI checks list the tones.
 const TONES: ReadonlySet<string> = new Set(["normal", "dim", "accent", "ok", "warn", "error"])
+// h7-lint: mirrors enum plugins.UiMotion: the UI checks list the motions.
 const MOTIONS: ReadonlySet<string> = new Set(["spin", "pulse", "sweep", "twinkle"])
 const EVENTS: ReadonlySet<string> = new Set(["press", "toggle", "select", "change", "submit"])
 const KNOWN: ReadonlySet<string> = new Set(UI_COMPONENTS)
@@ -147,7 +153,7 @@ export interface UiNodeView {
   readonly cells: readonly string[]
   readonly legend: readonly UiItemView[]
   readonly pixels: boolean
-  /** form: ids of the plugin's own catalog Options (see uiFormOptions). */
+  /** form: the plugin's own setting keys (see uiFormOptions). */
   readonly options: readonly string[]
   readonly submit: string
   readonly children: readonly UiNodeView[]
@@ -177,6 +183,8 @@ export interface MountView {
    * tree is then the last good one, or none if it never drew.
    */
   readonly problem: string
+  /** The one window that draws it (h7://<owner>/<node>/client/<id>); "" or unset for every window. See shownNow. */
+  readonly client?: string
 }
 
 export interface AccentView {
@@ -379,6 +387,7 @@ export function mountOf(node: ReplicaNode, warnings?: Warnings): MountView | und
     at: typeof at === "bigint" ? Number(at) : Math.max(0, Math.floor(num(at))),
     root: uiTree(list(node.props.get("nodes")), warnings, node.address),
     problem: str(node.props.get("problem")),
+    client: str(node.props.get("client")),
   }
 }
 
@@ -403,13 +412,20 @@ export function mountsOn(replica: Replica, thread: string, warnings?: Warnings):
   return mounts(replica, warnings).filter((m) => (m.slot === "decoration" || m.slot === "card") && m.target === thread)
 }
 
-/** The Accent node `node`; undefined when it is not a plugin's Accent or its kind is one this client does not know. */
-export function accentOf(node: ReplicaNode): AccentView | undefined {
+/**
+ * The Accent node `node`; undefined when it is not a plugin's Accent or its
+ * kind is one this client does not know (an `unknown_enum` warning). A
+ * colour that cannot be read is left out with a `bad_value` warning.
+ */
+export function accentOf(node: ReplicaNode, warnings?: Warnings): AccentView | undefined {
   if (node.type !== "Accent") return undefined
   const m = ACCENT.exec(node.address)
   if (!m) return undefined
   const kind = enumName(AccentKindSchema, node.props.get("kind"))
-  if (kind !== "palette" && kind !== "words") return undefined
+  if (kind !== "palette" && kind !== "words") {
+    warnings?.warn({ kind: "unknown_enum", address: node.address, detail: `AccentKind:${kind ?? "(none)"}` })
+    return undefined
+  }
   const colors: Record<string, string> = {}
   for (const c of list(node.props.get("colors"))) {
     let t: string
@@ -417,7 +433,10 @@ export function accentOf(node: ReplicaNode): AccentView | undefined {
     if (c instanceof Uint8Array) {
       // A UiColor: field 1 tone, field 2 color, both strings.
       const read = readColor(c)
-      if (!read) continue
+      if (!read) {
+        warnings?.warn({ kind: "bad_value", address: node.address, detail: "UiColor" })
+        continue
+      }
       ;[t, v] = read
     } else {
       t = str(field(c, "tone"))
@@ -447,10 +466,10 @@ function readColor(b: Uint8Array): [string, string] | undefined {
 }
 
 /** Every plugin accent (of `kind`, if given), by plugin name, then id. */
-export function accents(replica: Replica, kind?: AccentView["kind"]): AccentView[] {
+export function accents(replica: Replica, kind?: AccentView["kind"], warnings?: Warnings): AccentView[] {
   return replica
     .ofType("Accent")
-    .flatMap((n) => accentOf(n) ?? [])
+    .flatMap((n) => accentOf(n, warnings) ?? [])
     .filter((a) => kind === undefined || a.kind === kind)
     .sort((a, b) => cmp(a.pluginName, b.pluginName) || cmp(a.id, b.id))
 }
@@ -468,14 +487,16 @@ export function uiNodeAt(root: UiNodeView | undefined, path: string): UiNodeView
 }
 
 /**
- * A form node's Options: those of the catalog's `settings` whose id it
+ * A form node's Options: those of the catalog's `settings` whose key it
  * names and whose `source` is the mount's own plugin (`plugin:<name>`), in
- * the node's order. An id that names no such Option is left out, so a form
- * can never show another plugin's or a builtin setting.
+ * the node's order. The node names the plugin's own keys (`model`); the
+ * catalog lists them as `<plugin>/<key>`. A key that names no such Option
+ * is left out, so a form can never show another plugin's or a builtin
+ * setting.
  */
 export function uiFormOptions(mount: MountView, form: UiNodeView, settings: readonly DecodedOption[]): DecodedOption[] {
   const source = `plugin:${mount.pluginName}`
-  return form.options.flatMap((id) => settings.find((o) => o.id === id && o.source === source) ?? [])
+  return form.options.flatMap((key) => settings.find((o) => o.source === source && o.id === settingId(mount.pluginName, key)) ?? [])
 }
 
 /** What a person did on a node: its path, the kind, and the value (toggle: true or false; select: the entry id; change: the text; press and submit: empty). */

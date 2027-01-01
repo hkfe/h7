@@ -4,10 +4,16 @@
 //! (G8): the matcher 0.5's approvals plugin ran, now in core.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 
+use h7_kernel::Address;
+use h7_kernel::store::BoxFuture;
 use h7_services_api::pb::approvals::Rule;
-use h7_threads::approval::gate::Narrow;
-use h7_threads::approval::narrow::{MAX_GLOB_CELLS, glob, narrow};
+use h7_threads::approval::gate::{ApprovalHooks, GateRequest, Narrow};
+use h7_threads::approval::narrow::{
+    ApprovalRules, MAX_GLOB_CELLS, RulesSource, backend_bound, glob, narrow,
+};
 use serde_json::{Value, json};
 
 fn rule(tool: &str, pattern: &str, decision: &str) -> Rule {
@@ -100,8 +106,13 @@ fn a_deny_rule_denies_a_command_or_any_part_of_it() {
     assert_eq!(says(&rules, "Bash", json!({"command": "ls"})), Narrow::Pass);
     assert_eq!(
         says(&rules, "PowerShell", json!({"command": "rm -rf /"})),
+        deny("Bash(rm -rf *)"),
+        "Bash reads as run: every shell"
+    );
+    assert_eq!(
+        says(&rules, "Grep", json!({"pattern": "rm -rf x"})),
         Narrow::Pass,
-        "the tool must match too"
+        "the kind must match too"
     );
 }
 
@@ -194,4 +205,228 @@ fn a_codex_change_is_checked_against_file_rules_and_asked_when_its_files_are_unk
         json!({"changes": [{"path": "/proj/a.rs", "kind": {"move_path": "/proj/locked/a.rs"}}]});
     assert_eq!(says(&rules, "Patch", moved), deny("Edit(/proj/locked/*)"));
     assert_eq!(says(&rules, "Patch", json!({})), Narrow::Ask);
+}
+
+/// The same calls as Claude, Codex and an ACP agent send them.
+fn backends(command: &str) -> [(&'static str, &'static str, Value); 3] {
+    [
+        ("claude", "Bash", json!({ "command": command })),
+        (
+            "codex",
+            "Bash",
+            json!({ "command": command, "cwd": "/proj" }),
+        ),
+        (
+            "acp",
+            "Bash",
+            json!({ "command": command, "title": command }),
+        ),
+    ]
+}
+
+fn edits(path: &str) -> [(&'static str, &'static str, Value); 3] {
+    [
+        (
+            "claude",
+            "Edit",
+            json!({ "file_path": path, "old_string": "a", "new_string": "b" }),
+        ),
+        (
+            "codex",
+            "Patch",
+            json!({"changes": [{"path": path, "kind": {"type": "update", "move_path": null}}]}),
+        ),
+        ("acp", "Edit", json!({ "file_path": path, "title": "Edit" })),
+    ]
+}
+
+#[test]
+fn a_name_rule_and_its_kind_rule_deny_the_same_call_on_every_backend() {
+    for tool in ["Bash", "run"] {
+        let rules = [rule(tool, "rm -rf *", "deny")];
+        for (backend, name, input) in backends("rm -rf /tmp/x") {
+            assert_eq!(
+                says(&rules, name, input),
+                deny(&format!("{tool}(rm -rf *)")),
+                "{tool} on {backend}"
+            );
+        }
+        for (backend, name, input) in backends("ls") {
+            assert_eq!(
+                says(&rules, name, input),
+                Narrow::Pass,
+                "{tool} on {backend}"
+            );
+        }
+    }
+    for tool in ["Write", "edit"] {
+        let rules = [rule(tool, "**/.env", "deny")];
+        for (backend, name, input) in edits("/proj/.env") {
+            assert_eq!(
+                says(&rules, name, input),
+                deny(&format!("{tool}(**/.env)")),
+                "{tool} on {backend}"
+            );
+        }
+        for (backend, name, input) in edits("/proj/src/a.rs") {
+            assert_eq!(
+                says(&rules, name, input),
+                Narrow::Pass,
+                "{tool} on {backend}"
+            );
+        }
+    }
+}
+
+#[test]
+fn kind_rules_match_their_kind_and_neutral_fields() {
+    let create = [rule("create", "**/.env", "deny")];
+    assert_eq!(
+        says(&create, "Write", json!({"file_path": "/proj/.env"})),
+        deny("create(**/.env)")
+    );
+    assert_eq!(
+        says(&create, "Edit", json!({"file_path": "/proj/.env"})),
+        Narrow::Pass,
+        "an edit is not a create"
+    );
+    let added = json!({"changes": [{"path": "/proj/.env", "kind": {"type": "add"}}]});
+    assert_eq!(says(&create, "Patch", added), deny("create(**/.env)"));
+
+    let look = [rule("look", "**/secrets/**", "ask")];
+    assert_eq!(
+        says(&look, "Read", json!({"file_path": "/proj/secrets/k.pem"})),
+        Narrow::Ask
+    );
+    assert_eq!(
+        says(
+            &look,
+            "Grep",
+            json!({"pattern": "x", "path": "/proj/secrets/a"})
+        ),
+        Narrow::Ask
+    );
+    assert_eq!(
+        says(&look, "Edit", json!({"file_path": "/proj/secrets/k.pem"})),
+        Narrow::Pass
+    );
+
+    let web = [rule("web", "*", "ask")];
+    assert_eq!(says(&web, "WebSearch", json!({"query": "x"})), Narrow::Ask);
+    assert_eq!(
+        says(&web, "Bash", json!({"command": "curl x"})),
+        Narrow::Pass
+    );
+    let agent = [rule("agent", "", "deny")];
+    assert_eq!(
+        says(&agent, "Task", json!({"description": "x"})),
+        deny("agent()")
+    );
+}
+
+#[test]
+fn plugin_tools_are_named_as_h7_names_them() {
+    let rules = [rule("github.create_issue", "*", "deny")];
+    assert_eq!(
+        says(&rules, "mcp__h7__github_create_issue", json!({})),
+        deny("github.create_issue(*)")
+    );
+    assert_eq!(
+        says(&rules, "mcp__h7__github_close_issue", json!({})),
+        Narrow::Pass
+    );
+    let every = [rule("github.*", "*", "ask")];
+    assert_eq!(
+        says(&every, "mcp__h7__github_close_issue", json!({})),
+        Narrow::Ask
+    );
+    assert_eq!(says(&every, "mcp__h7__git_status", json!({})), Narrow::Pass);
+    let old = [rule("mcp__h7__github_*", "*", "ask")];
+    assert_eq!(
+        says(&old, "mcp__h7__github_close_issue", json!({})),
+        Narrow::Ask
+    );
+}
+
+#[test]
+fn only_names_no_table_reads_are_backend_bound() {
+    for tool in ["Grep", "Patch", "NotebookEdit", "WebFetch", "shell", "B*"] {
+        assert!(backend_bound(&rule(tool, "*", "deny")), "{tool}");
+    }
+    for tool in [
+        "Bash",
+        "PowerShell",
+        "Write",
+        "Edit",
+        "MultiEdit",
+        "Read",
+        "run",
+        "edit",
+        "create",
+        "look",
+        "web",
+        "agent",
+        "plan",
+        "mcp",
+        "other",
+        "github.create_issue",
+        "github.*",
+        "mcp__h7__git_status",
+        "*",
+    ] {
+        assert!(!backend_bound(&rule(tool, "*", "deny")), "{tool}");
+    }
+    // A bound name still matches that name only.
+    let grep = [rule("Grep", "*", "ask")];
+    assert_eq!(says(&grep, "Grep", json!({"pattern": "x"})), Narrow::Ask);
+    assert_eq!(says(&grep, "Glob", json!({"pattern": "x"})), Narrow::Pass);
+}
+
+/// An ask rule only Claude's tool names: `Grep(*)`. The allow rule
+/// `WebFetch(*)` is bound too, but allow rules are never applied, so it is
+/// not reported.
+struct BoundRules;
+
+impl RulesSource for BoundRules {
+    fn rules_for(&self, _folder: &Path) -> BoxFuture<'static, Option<Vec<Rule>>> {
+        Box::pin(async {
+            Some(vec![
+                rule("WebFetch", "*", "allow"),
+                rule("Grep", "*", "ask"),
+                rule("run", "rm *", "deny"),
+            ])
+        })
+    }
+}
+
+fn request(tool: &str, input: Value) -> GateRequest {
+    GateRequest {
+        thread: "h7://you/laptop/thread/1".parse::<Address>().unwrap(),
+        request_id: "r1".into(),
+        tool: tool.into(),
+        input,
+        cwd: cwd().to_path_buf(),
+        agent_id: None,
+        tool_use_id: None,
+        mode: "default".into(),
+        turn: 0,
+        backend: String::new(),
+        eligible: vec![],
+        offer: None,
+    }
+}
+
+#[tokio::test]
+async fn a_backend_bound_rule_is_reported_once() {
+    let hooks = ApprovalRules::new(Arc::new(BoundRules));
+    let wait = Duration::from_secs(1);
+    let first = hooks
+        .decide(request("Bash", json!({"command": "ls"})), wait)
+        .await;
+    assert_eq!(first.backend_bound, ["Grep(*)"]);
+    let again = hooks
+        .decide(request("Grep", json!({"pattern": "x"})), wait)
+        .await;
+    assert!(again.backend_bound.is_empty(), "{:?}", again.backend_bound);
+    assert_eq!(again.answers[0].1, Narrow::Ask, "it still matches Grep");
 }

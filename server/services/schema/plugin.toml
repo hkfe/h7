@@ -2,24 +2,24 @@
 [service]
 name = "Plugin"
 key = "plugin"
-version = "1.1.0"
+version = "1.4.0"
 doc = """What every plugin actor answers (spec 12), at h7://<owner>/<node>/plugin/<name>.
 Clients run commands and keys through it; plugins call each other's exports through it.
 Plugins never get this service from h7:GetService."""
 
 [calls.command]
 doc = "Runs one of the plugin's commands."
-args = { name = { n = 1, type = "string" }, args = { n = 2, type = "string" }, thread = { n = 3, type = "address?" } }
-returns = { ran = { n = 1, type = "bool" } }
+args = { name = { n = 1, type = "string" }, args = { n = 2, type = "string" }, thread = { n = 3, type = "address?" }, caller = { n = 4, type = "intents.Caller?", doc = "Who started it, stamped by the gateway; unset means no window did." }, request = { n = 5, type = "string?", doc = "The commands.run request a pending reply answers; unset means the reply cannot be pending." } }
+returns = { ran = { n = 1, type = "bool" }, reply = { n = 2, type = "intents.CommandReply?", doc = "Unset with ran reads as handled with no text." } }
 requires = { tool = "plugin:command" }
-errors = ["h7/plugin_stopped"]
+errors = ["h7/plugin_stopped", "h7/plugin_command_unhandled"]
 
 [calls.key]
 doc = "Runs one of the plugin's key actions."
-args = { action = { n = 1, type = "string" }, thread = { n = 2, type = "address?" } }
-returns = { ran = { n = 1, type = "bool" } }
+args = { action = { n = 1, type = "string" }, thread = { n = 2, type = "address?" }, caller = { n = 3, type = "intents.Caller?", doc = "Who started it, stamped by the gateway; unset means no window did." }, request = { n = 4, type = "string?", doc = "The commands.run request a pending reply answers; unset means the reply cannot be pending." } }
+returns = { ran = { n = 1, type = "bool" }, reply = { n = 2, type = "intents.CommandReply?", doc = "Unset with ran reads as handled with no text." } }
 requires = { tool = "plugin:key" }
-errors = ["h7/plugin_stopped"]
+errors = ["h7/plugin_stopped", "h7/plugin_command_unhandled"]
 
 [calls.invoke]
 doc = "Calls one of the plugin's exported functions."
@@ -37,19 +37,76 @@ errors = ["h7/plugin_stopped"]
 
 [calls.ui_event]
 doc = "A person used an input of one of the plugin's UI mounts (spec 9.6): runs the node's handler or sets its value. Sent to the mount owner's address, so a plugin only gets events for its own UI."
-args = { mount = { n = 1, type = "string" }, path = { n = 2, type = "string" }, kind = { n = 3, type = "string", doc = "press, toggle, select, change or submit." }, value = { n = 4, type = "string", doc = "toggle: true or false; select: the entry id; change: the new text; press and submit: empty." }, thread = { n = 5, type = "address?", doc = "The thread the client shows, if any." } }
+args = { mount = { n = 1, type = "string" }, path = { n = 2, type = "string" }, kind = { n = 3, type = "string", doc = "press, toggle, select, change or submit; or, to a picker provider's mount (plugin API v3 9.3), ask_shown, ask_query or ask_highlight." }, value = { n = 4, type = "string", doc = "toggle: true or false; select: the entry id; change: the new text; press and submit: empty; ask_shown, ask_query and ask_highlight: the event as a JSON object." }, thread = { n = 5, type = "address?", doc = "The thread the client shows, if any." }, caller = { n = 6, type = "intents.Caller?", doc = "The window that used the input, stamped by the gateway; the handler's UI defaults to it." } }
 returns = { handled = { n = 1, type = "bool" } }
 requires = { tool = "plugin:ui" }
 errors = ["h7/plugin_stopped", "h7/plugin_ui_unknown"]
 
+[calls.ask_page]
+doc = "One page of a paged ask's choices (plugin API v3 9.1): the plugin's Source runs with the query and the page. Sent to the asking plugin's address."
+args = { prompt = { n = 1, type = "address", doc = "The ask's Prompt node." }, query = { n = 2, type = "string", doc = "What the person typed; empty for all." }, page = { n = 3, type = "u32", doc = "Which page, from 0." }, thread = { n = 4, type = "address?", doc = "The thread the client shows, if any." }, caller = { n = 5, type = "intents.Caller?", doc = "The window that pages, stamped by the gateway; the Source's UI defaults to it." } }
+returns = { choices = { n = 1, type = "list<intents.AskChoice>", doc = "At most 200." }, more = { n = 2, type = "bool", doc = "A next page has more." } }
+requires = { tool = "plugin:ui" }
+errors = ["h7/plugin_stopped", "h7/prompt_unknown"]
+
+[calls.complete]
+doc = "Completes one argument of one of the plugin's commands (plugin API v3 10.1): the plugin's completer runs with what is typed so far. A client calls it for an argument whose complete is true."
+args = { name = { n = 1, type = "string", doc = "The command, as the plugin knows it: no slash, no <plugin>: prefix, not an alias." }, arg = { n = 2, type = "string", doc = "The argument's name." }, partial = { n = 3, type = "string", doc = "What the person typed of it so far; empty for all." }, thread = { n = 4, type = "address?", doc = "The thread the client shows, if any." }, caller = { n = 5, type = "intents.Caller?", doc = "The window that completes, stamped by the gateway." } }
+returns = { choices = { n = 1, type = "list<intents.AskChoice>", doc = "At most 200; empty when the plugin completes nothing for it." } }
+requires = { tool = "plugin:command" }
+errors = ["h7/plugin_stopped"]
+
+[calls.reply]
+doc = "The prompt desk's answer to one of the plugin's asks (prompt.reply, contract spec 5.4): the first answer settles it, and its live Prompt node goes."
+args = { prompt = { n = 1, type = "address" }, answer = { n = 2, type = "string?" }, by = { n = 3, type = "address?" }, timed_out = { n = 4, type = "bool" } }
+returns = {}
+requires = { tool = "prompt:reply", isolation = "I0" }
+
 [errors.plugin_stopped]
+title = "The plugin is stopped"
 doc = "The plugin is stopped and waits for its restart."
 message = "{name} is stopped"
 next = "it restarts by itself, or /plugin reload revives it now"
 fields = { name = { n = 1, type = "string" } }
+class = "transient"
+severity = "error"
+fixer = "none"
+retry = "auto"
 
 [errors.plugin_ui_unknown]
+title = "The plugin's view has nothing there"
 doc = "The plugin has no such mount, or no node at that path answers that event."
 message = "{name} has no {kind} at {mount} {path}"
 next = "the plugin's UI changed; try again on what it shows now"
 fields = { name = { n = 1, type = "string" }, mount = { n = 2, type = "string" }, path = { n = 3, type = "string" }, kind = { n = 4, type = "string" } }
+class = "state"
+severity = "warn"
+fixer = "none"
+retry = "no"
+
+[errors.plugin_command_unhandled]
+title = "A plugin did not answer"
+doc = "A plugin command or key ran no handler, or its handler did not reply within 60 s."
+message = "{name} did not answer {what}"
+next = "run it again; if it keeps failing, the plugin's log says why"
+fix = "register a handler for every command and key the plugin declares, and reply within 60 s"
+fields = { name = { n = 1, type = "string" }, what = { n = 2, type = "string" } }
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+
+[scopes.command]
+doc = "Run a plugin's commands."
+
+[scopes.key]
+doc = "Run a plugin's key actions."
+
+[scopes.ui]
+doc = "Use the inputs of a plugin's panels and views."
+
+[scopes.invoke]
+doc = "Call a plugin's exported functions."
+
+[scopes.exports]
+doc = "See a plugin's exports."

@@ -1,0 +1,21 @@
+schema = 4
+name = "intents"
+version = "1.0.0"
+description = "The plugin test harness's fixture for intents and UI events"
+
+[keys.jump]
+description = "Jump"
+keys = ["ctrl+g"]
+
+[load]
+eager = true
+
+[errors.not_ready]
+title = "Not ready yet"
+message = "{what} is not ready"
+next = "wait a moment, then run the command again"
+class = "state"
+severity = "warn"
+fixer = "person"
+retry = "no"
+fields = ["what"]

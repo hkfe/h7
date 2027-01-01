@@ -26,7 +26,21 @@ requires = { tool = "search:admin", isolation = "I0" }
 errors = ["h7/search_failed"]
 
 [errors.search_failed]
+title = "Search failed"
 doc = "The search index failed."
 message = "search failed: {why}"
 next = "try again; search.reindex rebuilds the index from the logs"
 fields = { why = { n = 1, type = "string" } }
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "yes"
+
+[scopes.query]
+doc = "Search the text of every thread's log."
+basic = true
+
+[scopes.admin]
+doc = "Rebuild the search index."
+implies = ["query"]
+sensitive = true

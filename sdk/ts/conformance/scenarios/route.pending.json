@@ -1,0 +1,29 @@
+{
+  "id": "route.pending",
+  "doc": "A route asked for during a turn shows as next, then applies when the turn ends.",
+  "covers": ["prop:tree.Thread.route", "prop:tree.Thread.pending_route", "prop:tree.Thread.history_tokens", "prop:tree.Thread.backend", "prop:tree.Thread.model", "event:thread.route_requested", "event:thread.route_changed", "enum:thread.RouteChange.session"],
+  "steps": [
+    {"catalog": {"providers": [{"id": "claude", "label": "Claude", "order": 0, "default": true, "takes_over": true}, {"id": "codex", "label": "Codex", "order": 1, "takes_over": true}], "models": [{"provider": "claude", "id": "opus", "label": "Opus", "default": true, "context_window": 1000000}, {"provider": "codex", "id": "gpt-6.3", "label": "GPT-6.3", "default": true, "context_window": 272000}]}},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "title", "move me"]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "backend", "claude"]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "model", "opus"]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "route", {"route": {"backend": "claude", "model": "opus"}}]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "busy", true]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "history_tokens", 182000]},
+    {"log": {"kind": "thread.created", "event": {"title": "move me", "backend": "claude", "model": "opus", "cwd": "/w"}}},
+    {"log": {"kind": "thread.user_message", "event": {"text": "fix the build", "images": 0}}},
+    {"log": {"kind": "thread.turn_started", "event": {"route": {"backend": "claude", "model": "opus"}}}},
+    {"log": {"kind": "thread.route_requested", "event": {"route": {"backend": "codex", "model": "gpt-6.3"}, "by": "person", "mode": "default"}}},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "pending_route", {"route": {"backend": "codex", "model": "gpt-6.3"}}]},
+    {"mark": "waiting", "expect": {"thread": {"route": {"backend": "claude", "model": "opus"}, "routeLabel": "Claude, Opus", "pendingRoute": {"backend": "codex", "model": "gpt-6.3"}, "pendingRouteLabel": "Codex, GPT-6.3", "historyTokens": 182000}, "transcript": ["user: fix the build", "pending_route: Next: Codex, GPT-6.3, after this turn"], "shows": ["Next: Codex, GPT-6.3, after this turn"]}},
+    {"log": {"kind": "thread.text", "event": {"text": "Fixed.", "origin": {"backend": "claude", "model": "opus"}}}},
+    {"log": {"kind": "thread.turn_ended", "event": {"status": "TURN_STATUS_COMPLETED"}}},
+    {"log": {"kind": "thread.route_changed", "event": {"route": {"backend": "codex", "model": "gpt-6.3"}, "from": {"backend": "claude", "model": "opus"}, "kind": "ROUTE_CHANGE_SESSION", "by": "person", "mode": "default"}}},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "route", {"route": {"backend": "codex", "model": "gpt-6.3"}}]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "backend", "codex"]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "model", "gpt-6.3"]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "pending_route", null]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "busy", false]},
+    {"mark": "applied", "expect": {"thread": {"route": {"backend": "codex", "model": "gpt-6.3"}, "routeLabel": "Codex, GPT-6.3", "pendingRoute": null, "pendingRouteLabel": null, "busy": false}, "transcript": ["user: fix the build", "agent: Fixed. [Claude, Opus]", "route: Now on Codex, GPT-6.3"], "shows": ["Now on Codex, GPT-6.3"]}}
+  ]
+}

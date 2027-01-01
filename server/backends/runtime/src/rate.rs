@@ -76,7 +76,7 @@ impl RateError {
     /// (a malformed `[limits.rate]` entry among them). h7-config defines
     /// it; this crate uses its text.
     pub fn code(&self) -> &'static str {
-        "h7/config_invalid"
+        h7_errors::codes::CONFIG_INVALID.as_str()
     }
 }
 

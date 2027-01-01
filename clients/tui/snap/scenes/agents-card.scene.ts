@@ -9,6 +9,7 @@ export default {
   async play(s) {
     s.set(THREAD, "Thread", "title", "Fix the token expiry check")
     s.set(THREAD, "Thread", "status", "running")
+    s.set(THREAD, "Thread", "busy", true)
     s.say(
       { kind: "user", text: ASK },
       { kind: "text", text: "I'll have an agent audit every place the expiry is compared." },

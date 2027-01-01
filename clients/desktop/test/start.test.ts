@@ -3,13 +3,13 @@
 
 import { afterEach, expect, test } from "bun:test"
 
-import { Client, OpenError } from "../src/connection/client"
-import { Link } from "../src/connection/link"
+import { OpenError } from "../src/connection/errors"
 import type { Native } from "../src/connection/native"
 import { App } from "../src/state/app"
 import { Start } from "../src/state/start"
 import { waitFor } from "./helpers"
-import { MockServer, noNative } from "./mock"
+import { MockServer } from "./mock"
+import { noNative } from "./sdk_fakes"
 
 const native: Native = noNative
 let start: Start | undefined
@@ -21,15 +21,14 @@ afterEach(() => {
 
 /** A window on `mock` whose link gives up at the first try. */
 function on(mock: MockServer): Start {
-  const connect = () => Client.connect(mock.open)
   return (start = new Start(
-    async () => new Link(await connect(), { connect, windowMs: 0 }),
+    mock.connect,
     (link) => new App(link, native),
   ))
 }
 
 test("the first connection lists the threads and opens none", async () => {
-  const mock = new MockServer()
+  const mock = new MockServer({ redials: 1 })
   mock.thread({ title: "one" })
   const s = on(mock)
   const beginning = s.begin()
@@ -41,7 +40,7 @@ test("the first connection lists the threads and opens none", async () => {
 })
 
 test("a first try that fails says why, and the next one works", async () => {
-  const mock = new MockServer()
+  const mock = new MockServer({ redials: 1 })
   const s = on(mock)
   mock.kill()
   await s.begin()
@@ -54,18 +53,22 @@ test("a first try that fails says why, and the next one works", async () => {
 })
 
 test("two tries at once are one", async () => {
-  const mock = new MockServer()
-  const s = on(mock)
+  const mock = new MockServer({ redials: 1 })
+  let tries = 0
+  const s = (start = new Start(
+    () => (tries++, mock.connect()),
+    (link) => new App(link, native),
+  ))
   await Promise.all([s.begin(), s.begin()])
-  expect(mock.windows).toBe(1)
+  expect(tries).toBe(1)
 })
 
 test("trying again keeps the thread in sight until the server is back, then opens it again", async () => {
-  const mock = new MockServer()
-  const id = mock.thread({ title: "one", chat_id: "c1" }, [{ kind: "user", text: "hello" }, { kind: "todos", todos: [{ content: "Read", status: "pending" }] }])
+  const mock = new MockServer({ redials: 1 })
+  const id = mock.thread({ title: "one" }, [{ kind: "user", text: "hello" }, { kind: "todos", todos: [{ content: "Read", status: "pending" }] }])
   const s = on(mock)
   await s.begin()
-  await s.app!.session.open({ session_id: id, chat_id: "c1", cwd: "/work/demo", title: "one" })
+  await s.app!.session.open({ session_id: id, cwd: "/work/demo", title: "one" })
   const first = s.app!
   // What the user did, and what only this window said.
   first.session.page!.toggle("user:1")
@@ -92,29 +95,28 @@ test("trying again keeps the thread in sight until the server is back, then open
   expect([...pages]).toEqual([page])
   expect([...plans]).toEqual([1])
   expect(s.app).not.toBe(first)
-  expect(s.app!.session.info?.chat_id).toBe("c1")
+  expect(s.app!.session.info?.session_id).toBe(id)
   const again = s.app!.session.page!
   expect(again).not.toBe(page!)
   expect(again.transcript.items.map((i) => (i.kind === "tool" ? "" : i.text))).toEqual(["hello", "the window's own"])
   expect(again.isOpen("user:1")).toBe(true)
   expect(again.place).toEqual({ at: "block", key: "user:1", offset: 4 })
-  expect(mock.windows).toBe(1)
 })
 
-test("a protocol mismatch reads as the server's words", async () => {
-  const mock = new MockServer()
-  mock.down = new OpenError("protocol_mismatch", "another version of h7-server answers")
+test("a connection that fails reads as the core's words", async () => {
+  const mock = new MockServer({ redials: 1 })
+  mock.down = new OpenError("failed", "another version of h7-server answers")
   const s = on(mock)
   await s.begin()
   expect(s.failed).toContain("another version")
 })
 
 test("a thread list refused as the user tries again does not keep the thread from opening", async () => {
-  const mock = new MockServer()
-  const id = mock.thread({ title: "one", chat_id: "c1" }, [{ kind: "user", text: "hello" }])
+  const mock = new MockServer({ redials: 1 })
+  const id = mock.thread({ title: "one" }, [{ kind: "user", text: "hello" }])
   const s = on(mock)
   await s.begin()
-  await s.app!.session.open({ session_id: id, chat_id: "c1", cwd: "/work/demo", title: "one" })
+  await s.app!.session.open({ session_id: id, cwd: "/work/demo", title: "one" })
   mock.kill()
   await waitFor(() => s.app!.status === "gone", "the link to give up")
   mock.start()
@@ -126,13 +128,12 @@ test("a thread list refused as the user tries again does not keep the thread fro
 })
 
 test("why a try failed is forgotten once the link is back by itself, so a later loss says its own reason", async () => {
-  const mock = new MockServer()
-  const connect = () => Client.connect(mock.open)
+  const mock = new MockServer({ redials: 1 })
   let broken: Error | undefined
   const s = (start = new Start(
     async () => {
       if (broken) throw broken
-      return new Link(await connect(), { connect, sleep: () => Bun.sleep(1) })
+      return mock.connect()
     },
     (link) => new App(link, native),
   ))
@@ -149,19 +150,19 @@ test("why a try failed is forgotten once the link is back by itself, so a later 
   // A try that ends after that has nothing to say either.
   await s.begin()
   expect(s.failed).toBeUndefined()
-  mock.down = new OpenError("protocol_mismatch", "another version")
+  mock.down = new OpenError("failed", "another version")
   mock.drop()
   await waitFor(() => app.status === "gone", "the loss")
-  expect([s.failed, app.reason]).toEqual([undefined, "another version"])
+  expect([s.failed, app.reason]).toEqual([undefined, "the connection is closed: another version"])
 })
 
 test("trying again keeps the answer that was begun", async () => {
-  const mock = new MockServer()
-  const id = mock.thread({ title: "one", chat_id: "c1" }, [{ kind: "user", text: "hello" }, { kind: "status", model: "opus", mode: "default", busy: true }, { kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "ls" } }])
+  const mock = new MockServer({ redials: 1 })
+  const id = mock.thread({ title: "one" }, [{ kind: "user", text: "hello" }, { kind: "status", model: "opus", mode: "default", busy: true }, { kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "ls" } }])
   const s = on(mock)
   await s.begin()
   const first = s.app!
-  await first.session.open({ session_id: id, chat_id: "c1", cwd: "/work/demo", title: "one" })
+  await first.session.open({ session_id: id, cwd: "/work/demo", title: "one" })
   first.asks.change(first.session.cards[0]!, { shows: "reason", reason: "use make" })
   // The server went on: the ask still waits there.
   await s.begin()

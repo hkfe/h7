@@ -1,0 +1,14 @@
+[package]
+name = "h7-manifest"
+description = "The plugin manifest checker for the registry scripts: the 0.6 plugin host's manifest code behind a small CLI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+h7-plugins-host = { path = "../../server/plugins/host" }
+serde_json.workspace = true
+
+[lints]
+workspace = true

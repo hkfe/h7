@@ -2,13 +2,15 @@
 //! then one layer per `H7_LIMITS_*` / `H7_ISOLATION_*` variable. Later
 //! layers win key by key.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
 use crate::{
-    ConfigError, Host, Isolation, Limits, Origins, Partial, PartialIsolation, PartialLimits, Source,
+    ConfigError, Hooks, Host, Isolation, Keys, Limits, Origins, Partial, PartialHooks,
+    PartialIsolation, PartialLimits, PartialPlugins, Source,
 };
 
 /// `H7_LIMITS_MAILBOX=2048` sets `limits.mailbox`.
@@ -31,8 +33,9 @@ impl Layer {
     /// [`ConfigError::Read`] when the file cannot be read,
     /// [`ConfigError::Toml`] when it is not TOML, and
     /// [`ConfigError::Shape`], naming the line, for an unknown key or a
-    /// wrong type in `[limits]` or `[isolation]`. Ranges and isolation
-    /// levels are checked later, by [`Config::from_layers`].
+    /// wrong type in `[limits]`, `[isolation]`, `[hooks]` or
+    /// `[plugins] dev`. Ranges and isolation levels are checked later, by
+    /// [`Config::from_layers`].
     pub fn file(path: &Path) -> Result<Option<Layer>, ConfigError> {
         let at = Source::File(path.to_path_buf());
         let text = match std::fs::read_to_string(path) {
@@ -49,15 +52,17 @@ impl Layer {
     ///
     /// [`ConfigError::Toml`] when `text` is not TOML, and
     /// [`ConfigError::Shape`], naming the line, for an unknown key or a
-    /// wrong type in `[limits]` or `[isolation]`. Ranges and isolation
-    /// levels are checked later, by [`Config::from_layers`].
+    /// wrong type in `[limits]`, `[isolation]`, `[hooks]` or
+    /// `[plugins] dev`. Ranges and isolation levels are checked later, by
+    /// [`Config::from_layers`].
     pub fn inline(name: &'static str, text: &str) -> Result<Layer, ConfigError> {
         Layer::from_text(Source::Inline(name), text)
     }
 
-    /// Parses `text`. A bad key or type in `[limits]` or `[isolation]` is
-    /// refused here, while the text is at hand, so the error names its
-    /// line: the parsed table has no positions.
+    /// Parses `text`. A bad key or type in `[limits]`, `[isolation]`,
+    /// `[hooks]` or `[plugins] dev` is refused here, while the text is at
+    /// hand, so the error names its line: the parsed table has no
+    /// positions.
     fn from_text(at: Source, text: &str) -> Result<Layer, ConfigError> {
         let root = toml::from_str(text).map_err(|error| ConfigError::Toml {
             at: at.clone(),
@@ -67,6 +72,8 @@ impl Layer {
             let spanned = match section {
                 "limits" => toml::from_str::<LimitsOnly>(text).err(),
                 "isolation" => toml::from_str::<IsolationOnly>(text).err(),
+                "plugins" => toml::from_str::<PluginsOnly>(text).err(),
+                "hooks" => toml::from_str::<HooksOnly>(text).err(),
                 _ => None,
             };
             return Err(ConfigError::Shape {
@@ -143,6 +150,20 @@ struct IsolationOnly {
     _isolation: PartialIsolation,
 }
 
+/// `[plugins]` alone, likewise.
+#[derive(Deserialize)]
+struct PluginsOnly {
+    #[serde(rename = "plugins")]
+    _plugins: PartialPlugins,
+}
+
+/// `[hooks]` alone, likewise.
+#[derive(Deserialize)]
+struct HooksOnly {
+    #[serde(rename = "hooks")]
+    _hooks: PartialHooks,
+}
+
 /// Whether a variable name starts with `H7_LIMITS_` or `H7_ISOLATION_`,
 /// in any case.
 fn has_env_prefix(name: &[u8]) -> bool {
@@ -168,6 +189,10 @@ fn env_value(raw: &str) -> toml::Value {
 pub struct Config {
     limits: Limits,
     isolation: Isolation,
+    dev: Vec<PathBuf>,
+    hooks: Hooks,
+    keys: Keys,
+    aliases: BTreeMap<String, String>,
     origins: Origins,
 }
 
@@ -180,10 +205,18 @@ impl Config {
             let partial = Partial::from_root(&layer.root, &layer.at)?;
             merged.merge(partial, &layer.at, &mut origins);
         }
+        let dev = merged.plugins.dev.take().unwrap_or_default();
+        let hooks = merged.hooks.resolve(&origins)?;
+        let keys = std::mem::take(&mut merged.keys);
+        let aliases = std::mem::take(&mut merged.aliases);
         let (limits, isolation) = merged.resolve(&origins, host)?;
         Ok(Config {
             limits,
             isolation,
+            dev,
+            hooks,
+            keys,
+            aliases,
             origins,
         })
     }
@@ -213,6 +246,29 @@ impl Config {
 
     pub fn isolation(&self) -> &Isolation {
         &self.isolation
+    }
+
+    /// `[plugins] dev`: the folders loaded as dev plugins, placed (`~`
+    /// and relative paths resolved) but not checked: a missing folder is
+    /// the plugin host's to report.
+    pub fn dev_plugins(&self) -> &[PathBuf] {
+        &self.dev
+    }
+
+    /// `[hooks]`: what plugins' hook points may do.
+    pub fn hooks(&self) -> &Hooks {
+        &self.hooks
+    }
+
+    /// `[keys]`: the leader and the person's own bindings, by action id.
+    /// Which keys H7 keeps is the catalog's to check.
+    pub fn keys(&self) -> &Keys {
+        &self.keys
+    }
+
+    /// `[aliases]`: each command alias, to the command it runs.
+    pub fn aliases(&self) -> &BTreeMap<String, String> {
+        &self.aliases
     }
 
     /// The layer that set `key` (`"limits.mailbox"`).

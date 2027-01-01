@@ -1,0 +1,21 @@
+{
+  "id": "thread.busy",
+  "doc": "A thread goes from idle to running and back: the server writes busy and the state, and the window shows them.",
+  "covers": ["prop:tree.Thread.busy", "prop:tree.Thread.state", "prop:tree.Thread.status", "prop:tree.Thread.title", "prop:tree.Thread.updated_ms", "enum:tree.ThreadState.idle", "enum:tree.ThreadState.running"],
+  "steps": [
+    {"set": ["h7://you/laptop/thread/1", "Thread", "title", "fix the build"]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "status", "idle"]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "state", 1]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "busy", false]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "updated_ms", 1000]},
+    {"mark": "idle", "expect": {"thread": {"title": "fix the build", "state": "idle", "busy": false, "updatedMs": 1000}}},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "status", "running"]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "state", 2]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "busy", true]},
+    {"mark": "running", "expect": {"thread": {"state": "running", "busy": true}}},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "status", "idle"]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "state", 1]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "busy", false]},
+    {"mark": "idle again", "expect": {"thread": {"state": "idle", "busy": false}}}
+  ]
+}

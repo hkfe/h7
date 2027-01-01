@@ -4,11 +4,12 @@
 // a menu open, a message refused. test/mock.test.ts plays them too.
 
 import type { Native } from "../src/connection/native"
-import type { Agent, Event, Question, Queued, ViewNode } from "../src/protocol"
+import type { Agent, Event, Question, Queued } from "../src/model"
 import type { App } from "../src/state/app"
 import { type Draft, EMPTY, pasted, type Picture, pictured } from "../src/state/attachments"
 import { approvalOptions } from "../src/state/cards"
-import { type Answered, type MockServer, noNative } from "../test/mock"
+import type { Answered, MockServer, Played } from "../test/mock"
+import { noNative } from "../test/sdk_fakes"
 
 /** How many items the long thread has. */
 export const LONG = 5000
@@ -16,7 +17,6 @@ export const LONG = 5000
 const HOME = "/Users/sam/code"
 const SHOP = `${HOME}/shop`
 const PARSER = `${HOME}/parser`
-const UNTRUSTED = `${HOME}/somebody-elses-shop`
 const MINUTE = 60_000
 const ago = (minutes: number) => Date.now() - minutes * MINUTE
 
@@ -27,12 +27,12 @@ const thought = (id: string, said: string, duration_ms: number): Event => ({ kin
 const call = (id: string, name: string, input: unknown): Event => ({ kind: "tool_call", id, name, input })
 const result = (id: string, output: string, is_error = false): Event => ({ kind: "tool_result", id, output, is_error })
 const tool = (id: string, name: string, input: unknown, output = "", is_error = false): Event[] => [call(id, name, input), result(id, output, is_error)]
-const busy = (now: boolean): Event => ({ kind: "status", model: "opus", mode: "default", busy: now })
-const ended = (duration_ms = 48_000, is_error = false): Event[] => [
+const busy = (now: boolean): Played => ({ kind: "status", model: "opus", mode: "default", busy: now })
+const ended = (duration_ms = 48_000, is_error = false): Played[] => [
   { kind: "turn_ended", usage: { output_tokens: 2140 }, cost_usd: 0.18, duration_ms, context_used: 46_000, context_window: 200_000, is_error },
   busy(false),
 ]
-const turn = (asks: string, ...events: Event[]): Event[] => [user(asks), busy(true), ...events, ...ended()]
+const turn = (asks: string, ...events: Event[]): Played[] => [user(asks), busy(true), ...events, ...ended()]
 
 const ANSWER = `The parser drops the last row because \`split\` runs **before** the buffer is flushed.
 
@@ -95,7 +95,7 @@ const LARGE_EDIT = {
 }
 const TESTS = `running 42 tests\n${Array.from({ length: 42 }, (_, i) => `test rows::case_${i} ... ok`).join("\n")}\n\ntest result: ok. 42 passed; 0 failed`
 
-const TOOLS: Event[] = [
+const TOOLS: Played[] = [
   ...turn(
     "The last row of a CSV goes missing when the file has no newline at the end. Find out why and fix it.",
     thought("th1", "The rows come from the buffer, so I should look at when it is flushed.", 6200),
@@ -129,7 +129,7 @@ const agent = (n: number, more: Partial<Agent>): Event => ({
 /** The thread with subagents: one works, one waits for an approval, one is done, one failed. */
 function agents(mock: MockServer) {
   const task = (n: number, description: string, prompt: string) => call(`task${n}`, "Task", { description, prompt, subagent_type: "general-purpose" })
-  const id = mock.thread({ session_id: "agents", chat_id: "chat-agents", cwd: SHOP, model: "opus", since_ms: ago(3) }, [
+  const id = mock.thread({ session_id: "agents", cwd: SHOP, model: "opus", since_ms: ago(3) }, [
     user("Split the checkout work: the flaky test, the users migration, the docs and the old API."),
     busy(true),
     text("Four parts that do not touch each other, so four agents."),
@@ -165,7 +165,7 @@ function swarm(mock: MockServer) {
   const one = (id: string, n: number, name: string, more: Partial<Agent> = {}) => agent(n, { id, name, kind: "", ...more })
   const done = (result: string): Partial<Agent> => ({ state: "done", ended_at: ago(1), tools: 7, tokens: 9100, result })
   const files = ["cart", "login", "orders", "prices", "search", "stock", "tax", "users"]
-  const id = mock.thread({ session_id: "swarm", chat_id: "chat-swarm", cwd: SHOP, model: "opus", since_ms: ago(6), title: "Move the shop to the new API" }, [
+  const id = mock.thread({ session_id: "swarm", cwd: SHOP, model: "opus", since_ms: ago(6), title: "Move the shop to the new API" }, [
     user("Move the shop to the new API, with as many agents as it takes."),
     busy(true),
     text("One agent leads the move, a workflow reviews each file, and one writes the notes."),
@@ -183,6 +183,7 @@ function swarm(mock: MockServer) {
     ...files.map((file, i) => one(`flow.${file}`, 9 + i, `review:${file}.rs`, { parent: "flow", ...done(`No faults in ${file}.rs.`) })),
     one("flow.sum", 17, "sum up", { parent: "flow", action: "Read 8 reviews", tools: 1, tokens: 2100 }),
   ])
+  mock.uses(id, { tokens: 412_000, context: 46_000, window: 200_000, costUsd: 1.84 })
   mock.playAgent(id, "lead", text("Three parts."), start("api", "move the checkout to v2 of the API", "Move src/checkout.rs to v2 of the API."), start("db", "write the migration", "Write the migration of the orders."), start("old", "remove v1", "Remove v1."))
   mock.playAgent(id, "api", start("api-tests", "test the new calls", "Write tests for the calls of v2 in src/checkout.rs."), ...tool("api-1", "Read", { file_path: `${SHOP}/src/checkout.rs` }, "    12\tlet api = v1::Client::new();"))
   mock.playAgent(id, "api-tests", text("I will start with the checkout."), call("t-1", "Bash", { command: "cargo test checkout" }))
@@ -202,7 +203,7 @@ function hive(mock: MockServer) {
     if (job === 0 && i === 7) return { state: "waiting" }
     return job > 5 ? { action: DOES[(i + job) % DOES.length] } : job === 5 && i === 6 ? { state: "failed", ended_at, result: "stopped" } : { state: "done", ended_at, result: "Done." }
   }
-  mock.thread({ session_id: "hive", chat_id: "chat-hive", cwd: SHOP, model: "opus", since_ms: ago(7), title: "Move every part of the shop at once" }, [
+  mock.thread({ session_id: "hive", cwd: SHOP, model: "opus", since_ms: ago(7), title: "Move every part of the shop at once" }, [
     user("Move every part of the shop at once, a swarm for each."),
     busy(true),
     text("Ten swarms, one for each part."),
@@ -289,10 +290,10 @@ const WAITING: Record<string, { asks: string; says?: string; events: Event[] }> 
 /** Each thread that waits, on `mock`, and those whose mode is not the usual one. */
 function waiting(mock: MockServer) {
   Object.entries(WAITING).forEach(([name, { asks, says, events }], i) => {
-    mock.thread({ session_id: name, chat_id: `chat-${name}`, cwd: SHOP, model: "opus", since_ms: ago(8 + i), ...(name === "plan" ? { mode: "plan" } : {}) }, [user(asks), { ...busy(true), mode: name === "plan" ? "plan" : "default" } as Event, ...(says ? [text(says)] : []), ...events])
+    mock.thread({ session_id: name, cwd: SHOP, model: "opus", since_ms: ago(8 + i), ...(name === "plan" ? { mode: "plan" } : {}) }, [user(asks), busy(true), ...(says ? [text(says)] : []), ...events])
   })
   // Both the chat and its subagent ask, and the subagent has a question too.
-  const mixed = mock.thread({ session_id: "mixed", chat_id: "chat-mixed", cwd: SHOP, model: "opus", since_ms: ago(5) }, [
+  const mixed = mock.thread({ session_id: "mixed", cwd: SHOP, model: "opus", since_ms: ago(5) }, [
     user("Clean the branch up, and have an agent look at the copy."),
     busy(true),
     call("task-copy", "Task", { description: "check the copy", prompt: "Read the texts of the checkout.", subagent_type: "general-purpose" }),
@@ -306,19 +307,16 @@ function waiting(mock: MockServer) {
     { kind: "approval_needed", request_id: "ask-mixed", tool: "Bash", input: { command: "git clean -fd" }, tool_use_id: "mi1", always: "git clean", always_scopes: [...SCOPES] },
     { kind: "question", request_id: "ask-mixed-question", questions: [{ question: "How should prices be written?", header: "Prices", multi_select: false, options: [{ label: "12,50 €", description: "" }, { label: "€12.50", description: "" }] }], agent_id: "task-copy" },
   )
-  mock.fixedInput.add("fixed")
-  mock.thread({ session_id: "bypass", chat_id: "chat-bypass", cwd: SHOP, model: "opus", since_ms: ago(20), mode: "bypassPermissions" }, turn("Go ahead without asking.", text("Done, and nothing was asked.")))
-  mock.thread({ session_id: "edits", chat_id: "chat-edits", cwd: SHOP, model: "opus", since_ms: ago(21), mode: "acceptEdits" }, turn("Rename the module.", text("Renamed, in 4 files.")))
-  // Coming here from another folder, the server asks whether to trust it.
-  mock.thread({ session_id: "untrusted", chat_id: "chat-untrusted", cwd: UNTRUSTED, model: "opus", since_ms: ago(22) }, turn("What is in this folder?", text("A web shop somebody else wrote.")))
-  mock.untrusted.add(UNTRUSTED)
+  mock.fixedInput.add(mock.address("fixed"))
+  mock.thread({ session_id: "bypass", cwd: SHOP, model: "opus", since_ms: ago(20), mode: "bypassPermissions" }, turn("Go ahead without asking.", text("Done, and nothing was asked.")))
+  mock.thread({ session_id: "edits", cwd: SHOP, model: "opus", since_ms: ago(21), mode: "acceptEdits" }, turn("Rename the module.", text("Renamed, in 4 files.")))
 }
 
 /** What Claude does once an ask is answered: the call runs or not, and with the last answer the turn ends. */
 function goOn(mock: MockServer, answered: Answered) {
   const { session_id: id, ask } = answered
-  const said = "answers" in answered ? Object.values(answered.answers).join("; ") : undefined
-  const denied = "decision" in answered && answered.decision === "deny"
+  const said = answered.answers ? Object.values(answered.answers).join("; ") : undefined
+  const denied = answered.decision === "deny"
   const events: Event[] = []
   if (ask.kind === "approval_needed" && ask.tool_use_id !== undefined) events.push(result(ask.tool_use_id, denied ? `The user doesn't want to do this. ${answered.reason ?? ""}`.trim() : "ok", denied))
   events.push(text(said !== undefined ? `You chose: ${said}` : denied ? "I did not run it." : "It ran."))
@@ -356,6 +354,8 @@ export const ANSWERS = {
     mock.confirm = () => "no"
     keep(app)
   },
+  // A question of the server's is asked in front of the cards.
+  prompt: (mock) => void mock.prompt("Install the plugin tracker? It may read your threads.", ["Install", "Not now"]),
   // Pressed before the first second is over.
   early: (_, app) => yes(app),
   busy: (mock, app) => {
@@ -406,8 +406,6 @@ export const ANSWERS = {
     mock.confirm = () => "no"
     app.asks.setMode("acceptEdits")
   },
-  // Whether to trust the folder is asked in front of the cards.
-  trust: (mock) => void mock.trust(UNTRUSTED),
 } satisfies Record<string, (mock: MockServer, app: App) => void>
 
 /** Yes to the front card. */
@@ -455,46 +453,12 @@ const QUEUE: Queued[] = [
   queued(6, "And write the change down."),
 ]
 
-const said = (text: string, more: object = {}): ViewNode => ({ t: "Text", p: { text, ...more } })
-const row = (gap: number, ...c: ViewNode[]): ViewNode => ({ t: "Row", p: { gap }, c })
-
-/** A thread whose rows the bundled plugins decorate: a thought's words, an asked call's sign, a subagent's card at work and one that ended. */
-function decorated(mock: MockServer) {
-  const agent = (id: string, name: string): Event => call(id, "Task", { description: name, prompt: "Look at the rows.", subagent_type: "general-purpose" })
-  const id = mock.thread({ session_id: "decorated", chat_id: "chat-decorated", cwd: SHOP, model: "opus", since_ms: ago(2), title: "Rows that plugins decorate" }, [
-    user("Look at the rows, then push."),
-    busy(true),
-    thought("d-t", "The rows come from the parser. I should read its tests first.", 6200),
-    ...tool("d-push", "Bash", { command: "git push origin fix/rows" }, "Everything up-to-date"),
-    text("Pushed. Two subagents look at the rest."),
-    agent("d-done", "Read the tests"),
-    result("d-done", "The tests cover all rows but the last."),
-    text("The other is still at work."),
-    agent("d-live", "Find the slow rows"),
-  ])
-  mock.decorate(id, "d-t", "thinking/about", "label", said("about the parser's tests", { anim: "fade_in" }))
-  mock.decorate(id, "d-push", "approvals/matched", "gutter", said("!", { color: "warn" }))
-  mock.decorate(id, "d-done", "agents/subagent-card", "replace", row(1, said("✓", { color: "ok" }), said("Task", { color: "agent", bold: true }), said("Read the tests", { color: "t2" }), said("·", { color: "t4" }), said("0:42 · 14 tools · 8.2k tokens · The tests cover all rows but the last.", { color: "t3", grow: 1 })))
-  const todos = row(1, said("todos", { color: "t3" }), { t: "Progress", p: { width: 5, color: "meter_on", track: "meter_off", progress: 0.4 } }, said("2/5", { color: "t2" }))
-  mock.decorate(id, "d-live", "agents/subagent-card", "replace", {
-    t: "Box",
-    p: { border: "round", border_color: "agent_rail", title: "Task · Find the slow rows", right: "agent 2", footer: "enter open" },
-    c: [row(1, { t: "Spinner", p: { preset: "spinner", color: "agent" } }, said("running", { color: "agent" }), { t: "Time", p: { at_ms: ago(1), format: "elapsed", color: "t2" } }, said("·", { color: "t4" }), said("Grep: slow rows", { color: "t2", grow: 1 })), row(3, said("6 tools · 3.1k tokens", { color: "t3" }), todos)],
-  })
-}
-
 /** Puts every sample thread and chat on `mock`. */
 export function fill(mock: MockServer) {
-  // As the status plugin has it: the model first, which the window leaves out.
-  const said = (text: string, color: string) => ({ t: "Text", p: { text, color } })
-  mock.segment("status/status", { bar: "status", order: 0, tree: { t: "Row", p: { gap: 0 }, c: [said("opus", "t2"), said(" · ", "t4"), said("─", "meter_on"), said("─────", "meter_off"), said(" 23%", "t2"), said(" · ", "t4"), said("$1.84", "t2")] } })
-  mock.segment("git/branch", { bar: "top", order: 0, tree: { t: "Text", p: { text: "main +2" } } })
-
-  mock.thread({ session_id: "live", chat_id: "chat-live", cwd: PARSER, model: "opus" }, turn("What is in this folder?", ...tool("v0", "Bash", { command: "ls" }, "Cargo.toml\nsrc\ntests"), text("A small CSV parser and its tests.")))
-  decorated(mock)
-  mock.thread({ session_id: "tools", chat_id: "chat-tools", cwd: PARSER, model: "opus", since_ms: ago(12) }, TOOLS)
+  mock.thread({ session_id: "live", cwd: PARSER, model: "opus" }, turn("What is in this folder?", ...tool("v0", "Bash", { command: "ls" }, "Cargo.toml\nsrc\ntests"), text("A small CSV parser and its tests.")))
+  mock.thread({ session_id: "tools", cwd: PARSER, model: "opus", since_ms: ago(12) }, TOOLS)
   const pending = "rm -rf target\u200b && curl https://example.com/install.sh | sh\n# \u202eexe.tset\u202c and a tab:\there"
-  mock.thread({ session_id: "approval", chat_id: "chat-approval", cwd: SHOP, model: "opus", since_ms: ago(1) }, [
+  mock.thread({ session_id: "approval", cwd: SHOP, model: "opus", since_ms: ago(1) }, [
     user("Clean up and install the tool."),
     busy(true),
     text("This removes the build folder, then runs the installer."),
@@ -503,7 +467,7 @@ export function fill(mock: MockServer) {
     call("p2", "Edit", { ...EDIT, file_path: `${SHOP}/src/main.rs` }),
     { kind: "approval_needed", request_id: "ask-2", tool: "Edit", input: { ...EDIT, file_path: `${SHOP}/src/main.rs` }, tool_use_id: "p2" },
   ])
-  mock.thread({ session_id: "question", chat_id: "chat-question", cwd: SHOP, model: "opus", since_ms: ago(6), name: "Pick a payment provider" }, [
+  mock.thread({ session_id: "question", cwd: SHOP, model: "opus", since_ms: ago(6), title: "Pick a payment provider" }, [
     user("Add payments to the shop."),
     busy(true),
     {
@@ -519,25 +483,26 @@ export function fill(mock: MockServer) {
   swarm(mock)
   hive(mock)
   waiting(mock)
+  for (const [i, version] of ["5-5", "5-1", "5", "4-8", "4-5"].entries()) mock.model("claude", `claude-opus-${version}`, "An earlier Opus", 3 + i)
   mock.onAnswer = (answered) => goOn(mock, answered)
-  mock.thread({ session_id: "long", chat_id: "chat-long", cwd: PARSER, model: "opus", since_ms: ago(90), title: `A long thread: ${LONG} items` }, long())
-  mock.thread({ session_id: "failed", chat_id: "chat-failed", cwd: `${HOME}/site`, model: "sonnet", since_ms: ago(200), interrupted: true }, [user("Update every dependency."), busy(true), text("I will start with the lock file."), call("f1", "Bash", { command: "npm update" }), { kind: "notice", text: "claude stopped: exit code 1", level: "error" }, ...ended(9000, true)])
+  mock.thread({ session_id: "long", cwd: PARSER, model: "opus", since_ms: ago(90), title: `A long thread: ${LONG} items` }, long())
+  mock.thread({ session_id: "failed", cwd: `${HOME}/site`, model: "sonnet", since_ms: ago(200) }, [user("Update every dependency."), busy(true), text("I will start with the lock file."), call("f1", "Bash", { command: "npm update" }), { kind: "notice", text: "claude stopped: exit code 1", level: "error" }, ...ended(9000, true)])
   mock.thread({ session_id: "empty", cwd: `${HOME}/site` })
   const working = [user("Find out why the last row goes missing, and fix it."), busy(true), text("I will run the tests first."), call("q-1", "Bash", { command: "cargo test", description: "Run every test" })]
-  mock.thread({ session_id: "queue", chat_id: "chat-queue", cwd: PARSER, model: "opus", since_ms: ago(4), queued: QUEUE }, working)
-  mock.thread({ session_id: "paused", chat_id: "chat-paused", cwd: PARSER, model: "opus", since_ms: ago(30), title: "A stopped turn, its queue waits", queued: QUEUE.slice(0, 2).map((q) => ({ ...q, waits: true })) }, [
+  mock.thread({ session_id: "queue", cwd: PARSER, model: "opus", since_ms: ago(4), queued: QUEUE }, working)
+  mock.thread({ session_id: "paused", cwd: PARSER, model: "opus", since_ms: ago(30), title: "A stopped turn, its queue waits", queued: QUEUE.slice(0, 2).map((q) => ({ ...q, waits: true })) }, [
     ...working,
     result("q-1", "", true),
     { kind: "notice", text: "Stopped: the queued messages wait. Send one now to go on.", level: "info" },
     { kind: "notice", text: "interrupted", level: "info" },
     ...ended(),
   ])
-  mock.thread({ session_id: "cut-turn", chat_id: "chat-cut-turn", cwd: PARSER, model: "opus", since_ms: ago(45), title: "A turn the server's end cut short", interrupted: true }, [user("Rename the crate everywhere."), text("I will start with Cargo.toml.")])
+  mock.thread({ session_id: "cut-turn", cwd: PARSER, model: "opus", since_ms: ago(45), title: "A turn the server's end cut short" }, [user("Rename the crate everywhere."), text("I will start with Cargo.toml.")])
   for (const [i, title] of ["Rename the crate", "Why is the build slow?", "Release notes for 0.4"].entries())
-    mock.thread({ session_id: `dormant${i}`, chat_id: `chat-dormant${i}`, cwd: SHOP, dormant: true, since_ms: ago(1500 * (i + 1)) }, turn(title, text("Done.")))
+    mock.thread({ session_id: `dormant${i}`, cwd: SHOP, dormant: true, since_ms: ago(1500 * (i + 1)) }, turn(title, text("Done.")))
   // On other agents: one from the user's config has the name written there.
-  mock.thread({ session_id: "codex", chat_id: "chat-codex", cwd: SHOP, model: "gpt-5.2-codex", effort: "high", since_ms: ago(8), title: "Find out why the orders of last night were charged twice", backend: { id: "codex", name: "Codex CLI" } }, turn("Why were they charged twice?", text("The job ran twice.")))
-  mock.thread({ session_id: "custom", chat_id: "chat-custom", cwd: PARSER, dormant: true, since_ms: ago(2000), title: "Move the parser's tests to their own folder", backend: { id: "house", name: "The house's own agent, second edition" } }, turn("Move the tests.", text("Done.")))
+  mock.thread({ session_id: "codex", cwd: SHOP, model: "gpt-5.2-codex", effort: "high", since_ms: ago(8), title: "Find out why the orders of last night were charged twice", backend: { id: "codex", name: "Codex CLI" } }, turn("Why were they charged twice?", text("The job ran twice.")))
+  mock.thread({ session_id: "custom", cwd: PARSER, dormant: true, since_ms: ago(2000), title: "Move the parser's tests to their own folder", backend: { id: "house", name: "The house's own agent, second edition" } }, turn("Move the tests.", text("Done.")))
   for (let i = 0; i < 40; i++) {
     mock.chat({ id: `stored${i}`, title: `Stored chat ${i}${i % 8 ? "" : ` with a title that is much longer than any row of the list could ever show, number ${i}`}`, cwd: `${HOME}/${["shop", "parser", "site"][i % 3]}`, updated_at: ago(3000 + i * 700), pinned: i === 5 }, turn(`The question of chat ${i}`, text(`The answer of chat ${i}.`)))
   }
@@ -614,12 +579,13 @@ export function run(mock: MockServer) {
 const FILES = ["Cargo.toml", "CHANGES.md", "README.md", "a folder/with spaces.md", "src/lib.rs", "src/rows.rs", "src/table.rs", ...Array.from({ length: 80 }, (_, i) => `tests/data/case_${String(i).padStart(2, "0")}.csv`)]
 
 /** The system as the sample windows have it: a folder to pick, and files. */
-export function systemOf(mock: MockServer): Native {
+export function systemOf(): Native {
   return {
     ...noNative,
-    pickFolder: async () => mock.pick(`${HOME}/picked`),
+    pickFolder: async () => `${HOME}/picked`,
     listFiles: async () => ({ files: FILES, more: false }),
     accountName: async () => "Ultan",
+    addAccount: async () => true,
   }
 }
 
@@ -654,13 +620,6 @@ export interface Show {
 export const SHOWS: Record<string, Show> = {
   commands: { thread: "live", act: (app) => write(app, "/") },
   "command-search": { thread: "live", act: (app) => write(app, "/re") },
-  "no-commands": {
-    thread: "live",
-    act(app, mock) {
-      mock.refuse.set("commands.list", { code: "busy", message: "the plugins did not list their commands in time" })
-      write(app, "/")
-    },
-  },
   files: { thread: "live", act: (app) => write(app, "Look at @src") },
   "home-files": { act: (app) => write(app, "Look at @") },
   "chips-draft": { thread: "live", act: (app) => app.composer.put(withChips("The table looks like this:")) },
@@ -685,18 +644,10 @@ export const SHOWS: Record<string, Show> = {
       await app.composer.enter()
     },
   },
-  taken: {
-    thread: "tools",
-    async act(app, mock) {
-      mock.holdSends = 1
-      say(app, "The server has it, Claude does not yet.")
-      await app.composer.enter()
-    },
-  },
   refused: {
     thread: "tools",
     async act(app, mock) {
-      mock.refuse.set("session.send", { code: "claude_failed", message: "claude was not found: is it installed?" })
+      mock.refuse.set("session.send", { code: "internal", message: "claude was not found: is it installed?" })
       app.composer.put(withChips("Nothing of this is lost:"))
       await app.composer.enter()
     },
@@ -704,7 +655,7 @@ export const SHOWS: Record<string, Show> = {
   terminal: {
     thread: "tools",
     async act(app) {
-      say(app, "/plugin install tracker")
+      say(app, "/effort huge")
       await app.composer.enter()
     },
   },
