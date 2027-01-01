@@ -1,6 +1,7 @@
 """Publish the reviewed site snapshot without replacing installers or signed registry data.
 
-Temporary bridge until the docs and plugin HTML generators produce the new design.
+Temporary bridge until the docs generator produces the new design (the plugin
+library's generator does: its pages are left as built).
 Run after the stable release's normal site build.
 """
 from pathlib import Path
@@ -9,7 +10,9 @@ import shutil
 
 source = Path("site-next")
 target = Path("site")
-excluded = {"README.md", "_shots", "lab"}
+# plugins/: the plugin library is devtools/docs/library.py's own output, in
+# this design, built from the registry; the snapshot's copies would replace it.
+excluded = {"README.md", "_shots", "lab", "plugins"}
 for item in source.iterdir():
     if item.name in excluded:
         continue
@@ -46,11 +49,6 @@ for item in source.iterdir():
             html = html.replace("tokens processed using H7</p>", "tokens processed using H7 (includes a project-set starting figure)</p>")
         else:
             html = re.sub(r'(<body\b[^>]*>)', r'\1<p class="next-release-note">H7 0.5.0 is the current stable release. This design includes a snapshot of development documentation and planned features; check your installed version.</p>', html, count=1)
-        if name == "plugins/index.html":
-            inline = re.findall(r"<style>(.*?)</style>", html, flags=re.S)
-            if inline:
-                (target / "next-plugin-filter.css").write_text("\n".join(inline), encoding="utf-8")
-                html = re.sub(r"<style>.*?</style>", '<link rel="stylesheet" href="/next-plugin-filter.css">', html, flags=re.S)
         html = html.replace("</head>", '<link rel="stylesheet" href="/next-release-note.css">\n</head>')
         dest.write_text(html, encoding="utf-8")
         # Existing clean URLs were backed by name.html. Serve the same
