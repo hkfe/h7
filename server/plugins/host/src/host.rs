@@ -214,8 +214,9 @@ pub(crate) struct HostState {
     pub svc_ctx: Mutex<Option<Ctx>>,
     /// The restarter's pending wakes: one per plugin.
     pub waking: Mutex<HashSet<String>>,
-    /// The plugins a `folder:` or `file:` trigger is waking now: one wake
-    /// per plugin, however many thread entries fire it at once.
+    /// The plugins a `folder:`, `file:` or `tool:` trigger is waking now:
+    /// one wake per plugin, however many thread entries or tool calls fire
+    /// it at once.
     pub opening: Mutex<HashSet<String>>,
     /// Held by `reload`, `adopt` and `forget` for their whole run.
     pub manage: tokio::sync::Mutex<()>,
@@ -229,8 +230,8 @@ pub(crate) struct HostState {
     pub listings: watch::Sender<Listings>,
 }
 
-/// A claim on waking one plugin from `PluginHost::opened`, let go when
-/// dropped.
+/// A claim on waking one plugin from `PluginHost::opened` or
+/// `PluginHost::tool_called`, let go when dropped.
 struct Opening<'a> {
     state: &'a HostState,
     name: String,
@@ -527,6 +528,8 @@ impl PluginHost {
             listings: watch::Sender::new(Arc::default()),
         });
         first_use.attach(&state);
+        // A call to a lazy plugin's tool wakes it through the host.
+        shared.tools.attach(Arc::downgrade(&state));
         state.send_listings();
         state.recompute_eager();
         kernel.register_with(pattern, Arc::new(PluginFactory { shared }), cfg.policy);
@@ -817,6 +820,51 @@ impl PluginHost {
             }
         }
         woke
+    }
+
+    /// The agent called `plugin`'s `tool` (its name in `[tools]`) and
+    /// `plugin` has not taken it: wakes it when one of its `tool:`
+    /// triggers matches, written or derived (plugin API v3 12), writes the
+    /// trigger to its log, and waits for its start. A call that comes
+    /// while another wakes it waits for the same start. False when no
+    /// trigger matches, the plugin is eager, or it is held after a stop.
+    pub(crate) async fn tool_called(&self, plugin: &str, tool: &str) -> bool {
+        let s = &self.0;
+        if s.is_eager(plugin) {
+            return false;
+        }
+        let Some(spec) = s.spec(plugin) else {
+            return false;
+        };
+        let Ok(Load::Lazy(triggers)) = load_of(&spec) else {
+            return false;
+        };
+        let called = Happening::Tool { plugin, tool };
+        let Some(hit) = triggers.into_iter().find(|t| t.matches(plugin, &called)) else {
+            return false;
+        };
+        // Parked: it never ran. Live: it is starting (or runs, and the
+        // wake below answers at once).
+        let (Ok(kernel), Ok(addr)) = (s.kernel(), s.plugin_addr(plugin)) else {
+            return false;
+        };
+        if !matches!(kernel.presence(&addr), Presence::Parked | Presence::Live) {
+            return false;
+        }
+        drop(kernel);
+        // The first call writes the cause; the others wait for the same start.
+        let claim = Opening::claim(s, plugin);
+        if claim.is_some() && s.waits(plugin) {
+            let line = format!("loaded by {}", Cause::Trigger(hit));
+            s.shared.books.with(plugin, |b| b.write(Level::Info, &line));
+        }
+        match self.ensure_plugin(plugin).await {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(plugin = %plugin, error = %e, "waking a lazy plugin for its tool failed");
+                false
+            }
+        }
     }
 
     /// Wakes `name` and waits for its start. Its own failure to start is
@@ -1510,10 +1558,10 @@ fn load_of(spec: &PluginSpec) -> Result<Load, String> {
 /// Whether the manifest makes `spec` eager: `[load] eager`, a forced
 /// scope (a hook scope among them), a manifest the catalog refuses (its
 /// stop at start is the visible error, never a silent lazy plugin), or a
-/// written trigger nothing in 0.6 fires (`row:`, `tool:`; decision 12).
-/// `folder:` and `file:` wait for a thread to open (`PluginHost::opened`).
-/// Derived triggers never make it eager: a derived `tool:` waits, as the
-/// plugin did before triggers were derived.
+/// written trigger nothing in 0.6 fires (`row:`; decision 12).
+/// `folder:` and `file:` wait for a thread to open (`PluginHost::opened`),
+/// and `tool:`, written or derived, for the agent's first call
+/// (`PluginHost::tool_called`).
 fn eager_by_manifest(spec: &PluginSpec) -> bool {
     let m = &spec.manifest;
     let forced = match catalog::uses(m, h7_services_api::registry::GRANTS) {
@@ -1523,9 +1571,7 @@ fn eager_by_manifest(spec: &PluginSpec) -> bool {
     let on: Vec<&str> = m.load.on.iter().map(String::as_str).collect();
     match plan(&spec.name, &on, m.load.eager, forced) {
         Err(_) | Ok(Load::Eager(_)) => true,
-        Ok(Load::Lazy(triggers)) => {
-            (triggers.iter()).any(|t| matches!(t, Trigger::Row(_) | Trigger::Tool(_)))
-        }
+        Ok(Load::Lazy(triggers)) => (triggers.iter()).any(|t| matches!(t, Trigger::Row(_))),
         Ok(Load::Library) => false,
     }
 }
@@ -1551,7 +1597,7 @@ fn start_reason(spec: &PluginSpec) -> Option<String> {
     let on: Vec<&str> = m.load.on.iter().map(String::as_str).collect();
     match plan(&spec.name, &on, false, None).ok()? {
         Load::Lazy(triggers) => (triggers.into_iter())
-            .find(|t| matches!(t, Trigger::Row(_) | Trigger::Tool(_)))
+            .find(|t| matches!(t, Trigger::Row(_)))
             .map(|t| format!("nothing fires {t} yet")),
         _ => None,
     }
