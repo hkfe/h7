@@ -1,23 +1,32 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 //! Plan 9 Task 4: the ported gate with async hooks, typed rule errors and
-//! kept rules (session, folder, global, config).
+//! kept rules (session, folder, global, config). Plugin API v3 V1.4:
+//! plugins' `tool.check` in the gate, and one decision per call.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use h7_kernel::Address;
 use h7_kernel::store::BoxFuture;
+use h7_services_api::pb::plugins::{HookAnswer, RunHookReply};
+use h7_services_api::pb::thread as t;
+use h7_services_api::rt::{HookInfo, ServiceError};
 use h7_threads::ThreadError;
 use h7_threads::approval::gate::{
-    ApprovalHooks, Final, GateRequest, Narrow, NoHooks, OfferChoice, RuleScope, Verdicts,
-    ask_hooks, compose,
+    ApprovalHooks, DECIDED_MAX, Decided, Eligible, Final, GateRequest, Narrow, NoHooks, Offer,
+    OfferChoice, RuleScope, Verdicts, ask_hooks, compose,
 };
 use h7_threads::approval::kept::{
     ApprovalsConfig, KeptRules, SharedRules, eligible, everywhere_ok, offer,
 };
+use h7_threads::approval::narrow;
+use h7_threads::approval::plugins::{GateHooks, HOST, PluginHooks, tool_check};
 use h7_threads::approval::rules::Rule;
 use h7_threads::codes;
+use h7_threads::hooks::HookChains;
 use serde_json::json;
 
 fn request(cwd: &Path) -> GateRequest {
@@ -30,6 +39,8 @@ fn request(cwd: &Path) -> GateRequest {
         agent_id: None,
         tool_use_id: None,
         mode: "default".into(),
+        turn: 2,
+        backend: "codex".into(),
         eligible: vec![],
         offer: None,
     }
@@ -299,6 +310,435 @@ fn offers_name_only_scopes_the_rule_means_the_same_in() {
         "without a home, session only"
     );
     assert_eq!(offer("AskUserQuestion", &json!({}), true), None);
+}
+
+/// A plugin host whose `tool.check` chain answers `reply` (or never),
+/// with `fail` as its holders' strictest `fail` choice, counting runs.
+struct Chains {
+    reply: Option<RunHookReply>,
+    fail: Option<&'static str>,
+    runs: Arc<AtomicUsize>,
+}
+
+impl Chains {
+    fn answering(answers: Vec<HookAnswer>) -> Chains {
+        Chains {
+            reply: Some(RunHookReply {
+                answers,
+                ..RunHookReply::default()
+            }),
+            fail: Some("ask"),
+            runs: Arc::default(),
+        }
+    }
+
+    fn stuck(fail: &'static str) -> Chains {
+        Chains {
+            reply: None,
+            fail: Some(fail),
+            runs: Arc::default(),
+        }
+    }
+}
+
+impl HookChains for Chains {
+    fn held(&self, _point: &str) -> usize {
+        1
+    }
+
+    fn fail(&self, _point: &str) -> Option<String> {
+        self.fail.map(String::from)
+    }
+
+    fn run(
+        &self,
+        _point: &'static HookInfo,
+        _input: Vec<u8>,
+        _deadline: Duration,
+    ) -> BoxFuture<'static, Result<RunHookReply, ServiceError>> {
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        let reply = self.reply.clone();
+        Box::pin(async move {
+            match reply {
+                Some(r) => Ok(r),
+                None => std::future::pending().await,
+            }
+        })
+    }
+}
+
+fn verdict(v: t::HookVerdict, reason: Option<&str>) -> t::HookVerdictOut {
+    t::HookVerdictOut {
+        verdict: v as i32,
+        reason: reason.map(String::from),
+        ..t::HookVerdictOut::default()
+    }
+}
+
+fn said(plugin: &str, out: t::HookVerdictOut) -> HookAnswer {
+    HookAnswer {
+        plugin: plugin.into(),
+        out: Some(out),
+        ms: 4,
+        code: None,
+        lost: false,
+    }
+}
+
+fn cargo_rule() -> Eligible {
+    Eligible {
+        rule: Rule::parse_spec("Bash(cargo test)").unwrap(),
+        scope: RuleScope::Session,
+        label: "cargo test".into(),
+    }
+}
+
+fn cargo_offer() -> Offer {
+    Offer {
+        rule: Rule::parse_spec("Bash(cargo test)").unwrap(),
+        label: "cargo test".into(),
+        scopes: RuleScope::OFFERABLE.to_vec(),
+    }
+}
+
+/// The gate's decision for `request` with a rule covering it, over the
+/// approvals rules `rules` and plugins answering through `chains`.
+async fn gate(rules: Arc<dyn ApprovalHooks>, chains: Chains) -> (Final, Option<Verdicts>) {
+    let dir = tempfile::tempdir().unwrap();
+    let hooks = GateHooks::new(rules, Arc::new(PluginHooks::new(Arc::new(chains))));
+    let v = ask_hooks(&hooks, request(dir.path())).await;
+    let got = compose(&[cargo_rule()], Some(cargo_offer()), v.as_ref());
+    (got, v)
+}
+
+async fn plugins_only(chains: Chains) -> (Final, Option<Verdicts>) {
+    gate(Arc::new(NoHooks), chains).await
+}
+
+#[tokio::test]
+async fn a_plugin_deny_stops_the_tool_even_where_a_rule_allows() {
+    let chains = Chains::answering(vec![said(
+        "guard",
+        verdict(t::HookVerdict::Deny, Some("tests are red")),
+    )]);
+    let (got, v) = plugins_only(chains).await;
+    assert_eq!(
+        got,
+        Final::Deny {
+            by: "guard".into(),
+            reason: "tests are red".into()
+        }
+    );
+    let rows = v.unwrap().hooked;
+    assert_eq!(rows.len(), 1, "the deny is logged as thread.hooked");
+    assert_eq!(rows[0].point, "tool.check");
+    assert_eq!(rows[0].plugin, "guard");
+}
+
+#[tokio::test]
+async fn a_plugin_ask_opens_the_approval_card() {
+    let chains = Chains::answering(vec![said("guard", verdict(t::HookVerdict::Ask, None))]);
+    let (got, _) = plugins_only(chains).await;
+    assert_eq!(
+        got,
+        Final::Ask {
+            offer: Some(cargo_offer())
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_plugin_pass_leaves_the_decision_as_it_was() {
+    let chains = Chains::answering(vec![said("guard", verdict(t::HookVerdict::Pass, None))]);
+    let (got, v) = plugins_only(chains).await;
+    assert!(matches!(got, Final::Allow { .. }), "{got:?}");
+    assert!(v.unwrap().hooked.is_empty(), "a pass is not logged");
+    // With no rule covering it, a pass still asks.
+    let v = Verdicts {
+        answers: vec![("guard".into(), Narrow::Pass, OfferChoice::default())],
+        ..Verdicts::default()
+    };
+    assert!(matches!(
+        compose(&[], Some(cargo_offer()), Some(&v)),
+        Final::Ask { offer: Some(_) }
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_plugin_that_does_not_answer_in_time_counts_as_its_fail_choice() {
+    let (got, v) = plugins_only(Chains::stuck("deny")).await;
+    assert!(
+        matches!(&got, Final::Deny { by, .. } if by == HOST),
+        "a guard that chose deny still denies: {got:?}"
+    );
+    assert_eq!(v.unwrap().missing, vec![HOST.to_string()]);
+    let (got, _) = plugins_only(Chains::stuck("ask")).await;
+    assert!(matches!(got, Final::Ask { .. }), "{got:?}");
+    // A timeout the host saw: the answer is the plugin's fail choice.
+    let mut slow = said(
+        "slow",
+        verdict(t::HookVerdict::Deny, Some("slow took too long")),
+    );
+    slow.code = Some("h7/plugin_hook_timeout".into());
+    let (got, v) = plugins_only(Chains::answering(vec![slow])).await;
+    assert!(
+        matches!(&got, Final::Deny { by, .. } if by == "slow"),
+        "{got:?}"
+    );
+    let v = v.unwrap();
+    assert_eq!(v.missing, vec!["slow".to_string()]);
+    assert_eq!(v.hooked[0].code.as_deref(), Some("h7/plugin_hook_timeout"));
+}
+
+#[tokio::test]
+async fn a_lost_guard_makes_a_covered_request_ask() {
+    let mut lost = said(
+        "guard",
+        verdict(t::HookVerdict::Ask, Some("guard is stopped")),
+    );
+    lost.lost = true;
+    let (got, v) = plugins_only(Chains::answering(vec![lost])).await;
+    assert!(
+        matches!(got, Final::Ask { .. }),
+        "never auto-allowed: {got:?}"
+    );
+    assert_eq!(v.unwrap().lost, vec!["guard".to_string()]);
+}
+
+#[tokio::test]
+async fn a_hook_can_take_the_offer_away_or_narrow_its_scopes() {
+    let with_offer = |suppress: bool, scopes: &[&str]| {
+        let mut out = verdict(t::HookVerdict::Ask, None);
+        out.offer = Some(t::OfferChoice {
+            suppress,
+            scopes: scopes.iter().map(|s| s.to_string()).collect(),
+        });
+        Chains::answering(vec![said("guard", out)])
+    };
+    let (got, _) = plugins_only(with_offer(true, &[])).await;
+    assert_eq!(got, Final::Ask { offer: None }, "Offer = \"none\"");
+    let (got, _) = plugins_only(with_offer(false, &["session", "global"])).await;
+    let Final::Ask { offer: Some(o) } = got else {
+        panic!("expected an offer: {got:?}");
+    };
+    assert_eq!(o.scopes, vec![RuleScope::Session, RuleScope::Global]);
+    let (got, _) = plugins_only(with_offer(false, &["everywhere"])).await;
+    assert_eq!(
+        got,
+        Final::Ask { offer: None },
+        "no scope the gate knows: nothing left to offer"
+    );
+}
+
+#[tokio::test]
+async fn a_plugin_cannot_turn_an_ask_from_rules_into_an_allow() {
+    let rules = Arc::new(Slow(Duration::ZERO, Narrow::Ask));
+    let chains = Chains::answering(vec![said("guard", verdict(t::HookVerdict::Pass, None))]);
+    let (got, v) = gate(rules, chains).await;
+    assert!(matches!(got, Final::Ask { .. }), "{got:?}");
+    let names: Vec<&str> = (v.as_ref().unwrap().answers.iter())
+        .map(|(by, _, _)| by.as_str())
+        .collect();
+    assert_eq!(names, vec!["p", "guard"], "rules first, then plugins");
+    // A rules deny wins over a plugin's ask.
+    let rules = Arc::new(Slow(
+        Duration::ZERO,
+        Narrow::Deny {
+            reason: "no".into(),
+        },
+    ));
+    let chains = Chains::answering(vec![said("guard", verdict(t::HookVerdict::Ask, None))]);
+    let (got, _) = gate(rules, chains).await;
+    assert!(
+        matches!(&got, Final::Deny { by, .. } if by == "p"),
+        "{got:?}"
+    );
+}
+
+#[tokio::test]
+async fn no_guard_means_no_chain_runs() {
+    struct Nobody(Arc<AtomicUsize>);
+    impl HookChains for Nobody {
+        fn held(&self, _point: &str) -> usize {
+            0
+        }
+        fn fail(&self, _point: &str) -> Option<String> {
+            None
+        }
+        fn run(
+            &self,
+            _point: &'static HookInfo,
+            _input: Vec<u8>,
+            _deadline: Duration,
+        ) -> BoxFuture<'static, Result<RunHookReply, ServiceError>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(RunHookReply::default()) })
+        }
+    }
+    let runs = Arc::new(AtomicUsize::new(0));
+    let hooks = PluginHooks::new(Arc::new(Nobody(runs.clone())));
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!hooks.active(dir.path()));
+    assert_eq!(
+        ask_hooks(&GateHooks::none(), request(dir.path())).await,
+        Some(Verdicts::default())
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn the_tool_check_input_says_what_the_call_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = tool_check(&request(dir.path()));
+    assert_eq!(input.thread, "h7://you/laptop/thread/1");
+    assert_eq!(input.turn, 2);
+    assert_eq!(input.call, None, "the backend asks before H7 logs the call");
+    assert_eq!(input.kind, t::ToolKind::Run as i32);
+    let view = input.view.unwrap();
+    assert_eq!(
+        (view.verb.as_str(), view.target.as_str()),
+        ("Run", "cargo test")
+    );
+    assert_eq!(input.tool, "Bash");
+    assert_eq!(input.backend, "codex");
+    assert_eq!(input.mode.as_deref(), Some("default"));
+    let raw: serde_json::Value = serde_json::from_str(&input.input_json).unwrap();
+    assert_eq!(raw, json!({"command": "cargo test"}));
+}
+
+#[test]
+fn the_gate_keeps_one_decision_per_call() {
+    let mut decided = Decided::default();
+    let v = Verdicts {
+        answers: vec![("guard".into(), Narrow::Ask, OfferChoice::default())],
+        hooked: vec![t::HookedEvent::default()],
+        ..Verdicts::default()
+    };
+    decided.keep("tu1".into(), Some(v));
+    let kept = decided.get("tu1").unwrap().as_ref().unwrap();
+    assert_eq!(kept.answers.len(), 1);
+    assert!(kept.hooked.is_empty(), "logged once, not again");
+    decided.keep("tu2".into(), None);
+    assert_eq!(
+        decided.get("tu2"),
+        Some(&None),
+        "a missed deadline is kept too"
+    );
+    decided.end("tu1");
+    assert_eq!(decided.get("tu1"), None, "the result ends it");
+    for n in 0..DECIDED_MAX + 5 {
+        decided.keep(format!("c{n}"), None);
+    }
+    assert_eq!(decided.len(), DECIDED_MAX);
+    assert_eq!(decided.get("c0"), None, "the oldest goes first");
+    decided.clear();
+    assert!(decided.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_rules_never_throw_away_a_plugins_deny() {
+    // Rules that never answer in time, beside a guard that denies.
+    let rules = Arc::new(Slow(Duration::from_secs(60), Narrow::Pass));
+    let chains = Chains::answering(vec![said(
+        "guard",
+        verdict(t::HookVerdict::Deny, Some("tests are red")),
+    )]);
+    let (got, v) = gate(rules, chains).await;
+    assert_eq!(
+        got,
+        Final::Deny {
+            by: "guard".into(),
+            reason: "tests are red".into()
+        }
+    );
+    let v = v.unwrap();
+    assert_eq!(
+        v.missing,
+        vec![narrow::BY.to_string()],
+        "the rules count as ask"
+    );
+    assert_eq!(v.hooked.len(), 1, "the guard's deny is still logged");
+}
+
+/// A plugin host that is still starting: it starts after `after` (never
+/// when `None`), then its chain answers as `chains` does.
+struct Starting {
+    chains: Chains,
+    starting: Arc<AtomicBool>,
+    after: Option<Duration>,
+}
+
+impl HookChains for Starting {
+    fn held(&self, point: &str) -> usize {
+        if self.starting() {
+            0
+        } else {
+            self.chains.held(point)
+        }
+    }
+
+    fn fail(&self, point: &str) -> Option<String> {
+        self.chains.fail(point)
+    }
+
+    fn starting(&self) -> bool {
+        self.starting.load(Ordering::SeqCst)
+    }
+
+    fn started(&self) -> BoxFuture<'static, ()> {
+        let (starting, after) = (self.starting.clone(), self.after);
+        Box::pin(async move {
+            match after {
+                Some(after) => tokio::time::sleep(after).await,
+                None => std::future::pending().await,
+            }
+            starting.store(false, Ordering::SeqCst);
+        })
+    }
+
+    fn run(
+        &self,
+        point: &'static HookInfo,
+        input: Vec<u8>,
+        deadline: Duration,
+    ) -> BoxFuture<'static, Result<RunHookReply, ServiceError>> {
+        self.chains.run(point, input, deadline)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_guard_is_not_skipped_while_the_plugin_host_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let deny = || {
+        Chains::answering(vec![said(
+            "guard",
+            verdict(t::HookVerdict::Deny, Some("tests are red")),
+        )])
+    };
+    // The host starts a second later: the gate waits for it.
+    let hooks = PluginHooks::new(Arc::new(Starting {
+        chains: deny(),
+        starting: Arc::new(AtomicBool::new(true)),
+        after: Some(Duration::from_secs(1)),
+    }));
+    assert!(hooks.active(dir.path()), "asked though nobody holds it yet");
+    assert!(hooks.warming() > Duration::ZERO);
+    let v = ask_hooks(&hooks, request(dir.path())).await;
+    let got = compose(&[cargo_rule()], Some(cargo_offer()), v.as_ref());
+    assert!(
+        matches!(&got, Final::Deny { by, .. } if by == "guard"),
+        "{got:?}"
+    );
+    // A host that never starts: the request asks, never auto-allowed.
+    let hooks = PluginHooks::new(Arc::new(Starting {
+        chains: deny(),
+        starting: Arc::new(AtomicBool::new(true)),
+        after: None,
+    }));
+    let v = ask_hooks(&hooks, request(dir.path())).await;
+    let got = compose(&[cargo_rule()], Some(cargo_offer()), v.as_ref());
+    assert!(matches!(got, Final::Ask { .. }), "{got:?}");
+    assert_eq!(v.unwrap().missing, vec![HOST.to_string()]);
 }
 
 #[test]

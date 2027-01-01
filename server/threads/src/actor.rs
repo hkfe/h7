@@ -20,23 +20,26 @@ use h7_kernel::{
     ActorFault, AddrPattern, Address, Behaviour, Body, Ctx, Factory, Grant, Hash, Kind, Letter,
     MsgId, Timer,
 };
+use h7_services_api::pb::thread::SendOrigin;
 use h7_services_api::{pb, problem};
 use h7_store::blob::{BlobSpace, BlobStore};
 use h7_store::catchup::CatchUp;
 use h7_store::log::Appended;
 use h7_store::store::Store;
-use h7_warden::{Budgets, budget_chain};
+use h7_warden::{Budgets, Taint, budget_chain};
 use prost::Message;
 use tokio::sync::mpsc;
 
 use crate::ThreadError;
-use crate::approval::gate::{ApprovalHooks, NoHooks};
+use crate::approval::gate::{ApprovalHooks, Decided};
 use crate::approval::kept::{KeptRules, RULES_FILE, SharedRules};
+use crate::approval::plugins::GateHooks;
 use crate::budgets::LogBudgets;
 use crate::children::{Opened, ThreadChildren};
 use crate::codes;
 use crate::facts::{RecordFacts, SchemaFacts};
 use crate::grants::{IssuedGrant, NodeGrants, check_create};
+use crate::hooks::{HookChains, NoChains, Sending};
 use crate::kinds::thread as tk;
 use crate::msg::{CreateThread, ForkOf, Say, ThreadKind, ThreadMsg, ThreadReply};
 use crate::route::{NoFollower, Route, RouteFollower};
@@ -58,7 +61,15 @@ pub struct ThreadDeps {
     pub tiers: Arc<dyn TierSink>,
     pub notices: Arc<dyn NoticeSink>,
     pub tools: Arc<dyn ToolCheck>,
+    /// The gate's hooks: the approvals service's rules and plugins'
+    /// `tool.check` ([`GateHooks`]).
     pub hooks: Arc<dyn ApprovalHooks>,
+    /// The plugin host as the thread runs its own hook points
+    /// (`turn.on_stop`).
+    pub chains: Arc<dyn HookChains>,
+    /// How many times `turn.on_stop` may keep the agent going after one
+    /// message of the person's (`[hooks] max_continues`).
+    pub max_continues: u32,
     pub rules: Arc<SharedRules>,
     pub kept: Arc<KeptRules>,
     pub isolation: Isolation,
@@ -98,7 +109,9 @@ impl ThreadDeps {
             tiers: Arc::new(NullTier),
             notices: Arc::new(TracingNotices),
             tools: Arc::new(GrantTools),
-            hooks: Arc::new(NoHooks),
+            hooks: Arc::new(GateHooks::none()),
+            chains: Arc::new(NoChains),
+            max_continues: h7_config::Hooks::MAX_CONTINUES,
             rules: Arc::new(SharedRules::open(home.join(RULES_FILE))),
             kept: Arc::new(KeptRules::default()),
             isolation: Isolation {
@@ -138,6 +151,14 @@ impl ThreadDeps {
     }
     pub fn with_hooks(mut self, hooks: Arc<dyn ApprovalHooks>) -> Self {
         self.hooks = hooks;
+        self
+    }
+    pub fn with_chains(mut self, chains: Arc<dyn HookChains>) -> Self {
+        self.chains = chains;
+        self
+    }
+    pub fn with_max_continues(mut self, max: u32) -> Self {
+        self.max_continues = max;
         self
     }
     pub fn with_kept(mut self, kept: KeptRules) -> Self {
@@ -329,6 +350,9 @@ pub struct ThreadActor {
     pub(crate) asks: BTreeMap<String, crate::approve::OpenAsk>,
     /// Each open prompt's own deadline, cancelled when it is answered.
     pub(crate) prompt_timers: BTreeMap<String, Timer>,
+    /// The gate's one decision per tool call (plugin API v3 8.6). Memory
+    /// only: it ends with the call's result or the session.
+    pub(crate) decided: Decided,
     /// Set while `cool` reads what is left on the tap: asks then deny at
     /// once instead of opening a prompt that the stop would cancel.
     pub(crate) cooling: bool,
@@ -372,6 +396,11 @@ pub struct ThreadActor {
     /// The hot session's pid the keeper was told: a backend that starts
     /// its process again (a lost chat's fallback) runs under a new one.
     told_pid: Option<u32>,
+    /// How many times `turn.on_stop` kept the agent going since the
+    /// person's last message. Memory only: a restart starts it again.
+    pub(crate) continues: u32,
+    /// The end of the running turn's agent text, for `turn.on_stop`.
+    pub(crate) turn_text: String,
 }
 
 /// Told when a command goes to a backend that lacks the conversation
@@ -513,6 +542,7 @@ impl ThreadActor {
             ticker: None,
             asks: BTreeMap::new(),
             prompt_timers: BTreeMap::new(),
+            decided: Decided::default(),
             cooling: false,
             summarizing: false,
             opened: Arc::new(Mutex::new(Opened::default())),
@@ -528,6 +558,8 @@ impl ThreadActor {
             held: false,
             returning: false,
             told_pid: None,
+            continues: 0,
+            turn_text: String::new(),
         }
     }
 
@@ -1023,19 +1055,21 @@ impl ThreadActor {
         say: Say,
         cause: MsgId,
     ) -> Result<ThreadReply, ActorFault> {
-        Ok(match self.say(ctx, say, cause).await? {
+        Ok(match self.say(ctx, say, cause, SendOrigin::Person).await? {
             Delivery::Refused(reply) => reply,
             Delivery::Sent { .. } | Delivery::Queued { .. } => ThreadReply::Accepted,
         })
     }
 
-    /// A message for the session: sent now, or queued behind the running
-    /// turn (or older queued messages).
+    /// A message for the session from `origin`: sent now, or queued
+    /// behind the running turn (or older queued messages). A plugin may
+    /// hold it back as it goes: then it waits in the queue (`hooks.rs`).
     pub(crate) async fn say(
         &mut self,
         ctx: &Ctx,
         say: Say,
         cause: MsgId,
+        origin: SendOrigin,
     ) -> Result<Delivery, ActorFault> {
         if let Some(refused) = self.say_checks() {
             return Ok(Delivery::Refused(refused));
@@ -1058,10 +1092,47 @@ impl ThreadActor {
             }
             return Ok(Delivery::Queued { id });
         }
-        Ok(match self.send_say(ctx, say, cause).await? {
-            reply @ ThreadReply::Failed { .. } => Delivery::Refused(reply),
+        self.send_now(ctx, say, cause, origin).await
+    }
+
+    /// Sends a message at once, unless `prompt.before_send` holds it
+    /// back: then it waits in the queue, paused.
+    pub(crate) async fn send_now(
+        &mut self,
+        ctx: &Ctx,
+        say: Say,
+        cause: MsgId,
+        origin: SendOrigin,
+    ) -> Result<Delivery, ActorFault> {
+        let (say, taint, chips) = match self.before_send(ctx, say, origin).await? {
+            Sending::Go(say, taint, chips) => (say, taint, chips),
+            Sending::Held(say) => return self.hold_back(ctx, say).await,
+        };
+        let reply = self.send_say(ctx, say, cause, origin, taint).await?;
+        Ok(match reply {
+            reply @ ThreadReply::Failed { .. } => {
+                self.chips_unsent(ctx, &chips).await?;
+                Delivery::Refused(reply)
+            }
             _ => Delivery::Sent { seq: self.sent_seq },
         })
+    }
+
+    /// Queues a message a plugin held back. When it is the only one
+    /// waiting, or the queue was paused already, the queue pauses, so it
+    /// waits until the person sends it again. Else the messages before
+    /// it still go: the queue runs the point again when it comes to this
+    /// one, and pauses there if the plugin still holds it back.
+    pub(crate) async fn hold_back(&mut self, ctx: &Ctx, say: Say) -> Result<Delivery, ActorFault> {
+        let paused = self.state.queue.is_paused();
+        let id = match self.hold(ctx, say).await? {
+            Ok(id) => id,
+            Err(refused) => return Ok(Delivery::Refused(refused)),
+        };
+        if paused || self.state.queue.len() <= 1 {
+            self.pause_queue(ctx).await?;
+        }
+        Ok(Delivery::Queued { id })
     }
 
     /// Why this thread takes no message: it was never created, or it is a
@@ -1085,11 +1156,16 @@ impl ThreadActor {
     /// Sends a message to the session (heated first) and marks the turn
     /// asked for. The session logs it as `thread.user_message` before the
     /// CLI gets it; `sent_seq` is that entry (0 when it cannot be found).
+    /// A message from anyone but a `turn.on_stop` hook starts the count
+    /// of continues again. `taint` marks the entry: a message a plugin
+    /// rewrote carries the plugin taint.
     pub(crate) async fn send_say(
         &mut self,
         ctx: &Ctx,
         say: Say,
         cause: MsgId,
+        origin: SendOrigin,
+        taint: Taint,
     ) -> Result<ThreadReply, ActorFault> {
         self.sent_seq = 0;
         self.relaunch_now(ctx).await?;
@@ -1179,7 +1255,7 @@ impl ThreadActor {
             images: say.images,
         };
         if let Some(hot) = &self.hot
-            && let Err(e) = hot.send(input, Some(cause)).await
+            && let Err(e) = hot.send_marked(input, Some(cause), taint.bits()).await
         {
             // No turn started, so the thread is not busy: a `Busy` sent
             // before the write would never be cleared (no `TurnEnded`).
@@ -1196,6 +1272,9 @@ impl ThreadActor {
         self.sent_seq = self.user_message_after(before.0, before.1).await;
         self.chips_sent(ctx, &chips).await?;
         self.asked = true;
+        if origin != SendOrigin::Continue {
+            self.continues = 0;
+        }
         self.deps.tiers.tier(TierEvent::Busy {
             thread: self.me.clone(),
             busy: true,
@@ -1624,6 +1703,7 @@ impl ThreadActor {
         match body {
             EventBody::Started { .. } if agent.is_none() => self.retell_pid(),
             EventBody::TurnStarted if agent.is_none() => {
+                self.turn_text.clear();
                 self.deps.tiers.tier(TierEvent::Busy {
                     thread: self.me.clone(),
                     busy: true,
@@ -1668,6 +1748,11 @@ impl ThreadActor {
             | EventBody::ApprovalCancelled { .. }) => {
                 self.ask(ctx, agent, body).await?;
             }
+            EventBody::Text { text } if agent.is_none() => {
+                crate::hooks::keep_text(&mut self.turn_text, &text);
+            }
+            // The call ran: a later request is another call.
+            EventBody::ToolResult { id, .. } => self.decided.end(&id),
             _ => {}
         }
         Ok(())
