@@ -423,7 +423,10 @@ impl ThreadActor {
         }
         let delivery = match self.say_checks() {
             Some(refused) => Delivery::Refused(refused),
-            None => match self.send_say(ctx, say, letter.trace()).await? {
+            None => match self
+                .send_say(ctx, say, letter.trace(), pb::thread::SendOrigin::Person)
+                .await?
+            {
                 reply @ ThreadReply::Failed { .. } => Delivery::Refused(reply),
                 _ => Delivery::Sent { seq: self.sent_seq },
             },

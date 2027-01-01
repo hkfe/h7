@@ -20,6 +20,7 @@ use h7_kernel::{
     ActorFault, AddrPattern, Address, Behaviour, Body, Ctx, Factory, Grant, Hash, Kind, Letter,
     MsgId, Timer,
 };
+use h7_services_api::pb::thread::SendOrigin;
 use h7_services_api::{pb, problem};
 use h7_store::blob::{BlobSpace, BlobStore};
 use h7_store::catchup::CatchUp;
@@ -38,6 +39,7 @@ use crate::children::{Opened, ThreadChildren};
 use crate::codes;
 use crate::facts::{RecordFacts, SchemaFacts};
 use crate::grants::{IssuedGrant, NodeGrants, check_create};
+use crate::hooks::{HookChains, NoChains};
 use crate::kinds::thread as tk;
 use crate::msg::{CreateThread, ForkOf, Say, ThreadKind, ThreadMsg, ThreadReply};
 use crate::route::{NoFollower, Route, RouteFollower};
@@ -62,6 +64,12 @@ pub struct ThreadDeps {
     /// The gate's hooks: the approvals service's rules and plugins'
     /// `tool.check` ([`GateHooks`]).
     pub hooks: Arc<dyn ApprovalHooks>,
+    /// The plugin host as the thread runs its own hook points
+    /// (`turn.on_stop`).
+    pub chains: Arc<dyn HookChains>,
+    /// How many times `turn.on_stop` may keep the agent going after one
+    /// message of the person's (`[hooks] max_continues`).
+    pub max_continues: u32,
     pub rules: Arc<SharedRules>,
     pub kept: Arc<KeptRules>,
     pub isolation: Isolation,
@@ -102,6 +110,8 @@ impl ThreadDeps {
             notices: Arc::new(TracingNotices),
             tools: Arc::new(GrantTools),
             hooks: Arc::new(GateHooks::none()),
+            chains: Arc::new(NoChains),
+            max_continues: h7_config::Hooks::MAX_CONTINUES,
             rules: Arc::new(SharedRules::open(home.join(RULES_FILE))),
             kept: Arc::new(KeptRules::default()),
             isolation: Isolation {
@@ -141,6 +151,14 @@ impl ThreadDeps {
     }
     pub fn with_hooks(mut self, hooks: Arc<dyn ApprovalHooks>) -> Self {
         self.hooks = hooks;
+        self
+    }
+    pub fn with_chains(mut self, chains: Arc<dyn HookChains>) -> Self {
+        self.chains = chains;
+        self
+    }
+    pub fn with_max_continues(mut self, max: u32) -> Self {
+        self.max_continues = max;
         self
     }
     pub fn with_kept(mut self, kept: KeptRules) -> Self {
@@ -378,6 +396,11 @@ pub struct ThreadActor {
     /// The hot session's pid the keeper was told: a backend that starts
     /// its process again (a lost chat's fallback) runs under a new one.
     told_pid: Option<u32>,
+    /// How many times `turn.on_stop` kept the agent going since the
+    /// person's last message. Memory only: a restart starts it again.
+    pub(crate) continues: u32,
+    /// The end of the running turn's agent text, for `turn.on_stop`.
+    pub(crate) turn_text: String,
 }
 
 /// Told when a command goes to a backend that lacks the conversation
@@ -535,6 +558,8 @@ impl ThreadActor {
             held: false,
             returning: false,
             told_pid: None,
+            continues: 0,
+            turn_text: String::new(),
         }
     }
 
@@ -1065,7 +1090,8 @@ impl ThreadActor {
             }
             return Ok(Delivery::Queued { id });
         }
-        Ok(match self.send_say(ctx, say, cause).await? {
+        let reply = self.send_say(ctx, say, cause, SendOrigin::Person).await?;
+        Ok(match reply {
             reply @ ThreadReply::Failed { .. } => Delivery::Refused(reply),
             _ => Delivery::Sent { seq: self.sent_seq },
         })
@@ -1092,11 +1118,14 @@ impl ThreadActor {
     /// Sends a message to the session (heated first) and marks the turn
     /// asked for. The session logs it as `thread.user_message` before the
     /// CLI gets it; `sent_seq` is that entry (0 when it cannot be found).
+    /// A message from anyone but a `turn.on_stop` hook starts the count
+    /// of continues again.
     pub(crate) async fn send_say(
         &mut self,
         ctx: &Ctx,
         say: Say,
         cause: MsgId,
+        origin: SendOrigin,
     ) -> Result<ThreadReply, ActorFault> {
         self.sent_seq = 0;
         self.relaunch_now(ctx).await?;
@@ -1203,6 +1232,9 @@ impl ThreadActor {
         self.sent_seq = self.user_message_after(before.0, before.1).await;
         self.chips_sent(ctx, &chips).await?;
         self.asked = true;
+        if origin != SendOrigin::Continue {
+            self.continues = 0;
+        }
         self.deps.tiers.tier(TierEvent::Busy {
             thread: self.me.clone(),
             busy: true,
@@ -1631,6 +1663,7 @@ impl ThreadActor {
         match body {
             EventBody::Started { .. } if agent.is_none() => self.retell_pid(),
             EventBody::TurnStarted if agent.is_none() => {
+                self.turn_text.clear();
                 self.deps.tiers.tier(TierEvent::Busy {
                     thread: self.me.clone(),
                     busy: true,
@@ -1674,6 +1707,9 @@ impl ThreadActor {
             | EventBody::Question { .. }
             | EventBody::ApprovalCancelled { .. }) => {
                 self.ask(ctx, agent, body).await?;
+            }
+            EventBody::Text { text } if agent.is_none() => {
+                crate::hooks::keep_text(&mut self.turn_text, &text);
             }
             // The call ran: a later request is another call.
             EventBody::ToolResult { id, .. } => self.decided.end(&id),
