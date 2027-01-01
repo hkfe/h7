@@ -13,6 +13,7 @@ fn every_plugin_actor_call_has_its_tool() {
         ("ui_event", "plugin:ui"),
         ("ask_page", "plugin:ui"),
         ("complete", "plugin:command"),
+        ("health", "plugin:health"),
     ] {
         assert_eq!(registry::method("plugin", m).unwrap().requires.tool, tool);
     }
@@ -26,6 +27,10 @@ fn the_plugins_service_reads_and_manages() {
     );
     assert_eq!(
         registry::method("plugins", "log").unwrap().requires.tool,
+        "plugins:read"
+    );
+    assert_eq!(
+        registry::method("plugins", "health").unwrap().requires.tool,
         "plugins:read"
     );
     for m in ["reload", "install", "update", "remove"] {

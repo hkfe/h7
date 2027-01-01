@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use h7_commands::parse::{Line, ParseError, parse};
 use h7_commands::plugin::{
-    LOG_LINES, MAX_LOG_LINES, PluginVerb, USAGE, parse_words, plain, run, table,
+    LOG_LINES, MAX_LOG_LINES, PluginVerb, USAGE, health_text, parse_words, plain, run, table,
 };
 use h7_commands::service::{Caller, Commands};
 use h7_commands::{About, COMMANDS};
@@ -13,8 +13,9 @@ use h7_services_api::pb::catalog::{Conflict, ConflictKind};
 use h7_services_api::pb::commands::{Action, RunRequest};
 use h7_services_api::pb::intents::{IntentKind, Outcome, ViewKind};
 use h7_services_api::pb::plugins::{
-    InstallReply, InstallRequest, ListReply, LogLine, LogReply, LogRequest, PluginInfo, Refusal,
-    ReloadReply, ReloadRequest, RemoveReply, RemoveRequest, UpdateReply, UpdateRequest,
+    HealthItem, HealthReply, HealthRequest, InstallReply, InstallRequest, LogLine, LogReply,
+    LogRequest, PluginInfo, Refusal, ReloadReply, ReloadRequest, RemoveReply, RemoveRequest,
+    UpdateReply, UpdateRequest,
 };
 use h7_services_api::rt::{BoxFuture, ServiceError};
 use prost::Message;
@@ -34,6 +35,8 @@ fn info(name: &str, status: &str, code: &str) -> PluginInfo {
         refusals: Vec::new(),
         conflicts: Vec::new(),
         problem: None,
+        health: Vec::new(),
+        health_ms: None,
     }
 }
 
@@ -91,7 +94,7 @@ impl Caller for Script {
             })
         } else {
             Ok(match method {
-                "list" => ListReply {
+                "health" => HealthReply {
                     plugins: vec![
                         info("manager", "running", ""),
                         info("git", "parked", "h7/plugin_error"),
@@ -284,7 +287,7 @@ async fn each_verb_is_one_plugins_call_with_the_right_args() {
     assert_eq!(
         methods,
         [
-            ("plugins", "list"),
+            ("plugins", "health"),
             ("plugins", "reload"),
             ("plugins", "update"),
             ("plugins", "log"),
@@ -392,7 +395,7 @@ async fn a_reply_that_does_not_decode_is_a_command_failure() {
     };
     let err = run(PluginVerb::List, &s).await.unwrap_err();
     assert!(
-        matches!(&err, CommandsError::CommandFailed { what } if what == "plugins.list"),
+        matches!(&err, CommandsError::CommandFailed { what } if what == "plugins.health"),
         "{err:?}"
     );
 }
@@ -453,4 +456,83 @@ async fn a_refusal_comes_back_with_its_own_code() {
         .await
         .unwrap_err();
     assert_eq!(err.code(), "h7/plugin_unknown");
+}
+
+fn item(level: &str, text: &str, code: Option<&str>, class: Option<&str>) -> HealthItem {
+    HealthItem {
+        level: level.into(),
+        text: text.into(),
+        next: Some("log in again".into()),
+        code: code.map(String::from),
+        class: class.map(String::from),
+    }
+}
+
+#[test]
+fn health_words_parse() {
+    assert_eq!(parse_words(&["health"]), Ok(PluginVerb::Health(None)));
+    assert_eq!(
+        parse_words(&["health", "git"]),
+        Ok(PluginVerb::Health(Some("git".into())))
+    );
+    assert_eq!(parse_words(&["health", "a", "b"]), Err(USAGE));
+}
+
+#[test]
+fn the_table_shows_a_plugins_red_health_under_its_row() {
+    let mut git = info("git", "running", "");
+    git.health = vec![
+        item("ok", "repo found", None, None),
+        item(
+            "error",
+            "not logged in",
+            Some("git/no_login"),
+            Some("setup"),
+        ),
+    ];
+    assert_eq!(
+        table(&[git]),
+        "git  1.2.0  running\n  health error: not logged in (git/no_login, setup) · log in again"
+    );
+}
+
+#[test]
+fn health_lists_only_red_plugins_or_one_by_name() {
+    let mut git = info("git", "running", "");
+    git.health = vec![item(
+        "error",
+        "slow",
+        Some("h7/plugin_health_timeout"),
+        Some("plugin"),
+    )];
+    let mut todo = info("todo", "running", "");
+    todo.health = vec![item("ok", "fine", None, None)];
+    let both = [git, todo];
+    assert_eq!(
+        health_text(&both, None),
+        "git\n  health error: slow (h7/plugin_health_timeout, plugin) · log in again"
+    );
+    assert_eq!(
+        health_text(&both, Some("todo")),
+        "todo\n  health ok: fine · log in again"
+    );
+    assert_eq!(health_text(&both[1..], None), "no plugin reports a problem");
+}
+
+#[tokio::test]
+async fn health_is_one_plugins_call_with_the_name() {
+    let s = Script::default();
+    svc().run_line(req("/plugin health git"), &s).await.unwrap();
+    let calls = s.calls.lock().unwrap();
+    assert_eq!(
+        (calls[0].0.as_str(), calls[0].1.as_str()),
+        ("plugins", "health")
+    );
+    assert_eq!(
+        HealthRequest::decode(calls[0].2.as_slice())
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("git")
+    );
 }

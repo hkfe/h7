@@ -956,6 +956,31 @@ fn a_dependency_not_beside_the_plugin_is_not_judged() {
 }
 
 #[test]
+fn a_health_item_names_a_declared_code_or_an_h7_code() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = api3_plugin(root.path(), "demo", CODES, RAISES_BOTH);
+    let health = "--!strict\n\
+        return function()\n\
+        \treturn {\n\
+        \t\t{ Level = \"ok\", Text = \"fine\" },\n\
+        \t\t{ Level = \"warn\", Text = \"no remote\", Code = \"no_remote\" },\n\
+        \t\t{ Level = \"error\", Text = \"not a repo\", Code = \"h7/git_not_repo\" },\n\
+        \t\t{ Level = \"error\", Text = \"x\", Code = \"offline\" },\n\
+        \t\t{ Level = \"error\", Text = \"y\", Code = \"other/down\" },\n\
+        \t}\n\
+        end\n";
+    std::fs::write(dir.join("src").join("health.luau"), health).unwrap();
+    assert_eq!(
+        code_passes(&dir),
+        [
+            "error h7/check_code_undeclared a health item's Code = \"offline\": plugin.toml declares no [errors.offline]",
+            "error h7/check_code_foreign a health item's Code = \"other/down\" names another owner's code; \
+             use one of demo's own codes, or an h7/ code it received",
+        ]
+    );
+}
+
+#[test]
 fn a_renamed_code_warns_and_names_the_new_code() {
     let root = tempfile::tempdir().unwrap();
     let code = format!(

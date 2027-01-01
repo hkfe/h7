@@ -2,12 +2,16 @@
 [service]
 name = "Plugins"
 key = "plugins"
-version = "1.11.0"
+version = "1.12.0"
 doc = "The plugin host (spec 12): list, log, reload, install, update and remove plugins, and add dev folders."
 
 [types.PluginInfo]
 doc = "One plugin as the host sees it."
-fields = { name = { n = 1, type = "string" }, version = { n = 2, type = "string" }, status = { n = 3, type = "string", doc = "running, waiting (lazy), stopped, parked or broken." }, runs = { n = 4, type = "string" }, origin = { n = 5, type = "string", doc = "registry or dev." }, restarts = { n = 6, type = "u32" }, code = { n = 7, type = "string" }, message = { n = 8, type = "string" }, next = { n = 9, type = "string", doc = "For a stopped or parked plugin: what happens next (spec 10.2)." }, retry_ms = { n = 10, type = "u64?", doc = "The hold left, from the kernel." }, refusals = { n = 11, type = "list<Refusal>", doc = "Calls the Warden refused the plugin since its last revive, a row per tool and code (contract spec 8.1). Empty from an older server." }, conflicts = { n = 12, type = "list<catalog.Conflict>", doc = "The catalog's conflicts the plugin is in, as winner or loser (contract spec 8.8). Empty from an older server." }, problem = { n = 13, type = "problems.Problem?", doc = "Why it stopped or is parked or broken, as the error codes envelope (error codes spec 9.3)." } }
+fields = { name = { n = 1, type = "string" }, version = { n = 2, type = "string" }, status = { n = 3, type = "string", doc = "running, waiting (lazy), stopped, parked or broken." }, runs = { n = 4, type = "string" }, origin = { n = 5, type = "string", doc = "registry or dev." }, restarts = { n = 6, type = "u32" }, code = { n = 7, type = "string" }, message = { n = 8, type = "string" }, next = { n = 9, type = "string", doc = "For a stopped or parked plugin: what happens next (spec 10.2)." }, retry_ms = { n = 10, type = "u64?", doc = "The hold left, from the kernel." }, refusals = { n = 11, type = "list<Refusal>", doc = "Calls the Warden refused the plugin since its last revive, a row per tool and code (contract spec 8.1). Empty from an older server." }, conflicts = { n = 12, type = "list<catalog.Conflict>", doc = "The catalog's conflicts the plugin is in, as winner or loser (contract spec 8.8). Empty from an older server." }, problem = { n = 13, type = "problems.Problem?", doc = "Why it stopped or is parked or broken, as the error codes envelope (error codes spec 9.3)." }, health = { n = 14, type = "list<HealthItem>", doc = "What its health() said last (plugin API v3 16.3). Empty when it has no src/health.luau, is not running, or from an older server." }, health_ms = { n = 15, type = "time?", doc = "When its health() last answered; unset before the first time." } }
+
+[types.HealthItem]
+doc = "One line of a plugin's health() (plugin API v3 16.3)."
+fields = { level = { n = 1, type = "string", doc = "ok, info, warn or error." }, text = { n = 2, type = "string" }, next = { n = 3, type = "string?", doc = "What the person can do about it." }, code = { n = 4, type = "string?", doc = "One of the plugin's declared codes, or an h7/ code it received." }, class = { n = 5, type = "string?", doc = "The code's class, from the plugin's manifest or H7's registry: who must act. Unset with no code, or for a code nobody declares." } }
 
 [types.Refusal]
 doc = "The calls the Warden refused a plugin for one tool and code since its last revive (contract spec 8.1): a fault of its manifest, counted, not logged again."
@@ -196,6 +200,13 @@ args = { prompt = { n = 1, type = "address" }, answer = { n = 2, type = "string?
 returns = {}
 requires = { tool = "prompt:reply", isolation = "I0" }
 
+[calls.health]
+doc = "Runs health() now on one running plugin, or on every running plugin when name is unset (plugin API v3 16.3), each with its 1 s deadline, then lists them as list does."
+args = { name = { n = 1, type = "string?" } }
+returns = { plugins = { n = 1, type = "list<PluginInfo>", doc = "Only the named plugin when name is set." } }
+requires = { tool = "plugins:read" }
+errors = ["h7/plugin_unknown"]
+
 [calls.run_hook]
 doc = "Runs a hook point's chain (plugin API v3 8.3): every plugin that holds the point's scope and has a handler, user tier then builtin, then priority, then name, under one deadline. Only the thread actor calls it."
 args = { point = { n = 1, type = "string", doc = "The point's dotted name: tool.check." }, input = { n = 2, type = "bytes", doc = "The point's input type, encoded: thread.ToolCheck for tool.check." }, deadline_ms = { n = 3, type = "u32", doc = "What is left of the chain's deadline. At most the point's deadline_ms." } }
@@ -219,6 +230,12 @@ doc = "The calls the Warden refused a plugin, every row, for the Plugin node's r
 visibility = "replicated"
 log = true
 fields = { name = { n = 1, type = "string" }, refusals = { n = 2, type = "list<Refusal>" } }
+
+[events.health_set]
+doc = "What a plugin's health() said (plugin API v3 16.3), for the Plugin node's health. The plugin host writes it to the plugin's own log when the items change, the first time after each start included."
+visibility = "replicated"
+log = true
+fields = { name = { n = 1, type = "string" }, items = { n = 2, type = "list<HealthItem>" }, at_ms = { n = 3, type = "time" } }
 
 [events.panel_set]
 doc = "A plugin set one of its panels, whole (UI:SetPanel). The plugin host writes it to the plugin's own log."
@@ -353,6 +370,8 @@ trust = { n = 9, type = "Trust?", visibility = "replicated", doc = "Where it com
 capability = { n = 10, type = "string?", visibility = "replicated", doc = "plugin:<name>.v<major> while the plugin runs; unset when it does not." }
 refusals = { n = 11, type = "list<Refusal>", visibility = "replicated", doc = "Calls the Warden refused the plugin, a row per tool and code (contract spec 8.1). The host writes them when they change, after each start and at a stop, which keeps them. A revive clears them at the next start. Empty from an older server." }
 problem = { n = 12, type = "problems.Problem?", visibility = "replicated", doc = "Why it stopped or is parked or broken, as the error codes envelope (error codes spec 9.3)." }
+health = { n = 13, type = "list<HealthItem>", visibility = "replicated", doc = "What its health() said (plugin API v3 16.3), set when the items change. A start clears it until the first answer; a stop clears it." }
+health_ms = { n = 14, type = "time?", visibility = "replicated", doc = "When health() first gave these items." }
 
 [nodes.Panel]
 doc = "One of a plugin's panels (spec 9.6), at plugin/<name>/panel/<id>: a title and elements of the fixed kinds, shown top to bottom. Set by the plugin deriver from panel_set and panel_removed in the plugin's own log; a plugin's start or stop removes them all."

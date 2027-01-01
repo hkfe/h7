@@ -14,6 +14,7 @@ local METHODS = {
 	"Key",
 	"Invoke",
 	"Hook",
+	"Health",
 	"CallTool",
 	"Emit",
 	"Advance",

@@ -17,6 +17,7 @@ pub mod first_use;
 pub mod folders;
 pub mod grant;
 pub mod grant_diff;
+pub mod health;
 pub mod hooks;
 pub mod host;
 pub mod interfaces;

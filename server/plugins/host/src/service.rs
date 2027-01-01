@@ -45,9 +45,9 @@ use h7_plugins_runtime::faults::{Level, LogLine};
 use h7_services_api::pb::common::{Call, Event, call::Target};
 use h7_services_api::pb::config::PluginSettingsSavedEvent;
 use h7_services_api::pb::plugins::{
-    DevAddReply, DevAddRequest, DevRemoveReply, DevRemoveRequest, InstallReply, InstallRequest,
-    ListReply, LogLine as PbLogLine, LogReply, LogRequest, ReadOnlyRequest, ReloadRequest,
-    RemoveRequest, RunHookRequest, UpdateReply, UpdateRequest,
+    DevAddReply, DevAddRequest, DevRemoveReply, DevRemoveRequest, HealthReply, HealthRequest,
+    InstallReply, InstallRequest, ListReply, LogLine as PbLogLine, LogReply, LogRequest,
+    ReadOnlyRequest, ReloadRequest, RemoveRequest, RunHookRequest, UpdateReply, UpdateRequest,
 };
 use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::pb::thread::{CreatedEvent, SessionStartedEvent};
@@ -727,6 +727,7 @@ impl PluginsServiceActor {
             })),
             "reply" => Some(self.on_reply(ctx, &letter.from, &args).await),
             "run_hook" => self.run_hook(ctx, &letter, &args).err().map(Err),
+            "health" => self.health(ctx, &letter, &args).err().map(Err),
             "reload" | "install" | "update" | "remove" | "read_only" | "dev_add" | "dev_remove" => {
                 self.spawn_call(ctx, &letter, method.as_str(), args)
                     .err()
@@ -767,6 +768,23 @@ impl PluginsServiceActor {
                 .run_hook(&req.point, req.input, deadline)
                 .await
                 .map(|r| r.encode_to_vec());
+            answer(&ctx, from, id, result).await;
+        });
+        Ok(())
+    }
+
+    /// `health` on its own task: each plugin's run waits on the plugin,
+    /// and its deadline bounds it (plugin API v3 16.3).
+    fn health(&self, ctx: &Ctx, letter: &Letter, args: &[u8]) -> Result<(), ServiceError> {
+        let req: HealthRequest = decode(args)?;
+        let (ctx, from, id) = (ctx.clone(), letter.from.clone(), letter.id);
+        let host = self.host();
+        tokio::spawn(async move {
+            let result = host
+                .health(req.name.as_deref())
+                .await
+                .map(|plugins| HealthReply { plugins }.encode_to_vec())
+                .map_err(|e| coded(&e));
             answer(&ctx, from, id, result).await;
         });
         Ok(())

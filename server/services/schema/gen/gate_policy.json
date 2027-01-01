@@ -1237,6 +1237,12 @@
       "request": "h7.svc.plugin.ExportsRequest",
       "args": {}
     },
+    "plugin.health": {
+      "tool": "plugin:health",
+      "stream": false,
+      "request": "h7.svc.plugin.HealthRequest",
+      "args": {}
+    },
     "plugin.invoke": {
       "tool": "plugin:invoke",
       "stream": false,
@@ -1370,6 +1376,18 @@
         "dir": {
           "n": 1,
           "type": "string",
+          "secret": false
+        }
+      }
+    },
+    "plugins.health": {
+      "tool": "plugins:read",
+      "stream": false,
+      "request": "h7.svc.plugins.HealthRequest",
+      "args": {
+        "name": {
+          "n": 1,
+          "type": "string?",
           "secret": false
         }
       }

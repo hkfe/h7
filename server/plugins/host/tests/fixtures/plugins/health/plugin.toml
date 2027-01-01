@@ -1,0 +1,13 @@
+schema = 4
+name = "health"
+version = "1.0.0"
+description = "test: health() items"
+
+[errors.offline]
+title = "The service is offline"
+message = "The service is offline"
+next = "check your connection"
+class = "network"
+severity = "error"
+fixer = "person"
+retry = "yes"

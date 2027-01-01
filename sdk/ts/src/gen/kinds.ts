@@ -31,6 +31,7 @@ export const KINDS = {
   "catalog.settings_set": { service: "catalog", event: "settings_set", schema: pb_catalog.SettingsSetEventSchema, summary: "The settings list changed" },
   "config.plugin_settings_saved": { service: "config", event: "plugin_settings_saved", schema: pb_config.PluginSettingsSavedEventSchema, summary: "A plugin's settings changed (0.5 Settings.Changed): {plugin}, {rev}" },
   "limits.changed": { service: "limits", event: "changed", schema: pb_limits.ChangedEventSchema, summary: "The limits keeper's numbers changed (at most once a second): {hot}, {warm}" },
+  "plugins.health_set": { service: "plugins", event: "health_set", schema: pb_plugins.HealthSetEventSchema, summary: "What a plugin's health() said (plugin API v3 16.3), for the Plugin node's health: {name}, {at_ms}" },
   "plugins.panel_removed": { service: "plugins", event: "panel_removed", schema: pb_plugins.PanelRemovedEventSchema, summary: "A plugin removed one of its panels (UI:RemovePanel): {name}, {id}" },
   "plugins.panel_set": { service: "plugins", event: "panel_set", schema: pb_plugins.PanelSetEventSchema, summary: "A plugin set one of its panels, whole (UI:SetPanel): {name}, {id}" },
   "plugins.refused": { service: "plugins", event: "refused", schema: pb_plugins.RefusedEventSchema, summary: "The calls the Warden refused a plugin, every row, for the Plugin node's refusals (contract spec 8.1): {name}" },

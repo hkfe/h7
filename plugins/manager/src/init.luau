@@ -6,6 +6,7 @@
 --   Plugins            running 12 · lazy 3 · broken 1
 --   my-weather: repeated errors (h7/plugin_error) · /plugin reload my-weather
 --   my-weather: refused net:api.example.com x312: list "api.example.com" in hosts ...
+--   git: health error: not logged in (git/no_login) · run git login
 --   zed: name collision (command /deploy): plugin:alpha keeps it, not plugin:zed
 --   Name    Version  Status   Origin    Restarts
 --
@@ -50,6 +51,9 @@ local function draw()
 				table.insert(problems, { Label = p.Name, Detail = line })
 			end
 			for _, line in Rows.conflicts(p) do
+				table.insert(problems, { Label = p.Name, Detail = line })
+			end
+			for _, line in Rows.health(p) do
 				table.insert(problems, { Label = p.Name, Detail = line })
 			end
 		end

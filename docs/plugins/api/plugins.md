@@ -4,7 +4,7 @@
 
 The plugin host (spec 12): list, log, reload, install, update and remove plugins, and add dev folders.
 
-Version 1.11.0. Declare it under `[services]` in `plugin.toml` as `plugins = "^1.11"`, then get it with `local Plugins = h7:GetService("Plugins")`.
+Version 1.12.0. Declare it under `[services]` in `plugin.toml` as `plugins = "^1.12"`, then get it with `local Plugins = h7:GetService("Plugins")`.
 
 Its types are in `devtools/docs/types/services/Plugins.d.luau` in the repo.
 
@@ -17,7 +17,7 @@ A plugin that declares this service gets its basic scopes, and any other it list
 | `plugins:dev` | Load plugins from folders for the life of the server (h7 plugin dev). Only the command line of your own computer holds it. | never | none | - | `plugins.dev_add`, `plugins.dev_remove` |
 | `plugins:hooks` | Run plugins' hook chains. Only the thread actor holds it. | never | none | - | `plugins.run_hook` |
 | `plugins:manage` | Reload, install, update and remove plugins. Only your own windows hold it. | never | none | - | `plugins.install`, `plugins.read_only`, `plugins.reload`, `plugins.remove`, `plugins.update` |
-| `plugins:read` | See the plugins and their logs. | basic | none | - | `plugins.list`, `plugins.log` |
+| `plugins:read` | See the plugins and their logs. | basic | none | - | `plugins.health`, `plugins.list`, `plugins.log` |
 
 ## Calls
 
@@ -27,6 +27,7 @@ Each returns a `Future` (a `Stream` for a stream call): `:Await()` (a Stream: `:
 |---|---|---|---|
 | `DevAdd(dir: string)` | `Future<PluginsDevAddReply>` | `plugins:dev`, isolation up to I1 | - |
 | `DevRemove(dir: string)` | `Future<string>` | `plugins:dev`, isolation up to I1 | - |
+| `Health(name: string?)` | `Future<{ PluginsPluginInfo }>` | `plugins:read` | `h7/plugin_unknown` |
 | `Install(name: string, version: string?)` | `Future<string>` | `plugins:manage`, isolation up to I1 | `h7/plugin_install`, `h7/plugin_declined`, `h7/plugin_incompatible` |
 | `List()` | `Future<{ PluginsPluginInfo }>` | `plugins:read` | - |
 | `Log(name: string, peek: boolean)` | `Future<{ PluginsLogLine }>` | `plugins:read` | `h7/plugin_unknown` |
@@ -44,6 +45,10 @@ Loads a plugin from a folder for the life of the server (h7 plugin dev, plugin A
 ### DevRemove
 
 Stops and drops a plugin that plugins.dev_add loaded from this folder, and stops watching it. An installed plugin of the same name starts again. A folder config.toml lists stays loaded.
+
+### Health
+
+Runs health() now on one running plugin, or on every running plugin when name is unset (plugin API v3 16.3), each with its 1 s deadline, then lists them as list does.
 
 ### Install
 
@@ -85,11 +90,16 @@ Updates one plugin, or every registry plugin when name is empty.
 
 | Signal | Carries |
 |---|---|
+| `HealthSet` | `name: string`, `items: { PluginsHealthItem }`, `at_ms: number` |
 | `PanelRemoved` | `name: string`, `id: string` |
 | `PanelSet` | `name: string`, `id: string`, `title: string`, `elements: { PluginsPanelElement }` |
 | `Refused` | `name: string`, `refusals: { PluginsRefusal }` |
 | `Started` | `name: string`, `version: string`, `runs: string`, `trust: PluginsTrust?` |
 | `Stopped` | `name: string`, `code: string`, `message: string`, `cause: string`, `restarts: number`, `problem: ProblemsProblem?` |
+
+### HealthSet
+
+What a plugin's health() said (plugin API v3 16.3), for the Plugin node's health. The plugin host writes it to the plugin's own log when the items change, the first time after each start included.
 
 ### PanelRemoved
 
