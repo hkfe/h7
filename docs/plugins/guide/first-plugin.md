@@ -52,12 +52,22 @@ on = ["command:tally"]
 
 [commands.tally]
 description = "Adds one to the tally: /tally, or /tally reset to start again"
+
+[errors.bad_args]
+title = "/tally takes nothing, or reset"
+message = "/tally takes nothing, or reset, not {args}"
+next = "run /tally to add one, or /tally reset to start again"
+class = "input"
+severity = "warn"
+fixer = "person"
+fields = ["args"]
 ```
 
 - `schema = 4` is plugin API 3. H7 0.6 refuses `schema = 3` (plugin API 2): `h7-server plugin migrate` moves such a folder over.
 - `[services]` asks for a version range per service. Each service a plugin declares gives it that service's basic scopes. A scope that changes something, such as `git`'s `write`, must be listed: `git = { version = "^1.0", scopes = ["write"], why = "adds worktrees" }`. H7 shows `why` when it asks you to agree. The [API reference](../api/index.md) lists every service, its scopes and what each one asks.
 - `input` and `ui` run inside the plugin, so their basic scopes are all this plugin needs.
 - `[load] on` loads the plugin the first time someone runs `/tally`. Commands are declared in the manifest, so `/` lists `/tally` before the plugin has loaded.
+- `[errors.bad_args]` declares the plugin's one error code, `tally/bad_args`. Its `class` says what kind of failure it is: `input`, the request was wrong. `fixer = "person"` says the person who typed it can fix it, with `next`. `{args}` is filled from the error's fields. [Manifest: Errors](../manifest.md#errors) lists every key, and `h7 explain tally/bad_args` prints the code once the plugin is installed.
 
 ## The code
 
@@ -76,7 +86,7 @@ local function said(n: number): string
 end
 
 -- The handler's return value is its reply, in the window that ran it.
-Input:Command("tally", function(inv: Invocation): ReplySpec
+Input:Command("tally", function(inv: Invocation): ReplySpec?
 	if inv.Args == "" then
 		count += 1
 		if count % 10 == 0 then
@@ -86,7 +96,10 @@ Input:Command("tally", function(inv: Invocation): ReplySpec
 		return said(count)
 	end
 	if inv.Args ~= "reset" then
-		return { Text = "/tally takes nothing, or reset", Tone = "warn" }
+		-- Fails with the code plugin.toml declares, so the window shows its
+		-- message and next step.
+		inv:Fail(h7:Error("bad_args", { args = inv.Args }))
+		return nil
 	end
 	-- Ask waits for the answer, so this reply comes after it.
 	local answer = inv:Ask({ Form = "confirm", Question = `Start again from 0? The tally is {count}.` })
@@ -105,6 +118,7 @@ A plugin answers the person with intents. H7 sends each one to the window that r
 | Answer the person who ran your command | the handler's return value, or `inv:Reply` from a task that runs later |
 | A short, passing note | `UI:Notify` |
 | Something that stays until it is resolved | `Notices:Raise` |
+| Say the command failed, with a code | `inv:Fail(h7:Error(...))` |
 | A question you need answered | `inv:Ask` or `UI:Ask` |
 | Show one of your views | `inv:Open("panel.<id>")` or `UI:Open` |
 
@@ -176,11 +190,14 @@ describe("/tally", function()
 		expect(lastReply(h).Text):toBe("Kept at 1")
 	end)
 
-	it("says what it takes", function()
+	it("fails with its own code on anything else", function()
 		local h = H7Test.new()
 		h:Start()
 		h:Command("tally", "twice")
-		expect(lastReply(h).Tone):toBe("warn")
+		local reply = lastReply(h)
+		expect(reply.Code):toBe("tally/bad_args")
+		expect(reply.Text):toBe("/tally takes nothing, or reset, not twice")
+		expect(reply.Next):toBe("run /tally to add one, or /tally reset to start again")
 	end)
 end)
 ```

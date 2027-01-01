@@ -277,7 +277,7 @@ fn serve_runs_the_function_and_answers_and_an_error_answers_call_failed() {
     else {
         panic!()
     };
-    assert_eq!(e.code, "h7/call_failed");
+    assert_eq!(e.code, "h7/plugin_call_failed");
     assert!(!e.next.is_empty(), "an answer error carries its next step");
     // The caller's error fails the call, not the provider.
     assert!(
@@ -297,7 +297,7 @@ fn serve_runs_the_function_and_answers_and_an_error_answers_call_failed() {
     else {
         panic!()
     };
-    assert_eq!(e.code, "h7/call_failed");
+    assert_eq!(e.code, "h7/plugin_call_failed");
     assert!(!e.next.is_empty());
     vm.run(Entry::Event, |lua| exports::serve(lua, 10, "Add", "{}", 0))
         .unwrap();
@@ -330,7 +330,7 @@ fn a_result_that_cannot_be_copied_answers_call_failed() {
     else {
         panic!()
     };
-    assert_eq!(e.code, "h7/call_failed");
+    assert_eq!(e.code, "h7/plugin_call_failed");
     assert!(e.message.contains("function"), "{}", e.message);
 }
 
@@ -356,7 +356,7 @@ fn an_export_that_overruns_still_answers_and_counts_against_the_provider() {
     else {
         panic!()
     };
-    assert_eq!(e.code, "h7/call_failed");
+    assert_eq!(e.code, "h7/plugin_call_failed");
     assert!(
         matches!(faults.as_slice(), [Fault::Timeout { .. }]),
         "{faults:?}"
@@ -398,7 +398,7 @@ fn nested_calls_carry_depth_and_the_eighth_level_is_a_cycle() {
     else {
         panic!()
     };
-    assert_eq!(e.code, "h7/export_cycle");
+    assert_eq!(e.code, "h7/plugin_export_cycle");
     vm.run(Entry::Event, |lua| {
         exports::answered(lua, inner, Ok("\"done\"".into()))
     })
@@ -519,7 +519,7 @@ fn an_answer_is_posted_even_when_the_backlog_is_full() {
         answers,
         [
             (7, Ok("5".to_string())),
-            (8, Err("h7/call_failed".to_string()))
+            (8, Err("h7/plugin_call_failed".to_string()))
         ]
     );
 }
@@ -547,7 +547,7 @@ fn a_call_that_cannot_start_still_answers() {
     else {
         panic!()
     };
-    assert_eq!(e.code, "h7/call_failed");
+    assert_eq!(e.code, "h7/plugin_call_failed");
     assert!(!e.next.is_empty());
 }
 

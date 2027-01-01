@@ -2,12 +2,11 @@
 // it. ./sdk/server.ts is the one there is. It stays the same object while
 // connections come and go, so the app's handlers hear every one.
 
-import type { Catalog } from "@h7/client"
-
 import type { ApproveScope } from "../model"
 import type { Attached, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "./messages"
 import type { PluginUiLink } from "./plugin_ui"
 import type { IntentLink } from "./intents"
+import type { PageCatalog } from "./sdk/catalog"
 import type { LinkFacts } from "./sdk/facts"
 import type { AskOf, Keeps } from "./sdk/rules"
 import type { CatalogPick } from "./sdk/types"
@@ -32,7 +31,7 @@ export interface ServerLink {
   onGone(handler: (error: Error) => void): void
   close(): void
   /** The server's lists (models and their options, commands, settings) and each thread's selection. */
-  readonly catalog: Catalog
+  readonly catalog: PageCatalog
   onCatalog(handler: () => void): void
   /** A thread's provider, model or model options picked (`catalog.select`). */
   select(thread: string, pick: CatalogPick): Promise<void>

@@ -8,6 +8,8 @@
 // outlives the moment. So a card stays until the server says that it was
 // answered, and a refusal is said on it, with what was written kept.
 
+import { Risk } from "@h7/client/pb/h7/svc/catalog_pb"
+
 import { ServerError } from "../connection/errors"
 import type { UiMessage } from "../connection/messages"
 import type { ServerLink as Link } from "../connection/link"
@@ -73,7 +75,7 @@ export interface PromptPick extends Sent {
 /** An answer the core asks about again in a system dialog: a plugin installed or given leave, a rule kept beyond the thread. */
 const askedAgain = (uiId: string, label: string) => label === "install" || (label === "allow" && /\/prompt\/consent-[^/]*$/.test(uiId)) || label.startsWith("always:")
 
-/** Those the core asks about in a system dialog. */
+/** Those the core asks about in a system dialog, beside the ones the server marks (src-tauri/src/wire/modes.rs). */
 const LOOSER: readonly string[] = ["acceptEdits", "auto"]
 
 /** The model Option a thread's mode is (the SDK's `actions.pick_mode` target). */
@@ -87,6 +89,8 @@ export interface ModeChoice {
   value: string
   label: string
   help: string
+  /** The core asks about it in a system dialog. */
+  asks: boolean
 }
 
 /** A thread's modes: what it has, and what it can be given. */
@@ -506,7 +510,9 @@ export class Asks {
     const thread = this.session.info?.session_id
     const option = thread === undefined ? undefined : this.link.catalog.effortOptions(thread).find((o) => o.id === MODE_OPTION && o.enabled)
     if (!option) return { current: undefined, choices: [] }
-    const choices = option.choices.filter((c) => c.value.toLowerCase() !== UNGUARDED).map((c) => ({ value: c.value, label: c.label || c.value, help: c.help }))
+    const choices = option.choices
+      .filter((c) => c.value.toLowerCase() !== UNGUARDED && c.risk !== Risk.BYPASS)
+      .map((c) => ({ value: c.value, label: c.label || c.value, help: c.help, asks: c.risk === Risk.ELEVATED || LOOSER.includes(c.value) }))
     return { current: option.value ?? option.default, choices }
   }
 
@@ -525,7 +531,8 @@ export class Asks {
     const { info } = this.session
     if (!info || this.mode.stage !== "open") return
     const { current, choices } = this.modes()
-    if (current === to || !choices.some((c) => c.value === to)) return
+    const wanted = choices.find((c) => c.value === to)
+    if (current === to || !wanted) return
     const session = info.session_id
     const put = (change: ModeChange) => {
       this.changes = { session, change }
@@ -533,7 +540,7 @@ export class Asks {
     }
     const why = this.notNow()
     if (why) return put({ to, stage: "open", said: why })
-    const sent: ModeChange = { to, stage: LOOSER.includes(to) ? "dialog" : "sending" }
+    const sent: ModeChange = { to, stage: wanted.asks ? "dialog" : "sending" }
     put(sent)
     const done = (said?: Refusal) => {
       // Another thread's change may have taken its place.

@@ -218,7 +218,7 @@ fn check_name(ck: &mut Ck<'_>, legacy: bool) -> Option<String> {
         return Some(name);
     }
     if legacy && legacy_name(&name) {
-        ck.warn(codes::legacy::NAME_LEGACY, path!["name"], format!("the name {name:?} is allowed only in schema 1; schema 2 names are lowercase letters, digits and dashes"));
+        ck.warn(codes::MANIFEST_NAME_LEGACY, path!["name"], format!("the name {name:?} is allowed only in schema 1; schema 2 names are lowercase letters, digits and dashes"));
         return Some(name);
     }
     ck.lenient = false;

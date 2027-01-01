@@ -654,7 +654,7 @@ export const SHOWS: Record<string, Show> = {
   terminal: {
     thread: "tools",
     async act(app) {
-      say(app, "/effort high")
+      say(app, "/effort huge")
       await app.composer.enter()
     },
   },

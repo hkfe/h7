@@ -145,6 +145,7 @@ fn stopped_keeps_the_version_and_shows_code_message_cause_and_restarts() {
         message: "manager stopped after 5 errors in a minute".into(),
         cause: "src/profile.luau:38 floor() got nil".into(),
         restarts: 2,
+        problem: None,
     }
     .encode_to_vec();
     let mut tx = Tx::new(&tree);
@@ -170,6 +171,51 @@ fn stopped_keeps_the_version_and_shows_code_message_cause_and_restarts() {
         Value::from("src/profile.luau:38 floor() got nil")
     )));
     assert!(ops.contains(&set("restarts", Value::U64(2))));
+}
+
+#[test]
+fn a_stop_sets_its_problem_beside_the_old_strings() {
+    let tree = Tree::default();
+    let problem = h7_services_api::problem::notice_problem(
+        "h7/plugin_error",
+        "manager stopped",
+        "",
+        None,
+        "plugin:manager",
+    );
+    let stop = StoppedEvent {
+        name: "manager".into(),
+        code: "h7/plugin_error".into(),
+        message: "manager stopped".into(),
+        cause: String::new(),
+        restarts: 1,
+        problem: Some(problem.clone()),
+    }
+    .encode_to_vec();
+    let mut tx = Tx::new(&tree);
+    PluginDeriver
+        .derive(&plugin(), &entry("plugins.stopped", stop), &mut tx)
+        .unwrap();
+    let ops = tx.into_ops();
+    assert!(ops.contains(&set("code", Value::from("h7/plugin_error"))));
+    assert!(ops.contains(&set(
+        "problem",
+        Value::Bytes(bytes::Bytes::from(problem.encode_to_vec()))
+    )));
+    assert_eq!(
+        (problem.code.as_str(), problem.from.as_str()),
+        ("h7/plugin_error", "plugin:manager")
+    );
+    // A stop with no envelope (an older entry) sets none.
+    let mut tx = Tx::new(&tree);
+    PluginDeriver
+        .derive(&plugin(), &stopped(), &mut tx)
+        .unwrap();
+    assert!(
+        !tx.into_ops()
+            .iter()
+            .any(|op| matches!(op, Op::Set { prop, .. } if prop == "problem"))
+    );
 }
 
 #[test]
@@ -368,6 +414,7 @@ fn stopped() -> LogEntry {
         message: "manager stopped".into(),
         cause: String::new(),
         restarts: 1,
+        problem: None,
     };
     entry("plugins.stopped", e.encode_to_vec())
 }
