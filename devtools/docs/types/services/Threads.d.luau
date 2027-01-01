@@ -72,7 +72,7 @@ export type ThreadsEvent =
 	| ThreadsEventOf<"plugins.panel_set", { Name: string, Id: string, Title: string, Elements: { PluginsPanelElement } }>
 	| ThreadsEventOf<"plugins.refused", { Name: string, Refusals: { PluginsRefusal } }>
 	| ThreadsEventOf<"plugins.started", { Name: string, Version: string, Runs: string, Trust: PluginsTrust? }>
-	| ThreadsEventOf<"plugins.stopped", { Name: string, Code: string, Message: string, Cause: string, Restarts: number }>
+	| ThreadsEventOf<"plugins.stopped", { Name: string, Code: string, Message: string, Cause: string, Restarts: number, Problem: ProblemsProblem? }>
 	| ThreadsEventOf<"storage.removed", { Key: string }>
 	| ThreadsEventOf<"storage.stored", { Key: string, Value: buffer }>
 	| ThreadsEventOf<"thread.agent_ended", { Child: string, Status: ThreadAgentStatus, Result: string }>
@@ -102,7 +102,7 @@ export type ThreadsEvent =
 	| ThreadsEventOf<"thread.limits", { Session: number?, Weekly: number?, ResetsAtMs: number?, Limited: boolean }>
 	| ThreadsEventOf<"thread.mode_changed", { Mode: string }>
 	| ThreadsEventOf<"thread.model_changed", { Model: string }>
-	| ThreadsEventOf<"thread.notice", { Level: ThreadLevel, Code: string?, Text: string, Cause: string?, Next: string? }>
+	| ThreadsEventOf<"thread.notice", { Level: ThreadLevel, Code: string?, Text: string, Cause: string?, Next: string?, Problem: ProblemsProblem? }>
 	| ThreadsEventOf<"thread.pinned", { Pinned: boolean }>
 	| ThreadsEventOf<"thread.question", { RequestId: string, Questions: { ThreadQuestion }, InputJson: string, ToolUseId: string? }>
 	| ThreadsEventOf<"thread.queue", { Items: { ThreadQueueItem }, Paused: boolean?, Next: number? }>
@@ -125,7 +125,7 @@ export type ThreadsEvent =
 	| ThreadsEventOf<"thread.user_message", { Text: string, Images: number }>
 	| ThreadsEventOf<"tools.tool_registered", { Tool: ToolsToolInfo }>
 	| ThreadsEventOf<"tools.tool_unregistered", { Name: string, Owner: string }>
-	| ThreadsEventOf<"tree.notice", { Id: string, Level: string, Code: string, Message: string, Next: string }>
+	| ThreadsEventOf<"tree.notice", { Id: string, Level: string, Code: string, Message: string, Next: string, Problem: ProblemsProblem? }>
 	| ThreadsEventOf<"tree.notice_cleared", { Id: string }>
 	| ThreadsEventOf<"tree.prompt_closed", { Id: string, Outcome: string, Answer: string?, By: string? }>
 	| ThreadsEventOf<"tree.prompt_open", { Id: string, Question: string, Choices: { string }, TimeoutMs: number? }>
