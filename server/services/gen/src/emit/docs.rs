@@ -198,9 +198,11 @@ fn scopes(ir: &Ir, s: &Service) -> String {
     if s.scopes.is_empty() && s.params.is_empty() && legacy.is_empty() {
         return String::new();
     }
-    let mut o = String::from(
-        "## Permissions\n\nA plugin that declares this service gets its basic scopes, and any other it lists in `scopes = [...]`. A scope's tool is `<key>:<scope>`.\n\n",
-    );
+    let mut o = String::from(if s.name == HOOKS {
+        "## Permissions\n\nA plugin gets a point's scope by declaring the point under `[hooks]` in `plugin.toml` (`[hooks.tool_check]`). A scope's tool is `hooks:<scope>`.\n\n"
+    } else {
+        "## Permissions\n\nA plugin that declares this service gets its basic scopes, and any other it lists in `scopes = [...]`. A scope's tool is `<key>:<scope>`.\n\n"
+    });
     if !s.scopes.is_empty() {
         o.push_str("| Scope | Allows | Granted | Consent | Includes | Calls |\n|---|---|---|---|---|---|\n");
         for sc in &s.scopes {
@@ -303,10 +305,15 @@ fn index(ir: &Ir) -> String {
 fn service(ir: &Ir, s: &Service) -> String {
     let mut o = head(&format!("{} {}", s.name, s.version));
     let _ = writeln!(o, "{}\n", s.doc.trim());
+    let luau = if s.name == HOOKS {
+        format!("h7.{}", s.name)
+    } else {
+        format!("h7:GetService(\"{}\")", s.name)
+    };
     let _ = writeln!(
         o,
-        "Luau: `h7:GetService(\"{}\")`. Protobuf package: `h7.svc.{}`. Schema file: `{}`.\n",
-        s.name, s.key, s.file
+        "Luau: `{luau}`. Protobuf package: `h7.svc.{}`. Schema file: `{}`.\n",
+        s.key, s.file
     );
     o.push_str(&scopes(ir, s));
     if !s.calls.is_empty() {
@@ -457,6 +464,20 @@ fn service(ir: &Ir, s: &Service) -> String {
             let _ = writeln!(o, "| `{}` | {} | {} |", a.id, cell(&a.label), cell(&a.doc));
         }
         o.push('\n');
+    }
+    if let Some(r) = &s.reserved {
+        let keys = |list: &[String]| {
+            list.iter()
+                .map(|k| format!("`{k}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let _ = write!(
+            o,
+            "## Reserved keys\n\nKeys H7 keeps for itself. No action takes one, and a chord that starts with one never runs.\n\n- In every mode: {}.\n- Outside a plugin's own surface, also: {}, and every plain character.\n\n",
+            keys(&r.core),
+            keys(&r.input)
+        );
     }
     if !s.client_commands.is_empty() {
         o.push_str("## Client commands\n\n`/` commands a window runs itself. Every other `/` line goes to the server.\n\n| Command | Label | Runs | What it does |\n|---|---|---|---|\n");
@@ -1005,6 +1026,11 @@ const HOST_ONLY: &str = "Plugin";
 /// plugin runtime's `bridge::ADDRESSED`. Its tests check the two match.
 pub const ADDRESSED: &[&str] = &["Thread"];
 
+/// The service a plugin never lists under `[services]` (plugin API v3
+/// 8.4): it declares each point as `[hooks.<key>]`, which grants the
+/// point's scope, and reaches the service as `h7.Hooks`.
+const HOOKS: &str = "Hooks";
+
 /// Services whose plugin table the plugin runtime writes, by name, with
 /// the file under `server/plugins/runtime/types` that types it. The plugin
 /// runtime's tests check each file declares the service.
@@ -1059,6 +1085,9 @@ fn reference_head(from: &str, title: &str) -> String {
 fn reference_index(services: &[&Service]) -> String {
     let mut o = reference_head("server/services/schema", "Plugin API reference");
     o.push_str("Every service a plugin can use. Declare it under `[services]` in `plugin.toml`, then get it with `h7:GetService(name)`. Each page says what the service does, the scopes a plugin can hold for it and what they ask the person, its calls and its errors.\n\n");
+    if services.iter().any(|s| s.name == HOOKS) {
+        o.push_str("Hooks is the one exception: never list it under `[services]`. Declare each point you use as `[hooks.<key>]`, then use `h7.Hooks`.\n\n");
+    }
     for local in [true, false] {
         let rows: Vec<&&Service> = services.iter().filter(|s| s.local == local).collect();
         if rows.is_empty() {
@@ -1109,13 +1138,22 @@ fn reference_page(ir: &Ir, s: &Service) -> String {
             name = s.name
         )
     };
-    let _ = writeln!(
-        o,
-        "Version {}. Declare it under `[services]` in `plugin.toml` as `{} = \"{}\"`, then {get}.\n",
-        s.version,
-        s.key,
-        range(s)
-    );
+    if s.name == HOOKS {
+        let _ = writeln!(
+            o,
+            "Version {}. Do not list it under `[services]` in `plugin.toml`: that is refused. Declare each point you use as `[hooks.<key>]` instead, which grants the point's scope, then use `local {name} = h7.{name}`.\n",
+            s.version,
+            name = s.name
+        );
+    } else {
+        let _ = writeln!(
+            o,
+            "Version {}. Declare it under `[services]` in `plugin.toml` as `{} = \"{}\"`, then {get}.\n",
+            s.version,
+            s.key,
+            range(s)
+        );
+    }
     let runtime = RUNTIME_TYPES
         .iter()
         .find(|(name, _)| *name == s.name)

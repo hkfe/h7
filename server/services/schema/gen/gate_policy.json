@@ -1338,6 +1338,28 @@
         }
       }
     },
+    "plugins.run_hook": {
+      "tool": "plugins:hooks",
+      "stream": false,
+      "request": "h7.svc.plugins.RunHookRequest",
+      "args": {
+        "point": {
+          "n": 1,
+          "type": "string",
+          "secret": false
+        },
+        "input": {
+          "n": 2,
+          "type": "bytes",
+          "secret": false
+        },
+        "deadline_ms": {
+          "n": 3,
+          "type": "u32",
+          "secret": false
+        }
+      }
+    },
     "plugins.update": {
       "tool": "plugins:manage",
       "stream": false,

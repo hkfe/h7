@@ -59,6 +59,22 @@ fn every_harness_feature_works_on_a_real_plugin() {
     );
 }
 
+/// `h:Emit(thread, kind, body)` drives `Threads.Events` through the real
+/// plugin host (plugin API v3 8.5): the host filters, stamps and delivers.
+#[test]
+fn emit_drives_typed_thread_events() {
+    let report = run(&fixture("events"), None).unwrap();
+    assert_eq!(report.failed, 0, "{}", report.text());
+    assert_eq!(
+        names(&report),
+        [
+            "events > thread events > delivers the kinds it asked for, typed",
+            "events > thread events > stamps the turn and the backend across a swap",
+            "events > thread events > keeps to one thread when asked",
+        ]
+    );
+}
+
 #[test]
 fn the_window_drivers_go_through_the_real_intent_and_ui_event_paths() {
     let report = run(&fixture("intents"), None).unwrap();

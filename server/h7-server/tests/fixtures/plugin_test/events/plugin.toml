@@ -1,0 +1,14 @@
+schema = 4
+name = "events"
+version = "1.0.0"
+description = "The plugin test harness's fixture for typed thread events"
+
+[exports]
+version = "1.0.0"
+
+[services]
+plugins = { version = "^1" }
+threads = { version = "^1" }
+
+[load]
+eager = true

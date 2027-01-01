@@ -38,7 +38,119 @@ export type ThreadsTranscriptEntry = {
 	Taint: number,
 }
 
+--- One thread event as Threads.Events hands it: the ThreadsThreadEvent envelope with
+--- Body decoded. Kind is the log kind (thread.tool_result); Turn and Backend
+--- are stamped from the Thread node as the event is delivered.
+export type ThreadsEventOf<K, B> = {
+	Thread: string,
+	Seq: number,
+	Turn: number?,
+	Kind: K,
+	AtMs: number,
+	Backend: string?,
+	Body: B,
+}
+
+--- A typed thread event: one arm per log kind.
+export type ThreadsEvent =
+	| ThreadsEventOf<"approvals.rule_added", { Rule: ApprovalsRule }>
+	| ThreadsEventOf<"approvals.rule_removed", { Id: string }>
+	| ThreadsEventOf<"catalog.actions_set", { Actions: { CatalogAction } }>
+	| ThreadsEventOf<"catalog.commands_set", { Commands: { CatalogCommand } }>
+	| ThreadsEventOf<"catalog.conflicts_set", { Conflicts: { CatalogConflict } }>
+	| ThreadsEventOf<"catalog.plugin_actions_set", { Plugin: string, Actions: { CatalogAction } }>
+	| ThreadsEventOf<"catalog.plugin_commands_set", { Plugin: string, Commands: { CatalogCommand } }>
+	| ThreadsEventOf<"catalog.plugin_options_set", { Plugin: string, Options: { CatalogOption } }>
+	| ThreadsEventOf<"catalog.provider_removed", { Id: string }>
+	| ThreadsEventOf<"catalog.provider_set", { Id: string, Label: string, Enabled: boolean, Reason: string?, Order: number, Models: { CatalogModelEntry }, Commands: { CatalogCommand }, TakesOver: boolean?, Default: boolean?, Accounts: { CatalogAccount } }>
+	| ThreadsEventOf<"catalog.selected", { Thread: string, Provider: string, Model: string, Options: { [string]: string }, Account: string? }>
+	| ThreadsEventOf<"catalog.setting_changed", { Id: string, Value: string }>
+	| ThreadsEventOf<"catalog.settings_set", { Settings: { CatalogOption } }>
+	| ThreadsEventOf<"config.plugin_settings_saved", { Plugin: string, Rev: string }>
+	| ThreadsEventOf<"limits.changed", { Hot: number, Warm: number, Parked: number, HotMb: number, BudgetMb: number, Rate: { LimitsRateWait }, SpawnsWaiting: number, HelpersWaiting: number, AtMs: number }>
+	| ThreadsEventOf<"plugins.panel_removed", { Name: string, Id: string }>
+	| ThreadsEventOf<"plugins.panel_set", { Name: string, Id: string, Title: string, Elements: { PluginsPanelElement } }>
+	| ThreadsEventOf<"plugins.refused", { Name: string, Refusals: { PluginsRefusal } }>
+	| ThreadsEventOf<"plugins.started", { Name: string, Version: string, Runs: string, Trust: PluginsTrust? }>
+	| ThreadsEventOf<"plugins.stopped", { Name: string, Code: string, Message: string, Cause: string, Restarts: number, Problem: ProblemsProblem? }>
+	| ThreadsEventOf<"storage.removed", { Key: string }>
+	| ThreadsEventOf<"storage.stored", { Key: string, Value: buffer }>
+	| ThreadsEventOf<"thread.agent_ended", { Child: string, Status: ThreadAgentStatus, Result: string }>
+	| ThreadsEventOf<"thread.agent_progress", { AgentId: string, Summary: string }>
+	| ThreadsEventOf<"thread.agent_reopened", { Child: string }>
+	| ThreadsEventOf<"thread.agent_started", { Child: string, Parent: string, Kind: ThreadAgentKind, Description: string, SubagentType: string?, Background: boolean, Implicit: boolean, Opaque: boolean }>
+	| ThreadsEventOf<"thread.agent_usage", { AgentId: string, TotalTokens: number, DurationMs: number }>
+	| ThreadsEventOf<"thread.answer", { RequestId: string, Answers: { [string]: string } }>
+	| ThreadsEventOf<"thread.approval", { RequestId: string, Decision: string, EditedJson: string?, Reason: string?, Mode: string? }>
+	| ThreadsEventOf<"thread.approval_cancelled", { RequestId: string }>
+	| ThreadsEventOf<"thread.approval_needed", { RequestId: string, Tool: string, InputJson: string, ToolUseId: string?, View: ThreadToolView? }>
+	| ThreadsEventOf<"thread.backend_swapped", { Backend: string, From: string, Model: string?, Mode: string? }>
+	| ThreadsEventOf<"thread.child_done", { Child: string, Status: string, Tokens: number }>
+	| ThreadsEventOf<"thread.child_spawned", { Child: string, Kind: string, Title: string, Queued: boolean }>
+	| ThreadsEventOf<"thread.closed", { Reason: string }>
+	| ThreadsEventOf<"thread.compacted", { PreTokens: number, PostTokens: number }>
+	| ThreadsEventOf<"thread.context_attached", { Chip: ThreadContextChip }>
+	| ThreadsEventOf<"thread.context_removed", { Id: string }>
+	| ThreadsEventOf<"thread.context_summary", { Text: string, CoversToSeq: number, Maker: ThreadSummaryMaker, MadeBy: ThreadRoute?, PriorSeq: number?, ForRoute: ThreadRoute }>
+	| ThreadsEventOf<"thread.created", { Title: string?, Backend: string, Model: string?, Cwd: string, Workspace: string?, Parent: string?, ForkedFrom: string?, FromSeq: number?, Kind: string?, Mode: string?, Background: boolean?, Chain: { buffer }, Mirrored: boolean?, ForkSession: string?, ForkBehind: boolean? }>
+	| ThreadsEventOf<"thread.effort_changed", { Effort: string }>
+	| ThreadsEventOf<"thread.file_diff", { Path: string, Before: buffer?, After: buffer? }>
+	| ThreadsEventOf<"thread.goal", { Condition: string, State: string, Reason: string? }>
+	| ThreadsEventOf<"thread.handoff", { Carries: string }>
+	| ThreadsEventOf<"thread.hook", { Event: string, InputJson: string, ToolUseId: string? }>
+	| ThreadsEventOf<"thread.images", { Hashes: { buffer }, MediaTypes: { string } }>
+	| ThreadsEventOf<"thread.limits", { Session: number?, Weekly: number?, ResetsAtMs: number?, Limited: boolean }>
+	| ThreadsEventOf<"thread.mode_changed", { Mode: string }>
+	| ThreadsEventOf<"thread.model_changed", { Model: string }>
+	| ThreadsEventOf<"thread.notice", { Level: ThreadLevel, Code: string?, Text: string, Cause: string?, Next: string?, Problem: ProblemsProblem? }>
+	| ThreadsEventOf<"thread.pinned", { Pinned: boolean }>
+	| ThreadsEventOf<"thread.question", { RequestId: string, Questions: { ThreadQuestion }, InputJson: string, ToolUseId: string? }>
+	| ThreadsEventOf<"thread.queue", { Items: { ThreadQueueItem }, Paused: boolean?, Next: number? }>
+	| ThreadsEventOf<"thread.renamed", { Title: string }>
+	| ThreadsEventOf<"thread.route_changed", { Route: ThreadRoute, From: ThreadRoute, Kind: ThreadRouteChange, By: string, Mode: string?, Effort: string? }>
+	| ThreadsEventOf<"thread.route_requested", { Route: ThreadRoute, By: string, Mode: string?, Effort: string? }>
+	| ThreadsEventOf<"thread.rule_added", { Scope: string, Rule: string }>
+	| ThreadsEventOf<"thread.seed_sent", { Kind: ThreadSeedKind, Route: ThreadRoute, FromSeq: number, ToSeq: number, SummarySeq: number?, Tokens: number, TurnsSent: number, TurnsLeftOut: number, ImagesSent: number }>
+	| ThreadsEventOf<"thread.session_started", { SessionId: string, Model: string, Cwd: string, Mode: string, Tools: { string }, McpServers: { string }, SlashCommands: { string }, Backend: string?, Account: string?, Resumed: boolean? }>
+	| ThreadsEventOf<"thread.task_ended", { TaskId: string, ToolUseId: string?, Status: string, Summary: string }>
+	| ThreadsEventOf<"thread.text", { Text: string, Origin: ThreadRoute? }>
+	| ThreadsEventOf<"thread.thinking", { Text: string, Origin: ThreadRoute? }>
+	| ThreadsEventOf<"thread.tier", { Tier: string, Reason: string }>
+	| ThreadsEventOf<"thread.titled", { Title: string }>
+	| ThreadsEventOf<"thread.tool_call", { Id: string, Name: string, InputJson: string, View: ThreadToolView?, Origin: ThreadRoute? }>
+	| ThreadsEventOf<"thread.tool_result", { Id: string, Output: string, IsError: boolean, Origin: ThreadRoute? }>
+	| ThreadsEventOf<"thread.turn_ended", { Status: ThreadTurnStatus, Usage: ThreadUsage, ContextTokens: number, ContextWindow: number, CostUsd: number?, DurationMs: number }>
+	| ThreadsEventOf<"thread.turn_started", { Route: ThreadRoute?, Purpose: ThreadTurnPurpose? }>
+	| ThreadsEventOf<"thread.usage", { OutputTokens: number }>
+	| ThreadsEventOf<"thread.user_message", { Text: string, Images: number }>
+	| ThreadsEventOf<"tools.tool_registered", { Tool: ToolsToolInfo }>
+	| ThreadsEventOf<"tools.tool_unregistered", { Name: string, Owner: string }>
+	| ThreadsEventOf<"tree.notice", { Id: string, Level: string, Code: string, Message: string, Next: string, Problem: ProblemsProblem? }>
+	| ThreadsEventOf<"tree.notice_cleared", { Id: string }>
+	| ThreadsEventOf<"tree.prompt_closed", { Id: string, Outcome: string, Answer: string?, By: string? }>
+	| ThreadsEventOf<"tree.prompt_open", { Id: string, Question: string, Choices: { string }, TimeoutMs: number? }>
+	| ThreadsEventOf<"usage.plugin_called", { Plugin: string, Model: string, InputTokens: number, OutputTokens: number, CostUsd: number? }>
+
+--- What Events:Connect delivers. Kinds: log kinds (a name without a dot
+--- means thread.<name>); nil means every kind. Thread: one thread's address;
+--- nil means every thread.
+export type ThreadsEventFilter = {
+	Kinds: { string }?,
+	Thread: string?,
+}
+
+declare extern type ThreadsEvents with
+	--- Calls fn with each event that matches filter, until disconnected. A
+	--- connection that falls 1,000 events behind is closed with h7/svc_busy;
+	--- onError gets the code, the last seq fn was given and why, and the plugin may
+	--- connect again and read what it missed with Transcript. Without
+	--- threads:read it is closed at once with the code that names the scope.
+	function Connect(self, filter: ThreadsEventFilter, fn: (ThreadsEvent) -> (), onError: ((code: string, lastSeq: number, message: string) -> ())?): Connection
+end
+
 declare extern type Threads with
+	--- Typed thread events (plugin API v3 8.5). Bodies need threads:read.
+	Events: ThreadsEvents
 	--- Creates a thread in a folder.
 	--- @tool threads:create
 	--- @workspace read
@@ -69,6 +181,7 @@ declare extern type Threads with
 	--- is closed with h7/svc_busy and may subscribe again.
 	--- @signal
 	--- @since 1.3
+	--- @deprecated since 3.0, use Threads.Events; removed in 4.0
 	Appended: Signal<string, number, string, number, buffer>
 end
 
