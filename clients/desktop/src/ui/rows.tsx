@@ -226,7 +226,7 @@ function NoticeRow(props: ItemProps<ItemOf<"notice">>) {
   const rev = tick(item.watch)
   return (
     <div class="notice" data-level={(rev(), item.level)} data-copy="pre">
-      <NoticeText app={props.app} text={(rev(), item.text)} id={item.id} />
+      <NoticeText app={props.app} text={(rev(), item.text)} id={item.id} detail={(rev(), item.detail)} steps={(rev(), item.steps)} />
     </div>
   )
 }
