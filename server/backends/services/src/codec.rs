@@ -174,6 +174,8 @@ fn tool_view(name: &str, input: &serde_json::Value, cwd: &Path) -> t::ToolView {
         verb: v.verb,
         target: v.target,
         summary: v.summary,
+        command: v.command,
+        paths: v.paths,
     }
 }
 

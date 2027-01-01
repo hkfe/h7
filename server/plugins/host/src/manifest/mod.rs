@@ -106,6 +106,9 @@ pub struct Manifest {
     pub keys: BTreeMap<String, KeyDecl>,
     /// Schema 3: `[tools.<name>]`, the tools it gives the agent.
     pub tools: BTreeMap<String, ToolDecl>,
+    /// Plugin API 3: `[hooks.<key>]`, the hook points it uses, by schema
+    /// key (`tool_check`). Declaring one grants the point's scope.
+    pub hooks: BTreeMap<String, HookDecl>,
     /// In file order, which is the order of the settings form.
     pub settings: Vec<Setting>,
     pub errors: BTreeMap<String, ErrorDoc>,
@@ -204,6 +207,19 @@ pub struct ToolDecl {
     pub input: serde_json::Value,
 }
 
+/// A hook point the plugin uses (`[hooks.<key>]`, plugin API v3 8.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookDecl {
+    /// The reason shown at install.
+    pub why: String,
+    /// Its place in the chain within its tier: higher runs first, from
+    /// -100 to 100.
+    pub priority: i32,
+    /// What a fault or a lost holder counts as: one of the point's
+    /// `fail_choices`. `None` takes the point's `fail`.
+    pub fail: Option<String>,
+}
+
 /// What a plugin may ask for, each with the reason shown when it asks.
 #[derive(Debug, Clone, Default)]
 pub struct Permissions {
@@ -266,6 +282,9 @@ pub struct Load {
     pub on: Vec<String>,
     /// Schema 3: load at start.
     pub eager: bool,
+    /// Schema 4: why it loads at start, for the store (plugin API v3 12).
+    /// The registry warns on `eager = true` without it.
+    pub eager_why: Option<String>,
     /// Schema 3: the heap limit, in bytes.
     pub memory: u64,
 }

@@ -41,6 +41,18 @@ pub struct HeatRequest {
 pub trait HotSession: Send + Sync + 'static {
     fn pid(&self) -> Option<u32>;
     fn send(&self, input: Input, cause: Option<MsgId>) -> BoxFuture<'_, Result<(), EngineError>>;
+    /// Sends `input` as [`HotSession::send`] does, a user message's entry
+    /// marked with `taint` (bits): a message a plugin rewrote. A session
+    /// that cannot mark it sends it unmarked.
+    fn send_marked(
+        &self,
+        input: Input,
+        cause: Option<MsgId>,
+        taint: u32,
+    ) -> BoxFuture<'_, Result<(), EngineError>> {
+        let _ = taint;
+        self.send(input, cause)
+    }
     /// Sends H7's prompt for a summary turn (routes spec 8.2): the prompt
     /// is not logged as the person's message, the turn's start is logged
     /// with purpose `summary`, and the agent's text in it is not logged.

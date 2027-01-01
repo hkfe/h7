@@ -12,6 +12,7 @@ pub mod fault;
 pub mod faults;
 pub mod future;
 pub mod glue;
+pub mod hooks;
 pub mod loader;
 pub mod log;
 pub mod net05;

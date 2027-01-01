@@ -5465,7 +5465,9 @@ origin = "Route?"
 output = "string"
 
 [messages."h7.svc.thread.ToolView".live]
+command = 5
 kind = 1
+paths = 6
 summary = 4
 target = 3
 verb = 2
@@ -5473,7 +5475,9 @@ verb = 2
 [messages."h7.svc.thread.ToolView".retired]
 
 [messages."h7.svc.thread.ToolView".types]
+command = "string?"
 kind = "ToolKind"
+paths = "list<string>"
 summary = "string"
 target = "string"
 verb = "string"

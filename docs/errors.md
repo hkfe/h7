@@ -4898,6 +4898,19 @@ The route names a backend, model or account this server does not have, or one th
 - Next: pick a route the model list shows
 - Since: 0.6.0
 
+<a id="h7-thread_rule_backend_bound"></a>
+
+### `h7/thread_rule_backend_bound`
+
+config · warn · you · do not retry
+
+**An approval rule matches only one backend's tool**
+
+A deny or ask rule names a tool by the name one backend gives it, and that name is not one H7 reads as a kind (Bash as run, Write as edit and create). It keeps matching that name only, so it stops working after the thread moves to another backend. Shown once per rule.
+
+- Next: write the rule as a kind rule, such as run(git push*) or edit(**/.env)
+- Since: 0.6.0
+
 <a id="h7-thread_session_failed"></a>
 
 ### `h7/thread_session_failed`

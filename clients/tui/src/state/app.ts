@@ -125,9 +125,6 @@ export const GUARD_MS = 1000
 /** How long after ctrl+w a `q` still closes the split that had the focus. */
 export const CHORD_MS = 1000
 
-/** The longest a timer can wait: setTimeout fires at once for more. */
-const MAX_TIMER_MS = 2 ** 31 - 1
-
 /** The account's usage limits (`thread.limits`): each window's share used, 0 to 1, when the backend reported it. */
 export interface UsageLimits {
   /** The 5-hour window. */
@@ -4153,9 +4150,6 @@ export class App {
       if (tick.send) this.sendKey("tick", tick.key)
       due(tick.wait)
     }
-    // The status line drops a limit at its reset.
-    const limits = this.limitsNow(now)
-    if (limits?.limited && limits.resetsAtMs !== undefined) due(Math.min(limits.resetsAtMs - now, MAX_TIMER_MS))
     // which-key shows WHICH_KEY_MS after a chord began.
     const which = this.chordKeys ? WHICH_KEY_MS - (now - this.chordKeys.at) : 0
     if (which > 0) due(which)
@@ -4180,16 +4174,6 @@ export class App {
       } else due(left)
     }
     return next
-  }
-
-  /**
-   * The account's usage limits as they are at `now`. Nothing once the reset
-   * of a limit that was hit has passed: the report is from before it, and
-   * the backend's next one says what is used since.
-   */
-  limitsNow(now = this.now()): UsageLimits | undefined {
-    const l = this.usageLimits
-    return l?.limited && l.resetsAtMs !== undefined && l.resetsAtMs <= now ? undefined : l
   }
 
   /** Keys that scroll the chat or unfold tools, whatever has the focus. False if not one. */

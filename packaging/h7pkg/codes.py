@@ -6904,6 +6904,26 @@ CODES = {
         "deprecated": None,
         "replaces": []
     },
+    "h7/thread_rule_backend_bound": {
+        "area": "thread",
+        "title": "An approval rule matches only one backend's tool",
+        "message": "",
+        "next": "write the rule as a kind rule, such as run(git push*) or edit(**/.env)",
+        "fix": "",
+        "doc": "A deny or ask rule names a tool by the name one backend gives it, and that name is not one H7 reads as a kind (Bash as run, Write as edit and create). It keeps matching that name only, so it stops working after the thread moves to another backend. Shown once per rule.",
+        "class": "config",
+        "severity": "warn",
+        "fixer": "person",
+        "retry": "no",
+        "show": "message",
+        "caller_fault": False,
+        "link": None,
+        "once": [],
+        "fields": [],
+        "since": "0.6.0",
+        "deprecated": None,
+        "replaces": []
+    },
     "h7/thread_session_failed": {
         "area": "thread",
         "title": "The backend session did not start",
