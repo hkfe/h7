@@ -41,7 +41,9 @@ use h7_plugins_host::packages::{INDEX_URL, Web};
 use h7_plugins_host::ui::{IntentSink, Intents, NoWindows, UiSink};
 use h7_plugins_host::watch as dev_watch;
 use h7_plugins_host::workspaces::{NoWorkspaces, WorkspaceFinder};
+use h7_plugins_runtime::hooks::CoverageOf;
 use h7_plugins_runtime::rt::{About, Budgets};
+use h7_services_api::pb::catalog as c;
 use h7_services_api::pb::intents as i;
 use h7_services_api::rt::ServiceError;
 use h7_services_host::now_ms;
@@ -50,9 +52,10 @@ use h7_statetree::derive::Derivers;
 use h7_statetree::replicator::Replicator;
 use h7_statetree::traits::TreeRead;
 use h7_statetree::value::Value;
-use h7_svc_catalog::{Catalog, PluginOffer};
+use h7_svc_catalog::{Catalog, LOG_ID, PluginOffer};
 use h7_svc_workspace::WorkspaceBook;
 use h7_warden::Classify;
+use prost::Message as _;
 use tokio::sync::watch;
 
 use super::services::ServicesSystem;
@@ -334,6 +337,13 @@ impl PluginsSystem {
                 None => Arc::new(NoWorkspaces),
             },
             ui: Arc::new(TreeUi(ctx.replicator.clone())),
+            coverage: Arc::new(TreeCoverage {
+                tree: ctx.replicator.clone(),
+                catalog: core
+                    .node
+                    .child("catalog", LOG_ID)
+                    .map_err(|e| ServerError::start("the plugin host", e))?,
+            }),
         };
         let host = PluginHost::start(ctx.kernel, cfg)
             .await
@@ -427,6 +437,68 @@ impl UiSink for TreeUi {
             tracing::warn!(%addr, "a plugin UI node was not removed: {e}");
         }
     }
+}
+
+/// `Hooks:Coverage` from the state tree (plugin API v3 8.6): the
+/// thread's `backend`, then that provider's `hook_coverage` in the
+/// catalog, which the server fills from each `backend.toml`.
+struct TreeCoverage {
+    tree: Replicator,
+    /// This node's `catalog/main`.
+    catalog: h7_kernel::Address,
+}
+
+impl CoverageOf for TreeCoverage {
+    fn coverage(&self, thread: &str) -> Option<Vec<c::HookCoverage>> {
+        let addr: h7_kernel::Address = thread.parse().ok()?;
+        let tree = self.tree.read();
+        let Some(h7_statetree::Value::Str(backend)) = tree.get(&addr, "backend") else {
+            return None;
+        };
+        let listed: Vec<c::HookCoverage> = self
+            .catalog
+            .child("provider", backend)
+            .ok()
+            .and_then(|p| match tree.get(&p, "hook_coverage") {
+                Some(h7_statetree::Value::List(items)) => Some(
+                    (items.iter())
+                        .filter_map(|v| match v {
+                            h7_statetree::Value::Bytes(b) => {
+                                c::HookCoverage::decode(b.as_ref()).ok()
+                            }
+                            _ => None,
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .unwrap_or_default();
+        Some(every_point(listed))
+    }
+}
+
+/// One entry per hook point: what the provider listed, and for a point it
+/// did not list (a provider not probed yet), `asked` for `tool.check`,
+/// which only the backend can widen, and `all` for the points H7 runs.
+fn every_point(listed: Vec<c::HookCoverage>) -> Vec<c::HookCoverage> {
+    (h7_services_api::registry::HOOKS.iter())
+        .map(|h| {
+            listed
+                .iter()
+                .find(|l| l.point == h.name)
+                .cloned()
+                .unwrap_or_else(|| {
+                    let reach = match h.key {
+                        "tool_check" => c::HookReach::Asked,
+                        _ => c::HookReach::All,
+                    };
+                    c::HookCoverage {
+                        point: h.name.to_owned(),
+                        reach: reach as i32,
+                    }
+                })
+        })
+        .collect()
 }
 
 /// The gateway's `deliver` as the plugin host's intent sink.

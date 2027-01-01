@@ -13,7 +13,7 @@ use h7_backend_contract::{
     BackendManifest, EventBody, ProviderCommand, ProviderModel, mode_option, with_option,
 };
 use h7_backend_runtime::{SessionEvent, SessionStart};
-use h7_backend_services::offers::{provider_down, provider_set};
+use h7_backend_services::offers::{hook_coverage, plugin_tools, provider_down, provider_set};
 use h7_services_api::pb::catalog as c;
 use h7_svc_catalog::Catalog;
 use h7_threads::ThreadError;
@@ -112,9 +112,12 @@ pub async fn probe(factory: &dyn EngineFactory, cwd: &Path) -> Probed {
 /// `report` with the provider facts clients used to hard-code (contract
 /// spec 6.2): whether its agent takes over a thread in place, from the
 /// manifest (every backend with a `[seed]` table does, routes spec 12,
-/// T3), and whether a new thread starts on it.
+/// T3), whether a new thread starts on it, how much each hook point sees
+/// on it (plugin API v3 8.6) and how its agent gets plugin tools (14.1).
 fn with_facts(mut report: c::ProviderSetEvent, manifest: &BackendManifest) -> c::ProviderSetEvent {
     report.takes_over = Some(manifest.takes_over());
+    report.hook_coverage = hook_coverage(manifest);
+    report.plugin_tools = Some(plugin_tools(manifest) as i32);
     // New threads start on the backend that is always on, not on the
     // helpers' backend, which may change on its own.
     report.default = Some(manifest.backend.id == ALWAYS_ON);

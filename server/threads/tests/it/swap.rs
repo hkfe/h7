@@ -26,6 +26,7 @@ use h7_services_api::pb;
 use h7_services_api::pb::thread as t;
 use h7_store::catchup::CatchUp;
 use h7_threads::ThreadError;
+use h7_threads::approval::gate::ApprovalHooks;
 use h7_threads::facts::SchemaFacts;
 use h7_threads::host::{BackendHost, EngineFactory};
 use h7_threads::msg::{CreateThread, ThreadMsg};
@@ -142,10 +143,14 @@ impl SessionHost for Agents {
             Some(max) => format!("[seed]\nreserve_tokens = 1000\nmax_bytes = {max}\n\n"),
             None => String::new(),
         };
+        // Claude lets H7 see every tool call, Codex only those it asks
+        // about (plugin API v3 8.6).
+        let reach = if backend == "claude" { "all" } else { "asked" };
         let text = format!(
             "[backend]\nid = \"{backend}\"\nname = \"{backend}\"\nkind = \"cli\"\n\
              protocol = \"fake-json\"\n\n[capabilities]\nresume = true\nfork = true\n\
-             mode_live = true\nmodel_live = true\ncommands = {}\n\n{seed}{modes}",
+             mode_live = true\nmodel_live = true\ncommands = {}\n\n\
+             [hooks]\ntool_check = \"{reach}\"\n\n{seed}{modes}",
             backend == "claude"
         );
         Some(BackendManifest::parse(&text).unwrap())
@@ -491,17 +496,23 @@ async fn ask(
 }
 
 /// A thread `at` on `claude`, and the two backends under it.
-struct Shop {
-    rig: Rig,
+pub(crate) struct Shop {
+    pub(crate) rig: Rig,
     /// The thread's own entries cannot be written while this is set.
     full: Arc<AtomicBool>,
     chats: Arc<Mutex<Chats>>,
-    at: Address,
+    pub(crate) at: Address,
     /// What was said in the threads this one was forked from.
     before: Vec<String>,
 }
 
 async fn shop_in(mode: Option<&str>) -> Shop {
+    shop_over(mode, None).await
+}
+
+/// A shop whose thread starts on `claude` in `mode`, with `hooks` as the
+/// approval gate's hooks when set.
+pub(crate) async fn shop_over(mode: Option<&str>, hooks: Option<Arc<dyn ApprovalHooks>>) -> Shop {
     let chats = Arc::new(Mutex::new(Chats::default()));
     let agents = chats.clone();
     let full = Arc::new(AtomicBool::new(false));
@@ -513,6 +524,9 @@ async fn shop_in(mode: Option<&str>) -> Shop {
                 store: Arc::new(d.store.logs().clone()),
                 chats: agents,
             });
+            if let Some(hooks) = hooks {
+                d.hooks = hooks;
+            }
             d
         },
     )
@@ -563,7 +577,7 @@ impl Shop {
     }
 
     /// Sends `text` and has the thread deal with all that came of it.
-    async fn say(&mut self, text: &str) {
+    pub(crate) async fn say(&mut self, text: &str) {
         // A script can make it fail (`refuse:`).
         let _ = self.send(text).await;
         self.settle().await;
@@ -600,7 +614,7 @@ impl Shop {
         }
     }
 
-    async fn swap(&mut self, to: &str) -> Result<bool, pb::common::ServiceError> {
+    pub(crate) async fn swap(&mut self, to: &str) -> Result<bool, pb::common::ServiceError> {
         self.swap_with(to, None).await
     }
 

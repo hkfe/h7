@@ -403,6 +403,41 @@ fn a_provider_lists_its_accounts_and_none_leaves_the_prop_unset() {
 }
 
 #[test]
+fn a_provider_lists_its_hook_coverage() {
+    let tool_check = c::HookCoverage {
+        point: "tool.check".into(),
+        reach: c::HookReach::Asked as i32,
+    };
+    let p = c::ProviderSetEvent {
+        id: "codex".into(),
+        label: "Codex".into(),
+        enabled: true,
+        hook_coverage: vec![tool_check.clone()],
+        ..Default::default()
+    };
+    let ops = derive(&catalog(), "catalog.provider_set", &p).unwrap();
+    let node = "h7://you/laptop/catalog/main/provider/codex";
+    let coverage = set(
+        node,
+        "hook_coverage",
+        Value::List(vec![Value::Bytes(tool_check.encode_to_vec().into())]),
+    );
+    assert!(ops.contains(&coverage), "{ops:?}");
+
+    // A provider from before 1.7 says nothing: the prop stays unset.
+    let old = c::ProviderSetEvent {
+        hook_coverage: Vec::new(),
+        ..p
+    };
+    let ops = derive(&catalog(), "catalog.provider_set", &old).unwrap();
+    assert!(
+        !ops.iter()
+            .any(|op| matches!(op, Op::Set { prop, .. } if prop == "hook_coverage")),
+        "{ops:?}"
+    );
+}
+
+#[test]
 fn a_thread_lists_its_selection_and_a_selection_subscription_sees_it() {
     let thread = registry::NODES
         .iter()
@@ -443,6 +478,46 @@ fn a_log_that_is_not_the_catalogs_is_an_address_error_with_no_ops() {
     )
     .unwrap_err();
     assert!(matches!(err, DeriveError::Address(_)), "{err:?}");
+}
+
+/// How the provider's agent gets plugin tools (plugin API v3 14.1): a
+/// thread on a `none` provider shows its plugin tools as not available.
+#[test]
+fn a_provider_says_how_its_agent_gets_plugin_tools() {
+    let p = c::ProviderSetEvent {
+        id: "api".into(),
+        label: "Claude API".into(),
+        enabled: true,
+        plugin_tools: Some(c::PluginTools::Native as i32),
+        ..Default::default()
+    };
+    let ops = derive(&catalog(), "catalog.provider_set", &p).unwrap();
+    let node = "h7://you/laptop/catalog/main/provider/api";
+    let native = Value::I64(i64::from(c::PluginTools::Native as i32));
+    assert!(ops.contains(&set(node, "plugin_tools", native)), "{ops:?}");
+
+    let none = c::ProviderSetEvent {
+        plugin_tools: Some(c::PluginTools::None as i32),
+        ..p.clone()
+    };
+    let ops = derive(&catalog(), "catalog.provider_set", &none).unwrap();
+    let unavailable = Value::I64(i64::from(c::PluginTools::None as i32));
+    assert!(
+        ops.contains(&set(node, "plugin_tools", unavailable)),
+        "{ops:?}"
+    );
+
+    // A provider from before 1.8 says nothing: the prop stays unset.
+    let old = c::ProviderSetEvent {
+        plugin_tools: None,
+        ..p
+    };
+    let ops = derive(&catalog(), "catalog.provider_set", &old).unwrap();
+    assert!(
+        !ops.iter()
+            .any(|op| matches!(op, Op::Set { prop, .. } if prop == "plugin_tools")),
+        "{ops:?}"
+    );
 }
 
 /// The provider facts land on its node when the backend gave them; an old

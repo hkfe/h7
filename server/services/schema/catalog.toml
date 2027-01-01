@@ -2,7 +2,7 @@
 [service]
 name = "Catalog"
 key = "catalog"
-version = "1.7.0"
+version = "1.8.0"
 doc = """
 What a person can pick: providers, models, their options, commands, settings
 and the actions keys bind to.
@@ -137,6 +137,18 @@ losers = { n = 4, type = "list<string>", doc = "Who lost it, in merge order, nam
 doc = "One login of a provider, made with the backend's own tool and named in the server's config."
 fields = { id = { n = 1, type = "string", doc = "What a route and select name it by." }, label = { n = 2, type = "string", doc = "What the person sees." } }
 
+[enums.HookReach]
+doc = "Which tool calls a hook point sees on a provider (plugin API v3 8.6): all of them, or only those the agent asks about before it runs them."
+values = { all = 1, asked = 2 }
+
+[enums.PluginTools]
+doc = "How a provider's agent gets the tools plugins give (plugin API v3 14.1), from the backend's backend.toml [tools]: through H7's MCP endpoint, run by H7 itself, or not at all."
+values = { mcp = 1, native = 2, none = 3 }
+
+[types.HookCoverage]
+doc = "How much of a provider's work one hook point sees, from the backend's backend.toml [hooks]. prompt.before_send and turn.on_stop are all on every provider, because H7 runs them."
+fields = { point = { n = 1, type = "string", doc = "The point's dotted name: tool.check." }, reach = { n = 2, type = "HookReach" } }
+
 [types.ModelEntry]
 doc = """
 One model in a provider_set event: the Model node's properties and the id
@@ -261,7 +273,7 @@ Written to the catalog service's own log; the catalog deriver replaces the
 provider's node and all its Model nodes with it."""
 visibility = "server-only"
 log = true
-fields = { id = { n = 1, type = "string" }, label = { n = 2, type = "string" }, enabled = { n = 3, type = "bool" }, reason = { n = 4, type = "string?" }, order = { n = 5, type = "u32" }, models = { n = 6, type = "list<ModelEntry>" }, commands = { n = 7, type = "list<Command>" }, takes_over = { n = 8, type = "bool?", doc = "The Provider node's takes_over." }, default = { n = 9, type = "bool?", doc = "The Provider node's default." }, accounts = { n = 10, type = "list<Account>", doc = "The Provider node's accounts." } }
+fields = { id = { n = 1, type = "string" }, label = { n = 2, type = "string" }, enabled = { n = 3, type = "bool" }, reason = { n = 4, type = "string?" }, order = { n = 5, type = "u32" }, models = { n = 6, type = "list<ModelEntry>" }, commands = { n = 7, type = "list<Command>" }, takes_over = { n = 8, type = "bool?", doc = "The Provider node's takes_over." }, default = { n = 9, type = "bool?", doc = "The Provider node's default." }, accounts = { n = 10, type = "list<Account>", doc = "The Provider node's accounts." }, hook_coverage = { n = 11, type = "list<HookCoverage>", doc = "The Provider node's hook_coverage." }, plugin_tools = { n = 12, type = "PluginTools?", doc = "The Provider node's plugin_tools." } }
 
 [events.provider_removed]
 doc = "A provider is gone; the catalog deriver removes its node and its models."
@@ -376,6 +388,8 @@ order = { n = 4, type = "u32", visibility = "replicated", doc = "Display positio
 takes_over = { n = 5, type = "bool?", visibility = "replicated", doc = "True when its agent can continue a thread in place, so /backend moves the thread instead of starting a new one. Unset (and before 1.4) reads as false." }
 default = { n = 6, type = "bool?", visibility = "replicated", doc = "True for the provider a new thread starts on. Unset (and before 1.4) reads as false." }
 accounts = { n = 7, type = "list<Account>", visibility = "replicated", doc = "The accounts the person configured. Empty means only the default login, and pickers show no account choice." }
+hook_coverage = { n = 8, type = "list<HookCoverage>", visibility = "replicated", doc = "How much each hook point sees on it, one entry per point (plugin API v3 8.6). A guard plugin reads it with Hooks:Coverage. Empty before 1.7." }
+plugin_tools = { n = 9, type = "PluginTools?", visibility = "replicated", doc = "How its agent gets plugin tools (plugin API v3 14.1). With none, a thread on it shows its plugin tools as not available on this agent. Unset (and before 1.8) reads as none." }
 
 [nodes.Model]
 doc = """

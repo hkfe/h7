@@ -18,6 +18,17 @@ thinking = true
 mode_live = true
 model_live = true
 
+# Only the tool calls the agent asks about reach tool.check, as for any
+# ACP agent (plugin API v3 8.6).
+[hooks]
+tool_check = "asked"
+
+# How the agent gets plugin tools (plugin API v3 14.1): not yet. The MCP
+# adapter (plan V2.3b) turns this to "mcp" once the CLI is handed the
+# endpoint. The catalog publishes this value; no client shows it yet.
+[tools]
+plugin_tools = "none"
+
 [install]
 program = "gemini"
 hint = "Install the Gemini CLI: npm install -g @google/gemini-cli"
