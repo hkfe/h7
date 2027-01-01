@@ -4,10 +4,12 @@
 // does not have yet reads as empty.
 
 import { fromBinary } from "@bufbuild/protobuf"
-import type { LogEntry, Prop, ReplicaNode, ThreadRow } from "@h7/client"
+import { type LogEntry, problemOf, type Prop, type ReplicaNode, type ThreadRow } from "@h7/client"
+import { type Problem as PbProblem, ProblemSchema } from "@h7/client/pb/h7/svc/problems_pb"
 import { QueuedMessageSchema } from "@h7/client/pb/h7/svc/tree_pb"
 
 import type { Level, Queued, SessionInfo, UiPiece } from "../../model"
+import { shownProblem } from "../problem"
 import { loginFrom } from "./catalog"
 import type { LogRecord } from "./types"
 
@@ -105,12 +107,32 @@ function level(l: string): Level {
   return l === "warn" || l === "error" ? l : "info"
 }
 
+/**
+ * A Notice node's `problem` (error codes spec 9.3): the message's bytes, or
+ * a record of its fields. None from an older server: the code says it then.
+ */
+function problemProp(prop: Prop | undefined): PbProblem | undefined {
+  if (prop instanceof Uint8Array) {
+    try {
+      return fromBinary(ProblemSchema, prop)
+    } catch {
+      return undefined
+    }
+  }
+  if (prop === null || typeof prop !== "object" || Array.isArray(prop)) return undefined
+  const r = prop as { readonly [key: string]: Prop }
+  const wait = r.retry_after_ms
+  // The SDK reads an enum by its number or its name.
+  return { ...r, next: text(r.next), from: text(r.from) || "server", retryAfterMs: typeof wait === "number" || typeof wait === "bigint" ? BigInt(wait) : undefined } as unknown as PbProblem
+}
+
 export function noticePiece(node: ReplicaNode): Extract<UiPiece, { kind: "notice" }> {
   const p = node.props
   const next = text(p.get("next"))
   const code = text(p.get("code"))
-  const head = code ? `${text(p.get("message"))} [${code}]` : text(p.get("message"))
-  return { kind: "notice", text: next ? `${head}\n${next}` : head, level: level(text(p.get("level"))) }
+  const message = text(p.get("message"))
+  if (code) return { kind: "notice", ...shownProblem(problemOf({ code, message, next, problem: problemProp(p.get("problem")) })) }
+  return { kind: "notice", text: next ? `${message}\n${next}` : message, level: level(text(p.get("level"))) }
 }
 
 export function toRecord(thread: string, e: LogEntry): LogRecord {
