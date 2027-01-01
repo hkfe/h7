@@ -78,6 +78,13 @@ fn each_field_of_the_diff() {
             "[services]\ngit = { version = \"^1\" }\nfiles = { version = \"^1\", read = [\"$data/cache\"] }\n",
             "added_paths",
             &["files read $data/cache"],
+            false,
+        ),
+        (
+            GIT_READ,
+            "[services]\ngit = { version = \"^1\" }\nfiles = { version = \"^1\", read = [\"$workspace\"] }\n",
+            "added_paths",
+            &["files read $workspace"],
             true,
         ),
         (

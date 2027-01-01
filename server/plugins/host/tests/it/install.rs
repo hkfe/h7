@@ -781,17 +781,22 @@ fn a_removed_default_is_listed_as_removed_and_a_registry_plugin_is_not() {
     assert_eq!(after.removed, ["themes"]);
 }
 
-/// A `hello` build at `version` with this manifest body after the top keys.
-fn hello_at(version: &str, body: &str) -> [(&'static str, String); 2] {
+/// A `name` build at `version` with this manifest body after the top keys.
+fn plugin_at(name: &str, version: &str, body: &str) -> [(&'static str, String); 2] {
     [
         (
             "plugin.toml",
             format!(
-                "schema = 4\nname = \"hello\"\nversion = \"{version}\"\ndescription = \"d\"\n{body}"
+                "schema = 4\nname = \"{name}\"\nversion = \"{version}\"\ndescription = \"d\"\n{body}"
             ),
         ),
         ("src/init.luau", String::new()),
     ]
+}
+
+/// A `hello` build at `version` with this manifest body after the top keys.
+fn hello_at(version: &str, body: &str) -> [(&'static str, String); 2] {
+    plugin_at("hello", version, body)
 }
 
 /// Installs `hello` 1.0.0 with `old`, then offers 1.1.0 with `new`.
@@ -886,6 +891,11 @@ async fn adding_a_hook_point_asks_and_records_its_consent() {
         "in the scope's words: {}",
         asks[0].question()
     );
+    assert!(
+        (asks[0].question()).contains("Its reason: Stops git push while tests fail."),
+        "with the hook point's why: {}",
+        asks[0].question()
+    );
     let lock = inst.installed().unwrap();
     assert!(
         lock.plugins["hello"]
@@ -925,4 +935,71 @@ async fn an_update_of_a_build_that_cannot_be_read_asks_as_an_install() {
         asks[0].question()
     );
     assert_eq!(done[0].diff, None);
+}
+
+#[tokio::test]
+async fn updating_two_plugins_words_each_as_an_update_and_leads_with_the_sensitive_one() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let r = registry::Registry::new(reg.path())
+        .add("alpha", "1.0.0", &[], &plugin_at("alpha", "1.0.0", GIT))
+        .add("beta", "1.0.0", &[], &plugin_at("beta", "1.0.0", NET_A));
+    let inst = installer(reg.path(), home.path(), r.write());
+    for name in ["alpha", "beta"] {
+        inst.install(name, &VersionReq::STAR, &Record::default())
+            .await
+            .unwrap();
+    }
+    let alpha = "[services]\ngit = { version = \"^1\" }\n\
+                 storage = { version = \"^1\", scopes = [\"write\"] }\n";
+    r.add("alpha", "1.1.0", &[], &plugin_at("alpha", "1.1.0", alpha))
+        .add("beta", "2.0.0", &[], &plugin_at("beta", "2.0.0", NET_AB))
+        .write();
+    let asked = Record::default();
+    let mut done = names(inst.update(None, &asked).await.unwrap());
+    done.sort();
+    assert_eq!(done, ["alpha", "beta"]);
+    let asks = asked.0.lock().unwrap();
+    assert_eq!(asks.len(), 1);
+    let q = asks[0].question();
+    assert_eq!(asks[0].name, "beta", "{q}");
+    assert!(
+        q.starts_with("Update beta 1.0.0 to 2.0.0 (community)?"),
+        "{q}"
+    );
+    assert!(
+        q.contains("It adds: send requests to api.github.com."),
+        "{q}"
+    );
+    assert!(
+        q.contains(" alpha 1.0.0 to 1.1.0 (community) adds: "),
+        "{q}"
+    );
+    assert!(!q.contains("It also installs"), "{q}");
+    assert!(
+        asks[0].dependencies.is_empty(),
+        "{:?}",
+        asks[0].dependencies
+    );
+}
+
+#[tokio::test]
+async fn a_declined_update_of_two_plugins_names_the_one_that_asked() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let r = registry::Registry::new(reg.path())
+        .add("alpha", "1.0.0", &[], &plugin_at("alpha", "1.0.0", GIT))
+        .add("beta", "1.0.0", &[], &plugin_at("beta", "1.0.0", NET_A));
+    let inst = installer(reg.path(), home.path(), r.write());
+    for name in ["alpha", "beta"] {
+        inst.install(name, &VersionReq::STAR, &Record::default())
+            .await
+            .unwrap();
+    }
+    r.add("alpha", "1.1.0", &[], &plugin_at("alpha", "1.1.0", GIT))
+        .add("beta", "2.0.0", &[], &plugin_at("beta", "2.0.0", NET_AB))
+        .write();
+    let err = inst.update(None, &No).await.unwrap_err();
+    assert!(
+        matches!(&err, InstallError::Declined { name } if name == "beta"),
+        "{err}"
+    );
 }

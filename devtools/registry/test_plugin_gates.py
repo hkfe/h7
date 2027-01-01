@@ -655,6 +655,22 @@ class GrantDiffTest(Base):
         d = self.diff({}, {"tools": {"count": {"description": "c"}}})
         self.assertEqual((d["added_tools"], d["sensitive"]), (["count"], []))
 
+    def test_only_a_path_outside_data_is_sensitive(self):
+        d = self.diff({}, {"services": {"files": {"read": ["$data/cache"]}}})
+        self.assertEqual(d["sensitive"], [])
+        d = self.diff({}, {"services": {"files": {"read": ["$workspace"]}}})
+        self.assertEqual(d["sensitive"], ["new path files.read $workspace"])
+
+    def test_a_data_path_needs_only_a_minor_bump(self):
+        self.base.good("hello", "1.2.0")
+        self.head.good("hello", "1.2.1", 'files = { version = "^1.0", write = ["$data/cache"] }')
+        self.assertEqual(
+            self.problems("hello"),
+            ["hello: semver: services, scopes or parameters changed: 1.2.1 needs at least 1.3.0"],
+        )
+        self.head.good("hello", "1.3.0", 'files = { version = "^1.0", write = ["$data/cache"] }')
+        self.assertEqual(self.problems("hello"), [])
+
     def test_hosts_the_grant_does_not_hold_are_no_addition(self):
         d = self.diff({"services": {}}, {"services": {"net": {"hosts": ["a"]}}})
         self.assertEqual((d["added_hosts"], d["sensitive"]), ([], []))
@@ -766,7 +782,7 @@ class TokensTest(Base):
         # A pull request cannot raise its own tier.
         self.base.good("hello", "1.0.0")
         self.base.registry('[plugins.hello]\ntier = "community"\n')
-        # New paths are a sensitive addition: a breaking bump.
+        # New paths outside $data are a sensitive addition: a breaking bump.
         self.head.good("hello", "2.0.0", self.FS)
         self.head.registry('[plugins.hello]\ntier = "official"\n')
         self.assertEqual(

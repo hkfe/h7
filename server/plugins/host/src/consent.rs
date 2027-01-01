@@ -88,14 +88,17 @@ pub struct Ask {
     pub tier: String,
     /// The tools its grant would hold, over every build installed.
     pub tools: Vec<String>,
-    /// The dependencies installed with it, as `name version (tier)`.
+    /// The new dependencies installed with it, as `name version (tier)`.
+    /// A plugin it updates is in `updates` instead.
     pub dependencies: Vec<String>,
     /// The `consent = "install"` scopes of every build installed. Saying
     /// install agrees to each, and the lock records it until the person
     /// takes it back. For an update, only the ones it adds.
     pub scopes: Vec<Asked>,
     /// The installed plugins it updates (plugin API v3 17.2): the
-    /// question shows only what each adds and drops.
+    /// question shows only what each adds and drops. When the plugin
+    /// asked for adds nothing sensitive, `name` is the first update that
+    /// does, so the question leads with what needs the yes.
     pub updates: Vec<Update>,
 }
 
@@ -105,6 +108,9 @@ pub struct Update {
     pub plugin: String,
     /// The version installed now.
     pub from: Version,
+    /// The version it moves to.
+    pub to: Version,
+    pub tier: String,
     pub diff: GrantDiff,
 }
 
@@ -131,15 +137,31 @@ impl Ask {
         }
         for u in &self.updates {
             let text = u.diff.text();
-            if text.is_empty() {
-                continue;
-            }
-            let who = if u.plugin == self.name {
-                "It"
+            if u.plugin == self.name {
+                if !text.is_empty() {
+                    q.push_str(&format!(" It {text}"));
+                }
+            } else if text.is_empty() {
+                q.push_str(&format!(
+                    " {} {} to {} ({}) keeps what it may do.",
+                    u.plugin, u.from, u.to, u.tier
+                ));
             } else {
-                u.plugin.as_str()
-            };
-            q.push_str(&format!(" {who} {text}"));
+                q.push_str(&format!(
+                    " {} {} to {} ({}) {text}",
+                    u.plugin, u.from, u.to, u.tier
+                ));
+            }
+            // Its reason for each install scope it adds, as on install.
+            let mut whys: Vec<&str> = Vec::new();
+            for s in self.scopes.iter().filter(|s| s.plugin == u.plugin) {
+                if let Some(w) = s.why.as_deref().filter(|w| !whys.contains(w)) {
+                    whys.push(w);
+                }
+            }
+            for w in whys {
+                q.push_str(&reason(Some(w)));
+            }
         }
         if !self.dependencies.is_empty() {
             q.push_str(&format!(

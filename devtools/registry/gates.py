@@ -44,7 +44,8 @@ The gates here need no H7 build:
   minor), and any other change to the services, their scopes or
   parameters, or the hook points a minor one. Sensitive is a new scope
   marked sensitive or asked at install, a new host or program the grant
-  holds, a new path, or a new hook point. A plugin holds a service's
+  holds, a new path outside the plugin's own `$data`, or a new hook
+  point. A plugin holds a service's
   basic scopes and the ones it lists in `scopes`, with what they imply
   (contract spec 7.3).
   The tools service's parameters are the [tools.<name>] tables and their
@@ -288,6 +289,11 @@ def params_held(manifest: dict, table: dict[str, dict]) -> dict[str, set[str]]:
     return found
 
 
+def own_data(path: str) -> bool:
+    """Whether a path param value is in the plugin's own folder, `$data`."""
+    return path == "$data" or path.startswith("$data/")
+
+
 def grant_diff(before: dict, manifest: dict, table: dict[str, dict]) -> dict:
     """The grant diff from `before` to `manifest` (plugin API v3 17.2), as
     the host computes it on update: what is added and removed, and the
@@ -310,7 +316,8 @@ def grant_diff(before: dict, manifest: dict, table: dict[str, dict]) -> dict:
             sensitive.append(f"new sensitive scope {k}.{s}")
     sensitive += [f"new host {h}" for h in diff["added_hosts"]]
     sensitive += [f"new program {p}" for p in diff["added_programs"]]
-    sensitive += [f"new path {p}" for p in diff["added_paths"]]
+    # A path in the plugin's own folder needs no yes (spec 17.5).
+    sensitive += [f"new path {p}" for p in diff["added_paths"] if not own_data(p.split(" ", 1)[1])]
     # Every hook scope is sensitive (server/services/schema/local/hooks.toml).
     sensitive += [f"new hook point {p}" for p in diff["added_hooks"]]
     diff["sensitive"] = sensitive

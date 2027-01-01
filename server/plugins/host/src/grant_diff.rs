@@ -97,8 +97,9 @@ pub struct GrantDiff {
     pub added_tools: Vec<String>,
     pub outside_sandbox: Vec<String>,
     /// It adds something the person must agree to: a sensitive scope
-    /// (hook scopes are), one asked at install, a host, a program, a path,
-    /// a hook point or something outside the sandbox.
+    /// (hook scopes are), one asked at install, a host, a program, a path
+    /// outside the plugin's own `$data`, a hook point or something outside
+    /// the sandbox.
     pub sensitive: bool,
 }
 
@@ -109,6 +110,14 @@ fn added(old: &BTreeSet<String>, new: &BTreeSet<String>) -> Vec<String> {
 /// Whether holding the scope `tool` needs the person's yes on update.
 fn asks(tool: &str) -> bool {
     catalog::scope_of_tool(tool).is_none_or(|s| s.sensitive || s.consent == rt::Consent::Install)
+}
+
+/// Whether a path entry (`<key> <param> <path>`) is in the plugin's own
+/// folder, `$data`. Only a path outside it needs a yes (spec 17.5 lists
+/// what starts switched off).
+fn own_data(entry: &str) -> bool {
+    let path = entry.splitn(3, ' ').nth(2).unwrap_or(entry);
+    path == "$data" || path.starts_with("$data/")
 }
 
 /// The scope a hook point needs, `<key>:<scope>`.
@@ -144,7 +153,7 @@ impl GrantDiff {
             || d.added_hooks.iter().any(|p| hook_scope(p).is_none_or(asks))
             || !d.added_hosts.is_empty()
             || !d.added_programs.is_empty()
-            || !d.added_paths.is_empty()
+            || d.added_paths.iter().any(|p| !own_data(p))
             || !d.outside_sandbox.is_empty();
         d
     }
@@ -233,6 +242,14 @@ mod tests {
     fn words_drop_the_capital_and_the_stop() {
         assert_eq!(words("Send HTTP requests."), "send HTTP requests");
         assert_eq!(words(""), "");
+    }
+
+    #[test]
+    fn only_the_plugins_own_folder_is_own_data() {
+        assert!(own_data("files read $data"));
+        assert!(own_data("files write $data/cache"));
+        assert!(!own_data("files read $workspace"));
+        assert!(!own_data("files read $home/.config"));
     }
 
     #[test]

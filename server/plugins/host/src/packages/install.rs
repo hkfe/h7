@@ -591,6 +591,8 @@ fn prepare(
                 updates.push(Update {
                     plugin: name.clone(),
                     from,
+                    to: pick.version.clone(),
+                    tier: pick.build.tier.as_str().into(),
                     diff: diff.clone(),
                 });
                 diffs.insert(name.clone(), diff);
@@ -606,15 +608,28 @@ fn prepare(
             scopes,
         });
     }
+    // The question leads with the plugin asked for, unless it is an
+    // update that adds nothing sensitive and another update does.
+    let lead = match updates.iter().find(|u| u.plugin == first.name) {
+        Some(u) if !u.diff.sensitive => updates.iter().find(|u| u.diff.sensitive),
+        _ => None,
+    };
+    let (lead_name, lead_version, lead_tier) = match lead {
+        Some(u) => (u.plugin.clone(), u.to.clone(), u.tier.clone()),
+        None => (
+            first.name.clone(),
+            first.version.clone(),
+            first.build.tier.as_str().into(),
+        ),
+    };
     let ask = Ask {
-        name: first.name.clone(),
-        version: first.version.clone(),
-        tier: first.build.tier.as_str().into(),
         tools: tools.into_iter().collect(),
         // Each with its own tier: a dependency may be trusted less than
-        // the plugin asked for.
+        // the plugin asked for. An updated plugin is worded from its
+        // diff instead.
         dependencies: (fetched.iter())
-            .filter(|f| f.pick.name != first.name)
+            .filter(|f| f.pick.name != lead_name)
+            .filter(|f| !diffs.contains_key(&f.pick.name))
             .map(|f| {
                 format!(
                     "{} {} ({})",
@@ -626,6 +641,9 @@ fn prepare(
             .collect(),
         scopes: asked,
         updates,
+        name: lead_name,
+        version: lead_version,
+        tier: lead_tier,
     };
     Ok(Prepared {
         lock,
