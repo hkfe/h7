@@ -19,10 +19,13 @@ import {
   accents,
   CLIENT_COMMANDS,
   CommandRouter,
+  Codes,
   type MountView,
   mounts,
   noticeIdOf,
   pickerPlugin,
+  problemOf,
+  type ProblemWarnings,
   sendUiEvent,
   type UiEvent,
   type ReplicaNode,
@@ -41,6 +44,7 @@ import {
 import { create, fromBinary } from "@bufbuild/protobuf"
 import { type Action as CatalogAction, ActionSchema, CommandSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 import { AskChoiceSchema } from "@h7/client/pb/h7/svc/intents_pb"
+import { type Problem as PbProblem, ProblemSchema } from "@h7/client/pb/h7/svc/problems_pb"
 
 import { boundActions, linkCaps } from "../../input/actions"
 import type { Agent, AgentState, Chat, Chip, Event, KeyBinding, Level, UiPiece, QueueGetResult, QueueOp, SessionInfo, SessionResult, Todo } from "../../model"
@@ -50,17 +54,15 @@ import { BACKEND_LIST_UI, ServerError } from "../port"
 import { homedir } from "node:os"
 
 import { toneOf, TuiIntents } from "../intents"
+import { shownProblem } from "../problem"
 import { AgentsLists, LIST_KEYS, type ThreadInfo } from "./agents"
-import { toServerError } from "./errors"
+import { failedWith, toServerError } from "./errors"
 import { isTopThread } from "./ports"
 import { CLIENT_VERSION } from "../../version"
 import type { Decoders, LogRecord, Ports } from "./types"
 
 /** The code thread.queue_* refuses a sent, withdrawn or changed message with (thread.toml). */
-export const QUEUE_CHANGED = "h7/thread_queue_changed"
-
-/** An H7 error's code: a raw H7Error's, or the one a ServerError keeps in its details. */
-const codeOf = (e: unknown): unknown => (e as { details?: { code?: unknown } } | null)?.details?.code ?? (e as { code?: unknown } | null)?.code
+export const QUEUE_CHANGED = Codes.THREAD_QUEUE_CHANGED
 
 /** Where the window's nodes live (Plan 8 tree.toml, Plan 10 plugin nodes). */
 /**
@@ -232,7 +234,7 @@ export class SdkServer implements LinkedServer {
         if (this.askCards.delete(prompt)) this.textPromptClosed(prompt)
       },
       ui: (m) => this.ui(m),
-    })
+    }, { warnings: client.warnings })
     this.intentHandler = new IntentHandler(client, this.intents, {
       name: "tui",
       warnings: this.intentWarnings,
@@ -533,6 +535,10 @@ export class SdkServer implements LinkedServer {
       }
       case "notice.clear":
         return { cleared: await this.clearNewestNotice() }
+      case "intent.open":
+        // A problem's key hint: this window's own view, so closing it tells the server nothing.
+        this.intents.openOwn(r.view)
+        return {}
       case "intent.closed": {
         const view = this.intents.closedByHand(r.key)
         if (view) this.intentHandler.closed(view)
@@ -865,7 +871,7 @@ export class SdkServer implements LinkedServer {
     try {
       return await this.ports.queue(thread, item, rev, op)
     } catch (e) {
-      if (codeOf(e) !== QUEUE_CHANGED) throw e
+      if (!failedWith(e, QUEUE_CHANGED)) throw e
       const message = e instanceof Error ? e.message : String(e)
       throw new ServerError(now() ? "bad_request" : "not_found", message, false, undefined, { code: QUEUE_CHANGED })
     }
@@ -1179,7 +1185,7 @@ export class SdkServer implements LinkedServer {
     if (this.notices.has(node.address) || !node.props.get("message")) return
     this.notices.add(node.address)
     const thread = threadOf(node.address)
-    this.ui({ type: "ui", ui_id: node.address, piece: noticePiece(node), ...(thread ? { session_id: thread } : {}) })
+    this.ui({ type: "ui", ui_id: node.address, piece: noticePiece(node, this.client.warnings), ...(thread ? { session_id: thread } : {}) })
   }
 
   /**
@@ -1509,12 +1515,52 @@ function level(l: string): Level {
   return l === "warn" || l === "error" ? l : "info"
 }
 
-export function noticePiece(node: ReplicaNode): Extract<UiPiece, { kind: "notice" }> {
+/**
+ * A Notice node's `problem` prop (error codes spec 9.3): the message's bytes,
+ * or a record of its fields. Undefined from an older server, which sends
+ * none: the class then comes from the code (problemOf).
+ */
+export function problemProp(prop: Prop | undefined): PbProblem | undefined {
+  if (prop instanceof Uint8Array) {
+    try {
+      return fromBinary(ProblemSchema, prop)
+    } catch {
+      return undefined
+    }
+  }
+  if (prop === null || typeof prop !== "object" || Array.isArray(prop)) return undefined
+  const r = prop as { readonly [key: string]: Prop }
+  const str = (k: string) => (typeof r[k] === "string" ? (r[k] as string) : undefined)
+  const enm = (k: string) => (typeof r[k] === "string" || typeof r[k] === "number" ? (r[k] as string | number) : undefined)
+  const wait = r.retry_after_ms ?? r.retryAfterMs
+  // The decoders of @h7/client read an enum by number or by name.
+  return {
+    code: str("code") ?? "",
+    message: str("message") ?? "",
+    next: str("next") ?? "",
+    fix: str("fix"),
+    cause: str("cause"),
+    class: enm("class"),
+    severity: enm("severity"),
+    fixer: enm("fixer"),
+    retry: enm("retry"),
+    show: enm("show"),
+    retryAfterMs: typeof wait === "number" || typeof wait === "bigint" ? BigInt(wait) : undefined,
+    from: str("from") ?? "server",
+  } as unknown as PbProblem
+}
+
+/** A Notice node as a notice piece: drawn through present() when it has a code (error codes spec 10.1). An unknown code warns on `warnings`. */
+export function noticePiece(node: ReplicaNode, warnings?: ProblemWarnings): Extract<UiPiece, { kind: "notice" }> {
   const p = node.props
   const next = text(p.get("next"))
   const code = text(p.get("code"))
-  const head = code ? `${text(p.get("message"))} [${code}]` : text(p.get("message"))
-  return { kind: "notice", text: next ? `${head}\n${next}` : head, level: level(text(p.get("level"))) }
+  const message = text(p.get("message"))
+  if (code) {
+    const shown = shownProblem(problemOf({ code, message, next, problem: problemProp(p.get("problem")) }, warnings))
+    return { kind: "notice", text: shown.text, level: shown.level, problem: shown.problem }
+  }
+  return { kind: "notice", text: next ? `${message}\n${next}` : message, level: level(text(p.get("level"))) }
 }
 
 export function toRecord(thread: string, e: LogEntry): LogRecord {

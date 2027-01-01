@@ -244,6 +244,7 @@ live h7/sdk_handshake network error none yes message
 live h7/sdk_key setup error person no message
 live h7/sdk_node_key setup error person no message
 live h7/sdk_not_attached transient warn none auto message
+live h7/sdk_not_plugin_action input error h7 no message
 live h7/sdk_protocol setup error person no message
 live h7/sdk_reconnected transient info none auto log
 live h7/sdk_refused grant error person no message

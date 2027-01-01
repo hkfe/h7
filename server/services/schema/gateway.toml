@@ -50,7 +50,7 @@ fields = { thread = { n = 1, type = "address" }, entries = { n = 2, type = "list
 
 [types.Failure]
 doc = "A refusal on a stream that stays open (a refused remote event on the attach stream)."
-fields = { code = { n = 1, type = "string" }, message = { n = 2, type = "string" }, next = { n = 3, type = "string" }, retry_after_ms = { n = 4, type = "u64" } }
+fields = { code = { n = 1, type = "string" }, message = { n = 2, type = "string" }, next = { n = 3, type = "string" }, retry_after_ms = { n = 4, type = "u64" }, problem = { n = 5, type = "problems.Problem?", doc = "The error codes envelope (error codes spec 9.3). The old fields stay filled through 0.6.x." } }
 
 [types.Busy]
 doc = "The details of an h7/busy ServiceError: how long to wait."

@@ -39,6 +39,8 @@ import {
   type IntentSurface,
   loadAskPages,
   type Note,
+  problemOf,
+  type ProblemWarnings,
   type ProvidedPicker,
   type Reply,
   Tone,
@@ -50,6 +52,7 @@ import { ReplySchema } from "@h7/client/pb/h7/svc/intents_pb"
 
 import type { IntentOp, IntentView, PickOption, Tone as TuiTone } from "../model"
 import type { UiMessage } from "./port"
+import { shownProblem } from "./problem"
 
 /** How long an intent waits for the mount or thread it names to reach the replica. */
 export const VIEW_WAIT_MS = 3_000
@@ -75,6 +78,8 @@ export interface IntentWindow {
 export interface TuiIntentsOptions {
   waitMs?: number
   setTimer?: (fn: () => void, ms: number) => { cancel(): void }
+  /** Where a reply's code this client does not know is reported, once per code (error codes spec 10.3). */
+  warnings?: ProblemWarnings
 }
 
 const realTimer = (fn: () => void, ms: number) => {
@@ -124,6 +129,8 @@ interface Waiting {
   op: IntentOp
   view: View
   timer: { cancel(): void }
+  /** An intent asked for it (not this window). */
+  told: boolean
 }
 
 /** An ask shown as a pick: the answers its rows stand for, and who waits on it. */
@@ -140,6 +147,7 @@ export class TuiIntents implements IntentSurface {
   private n = 0
   private readonly waitMs: number
   private readonly setTimer: NonNullable<TuiIntentsOptions["setTimer"]>
+  private readonly warnings: ProblemWarnings | undefined
 
   constructor(
     private readonly window: IntentWindow,
@@ -147,10 +155,19 @@ export class TuiIntents implements IntentSurface {
   ) {
     this.waitMs = opts.waitMs ?? VIEW_WAIT_MS
     this.setTimer = opts.setTimer ?? realTimer
+    this.warnings = opts.warnings
   }
 
   open(view: View): Done | Declined {
     return this.view("open", view)
+  }
+
+  /**
+   * Opens a view this window chose itself (a problem's key hint). No plugin
+   * opened it, so closing it by hand tells the server nothing.
+   */
+  openOwn(view: View): Done | Declined {
+    return this.view("open", view, false)
   }
 
   focus(view: View): Done | Declined {
@@ -225,7 +242,11 @@ export class TuiIntents implements IntentSurface {
   }
 
   reply(reply: Reply): Done {
-    this.window.ui({ type: "ui", ui_id: `h7:reply:${++this.n}`, piece: { kind: "reply", text: replyText(reply), tone: toneOf(reply.tone) } })
+    const code = reply.code || reply.problem?.code || ""
+    // A coded reply is drawn through present() (error codes spec 10.1): its words, details and key hints.
+    const shown = code ? shownProblem(problemOf({ code, message: reply.text, next: reply.next ?? "", problem: reply.problem }, this.warnings)) : undefined
+    const piece = shown ? { kind: "reply" as const, text: shown.text, tone: toneOf(reply.tone), problem: shown.problem } : { kind: "reply" as const, text: replyText(reply), tone: toneOf(reply.tone) }
+    this.window.ui({ type: "ui", ui_id: `h7:reply:${++this.n}`, piece })
     return DONE
   }
 
@@ -287,7 +308,7 @@ export class TuiIntents implements IntentSurface {
       if (!found) continue
       w.timer.cancel()
       this.waiting.delete(key)
-      this.send(w.op, w.view, found)
+      this.send(w.op, w.view, found, w.told)
     }
   }
 
@@ -299,18 +320,19 @@ export class TuiIntents implements IntentSurface {
     this.asks.clear()
   }
 
-  private view(op: IntentOp, view: View): Done | Declined {
+  /** `told`: an intent asked for it, so closing it by hand tells the server. */
+  private view(op: IntentOp, view: View, told = true): Done | Declined {
     switch (view.kind) {
       case ViewKind.MOUNT:
       case ViewKind.THREAD: {
         const found = this.find(view)
         if (found) {
-          this.send(op, view, found)
+          this.send(op, view, found, told)
           return DONE
         }
         // Not there: opening it waits for it; closing it is done, and an open still waiting for it stops.
         if (op === "close") this.unwait(view)
-        else this.wait(op, view)
+        else this.wait(op, view, told)
         return DONE
       }
       case ViewKind.PICKER: {
@@ -322,29 +344,29 @@ export class TuiIntents implements IntentSurface {
             return DONE
           }
         }
-        this.send(op, view, { kind: "picker", option })
+        this.send(op, view, { kind: "picker", option }, told)
         return DONE
       }
       case ViewKind.SETTINGS:
-        this.send(op, view, { kind: "settings" })
+        this.send(op, view, { kind: "settings" }, told)
         return DONE
       case ViewKind.PLUGINS:
-        this.send(op, view, { kind: "plugins" })
+        this.send(op, view, { kind: "plugins" }, told)
         return DONE
       case ViewKind.HELP:
-        this.send(op, view, { kind: "help" })
+        this.send(op, view, { kind: "help" }, told)
         return DONE
       case ViewKind.PACK:
-        this.send(op, view, { kind: "pack" })
+        this.send(op, view, { kind: "pack" }, told)
         return DONE
       case ViewKind.LOG: {
         const plugin = view.pluginLog ?? ""
         if (op === "close") {
-          this.send(op, view, { kind: "log", plugin, lines: [] })
+          this.send(op, view, { kind: "log", plugin, lines: [] }, told)
           return DONE
         }
         this.window.pluginLog(plugin).then(
-          (lines) => this.send(op, view, { kind: "log", plugin, lines }),
+          (lines) => this.send(op, view, { kind: "log", plugin, lines }, told),
           (e: unknown) => this.say(`cannot read ${plugin}'s log: ${e instanceof Error ? e.message : String(e)}`, Tone.ERROR),
         )
         return DONE
@@ -376,7 +398,7 @@ export class TuiIntents implements IntentSurface {
     this.waiting.delete(key)
   }
 
-  private wait(op: IntentOp, view: View): void {
+  private wait(op: IntentOp, view: View, told: boolean): void {
     const key = this.waitKey(view)
     this.waiting.get(key)?.timer.cancel()
     const timer = this.setTimer(() => {
@@ -385,7 +407,7 @@ export class TuiIntents implements IntentSurface {
       const what = view.kind === ViewKind.MOUNT ? `${view.plugin ?? ""}'s ${view.mount ?? ""}` : `thread ${view.thread ?? ""}`
       this.say(`cannot ${op} ${what}: it is not there`, Tone.WARN)
     }, this.waitMs)
-    this.waiting.set(key, { op, view, timer })
+    this.waiting.set(key, { op, view, timer, told })
   }
 
   /** A line of this window's own under the input. */
@@ -393,10 +415,10 @@ export class TuiIntents implements IntentSurface {
     this.reply(create(ReplySchema, { text, tone }))
   }
 
-  private send(op: IntentOp, view: View, found: IntentView): void {
+  private send(op: IntentOp, view: View, found: IntentView, told: boolean): void {
     const key = viewKey(found)
     if (op === "close") this.opened.delete(key)
-    else this.opened.set(key, view)
+    else if (told) this.opened.set(key, view)
     this.window.ui({ type: "ui", ui_id: `h7:intent:${++this.n}`, piece: { kind: "view", op, key, view: found } })
   }
 }

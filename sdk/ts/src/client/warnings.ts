@@ -23,6 +23,7 @@ import { Signal } from "../signal.js"
  * - `unknown_enum`: an enum value this client does not know (contract spec 6.1); a generated `decode<Enum>` reads it as `unknown`. The detail is `<Enum>:<value>`.
  * - `unknown_log_kind`: a log entry kind this client does not know (contract spec 6.4); the transcript shows it as a fallback row. The detail is the kind.
  * - `picker_fault`: the picker provider the window fed failed (`fault`) or drew nothing within 500 ms (`slow`), and the window drew its own picker (plugin API v3 9.3). The server counts a slow draw of an open ask as a fault of that plugin, once per ask; a `fault` was already counted when the plugin raised it, and is only logged. The detail is `fault` or `slow`.
+ * - `unknown_code`: an error code this client's CODES table does not know, from a server that sent no Problem (error codes spec 9.5); it is read as class h7. The detail is the code.
  */
 export type ClientWarningKind =
   | "unknown_option_kind"
@@ -37,6 +38,7 @@ export type ClientWarningKind =
   | "unknown_enum"
   | "unknown_log_kind"
   | "picker_fault"
+  | "unknown_code"
 
 export interface ClientWarning {
   readonly kind: ClientWarningKind

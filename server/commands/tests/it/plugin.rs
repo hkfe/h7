@@ -33,6 +33,7 @@ fn info(name: &str, status: &str, code: &str) -> PluginInfo {
         retry_ms: None,
         refusals: Vec::new(),
         conflicts: Vec::new(),
+        problem: None,
     }
 }
 

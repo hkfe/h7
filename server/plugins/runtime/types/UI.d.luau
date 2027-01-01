@@ -549,9 +549,10 @@ export type Invocation = {
 	Caller: Caller?,
 	--- @since 2.0
 	Reply: (self: Invocation, reply: ReplySpec) -> (),
-	--- Replies with an error.
+	--- Replies with an error: text, or an H7Error (h7:Error), whose code
+	--- and next step the reply carries.
 	--- @since 2.0
-	Fail: (self: Invocation, text: string) -> (),
+	Fail: (self: Invocation, err: string | H7Error) -> (),
 	--- As UI:Open, to this caller.
 	--- @since 2.0
 	Open: (self: Invocation, view: ViewRef) -> (),

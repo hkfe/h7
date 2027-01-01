@@ -404,7 +404,7 @@ export class IntentHandler {
   async pressAction(action: { readonly id: string; readonly source: string }, thread?: string): Promise<CommandReply> {
     const plugin = action.source.startsWith("plugin:") ? action.source.slice("plugin:".length) : ""
     if (plugin === "" || !action.id.startsWith(`${plugin}.`)) {
-      throw H7Error.sdk("h7/sdk_not_plugin_action", action.id)
+      throw H7Error.sdk(Codes.SDK_NOT_PLUGIN_ACTION, action.id)
     }
     const name = action.id.slice(plugin.length + 1)
     const req = create(KeyRequestSchema, { action: name, ...(thread ? { thread } : {}) })
@@ -412,7 +412,7 @@ export class IntentHandler {
     const out = fromBinary(KeyReplySchema, await this.client.transport.call(at, "key", toBinary(KeyRequestSchema, req)))
     if (out.reply) return this.handle(out.reply)
     if (!out.ran) {
-      const code = "h7/plugin_command_unhandled"
+      const code = Codes.PLUGIN_COMMAND_UNHANDLED
       throw new H7Error(code, errorText(code, { name: plugin, what: name }), { next: CODES[code].next })
     }
     return create(CommandReplySchema, { outcome: Outcome.HANDLED })
@@ -624,6 +624,6 @@ export class IntentHandler {
       this.client.transport.fire("intents", "decline", toBinary(DeclineRemoteSchema, create(DeclineRemoteSchema, { intent: i.id, reason: d.declined, detail: d.detail })), false)
     }
     this.warn({ kind: "intent_declined", detail: `${kind}:${enumName(DeclineReasonSchema, d.declined)}` })
-    this.surface.reply(create(ReplySchema, { text: errorText("h7/intent_declined", { client: this.name, kind, detail: d.detail }), tone: Tone.WARN, code: "h7/intent_declined" }))
+    this.surface.reply(create(ReplySchema, { text: errorText(Codes.INTENT_DECLINED, { client: this.name, kind, detail: d.detail }), tone: Tone.WARN, code: Codes.INTENT_DECLINED }))
   }
 }

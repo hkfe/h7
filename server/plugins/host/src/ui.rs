@@ -31,11 +31,12 @@ use h7_plugins_runtime::outbox::{AccentOut, CallId, MountOut};
 use h7_plugins_runtime::ui::intent::{COMMAND_UNHANDLED, INTENT_NOT_YOURS, REPLY_WAIT};
 use h7_services_api::pb::intents as i;
 use h7_services_api::pb::tree::PromptState;
+use h7_services_api::problem::{self, legacy_code};
 use h7_services_api::rt::ServiceError;
 use h7_statetree::Value;
 use prost::Message;
 
-use crate::actor::{Stamped, Wake};
+use crate::actor::{Stamped, Wake, plugin_problem};
 
 /// How many tree writes (a mount or accent set or removed) one plugin
 /// makes in any second.
@@ -339,13 +340,22 @@ pub type Owed = Arc<Mutex<BTreeMap<String, Option<String>>>>;
 /// The reply intent that closes a pending reply the plugin can no longer
 /// give: it stopped or restarted first.
 pub fn stopped_reply(plugin: &str, request: &str) -> i::Intent {
+    let text = format!("{plugin} stopped before it answered");
+    let next = format!("/plugin log {plugin}");
     i::Intent {
         kind: i::IntentKind::Reply as i32,
         reply: Some(i::Reply {
-            text: format!("{plugin} stopped before it answered"),
+            problem: Some(plugin_problem(
+                plugin,
+                COMMAND_UNHANDLED.as_str(),
+                &text,
+                &next,
+                "",
+            )),
+            text,
             tone: i::Tone::Error as i32,
-            code: Some(COMMAND_UNHANDLED.to_string()),
-            next: Some(format!("/plugin log {plugin}")),
+            code: Some(legacy_code(COMMAND_UNHANDLED.as_str()).to_string()),
+            next: Some(next),
         }),
         request: Some(request.to_string()),
         ..i::Intent::default()
@@ -373,9 +383,10 @@ pub fn check_target(
             "a target names a caller or all, not both",
         ));
     }
+    // A missing scope is the caller's to fix (error codes spec 6.4).
     if target.all && !broadcast {
         return Err(ServiceError::new(
-            codes::DENIED.as_str(),
+            codes::TOOL_NOT_GRANTED.as_str(),
             format!("{plugin} cannot send to every window"),
             "it needs the ui scope broadcast, which only official plugins have",
         ));
@@ -433,10 +444,46 @@ pub fn stamp(plugin: &str, intent: &mut i::Intent, now_ms: u64) -> Result<(), Se
     if let Some(source) = intent.ask.as_mut().and_then(|a| a.source.as_mut()) {
         *source = plugin.to_string();
     }
+    // An error reply with a code carries the envelope (error codes spec
+    // 11.4); its old code field keeps a renamed code's old name.
+    if let Some(reply) = intent.reply.as_mut()
+        && reply.tone == i::Tone::Error as i32
+        && reply.problem.is_none()
+        && let Some(code) = reply.code.clone()
+    {
+        let next = reply.next.clone().unwrap_or_default();
+        reply.problem = Some(plugin_problem(plugin, &code, &reply.text, &next, ""));
+        reply.code = Some(legacy_code(&code).to_string());
+    }
+    // The old text follows the shown envelope (error codes spec 6.6), so
+    // a raw message `show` keeps back never reaches a window. A reply
+    // answers a call, so a `log` code sends its title, as a failed call
+    // does; the text goes to server.log.
+    if let Some(reply) = intent.reply.as_mut()
+        && let Some(p) = reply.problem.take()
+    {
+        let p = problem::shown(p);
+        if p.message != reply.text {
+            log_kept(&p, plugin, &reply.text);
+            reply.text = p.message.clone();
+        }
+        reply.problem = Some(p);
+    }
     intent.from = format!("plugin:{plugin}");
     intent.id = intent_id(plugin, now_ms);
     intent.sent_ms = now_ms;
     Ok(())
+}
+
+/// Writes the text `show` kept from a window to server.log, at the
+/// problem's severity (error codes spec 6.3).
+fn log_kept(p: &h7_services_api::pb::problems::Problem, plugin: &str, text: &str) {
+    let code = p.code.as_str();
+    match problem::level_of(p.severity) {
+        "info" => tracing::info!(code, plugin, "a reply's text, kept from the window: {text}"),
+        "warn" => tracing::warn!(code, plugin, "a reply's text, kept from the window: {text}"),
+        _ => tracing::error!(code, plugin, "a reply's text, kept from the window: {text}"),
+    }
 }
 
 /// How long an ask waits: its own timeout within bounds, else

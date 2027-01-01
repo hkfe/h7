@@ -1,11 +1,13 @@
 //! `h7 plugin check` for a schema-3 plugin folder, past its manifest: the
 //! fixed layout (spec §13.1), the H7 lints, strict mode, the docs
-//! check (spec §13.2) and what a provider of a named interface must have
-//! (plugin API v3 13.2). Types, style and lint by the Luau tools run in h7-server
+//! check (spec §13.2), what a provider of a named interface must have
+//! (plugin API v3 13.2) and the code passes (error codes spec 8.5).
+//! Types, style and lint by the Luau tools run in h7-server
 //! (`plugin_cmd.rs`).
 
 mod api;
 mod code;
+mod code_passes;
 mod docs;
 mod interfaces;
 mod layout;
@@ -43,20 +45,24 @@ fn this_h7() -> Version {
     Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or(Version::new(0, 0, 0))
 }
 
-/// Every layout, lint and docs problem of the schema-3 plugin in `dir`, whose
-/// manifest is `m`. Code problems name files relative to `dir`
+/// Every layout, lint, docs and code-pass problem of the schema-3 plugin in
+/// `dir`, whose manifest is `m`. Code problems name files relative to `dir`
 /// (`src/init.luau`).
 pub(crate) fn check_plugin(dir: &Path, m: &Manifest) -> Vec<Problem> {
     let mut out = layout::check(dir, m);
     out.extend(docs::check(dir, m));
     out.extend(strict::check(dir, m));
     let mut lints = code::Lints::new(m);
+    let mut passes = code_passes::Passes::new(dir, m);
     for (rel, path) in sources(dir) {
         match std::fs::read_to_string(&path) {
-            Ok(text) => lints.file(&rel, &text),
+            Ok(text) => {
+                lints.file(&rel, &text);
+                passes.file(&rel, &text);
+            }
             Err(e) => out.push(Problem::core(
                 &m.name,
-                codes::legacy::LAYOUT,
+                codes::CHECK_LAYOUT,
                 format!("cannot read {rel} as UTF-8 text: {e}"),
             )),
         }
@@ -64,6 +70,7 @@ pub(crate) fn check_plugin(dir: &Path, m: &Manifest) -> Vec<Problem> {
     // What it provides needs what the code makes (plugin API v3 13.2).
     out.extend(interfaces::check(dir, m, lints.mounts().as_ref()));
     out.extend(lints.finish());
+    out.extend(passes.finish());
     out
 }
 

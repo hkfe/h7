@@ -3,7 +3,7 @@
 name = "Commands"
 key = "commands"
 version = "1.4.0"
-doc = "H7's built-in commands (spec 12): /help /quit /version /plugin /log, the catalog's /model /mode /effort /backend (contract spec 6.5), and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, `stop` and `update_ready` `server:stop`."
+doc = "H7's built-in commands (spec 12): /help /quit /version /plugin /log /explain, the catalog's /model /mode /effort /backend (contract spec 6.5), and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, /explain `problems:read`, `stop` and `update_ready` `server:stop`."
 
 [enums.Action]
 doc = "What the client does after it shows the text. Deprecated: a client reads run's reply instead; removed at 0.7."
