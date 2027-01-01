@@ -238,10 +238,13 @@ pub fn to_json(m: &Manifest) -> J {
         .collect();
     let tools: Map<String, J> = (m.tools.iter())
         .map(|(k, t)| {
-            (
-                k.clone(),
-                json!({"description": t.description, "read_only": t.read_only, "timeout_ms": t.timeout_ms, "input": t.input}),
-            )
+            let mut out = json!({"description": t.description, "read_only": t.read_only, "timeout_ms": t.timeout_ms, "input": t.input});
+            for (key, text) in [("model_doc", &t.model_doc), ("confirm", &t.confirm)] {
+                if let (Some(text), Some(o)) = (text, out.as_object_mut()) {
+                    o.insert(key.to_string(), J::from(text.clone()));
+                }
+            }
+            (k.clone(), out)
         })
         .collect();
     let hooks: Map<String, J> = (m.hooks.iter())

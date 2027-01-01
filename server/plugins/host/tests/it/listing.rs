@@ -209,3 +209,39 @@ fn a_commands_usage_and_needs_thread_are_listed() {
         ]
     );
 }
+
+#[test]
+fn each_declared_tool_is_listed_with_its_model_doc_and_schema() {
+    let l = of("[services]\ntools = \"^1.0\"\n\
+         [tools.search]\ndescription = \"Search notes\"\n\
+         model_doc = \"Finds notes by words.\"\nconfirm = \"Search for {query}\"\n\
+         input = { type = \"object\", properties = { query = { type = \"string\" } } }\n\
+         [tools.count]\ndescription = \"Count notes\"\n");
+    let got: Vec<(&str, &str, Option<&str>, Option<&str>)> = l
+        .tools
+        .iter()
+        .map(|t| {
+            (
+                t.name.as_str(),
+                t.description.as_str(),
+                t.model_doc.as_deref(),
+                t.confirm.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("count", "Count notes", None, None),
+            (
+                "search",
+                "Search notes",
+                Some("Finds notes by words."),
+                Some("Search for {query}")
+            ),
+        ]
+    );
+    let schema: serde_json::Value = serde_json::from_str(&l.tools[1].input_schema_json).unwrap();
+    assert_eq!(schema["properties"]["query"]["type"], "string");
+    assert_eq!(l.tools[0].input_schema_json, r#"{"type":"object"}"#);
+}

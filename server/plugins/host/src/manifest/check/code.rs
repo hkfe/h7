@@ -28,8 +28,8 @@
 //!   (`h7/store_migration`);
 //! - commands and keys registered (`Input:Command`, `Input:Key`) are
 //!   declared (`h7/binding_undeclared`), and each declared one has a
-//!   handler (`h7/lazy_undeclared`); a tool registered is declared, and a
-//!   declared one with no `Tools:Register` is a warning;
+//!   handler (`h7/lazy_undeclared`); a tool given a handler
+//!   (`Tools:Handle`) is declared, and each declared one has one;
 //! - each `Hooks:On("<point>", fn)` names a hook point the manifest
 //!   declares as `[hooks.<key>]`, mapped through `registry::HOOKS`, and
 //!   each declared point has a `Hooks:On` (`h7/check_binding_undeclared`,
@@ -92,7 +92,7 @@ impl Binding {
         match self {
             Binding::Command => "Input:Command",
             Binding::Key => "Input:Key",
-            Binding::Tool => "Tools:Register",
+            Binding::Tool => "Tools:Handle",
         }
     }
 }
@@ -578,9 +578,9 @@ impl<'a> Lints<'a> {
             }
             return;
         }
-        // `Tools:Register("name", ...)` on a 0.6 handle names a tool, as
-        // the 0.5 global's call does.
-        if colon && key == "tools" && member == "Register" {
+        // `Tools:Handle("name", fn)` gives a declared tool its handler
+        // (plugin API v3 14.1).
+        if colon && key == "tools" && member == "Handle" {
             self.binding(f, i, Binding::Tool, "Name");
         }
         let Some(info) = METHODS
@@ -667,7 +667,7 @@ impl<'a> Lints<'a> {
             ("Storage", "Migrate") if f.op(i + 2, "(") => self.migrate(f, i),
             ("Input", "Command") if call => self.binding(f, i, Binding::Command, "Name"),
             ("Input", "Key" | "Map") if call => self.binding(f, i, Binding::Key, "Action"),
-            ("Tools", "Register") if call => self.binding(f, i, Binding::Tool, "Name"),
+            ("Tools", "Handle") if call => self.binding(f, i, Binding::Tool, "Name"),
             (HOOKS, "On") if call => self.hook_on(f, i),
             // Starting an agent with approvals off also needs Sessions bypass.
             ("Agents", "Start")
@@ -839,9 +839,9 @@ impl<'a> Lints<'a> {
         }
     }
 
-    /// `Input:Command("name", run)`, `Input:Key("name", run)`, or 0.5's
-    /// `Input:Command({...})`, `Input:Map({...})` or
-    /// `Tools:Register({...})`, whose name is the table's `field`.
+    /// `Input:Command("name", run)`, `Input:Key("name", run)`,
+    /// `Tools:Handle("name", fn)`, or 0.5's `Input:Command({...})` or
+    /// `Input:Map({...})`, whose name is the table's `field`.
     fn binding(&mut self, f: &File<'_>, i: usize, kind: Binding, field: &str) {
         let table = f.first_table(i + 2);
         let found = match table {
@@ -998,12 +998,9 @@ impl<'a> Lints<'a> {
                 Binding::Tool => m.tools.keys().cloned().collect(),
             };
             let registered = self.registered.get(&kind).cloned().unwrap_or_default();
-            // A command or key with no handler does nothing when the person
-            // uses it. Tools are parked, so one is only a warning.
-            let level = match kind {
-                Binding::Command | Binding::Key => Severity::Error,
-                Binding::Tool => Severity::Warn,
-            };
+            // A command, key or tool with no handler does nothing when
+            // the person or the agent uses it.
+            let level = Severity::Error;
             for name in declared.into_iter().filter(|n| !registered.contains(n)) {
                 let message = format!(
                     "[{}.{name}] is declared but the code never registers it with {}",
@@ -1039,14 +1036,6 @@ impl<'a> Lints<'a> {
                     codes::CHECK_HANDLER_MISSING,
                     message,
                 );
-            }
-        }
-        if !m.tools.is_empty() {
-            let message =
-                "plugin tools are not active in 0.6; this declaration does nothing yet".to_string();
-            self.key(vec!["tools".into()], codes::CHECK_PARKED, message);
-            if let Some(p) = self.out.last_mut() {
-                p.level = self.parked;
             }
         }
         if let Some(storage) = &m.storage {

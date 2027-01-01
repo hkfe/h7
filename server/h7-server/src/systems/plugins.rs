@@ -4,7 +4,9 @@
 //!
 //! The host lists every plugin it can start in the catalog (spec 9.5): its
 //! manifest commands and its settings as Options, kept current on start,
-//! reload, install, update and remove.
+//! reload, install, update and remove. Its `[tools]` go to the tools
+//! service the same way, as `<plugin>.<tool>`, and the tools service runs
+//! them through the host (plugin API v3 14.1).
 //!
 //! The host is started last (plugins call services and threads), after the
 //! kernel and before clients link. Its notice sink is the outermost one, so
@@ -91,6 +93,8 @@ struct Running {
     host: Option<PluginHost>,
     /// Feeds the host's listings to the catalog.
     feed: Option<tokio::task::JoinHandle<()>>,
+    /// Feeds the host's listed tools to the tools service.
+    tools_feed: Option<tokio::task::JoinHandle<()>>,
     /// Reloads a dev plugin when its folder changes.
     watch: Option<tokio::task::JoinHandle<()>>,
 }
@@ -346,11 +350,23 @@ impl PluginsSystem {
                 catalog.attach_notices(sink);
                 tokio::spawn(feed_catalog(host.listings(), catalog, self.books.clone()))
             });
+        // The tools service runs plugin tools through the host from now on.
+        let tools_feed = self.services.as_ref().and_then(|services| {
+            services.tool_runner().set(Some(host.tools()));
+            let (tools, at) = services.tools()?;
+            Some(tokio::spawn(feed_tools(
+                host.listings(),
+                tools,
+                at,
+                core.node.clone(),
+            )))
+        });
         let watch = (!self.dev.is_empty()).then(|| dev_watch::spawn(&host, self.dev.clone()));
         self.chains.set(Some(host.clone()));
         let mut running = self.running();
         running.host = Some(host);
         running.feed = feed;
+        running.tools_feed = tools_feed;
         running.watch = watch;
         Ok(())
     }
@@ -377,6 +393,12 @@ impl PluginsSystem {
         running.host = None;
         if let Some(feed) = running.feed.take() {
             feed.abort();
+        }
+        if let Some(feed) = running.tools_feed.take() {
+            feed.abort();
+        }
+        if let Some(services) = self.services.as_ref() {
+            services.tool_runner().set(None);
         }
         if let Some(watch) = running.watch.take() {
             watch.abort();
@@ -507,6 +529,57 @@ async fn feed_catalog(
                 books.set_conflicts(conflicts.borrow_and_update().clone());
                 offer = false;
             }
+        }
+    }
+}
+
+/// The host's listed tools as the tools service lists them: each
+/// `<plugin>.<tool>`, owned by the plugin's address on `node`.
+pub fn listed_tools(
+    listings: &Listings,
+    node: &Address,
+) -> Vec<h7_services_api::pb::tools::ToolInfo> {
+    let mut out = Vec::new();
+    for (plugin, l) in listings.iter() {
+        let Ok(owner) = node.child("plugin", plugin) else {
+            continue;
+        };
+        for t in &l.tools {
+            out.push(h7_services_api::pb::tools::ToolInfo {
+                name: format!("{plugin}.{}", t.name),
+                description: t.description.clone(),
+                input_schema_json: t.input_schema_json.clone(),
+                owner: owner.to_string(),
+                model_doc: t.model_doc.clone(),
+                confirm: t.confirm.clone(),
+            });
+        }
+    }
+    out
+}
+
+/// Lists the plugins' tools in the tools service at `at` now and after
+/// each change of the host's listings, until the host is gone: a plugin
+/// the host can start has its tools listed, a lazy one before it loads,
+/// and a removed plugin's tools go. A refused tool is logged.
+async fn feed_tools(
+    mut listings: watch::Receiver<Listings>,
+    tools: Arc<h7_svc_tools::Tools>,
+    at: Address,
+    node: Address,
+) {
+    loop {
+        let now = listed_tools(&listings.borrow_and_update(), &node);
+        match tools.sync_plugins(&at, now).await {
+            Ok(refused) => {
+                for (name, e) in refused {
+                    tracing::warn!(tool = %name, "a plugin tool was not listed: {e}");
+                }
+            }
+            Err(e) => tracing::warn!("the plugins' tools were not listed: {e}"),
+        }
+        if listings.changed().await.is_err() {
+            return;
         }
     }
 }

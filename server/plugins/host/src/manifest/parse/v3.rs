@@ -112,6 +112,10 @@ const MEMORY_DEFAULT: u64 = 64 << 20;
 const MEMORY_MAX: u64 = 256 << 20;
 const TOOL_TIMEOUT_DEFAULT: u64 = 30_000;
 const TOOL_TIMEOUT_MAX: u64 = 600_000;
+/// The longest `model_doc`, as the tools service takes it.
+const TOOL_DOC_MAX: usize = 4 * 1024;
+/// The longest `confirm` text, as the tools service takes it.
+const TOOL_CONFIRM_MAX: usize = 200;
 const MAX_TOOLS: usize = 32;
 /// The longest tool name Claude takes; H7 names a plugin's tools
 /// `mcp__h7__<plugin>_<tool>`.
@@ -420,8 +424,27 @@ fn tools(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
             ck.bad(p, "a tool is a table: [tools.<name>] description = \"...\"");
             continue;
         };
-        ck.only(d, &p, &["description", "read_only", "timeout_ms", "input"]);
+        ck.only(
+            d,
+            &p,
+            &[
+                "description",
+                "model_doc",
+                "confirm",
+                "read_only",
+                "timeout_ms",
+                "input",
+            ],
+        );
         let description = ck.required_string(d, &p, "description").unwrap_or_default();
+        let model_doc = ck.string(d, &p, "model_doc");
+        if model_doc.as_ref().is_some_and(|t| t.len() > TOOL_DOC_MAX) {
+            ck.bad(
+                path_of(&p, "model_doc"),
+                format!("model_doc has at most {TOOL_DOC_MAX} bytes"),
+            );
+        }
+        let confirm = ck.string(d, &p, "confirm");
         let read_only = ck.boolean(d, &p, "read_only").unwrap_or(false);
         let timeout_ms = match ck.integer(d, &p, "timeout_ms") {
             None => TOOL_TIMEOUT_DEFAULT,
@@ -444,16 +467,48 @@ fn tools(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
                 serde_json::json!({"type": "object"})
             }
         };
+        if let Some(e) = (confirm.as_deref()).and_then(|text| confirm_problem(text, &input)) {
+            ck.bad(path_of(&p, "confirm"), e);
+        }
         m.tools.insert(
             tool.clone(),
             ToolDecl {
                 description,
+                model_doc,
+                confirm,
                 read_only,
                 timeout_ms,
                 input,
             },
         );
     }
+}
+
+/// What is wrong with a tool's `confirm` text, if anything: it has at
+/// most [`TOOL_CONFIRM_MAX`] bytes, and each `{field}` hole names a
+/// property of the tool's `input`.
+fn confirm_problem(text: &str, input: &serde_json::Value) -> Option<String> {
+    if text.len() > TOOL_CONFIRM_MAX {
+        return Some(format!("confirm has at most {TOOL_CONFIRM_MAX} bytes"));
+    }
+    let props = input
+        .get("properties")
+        .and_then(serde_json::Value::as_object);
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            return Some("confirm has a { with no }".into());
+        };
+        let hole = &after[..close];
+        if !props.is_some_and(|p| p.contains_key(hole)) {
+            return Some(format!(
+                "confirm's {{{hole}}} names no field of the tool's input: add it under input properties"
+            ));
+        }
+        rest = &after[close + 1..];
+    }
+    None
 }
 
 /// The `[services]` key of the hook scopes; a plugin never lists it.

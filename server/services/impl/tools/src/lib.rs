@@ -7,7 +7,12 @@
 //! - **Owners.** A tool's owner is the caller that registered it. Only the
 //!   owner updates or unregisters it; registering a name another owner holds
 //!   is `h7/tools_taken`. Registering the same tool again changes nothing.
-//! - **Checks.** Names are `^[a-z0-9_-]{1,64}$`. The input schema is a JSON
+//! - **Plugin tools.** The plugin host lists each plugin's `[tools]`
+//!   through [`Tools::sync_plugins`], as `<plugin>.<tool>` owned by
+//!   `plugin/<plugin>` (plugin API v3 14.1). Only that path makes a name
+//!   with a dot, so an H7 tool name always says which plugin runs it.
+//! - **Checks.** Names are `^[a-z0-9_-]{1,64}$`, or `<plugin>.<tool>` from
+//!   the plugin host. The input schema is a JSON
 //!   Schema object of at most [`MAX_SCHEMA`] bytes, checked at every depth
 //!   (see `schema.rs`), and stored in a canonical form (no spaces, keys
 //!   sorted), so the text agents get is the text that was checked and two
@@ -50,6 +55,8 @@ pub const MAX_SCHEMA: usize = 16 * 1024;
 pub const MAX_DESCRIPTION: usize = 4 * 1024;
 /// Tools one owner may have.
 pub const MAX_TOOLS: usize = 32;
+/// Bytes in a tool's `confirm` text.
+pub const MAX_CONFIRM: usize = 200;
 /// Bytes of output an `invoke` returns, the cut note included.
 pub const MAX_OUTPUT: usize = 256 * 1024;
 /// Characters of a runner's error message that reach the agent.
@@ -140,11 +147,137 @@ impl Tools {
     }
 
     async fn all(&self, ctx: &CallCtx) -> Result<BTreeMap<String, t::ToolInfo>, ToolsError> {
-        let state = folded(&self.store, ctx.service(), FOLDED, apply)
+        self.all_at(ctx.service()).await
+    }
+
+    async fn all_at(&self, service: &Address) -> Result<BTreeMap<String, t::ToolInfo>, ToolsError> {
+        let state = folded(&self.store, service, FOLDED, apply)
             .await
             .map_err(ToolsError::Other)?;
         Ok(by_name(state))
     }
+
+    /// Makes the plugins' tools in the log at `service` (`svc/tools`) the
+    /// ones `offered`: each named `<plugin>.<tool>` and owned by
+    /// `plugin/<plugin>`, as the plugin host lists them. A plugin tool no
+    /// longer offered is removed; a new or changed one is registered. Tools
+    /// without a dot in their name are left alone. Returns the offered
+    /// tools that were refused, each with why; the others still go in.
+    pub async fn sync_plugins(
+        &self,
+        service: &Address,
+        offered: Vec<t::ToolInfo>,
+    ) -> Result<Vec<(String, ToolsError)>, ToolsError> {
+        let mut refused = Vec::new();
+        let mut keep: BTreeMap<String, t::ToolInfo> = BTreeMap::new();
+        for tool in offered {
+            match plugin_tool(tool) {
+                Ok(tool) => {
+                    keep.insert(tool.name.clone(), tool);
+                }
+                Err((name, e)) => refused.push((name, e)),
+            }
+        }
+        let _write = self.write.lock().await;
+        let all = self.all_at(service).await?;
+        for held in all.values().filter(|x| x.name.contains('.')) {
+            if keep.get(&held.name).is_some_and(|k| k.owner == held.owner) {
+                continue;
+            }
+            let Ok(owner) = held.owner.parse::<Address>() else {
+                continue;
+            };
+            let event = t::ToolUnregisteredEvent {
+                name: held.name.clone(),
+                owner: held.owner.clone(),
+            };
+            append_event(&self.store, service, &owner, UNREGISTERED, &event, None, 0)
+                .await
+                .map_err(ToolsError::Other)?;
+        }
+        let mut owned: BTreeMap<String, usize> = BTreeMap::new();
+        for tool in keep.into_values() {
+            let count = owned.entry(tool.owner.clone()).or_default();
+            *count += 1;
+            if *count > MAX_TOOLS {
+                refused.push((
+                    tool.name.clone(),
+                    bad(format!("{} offers more than {MAX_TOOLS} tools", tool.owner)),
+                ));
+                continue;
+            }
+            // A tool held by another owner was removed above.
+            if all.get(&tool.name) == Some(&tool) {
+                continue;
+            }
+            let Ok(owner) = tool.owner.parse::<Address>() else {
+                continue;
+            };
+            let event = t::ToolRegisteredEvent { tool: Some(tool) };
+            append_event(&self.store, service, &owner, REGISTERED, &event, None, 0)
+                .await
+                .map_err(ToolsError::Other)?;
+        }
+        Ok(refused)
+    }
+}
+
+/// `tool` checked as a plugin's tool: named `<plugin>.<tool>`, owned by
+/// `plugin/<plugin>`, with a valid description and schema (the schema in
+/// its canonical form). Refused, the tool's name and why.
+fn plugin_tool(mut tool: t::ToolInfo) -> Result<t::ToolInfo, (String, ToolsError)> {
+    let name = tool.name.clone();
+    let fail = |why: String| Err((name.clone(), bad(why)));
+    let Some((plugin, short)) = tool.name.split_once('.') else {
+        return fail(format!(
+            "{name:?}: a plugin's tool is named <plugin>.<tool>"
+        ));
+    };
+    for part in [plugin, short] {
+        if let Some(why) = name_problem(part) {
+            return fail(why);
+        }
+    }
+    if tool.name.len() > MAX_NAME {
+        return fail(format!(
+            "the name has {} characters; a tool name has at most {MAX_NAME}",
+            tool.name.len()
+        ));
+    }
+    let owner = tool.owner.parse::<Address>().ok();
+    let runs = owner
+        .as_ref()
+        .is_some_and(|a| a.kind() == Some("plugin") && a.id() == Some(plugin));
+    if !runs {
+        return fail(format!(
+            "{name} must be owned by plugin/{plugin}, not {}",
+            tool.owner
+        ));
+    }
+    for (what, text) in [
+        ("description", &tool.description),
+        (
+            "model_doc",
+            tool.model_doc.as_ref().unwrap_or(&String::new()),
+        ),
+    ] {
+        if text.len() > MAX_DESCRIPTION {
+            return fail(format!(
+                "the {what} has {} bytes; a tool's {what} has at most {MAX_DESCRIPTION}",
+                text.len()
+            ));
+        }
+    }
+    if tool.confirm.as_ref().is_some_and(|c| c.len() > MAX_CONFIRM) {
+        return fail(format!(
+            "the confirm text has more than {MAX_CONFIRM} bytes"
+        ));
+    }
+    match schema::check(&tool.input_schema_json) {
+        Ok(canonical) => tool.input_schema_json = canonical,
+        Err(r) => return fail(r.0),
+    }
+    Ok(tool)
 }
 
 fn bad(why: impl Into<String>) -> ToolsError {
@@ -160,6 +293,11 @@ fn name_problem(name: &str) -> Option<String> {
         return Some(format!(
             "the name has {} characters; a tool name has at most {MAX_NAME}",
             name.len()
+        ));
+    }
+    if name.contains('.') {
+        return Some(format!(
+            "{name:?}: a name with a dot is a plugin's tool; declare it in plugin.toml [tools]"
         ));
     }
     if !name
@@ -305,6 +443,8 @@ impl ToolsService<CallCtx> for Tools {
                 description: req.description,
                 input_schema_json,
                 owner,
+                model_doc: None,
+                confirm: None,
             };
             let _write = self.write.lock().await;
             let all = self.all(ctx).await?;
@@ -443,6 +583,33 @@ mod tests {
         for bad in ["", "Bad", "has space", "dot.ted", "caf\u{e9}", &long] {
             assert!(name_problem(bad).is_some(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_plugin_tool_is_named_for_the_plugin_that_owns_it() {
+        let tool = |name: &str, owner: &str| t::ToolInfo {
+            name: name.into(),
+            description: "d".into(),
+            input_schema_json: r#"{ "type": "object" }"#.into(),
+            owner: owner.into(),
+            model_doc: None,
+            confirm: None,
+        };
+        let ok = plugin_tool(tool("notes.search", "h7://o/n/plugin/notes")).unwrap();
+        assert_eq!(ok.input_schema_json, r#"{"type":"object"}"#, "canonical");
+        for (name, owner) in [
+            ("search", "h7://o/n/plugin/notes"),
+            ("git.search", "h7://o/n/plugin/notes"),
+            ("notes.search", "h7://o/n/svc/tools"),
+            ("notes.Search", "h7://o/n/plugin/notes"),
+            ("notes.a.b", "h7://o/n/plugin/notes"),
+            ("notes.search", "not an address"),
+        ] {
+            assert!(plugin_tool(tool(name, owner)).is_err(), "{name} {owner}");
+        }
+        let mut long = tool("notes.search", "h7://o/n/plugin/notes");
+        long.confirm = Some("x".repeat(MAX_CONFIRM + 1));
+        assert!(plugin_tool(long).is_err());
     }
 
     #[test]

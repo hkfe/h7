@@ -5,6 +5,10 @@
 //! stopped ones), so a lazy plugin's command or key is listed before it
 //! ever ran: running it is what wakes the plugin.
 //!
+//! Its `[tools.<name>]` go to the tools service instead, as
+//! `<plugin>.<name>` (plugin API v3 14.1): listed the same way, so a lazy
+//! plugin's tools are offered before it loads.
+//!
 //! Sources are left empty: the catalog sets `plugin:<name>` itself.
 
 use h7_services_api::pb::catalog::{
@@ -25,6 +29,23 @@ pub struct Listing {
     pub actions: Vec<Action>,
     /// The setting keys no Option kind can hold: a list of lists.
     pub left_out: Vec<String>,
+    /// `[tools]`, by name.
+    pub tools: Vec<ListedTool>,
+}
+
+/// One `[tools.<name>]`, as the tools service lists it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ListedTool {
+    /// Its name in `[tools]`; the service names it `<plugin>.<name>`.
+    pub name: String,
+    /// What the person reads.
+    pub description: String,
+    /// What the model reads, when it is not the description.
+    pub model_doc: Option<String>,
+    /// The approval card's text, with `{field}` holes.
+    pub confirm: Option<String>,
+    /// The input's JSON Schema, as JSON text.
+    pub input_schema_json: String,
 }
 
 /// The listing of `m`.
@@ -61,11 +82,23 @@ pub fn listing(m: &Manifest) -> Listing {
         .iter()
         .map(|(name, decl)| action(&m.name, name, decl))
         .collect();
+    let tools = m
+        .tools
+        .iter()
+        .map(|(name, t)| ListedTool {
+            name: name.clone(),
+            description: t.description.clone(),
+            model_doc: t.model_doc.clone(),
+            confirm: t.confirm.clone(),
+            input_schema_json: t.input.to_string(),
+        })
+        .collect();
     Listing {
         commands,
         options,
         actions,
         left_out,
+        tools,
     }
 }
 

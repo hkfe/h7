@@ -296,6 +296,64 @@ fn a_tool_input_is_an_inline_json_schema() {
 }
 
 #[test]
+fn a_tool_has_a_model_doc_and_a_confirm_text() {
+    let input = "model_doc = \"Finds notes that hold the words.\"\n\
+                 confirm = \"Search notes for {query}\"\n\
+                 input = { type = \"object\", properties = { query = { type = \"string\" } } }\n";
+    let m = read(&tool_with(input)).unwrap();
+    let t = &m.tools["t"];
+    assert_eq!(
+        t.model_doc.as_deref(),
+        Some("Finds notes that hold the words.")
+    );
+    assert_eq!(t.confirm.as_deref(), Some("Search notes for {query}"));
+    assert_eq!(
+        to_json(&m)["tools"]["t"]["confirm"],
+        "Search notes for {query}"
+    );
+    // Neither is required.
+    let m = read(&tool_with("")).unwrap();
+    assert_eq!(
+        (
+            m.tools["t"].model_doc.as_ref(),
+            m.tools["t"].confirm.as_ref()
+        ),
+        (None, None)
+    );
+}
+
+#[test]
+fn a_confirm_hole_names_a_field_of_the_input() {
+    let at = &["tools", "t", "confirm"];
+    let said = |rest: &str| {
+        let problems = read(&tool_with(rest)).unwrap_err();
+        problems
+            .iter()
+            .find(|p| p.key == at)
+            .unwrap_or_else(|| panic!("no problem at {at:?}: {problems:?}"))
+            .message
+            .clone()
+    };
+    let e = said("confirm = \"Delete {path}\"\n");
+    assert!(e.contains("{path} names no field"), "{e}");
+    let e = said(
+        "confirm = \"Delete {path\"\ninput = { type = \"object\", properties = { path = { type = \"string\" } } }\n",
+    );
+    assert!(e.contains("with no }"), "{e}");
+    let e = said(&format!("confirm = \"{}\"\n", "x".repeat(201)));
+    assert!(e.contains("at most 200 bytes"), "{e}");
+    let e = read(&tool_with(&format!(
+        "model_doc = \"{}\"\n",
+        "x".repeat(4097)
+    )))
+    .unwrap_err();
+    assert!(
+        e.iter().any(|p| p.key == ["tools", "t", "model_doc"]),
+        "{e:?}"
+    );
+}
+
+#[test]
 fn a_bad_tool_input_says_what_is_wrong() {
     let at = &["tools", "t", "input"];
     let said_tools = |input: &str| {

@@ -3262,7 +3262,7 @@ end
 --
 -- H7 0.6's harness is H7Test.new, H7Test.Error, the matchers but
 -- toMatchSnapshot, and these harness members: Start, Stub, Command, Key,
--- Invoke, Hook, Emit, Advance, Now, Calls, Refused, Node, Panel, Mount, Accent,
+-- Invoke, Hook, CallTool, Emit, Advance, Now, Calls, Refused, Node, Panel, Mount, Accent,
 -- Status, Log, Notices, Reload, SetSetting, Options, Press, Change, Submit,
 -- Intents, Replies, Answer, Close, EndSession, Workspace, Consent,
 -- LastRefusal and ExpectRefusal. The other members (windows, sessions, mocks...) were
@@ -3819,6 +3819,13 @@ declare extern type H7TestHarness with
 	--- fails with its code.
 	--- @since 3.1
 	function Hook(self, point: string, input: { [string]: any }): any
+	--- Run one of the plugin's tools ([tools.<name>], Tools:Handle) with
+	--- its input, as the agent would, and return what the model reads and
+	--- whether it reads it as an error. A failure or a timeout is worded
+	--- for the model, not raised. A tool the plugin does not declare fails
+	--- with h7/unavailable.
+	--- @since 3.1
+	function CallTool(self, name: string, input: { [string]: any }?, thread: string?): (string, boolean)
 	--- Send a service event to every subscriber: how many it reached. An
 	--- event with one field is that field's value. Given a thread
 	--- (thread/<id>) and a log kind (text or thread.text) instead, append
@@ -4069,13 +4076,6 @@ declare extern type H7TestHarness with
 	--- removed).
 	--- @since 2.0
 	function Narrowing(self): boolean
-	--- Call one of this plugin's tools (Tools:Register) as the agent would,
-	--- past the approval gate, and run it to the end like Fire. session
-	--- defaults to a fresh FakeSession; ToolContext.CallId is generated.
-	--- An unregistered name raises; a bad result gives the Error the agent
-	--- would get (h7/tool_output).
-	--- @since 2.0
-	function CallTool(self, name: string, input: any, session: Session?): ToolOutput
 	--- Bind keys to an action id ("agents.threads"), as config.toml [keys]
 	--- or the plugin that declares it would: Input:KeysFor gives them. An
 	--- empty list unbinds it. An action with no Bind has the keys this

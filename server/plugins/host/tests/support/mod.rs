@@ -362,6 +362,7 @@ pub fn start_asking(
         intents: Arc::default(),
         notices: plugin_notices.clone(),
         hooks: Arc::default(),
+        tools: Arc::default(),
         threads: Default::default(),
     });
     kernel.register_with(

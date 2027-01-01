@@ -365,7 +365,7 @@ mod parked_tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
     use super::*;
 
-    /// A plugin folder that declares a tool, which is parked.
+    /// A plugin folder that declares a tool.
     fn with_a_tool(root: &Path) -> PathBuf {
         let dir = root.join("demo");
         for sub in ["src", "tests", "assets"] {
@@ -390,14 +390,15 @@ mod parked_tests {
             .collect()
     }
 
+    /// Plugin tools run (plugin API v3 14.1): `[tools]` is not parked on
+    /// any H7.
     #[test]
-    fn a_tools_table_warns_until_the_version_that_refuses_it() {
+    fn a_tools_table_is_not_parked() {
         let root = tempfile::tempdir().unwrap();
         let dir = with_a_tool(root.path());
-        assert_eq!(parked(&dir, "0.6.0-dev"), [Severity::Warn]);
-        assert_eq!(parked(&dir, "0.6.9"), [Severity::Warn]);
-        assert_eq!(parked(&dir, "0.7.0-dev"), [Severity::Error]);
-        assert_eq!(parked(&dir, "0.7.1"), [Severity::Error]);
+        for h7 in ["0.6.0-dev", "0.6.9", "0.7.0-dev", "0.7.1"] {
+            assert!(parked(&dir, h7).is_empty(), "{h7}");
+        }
     }
 
     #[test]
