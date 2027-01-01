@@ -37,7 +37,9 @@ fn lock_version() -> u32 {
 /// The lockfile format this H7 writes. Version 2 adds optional fields per
 /// entry (`explicit`, `installed_at`, `pinned`, `dependencies`, `commit`,
 /// `api`, `registry`); a version-1 reader ignores them and keeps them.
-pub const LOCK_VERSION: u32 = 2;
+/// Version 3 makes `pinned` the version held, not a bool (plugin API v3
+/// 17.1), and a file replace keeps it.
+pub const LOCK_VERSION: u32 = 3;
 
 /// What a version-1 lock is read as: an installed plugin that is not a
 /// default was asked for by the user (a version-1 lock cannot tell), at an
@@ -45,20 +47,36 @@ pub const LOCK_VERSION: u32 = 2;
 pub const UNKNOWN_TIME: &str = "1970-01-01T00:00:00Z";
 
 /// Fields of an entry that describe where its files came from: they go
-/// when the files are replaced.
-const OF_THE_FILES: &[&str] = &["commit", "registry", "dependencies", "api", "pinned"];
+/// when the files are replaced. The pin is the person's, not the files':
+/// it stays.
+const OF_THE_FILES: &[&str] = &["commit", "registry", "dependencies", "api"];
+
+/// The entry key of the pin (plugin API v3 17.1): the version the plugin
+/// is held at, `pinned = "1.2.0"`. `update` passes over it.
+pub const PINNED: &str = "pinned";
 
 impl Lock {
-    /// A version-1 lock, as version 2.
+    /// An older lock, as version 3.
     fn upgrade(&mut self) {
         if self.version >= LOCK_VERSION {
             return;
         }
         for entry in self.plugins.values_mut() {
-            if entry.source != FROM_DEFAULTS {
-                entry.other.entry("explicit".into()).or_insert(true.into());
+            if self.version < 2 {
+                if entry.source != FROM_DEFAULTS {
+                    entry.other.entry("explicit".into()).or_insert(true.into());
+                }
+                (entry.other.entry("installed_at".into())).or_insert(UNKNOWN_TIME.into());
             }
-            (entry.other.entry("installed_at".into())).or_insert(UNKNOWN_TIME.into());
+            // A version 2 pin was a bool: it holds the version installed now.
+            let pin = match entry.other.get(PINNED) {
+                Some(serde_json::Value::Bool(true)) => Some(Some(entry.version.clone())),
+                Some(serde_json::Value::String(_)) | None => None,
+                Some(_) => Some(None),
+            };
+            if let Some(pin) = pin {
+                entry.set_pin(pin.as_deref());
+            }
         }
         self.version = LOCK_VERSION;
     }
@@ -115,9 +133,19 @@ pub const PRESETS: &str = "presets";
 pub const OLD_CONSENTS: &[&str] = &["workspace", "exec", "git"];
 
 impl Entry {
-    /// Kept at the version it has.
-    pub fn pinned(&self) -> bool {
-        self.other.get("pinned").and_then(|v| v.as_bool()) == Some(true)
+    /// The version it is held at, when it is pinned.
+    pub fn pinned(&self) -> Option<&str> {
+        (self.other.get(PINNED))
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.is_empty())
+    }
+
+    /// Holds it at `version`, or lets it go with `None`.
+    pub fn set_pin(&mut self, version: Option<&str>) {
+        match version {
+            Some(v) => self.other.insert(PINNED.into(), v.into()),
+            None => self.other.remove(PINNED),
+        };
     }
 
     /// What the person agreed to: each scope's tool with its calls.
@@ -240,7 +268,7 @@ fn lock_path(home: &Path) -> PathBuf {
 }
 
 /// The lockfile; a missing one is empty.
-/// A version-1 lock is read as version 2.
+/// An older lock is read as version 3.
 pub fn read(home: &Path) -> io::Result<Lock> {
     match fs::read_to_string(lock_path(home)) {
         Ok(text) => {
@@ -411,7 +439,7 @@ mod tests {
     }
 
     #[test]
-    fn a_version_1_lock_reads_as_version_2() {
+    fn a_version_1_lock_reads_as_version_3() {
         let home = home();
         fs::create_dir_all(plugins_dir(home.path())).unwrap();
         let v1 = r#"{"plugins": {
@@ -421,13 +449,57 @@ mod tests {
         }, "removed": []}"#;
         fs::write(lock_path(home.path()), v1).unwrap();
         let lock = read(home.path()).unwrap();
-        assert_eq!(lock.version, 2);
+        assert_eq!(lock.version, LOCK_VERSION);
         let mine = &lock.plugins["mine"].other;
         assert_eq!(mine["explicit"], true);
         assert_eq!(mine["installed_at"], UNKNOWN_TIME);
         assert!(!lock.plugins["motion"].other.contains_key("explicit"));
         // What a version-1 lock already said stays.
         assert_eq!(lock.plugins["dep"].other["explicit"], false);
+    }
+
+    #[test]
+    fn a_version_2_pin_holds_the_version_installed() {
+        let home = home();
+        fs::create_dir_all(plugins_dir(home.path())).unwrap();
+        let v2 = r#"{"version": 2, "plugins": {
+            "git": {"version": "1.4.0", "source": "registry", "explicit": true, "pinned": true},
+            "wt": {"version": "0.3.0", "source": "registry", "explicit": true, "pinned": false},
+            "dep": {"version": "0.2.0", "source": "registry", "explicit": false}
+        }}"#;
+        fs::write(lock_path(home.path()), v2).unwrap();
+        let lock = read(home.path()).unwrap();
+        assert_eq!(lock.version, 3);
+        assert_eq!(lock.plugins["git"].pinned(), Some("1.4.0"));
+        assert_eq!(lock.plugins["git"].other["pinned"], "1.4.0");
+        assert!(!lock.plugins["wt"].other.contains_key("pinned"));
+        assert_eq!(lock.plugins["dep"].pinned(), None);
+        // A version 2 lock is not read as version 1.
+        assert_eq!(lock.plugins["dep"].other["explicit"], false);
+        assert!(!lock.plugins["git"].other.contains_key("installed_at"));
+    }
+
+    #[test]
+    fn the_pin_round_trips_through_the_lock() {
+        let home = home();
+        let mut e = entry("2.1.0");
+        e.set_pin(Some("2.1.0"));
+        let mut lock = Lock {
+            version: LOCK_VERSION,
+            ..Lock::default()
+        };
+        lock.plugins.insert("git".into(), e);
+        write(home.path(), &lock).unwrap();
+        let text = fs::read_to_string(lock_path(home.path())).unwrap();
+        assert!(text.contains(r#""pinned": "2.1.0""#), "{text}");
+        assert!(text.contains(r#""version": 3"#), "{text}");
+        let mut back = read(home.path()).unwrap();
+        assert_eq!(back, lock);
+        let git = back.plugins.get_mut("git").unwrap();
+        assert_eq!(git.pinned(), Some("2.1.0"));
+        git.set_pin(None);
+        assert_eq!(git.pinned(), None);
+        assert!(!git.other.contains_key("pinned"));
     }
 
     #[test]
@@ -500,11 +572,11 @@ mod tests {
         let mut old = entry("1.0.0");
         old.other.insert("ref".into(), "master".into());
         old.other.insert("commit".into(), "abc".into());
-        old.other.insert("pinned".into(), true.into());
+        old.set_pin(Some("1.0.0"));
         old.other
             .insert("installed_at".into(), "2026-01-01T00:00:00Z".into());
         lock.plugins.insert("git".into(), old);
-        assert!(lock.plugins["git"].pinned());
+        assert_eq!(lock.plugins["git"].pinned(), Some("1.0.0"));
         let mut fresh = entry("2.0.0");
         fresh.other.insert("explicit".into(), true.into());
         lock.record("git".into(), fresh);
@@ -514,7 +586,8 @@ mod tests {
         assert_eq!(git.other["explicit"], true);
         assert_eq!(git.other["installed_at"], "2026-01-01T00:00:00Z");
         assert!(!git.other.contains_key("commit"));
-        assert!(!git.pinned());
+        // The pin is the person's: replacing the files keeps it.
+        assert_eq!(git.pinned(), Some("1.0.0"));
 
         // An old entry without a time is from an older H7: unknown.
         lock.plugins.insert("older".into(), entry("0.1.0"));

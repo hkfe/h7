@@ -23,9 +23,9 @@
 //! back (plugin API v3 16.6). `migrate` moves a plugin API 2 folder
 //! (`schema = 3`) to plugin API 3. `types` writes the plugin's own Luau
 //! types for editors (`types/plugin.d.luau`). `fork` copies an installed
-//! plugin into a folder you change (`fork.rs`). Installing, updating and
-//! removing are the `plugins` service's (`/plugin` in a client), not
-//! commands here.
+//! plugin into a folder you change (`fork.rs`). Installing, updating,
+//! pinning and removing are the `plugins` service's (`/plugin` in a
+//! client, or `h7 plugin pin <name>`), not commands here.
 
 mod check;
 pub mod dry_run;

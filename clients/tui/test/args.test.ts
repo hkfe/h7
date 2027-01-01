@@ -36,6 +36,6 @@ test("the usage names h7 explain", () => {
 })
 
 test("the usage lists every h7 plugin command h7-server runs, and dev", () => {
-  expect(USAGE).toContain("h7 plugin <list|install|update|remove|reload|log|health|search|info|dev|fork> ...")
+  expect(USAGE).toContain("h7 plugin <list|install|update|pin|unpin|remove|reload|log|health|search|info|dev|fork> ...")
   expect(parseArgs(["plugin", "dev", "my-plugin"])).toEqual({ kind: "plugin", argv: ["dev", "my-plugin"] })
 })

@@ -58,12 +58,15 @@ INDEX_FORMAT = 1
 INDEX_V2_FORMAT = 2
 #: The lockfile format written. Version 2 adds optional fields per entry
 #: (``explicit``, ``installed_at``, ``pinned``, ``dependencies``, ``commit``,
-#: ``api``, ``registry``); h7-server reads and writes the same (seed.rs).
+#: ``api``, ``registry``). H7 0.6 writes version 3 itself (``pinned`` is the
+#: version held, and a file replace keeps it); on 0.6 clients only ask
+#: h7pkg to search and show plugins, so it no longer writes that lock.
 LOCK_VERSION = 2
 #: When a version-1 lock's plugins were installed: unknown.
 UNKNOWN_TIME = "1970-01-01T00:00:00Z"
 #: Entry fields about where its files came from: they go when the files
-#: are replaced. Every other field of an entry is kept.
+#: are replaced. Every other field of an entry is kept. This is the version
+#: 2 list: H7 0.6 keeps ``pinned``.
 OF_THE_FILES = ("commit", "registry", "dependencies", "api", "pinned")
 FROM_DEFAULTS = "default"
 FROM_REGISTRY = "registry"

@@ -14,8 +14,8 @@ use h7_services_api::pb::commands::{Action, RunRequest};
 use h7_services_api::pb::intents::{IntentKind, Outcome, ViewKind};
 use h7_services_api::pb::plugins::{
     HealthItem, HealthReply, HealthRequest, InstallReply, InstallRequest, LogLine, LogReply,
-    LogRequest, PluginInfo, Refusal, ReloadReply, ReloadRequest, RemoveReply, RemoveRequest,
-    UpdateReply, UpdateRequest,
+    LogRequest, PinReply, PinRequest, PluginInfo, Refusal, ReloadReply, ReloadRequest, RemoveReply,
+    RemoveRequest, UnpinRequest, UpdateReply, UpdateRequest,
 };
 use h7_services_api::rt::{BoxFuture, ServiceError};
 use prost::Message;
@@ -111,6 +111,10 @@ impl Caller for Script {
                     version: "2.0.0".into(),
                 }
                 .encode_to_vec(),
+                "pin" => PinReply {
+                    version: "1.2.0".into(),
+                }
+                .encode_to_vec(),
                 "log" => LogReply {
                     lines: vec![line(1, "first"), line(2, "second"), line(3, "slow tick")],
                 }
@@ -180,9 +184,30 @@ fn words_parse() {
             lines: MAX_LOG_LINES
         })
     );
+    assert_eq!(
+        parse_words(&["pin", "git"]),
+        Ok(PluginVerb::Pin {
+            name: "git".into(),
+            version: None
+        })
+    );
+    assert_eq!(
+        parse_words(&["pin", "git", "1.2.0"]),
+        Ok(PluginVerb::Pin {
+            name: "git".into(),
+            version: Some("1.2.0".into())
+        })
+    );
+    assert_eq!(
+        parse_words(&["unpin", "git"]),
+        Ok(PluginVerb::Unpin("git".into()))
+    );
     for bad in [
         &["reload"][..],
         &["install"],
+        &["pin"],
+        &["unpin"],
+        &["unpin", "git", "1.2.0"],
         &["log"],
         &["log", "m", "x"],
         &["log", "m", "0"],
@@ -336,6 +361,41 @@ async fn each_verb_is_one_plugins_call_with_the_right_args() {
             name: "git".into(),
             version: Some("1.2.0".into())
         }
+    );
+}
+
+#[tokio::test]
+async fn pin_and_unpin_are_one_plugins_call_each() {
+    let s = Script::default();
+    let pin = svc().run_line(req("/plugin pin git"), &s).await.unwrap();
+    assert_eq!(pin.text, "git pinned at 1.2.0");
+    let pin_v = svc()
+        .run_line(req("/plugin pin git 1.2.0"), &s)
+        .await
+        .unwrap();
+    assert_eq!(pin_v.text, "git pinned at 1.2.0");
+    let unpin = svc().run_line(req("/plugin unpin git"), &s).await.unwrap();
+    assert_eq!(unpin.text, "git unpinned");
+    let calls = s.calls.lock().unwrap();
+    let methods: Vec<&str> = calls.iter().map(|(_, m, _)| m.as_str()).collect();
+    assert_eq!(methods, ["pin", "pin", "unpin"]);
+    assert_eq!(
+        PinRequest::decode(calls[0].2.as_slice()).unwrap(),
+        PinRequest {
+            name: "git".into(),
+            version: None
+        }
+    );
+    assert_eq!(
+        PinRequest::decode(calls[1].2.as_slice()).unwrap(),
+        PinRequest {
+            name: "git".into(),
+            version: Some("1.2.0".into())
+        }
+    );
+    assert_eq!(
+        UnpinRequest::decode(calls[2].2.as_slice()).unwrap(),
+        UnpinRequest { name: "git".into() }
     );
 }
 

@@ -111,8 +111,8 @@ function io() {
   return { out, err, deps: { out: (t: string) => void out.push(t), err: (t: string) => void err.push(t) } }
 }
 
-test("list, install, update, remove, reload, log and health run /plugin on the server and print what it says", async () => {
-  for (const argv of [["list"], ["install", "git", "1.2.0"], ["update"], ["remove", "git"], ["reload", "git"], ["log", "git", "20"], ["health"], ["health", "git"]]) {
+test("list, install, update, pin, unpin, remove, reload, log and health run /plugin on the server and print what it says", async () => {
+  for (const argv of [["list"], ["install", "git", "1.2.0"], ["update"], ["pin", "git"], ["pin", "git", "1.2.0"], ["unpin", "git"], ["remove", "git"], ["reload", "git"], ["log", "git", "20"], ["health"], ["health", "git"]]) {
     const { link, requests, closed } = fakeLink({ say: (args) => `ran ${args}` })
     const { out, err, deps } = io()
     expect(await runPlugin(argv, { H7_HOME: "/h" }, { ...deps, open: async () => link })).toBe(0)
