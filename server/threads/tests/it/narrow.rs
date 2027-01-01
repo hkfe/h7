@@ -409,6 +409,8 @@ fn request(tool: &str, input: Value) -> GateRequest {
         agent_id: None,
         tool_use_id: None,
         mode: "default".into(),
+        turn: 0,
+        backend: String::new(),
         eligible: vec![],
         offer: None,
     }
