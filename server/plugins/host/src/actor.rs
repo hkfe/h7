@@ -128,11 +128,11 @@ pub struct Shared {
     pub notices: Arc<dyn NoticeSink>,
     /// Who holds each hook point (plugin API v3 8.3).
     pub hooks: Arc<crate::hooks::HookRegistry>,
-    /// The running plugins that give tools (plugin API v3 14.1).
-    pub tools: Arc<crate::tools::ToolRegistry>,
     /// Where `Hooks:Coverage` reads how much each point sees on a
     /// thread's backend (plugin API v3 8.6).
     pub coverage: Arc<dyn hooks::CoverageOf>,
+    /// The running plugins that give tools (plugin API v3 14.1).
+    pub tools: Arc<crate::tools::ToolRegistry>,
     /// Where typed thread events read their entries and the Thread
     /// node (plugin API v3 8.5): none until the server sets one.
     pub threads: crate::events::Threads,
@@ -180,6 +180,8 @@ pub enum Wake {
     Hook(u64),
     /// Run the tool call the registry numbered so (plugin API v3 14.1).
     Tool(u64),
+    /// The tool call numbered so ran past its timeout: stop its handler.
+    ToolStop(u64),
 }
 
 /// Wakes incarnation `inc`, whose context is `ctx`, to fire
@@ -917,10 +919,16 @@ impl PluginActor {
                             let reply: tools::Reply = Box::new(move |outcome| {
                                 let _ = reply.send(outcome);
                             });
-                            tools::serve(lua, &named, &tool, &input, thread.as_deref(), reply)
+                            tools::serve(lua, id, &named, &tool, &input, thread.as_deref(), reply)
                         })
                         .await;
                     }
+                }
+                Wake::ToolStop(id) => {
+                    self.job(faults, Entry::Call, move |lua| {
+                        tools::stop(lua, id).map(|_| ())
+                    })
+                    .await;
                 }
                 Wake::WindowGone(client) => {
                     // An ask shown only there can no longer be answered.
