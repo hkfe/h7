@@ -17,7 +17,7 @@ use h7_kernel::store::{BoxFuture, NewEntry};
 use h7_kernel::{
     ActorFault, Address, Behaviour, Body, Ctx, Factory, Grant, Kind, Letter, MsgId, taint,
 };
-use h7_plugins_runtime::error::{DEP_MISSING, PLUGIN_ERROR};
+use h7_plugins_runtime::error::{DEP_MISSING, PLUGIN_ERROR, UNAVAILABLE};
 use h7_plugins_runtime::faults::{FaultBook, Level, Refusal, Stopped, Verdict};
 use h7_plugins_runtime::outbox::{self, CallId, OUTBOX, Outbox};
 use h7_plugins_runtime::rt::{
@@ -34,6 +34,7 @@ use h7_services_api::pb::plugin::{
 };
 use h7_services_api::pb::plugins::{self as plugins_pb, RefusedEvent, StartedEvent, StoppedEvent};
 use h7_services_api::pb::prompt::ReplyRequest;
+use h7_services_api::pb::threads::{AppendedEvent, ThreadEvent};
 use h7_services_api::problem;
 use h7_services_api::rt::{self, ServiceError};
 use prost::Message;
@@ -127,6 +128,9 @@ pub struct Shared {
     pub notices: Arc<dyn NoticeSink>,
     /// Who holds each hook point (plugin API v3 8.3).
     pub hooks: Arc<crate::hooks::HookRegistry>,
+    /// Where typed thread events read their entries and the Thread
+    /// node (plugin API v3 8.5): none until the server sets one.
+    pub threads: crate::events::Threads,
 }
 
 /// The incarnation's own wake letters (Plan 1B decision 12).
@@ -239,6 +243,8 @@ struct Live {
     asks: Asks,
     /// The pending replies it still owes.
     owed: Owed,
+    /// Its `Threads.Events` connections (shared with the pump).
+    events: Arc<crate::events::Book>,
 }
 
 pub struct PluginActor {
@@ -546,6 +552,7 @@ impl PluginActor {
             ("Log", h7_plugins_runtime::log::local()),
             ("Notices", h7_plugins_runtime::errors::notices_local()),
             ("Hooks", hooks::hooks_local(hook_points(m))),
+            ("Threads", h7_plugins_runtime::events::threads_local()),
         ];
         // Its codes, for `h7 explain` and for the plugins it hands errors.
         crate::codes::fill(&m.name, &m.errors);
@@ -603,6 +610,7 @@ impl PluginActor {
         let asks: Asks = Arc::default();
         let owed: Owed = Arc::default();
         let stopped = Arc::new(AtomicBool::new(false));
+        let events: Arc<crate::events::Book> = Arc::default();
         let s = &self.shared;
         // A test harness answers for the person (`first_use::install`): a
         // dev plugin there has agreed to nothing and is asked each consent.
@@ -643,6 +651,7 @@ impl PluginActor {
             owed: Arc::clone(&owed),
             broadcast,
             stopped: Arc::clone(&stopped),
+            events: Arc::clone(&events),
         });
         self.live = Some(Live {
             ctx: ctx.clone(),
@@ -658,6 +667,7 @@ impl PluginActor {
             callers,
             asks,
             owed,
+            events,
         });
         self.shared
             .intents
@@ -975,10 +985,15 @@ impl PluginActor {
                     .and_then(|b| Event::decode(b.as_slice()).ok())
                     .map(|e| e.body)
                     .unwrap_or_default();
+                let typed = (service == crate::events::SERVICE && event == crate::events::EVENT)
+                    .then(|| body.clone());
                 self.job(faults, Entry::Event, move |lua| {
                     bridge::event(lua, service, event, &body)
                 })
                 .await;
+                if let Some(body) = typed {
+                    self.thread_event(&body, faults).await;
+                }
             }
             (Kind::StreamClose, Some(Waiting::Events { service, event, to })) => {
                 // A service that gave up on a subscriber that fell behind
@@ -1012,10 +1027,81 @@ impl PluginActor {
                 self.shared
                     .books
                     .with(&self.name, |b| b.write(level, &said));
+                // Typed thread events come through it: what they missed is
+                // lost, so each connection closes with its last seq.
+                if service == crate::events::SERVICE && event == crate::events::EVENT {
+                    let code = if busy {
+                        h7_services_host::codes::BUSY
+                    } else {
+                        UNAVAILABLE.as_str()
+                    };
+                    self.thread_events_lost(code, &said, faults).await;
+                }
             }
             // A late reply to a call the plugin no longer waits for.
             _ => {}
         }
+    }
+
+    /// One `threads.appended` for the plugin's `Threads.Events`
+    /// connections (plugin API v3 8.5). It is matched against their
+    /// filters before anything goes into the VM; for a match the entry is
+    /// read with the Thread node's `turn` and `backend`, as it is now, and
+    /// each connection gets its own `threads.ThreadEvent`.
+    async fn thread_event(&self, body: &[u8], faults: &mut Vec<Fault>) {
+        let Some(l) = self.live.as_ref() else {
+            return;
+        };
+        let Ok(ev) = AppendedEvent::decode(body) else {
+            return;
+        };
+        let ids = l.events.matching(&ev.thread, &ev.kind);
+        if ids.is_empty() {
+            return;
+        }
+        let Ok(thread) = ev.thread.parse::<Address>() else {
+            return;
+        };
+        let source = self.shared.threads.get();
+        let Some(read) = source
+            .read(&thread, ev.from_seq, &ev.from_hash, ev.seq)
+            .await
+        else {
+            return;
+        };
+        let bytes = ThreadEvent {
+            thread: ev.thread,
+            seq: ev.seq,
+            turn: read.turn,
+            kind: ev.kind,
+            at_ms: read.at_ms,
+            backend: read.backend,
+            body: read.body,
+        }
+        .encode_to_vec();
+        for id in ids {
+            let b = bytes.clone();
+            self.job(faults, Entry::Event, move |lua| {
+                h7_plugins_runtime::events::deliver(lua, id, &b)
+            })
+            .await;
+        }
+    }
+
+    /// The subscription typed thread events come through closed: every
+    /// connection closes with `code` and its last seq.
+    async fn thread_events_lost(&self, code: &'static str, why: &str, faults: &mut Vec<Fault>) {
+        let Some(l) = self.live.as_ref() else {
+            return;
+        };
+        if l.events.clear() == 0 {
+            return;
+        }
+        let why = why.to_string();
+        self.job(faults, Entry::Event, move |lua| {
+            h7_plugins_runtime::events::closed_all(lua, code, &why)
+        })
+        .await;
     }
 
     /// Writes the plugin's waiting UI changes as far as its write limit

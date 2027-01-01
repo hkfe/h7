@@ -62,6 +62,14 @@ pub enum ConfigError {
     },
     #[error("environment variable {var} is not valid text")]
     EnvNotText { var: String },
+    #[error("{at}: {key}: {problem}")]
+    Keys {
+        at: Source,
+        key: String,
+        problem: &'static str,
+    },
+    #[error("{at}: {key} binds a key, but a folder's [keys] may only unbind")]
+    FolderBinds { at: Source, key: String },
 }
 
 impl ConfigError {
@@ -92,6 +100,18 @@ impl ConfigError {
                 format!("set isolation.{key} to I0, I1 or I2 (I2 runs as I1 until worktrees ship)")
             }
             ConfigError::EnvNotText { var } => format!("set {var} to plain text, or unset it"),
+            ConfigError::Keys { key, .. } if key.starts_with("aliases.") => {
+                format!("write {key} as in the guide: \"r\" = \"review\", or remove it")
+            }
+            ConfigError::Keys { key, .. } => format!(
+                "write {key} as in the guide: \"git.status\" = [\"ctrl+b\", \"<leader>g s\"], [] to unbind, or remove it"
+            ),
+            ConfigError::FolderBinds { key, .. } if key == "keys.leader" => {
+                "remove keys.leader: only your own config.toml sets the leader".to_string()
+            }
+            ConfigError::FolderBinds { key, .. } => {
+                format!("set {key} to [] to unbind it, or bind it in your own config.toml instead")
+            }
         }
     }
 }
