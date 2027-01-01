@@ -3,7 +3,10 @@
 // What is typed goes in the input and filters the list. An option picker is
 // `ui/options`' choice box; a question's choices are drawn as sent, under
 // their group headings, with tick boxes for a multi, and the asking
-// plugin's preview mount under them:
+// plugin's preview mount under them. When a picker provider draws the
+// question (plugin API v3 9.3), its mount takes the rows' place, and a last
+// line of the window's own names the choice Enter answers, with the ask's
+// label:
 //
 //   ╭─ Deploy? ───────────────────────────────────── 2 ─╮
 //   │ ❯ yes                                              │
@@ -16,6 +19,8 @@
 //   │ ~/work/h7-try                                      │
 //   │   refactor parser                          1d ago  │
 //   ╰──────────────── ↑↓ select · enter open · esc cancel ─╯
+
+import type { MountView } from "@h7/client"
 
 import type { PickerState, PromptPick } from "../state/app"
 import { choiceBox } from "./options"
@@ -84,6 +89,31 @@ export function pickerBox(state: PickerState, cwd: string, columns: number, now 
   return box(lines, columns, options("chats", "↑↓ select · enter open · esc cancel"))
 }
 
+/**
+ * A question a picker provider draws: its tree in place of the rows, cut
+ * to fit, and under it the window's own line, the ask's label of the
+ * highlighted choice (and its tick, for a multi), which Enter answers.
+ * The provider only draws; the window answers.
+ */
+function providerBox(state: PromptPick, mount: MountView, columns: number, rows: number): Line[] {
+  const list = state.list
+  const inner = Math.max(8, columns - 4)
+  const room = Math.max(1, Math.min(PICKER_ROWS, rows) - 1)
+  const lines = drawUi(mount.root!, inner, { mount }).lines.slice(0, room)
+  const on = list.highlighted()
+  const ticked = state.ticked
+  const tick = on && ticked ? (ticked.has(Number(on.value)) ? "[x] " : "[ ] ") : ""
+  const typed = list.filter ? [span(`  ${cutTo(list.filter, 20)}`, DIM)] : []
+  const label = on ? span(cutTo(on.label, Math.max(1, inner - 6 - width(tick))), { fg: "accent", bold: true }) : span("no choice matches", DIM)
+  lines.push([span("❯ ", ACCENT), span(tick, ticked?.has(Number(on?.value)) ? ACCENT : DIM), label, ...typed])
+  const keys = ticked ? "↑↓ select · space tick · enter answer · esc" : "↑↓ select · enter answer · esc"
+  return box(lines, columns, {
+    title: [span(state.title, { bold: true })],
+    note: [span(ticked && ticked.size > 0 ? `${ticked.size}/${list.choices.length} · ${mount.pluginName}` : mount.pluginName, DIM)],
+    footer: [span(keys, DIM)],
+  })
+}
+
 /** Rows of an ask's preview mount, at most. */
 export const PREVIEW_ROWS = 8
 
@@ -95,6 +125,8 @@ export const PREVIEW_ROWS = 8
  */
 function promptBox(state: PromptPick, columns: number, rows: number): Line[] {
   const list = state.list
+  const provided = state.text ? undefined : state.providerMount?.()
+  if (provided?.root) return providerBox(state, provided, columns, rows)
   // A question answered with text: one line, what is typed or the placeholder.
   if (state.text) {
     const typed = list.filter

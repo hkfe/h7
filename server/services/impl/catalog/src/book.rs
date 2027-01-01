@@ -6,6 +6,7 @@ use h7_errors::codes;
 use h7_services_api::catalog_rules::{Place, check_option};
 use h7_services_api::pb::catalog as c;
 use h7_services_api::pb::catalog::Option as CatOption;
+use h7_services_api::pb::catalog::{LayerValue, SettingLayer};
 use h7_services_api::registry;
 use h7_store::frame::StoredEntry;
 use prost::Message;
@@ -382,6 +383,54 @@ fn with_value(mut o: CatOption, value: Option<&String>) -> CatOption {
     o
 }
 
+/// `o` with its layers as the settings list shows them (plugin API v3
+/// spec 11.2): thread and folder when its source allows them, with no
+/// value (a thread's lives in its Selection, a folder's in its repo), then
+/// global with the stored value. Its origin is global when that value is
+/// set; else the default applies and origin is unset.
+fn layered(mut o: CatOption) -> CatOption {
+    let mut layers: Vec<LayerValue> = [SettingLayer::Thread, SettingLayer::Folder]
+        .into_iter()
+        .filter(|l| o.layers.iter().any(|x| x.layer == *l as i32))
+        .map(|l| LayerValue {
+            layer: l as i32,
+            value: None,
+        })
+        .collect();
+    layers.push(LayerValue {
+        layer: SettingLayer::Global as i32,
+        value: o.value.clone(),
+    });
+    o.origin = o.value.is_some().then_some(SettingLayer::Global as i32);
+    o.layers = layers;
+    o
+}
+
+/// Whether `o` may be set for one thread: its layers list thread.
+pub(crate) fn takes_thread(o: &CatOption) -> bool {
+    o.layers
+        .iter()
+        .any(|l| l.layer == SettingLayer::Thread as i32)
+}
+
+/// The thread setting values among a Selection's `options`: those whose
+/// id is a setting of `settings` that takes the thread layer. A thread
+/// keeps them when its route changes (a thread does not belong to one
+/// model).
+pub(crate) fn thread_values(
+    settings: &[CatOption],
+    options: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let ids: BTreeSet<&str> = (settings.iter())
+        .filter(|o| takes_thread(o))
+        .map(|o| o.id.as_str())
+        .collect();
+    (options.iter())
+        .filter(|(id, _)| ids.contains(id.as_str()))
+        .map(|(id, v)| (id.clone(), v.clone()))
+        .collect()
+}
+
 /// The merged settings list: builtin settings with their stored values,
 /// then each plugin's options by plugin name with the values of its
 /// settings file (`plugin_values`, by the plugin's own key). A plugin's
@@ -396,12 +445,13 @@ pub(crate) fn merged_settings(
     let none = BTreeMap::new();
     let builtin = builtin
         .iter()
-        .map(|o| with_value(o.clone(), book.values.get(&o.id)))
-        .chain(interface_options(providers, book));
+        .map(|o| layered(with_value(o.clone(), book.values.get(&o.id))))
+        .chain(interface_options(providers, book).into_iter().map(layered))
+        .chain(picker_option(providers, book).map(layered));
     let plugins = book.plugin_options.iter().flat_map(|(name, p)| {
         let values = plugin_values.get(name).unwrap_or(&none);
         p.options.iter().map(move |o| {
-            let mut o = with_value(o.clone(), values.get(&o.id));
+            let mut o = layered(with_value(o.clone(), values.get(&o.id)));
             o.id = setting_id(name, &o.id);
             o
         })
@@ -438,12 +488,19 @@ pub(crate) fn interface_winners(providers: &Providers, book: &Book) -> BTreeMap<
         .collect()
 }
 
+/// Whether the setting `interfaces/<name>` picks among the providers of
+/// interface `name`. Not for `picker`: `ui/picker` picks who draws, the
+/// window's own picker among them, so one setting decides.
+fn picked_by_interface_setting(name: &str) -> bool {
+    name != PICKER_INTERFACE
+}
+
 /// One builtin choice per interface that more than one plugin provides:
 /// the setting `interfaces/<name>`, its choices the providers, by default
-/// the first by name.
+/// the first by name. The picker has `ui/picker` instead.
 fn interface_options(providers: &Providers, book: &Book) -> Vec<CatOption> {
     (providers.iter())
-        .filter(|(_, plugins)| plugins.len() > 1)
+        .filter(|(name, plugins)| plugins.len() > 1 && picked_by_interface_setting(name))
         .map(|(name, plugins)| {
             let id = interface_setting(name);
             let o = CatOption {
@@ -466,6 +523,48 @@ fn interface_options(providers: &Providers, book: &Book) -> Vec<CatOption> {
             with_value(o, book.values.get(&id))
         })
         .collect()
+}
+
+/// The builtin setting that picks who draws pick and multi asks (plugin
+/// API v3 9.3): the window's own picker, or a plugin that provides the
+/// interface `picker`.
+pub(crate) const PICKER_SETTING: &str = "ui/picker";
+
+/// The mount interface whose providers draw pick and multi asks.
+const PICKER_INTERFACE: &str = "picker";
+
+/// `ui/picker`'s value for the window's own picker, its default.
+pub(crate) const PICKER_CLIENT: &str = "client";
+
+/// `ui/picker`, once a plugin provides `picker`: its choices the window's
+/// own picker and each provider by name.
+fn picker_option(providers: &Providers, book: &Book) -> Option<CatOption> {
+    let plugins = providers.get(PICKER_INTERFACE).filter(|p| !p.is_empty())?;
+    let own = c::Choice {
+        value: PICKER_CLIENT.to_owned(),
+        label: "This window's own".to_owned(),
+        ..c::Choice::default()
+    };
+    let o = CatOption {
+        id: PICKER_SETTING.to_owned(),
+        label: "Picker".to_owned(),
+        help: "Who draws a question's choices. A plugin only draws them: \
+               you still answer in the window."
+            .to_owned(),
+        kind: c::OptionKind::Choice as i32,
+        choices: std::iter::once(own)
+            .chain(plugins.iter().map(|p| c::Choice {
+                value: p.clone(),
+                label: p.clone(),
+                ..c::Choice::default()
+            }))
+            .collect(),
+        default: Some(PICKER_CLIENT.to_owned()),
+        enabled: true,
+        source: "builtin".to_owned(),
+        ..Default::default()
+    };
+    Some(with_value(o, book.values.get(PICKER_SETTING)))
 }
 
 /// Adds `loser` to the conflict over `name` that `winner` keeps, or starts
@@ -607,7 +706,9 @@ pub(crate) fn conflicts(
         }
     }
     // Interfaces: the setting's choice, or the first by name, is used.
-    for (name, plugins) in providers.iter().filter(|(_, p)| p.len() > 1) {
+    // The picker's providers are choices of ui/picker, not a conflict.
+    let shared = (providers.iter()).filter(|(n, p)| p.len() > 1 && picked_by_interface_setting(n));
+    for (name, plugins) in shared {
         let Some(winner) = interface_winner(name, plugins, book) else {
             continue;
         };

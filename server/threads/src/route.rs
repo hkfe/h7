@@ -219,6 +219,11 @@ pub trait RouteFollower: Send + Sync {
     /// a model the catalog knows no window for takes it (routes spec 7.3).
     fn window(&self, _thread: &Address, _route: &Route, _window: u64) {}
 
+    /// `child` was forked from `thread`, so it starts with the thread's own
+    /// setting values (plugin API v3 spec 11.2). Sent once the fork's letter
+    /// is sent; the catalog takes it before or after the fork's first route.
+    fn forked(&self, _thread: &Address, _child: &Address) {}
+
     /// What the catalog says of its providers, for a seed: labels, each
     /// model's window and images, and `seed_fill` (routes spec 7.3). It
     /// reads the catalog and never waits for its write lock. Empty when

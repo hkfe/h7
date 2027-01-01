@@ -1,7 +1,7 @@
 //! Claude Code sessions for the backend runtime (Plan 6B): launch flags,
 //! the initialize handshake, and inputs as stream-json lines.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -51,6 +51,8 @@ pub struct ClaudeDriver {
     options: ParserOptions,
     /// Approvals and questions the CLI is waiting on: request id to tool input.
     asks: BTreeMap<String, Value>,
+    /// `PreToolUse` callbacks the CLI is waiting on: their request ids.
+    prechecks: BTreeSet<String>,
     next_control: u64,
     /// It opened its chat: what it says of a missing one is no longer news.
     opened: bool,
@@ -100,6 +102,7 @@ impl ClaudeDriver {
             lines: lines(&options),
             options,
             asks: BTreeMap::new(),
+            prechecks: BTreeSet::new(),
             next_control: 0,
             opened: false,
             told_lost: false,
@@ -240,6 +243,9 @@ impl ClaudeDriver {
                 EventBody::ApprovalCancelled { request_id } => {
                     self.asks.remove(request_id);
                 }
+                EventBody::ToolPrecheck { request_id, .. } => {
+                    self.prechecks.insert(request_id.clone());
+                }
                 _ => {}
             }
         }
@@ -273,6 +279,18 @@ impl ClaudeDriver {
                     &request_id,
                     &ask,
                     &answers,
+                )]))
+            }
+            Input::Precheck {
+                request_id,
+                precheck,
+            } => {
+                if !self.prechecks.remove(&request_id) {
+                    return Err(DriverError::NoRequest(request_id));
+                }
+                Ok(Reaction::lines(vec![wire::precheck_answer(
+                    &request_id,
+                    &precheck,
                 )]))
             }
             Input::Interrupt => Ok(self.control(json!({"subtype": "interrupt"}))),
@@ -319,13 +337,15 @@ impl CliDriver for ClaudeDriver {
         )
     }
 
+    /// Registers `PreToolUse` only: H7's hooks see every tool call
+    /// before Claude decides (plugin API v3 8.6).
     fn hello(&mut self, _rpc: &mut RpcOutbox) -> Vec<String> {
         let mut lines = vec![
             self.lines
                 .handler_mut()
                 .inner_mut()
                 .inner_mut()
-                .initialize(&[]),
+                .initialize(&[wire::HookEvent::PreToolUse]),
         ];
         // The fallback launch: the inputs the lost chat never read.
         lines.append(&mut self.unsent);
@@ -369,6 +389,7 @@ impl CliDriver for ClaudeDriver {
         self.lost = false;
         self.opened = false;
         self.asks.clear();
+        self.prechecks.clear();
         // A new chat: nothing of the lost one's context or ids.
         self.options.context_tokens = 0;
         self.options.session_id = None;
@@ -400,7 +421,10 @@ impl CliDriver for ClaudeDriver {
         // asks of the lost chat, so they are not kept.
         let keep = self.resume().is_some()
             && !self.opened
-            && !matches!(input, Input::Approval { .. } | Input::Answer { .. });
+            && !matches!(
+                input,
+                Input::Approval { .. } | Input::Answer { .. } | Input::Precheck { .. }
+            );
         let reaction = self.reaction(input)?;
         if keep {
             self.unsent.extend(reaction.lines.iter().cloned());

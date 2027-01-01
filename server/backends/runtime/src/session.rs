@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use h7_backend_contract::rpc::RpcResponse;
-use h7_backend_contract::{Approval, Backend, BackendEvent, EventBody, Image, Limits};
+use h7_backend_contract::{Approval, Backend, BackendEvent, EventBody, Image, Limits, Precheck};
 use serde::{Deserialize, Serialize};
 
 use crate::codes;
@@ -117,6 +117,11 @@ pub enum Input {
         request_id: String,
         approval: Approval,
         mode: Option<String>,
+    },
+    /// The answer to a `ToolPrecheck`.
+    Precheck {
+        request_id: String,
+        precheck: Precheck,
     },
     /// The answers to a `Question`: question text to the chosen label.
     Answer {

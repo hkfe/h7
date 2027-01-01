@@ -1064,3 +1064,68 @@ fn ui_offers_exactly_the_contract_components() {
         assert!(there, "UI.{c}");
     }
 }
+
+#[test]
+fn a_picker_mount_hears_the_ask_a_window_shows_and_draws_its_rows() {
+    let (mut vm, mut rx) = vm();
+    load(
+        &mut vm,
+        r#"
+        Rows = h7.Root:Value({})
+        Lit = h7.Root:Value("")
+        Heard = {}
+        UI:Mount({ Id = "picker", Slot = "sidebar",
+            OnAsk = function(kind, event)
+                table.insert(Heard, kind)
+                if kind == "ask_shown" then
+                    local items = {}
+                    for _, c in event.Choices do
+                        table.insert(items, { Id = c.Id, Label = string.upper(c.Label) })
+                    end
+                    Rows:Set(items)
+                elseif kind == "ask_highlight" then
+                    Lit:Set(event.Id)
+                end
+            end,
+            Render = function()
+                return UI.List({ Items = Rows:Get(), Selected = Lit:Get() })
+            end })
+    "#,
+    );
+    flush(&mut vm).unwrap();
+    mounts(&mut rx);
+    let shown = r#"{"Prompt":"h7://local/n/plugin/a/prompt/1","Form":"pick","Question":"Which?","Choices":[{"Id":"x","Label":"ex"},{"Id":"y","Label":"why"}]}"#;
+    assert_eq!(act(&mut vm, "picker", "", "ask_shown", shown), Acted::Ran);
+    assert_eq!(
+        act(&mut vm, "picker", "", "ask_highlight", r#"{"Id":"y"}"#),
+        Acted::Ran
+    );
+    flush(&mut vm).unwrap();
+    let got = mounts(&mut rx);
+    let nodes = &got.last().unwrap().1.as_ref().unwrap().nodes;
+    let rows: Vec<(&str, &str)> = nodes[0]
+        .items
+        .iter()
+        .map(|i| (i.id.as_str(), i.label.as_str()))
+        .collect();
+    assert_eq!(rows, [("x", "EX"), ("y", "WHY")]);
+    assert_eq!(nodes[0].selected, "y");
+    assert_eq!(
+        eval::<String>(&mut vm, "return table.concat(Heard, ',')"),
+        "ask_shown,ask_highlight"
+    );
+    // Not JSON, or not an object: the window's mistake.
+    assert!(matches!(
+        act(&mut vm, "picker", "", "ask_query", "nope"),
+        Acted::Bad(_)
+    ));
+    // A mount with no OnAsk does not hear it.
+    load(
+        &mut vm,
+        r#"UI:Mount({ Id = "plain", Slot = "sidebar", Render = function() return UI.Text({ Text = "a" }) end })"#,
+    );
+    assert_eq!(
+        act(&mut vm, "plain", "", "ask_query", r#"{"Text":"a"}"#),
+        Acted::Unknown
+    );
+}

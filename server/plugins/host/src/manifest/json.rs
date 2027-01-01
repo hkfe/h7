@@ -114,6 +114,10 @@ fn setting_json(s: &Setting, schema: u32) -> J {
     }
     if schema >= 3 {
         out.insert("folder".into(), J::Bool(s.folder));
+        out.insert("thread".into(), J::Bool(s.thread));
+        if let Some(l) = s.loosens {
+            out.insert("loosens".into(), J::Bool(l));
+        }
     }
     J::Object(out)
 }

@@ -34,7 +34,7 @@ use std::time::Instant;
 
 use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugins::{UiShow, UiSlot};
-use mlua::{AnyUserData, Function, Lua, ObjectLike, RegistryKey, Table, Value};
+use mlua::{AnyUserData, Function, Lua, LuaSerdeExt, ObjectLike, RegistryKey, Table, Value};
 
 use crate::error::{INTERNAL, bad_argument, thrown};
 use crate::glue::{field, receiver};
@@ -89,6 +89,10 @@ pub const SHOWS: [&str; 3] = ["listed", "now", "idle"];
 /// The event kinds a client sends (`plugin.ui_event`).
 pub const EVENTS: [&str; 5] = ["press", "toggle", "select", "change", "submit"];
 
+/// The events a window feeds a picker provider's mount with (plugin API
+/// v3 9.3). Its `OnAsk` hears them; nothing it does answers the ask.
+pub const ASK_EVENTS: [&str; 3] = ["ask_shown", "ask_query", "ask_highlight"];
+
 /// The types of `UI` and `Input` a plugin writes against.
 pub const UI_D_LUAU: &str = include_str!("../../types/UI.d.luau");
 
@@ -98,8 +102,8 @@ const MOUNT_USAGE: &str =
     "UI:Mount takes a table: UI:Mount({ Id = ..., Slot = ..., Render = function(scope) ... end })";
 
 /// The fields `UI:Mount` takes.
-const MOUNT_FIELDS: [&str; 10] = [
-    "Id", "Slot", "Title", "Order", "Show", "Target", "At", "Render", "To", "OnClose",
+const MOUNT_FIELDS: [&str; 11] = [
+    "Id", "Slot", "Title", "Order", "Show", "Target", "At", "Render", "To", "OnClose", "OnAsk",
 ];
 
 /// Where and how a mount shows, besides its tree.
@@ -130,6 +134,8 @@ struct Mount {
     limit: RecomputeLimit,
     /// Runs when the person closes it, or when its window's session ends.
     on_close: Option<RegistryKey>,
+    /// Hears the ask a window shows in it ([`ASK_EVENTS`]).
+    on_ask: Option<RegistryKey>,
 }
 
 /// A command or key handler, with the serial its handle knows it by.
@@ -465,6 +471,7 @@ fn mount(lua: &Lua, spec: Value) -> mlua::Result<Table> {
     header.client = intent::client_of(lua, spec.raw_get("To")?, "UI:Mount")?;
     let render: Function = field(&spec, "MountSpec", "Render")?;
     let on_close: Option<Function> = field(&spec, "MountSpec", "OnClose")?;
+    let on_ask: Option<Function> = field(&spec, "MountSpec", "OnAsk")?;
     let ui = ensure(lua)?;
     {
         let mounts = ui.mounts.borrow();
@@ -476,6 +483,7 @@ fn mount(lua: &Lua, spec: Value) -> mlua::Result<Table> {
     }
     let render = lua.create_registry_value(render)?;
     let on_close = on_close.map(|f| lua.create_registry_value(f)).transpose()?;
+    let on_ask = on_ask.map(|f| lua.create_registry_value(f)).transpose()?;
     let serial = ui.next_serial();
     {
         let mut mounts = ui.mounts.borrow_mut();
@@ -496,6 +504,7 @@ fn mount(lua: &Lua, spec: Value) -> mlua::Result<Table> {
                 removed: false,
                 limit,
                 on_close,
+                on_ask,
             },
         );
     }
@@ -867,10 +876,14 @@ pub fn act_as(
     value: &str,
     call: intent::Call<'_>,
 ) -> mlua::Result<Acted> {
+    if ASK_EVENTS.contains(&kind) {
+        return ask_event(lua, mount, kind, value, call);
+    }
     if !EVENTS.contains(&kind) {
         return Ok(Acted::Bad(format!(
-            "the event kind is one of {}, got {kind:?}",
-            EVENTS.join(", ")
+            "the event kind is one of {}, {}, got {kind:?}",
+            EVENTS.join(", "),
+            ASK_EVENTS.join(", ")
         )));
     }
     if let Some(id) = mount.strip_prefix(PANEL_PREFIX) {
@@ -904,6 +917,47 @@ pub fn act_as(
         m.dirty = true;
     }
     Ok(acted)
+}
+
+/// A window feeds a picker provider's mount (plugin API v3 9.3): `kind`
+/// is one of [`ASK_EVENTS`] and `value` the event as a JSON object. The
+/// mount's `OnAsk` runs with the kind and the event as a table, then the
+/// mount draws again. A mount with no `OnAsk` does not hear it. An error
+/// in `OnAsk` is the plugin's fault, and the window draws its own picker.
+fn ask_event(
+    lua: &Lua,
+    mount: &str,
+    kind: &str,
+    value: &str,
+    call: intent::Call<'_>,
+) -> mlua::Result<Acted> {
+    let Some(ui) = state(lua) else {
+        return Ok(Acted::Unknown);
+    };
+    let on_ask: Function = {
+        let mounts = ui.mounts.borrow();
+        let Some(key) = mounts
+            .get(mount)
+            .filter(|m| !m.removed)
+            .and_then(|m| m.on_ask.as_ref())
+        else {
+            return Ok(Acted::Unknown);
+        };
+        lua.registry_value(key)?
+    };
+    let event = match serde_json::from_str::<serde_json::Value>(value) {
+        Ok(v @ serde_json::Value::Object(_)) => lua.to_value(&v)?,
+        _ => {
+            return Ok(Acted::Bad(format!(
+                "a {kind} event is a JSON object, got {value:?}"
+            )));
+        }
+    };
+    intent::with_caller(lua, call, || on_ask.call::<()>((kind, event)))?;
+    if let Some(m) = ui.mounts.borrow_mut().get_mut(mount) {
+        m.dirty = true;
+    }
+    Ok(Acted::Ran)
 }
 
 /// Forgets every mount, accent, panel, command and key (the plugin

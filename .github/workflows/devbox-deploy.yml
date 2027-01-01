@@ -12,13 +12,19 @@ name: devbox-deploy
 #   -refresh=false (no Azure, Entra or Tailscale reads, so no Tailscale
 #   credentials either) and -lock=false (a reader cannot lease the blob).
 #   It shows what the change does against the last applied state. It uses
-#   no environment, so it is never a deployment.
+#   no environment, so it is never a deployment. Two things differ from the
+#   apply: it keeps the start/stop app's owners from the state (identity.tf),
+#   and it always shows tailscale_acl as an update (tailscale.tf), so the
+#   comment says whether the tailnet policy itself changes.
 # apply (workflow_dispatch, or a push to staging that touches the Terraform
 #   or the box's secrets): the devbox-us-1 environment, which needs the
 #   owner's approval and only takes staging. Its identity
 #   (vars.AZURE_CLIENT_ID) is federated on
 #   repo:<repo>:environment:devbox-us-1, so only this job can use it.
-#   The saved plan is what gets applied.
+#   The saved plan is what gets applied. If the only change to the tailnet
+#   policy would be undoing edits made in the Tailscale admin console (the
+#   repo's policy is the same as at the last apply), it stops before applying
+#   anything, unless a manual run sets overwrite_tailnet_policy.
 #
 # First apply, in two phases (README.md has the details):
 #   phase 1: only the box's SSH host key and its Tailscale auth key (and the
@@ -59,6 +65,10 @@ on:
         type: choice
         default: none
         options: [none, tailscale_tailnet_key.box, azuread_application_password.startstop, azurerm_linux_virtual_machine.box, azurerm_managed_disk.data]
+      overwrite_tailnet_policy:
+        description: "Replace the live tailnet policy with the repo's even when the repo's policy has not changed since the last apply (undoes edits made in the Tailscale admin console)."
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -131,6 +141,14 @@ jobs:
             -backend-config="container_name=$TFSTATE_CONTAINER" \
             -backend-config="key=$TFSTATE_KEY" \
             -backend-config="use_azuread_auth=true"
+      # The plan identity is not the deploy identity, so keep the start/stop
+      # app's owners as the last apply set them (identity.tf). Only the owner
+      # IDs leave the pipe.
+      - name: Start/stop owners from the state
+        run: |
+          set -euo pipefail
+          owners="$(terraform state pull | jq -c 'first(.resources[]? | select(.mode == "managed" and .type == "azuread_application" and .name == "startstop") | .instances[0].attributes.owners) // []')"
+          echo "TF_VAR_plan_startstop_owners=$owners" >> "$GITHUB_ENV"
       - name: terraform plan (read-only)
         id: plan
         run: |
@@ -140,6 +158,14 @@ jobs:
           terraform plan -refresh=false -lock=false -no-color -out=tfplan > plan.log 2>&1 || code=$?
           if [ "$code" -eq 0 ]; then
             terraform show -no-color tfplan > plan.txt
+            # Only the action leaves the pipe, never the policy.
+            policy="$(terraform show -json tfplan | jq -r '.output_changes.tailscale_policy.actions // [] | join(",")')"
+            case "$policy" in
+              no-op) note="Tailnet policy: unchanged. \`tailscale_acl.tailnet\` shows as an update in every pull request plan because this job has no Tailscale access (tailscale.tf)." ;;
+              "") note="" ;;
+              *) note="Tailnet policy: **changes** (output \`tailscale_policy\`: $policy)." ;;
+            esac
+            echo "$note" > policy-note.md
           else
             cp plan.log plan.txt
           fi
@@ -159,6 +185,10 @@ jobs:
             echo
             echo "Read-only: against the last applied state, without refreshing it (\`-refresh=false -lock=false\`). Applying happens in the [devbox-us-1 deployment](https://github.com/${GITHUB_REPOSITORY}/deployments) after merge. [Run]($RUN_URL)"
             echo
+            if [ -s policy-note.md ]; then
+              cat policy-note.md
+              echo
+            fi
             echo "<details><summary>Plan</summary>"
             echo
             echo '```'
@@ -196,6 +226,7 @@ jobs:
       TF_VAR_tailscale_oauth_client_secret: ${{ secrets.TAILSCALE_OAUTH_CLIENT_SECRET }}
       PHASE: ${{ inputs.phase || 'full' }}
       REPLACE: ${{ inputs.replace || 'none' }}
+      OVERWRITE_TAILNET_POLICY: ${{ inputs.overwrite_tailnet_policy || false }}
     defaults:
       run:
         shell: bash
@@ -304,6 +335,21 @@ jobs:
             echo
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      # The refreshed plan compares with the live tailnet policy. If the
+      # repo's policy is the same as at the last apply, an update would only
+      # undo edits made in the Tailscale admin console (which could cut off
+      # SSH people are using), so stop before applying anything. Only the
+      # actions leave the pipe, never the policy.
+      - name: Keep console edits to the tailnet policy
+        if: steps.plan.outputs.changes == 'true'
+        run: |
+          set -euo pipefail
+          acl="$(terraform show -json tfplan | jq -r 'first(.resource_changes[]? | select(.address == "tailscale_acl.tailnet") | .change.actions | join(",")) // ""')"
+          policy="$(terraform show -json tfplan | jq -r '.output_changes.tailscale_policy.actions // [] | join(",")')"
+          if [ "$acl" = update ] && [ "$policy" = no-op ] && [ "$OVERWRITE_TAILNET_POLICY" != true ]; then
+            echo "::error title=Not applied::The live tailnet policy differs from the repo's, and the repo's has not changed since the last apply, so applying would only undo edits made in the Tailscale admin console. Nothing was applied. Copy those edits into tailscale.tf, or run devbox-deploy by hand with overwrite_tailnet_policy to replace them."
+            exit 1
+          fi
       - name: terraform apply
         if: steps.plan.outputs.changes == 'true'
         run: terraform apply -no-color tfplan
