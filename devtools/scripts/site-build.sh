@@ -2,8 +2,10 @@
 # Builds h7.adam.lol into site/: copies in the install scripts (served at
 # h7.adam.lol/install.sh and /install.ps1), builds the docs (site/docs/, from
 # docs/guide and the registry: devtools/docs/build.py), builds the plugin
-# library (site/plugins/, from the index of plugins/: devtools/docs/library.py)
-# and checks that every relative link resolves. Then it puts what is served
+# library (site/plugins/, from the index of plugins/: devtools/docs/library.py),
+# overlays the reviewed design, builds the changelog page (site/changelog/,
+# from CHANGELOG.md: devtools/docs/changelog.py) and checks that every
+# relative link resolves. Then it puts what is served
 # in site/dist/: site/ without api/ (the Vercel functions), tests/ (their
 # tests) and vercel.json. Vercel runs it as the build command
 # (site/vercel.json, from the project's Root Directory site/, hence its
@@ -92,6 +94,7 @@ if [ "$code" = "200" ]; then
   done
   if [ -d "$index_tmp/x/builds" ]; then cp -R "$index_tmp/x/builds" site/plugins/; fi
 fi
+
 # Overlay the reviewed design (site-next/, #1841); the installers, signed
 # index and other generated pages remain in place. A temporary bridge until
 # devtools/docs/build.py produces the new design. The plugin library is
@@ -99,6 +102,12 @@ fi
 # stylesheets and pages that the overlay puts in site/, so the link check
 # runs once, after it.
 "$py" devtools/scripts/site-next-overlay.py
+
+# The changelog page (site/changelog/, from CHANGELOG.md:
+# devtools/docs/changelog.py). It uses the design's stylesheets, so it is
+# built after the overlay. The overlay only adds and replaces files, so one
+# link check afterwards covers every page that is served.
+"$py" devtools/docs/changelog.py --out site/changelog --site site
 bash devtools/scripts/check-site-links.sh site
 
 # What Vercel serves (vercel.json: outputDirectory). site/ itself holds the
