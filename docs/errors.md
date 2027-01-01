@@ -3914,6 +3914,19 @@ Every error code is declared once across H7 and its schemas.
 - Next: rename one in the schema and regenerate
 - Since: 0.6.0
 
+<a id="h7-server_mcp_bad_reply"></a>
+
+### `h7/server_mcp_bad_reply`
+
+h7 · error · H7 · do not retry
+
+**The MCP endpoint could not read the tools service's answer**
+
+An agent CLI called a plugin tool through the MCP endpoint, and svc/tools gave an answer that is empty or does not decode. It is a bug in H7.
+
+- Next: it was logged in server.log; attach those lines to a bug report
+- Since: 0.6.0
+
 <a id="h7-server_old_home"></a>
 
 ### `h7/server_old_home`

@@ -287,6 +287,7 @@ export type ErrorCode =
 	| "h7/search_failed"
 	| "h7/secrets_bad_name"
 	| "h7/secrets_failed"
+	| "h7/server_mcp_bad_reply"
 	| "h7/server_old_home"
 	| "h7/server_start"
 	| "h7/server_unencodable"

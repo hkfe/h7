@@ -857,6 +857,9 @@ pub const SECRETS_BAD_NAME: Code = Code::new("h7/secrets_bad_name");
 /// `h7/secrets_failed`
 pub const SECRETS_FAILED: Code = Code::new("h7/secrets_failed");
 
+/// `h7/server_mcp_bad_reply`
+pub const SERVER_MCP_BAD_REPLY: Code = Code::new("h7/server_mcp_bad_reply");
+
 /// `h7/server_old_home`
 pub const SERVER_OLD_HOME: Code = Code::new("h7/server_old_home");
 

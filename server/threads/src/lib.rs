@@ -35,5 +35,6 @@ pub mod state;
 pub mod summarize;
 pub mod system;
 pub mod tier;
+pub mod tool_gate;
 
 pub use error::ThreadError;

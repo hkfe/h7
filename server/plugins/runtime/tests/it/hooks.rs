@@ -1,20 +1,28 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use h7_errors::codes;
 use h7_plugins_runtime::hooks::{self, Outcome};
 use h7_plugins_runtime::rt::{Budgets, Entry, Fault, Vm, VmConfig};
 use h7_plugins_runtime::{bridge, future, outbox::Outbox};
+use h7_services_api::pb::catalog as c;
 use h7_services_api::pb::thread as pb;
 use prost::Message;
 
 /// A VM whose manifest declares the hook points `points` (dotted).
 fn make(points: &[&str]) -> Vm {
+    make_over(points, Arc::new(hooks::NoCoverage))
+}
+
+/// [`make`], with `Hooks:Coverage` reading `coverage`.
+fn make_over(points: &[&str], coverage: Arc<dyn hooks::CoverageOf>) -> Vm {
     let points: BTreeSet<String> = points.iter().map(|s| s.to_string()).collect();
-    let locals: Vec<(&'static str, bridge::LocalFn)> = vec![("Hooks", hooks::hooks_local(points))];
+    let locals: Vec<(&'static str, bridge::LocalFn)> =
+        vec![("Hooks", hooks::hooks_local(points, coverage))];
     let config = VmConfig::new(Budgets::default())
         .with_get_service(bridge::get_service(BTreeSet::new(), locals));
     let mut vm = Vm::new("p", config).unwrap();
@@ -252,4 +260,127 @@ fn on_refuses_an_unknown_an_undeclared_or_a_second_handler_and_after_load() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("as the plugin loads"), "{err}");
+}
+
+/// Threads by address and the backend each runs on, with each backend's
+/// coverage as its catalog provider lists it.
+#[derive(Default)]
+struct Backends {
+    threads: Mutex<BTreeMap<String, String>>,
+}
+
+impl Backends {
+    fn on(&self, thread: &str, backend: &str) {
+        let mut threads = self.threads.lock().unwrap();
+        threads.insert(thread.into(), backend.into());
+    }
+}
+
+fn entry(point: &str, reach: c::HookReach) -> c::HookCoverage {
+    c::HookCoverage {
+        point: point.into(),
+        reach: reach as i32,
+    }
+}
+
+impl hooks::CoverageOf for Backends {
+    fn coverage(&self, thread: &str) -> Option<Vec<c::HookCoverage>> {
+        let backend = self.threads.lock().unwrap().get(thread).cloned()?;
+        let tool_check = match backend.as_str() {
+            "claude" | "api" => c::HookReach::All,
+            _ => c::HookReach::Asked,
+        };
+        Some(vec![
+            entry("tool.check", tool_check),
+            entry("prompt.before_send", c::HookReach::All),
+            entry("turn.on_stop", c::HookReach::All),
+        ])
+    }
+}
+
+/// What `Hooks:Coverage(thread)` says of `point`.
+fn reach_of(vm: &mut Vm, thread: &str, point: &str) -> String {
+    let src = format!(
+        r#"
+        for _, c in ipairs(h7:GetService("Hooks"):Coverage("{thread}")) do
+            if c.Point == "{point}" then return c.Reach end
+        end
+        return "none"
+        "#
+    );
+    vm.run(Entry::Event, |lua| lua.load(src).eval::<String>())
+        .unwrap()
+}
+
+#[test]
+fn coverage_says_how_much_each_point_sees_on_the_threads_backend() {
+    let backends = Arc::new(Backends::default());
+    for (n, backend) in ["claude", "api", "codex", "acp"].iter().enumerate() {
+        backends.on(&format!("h7://you/laptop/thread/{n}"), backend);
+    }
+    let mut vm = make_over(&["tool.check"], backends.clone());
+    load(&mut vm, "");
+    let want = [
+        ("claude", "all"),
+        ("api", "all"),
+        ("codex", "asked"),
+        ("acp", "asked"),
+    ];
+    for (n, (backend, reach)) in want.iter().enumerate() {
+        let thread = format!("h7://you/laptop/thread/{n}");
+        assert_eq!(
+            reach_of(&mut vm, &thread, "tool.check"),
+            *reach,
+            "{backend}"
+        );
+        // H7 runs these itself on every backend.
+        assert_eq!(
+            reach_of(&mut vm, &thread, "turn.on_stop"),
+            "all",
+            "{backend}"
+        );
+    }
+}
+
+#[test]
+fn coverage_follows_the_thread_to_its_new_backend() {
+    let backends = Arc::new(Backends::default());
+    let thread = "h7://you/laptop/thread/1";
+    backends.on(thread, "claude");
+    let mut vm = make_over(&["tool.check"], backends.clone());
+    load(&mut vm, "");
+    assert_eq!(reach_of(&mut vm, thread, "tool.check"), "all");
+    backends.on(thread, "codex");
+    assert_eq!(reach_of(&mut vm, thread, "tool.check"), "asked");
+}
+
+#[test]
+fn coverage_refuses_an_unknown_thread_no_address_or_a_plugin_with_no_point() {
+    let mut vm = make_over(&["tool.check"], Arc::new(Backends::default()));
+    load(&mut vm, "");
+    let mut err = |src: &str| {
+        vm.run(Entry::Event, |lua| lua.load(src).exec())
+            .unwrap_err()
+            .to_string()
+    };
+    let unknown = err(r#"h7:GetService("Hooks"):Coverage("h7://you/laptop/thread/9")"#);
+    assert!(
+        unknown.contains(codes::THREADS_NOT_FOUND.as_str()),
+        "{unknown}"
+    );
+    let bad = err(r#"h7:GetService("Hooks"):Coverage(42)"#);
+    assert!(bad.contains("h7/bad_argument"), "{bad}");
+
+    let backends = Arc::new(Backends::default());
+    backends.on("h7://you/laptop/thread/1", "codex");
+    let mut vm = make_over(&[], backends);
+    load(&mut vm, "");
+    let err = vm
+        .run(Entry::Event, |lua| {
+            lua.load(r#"h7:GetService("Hooks"):Coverage("h7://you/laptop/thread/1")"#)
+                .exec()
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("[hooks.tool_check]"), "{err}");
 }

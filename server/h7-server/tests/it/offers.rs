@@ -245,3 +245,52 @@ async fn each_backend_gives_takes_over_default_and_mode_risks() {
         ]
     );
 }
+
+/// Each provider says how much each hook point sees on it, from its
+/// backend's `backend.toml [hooks]` (plugin API v3 8.6): Claude lets
+/// `tool.check` see every tool call, Codex and the ACP agents only those
+/// they ask about, and H7's own points see all everywhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_provider_lists_its_hook_coverage() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let catalog = Catalog::new(
+        &env.node,
+        store.clone(),
+        Builtins::default(),
+        Arc::new(TomlSettings::new(env.home())),
+        None,
+    )
+    .unwrap();
+    let ids = ["claude", "codex", "acp", "gemini", "opencode"];
+    for (order, id) in (0u32..).zip(ids) {
+        let f = fake_engine_factory(id, Script::Says(vec![models(), commands()], true));
+        offer(&catalog, f.as_ref(), order, Path::new(".")).await;
+    }
+    let sets: Vec<c::ProviderSetEvent> = read_all(&store, catalog.log(), 1000)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|e| e.entry.kind == "catalog.provider_set")
+        .map(|e| c::ProviderSetEvent::decode(e.entry.payload.as_ref()).unwrap())
+        .collect();
+    let reach = |id: &str, point: &str| -> c::HookReach {
+        let p = sets.iter().find(|p| p.id == id).unwrap();
+        let h = (p.hook_coverage.iter())
+            .find(|h| h.point == point)
+            .unwrap_or_else(|| panic!("{id} lists no {point}"));
+        c::HookReach::try_from(h.reach).unwrap()
+    };
+    let want = [
+        ("claude", c::HookReach::All),
+        ("codex", c::HookReach::Asked),
+        ("acp", c::HookReach::Asked),
+        ("gemini", c::HookReach::Asked),
+        ("opencode", c::HookReach::Asked),
+    ];
+    for (id, tool_check) in want {
+        assert_eq!(reach(id, "tool.check"), tool_check, "{id}");
+        assert_eq!(reach(id, "prompt.before_send"), c::HookReach::All, "{id}");
+        assert_eq!(reach(id, "turn.on_stop"), c::HookReach::All, "{id}");
+    }
+}
