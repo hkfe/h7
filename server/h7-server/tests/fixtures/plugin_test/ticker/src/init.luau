@@ -7,12 +7,14 @@ local Plugins = h7:GetService("Plugins")
 -- What each run did, one line each.
 local Runs: { string } = {}
 
--- An error's code, or its text when it has none.
+-- An error's code, or its text when it has none. A thrown error is text
+-- that starts with its code.
 local function codeOf(err): string
 	if type(err) == "table" then
 		return err.code
 	end
-	return tostring(err)
+	local text = tostring(err)
+	return string.match(text, "h7/[%w_]+") or text
 end
 
 Schedule:On("refresh", function(run)
