@@ -238,6 +238,16 @@
           "n": 2,
           "type": "string",
           "secret": false
+        },
+        "layer": {
+          "n": 3,
+          "type": "SettingLayer?",
+          "secret": false
+        },
+        "thread": {
+          "n": 4,
+          "type": "address?",
+          "secret": false
         }
       }
     },
@@ -1480,6 +1490,41 @@
         "timed_out": {
           "n": 4,
           "type": "bool",
+          "secret": false
+        }
+      }
+    },
+    "schedule.cancel": {
+      "tool": "schedule:jobs",
+      "stream": false,
+      "request": "h7.svc.schedule.CancelRequest",
+      "args": {
+        "name": {
+          "n": 1,
+          "type": "string",
+          "secret": false
+        }
+      }
+    },
+    "schedule.list": {
+      "tool": "schedule:jobs",
+      "stream": false,
+      "request": "h7.svc.schedule.ListRequest",
+      "args": {}
+    },
+    "schedule.set": {
+      "tool": "schedule:jobs",
+      "stream": false,
+      "request": "h7.svc.schedule.SetRequest",
+      "args": {
+        "name": {
+          "n": 1,
+          "type": "string",
+          "secret": false
+        },
+        "spec": {
+          "n": 2,
+          "type": "JobSpec",
           "secret": false
         }
       }

@@ -37,6 +37,9 @@ pub(super) const SETTING_KEYS: &[&str] = &[
     "must_exist",
 ];
 
+/// The keys only a schema-3 setting has (plugin API v3 spec 11.1).
+pub(super) const V3_KEYS: &[&str] = &["folder", "thread", "loosens"];
+
 pub(super) fn parse_setting(
     ck: &mut Ck<'_>,
     key: &str,
@@ -47,7 +50,7 @@ pub(super) fn parse_setting(
 ) -> Option<Setting> {
     if v3 {
         let mut keys = SETTING_KEYS.to_vec();
-        keys.push("folder");
+        keys.extend(V3_KEYS);
         ck.only(s, p, &keys);
     } else {
         ck.only(s, p, SETTING_KEYS);
@@ -72,11 +75,23 @@ pub(super) fn parse_setting(
         renamed_from: ck.string(s, p, "renamed_from"),
         hosts: Vec::new(),
         folder: v3 && ck.boolean(s, p, "folder").unwrap_or(false),
+        thread: v3 && ck.boolean(s, p, "thread").unwrap_or(false),
+        loosens: if v3 {
+            ck.boolean(s, p, "loosens")
+        } else {
+            None
+        },
     };
     if setting.folder && (secret || s.contains_key("hosts")) {
         ck.bad(
             path_of(p, "folder"),
             "a secret setting, or one with hosts, cannot be set by a folder",
+        );
+    }
+    if setting.folder && setting.loosens == Some(true) {
+        ck.bad(
+            path_of(p, "folder"),
+            "a setting that loosens what the plugin does cannot be set by a folder",
         );
     }
     if let Some(old) = &setting.renamed_from

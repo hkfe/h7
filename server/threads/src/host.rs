@@ -1,19 +1,25 @@
 //! Backend sessions for thread actors (spec 7.3 hot tier; Decision 14):
 //! a Plan 6B `BackendSession` per hot thread, a pooled CLI process when
 //! one fits, and a one-time version check per CLI backend (spec 11).
+//!
+//! A backend that takes plugin tools over MCP (`[tools] plugin_tools =
+//! "mcp"`) gets a session on H7's MCP endpoint at each start, a swap's new
+//! session included ([`McpSessions`]). The session ends with the backend
+//! session. Such a start is never served by a pooled process: the pool
+//! starts its processes before any thread, with no endpoint.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use h7_backend_contract::{BackendKind, BackendManifest, EffortWhen};
+use h7_backend_contract::{BackendKind, BackendManifest, EffortWhen, PluginTools, Reach};
 use h7_backend_runtime::codec::EntryCodec;
 use h7_backend_runtime::hot::{BackendSession, SessionParts};
 use h7_backend_runtime::process::{CliEngine, ProcessOptions};
 use h7_backend_runtime::warm::WarmState;
 use h7_backend_runtime::{
-    BoxFuture, CliBackend, EngineError, Input, SessionStart, TaintPolicy, launch,
+    BoxFuture, CliBackend, EngineError, Input, McpServer, SessionStart, TaintPolicy, launch,
 };
 use h7_kernel::store::ActorStore;
 use h7_kernel::{Address, MsgId};
@@ -35,6 +41,48 @@ const DISCARD_GRACE: Duration = Duration::from_secs(2);
 /// the host throws it away and starts its own (a live but wedged process
 /// must not hold the thread's wake).
 pub const ADOPT_SEND_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// H7's MCP endpoint, as the host opens a session on it for each backend
+/// session (plugin API v3 14.1). The server's is its `mcp::Endpoint`.
+pub trait McpSessions: Send + Sync + 'static {
+    /// A session for a backend session of `thread`, on a backend whose
+    /// `tool_check` coverage is `reach`: the thread's URL and a new token.
+    /// `None` when the endpoint is not running or could not make one; the
+    /// session then starts without plugin tools.
+    fn open(&self, thread: &Address, reach: Reach) -> Option<McpServer>;
+    /// Ends the session holding `token`.
+    fn close(&self, token: &str);
+}
+
+/// One backend session's MCP session: it ends when this drops.
+struct McpLease {
+    sessions: Arc<dyn McpSessions>,
+    server: McpServer,
+}
+
+impl Drop for McpLease {
+    fn drop(&mut self) {
+        self.sessions.close(&self.server.token);
+    }
+}
+
+/// An MCP session for a start on a backend described by `manifest`, when
+/// it takes plugin tools over MCP and the endpoint gives one.
+fn open_mcp(
+    sessions: Option<&Arc<dyn McpSessions>>,
+    thread: &Address,
+    manifest: &BackendManifest,
+) -> Option<McpLease> {
+    let sessions = sessions?;
+    if manifest.tools.plugin_tools != PluginTools::Mcp {
+        return None;
+    }
+    let server = sessions.open(thread, manifest.hooks.tool_check)?;
+    Some(McpLease {
+        sessions: sessions.clone(),
+        server,
+    })
+}
 
 /// Starts engines for one backend (a CLI here; the server binary adds an
 /// API factory over `h7-backend-api`).
@@ -224,6 +272,8 @@ pub struct BackendHost {
     /// Backends turned off, each with how to turn it on.
     off: Arc<BTreeMap<String, String>>,
     pool: Option<Arc<ProcessPool>>,
+    /// H7's MCP endpoint, for backends that take plugin tools over MCP.
+    mcp: Option<Arc<dyn McpSessions>>,
 }
 
 impl BackendHost {
@@ -234,6 +284,7 @@ impl BackendHost {
             factories: Arc::new(BTreeMap::new()),
             off: Arc::new(BTreeMap::new()),
             pool: None,
+            mcp: None,
         }
     }
 
@@ -264,6 +315,13 @@ impl BackendHost {
 
     pub fn with_pool(mut self, pool: Arc<ProcessPool>) -> BackendHost {
         self.pool = Some(pool);
+        self
+    }
+
+    /// Each start on a backend with `plugin_tools = "mcp"` gets a session
+    /// on `mcp`.
+    pub fn with_mcp(mut self, mcp: Arc<dyn McpSessions>) -> BackendHost {
+        self.mcp = Some(mcp);
         self
     }
 
@@ -388,10 +446,11 @@ impl SessionHost for BackendHost {
         let store = self.store.clone();
         let codec = self.codec.clone();
         let pool = self.pool.clone();
+        let mcp = self.mcp.clone();
         Box::pin(async move {
             let HeatRequest {
                 thread,
-                start,
+                mut start,
                 warm,
                 fresh,
                 children,
@@ -414,12 +473,19 @@ impl SessionHost for BackendHost {
                     ),
                 });
             };
+            // A new session on the endpoint each start: a warm state never
+            // holds one.
+            let lease = open_mcp(mcp.as_ref(), &thread, factory.manifest());
+            start.mcp = lease.as_ref().map(|l| l.server.clone());
+            // A pooled process has no endpoint, so it cannot serve a start
+            // that has one, nor is another wanted for it.
+            let pooled = start.mcp.is_none();
             let key = PoolKey {
                 backend: start.backend.clone(),
                 cwd: start.cwd.clone(),
             };
             let taken = match &pool {
-                Some(p) if poolable(&start, fresh, factory.manifest()) => p.take(&key),
+                Some(p) if pooled && poolable(&start, fresh, factory.manifest()) => p.take(&key),
                 _ => None,
             };
             let adopted = match taken {
@@ -438,6 +504,7 @@ impl SessionHost for BackendHost {
                 })?,
             };
             if fresh
+                && pooled
                 && pooled_kind(factory.manifest())
                 && let Some(p) = &pool
             {
@@ -454,6 +521,7 @@ impl SessionHost for BackendHost {
                 thread,
                 session,
                 pid: pre.pid,
+                mcp: lease,
             }) as Box<dyn HotSession>)
         })
     }
@@ -464,6 +532,8 @@ struct LiveSession {
     session: BackendSession,
     /// The pid at the start, for an engine that does not say its own.
     pid: Option<u32>,
+    /// Its session on H7's MCP endpoint: it ends with this session.
+    mcp: Option<McpLease>,
 }
 
 impl HotSession for LiveSession {
@@ -493,13 +563,16 @@ impl HotSession for LiveSession {
         grace: Duration,
     ) -> BoxFuture<'static, Result<WarmState, ThreadError>> {
         let LiveSession {
-            thread, session, ..
+            thread,
+            session,
+            mcp,
+            ..
         } = *self;
         Box::pin(async move {
-            session
-                .stop(grace)
-                .await
-                .map_err(|e| failed(&thread, e.code(), e))
+            let stopped = session.stop(grace).await;
+            // The endpoint refuses the agent's calls from here on.
+            drop(mcp);
+            stopped.map_err(|e| failed(&thread, e.code(), e))
         })
     }
 }

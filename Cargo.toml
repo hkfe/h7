@@ -45,6 +45,7 @@ members = [
     "server/services/impl/workspace",
     "server/h7-server",
     "server/services/impl/storage",
+    "server/services/impl/schedule",
     "server/services/impl/tools",
     "server/statetree",
     "server/store",

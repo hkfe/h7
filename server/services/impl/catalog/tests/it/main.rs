@@ -8,3 +8,4 @@ mod catalog;
 mod derive;
 mod follow_route;
 mod select_route;
+mod thread_settings;

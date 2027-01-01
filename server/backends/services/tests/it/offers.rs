@@ -1,11 +1,12 @@
 //! A provider's offer as the catalog service's `provider_set` report.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use h7_backend_contract::BackendManifest;
 use h7_backend_contract::catalog::{
     CommandSource, ModelOption, OptionChoice, OptionKind, ProviderCommand, ProviderModel, Risk,
     effort_option,
 };
-use h7_backend_services::offers::{provider_down, provider_set};
+use h7_backend_services::offers::{hook_coverage, plugin_tools, provider_down, provider_set};
 use h7_services_api::pb::catalog as c;
 
 #[test]
@@ -137,4 +138,113 @@ fn a_choices_risk_becomes_the_catalogs_risk() {
         (None, None),
         "the caller fills them"
     );
+}
+
+/// Each backend's `hook_coverage`, by point, as `(point, reach)`.
+fn coverage_of(toml: &str) -> Vec<(String, c::HookReach)> {
+    let manifest = BackendManifest::parse(toml).unwrap();
+    hook_coverage(&manifest)
+        .into_iter()
+        .map(|h| (h.point, c::HookReach::try_from(h.reach).unwrap()))
+        .collect()
+}
+
+fn reach(coverage: &[(String, c::HookReach)], point: &str) -> c::HookReach {
+    coverage
+        .iter()
+        .find(|(p, _)| p == point)
+        .map(|(_, r)| *r)
+        .unwrap_or_else(|| panic!("no {point} in {coverage:?}"))
+}
+
+#[test]
+fn each_backend_says_how_much_tool_check_sees() {
+    let backends = [
+        (
+            "claude",
+            include_str!("../../../claude/backend.toml"),
+            c::HookReach::All,
+        ),
+        (
+            "api",
+            include_str!("../../../api/backend.toml"),
+            c::HookReach::All,
+        ),
+        (
+            "codex",
+            include_str!("../../../codex/backend.toml"),
+            c::HookReach::Asked,
+        ),
+        (
+            "acp",
+            include_str!("../../../acp/backend.toml"),
+            c::HookReach::Asked,
+        ),
+    ];
+    for (id, toml, tool_check) in backends {
+        let coverage = coverage_of(toml);
+        assert_eq!(reach(&coverage, "tool.check"), tool_check, "{id}");
+        // H7 runs these itself, whatever the backend.
+        assert_eq!(
+            reach(&coverage, "prompt.before_send"),
+            c::HookReach::All,
+            "{id}"
+        );
+        assert_eq!(reach(&coverage, "turn.on_stop"), c::HookReach::All, "{id}");
+        let points = h7_services_api::registry::HOOKS.len();
+        assert_eq!(coverage.len(), points, "{id}: one entry per point");
+    }
+}
+
+#[test]
+fn a_backend_without_hooks_claims_only_what_it_asks_about() {
+    let coverage = coverage_of(
+        "[backend]\nid = \"other\"\nname = \"Other\"\nkind = \"cli\"\nprotocol = \"other-json\"\n",
+    );
+    assert_eq!(reach(&coverage, "tool.check"), c::HookReach::Asked);
+}
+
+#[test]
+fn an_unknown_hooks_key_is_refused() {
+    let toml = "[backend]\nid = \"other\"\nname = \"Other\"\nkind = \"cli\"\nprotocol = \"other-json\"\n\n[hooks]\ntool_check = \"some\"\n";
+    assert!(BackendManifest::parse(toml).is_err());
+    let toml = "[backend]\nid = \"other\"\nname = \"Other\"\nkind = \"cli\"\nprotocol = \"other-json\"\n\n[hooks]\non_stop = \"all\"\n";
+    assert!(BackendManifest::parse(toml).is_err());
+}
+
+/// Each backend says how its agent gets plugin tools (plugin API v3
+/// 14.1): the `api` backend runs them itself, and the CLIs get H7's MCP
+/// endpoint.
+#[test]
+fn each_backend_says_how_its_agent_gets_plugin_tools() {
+    let backends = [
+        (
+            "api",
+            include_str!("../../../api/backend.toml"),
+            c::PluginTools::Native,
+        ),
+        (
+            "claude",
+            include_str!("../../../claude/backend.toml"),
+            c::PluginTools::Mcp,
+        ),
+        (
+            "codex",
+            include_str!("../../../codex/backend.toml"),
+            c::PluginTools::Mcp,
+        ),
+        (
+            "acp",
+            include_str!("../../../acp/backend.toml"),
+            c::PluginTools::Mcp,
+        ),
+    ];
+    for (id, toml, want) in backends {
+        let manifest = BackendManifest::parse(toml).unwrap();
+        assert_eq!(plugin_tools(&manifest), want, "{id}");
+    }
+    let bare =
+        "[backend]\nid = \"other\"\nname = \"Other\"\nkind = \"cli\"\nprotocol = \"other-json\"\n";
+    let manifest = BackendManifest::parse(bare).unwrap();
+    assert_eq!(plugin_tools(&manifest), c::PluginTools::None);
 }

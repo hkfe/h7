@@ -28,10 +28,10 @@ use h7_store::log::Appended;
 use h7_store::store::Store;
 use h7_warden::{Budgets, Taint, budget_chain};
 use prost::Message;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::ThreadError;
-use crate::approval::gate::{ApprovalHooks, Decided};
+use crate::approval::gate::{ApprovalHooks, Decided, coverage_gap};
 use crate::approval::kept::{KeptRules, RULES_FILE, SharedRules};
 use crate::approval::plugins::GateHooks;
 use crate::budgets::LogBudgets;
@@ -41,7 +41,7 @@ use crate::facts::{RecordFacts, SchemaFacts};
 use crate::grants::{IssuedGrant, NodeGrants, check_create};
 use crate::hooks::{HookChains, NoChains, Sending};
 use crate::kinds::thread as tk;
-use crate::msg::{CreateThread, ForkOf, Say, ThreadKind, ThreadMsg, ThreadReply};
+use crate::msg::{CreateThread, ForkOf, GateTool, Gated, Say, ThreadKind, ThreadMsg, ThreadReply};
 use crate::route::{NoFollower, Route, RouteFollower};
 use crate::seed;
 use crate::session::{
@@ -364,6 +364,14 @@ pub struct ThreadActor {
     /// The gate's one decision per tool call (plugin API v3 8.6). Memory
     /// only: it ends with the call's result or the session.
     pub(crate) decided: Decided,
+    /// The MCP endpoint's calls waiting for the gate, by their request
+    /// id (`tool_gate.rs`). Memory only: they end with the session.
+    pub(crate) gated: BTreeMap<String, oneshot::Sender<Gated>>,
+    /// The last MCP request id's number.
+    pub(crate) gated_next: u64,
+    /// The backend's own asks about H7's tools and their answers, for the
+    /// MCP calls that follow them.
+    pub(crate) h7_asked: crate::tool_gate::Asked,
     /// Set while `cool` reads what is left on the tap: asks then deny at
     /// once instead of opening a prompt that the stop would cancel.
     pub(crate) cooling: bool,
@@ -555,6 +563,9 @@ impl ThreadActor {
             asks: BTreeMap::new(),
             prompt_timers: BTreeMap::new(),
             decided: Decided::default(),
+            gated: BTreeMap::new(),
+            gated_next: 0,
+            h7_asked: crate::tool_gate::Asked::default(),
             cooling: false,
             summarizing: false,
             opened: Arc::new(Mutex::new(Opened::default())),
@@ -1325,6 +1336,7 @@ impl ThreadActor {
         if alone {
             self.tell(ctx, COMMAND_ALONE.into()).await?;
         }
+        self.tell_coverage(ctx).await?;
         Ok(ThreadReply::Accepted)
     }
 
@@ -1658,6 +1670,51 @@ impl ThreadActor {
         Ok(())
     }
 
+    /// Says once per thread that a guard cannot see every tool call
+    /// (`h7/thread_hook_coverage`, plugin API v3 8.6): a plugin holds
+    /// `tool.check`, and the backend the thread runs on lets H7 see only
+    /// the calls it asks about. It is read again with each message, so a
+    /// move to another backend is caught at the next message. The chain
+    /// is the same on every backend: nothing registers again.
+    pub(crate) async fn tell_coverage(&mut self, ctx: &Ctx) -> Result<(), ActorFault> {
+        let backend = self.state.created.as_ref().map(|c| c.backend.clone());
+        let Some(manifest) = backend.and_then(|b| self.deps.host.manifest(&b)) else {
+            return Ok(());
+        };
+        let (guarded, told) = (self.deps.hooks.guarded(), self.state.coverage_told);
+        if !coverage_gap(guarded, manifest.hooks.tool_check, told) {
+            return Ok(());
+        }
+        let code = codes::THREAD_HOOK_COVERAGE;
+        let text = format!(
+            "tool.check sees only the tools {} asks about in this mode",
+            manifest.backend.name
+        );
+        let next = codes::next_step(code);
+        let ev = pb::thread::NoticeEvent {
+            level: pb::thread::Level::Warn as i32,
+            code: Some(problem::legacy_code(code).into()),
+            text: text.clone(),
+            cause: None,
+            next: Some(next.into()),
+            problem: Some(problem::notice_problem(
+                code,
+                &text,
+                next,
+                None,
+                problem::FROM_SERVER,
+            )),
+        };
+        self.append(
+            ctx,
+            crate::kinds::backend::stored::NOTICE,
+            ev.encode_to_vec(),
+        )
+        .await?;
+        self.notice(code, text);
+        Ok(())
+    }
+
     /// An info notice in the thread's conversation (`thread.notice`).
     pub(crate) async fn tell(&mut self, ctx: &Ctx, text: String) -> Result<(), ActorFault> {
         let ev = pb::thread::NoticeEvent {
@@ -1844,9 +1901,13 @@ impl ThreadActor {
                     thread: self.me.clone(),
                 });
                 self.asked = false;
+                // A backend's answer about one of H7's tools is for a
+                // call of this turn.
+                self.h7_asked.clear();
                 self.turn_done = Some(status);
             }
             body @ (EventBody::ApprovalNeeded { .. }
+            | EventBody::ToolPrecheck { .. }
             | EventBody::Question { .. }
             | EventBody::ApprovalCancelled { .. }) => {
                 self.ask(ctx, agent, body).await?;
@@ -2016,6 +2077,19 @@ impl ThreadActor {
             }
             return self.child_reply(ctx, &letter.from, body).await;
         }
+        // The MCP endpoint's plugin tool calls (`tool_gate.rs`).
+        let body = match body.take::<GateTool>() {
+            Ok(call) => {
+                let reply = self.gate_tool(ctx, call).await?;
+                if letter.kind == Kind::Call
+                    && let Err(e) = ctx.reply(&letter, Body::local(reply))
+                {
+                    tracing::warn!(thread = %self.me, error = %e, "thread reply not delivered");
+                }
+                return Ok(());
+            }
+            Err(body) => body,
+        };
         let reply = match body.take::<ThreadMsg>() {
             Ok(msg) => {
                 // Use, not reads: a client polling `Status` must not

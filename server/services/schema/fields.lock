@@ -572,6 +572,26 @@ mode = "string?"
 route = "thread.Route"
 thread = "address"
 
+[messages."h7.svc.catalog.HookCoverage".live]
+point = 1
+reach = 2
+
+[messages."h7.svc.catalog.HookCoverage".retired]
+
+[messages."h7.svc.catalog.HookCoverage".types]
+point = "string"
+reach = "HookReach"
+
+[messages."h7.svc.catalog.LayerValue".live]
+layer = 1
+value = 2
+
+[messages."h7.svc.catalog.LayerValue".retired]
+
+[messages."h7.svc.catalog.LayerValue".types]
+layer = "SettingLayer"
+value = "string?"
+
 [messages."h7.svc.catalog.ModelEntry".live]
 context_window = 8
 default = 5
@@ -650,7 +670,9 @@ help = 3
 id = 1
 kind = 4
 label = 2
+layers = 14
 list = 11
+origin = 13
 reason = 9
 secret = 12
 source = 10
@@ -666,7 +688,9 @@ help = "string"
 id = "string"
 kind = "OptionKind"
 label = "string"
+layers = "list<LayerValue>"
 list = "bool?"
+origin = "SettingLayer?"
 reason = "string?"
 secret = "bool?"
 source = "string"
@@ -706,8 +730,10 @@ plugin = "string"
 accounts = 7
 default = 6
 enabled = 2
+hook_coverage = 8
 label = 1
 order = 4
+plugin_tools = 9
 reason = 3
 takes_over = 5
 
@@ -717,8 +743,10 @@ takes_over = 5
 accounts = "list<Account>"
 default = "bool?"
 enabled = "bool"
+hook_coverage = "list<HookCoverage>"
 label = "string"
 order = "u32"
+plugin_tools = "PluginTools?"
 reason = "string?"
 takes_over = "bool?"
 
@@ -735,10 +763,12 @@ accounts = 10
 commands = 7
 default = 9
 enabled = 3
+hook_coverage = 11
 id = 1
 label = 2
 models = 6
 order = 5
+plugin_tools = 12
 reason = 4
 takes_over = 8
 
@@ -749,10 +779,12 @@ accounts = "list<Account>"
 commands = "list<Command>"
 default = "bool?"
 enabled = "bool"
+hook_coverage = "list<HookCoverage>"
 id = "string"
 label = "string"
 models = "list<ModelEntry>"
 order = "u32"
+plugin_tools = "PluginTools?"
 reason = "string?"
 takes_over = "bool?"
 
@@ -760,8 +792,10 @@ takes_over = "bool?"
 accounts = 7
 default = 6
 enabled = 2
+hook_coverage = 8
 label = 1
 order = 4
+plugin_tools = 9
 reason = 3
 takes_over = 5
 
@@ -771,8 +805,10 @@ takes_over = 5
 accounts = "list<Account>"
 default = "bool?"
 enabled = "bool"
+hook_coverage = "list<HookCoverage>"
 label = "string"
 order = "u32"
+plugin_tools = "PluginTools?"
 reason = "string?"
 takes_over = "bool?"
 
@@ -890,12 +926,16 @@ options = "list<Option>"
 
 [messages."h7.svc.catalog.SetRequest".live]
 id = 1
+layer = 3
+thread = 4
 value = 2
 
 [messages."h7.svc.catalog.SetRequest".retired]
 
 [messages."h7.svc.catalog.SetRequest".types]
 id = "string"
+layer = "SettingLayer?"
+thread = "address?"
 value = "string"
 
 [messages."h7.svc.catalog.SettingChangedEvent".live]
@@ -2566,6 +2606,7 @@ mount = 3
 option = 5
 plugin = 2
 plugin_log = 6
+prompt = 7
 thread = 4
 
 [messages."h7.svc.intents.View".retired]
@@ -2576,6 +2617,7 @@ mount = "string?"
 option = "string?"
 plugin = "string?"
 plugin_log = "string?"
+prompt = "address?"
 thread = "address?"
 
 [messages."h7.svc.limits.ChangedEvent".live]
@@ -3919,6 +3961,208 @@ answer = "string?"
 by = "address?"
 prompt = "address"
 timed_out = "bool"
+
+[messages."h7.svc.schedule.CancelReply".live]
+cancelled = 1
+
+[messages."h7.svc.schedule.CancelReply".retired]
+
+[messages."h7.svc.schedule.CancelReply".types]
+cancelled = "bool"
+
+[messages."h7.svc.schedule.CancelRequest".live]
+name = 1
+
+[messages."h7.svc.schedule.CancelRequest".retired]
+
+[messages."h7.svc.schedule.CancelRequest".types]
+name = "string"
+
+[messages."h7.svc.schedule.FiredEvent".live]
+due_ms = 3
+late_ms = 4
+missed = 5
+name = 2
+payload = 6
+plugin = 1
+
+[messages."h7.svc.schedule.FiredEvent".retired]
+
+[messages."h7.svc.schedule.FiredEvent".types]
+due_ms = "time"
+late_ms = "u64"
+missed = "u32"
+name = "string"
+payload = "bytes?"
+plugin = "string"
+
+[messages."h7.svc.schedule.Job".live]
+last_ms = 3
+name = 1
+next_ms = 2
+runs = 4
+
+[messages."h7.svc.schedule.Job".retired]
+
+[messages."h7.svc.schedule.Job".types]
+last_ms = "time?"
+name = "string"
+next_ms = "time"
+runs = "u32"
+
+[messages."h7.svc.schedule.JobAdvancedEvent".live]
+base_ms = 2
+name = 1
+ran_ms = 3
+
+[messages."h7.svc.schedule.JobAdvancedEvent".retired]
+
+[messages."h7.svc.schedule.JobAdvancedEvent".types]
+base_ms = "time?"
+name = "string"
+ran_ms = "time?"
+
+[messages."h7.svc.schedule.JobBook".live]
+hash = 3
+jobs = 1
+seq = 2
+
+[messages."h7.svc.schedule.JobBook".retired]
+
+[messages."h7.svc.schedule.JobBook".types]
+hash = "bytes"
+jobs = "map<string, JobRecord>"
+seq = "u64"
+
+[messages."h7.svc.schedule.JobCancelledEvent".live]
+name = 1
+
+[messages."h7.svc.schedule.JobCancelledEvent".retired]
+
+[messages."h7.svc.schedule.JobCancelledEvent".types]
+name = "string"
+
+[messages."h7.svc.schedule.JobRecord".live]
+base_ms = 2
+last_ms = 3
+runs = 4
+spec = 1
+
+[messages."h7.svc.schedule.JobRecord".retired]
+
+[messages."h7.svc.schedule.JobRecord".types]
+base_ms = "time"
+last_ms = "time?"
+runs = "u32"
+spec = "JobSpec"
+
+[messages."h7.svc.schedule.JobSetEvent".live]
+base_ms = 3
+name = 1
+spec = 2
+
+[messages."h7.svc.schedule.JobSetEvent".retired]
+
+[messages."h7.svc.schedule.JobSetEvent".types]
+base_ms = "time"
+name = "string"
+spec = "JobSpec"
+
+[messages."h7.svc.schedule.JobSpec".live]
+at = 1
+catch_up = 5
+cron = 3
+every_ms = 2
+payload = 4
+
+[messages."h7.svc.schedule.JobSpec".retired]
+
+[messages."h7.svc.schedule.JobSpec".types]
+at = "time?"
+catch_up = "CatchUp?"
+cron = "string?"
+every_ms = "u64?"
+payload = "bytes?"
+
+[messages."h7.svc.schedule.JobsClearedEvent".live]
+reason = 1
+
+[messages."h7.svc.schedule.JobsClearedEvent".retired]
+
+[messages."h7.svc.schedule.JobsClearedEvent".types]
+reason = "string"
+
+[messages."h7.svc.schedule.ListReply".live]
+jobs = 1
+
+[messages."h7.svc.schedule.ListReply".retired]
+
+[messages."h7.svc.schedule.ListReply".types]
+jobs = "list<Job>"
+
+[messages."h7.svc.schedule.ListRequest".live]
+
+[messages."h7.svc.schedule.ListRequest".retired]
+
+[messages."h7.svc.schedule.ScheduleBadSpecDetails".live]
+why = 1
+
+[messages."h7.svc.schedule.ScheduleBadSpecDetails".retired]
+
+[messages."h7.svc.schedule.ScheduleBadSpecDetails".types]
+why = "string"
+
+[messages."h7.svc.schedule.ScheduleLimitDetails".live]
+max = 2
+what = 1
+
+[messages."h7.svc.schedule.ScheduleLimitDetails".retired]
+
+[messages."h7.svc.schedule.ScheduleLimitDetails".types]
+max = "u64"
+what = "string"
+
+[messages."h7.svc.schedule.ScheduleNoOwnerDetails".live]
+caller = 1
+
+[messages."h7.svc.schedule.ScheduleNoOwnerDetails".retired]
+
+[messages."h7.svc.schedule.ScheduleNoOwnerDetails".types]
+caller = "string"
+
+[messages."h7.svc.schedule.ScheduleNoPersonDetails".live]
+what = 1
+
+[messages."h7.svc.schedule.ScheduleNoPersonDetails".retired]
+
+[messages."h7.svc.schedule.ScheduleNoPersonDetails".types]
+what = "string"
+
+[messages."h7.svc.schedule.ScheduleUndeclaredDetails".live]
+name = 1
+
+[messages."h7.svc.schedule.ScheduleUndeclaredDetails".retired]
+
+[messages."h7.svc.schedule.ScheduleUndeclaredDetails".types]
+name = "string"
+
+[messages."h7.svc.schedule.SetReply".live]
+job = 1
+
+[messages."h7.svc.schedule.SetReply".retired]
+
+[messages."h7.svc.schedule.SetReply".types]
+job = "Job"
+
+[messages."h7.svc.schedule.SetRequest".live]
+name = 1
+spec = 2
+
+[messages."h7.svc.schedule.SetRequest".retired]
+
+[messages."h7.svc.schedule.SetRequest".types]
+name = "string"
+spec = "JobSpec"
 
 [messages."h7.svc.search.Hit".live]
 kind = 3
@@ -6744,6 +6988,12 @@ setting = 2
 
 [enums."h7.svc.catalog.ConflictKind".retired]
 
+[enums."h7.svc.catalog.HookReach".live]
+all = 1
+asked = 2
+
+[enums."h7.svc.catalog.HookReach".retired]
+
 [enums."h7.svc.catalog.OptionKind".live]
 choice = 1
 number = 4
@@ -6752,12 +7002,26 @@ toggle = 2
 
 [enums."h7.svc.catalog.OptionKind".retired]
 
+[enums."h7.svc.catalog.PluginTools".live]
+mcp = 1
+native = 2
+none = 3
+
+[enums."h7.svc.catalog.PluginTools".retired]
+
 [enums."h7.svc.catalog.Risk".live]
 bypass = 3
 elevated = 2
 normal = 1
 
 [enums."h7.svc.catalog.Risk".retired]
+
+[enums."h7.svc.catalog.SettingLayer".live]
+folder = 2
+global = 1
+thread = 3
+
+[enums."h7.svc.catalog.SettingLayer".retired]
 
 [enums."h7.svc.commands.Action".live]
 help = 3
@@ -6961,6 +7225,12 @@ message = 1
 title = 2
 
 [enums."h7.svc.problems.Show".retired]
+
+[enums."h7.svc.schedule.CatchUp".live]
+once = 1
+skip = 2
+
+[enums."h7.svc.schedule.CatchUp".retired]
 
 [enums."h7.svc.thread.AgentKind".live]
 peer = 4

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use h7_backend_contract::{Approval, Image};
+use h7_backend_contract::{Approval, Image, Precheck};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -68,6 +68,25 @@ pub fn hook_answer(request_id: impl Serialize) -> String {
         "response": {"subtype": "success", "request_id": request_id, "response": {}}
     })
     .to_string()
+}
+
+/// The answer to a `PreToolUse` callback, from H7's hooks: pass is no
+/// change; ask makes the CLI ask for approval (`can_use_tool`); deny
+/// stops the call, and the agent sees the reason.
+pub fn precheck_answer(request_id: &str, precheck: &Precheck) -> String {
+    let decision = |decision: &str, reason: Option<&str>| {
+        let mut out = json!({"hookEventName": "PreToolUse", "permissionDecision": decision});
+        if let Some(reason) = reason {
+            out["permissionDecisionReason"] = json!(reason);
+        }
+        json!({"hookSpecificOutput": out})
+    };
+    let response = match precheck {
+        Precheck::Pass => json!({}),
+        Precheck::Ask => decision("ask", None),
+        Precheck::Deny(reason) => decision("deny", Some(reason)),
+    };
+    control_response(request_id, response)
 }
 
 /// A plain text message from the user.
@@ -165,6 +184,26 @@ mod tests {
 
     fn parsed(line: String) -> Value {
         serde_json::from_str(&line).unwrap()
+    }
+
+    #[test]
+    fn a_precheck_answers_no_change_ask_or_deny_with_the_reason() {
+        let answer = |p: Precheck| parsed(precheck_answer("cli-3", &p))["response"].clone();
+        let pass = answer(Precheck::Pass);
+        assert_eq!(pass["subtype"], "success");
+        assert_eq!(pass["request_id"], "cli-3");
+        assert_eq!(pass["response"], json!({}));
+        assert_eq!(
+            answer(Precheck::Ask)["response"],
+            json!({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                   "permissionDecision": "ask"}})
+        );
+        assert_eq!(
+            answer(Precheck::Deny("guard: no .env".into()))["response"],
+            json!({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                   "permissionDecision": "deny",
+                   "permissionDecisionReason": "guard: no .env"}})
+        );
     }
 
     #[test]

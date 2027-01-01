@@ -1,0 +1,89 @@
+/* H7 site: the changelog page (devtools/docs/h7docs/changelog.py). Builds on the release timeline in pages.css
+   (.rls, .rl, .rl-when, .rl-what). Everything on the right of a release (the Overall summary, the fold's line and
+   the days) shares one width, so their edges line up. */
+
+.cl { --cl-w: 50rem; --cl-tag: 92px; }
+.cl-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* The jump list: every version, and the feed at the end. Its rules sit inside the wrap. */
+.cl-jump { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.cl-jump ul { flex: 1 1 auto; }
+.cl-jump a:focus-visible, .cl-feed:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
+.cl-feed { color: var(--night-3); font: 400 var(--t-note)/1.9 var(--pixel); text-decoration: none; box-shadow: inset 0 -1px var(--line-2); }
+.cl-feed:hover { color: var(--ember); box-shadow: inset 0 -1px var(--ember); }
+
+/* A version: its number, its date, its days and its GitHub release on the left. */
+.cl .rl-ver { margin: 0; }
+.cl .rl-ver a:hover { color: var(--ember); }
+.cl .rl-date { margin-top: 14px; }
+.cl .rl-kinds { display: grid; gap: 2px; }
+.cl .rl-kinds a { display: inline-flex; align-items: baseline; gap: 6px; }
+.cl .rl-kinds i { margin-left: 0; }
+.cl-gh { margin-top: clamp(16px, 1.3vw, 22px); font-size: 14px; line-height: 22px; }
+.cl-gh a { color: var(--night-2); text-decoration-color: var(--line-2); text-underline-offset: 4px; }
+.cl-gh a:hover { color: var(--ember); text-decoration-color: var(--ember); }
+
+.cl .rl-what { max-width: var(--cl-w); }
+
+/* The Overall summary: the first thing to read about a release. */
+.cl-overall { margin-bottom: clamp(20px, 1.8vw, 28px); padding: clamp(18px, 1.5vw, 24px) clamp(18px, 1.6vw, 26px); border: 1px solid var(--line-2); border-left: 3px solid var(--ember); background: var(--ink2); }
+.rl:not(.rl-latest) .cl-overall { border-left-color: #5a5a5a; }
+.cl-label { margin: 0 0 8px; color: var(--night-3); font: 400 var(--t-note)/20px var(--pixel); }
+.cl-overall p:last-child { margin: 0; color: var(--fg); font-size: clamp(16.5px, 1.05vw, 18.5px); line-height: 1.55; text-wrap: pretty; }
+.cl-overall code, .cl-intro code { padding: 1px 5px; background: var(--ink3); font-size: .86em; }
+.cl-intro { margin: 0 0 18px; color: var(--night-2); font-size: 16px; line-height: 1.6; }
+
+/* The fold: one line across the column, what it holds on the left and Show or Hide on the right. It replaces
+   pages.css's boxed summary and its "+"/"-" marker. */
+.cl .cl-more > summary { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; margin: 0; padding: 12px 0; border: 0; border-top: 1px solid var(--line-2); border-bottom: 1px solid var(--line-2); box-shadow: none; color: var(--night-2); font: 500 15px/22px var(--sans); cursor: pointer; list-style: none; }
+.cl .cl-more > summary::-webkit-details-marker { display: none; }
+.cl .cl-more > summary::before, .cl .cl-more[open] > summary::before { content: none; }
+.cl .cl-more > summary:hover { color: var(--fg); border-color: var(--line-2); }
+.cl .cl-more > summary:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
+.cl-sum { color: var(--fg); }
+.cl-toggle { display: inline-flex; align-items: center; gap: 10px; color: var(--night-3); font: 400 var(--t-note)/1 var(--pixel); }
+.cl-toggle::before { content: "Show"; }
+.cl-toggle::after { content: ""; width: 7px; height: 7px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: translateY(-2px) rotate(45deg); }
+.cl .cl-more[open] > summary { margin-bottom: clamp(24px, 2vw, 32px); }
+.cl .cl-more[open] .cl-toggle::before { content: "Hide"; }
+.cl .cl-more[open] .cl-toggle::after { transform: translateY(2px) rotate(-135deg); }
+.cl .cl-more > summary:hover .cl-toggle { color: var(--ember); }
+
+/* The days. */
+.cl .rl-prose { max-width: none; }
+.cl-day { scroll-margin-top: calc(var(--top) + 20px); }
+.cl-day + .cl-day { margin-top: clamp(32px, 2.8vw, 48px); }
+.cl-day .rl-kind { margin-top: 0; margin-bottom: 0; }
+.cl-day .rl-kind a { color: inherit; text-decoration: none; }
+.cl-day .rl-kind a:hover { color: var(--ember); }
+.rl-prose .cl-part { margin: 28px 0 0; padding-bottom: 6px; color: var(--night-2); font: 400 var(--t-note)/20px var(--pixel); }
+.rl-prose .cl-part + .cl-entries .cl-entry:first-child { padding-top: 10px; }
+.rl-prose .cl-entries { margin: 0; padding: 0; list-style: none; }
+.rl-prose .cl-entry { margin: 0; padding: 18px 0; border-bottom: 1px solid var(--line); color: var(--night-2); }
+.rl-prose .cl-entry:last-child { border-bottom: 0; padding-bottom: 0; }
+.rl-prose .cl-entry::before { display: none; }
+.cl-entry p { margin: 0; }
+.cl-what { color: var(--night-2); font-size: 15.5px; line-height: 1.6; text-wrap: pretty; }
+.cl-what strong { color: var(--fg); font-weight: 600; }
+/* Technical and Upgrading: the tag in a column of its own, the words beside it, so wrapped lines stay clear of it. */
+.cl-meta { position: relative; margin-top: 8px !important; padding-left: var(--cl-tag); color: var(--night-3); font-size: 14px; line-height: 22px; }
+.cl-meta code { font-size: .9em; }
+.cl-tag { position: absolute; left: 0; top: 2px; display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border: 1px solid var(--line-2); color: var(--night-2); font: 400 11px/1 var(--pixel); }
+.cl-up .cl-tag { border-color: var(--under); color: var(--ember); }
+.cl-by { margin-top: 10px !important; color: var(--night-3); font: 400 var(--t-note)/20px var(--pixel); }
+.cl-by a { color: var(--night-2); text-decoration: none; }
+.cl-by a:hover { color: var(--ember); }
+.cl-by a:focus-visible, .cl-what a:focus-visible, .cl-meta a:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
+.cl-none { color: var(--night-2); }
+
+@media (max-width: 900px) {
+  .cl .rl-when { position: static; }
+  .cl .rl-kinds { display: flex; flex-wrap: wrap; gap: 0 18px; }
+  .cl-overall { padding: 16px; }
+}
+@media (max-width: 640px) {
+  .cl { --cl-tag: 0px; }
+  .cl-jump { gap: 6px 16px; }
+  /* Phones: the tag sits on its own line over its words. */
+  .cl-tag { position: static; display: flex; width: fit-content; margin-bottom: 4px; }
+}

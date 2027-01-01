@@ -29,8 +29,11 @@ pub const APPROVAL_TIMED_OUT: &str = c::APPROVAL_TIMED_OUT.as_str();
 /// A thread asked for I2 and runs as I1 (`h7_config::isolation` owns its
 /// next step).
 pub const ISOLATION_FELL_BACK: &str = c::ISOLATION_FELL_BACK.as_str();
+/// A plugin holds `tool.check` and the thread's backend lets H7 see only
+/// the tool calls it asks about (plugin API v3 8.6).
+pub const THREAD_HOOK_COVERAGE: &str = c::THREAD_HOOK_COVERAGE.as_str();
 
-pub const ALL: [&str; 21] = [
+pub const ALL: [&str; 22] = [
     THREAD_NOT_CREATED,
     THREAD_EXISTS,
     THREAD_BAD_MESSAGE,
@@ -52,6 +55,7 @@ pub const ALL: [&str; 21] = [
     GRANT_WIDER,
     APPROVAL_TIMED_OUT,
     ISOLATION_FELL_BACK,
+    THREAD_HOOK_COVERAGE,
 ];
 
 /// The `h7_errors::Code` of a code text. The kernel's seams (`Notice`,
@@ -100,6 +104,9 @@ pub fn next_step(code: &str) -> &'static str {
             "nobody answered in time, so the tool was denied; send again and answer the prompt"
         }
         ISOLATION_FELL_BACK => h7_config::isolation::FELL_BACK_NEXT,
+        THREAD_HOOK_COVERAGE => {
+            "pick a mode that asks before tools run, or a backend that lets H7 see every tool"
+        }
         _ => "h7 log shows the cause",
     }
 }
