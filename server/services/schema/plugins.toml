@@ -2,8 +2,8 @@
 [service]
 name = "Plugins"
 key = "plugins"
-version = "1.12.0"
-doc = "The plugin host (spec 12): list, log, reload, install, update, pin and remove plugins, and add dev folders."
+version = "1.13.0"
+doc = "The plugin host (spec 12): list, log, reload, install, update, pin, roll back and remove plugins, and add dev folders."
 
 [types.PluginInfo]
 doc = "One plugin as the host sees it."
@@ -182,6 +182,13 @@ returns = {}
 requires = { tool = "plugins:manage", isolation = "I1" }
 errors = ["h7/plugin_unknown", "h7/plugin_install"]
 
+[calls.rollback]
+doc = "Moves an installed plugin back to its previous kept build (plugin API v3 17.1). The host keeps the last three builds of each plugin; only a rollback or an install by version moves a plugin to an older version. A pinned plugin is held at the version it moves to."
+args = { name = { n = 1, type = "string" } }
+returns = { version = { n = 1, type = "string", doc = "The version it runs now." } }
+requires = { tool = "plugins:manage", isolation = "I1" }
+errors = ["h7/plugin_unknown", "h7/plugin_install"]
+
 [calls.remove]
 doc = "Stops and removes an installed plugin."
 args = { name = { n = 1, type = "string" } }
@@ -320,6 +327,19 @@ fields = { name = { n = 1, type = "string" } }
 class = "grant"
 severity = "info"
 fixer = "person"
+retry = "no"
+area = "plugin"
+
+[errors.plugin_rolled_back]
+title = "A plugin update was rolled back"
+doc = "A plugin's new version failed to load, or its health() timed out or reported an error of class plugin or h7, within 10 minutes of the update (plugin API v3 17.1). The host moved it back to the build it had before, once. A second failure of the same version also pins the old version until the person unpins it."
+message = "{name} {from} was rolled back to {to}: {why}"
+next = "the old version runs; /plugin log {name} shows what failed"
+fix = "make the new version load, and its health() answer within 1 s without an error of class plugin"
+fields = { name = { n = 1, type = "string" }, from = { n = 2, type = "string" }, to = { n = 3, type = "string" }, why = { n = 4, type = "string" } }
+class = "plugin"
+severity = "warn"
+fixer = "author"
 retry = "no"
 area = "plugin"
 

@@ -5,13 +5,13 @@ use h7_services_api::pb::catalog::{Conflict, ConflictKind};
 use h7_services_api::pb::plugins::{
     HealthItem, HealthReply, HealthRequest, InstallReply, InstallRequest, LogReply, LogRequest,
     PinReply, PinRequest, PluginInfo, ReloadReply, ReloadRequest, RemoveReply, RemoveRequest,
-    UnpinReply, UnpinRequest, UpdateReply, UpdateRequest,
+    RollbackReply, RollbackRequest, UnpinReply, UnpinRequest, UpdateReply, UpdateRequest,
 };
 use prost::Message;
 
 use crate::service::Caller;
 
-pub const USAGE: &str = "/plugin [list | install <name> [version] | update [name] | pin <name> [version] | unpin <name> | remove <name> | reload <name> | log <name> [lines] | health [name]]";
+pub const USAGE: &str = "/plugin [list | install <name> [version] | update [name] | pin <name> [version] | unpin <name> | rollback <name> | remove <name> | reload <name> | log <name> [lines] | health [name]]";
 pub const LOG_LINES: u32 = 50;
 pub const MAX_LOG_LINES: u32 = 1000;
 
@@ -30,6 +30,8 @@ pub enum PluginVerb {
         version: Option<String>,
     },
     Unpin(String),
+    /// Moves a plugin back to its previous kept build (plugin API v3 17.1).
+    Rollback(String),
     Remove(String),
     Reload(String),
     Log {
@@ -64,6 +66,7 @@ pub fn parse_words(words: &[&str]) -> Result<PluginVerb, &'static str> {
             version: Some(v.to_string()),
         }),
         (Some("unpin"), [name]) => Ok(PluginVerb::Unpin(name.to_string())),
+        (Some("rollback"), [name]) => Ok(PluginVerb::Rollback(name.to_string())),
         (Some("remove"), [name]) => Ok(PluginVerb::Remove(name.to_string())),
         (Some("reload"), [name]) => Ok(PluginVerb::Reload(name.to_string())),
         (Some("log"), [name]) => Ok(PluginVerb::Log {
@@ -284,6 +287,11 @@ pub async fn run<C: Caller + ?Sized>(
         PluginVerb::Unpin(name) => {
             let _: UnpinReply = call(caller, "unpin", UnpinRequest { name: name.clone() }).await?;
             Ok(format!("{name} unpinned"))
+        }
+        PluginVerb::Rollback(name) => {
+            let r: RollbackReply =
+                call(caller, "rollback", RollbackRequest { name: name.clone() }).await?;
+            Ok(format!("{name} rolled back to {}", r.version))
         }
         PluginVerb::Remove(name) => {
             let _: RemoveReply =

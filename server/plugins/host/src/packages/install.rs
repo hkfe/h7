@@ -25,7 +25,7 @@ use semver::{Version, VersionReq};
 use super::index::{self, Index};
 use super::keys::Keys;
 use super::resolve::{Installed, Pick, Want, plan};
-use super::{Source, lockfile, plugins_lock, tarball, verify};
+use super::{Source, builds, lockfile, plugins_lock, tarball, verify};
 use crate::backends::{MODELS_SCOPE, PRESET_SCOPE, Shipped};
 use crate::consent::{self, Ask, Asked, AskedPreset, Consent, Scope, Update};
 use crate::grant_diff::{GrantDiff, Held};
@@ -44,6 +44,17 @@ const LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// What the installer writes in a lock entry's `source`.
 const FROM_REGISTRY: &str = "registry";
+
+/// The keys of a lock entry that come with a build: a rollback puts the
+/// kept build's back, and keeps every other key.
+const OF_THE_BUILD: &[&str] = &[
+    "tier",
+    "sha256",
+    "dependencies",
+    "registry",
+    "commit",
+    "api",
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum InstallError {
@@ -77,6 +88,9 @@ pub enum InstallError {
     /// H7 it came with.
     #[error("{name} is a default plugin; only plugins from the registry are pinned")]
     NotPinnable { name: String },
+    /// No build older than the installed one is kept (plugin API v3 17.1).
+    #[error("no older build of {name} is kept")]
+    NoOlderBuild { name: String },
 }
 
 impl Coded for InstallError {
@@ -86,9 +100,9 @@ impl Coded for InstallError {
             InstallError::Declined { .. } => PLUGIN_DECLINED,
             InstallError::Unknown { .. } => PLUGIN_UNKNOWN,
             InstallError::Incompatible { .. } => PLUGIN_INCOMPATIBLE,
-            InstallError::NotThatVersion { .. } | InstallError::NotPinnable { .. } => {
-                codes::BAD_ARGUMENT
-            }
+            InstallError::NotThatVersion { .. }
+            | InstallError::NotPinnable { .. }
+            | InstallError::NoOlderBuild { .. } => codes::BAD_ARGUMENT,
         }
     }
 
@@ -114,6 +128,9 @@ impl Coded for InstallError {
             InstallError::NotPinnable { .. } => {
                 "nothing was changed; defaults follow this H7's own version".into()
             }
+            InstallError::NoOlderBuild { name } => format!(
+                "nothing was changed; /plugin install {name} <version> moves to a version the registry still has"
+            ),
         })
     }
 }
@@ -160,6 +177,16 @@ impl Updated {
         let diff = self.diff.as_ref().filter(|d| !d.is_empty())?;
         Some(format!("updated to {}; it {}", self.version, diff.text()))
     }
+}
+
+/// A plugin moved back to an older kept build (plugin API v3 17.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rolled {
+    pub name: String,
+    pub from: String,
+    pub to: String,
+    /// The failed version failed before: the plugin is now pinned at `to`.
+    pub pinned: bool,
 }
 
 /// The builds a change placed, dependencies first, and each updated
@@ -212,7 +239,8 @@ impl Installer {
     /// Installs `name` and what it needs; the installed builds,
     /// dependencies first. Empty when it is already there. With no
     /// version, a pinned plugin is passed over, as `update` does; asked
-    /// for by version, it moves and is held at the version placed.
+    /// for by version, it moves and is held at the version placed, and
+    /// may move to an older version (plugin API v3 17.1).
     pub async fn install(
         &self,
         name: &str,
@@ -229,6 +257,7 @@ impl Installer {
             name: name.into(),
             req: req.clone(),
             upgrade: true,
+            older: *req != VersionReq::STAR,
         }];
         let (done, _) = self.apply(name, wants, true, false, consent).await?;
         Ok(done)
@@ -265,6 +294,7 @@ impl Installer {
                 name,
                 req: VersionReq::STAR,
                 upgrade: true,
+                older: false,
             })
             .collect();
         // Updating everything passes over a plugin that no longer starts
@@ -386,6 +416,8 @@ impl Installer {
             return Err(failed(name, e));
         }
         let _ = std::fs::remove_dir_all(dir.join(".trash"));
+        // Its kept builds go with it: there is nothing to roll back.
+        builds::forget(&self.home, name);
         Ok(())
     }
 }
@@ -454,6 +486,86 @@ impl Installer {
         }
         entry.set_pin(None);
         lockfile::write(&self.home, &lock).map_err(|e| failed(name, e))
+    }
+
+    /// Whether `name` has a build older than the installed one kept, to
+    /// roll back to. Blocking: call it off the async workers.
+    pub fn can_roll_back(&self, name: &str) -> bool {
+        let Ok(lock) = self.installed() else {
+            return false;
+        };
+        (lock.plugins.get(name))
+            .filter(|e| e.source == FROM_REGISTRY)
+            .is_some_and(|e| builds::before(&self.home, name, e.sha256()).is_some())
+    }
+
+    /// Moves `name` back to the build kept before the installed one
+    /// (`plugins.rollback`, plugin API v3 17.1). A pinned plugin is held
+    /// at the version it moves to. Blocking: call it off the async
+    /// workers.
+    pub fn rollback(&self, name: &str) -> Result<Rolled, InstallError> {
+        self.roll_back(name, None)
+    }
+
+    /// Rolls `name` back after its update to `failed` failed (plugin API
+    /// v3 17.1). The first failure of a version is recorded; a second one
+    /// also pins the version it moves to. Refused when `name` is no longer
+    /// at `failed`: the person moved it meanwhile. Blocking: call it off
+    /// the async workers.
+    pub fn roll_back_failed(&self, name: &str, failed: &str) -> Result<Rolled, InstallError> {
+        self.roll_back(name, Some(failed))
+    }
+
+    fn roll_back(&self, name: &str, failed_at: Option<&str>) -> Result<Rolled, InstallError> {
+        let _held = plugins_lock::exclusive(&self.home, LOCK_WAIT).map_err(|e| failed(name, e))?;
+        let mut lock = self.installed().map_err(|e| failed(name, e))?;
+        let Some(entry) = lock.plugins.get(name) else {
+            return Err(InstallError::Unknown { name: name.into() });
+        };
+        if let Some(at) = failed_at
+            && !same_version(at, &entry.version)
+        {
+            return Err(failed(
+                name,
+                format!("it is at {}, no longer at {at}", entry.version),
+            ));
+        }
+        let kept = (entry.source == FROM_REGISTRY)
+            .then(|| builds::before(&self.home, name, entry.sha256()))
+            .flatten()
+            .ok_or_else(|| InstallError::NoOlderBuild { name: name.into() })?;
+        let from = entry.version.clone();
+        let was_pinned = entry.pinned().is_some();
+        let files = builds::files(&self.home, name, &kept.sha256).map_err(|e| failed(name, e))?;
+        place(&lockfile::plugins_dir(&self.home), name, &files).map_err(|e| failed(name, e))?;
+        // What the entry says of its files is the kept build's; who asked
+        // for it, the consents, the pin and the failures stay.
+        let mut fresh = kept.entry.clone();
+        fresh
+            .other
+            .retain(|k, _| OF_THE_BUILD.contains(&k.as_str()));
+        lock.record(name.to_string(), fresh);
+        let mut pinned = false;
+        if let Some(e) = lock.plugins.get_mut(name) {
+            e.other
+                .insert("installed_at".into(), lockfile::now_rfc3339().into());
+            if let Some(at) = failed_at {
+                pinned = e.rolled_back().iter().any(|v| same_version(v, at));
+                e.note_rolled_back(at);
+            }
+            // The pin survives the file replace: at the old version after
+            // a second failure, else where the plugin went.
+            if pinned || was_pinned {
+                e.set_pin(Some(&kept.version));
+            }
+        }
+        lockfile::write(&self.home, &lock).map_err(|e| failed(name, e))?;
+        Ok(Rolled {
+            name: name.to_string(),
+            from,
+            to: kept.version,
+            pinned,
+        })
     }
 
     /// Takes back everything the person agreed to for `name`, and every
@@ -833,6 +945,16 @@ fn commit(
     {
         let name = pick.name.clone();
         own_folder(home, &lock, &name).map_err(|e| fail(&name, e, &done))?;
+        // The build it replaces is kept first, in case it was installed
+        // before builds were kept (plugin API v3 17.1). A build that
+        // cannot be kept only means no rollback to it.
+        if let Some(old) = lock
+            .plugins
+            .get(&name)
+            .filter(|e| e.source == FROM_REGISTRY)
+        {
+            let _ = builds::keep_folder(home, &name, old, &lockfile::plugins_dir(home).join(&name));
+        }
         place(&lockfile::plugins_dir(home), &name, &files)
             .map_err(|e| fail(&name, e.to_string(), &done))?;
         // The yes agrees to each install scope, with the calls it holds
@@ -842,6 +964,8 @@ fn commit(
             c.allow(s);
         }
         let entry = entry(&lock, &pick, registry, mark_explicit);
+        let _ = builds::keep(home, &name, &entry, &files);
+        builds::prune(home, &name, entry.sha256());
         lock.record(name.clone(), entry);
         if let Some(e) = lock.plugins.get_mut(&name) {
             e.set_consents(&c.scopes, &c.refused);

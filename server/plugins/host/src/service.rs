@@ -47,8 +47,8 @@ use h7_services_api::pb::config::PluginSettingsSavedEvent;
 use h7_services_api::pb::plugins::{
     DevAddReply, DevAddRequest, DevRemoveReply, DevRemoveRequest, HealthReply, HealthRequest,
     InstallReply, InstallRequest, ListReply, LogLine as PbLogLine, LogReply, LogRequest, PinReply,
-    PinRequest, ReadOnlyRequest, ReloadRequest, RemoveRequest, RunHookRequest, UnpinRequest,
-    UpdateReply, UpdateRequest,
+    PinRequest, ReadOnlyRequest, ReloadRequest, RemoveRequest, RollbackReply, RollbackRequest,
+    RunHookRequest, UnpinRequest, UpdateReply, UpdateRequest,
 };
 use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::pb::thread::{CreatedEvent, SessionStartedEvent};
@@ -730,7 +730,7 @@ impl PluginsServiceActor {
             "run_hook" => self.run_hook(ctx, &letter, &args).err().map(Err),
             "health" => self.health(ctx, &letter, &args).err().map(Err),
             "reload" | "install" | "update" | "remove" | "read_only" | "pin" | "unpin"
-            | "dev_add" | "dev_remove" => self
+            | "rollback" | "dev_add" | "dev_remove" => self
                 .spawn_call(ctx, &letter, method.as_str(), args)
                 .err()
                 .map(Err),
@@ -792,7 +792,7 @@ impl PluginsServiceActor {
     }
 
     /// The manage calls (`reload`, `install`, `update`, `remove`,
-    /// `read_only`, `pin`, `unpin`, `dev_add`, `dev_remove`) on their own
+    /// `read_only`, `pin`, `unpin`, `rollback`, `dev_add`, `dev_remove`) on their own
     /// task, at most [`MANAGE_SLOTS`] at once; one more is `h7/busy`. The
     /// host's `manage` lock orders what they change.
     fn spawn_call(
@@ -818,6 +818,7 @@ impl PluginsServiceActor {
                 "read_only" => read_only(&host, &args).await,
                 "pin" => pin(&state, &args).await,
                 "unpin" => unpin(&state, &args).await,
+                "rollback" => rollback(&host, &args).await,
                 "dev_add" => dev_add(&host, &args).await,
                 "dev_remove" => dev_remove(&host, &args).await,
                 _ => remove(&host, &args).await,
@@ -876,6 +877,13 @@ async fn unpin(state: &Arc<HostState>, args: &[u8]) -> Result<Vec<u8>, ServiceEr
     let (state, name) = (Arc::clone(state), r.name.clone());
     blocking(&name, move || state.installer.unpin(&r.name)).await?;
     Ok(Vec::new())
+}
+
+/// Moves a plugin back to its previous kept build and starts it.
+async fn rollback(host: &PluginHost, args: &[u8]) -> Result<Vec<u8>, ServiceError> {
+    let r: RollbackRequest = decode(args)?;
+    let rolled = host.rollback(&r.name).await.map_err(|e| coded(&e))?;
+    Ok(RollbackReply { version: rolled.to }.encode_to_vec())
 }
 
 async fn dev_add(host: &PluginHost, args: &[u8]) -> Result<Vec<u8>, ServiceError> {
@@ -961,7 +969,11 @@ async fn update(
     match state.installer.update(r.name.as_deref(), &consent).await {
         Ok(done) => {
             let updated: Vec<String> = done.iter().map(|u| u.name.clone()).collect();
-            host.adopt(&updated).await;
+            // Watched for a failure that rolls one back (plugin API v3 17.1).
+            let moved: Vec<(String, String)> = (done.iter())
+                .map(|u| (u.name.clone(), u.version.to_string()))
+                .collect();
+            host.adopt_updated(&moved).await;
             // The update notice: what each grant gained and lost, in the
             // plugin's log, after the new build's start.
             for u in &done {

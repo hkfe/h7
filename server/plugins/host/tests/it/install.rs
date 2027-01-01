@@ -9,7 +9,7 @@ use h7_plugins_host::consent::{self, Ask, Asked, BoxFuture, CHOICES, Consent};
 use h7_plugins_host::packages::Folder;
 use h7_plugins_host::packages::install::{InstallError, Installer, Updated};
 use h7_plugins_host::packages::keys::Keys;
-use h7_plugins_host::packages::lockfile;
+use h7_plugins_host::packages::{builds, lockfile};
 use semver::{Version, VersionReq};
 
 use crate::registry;
@@ -1327,4 +1327,166 @@ async fn a_model_list_without_the_backends_service_is_not_installed() {
         format!("{err} {err:?}").contains("backends service"),
         "{err:?}"
     );
+}
+
+// Kept builds and rollback (plugin API v3 17.1).
+
+/// Installs `git` 1.0.0, then updates it to each of `versions` in turn.
+async fn git_through(reg: &Path, home: &Path, versions: &[&str]) -> Installer {
+    let mut r = registry::Registry::new(reg).add("git", "1.0.0", &[], &files("git", ""));
+    let inst = installer(reg, home, r.write());
+    inst.install("git", &VersionReq::STAR, &yes())
+        .await
+        .unwrap();
+    for v in versions {
+        r = r.add("git", v, &[], &files_at("git", v, ""));
+        r.write();
+        assert_eq!(
+            names(inst.update(Some("git"), &yes()).await.unwrap()),
+            ["git"]
+        );
+    }
+    inst
+}
+
+/// The version in the installed `git` folder's plugin.toml.
+fn git_on_disk(home: &Path) -> String {
+    let toml = std::fs::read_to_string(home.join("plugins/git/plugin.toml")).unwrap();
+    let line = toml.lines().find(|l| l.starts_with("version")).unwrap();
+    line.trim_start_matches("version = ")
+        .trim_matches('"')
+        .to_string()
+}
+
+fn kept_versions(home: &Path) -> Vec<String> {
+    (builds::list(home, "git").into_iter())
+        .map(|k| k.version)
+        .collect()
+}
+
+#[tokio::test]
+async fn rollback_by_hand_moves_back_one_kept_build_at_a_time() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let inst = git_through(reg.path(), home.path(), &["1.1.0", "1.2.0", "1.3.0"]).await;
+    // The last three builds are kept; 1.0.0 was pruned.
+    assert_eq!(kept_versions(home.path()), ["1.1.0", "1.2.0", "1.3.0"]);
+    let mut lock = inst.installed().unwrap();
+    let git = lock.plugins.get_mut("git").unwrap();
+    git.other.insert("note".into(), "mine".into());
+    lockfile::write(home.path(), &lock).unwrap();
+    let rolled = inst.rollback("git").unwrap();
+    assert_eq!(
+        (rolled.from.as_str(), rolled.to.as_str()),
+        ("1.3.0", "1.2.0")
+    );
+    assert!(!rolled.pinned);
+    assert_eq!(git_on_disk(home.path()), "1.2.0");
+    let lock = inst.installed().unwrap();
+    let git = &lock.plugins["git"];
+    assert_eq!(git.version, "1.2.0");
+    assert_eq!(git.other["explicit"], true);
+    assert_eq!(git.other["note"], "mine");
+    let kept = builds::list(home.path(), "git");
+    assert_eq!(git.sha256(), Some(kept[1].sha256.as_str()));
+    // Again goes back again, not forward.
+    assert_eq!(inst.rollback("git").unwrap().to, "1.1.0");
+    assert_eq!(git_on_disk(home.path()), "1.1.0");
+    let err = inst.rollback("git").unwrap_err();
+    assert!(matches!(err, InstallError::NoOlderBuild { .. }), "{err}");
+    assert_eq!(err.code(), "h7/bad_argument");
+    assert_eq!(git_on_disk(home.path()), "1.1.0");
+    let err = inst.rollback("nope").unwrap_err();
+    assert!(matches!(err, InstallError::Unknown { .. }), "{err}");
+    // Only a rollback moved it back: an update moves it forward again.
+    assert_eq!(
+        names(inst.update(Some("git"), &yes()).await.unwrap()),
+        ["git"]
+    );
+    assert_eq!(git_on_disk(home.path()), "1.3.0");
+}
+
+#[tokio::test]
+async fn a_pinned_plugin_rolled_back_by_hand_is_held_where_it_went() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let inst = git_through(reg.path(), home.path(), &["1.1.0"]).await;
+    inst.pin("git", None).unwrap();
+    inst.rollback("git").unwrap();
+    let lock = inst.installed().unwrap();
+    assert_eq!(lock.plugins["git"].version, "1.0.0");
+    assert_eq!(lock.plugins["git"].pinned(), Some("1.0.0"));
+}
+
+#[tokio::test]
+async fn a_failed_update_rolls_back_and_a_second_failure_pins_the_old_version() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let inst = git_through(reg.path(), home.path(), &["1.1.0"]).await;
+    let rolled = inst.roll_back_failed("git", "1.1.0").unwrap();
+    assert_eq!(
+        (rolled.from.as_str(), rolled.to.as_str()),
+        ("1.1.0", "1.0.0")
+    );
+    assert!(!rolled.pinned);
+    let lock = inst.installed().unwrap();
+    assert_eq!(lock.plugins["git"].version, "1.0.0");
+    assert_eq!(lock.plugins["git"].pinned(), None);
+    assert!(lock.plugins["git"].rolled_back().contains("1.1.0"));
+    // Once is not a pattern: the next update tries 1.1.0 again.
+    assert_eq!(names(inst.update(None, &yes()).await.unwrap()), ["git"]);
+    // A failure of a version it is no longer at is refused.
+    let err = inst.roll_back_failed("git", "1.0.0").unwrap_err();
+    assert!(matches!(err, InstallError::Failed { .. }), "{err}");
+    assert_eq!(git_on_disk(home.path()), "1.1.0");
+    // The second failure of 1.1.0 pins 1.0.0, and the pin survives the
+    // rollback's file replace.
+    let rolled = inst.roll_back_failed("git", "1.1.0").unwrap();
+    assert!(rolled.pinned);
+    assert_eq!(git_on_disk(home.path()), "1.0.0");
+    let lock = inst.installed().unwrap();
+    assert_eq!(lock.plugins["git"].version, "1.0.0");
+    assert_eq!(lock.plugins["git"].pinned(), Some("1.0.0"));
+    let text = std::fs::read_to_string(home.path().join("plugins/lock.json")).unwrap();
+    assert!(text.contains(r#""pinned": "1.0.0""#), "{text}");
+    assert!(inst.update(None, &yes()).await.unwrap().is_empty());
+    assert_eq!(git_on_disk(home.path()), "1.0.0");
+    // Until the person unpins.
+    inst.unpin("git").unwrap();
+    assert_eq!(names(inst.update(None, &yes()).await.unwrap()), ["git"]);
+}
+
+#[tokio::test]
+async fn a_build_installed_before_builds_were_kept_is_kept_when_it_is_replaced() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let r = registry::Registry::new(reg.path()).add("git", "1.0.0", &[], &files("git", ""));
+    let inst = installer(reg.path(), home.path(), r.write());
+    inst.install("git", &VersionReq::STAR, &yes())
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(builds::builds_dir(home.path())).unwrap();
+    assert!(!inst.can_roll_back("git"));
+    r.add("git", "1.1.0", &[], &files_at("git", "1.1.0", ""))
+        .write();
+    inst.update(None, &yes()).await.unwrap();
+    assert_eq!(kept_versions(home.path()), ["1.0.0", "1.1.0"]);
+    assert!(inst.can_roll_back("git"));
+    assert_eq!(inst.rollback("git").unwrap().to, "1.0.0");
+    assert_eq!(git_on_disk(home.path()), "1.0.0");
+    assert!(!inst.can_roll_back("git"));
+}
+
+#[tokio::test]
+async fn an_install_by_version_moves_back_and_remove_forgets_the_builds() {
+    let (reg, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let inst = git_through(reg.path(), home.path(), &["1.1.0"]).await;
+    // With no version, nothing moves back.
+    assert!(
+        (inst.install("git", &VersionReq::STAR, &yes()).await)
+            .unwrap()
+            .is_empty()
+    );
+    let req = VersionReq::parse("=1.0.0").unwrap();
+    let done = inst.install("git", &req, &yes()).await.unwrap();
+    assert_eq!(done, [("git".to_string(), Version::new(1, 0, 0))]);
+    assert_eq!(git_on_disk(home.path()), "1.0.0");
+    inst.remove("git").unwrap();
+    assert!(!builds::builds_dir(home.path()).join("git").exists());
 }

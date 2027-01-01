@@ -1971,7 +1971,13 @@ impl Behaviour for PluginActor {
             // (a timer, a renewal or a panel) never reaches this one.
             self.inc = INCARNATION.fetch_add(1, Ordering::Relaxed);
             match self.boot(ctx).await? {
-                Err(s) => Err(self.stop(ctx, s).await),
+                Err(s) => {
+                    // A fresh update that fails to load rolls back (plugin
+                    // API v3 17.1). Its log already has the error.
+                    let why = format!("it failed to load ({})", s.code);
+                    self.shared.health.load_failed(&self.name, why);
+                    Err(self.stop(ctx, s).await)
+                }
                 Ok(()) => {
                     let mut faults = Vec::new();
                     self.settle(ctx, &mut faults).await;

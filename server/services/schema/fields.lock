@@ -3706,6 +3706,20 @@ status = "string"
 trust = "Trust?"
 version = "string"
 
+[messages."h7.svc.plugins.PluginRolledBackDetails".live]
+from = 2
+name = 1
+to = 3
+why = 4
+
+[messages."h7.svc.plugins.PluginRolledBackDetails".retired]
+
+[messages."h7.svc.plugins.PluginRolledBackDetails".types]
+from = "string"
+name = "string"
+to = "string"
+why = "string"
+
 [messages."h7.svc.plugins.PluginUnknownDetails".live]
 name = 1
 
@@ -3829,6 +3843,22 @@ answer = "string?"
 by = "address?"
 prompt = "address"
 timed_out = "bool"
+
+[messages."h7.svc.plugins.RollbackReply".live]
+version = 1
+
+[messages."h7.svc.plugins.RollbackReply".retired]
+
+[messages."h7.svc.plugins.RollbackReply".types]
+version = "string"
+
+[messages."h7.svc.plugins.RollbackRequest".live]
+name = 1
+
+[messages."h7.svc.plugins.RollbackRequest".retired]
+
+[messages."h7.svc.plugins.RollbackRequest".types]
+name = "string"
 
 [messages."h7.svc.plugins.RunHookReply".live]
 answers = 3

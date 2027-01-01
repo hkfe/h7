@@ -770,6 +770,9 @@ pub const PLUGIN_PROBLEMS: Code = Code::new("h7/plugin_problems");
 /// `h7/plugin_refused`
 pub const PLUGIN_REFUSED: Code = Code::new("h7/plugin_refused");
 
+/// `h7/plugin_rolled_back`
+pub const PLUGIN_ROLLED_BACK: Code = Code::new("h7/plugin_rolled_back");
+
 /// `h7/plugin_runs_parked`
 pub const PLUGIN_RUNS_PARKED: Code = Code::new("h7/plugin_runs_parked");
 

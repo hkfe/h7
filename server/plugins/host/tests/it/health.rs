@@ -9,7 +9,7 @@ use crate::support;
 
 use h7_errors::codes;
 use h7_kernel::budget::RestartPolicy;
-use h7_plugins_host::health::{DEADLINE, timeout_item};
+use h7_plugins_host::health::{DEADLINE, rolls_back, timeout_item};
 use h7_services_api::pb::common::{Call, call::Target, reply};
 use h7_services_api::pb::plugin::{HealthReply, HealthRequest};
 use h7_services_api::pb::plugins::{HealthItem, HealthSetEvent};
@@ -148,4 +148,32 @@ async fn a_plugin_without_health_reports_nothing() {
         HealthReply::decode(bytes.as_slice()).unwrap(),
         HealthReply::default()
     );
+}
+
+/// Which red items roll a fresh update back (plugin API v3 17.1): an
+/// `error` of class `plugin` or `h7`, the timeout among them; never one of
+/// the world's classes, one with no code, or a `warn`.
+#[test]
+fn only_an_author_or_h7_error_rolls_back() {
+    let with = |level: &str, class: Option<&str>| HealthItem {
+        code: class.map(|_| "p/x".to_string()),
+        class: class.map(str::to_string),
+        ..item(level, "t")
+    };
+    assert_eq!(rolls_back(&[timeout_item("p")]), Some(&timeout_item("p")));
+    for class in ["plugin", "h7"] {
+        let items = [item("ok", "fine"), with("error", Some(class))];
+        assert_eq!(rolls_back(&items), Some(&items[1]), "{class}");
+    }
+    for (level, class) in [
+        ("error", Some("network")),
+        ("error", Some("setup")),
+        ("error", Some("config")),
+        ("error", None),
+        ("warn", Some("plugin")),
+    ] {
+        assert_eq!(rolls_back(&[with(level, class)]), None, "{level} {class:?}");
+    }
+    // The fixture's own `error` is class network: it never rolls back.
+    assert_eq!(rolls_back(&expected()), None);
 }

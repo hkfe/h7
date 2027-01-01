@@ -15,7 +15,7 @@ use h7_services_api::pb::intents::{IntentKind, Outcome, ViewKind};
 use h7_services_api::pb::plugins::{
     HealthItem, HealthReply, HealthRequest, InstallReply, InstallRequest, LogLine, LogReply,
     LogRequest, PinReply, PinRequest, PluginInfo, Refusal, ReloadReply, ReloadRequest, RemoveReply,
-    RemoveRequest, UnpinRequest, UpdateReply, UpdateRequest,
+    RemoveRequest, RollbackReply, RollbackRequest, UnpinRequest, UpdateReply, UpdateRequest,
 };
 use h7_services_api::rt::{BoxFuture, ServiceError};
 use prost::Message;
@@ -115,6 +115,10 @@ impl Caller for Script {
                     version: "1.2.0".into(),
                 }
                 .encode_to_vec(),
+                "rollback" => RollbackReply {
+                    version: "1.1.0".into(),
+                }
+                .encode_to_vec(),
                 "log" => LogReply {
                     lines: vec![line(1, "first"), line(2, "second"), line(3, "slow tick")],
                 }
@@ -202,12 +206,18 @@ fn words_parse() {
         parse_words(&["unpin", "git"]),
         Ok(PluginVerb::Unpin("git".into()))
     );
+    assert_eq!(
+        parse_words(&["rollback", "git"]),
+        Ok(PluginVerb::Rollback("git".into()))
+    );
     for bad in [
         &["reload"][..],
         &["install"],
         &["pin"],
         &["unpin"],
         &["unpin", "git", "1.2.0"],
+        &["rollback"],
+        &["rollback", "git", "1.0.0"],
         &["log"],
         &["log", "m", "x"],
         &["log", "m", "0"],
@@ -396,6 +406,23 @@ async fn pin_and_unpin_are_one_plugins_call_each() {
     assert_eq!(
         UnpinRequest::decode(calls[2].2.as_slice()).unwrap(),
         UnpinRequest { name: "git".into() }
+    );
+}
+
+#[tokio::test]
+async fn rollback_is_one_plugins_call() {
+    let s = Script::default();
+    let done = svc()
+        .run_line(req("/plugin rollback git"), &s)
+        .await
+        .unwrap();
+    assert_eq!(done.text, "git rolled back to 1.1.0");
+    let calls = s.calls.lock().unwrap();
+    let methods: Vec<&str> = calls.iter().map(|(_, m, _)| m.as_str()).collect();
+    assert_eq!(methods, ["rollback"]);
+    assert_eq!(
+        RollbackRequest::decode(calls[0].2.as_slice()).unwrap(),
+        RollbackRequest { name: "git".into() }
     );
 }
 

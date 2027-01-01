@@ -27,6 +27,9 @@ pub struct Want {
     pub req: VersionReq,
     /// Take the newest allowed even when the installed one satisfies.
     pub upgrade: bool,
+    /// May move it to an older version than the one installed: an install
+    /// by version (plugin API v3 17.1). Its dependencies never move back.
+    pub older: bool,
 }
 
 /// A build to install.
@@ -77,12 +80,13 @@ pub fn plan(
         order: Vec::new(),
     };
     for want in wants {
-        r.visit(&want.name, &want.req, "you", want.upgrade, true)?;
+        r.visit(&want.name, &want.req, "you", want.upgrade, true, want.older)?;
     }
     Ok(r.order)
 }
 
 impl Resolver<'_> {
+    #[allow(clippy::too_many_arguments)]
     fn visit(
         &mut self,
         name: &str,
@@ -90,6 +94,7 @@ impl Resolver<'_> {
         who: &str,
         upgrade: bool,
         explicit: bool,
+        older: bool,
         // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
     ) -> Result<(), String> {
         let earlier = self.needs.get(name).cloned().unwrap_or_default();
@@ -122,10 +127,15 @@ impl Resolver<'_> {
         }
         let also: Vec<&VersionReq> = earlier.iter().map(|(_, r)| r).collect();
         let found = self.index.newest(name, req, &also, self.h7);
-        // Never older than the installed version (rollback is not a 0.5.0
-        // feature): the installed one stays if it fits, else a conflict.
+        // Never older than the installed version unless asked for by
+        // version; a rollback moves back through the kept builds instead
+        // (plugin API v3 17.1). The installed one stays if it fits, else a
+        // conflict.
         if let Some(have) = self.installed.get(name)
-            && found.as_ref().ok().is_none_or(|(v, _)| **v < have.version)
+            && found
+                .as_ref()
+                .ok()
+                .is_none_or(|(v, _)| **v < have.version && !older)
         {
             if req.matches(&have.version) && also.iter().all(|r| r.matches(&have.version)) {
                 self.kept.push(name.into());
@@ -153,7 +163,7 @@ impl Resolver<'_> {
             }
         }
         for (dep, dep_req) in &build.dependencies {
-            self.visit(dep, dep_req, name, false, false)?;
+            self.visit(dep, dep_req, name, false, false, false)?;
         }
         // Asked for earlier and kept, then picked again for a dependency.
         let explicit = explicit || earlier.iter().any(|(by, _)| by == "you");
@@ -221,6 +231,7 @@ mod tests {
             name: name.into(),
             req: VersionReq::STAR,
             upgrade: false,
+            older: false,
         }
     }
 
@@ -395,6 +406,45 @@ mod tests {
             "app needs lib ^1, but lib 2.0.0 is installed; \
              H7 does not move a plugin to an older version"
         );
+    }
+
+    #[test]
+    fn an_install_by_version_may_move_back_and_its_dependencies_may_not() {
+        let i = index(&[
+            ("app", "1.0.0", &[("lib", "^1")]),
+            ("app", "2.0.0", &[("lib", "^1")]),
+            ("lib", "1.0.0", &[]),
+        ]);
+        let at = |v: &str| Installed {
+            version: Version::parse(v).unwrap(),
+            dependencies: BTreeMap::new(),
+        };
+        let installed = BTreeMap::from([("app".to_string(), at("2.0.0"))]);
+        let back = Want {
+            req: VersionReq::parse("=1.0.0").unwrap(),
+            upgrade: true,
+            older: true,
+            ..want("app")
+        };
+        let picks = plan(&i, &installed, std::slice::from_ref(&back), &H7).unwrap();
+        assert_eq!(names(&picks), ["lib 1.0.0", "app 1.0.0"]);
+        // Without it, the installed version stays.
+        let kept = Want {
+            older: false,
+            ..back.clone()
+        };
+        let err = plan(&i, &installed, &[kept], &H7).unwrap_err();
+        assert!(
+            err.contains("does not move a plugin to an older version"),
+            "{err}"
+        );
+        // Its dependency stays at the newer version it has.
+        let installed = BTreeMap::from([
+            ("lib".to_string(), at("1.5.0")),
+            ("app".to_string(), at("2.0.0")),
+        ]);
+        let picks = plan(&i, &installed, &[back], &H7).unwrap();
+        assert_eq!(names(&picks), ["app 1.0.0"]);
     }
 
     #[test]
