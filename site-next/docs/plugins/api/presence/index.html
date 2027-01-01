@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta name="robots" content="noindex">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Presence · H7 docs</title>
+<meta name="description" content="H7&#x27;s documentation: install, use, configure and extend H7.">
+<meta name="theme-color" content="#ff6a1f">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+<link rel="preload" href="/fonts/geist-pixel-Square.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/instrument-sans-wght.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/home.css?v=b782a105">
+<link rel="stylesheet" href="/pages.css?v=b50bf931">
+<script src="/h.js?v=d982c705"></script>
+<script src="/site.js?v=6ef19c5d" defer></script>
+<script src="/docs.js?v=4aed3235" defer></script>
+<link rel="next" href="/docs/plugins/api/clipboard/">
+</head>
+<body class="sub-page docs">
+<a class="skip" href="#content">Skip to the content</a>
+<div class="masthead" data-mast>
+  <header class="top wrap">
+    <a class="brand" href="/" aria-label="H7, home"><svg viewBox="0 0 12.9 7.9" width="52" height="32" fill="currentColor" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9"/><rect x="1" y="0" width=".9" height=".9"/><rect x="7" y="0" width=".9" height=".9"/><rect x="8" y="0" width=".9" height=".9"/><rect x="9" y="0" width=".9" height=".9"/><rect x="10" y="0" width=".9" height=".9"/><rect x="11" y="0" width=".9" height=".9"/><rect x="12" y="0" width=".9" height=".9"/><rect x="0" y="1" width=".9" height=".9"/><rect x="1" y="1" width=".9" height=".9"/><rect x="7" y="1" width=".9" height=".9"/><rect x="8" y="1" width=".9" height=".9"/><rect x="9" y="1" width=".9" height=".9"/><rect x="10" y="1" width=".9" height=".9"/><rect x="11" y="1" width=".9" height=".9"/><rect x="12" y="1" width=".9" height=".9"/><rect x="0" y="2" width=".9" height=".9"/><rect x="1" y="2" width=".9" height=".9"/><rect x="2" y="2" width=".9" height=".9"/><rect x="3" y="2" width=".9" height=".9"/><rect x="4" y="2" width=".9" height=".9"/><rect x="11" y="2" width=".9" height=".9"/><rect x="12" y="2" width=".9" height=".9"/><rect x="0" y="3" width=".9" height=".9"/><rect x="1" y="3" width=".9" height=".9"/><rect x="4" y="3" width=".9" height=".9"/><rect x="5" y="3" width=".9" height=".9"/><rect x="10" y="3" width=".9" height=".9"/><rect x="11" y="3" width=".9" height=".9"/><rect x="0" y="4" width=".9" height=".9"/><rect x="1" y="4" width=".9" height=".9"/><rect x="4" y="4" width=".9" height=".9"/><rect x="5" y="4" width=".9" height=".9"/><rect x="9" y="4" width=".9" height=".9"/><rect x="10" y="4" width=".9" height=".9"/><rect x="0" y="5" width=".9" height=".9"/><rect x="1" y="5" width=".9" height=".9"/><rect x="4" y="5" width=".9" height=".9"/><rect x="5" y="5" width=".9" height=".9"/><rect x="9" y="5" width=".9" height=".9"/><rect x="10" y="5" width=".9" height=".9"/><rect x="0" y="6" width=".9" height=".9"/><rect x="1" y="6" width=".9" height=".9"/><rect x="4" y="6" width=".9" height=".9"/><rect x="5" y="6" width=".9" height=".9"/><rect x="9" y="6" width=".9" height=".9"/><rect x="10" y="6" width=".9" height=".9"/><rect x="0" y="7" width=".9" height=".9"/><rect x="1" y="7" width=".9" height=".9"/><rect x="4" y="7" width=".9" height=".9"/><rect x="5" y="7" width=".9" height=".9"/><rect x="9" y="7" width=".9" height=".9"/><rect x="10" y="7" width=".9" height=".9"/></svg></a>
+    <nav class="top-nav" aria-label="Site">
+      <a href="/docs/" aria-current="page">Docs</a>
+      <a href="/plugins/">Plugins</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/changelog/">Changelog</a>
+    </nav>
+    <div class="top-end">
+      <a class="top-gh" href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+      <a class="key key-s key-ember" href="/#install">Install</a>
+      <details class="top-menu">
+        <summary>Menu</summary>
+        <nav aria-label="Site, on a small screen">
+          <a href="/docs/" aria-current="page">Docs</a>
+          <a href="/plugins/">Plugins</a>
+          <a href="/roadmap/">Roadmap</a>
+          <a href="/changelog/">Changelog</a>
+          <a href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+        </nav>
+      </details>
+    </div>
+  </header>
+</div>
+<div class="docs-layout">
+<details class="m-nav"><summary><span class="label">Docs menu</span><b>Presence</b></summary><div class="side"><p class="side-home"><a href="/docs/">Docs home</a></p><details class="side-g" open><summary><span>Guide</span><i>8</i></summary><ul><li><a href="/docs/guide/install/">Install</a></li><li><a href="/docs/guide/first-thread/">Your first thread</a></li><li><a href="/docs/guide/keys/">Keys</a></li><li><a href="/docs/guide/config/">Configuration</a></li><li><a href="/docs/guide/plugins/">Plugins</a></li><li><a href="/docs/guide/update/">Update</a></li><li><a href="/docs/guide/privacy/">Privacy</a></li><li><a href="/docs/guide/troubleshooting/">Troubleshooting</a></li></ul></details><details class="side-g" open><summary><span>Plugin API</span><i>4</i></summary><ul><li><a href="/docs/api/core-and-plugins/">Core and plugins</a></li><li><a href="/docs/api/manifest/">Manifest</a></li><li><a href="/docs/api/reference/">API reference</a></li><li><a href="/docs/api/contract/">Contract</a></li></ul></details><details class="side-g" open><summary><span>Writing plugins</span><i>1</i></summary><ul><li><a href="/docs/plugins/">Writing plugins</a></li></ul></details><details class="side-g" open><summary><span>Services</span><i>30</i></summary><ul><li><a href="/docs/plugins/api/">Plugin API reference</a></li><li><a href="/docs/plugins/api/ui/">UI</a></li><li><a href="/docs/plugins/api/input/">Input</a></li><li><a href="/docs/plugins/api/theme/">Theme</a></li><li><a href="/docs/plugins/api/sessions/">Sessions</a></li><li><a href="/docs/plugins/api/chat/">Chat</a></li><li><a href="/docs/plugins/api/settings/">Settings</a></li><li><a href="/docs/plugins/api/storage/">Storage</a></li><li><a href="/docs/plugins/api/net/">Net</a></li><li><a href="/docs/plugins/api/exec/">Exec</a></li><li><a href="/docs/plugins/api/fs/">Fs</a></li><li><a href="/docs/plugins/api/secrets/">Secrets</a></li><li><a href="/docs/plugins/api/notify/">Notify</a></li><li><a href="/docs/plugins/api/presence/" aria-current="page">Presence</a></li><li><a href="/docs/plugins/api/clipboard/">Clipboard</a></li><li><a href="/docs/plugins/api/plugins/">Plugins</a></li><li><a href="/docs/plugins/api/tasks/">Tasks</a></li><li><a href="/docs/plugins/api/log/">Log</a></li><li><a href="/docs/plugins/api/agents/">Agents</a></li><li><a href="/docs/plugins/api/approvals/">Approvals</a></li><li><a href="/docs/plugins/api/history/">History</a></li><li><a href="/docs/plugins/api/model/">Model</a></li><li><a href="/docs/plugins/api/tools/">Tools</a></li><li><a href="/docs/plugins/api/prompt/">Prompt</a></li><li><a href="/docs/plugins/api/workspace/">Workspace</a></li><li><a href="/docs/plugins/api/git/">Git</a></li><li><a href="/docs/plugins/api/backends/">Backends</a></li><li><a href="/docs/plugins/api/windows/">Windows</a></li><li><a href="/docs/plugins/api/shared/">Shared types and the h7 global</a></li><li><a href="/docs/plugins/api/testing/">The test harness</a></li></ul></details><details class="side-g" open><summary><span>Plugin directory</span><i>1</i></summary><ul><li><a href="/docs/plugins/directory/">Plugin directory</a></li></ul></details></div></details>
+<main id="content" class="docs-main">
+<p class="jump"><a href="#docs-nav">All docs pages and search</a></p>
+<article class="doc">
+<header class="doc-head"><p class="label">Plugin API</p><h1>Presence</h1></header>
+<details class="toc-inline"><summary>On this page</summary><ul><li class="l2"><a href="#parameters">Parameters</a></li><li class="l2"><a href="#presence">Presence</a></li><li class="l3"><a href="#presence-connect"><code>Presence:Connect</code></a></li><li class="l2"><a href="#types">Types</a></li><li class="l3"><a href="#activity"><code>Activity</code></a></li><li class="l3"><a href="#presencestatus"><code>PresenceStatus</code></a></li><li class="l3"><a href="#presenceconnection"><code>PresenceConnection</code></a></li></ul></details>
+<div class="prose"><p>Shows what you do in H7 on your {providers} profile</p>
+<p>Rich presence on a chat app’s profile. One activity per plugin per provider; H7 sends at most one update every 4 s (the latest).</p>
+<section class="table" data-label="Table"><table><thead><tr><th></th><th></th></tr></thead><tbody><tr><td>Version</td><td>2.0.0</td></tr><tr><td>Set</td><td>capability</td></tr><tr><td>Stability</td><td>stable</td></tr><tr><td>Sensitivity</td><td>sensitive: one line each</td></tr></tbody></table></section>
+<h2 id="parameters"><a class="anchor" href="#parameters" aria-hidden="true" tabindex="-1">#</a>Parameters</h2>
+<section class="table" data-label="Parameters"><table><thead><tr><th>Parameter</th><th>Lists</th><th>Required</th><th>Values</th><th>Notes</th></tr></thead><tbody><tr><td><code>providers</code></td><td>enum-list</td><td>yes</td><td><code>discord</code></td><td></td></tr></tbody></table></section>
+<h2 id="presence"><a class="anchor" href="#presence" aria-hidden="true" tabindex="-1">#</a>Presence</h2>
+<h3 id="presence-connect"><a class="anchor" href="#presence-connect" aria-hidden="true" tabindex="-1">#</a><code>Presence:Connect</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Connect<span class="h-p">(</span>self<span class="h-p">,</span> opts<span class="h-p">:</span> <span class="h-p">{</span>Provider<span class="h-p">:</span> <span class="h-s">&quot;discord&quot;</span><span class="h-p">,</span> AppId<span class="h-p">:</span> string<span class="h-p">?}):</span> PresenceConnection</span></code></pre>
+<p>Connect to a provider plugin.toml lists. AppId: the provider’s app id (empty: H7’s own). Retries quietly while the app is not running.</p>
+<p>Since 2.0. Needs <code>providers</code>.</p>
+<h2 id="types"><a class="anchor" href="#types" aria-hidden="true" tabindex="-1">#</a>Types</h2>
+<h3 id="activity"><a class="anchor" href="#activity" aria-hidden="true" tabindex="-1">#</a><code>Activity</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> Activity <span class="h-p">=</span> <span class="h-p">{</span>
+	Details<span class="h-p">:</span> string<span class="h-p">?,</span>
+	State<span class="h-p">:</span> string<span class="h-p">?,</span>
+	<span class="h-c">--- Unix seconds the elapsed timer counts from.</span>
+	Start<span class="h-p">:</span> number<span class="h-p">?,</span>
+	LargeImage<span class="h-p">:</span> string<span class="h-p">?,</span>
+	LargeText<span class="h-p">:</span> string<span class="h-p">?,</span>
+	SmallImage<span class="h-p">:</span> string<span class="h-p">?,</span>
+	SmallText<span class="h-p">:</span> string<span class="h-p">?,</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="presencestatus"><a class="anchor" href="#presencestatus" aria-hidden="true" tabindex="-1">#</a><code>PresenceStatus</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> PresenceStatus <span class="h-p">=</span> <span class="h-p">{</span>
+	State<span class="h-p">:</span> <span class="h-s">&quot;connecting&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;connected&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;unavailable&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;off&quot;</span><span class="h-p">,</span>
+	Detail<span class="h-p">:</span> string<span class="h-p">,</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="presenceconnection"><a class="anchor" href="#presenceconnection" aria-hidden="true" tabindex="-1">#</a><code>PresenceConnection</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> PresenceConnection <span class="h-p">=</span> Handle <span class="h-p">&amp;</span> <span class="h-p">{</span>
+	Set<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> PresenceConnection<span class="h-p">,</span> activity<span class="h-p">:</span> Activity<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	Clear<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> PresenceConnection<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	Status<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span>PresenceStatus<span class="h-p">&gt;,</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p></div>
+<footer class="doc-foot"><nav class="pager" aria-label="Previous and next page"><a class="prev" href="/docs/plugins/api/notify/" rel="prev"><span class="label">Previous</span>Notify</a><a class="next" href="/docs/plugins/api/clipboard/" rel="next"><span class="label">Next</span>Clipboard</a></nav><p class="edit"><a href="https://github.com/hkfe/h7/edit/staging/docs/plugins/api/presence.md">Edit this page on GitHub</a> <span class="label">docs/plugins/api/presence.md</span></p></footer>
+</article>
+</main>
+<nav class="side" id="docs-nav" aria-label="Docs"><div class="search" id="search" hidden><label class="label" for="q">Search the docs</label><input type="search" id="q" autocomplete="off" spellcheck="false" placeholder="Search" aria-controls="hits" aria-describedby="search-help"><p id="search-help" class="sr-only">Results show below as you type; Up and Down move, Enter opens.</p><ul id="hits" hidden></ul></div><p class="side-home"><a href="/docs/">Docs home</a></p><details class="side-g" open><summary><span>Guide</span><i>8</i></summary><ul><li><a href="/docs/guide/install/">Install</a></li><li><a href="/docs/guide/first-thread/">Your first thread</a></li><li><a href="/docs/guide/keys/">Keys</a></li><li><a href="/docs/guide/config/">Configuration</a></li><li><a href="/docs/guide/plugins/">Plugins</a></li><li><a href="/docs/guide/update/">Update</a></li><li><a href="/docs/guide/privacy/">Privacy</a></li><li><a href="/docs/guide/troubleshooting/">Troubleshooting</a></li></ul></details><details class="side-g" open><summary><span>Plugin API</span><i>4</i></summary><ul><li><a href="/docs/api/core-and-plugins/">Core and plugins</a></li><li><a href="/docs/api/manifest/">Manifest</a></li><li><a href="/docs/api/reference/">API reference</a></li><li><a href="/docs/api/contract/">Contract</a></li></ul></details><details class="side-g" open><summary><span>Writing plugins</span><i>1</i></summary><ul><li><a href="/docs/plugins/">Writing plugins</a></li></ul></details><details class="side-g" open><summary><span>Services</span><i>30</i></summary><ul><li><a href="/docs/plugins/api/">Plugin API reference</a></li><li><a href="/docs/plugins/api/ui/">UI</a></li><li><a href="/docs/plugins/api/input/">Input</a></li><li><a href="/docs/plugins/api/theme/">Theme</a></li><li><a href="/docs/plugins/api/sessions/">Sessions</a></li><li><a href="/docs/plugins/api/chat/">Chat</a></li><li><a href="/docs/plugins/api/settings/">Settings</a></li><li><a href="/docs/plugins/api/storage/">Storage</a></li><li><a href="/docs/plugins/api/net/">Net</a></li><li><a href="/docs/plugins/api/exec/">Exec</a></li><li><a href="/docs/plugins/api/fs/">Fs</a></li><li><a href="/docs/plugins/api/secrets/">Secrets</a></li><li><a href="/docs/plugins/api/notify/">Notify</a></li><li><a href="/docs/plugins/api/presence/" aria-current="page">Presence</a></li><li><a href="/docs/plugins/api/clipboard/">Clipboard</a></li><li><a href="/docs/plugins/api/plugins/">Plugins</a></li><li><a href="/docs/plugins/api/tasks/">Tasks</a></li><li><a href="/docs/plugins/api/log/">Log</a></li><li><a href="/docs/plugins/api/agents/">Agents</a></li><li><a href="/docs/plugins/api/approvals/">Approvals</a></li><li><a href="/docs/plugins/api/history/">History</a></li><li><a href="/docs/plugins/api/model/">Model</a></li><li><a href="/docs/plugins/api/tools/">Tools</a></li><li><a href="/docs/plugins/api/prompt/">Prompt</a></li><li><a href="/docs/plugins/api/workspace/">Workspace</a></li><li><a href="/docs/plugins/api/git/">Git</a></li><li><a href="/docs/plugins/api/backends/">Backends</a></li><li><a href="/docs/plugins/api/windows/">Windows</a></li><li><a href="/docs/plugins/api/shared/">Shared types and the h7 global</a></li><li><a href="/docs/plugins/api/testing/">The test harness</a></li></ul></details><details class="side-g" open><summary><span>Plugin directory</span><i>1</i></summary><ul><li><a href="/docs/plugins/directory/">Plugin directory</a></li></ul></details></nav>
+<nav class="toc" aria-labelledby="toc-title"><h2 class="side-sec" id="toc-title">On this page</h2><ul><li class="l2"><a href="#parameters">Parameters</a></li><li class="l2"><a href="#presence">Presence</a></li><li class="l3"><a href="#presence-connect"><code>Presence:Connect</code></a></li><li class="l2"><a href="#types">Types</a></li><li class="l3"><a href="#activity"><code>Activity</code></a></li><li class="l3"><a href="#presencestatus"><code>PresenceStatus</code></a></li><li class="l3"><a href="#presenceconnection"><code>PresenceConnection</code></a></li></ul></nav>
+</div>
+<footer class="foot">
+  <div class="wrap">
+    <p class="foot-say"><span>A platform for all your agents.</span> <span>We cover the infrastructure for you.</span></p>
+    <div class="foot-row">
+      <a class="foot-mark" href="/" aria-label="H7, home"><svg class="footmark" data-mark="13" viewBox="0 0 12.9 7.9" width="208" height="128" fill="#ff6a1f" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="0" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="0" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="0" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="0" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="0" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="0" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="0" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="1" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="1" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="1" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="1" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="1" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="1" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="1" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="1" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="2" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="2" width=".9" height=".9" data-c="1" data-y="1"/><rect x="2" y="2" width=".9" height=".9" data-c="2" data-y="1"/><rect x="3" y="2" width=".9" height=".9" data-c="3" data-y="1"/><rect x="4" y="2" width=".9" height=".9" data-c="4" data-y="1"/><rect x="11" y="2" width=".9" height=".9" data-c="11" data-y="1"/><rect x="12" y="2" width=".9" height=".9" data-c="12" data-y="1"/><rect x="0" y="3" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="3" width=".9" height=".9" data-c="1" data-y="1"/><rect x="4" y="3" width=".9" height=".9" data-c="4" data-y="1"/><rect x="5" y="3" width=".9" height=".9" data-c="5" data-y="1"/><rect x="10" y="3" width=".9" height=".9" data-c="10" data-y="1"/><rect x="11" y="3" width=".9" height=".9" data-c="11" data-y="1"/><rect x="0" y="4" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="4" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="4" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="4" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="4" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="4" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="5" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="5" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="5" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="5" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="5" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="5" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="6" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="6" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="6" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="6" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="6" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="6" width=".9" height=".9" data-c="10" data-y="3"/><rect x="0" y="7" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="7" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="7" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="7" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="7" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="7" width=".9" height=".9" data-c="10" data-y="3"/></svg></a>
+      <div class="foot-go">
+        <a class="key key-ember key-go" href="/#install">Install H7</a>
+        <p>Free. No account.</p>
+      </div>
+    </div>
+    <div class="foot-base">
+      <nav class="foot-nav" aria-label="Footer">
+        <a href="/docs/">Docs</a><a href="/plugins/">Plugins</a><a href="/roadmap/">Roadmap</a><a href="/changelog/">Changelog</a><a href="/status/">Status</a><a href="https://github.com/hkfe/h7">GitHub</a><a href="/docs/guide/privacy/">Privacy</a>
+      </nav>
+      <p>H7 is early. Expect changes.</p>
+    </div>
+  </div>
+  <div class="edge edge-o foot-edge" aria-hidden="true"></div>
+</footer>
+</body>
+</html>
