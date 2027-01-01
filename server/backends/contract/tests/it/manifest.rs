@@ -417,10 +417,7 @@ fn a_preset_is_an_acp_agent_with_a_program_and_no_settings() {
             "[settings]",
         ),
         (
-            PRESET.replace(
-                "hint = ",
-                "version_args = [\"-c\", \"touch x\"]\nhint = ",
-            ),
+            PRESET.replace("hint = ", "version_args = [\"-c\", \"touch x\"]\nhint = "),
             "version_args",
         ),
     ] {
