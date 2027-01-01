@@ -66,7 +66,9 @@ use h7_statetree::Value as Sv;
 use h7_statetree::derive::{Deriver, Op, Tx};
 use h7_statetree::traits::TreeRead;
 use heck::{ToSnakeCase, ToUpperCamelCase};
-use mlua::{Lua, LuaSerdeExt, MultiValue, Table, UserData, UserDataMethods, Value as Lv};
+use mlua::{
+    Lua, LuaSerdeExt, MultiValue, ObjectLike, Table, UserData, UserDataMethods, Value as Lv,
+};
 use prost::Message;
 
 use super::codec;
