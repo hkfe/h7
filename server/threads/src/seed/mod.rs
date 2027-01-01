@@ -384,6 +384,8 @@ fn decode(seq: u64, kind: &str, payload: &[u8], cwd: &Path) -> Option<Body> {
                     verb: v.verb,
                     target: v.target,
                     summary: v.summary,
+                    command: v.command,
+                    paths: v.paths,
                 },
                 None => {
                     let input =

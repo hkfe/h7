@@ -705,10 +705,10 @@ class StartsTest(Base):
             self.assertEqual(gates.main(["starts", "--root", str(self.head.root)]), 0)
         self.assertEqual(out.getvalue(), "plugins/git\n")
 
-    def test_the_repo_leaves_out_the_six_0_5_plugins(self):
+    def test_the_repo_leaves_out_the_0_5_plugins_not_yet_ported(self):
         found = set(gates.starts(ROOT))
         self.assertTrue(found)
-        self.assertFalse(found & {"agents", "backend", "groups", "models", "status", "thinking"})
+        self.assertFalse(found & {"agents", "backend", "groups", "models", "thinking"})
 
 
 class ApprovedTest(unittest.TestCase):

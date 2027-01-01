@@ -634,6 +634,12 @@ impl ThreadActor {
         for ev in verdicts.iter().flat_map(|v| v.hooked.iter()) {
             self.append(ctx, tk::HOOKED, ev.encode_to_vec()).await?;
         }
+        for rule in verdicts.iter().flat_map(|v| &v.backend_bound) {
+            self.notice(
+                codes::THREAD_RULE_BACKEND_BOUND,
+                format!("{rule} names a tool only one backend has, so it matches only there"),
+            );
+        }
         if let Some(id) = call {
             self.decided.keep(id, verdicts.clone());
         }

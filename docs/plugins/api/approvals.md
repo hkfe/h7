@@ -4,7 +4,7 @@
 
 Rules that answer tool approvals.
 
-Version 1.1.0. Declare it under `[services]` in `plugin.toml` as `approvals = "^1.1"`, then get it with `local Approvals = h7:GetService("Approvals")`.
+Version 1.2.0. Declare it under `[services]` in `plugin.toml` as `approvals = "^1.2"`, then get it with `local Approvals = h7:GetService("Approvals")`.
 
 Its types are in `devtools/docs/types/services/Approvals.d.luau` in the repo.
 

@@ -1,5 +1,9 @@
 # approvals
 
+## 0.9.0
+
+- Teaches rules by tool kind, which hold on every backend: `run(git push*)`, `edit(**/.env)`, `create(...)`, `look(...)`, `web`, and `<plugin>.<tool>` for a plugin's tools. H7 reads the old names as kinds (`Bash(x)` as `run(x)`, `Write(x)` and `Edit(x)` as `edit(x)` plus `create(x)`, `Read(x)` as `look(x)`), so existing lists keep working, on every backend. Any other tool name matches only that name, and H7 says so once.
+
 ## 0.8.0
 
 - Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
