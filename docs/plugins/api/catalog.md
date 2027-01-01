@@ -8,7 +8,7 @@ The server owns every list and writes all wording (labels, help, reasons);
 clients only draw what it sends. On any change the server writes the whole
 list again: there are no partial merges.
 
-Version 1.6.0. Declare it under `[services]` in `plugin.toml` as `catalog = "^1.6"`, then get it with `local Catalog = h7:GetService("Catalog")`.
+Version 1.7.0. Declare it under `[services]` in `plugin.toml` as `catalog = "^1.7"`, then get it with `local Catalog = h7:GetService("Catalog")`.
 
 Its types are in `devtools/docs/types/services/Catalog.d.luau` in the repo.
 

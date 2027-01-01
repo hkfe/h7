@@ -1350,6 +1350,19 @@ A value in config.toml or an H7_LIMITS_ / H7_ISOLATION_ variable is missing its 
 - Next: fix the setting shown, or remove it to use the default
 - Since: 0.6.0
 
+<a id="h7-config_key_reserved"></a>
+
+### `h7/config_key_reserved`
+
+config · warn · you · do not retry
+
+**A key in [keys] is one H7 keeps for itself**
+
+A chord in config.toml [keys] starts with a key H7 keeps for itself (the [reserved] list of actions.toml, such as ctrl+c or enter), so the binding is left out and the action keeps its other keys.
+
+- Next: bind the action to another key in config.toml [keys]; the guide lists the keys H7 keeps
+- Since: 0.6.0
+
 <a id="h7-config_stale"></a>
 
 ### `h7/config_stale`
@@ -2971,6 +2984,51 @@ The plugin's --! header lines and its plugin.toml disagree; plugin.toml wins.
 - Since: 0.6.0
 - Renamed from: `h7/header_mismatch`
 
+<a id="h7-plugin_hook_bad_verdict"></a>
+
+### `h7/plugin_hook_bad_verdict`
+
+plugin · warn · plugin author · try again later
+
+**A plugin's hook answered a verdict its point does not take**
+
+A plugin's hook answered a verdict that is not one of the point's verdicts. It counts as the plugin's fail choice for the point (plugin API v3 8.3).
+
+- Message: `{plugin} answered {verdict} on {point}, which takes only {allowed}`
+- Next: update the plugin, or tell its author: /plugin log shows what it did
+- Fix: return one of the verdicts the point's Luau type lists
+- Since: 0.6.0
+
+<a id="h7-plugin_hook_fault"></a>
+
+### `h7/plugin_hook_fault`
+
+plugin · warn · plugin author · try again later
+
+**A plugin's hook failed**
+
+A plugin's hook raised an error, or its rewrite or chip went past the point's cap. It counts as the plugin's fail choice for the point (plugin API v3 8.3).
+
+- Message: `{plugin} failed on {point}: {why}`
+- Next: update the plugin, or tell its author: /plugin log shows what it did
+- Fix: make the hook handler return a verdict the point allows, within its caps
+- Since: 0.6.0
+
+<a id="h7-plugin_hook_timeout"></a>
+
+### `h7/plugin_hook_timeout`
+
+plugin · warn · plugin author · try again later
+
+**A plugin's hook took too long**
+
+A plugin's hook did not answer before the chain's deadline. It counts as the plugin's fail choice for the point (plugin API v3 8.3).
+
+- Message: `{plugin} took longer than {ms} ms on {point}`
+- Next: update the plugin, or tell its author: /plugin log shows what it did
+- Fix: make the hook handler answer well within the point's deadline
+- Since: 0.6.0
+
 <a id="h7-plugin_incompatible"></a>
 
 ### `h7/plugin_incompatible`
@@ -4413,6 +4471,20 @@ h7 · error · H7 · do not retry
 Threads re-mint their grant at wake from the node key and the limits chain in their log. Minting, attenuating or verifying failed, so the thread runs without a grant and the Warden refuses what it sends.
 
 - Next: restart the server; if it stays, h7 log shows why the grant failed
+- Since: 0.6.0
+
+<a id="h7-thread_hook_coverage"></a>
+
+### `h7/thread_hook_coverage`
+
+config · warn · you · do not retry
+
+**A hook cannot see every tool call**
+
+A plugin holds tool.check, but the thread's backend in its current mode lets H7 see only the tool calls it asks about, so the hook misses the rest (plugin API v3 8.6). Raised once per thread.
+
+- Message: `{point} sees only the tools {backend} asks about in this mode`
+- Next: pick a mode that asks before tools run, or a backend that lets H7 see every tool
 - Since: 0.6.0
 
 <a id="h7-thread_no_reply"></a>

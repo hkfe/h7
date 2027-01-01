@@ -6,6 +6,7 @@
 
 mod bridge;
 mod errors;
+mod events;
 mod exports;
 mod faults;
 mod intents;
