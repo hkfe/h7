@@ -709,7 +709,7 @@
       "params": {}
     },
     "plugins": {
-      "version": "1.11.0",
+      "version": "1.12.0",
       "local": false,
       "scopes": {
         "dev": {
@@ -743,7 +743,7 @@
           "consent": "none",
           "eager": false,
           "tiers": [],
-          "methods": ["plugins.install", "plugins.read_only", "plugins.reload", "plugins.remove", "plugins.update"]
+          "methods": ["plugins.install", "plugins.pin", "plugins.read_only", "plugins.reload", "plugins.remove", "plugins.unpin", "plugins.update"]
         },
         "read": {
           "doc": "See the plugins and their logs.",
@@ -1696,6 +1696,12 @@
       "isolation": "I4",
       "status": "served"
     },
+    "plugins.pin": {
+      "tool": "plugins:manage",
+      "workspace": "none",
+      "isolation": "I1",
+      "status": "served"
+    },
     "plugins.read_only": {
       "tool": "plugins:manage",
       "workspace": "none",
@@ -1724,6 +1730,12 @@
       "tool": "plugins:hooks",
       "workspace": "none",
       "isolation": "I0",
+      "status": "served"
+    },
+    "plugins.unpin": {
+      "tool": "plugins:manage",
+      "workspace": "none",
+      "isolation": "I1",
       "status": "served"
     },
     "plugins.update": {
