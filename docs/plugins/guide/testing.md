@@ -59,6 +59,7 @@ end)
 | Method | What it does |
 | --- | --- |
 | `H7Test.new({ Now = ms }?)` | a fake H7 whose clock starts at `Now` (Unix ms; by default 2026-01-01T00:00:00Z) |
+| `H7Test.new({ Plugins = { "provider" } })` | also loads other plugins beside yours, each with its own grant, so `Plugins:Get` and the calls between you go the real way. A name is a folder next to your plugin, else one of the repo's `plugins/`. The other methods act on your plugin; `h:Status(name)` and `h:Log(name)` read another |
 | `h:Start()` | starts the host with your plugin. An eager plugin loads now. A lazy one loads when one of its triggers comes, as in H7 |
 | `h:Command(name, args?)` | runs a plugin command as a person would, from the spec's window. Returns whether a handler ran |
 | `h:Key(action)` | runs a key action from the spec's window |
