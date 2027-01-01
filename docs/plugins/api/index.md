@@ -47,9 +47,11 @@ Their calls go to H7, and each needs a scope, listed under Permissions on its pa
 | [Storage](storage.md) | 1.0.0 | A plugin's own data. |
 | [Thread](thread.md) | 1.9.0 | One thread: messages, turns, tools, approvals, subagents. |
 | [Threads](threads.md) | 1.3.0 | The threads on this node: create, list and read them. |
-| [Tools](tools.md) | 1.0.0 | Tools that plugins offer to agents. |
+| [Tools](tools.md) | 1.1.0 | Tools that plugins offer to agents. |
 | [Tree](tree.md) | 1.11.0 | State tree node types and the entries it derives from logs. |
 | [Usage](usage.md) | 1.0.0 | Tokens used by day and model, and what the caller's budget allows. |
 | [Workspace](workspace.md) | 1.0.0 | Which folders and repositories threads work in. |
+
+[Hooks](hooks.md#points) lists every hook point with its input and its verdicts. [Thread events](events.md) lists every log kind `Threads.Events` hands a plugin. [Error classes](error-classes.md) says what each class of error means.
 
 [The test harness](testing.md) runs a plugin's specs. The pages of H7 0.5's plugin API are in `docs/archive/plugins-0.5` in the repo.

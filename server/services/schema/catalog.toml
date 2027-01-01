@@ -22,6 +22,14 @@ values = { global = 1, composer = 2, transcript = 3, surface = 4 }
 doc = "What two sources offered under one name: a command, a setting, an action id or a default key."
 values = { command = 1, setting = 2, action = 3, key = 4 }
 
+[enums.ArgKind]
+doc = """
+What a command argument takes, and where its completion comes from: text
+completes nothing; choice asks the plugin (plugin.complete) when the
+argument says complete; thread, path, model and option complete in the
+client from what it already holds."""
+values = { text = 1, choice = 2, thread = 3, path = 4, model = 5, option = 6 }
+
 [enums.Risk]
 doc = """
 How much a Choice lets the agent do without asking. A client confirms a
@@ -92,6 +100,20 @@ needs_thread = { n = 6, type = "bool?", doc = "True when it runs only in a threa
 takes_args = { n = 7, type = "bool?", doc = "True when it takes words after its name. Unset reads as false." }
 arg_option = { n = 8, type = "string?", doc = "The id of a catalog Option whose choices complete its argument, such as mode for /mode. Unset completes nothing." }
 shadowed_by = { n = 9, type = "string?", doc = "Set when another source took its name: the source of the command that keeps it. Its name is then <plugin>:<name> or <provider>:<name>. Unset for a command that keeps its name." }
+args = { n = 10, type = "list<CommandArg>", doc = "Its arguments in the order they are typed. Empty before 1.7 and for a command that declares none." }
+aliases = { n = 11, type = "list<string>", doc = "Other names it runs by, without the slash. An alias another command's name or alias already holds is dropped and listed in conflicts. Empty before 1.7." }
+category = { n = 12, type = "string?", doc = "The heading a client lists it under, such as git. Unset lists it with no heading." }
+hidden = { n = 13, type = "bool?", doc = "True when a client leaves it out of the / menu and its completion; it still runs when typed. Unset reads as false." }
+
+[types.CommandArg]
+doc = "One argument of a command, in the order it is typed (a manifest's [commands.<name>.args.<arg>])."
+
+[types.CommandArg.fields]
+name = { n = 1, type = "string", doc = "Its name, as usage shows it." }
+kind = { n = 2, type = "ArgKind", doc = "What it takes, and where its completion comes from." }
+required = { n = 3, type = "bool?", doc = "True when the command needs it. Unset reads as false." }
+complete = { n = 4, type = "bool?", doc = "A choice argument: true when the plugin completes it through plugin.complete. Unset reads as false." }
+doc = { n = 5, type = "string", doc = "One line on what it takes; may be empty." }
 
 [types.Action]
 doc = """

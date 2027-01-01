@@ -65,6 +65,27 @@ jobs:
           fi
           echo "No open issue is labelled nightly."
 
+  # A release PR's CHANGELOG section must open with a written Overall
+  # paragraph (release.py check-section): Prepare release leaves a
+  # placeholder when it had no summary. Only release/v* branches: a hotfix
+  # PR into master carries an older version's section.
+  changelog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - name: The CHANGELOG section has its Overall paragraph
+        env:
+          BRANCH: ${{ github.head_ref || inputs.ref || github.ref_name }}
+        run: |
+          set -euo pipefail
+          case "$BRANCH" in
+            release/v*) python3 .github/scripts/release.py check-section "$(python3 .github/scripts/release.py current)" ;;
+            *) echo "Not a release branch ($BRANCH): nothing to check." ;;
+          esac
+
   # The whole-app scenarios in devtools/e2e (crate h7-e2e), against the
   # fake agent CLIs in devtools/fake-claude. They are #[ignore]d so no other
   # layer runs them. A ref without the crate fails here: a release check that
@@ -236,7 +257,7 @@ jobs:
   # the merged release PR's head and tags nothing without a green one.
   release-checks:
     if: always()
-    needs: [nightly-clear, e2e, soak, registry, installers, upgrade]
+    needs: [nightly-clear, changelog, e2e, soak, registry, installers, upgrade]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

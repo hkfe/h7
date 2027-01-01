@@ -175,6 +175,10 @@ pub(crate) fn client_commands() -> Vec<c::Command> {
             takes_args: None,
             arg_option: None,
             shadowed_by: None,
+            args: Vec::new(),
+            aliases: Vec::new(),
+            category: None,
+            hidden: None,
         })
         .collect()
 }
@@ -195,7 +199,52 @@ fn prefix(source: &str) -> Option<&str> {
 /// `<provider>:<name>`, with `shadowed_by` the winner's source. Skills are
 /// listed per provider: two providers' skills never take a name from each
 /// other, as a client shows only those of the thread's provider.
+///
+/// Then the aliases (plugin API v3 10.1): a name always beats an alias,
+/// and of two commands with one alias the first in the list keeps it. A
+/// lost alias is dropped from its command and listed in `conflicts`. Only
+/// a client, builtin or plugin command holds an alias: a skill named like
+/// a kept alias loses its name to it, as to a plugin command's name.
 pub(crate) fn merged_commands(builtin: &[c::Command], book: &Book) -> Vec<c::Command> {
+    merge(builtin, book).0
+}
+
+/// One alias a command lost: (alias, who keeps it, who lost it), each by
+/// its source.
+type LostAlias = (String, String, String);
+
+/// Drops each alias of `cmds` that a listed name, or an alias earlier in
+/// the list, already holds. Names match in any case. Returns who holds
+/// each name and alias, and what went.
+fn settle_aliases(cmds: &mut [c::Command]) -> (BTreeMap<String, String>, Vec<LostAlias>) {
+    let mut holders: BTreeMap<String, String> = BTreeMap::new();
+    for cmd in cmds.iter() {
+        holders
+            .entry(cmd.name.to_ascii_lowercase())
+            .or_insert_with(|| cmd.source.clone());
+    }
+    let mut gone = Vec::new();
+    for cmd in cmds.iter_mut() {
+        let source = cmd.source.clone();
+        cmd.aliases.retain(|alias| {
+            let key = alias.to_ascii_lowercase();
+            match holders.get(&key) {
+                Some(winner) => {
+                    gone.push((key, winner.clone(), source.clone()));
+                    false
+                }
+                None => {
+                    holders.insert(key, source.clone());
+                    true
+                }
+            }
+        });
+    }
+    (holders, gone)
+}
+
+/// The merged commands list and the aliases its commands lost.
+fn merge(builtin: &[c::Command], book: &Book) -> (Vec<c::Command>, Vec<LostAlias>) {
     let client = client_commands();
     let plugins = book
         .plugin_commands
@@ -207,7 +256,7 @@ pub(crate) fn merged_commands(builtin: &[c::Command], book: &Book) -> Vec<c::Com
         .filter(|p| p.enabled)
         .flat_map(|p| p.commands.iter());
     // Who keeps each name, by its source. A typed name comes lowercased, so
-    // names that differ only in case are one name. A skill never takes one.
+    // names that differ only in case are one name.
     let mut owners: BTreeMap<String, String> = BTreeMap::new();
     // Every listed (name, source), so nothing is listed twice.
     let mut listed = BTreeSet::new();
@@ -224,12 +273,7 @@ pub(crate) fn merged_commands(builtin: &[c::Command], book: &Book) -> Vec<c::Com
             ..cmd.clone()
         })
     };
-    let firm = client
-        .iter()
-        .chain(builtin)
-        .chain(plugins)
-        .map(|c| (c, true));
-    for (cmd, keeps) in firm.chain(skills.map(|c| (c, false))) {
+    for cmd in client.iter().chain(builtin).chain(plugins) {
         let key = cmd.name.to_ascii_lowercase();
         match owners.get(&key) {
             Some(winner) => {
@@ -238,14 +282,31 @@ pub(crate) fn merged_commands(builtin: &[c::Command], book: &Book) -> Vec<c::Com
                 }
             }
             None => {
-                if keeps {
-                    owners.insert(key, cmd.source.clone());
-                }
+                owners.insert(key, cmd.source.clone());
                 list(cmd.clone(), &mut out);
             }
         }
     }
-    out
+    // The aliases are settled before the skills, so a skill never holds
+    // one and loses its name to a kept one.
+    let (holders, gone) = settle_aliases(&mut out);
+    for cmd in skills {
+        let key = cmd.name.to_ascii_lowercase();
+        match holders.get(&key) {
+            Some(winner) => {
+                if let Some(cmd) = shadowed(cmd, winner.as_str()) {
+                    list(cmd, &mut out);
+                }
+            }
+            None => {
+                let mut cmd = cmd.clone();
+                cmd.aliases
+                    .retain(|a| !holders.contains_key(&a.to_ascii_lowercase()));
+                list(cmd, &mut out);
+            }
+        }
+    }
+    (out, gone)
 }
 
 /// The name its owner knows a listed command by: a command listed with
@@ -379,11 +440,13 @@ pub(crate) fn merged_settings(
     builtin: &[CatOption],
     book: &Book,
     plugin_values: &BTreeMap<String, BTreeMap<String, String>>,
+    providers: &Providers,
 ) -> Vec<CatOption> {
     let none = BTreeMap::new();
     let builtin = builtin
         .iter()
-        .map(|o| layered(with_value(o.clone(), book.values.get(&o.id))));
+        .map(|o| layered(with_value(o.clone(), book.values.get(&o.id))))
+        .chain(interface_options(providers, book).into_iter().map(layered));
     let plugins = book.plugin_options.iter().flat_map(|(name, p)| {
         let values = plugin_values.get(name).unwrap_or(&none);
         p.options.iter().map(move |o| {
@@ -393,6 +456,65 @@ pub(crate) fn merged_settings(
         })
     });
     builtin.chain(plugins).collect()
+}
+
+/// The plugins that provide each named interface, by interface, each
+/// list sorted by name (plugin API v3 13.2).
+pub(crate) type Providers = BTreeMap<String, Vec<String>>;
+
+/// The builtin setting that picks among the providers of interface `name`.
+pub(crate) fn interface_setting(name: &str) -> String {
+    format!("interfaces/{name}")
+}
+
+/// The plugin that provides interface `name`: the one its setting names
+/// while it still provides it, else the first by name. The plugin host
+/// picks the same way when the catalog has named none
+/// (`h7_plugins_host::interfaces::winner`).
+fn interface_winner<'a>(name: &str, providers: &'a [String], book: &Book) -> Option<&'a String> {
+    let chosen = book.values.get(&interface_setting(name));
+    chosen
+        .and_then(|c| providers.iter().find(|p| *p == c))
+        .or_else(|| providers.first())
+}
+
+/// The plugin each named interface goes to, by interface.
+pub(crate) fn interface_winners(providers: &Providers, book: &Book) -> BTreeMap<String, String> {
+    (providers.iter())
+        .filter_map(|(name, plugins)| {
+            interface_winner(name, plugins, book).map(|w| (name.clone(), w.clone()))
+        })
+        .collect()
+}
+
+/// One builtin choice per interface that more than one plugin provides:
+/// the setting `interfaces/<name>`, its choices the providers, by default
+/// the first by name.
+fn interface_options(providers: &Providers, book: &Book) -> Vec<CatOption> {
+    (providers.iter())
+        .filter(|(_, plugins)| plugins.len() > 1)
+        .map(|(name, plugins)| {
+            let id = interface_setting(name);
+            let o = CatOption {
+                id: id.clone(),
+                label: format!("Provider of {name}"),
+                help: format!("Several plugins provide {name}; H7 uses this one."),
+                kind: c::OptionKind::Choice as i32,
+                choices: (plugins.iter())
+                    .map(|p| c::Choice {
+                        value: p.clone(),
+                        label: p.clone(),
+                        ..c::Choice::default()
+                    })
+                    .collect(),
+                default: plugins.first().cloned(),
+                enabled: true,
+                source: "builtin".to_owned(),
+                ..Default::default()
+            };
+            with_value(o, book.values.get(&id))
+        })
+        .collect()
 }
 
 /// Adds `loser` to the conflict over `name` that `winner` keeps, or starts
@@ -449,16 +571,23 @@ fn overlap(a: &c::Action, b: &c::Action) -> bool {
 ///   the first by name keeps it. A plugin's command that loses to a client
 ///   or builtin one, or a skill that loses, is settled by precedence and is
 ///   not listed;
+/// - an alias another command's name or an earlier alias holds: it is
+///   dropped from its command;
 /// - a setting id offered twice: the second is left out;
 /// - an action id offered twice: the second is left out;
 /// - a default key two actions want where both act: the first in the
 ///   actions list keeps it, as the keymap does. A key the person bound
-///   comes before every default.
+///   comes before every default;
+/// - a named interface two plugins provide: the setting
+///   `interfaces/<name>` picks the one used, so it is listed under that
+///   setting's id, with the plugins as winner and losers (plugin API v3
+///   13.2). The schema has no interface kind yet.
 pub(crate) fn conflicts(
     builtin: &[c::Command],
     builtin_actions: &[c::Action],
     settings: &[CatOption],
     book: &Book,
+    providers: &Providers,
     keys: &KeyBindings,
 ) -> Vec<c::Conflict> {
     let mut rows = Vec::new();
@@ -490,6 +619,11 @@ pub(crate) fn conflicts(
             }
         }
     }
+    // Aliases: a name beats an alias, and the first alias in the list
+    // keeps it.
+    for (alias, winner, loser) in merge(builtin, book).1 {
+        lost(&mut rows, c::ConflictKind::Command, &alias, &winner, &loser);
+    }
     // Settings: the merged list keeps both; the first is the one used.
     let mut ids: BTreeMap<&str, &str> = BTreeMap::new();
     for o in settings {
@@ -519,6 +653,22 @@ pub(crate) fn conflicts(
                 &a.source,
             ),
             None => kept.push(a),
+        }
+    }
+    // Interfaces: the setting's choice, or the first by name, is used.
+    for (name, plugins) in providers.iter().filter(|(_, p)| p.len() > 1) {
+        let Some(winner) = interface_winner(name, plugins, book) else {
+            continue;
+        };
+        let id = interface_setting(name);
+        for loser in plugins.iter().filter(|p| *p != winner) {
+            lost(
+                &mut rows,
+                c::ConflictKind::Setting,
+                &id,
+                &format!("plugin:{winner}"),
+                &format!("plugin:{loser}"),
+            );
         }
     }
     // Keys: the first action in the list keeps a key where both act, with

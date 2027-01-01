@@ -94,11 +94,16 @@ fn the_window_drivers_go_through_the_real_intent_and_ui_event_paths() {
             "intents > asks > answers an ask as the person",
             "intents > asks > answers a multi with a list of ids",
             "intents > asks > refuses an answer off the ask's pattern, as the server does",
+            "intents > asks > pages a long list from the plugin's Source",
             "intents > asks > ends an ask as declined when its window's session ends",
             "intents > views > runs OnClose when the person closes a panel",
             "intents > views > closes a view as Intents gives it",
             "intents > views > drops the window's mounts when its session ends",
             "intents > views > runs the next command in a new window",
+            "intents > completion > completes a command's argument from the plugin's completer",
+            "intents > completion > gives the thread the window shows",
+            "intents > completion > completes nothing for a command with no completer",
+            "intents > completion > fails when the completer fails",
         ]
     );
 }
@@ -120,6 +125,29 @@ fn the_hook_driver_returns_each_verdict_the_handler_gives() {
     );
 }
 
+/// `h:CallTool(name, input, thread?)` runs a tool through the host's
+/// tool registry, as the tools service's runner does (plugin API v3
+/// 14.1), and gives what the model reads.
+#[test]
+fn the_tool_driver_gives_what_the_model_reads() {
+    let report = run(&fixture("toolbox"), None).unwrap();
+    assert_eq!(report.failed, 0, "{}", report.text());
+    assert_eq!(
+        names(&report),
+        [
+            "toolbox > tools > returns the handler's text with the thread it is called for",
+            "toolbox > tools > sends Json as JSON text",
+            "toolbox > tools > gives an Error as the handler words it",
+            "toolbox > tools > words the plugin's own code for a model by its class",
+            "toolbox > tools > words an error with no code as the tool's fault",
+            "toolbox > tools > refuses a result that is not a tool's output",
+            "toolbox > tools > stops a handler at the tool's timeout",
+            "toolbox > tools > says when a declared tool has no handler",
+            "toolbox > tools > fails for a tool the plugin does not declare",
+        ]
+    );
+}
+
 #[test]
 fn two_plugins_call_across_with_production_gates() {
     let report = run(&fixture("consumer"), None).unwrap();
@@ -134,7 +162,7 @@ fn two_plugins_call_across_with_production_gates() {
             "cross > dependencies > does not start without its dependency",
             "cross > dependencies > does not start when the provider's version is out of range",
             "cross > dependencies > does not start when the provider exports another version",
-            "cross > live exports > fails a provider that exports a live value at load",
+            "cross > live exports > loads a provider that exports a live value",
             "cross > loading > refuses a plugin it cannot find",
             "cross > loading > refuses two plugins of one name",
         ]

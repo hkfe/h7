@@ -6,6 +6,12 @@
 --- Where an Action's keys act: everywhere, in the composer, in the transcript, or only in its plugin's own surface.
 export type CatalogActionMode = "global" | "composer" | "transcript" | "surface"
 
+--- What a command argument takes, and where its completion comes from: text
+--- completes nothing; choice asks the plugin (plugin.complete) when the
+--- argument says complete; thread, path, model and option complete in the
+--- client from what it already holds.
+export type CatalogArgKind = "text" | "choice" | "thread" | "path" | "model" | "option"
+
 --- What two sources offered under one name: a command, a setting, an action id or a default key.
 export type CatalogConflictKind = "command" | "setting" | "action" | "key"
 
@@ -87,6 +93,28 @@ export type CatalogCommand = {
 	ArgOption: string?,
 	--- Set when another source took its name: the source of the command that keeps it. Its name is then <plugin>:<name> or <provider>:<name>. Unset for a command that keeps its name.
 	ShadowedBy: string?,
+	--- Its arguments in the order they are typed. Empty before 1.7 and for a command that declares none.
+	Args: { CatalogCommandArg },
+	--- Other names it runs by, without the slash. An alias another command's name or alias already holds is dropped and listed in conflicts. Empty before 1.7.
+	Aliases: { string },
+	--- The heading a client lists it under, such as git. Unset lists it with no heading.
+	Category: string?,
+	--- True when a client leaves it out of the / menu and its completion; it still runs when typed. Unset reads as false.
+	Hidden: boolean?,
+}
+
+--- One argument of a command, in the order it is typed (a manifest's [commands.<name>.args.<arg>]).
+export type CatalogCommandArg = {
+	--- Its name, as usage shows it.
+	Name: string,
+	--- What it takes, and where its completion comes from.
+	Kind: CatalogArgKind,
+	--- True when the command needs it. Unset reads as false.
+	Required: boolean?,
+	--- A choice argument: true when the plugin completes it through plugin.complete. Unset reads as false.
+	Complete: boolean?,
+	--- One line on what it takes; may be empty.
+	Doc: string,
 }
 
 --- A name two sources offer that the precedence of Command does not settle

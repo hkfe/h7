@@ -1,19 +1,72 @@
-// h7.adam.lol/plugins: the search box, and each plugin's health tab.
+// h7.adam.lol/plugins: the library's search, filters, sort and copy
+// buttons, and each plugin's health tab. The pages work without this file:
+// every plugin is listed, categories are pages of their own, and each
+// command is plain text.
 //
-// The search box: every plugin is listed without it; it hides the ones
-// whose name, description and keywords (data-search, built by
-// devtools/docs/h7docs/library.py) miss a word typed. `/` focuses it, and
-// ?q= fills it.
+// Search hides the cards whose name, description and keywords (data-search,
+// built by devtools/docs/h7docs/library.py) miss a word typed; "Show" keeps
+// one status (data-status); Sort orders the grid. `/` focuses the search,
+// and ?q=, ?show= and ?sort= fill them, and are kept in the address.
 (function () {
   "use strict";
+
+  // Copy buttons, where the clipboard works.
+  var buttons = document.querySelectorAll("[data-copy]");
+  for (var b = 0; b < buttons.length; b++) {
+    if (!navigator.clipboard) break;
+    (function (button) {
+      var timer;
+      button.hidden = false;
+      button.setAttribute("aria-label", "Copy: " + button.getAttribute("data-copy"));
+      button.addEventListener("click", function () {
+        clearTimeout(timer);
+        navigator.clipboard.writeText(button.getAttribute("data-copy")).then(
+          function () { button.textContent = "Copied"; button.classList.add("done"); },
+          function () {
+            var code = button.previousElementSibling;
+            if (code) window.getSelection().selectAllChildren(code);
+            button.textContent = "Selected";
+          }
+        );
+        timer = setTimeout(function () { button.textContent = "Copy"; button.classList.remove("done"); }, 2000);
+      });
+    })(buttons[b]);
+  }
 
   var find = document.getElementById("find");
   var box = document.getElementById("q");
   var list = document.getElementById("plugins");
   if (!find || !box || !list) return;
   find.hidden = false;
-  var items = list.querySelectorAll("li[data-search]");
+  var extras = document.querySelectorAll("[data-js]");
+  for (var e = 0; e < extras.length; e++) extras[e].hidden = false;
+  var items = Array.prototype.slice.call(list.querySelectorAll("li[data-search]"));
+  var original = items.slice();
   var none = document.getElementById("none");
+  var count = document.getElementById("count");
+  var sort = document.getElementById("sort");
+  var shows = document.querySelectorAll("[data-show]");
+  var show = "all";
+
+  function keep() {
+    var params = new URLSearchParams(window.location.search);
+    var pairs = { q: box.value.trim(), show: show === "all" ? "" : show, sort: sort && sort.value !== "rec" ? sort.value : "" };
+    for (var k in pairs) { if (pairs[k]) params.set(k, pairs[k]); else params.delete(k); }
+    var qs = params.toString();
+    history.replaceState(null, "", window.location.pathname + (qs ? "?" + qs : "") + window.location.hash);
+  }
+
+  function order() {
+    var how = sort ? sort.value : "rec";
+    var sorted = original.slice();
+    if (how !== "rec") {
+      sorted.sort(function (a, b) {
+        var x = a.getAttribute("data-name"), y = b.getAttribute("data-name");
+        return how === "za" ? (x < y ? 1 : x > y ? -1 : 0) : (x < y ? -1 : x > y ? 1 : 0);
+      });
+    }
+    for (var i = 0; i < sorted.length; i++) list.appendChild(sorted[i]);
+  }
 
   function run() {
     var words = box.value.toLowerCase().split(/\s+/).filter(Boolean);
@@ -21,21 +74,44 @@
     for (var i = 0; i < items.length; i++) {
       var hay = items[i].getAttribute("data-search") || "";
       var ok = words.every(function (w) { return hay.indexOf(w) !== -1; });
+      if (show !== "all" && items[i].getAttribute("data-status") !== show) ok = false;
       items[i].hidden = !ok;
       if (ok) shown++;
     }
     if (none) none.hidden = shown !== 0;
+    if (count) count.textContent = shown + (shown === 1 ? " plugin" : " plugins");
   }
 
-  box.addEventListener("input", run);
-  document.addEventListener("keydown", function (e) {
-    if (e.key === "/" && document.activeElement !== box) {
-      e.preventDefault();
+  function pick(value) {
+    show = value;
+    for (var i = 0; i < shows.length; i++) shows[i].setAttribute("aria-pressed", String(shows[i].getAttribute("data-show") === value));
+  }
+
+  box.addEventListener("input", function () { run(); keep(); });
+  for (var s = 0; s < shows.length; s++) {
+    shows[s].addEventListener("click", function () { pick(this.getAttribute("data-show")); run(); keep(); });
+  }
+  if (sort) sort.addEventListener("change", function () { order(); keep(); });
+  document.addEventListener("keydown", function (ev) {
+    var t = ev.target;
+    var typing = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
+    if (ev.key === "/" && !typing && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      ev.preventDefault();
       box.focus();
+    } else if (ev.key === "Escape" && t === box && box.value) {
+      box.value = "";
+      run();
+      keep();
     }
   });
-  var q = new URLSearchParams(window.location.search).get("q");
-  if (q) box.value = q;
+
+  var params = new URLSearchParams(window.location.search);
+  if (params.get("q")) box.value = params.get("q");
+  var wanted = params.get("show");
+  for (var w = 0; w < shows.length; w++) if (shows[w].getAttribute("data-show") === wanted) pick(wanted);
+  var how = params.get("sort");
+  if (sort && (how === "az" || how === "za")) sort.value = how;
+  order();
   run();
 })();
 

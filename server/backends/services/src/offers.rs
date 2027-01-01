@@ -77,6 +77,10 @@ fn command(cmd: ProviderCommand) -> c::Command {
         takes_args: None,
         arg_option: None,
         shadowed_by: None,
+        args: Vec::new(),
+        aliases: Vec::new(),
+        category: None,
+        hidden: None,
     }
 }
 

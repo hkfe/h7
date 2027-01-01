@@ -45,16 +45,20 @@ pub enum BadAnswer {
 /// a multi answer is a JSON list of the prompt's choices, and an answer to
 /// a prompt with a pattern matches it as a whole. A client checks both
 /// before it sends, so an answer refused here came from one that did not.
-/// `form` and `pattern` are the Prompt node's props; `choices` its ids.
+/// `form` and `pattern` are the Prompt node's props; `choices` its ids,
+/// None for a paged ask (its `source` is set), whose ids only the client
+/// and the plugin see.
 pub fn check_answer(
     form: Option<i64>,
-    choices: &[&str],
+    choices: Option<&[&str]>,
     pattern: Option<&str>,
     answer: &str,
 ) -> Result<(), BadAnswer> {
     if form == Some(i64::from(AskForm::Multi as i32)) {
         let ids: Vec<String> = serde_json::from_str(answer).map_err(|_| BadAnswer::NotAList)?;
-        if let Some(id) = ids.iter().find(|id| !choices.contains(&id.as_str())) {
+        if let Some(choices) = choices
+            && let Some(id) = ids.iter().find(|id| !choices.contains(&id.as_str()))
+        {
             return Err(BadAnswer::NotAChoice(id.clone()));
         }
     }

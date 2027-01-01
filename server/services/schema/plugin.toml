@@ -2,7 +2,7 @@
 [service]
 name = "Plugin"
 key = "plugin"
-version = "1.2.0"
+version = "1.4.0"
 doc = """What every plugin actor answers (spec 12), at h7://<owner>/<node>/plugin/<name>.
 Clients run commands and keys through it; plugins call each other's exports through it.
 Plugins never get this service from h7:GetService."""
@@ -41,6 +41,20 @@ args = { mount = { n = 1, type = "string" }, path = { n = 2, type = "string" }, 
 returns = { handled = { n = 1, type = "bool" } }
 requires = { tool = "plugin:ui" }
 errors = ["h7/plugin_stopped", "h7/plugin_ui_unknown"]
+
+[calls.ask_page]
+doc = "One page of a paged ask's choices (plugin API v3 9.1): the plugin's Source runs with the query and the page. Sent to the asking plugin's address."
+args = { prompt = { n = 1, type = "address", doc = "The ask's Prompt node." }, query = { n = 2, type = "string", doc = "What the person typed; empty for all." }, page = { n = 3, type = "u32", doc = "Which page, from 0." }, thread = { n = 4, type = "address?", doc = "The thread the client shows, if any." }, caller = { n = 5, type = "intents.Caller?", doc = "The window that pages, stamped by the gateway; the Source's UI defaults to it." } }
+returns = { choices = { n = 1, type = "list<intents.AskChoice>", doc = "At most 200." }, more = { n = 2, type = "bool", doc = "A next page has more." } }
+requires = { tool = "plugin:ui" }
+errors = ["h7/plugin_stopped", "h7/prompt_unknown"]
+
+[calls.complete]
+doc = "Completes one argument of one of the plugin's commands (plugin API v3 10.1): the plugin's completer runs with what is typed so far. A client calls it for an argument whose complete is true."
+args = { name = { n = 1, type = "string", doc = "The command, as the plugin knows it: no slash, no <plugin>: prefix, not an alias." }, arg = { n = 2, type = "string", doc = "The argument's name." }, partial = { n = 3, type = "string", doc = "What the person typed of it so far; empty for all." }, thread = { n = 4, type = "address?", doc = "The thread the client shows, if any." }, caller = { n = 5, type = "intents.Caller?", doc = "The window that completes, stamped by the gateway." } }
+returns = { choices = { n = 1, type = "list<intents.AskChoice>", doc = "At most 200; empty when the plugin completes nothing for it." } }
+requires = { tool = "plugin:command" }
+errors = ["h7/plugin_stopped"]
 
 [calls.reply]
 doc = "The prompt desk's answer to one of the plugin's asks (prompt.reply, contract spec 5.4): the first answer settles it, and its live Prompt node goes."
