@@ -91,6 +91,7 @@ const TABLE: &[(&str, &str, Column)] = &[
     ("notify", "send", Listed),
     ("plugin", "command", Listed),
     ("plugin", "exports", Listed),
+    ("plugin", "health", Listed),
     ("plugin", "invoke", Listed),
     ("plugin", "key", Listed),
     ("plugin", "ui", Listed),

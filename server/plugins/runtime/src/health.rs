@@ -149,7 +149,7 @@ fn begin(lua: &Lua, run: u64, reply: &Rc<RefCell<Option<Reply>>>) -> mlua::Resul
             let outcome = if ok {
                 match items(&first) {
                     Ok(items) => Outcome::Items(items),
-                    Err(why) => Outcome::Failed(failed(&why)),
+                    Err(NotItems(why)) => Outcome::Failed(failed(&why)),
                 }
             } else {
                 let raised = crate::errors::checked(lua, first)?;
@@ -191,48 +191,64 @@ fn cut(s: String) -> String {
     }
 }
 
+/// Why what health() returned is not a list of items: the failure's
+/// message.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct NotItems(String);
+
+impl From<mlua::Error> for NotItems {
+    fn from(e: mlua::Error) -> NotItems {
+        NotItems(cause_of(&e.to_string()))
+    }
+}
+
+fn not(why: impl Into<String>) -> NotItems {
+    NotItems(why.into())
+}
+
 /// What health() returned, as items. Err: why it is not a list of items.
-fn items(v: &Value) -> Result<Vec<Item>, String> {
+fn items(v: &Value) -> Result<Vec<Item>, NotItems> {
     const SHAPE: &str = "return a list of { Level = \"ok\" | \"info\" | \"warn\" | \"error\", Text = string, Next = string?, Code = string? }";
     let Value::Table(list) = v else {
-        return Err(format!("health() returned a {}: {SHAPE}", v.type_name()));
+        return Err(not(format!(
+            "health() returned a {}: {SHAPE}",
+            v.type_name()
+        )));
     };
     let mut out = Vec::new();
     for (i, entry) in list.sequence_values::<Value>().enumerate() {
-        let entry = entry.map_err(|e| cause_of(&e.to_string()))?;
+        let entry = entry?;
         if out.len() == MAX_ITEMS {
             break;
         }
         let Value::Table(t) = entry else {
-            return Err(format!(
+            return Err(not(format!(
                 "item {} of health() is a {}: {SHAPE}",
                 i + 1,
                 entry.type_name()
-            ));
+            )));
         };
-        out.push(item(&t, i + 1).map_err(|why| format!("{why}: {SHAPE}"))?);
+        out.push(item(&t, i + 1).map_err(|NotItems(why)| not(format!("{why}: {SHAPE}")))?);
     }
     Ok(out)
 }
 
 /// Item `n` of the list.
-fn item(t: &Table, n: usize) -> Result<Item, String> {
-    let text = |key: &str, needed: bool| -> Result<Option<String>, String> {
-        match t
-            .raw_get::<Value>(key)
-            .map_err(|e| cause_of(&e.to_string()))?
-        {
+fn item(t: &Table, n: usize) -> Result<Item, NotItems> {
+    let text = |key: &str, needed: bool| -> Result<Option<String>, NotItems> {
+        match t.raw_get::<Value>(key)? {
             Value::String(s) => Ok(Some(s.to_string_lossy())),
             Value::Nil if !needed => Ok(None),
-            other => Err(format!(
+            other => Err(not(format!(
                 "item {n} of health() has {key} = a {}",
                 other.type_name()
-            )),
+            ))),
         }
     };
     let level = text("Level", true)?.unwrap_or_default();
     if !LEVELS.contains(&level.as_str()) {
-        return Err(format!("item {n} of health() has Level = {level:?}"));
+        return Err(not(format!("item {n} of health() has Level = {level:?}")));
     }
     Ok(Item {
         level,

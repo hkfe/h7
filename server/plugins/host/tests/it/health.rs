@@ -93,6 +93,8 @@ async fn the_plugin_service_runs_it_on_demand() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_plugins_service_shows_the_run_it_just_did() {
     let h = start_host(&["health"], RestartPolicy::plugin()).await;
+    // The fixture is lazy: start it as a first call would.
+    h.kernel.ensure(&addr("health")).await.unwrap();
     until("started", || {
         h.store.last(&addr("health"), "plugins.started")
     })
