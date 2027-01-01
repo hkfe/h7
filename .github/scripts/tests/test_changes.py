@@ -94,7 +94,10 @@ PATHS = [
     # The plugin guides build plugins that CI checks and tests.
     ("docs/plugins/guide/testing.md", {"docs", "python"}),
     ("docs/plugins/guide/first-plugin.md", {"docs", "python", "rust"}),
-    ("devtools/docs/examples.py", {"docs", "python"}),
+    ("devtools/docs/examples.py", {"docs", "luau", "python"}),
+    # The plugin API 3 types the h7 plugin types case loads in luau-lsp.
+    ("server/plugins/runtime/types/Core.d.luau", {"docs", "luau", "rust"}),
+    ("devtools/docs/types/services/Git.d.luau", {"luau", "python", "rust"}),
     # The plugin host and runtime decide whether a guide's plugin passes.
     ("server/plugins/host/src/grant.rs", {"docs", "rust"}),
     ("server/plugins/runtime/src/bridge.rs", {"docs", "rust"}),
