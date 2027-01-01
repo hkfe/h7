@@ -841,6 +841,48 @@ fn agent_entries_carry_the_route_that_wrote_them_and_a_turn_start_its_route() {
 }
 
 #[test]
+fn a_coded_notice_carries_its_problem_from_its_backend() {
+    use pb::thread as t;
+    let limited = EventBody::Notice {
+        level: Level::Error,
+        code: Some("h7/backend_limited".into()),
+        text: "the plan limit is hit".into(),
+        cause: Some("usage report".into()),
+        next: None,
+    };
+    let b = on(kinds::NOTICE, limited.clone(), &work_route());
+    let ev = t::NoticeEvent::decode(b.as_slice()).unwrap();
+    // The old field keeps a renamed code's old name; the envelope has the new.
+    assert_eq!(ev.code.as_deref(), Some("h7/limited"));
+    let p = ev.problem.expect("a coded notice carries problem");
+    assert_eq!(
+        (p.code.as_str(), p.from.as_str(), p.cause.as_deref()),
+        ("h7/backend_limited", "backend:codex", Some("usage report"))
+    );
+    // With no route known, the server raised it.
+    let b = SchemaCodec::new()
+        .encode(&RecordBody::Event(limited))
+        .unwrap();
+    let ev = t::NoticeEvent::decode(b.as_ref()).unwrap();
+    assert_eq!(ev.problem.unwrap().from, "server");
+    // A notice with no code has no envelope.
+    let plain = EventBody::Notice {
+        level: Level::Info,
+        code: None,
+        text: "t".into(),
+        cause: None,
+        next: None,
+    };
+    let b = on(kinds::NOTICE, plain, &work_route());
+    assert!(
+        t::NoticeEvent::decode(b.as_slice())
+            .unwrap()
+            .problem
+            .is_none()
+    );
+}
+
+#[test]
 fn a_summary_turn_starts_with_its_route_and_purpose_summary() {
     use pb::thread as t;
     let codec = SchemaCodec::new();

@@ -163,7 +163,7 @@ pub fn parse_dir(dir: &Path) -> Result<Manifest, Vec<Problem>> {
                 m.warnings.push(
                     Problem::core(
                         &folder,
-                        codes::legacy::NAME_LEGACY,
+                        codes::MANIFEST_NAME_LEGACY,
                         format!("the name {folder:?} is allowed only in schema 1"),
                     )
                     .with_level(Severity::Warn),
@@ -215,7 +215,7 @@ pub fn parse_loose(file: &Path) -> Result<Manifest, Vec<Problem>> {
         m.warnings.push(
             Problem::core(
                 &name,
-                codes::legacy::NAME_LEGACY,
+                codes::MANIFEST_NAME_LEGACY,
                 format!("the name {name:?} is allowed only in schema 1"),
             )
             .with_level(Severity::Warn),

@@ -5,13 +5,14 @@
 
 import { type Clock, realClock, type Timer } from "../clock.js"
 import { H7Error } from "../errors.js"
+import { Codes } from "../gen/errors.js"
 import type { Transport } from "../gen/transport.js"
 
 /** How long after the service ended a subscription this asks again. */
 export const RESUBSCRIBE_MS = 1_000
 
 /** Ends after which the subscription is opened again, and how long after. */
-const AGAIN: Readonly<Record<string, number>> = { "h7/sdk_reconnected": 0, "h7/svc_busy": RESUBSCRIBE_MS, "h7/actor_cold": RESUBSCRIBE_MS }
+const AGAIN: Readonly<Record<string, number>> = { [Codes.SDK_RECONNECTED]: 0, [Codes.SVC_BUSY]: RESUBSCRIBE_MS, [Codes.ACTOR_COLD]: RESUBSCRIBE_MS }
 
 /**
  * Runs `fn` for each `event` of `service`, also over a reconnect. Events sent

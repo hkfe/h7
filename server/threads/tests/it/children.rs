@@ -490,6 +490,16 @@ async fn a_thread_that_asks_for_i2_is_told_it_runs_as_i1() {
     let told = fell_back_notices(&r, &t).await;
     assert_eq!(told.len(), 1, "told once, when it is created");
     assert_eq!(told[0].level, pb::thread::Level::Warn as i32);
+    // The envelope beside the old fields (error codes spec 9.3).
+    assert_eq!(told[0].code.as_deref(), Some(codes::ISOLATION_FELL_BACK));
+    let p = told[0]
+        .problem
+        .as_ref()
+        .expect("the notice carries problem");
+    assert_eq!(
+        (p.code.as_str(), p.from.as_str()),
+        (codes::ISOLATION_FELL_BACK, "server")
+    );
     let text = &told[0].text;
     let want = "this thread asked for isolation I2 (its own worktree) but runs as I1";
     assert!(text.starts_with(want), "{text}");

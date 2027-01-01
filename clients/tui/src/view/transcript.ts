@@ -18,7 +18,7 @@
 //
 //  • Done. hello.py reads a name.
 
-import type { Event, RouteTone } from "../model"
+import type { Event, RouteTone, ShownProblem } from "../model"
 import { markdownLines } from "./markdown"
 import { type Line, type Span, type Style, clip, fill, plain, span, width, wrap, wrapHanging } from "./text"
 import { thoughtWords } from "./thought"
@@ -48,9 +48,10 @@ export type Item =
   | { kind: "tool"; tool: Tool }
   /**
    * A notice; `id` is the server's (its Notice node), and `resolved` is set
-   * once the server removed it: it then shows plain, as an info line.
+   * once the server removed it: it then shows plain, as an info line. One
+   * with a `problem` shows its key hints and opens to its details.
    */
-  | { kind: "notice"; text: string; level: "info" | "warn" | "error"; id?: string; resolved?: boolean }
+  | { kind: "notice"; text: string; level: "info" | "warn" | "error"; id?: string; resolved?: boolean; problem?: ShownProblem }
   /** Lines shown as they are (help). */
   | { kind: "info"; lines: Line[] }
   /**
@@ -147,9 +148,13 @@ function finished(item: Item): boolean {
   }
 }
 
-/** Items that open: tools, thoughts, your long messages, and summaries. */
+/** Items that open: tools, thoughts, your long messages, summaries, and problems with details. */
 export const folds = (item: Item | undefined) =>
-  item?.kind === "tool" || item?.kind === "thinking" || item?.kind === "user" || (item?.kind === "route" && item.body !== undefined)
+  item?.kind === "tool" ||
+  item?.kind === "thinking" ||
+  item?.kind === "user" ||
+  (item?.kind === "route" && item.body !== undefined) ||
+  (item?.kind === "notice" && item.problem?.detail !== undefined)
 
 const T1: Style = { fg: "t1" }
 const T2: Style = { fg: "t2" }
@@ -399,7 +404,7 @@ export class Transcript {
         break
       }
       case "notice":
-        this.items.push({ kind: "notice", text: event.text, level: event.level })
+        this.items.push({ kind: "notice", text: event.text, level: event.level, ...(event.problem === undefined ? {} : { problem: event.problem }) })
         break
       case "turn_ended":
         this.close(now)
@@ -442,9 +447,9 @@ export class Transcript {
     else this.labels.delete(id)
   }
 
-  notice(text: string, level: "info" | "warn" | "error" = "info", id?: string) {
+  notice(text: string, level: "info" | "warn" | "error" = "info", id?: string, problem?: ShownProblem) {
     this.changes++
-    this.ownPush({ kind: "notice", text, level, ...(id === undefined ? {} : { id }) })
+    this.ownPush({ kind: "notice", text, level, ...(id === undefined ? {} : { id }), ...(problem === undefined ? {} : { problem }) })
   }
 
   /** The server removed notice `id`: each item of it shows as resolved. True when one was shown. */
@@ -905,9 +910,10 @@ export function itemLines(
       const warn = !item.resolved && item.level === "warn"
       // Each of its lines on rows of its own (a draft it shows has several).
       const lines = item.text.split(/\r\n?|\n/)
-      if (!error && !warn) return lines.flatMap((text) => (text ? wrap([span(text, T3)], columns) : [[]]))
+      const extra = item.problem && !item.resolved ? problemRows(item.problem, columns, open) : []
+      if (!error && !warn) return [...lines.flatMap((text) => (text ? wrap([span(text, T3)], columns) : [[]])), ...extra]
       const mark = error ? span("× ", { fg: "err" }) : span("! ", { fg: "accent" })
-      return lines.flatMap((text, i) => (i === 0 ? wrapHanging([mark, span(text, T1)], columns) : wrapHanging([span("  "), span(text, T1)], columns)))
+      return [...lines.flatMap((text, i) => (i === 0 ? wrapHanging([mark, span(text, T1)], columns) : wrapHanging([span("  "), span(text, T1)], columns))), ...extra]
     }
     case "info":
       return item.lines.flatMap((line) => wrapHanging(line, columns))
@@ -926,6 +932,20 @@ export function itemLines(
         ),
       ]
   }
+}
+
+/** The hint line under a notice with a problem: each key and what it does, and enter for the details. */
+export function hintLine(problem: ShownProblem, open: boolean): string {
+  const parts = problem.hints.map((h) => `${h.key} ${h.label}`)
+  if (problem.detail) parts.push(open ? "enter hides details" : "enter details")
+  return parts.join(" · ")
+}
+
+/** Under a notice with a problem: its details when open, then its key hints. */
+function problemRows(problem: ShownProblem, columns: number, open: boolean): Line[] {
+  const detail = open && problem.detail ? problem.detail.split(/\r\n?|\n/).flatMap((text) => wrapHanging([span("  "), span(text, T3)], columns)) : []
+  const hints = hintLine(problem, open)
+  return [...detail, ...(hints ? wrapHanging([span("  "), span(hints, T4)], columns) : [])]
 }
 
 /**

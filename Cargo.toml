@@ -37,6 +37,7 @@ members = [
     "server/services/impl/backends",
     "server/services/impl/config",
     "server/services/impl/notify",
+    "server/services/impl/problems",
     "server/services/impl/exec",
     "server/services/impl/files",
     "server/services/impl/history",

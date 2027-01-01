@@ -1,33 +1,69 @@
-// H7 0.6.0's coded errors (spec 10.2) as the TUI's ServerError codes. The
-// H7 code and next step stay in `details` and in the message.
+// H7 0.6.0's coded errors as the TUI's ServerError. The kind comes from the
+// code's class (error codes spec 10.2), never from the code's text; the H7
+// code, its next step and its problem stay in `details`. ServerError goes
+// once the TUI reads SDK models (contract plan (b) B10).
 
-import { H7Error } from "@h7/client"
+import { type ErrorClass, type ErrorCode, H7Error, isCode, type Problem } from "@h7/client"
+import { Codes } from "@h7/client/gen"
 
-import type { ErrorCode } from "../../model"
+import type { ErrorCode as Kind } from "../../model"
 import { ServerError } from "../port"
 
-function codeFor(code: string): ErrorCode {
-  if (code === "h7/busy" || code === "h7/wire_busy") return "busy"
-  if (code === "h7/sdk_closed" || code === "h7/sdk_reconnected" || code === "h7/sdk_not_attached") return "unavailable"
-  if (code === "h7/gateway_unknown_remote" || code === "h7/gateway_no_handler" || code === "h7/unknown_method") return "unavailable"
-  // Transient: the gateway is between attaches, or has too many streams open for now.
-  if (code === "h7/gateway_not_attached" || code === "h7/gateway_session_failed" || code === "h7/gateway_too_many_subs") return "unavailable"
-  // Plan 5's built-in codes, before the suffix rules below.
-  if (code === "h7/denied") return "forbidden"
-  if (code === "h7/bad_request" || code === "h7/conflict") return "bad_request"
-  if (code === "h7/sdk_timeout") return "deadline_exceeded"
-  if (code === "h7/sdk_refused" || code === "h7/wire_not_admitted") return "unauthorized"
-  if (code.endsWith("_too_large")) return "too_large"
-  if (code.endsWith("_not_found") || code.endsWith("_unknown") || code.endsWith("_missing")) return "not_found"
-  if (code.endsWith("_not_granted") || code.startsWith("h7/warden_")) return "forbidden"
-  if (code.endsWith("_bad_request") || code.endsWith("_invalid")) return "bad_request"
-  return "internal"
+/** The ServerError kind of each class; a class this client does not know is internal. */
+export const KIND_OF_CLASS: Readonly<Record<ErrorClass | "unknown", Kind>> = {
+  input: "bad_request",
+  grant: "forbidden",
+  config: "bad_request",
+  setup: "unavailable",
+  network: "unavailable",
+  backend: "unavailable",
+  plugin: "internal",
+  state: "not_found",
+  limit: "too_large",
+  transient: "busy",
+  h7: "internal",
+  info: "cancelled",
+  unknown: "internal",
+}
+
+/** What a ServerError made from an H7Error keeps in `details`. */
+export interface CodedDetails {
+  code: string
+  next: string
+  problem: Problem
 }
 
 export function toServerError(e: unknown): ServerError {
   if (e instanceof ServerError) return e
   if (!(e instanceof H7Error)) return new ServerError("internal", e instanceof Error ? e.message : String(e))
-  const code = codeFor(e.code)
   const message = e.next ? `${e.message} (${e.next})` : e.message
-  return new ServerError(code, message, code === "busy", e.retryAfterMs, { code: e.code, next: e.next })
+  const again = e.retry === "yes" || e.retry === "auto"
+  const details: CodedDetails = { code: e.code, next: e.next, problem: e.problem() }
+  return new ServerError(KIND_OF_CLASS[e.class], message, again, e.retryAfterMs, details)
+}
+
+/** The H7 code of a failed request: a ServerError keeps it in `details`, an H7Error has it as `code`. */
+export function h7Code(error: unknown): string | undefined {
+  if (error instanceof H7Error) return error.code
+  if (!(error instanceof ServerError)) return undefined
+  const code = (error.details as { code?: unknown } | undefined)?.code
+  return typeof code === "string" ? code : undefined
+}
+
+/** The problem of a failed request, when it carries one: an H7Error's, or the one a ServerError keeps. */
+export function problemOfError(error: unknown): Problem | undefined {
+  if (error instanceof H7Error) return error.problem()
+  if (!(error instanceof ServerError)) return undefined
+  return (error.details as { problem?: Problem } | undefined)?.problem
+}
+
+/** Whether a failed request carries `code`, or an old name of it (isCode). */
+export function failedWith(error: unknown, code: ErrorCode): boolean {
+  const got = h7Code(error)
+  return got !== undefined && isCode({ code: got }, code)
+}
+
+/** The link to the server closed under a request, or was dialed again: the SDK's own two codes. */
+export function linkClosed(error: unknown): boolean {
+  return failedWith(error, Codes.SDK_CLOSED) || failedWith(error, Codes.SDK_RECONNECTED)
 }

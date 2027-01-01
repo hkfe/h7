@@ -52,6 +52,7 @@ h7-svc-history = { path = "../services/impl/history" }
 h7-svc-net = { path = "../services/impl/net" }
 h7-svc-notices = { path = "../services/impl/notices" }
 h7-svc-notify = { path = "../services/impl/notify" }
+h7-svc-problems = { path = "../services/impl/problems" }
 h7-svc-search = { path = "../services/impl/search" }
 h7-svc-secrets = { path = "../services/impl/secrets" }
 h7-svc-storage = { path = "../services/impl/storage" }

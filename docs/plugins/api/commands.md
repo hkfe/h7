@@ -2,7 +2,7 @@
 
 # Commands
 
-H7's built-in commands (spec 12): /help /quit /version /account /plugin /log, the catalog's /model /mode /effort /backend (contract spec 6.5), and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, /account `accounts:use`, `stop` and `update_ready` `server:stop`.
+H7's built-in commands (spec 12): /help /quit /version /account /plugin /log /explain, the catalog's /model /mode /effort /backend (contract spec 6.5), and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, /explain `problems:read`, /account `accounts:use`, `stop` and `update_ready` `server:stop`.
 
 Version 1.5.0. Declare it under `[services]` in `plugin.toml` as `commands = "^1.5"`, then get it with `local Commands = h7:GetService("Commands")`.
 

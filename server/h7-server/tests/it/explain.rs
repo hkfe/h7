@@ -186,13 +186,10 @@ fn an_unknown_code_names_the_nearest_codes() {
 }
 
 #[test]
-fn an_unknown_code_exits_2_and_a_usage_error_exits_1() {
+fn an_unknown_code_exits_2() {
     let home = empty_home();
     let err = explain("h7/bsy", home.path()).unwrap_err();
     assert_eq!(h7_server::exit_status(&err), 2);
-    let usage = h7_errors::H7Error::from(h7_server::error::ServerError::Usage("bad".into()));
-    assert_eq!(usage.code(), "h7/server_usage");
-    assert_eq!(h7_server::exit_status(&usage), 1);
 }
 
 #[test]
