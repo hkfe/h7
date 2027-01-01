@@ -29,8 +29,8 @@ pub const OUTBOX: usize = 1024;
 
 /// Items that wait inside the VM while the outbox is full. Only a plugin
 /// that asks in a loop gets near it, so past it `post` throws
-/// `h7/plugin_flood`. An [`Outgoing::Answer`] is never refused: it waits
-/// past the cap.
+/// `h7/plugin_flood`. An [`Outgoing::Answer`] or [`Outgoing::Page`] is
+/// never refused: it waits past the cap.
 pub const BACKLOG: usize = 4096;
 
 /// Why an exported call this VM served failed (spec 10.2).
@@ -115,6 +115,12 @@ pub enum Outgoing {
     Answer {
         id: CallId,
         result: Result<String, AnswerError>,
+    },
+    /// The answer to the incoming `plugin.ask_page` the host numbered
+    /// `id`: one page of a paged ask's choices, or the error.
+    Page {
+        id: CallId,
+        result: Result<crate::ui::intent::Page, AnswerError>,
     },
     /// An intent for a window (contract spec 5.5): the host checks it,
     /// stamps its id and sender, and delivers it to `target`. Boxed, as
@@ -261,7 +267,9 @@ impl Outbox {
         }
         // An answer is owed, not asked for: the host bounds the calls a
         // plugin serves, so an answer always waits, in order.
-        if waiting.len() >= BACKLOG && !matches!(out, Outgoing::Answer { .. }) {
+        if waiting.len() >= BACKLOG
+            && !matches!(out, Outgoing::Answer { .. } | Outgoing::Page { .. })
+        {
             return Err(thrown(
                 PLUGIN_FLOOD,
                 format!("the plugin has {BACKLOG} requests waiting; it is asking in a loop"),

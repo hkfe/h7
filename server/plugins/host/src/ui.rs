@@ -420,6 +420,10 @@ pub fn stamp(plugin: &str, intent: &mut i::Intent, now_ms: u64) -> Result<(), Se
     if let Some(preview) = intent.ask.as_mut().and_then(|a| a.preview.as_mut()) {
         own_mount(plugin, preview)?;
     }
+    // A plugin pages only its own asks.
+    if let Some(source) = intent.ask.as_mut().and_then(|a| a.source.as_mut()) {
+        *source = plugin.to_string();
+    }
     // An error reply with a code carries the envelope (error codes spec
     // 11.4); its old code field keeps a renamed code's old name.
     if let Some(reply) = intent.reply.as_mut()
@@ -473,7 +477,8 @@ pub fn ask_wait_ms(ask: &i::Ask) -> u64 {
 /// The props of the live `Prompt` node an ask opens (`tree.Prompt`):
 /// `choices` holds the answers a client sends back (yes and no, or each
 /// pick's or multi's id), `choices_detail` their labels, `pattern` the
-/// regex the gateway checks a text answer against. `deadline_ms` comes
+/// regex the gateway checks a text answer against, `source` the plugin
+/// that pages a paged ask's choices (it lists none). `deadline_ms` comes
 /// before `status`, so the prompt desk sees an open prompt with its
 /// deadline.
 /// `state` is always open: the host removes the node once the ask ends.
@@ -500,6 +505,7 @@ pub fn prompt_props(
             "pattern",
             ask.pattern.clone().map_or(Value::Null, Value::Str),
         ),
+        ("source", ask.source.clone().map_or(Value::Null, Value::Str)),
         ("deadline_ms", Value::Time(deadline_ms)),
         ("state", Value::I64(i64::from(PromptState::Open as i32))),
         ("status", Value::Str("open".into())),

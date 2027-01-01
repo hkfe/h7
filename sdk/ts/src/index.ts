@@ -137,6 +137,9 @@ export {
 // Intents (contract spec 5.6): one-shot requests to this window, its IntentSurface, and notes.
 export {
   type AskGroup,
+  ASK_PAGE_MAX,
+  type AskPage,
+  type AskPages,
   askChoiceMatches,
   askGroups,
   askProblem,
@@ -148,6 +151,7 @@ export {
   IntentHandler,
   type IntentHandlerOptions,
   type IntentSurface,
+  loadAskPages,
   multiAnswer,
   NOTE_CAP,
   NOTE_MAX_TTL_MS,

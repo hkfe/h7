@@ -1081,7 +1081,8 @@ export class SdkServer implements LinkedServer {
    * An ask's prompt (it has a form). Only the window the ask went to pops
    * it up, through the intent (spec 5.4). Any other window may answer it,
    * so one with the ask's thread lists it as a question card in that chat,
-   * which pops nothing up; an ask with no thread shows only where it went.
+   * which pops nothing up; an ask with no thread, or a paged one, shows
+   * only where it went.
    */
   private askChanged(node: ReplicaNode): void {
     const address = node.address
@@ -1092,6 +1093,9 @@ export class SdkServer implements LinkedServer {
     }
     const thread = threadOf(address)
     if (!thread || this.intents.asking(address) || this.askCards.has(address)) return
+    // A paged ask lists no choices here and a card cannot page them, so it
+    // shows only where it went: typed text is no picked id.
+    if (typeof node.props.get("source") === "string") return
     const choices = askChoices(node)
     this.askCards.set(address, choices.map((c) => c.id))
     const asked = node.props.get("question")

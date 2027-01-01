@@ -8,7 +8,10 @@
 // A pick carries what intents 1.1.0 adds: each choice's group and
 // keywords, multi (ticks, answered as a list of ids), a text's pattern
 // (the App checks it before it answers) and the preview mount, which
-// hears the highlighted id through the SDK.
+// hears the highlighted id through the SDK. A paged ask (one with a
+// source) is paged from its plugin first, up to PAGED_ROWS choices, and
+// then shows as a pick that filters what came; its title says when more
+// were left.
 //
 // A mount or thread an intent names may reach the replica after the intent
 // (the plugin wrote the mount, then replied): it waits for it up to
@@ -17,7 +20,27 @@
 // or no chat open for it) is done, with a line in this window saying why.
 
 import { create } from "@bufbuild/protobuf"
-import { type Ask, AskForm, askGroups, type AskResult, DeclineReason, type Declined, DONE, type Done, type IntentSurface, type Note, problemOf, type ProblemWarnings, type Reply, Tone, type View, ViewKind } from "@h7/client"
+import {
+  type Ask,
+  type AskChoice,
+  AskForm,
+  askGroups,
+  type AskPages,
+  type AskResult,
+  DeclineReason,
+  type Declined,
+  DONE,
+  type Done,
+  type IntentSurface,
+  loadAskPages,
+  type Note,
+  problemOf,
+  type ProblemWarnings,
+  type Reply,
+  Tone,
+  type View,
+  ViewKind,
+} from "@h7/client"
 
 import { ReplySchema } from "@h7/client/pb/h7/svc/intents_pb"
 
@@ -27,6 +50,9 @@ import { shownProblem } from "./problem"
 
 /** How long an intent waits for the mount or thread it names to reach the replica. */
 export const VIEW_WAIT_MS = 3_000
+
+/** The most choices of a paged ask the TUI lists; the person filters them. */
+export const PAGED_ROWS = 1_000
 
 /** What the surface needs of the window's link to the server. */
 export interface IntentWindow {
@@ -146,10 +172,29 @@ export class TuiIntents implements IntentSurface {
     return this.view("close", view)
   }
 
-  ask(ask: Ask): Promise<AskResult> {
+  ask(ask: Ask, pages?: AskPages): Promise<AskResult> {
+    if (!ask.source || !pages) return this.show(ask, ask.choices)
+    return loadAskPages(pages, "", PAGED_ROWS).then(
+      (page) => {
+        // A paged ask that gave nothing has nothing to pick.
+        if (page.choices.length === 0) return this.failed(ask, "it has no choices")
+        // The TUI does not page again as the person types: it says the list is cut.
+        return this.show(page.more ? { ...ask, question: `${ask.question} (only the first ${PAGED_ROWS.toLocaleString("en")} are listed)` } : ask, page.choices)
+      },
+      (error: unknown) => this.failed(ask, error instanceof Error ? error.message : String(error)),
+    )
+  }
+
+  /** A paged ask whose choices did not come: a line says why, and it stays unanswered here. */
+  private failed(ask: Ask, why: string): AskResult {
+    this.reply(create(ReplySchema, { text: `could not list the choices of "${ask.question}": ${why}`, tone: Tone.WARN }))
+    return { cancelled: true }
+  }
+
+  private show(ask: Ask, listed: readonly AskChoice[]): Promise<AskResult> {
     const confirm = ask.form === AskForm.CONFIRM
     // A group's choices together, each group where its first choice is.
-    const choices = confirm ? [{ id: "yes", label: "Yes", detail: undefined }, { id: "no", label: "No", detail: undefined }] : askGroups(ask.choices).flatMap((g) => g.choices)
+    const choices = confirm ? [{ id: "yes", label: "Yes", detail: undefined }, { id: "no", label: "No", detail: undefined }] : askGroups(listed).flatMap((g) => g.choices)
     const text = !confirm && choices.length === 0
     const options: PickOption[] = choices.map((c) => ({
       label: c.label,

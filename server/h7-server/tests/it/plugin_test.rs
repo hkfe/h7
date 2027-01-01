@@ -94,6 +94,7 @@ fn the_window_drivers_go_through_the_real_intent_and_ui_event_paths() {
             "intents > asks > answers an ask as the person",
             "intents > asks > answers a multi with a list of ids",
             "intents > asks > refuses an answer off the ask's pattern, as the server does",
+            "intents > asks > pages a long list from the plugin's Source",
             "intents > asks > ends an ask as declined when its window's session ends",
             "intents > views > runs OnClose when the person closes a panel",
             "intents > views > closes a view as Intents gives it",

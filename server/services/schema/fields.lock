@@ -2363,6 +2363,7 @@ placeholder = 6
 preview = 8
 prompt = 1
 question = 3
+source = 11
 timeout_ms = 7
 who = 10
 
@@ -2379,6 +2380,7 @@ placeholder = "string?"
 preview = "View?"
 prompt = "address"
 question = "string"
+source = "string?"
 timeout_ms = "u64?"
 who = "AskWho?"
 
@@ -2821,6 +2823,32 @@ kind = "string"
 path = "string"
 surface = "string"
 value = "string"
+
+[messages."h7.svc.plugin.AskPageReply".live]
+choices = 1
+more = 2
+
+[messages."h7.svc.plugin.AskPageReply".retired]
+
+[messages."h7.svc.plugin.AskPageReply".types]
+choices = "list<intents.AskChoice>"
+more = "bool"
+
+[messages."h7.svc.plugin.AskPageRequest".live]
+caller = 5
+page = 3
+prompt = 1
+query = 2
+thread = 4
+
+[messages."h7.svc.plugin.AskPageRequest".retired]
+
+[messages."h7.svc.plugin.AskPageRequest".types]
+caller = "intents.Caller?"
+page = "u32"
+prompt = "address"
+query = "string"
+thread = "address?"
 
 [messages."h7.svc.plugin.CommandReply".live]
 ran = 1
@@ -5978,6 +6006,7 @@ deadline_ms = 4
 form = 7
 pattern = 11
 question = 1
+source = 12
 state = 10
 status = 3
 
@@ -5993,6 +6022,7 @@ deadline_ms = "time"
 form = "intents.AskForm?"
 pattern = "string?"
 question = "string"
+source = "string?"
 state = "PromptState?"
 status = "string"
 
@@ -6020,6 +6050,7 @@ deadline_ms = 4
 form = 7
 pattern = 11
 question = 1
+source = 12
 state = 10
 status = 3
 
@@ -6035,6 +6066,7 @@ deadline_ms = "time"
 form = "intents.AskForm?"
 pattern = "string?"
 question = "string"
+source = "string?"
 state = "PromptState?"
 status = "string"
 

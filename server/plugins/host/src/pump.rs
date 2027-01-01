@@ -15,13 +15,13 @@ use h7_kernel::{Address, Body, Ctx, Envelope, Grant, Kind, Letter, MsgId};
 use h7_plugins_runtime::error::{BAD_ARGUMENT, UNAVAILABLE};
 use h7_plugins_runtime::faults::Level;
 use h7_plugins_runtime::future::Failure;
-use h7_plugins_runtime::outbox::{CallId, Outgoing};
+use h7_plugins_runtime::outbox::{self, CallId, Outgoing};
 use h7_plugins_runtime::rt::{Entry, VmHandle};
 use h7_plugins_runtime::ui::intent::AskOutcome;
 use h7_plugins_runtime::{bridge, exports, stream};
 use h7_services_api::pb::common::{Call, call::Target};
 use h7_services_api::pb::intents as i;
-use h7_services_api::pb::plugin::{InvokeReply, InvokeRequest};
+use h7_services_api::pb::plugin::{AskPageReply, InvokeReply, InvokeRequest};
 use h7_services_api::registry;
 use h7_services_api::rt::{self, ServiceError};
 use h7_warden::Refusal;
@@ -770,23 +770,37 @@ impl PumpParts {
             Outgoing::Mount { id, mount } => self.ui_wake(UiChange::Mount { id, mount }),
             Outgoing::Accent { id, accent } => self.ui_wake(UiChange::Accent { id, accent }),
             Outgoing::Answer { id, result } => {
-                let Some((from, cause)) = lock(&self.answers).remove(&id) else {
-                    return;
-                };
-                let reply = match result {
-                    Ok(json) => rt::reply(Ok(InvokeReply { result: json }.encode_to_vec())),
-                    Err(e) => rt::reply(Err(ServiceError::new(&e.code, e.message, e.next))),
-                };
-                let l = letter(
-                    &self.ctx,
-                    Kind::Reply,
-                    from,
-                    Body::wire(reply.encode_to_vec()),
-                    Some(cause),
-                );
-                let _ = send_waiting(&self.ctx, l, None).await;
+                let reply = result.map(|json| InvokeReply { result: json }.encode_to_vec());
+                self.answer(id, reply).await;
+            }
+            Outgoing::Page { id, result } => {
+                let reply = result.map(|page| {
+                    AskPageReply {
+                        choices: page.choices,
+                        more: page.more,
+                    }
+                    .encode_to_vec()
+                });
+                self.answer(id, reply).await;
             }
         }
+    }
+
+    /// Replies to the incoming call the host numbered `id` (an exported
+    /// call or a page), if it still waits.
+    async fn answer(&self, id: CallId, reply: Result<Vec<u8>, outbox::AnswerError>) {
+        let Some((from, cause)) = lock(&self.answers).remove(&id) else {
+            return;
+        };
+        let reply = rt::reply(reply.map_err(|e| ServiceError::new(&e.code, e.message, e.next)));
+        let l = letter(
+            &self.ctx,
+            Kind::Reply,
+            from,
+            Body::wire(reply.encode_to_vec()),
+            Some(cause),
+        );
+        let _ = send_waiting(&self.ctx, l, None).await;
     }
 }
 

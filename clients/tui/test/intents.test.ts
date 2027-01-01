@@ -11,7 +11,7 @@ import { create, fromBinary, type MessageInitShape, toBinary } from "@bufbuild/p
 import { ActionMode, ActionSchema, OptionKind, OptionSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 import { AskChoiceSchema, AskForm, CommandReplySchema, type IntentSchema, IntentKind, Outcome, Tone, ViewKind, ViewSchema } from "@h7/client/pb/h7/svc/intents_pb"
 import { Action as RunAction, RunReplySchema } from "@h7/client/pb/h7/svc/commands_pb"
-import { KeyReplySchema, KeyRequestSchema, UiEventReplySchema, UiEventRequestSchema } from "@h7/client/pb/h7/svc/plugin_pb"
+import { AskPageReplySchema, AskPageRequestSchema, KeyReplySchema, KeyRequestSchema, UiEventReplySchema, UiEventRequestSchema } from "@h7/client/pb/h7/svc/plugin_pb"
 import { UiComponent as C, UiNodeSchema, UiShow, UiSlot } from "@h7/client/pb/h7/svc/plugins_pb"
 
 import { TuiIntents, VIEW_WAIT_MS } from "../src/connection/intents"
@@ -610,4 +610,61 @@ test("pack: esc on the pack view an intent opened tells the server", async () =>
   await changedUntil(w.app, () => w!.app.pager?.title === "team pack")
   press(w.app, "escape")
   await waitFor(() => w!.gw.closes.some((c) => c.view?.kind === ViewKind.PACK), "intents.closed")
+})
+
+test("ask: a paged ask lists its plugin's pages and answers with a paged id", async () => {
+  w = await sdkWorld()
+  const asked: string[] = []
+  w.gw.handle("demo", "ask_page", (args) => {
+    const r = fromBinary(AskPageRequestSchema, args)
+    asked.push(`${JSON.stringify(r.query)} ${r.page}`)
+    const ids = Array.from({ length: 30 }, (_, n) => `wt-${n + 1}`)
+    const choices = ids.slice(r.page * 10, (r.page + 1) * 10).map((id) => create(AskChoiceSchema, { id, label: id }))
+    return toBinary(AskPageReplySchema, create(AskPageReplySchema, { choices, more: r.page < 2 }))
+  })
+  prompt(w, AskForm.PICK, [])
+  send(w, { kind: IntentKind.ASK, ask: { prompt: PROMPT, form: AskForm.PICK, question: "Open which worktree?", source: "demo" } })
+  await changedUntil(w.app, () => w!.app.picker?.kind === "pick")
+  expect(asked).toEqual(['"" 0', '"" 1', '"" 2'])
+  w.advance(GUARD_MS)
+  type(w.app, "wt-27")
+  expect(pickerText(w)).toContain("wt-27")
+  press(w.app, "enter")
+  await waitFor(() => w!.gw.answers.length === 1, "the answer")
+  expect(w.gw.answers[0]).toMatchObject({ prompt: PROMPT, answer: "wt-27" })
+})
+
+test("ask: a paged ask with more than the TUI lists says its list is cut", async () => {
+  w = await sdkWorld()
+  w.gw.handle("demo", "ask_page", (args) => {
+    const r = fromBinary(AskPageRequestSchema, args)
+    const choices = Array.from({ length: 200 }, (_, n) => create(AskChoiceSchema, { id: `wt-${r.page * 200 + n}`, label: `wt-${r.page * 200 + n}` }))
+    return toBinary(AskPageReplySchema, create(AskPageReplySchema, { choices, more: true }))
+  })
+  prompt(w, AskForm.PICK, [])
+  send(w, { kind: IntentKind.ASK, ask: { prompt: PROMPT, form: AskForm.PICK, question: "Open which worktree?", source: "demo" } })
+  await changedUntil(w.app, () => w!.app.picker?.kind === "pick")
+  expect(w.app.picker?.kind === "pick" && w.app.picker.title).toBe("Open which worktree? (only the first 1,000 are listed)")
+})
+
+test("ask: another window's paged ask about this chat is no card here, so nothing typed answers it", async () => {
+  w = await sdkWorld()
+  const at = `${T1}/prompt/6`
+  // The form first, so the window knows it is an ask.
+  w.gw.set(at, "Prompt", "form", BigInt(AskForm.PICK), T1)
+  w.gw.set(at, "Prompt", "question", "Open which worktree?", T1)
+  w.gw.set(at, "Prompt", "source", "demo", T1)
+  w.gw.set(at, "Prompt", "choices", [], T1)
+  w.gw.set(at, "Prompt", "status", "open", T1)
+  // A plain ask after it, so the window has seen both.
+  const plain = `${T1}/prompt/7`
+  w.gw.set(plain, "Prompt", "form", BigInt(AskForm.CONFIRM), T1)
+  w.gw.set(plain, "Prompt", "question", "Remove it?", T1)
+  w.gw.set(plain, "Prompt", "choices", ["yes", "no"], T1)
+  w.gw.set(plain, "Prompt", "status", "open", T1)
+  await changedUntil(w.app, () => w!.app.cards.some((c) => c.kind === "questions"))
+  const cards = w.app.cards.filter((c) => c.kind === "questions")
+  expect(cards.map((c) => c.kind === "questions" && c.questions.questions[0]!.question)).toEqual(["Remove it?"])
+  expect(w.app.picker).toBeUndefined()
+  expect(w.gw.answers).toEqual([])
 })

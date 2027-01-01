@@ -29,8 +29,8 @@ use h7_plugins_runtime::{bridge, exports, future, hooks, loader, tasks, ui};
 use h7_services_api::pb::common::{Call, Event, Reply, StreamClose, call::Target, reply};
 use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugin::{
-    CommandReply, CommandRequest, ExportsReply, InvokeReply, InvokeRequest, KeyReply, KeyRequest,
-    UiEventReply, UiEventRequest,
+    AskPageRequest, CommandReply, CommandRequest, ExportsReply, InvokeReply, InvokeRequest,
+    KeyReply, KeyRequest, UiEventReply, UiEventRequest,
 };
 use h7_services_api::pb::plugins::{self as plugins_pb, RefusedEvent, StartedEvent, StoppedEvent};
 use h7_services_api::pb::prompt::ReplyRequest;
@@ -1237,6 +1237,47 @@ impl PluginActor {
                         )),
                         (None, Some(ui::Acted::Bad(why))) => Err(ServiceError::bad_request(why)),
                         (None, None) => Err(self.not_running()),
+                    }
+                }
+                Err(e) => Err(ServiceError::bad_request(e)),
+            },
+            // One page of a paged ask's choices, from the window that shows
+            // it. The pump replies when `Outgoing::Page { id }` comes.
+            "ask_page" => match AskPageRequest::decode(args.as_slice()) {
+                Ok(r) => {
+                    self.remember(r.caller.as_ref());
+                    let pid = r
+                        .prompt
+                        .parse::<Address>()
+                        .ok()
+                        .and_then(|a| a.id().map(String::from))
+                        .unwrap_or_else(|| r.prompt.clone());
+                    let ask = self
+                        .live
+                        .as_ref()
+                        .and_then(|l| lock(&l.asks).get(&pid).map(|a| a.call));
+                    match ask {
+                        None => Err(ServiceError::new(
+                            codes::PROMPT_UNKNOWN.as_str(),
+                            format!("{} has no open ask at {}", self.name, r.prompt),
+                            "the ask was answered or timed out",
+                        )),
+                        Some(ask) => match self
+                            .job(faults, Entry::Event, |lua| Ok(Outbox::of(lua)?.next_id()))
+                            .await
+                        {
+                            Some(id) => {
+                                if let Some(l) = self.live.as_ref() {
+                                    lock(&l.answers).insert(id, (letter.from.clone(), letter.id));
+                                }
+                                self.job(faults, Entry::Call, move |lua| {
+                                    intent::page(lua, id, ask, &r.query, r.page, r.caller)
+                                })
+                                .await;
+                                return;
+                            }
+                            None => Err(self.not_running()),
+                        },
                     }
                 }
                 Err(e) => Err(ServiceError::bad_request(e)),

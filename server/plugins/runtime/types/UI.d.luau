@@ -356,15 +356,30 @@ export type Choice = {
 	Keywords: { string }?,
 }
 
---- A question for the person. A pick and a multi need Choices.
+--- One page of a paged ask's choices: at most 200, and whether a next
+--- page has more.
+--- @since 3.0
+export type AskPage = {
+	Choices: { Choice },
+	More: boolean?,
+}
+
+--- A question for the person. A pick and a multi need Choices or a Source.
 --- @since 2.0
 export type AskSpec = {
 	--- "multi" (since 3.0): the person picks any number of the choices.
 	Form: "confirm" | "pick" | "multi" | "text",
 	--- At most 4096 bytes.
 	Question: string,
-	--- pick and multi only: at most 64.
+	--- pick and multi only: at most 200. Page a longer list with Source.
 	Choices: { Choice }?,
+	--- pick and multi only, instead of Choices: gives one page of the
+	--- choices for what the person typed (empty for all). Page 1 is the
+	--- first. A window asks for pages from the first, with an empty query,
+	--- until one has no More or it has listed enough; the TUI lists up to
+	--- 1,000 and says when more are left. It may wait.
+	--- @since 3.0
+	Source: ((query: string, page: number) -> AskPage)?,
 	Default: string?,
 	Placeholder: string?,
 	TimeoutMs: number?,

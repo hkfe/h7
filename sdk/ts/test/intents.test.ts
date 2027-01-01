@@ -4,6 +4,8 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf"
 import {
   Address,
   type Ask,
+  ASK_PAGE_MAX,
+  type AskPages,
   askChoiceMatches,
   AskForm,
   askGroups,
@@ -20,6 +22,7 @@ import {
   IntentHandler,
   IntentKind,
   type IntentSurface,
+  loadAskPages,
   newSeed,
   type Note,
   NOTE_TTL_MS,
@@ -40,7 +43,14 @@ import { FakeGateway } from "@h7/client/testing"
 
 import { Action as RunAction, RunReplySchema } from "../src/gen/pb/h7/svc/commands_pb.js"
 import { AskChoiceSchema, AskSchema, CommandReplySchema, NoteSchema } from "../src/gen/pb/h7/svc/intents_pb.js"
-import { KeyReplySchema, KeyRequestSchema, UiEventReplySchema, UiEventRequestSchema } from "../src/gen/pb/h7/svc/plugin_pb.js"
+import {
+  AskPageReplySchema,
+  AskPageRequestSchema,
+  KeyReplySchema,
+  KeyRequestSchema,
+  UiEventReplySchema,
+  UiEventRequestSchema,
+} from "../src/gen/pb/h7/svc/plugin_pb.js"
 import { fakeClock } from "../src/testing/clock"
 
 const NODE = Address.parse("h7://you/laptop")
@@ -62,6 +72,8 @@ class Recorder implements IntentSurface {
   readonly notes: Note[] = []
   declineOpen: Declined | undefined
   askWith: Promise<AskResult> | Declined = Promise.resolve({ cancelled: true })
+  /** The pages the last paged ask came with. */
+  pages: AskPages | undefined
 
   open(view: View): Done | Declined {
     this.calls.push(`open ${view.kind} ${view.mount ?? ""}`)
@@ -75,8 +87,9 @@ class Recorder implements IntentSurface {
     this.calls.push(`close ${view.kind} ${view.mount ?? ""}`)
     return DONE
   }
-  ask(ask: Ask): Promise<AskResult> | Declined {
+  ask(ask: Ask, pages?: AskPages): Promise<AskResult> | Declined {
     this.calls.push(`ask ${ask.question}`)
+    this.pages = pages
     return this.askWith
   }
   reply(reply: Reply): Done {
@@ -433,4 +446,82 @@ test("an ask with no preview sends no highlight; a preview that answers no selec
     Signal.onError = old
   }
   expect(errors).toEqual([])
+})
+
+/** A plugin that pages `count` items named `item-<n>`, `size` a page, keeping those that have the query. */
+function pager(gw: FakeGateway, count: number, size: number, heard: string[] = []) {
+  gw.handle("git", "ask_page", (args, from) => {
+    const r = fromBinary(AskPageRequestSchema, args)
+    heard.push(`${from.toString()} ${r.prompt} ${JSON.stringify(r.query)} ${r.page}`)
+    const found = Array.from({ length: count }, (_, n) => `item-${n + 1}`).filter((id) => id.includes(r.query))
+    const choices = found.slice(r.page * size, (r.page + 1) * size).map((id) => choice(id))
+    return toBinary(AskPageReplySchema, create(AskPageReplySchema, { choices, more: (r.page + 1) * size < found.length }))
+  })
+  return heard
+}
+
+test("a paged ask pages its choices from the plugin; their ids are its choices", async () => {
+  const { gw, c, surface, handler } = await setup()
+  const heard = pager(gw, 5_000, 100)
+  gw.set(P2, "Prompt", "question", "Which?", THREAD)
+  let answer: (r: AskResult) => void = () => {}
+  surface.askWith = new Promise((resolve) => (answer = resolve))
+  await push(gw, c, { id: "s1", kind: IntentKind.ASK, from: "plugin:git", ask: { prompt: P2, form: AskForm.PICK, question: "Which?", source: "git" } })
+  const pages = surface.pages!
+  const first = await pages.page("", 0)
+  expect(first.choices).toHaveLength(100)
+  expect(first.more).toBe(true)
+  const found = await handler.askPage(P2, "item-4999", 0)
+  expect(found.choices.map((c) => c.id)).toEqual(["item-4999"])
+  expect(found.more).toBe(false)
+  expect(heard).toEqual([`${ME.toString()} ${P2} "" 0`, `${ME.toString()} ${P2} "item-4999" 0`])
+  answer({ answer: "item-4999" })
+  await settle()
+  await settle()
+  expect(gw.answers.map((a) => [a.prompt, a.answer])).toEqual([[P2, "item-4999"]])
+  const gone = await handler.askPage(P2, "", 0).catch((e: unknown) => e)
+  expect(gone instanceof H7Error && gone.code).toBe("h7/prompt_unknown")
+})
+
+test("a paged ask's answer must come from its pages", async () => {
+  const { gw, c, surface } = await setup()
+  pager(gw, 10, 5)
+  gw.set(P2, "Prompt", "question", "Which?", THREAD)
+  let answer: (r: AskResult) => void = () => {}
+  surface.askWith = new Promise((resolve) => (answer = resolve))
+  await push(gw, c, { id: "s2", kind: IntentKind.ASK, from: "plugin:git", ask: { prompt: P2, form: AskForm.MULTI, question: "Which?", source: "git" } })
+  await surface.pages!.page("", 0)
+  answer({ answers: ["item-1", "item-9"] })
+  await settle()
+  await settle()
+  expect(gw.answers).toEqual([])
+  expect(surface.replies.map((r) => r.text)).toEqual(['"item-9" is not one of the ask\'s choices'])
+})
+
+test("askProblem: a paged ask's ids are the ones its pages gave", () => {
+  const paged = create(AskSchema, { prompt: P2, form: AskForm.PICK, question: "Which?", source: "git" })
+  expect(askProblem(paged, { answer: "a" })).toBe('"a" is not one of the ask\'s choices')
+  expect(askProblem(paged, { answer: "a" }, new Set(["a"]))).toBeUndefined()
+  const multi = create(AskSchema, { prompt: P2, form: AskForm.MULTI, question: "Which?", source: "git" })
+  expect(askProblem(multi, { answers: ["a", "b"] }, new Set(["a"]))).toBe('"b" is not one of the ask\'s choices')
+})
+
+test("loadAskPages pages until there is no more, or the cap", async () => {
+  const asked: number[] = []
+  const pages: AskPages = {
+    page: async (_query, page) => {
+      asked.push(page)
+      const ids = Array.from({ length: 10 }, (_, n) => `p${page}-${n}`)
+      return { choices: ids.map((id) => choice(id)), more: page < 4 }
+    },
+  }
+  const all = await loadAskPages(pages, "", 1_000)
+  expect(all.choices).toHaveLength(50)
+  expect(all.more).toBe(false)
+  asked.length = 0
+  const some = await loadAskPages(pages, "", 25)
+  expect(some.choices).toHaveLength(25)
+  expect(some.more).toBe(true)
+  expect(asked).toEqual([0, 1, 2])
+  expect(ASK_PAGE_MAX).toBe(200)
 })

@@ -9,7 +9,9 @@
 // ids, choices may sit under a group heading and be found by keywords, a
 // text answer must match the ask's pattern, and a preview mount of the
 // asking plugin hears the highlighted id. The SDK checks each answer before
-// it sends it; the server checks it again.
+// it sends it; the server checks it again. A paged ask (one with a source)
+// lists no choices: the window pages them from the plugin with
+// plugin.ask_page, and its answer is checked against the pages it got.
 
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf"
 
@@ -39,7 +41,14 @@ import {
   type View,
   ViewKind,
 } from "../gen/pb/h7/svc/intents_pb.js"
-import { KeyReplySchema, KeyRequestSchema, UiEventReplySchema, UiEventRequestSchema } from "../gen/pb/h7/svc/plugin_pb.js"
+import {
+  AskPageReplySchema,
+  AskPageRequestSchema,
+  KeyReplySchema,
+  KeyRequestSchema,
+  UiEventReplySchema,
+  UiEventRequestSchema,
+} from "../gen/pb/h7/svc/plugin_pb.js"
 import { Signal } from "../signal.js"
 import type { H7Client } from "./client.js"
 import type { ClientWarning, Warnings } from "./warnings.js"
@@ -121,18 +130,19 @@ export function patternProblem(ask: Pick<Ask, "pattern">, text: string): string 
 /**
  * Why `result` is not an answer to `ask`: a pick's or a multi's id that is
  * not one of its choices, a multi answered with one id, or a text that does
- * not match the pattern. Undefined when it is fine to send.
+ * not match the pattern. Undefined when it is fine to send. A paged ask's
+ * choices are the ids of the pages the window got (`paged`).
  */
-export function askProblem(ask: Ask, result: AskResult): string | undefined {
+export function askProblem(ask: Ask, result: AskResult, paged?: ReadonlySet<string>): string | undefined {
   if ("cancelled" in result) return undefined
-  const ids = new Set(ask.choices.map((c) => c.id))
+  const ids = ask.source ? (paged ?? new Set<string>()) : new Set(ask.choices.map((c) => c.id))
   if ("answers" in result) {
     if (ask.form !== AskForm.MULTI) return "only a multi is answered with a list"
     const bad = result.answers.find((id) => !ids.has(id))
     return bad === undefined ? undefined : `${JSON.stringify(bad)} is not one of the ask's choices`
   }
   if (ask.form === AskForm.MULTI) return "a multi is answered with a list"
-  if (ask.form === AskForm.PICK && ids.size > 0 && !ids.has(result.answer)) return `${JSON.stringify(result.answer)} is not one of the ask's choices`
+  if (ask.form === AskForm.PICK && (ids.size > 0 || ask.source) && !ids.has(result.answer)) return `${JSON.stringify(result.answer)} is not one of the ask's choices`
   return patternProblem(ask, result.answer)
 }
 
@@ -145,6 +155,35 @@ export function askProblem(ask: Ask, result: AskResult): string | undefined {
  */
 export const PREVIEW_EVENT = { path: "", kind: "select" } as const
 
+/** One page of a paged ask's choices: at most ASK_PAGE_MAX, and whether a next page has more. */
+export interface AskPage {
+  readonly choices: readonly AskChoice[]
+  readonly more: boolean
+}
+
+/** Pages a paged ask's choices from the asking plugin. Page 0 is the first. */
+export interface AskPages {
+  page(query: string, page: number): Promise<AskPage>
+}
+
+/** The most choices one page holds, and an ask lists inline. */
+export const ASK_PAGE_MAX = 200
+
+/**
+ * Pages `pages` for `query` from the first page until one says there is no
+ * more, or `max` choices came: the choices in order, and whether more were
+ * left. For a client that lists a paged ask whole.
+ */
+export async function loadAskPages(pages: AskPages, query: string, max: number): Promise<AskPage> {
+  const choices: AskChoice[] = []
+  for (let n = 0; ; n++) {
+    const page = await pages.page(query, n)
+    choices.push(...page.choices)
+    if (!page.more || page.choices.length === 0) return { choices, more: false }
+    if (choices.length >= max) return { choices: choices.slice(0, max), more: true }
+  }
+}
+
 /** What a client implements to honour intents. Every client does every ViewKind (spec 10). */
 export interface IntentSurface {
   /** Show a view and move focus to it. Opening an open view brings it forward. */
@@ -153,8 +192,11 @@ export interface IntentSurface {
   focus(view: View): Done | Declined
   /** Close a view. Closing a closed view is done, not an error. */
   close(view: View): Done | Declined
-  /** Ask the person; the SDK answers the prompt with the result. */
-  ask(ask: Ask): Promise<AskResult> | Declined
+  /**
+   * Ask the person; the SDK answers the prompt with the result. A paged ask
+   * (its `source` set) has no choices: `pages` gives them, a page at a time.
+   */
+  ask(ask: Ask, pages?: AskPages): Promise<AskResult> | Declined
   /** Text for whoever ran a command or pressed a key, in this window. */
   reply(reply: Reply): Done
   /** A note was queued (see IntentHandler.toasts); the client draws the queue. */
@@ -292,6 +334,8 @@ export class IntentHandler {
   private readonly seen = new Set<string>()
   /** Asks shown and not yet answered, by prompt: their preview hears the highlight. */
   private readonly asking = new Map<string, Ask>()
+  /** The ids each paged ask's pages gave, by prompt, while it is shown. */
+  private readonly paged = new Map<string, Set<string>>()
   private readonly stop: () => void
   private readonly name: string
 
@@ -356,7 +400,8 @@ export class IntentHandler {
   async highlight(prompt: string, id: string): Promise<boolean> {
     const ask = this.asking.get(prompt)
     const preview = ask?.preview
-    if (!ask || !preview?.plugin || !preview.mount || !ask.choices.some((c) => c.id === id)) return false
+    const known = ask?.source ? this.paged.get(prompt)?.has(id) === true : ask?.choices.some((c) => c.id === id) === true
+    if (!ask || !preview?.plugin || !preview.mount || !known) return false
     const req = create(UiEventRequestSchema, { mount: preview.mount, path: PREVIEW_EVENT.path, kind: PREVIEW_EVENT.kind, value: id })
     const at = this.client.node.child("plugin", preview.plugin).toString()
     try {
@@ -365,6 +410,26 @@ export class IntentHandler {
       if (!(e instanceof H7Error && e.code === Codes.PLUGIN_UI_UNKNOWN)) Signal.onError(e)
       return false
     }
+  }
+
+  /**
+   * One page of the paged ask for `prompt`: plugin.ask_page at its plugin,
+   * with what the person typed (empty for all) and the page, from 0. The
+   * gateway stamps the caller. Its ids count as the ask's choices until it
+   * ends. An ask gone, or one with no source, fails h7/prompt_unknown.
+   */
+  async askPage(prompt: string, query: string, page: number): Promise<AskPage> {
+    const ask = this.asking.get(prompt)
+    if (!ask?.source) {
+      const code = Codes.PROMPT_UNKNOWN
+      throw new H7Error(code, CODES[code].message, { next: CODES[code].next })
+    }
+    const req = create(AskPageRequestSchema, { prompt, query, page })
+    const at = this.client.node.child("plugin", ask.source).toString()
+    const out = fromBinary(AskPageReplySchema, await this.client.transport.call(at, "ask_page", toBinary(AskPageRequestSchema, req)))
+    const seen = this.paged.get(prompt)
+    if (seen) for (const c of out.choices) seen.add(c.id)
+    return { choices: out.choices, more: out.more }
   }
 
   /** The person closed a view a plugin opened (esc, a close button, switching away). */
@@ -405,10 +470,13 @@ export class IntentHandler {
       case IntentKind.ASK: {
         if (!i.ask) return missing("ask")
         // Known before the surface draws it, so its first highlight reaches the preview.
-        this.asking.set(i.ask.prompt, i.ask)
-        const r = this.surface.ask(i.ask)
+        const ask = i.ask
+        this.asking.set(ask.prompt, ask)
+        if (ask.source) this.paged.set(ask.prompt, new Set())
+        const pages: AskPages | undefined = ask.source ? { page: (query, page) => this.askPage(ask.prompt, query, page) } : undefined
+        const r = this.surface.ask(ask, pages)
         if (isDeclined(r)) {
-          this.asking.delete(i.ask.prompt)
+          this.forget(ask)
           return this.decline(i, r)
         }
         void this.answer(i.ask, r)
@@ -431,7 +499,7 @@ export class IntentHandler {
       const r = await result
       if ("cancelled" in r) return
       // The window should have checked it: one it did not is never sent.
-      const problem = askProblem(ask, r)
+      const problem = askProblem(ask, r, this.paged.get(ask.prompt))
       if (problem !== undefined) {
         this.surface.reply(create(ReplySchema, { text: problem, tone: Tone.WARN }))
         return
@@ -441,8 +509,15 @@ export class IntentHandler {
     } catch (e) {
       Signal.onError(e)
     } finally {
-      if (this.asking.get(ask.prompt) === ask) this.asking.delete(ask.prompt)
+      this.forget(ask)
     }
+  }
+
+  /** The ask ended here: its preview and its pages go. */
+  private forget(ask: Ask): void {
+    if (this.asking.get(ask.prompt) !== ask) return
+    this.asking.delete(ask.prompt)
+    this.paged.delete(ask.prompt)
   }
 
   /** Raises `w` in the handler's warnings and in the client's one sink. */

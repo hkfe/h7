@@ -35,6 +35,7 @@ local METHODS = {
 	"Intents",
 	"Replies",
 	"Answer",
+	"Page",
 	"Close",
 	"EndSession",
 	"Workspace",
