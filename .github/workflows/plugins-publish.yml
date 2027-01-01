@@ -18,6 +18,12 @@ name: Plugins publish
 # index.json for H7 0.6.0 and older, until 0.6.2), which
 # devtools/scripts/site-build.sh serves at h7.adam.lol/plugins/.
 #
+# Each version the weekly compat matrix lists (compat.json on the
+# plugin-compat branch, from the Plugins compat workflow) gets
+# `works_with`, the H7 versions its specs passed on (plugin API v3 spec
+# 17.8). The daily run picks up Monday's matrix; with no matrix yet the
+# index keeps what it had.
+#
 # Beside it goes the signed revocation feed (plugin API v3 spec 17.4):
 # devtools/registry/revoke.py turns plugins/revoked.toml into revoked.json,
 # signed with the same key, with a seq one higher than the last feed and
@@ -59,6 +65,7 @@ on:
       - "server/plugins/host/src/packages/keys.toml"
       - "devtools/plugins/sign_plugin.py"
       - "devtools/registry/revoke.py"
+      - "devtools/registry/compat.py"
       - "devtools/registry/scan.py"
       - "devtools/registry/analytics_hosts.txt"
       - ".github/workflows/plugins-publish.yml"
@@ -80,6 +87,7 @@ concurrency:
 
 env:
   INDEX_BRANCH: plugin-index
+  COMPAT_BRANCH: plugin-compat
 
 jobs:
   key:
@@ -264,6 +272,17 @@ jobs:
           else
             echo "No $INDEX_BRANCH branch yet: the first publish."
           fi
+      # Data only: sign_plugin.py reads it as JSON.
+      - name: The compat matrix
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --heads origin "$COMPAT_BRANCH" > /dev/null; then
+            git fetch --no-tags --depth=1 origin "$COMPAT_BRANCH"
+            git show FETCH_HEAD:compat.json > "$RUNNER_TEMP/compat.json" || rm -f "$RUNNER_TEMP/compat.json"
+          fi
+          if [ ! -f "$RUNNER_TEMP/compat.json" ]; then
+            echo "No compat matrix yet: works_with stays as it was."
+          fi
       # Only this repo's Python reads the plugins' files here, as text.
       - name: Scan every plugin
         run: |
@@ -284,6 +303,7 @@ jobs:
           [ -n "$STABLE" ] && args+=(--stable-version "$STABLE")
           [ -f "$RUNNER_TEMP/stable/keys.toml" ] && args+=(--stable-keys "$RUNNER_TEMP/stable/keys.toml")
           [ -d "$RUNNER_TEMP/stable/schema" ] && args+=(--stable-schema "$RUNNER_TEMP/stable/schema")
+          [ -f "$RUNNER_TEMP/compat.json" ] && args+=(--compat "$RUNNER_TEMP/compat.json")
           python devtools/plugins/sign_plugin.py publish \
             --packed "$RUNNER_TEMP/packed" --plugins plugins --registry plugins/registry.toml \
             --signatures plugins/signatures.toml \
