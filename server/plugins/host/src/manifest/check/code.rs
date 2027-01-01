@@ -861,13 +861,13 @@ impl<'a> Lints<'a> {
                 let message = format!(
                     "Input:Complete registers a completer for {name:?}, which plugin.toml does not declare; add [commands.{name}]"
                 );
-                self.at(f, i + 1, codes::legacy::BINDING_UNDECLARED, message);
+                self.at(f, i + 1, codes::CHECK_BINDING_UNDECLARED, message);
             }
             Some(decl) if !decl.args.iter().any(|a| a.complete) => {
                 let message = format!(
                     "Input:Complete registers a completer for {name:?}, but no argument of [commands.{name}] has complete = true, so it is never called"
                 );
-                self.at(f, i + 1, codes::legacy::BINDING_UNDECLARED, message)
+                self.at(f, i + 1, codes::CHECK_BINDING_UNDECLARED, message)
                     .level = Severity::Warn;
             }
             Some(_) => {}

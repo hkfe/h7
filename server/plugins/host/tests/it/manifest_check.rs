@@ -768,7 +768,7 @@ fn a_completer_needs_a_declared_command_with_an_arg_it_completes() {
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
     let undeclared: Vec<(String, u32)> = check_dir(&dir)
         .into_iter()
-        .filter(|p| p.code.as_str() == "h7/binding_undeclared")
+        .filter(|p| p.code.as_str() == "h7/check_binding_undeclared")
         .map(|p| (p.level.as_str().to_string(), p.at.unwrap().1))
         .collect();
     assert_eq!(
