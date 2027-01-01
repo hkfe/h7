@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use h7_identity::Level;
 use h7_kernel::notice::{Notice, NoticeSink};
 use h7_services_api::pb::notices as n;
+use h7_services_api::pb::problems;
 use h7_services_host::own_log::read_all;
 use h7_services_host::testing::{TestEnv, unary};
 use h7_services_host::{CallCtx, Hosted};
@@ -30,6 +31,7 @@ fn raise_req(level: &str, code: &str, message: &str) -> n::RaiseRequest {
         code: code.into(),
         message: message.into(),
         next: String::new(),
+        problem: None,
     }
 }
 
@@ -78,6 +80,7 @@ async fn raise_list_clear() {
             code: "notes/sync_failed".into(),
             message: "sync failed".into(),
             next: "check the network".into(),
+            problem: None,
         },
     )
     .await
@@ -175,6 +178,7 @@ async fn text_is_one_line_and_cut() {
             code: "notes/a".into(),
             message: " a\r\nb ".into(),
             next: "c\nd".into(),
+            problem: None,
         },
     )
     .await
@@ -301,6 +305,48 @@ async fn kernel_notices_become_tree_notices() {
         ("restarted twice", "see /log")
     );
     assert_eq!(open[0].source, env.addr("thread/1").to_string());
+    let p = open[0]
+        .problem
+        .as_ref()
+        .expect("a kernel notice carries problem");
+    assert_eq!(
+        (p.code.as_str(), p.from.as_str()),
+        ("h7/actor_restarted", "server")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kernel_notice_about_a_plugin_is_from_that_plugin() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let log = env.addr("svc/notices");
+    let sink = NoticesSink::new(
+        Arc::clone(&store),
+        log.clone(),
+        tokio::runtime::Handle::current(),
+    );
+    sink.notice(Notice::new(
+        "h7/plugin_error",
+        env.addr("plugin/notes"),
+        "notes stopped",
+        "see the plugin log",
+    ));
+    assert_eq!(wait_for(&store, &log, 1).await, 1);
+    let open = open_notices(&read_all(&store, &log, 10).await.unwrap());
+    // It agrees with the plugin's other carriers, and its old level is its
+    // severity's (`h7/plugin_error` is an error).
+    let p = open[0]
+        .problem
+        .as_ref()
+        .expect("a kernel notice carries problem");
+    assert_eq!(
+        (p.code.as_str(), p.from.as_str()),
+        ("h7/plugin_error", "plugin:notes")
+    );
+    assert_eq!(
+        (open[0].code.as_str(), open[0].level.as_str()),
+        ("h7/plugin_error", "error")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -546,4 +592,78 @@ async fn the_hook_hears_of_every_entry() {
     sink.notice(Notice::new("h7/actor_restarted", thread, "x", "y"));
     let told = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await;
     assert_eq!(told.unwrap().unwrap(), log);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_known_code_gets_the_envelope_and_keeps_the_old_name() {
+    let env = TestEnv::new();
+    let svc = Notices::new(env.store());
+    let core = env.i0(&["*"]);
+    raise(&svc, &core, "h7/backend_limited").await.unwrap();
+    let open = list(&svc, &core, None).await;
+    assert_eq!(
+        open[0].code, "h7/limited",
+        "the old field keeps the old name"
+    );
+    let p = open[0].problem.clone().unwrap();
+    assert_eq!(p.code, "h7/backend_limited");
+    assert_eq!(p.from, "server");
+    assert_eq!(p.message, "something happened");
+    // A code H7 does not know goes without one.
+    let plugin = plugin_notes(&env);
+    raise(&svc, &plugin, "notes/x").await.unwrap();
+    let open = list(&svc, &plugin, None).await;
+    assert!(open[0].problem.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_raised_problem_fills_the_old_fields() {
+    let env = TestEnv::new();
+    let svc = Notices::new(env.store());
+    let plugin = plugin_notes(&env);
+    let req = n::RaiseRequest {
+        problem: Some(problems::Problem {
+            code: "notes/synced".into(),
+            message: "synced\nall of it".into(),
+            next: "nothing to do".into(),
+            severity: problems::Severity::Info as i32,
+            from: "server".into(),
+            ..problems::Problem::default()
+        }),
+        ..raise_req("error", "ignored/x", "ignored")
+    };
+    call::<n::RaiseReply>(&svc, &plugin, "raise", req)
+        .await
+        .unwrap();
+    let open = list(&svc, &plugin, None).await;
+    let x = &open[0];
+    assert_eq!(
+        (
+            x.level.as_str(),
+            x.code.as_str(),
+            x.message.as_str(),
+            x.next.as_str()
+        ),
+        ("info", "notes/synced", "synced all of it", "nothing to do")
+    );
+    assert_eq!(
+        x.problem.as_ref().unwrap().from,
+        "plugin:notes",
+        "the server stamps from"
+    );
+    // Its area is checked like a code's.
+    let other = n::RaiseRequest {
+        problem: Some(problems::Problem {
+            code: "other/x".into(),
+            message: "m".into(),
+            ..problems::Problem::default()
+        }),
+        ..raise_req("warn", "notes/x", "m")
+    };
+    assert_eq!(
+        call::<n::RaiseReply>(&svc, &plugin, "raise", other)
+            .await
+            .unwrap_err(),
+        "h7/notices_bad_notice"
+    );
 }

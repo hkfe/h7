@@ -894,12 +894,7 @@ impl Session {
             Ok((None, Err(e))) => {
                 if let Some((id, _)) = &self.attach {
                     let id = *id;
-                    let f = g::Failure {
-                        code: e.code,
-                        message: e.message,
-                        next: e.next,
-                        retry_after_ms: 0,
-                    };
+                    let f = codec::failure_of(e);
                     self.push_event(
                         id,
                         g::ServerEvent {

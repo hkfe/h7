@@ -1859,6 +1859,7 @@ dependencies = [
  "h7-svc-net",
  "h7-svc-notices",
  "h7-svc-notify",
+ "h7-svc-problems",
  "h7-svc-search",
  "h7-svc-secrets",
  "h7-svc-storage",
@@ -2198,6 +2199,18 @@ dependencies = [
  "h7-services-host",
  "prost",
  "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "h7-svc-problems"
+version = "0.6.0-dev"
+dependencies = [
+ "h7-errors",
+ "h7-identity",
+ "h7-services-api",
+ "h7-services-host",
+ "prost",
  "tokio",
 ]
 

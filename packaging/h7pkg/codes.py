@@ -4967,10 +4967,10 @@ CODES = {
     "h7/problems_unknown_code": {
         "area": "problems",
         "title": "No such error code",
-        "message": "",
-        "next": "check the spelling; h7 explain --list lists every code",
+        "message": "{code} is not a code H7 or a loaded plugin knows",
+        "next": "check the spelling; h7 explain --list shows every code",
         "fix": "",
-        "doc": "h7 explain or /explain was given a code that neither H7 nor an installed plugin declares.",
+        "doc": "Neither H7 nor a loaded plugin declares this code.",
         "class": "input",
         "severity": "error",
         "fixer": "person",
@@ -4979,7 +4979,7 @@ CODES = {
         "caller_fault": False,
         "link": None,
         "once": [],
-        "fields": [],
+        "fields": ["code"],
         "since": "0.6.0",
         "deprecated": None,
         "replaces": []

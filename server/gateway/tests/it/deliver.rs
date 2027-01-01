@@ -168,6 +168,7 @@ fn intent(id: &str, kind: i::IntentKind, from: &str) -> i::Intent {
             tone: i::Tone::Normal as i32,
             code: None,
             next: None,
+            problem: None,
         }),
         ..Default::default()
     }

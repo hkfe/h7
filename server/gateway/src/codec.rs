@@ -199,11 +199,19 @@ pub fn close(e: Option<&GatewayError>) -> c::StreamClose {
 
 /// An in-stream refusal on the attach stream.
 pub fn failure(e: &GatewayError) -> g::Failure {
+    failure_of(service_error(e))
+}
+
+/// A failed call as an in-stream refusal: `problem` set, the old fields
+/// filled from it (error codes spec 9.3).
+pub fn failure_of(e: rt::ServiceError) -> g::Failure {
+    let problem = h7_services_api::problem::problem_of(&e);
     g::Failure {
-        code: e.code().to_owned(),
-        message: e.to_string(),
-        next: e.next_step().to_owned(),
-        retry_after_ms: e.retry_after().map_or(0, millis),
+        code: h7_services_api::problem::legacy_code(&problem.code).to_owned(),
+        message: e.message,
+        next: problem.next.clone(),
+        retry_after_ms: problem.retry_after_ms.unwrap_or(0),
+        problem: Some(problem),
     }
 }
 

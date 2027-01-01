@@ -31,11 +31,12 @@ use h7_plugins_runtime::outbox::{AccentOut, CallId, MountOut};
 use h7_plugins_runtime::ui::intent::{COMMAND_UNHANDLED, INTENT_NOT_YOURS, REPLY_WAIT};
 use h7_services_api::pb::intents as i;
 use h7_services_api::pb::tree::PromptState;
+use h7_services_api::problem::legacy_code;
 use h7_services_api::rt::ServiceError;
 use h7_statetree::Value;
 use prost::Message;
 
-use crate::actor::{Stamped, Wake};
+use crate::actor::{Stamped, Wake, plugin_problem};
 
 /// How many tree writes (a mount or accent set or removed) one plugin
 /// makes in any second.
@@ -319,13 +320,22 @@ pub type Owed = Arc<Mutex<BTreeMap<String, Option<String>>>>;
 /// The reply intent that closes a pending reply the plugin can no longer
 /// give: it stopped or restarted first.
 pub fn stopped_reply(plugin: &str, request: &str) -> i::Intent {
+    let text = format!("{plugin} stopped before it answered");
+    let next = format!("/plugin log {plugin}");
     i::Intent {
         kind: i::IntentKind::Reply as i32,
         reply: Some(i::Reply {
-            text: format!("{plugin} stopped before it answered"),
+            problem: Some(plugin_problem(
+                plugin,
+                COMMAND_UNHANDLED.as_str(),
+                &text,
+                &next,
+                "",
+            )),
+            text,
             tone: i::Tone::Error as i32,
-            code: Some(COMMAND_UNHANDLED.to_string()),
-            next: Some(format!("/plugin log {plugin}")),
+            code: Some(legacy_code(COMMAND_UNHANDLED.as_str()).to_string()),
+            next: Some(next),
         }),
         request: Some(request.to_string()),
         ..i::Intent::default()
@@ -398,6 +408,17 @@ pub fn stamp(plugin: &str, intent: &mut i::Intent, now_ms: u64) -> Result<(), Se
                 return Err(not_yours(plugin, &format!("{other}'s mount {mount}")));
             }
         }
+    }
+    // An error reply with a code carries the envelope (error codes spec
+    // 11.4); its old code field keeps a renamed code's old name.
+    if let Some(reply) = intent.reply.as_mut()
+        && reply.tone == i::Tone::Error as i32
+        && reply.problem.is_none()
+        && let Some(code) = reply.code.clone()
+    {
+        let next = reply.next.clone().unwrap_or_default();
+        reply.problem = Some(plugin_problem(plugin, &code, &reply.text, &next, ""));
+        reply.code = Some(legacy_code(&code).to_string());
     }
     intent.from = format!("plugin:{plugin}");
     intent.id = intent_id(plugin, now_ms);
