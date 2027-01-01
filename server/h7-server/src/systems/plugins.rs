@@ -55,6 +55,7 @@ use h7_warden::Classify;
 use tokio::sync::watch;
 
 use super::services::ServicesSystem;
+use super::threads::PluginChains;
 use super::{Route, SchemaClassify, System, SystemCtx};
 use crate::boot::Booted;
 use crate::error::ServerError;
@@ -201,6 +202,8 @@ pub struct PluginsSystem {
     running: Mutex<Running>,
     /// The catalog's owner, once `with_catalog` named it.
     services: Option<Arc<ServicesSystem>>,
+    /// Where the thread actors find the host to run hook chains.
+    chains: Arc<PluginChains>,
 }
 
 impl PluginsSystem {
@@ -216,7 +219,15 @@ impl PluginsSystem {
             subs,
             running: Mutex::default(),
             services: None,
+            chains: Arc::default(),
         }
+    }
+
+    /// Hands the host to the thread actors through `chains` while it runs
+    /// (plugin API v3 8.3).
+    pub fn with_chains(mut self, chains: Arc<PluginChains>) -> PluginsSystem {
+        self.chains = chains;
+        self
     }
 
     /// Lists the plugins' commands and settings in the catalog of
@@ -339,6 +350,7 @@ impl PluginsSystem {
                 tokio::spawn(feed_catalog(host.listings(), catalog, self.books.clone()))
             });
         let watch = (!self.dev.is_empty()).then(|| dev_watch::spawn(&host, self.dev.clone()));
+        self.chains.set(Some(host.clone()));
         let folders = tokio::spawn(follow_folders(
             host.clone(),
             ctx.replicator.clone(),
@@ -365,6 +377,8 @@ impl PluginsSystem {
             }
         }
         running.kernel = Weak::new();
+        // The thread actors let go of the host before it is dropped.
+        self.chains.set(None);
         // The gateway outlives the host: its sink goes first.
         if let Some(host) = running.host.as_ref() {
             host.set_intent_sink(Arc::new(NoWindows));
