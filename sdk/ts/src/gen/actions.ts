@@ -46,3 +46,12 @@ export const CLIENT_COMMANDS = {
 } as const satisfies Record<string, { service: string; label: string; doc: string; action: ActionId }>;
 
 export type ClientCommand = keyof typeof CLIENT_COMMANDS;
+
+/**
+ * The keys H7 keeps for itself (`[reserved]`): `core` in every mode, `input`
+ * (with any plain character) outside a plugin's own surface. No action takes one.
+ */
+export const RESERVED_KEYS = {
+  core: ["ctrl+c", "ctrl+d", "ctrl+r", "ctrl+n", "ctrl+j", "ctrl+o", "alt+o", "ctrl+v", "alt+v", "alt+m", "alt+e", "alt+p", "alt+s", "alt+l", "ctrl+w", "ctrl+up", "ctrl+down", "ctrl+home", "ctrl+end"],
+  input: ["enter", "shift+enter", "alt+enter", "ctrl+enter", "esc", "tab", "shift+tab", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "backspace", "delete"],
+} as const satisfies { core: readonly string[]; input: readonly string[] };

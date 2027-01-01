@@ -374,6 +374,7 @@ label = "string"
 doc = 3
 id = 1
 keys = 4
+keys_from = 7
 label = 2
 mode = 5
 source = 6
@@ -384,6 +385,7 @@ source = 6
 doc = "string"
 id = "string"
 keys = "list<string>"
+keys_from = "string?"
 label = "string"
 mode = "ActionMode"
 source = "string"
@@ -3096,6 +3098,22 @@ name = 1
 call = "string"
 name = "string"
 
+[messages."h7.svc.plugins.HookAnswer".live]
+code = 4
+lost = 5
+ms = 3
+out = 2
+plugin = 1
+
+[messages."h7.svc.plugins.HookAnswer".retired]
+
+[messages."h7.svc.plugins.HookAnswer".types]
+code = "string?"
+lost = "bool"
+ms = "u32"
+out = "thread.HookVerdictOut"
+plugin = "string"
+
 [messages."h7.svc.plugins.InstallReply".live]
 version = 1
 
@@ -3304,6 +3322,44 @@ name = 1
 [messages."h7.svc.plugins.PluginDeclinedDetails".types]
 name = "string"
 
+[messages."h7.svc.plugins.PluginHookBadVerdictDetails".live]
+allowed = 4
+plugin = 1
+point = 2
+verdict = 3
+
+[messages."h7.svc.plugins.PluginHookBadVerdictDetails".retired]
+
+[messages."h7.svc.plugins.PluginHookBadVerdictDetails".types]
+allowed = "string"
+plugin = "string"
+point = "string"
+verdict = "string"
+
+[messages."h7.svc.plugins.PluginHookFaultDetails".live]
+plugin = 1
+point = 2
+why = 3
+
+[messages."h7.svc.plugins.PluginHookFaultDetails".retired]
+
+[messages."h7.svc.plugins.PluginHookFaultDetails".types]
+plugin = "string"
+point = "string"
+why = "string"
+
+[messages."h7.svc.plugins.PluginHookTimeoutDetails".live]
+ms = 2
+plugin = 1
+point = 3
+
+[messages."h7.svc.plugins.PluginHookTimeoutDetails".retired]
+
+[messages."h7.svc.plugins.PluginHookTimeoutDetails".types]
+ms = "u64"
+plugin = "string"
+point = "string"
+
 [messages."h7.svc.plugins.PluginIncompatibleDetails".live]
 name = 1
 why = 2
@@ -3505,6 +3561,30 @@ answer = "string?"
 by = "address?"
 prompt = "address"
 timed_out = "bool"
+
+[messages."h7.svc.plugins.RunHookReply".live]
+answers = 3
+chips = 2
+out = 1
+
+[messages."h7.svc.plugins.RunHookReply".retired]
+
+[messages."h7.svc.plugins.RunHookReply".types]
+answers = "list<HookAnswer>"
+chips = "list<thread.ContextChip>"
+out = "thread.HookVerdictOut"
+
+[messages."h7.svc.plugins.RunHookRequest".live]
+deadline_ms = 3
+input = 2
+point = 1
+
+[messages."h7.svc.plugins.RunHookRequest".retired]
+
+[messages."h7.svc.plugins.RunHookRequest".types]
+deadline_ms = "u32"
+input = "bytes"
+point = "string"
 
 [messages."h7.svc.plugins.StartedEvent".live]
 name = 1
@@ -4286,6 +4366,22 @@ from = "string"
 mode = "string?"
 model = "string?"
 
+[messages."h7.svc.thread.BeforeSend".live]
+context = 4
+images = 3
+origin = 5
+text = 2
+thread = 1
+
+[messages."h7.svc.thread.BeforeSend".retired]
+
+[messages."h7.svc.thread.BeforeSend".types]
+context = "list<ContextChip>"
+images = "u32"
+origin = "SendOrigin"
+text = "string"
+thread = "address"
+
 [messages."h7.svc.thread.ChildDoneEvent".live]
 child = 1
 status = 2
@@ -4496,6 +4592,40 @@ event = "string"
 input_json = "string"
 tool_use_id = "string?"
 
+[messages."h7.svc.thread.HookVerdictOut".live]
+chip = 4
+offer = 5
+reason = 2
+text = 3
+verdict = 1
+
+[messages."h7.svc.thread.HookVerdictOut".retired]
+
+[messages."h7.svc.thread.HookVerdictOut".types]
+chip = "ContextChip?"
+offer = "OfferChoice?"
+reason = "string?"
+text = "string?"
+verdict = "HookVerdict"
+
+[messages."h7.svc.thread.HookedEvent".live]
+code = 6
+ms = 5
+plugin = 2
+point = 1
+reason = 4
+verdict = 3
+
+[messages."h7.svc.thread.HookedEvent".retired]
+
+[messages."h7.svc.thread.HookedEvent".types]
+code = "string?"
+ms = "u32"
+plugin = "string"
+point = "string"
+reason = "string?"
+verdict = "HookVerdict"
+
 [messages."h7.svc.thread.ImagesEvent".live]
 hashes = 1
 media_types = 2
@@ -4591,6 +4721,32 @@ level = "Level"
 next = "string?"
 problem = "problems.Problem?"
 text = "string"
+
+[messages."h7.svc.thread.OfferChoice".live]
+scopes = 2
+suppress = 1
+
+[messages."h7.svc.thread.OfferChoice".retired]
+
+[messages."h7.svc.thread.OfferChoice".types]
+scopes = "list<string>"
+suppress = "bool"
+
+[messages."h7.svc.thread.OnStop".live]
+last_text = 4
+rounds = 5
+status = 3
+thread = 1
+turn = 2
+
+[messages."h7.svc.thread.OnStop".retired]
+
+[messages."h7.svc.thread.OnStop".types]
+last_text = "string"
+rounds = "u32"
+status = "TurnStatus"
+thread = "address"
+turn = "u64"
 
 [messages."h7.svc.thread.PinReply".live]
 
@@ -5076,6 +5232,16 @@ thread = 1
 [messages."h7.svc.thread.ThreadExistsDetails".types]
 thread = "string"
 
+[messages."h7.svc.thread.ThreadHookCoverageDetails".live]
+backend = 2
+point = 1
+
+[messages."h7.svc.thread.ThreadHookCoverageDetails".retired]
+
+[messages."h7.svc.thread.ThreadHookCoverageDetails".types]
+backend = "string"
+point = "string"
+
 [messages."h7.svc.thread.ThreadNoRequestDetails".live]
 request_id = 1
 
@@ -5174,6 +5340,30 @@ id = "string"
 input_json = "string"
 name = "string"
 origin = "Route?"
+view = "ToolView?"
+
+[messages."h7.svc.thread.ToolCheck".live]
+backend = 8
+call = 3
+input_json = 7
+kind = 4
+mode = 9
+thread = 1
+tool = 6
+turn = 2
+view = 5
+
+[messages."h7.svc.thread.ToolCheck".retired]
+
+[messages."h7.svc.thread.ToolCheck".types]
+backend = "string"
+call = "u64?"
+input_json = "string"
+kind = "ToolKind"
+mode = "string?"
+thread = "address"
+tool = "string"
+turn = "u64"
 view = "ToolView?"
 
 [messages."h7.svc.thread.ToolResultEvent".live]
@@ -6735,6 +6925,17 @@ stopped = 3
 
 [enums."h7.svc.thread.AgentStatus".retired]
 
+[enums."h7.svc.thread.HookVerdict".live]
+add_context = 5
+ask = 2
+block = 6
+continue = 7
+deny = 3
+pass = 1
+rewrite = 4
+
+[enums."h7.svc.thread.HookVerdict".retired]
+
 [enums."h7.svc.thread.Level".live]
 error = 3
 info = 1
@@ -6754,6 +6955,14 @@ full = 2
 session_file = 3
 
 [enums."h7.svc.thread.SeedKind".retired]
+
+[enums."h7.svc.thread.SendOrigin".live]
+continue = 4
+person = 1
+plugin = 2
+queue = 3
+
+[enums."h7.svc.thread.SendOrigin".retired]
 
 [enums."h7.svc.thread.SummaryMaker".live]
 cut = 3

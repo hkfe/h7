@@ -48,6 +48,8 @@ export type CatalogAction = {
 	Mode: CatalogActionMode,
 	--- Who offers it: builtin or plugin:<name>.
 	Source: string,
+	--- Who set keys when they are not its defaults: user for the person's config.toml [keys], folder for a folder's .h7/config.toml [keys] (which may only unbind). A chord that starts with a reserved key is left out. Unset (and before 1.7) for its default keys.
+	KeysFrom: string?,
 }
 
 --- One value a choice Option can take.

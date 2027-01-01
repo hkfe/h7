@@ -4,12 +4,15 @@
 
 Every service a plugin can use. Declare it under `[services]` in `plugin.toml`, then get it with `h7:GetService(name)`. Each page says what the service does, the scopes a plugin can hold for it and what they ask the person, its calls and its errors.
 
+Hooks is the one exception: never list it under `[services]`. Declare each point you use as `[hooks.<key>]`, then use `h7.Hooks`.
+
 ## Runtime services
 
 They run inside the plugin runtime.
 
 | Service | Version | What it does |
 |---|---|---|
+| [Hooks](hooks.md) | 3.1.0 | Hook points: fixed moments of a turn where plugins act as one ordered chain. Runs inside the plugin runtime. |
 | [Input](input.md) | 3.0.0 | The plugin's commands and keys. Runs inside the plugin runtime. |
 | [Log](log.md) | 3.0.0 | The plugin's own log. Runs inside the plugin runtime. |
 | [Settings](settings.md) | 3.0.0 | The plugin's own settings. Runs inside the plugin runtime. |
@@ -27,7 +30,7 @@ Their calls go to H7, and each needs a scope, listed under Permissions on its pa
 | [Approvals](approvals.md) | 1.1.0 | Rules that answer tool approvals. |
 | [Backends](backends.md) | 1.0.0 | Backends, their models, and helper completions. |
 | [Catalog](catalog.md) | 1.7.0 | What a person can pick: providers, models, their options, commands, settings |
-| [Commands](commands.md) | 1.4.0 | H7's built-in commands (spec 12): /help /quit /version /plugin /log, the catalog's /model /mode /effort /backend (contract spec 6.5), and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, `stop` and `update_ready` `server:stop`. |
+| [Commands](commands.md) | 1.4.0 | H7's built-in commands (spec 12): /help /quit /version /plugin /log /explain, the catalog's /model /mode /effort /backend (contract spec 6.5), and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, /explain `problems:read`, `stop` and `update_ready` `server:stop`. |
 | [Config](config.md) | 1.0.0 | H7's effective configuration and plugin settings. |
 | [Exec](exec.md) | 1.0.0 | Runs programs the grant allows. |
 | [Files](files.md) | 1.0.0 | Reads and writes files in the caller's workspace. |
@@ -37,11 +40,12 @@ Their calls go to H7, and each needs a scope, listed under Permissions on its pa
 | [Net](net.md) | 1.2.0 | HTTP requests to allowed hosts. |
 | [Notices](notices.md) | 1.0.0 | Raises and clears coded notices. |
 | [Notify](notify.md) | 1.0.0 | Shows notifications from the operating system. |
-| [Plugins](plugins.md) | 1.9.0 | The plugin host (spec 12): list, log, reload, install, update and remove plugins. |
+| [Plugins](plugins.md) | 1.10.0 | The plugin host (spec 12): list, log, reload, install, update and remove plugins. |
+| [Problems](problems.md) | 1.0.0 | The error envelope and code lookups (error codes spec 9). |
 | [Search](search.md) | 1.0.0 | Finds log entries by their text. |
 | [Secrets](secrets.md) | 1.1.0 | Stores secrets in the vault; tells their names, redacts them. |
 | [Storage](storage.md) | 1.0.0 | A plugin's own data. |
-| [Thread](thread.md) | 1.7.0 | One thread: messages, turns, tools, approvals, subagents. |
+| [Thread](thread.md) | 1.8.0 | One thread: messages, turns, tools, approvals, subagents. |
 | [Threads](threads.md) | 1.3.0 | The threads on this node: create, list and read them. |
 | [Tools](tools.md) | 1.0.0 | Tools that plugins offer to agents. |
 | [Tree](tree.md) | 1.11.0 | State tree node types and the entries it derives from logs. |

@@ -1,38 +1,58 @@
 // A notice's words, in plain ones where the server's are not (its own open
 // under them), and what clears one of the server's, at its end.
 
-import { Show } from "solid-js"
+import { For, Show } from "solid-js"
 
+import type { ShownProblem } from "../model"
 import type { App } from "../state/app"
 import { clearable, clearNotice } from "../state/notices"
 import { plainNotice } from "../view/notice_words"
 import { straight } from "../view/unseen"
 import { Icon } from "./marks"
 
-/** What a notice says, with what clears it. */
-export function NoticeText(props: { app: App; text: string; id: string | undefined }) {
+const REPORT = "Run h7 bug in a terminal: it writes a report for H7's maintainers"
+
+/** What a notice says, with what clears it, its details to open, and what can be done. */
+export function NoticeText(props: { app: App; text: string; id: string | undefined } & ShownProblem) {
   const clear = () => <ClearNotice app={props.app} id={props.id} />
+  const plain = () => plainNotice(props.text)
+  /** What opens under it: the server's own words where the line says it in plainer ones, and the fix and the cause. */
+  const under = () => [...(plain() === undefined ? [] : [props.text]), ...(props.detail ? [props.detail] : [])].join("\n")
+  const line = () => plain() ?? straight(props.text)
   return (
-    <Show
-      when={plainNotice(props.text)}
-      fallback={
-        <>
-          {straight(props.text)}
-          {clear()}
-        </>
-      }
-    >
-      {(line) => (
-        <details class="notice-more">
-          <summary>
+    <>
+      <Show
+        when={under()}
+        fallback={
+          <>
             {line()}
-            <span class="notice-details">Details</span>
             {clear()}
-          </summary>
-          <div class="notice-own">{straight(props.text)}</div>
-        </details>
-      )}
-    </Show>
+          </>
+        }
+      >
+        {(more) => (
+          <details class="notice-more">
+            <summary>
+              {line()}
+              <span class="notice-details">Details</span>
+              {clear()}
+            </summary>
+            <div class="notice-own">{straight(more())}</div>
+          </details>
+        )}
+      </Show>
+      <Show when={props.steps?.length}>
+        <div class="notice-steps" data-copy="none">
+          <For each={props.steps}>
+            {({ label, view }) => (
+              <button type="button" onClick={() => (view ? props.app.intents.open(view) : props.app.tells.tell(REPORT, "info"))}>
+                {label}
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+    </>
   )
 }
 
