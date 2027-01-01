@@ -77,9 +77,10 @@
 //! `--help` adds a line to that file once it has answered: the name it
 //! runs as (`old-claude` for a copy by that name).
 //!
-//! With `--mcp-config <file>` it reads the file as the real CLI does: one
-//! that is missing, or not JSON with an `mcpServers` object, exits 1 with
-//! the reason on stderr. A good one is copied, parsed, to
+//! With `--mcp-config <file>` it reads the file as the real CLI does (or
+//! the JSON itself, when the argument starts with `{`): one that is
+//! missing, or not JSON with an `mcpServers` object, exits 1 with the
+//! reason on stderr. A good one is copied, parsed, to
 //! `fake-claude.mcp-config.json`. With `fake-claude.mcp-calls.json` there
 //! too, it then talks to the config's servers as an MCP client (see
 //! `mcp.rs`) and writes their answers to `fake-claude.mcp.jsonl`.
@@ -228,10 +229,15 @@ impl Chaos {
     }
 }
 
-/// Reads `--mcp-config`'s file, or exits 1 as the real CLI does.
+/// Reads `--mcp-config`'s file, or the JSON itself when it starts with
+/// `{` (as H7 gives it), or exits 1 as the real CLI does.
 fn mcp_config(file: &str) {
-    let config = std::fs::read_to_string(file)
-        .map_err(|e| e.to_string())
+    let text = if file.trim_start().starts_with('{') {
+        Ok(file.to_owned())
+    } else {
+        std::fs::read_to_string(file).map_err(|e| e.to_string())
+    };
+    let config = text
         .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
         .and_then(|config| match config.get("mcpServers") {
             Some(Value::Object(_)) => Ok(config),

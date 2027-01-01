@@ -249,8 +249,12 @@ ul.pages code { font-size: .9em; }
 .prose td code, .prose th code { white-space: nowrap; }
 .prose td code.long, .prose td code.ty { white-space: normal; }
 .prose pre { font-size: 13.5px; line-height: 23px; padding: 20px 88px 20px 22px; }
+/* Copy sits on the first line of the block (20px pad + half of 23px, less half of the 30px key). */
+.prose .code .copy { top: 16px; }
+/* Heading anchors hang from their own heading, h3 and h4 too. */
+.prose h3, .prose h4 { position: relative; }
 .doc-head { padding-bottom: 40px; border-bottom: 1px solid var(--line); margin-bottom: 40px; }
-.doc-head .lede { font-size: clamp(19px, 1.12vw, 19px); line-height: 1.5; }
+.doc-head .lede { font-size: clamp(19px, 1.12vw, 19px); line-height: 1.5; text-wrap: pretty; }
 .prose > h2:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 
 /* Previous and next */
@@ -286,8 +290,10 @@ ul.pages code { font-size: .9em; }
 .docs-home .index-sec h2 { font-size: clamp(28px, 1.91vw, 33px); }
 .docs-home .index-sec .muted { max-width: 44em; font-size: 16px; line-height: 26px; }
 .docs-home .index-sec .muted a { color: var(--fg); text-decoration-color: var(--ember); text-decoration-thickness: 2px; }
-ul.svc { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 0 24px; margin-top: 20px; border-top: 1px solid var(--line); }
-ul.svc a { display: block; padding: 10px 0; border-bottom: 1px solid var(--line); color: var(--fg); font: 400 15px/22px var(--mono); text-decoration: none; }
+ul.svc { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 0 var(--dh-g, 24px); margin-top: 20px; border-top: 1px solid var(--line); }
+/* A name on two lines makes its whole row taller: every rule in the row stays on one line. */
+ul.svc li { display: flex; }
+ul.svc a { flex: 1; display: block; padding: 10px 0; border-bottom: 1px solid var(--line); color: var(--fg); font: 400 15px/22px var(--mono); text-decoration: none; }
 ul.svc a:hover { color: var(--ember); }
 
 @media (max-width: 1239px) {
@@ -325,6 +331,21 @@ ul.svc a:hover { color: var(--ember); }
   /* Copy sits on its own row above the command, so it never covers it. */
   .prose .code pre { padding-top: 48px; }
   .prose .code .copy { top: 10px; right: 10px; }
+  /* Tables fit the phone. Two columns stay a table, and code in a cell may break; a table of three or more
+     columns becomes one block a row: its first cell, then each other cell under its column's name. */
+  .prose td code, .prose th code { white-space: normal; overflow-wrap: anywhere; }
+  .prose th, .prose td { padding-right: 10px; }
+  .prose section.table { scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+  .prose table:has(td[data-th]) thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .prose table:has(td[data-th]), .prose table:has(td[data-th]) :is(tbody, tr, td) { display: block; }
+  .prose table:has(td[data-th]) { border-top: 1px solid var(--line-2); }
+  .prose table:has(td[data-th]) tr { padding: 12px 0 14px; border-bottom: 1px solid var(--line); }
+  .prose table:has(td[data-th]) td { padding: 0; border: 0; }
+  .prose table:has(td[data-th]) td:first-child { color: var(--fg); font-weight: 600; }
+  .prose table:has(td[data-th]) td[data-th] { display: flow-root; margin-top: 6px; padding-left: 136px; }
+  .prose table:has(td[data-th]) td[data-th]:empty { display: none; }
+  .prose table:has(td[data-th]) td[data-th]::before { content: attr(data-th); float: left; width: 124px; margin-left: -136px; color: var(--night-3); font: 400 var(--t-note)/25px var(--pixel); overflow-wrap: anywhere; }
+  .prose table:has(td[data-th]) td code, .prose table:has(td[data-th]) td .nw { overflow-wrap: break-word; }
 }
 
 /* ================= Plugins, second pass ================= */
@@ -410,6 +431,8 @@ ul.svc a:hover { color: var(--ember); }
 /* ================= Round l ================= */
 /* The docs columns stay under the header bar. */
 .docs nav.side, .docs nav.toc { top: var(--top-s); max-height: calc(100vh - var(--top-s)); padding-top: 20px; }
+/* At rest their first line sits on the page's first line; the 20px only shows once they stick. */
+@media (min-width: 901px) { .docs nav.side, .docs nav.toc { margin-top: -20px; } }
 
 /* Status: a count, a bar of five cells, and a board. A cell is orange when its address answered, paper when it did not. */
 .status { padding-block: clamp(36px, 2.82vw, 50px) var(--gap); }
@@ -424,7 +447,7 @@ ul.svc a:hover { color: var(--ember); }
 .page-head .wrap, .lib-hero .wrap { padding-top: clamp(32px, 3.2vw, 60px); }
 .page-head .label, .lib-hero .label, .doc-head .label { margin-bottom: clamp(14px, 1.1vw, 20px); }
 .page-head h1 { --h1: var(--h-page); margin-left: -.04em; font-size: var(--h-page); line-height: .92; letter-spacing: -.035em; }
-.page-head .lede { max-width: 34em; font-size: clamp(16px, 1.05vw, 18px); line-height: 1.5; }
+.page-head .lede { max-width: 34em; font-size: clamp(16px, 1.05vw, 18px); line-height: 1.5; text-wrap: pretty; }
 .page-head .wrap::after { margin-top: clamp(26px, 2.3vw, 42px); }
 
 /* ---------- Plugin library ---------- */
@@ -480,7 +503,7 @@ ul.svc a:hover { color: var(--ember); }
 
 /* ---------- Roadmap ---------- */
 .road { padding-block: clamp(36px, 3.2vw, 60px) var(--gap); }
-.road > section + section { margin-top: clamp(64px, 6vw, 112px); }
+.road > section + section { margin-top: var(--gap); }
 .road h2 { font-size: clamp(28px, 2.9vw, 54px); line-height: .96; letter-spacing: -.035em; }
 .road h2 span { color: var(--night-3); }
 .rd-means ol { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 clamp(24px, 2.6vw, 48px); margin-top: clamp(24px, 2.2vw, 40px); }
@@ -503,7 +526,7 @@ ul.svc a:hover { color: var(--ember); }
 .rd-steps .s-now span { color: var(--fg); }
 .rd-steps .s-goal i { border-color: var(--fg); }
 .rd-steps a:hover b { color: var(--ember); }
-.rd-list { margin-top: clamp(36px, 3.4vw, 64px); border-bottom: 1px solid var(--line-2); }
+.rd-list { --rw-in: clamp(14px, 1.25vw, 24px); margin-top: clamp(36px, 3.4vw, 64px); border-bottom: 1px solid var(--line-2); }
 .rw { display: grid; grid-template-columns: clamp(96px, 10vw, 190px) minmax(0, 4fr) minmax(0, 7fr); gap: 0 clamp(20px, 2.6vw, 48px); align-items: start; padding: clamp(22px, 2vw, 36px) 0 clamp(24px, 2.2vw, 40px); border-top: 1px solid var(--line-2); scroll-margin-top: calc(var(--top) + 12px); }
 .rw-v { color: var(--night-3); font: 400 clamp(40px, 4.2vw, 80px)/.86 var(--display); letter-spacing: -.045em; }
 .rw-tag { display: inline-block; padding: 0 8px; border: 1px solid #5a5a5a; color: var(--night-2); font: 400 var(--t-note)/1.8 var(--pixel); }
@@ -518,7 +541,9 @@ ul.svc a:hover { color: var(--ember); }
 .rw.s-done .rw-tag { border-color: var(--ember); background: var(--ember); color: var(--ink); }
 .rw.s-done .rw-body li::before { background: var(--ember); }
 /* The step under way: an orange block down its left side, its number in orange. */
-.rw.s-now { position: relative; margin-inline: calc(var(--pad) * -.5); padding-inline: calc(var(--pad) * .5); background: #151515; box-shadow: inset 6px 0 0 var(--ember); }
+/* Every row keeps the same inset, so the one under way is lit inside the column, not past it. */
+.rw { padding-inline: var(--rw-in); }
+.rw.s-now { position: relative; background: #151515; box-shadow: inset 4px 0 0 var(--ember); }
 .rw.s-now .rw-v { color: var(--ember); }
 .rw.s-now .rw-tag { border-color: var(--ember); color: var(--ember); }
 .rw.s-now .rw-body li::before { background: var(--ember); }
@@ -568,7 +593,10 @@ ul.svc a:hover { color: var(--ember); }
 .docs-home .doc-head .lede { max-width: 36em; }
 .docs-home .doc-find { max-width: 36em; }
 .dh-h { margin: clamp(28px, 2.6vw, 48px) 0 0; padding-bottom: 12px; border-bottom: 1px solid var(--line-2); color: var(--night-3); font: 400 var(--t-note)/1.5 var(--pixel); }
-.dh-start { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: clamp(28px, 3.4vw, 64px); }
+/* One gutter for every list on the docs home. */
+.docs-home { --dh-g: clamp(24px, 1.66vw, 32px); }
+.docs-home ul.pages { column-gap: var(--dh-g); }
+.dh-start { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--dh-g); }
 .dh-start a { display: block; height: 100%; padding: clamp(16px, 1.3vw, 22px) 0 clamp(17px, 1.4vw, 24px); border-bottom: 1px solid var(--line-2); text-decoration: none; }
 .dh-start b { display: block; font: 400 clamp(22px, 1.6vw, 29px)/1.05 var(--display); letter-spacing: -.03em; }
 .dh-start span { display: block; max-width: 30em; margin-top: 6px; color: var(--night-2); font-size: 15px; line-height: 1.5; text-wrap: pretty; }
@@ -621,15 +649,15 @@ ul.svc a:hover { color: var(--ember); }
    A square and a word say the state: outline = not checked, paper = answers, orange = no answer. ================= */
 .status-page .page-head .wrap { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--sl-g); }
 .status-page { --sl-g: clamp(24px, 2.6vw, 48px); }
-.sl { padding-block: clamp(32px, 3vw, 56px) clamp(72px, 7vw, 132px); }
+/* The same steps as the roadmap: head to content, then the page's gap before the footer. */
+.sl { padding-block: clamp(36px, 3.2vw, 60px) var(--gap); }
 .sl-v { max-width: 34em; color: var(--fg); font: 400 clamp(22px, 2vw, 36px)/1.12 var(--display); letter-spacing: -.03em; text-wrap: balance; }
 .sl-when { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 18px; margin-top: 12px; color: var(--night-3); font: 400 var(--t-note)/1.9 var(--pixel); }
 .sl-when button, .sl-cmd button { padding: 0; border: 0; background: none; color: var(--fg); font: 400 var(--t-note)/1.9 var(--pixel); cursor: pointer; box-shadow: inset 0 -1px var(--night-3); }
 .sl-when button:hover, .sl-cmd button:hover { color: var(--ember); box-shadow: inset 0 -1px var(--ember); }
 .sl-when button:disabled { color: var(--night-3); box-shadow: none; cursor: default; }
 
-.sl-sec { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); column-gap: var(--sl-g); margin-top: clamp(44px, 4.4vw, 84px); }
-.sl-sec + .sl-sec { margin-top: clamp(36px, 3.4vw, 64px); }
+.sl-sec { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); column-gap: var(--sl-g); margin-top: clamp(44px, 3.4vw, 64px); }
 .sl-sec h2 { grid-column: 1 / span 3; padding-top: 17px; font: 400 clamp(20px, 1.5vw, 26px)/1.15 var(--display); letter-spacing: -.02em; }
 .sl-rows { grid-column: 4 / -1; list-style: none; margin: 0; padding: 0; }
 .sl-rows li { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); column-gap: var(--sl-g); align-items: baseline; padding-block: 17px; border-top: 1px solid var(--line); }

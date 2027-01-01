@@ -32,6 +32,13 @@ efforts = ["low", "medium", "high", "xhigh", "max"]
 [hooks]
 tool_check = "all"
 
+# How the agent gets plugin tools (plugin API v3 14.1): H7's MCP endpoint
+# for the thread, over streamable HTTP, given with --mcp-config. The
+# token comes in H7_MCP_TOKEN, never on the command line.
+[tools]
+plugin_tools = "mcp"
+transport = "http"
+
 [[models]]
 id = "opus"
 name = "Opus"

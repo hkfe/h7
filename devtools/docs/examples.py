@@ -32,6 +32,10 @@ plugin page is plugin API 3: `check` type-checks its code against the
 API 3 types (`api3_bundle`: the runtime's types and the generated service
 types) and only parses its specs, which the docs job runs.
 
+`bundle` writes those API 3 types as one definitions file: release
+archives ship it as share/h7/types/h7.d.luau (build.yml), and CI's luau
+job loads it with `h7 plugin types` output (ci.yml).
+
 `check` first runs `selftest`: luau-compile on a good file and on one
 that does not parse, then luau-lsp against a stand-in definitions file,
 where a good example must pass and a bad one must fail. Then it
@@ -292,6 +296,20 @@ def api3_bundle(root: Path) -> Optional[str]:
     return "\n".join(parts)
 
 
+def write_bundle(root: Path, out: Path) -> int:
+    """Writes api3_bundle to `out`: the one file release archives
+    ship as share/h7/types/h7.d.luau, which editors load."""
+    text = api3_bundle(root)
+    if text is None:
+        print(f"examples: no plugin API 3 types in {RUNTIME_TYPES} and {SERVICE_TYPES}", file=sys.stderr)
+        return 1
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    print(f"examples: wrote {out}")
+    return 0
+
+
 def stub_requires(path: Path, code: str, out: Path) -> None:
     """An untyped module for each relative require that resolves inside
     `out` to a file that does not exist."""
@@ -536,6 +554,8 @@ def main(argv=None) -> int:
     p.add_argument("--out", required=True)
     p = sub.add_parser("plugins", help="write the plugin each plugin page builds, and print its folder")
     p.add_argument("--out", required=True)
+    p = sub.add_parser("bundle", help="write the plugin API 3 types as one definitions file")
+    p.add_argument("--out", required=True)
     p = sub.add_parser("fetch", help="download the pinned luau-compile and luau-lsp")
     p.add_argument("--dest", required=True)
     p.add_argument("--platform", default=host_platform(), help="a key in devtools/plugins/plugin-toolchain.toml (default: this machine's)")
@@ -565,6 +585,8 @@ def main(argv=None) -> int:
         for folder in folders:
             print(folder)
         return 0
+    if args.cmd == "bundle":
+        return write_bundle(root, Path(args.out))
     if args.cmd == "fetch":
         return fetch(root, Path(args.dest), args.platform)
     if args.cmd == "selftest":

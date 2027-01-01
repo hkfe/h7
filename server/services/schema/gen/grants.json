@@ -124,7 +124,7 @@
       "params": {}
     },
     "catalog": {
-      "version": "1.7.0",
+      "version": "1.8.0",
       "local": false,
       "scopes": {
         "follow": {
@@ -809,6 +809,24 @@
           "eager": false,
           "tiers": [],
           "methods": ["plugin.reply", "plugins.reply", "prompt.reply"]
+        }
+      },
+      "params": {}
+    },
+    "schedule": {
+      "version": "1.0.0",
+      "local": false,
+      "scopes": {
+        "jobs": {
+          "doc": "Run its declared jobs on a timer, even after a restart.",
+          "basic": false,
+          "implies": [],
+          "grantable": true,
+          "sensitive": false,
+          "consent": "none",
+          "eager": false,
+          "tiers": [],
+          "methods": ["schedule.cancel", "schedule.list", "schedule.set"]
         }
       },
       "params": {}
@@ -1738,6 +1756,24 @@
       "tool": "prompt:reply",
       "workspace": "none",
       "isolation": "I0",
+      "status": "served"
+    },
+    "schedule.cancel": {
+      "tool": "schedule:jobs",
+      "workspace": "none",
+      "isolation": "I4",
+      "status": "served"
+    },
+    "schedule.list": {
+      "tool": "schedule:jobs",
+      "workspace": "none",
+      "isolation": "I4",
+      "status": "served"
+    },
+    "schedule.set": {
+      "tool": "schedule:jobs",
+      "workspace": "none",
+      "isolation": "I4",
       "status": "served"
     },
     "search.query": {
