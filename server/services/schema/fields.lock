@@ -3484,6 +3484,24 @@ title = 1
 elements = "list<PanelElement>"
 title = "string"
 
+[messages."h7.svc.plugins.PinReply".live]
+version = 1
+
+[messages."h7.svc.plugins.PinReply".retired]
+
+[messages."h7.svc.plugins.PinReply".types]
+version = "string"
+
+[messages."h7.svc.plugins.PinRequest".live]
+name = 1
+version = 2
+
+[messages."h7.svc.plugins.PinRequest".retired]
+
+[messages."h7.svc.plugins.PinRequest".types]
+name = "string"
+version = "string?"
+
 [messages."h7.svc.plugins.PluginDeclinedDetails".live]
 name = 1
 
@@ -3897,6 +3915,18 @@ values = 2
 [messages."h7.svc.plugins.UiSeries".types]
 label = "string"
 values = "list<f64>"
+
+[messages."h7.svc.plugins.UnpinReply".live]
+
+[messages."h7.svc.plugins.UnpinReply".retired]
+
+[messages."h7.svc.plugins.UnpinRequest".live]
+name = 1
+
+[messages."h7.svc.plugins.UnpinRequest".retired]
+
+[messages."h7.svc.plugins.UnpinRequest".types]
+name = "string"
 
 [messages."h7.svc.plugins.UpdateReply".live]
 updated = 1

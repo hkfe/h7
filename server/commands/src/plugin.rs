@@ -3,14 +3,15 @@
 use h7_services_api::errors::CommandsError;
 use h7_services_api::pb::catalog::{Conflict, ConflictKind};
 use h7_services_api::pb::plugins::{
-    InstallReply, InstallRequest, ListReply, ListRequest, LogReply, LogRequest, PluginInfo,
-    ReloadReply, ReloadRequest, RemoveReply, RemoveRequest, UpdateReply, UpdateRequest,
+    InstallReply, InstallRequest, ListReply, ListRequest, LogReply, LogRequest, PinReply,
+    PinRequest, PluginInfo, ReloadReply, ReloadRequest, RemoveReply, RemoveRequest, UnpinReply,
+    UnpinRequest, UpdateReply, UpdateRequest,
 };
 use prost::Message;
 
 use crate::service::Caller;
 
-pub const USAGE: &str = "/plugin [list | install <name> [version] | update [name] | remove <name> | reload <name> | log <name> [lines]]";
+pub const USAGE: &str = "/plugin [list | install <name> [version] | update [name] | pin <name> [version] | unpin <name> | remove <name> | reload <name> | log <name> [lines]]";
 pub const LOG_LINES: u32 = 50;
 pub const MAX_LOG_LINES: u32 = 1000;
 
@@ -23,6 +24,12 @@ pub enum PluginVerb {
         version: Option<String>,
     },
     Update(Option<String>),
+    /// Holds a plugin at its installed version: update passes over it.
+    Pin {
+        name: String,
+        version: Option<String>,
+    },
+    Unpin(String),
     Remove(String),
     Reload(String),
     Log {
@@ -46,6 +53,15 @@ pub fn parse_words(words: &[&str]) -> Result<PluginVerb, &'static str> {
         }),
         (Some("update"), []) => Ok(PluginVerb::Update(None)),
         (Some("update"), [name]) => Ok(PluginVerb::Update(Some(name.to_string()))),
+        (Some("pin"), [name]) => Ok(PluginVerb::Pin {
+            name: name.to_string(),
+            version: None,
+        }),
+        (Some("pin"), [name, v]) => Ok(PluginVerb::Pin {
+            name: name.to_string(),
+            version: Some(v.to_string()),
+        }),
+        (Some("unpin"), [name]) => Ok(PluginVerb::Unpin(name.to_string())),
         (Some("remove"), [name]) => Ok(PluginVerb::Remove(name.to_string())),
         (Some("reload"), [name]) => Ok(PluginVerb::Reload(name.to_string())),
         (Some("log"), [name]) => Ok(PluginVerb::Log {
@@ -182,6 +198,22 @@ pub async fn run<C: Caller + ?Sized>(
             } else {
                 format!("updated: {}", r.updated.join(", "))
             })
+        }
+        PluginVerb::Pin { name, version } => {
+            let r: PinReply = call(
+                caller,
+                "pin",
+                PinRequest {
+                    name: name.clone(),
+                    version,
+                },
+            )
+            .await?;
+            Ok(format!("{name} pinned at {}", r.version))
+        }
+        PluginVerb::Unpin(name) => {
+            let _: UnpinReply = call(caller, "unpin", UnpinRequest { name: name.clone() }).await?;
+            Ok(format!("{name} unpinned"))
         }
         PluginVerb::Remove(name) => {
             let _: RemoveReply =

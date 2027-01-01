@@ -1414,6 +1414,23 @@
         }
       }
     },
+    "plugins.pin": {
+      "tool": "plugins:manage",
+      "stream": false,
+      "request": "h7.svc.plugins.PinRequest",
+      "args": {
+        "name": {
+          "n": 1,
+          "type": "string",
+          "secret": false
+        },
+        "version": {
+          "n": 2,
+          "type": "string?",
+          "secret": false
+        }
+      }
+    },
     "plugins.read_only": {
       "tool": "plugins:manage",
       "stream": false,
@@ -1495,6 +1512,18 @@
         "deadline_ms": {
           "n": 3,
           "type": "u32",
+          "secret": false
+        }
+      }
+    },
+    "plugins.unpin": {
+      "tool": "plugins:manage",
+      "stream": false,
+      "request": "h7.svc.plugins.UnpinRequest",
+      "args": {
+        "name": {
+          "n": 1,
+          "type": "string",
           "secret": false
         }
       }

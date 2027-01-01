@@ -454,7 +454,7 @@ async fn update_of_everything_leaves_a_pinned_plugin_alone() {
         .unwrap();
     let mut lock = inst.installed().unwrap();
     let git = lock.plugins.get_mut("git").unwrap();
-    git.other.insert("pinned".into(), true.into());
+    git.set_pin(Some("1.0.0"));
     lockfile::write(home.path(), &lock).unwrap();
     let r = r.add("git", "1.1.0", &[], &files_at("git", "1.1.0", ""));
     r.write();
@@ -462,6 +462,100 @@ async fn update_of_everything_leaves_a_pinned_plugin_alone() {
     assert!(inst.update(None, &again).await.unwrap().is_empty());
     assert_eq!(again.0.load(Ordering::SeqCst), 0);
     assert_eq!(inst.installed().unwrap().plugins["git"].version, "1.0.0");
+}
+
+#[tokio::test]
+async fn a_pin_holds_a_plugin_until_it_is_unpinned() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let r = git_and_manager_registry(reg.path());
+    let inst = installer(reg.path(), home.path(), r.write());
+    inst.install("git", &VersionReq::STAR, &yes())
+        .await
+        .unwrap();
+    assert_eq!(inst.pin("git", None).unwrap(), "1.0.0");
+    assert_eq!(
+        inst.installed().unwrap().plugins["git"].pinned(),
+        Some("1.0.0")
+    );
+    let r = r.add("git", "1.1.0", &[], &files_at("git", "1.1.0", ""));
+    r.write();
+    // Neither updating everything nor naming it moves it.
+    assert!(inst.update(None, &yes()).await.unwrap().is_empty());
+    assert!(inst.update(Some("git"), &yes()).await.unwrap().is_empty());
+    assert_eq!(inst.installed().unwrap().plugins["git"].version, "1.0.0");
+    inst.unpin("git").unwrap();
+    assert_eq!(inst.installed().unwrap().plugins["git"].pinned(), None);
+    // Unpinning again changes nothing.
+    inst.unpin("git").unwrap();
+    assert_eq!(names(inst.update(None, &yes()).await.unwrap()), ["git"]);
+    let lock = inst.installed().unwrap();
+    assert_eq!(lock.plugins["git"].version, "1.1.0");
+    assert_eq!(lock.plugins["git"].pinned(), None);
+}
+
+#[tokio::test]
+async fn a_pin_names_the_installed_version_or_is_refused() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let inst = installer(reg.path(), home.path(), git_and_manager(reg.path()));
+    inst.install("git", &VersionReq::STAR, &yes())
+        .await
+        .unwrap();
+    let err = inst.pin("git", Some("2.0.0")).unwrap_err();
+    assert!(matches!(err, InstallError::NotThatVersion { .. }), "{err}");
+    assert_eq!(err.code(), "h7/bad_argument");
+    assert_eq!(err.to_string(), "git 1.0.0 is installed, not 2.0.0");
+    assert_eq!(inst.installed().unwrap().plugins["git"].pinned(), None);
+    assert_eq!(inst.pin("git", Some("v1.0.0")).unwrap(), "1.0.0");
+    let err = inst.pin("nope", None).unwrap_err();
+    assert!(matches!(err, InstallError::Unknown { .. }), "{err}");
+    let err = inst.unpin("nope").unwrap_err();
+    assert!(matches!(err, InstallError::Unknown { .. }), "{err}");
+    // A default follows this H7's own version: it is never pinned.
+    let mut lock = inst.installed().unwrap();
+    let git = lock.plugins.get_mut("git").unwrap();
+    git.source = lockfile::FROM_DEFAULTS.into();
+    git.set_pin(None);
+    lockfile::write(home.path(), &lock).unwrap();
+    let err = inst.pin("git", None).unwrap_err();
+    assert!(matches!(err, InstallError::NotPinnable { .. }), "{err}");
+    assert_eq!(err.code(), "h7/bad_argument");
+    assert_eq!(inst.installed().unwrap().plugins["git"].pinned(), None);
+}
+
+#[tokio::test]
+async fn installing_a_pinned_plugin_keeps_the_pin_true() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let r = git_and_manager_registry(reg.path());
+    let inst = installer(reg.path(), home.path(), r.write());
+    inst.install("git", &VersionReq::STAR, &yes())
+        .await
+        .unwrap();
+    inst.pin("git", None).unwrap();
+    let r = r.add("git", "1.1.0", &[], &files_at("git", "1.1.0", ""));
+    r.write();
+    // With no version, an install passes over a pinned plugin, as update
+    // does.
+    assert!(
+        (inst.install("git", &VersionReq::STAR, &yes()).await)
+            .unwrap()
+            .is_empty()
+    );
+    let lock = inst.installed().unwrap();
+    assert_eq!(lock.plugins["git"].version, "1.0.0");
+    assert_eq!(lock.plugins["git"].pinned(), Some("1.0.0"));
+    // Asked for by version, it moves and is held where it went. A file
+    // replace alone keeps the old pin (the lockfile tests cover that).
+    let req = VersionReq::parse("=1.1.0").unwrap();
+    inst.install("git", &req, &yes()).await.unwrap();
+    let lock = inst.installed().unwrap();
+    assert_eq!(lock.version, lockfile::LOCK_VERSION);
+    assert_eq!(lock.plugins["git"].version, "1.1.0");
+    assert_eq!(lock.plugins["git"].pinned(), Some("1.1.0"));
+    let text = std::fs::read_to_string(home.path().join("plugins/lock.json")).unwrap();
+    assert!(text.contains(r#""pinned": "1.1.0""#), "{text}");
 }
 
 #[tokio::test]

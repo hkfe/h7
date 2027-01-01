@@ -2,8 +2,8 @@
 [service]
 name = "Plugins"
 key = "plugins"
-version = "1.11.0"
-doc = "The plugin host (spec 12): list, log, reload, install, update and remove plugins, and add dev folders."
+version = "1.12.0"
+doc = "The plugin host (spec 12): list, log, reload, install, update, pin and remove plugins, and add dev folders."
 
 [types.PluginInfo]
 doc = "One plugin as the host sees it."
@@ -163,6 +163,20 @@ args = { name = { n = 1, type = "string?" } }
 returns = { updated = { n = 1, type = "list<string>" } }
 requires = { tool = "plugins:manage", isolation = "I1" }
 errors = ["h7/plugin_unknown", "h7/plugin_install", "h7/plugin_declined", "h7/plugin_incompatible"]
+
+[calls.pin]
+doc = "Holds an installed plugin at its version (plugin API v3 17.1): update passes over it, by name too, until plugins.unpin. The pin is kept in lock.json and stays when the plugin's files are replaced."
+args = { name = { n = 1, type = "string" }, version = { n = 2, type = "string?", doc = "The version to hold: the installed one. Another version is h7/bad_argument. Unset pins what is installed." } }
+returns = { version = { n = 1, type = "string", doc = "The version held." } }
+requires = { tool = "plugins:manage", isolation = "I1" }
+errors = ["h7/plugin_unknown", "h7/plugin_install"]
+
+[calls.unpin]
+doc = "Lets a pinned plugin go: the next update moves it. Unpinning a plugin that is not pinned changes nothing."
+args = { name = { n = 1, type = "string" } }
+returns = {}
+requires = { tool = "plugins:manage", isolation = "I1" }
+errors = ["h7/plugin_unknown", "h7/plugin_install"]
 
 [calls.remove]
 doc = "Stops and removes an installed plugin."

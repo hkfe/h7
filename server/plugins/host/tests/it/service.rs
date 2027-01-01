@@ -7,10 +7,11 @@ use crate::support;
 
 use h7_kernel::Address;
 use h7_kernel::budget::RestartPolicy;
+use h7_plugins_host::packages::lockfile;
 use h7_services_api::pb::common::{Call, Reply, call::Target, reply};
 use h7_services_api::pb::plugins::{
-    InstallReply, InstallRequest, ListReply, ReloadRequest, RemoveRequest, UpdateReply,
-    UpdateRequest,
+    InstallReply, InstallRequest, ListReply, PinReply, PinRequest, ReloadRequest, RemoveRequest,
+    UnpinRequest, UpdateReply, UpdateRequest,
 };
 use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::pb::tree::{PromptClosedEvent, PromptOpenEvent};
@@ -314,6 +315,51 @@ async fn update_through_svc_plugins_keeps_a_current_plugin_and_refuses_an_unknow
     }
     .encode_to_vec();
     let refused = support::call(&h.kernel, SVC, method("update", nope)).await;
+    assert_eq!(error_code(refused), "h7/plugin_unknown");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pin_and_unpin_through_svc_plugins_write_the_lock() {
+    let h = start_host(&[], RestartPolicy::plugin()).await;
+    let pending = install_later(&h);
+    let open = prompt(&h).await;
+    support::call_from(&h.kernel, DESK, SVC, answer(&open.id, "install")).await;
+    ok(pending.await.unwrap());
+    let pinned = || {
+        lockfile::read(&h.home).unwrap().plugins["later"]
+            .pinned()
+            .map(str::to_string)
+    };
+
+    let pin = |version: Option<&str>| {
+        PinRequest {
+            name: "later".into(),
+            version: version.map(str::to_string),
+        }
+        .encode_to_vec()
+    };
+    let other = support::call(&h.kernel, SVC, method("pin", pin(Some("2.0.0")))).await;
+    assert_eq!(error_code(other), "h7/bad_argument");
+    assert_eq!(pinned(), None);
+    let done = ok(support::call(&h.kernel, SVC, method("pin", pin(None))).await);
+    assert_eq!(PinReply::decode(done.as_slice()).unwrap().version, "1.0.0");
+    assert_eq!(pinned().as_deref(), Some("1.0.0"));
+    // Pinning does not stop it.
+    let (_, origin, version) = statuses(&h, "later").unwrap();
+    assert_eq!((origin.as_str(), version.as_str()), ("registry", "1.0.0"));
+
+    let unpin = UnpinRequest {
+        name: "later".into(),
+    }
+    .encode_to_vec();
+    ok(support::call(&h.kernel, SVC, method("unpin", unpin)).await);
+    assert_eq!(pinned(), None);
+
+    let nope = UnpinRequest {
+        name: "nope".into(),
+    }
+    .encode_to_vec();
+    let refused = support::call(&h.kernel, SVC, method("unpin", nope)).await;
     assert_eq!(error_code(refused), "h7/plugin_unknown");
 }
 
