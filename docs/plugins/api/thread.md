@@ -173,7 +173,7 @@ Deprecated: use catalog.select. Removed in 0.7.
 | `Limits` | `session: number?`, `weekly: number?`, `resets_at_ms: number?`, `limited: boolean` |
 | `ModeChanged` | `mode: string` |
 | `ModelChanged` | `model: string` |
-| `Notice` | `level: ThreadLevel`, `code: string?`, `text: string`, `cause: string?`, `next: string?` |
+| `Notice` | `level: ThreadLevel`, `code: string?`, `text: string`, `cause: string?`, `next: string?`, `problem: ProblemsProblem?` |
 | `Pinned` | `pinned: boolean` |
 | `Question` | `request_id: string`, `questions: { ThreadQuestion }`, `input_json: string`, `tool_use_id: string?` |
 | `Queue` | `items: { ThreadQueueItem }`, `paused: boolean?`, `next: number?` |

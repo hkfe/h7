@@ -1153,6 +1153,7 @@ fn a_notice_gets_its_tone_and_a_chip_its_form() {
             code: "h7/x".into(),
             message: "m".into(),
             next: String::new(),
+            problem: None,
         };
         let m = run(&d, &t, tree::NOTICE, ev.encode_to_vec());
         let at = "h7://you/laptop/thread/1/notice/n1";

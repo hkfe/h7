@@ -197,7 +197,7 @@ PYTHON_SETUP = MANIFEST_LOCAL
 
 # ci.yml's luau steps, word for word (check_drift compares them).
 
-TOOL_TESTS = 'python -m unittest discover -s devtools/scripts/tests -v\npython -m unittest discover -s devtools/dev -p "test_*.py" -v\npython -m unittest discover -s devtools/registry -p "test_*.py" -v\npython -m unittest discover -s devtools/tokens -p "test_*.py" -v\npython -m unittest discover -s devtools/qa/parity -p "test_*.py" -v\npython -m unittest discover -s devtools/qa/fixtures -p "test_*.py" -v'
+TOOL_TESTS = 'python -m unittest discover -s devtools/scripts/tests -v\npython -m unittest discover -s devtools/dev -p "test_*.py" -v\npython -m unittest discover -s devtools/registry -p "test_*.py" -v\npython -m unittest discover -s devtools/tokens -p "test_*.py" -v\npython -m unittest discover -s devtools/lints -p "test_*.py" -v\npython -m unittest discover -s devtools/qa/parity -p "test_*.py" -v\npython -m unittest discover -s devtools/qa/fixtures -p "test_*.py" -v'
 LUAU_FIXTURES = 'set -euo pipefail\nread -r url sha < <(python3 -c \'import tomllib; b = tomllib.load(open("devtools/plugins/plugin-toolchain.toml", "rb"))["luau-lsp"]["builds"]["linux-x86_64"]; print(b["url"], b["sha256"])\')\ncurl -fsSL -o "$RUNNER_TEMP/luau-lsp.zip" "$url"\necho "$sha  $RUNNER_TEMP/luau-lsp.zip" | sha256sum -c -\nunzip -q -o "$RUNNER_TEMP/luau-lsp.zip" -d "$RUNNER_TEMP/luau-lsp"\nlsp="$RUNNER_TEMP/luau-lsp/luau-lsp"\nchmod +x "$lsp"\ntypes=server/plugins/host/tests/manifest/fixtures/types\nfor expected in "$types"/*/expected; do\n  case_dir="${expected%/expected}"\n  defs=(--definitions="$types/core.d.luau")\n  for file in "$expected"/*.d.luau; do\n    defs+=(--definitions="$file")\n  done\n  echo "::group::$case_dir"\n  "$lsp" analyze "${defs[@]}" "$case_dir/uses.luau"\n  echo "::endgroup::"\ndone'
 
 # ci.yml's client-parity steps, word for word (check_drift compares them).
@@ -230,10 +230,15 @@ JOBS = [
     Job("test-rules", None, "lint", [
         Step("test-rules", "python3 devtools/test-rules/check.py"),
     ]),
-    # The client parity ledger and the choice-list lint: every pull request runs them.
+    # The client parity ledger, the choice-list lint and the code lints:
+    # every pull request runs them.
     Job("client-parity", None, "lint", [
         Step("Every client marks every ledger item", CLIENT_PARITY),
         Step("No hard-coded choice lists in client code", CHOICE_LINT),
+        Step(
+            "No code literals in TypeScript or Python, no unknown codes in the docs",
+            "python devtools/lints/codes.py --ts --py --docs",
+        ),
     ]),
     Job("rust-lint", "rust", "rust", [
         Step("fmt", "cargo fmt --all -- --check"),

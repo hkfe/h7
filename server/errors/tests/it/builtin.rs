@@ -53,7 +53,7 @@ fn appendix_b() -> AppendixB {
 #[test]
 fn builtin_holds_every_live_code_of_appendix_b_with_its_class_keys() {
     let b = appendix_b();
-    assert_eq!(b.live.len(), 351);
+    assert_eq!(b.live.len(), 352);
     let reg = Registry::builtin();
     for (code, [class, severity, fixer, retry, show]) in &b.live {
         let spec = reg

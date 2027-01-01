@@ -1,29 +1,121 @@
 // Coded errors (spec 10.2). Server errors keep the server's code, message,
-// next step and cause; the SDK's own codes are the h7/sdk_* table below.
+// next step and cause. Every error also carries its classification (error
+// codes spec 6.1): from the server's Problem when it sent one, else from the
+// generated CODES table, else class h7 with a warning (error codes spec 9.5).
 
-export const SDK_ERRORS = {
-  "h7/sdk_bad_address": { message: "not an h7:// address", next: "addresses look like h7://owner/node/kind/id" },
-  "h7/sdk_decode": { message: "a message from the server could not be read", next: "run a client and server of the same H7 version" },
-  "h7/sdk_bad_frame": { message: "a broken frame on the pipe", next: "reconnect; if it repeats, report it with server.log" },
-  "h7/sdk_frame_too_large": { message: "a frame over the size limit", next: "send smaller messages (16 MiB at most)" },
-  "h7/sdk_handshake": { message: "the handshake failed", next: "check that the server runs and that this client is paired" },
-  "h7/sdk_refused": { message: "the server refused this client", next: "pair this client with the server (h7 pair) and try again" },
-  "h7/sdk_protocol": { message: "the server broke the link protocol", next: "run a client and server of the same H7 version" },
-  "h7/sdk_spoofed": { message: "an envelope from an address the server does not speak for", next: "reconnect; if it repeats, report it" },
-  "h7/sdk_timeout": { message: "no answer in time", next: "the server may be busy; try again" },
-  "h7/sdk_closed": { message: "the connection is closed", next: "connect again" },
-  "h7/sdk_reconnected": { message: "the stream ended with its connection", next: "nothing to do: the client opens it again" },
-  "h7/sdk_not_attached": { message: "not attached to the gateway yet", next: "wait for the attach to finish" },
-  "h7/sdk_key": { message: "the client key could not be read", next: "pair this client (h7 pair) so its key file exists" },
-  "h7/sdk_wrong_server": {
-    message: "the server is not the H7 node this client expects",
-    next: "another program may hold the endpoint: stop it (h7 stop), start the H7 server and connect again; if the node's key changed, check identity/known.toml",
-  },
-  "h7/sdk_not_plugin_action": { message: "not a plugin's action", next: "press only actions whose source is plugin:<name>" },
-  "h7/sdk_node_key": { message: "the node's key could not be read", next: "start the H7 server once on this home, so it writes identity/known.toml" },
-} as const
+import type { ClientWarning } from "./client/warnings.js"
+import { CODES, Codes, type ErrorClass, type ErrorCode, type Fixer, type Link, RENAMED, type Retry, type Severity, type Show } from "./gen/errors.js"
+import type { Problem as PbProblem } from "./gen/pb/h7/svc/problems_pb.js"
+import { decodeErrorClass, decodeFixer, decodeRetry, decodeSeverity, decodeShow } from "./gen/problems.js"
 
-export type SdkCode = keyof typeof SDK_ERRORS
+/** The SDK's own codes: the h7/sdk_* codes of CODES. */
+export type SdkCode = Extract<ErrorCode, `h7/sdk_${string}`>
+
+/** Where an unknown code or enum value is reported. The SDK's `Warnings` is one. */
+export interface ProblemWarnings {
+  warn(w: ClientWarning): void
+}
+
+const NO_WARNINGS: ProblemWarnings = { warn: () => {} }
+
+/**
+ * One error or notice as a client reads it (error codes spec 9.1), with its
+ * enums as names. A class, severity, fixer, retry or show this client does
+ * not know is "unknown".
+ */
+export interface Problem {
+  readonly code: string
+  readonly message: string
+  readonly next: string
+  readonly fix: string
+  readonly cause: string
+  readonly class: ErrorClass | "unknown"
+  readonly severity: Severity | "unknown"
+  readonly fixer: Fixer | "unknown"
+  readonly retry: Retry | "unknown"
+  readonly show: Show | "unknown"
+  readonly retryAfterMs?: number
+  /** server, plugin:<name>, backend:<id> or client. */
+  readonly from: string
+}
+
+/** The code a name stands for: the new code for an old name in RENAMED, else the name itself. */
+export function currentCode(code: string): string {
+  return (RENAMED as Readonly<Record<string, { readonly new: string }>>)[code]?.new ?? code
+}
+
+/** A code's entry in CODES, following a rename. Undefined for a code this client does not know (a plugin's, or a newer server's). */
+export function codeSpec(code: string): (typeof CODES)[ErrorCode] | undefined {
+  return (CODES as Readonly<Record<string, (typeof CODES)[ErrorCode]>>)[currentCode(code)]
+}
+
+/** The h7/ codes whose `link` is one of `links` (error codes spec 6.5). */
+export function codesWithLink(...links: Link[]): ReadonlySet<string> {
+  const out = new Set<string>()
+  for (const [code, spec] of Object.entries(CODES) as [string, { readonly link: Link | null }][]) {
+    if (spec.link !== null && links.includes(spec.link)) out.add(code)
+  }
+  return out
+}
+
+/** The words of a carrier that has a code, a message and a next step, and may have a Problem. */
+export interface ProblemCarrier {
+  readonly code: string
+  readonly message: string
+  readonly next?: string
+  readonly cause?: string
+  readonly retryAfterMs?: number | bigint
+  readonly problem?: PbProblem | undefined
+  /** Who raised it when there is no Problem (default server). */
+  readonly from?: string
+}
+
+/**
+ * A carrier's problem. The server's Problem gives the classification when it
+ * sent one; an older server sends none, so it comes from CODES. A code that
+ * is in neither is class h7 and raises one `unknown_code` warning.
+ */
+export function problemOf(c: ProblemCarrier, warnings: ProblemWarnings = NO_WARNINGS): Problem {
+  const wait = c.retryAfterMs === undefined ? 0 : Number(c.retryAfterMs)
+  const p = c.problem
+  if (p) {
+    const after = p.retryAfterMs === undefined ? wait : Number(p.retryAfterMs)
+    return {
+      code: c.code,
+      message: c.message,
+      next: c.next ?? p.next,
+      fix: p.fix ?? "",
+      cause: c.cause || (p.cause ?? ""),
+      class: decodeErrorClass(p.class, warnings),
+      severity: decodeSeverity(p.severity, warnings),
+      fixer: decodeFixer(p.fixer, warnings),
+      retry: decodeRetry(p.retry, warnings),
+      show: decodeShow(p.show, warnings),
+      ...(after > 0 ? { retryAfterMs: after } : {}),
+      from: p.from,
+    }
+  }
+  const words = { code: c.code, message: c.message, next: c.next ?? "", cause: c.cause ?? "", ...(wait > 0 ? { retryAfterMs: wait } : {}), from: c.from ?? "server" }
+  const spec = codeSpec(c.code)
+  if (spec) {
+    return { ...words, fix: spec.fix, class: spec.class, severity: spec.severity, fixer: spec.fixer, retry: spec.retry, show: spec.show }
+  }
+  warnings.warn({ kind: "unknown_code", detail: c.code })
+  return { ...words, fix: "", class: "h7", severity: "error", fixer: "h7", retry: "no", show: "title" }
+}
+
+export interface H7ErrorOptions {
+  next?: string
+  cause?: string
+  details?: Uint8Array
+  retryAfterMs?: number
+  /** The server's Problem, when it sent one. */
+  problem?: PbProblem | undefined
+  /** Who raised it when there is no Problem (default client: the SDK made it). */
+  from?: string
+  /** Where an unknown code is reported (default: nowhere). */
+  warnings?: ProblemWarnings
+}
 
 export class H7Error extends Error {
   readonly code: string
@@ -31,22 +123,82 @@ export class H7Error extends Error {
   readonly causeText: string
   readonly details: Uint8Array
   readonly retryAfterMs?: number
+  readonly class: ErrorClass | "unknown"
+  readonly severity: Severity | "unknown"
+  readonly fixer: Fixer | "unknown"
+  readonly retry: Retry | "unknown"
+  readonly show: Show | "unknown"
+  /** What the fixer must change; shown in details, not as the message. */
+  readonly fix: string
+  /** Who raised it: server, plugin:<name>, backend:<id> or client. */
+  readonly from: string
 
-  constructor(code: string, message: string, opts: { next?: string; cause?: string; details?: Uint8Array; retryAfterMs?: number } = {}) {
+  constructor(code: string, message: string, opts: H7ErrorOptions = {}) {
     super(message)
     this.name = "H7Error"
+    const p = problemOf(
+      {
+        code,
+        message,
+        ...(opts.next === undefined ? {} : { next: opts.next }),
+        ...(opts.cause === undefined ? {} : { cause: opts.cause }),
+        ...(opts.retryAfterMs === undefined ? {} : { retryAfterMs: opts.retryAfterMs }),
+        problem: opts.problem,
+        from: opts.from ?? "client",
+      },
+      opts.warnings,
+    )
     this.code = code
-    this.next = opts.next ?? ""
-    this.causeText = opts.cause ?? ""
+    this.next = p.next
+    this.causeText = p.cause
     this.details = opts.details ?? new Uint8Array()
-    if (opts.retryAfterMs !== undefined) this.retryAfterMs = opts.retryAfterMs
+    if (p.retryAfterMs !== undefined) this.retryAfterMs = p.retryAfterMs
+    else if (opts.retryAfterMs !== undefined) this.retryAfterMs = opts.retryAfterMs
+    this.class = p.class
+    this.severity = p.severity
+    this.fixer = p.fixer
+    this.retry = p.retry
+    this.show = p.show
+    this.fix = p.fix
+    this.from = p.from
   }
 
   /** One of the SDK's own errors, with an optional detail after its message. */
   static sdk(code: SdkCode, detail?: string): H7Error {
-    const known = SDK_ERRORS[code]
-    return new H7Error(code, detail ? `${known.message}: ${detail}` : known.message, { next: known.next })
+    const message = sdkMessage(code)
+    return new H7Error(code, detail ? `${message}: ${detail}` : message, { next: CODES[code].next })
   }
+
+  /** This error as a Problem, for present() and the other helpers of problems.ts. */
+  problem(): Problem {
+    return {
+      code: this.code,
+      message: this.message,
+      next: this.next,
+      fix: this.fix,
+      cause: this.causeText,
+      class: this.class,
+      severity: this.severity,
+      fixer: this.fixer,
+      retry: this.retry,
+      show: this.show,
+      ...(this.retryAfterMs === undefined ? {} : { retryAfterMs: this.retryAfterMs }),
+      from: this.from,
+    }
+  }
+}
+
+/**
+ * The message of one of the SDK's own codes: its message in CODES, or its
+ * title as a lower-case phrase when the code keeps its text at the raise
+ * site (the SDK is that site).
+ */
+export function sdkMessage(code: SdkCode): string {
+  const spec = CODES[code]
+  if (spec.message) return spec.message
+  const t = spec.title
+  // "A broken frame" too, but not an acronym such as "SDK".
+  return /^[A-Z](?:[a-z]|\s)/.test(t) ? t[0]!.toLowerCase() + t.slice(1) : t
 }
 
 /**
@@ -64,10 +216,10 @@ export function serverText(words: { readonly message: string; readonly next: str
 }
 
 /** Any thrown value as a coded error; a non-H7 value gets `fallback` and keeps its text as the cause. Internal, not exported from the package. */
-export function asH7(e: unknown, fallback: SdkCode = "h7/sdk_closed"): H7Error {
+export function asH7(e: unknown, fallback: SdkCode = Codes.SDK_CLOSED): H7Error {
   if (e instanceof H7Error) return e
   const text = e instanceof Error ? `${e.name}: ${e.message}` : e === undefined ? "" : String(e)
-  const known = SDK_ERRORS[fallback]
-  const message = e instanceof Error ? `${known.message}: ${e.message}` : known.message
-  return new H7Error(fallback, message, { next: known.next, cause: text })
+  const known = sdkMessage(fallback)
+  const message = e instanceof Error ? `${known}: ${e.message}` : known
+  return new H7Error(fallback, message, { next: CODES[fallback].next, cause: text })
 }

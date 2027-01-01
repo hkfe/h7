@@ -278,6 +278,32 @@ async fn a_prompt_timeout_sets_the_deadline() {
 }
 
 #[tokio::test]
+async fn a_notice_node_carries_its_problem() {
+    let problem = pb::problems::Problem {
+        code: "h7/backend_limited".into(),
+        message: "m".into(),
+        from: "server".into(),
+        ..Default::default()
+    };
+    let notice = pb::tree::NoticeEvent {
+        id: "n1".into(),
+        level: "warn".into(),
+        code: "h7/limited".into(),
+        message: "m".into(),
+        next: String::new(),
+        problem: Some(problem.clone()),
+    };
+    let rep = derived(&[("tree.notice", notice.encode_to_vec(), 5)]).await;
+    let tree = rep.read();
+    let node = a("h7://you/laptop/thread/1/notice/n1");
+    assert_eq!(tree.get(&node, "code"), Some(&Value::from("h7/limited")));
+    let Some(Value::Bytes(b)) = tree.get(&node, "problem") else {
+        panic!("no problem prop")
+    };
+    assert_eq!(pb::problems::Problem::decode(b.as_ref()).unwrap(), problem);
+}
+
+#[tokio::test]
 async fn notices_come_and_go() {
     let notice = pb::tree::NoticeEvent {
         id: "n1".into(),
@@ -285,6 +311,7 @@ async fn notices_come_and_go() {
         code: "h7/x".into(),
         message: "m".into(),
         next: "do".into(),
+        problem: None,
     };
     let cleared = pb::tree::NoticeClearedEvent { id: "n1".into() };
     let rep = derived(&[("tree.notice", notice.encode_to_vec(), 5)]).await;

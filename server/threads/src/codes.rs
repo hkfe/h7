@@ -2,8 +2,7 @@
 //! registered with the same next step in `h7_errors::BUILTIN`, which the
 //! generator writes from the schema (`h7/thread_exists` from the thread
 //! service's `thread.toml`, the others from `errors/thread.toml`). Each text
-//! is its `h7_errors::codes` constant's; `h7/helper_timeout` keeps its old
-//! name until the wire sends the new one beside it.
+//! is its `h7_errors::codes` constant's.
 
 use h7_errors::codes as c;
 
@@ -19,7 +18,7 @@ pub const RULE_INVALID: &str = c::RULE_INVALID.as_str();
 pub const THREAD_RULE_BACKEND_BOUND: &str = c::THREAD_RULE_BACKEND_BOUND.as_str();
 pub const RULE_SAVE_FAILED: &str = c::RULE_SAVE_FAILED.as_str();
 pub const SPAWN_REFUSED: &str = c::SPAWN_REFUSED.as_str();
-pub const HELPER_TIMEOUT: &str = c::legacy::HELPER_TIMEOUT.as_str();
+pub const HELPER_TIMEOUT: &str = c::BACKEND_HELPER_TIMEOUT.as_str();
 pub const HOT_OVER_BUDGET: &str = c::HOT_OVER_BUDGET.as_str();
 pub const KEEPER_LAGGING: &str = c::KEEPER_LAGGING.as_str();
 pub const KEEPER_RESTARTED: &str = c::KEEPER_RESTARTED.as_str();
