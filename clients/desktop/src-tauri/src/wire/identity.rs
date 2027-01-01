@@ -23,9 +23,10 @@ pub const NAME: &str = "desktop";
 /// server's own default is I1, where `threads.create` has no folder.
 const ISOLATION: &str = "I0";
 
-/// Every tool, and those that `*` leaves out: `/log`, and the server's stop,
-/// which the gate asks the user about first (the TUI's LOCAL_TOOLS).
-const TOOLS: &str = "*,logs:read,server:stop";
+/// Every tool, and those that `*` leaves out: `/log`, and the server's stop and
+/// a chat's account, which the gate asks the user about first (the TUI's
+/// LOCAL_TOOLS).
+const TOOLS: &str = "*,logs:read,server:stop,accounts:use";
 
 /// How long `pair` may take before the app gives up on it.
 const PAIR_TIMEOUT: Duration = Duration::from_secs(30);
@@ -332,9 +333,13 @@ mod tests {
             ("tools = \"*\"", false),
             // Before it asked for the tools that `*` leaves out.
             ("tools = \"*\"\nisolation = \"I0\"", false),
-            // What it writes now.
             (
                 "tools = [\"*\", \"logs:read\", \"server:stop\"]\nisolation = \"I0\"",
+                false,
+            ),
+            // What it writes now.
+            (
+                "tools = [\"*\", \"logs:read\", \"server:stop\", \"accounts:use\"]\nisolation = \"I0\"",
                 true,
             ),
             // Narrowed by hand: the user's choice.

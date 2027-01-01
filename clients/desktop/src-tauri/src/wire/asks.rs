@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use crate::dialogs::GUARD;
+use crate::wire::accounts::Accounts;
 use crate::wire::commands::PluginCommands;
 use crate::wire::modes::Modes;
 use crate::wire::pb::{self, Value, kind};
@@ -27,6 +28,9 @@ const MOST: usize = 1024;
 /// `ServerEvent`s, in the `ok` of a `Reply` (`ok` = 1).
 const GATEWAY: &str = "/gateway/main";
 
+/// Where the lists of accounts come from (accounts.toml).
+const ACCOUNTS: &str = "/svc/accounts";
+
 /// The log entries that open, and that close, an ask (thread.toml).
 const ASKS: [&str; 2] = ["thread.approval_needed", "thread.question"];
 const ANSWERS: [&str; 3] = [
@@ -38,7 +42,7 @@ const CLOSED: &str = "thread.closed";
 
 /// The state tree's node types read here (tree.toml), and the number of
 /// the property each is read for: a prompt's `question` and `choices`, a
-/// thread's `title`, `status` and `mode`, the catalog's `commands` and
+/// thread's `title`, `status`, `mode`, the catalog's `commands` and
 /// `settings`. A prompt's `choices_detail` are encoded `AskChoice`s (id = 1,
 /// label = 2, detail = 3). `Value.raw` is 6, `Value.text` is 5, `Value.items` 9 (a
 /// `ValueList`: items = 1).
@@ -88,6 +92,8 @@ pub struct Asks {
     settings: Settings,
     /// The commands of plugins it lists.
     commands: PluginCommands,
+    /// The accounts the server listed last.
+    accounts: Accounts,
 }
 
 #[derive(Debug, Default)]
@@ -100,7 +106,8 @@ struct Thread {
     /// As its log says: where it runs, and the mode it is in.
     folder: String,
     mode: String,
-    /// The coding agent it runs on, as its log says.
+    /// The login it runs on, as its log says: its coding agent, or an
+    /// account of it.
     backend: String,
 }
 
@@ -138,6 +145,22 @@ impl Thread {
             }
             // thread.backend_swapped: backend = 1, mode = 4.
             "thread.backend_swapped" => (self.backend, self.mode) = (text(1), text(4)),
+            // thread.route_changed: route = 1 (backend = 1, account = 3),
+            // mode = 5. A new model alone need not name the mode.
+            "thread.route_changed" => {
+                let to = pb::bytes_at(payload, 1).unwrap_or_default();
+                let part = |n| pb::text_at(to, n).unwrap_or_default();
+                // As the ids of the accounts service are.
+                let to = match part(3) {
+                    "" => part(1).to_owned(),
+                    account => format!("{}.{account}", part(1)),
+                };
+                let mode = text(5);
+                if to != self.backend || !mode.is_empty() {
+                    self.mode = mode;
+                }
+                self.backend = to;
+            }
             // thread.session_started: cwd = 3, mode = 4.
             "thread.session_started" => (self.folder, self.mode) = (text(3), text(4)),
             "thread.mode_changed" => self.mode = text(1),
@@ -186,6 +209,10 @@ impl Asks {
     /// left the mode without approvals.
     pub fn heard(&mut self, env: &pb::Envelope<'_>, now: Instant) -> Vec<String> {
         let mut left = Vec::new();
+        if env.kind == kind::REPLY && env.from.ends_with(ACCOUNTS) {
+            self.accounts.hear(env.payload);
+            return left;
+        }
         if env.kind != kind::STREAM_CHUNK || !env.from.ends_with(GATEWAY) {
             return left;
         }
@@ -414,9 +441,21 @@ impl Asks {
         all
     }
 
-    /// The coding agent `thread` runs on; empty when its log did not say.
-    pub fn backend(&self, thread: &str) -> &str {
+    pub fn accounts(&self) -> &Accounts {
+        &self.accounts
+    }
+
+    /// The login `thread` is on, as its log says; empty when it did not.
+    pub fn login(&self, thread: &str) -> &str {
         self.threads.get(thread).map_or("", |t| t.backend.as_str())
+    }
+
+    /// The coding agent `thread` runs on; empty when its log did not say.
+    /// An account's id (`claude.k7fm2q9x`) is its agent's: the catalog lists
+    /// no accounts, and no pick there changes one.
+    pub fn backend(&self, thread: &str) -> &str {
+        let id = self.login(thread);
+        id.split_once('.').map_or(id, |(agent, _)| agent)
     }
 
     /// What a dialog calls `thread`: its title, else its address, and its

@@ -119,6 +119,19 @@ fn a_turn_end_carries_status_and_usage() {
 }
 
 #[test]
+fn limits_say_that_turns_go_on_with_paid_extra_usage() {
+    for paid_extra in [true, false] {
+        let body = RecordBody::Event(EventBody::Limits(Limits {
+            paid_extra,
+            ..Limits::default()
+        }));
+        let bytes = SchemaCodec::new().encode(&body).unwrap();
+        let ev = pb::thread::LimitsEvent::decode(bytes.as_ref()).unwrap();
+        assert_eq!(ev.paid_extra, paid_extra.then_some(true));
+    }
+}
+
+#[test]
 fn the_actors_own_records_encode() {
     let codec = SchemaCodec::new();
     let child: Address = "h7://you/laptop/thread/1/agent/a".parse().unwrap();
@@ -430,8 +443,12 @@ fn table() -> Vec<(&'static str, RecordBody, Check)> {
                 weekly: None,
                 resets_at_ms: Some(9),
                 limited: true,
+                paid_extra: false,
             })),
-            |b| t::LimitsEvent::decode(b).is_ok_and(|e| e.limited && e.resets_at_ms == Some(9)),
+            |b| {
+                t::LimitsEvent::decode(b)
+                    .is_ok_and(|e| e.limited && e.resets_at_ms == Some(9) && e.paid_extra.is_none())
+            },
         ),
         row(
             kinds::COMPACTED,
@@ -446,7 +463,10 @@ fn table() -> Vec<(&'static str, RecordBody, Check)> {
             ev(EventBody::ModelChanged {
                 model: "opus".into(),
             }),
-            |b| t::ModelChangedEvent::decode(b).is_ok_and(|e| e.model == "opus"),
+            |b| {
+                t::ModelChangedEvent::decode(b)
+                    .is_ok_and(|e| e.model == "opus" && e.asked == Some(false))
+            },
         ),
         row(
             kinds::MODE_CHANGED,

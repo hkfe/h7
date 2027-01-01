@@ -80,10 +80,11 @@ export async function playFrames(scene: Scene): Promise<Frame[]> {
   const gw = await FakeGateway.create(Address.parse(NODE))
   const client = await fakeClient(gw)
   const chats = scene.chats ?? CHATS
+  const fakes = fakePorts([])
   // As the server's built-in: /backend alone opens the backend picker.
   const runCommand: Ports["runCommand"] = async (req) =>
     handled(req.line === "/backend" ? { intents: [create(IntentSchema, { kind: IntentKind.OPEN, from: "server", view: { kind: ViewKind.PICKER, option: "backend" } })] } : {})
-  const ports = { ...fakePorts([]), listChats: async () => chats, runCommand }
+  const ports = { ...fakes, listChats: async () => chats, runCommand }
   const server = new SdkServer(client, ports, decoders, { home: HOME })
   let clock = BASE
   const app = new App(server, { cwd: CWD, home: HOME, version: "0.0.0", now: () => clock, random: () => 0, clipboard: async () => undefined, clipboardText: async () => undefined })
@@ -106,6 +107,8 @@ export async function playFrames(scene: Scene): Promise<Frame[]> {
     }
     const stage: Stage = {
       app,
+      book: fakes.book,
+      limits: fakes.limits,
       type: (text) => {
         for (const c of text) app.key(char(c))
         app.changed()
@@ -116,7 +119,7 @@ export async function playFrames(scene: Scene): Promise<Frame[]> {
       },
       say: (...events) => {
         // As the server logs them: a tool call or an approval with its view (thread 1.1).
-        for (const e of events) say(gw, e.kind === "limits" ? e : withView(e, CWD), THREAD)
+        for (const e of events) say(gw, e.kind === "limits" || e.kind === "swapped" ? e : withView(e, CWD), THREAD)
       },
       set: (node, type, prop, value) => gw.set(node, type, prop, value, node.startsWith(THREAD) ? THREAD : undefined),
       until,

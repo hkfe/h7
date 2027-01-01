@@ -9,6 +9,8 @@ pub enum Line {
     Help,
     Quit,
     Version,
+    /// `/account ...`: the words as typed, since a name can have spaces.
+    Account(String),
     /// `/log [lines] [warn|error] [h7/<code>]`.
     Log(crate::log::LogQuery),
     /// `/plugin ...`.
@@ -59,6 +61,7 @@ pub fn parse(line: &str) -> Result<Line, ParseError> {
     let Some(name) = words.next() else {
         return Err(ParseError::NotACommand);
     };
+    let typed = line.trim_start().strip_prefix(name).unwrap_or_default();
     let rest: Vec<&str> = words.collect();
     let bare = |l: Line, usage: &'static str| {
         if rest.is_empty() {
@@ -75,6 +78,7 @@ pub fn parse(line: &str) -> Result<Line, ParseError> {
         "help" => bare(Line::Help, "/help"),
         "quit" => bare(Line::Quit, "/quit"),
         "version" => bare(Line::Version, "/version"),
+        "account" => Ok(Line::Account(typed.trim().to_string())),
         "log" => crate::log::parse_words(&rest)
             .map(Line::Log)
             .map_err(ParseError::Usage),

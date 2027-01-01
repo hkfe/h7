@@ -14,7 +14,7 @@ import { join } from "node:path"
 
 import { nodeFile } from "../src/connection/sdk/identity"
 import { tuiAddressOf } from "../src/connection/sdk/ports"
-import type { LimitsEvent } from "../src/connection/port"
+import type { Account, AccountMove, LimitsEvent, SwappedEvent } from "../src/connection/port"
 import { SdkServer } from "../src/connection/sdk/server"
 import type { Decoders, Ports } from "../src/connection/sdk/types"
 import type { Event } from "../src/model"
@@ -43,7 +43,7 @@ export const decoders: Decoders = {
 }
 
 /** Puts one v8 Event in a thread's log, as the thread actor would log it. */
-export function say(gw: FakeGateway, event: Event | LimitsEvent, thread = T1): void {
+export function say(gw: FakeGateway, event: Event | LimitsEvent | SwappedEvent, thread = T1): void {
   gw.append(thread, "test.event", new TextEncoder().encode(JSON.stringify(event)))
 }
 
@@ -55,7 +55,28 @@ export function handled(reply: Partial<Pick<CommandReply, "intents">> = {}) {
   return create(RunReplySchema, { reply: { outcome: Outcome.HANDLED, ...reply } })
 }
 
-export function fakePorts(calls: string[]): Ports {
+/** An account as the server lists it: signed in, on a plan, unless `also` says otherwise. */
+export function account(id: string, name: string, also: Partial<Account> = {}): Account {
+  return { id, backend: id.split(".")[0]!, name, state: "login_saved", billing: "plan", isDefault: false, removed: false, ...also }
+}
+
+/**
+ * The server's accounts: `list` is what it lists (an error: what it
+ * refuses with), `changed()` its event, and `move` answers
+ * `thread.use_account` (by default the move is done).
+ */
+export interface FakeAccounts {
+  list: Account[] | Error
+  changed: () => void
+  move: (req: { thread: string; account: string; accepted: readonly string[] }) => AccountMove | Promise<AccountMove>
+}
+
+/** `limits`: what each login last reported; `limitsChanged()` says that one reported again. */
+export function fakePorts(calls: string[]): Ports & { limits: Map<string, LimitsEvent>; limitsChanged: () => void; book: FakeAccounts } {
+  let accountsFn: (() => void) | undefined
+  const book: FakeAccounts = { list: [], changed: () => accountsFn?.(), move: () => ({ moved: true, needsOk: [], pending: false }) }
+  const limits = new Map<string, LimitsEvent>()
+  let limitsFn: (() => void) | undefined
   const none = async () => {}
   return {
     listChats: async () => [],
@@ -86,6 +107,27 @@ export function fakePorts(calls: string[]): Ports {
     stop: async () => void calls.push("stop"),
     updateReady: async (version) => void calls.push(`update_ready ${version}`),
     viewEvent: async () => ({}),
+    planLimits: async (backend) => limits.get(backend),
+    onPlanLimits: (fn) => {
+      limitsFn = fn
+      return () => (limitsFn = undefined)
+    },
+    accounts: async () => {
+      if (book.list instanceof Error) throw book.list
+      return [...book.list]
+    },
+    checkAccounts: async (backend) => void calls.push(`check ${backend}`),
+    onAccounts: (fn) => {
+      accountsFn = fn
+      return () => (accountsFn = undefined)
+    },
+    useAccount: async (req) => {
+      calls.push(`use ${req.account} ${JSON.stringify(req.accepted)}`)
+      return book.move(req)
+    },
+    book,
+    limits,
+    limitsChanged: () => limitsFn?.(),
   }
 }
 

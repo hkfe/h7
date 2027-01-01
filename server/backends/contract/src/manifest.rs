@@ -12,6 +12,7 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::accounts::{self, Accounts};
 use crate::codes;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -25,6 +26,8 @@ pub struct BackendManifest {
     #[serde(default)]
     pub modes: Vec<ModeSpec>,
     pub install: Option<Install>,
+    /// Several logins side by side; without it, only the main login.
+    pub accounts: Option<Accounts>,
     #[serde(default)]
     pub settings: BTreeMap<String, SettingField>,
     /// How a thread's history reaches it when a thread moves to it
@@ -252,6 +255,10 @@ pub struct Install {
     pub version_args: Vec<String>,
     #[serde(default)]
     pub hint: String,
+    /// Variables a running copy of the program sets for the programs it
+    /// starts. A new copy never gets them (`BackendManifest::without_nested`).
+    #[serde(default)]
+    pub nested_env: Vec<String>,
     /// The arguments that start the program's agent mode when a start
     /// names none (`acp` for `opencode acp`).
     #[serde(default)]
@@ -333,6 +340,8 @@ pub enum ManifestError {
     /// would turn the install check off, so it is refused.
     #[error("install: {why}")]
     BadInstall { why: String },
+    #[error("accounts: {why}")]
+    BadAccounts { why: String },
     #[error("setting {name}: {why}")]
     Setting { name: String, why: String },
     #[error("seed: {why}")]
@@ -409,6 +418,12 @@ impl BackendManifest {
         }
         if !manifest.settings.is_empty() {
             return bad("a preset has no [settings]");
+        }
+        // Its login, logout and status commands would run without the
+        // person having agreed to them, and its folder could be another
+        // provider's login.
+        if manifest.accounts.is_some() {
+            return bad("a preset has no [accounts]");
         }
         Ok(manifest)
     }
@@ -585,6 +600,9 @@ impl BackendManifest {
         if let Some(install) = &self.install {
             check_install(install)?;
         }
+        if let Some(accounts) = &self.accounts {
+            accounts.check(self)?;
+        }
         for (name, field) in &self.settings {
             check_setting(name, field)?;
         }
@@ -717,6 +735,13 @@ fn check_install(install: &Install) -> Result<(), ManifestError> {
     }
     if install.version_args.is_empty() {
         return bad("version_args must not be empty".to_owned());
+    }
+    if let Some(name) = install
+        .nested_env
+        .iter()
+        .find(|n| !accounts::is_env_name(n))
+    {
+        return bad(format!("nested_env {name:?} is not a variable name"));
     }
     let mut parsed = Vec::new();
     for (name, version) in [

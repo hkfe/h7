@@ -22,6 +22,8 @@ H7 runs the `claude` that `program` under `[backends.claude]` in `config.toml` n
 
 In a folder you have not trusted, Claude runs with only your user settings and no MCP servers. Trust the folder when H7 asks, and its own settings and `.mcp.json` apply.
 
+With more than one account, see [When something is wrong](accounts.md#when-something-is-wrong).
+
 ## Codex
 
 Codex is experimental and off until `[backends.codex] enabled = true` is set. New threads use it if `default_backend = "codex"` is set too; `/backend codex` changes the thread you are in to it. Each problem below also leaves a line in `~/.h7/logs/server.log`.

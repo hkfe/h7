@@ -75,6 +75,41 @@ describe("status on H7", function()
 		expect(said(h, T1)):toMatch("^limited · resets %d%d:%d%d$")
 	end)
 
+	it("drops the limits when the thread moves to another account", function()
+		local h = world()
+		h:Start()
+		h:Emit(T1, "limits", { Session = 0.42, Limited = false })
+		h:Advance(0)
+		expect(said(h, T1)):toBe("5h 42%")
+		-- A new session on the same account keeps them.
+		local first = { Backend = "claude" }
+		h:Emit(T1, "route_changed", { Route = first, From = first, Kind = "session", By = "test" })
+		h:Advance(0)
+		expect(said(h, T1)):toBe("5h 42%")
+		local second = { Backend = "claude", Account = "k7fm2q9x" }
+		h:Emit(T1, "route_changed", { Route = second, From = first, Kind = "session", By = "test" })
+		h:Advance(0)
+		expect(h:Mount(Parts.id(T1))):toBeNil()
+		h:Emit(T1, "limits", { Session = 0.1, Limited = false })
+		h:Advance(0)
+		expect(said(h, T1)):toBe("5h 10%")
+	end)
+
+	it("takes a limit down once its reset passed", function()
+		local h = world()
+		h:Start()
+		h:Emit(T1, "limits", { Session = 1, ResetsAtMs = h:Now() + 60000, Limited = true })
+		h:Emit(T2, "limits", { Session = 1, ResetsAtMs = h:Now() + 30000, Limited = true })
+		h:Advance(0)
+		h:Advance(29000)
+		expect(said(h, T2)):toMatch("^limited")
+		h:Advance(2000)
+		expect(h:Mount(Parts.id(T2))):toBeNil()
+		expect(said(h, T1)):toMatch("^limited")
+		h:Advance(30000)
+		expect(h:Mount(Parts.id(T1))):toBeNil()
+	end)
+
 	it("reads a thread's log back the first time it hears of it", function()
 		local h = world()
 		-- The log as H7 reads it back: an older turn, and the one heard live.
@@ -232,6 +267,20 @@ describe("arithmetic", function()
 		-- An older report does not win.
 		Parts.apply(s, "thread.limits", 2, { Session = 0.5, Limited = false })
 		expect(line(s)):toBe("limited · resets 14:05")
+	end)
+
+	it("says when turns go on with paid extra usage", function()
+		local s = Parts.new()
+		Parts.apply(s, "thread.limits", 1, { Session = 1, Limited = false, PaidExtra = true })
+		expect(line(s)):toBe("paid extra usage")
+	end)
+
+	it("drops the limits of an account the log says it left", function()
+		local s = Parts.new()
+		Parts.apply(s, "thread.limits", 1, { Session = 0.5, Limited = false })
+		local route = { backend = "claude", account = "k7fm2q9x" }
+		Parts.apply(s, "thread.route_changed", 2, Parts.fromJson({ route = route, from = { backend = "claude" } }))
+		expect(line(s)):toBe("")
 	end)
 
 	it("takes down the segment drawn least recently", function()

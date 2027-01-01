@@ -57,14 +57,14 @@ export type BackendsCompleteReply = {
 }
 
 declare extern type Backends with
-	--- One helper completion, queued behind the helper limit (spec 10.1).
+	--- One helper completion, queued behind the helper limit (spec 10.1). thread is the thread the text is from: the call runs on that thread's account. H7 cannot see where a caller has its text from: a plugin that names a thread must send no other thread's text. Once an account was added, a call that belongs to no thread is refused.
 	--- @tool backends:complete
 	--- @tokens
 	--- @error h7/backends_unknown
 	--- @error h7/backends_no_helper
 	--- @since 1.1
-	function Complete(self, backend: string?, model: string?, system: string?, prompt: string, max_tokens: number?): Future<BackendsCompleteReply>
-	--- One backend.
+	function Complete(self, backend: string?, model: string?, system: string?, prompt: string, max_tokens: number?, thread: string?): Future<BackendsCompleteReply>
+	--- One backend. An account's id gives the backend it is an account of.
 	--- @tool backends:read
 	--- @since 1.1
 	function Get(self, id: string): Future<BackendsBackendInfo?>

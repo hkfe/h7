@@ -1,6 +1,6 @@
 [package]
 name = "h7-commands"
-description = "H7's built-in commands (/help /quit /version /plugin /log /explain) behind the generated commands service."
+description = "H7's built-in commands (/help /quit /version /account /plugin /log /explain) behind the generated commands service."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,12 +12,16 @@ bytes.workspace = true
 h7-errors.workspace = true
 h7-kernel = { path = "../kernel" }
 h7-services-api = { path = "../services/api" }
+icu_normalizer.workspace = true
 prost.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+h7-accounts = { path = "../accounts" }
 h7-store = { path = "../store" }
+h7-test-support.workspace = true
+proptest.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 

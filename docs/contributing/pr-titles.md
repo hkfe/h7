@@ -45,6 +45,7 @@ top-level area alone (for example `(server)` or `(docs)`).
 | `server/statetree` | `server/statetree` |
 | `server/identity` | `server/identity` |
 | `server/warden` | `server/warden` |
+| `server/accounts` | `server/accounts` |
 | `server/config` | `server/config` |
 | `server/errors` | `server/errors` |
 | `server/trace` | `server/trace` |

@@ -76,6 +76,30 @@ checked_version = "0.178.0"
 version_args = ["--version"]
 hint = "Install the Codex CLI: npm install -g @openai/codex"
 
+# Added accounts: one login folder each. The main login keeps the server's
+# environment.
+[accounts]
+folder_env = "CODEX_HOME"
+login = ["login"]
+logout = ["logout"]
+status = ["login", "status"]
+login_files = ["auth.json"]
+default_folder = ".codex"
+new_folder = """
+This account starts without your usual settings, skills, MCP servers, allow
+rules and AGENTS.md."""
+# By prefix: keys, tokens, base URLs, the organisation, and CODEX_SQLITE_HOME,
+# which would make accounts share one state database.
+clear_env = ["CODEX_*", "OPENAI_*"]
+# A company network's own certificate; it picks no login.
+keep_env = ["CODEX_CA_CERTIFICATE"]
+
+# Another provider or address takes the requests away from the login.
+[accounts.settings]
+project = [".codex/config.toml"]
+folder = ["config.toml"]
+keys = ["model_provider", "openai_base_url", "chatgpt_base_url"]
+
 # Plan 6B: send this only when the user set it. Otherwise send the live
 # model's own default effort (model/list defaultReasoningEffort), as 0.5 did.
 # The choices come from that model's supportedReasoningEfforts, never from

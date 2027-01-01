@@ -89,15 +89,15 @@ export type ThreadsEvent =
 	| ThreadsEventOf<"thread.approval", { RequestId: string, Decision: string, EditedJson: string?, Reason: string?, Mode: string? }>
 	| ThreadsEventOf<"thread.approval_cancelled", { RequestId: string }>
 	| ThreadsEventOf<"thread.approval_needed", { RequestId: string, Tool: string, InputJson: string, ToolUseId: string?, View: ThreadToolView? }>
-	| ThreadsEventOf<"thread.backend_swapped", { Backend: string, From: string, Model: string?, Mode: string? }>
+	| ThreadsEventOf<"thread.backend_swapped", { Backend: string, From: string, Model: string?, Mode: string?, Fresh: boolean? }>
 	| ThreadsEventOf<"thread.child_done", { Child: string, Status: string, Tokens: number }>
-	| ThreadsEventOf<"thread.child_spawned", { Child: string, Kind: string, Title: string, Queued: boolean }>
+	| ThreadsEventOf<"thread.child_spawned", { Child: string, Kind: string, Title: string, Queued: boolean, Prompted: boolean? }>
 	| ThreadsEventOf<"thread.closed", { Reason: string }>
 	| ThreadsEventOf<"thread.compacted", { PreTokens: number, PostTokens: number }>
 	| ThreadsEventOf<"thread.context_attached", { Chip: ThreadContextChip }>
 	| ThreadsEventOf<"thread.context_removed", { Id: string }>
 	| ThreadsEventOf<"thread.context_summary", { Text: string, CoversToSeq: number, Maker: ThreadSummaryMaker, MadeBy: ThreadRoute?, PriorSeq: number?, ForRoute: ThreadRoute }>
-	| ThreadsEventOf<"thread.created", { Title: string?, Backend: string, Model: string?, Cwd: string, Workspace: string?, Parent: string?, ForkedFrom: string?, FromSeq: number?, Kind: string?, Mode: string?, Background: boolean?, Chain: { buffer }, Mirrored: boolean?, ForkSession: string?, ForkBehind: boolean? }>
+	| ThreadsEventOf<"thread.created", { Title: string?, Backend: string, Model: string?, Cwd: string, Workspace: string?, Parent: string?, ForkedFrom: string?, FromSeq: number?, Kind: string?, Mode: string?, Background: boolean?, Chain: { buffer }, Mirrored: boolean?, ForkSession: string?, ForkBehind: boolean?, Seen: { string }, Person: number? }>
 	| ThreadsEventOf<"thread.effort_changed", { Effort: string }>
 	| ThreadsEventOf<"thread.file_diff", { Path: string, Before: buffer?, After: buffer? }>
 	| ThreadsEventOf<"thread.goal", { Condition: string, State: string, Reason: string? }>
@@ -105,15 +105,15 @@ export type ThreadsEvent =
 	| ThreadsEventOf<"thread.hook", { Event: string, InputJson: string, ToolUseId: string? }>
 	| ThreadsEventOf<"thread.hooked", { Point: string, Plugin: string, Verdict: ThreadHookVerdict, Reason: string?, Ms: number, Code: string? }>
 	| ThreadsEventOf<"thread.images", { Hashes: { buffer }, MediaTypes: { string } }>
-	| ThreadsEventOf<"thread.limits", { Session: number?, Weekly: number?, ResetsAtMs: number?, Limited: boolean }>
+	| ThreadsEventOf<"thread.limits", { Session: number?, Weekly: number?, ResetsAtMs: number?, Limited: boolean, PaidExtra: boolean? }>
 	| ThreadsEventOf<"thread.mode_changed", { Mode: string }>
-	| ThreadsEventOf<"thread.model_changed", { Model: string }>
+	| ThreadsEventOf<"thread.model_changed", { Model: string, Asked: boolean? }>
 	| ThreadsEventOf<"thread.notice", { Level: ThreadLevel, Code: string?, Text: string, Cause: string?, Next: string?, Problem: ProblemsProblem? }>
 	| ThreadsEventOf<"thread.pinned", { Pinned: boolean }>
 	| ThreadsEventOf<"thread.question", { RequestId: string, Questions: { ThreadQuestion }, InputJson: string, ToolUseId: string? }>
 	| ThreadsEventOf<"thread.queue", { Items: { ThreadQueueItem }, Paused: boolean?, Next: number? }>
 	| ThreadsEventOf<"thread.renamed", { Title: string }>
-	| ThreadsEventOf<"thread.route_changed", { Route: ThreadRoute, From: ThreadRoute, Kind: ThreadRouteChange, By: string, Mode: string?, Effort: string? }>
+	| ThreadsEventOf<"thread.route_changed", { Route: ThreadRoute, From: ThreadRoute, Kind: ThreadRouteChange, By: string, Mode: string?, Effort: string?, Fresh: boolean? }>
 	| ThreadsEventOf<"thread.route_requested", { Route: ThreadRoute, By: string, Mode: string?, Effort: string? }>
 	| ThreadsEventOf<"thread.rule_added", { Scope: string, Rule: string }>
 	| ThreadsEventOf<"thread.seed_sent", { Kind: ThreadSeedKind, Route: ThreadRoute, FromSeq: number, ToSeq: number, SummarySeq: number?, Tokens: number, TurnsSent: number, TurnsLeftOut: number, ImagesSent: number }>
@@ -121,7 +121,7 @@ export type ThreadsEvent =
 	| ThreadsEventOf<"thread.task_ended", { TaskId: string, ToolUseId: string?, Status: string, Summary: string }>
 	| ThreadsEventOf<"thread.text", { Text: string, Origin: ThreadRoute? }>
 	| ThreadsEventOf<"thread.thinking", { Text: string, Origin: ThreadRoute? }>
-	| ThreadsEventOf<"thread.tier", { Tier: string, Reason: string }>
+	| ThreadsEventOf<"thread.tier", { Tier: string, Reason: string, Person: number? }>
 	| ThreadsEventOf<"thread.titled", { Title: string }>
 	| ThreadsEventOf<"thread.tool_call", { Id: string, Name: string, InputJson: string, View: ThreadToolView?, Origin: ThreadRoute? }>
 	| ThreadsEventOf<"thread.tool_result", { Id: string, Output: string, IsError: boolean, Origin: ThreadRoute? }>

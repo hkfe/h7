@@ -66,7 +66,13 @@ async fn the_ts_sdk_reads_the_catalog_the_backends_offered() {
     let key = Keypair::from_seed(KeyKind::Client, &SEED);
     pair(
         home.path(),
-        &Pairing::new("tui-1", &key.public().to_hex(), None, None).unwrap(),
+        &Pairing::new(
+            "tui-1",
+            &key.public().to_hex(),
+            Some("*,accounts:use"),
+            None,
+        )
+        .unwrap(),
     )
     .unwrap();
     // `<home>/identity/client/tui-1.key`, where the TS client reads its key.

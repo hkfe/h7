@@ -5,10 +5,21 @@
 
 import { fromBinary } from "@bufbuild/protobuf"
 import type { Changes, Prop, ReplicaNode } from "@h7/client"
-import { LimitsEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
+import { LimitsEventSchema, RouteChange, RouteChangedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
+import { loginFrom } from "./catalog"
 import type { Host } from "./host"
 import type { LogRecord } from "./types"
+
+/** Whether an entry moves the thread to another agent or account; a new model alone keeps its limits. */
+function movedAway(entry: LogRecord): boolean {
+  if (entry.kind !== "thread.route_changed") return false
+  try {
+    return fromBinary(RouteChangedEventSchema, entry.payload).kind === RouteChange.SESSION
+  } catch {
+    return false
+  }
+}
 
 /** What a thread took so far; what the server did not say is left out. */
 export interface Used {
@@ -29,6 +40,11 @@ export interface PlanLimits {
   /** The agent takes no turn, until `resetsAt` (Unix ms) when that is known. */
   limited: boolean
   resetsAt?: number
+}
+
+/** Limits as the server's messages have them. */
+export function limitsOf({ session, weekly, resetsAtMs, limited }: { session?: number; weekly?: number; resetsAtMs?: bigint; limited: boolean }): PlanLimits {
+  return { ...(session === undefined ? {} : { session }), ...(weekly === undefined ? {} : { weekly }), limited, ...(resetsAtMs === undefined ? {} : { resetsAt: Number(resetsAtMs) }) }
 }
 
 /** Context that goes with the thread's next message. */
@@ -74,10 +90,26 @@ export class Facts implements LinkFacts {
   private readonly limits = new Map<string, { seq: bigint; limits: PlanLimits | undefined }>()
   private readonly handlers = new Set<() => void>()
 
+  /** The limits the server knows of each login (`claude`, `claude.k7fm2q9x`), from any chat on it. */
+  private byLogin: ReadonlyMap<string, PlanLimits> = new Map()
+  /** Counts the reads: an answer that comes after a later one's is older. */
+  private asked = 0
+  private readAt = 0
+
   constructor(private readonly host: Host) {}
 
   onChange(handler: () => void): void {
     this.handlers.add(handler)
+  }
+
+  /** Reads the logins' limits. A server that cannot say them leaves what each chat's own log says. */
+  async learn(read: () => Promise<ReadonlyMap<string, PlanLimits>>): Promise<void> {
+    const asked = ++this.asked
+    const known = await read().catch(() => undefined)
+    if (!known || asked < this.readAt) return
+    this.readAt = asked
+    this.byLogin = known
+    this.told()
   }
 
   get waits(): number {
@@ -92,19 +124,21 @@ export class Facts implements LinkFacts {
       .map((node) => ({ id: node.address.slice(`${thread}/context/`.length), title: text(node.props.get("title")), body: text(node.props.get("body")) }))
       // The server numbers them.
       .sort((a, b) => Number(a.id) - Number(b.id))
-    return { used: usedBy(this.host.node(thread)), limits: this.limits.get(thread)?.limits, chips }
+    const node = this.host.node(thread)
+    // They belong to the login: what another chat on it heard last counts here too.
+    const limits = this.byLogin.get(loginFrom(node?.props) ?? "") ?? this.limits.get(thread)?.limits
+    return { used: usedBy(node), limits, chips }
   }
 
   /** An entry of a followed thread's log. */
   logged(entry: LogRecord): void {
     // Another agent has limits of its own.
-    const swapped = entry.kind === "thread.backend_swapped"
+    const swapped = entry.kind === "thread.backend_swapped" || movedAway(entry)
     if ((!swapped && entry.kind !== "thread.limits") || entry.seq <= (this.limits.get(entry.thread)?.seq ?? 0n)) return
     let limits: PlanLimits | undefined
     if (!swapped) {
       try {
-        const { session, weekly, resetsAtMs, limited } = fromBinary(LimitsEventSchema, entry.payload)
-        limits = { ...(session === undefined ? {} : { session }), ...(weekly === undefined ? {} : { weekly }), limited, ...(resetsAtMs === undefined ? {} : { resetsAt: Number(resetsAtMs) }) }
+        limits = limitsOf(fromBinary(LimitsEventSchema, entry.payload))
       } catch {
         // A newer server's shape, which this window cannot read.
         return

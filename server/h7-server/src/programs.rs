@@ -6,6 +6,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use h7_backend_contract::BackendManifest;
+
 /// The program each backend runs instead of its own. An empty or
 /// non-string value, or a `config.toml` that is missing or does not
 /// parse, names nothing.
@@ -41,6 +43,17 @@ pub fn programs(home: &Path) -> BTreeMap<String, PathBuf> {
 /// The program `config.toml` in `home` names for backend `id`, read now.
 pub fn program_for(home: &Path, id: &str) -> Option<PathBuf> {
     programs(home).remove(id)
+}
+
+/// `manifest` with the program `config.toml` in `home` names for it: what a
+/// sign-in or a status command of the backend runs, as its threads do.
+pub fn with_program(home: &Path, mut manifest: BackendManifest) -> BackendManifest {
+    if let Some(install) = &mut manifest.install
+        && let Some(program) = program_for(home, &manifest.backend.id)
+    {
+        install.program = program.to_string_lossy().into_owned();
+    }
+    manifest
 }
 
 #[cfg(test)]

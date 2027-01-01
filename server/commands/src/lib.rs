@@ -1,5 +1,5 @@
-//! H7's built-in commands (spec 12): `/help /quit /version /plugin /log
-//! /explain`, and the catalog's `/model /mode /effort /backend` (contract
+//! H7's built-in commands (spec 12): `/help /quit /version /account /plugin
+//! /log /explain`, and the catalog's `/model /mode /effort /backend` (contract
 //! spec 6.5), core Rust behind the generated `commands` service (schema
 //! `server/services/schema/commands.toml`). Every failure is one of the
 //! schema's coded errors (spec 10.2). Commands reach other systems only
@@ -20,6 +20,7 @@
 //! that is none of these. The old `text` and `action` are filled beside
 //! the reply through 0.6.x.
 
+pub mod account;
 pub mod actor;
 pub mod builtin;
 pub mod calls;

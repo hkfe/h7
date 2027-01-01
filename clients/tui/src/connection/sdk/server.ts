@@ -1,7 +1,7 @@
 // The App's Server port over H7 0.6.0 (spec 9.4): the gateway's replica
 // and logs through @h7/client, other requests through the service ports.
 
-import {
+import { loginOf, routeFromProp,
   ACTIONS,
   type AnswerResult,
   answerPrompt,
@@ -55,7 +55,25 @@ import { boundActions, linkCaps } from "../../input/actions"
 import { filesIn } from "../../input/attach"
 import type { Agent, AgentState, Chat, Chip, Event, IntentOp, KeyBinding, Level, UiPiece, QueueGetResult, QueueOp, SessionInfo, SessionResult, Todo } from "../../model"
 import { entrySeqs } from "../../view/transcript"
-import type { Attached, BackendState, CatalogCommand, CatalogPick, ChipsMessage, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, SettingAt, ThreadUsage, UiMessage } from "../port"
+import type {
+  Account,
+  AccountMove,
+  Attached,
+  BackendState,
+  CatalogCommand,
+  CatalogPick,
+  ChipsMessage,
+  EventMessage,
+  LimitsEvent,
+  LinkedServer,
+  Request,
+  Results,
+  SessionsChangedMessage,
+  SettingAt,
+  SwappedEvent,
+  ThreadUsage,
+  UiMessage,
+} from "../port"
 import { BACKEND_LIST_UI, ServerError } from "../port"
 import { homedir } from "node:os"
 
@@ -112,10 +130,19 @@ interface Open {
   seq: number
   /** The open answered (the log went live). */
   answered: boolean
+  /** The backend or account of its last `thread.backend_swapped`; none while it never moved. */
+  movedTo?: string
   /** Another `session.open` of the thread while this one waits: the same answer. */
   join: (attached?: Attached) => Promise<SessionResult>
   /** Closes the log; an open still waiting fails with `why`. */
   stop: (why: string) => void
+}
+
+/** Where the last `swapped` among `events` put the thread. */
+function movedTo(events: readonly (Event | LimitsEvent | SwappedEvent)[]): string | undefined {
+  let to: string | undefined
+  for (const e of events) if (e.kind === "swapped") to = (e as SwappedEvent).backend
+  return to
 }
 
 export interface SdkServerOptions {
@@ -193,6 +220,16 @@ export class SdkServer implements LinkedServer {
   private serverWaits = 0
   /** The ready update, as last sent to the App. */
   private updateShown: string | undefined
+  /** Counts the plan limits asked for: only the last answer shows. */
+  private limitsAsked = 0
+  /** The login whose plan limits were asked for last. */
+  private limitsOn: string | undefined
+  /** Every provider's logins, as last read. */
+  private logins: readonly Account[] | undefined
+  private readonly accountsFns = new Set<() => void>()
+  /** Counts the reads of the accounts: an answer that comes after a later one's is older. */
+  private accountsAsked = 0
+  private accountsRead = 0
   /** The terminal's focus as last reported; a report with only `idle_ms` keeps it. */
   private focused = true
   /** Routes `/` lines (contract spec 6.5): client-local, else commands.run. */
@@ -292,6 +329,9 @@ export class SdkServer implements LinkedServer {
     this.stops.push(this.catalogTree.failed.connect((e) => this.treeRefused(CATALOG_PATTERN, e)))
     this.stops.push(this.catalogTree.warnings.connect((w) => this.catalogWarned(w)))
     this.stops.push(client.waiting.connect((n) => this.waitingChanged(n)))
+    this.stops.push(ports.onPlanLimits(() => void this.showPlanLimits()))
+    this.stops.push(ports.onAccounts(() => this.accountsChanged()))
+    this.accountsChanged()
     this.stops.push(client.status.connect((s) => this.statusChanged(s)))
     this.stops.push(
       client.gone.connect((e) => {
@@ -331,6 +371,49 @@ export class SdkServer implements LinkedServer {
   /** secrets.set_plugin: a plugin's secret setting, write-only. */
   setSecret(plugin: string, key: string, value: string): Promise<void> {
     return this.ports.setSecret(plugin, key, value)
+  }
+
+  get accounts(): readonly Account[] | undefined {
+    return this.logins
+  }
+
+  onAccounts(handler: () => void): void {
+    this.accountsFns.add(handler)
+  }
+
+  async readAccounts(check?: string): Promise<readonly Account[]> {
+    try {
+      if (check !== undefined) await this.ports.checkAccounts(check)
+      const asked = ++this.accountsAsked
+      const read = await this.ports.accounts()
+      if (asked > this.accountsRead) {
+        this.accountsRead = asked
+        this.logins = read
+        for (const fn of this.accountsFns) fn()
+      }
+      return this.logins ?? read
+    } catch (e) {
+      throw toServerError(e)
+    }
+  }
+
+  useAccount(thread: string, account: string, accepted: readonly string[]): Promise<AccountMove> {
+    return this.ports.useAccount({ thread, account, accepted }).catch((e) => {
+      throw toServerError(e)
+    })
+  }
+
+  limitsOf(login: string): Promise<LimitsEvent | undefined> {
+    return this.ports.planLimits(login)
+  }
+
+  /** Reads the accounts in the background. A server without them, or a list it cannot read, leaves what was known. */
+  private accountsChanged(): void {
+    this.readAccounts().catch(() => {
+      if (this.logins !== undefined) return
+      this.logins = []
+      for (const fn of this.accountsFns) fn()
+    })
   }
 
   /** Resolves once the threads' tree has its first copy (or its subscription failed). */
@@ -728,6 +811,7 @@ export class SdkServer implements LinkedServer {
         w.attached?.(res)
         w.resolve(res)
       }
+      void this.showPlanLimits()
     }
     const timer = setTimeout(() => {
       fail(new ServerError("deadline_exceeded", `the log of ${thread} did not catch up in ${this.openTimeoutMs / 1000} s`))
@@ -758,8 +842,11 @@ export class SdkServer implements LinkedServer {
           const todos = todosOf(event)
           if (todos) this.todosChanged(thread, todos)
         }
+        const moved = movedTo(events)
+        if (moved !== undefined) entry.movedTo = moved
         if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event })
         else transcript.push(...events)
+        if (entry.answered && moved !== undefined) void this.showPlanLimits()
       }
       if (b.live) {
         live = true
@@ -987,6 +1074,8 @@ export class SdkServer implements LinkedServer {
         const rev = (this.revs.get(address) ?? 0) + 1
         this.revs.set(address, rev)
         changedSessions.push(this.sessionInfo(node, rev))
+        // A new thread's node may come after its log.
+        if (address === this.shown && this.login(address) !== this.limitsOn) void this.showPlanLimits()
       } else if (node.type === "Agent") this.agentChanged(node)
       else if (node.type === "Prompt") this.promptChanged(node)
       else if (node.type === "Notice") this.noticeChanged(node)
@@ -1290,6 +1379,32 @@ export class SdkServer implements LinkedServer {
     for (const fn of this.updateFns) fn(ready)
   }
 
+  /**
+   * The plan's limits belong to the login: what another thread on it was
+   * told last counts for the shown thread too, and a thread that moved has
+   * those of the login it is on now. A server without the call shows what
+   * the thread's own log says.
+   */
+  private async showPlanLimits(): Promise<void> {
+    const thread = this.shown
+    const on = thread === undefined ? undefined : this.login(thread)
+    this.limitsOn = on
+    if (thread === undefined || on === undefined) return
+    const asked = ++this.limitsAsked
+    const event = await this.ports.planLimits(on).catch(() => undefined)
+    // Asked again since, or the window shows another thread or login now.
+    if (!event || asked !== this.limitsAsked || this.shown !== thread || this.login(thread) !== on) return
+    this.emit({ type: "event", session_id: thread, seq: this.open.get(thread)?.seq ?? 0, event: event as unknown as Event })
+  }
+
+  /** The backend or account a thread is on. Its log is ahead of its node after a move. */
+  login(thread: string): string | undefined {
+    const props = this.node(thread)?.props
+    const backend = props?.get("backend")
+    const on = routeFromProp(props?.get("route")) ?? (typeof backend === "string" && backend !== "" ? { backend } : undefined)
+    return this.open.get(thread)?.movedTo ?? (on && loginOf(on))
+  }
+
   /** `down` after `up` is a loss; the first `up` after it is back. `gone` comes from client.gone. */
   private statusChanged(s: LinkStatus): void {
     const was = this.status
@@ -1302,6 +1417,8 @@ export class SdkServer implements LinkedServer {
       // A server that came back is a new run, whatever this window asked before.
       this.stopping = false
       for (const fn of this.backFns) fn()
+      void this.showPlanLimits()
+      this.accountsChanged()
     }
   }
 

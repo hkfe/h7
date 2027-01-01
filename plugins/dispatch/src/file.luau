@@ -191,7 +191,9 @@ function M.report(thread: string, message: string)
 	local clean = Shared.scrub(message, raw)
 	-- The model sees the details without the base; the issue gets both.
 	local info = Shared.scrub(raw, message)
-	local answer, err = Backends:Complete(nil, Shared.setting("model"), nil, Prompt.summary(clean, info), 300):Await()
+	-- With the thread: its text goes only to the account the thread is on.
+	local prompt = Prompt.summary(clean, info)
+	local answer, err = Backends:Complete(nil, Shared.setting("model"), nil, prompt, 300, thread):Await()
 	local text: string? = nil
 	if answer then
 		local a: any = answer

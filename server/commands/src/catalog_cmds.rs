@@ -190,10 +190,16 @@ impl Seen {
         let Some(facts) = facts else {
             return Seen::default();
         };
+        // The catalog lists a provider once, whichever of its accounts the
+        // thread is on. These commands never change the account.
+        let thread_facts = facts.thread(thread).await.map(|t| ThreadFacts {
+            backend: crate::account::provider_of(&t.backend).to_owned(),
+            ..t
+        });
         Seen {
             providers: facts.providers().await,
             selection: facts.selection(thread).await,
-            thread: facts.thread(thread).await,
+            thread: thread_facts,
         }
     }
 
@@ -361,6 +367,7 @@ fn pick(
             .collect(),
         account: None,
         caller: None,
+        keep_login: None,
     }
 }
 
@@ -606,7 +613,13 @@ async fn backend<C: Caller + ?Sized>(
     };
     let waits = from.pending.as_ref().map(|r| r.backend.as_str());
     if !new && from.backend == to.id {
-        if let (Some(_), Some(route)) = (waits, &from.route) {
+        // Another account of this agent is no other agent: `/account` is
+        // where that move is changed, so it goes on.
+        let moves = match (&from.pending, &from.route) {
+            (Some(to), Some(on)) => to.backend != on.backend || to.account == on.account,
+            _ => false,
+        };
+        if let (true, Some(route)) = (moves, &from.route) {
             // A move to another agent waits: asking for the route the
             // thread runs drops it (routes spec 6.2 step 2).
             set_route(thread, route.clone(), caller).await?;
@@ -658,6 +671,7 @@ fn pick_provider(thread: &str, id: &str) -> SelectRequest {
         options: Default::default(),
         account: None,
         caller: None,
+        keep_login: None,
     }
 }
 
@@ -673,6 +687,8 @@ async fn set_route<C: Caller + ?Sized>(
         mode: None,
         effort: None,
         caller: None,
+        keep_account: None,
+        keep_login: None,
     };
     let bytes = caller
         .call_thread(thread, "set_route", req.encode_to_vec())

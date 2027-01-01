@@ -112,6 +112,12 @@ export class ThreadClient {
     this.transport = transport;
   }
 
+  /** The account the thread is on: its id, or a backend's own id for its main login. told has every account that got a message of this conversation, and the one the thread is on: moving the thread or starting an agent sends text of all of them. Needs `accounts:read`. */
+  async account(request: MessageInitShape<typeof pb.AccountRequestSchema>): Promise<pb.AccountReply> {
+    const reply = await this.transport.call(SERVICE, "account", toBinary(pb.AccountRequestSchema, create(pb.AccountRequestSchema, request)));
+    return fromBinary(pb.AccountReplySchema, reply);
+  }
+
   /** Answers questions the agent asked. Needs `thread:approve`. Errors: h7/thread_no_request. */
   async answerQuestion(request: MessageInitShape<typeof pb.AnswerQuestionRequestSchema>): Promise<pb.AnswerQuestionReply> {
     const reply = await this.transport.call(SERVICE, "answer_question", toBinary(pb.AnswerQuestionRequestSchema, create(pb.AnswerQuestionRequestSchema, request)));
@@ -172,7 +178,7 @@ export class ThreadClient {
     return fromBinary(pb.QueueMoveReplySchema, reply);
   }
 
-  /** Sends a queued message now: at once when no turn runs, else first at this turn's end. A paused queue goes on sending. Needs `thread:send`, tokens. Errors: h7/thread_queue_changed, h7/thread_closed. */
+  /** Sends a queued message now: at once when no turn runs, else first at this turn's end. A paused queue goes on sending. A held message, written for an account the thread could not move to, needs accounts:use too. Needs `thread:send`, tokens. Errors: h7/thread_queue_changed, h7/thread_queue_held, h7/thread_closed. */
   async queueSendNow(request: MessageInitShape<typeof pb.QueueSendNowRequestSchema>): Promise<pb.QueueSendNowReply> {
     const reply = await this.transport.call(SERVICE, "queue_send_now", toBinary(pb.QueueSendNowRequestSchema, create(pb.QueueSendNowRequestSchema, request)));
     return fromBinary(pb.QueueSendNowReplySchema, reply);
@@ -220,7 +226,7 @@ export class ThreadClient {
     return fromBinary(pb.SetModelReplySchema, reply);
   }
 
-  /** Runs the thread on another backend, model or account. While the thread is busy the route waits (pending) and applies when it is not. Asking for the applied route clears a pending one. Clients reach this through catalog.select. Needs `thread:control`. Errors: h7/thread_route_unknown, h7/thread_route_mirrored, h7/thread_route_child, h7/thread_route_denied, h7/thread_route_account, h7/thread_closed. */
+  /** Runs the thread on another backend, model or account. While the thread is busy the route waits (pending) and applies when it is not. Asking for the applied route clears a pending one. Clients reach this through catalog.select. Needs `thread:control`. Errors: h7/thread_route_unknown, h7/thread_route_mirrored, h7/thread_route_child, h7/thread_route_denied, h7/thread_route_account, h7/thread_route_changed, h7/thread_closed. */
   async setRoute(request: MessageInitShape<typeof pb.SetRouteRequestSchema>): Promise<pb.SetRouteReply> {
     const reply = await this.transport.call(SERVICE, "set_route", toBinary(pb.SetRouteRequestSchema, create(pb.SetRouteRequestSchema, request)));
     return fromBinary(pb.SetRouteReplySchema, reply);
@@ -238,10 +244,16 @@ export class ThreadClient {
     return fromBinary(pb.SteerReplySchema, reply);
   }
 
-  /** Deprecated: use catalog.select. Removed in 0.7. Needs `thread:control`. */
+  /** Deprecated: use catalog.select. Removed in 0.7. Needs `thread:control`. Errors: h7/thread_account_needs_ok. */
   async swapBackend(request: MessageInitShape<typeof pb.SwapBackendRequestSchema>): Promise<pb.SwapBackendReply> {
     const reply = await this.transport.call(SERVICE, "swap_backend", toBinary(pb.SwapBackendRequestSchema, create(pb.SwapBackendRequestSchema, request)));
     return fromBinary(pb.SwapBackendReplySchema, reply);
+  }
+
+  /** Moves the thread to an account, by the user's own choice: an account's id, or a backend's own id for its main login. As set_route, and a model that was chosen stays when the backend is the same. fresh starts a new session there with the whole conversation, also on the account the thread is on. When needs_ok is not empty nothing changed: it has the ids of the accounts whose text would go there and the user has not agreed to, and sentences about settings files that can make somebody else pay. Ask the user, then call again with that list in accepted; what was accepted is kept. For the account the thread is on, without fresh, it only asks and moves nothing. Needs `accounts:use`. Errors: h7/thread_cannot_swap, h7/thread_account_signed_out. */
+  async useAccount(request: MessageInitShape<typeof pb.UseAccountRequestSchema>): Promise<pb.UseAccountReply> {
+    const reply = await this.transport.call(SERVICE, "use_account", toBinary(pb.UseAccountRequestSchema, create(pb.UseAccountRequestSchema, request)));
+    return fromBinary(pb.UseAccountReplySchema, reply);
   }
 
   /** A subagent ended; written to the parent and the child. */
@@ -289,7 +301,7 @@ export class ThreadClient {
     return this.transport.subscribe(SERVICE, "approval_needed", (payload) => fn(fromBinary(pb.ApprovalNeededEventSchema, payload)));
   }
 
-  /** The thread moved to another backend (swap_backend). Not written since thread 1.6.0; still read. Its next session starts on it, with the model and the mode named here (unset: the backend's default) and the default effort; the first message it sends there carries the conversation so far. */
+  /** The thread moved to another backend (swap_backend). Not written since thread 1.6.0; still read. Its next session starts on it, with the model and the mode named here (unset: the backend's default) and the default effort; the first message it sends there carries the conversation so far. fresh: a new session starts there, also when from and backend are the same. */
   onBackendSwapped(fn: (event: pb.BackendSwappedEvent) => void): () => void {
     return this.transport.subscribe(SERVICE, "backend_swapped", (payload) => fn(fromBinary(pb.BackendSwappedEventSchema, payload)));
   }
@@ -299,7 +311,7 @@ export class ThreadClient {
     return this.transport.subscribe(SERVICE, "child_done", (payload) => fn(fromBinary(pb.ChildDoneEventSchema, payload)));
   }
 
-  /** The thread started (or queued) a child thread. */
+  /** The thread started (or queued) a child thread. prompted: with a first message, which its own log has only once it got it; empty: not known. */
   onChildSpawned(fn: (event: pb.ChildSpawnedEvent) => void): () => void {
     return this.transport.subscribe(SERVICE, "child_spawned", (payload) => fn(fromBinary(pb.ChildSpawnedEventSchema, payload)));
   }
@@ -329,7 +341,7 @@ export class ThreadClient {
     return this.transport.subscribe(SERVICE, "context_summary", (payload) => fn(fromBinary(pb.ContextSummaryEventSchema, payload)));
   }
 
-  /** The thread was created (its first entry). kind is thread, agent or workflow (empty means thread). `chain` holds the grant limits of each level from the root to this thread (Plan 4 frozen JSON); tokens are re-minted from it, never stored. background and mirrored: empty means false. A fork names the thread it came from (forked_from, from_seq) and the backend session it forks on its first message (fork_session); fork_behind: that session may lack messages of the thread it came from. */
+  /** The thread was created (its first entry). kind is thread, agent or workflow (empty means thread). `chain` holds the grant limits of each level from the root to this thread (Plan 4 frozen JSON); tokens are re-minted from it, never stored. background and mirrored: empty means false. A fork names the thread it came from (forked_from, from_seq) and the backend session it forks on its first message (fork_session); fork_behind: that session may lack messages of the thread it came from; person: as in thread.tier. seen: the logins whose text a fork or a child thread starts with. */
   onCreated(fn: (event: pb.CreatedEvent) => void): () => void {
     return this.transport.subscribe(SERVICE, "created", (payload) => fn(fromBinary(pb.CreatedEventSchema, payload)));
   }
@@ -354,7 +366,7 @@ export class ThreadClient {
     return this.transport.subscribe(SERVICE, "hooked", (payload) => fn(fromBinary(pb.HookedEventSchema, payload)));
   }
 
-  /** The account's usage limits as the backend reports them. */
+  /** The account's usage limits as the backend reports them. limited holds until resets_at_ms has passed. paid_extra: the plan's limit is used up and turns go on with paid extra usage. They are those of the backend the thread is on: thread.backend_swapped to another one ends them. */
   onLimits(fn: (event: pb.LimitsEvent) => void): () => void {
     return this.transport.subscribe(SERVICE, "limits", (payload) => fn(fromBinary(pb.LimitsEventSchema, payload)));
   }
@@ -364,7 +376,7 @@ export class ThreadClient {
     return this.transport.subscribe(SERVICE, "mode_changed", (payload) => fn(fromBinary(pb.ModeChangedEventSchema, payload)));
   }
 
-  /** The model changed. Written only when a backend reports a model change; H7's own changes write route_changed. */
+  /** The model changed. Written only when a backend reports a model change; H7's own changes write route_changed. asked: older entries only: a person or client chose it. */
   onModelChanged(fn: (event: pb.ModelChangedEvent) => void): () => void {
     return this.transport.subscribe(SERVICE, "model_changed", (payload) => fn(fromBinary(pb.ModelChangedEventSchema, payload)));
   }
@@ -424,7 +436,7 @@ export class ThreadClient {
     return this.transport.subscribe(SERVICE, "thinking", (payload) => fn(fromBinary(pb.ThinkingEventSchema, payload)));
   }
 
-  /** The thread changed tier: hot (backend running), warm (stopped, session kept) or cold (parked). */
+  /** The thread changed tier: hot (backend running), warm (stopped, session kept) or cold (parked). person: hot on a login that another person or folder took over since, how often: a chat goes on only where it was made. */
   onTier(fn: (event: pb.TierEvent) => void): () => void {
     return this.transport.subscribe(SERVICE, "tier", (payload) => fn(fromBinary(pb.TierEventSchema, payload)));
   }

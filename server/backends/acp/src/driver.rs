@@ -331,7 +331,7 @@ impl CliDriver for AcpDriver {
             None if self.carry.len() > LineBuffer::DEFAULT_MAX => std::mem::take(&mut self.carry),
             None => Vec::new(),
         };
-        let events = if whole.is_empty() {
+        let mut events = if whole.is_empty() {
             Vec::new()
         } else {
             self.lines.feed(&whole)
@@ -357,6 +357,7 @@ impl CliDriver for AcpDriver {
             self.running = false;
             if let Some(line) = self.next_prompt() {
                 self.pending_lines.push(line);
+                events.extend(self.lines.turn_begins());
             }
         }
         events

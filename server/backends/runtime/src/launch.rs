@@ -99,7 +99,7 @@ impl SpawnError {
     }
 
     /// `NotFound` with `hint` as its next step; any other error as it is.
-    fn with_hint(self, hint: Option<&String>) -> SpawnError {
+    pub(crate) fn with_hint(self, hint: Option<&String>) -> SpawnError {
         match self {
             SpawnError::NotFound { program, .. } => SpawnError::NotFound {
                 program,
@@ -173,19 +173,14 @@ fn is_shim(program: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
 }
 
-/// The common part of every backend command: piped output, killed on drop,
-/// the `.cmd` shim guard, the env changes, and its own process tree.
-fn base(
+/// `program` with the `.cmd` shim guard and the env changes.
+pub(crate) fn plain(
     program: &Path,
     args: &[String],
     env: &BTreeMap<String, Option<String>>,
 ) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(program);
-    cmd.args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    cmd.args(args);
     if cfg!(windows) && is_shim(program) {
         // A `.cmd` shim must not run a `node` from the current folder; set
         // before the launch env, which may still override it.
@@ -197,6 +192,21 @@ fn base(
             None => cmd.env_remove(key),
         };
     }
+    cmd
+}
+
+/// The common part of every backend command: [`plain`], piped output, killed
+/// on drop, and its own process tree.
+pub(crate) fn base(
+    program: &Path,
+    args: &[String],
+    env: &BTreeMap<String, Option<String>>,
+) -> tokio::process::Command {
+    let mut cmd = plain(program, args, env);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     tree::prepare(&mut cmd);
     cmd
 }

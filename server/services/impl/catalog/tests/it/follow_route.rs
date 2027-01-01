@@ -177,3 +177,53 @@ async fn a_route_follow_needs_a_route_and_a_thread() {
     assert_eq!(e.code, "h7/bad_argument");
     assert!(f.selected().await.is_empty());
 }
+
+/// The names a provider's accounts have in the catalog.
+fn named(book: &[c::ProviderSetEvent], provider: &str) -> Vec<(String, String)> {
+    let last = book.iter().rfind(|p| p.id == provider).unwrap();
+    last.accounts
+        .iter()
+        .map(|a| (a.id.clone(), a.label.clone()))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_carries_the_names_of_its_accounts() {
+    let f = fixture().await;
+    let offers = async || -> Vec<c::ProviderSetEvent> {
+        let log = read_all(&f.store, f.svc.log(), 10_000).await.unwrap();
+        log.iter()
+            .filter(|e| e.entry.kind == "catalog.provider_set")
+            .map(|e| c::ProviderSetEvent::decode(e.entry.payload.as_ref()).unwrap())
+            .collect()
+    };
+    let before = offers().await;
+    let names = |list: &[(&str, &str)]| {
+        let accounts = list.iter().map(|(id, label)| c::Account {
+            id: (*id).into(),
+            label: (*label).into(),
+        });
+        [("claude".to_owned(), accounts.collect())].into()
+    };
+    let work = [("k7fm2q9x", "Work")];
+    f.svc.name_accounts(names(&work)).await.unwrap();
+    let now = offers().await;
+    let want = [("k7fm2q9x".to_owned(), "Work".to_owned())];
+    assert_eq!(named(&now, "claude"), want);
+    assert_eq!(named(&now, "codex"), []);
+    // Only the provider they belong to was written, and once.
+    assert_eq!(now.len(), before.len() + 1);
+    f.svc.name_accounts(names(&work)).await.unwrap();
+    assert_eq!(offers().await.len(), now.len());
+    // The backend's next offer knows no accounts: they stay.
+    let mut offer = before.iter().rfind(|p| p.id == "claude").unwrap().clone();
+    offer.label = "Claude".into();
+    f.svc.offer_provider(offer).await.unwrap();
+    assert_eq!(named(&offers().await, "claude"), want);
+    // Renamed, then removed.
+    let renamed = names(&[("k7fm2q9x", "Office")]);
+    f.svc.name_accounts(renamed).await.unwrap();
+    assert_eq!(named(&offers().await, "claude")[0].1, "Office");
+    f.svc.name_accounts([].into()).await.unwrap();
+    assert_eq!(named(&offers().await, "claude"), []);
+}

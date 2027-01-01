@@ -50,6 +50,8 @@ pub struct Parser {
     /// The CLI ended this turn over its Stop hooks' block (they blocked it
     /// too many times in a row): the goal was not met.
     goal_capped: bool,
+    /// The provider refused the login in this turn.
+    login_refused: bool,
     /// The plan's usage limits, as `rate_limit_event`s report them.
     rate: RateLimits,
     /// The subagents open in this session (spec 7.2).
@@ -310,9 +312,12 @@ impl Parser {
                 let model = string(&value["model"]);
                 let mode = string(&value["permissionMode"]);
                 if self.session_id.as_deref() == Some(session_id.as_str()) {
-                    // The same session again (a later turn, a compaction):
-                    // only what changed on the CLI's side.
-                    return self.changed(model, mode);
+                    // The same session again: a later turn begins, though its
+                    // first word can take long (in a compaction the turn is
+                    // open already). And what changed on the CLI's side.
+                    let mut events = vec![Event::TurnStarted];
+                    events.extend(self.changed(model, mode));
+                    return events;
                 }
                 self.session_id = Some(session_id.clone());
                 self.model = model.clone();
@@ -399,6 +404,8 @@ impl Parser {
         if let Some(parent) = value["parent_tool_use_id"].as_str() {
             return self.nested_assistant(parent, value);
         }
+        // The documented code: the text differs by the cause.
+        self.login_refused |= value["error"] == "authentication_failed";
         if let Some(model) = value["message"]["model"].as_str()
             && model != "<synthetic>"
         {
@@ -541,9 +548,13 @@ impl Parser {
     fn result(&mut self, value: &Value) -> Vec<Event> {
         let is_error = value["is_error"].as_bool().unwrap_or(false);
         let mut events = Vec::new();
+        let login_refused = std::mem::take(&mut self.login_refused);
         if is_error {
             events.push(Event::error(
-                codes::TURN_FAILED,
+                match login_refused {
+                    true => codes::LOGIN_REFUSED,
+                    false => codes::TURN_FAILED,
+                },
                 format!("{TURN_FAILED}{}", error_reason(value)),
             ));
         }

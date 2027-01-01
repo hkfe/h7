@@ -25,6 +25,7 @@ import {
   type UiSlot,
 } from "@h7/client"
 import type {
+  Account,
   BackendState,
   CatalogCommand,
   CatalogPick,
@@ -33,6 +34,7 @@ import type {
   ClipboardRequest,
   EventMessage,
   LimitsEvent,
+  SwappedEvent,
   Request,
   Server,
   SessionsChangedMessage,
@@ -62,6 +64,7 @@ import { customOf, viewsOn } from "../view/decorations"
 import { viewEvent } from "../view/node"
 import { viewKey } from "../view/collections"
 import { FIELDS } from "../view/forms"
+import { AccountAsk, AccountPicker, oneLogin, providerOf, shownAccount, UNKNOWN_ACCOUNT } from "./accounts"
 import { activityOf } from "./activity"
 import { AgentTranscripts } from "./agents"
 import { type Approval, type ApprovalAnswer, type Card, answers, approvalOptions, cardId } from "./cards"
@@ -135,6 +138,8 @@ export interface UsageLimits {
   resetsAtMs?: number
   /** The backend refuses turns until the reset. */
   limited: boolean
+  /** The plan's limit is used up: turns go on with paid extra usage. */
+  paidExtra?: boolean
 }
 
 /** The chat text the mouse selected, as the window has it. */
@@ -225,7 +230,7 @@ const asked = new WeakMap<Card, string>()
  * before it takes its keys. The settings form (`settings`) does not: the
  * user opened it, and what it hides waits until it closes.
  */
-const guardedFront = (front: string) => front.startsWith("card:") || front.startsWith("popup:") || front.startsWith("pick:") || front.startsWith("surface:")
+const guardedFront = (front: string) => front.startsWith("card:") || front.startsWith("popup:") || front.startsWith("pick:") || front.startsWith("ask:") || front.startsWith("surface:")
 
 /** A choice the catalog offers for the thread: a model, or one of its options (`state/options`). */
 /** `off`: for the model picker, the backends that are off, each with how to turn it on (backends.list). */
@@ -271,7 +276,10 @@ export type PromptPick = {
   providerMount?: () => MountView | undefined
   queried?: string
 }
-export type PickerState = { kind: "chats"; picker: Picker<Chat> } | OptionPick | PromptPick
+export type ChatPick = { kind: "chats"; picker: Picker<Chat> }
+/** `/account`: the accounts of the thread's provider, and the question before a move to one. */
+export type AccountPick = { kind: "accounts"; accounts: AccountPicker } | { kind: "account_ask"; ask: AccountAsk }
+export type PickerState = ChatPick | OptionPick | PromptPick | AccountPick
 
 export interface AppOptions {
   cwd: string
@@ -687,6 +695,7 @@ export class App {
       this.serverWaits = waits
       this.changed()
     })
+    server.onAccounts?.(() => this.accountsChanged())
     server.onChips?.((message) => this.chipsChanged(message))
     server.onUpdate?.((version) => {
       this.updateReady = version
@@ -814,6 +823,7 @@ export class App {
     const popup = this.popupOnTop()
     if (popup !== undefined) return `popup:${popup}`
     if (this.agentShown() !== undefined) return "view"
+    if (this.picker?.kind === "account_ask") return `ask:${this.picker.ask.serial}`
     if (this.picker) return this.picker.kind === "pick" ? `pick:${this.picker.uiId}` : "picker"
     if (this.editing !== undefined) return "edit"
     const card = this.cards[0]
@@ -1776,9 +1786,11 @@ export class App {
     // The chat picker was ranked and labelled for the chat left, open or
     // still on its way. The composer is shared: keys held for the picker
     // are dropped, and Enter waits before it sends there.
-    const underPicker = !rejoin && (this.picker?.kind === "chats" || this.chatsAsked.size > 0)
+    // So was the account picker: it moves the chat left, and no other.
+    const ofChat = this.picker?.kind === "chats" || this.picker?.kind === "accounts" || this.picker?.kind === "account_ask"
+    const underPicker = !rejoin && (ofChat || this.chatsAsked.size > 0)
     if (underPicker) {
-      if (this.picker?.kind === "chats") {
+      if (ofChat) {
         this.closePicker()
         this.burst.flush()
       }
@@ -2196,9 +2208,22 @@ export class App {
     if (live && this.editing === id) this.endEdit()
   }
 
-  private follow(event: Event | LimitsEvent, live = true) {
+  private follow(event: Event | LimitsEvent | SwappedEvent, live = true) {
     if (event.kind === "limits") {
-      this.usageLimits = { session: event.session, weekly: event.weekly, resetsAtMs: event.resets_at_ms, limited: event.limited }
+      this.usageLimits = {
+        session: event.session,
+        weekly: event.weekly,
+        resetsAtMs: event.resets_at_ms,
+        limited: event.limited,
+        ...(event.paid_extra ? { paidExtra: true } : {}),
+      }
+      return
+    }
+    // They were those of the backend or account it left. A new chat on the
+    // same one (`/account fresh`) changes no limits.
+    if (event.kind === "swapped") {
+      if (event.from !== event.backend) this.usageLimits = undefined
+      this.adoptAccounts()
       return
     }
     const session = this.session
@@ -2618,6 +2643,107 @@ export class App {
     this.changed()
   }
 
+  /** The login the shown thread is on. */
+  login(): string | undefined {
+    const thread = this.thread()
+    return thread === undefined ? undefined : this.server.login?.(thread)
+  }
+
+  /** The account the shown thread is on, when its provider has more than one. */
+  account(): { name: string; removed: boolean } | undefined {
+    return shownAccount(this.server.accounts, this.login())
+  }
+
+  /** The server's name for the provider of a login. */
+  providerName(login: string): string {
+    const id = providerOf(login)
+    // The catalog has a provider only once its program has answered.
+    return this.server.catalog?.providers().find((p) => p.id === id)?.label || this.server.accounts?.find((a) => a.backend === id)?.provider || id
+  }
+
+  /**
+   * `/account`: the accounts of the thread's provider, to move the thread to
+   * one. False when this server has none to show, so the command is its own.
+   */
+  private async openAccounts(thread: string): Promise<boolean> {
+    if (!this.server.readAccounts || !this.server.useAccount) return false
+    let accounts: readonly Account[]
+    try {
+      accounts = await this.server.readAccounts()
+    } catch (error) {
+      if ((error as { code?: string }).code === "unavailable") return false
+      this.notice((error as Error).message, "warn")
+      return true
+    }
+    // Another chat shows now, or the user opened something else meanwhile.
+    if (thread !== this.thread() || (this.picker && this.picker.kind !== "pick")) return true
+    const login = this.login()
+    if (login === undefined) return false
+    const one = oneLogin(accounts, login, (p) => this.providerName(p))
+    if (one !== undefined) {
+      this.notice(one)
+      return true
+    }
+    this.showPicker({ kind: "accounts", accounts: new AccountPicker(thread, accounts, login) })
+    this.changed()
+    // Whether each login is saved takes a while: the rows say it once it is known.
+    this.server.readAccounts(providerOf(login)).catch(() => {})
+    return true
+  }
+
+  /** The server's list of accounts came again: the status line and an open picker show it. */
+  private accountsChanged() {
+    this.adoptAccounts()
+    this.changed()
+  }
+
+  private adoptAccounts() {
+    const login = this.login()
+    if (this.picker?.kind === "accounts" && login !== undefined) this.picker.accounts.adopt(this.server.accounts ?? [], login)
+  }
+
+  private accountKey(state: AccountPick, key: Key) {
+    const step = state.kind === "accounts" ? state.accounts.key(key) : state.ask.key(key)
+    if (step.kind === "close") this.closePicker()
+    else if (step.kind === "pick") void this.useAccount(state, step.id)
+  }
+
+  /**
+   * Asks the server to move the thread, as the user chose. The picker stays
+   * until the answer, so nothing is typed into the thread before it is
+   * known where the text goes. What needs the user's word is asked; a
+   * refusal shows in place, with nothing changed. The server itself notes a
+   * move in the thread.
+   */
+  private async useAccount(state: AccountPick, to: string) {
+    const from = state.kind === "accounts" ? state.accounts : state.ask
+    const shown = () => this.picker === state
+    const stays = this.login() === to
+    from.busy = to
+    this.changed()
+    try {
+      const { moved, needsOk, pending } = await this.server.useAccount!(from.thread, to, state.kind === "account_ask" ? state.ask.needsOk : [])
+      if (needsOk.length > 0) {
+        // Closed meanwhile is no answer: nothing was changed.
+        if (!shown()) return
+        const limits = await this.server.limitsOf?.(to).catch(() => undefined)
+        if (shown()) this.picker = { kind: "account_ask", ask: new AccountAsk(from.thread, to, needsOk, limits) }
+        return
+      }
+      if (shown()) this.closePicker()
+      // The transcript names a route that waits, and one that applied.
+      if (moved || pending) return
+      const name = this.server.accounts?.find((a) => a.id === to)?.name ?? UNKNOWN_ACCOUNT
+      this.showToast(stays && state.kind === "account_ask" ? `This thread goes on with ${name}` : `already on ${name}`)
+    } catch (error) {
+      if (shown()) from.refusal = (error as Error).message
+      else this.notice((error as Error).message, "warn")
+    } finally {
+      from.busy = undefined
+      this.changed()
+    }
+  }
+
   /** which-key: once a chord has waited WHICH_KEY_MS, its keys so far and the next keys with what they do. */
   whichKey(now = this.now()): { keys: string[]; next: [string, string][] } | undefined {
     const chord = this.chordKeys
@@ -2747,7 +2873,7 @@ export class App {
 
   /**
    * The thread's model and each of its choice options as the server labels
-   * them (`Catalog.selectionLabels`): nothing when the catalog does not list
+   * them (`Catalog.selectionLabels`): nothing when the server has no name for
    * what the thread has.
    */
   selectionLabels(): SelectionLabels {
@@ -3281,7 +3407,7 @@ export class App {
     }
     const r = call.request
     if (!r.thread) return Promise.reject(new Error("no thread to change"))
-    return this.server.select?.(r.thread, { ...(r.provider !== undefined ? { provider: r.provider } : {}), ...(r.model !== undefined ? { model: r.model } : {}), options: { ...r.options } })
+    return this.server.select?.(r.thread, { ...(r.provider !== undefined ? { provider: r.provider } : {}), ...(r.model !== undefined ? { model: r.model } : {}), options: { ...r.options }, ...(r.keepLogin ? { keepLogin: true } : {}) })
   }
 
   /** Keys of the settings form. */
@@ -3498,7 +3624,12 @@ export class App {
     if (this.pickerSwitching(at)) return this.typed()
     // Fast typing comes as a paste: a server's question in its guard when it
     // began, or held while a chosen chat opens, takes none of it, as with keys.
-    if (this.picker?.kind === "pick" && (this.guardLeft(at) > 0 || this.chatChosen)) return this.typed()
+    if ((this.picker?.kind === "pick" || this.picker?.kind === "account_ask") && (this.guardLeft(at) > 0 || this.chatChosen)) return this.typed()
+    if (this.picker?.kind === "account_ask") return
+    if (this.picker?.kind === "accounts") {
+      for (const c of text) if (!/\p{Cc}/u.test(c)) this.picker.accounts.typeChar(c)
+      return
+    }
     if (this.picker) {
       const list = this.picker.kind === "chats" ? this.picker.picker : this.picker.kind === "option" ? this.picker.option.pick.list : this.picker.list
       for (const c of text) if (!/\p{Cc}/u.test(c)) list.typeChar(c)
@@ -3745,7 +3876,7 @@ export class App {
       return this.openPager(approvalPage(top, this.transcript.cwd))
     }
     if (this.scrollKey(key)) return
-    if (this.picker?.kind === "pick") {
+    if (this.picker?.kind === "pick" || this.picker?.kind === "account_ask") {
       // A server's question just come into sight, or one the user is typing
       // at, takes no Enter, Esc or characters yet: a reflex Enter or the rest
       // of a sentence must not answer it (its first choice is often Allow).
@@ -4667,6 +4798,7 @@ export class App {
 
   private pickerKey(key: Key) {
     const state = this.picker!
+    if (state.kind === "accounts" || state.kind === "account_ask") return this.accountKey(state, key)
     if (state.kind === "option") return this.optionStep(state.option.key(key), state.option)
     if (state.kind === "pick") return this.promptKey(state, key)
     const picker = state.picker
@@ -5256,6 +5388,12 @@ export class App {
         if (before) await before
         let line = text
         if (command) {
+            // `/account` alone chooses in this window; with a name it is the server's.
+            if (command.name === "account" && command.args === "" && (await this.openAccounts(session.session_id))) {
+              this.stopContinuing(session.session_id)
+              this.changed()
+              return
+            }
           const ran = await this.server.request({
             type: "command.run",
             session_id: session.session_id,
@@ -5330,7 +5468,9 @@ export class App {
         // Not sent (a thread that is gone, a dropped connection): the
         // message, images too, goes back to its thread's input, or if that
         // holds another, it is kept (see `unsent`).
-        const gone = await this.failed(`could not send to ${label(session)}`, error, session.session_id)
+        // A command the server refused: its own words say what to do.
+        const refused = command !== undefined && !sending && (error as { details?: { code?: unknown } }).details?.code !== undefined
+        const gone = await this.failed(refused ? `/${command.name}` : `could not send to ${label(session)}`, error, session.session_id)
         // Its thread was replaced first: it waits in the new one already.
         if (entry?.movedOn) return
         // Sent again as it was, in its thread, it keeps its id: the one it

@@ -40,6 +40,17 @@ pub enum Item {
     },
 }
 
+impl Item {
+    /// What it says: its text, its input or its output.
+    pub fn text_mut(&mut self) -> &mut String {
+        match self {
+            Item::User(text) | Item::Text(text) => text,
+            Item::ToolUse { input_json, .. } => input_json,
+            Item::ToolResult { output, .. } => output,
+        }
+    }
+}
+
 /// Why a session file was not written or removed. The thread sends a
 /// text seed instead.
 #[derive(Debug, thiserror::Error)]

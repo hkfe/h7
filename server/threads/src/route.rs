@@ -17,14 +17,13 @@
 //! `route.before_change` and `route.after_change` come with the plugin
 //! hooks.
 //!
-//! A route that changes the thread's account needs `thread:account`
+//! A route that changes the thread's account needs `accounts:use`
 //! besides `thread:control` (owner decision, 31 Dec): the account decides
 //! whose login and plan pays. Only the person's own windows hold it; it is
 //! named-only, so no plugin, agent or `*` device does.
 
 use h7_backend_contract::EffortWhen;
 use h7_backend_runtime::Input;
-use h7_identity::THREAD_ACCOUNT;
 use h7_kernel::store::BoxFuture;
 use h7_kernel::{ActorFault, Address, Body, Ctx, Letter, MsgId};
 use h7_services_api::errors::ThreadError as SvcError;
@@ -39,6 +38,9 @@ use crate::kinds::thread as tk;
 use crate::msg::ThreadKind;
 use crate::session::BackendState;
 use crate::settings::{CARRIED_MODES, DEFAULT_EFFORT, bad, efforts};
+
+/// The mode that asks before each action.
+const ASKS: &str = "default";
 
 /// What runs a thread's turns. Unset model: the backend's default. Unset
 /// account: the backend's default login.
@@ -75,6 +77,34 @@ impl Route {
             backend: self.backend.clone(),
             model: self.model.clone(),
             account: self.account.clone(),
+        }
+    }
+
+    /// The route on a login: a backend's own id is its main one, and an
+    /// added account's is `<backend>.<account>`.
+    pub fn on_login(login: &str, model: Option<String>) -> Route {
+        let (backend, account) = match login.split_once('.') {
+            Some((backend, account)) => (backend, Some(account.to_owned())),
+            None => (login, None),
+        };
+        Route {
+            backend: backend.to_owned(),
+            model,
+            account,
+        }
+    }
+
+    /// Whether `to` is on another login, with an added account on either
+    /// side. Between two backends' own logins only the backend changes.
+    pub fn changes_account(&self, to: &Route) -> bool {
+        self.login() != to.login() && (self.account.is_some() || to.account.is_some())
+    }
+
+    /// The login it runs on, as [`Route::on_login`] takes it.
+    pub fn login(&self) -> String {
+        match &self.account {
+            Some(account) => format!("{}.{account}", self.backend),
+            None => self.backend.clone(),
         }
     }
 
@@ -131,6 +161,9 @@ pub struct Native {
     /// The model it said it runs, if it said.
     #[serde(default)]
     pub model: Option<String>,
+    /// Whose login it was made on, as `ThreadState::person`.
+    #[serde(default)]
+    pub person: u32,
 }
 
 /// The next message seeds this route (routes spec 7.1).
@@ -249,9 +282,11 @@ pub struct Ask {
     /// Unset: the target's default.
     pub effort: Option<String>,
     pub by: String,
-    /// The caller holds `thread:account`, so the route may change the
+    /// The caller holds `accounts:use`, so the route may change the
     /// thread's account.
     pub accounts: bool,
+    /// The route must be on the login the thread runs on or waits for.
+    pub keep_login: bool,
 }
 
 /// What a route request did.
@@ -278,23 +313,44 @@ impl ThreadActor {
         letter: &Letter,
         req: t::SetRouteRequest,
     ) -> Result<Option<Body>, ActorFault> {
-        let Some(route) = req.route.as_ref().map(Route::of) else {
+        let Some(asked) = req.route else {
             return Ok(failed(bad(
                 "the route is missing",
                 "name a route the model list shows",
             )));
         };
+        // An empty account names the default login; none keeps the one the
+        // thread has.
+        let unnamed = asked.account.is_none();
+        let route = Route::of(&asked);
         let route = Route {
             backend: route.backend.trim().to_owned(),
             model: trimmed(route.model),
             account: trimmed(route.account),
         };
+        // Only a person changes a thread's account, by name. A route that
+        // names none keeps the one that waits or runs on its backend, else
+        // takes the login last used there.
+        let mut route = route;
+        if unnamed {
+            let waits = self.state.pending_route.as_ref().map(|p| &p.route);
+            let mut known = waits.into_iter().chain(self.state.route());
+            route.account = match known.find(|r| r.backend == route.backend) {
+                Some(has) => has.account.clone(),
+                None if self.state.route().is_none() => None,
+                None => match self.last_login(&route.backend).await {
+                    Ok(login) => Route::on_login(&login, None).account,
+                    Err(e) => return Ok(failed(crate::calls::coded(&e))),
+                },
+            };
+        }
         let ask = Ask {
             route,
             mode: trimmed(req.mode),
             effort: trimmed(req.effort),
             by: asked_by(&letter.from),
-            accounts: self.holds_accounts(letter),
+            accounts: !req.keep_account.unwrap_or(false) && self.holds_accounts(letter),
+            keep_login: req.keep_login.unwrap_or(false),
         };
         Ok(match self.route_to(ctx, letter.trace(), ask).await? {
             Ok(moved) => ok(t::SetRouteReply {
@@ -313,11 +369,36 @@ impl ThreadActor {
         &mut self,
         ctx: &Ctx,
         cause: MsgId,
-        ask: Ask,
+        mut ask: Ask,
     ) -> Result<Result<Moved, ServiceError>, ActorFault> {
         // What the session said since the last drain counts.
         self.drain(ctx).await?;
         self.sync_state().await?;
+        let waits = self.state.pending_route.as_ref();
+        if let Some(on) = waits.map(|p| &p.route).or(self.state.route())
+            && ask.keep_login
+            && on.login() != ask.route.login()
+        {
+            let refused = SvcError::ThreadRouteChanged {
+                on: on.label(),
+                to: ask.route.label(),
+            };
+            // The catalog's selection was behind: told, so that the next
+            // pick starts from where the thread is.
+            let (mode, effort) = match waits {
+                Some(p) => (p.mode.clone(), p.effort.clone()),
+                None => (self.state.mode.clone(), self.state.effort.clone()),
+            };
+            self.follow(on, mode, effort);
+            return Ok(Err(refused.into()));
+        }
+        // Another model for a move that waits: who chose its account stays.
+        if let Some(by) = waits
+            .filter(|p| self.account_waits() && p.route.login() == ask.route.login())
+            .and_then(|p| p.by.clone())
+        {
+            ask.by = by;
+        }
         if !ask.accounts && self.moves_account(&ask.route) {
             return Ok(Err(SvcError::ThreadRouteAccount {
                 to: ask.route.label(),
@@ -359,11 +440,7 @@ impl ThreadActor {
         {
             return Ok(Err(e));
         }
-        let live = self
-            .deps
-            .host
-            .manifest(&applied.backend)
-            .is_none_or(|m| m.capabilities.model_live);
+        let live = self.takes_model_live(&applied);
         // A model the running session takes live goes now, mid-turn too.
         let now = kind == t::RouteChange::Model && self.hot.is_some() && live;
         // A switch that needs a summary first waits too: the summary can
@@ -371,7 +448,7 @@ impl ThreadActor {
         // call is answered, then `settle_route` applies it (routes spec
         // 15.5), and the row shows the route that waits meanwhile.
         let slow = kind != t::RouteChange::Model && self.needs_summary(&ask.route).await?;
-        if slow || (!now && self.busy()) {
+        if slow || (!now && self.move_waits(&applied, &ask.route)) {
             let (mode, effort) = self.settings_for(&applied, &ask);
             self.log_requested(
                 ctx,
@@ -390,23 +467,29 @@ impl ThreadActor {
             .map(|()| Moved::Now))
     }
 
-    /// Whether the caller of `letter` holds `thread:account`: its grant
+    /// Whether the caller of `letter` holds `accounts:use`: its grant
     /// verifies and names it (`*` does not cover it).
     pub(crate) fn holds_accounts(&self, letter: &Letter) -> bool {
-        self.deps
-            .grants
-            .verify_letter(&letter.grant)
-            .is_some_and(|g| g.effective.tools.allows(THREAD_ACCOUNT))
+        self.may_use_accounts(&letter.grant)
     }
 
-    /// Whether `to` runs on another account than the thread runs now, and
-    /// than the route that waits names. A route that waits was already
-    /// allowed, so a model picked on top of it changes no account.
+    /// Whether `to` changes the thread's account: it runs on another login
+    /// than the thread, and one of the two is an added account. While a
+    /// move to another account waits, everything but that login does: the
+    /// person chose it, so nobody else takes it back.
     fn moves_account(&self, to: &Route) -> bool {
-        let to = to.account.as_deref();
-        let now = self.state.route().and_then(|r| r.account.as_deref());
-        let waits = (self.state.pending_route.as_ref()).map(|p| p.route.account.as_deref());
-        to != now && waits != Some(to)
+        match &self.state.pending_route {
+            Some(p) if self.account_waits() => p.route.login() != to.login(),
+            _ => self.state.route().is_some_and(|on| on.changes_account(to)),
+        }
+    }
+
+    /// A move to another account waits for the thread. What is written
+    /// meanwhile is for that account.
+    pub(crate) fn account_waits(&self) -> bool {
+        let to = self.state.pending_route.as_ref().map(|p| &p.route);
+        let on = self.state.route();
+        on.zip(to).is_some_and(|(on, to)| on.changes_account(to))
     }
 
     /// Whether the thread may move to `route`: open, not a mirrored
@@ -466,9 +549,14 @@ impl ThreadActor {
                 m.backend.name
             ))));
         }
-        // Accounts come with the accounts config: until then, only the
-        // backend's default login.
-        if let Some(account) = &route.account {
+        // An account is the user's choice, and gets text of the
+        // conversation only once they agreed to that (`account.rs`).
+        if switch && let Err(e) = self.may_move(route).await? {
+            return Ok(Err(e));
+        }
+        if let Some(account) = &route.account
+            && self.deps.host.logins().is_none()
+        {
             return Ok(Err(unknown(format!(
                 "{} has no account {account} configured",
                 route.backend
@@ -484,8 +572,18 @@ impl ThreadActor {
         Ok(Ok(applied))
     }
 
+    /// Whether the running session takes another model without a restart.
+    /// One on an added account must know at its start that a model was
+    /// chosen, so the first choice restarts it.
+    fn takes_model_live(&self, on: &Route) -> bool {
+        let first = on.model.is_none() || self.relaunch;
+        self.deps.host.manifest(&on.backend).is_none_or(|m| {
+            m.capabilities.model_live && !(first && crate::host::model_at_start(&m, &on.login()))
+        })
+    }
+
     /// Whether the thread is busy (spec 6.2 step 5): a turn runs or was
-    /// asked for, a prompt or approval waits, or a mirrored subagent runs
+    /// asked for, a message sent into the last turn waits for its own, a prompt or approval waits, or a mirrored subagent runs
     /// in its process.
     pub(crate) fn busy(&self) -> bool {
         let subagents = self.hot.is_some()
@@ -496,6 +594,7 @@ impl ThreadActor {
                 .any(|c| c.mirrored && c.done.is_none());
         self.state.turn_open
             || self.asked
+            || self.waits()
             || subagents
             || !self.asks.is_empty()
             || !self.state.open_prompts.is_empty()
@@ -545,10 +644,27 @@ impl ThreadActor {
             })
         };
         let carried = current.filter(|m| CARRIED_MODES.contains(&m.as_str()));
-        let mode = ask.mode.clone().filter(has).or(carried.filter(has));
+        // An account's own settings must not choose a mode that asks less.
+        let accounts = from.account.is_some() || ask.route.account.is_some();
+        let asks = (accounts
+            && target
+                .as_ref()
+                .is_some_and(|t| t.modes.iter().any(|m| m.id == ASKS)))
+        .then(|| ASKS.to_owned());
+        let mode = ask
+            .mode
+            .clone()
+            .filter(has)
+            .or(carried.filter(has))
+            .or(asks);
+        // Between accounts of one backend the effort stays.
+        let stays = (from.backend == ask.route.backend)
+            .then(|| self.state.effort.clone())
+            .flatten();
         let effort = ask
             .effort
             .clone()
+            .or(stays)
             .filter(|e| e != DEFAULT_EFFORT)
             .filter(|e| {
                 target.as_ref().is_none_or(|t| {
@@ -581,11 +697,7 @@ impl ThreadActor {
             if let Err(e) = self.settings_check(&ask) {
                 return Ok(Err(e));
             }
-            let live = self
-                .deps
-                .host
-                .manifest(&from.backend)
-                .is_none_or(|m| m.capabilities.model_live);
+            let live = self.takes_model_live(from);
             match (self.hot.is_some(), ask.route.model.clone()) {
                 (true, Some(model)) if live => {
                     let input = Input::SetModel { model };
@@ -619,14 +731,8 @@ impl ThreadActor {
         let (mode, effort) = self.settings_for(from, &ask);
         // Step 2, while the outgoing session can still write a summary.
         self.plan_seed(ctx, from, &ask.route).await?;
-        if self.hot.is_some() {
-            self.cool(ctx, "route").await?;
-            if let Some(why) = self.unsaved.take() {
-                return Ok(Err(bad(
-                    format!("the end of this conversation could not be saved: {why}"),
-                    "try again to move the thread without it",
-                )));
-            }
+        if let Err(left) = self.stop_to_move(ctx).await {
+            return Ok(Err(self.left_open(left)));
         }
         // The outgoing session's warm state waits under its route, so a
         // quick switch back resumes it; the target's comes back.
@@ -635,8 +741,23 @@ impl ThreadActor {
         }
         self.warm = self.parked.remove(&ask.route.key());
         self.relaunch = false;
+        let also = self.moved_accounts(from, &ask.route, mode.as_deref()).await;
+        self.returning = false;
+        self.login_refused = false;
         self.log_changed(ctx, &ask.route, from, kind, &ask.by, mode, effort)
             .await?;
+        // Another agent shows in the route itself. Another account also
+        // tells who gets the conversation.
+        if from.account.is_some() || ask.route.account.is_some() {
+            let since = self.state.handoff_since();
+            let handed = self.to_send(since).await?.unwrap_or(false);
+            let mut text =
+                crate::moves::moved_notice(&self.backend_name(), since.is_some(), handed);
+            for line in also {
+                text = format!("{text} {line}");
+            }
+            self.tell(ctx, text).await?;
+        }
         self.follow(
             &ask.route,
             self.state.mode.clone(),
@@ -681,7 +802,12 @@ impl ThreadActor {
         // What the session said since the last drain counts.
         self.drain(ctx).await?;
         self.sync_state().await?;
-        if self.busy() {
+        let to = self.state.pending_route.as_ref().map(|p| &p.route);
+        let waits = match (self.state.route(), to) {
+            (Some(on), Some(to)) => self.move_waits(on, to),
+            _ => self.busy(),
+        };
+        if waits {
             return Ok(());
         }
         if let Some(p) = self.state.pending_route.clone() {
@@ -692,6 +818,7 @@ impl ThreadActor {
                 by: p.by.unwrap_or_else(|| SERVER.to_owned()),
                 // Its account was checked when it was asked for.
                 accounts: true,
+                keep_login: false,
             };
             let done = match self.route_check(&ask.route).await? {
                 // The backend moved there by itself: nothing waits.
@@ -712,7 +839,7 @@ impl ThreadActor {
         }
         if self.held && self.state.pending_route.is_none() && !self.asked {
             self.held = false;
-            self.send_next(ctx, MsgId::generate()).await?;
+            let _ = self.send_next(ctx, MsgId::generate()).await?;
         }
         Ok(())
     }
@@ -726,18 +853,31 @@ impl ThreadActor {
         e: ServiceError,
     ) -> Result<(), ActorFault> {
         let to = ask.route.label();
+        // What was written for the other account does not go to this one.
+        let kept = self.account_waits() && !self.state.queue.is_empty();
         let text = if self.state.route() == Some(&ask.route) {
             format!("This thread is on {to} now, but {}: {}.", e.message, e.next)
         } else {
+            // Before the route is dropped: after a stop in between, a route
+            // that still waits keeps them, and so does this.
+            if kept {
+                let mut queue = self.state.queue.clone();
+                queue.hold_all();
+                self.log_queue(ctx, queue).await?;
+            }
             if let Some(applied) = self.state.route().cloned() {
                 self.log_requested(ctx, &applied, None, None, SERVER)
                     .await?;
                 self.follow(&applied, self.state.mode.clone(), self.state.effort.clone());
             }
-            format!(
+            let mut text = format!(
                 "The move to {to} did not happen: {}. {}.",
                 e.message, e.next
-            )
+            );
+            if kept {
+                text.push_str(" The messages that wait were not sent.");
+            }
+            text
         };
         self.tell(ctx, text).await
     }
@@ -778,13 +918,14 @@ impl ThreadActor {
             by: by.to_owned(),
             mode,
             effort,
+            fresh: None,
         };
         self.append(ctx, tk::ROUTE_CHANGED, ev.encode_to_vec())
             .await
     }
 
     /// Tells the catalog, without waiting for it.
-    fn follow(&self, route: &Route, mode: Option<String>, effort: Option<String>) {
+    pub(crate) fn follow(&self, route: &Route, mode: Option<String>, effort: Option<String>) {
         self.deps.follower.follow(&self.me, route, mode, effort);
     }
 }

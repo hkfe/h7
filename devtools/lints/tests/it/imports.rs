@@ -78,6 +78,8 @@ const AREAS: &[(&str, Area)] = &[
     ("server/plugins/", Area::System),
     ("server/placement", Area::System),
     ("server/threads", Area::System),
+    // The accounts file, for the services, the threads and the binary.
+    ("server/accounts", Area::Service),
     ("server/gateway", Area::Gateway),
     ("server/commands", Area::Commands),
     ("server/h7-server", Area::Binary),

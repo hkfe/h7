@@ -96,6 +96,17 @@ class Stage {
     writeFileSync(join(this.home, "workspaces.toml"), `[workspaces]\nstage = ${JSON.stringify(realpathSync.native(this.temp))}\n`)
   }
 
+  /** A second login of Claude Code called Work, both signed in; before the server starts. Returns its folder. */
+  work(id: string): string {
+    const folder = join(this.home, "accounts", id)
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, ".h7-account"), id)
+    for (const login of [this.claude, folder]) writeFileSync(join(login, "fake-claude.signed-in"), "")
+    const q = JSON.stringify
+    writeFileSync(join(this.home, "accounts.toml"), `version = 1\nhome = ${q(realpathSync.native(this.home))}\n[main]\nclaude = ${q(this.claude)}\n[[account]]\nid = ${q(id)}\nname = "Work"\nfolder = ${q(realpathSync.native(folder))}\nmade_by_h7 = true\nready = true\nlogin = 1\n`)
+    return folder
+  }
+
   /** Starts the server and waits until it listens. */
   start(): Promise<void> {
     this.starting ??= (async () => {
@@ -410,6 +421,19 @@ staged("a question is a card, and goes once it is answered elsewhere", async (st
   const answers = { [card.questions[0]!.question]: card.questions[0]!.options[0]!.label }
   await other.request({ type: "session.answer", session_id: id, request_id: card.requestId, answers })
   await until(() => app.session.cards.length === 0, "the card to go")
+})
+
+staged("a chat that said nothing yet shows the plan's limits another one on its login heard", async (stage) => {
+  const { id, send } = await playing(stage, "text.jsonl")
+  const app = await stage.window()
+  await show(app, id)
+  await send("say it")
+  await until(() => app.link.facts.of(id).limits !== undefined, "the limits")
+  const second = (await (await stage.other()).request({ type: "session.open", cwd: stage.cwd })).session.session_id
+  await show(app, second)
+  await until(() => app.link.facts.of(second).limits !== undefined, "the same limits")
+  expect(app.link.facts.of(second).limits).toEqual(app.link.facts.of(id).limits)
+  expect(app.facts.limits).toEqual(app.link.facts.of(id).limits)
 })
 
 staged("switching threads and back misses nothing", async (stage) => {
@@ -840,6 +864,62 @@ staged("a plugin's command runs in its plugin, and what H7's own say shows; neit
   await enter(app, "/usage")
   await until(() => page()?.pluginName === "usage", "the panel again")
   expect(stage.got()).toEqual(["first"])
+})
+
+staged("a chat moves to another account and back, only when it is chosen and agreed to", async (stage) => {
+  const work = "claude.k7fm2q9x"
+  const folder = stage.work(work)
+  stage.answers(6)
+  const app = await home(stage)
+  const turn = async (text: string, replies: number) => {
+    await enter(app, text)
+    await until(() => settled(app) && said(app, "assistant").length === replies, `the reply to ${text}`)
+  }
+  // On the home screen it starts the thread, and nothing is said in it.
+  await enter(app, "/account")
+  await until(() => app.models.list?.title === "account", "the list of a new thread")
+  expect(app.tells.now).toBeUndefined()
+  app.models.close()
+  const begun = app.session.info!.session_id
+  await turn("the first", 1)
+  const thread = app.session.info!.session_id
+  expect(thread).toBe(begun)
+  const asked: string[][] = []
+  const { link } = app
+  const use = link.useAccount.bind(link)
+  link.useAccount = async (id, to, accepted) => {
+    asked.push([to, ...accepted])
+    // The reply shows a moment before the server's turn is over: until then it moves nothing.
+    for (;;) {
+      try {
+        return await use(id, to, accepted)
+      } catch (error) {
+        if (!(error as Error).message.includes("A turn is running")) throw error
+        await Bun.sleep(50)
+      }
+    }
+  }
+  await enter(app, "/account")
+  await until(() => app.models.list?.title === "account", "the list")
+  expect(app.models.list!.rows.map(({ id, label }) => [id, label])).toEqual([["claude", "Main"], [work, "Work"]])
+  expect(link.loginOf(thread)).toBe("claude")
+  await app.models.choose(work)
+  expect(app.tells.now).toBeUndefined()
+  await until(() => link.loginOf(thread) === work, "the move")
+  // Main's words go to Work only with a call that says so.
+  expect(asked).toEqual([[work], [work, "claude"]])
+  await until(() => app.threads.get(thread)?.backend?.name.endsWith("(Work)") === true, "the account's name")
+  expect(existsSync(join(folder, "projects"))).toBe(false)
+  await turn("the second", 2)
+  expect(existsSync(join(folder, "projects"))).toBe(true)
+  await enter(app, "/account MAIN")
+  await until(() => link.loginOf(thread) === "claude", "the move back")
+  await turn("the third", 3)
+  expect(stage.got().filter((text) => text.includes("the third"))).toHaveLength(1)
+  // The chat says each move where it was made, and who wrote each answer.
+  const { items } = app.session.page!.transcript
+  expect(items.flatMap((item) => (item.kind === "route" && item.tone === "route" ? [item.text] : []))).toEqual(["Now on Claude Code (Work)", "Now on Claude Code"])
+  expect(items.flatMap((item) => (item.kind === "assistant" ? [item.by] : []))).toEqual(["Claude Code", "Claude Code (Work)", "Claude Code"])
 })
 
 staged("a plugin's key runs in its plugin, and its answer shows in the chat", async (stage) => {

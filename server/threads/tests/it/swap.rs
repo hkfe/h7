@@ -972,6 +972,7 @@ impl EngineFactory for Answering {
                 engine: Box::new(engine),
                 events,
                 pid: None,
+                paid_by: Default::default(),
             })
         })
     }
@@ -1781,25 +1782,8 @@ async fn a_full_disk_leaves_the_thread_where_it_is() {
     let mut s = shop().await;
     s.say("one").await;
     s.full.store(true, Ordering::SeqCst);
-    let at = s.at.clone();
-    let call = pb::common::Call {
-        target: Some(pb::common::call::Target::Method("swap_backend".into())),
-        args: t::SwapBackendRequest {
-            backend: "codex".into(),
-            model: None,
-        }
-        .encode_to_vec(),
-    };
-    // Not waited for: a fault answers no wire call.
-    let mut env = h7_kernel::Envelope::new(
-        h7_kernel::Kind::Call,
-        Rig::client(),
-        at.clone(),
-        Body::wire(call.encode_to_vec()),
-    );
-    env.grant = s.rig.grant.clone();
-    s.rig.kernel.router().send(env).unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let why = s.refused("codex").await;
+    assert!(why.contains("could not be saved"), "{why}");
     s.full.store(false, Ordering::SeqCst);
     assert_eq!(s.on().await.0, "claude");
     s.restart().await;
@@ -1967,7 +1951,7 @@ async fn a_snapshot_from_before_routes_rebuilds_from_the_log() {
     // What the woken actor keeps is the log's fold.
     s.rig.call(&at, ThreadMsg::Cool).await;
     let snap = s.rig.store.latest_snapshot(&at).unwrap().unwrap();
-    assert_eq!(snap.state[0], 3);
+    assert_eq!(snap.state[0], 6);
     let len = u32::from_le_bytes(snap.state[1..5].try_into().unwrap()) as usize;
     let kept = ThreadState::decode(&at, &snap.state[5..5 + len], snap.seq, snap.hash).unwrap();
     let want = s.state().await;

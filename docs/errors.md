@@ -72,6 +72,7 @@ Most codes show their filled message. Some show less, because their text may hol
 ## Areas
 
 - [core](#core)
+- [account](#account)
 - [activity](#activity)
 - [approvals](#approvals)
 - [backend](#backend)
@@ -248,6 +249,168 @@ setup · error · H7 · do not retry
 A client has no server call for the request, so it fails instead of pretending it worked (contract spec 8.3).
 
 - Next: update H7 and the client
+- Since: 0.6.0
+
+## account
+
+Accounts: several logins of one provider, and the list they are in.
+
+Prefix: `account_`. Owner: `server/accounts`.
+
+<a id="h7-account_bad_folder"></a>
+
+### `h7/account_bad_folder`
+
+input · error · you · do not retry
+
+**H7 cannot use this folder for an account**
+
+A chosen login folder must be an existing folder on a local disk that is no link, lies outside the workspaces and H7's own folder, and holds no other login.
+
+- Next: choose another folder, or leave --folder out and H7 makes one
+- Since: 0.6.0
+
+<a id="h7-account_bad_name"></a>
+
+### `h7/account_bad_name`
+
+input · error · you · do not retry
+
+**This cannot be an account's name**
+
+Names have 1 to 32 characters, none of them control characters, are unique for a provider in any case, and are no word of the account commands.
+
+- Next: choose another name of 1 to 32 characters
+- Since: 0.6.0
+
+<a id="h7-account_is_main"></a>
+
+### `h7/account_is_main`
+
+input · error · you · do not retry
+
+**The main login is not an added account**
+
+Main is the provider's usual login. H7 does not rename, move or remove it.
+
+- Next: name one of the accounts you added
+- Since: 0.6.0
+
+<a id="h7-account_list_changed"></a>
+
+### `h7/account_list_changed`
+
+info · info · nobody · do not retry
+
+**Your accounts were changed**
+
+An account, the default or an agreement changed. H7 says so whoever did it, because a program that runs under your name can change accounts.toml.
+
+- Next: nothing to do if it was you; else look at h7 account list and h7 account agreed
+- Since: 0.6.0
+
+<a id="h7-account_list_not_saved"></a>
+
+### `h7/account_list_not_saved`
+
+setup · error · you · try again later
+
+**accounts.toml could not be saved**
+
+The file is replaced whole or not at all, so the old one is as it was.
+
+- Next: check that H7_HOME is writable and its disk is not full, then try again
+- Since: 0.6.0
+
+<a id="h7-account_list_unreadable"></a>
+
+### `h7/account_list_unreadable`
+
+config · error · you · do not retry
+
+**H7 cannot read accounts.toml**
+
+A list that cannot be read is never taken for an empty one and never overwritten. The usual logins go on working.
+
+- Next: fix the file, then try again
+- Since: 0.6.0
+
+<a id="h7-account_login_protected"></a>
+
+### `h7/account_login_protected`
+
+grant · error · nobody · do not retry
+
+**This holds a login**
+
+An agent or a plugin asked for the file a provider's login is in. H7 refuses that whatever rules there are. It cannot see what a command in a shell opens.
+
+- Next: nothing to do: the login is only for the provider's own program
+- Since: 0.6.0
+
+<a id="h7-account_main_changed"></a>
+
+### `h7/account_main_changed`
+
+setup · error · you · do not retry
+
+**H7 was started with another main login**
+
+The variable that names the provider's login folder is not what it was when the first account was added, so Main would be somebody else's login.
+
+- Next: restart H7 from your usual shell, or accept it: h7 account main {backend}
+- Since: 0.6.0
+
+<a id="h7-account_missing"></a>
+
+### `h7/account_missing`
+
+setup · error · you · do not retry
+
+**The account's folder is missing or not its own**
+
+H7 starts nothing in a folder that is gone or lacks the account's marker, and never uses another account instead. A removed account counts as missing.
+
+- Next: put it back, or run h7 account folder {backend} {name} &lt;new path>
+- Since: 0.6.0
+
+<a id="h7-account_not_ready"></a>
+
+### `h7/account_not_ready`
+
+state · error · you · do not retry
+
+**The account's login is not finished**
+
+Nothing starts on an account until you signed in and confirmed that it is the right one.
+
+- Next: on the computer H7 runs on: h7 account login {backend} {name}
+- Since: 0.6.0
+
+<a id="h7-account_not_writable"></a>
+
+### `h7/account_not_writable`
+
+setup · error · you · try again later
+
+**H7 cannot write in the account's folder**
+
+The provider's program keeps the login and the chats in this folder. The cause line has the system's reason.
+
+- Next: free some space or fix its permissions
+- Since: 0.6.0
+
+<a id="h7-account_unknown"></a>
+
+### `h7/account_unknown`
+
+input · error · you · do not retry
+
+**There is no such account**
+
+Names are compared without their case, within one provider.
+
+- Next: /account shows them
 - Since: 0.6.0
 
 ## activity
@@ -505,6 +668,19 @@ The backend's last usage report said its plan limit is hit, so a helper call was
 - Next: wait until the limit resets, then try again
 - Since: 0.6.0
 - Renamed from: `h7/limited`
+
+<a id="h7-backend_login_refused"></a>
+
+### `h7/backend_login_refused`
+
+backend · error · you · do not retry
+
+**The provider refused the login**
+
+The provider refused the login the thread runs on: it was revoked, or it ended. The provider's own program can still say that it is signed in.
+
+- Next: sign in again on the computer H7 runs on: h7 account login &lt;provider> &lt;name>
+- Since: 0.6.0
 
 <a id="h7-backend_manifest"></a>
 
@@ -1272,7 +1448,7 @@ Canonical JSON was asked for a message the schema does not have.
 
 ## commands
 
-H7's built-in commands (spec 12): /help /quit /version /plugin /log /explain, the catalog's /model /mode /effort /backend (contract spec 6.5), and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, /explain `problems:read`, `stop` and `update_ready` `server:stop`.
+H7's built-in commands (spec 12): /help /quit /version /account /plugin /log /explain, the catalog's /model /mode /effort /backend (contract spec 6.5), and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, /explain `problems:read`, /account `accounts:use`, `stop` and `update_ready` `server:stop`.
 
 Prefix: `commands_`. Owner: `server/services/schema/commands.toml`.
 
@@ -4547,6 +4723,34 @@ The log syncer or the index failed since the last check. Logs stay in memory unt
 - Next: check the disk under H7_HOME; h7 log shows the store error
 - Since: 0.6.0
 
+<a id="h7-thread_account_needs_ok"></a>
+
+### `h7/thread_account_needs_ok`
+
+state · warn · you · do not retry
+
+**This move needs your word first**
+
+Text of the conversation would go to an account, or somebody else might pay, and the user has not agreed to that.
+
+- Message: `{why}`
+- Next: {how}
+- Since: 0.6.0
+
+<a id="h7-thread_account_signed_out"></a>
+
+### `h7/thread_account_signed_out`
+
+setup · error · you · try again later
+
+**Nobody is signed in on the account**
+
+The provider's own program says that nobody is signed in on the account.
+
+- Message: `{name} is signed out. Nothing was sent.`
+- Next: on the computer H7 runs on: h7 account login {account}
+- Since: 0.6.0
+
 <a id="h7-thread_bad_message"></a>
 
 ### `h7/thread_bad_message`
@@ -4573,6 +4777,20 @@ fork was refused: the backend cannot fork, the thread has no session yet, or the
 
 - Message: `{thread} cannot be forked: {why}`
 - Next: send a message first if the thread is new; otherwise start a new thread in the same folder
+- Since: 0.6.0
+
+<a id="h7-thread_cannot_swap"></a>
+
+### `h7/thread_cannot_swap`
+
+state · error · you · do not retry
+
+**The thread cannot move to the account**
+
+use_account was refused: the thread is busy, or its conversation cannot move.
+
+- Message: `{why}`
+- Next: nothing was changed
 - Since: 0.6.0
 
 <a id="h7-thread_closed"></a>
@@ -4683,6 +4901,19 @@ A message reached a thread address whose log has no thread.created entry. Thread
 - Next: create the thread first, then send to it
 - Since: 0.6.0
 
+<a id="h7-thread_not_stopped"></a>
+
+### `h7/thread_not_stopped`
+
+state · error · you · try again later
+
+**A thread's old process was not stopped cleanly**
+
+The thread's last backend process has not ended yet, or the end of its conversation could not be written to the log. Until that is settled the thread starts nothing new and does not change its backend.
+
+- Next: try again, or restart H7
+- Since: 0.6.0
+
 <a id="h7-thread_queue_changed"></a>
 
 ### `h7/thread_queue_changed`
@@ -4711,18 +4942,46 @@ The thread's queue holds as many messages as it takes.
 - Next: wait for the queue to send some, or withdraw one
 - Since: 0.6.0
 
+<a id="h7-thread_queue_held"></a>
+
+### `h7/thread_queue_held`
+
+grant · error · you · do not retry
+
+**The message is held for another account**
+
+The message was written for an account the thread was to move to, and the move failed. Only the person sends it from another one: that needs accounts:use besides thread:send.
+
+- Message: `queued message {id} was written for another account, so sending it needs accounts:use`
+- Next: send it from your own H7 window, or withdraw it
+- Since: 0.6.0
+
 <a id="h7-thread_route_account"></a>
 
 ### `h7/thread_route_account`
 
 grant · error · you · do not retry
 
-**Changing the account needs thread:account**
+**Changing the account needs accounts:use**
 
-A route that moves the thread to another account needs thread:account besides thread:control. The person's own H7 window holds it; no plugin or agent does, and `*` leaves it out.
+A route that moves the thread to another account needs accounts:use besides thread:control. The person's own H7 window holds it; no plugin or agent does, and `*` leaves it out.
 
-- Message: `moving this thread to {to} changes its account, which needs thread:account`
-- Next: change the account from your own H7 window, or pair this device again with --tools '*,thread:account'
+- Message: `moving this thread to {to} changes its account, which needs accounts:use`
+- Next: change the account from your own H7 window, or pair this device again with --tools '*,accounts:use'
+- Since: 0.6.0
+
+<a id="h7-thread_route_changed"></a>
+
+### `h7/thread_route_changed`
+
+state · warn · nobody · try again later
+
+**The thread moved meanwhile**
+
+The pick was made for the login the thread ran on before. It is refused, so that it does not move the thread back.
+
+- Message: `this thread now goes on with {on}, so the pick for {to} was not made`
+- Next: read the thread's route again and pick on it
 - Since: 0.6.0
 
 <a id="h7-thread_route_child"></a>

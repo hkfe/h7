@@ -9,12 +9,12 @@ export function Key(props: { name: string }) {
   return <kbd class="key">{props.name}</kbd>
 }
 
-/** The coding agent of a chat or thread, `Codex`, where one is not on Claude Code; a name too long is cut. */
-export function Backend(props: { name: string }) {
+/** The coding agent of a chat or thread, `Codex`, where one is not on Claude Code; a name too long is cut. `short`: said in its place, as for an account in a narrow row. */
+export function Backend(props: { name: string; short?: string }) {
   return (
     <Show when={props.name}>
       <span class="backend" title={props.name}>
-        {props.name}
+        {props.short ?? props.name}
       </span>
     </Show>
   )

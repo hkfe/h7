@@ -181,6 +181,21 @@ function askLine(question: string): Promise<string> {
   })
 }
 
+/**
+ * `h7 account ...`. A Ctrl-C belongs to the provider's login that runs in
+ * this terminal: h7-server says how it ended, so this process must not end
+ * first.
+ */
+export function runAccount(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
+  const stay = () => {}
+  process.on("SIGINT", stay)
+  try {
+    return runServer("account", argv, env)
+  } finally {
+    process.off("SIGINT", stay)
+  }
+}
+
 /** Runs `h7-server <command> ...argv` in this terminal; its exit code. */
 export function runServer(command: string, argv: string[], env: NodeJS.ProcessEnv = process.env): number {
   const server = serverPath(env)

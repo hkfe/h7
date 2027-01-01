@@ -78,6 +78,7 @@ const HERE: Readonly<Record<string, "none" | "some">> = {
   effort: "some",
   // What it does to the thread is said, and asked, in its list only.
   backend: "none",
+  account: "some",
   mode: "some",
   plugin: "some",
   plugins: "some",
@@ -88,12 +89,12 @@ const HERE: Readonly<Record<string, "none" | "some">> = {
 }
 
 /** What needs no thread. */
-const AT_HOME: ReadonlySet<string> = new Set(["resume", "quit"])
+const AT_HOME: ReadonlySet<string> = new Set(["resume", "account", "quit"])
 
 /** Commands H7 runs itself; the others go to the agent. */
 const ours = (command: Command) => command.source === "h7"
 
-/** Whether the menu has `command`: of H7's own only what works here, and on the `home` screen only what needs no thread. */
+/** Whether the menu has `command`: of H7's own only what works here, and on the `home` screen only what does there. */
 const offered = (command: Command, home: boolean) => !ours(command) || (Object.hasOwn(HERE, command.name) && (!home || AT_HOME.has(command.name)))
 
 /** Where it comes from. */
@@ -161,7 +162,7 @@ export function parseCommand(text: string): { name: string; args: string } | und
 /**
  * What is done with `text`, by the server's list. A name nobody has is
  * text: `/usr/bin is full`. `home`: there is no thread yet, so of H7's
- * commands only `/resume` can run.
+ * commands only those `AT_HOME` can run.
  */
 export function routeOf(text: string, commands: readonly Command[], home = false): Route {
   const parsed = parseCommand(text)

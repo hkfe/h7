@@ -158,6 +158,15 @@ severity = "warn"
 fixer = "h7"
 retry = "no"
 
+[errors.backend_login_refused]
+title = "The provider refused the login"
+next = "sign in again on the computer H7 runs on: h7 account login <provider> <name>"
+doc = "The provider refused the login the thread runs on: it was revoked, or it ended. The provider's own program can still say that it is signed in."
+class = "backend"
+severity = "error"
+fixer = "person"
+retry = "no"
+
 [errors.backend_manifest]
 title = "A backend.toml does not load"
 next = "fix the backend.toml named in the message"

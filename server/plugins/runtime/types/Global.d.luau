@@ -31,6 +31,7 @@ declare extern type H7 with
 	-- GENERATED: the h7:GetService overloads of Plan 5's luau/Global.d.luau
 	-- for the real schema (Plugin is never handed out; Plugins, Net and
 	-- Secrets are above)
+	function GetService(self, name: "Accounts"): Accounts
 	function GetService(self, name: "Activity"): Activity
 	function GetService(self, name: "Approvals"): Approvals
 	function GetService(self, name: "Backends"): Backends

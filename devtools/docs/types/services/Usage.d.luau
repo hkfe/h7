@@ -13,7 +13,7 @@ export type UsageBudget = {
 	Isolation: string,
 }
 
---- One model's use on one day (UTC).
+--- One model's use on one day (UTC) on one backend. backend is the backend or account id the thread was on; unset when its log does not say.
 export type UsageDayUsage = {
 	Day: string,
 	Model: string,
@@ -23,6 +23,23 @@ export type UsageDayUsage = {
 	CacheWriteTokens: number,
 	CostUsd: number,
 	Turns: number,
+	Backend: string?,
+}
+
+--- The plan limits one login last reported, in any thread. backend is the backend or account id. session and weekly are the shares used, 0 to 1. limited holds until resets_at_ms. paid_extra: the plan's limit is used up and turns go on with paid extra usage.
+export type UsagePlanLimits = {
+	Backend: string,
+	Session: number?,
+	Weekly: number?,
+	ResetsAtMs: number?,
+	Limited: boolean,
+	PaidExtra: boolean?,
+	AtMs: number,
+}
+
+--- The stored form of the last plan limits (a derived redb value).
+export type UsagePlanLimitsBook = {
+	Limits: { UsagePlanLimits },
 }
 
 --- The folded form of the plugin calls log (a derived redb value).
@@ -51,16 +68,24 @@ declare extern type Usage with
 	--- @tool usage:read
 	--- @since 1.0
 	function Budget(self): Future<UsageBudget>
-	--- Use by day and model from since_day (YYYY-MM-DD) on, oldest first.
+	--- Use by day, model and backend from since_day (YYYY-MM-DD) on, oldest first. A caller without accounts:read gets the accounts of a backend summed under the backend's id.
 	--- @tool usage:read
 	--- @error h7/usage_failed
 	--- @since 1.0
 	function Days(self, since_day: string?): Future<{ UsageDayUsage }>
+	--- The plan limits each backend and account last reported. They belong to the login, so every thread on it has them. A limit that was hit is left out once it has reset. A caller without accounts:read gets only the main logins.
+	--- @tool usage:read
+	--- @since 1.0
+	function Limits(self): Future<{ UsagePlanLimits }>
 	--- Plugins' helper calls by day, plugin and model from since_day (YYYY-MM-DD) on, oldest first.
 	--- @tool usage:read
 	--- @error h7/usage_failed
 	--- @since 1.0
 	function Plugins(self, since_day: string?): Future<{ UsagePluginUsage }>
+	--- A backend or account reported other plan limits: read them again with limits.
+	--- @signal
+	--- @since 1.0
+	LimitsChanged: Signal<()>
 	--- A plugin's helper call ran (backends.complete), with the tokens it used. model is empty when the backend did not say.
 	--- @signal
 	--- @since 1.0

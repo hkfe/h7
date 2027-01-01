@@ -40,6 +40,8 @@ export interface ThreadRow {
   note: string
   /** Its coding agent (`backendName`). */
   backend: string
+  /** The added account it is on, all that its row has room for. */
+  account?: string
   pinned: boolean
   /** Since when it is as it is, Unix ms; the row says how long ago. */
   since?: number
@@ -122,6 +124,7 @@ function rowOf(info: SessionInfo): ThreadRow {
     title,
     note: noteOf(mark),
     backend: backendName(info),
+    ...(info.backend?.account ? { account: oneLine(info.backend.account) } : {}),
     pinned: info.pinned,
     since: info.since_ms,
     target: { session_id: info.session_id, ...(info.chat_id ? { chat_id: info.chat_id } : {}), cwd: info.cwd, title },

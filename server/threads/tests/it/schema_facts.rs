@@ -106,7 +106,11 @@ fn twins() -> Vec<(&'static str, Vec<u8>, &'static str, serde_json::Value)> {
         ),
         (
             stored::MODEL_CHANGED,
-            t::ModelChangedEvent { model: "x".into() }.encode_to_vec(),
+            t::ModelChangedEvent {
+                model: "x".into(),
+                asked: Some(false),
+            }
+            .encode_to_vec(),
             backend::MODEL_CHANGED,
             json!({"model": "x"}),
         ),
@@ -274,6 +278,7 @@ fn created(me: &Address) -> Vec<u8> {
             isolation: Level::I0,
             expires_at: 2_000_000_000,
         }],
+        seen: Vec::new(),
     };
     encode_created(&c, me, None).unwrap()
 }

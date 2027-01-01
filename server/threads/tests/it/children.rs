@@ -353,6 +353,7 @@ async fn a_client_cannot_create_a_child_itself() {
         background: true,
         mirrored: false,
         chain,
+        seen: Vec::new(),
     });
     let ThreadReply::Failed { code, .. } = r.call(&c, forged).await else {
         panic!("refused")

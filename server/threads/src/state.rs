@@ -48,6 +48,10 @@ pub struct Created {
     /// A fork: the backend session its first heat forks.
     #[serde(default)]
     pub fork_session: Option<String>,
+    /// A fork from a log that does not say whose text it starts with: the
+    /// thread it came from, and the entry it ends at there.
+    #[serde(default)]
+    pub seen_in: Option<(Address, u64)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +91,12 @@ pub struct ChildInfo {
     /// A subagent the backend runs and H7 mirrors: it holds no spawn slot.
     pub mirrored: bool,
     pub tokens: u64,
+    /// It was started with a first message.
+    #[serde(default)]
+    pub prompted: bool,
+    /// A mirrored one that the process which runs, or ran last, had.
+    #[serde(default)]
+    pub ran: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -165,6 +175,19 @@ pub struct ThreadState {
     /// this one was forked from.
     #[serde(default)]
     pub unheard: Option<u64>,
+    /// Whose login the applied session was started on (`Accounts::person`):
+    /// another person can sign in on an account. A chat goes on only where
+    /// it was made.
+    #[serde(default)]
+    pub person: u32,
+    /// Per provider, the login the thread was on last.
+    #[serde(default)]
+    pub last: BTreeMap<String, String>,
+    /// Every login that may have some of the conversation: a message was
+    /// sent there, though its turn may have failed. With those of the
+    /// thread this one was forked from or started by.
+    #[serde(default)]
+    pub seen: BTreeSet<String>,
     /// The context chips the next message takes, oldest first.
     #[serde(default)]
     pub chips: Vec<crate::context::Chip>,
@@ -176,6 +199,11 @@ pub struct ThreadState {
     #[serde(default)]
     pub coverage_told: bool,
 }
+
+/// `thread.tier` reasons of a process that ended without this server: the
+/// time until the entry says nothing about it.
+pub const RESTART: &str = "restart";
+pub const UNSAVED: &str = "unsaved";
 
 /// `thread.handoff` after a message that the backend did not take.
 pub const REFUSED: &str = "refused";
@@ -267,6 +295,7 @@ pub fn encode_fork(c: &CreateThread, me: &Address, of: &ForkOf) -> Result<Vec<u8
     e.from_seq = Some(of.seq);
     e.fork_session = Some(of.session.clone());
     e.fork_behind = of.behind.then_some(true);
+    e.person = Some(of.person).filter(|n| *n > 0);
     Ok(e.encode_to_vec())
 }
 
@@ -292,6 +321,7 @@ fn created_event(
         chain,
         parent: parent.map(|p| p.to_string()),
         mirrored: Some(c.mirrored),
+        seen: c.seen.clone(),
         ..Default::default()
     })
 }
@@ -333,6 +363,9 @@ impl ThreadState {
             waiting: VecDeque::new(),
             answering: None,
             unheard: None,
+            person: 0,
+            last: BTreeMap::new(),
+            seen: BTreeSet::new(),
             coverage_told: false,
         }
     }
@@ -344,8 +377,13 @@ impl ThreadState {
         self.head_seq = entry.seq;
         self.head_hash = hash;
         self.synced(entry.seq);
+        // An import writes answers without turns: those messages were heard.
+        if entry.kind == backend::stored::TEXT && self.turns == 0 && !self.turn_open {
+            self.waiting.clear();
+        }
         if entry.kind == backend::stored::USER_MESSAGE {
             self.message_sent(entry.seq);
+            self.seen.insert(self.login());
         }
         let payload = entry.payload.as_ref();
         let ok = match entry.kind.as_str() {
@@ -402,12 +440,11 @@ impl ThreadState {
                 .map(|e| self.effort = Some(e.effort).filter(|x| !x.is_empty()))
                 .is_ok(),
             thread::TIER => {
-                let tier = pb::thread::TierEvent::decode(payload)
-                    .ok()
-                    .and_then(|e| tier_of(&e.tier));
-                match tier {
-                    Some(t) => {
+                let read = pb::thread::TierEvent::decode(payload).ok();
+                match read.and_then(|e| Some((tier_of(&e.tier)?, e.person))) {
+                    Some((t, person)) => {
                         self.tier = t;
+                        self.person = person.unwrap_or(self.person);
                         if t != Tier::Hot {
                             self.process_gone();
                         }
@@ -491,15 +528,25 @@ impl ThreadState {
         let title = e.title.unwrap_or_default();
         self.title = title.clone();
         self.model = e.model.clone();
-        self.routes
-            .push(entry.seq, Route::new(e.backend.clone(), e.model.clone()));
+        let route = Route::on_login(&e.backend, e.model.clone());
+        let from = e.forked_from.and_then(|t| t.parse::<Address>().ok());
+        let mut seen_in = None;
+        if let Some(from) = from.filter(|_| e.seen.is_empty()) {
+            // Its session has text already, whoever else's there is.
+            self.seen.insert(route.login());
+            seen_in = Some((from, e.from_seq.unwrap_or(u64::MAX)));
+        }
+        self.seen.extend(e.seen);
+        self.person = e.person.unwrap_or(0);
+        self.last.insert(route.backend.clone(), route.login());
+        self.routes.push(entry.seq, route.clone());
         self.mode = e.mode.clone();
         self.status = Status::Idle;
         self.unheard = (e.fork_behind == Some(true)).then_some(0);
         self.created = Some(Created {
             kind,
             title,
-            backend: e.backend,
+            backend: route.backend,
             model: e.model,
             mode: e.mode,
             cwd: PathBuf::from(e.cwd),
@@ -509,6 +556,7 @@ impl ThreadState {
             parent,
             at_ms: entry.time_ms,
             fork_session: e.fork_session.filter(|s| !s.is_empty()),
+            seen_in,
         });
         true
     }
@@ -543,6 +591,9 @@ impl ThreadState {
             self.status = Status::Idle;
         }
         self.unanswered();
+        for child in self.children.values_mut() {
+            child.ran = false;
+        }
     }
 
     /// No turn of the messages so far can complete any more.
@@ -571,6 +622,12 @@ impl ThreadState {
     /// The route that wrote the entry `seq`, for one that names none.
     pub fn origin_at(&self, seq: u64) -> Option<&Route> {
         self.routes.origin_at(seq)
+    }
+
+    /// The login the thread is on: a backend's own id for its main one, else
+    /// the id of an account. Empty before it was created.
+    pub fn login(&self) -> String {
+        self.route().map(Route::login).unwrap_or_default()
     }
 
     fn applied_key(&self) -> Option<String> {
@@ -666,7 +723,7 @@ impl ThreadState {
     /// backend's default login, with the swap's model and mode and the
     /// default effort.
     fn swapped(&mut self, e: pb::thread::BackendSwappedEvent, seq: u64) {
-        self.switch(Route::new(e.backend, e.model), seq, seq);
+        self.switch(Route::on_login(&e.backend, e.model), seq, seq);
         self.set_mode(e.mode);
         self.effort = None;
     }
@@ -681,7 +738,18 @@ impl ThreadState {
         let switch = e.kind == pb::thread::RouteChange::Session as i32
             || self.route().is_some_and(|r| !r.same_session(&to));
         if switch {
+            let key = to.key();
+            let named = self.model.clone().filter(|_| to.model.is_none());
             self.switch(to, seq, seq.saturating_sub(1));
+            if e.fresh.unwrap_or(false) {
+                // A new session there, whatever it had before.
+                self.native.remove(&key);
+                self.model = named.or(self.model.take());
+                self.person = 0;
+                if let Some(d) = &mut self.seed_due {
+                    d.since = None;
+                }
+            }
             self.set_mode(e.mode);
         } else {
             // Starts read the created model when none is set: it moves too.
@@ -772,6 +840,13 @@ impl ThreadState {
                 n.synced_to = unheard.map_or(at, |first| first.saturating_sub(1));
             }
         }
+        // An approval given in the thread was given to that login.
+        let accounts = |r: &Route| r.account.is_some();
+        if accounts(&to) || self.route().is_some_and(accounts) {
+            self.session_rules.clear();
+        }
+        self.last.insert(to.backend.clone(), to.login());
+        self.person = self.native.get(&to.key()).map_or(0, |n| n.person);
         let since = self.native.get(&to.key()).map(|n| n.synced_to);
         if let Some(c) = &mut self.created {
             c.backend = to.backend.clone();
@@ -804,6 +879,8 @@ impl ThreadState {
                 done: None,
                 mirrored: false,
                 tokens: 0,
+                prompted: e.prompted.unwrap_or(false),
+                ran: false,
             },
         );
         true
@@ -869,7 +946,7 @@ impl ThreadState {
                     self.status = Status::Running;
                 }
             }
-            Fact::ModelChanged { model } => self.model_changed(model),
+            Fact::ModelChanged { model, asked } => self.model_changed(model, asked),
             Fact::ModeChanged { mode } => self.mode = Some(mode),
             Fact::AgentStarted {
                 child,
@@ -899,6 +976,8 @@ impl ThreadState {
                             done: None,
                             mirrored: true,
                             tokens: 0,
+                            prompted: false,
+                            ran: true,
                         },
                     );
                 }
@@ -908,6 +987,7 @@ impl ThreadState {
                     self.status = Status::Running;
                 } else if let Some(info) = self.children.get_mut(&child) {
                     info.done = None;
+                    info.ran = true;
                 }
             }
             Fact::AgentEnded { child, status, .. } => {
@@ -957,11 +1037,14 @@ impl ThreadState {
         }
         let due = self.seed_due.is_some() && applied.as_ref() == Some(&key);
         let seq = self.head_seq;
+        let person = self.person;
         let n = self.native.entry(key).or_insert_with(|| Native {
             session_id: session_id.clone(),
             synced_to: 0,
             model: None,
+            person,
         });
+        n.person = person;
         if n.session_id != session_id {
             n.session_id = session_id;
             n.synced_to = 0;
@@ -976,9 +1059,18 @@ impl ThreadState {
     }
 
     /// A model change the backend reported: the applied route runs it now.
-    fn model_changed(&mut self, model: String) {
+    fn model_changed(&mut self, model: String, asked: Option<bool>) {
         self.model = Some(model.clone());
-        if let Some(route) = self.route() {
+        // The name of a default is no choice. Nor is what an account's plan
+        // fell back to: the next process would start with it. One that was
+        // asked for and waits is.
+        let waits = self.pending_route.as_ref().map(|p| p.route.clone());
+        let chosen = |r: &&Route| {
+            asked == Some(true)
+                || (r.model.is_some() && r.account.is_none())
+                || (waits.as_ref()).is_some_and(|w| w.same_session(r) && w.model == self.model)
+        };
+        if let Some(route) = self.route().filter(chosen) {
             let mut route = route.clone();
             route.model = Some(model);
             if let Some(d) = &mut self.seed_due {
@@ -1014,6 +1106,7 @@ impl ThreadState {
             status: self.status.as_str().to_owned(),
             tier: self.tier,
             tokens: self.tokens,
+            asked: self.turns > 0 || self.behind(),
         }
     }
 

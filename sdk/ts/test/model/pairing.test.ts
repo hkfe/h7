@@ -64,13 +64,14 @@ test("a second run keeps the key and does not pair again", async () => {
 
 test("a stale pairing is paired again, and one narrowed by hand stays", async () => {
   const cases: [Pairing, PairReason | undefined][] = [
-    // Paired before server:stop existed.
+    // Paired before server:stop or accounts:use existed.
     [{ tools: ["*", "logs:read"], isolation: "I0" }, "lacks_tools"],
-    // Paired before thread:account existed.
+    // Paired before accounts:use existed.
     [{ tools: ["*", "logs:read", "server:stop"], isolation: "I0" }, "lacks_tools"],
     // Paired at the server's default level before the window ran at I0.
-    [{ tools: ["*", "logs:read", "server:stop", "thread:account"], isolation: "I1" }, "isolation"],
-    [{ tools: ["*", "logs:read", "server:stop", "thread:account"], isolation: "i0" }, undefined],
+    [{ tools: ["*", "logs:read", "server:stop"], isolation: "I0" }, "lacks_tools"],
+    [{ tools: ["*", "logs:read", "server:stop", "accounts:use"], isolation: "I1" }, "isolation"],
+    [{ tools: ["*", "logs:read", "server:stop", "accounts:use"], isolation: "i0" }, undefined],
     // The owner's choice, at any level.
     [{ tools: ["gateway:attach"], isolation: "I1" }, undefined],
   ]
@@ -135,13 +136,12 @@ test("a stored key signs, and its signature verifies against its public key only
   expect(await verify(other.publicKey, msg, sig)).toBe(false)
 })
 
-test("the local window's tools still name logs:read and server:stop, and thread:account", () => {
+test("the local window's tools still name logs:read, server:stop and accounts:use", () => {
   const tools = LOCAL_TOOLS.split(",")
   expect(tools).toContain("*")
   expect(tools).toContain("logs:read")
   expect(tools).toContain("server:stop")
-  // The person's own window may move a thread to another account; `*` alone may not.
-  expect(tools).toContain("thread:account")
+  expect(tools).toContain("accounts:use")
   expect(LOCAL_ISOLATION).toBe("I0")
 })
 
@@ -156,7 +156,7 @@ test("the command line's tools are the window's and plugins:dev, which the windo
 
 test("lacksNamed counts only a pairing with *", () => {
   const cases: [string[], boolean][] = [
-    [["*", "logs:read", "server:stop", "thread:account"], false],
+    [["*", "logs:read", "server:stop", "accounts:use"], false],
     [["*", "logs:read", "server:stop"], true],
     [["*", "logs:read"], true],
     [["*"], true],

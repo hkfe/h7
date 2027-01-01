@@ -26,6 +26,11 @@
 //!   when that fits. A backend that is off is refused with how to turn it
 //!   on.
 //!
+//!   It names a provider, never an account: a provider with accounts goes
+//!   on with the login the thread was on last there, and one the thread
+//!   was never on with its only login. Nothing is chosen for the user
+//!   (`account.rs`).
+//!
 //! A mirrored subagent runs on its parent's CLI: it is refused.
 
 use h7_backend_contract::{BackendManifest, EffortWhen};
@@ -165,6 +170,7 @@ impl ThreadActor {
             effort,
             by: asked_by(&letter.from),
             accounts: self.holds_accounts(letter),
+            keep_login: false,
         };
         let done = self.route_to(ctx, letter.trace(), ask).await?.map(|_| ());
         Ok(answered(done, pb::thread::SetModelReply {}.encode_to_vec()))
@@ -373,8 +379,30 @@ impl ThreadActor {
         let by = asked_by(&letter.from);
         let accounts = self.holds_accounts(letter);
         if backend == applied.backend {
-            // The same backend: only a model asked for changes; asking for
-            // the applied route clears one that waits.
+            // The same backend, whose other account waits: that move is
+            // `/account`'s to change, so only a model asked for changes it.
+            let waits = (self.state.pending_route.clone())
+                .filter(|p| p.route.backend == backend && self.account_waits());
+            if let Some(waits) = waits {
+                let Some(model) = model else {
+                    return Ok(ok(reply(false)));
+                };
+                let ask = Ask {
+                    route: Route {
+                        model: Some(model),
+                        ..waits.route
+                    },
+                    mode: waits.mode,
+                    effort: waits.effort,
+                    by,
+                    accounts,
+                    keep_login: false,
+                };
+                let done = self.route_to(ctx, letter.trace(), ask).await?.map(|_| ());
+                return Ok(answered(done, reply(false)));
+            }
+            // Only a model asked for changes; asking for the applied route
+            // clears one that waits.
             let ask = Ask {
                 route: Route {
                     model: model.or(applied.model.clone()),
@@ -384,9 +412,18 @@ impl ThreadActor {
                 effort: None,
                 by,
                 accounts,
+                keep_login: false,
             };
             let done = self.route_to(ctx, letter.trace(), ask).await?.map(|_| ());
             return Ok(answered(done, reply(false)));
+        }
+        // `thread:control` is enough for this call: an account is chosen
+        // with `/account`.
+        if backend.contains('.') {
+            return Ok(bad_argument(
+                "an account is no backend",
+                "type /account to change it",
+            ));
         }
         // 0.5's refusals, kept for its callers.
         if created.kind != ThreadKind::Thread || created.chain.len() != 1 {
@@ -395,6 +432,10 @@ impl ThreadActor {
                 "start a new thread on that backend",
             ));
         }
+        let target = match self.last_login(&backend).await {
+            Ok(login) => login,
+            Err(e) => return Ok(failed(coded(&e))),
+        };
         match self.deps.host.backend_state(&backend) {
             BackendState::On => {}
             BackendState::Off(why) => {
@@ -413,11 +454,12 @@ impl ThreadActor {
             }
         }
         let ask = Ask {
-            route: Route::new(backend, model),
+            route: Route::on_login(&target, model),
             mode: None,
             effort: None,
             by,
             accounts,
+            keep_login: false,
         };
         Ok(match self.route_to(ctx, letter.trace(), ask).await? {
             Ok(moved) => ok(reply(moved != Moved::Same)),
