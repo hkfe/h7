@@ -1,0 +1,56 @@
+schema = 4
+name = "plugin-file"
+version = "0.1.0"
+description = "A test case: every part of types/plugin.d.luau"
+
+[h7]
+min = "0.6.0"
+
+[dependencies]
+groups = "^1.2"
+
+[services]
+threads = { version = "^1.3", why = "hears each thread's tool calls" }
+
+[hooks.tool_check]
+why = "Denies a push while the tests fail."
+fail = "ask"
+
+[hooks.on_stop]
+why = "Asks the agent to finish the list."
+
+[settings.mode]
+type = "enum"
+values = ["quick", "full"]
+default = "quick"
+title = "Mode"
+
+[settings.limit]
+type = "int"
+default = 3
+title = "Limit"
+help = "At most this many."
+
+[storage.stores.runs]
+scope = "thread"
+version = 1
+record = true
+schema = { ok = "boolean", notes = "string[]" }
+
+[errors.not_ready]
+title = "Not ready yet"
+message = "{what} is not ready"
+next = "try again when it is"
+class = "state"
+severity = "error"
+fixer = "person"
+fields = ["what"]
+
+[errors.busy]
+title = "Busy"
+message = "busy with {what}"
+next = "wait for it to finish"
+class = "state"
+severity = "warn"
+fixer = "person"
+fields = ["what"]

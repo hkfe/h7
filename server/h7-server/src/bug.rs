@@ -430,8 +430,10 @@ fn crash_text(c: &Crash) -> String {
     text
 }
 
-/// What `plugins/lock.json` lists, then any plugin folder it does not.
+/// What `plugins/lock.json` lists, then any plugin folder it does not. A
+/// reserved name such as `dev` is H7's own folder, not a plugin.
 fn plugins(home: &Path) -> String {
+    use h7_plugins_host::manifest::RESERVED;
     use h7_plugins_host::packages::lockfile;
     let (mut lines, listed) = match lockfile::read(home) {
         Ok(lock) => {
@@ -451,7 +453,8 @@ fn plugins(home: &Path) -> String {
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|name| !name.starts_with('.') && !listed.contains_key(name))
+        .filter(|name| !name.starts_with('.') && !RESERVED.contains(&name.as_str()))
+        .filter(|name| !listed.contains_key(name))
         .collect();
     folders.sort();
     lines.extend(
@@ -1324,5 +1327,18 @@ mod tests {
             "{log}"
         );
         assert_eq!(report.redactions.get("<token>"), Some(&LOG_LINES));
+    }
+
+    #[test]
+    fn the_agent_dev_folder_is_not_an_unlisted_plugin() {
+        let temp = tempfile::tempdir().unwrap();
+        let x = temp.path().join("plugins/dev/agent/x");
+        std::fs::create_dir_all(&x).unwrap();
+        std::fs::write(x.join("plugin.toml"), "").unwrap();
+        std::fs::create_dir_all(temp.path().join("plugins/stray")).unwrap();
+        assert_eq!(
+            plugins(temp.path()),
+            "stray (a folder lock.json does not list)"
+        );
     }
 }

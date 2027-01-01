@@ -11,8 +11,8 @@
 <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
 <link rel="preload" href="/fonts/geist-pixel-Square.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/instrument-sans-wght.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/home.css?v=b782a105">
-<link rel="stylesheet" href="/pages.css?v=b50bf931">
+<link rel="stylesheet" href="/home.css?v=aa54d8eb">
+<link rel="stylesheet" href="/pages.css?v=fe176f66">
 <script src="/h.js?v=d982c705"></script>
 <script src="/site.js?v=6ef19c5d" defer></script>
 <script src="/docs.js?v=4aed3235" defer></script>
@@ -56,7 +56,7 @@
 <p>Live threads. Every field that changes is a ReadValue; one-off events are Signals on the service. Text deltas are never sent to plugins.</p>
 <section class="table" data-label="Table"><table><thead><tr><th></th><th></th></tr></thead><tbody><tr><td>Version</td><td>2.1.0</td></tr><tr><td>Set</td><td>core</td></tr><tr><td>Stability</td><td>stable</td></tr><tr><td>Sensitivity</td><td>sensitive: one line each</td></tr></tbody></table></section>
 <h2 id="scopes"><a class="anchor" href="#scopes" aria-hidden="true" tabindex="-1">#</a>Scopes</h2>
-<section class="table" data-label="Scopes"><table><thead><tr><th>Scope</th><th>What it lets a plugin do</th><th>Implies</th><th>Notes</th></tr></thead><tbody><tr><td><code>read</code></td><td>Sees your threads: their folder, model, state and what the agent does, and reads your messages and the agent’s replies, including messages queued but not sent yet</td><td></td><td></td></tr><tr><td><code>drive</code></td><td>Sends messages to your threads, stops them and changes their model or mode</td><td><code>read</code></td><td></td></tr><tr><td><code>swap</code></td><td>Can change a thread’s coding agent, which sends its conversation to the other agent’s provider</td><td><code>read</code></td><td>powerful</td></tr><tr><td><code>bypass</code></td><td>Can turn approvals off for a thread (bypassPermissions)</td><td><code>drive</code></td><td>powerful</td></tr></tbody></table></section>
+<section class="table" data-label="Scopes"><table><thead><tr><th>Scope</th><th>What it lets a plugin do</th><th>Implies</th><th>Notes</th></tr></thead><tbody><tr><td><code>read</code></td><td data-th="What it lets a plugin do">Sees your threads: their folder, model, state and what the agent does, and reads your messages and the agent’s replies, including messages queued but not sent yet</td><td data-th="Implies"></td><td data-th="Notes"></td></tr><tr><td><code>drive</code></td><td data-th="What it lets a plugin do">Sends messages to your threads, stops them and changes their model or mode</td><td data-th="Implies"><code>read</code></td><td data-th="Notes"></td></tr><tr><td><code>swap</code></td><td data-th="What it lets a plugin do">Can change a thread’s coding agent, which sends its conversation to the other agent’s provider</td><td data-th="Implies"><code>read</code></td><td data-th="Notes">powerful</td></tr><tr><td><code>bypass</code></td><td data-th="What it lets a plugin do">Can turn approvals off for a thread (bypassPermissions)</td><td data-th="Implies"><code>drive</code></td><td data-th="Notes">powerful</td></tr></tbody></table></section>
 <h2 id="session"><a class="anchor" href="#session" aria-hidden="true" tabindex="-1">#</a>Session</h2>
 <p>One thread. Plain fields never change, but for Backend; the rest are live. A plugin can hold a Session from Window.Session, Invocation.Session or PendingApproval.Session without Sessions; reading anything but Id still needs sessions.read.</p>
 <p>Since 2.0.</p>

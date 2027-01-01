@@ -62,7 +62,7 @@ export type ThreadsEvent =
 	| ThreadsEventOf<"catalog.plugin_commands_set", { Plugin: string, Commands: { CatalogCommand } }>
 	| ThreadsEventOf<"catalog.plugin_options_set", { Plugin: string, Options: { CatalogOption } }>
 	| ThreadsEventOf<"catalog.provider_removed", { Id: string }>
-	| ThreadsEventOf<"catalog.provider_set", { Id: string, Label: string, Enabled: boolean, Reason: string?, Order: number, Models: { CatalogModelEntry }, Commands: { CatalogCommand }, TakesOver: boolean?, Default: boolean?, Accounts: { CatalogAccount }, HookCoverage: { CatalogHookCoverage } }>
+	| ThreadsEventOf<"catalog.provider_set", { Id: string, Label: string, Enabled: boolean, Reason: string?, Order: number, Models: { CatalogModelEntry }, Commands: { CatalogCommand }, TakesOver: boolean?, Default: boolean?, Accounts: { CatalogAccount }, HookCoverage: { CatalogHookCoverage }, PluginTools: CatalogPluginTools? }>
 	| ThreadsEventOf<"catalog.selected", { Thread: string, Provider: string, Model: string, Options: { [string]: string }, Account: string? }>
 	| ThreadsEventOf<"catalog.setting_changed", { Id: string, Value: string }>
 	| ThreadsEventOf<"catalog.settings_set", { Settings: { CatalogOption } }>
@@ -73,6 +73,10 @@ export type ThreadsEvent =
 	| ThreadsEventOf<"plugins.refused", { Name: string, Refusals: { PluginsRefusal } }>
 	| ThreadsEventOf<"plugins.started", { Name: string, Version: string, Runs: string, Trust: PluginsTrust? }>
 	| ThreadsEventOf<"plugins.stopped", { Name: string, Code: string, Message: string, Cause: string, Restarts: number, Problem: ProblemsProblem? }>
+	| ThreadsEventOf<"schedule.job_advanced", { Name: string, BaseMs: number?, RanMs: number? }>
+	| ThreadsEventOf<"schedule.job_cancelled", { Name: string }>
+	| ThreadsEventOf<"schedule.job_set", { Name: string, Spec: ScheduleJobSpec, BaseMs: number }>
+	| ThreadsEventOf<"schedule.jobs_cleared", { Reason: string }>
 	| ThreadsEventOf<"storage.removed", { Key: string }>
 	| ThreadsEventOf<"storage.stored", { Key: string, Value: buffer }>
 	| ThreadsEventOf<"thread.agent_ended", { Child: string, Status: ThreadAgentStatus, Result: string }>
