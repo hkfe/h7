@@ -103,7 +103,7 @@ fn a_missing_dependency_is_a_warning_unless_optional() {
     let (files, problems) = types_gen::generate_with(&input, &|_| None);
     assert!(files.iter().all(|f| f.name != "deps.d.luau"));
     assert_eq!(problems.len(), 1, "{problems:?}");
-    assert_eq!(problems[0].code.as_str(), "h7/exports_types");
+    assert_eq!(problems[0].code.as_str(), "h7/check_exports_types");
     assert_eq!(problems[0].level, h7_plugins_host::manifest::Severity::Warn);
     assert!(
         problems[0].message.contains("groups is not installed"),

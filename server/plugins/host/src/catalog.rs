@@ -80,8 +80,8 @@ pub enum UseError {
     NoSuchHook { key: String },
 }
 
-pub const SERVICE_UNKNOWN: Code = codes::legacy::SERVICE_UNKNOWN;
-pub const SERVICE_VERSION: Code = codes::legacy::SERVICE_VERSION;
+pub const SERVICE_UNKNOWN: Code = codes::PLUGIN_SERVICE_UNKNOWN;
+pub const SERVICE_VERSION: Code = codes::PLUGIN_SERVICE_VERSION;
 
 impl Coded for UseError {
     fn code(&self) -> Code {

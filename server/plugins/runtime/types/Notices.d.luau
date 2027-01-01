@@ -22,6 +22,6 @@ declare extern type Notices with
 	--- @tool notices:raise
 	--- @error h7/notices_bad_notice
 	--- @since 1.0
-	Raise: ((self: Notices, level: string, code: string, message: string, next: string) -> Future<string>)
+	Raise: ((self: Notices, level: string, code: string, message: string, next: string, problem: ProblemsProblem?) -> Future<string>)
 		& ((self: Notices, err: H7Error) -> Future<string>)
 end

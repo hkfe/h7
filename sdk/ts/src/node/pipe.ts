@@ -17,6 +17,7 @@ import { encodeFrame, FrameReader } from "../frame.js"
 import { AsyncQueue } from "../queue.js"
 import { DEFAULT_WIRE, type WireConfig } from "../wire/config.js"
 import { type Conn, INBOX_CAP, queueConn } from "../wire/conn.js"
+import { Codes } from "../gen/errors.js"
 
 /** Where a Unix server puts a socket named without a path (the server's place()). */
 function runDir(): string {
@@ -32,7 +33,7 @@ function runDir(): string {
  * refused, as the server refuses it.
  */
 export function pipePath(target: string, platform: NodeJS.Platform = process.platform): string {
-  if (target === "") throw H7Error.sdk("h7/sdk_closed", "empty pipe endpoint")
+  if (target === "") throw H7Error.sdk(Codes.SDK_CLOSED, "empty pipe endpoint")
   if (platform === "win32") return target.startsWith("\\\\") ? target : `\\\\.\\pipe\\${target}`
   if (target.includes("/")) return target
   return join(runDir(), `${target}.sock`)
@@ -54,18 +55,18 @@ function checkRunDir(target: string): void {
   } catch {
     ok = false
   }
-  if (!ok) throw H7Error.sdk("h7/sdk_closed", `socket directory ${dir} must be a directory owned by this user with mode 0700`)
+  if (!ok) throw H7Error.sdk(Codes.SDK_CLOSED, `socket directory ${dir} must be a directory owned by this user with mode 0700`)
 }
 
 export async function dialPipe(endpoint: string, cfg: WireConfig = DEFAULT_WIRE): Promise<Conn> {
-  if (!endpoint.startsWith("pipe:")) throw H7Error.sdk("h7/sdk_closed", `${endpoint} is not a pipe endpoint`)
+  if (!endpoint.startsWith("pipe:")) throw H7Error.sdk(Codes.SDK_CLOSED, `${endpoint} is not a pipe endpoint`)
   const target = endpoint.slice(5)
   const path = pipePath(target)
   checkRunDir(target)
   const sock = connect({ path })
   await new Promise<void>((resolve, reject) => {
     sock.once("connect", () => resolve())
-    sock.once("error", (e) => reject(H7Error.sdk("h7/sdk_closed", `${path}: ${e.message}`)))
+    sock.once("error", (e) => reject(H7Error.sdk(Codes.SDK_CLOSED, `${path}: ${e.message}`)))
   })
   const incoming = new AsyncQueue<Envelope>(INBOX_CAP)
   const reader = new FrameReader(cfg.maxFrame)
@@ -92,10 +93,10 @@ export async function dialPipe(endpoint: string, cfg: WireConfig = DEFAULT_WIRE)
           end()
           return
         }
-        if (!incoming.push(decodeEnvelope(f))) return refuse(H7Error.sdk("h7/sdk_protocol", `more than ${INBOX_CAP} envelopes unread`))
+        if (!incoming.push(decodeEnvelope(f))) return refuse(H7Error.sdk(Codes.SDK_PROTOCOL, `more than ${INBOX_CAP} envelopes unread`))
       }
     } catch (e) {
-      refuse(e instanceof H7Error ? e : H7Error.sdk("h7/sdk_bad_frame", String(e)))
+      refuse(e instanceof H7Error ? e : H7Error.sdk(Codes.SDK_BAD_FRAME, String(e)))
     }
   })
   sock.on("error", () => incoming.close())
@@ -105,8 +106,8 @@ export async function dialPipe(endpoint: string, cfg: WireConfig = DEFAULT_WIRE)
     (env) =>
       new Promise<void>((resolve, reject) => {
         const bytes = encodeEnvelope(env)
-        if (bytes.length > cfg.maxFrame) return reject(H7Error.sdk("h7/sdk_frame_too_large", `${bytes.length} bytes, the limit is ${cfg.maxFrame}`))
-        sock.write(encodeFrame(bytes), (e) => (e ? reject(H7Error.sdk("h7/sdk_closed", e.message)) : resolve()))
+        if (bytes.length > cfg.maxFrame) return reject(H7Error.sdk(Codes.SDK_FRAME_TOO_LARGE, `${bytes.length} bytes, the limit is ${cfg.maxFrame}`))
+        sock.write(encodeFrame(bytes), (e) => (e ? reject(H7Error.sdk(Codes.SDK_CLOSED, e.message)) : resolve()))
       }),
     incoming,
     end,

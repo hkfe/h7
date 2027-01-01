@@ -233,7 +233,7 @@ pub(super) fn v3(ck: &mut Ck<'_>, api3: bool) -> Option<Manifest> {
             Some("with-thread") => {
                 m.runs = Runs::WithThread;
                 ck.warn(
-                    codes::legacy::RUNS_PARKED,
+                    codes::PLUGIN_RUNS_PARKED,
                     path!["runs"],
                     "runs = \"with-thread\" is not built yet: the plugin runs at home",
                 );
@@ -356,7 +356,7 @@ fn keys(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         }
         if matches!(mode.as_str(), "composer" | "transcript") {
             ck.warn(
-                codes::legacy::MODE_RESERVED,
+                codes::CHECK_MODE_RESERVED,
                 path_of(&p, "mode"),
                 format!(
                     "mode {mode:?} resolves as \"global\" in plugin API 2.0, so the key acts everywhere; \
@@ -367,7 +367,7 @@ fn keys(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         for key in &bound {
             if let Some(first) = crate::manifest::keys::reserved_first(key, &mode) {
                 ck.warn(
-                    codes::legacy::KEY_RESERVED,
+                    codes::CHECK_KEY_RESERVED,
                     path_of(&p, "keys"),
                     format!("{key:?}: H7 keeps {first} in {mode} mode, so this key is never bound"),
                 );
