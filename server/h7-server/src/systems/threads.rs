@@ -58,7 +58,7 @@ use super::{System, SystemCtx, Tee, unknown};
 use crate::backend_switch::Switches;
 use crate::boot::Booted;
 use crate::error::ServerError;
-use crate::mcp::{Endpoint, NodeGate, NodeTools};
+use crate::mcp::{Endpoint, McpError, NodeGate, NodeTools};
 use crate::node::{Core, Parts, PartsCtx};
 
 /// How long the system's own calls (creates, placement) wait for a reply.
@@ -448,11 +448,10 @@ impl ThreadsSystem {
 /// The MCP endpoint, calling `svc/tools` and the threads' gates from
 /// `system/mcp` with a grant of `tools:read` and `tools:invoke`. `wait`
 /// bounds a gate's decision.
-async fn start_mcp(core: &Core, kernel: &Kernel, wait: Duration) -> Result<Endpoint, String> {
-    let me = crate::mcp::caller_address(&core.node).ok_or("no address for the MCP endpoint")?;
-    let at = service_address(&core.node, "tools").map_err(|e| e.to_string())?;
-    let grant = super::services::service_grant(core, &["tools:read", "tools:invoke"])
-        .map_err(|e| e.to_string())?;
+async fn start_mcp(core: &Core, kernel: &Kernel, wait: Duration) -> Result<Endpoint, McpError> {
+    let me = crate::mcp::caller_address(&core.node).ok_or(McpError::NoAddress)?;
+    let at = service_address(&core.node, "tools").map_err(|_| McpError::NoAddress)?;
+    let grant = super::services::service_grant(core, &["tools:read", "tools:invoke"])?;
     let caller = Arc::new(Caller::register(kernel, me));
     let tools = Arc::new(NodeTools {
         caller: caller.clone(),
@@ -464,9 +463,7 @@ async fn start_mcp(core: &Core, kernel: &Kernel, wait: Duration) -> Result<Endpo
         grant,
         wait,
     });
-    Endpoint::start(tools, gate)
-        .await
-        .map_err(|e| e.to_string())
+    Endpoint::start(tools, gate).await
 }
 
 impl System for ThreadsSystem {
@@ -645,6 +642,7 @@ impl System for ThreadsSystem {
                 Ok(mcp) => Some(Arc::new(mcp)),
                 Err(e) => {
                     tracing::warn!(
+                        code = %e.code(),
                         "the MCP endpoint did not start, so agents get no plugin tools: {e}"
                     );
                     None

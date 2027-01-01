@@ -28,22 +28,94 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use h7_backend_contract::Reach;
+use h7_errors::{Code, Coded, codes};
 use h7_kernel::store::BoxFuture;
 use h7_kernel::{Address, Body, Grant};
 use h7_services_api::pb;
 use h7_services_api::pb::tools as t;
 use h7_threads::msg::{GateTool, ThreadReply};
-use h7_threads::system::Caller;
+use h7_threads::system::{Caller, SystemError};
 use prost::Message;
 use serde_json::Value;
 use tokio::net::TcpListener;
 
+use crate::error::ServerError;
+
 pub use h7_threads::msg::Gated;
+
+/// Why the endpoint could not start, open a session, or list or run a
+/// tool. Each is coded; the model sees one as the text of a failed call.
+#[derive(Debug, thiserror::Error)]
+pub enum McpError {
+    /// The letter to `svc/tools` was refused or got no reply in time.
+    #[error(transparent)]
+    Call(#[from] SystemError),
+    /// `svc/tools` answered with its own coded error.
+    #[error("{message}")]
+    Tools { code: String, message: String },
+    /// `svc/tools` gave an answer that is empty or does not decode.
+    #[error("the tools service gave {what}")]
+    BadReply {
+        what: &'static str,
+        #[source]
+        source: Option<prost::DecodeError>,
+    },
+    /// The node's address has no `system/mcp` or `svc/tools` under it.
+    #[error("the MCP endpoint has no address on this node")]
+    NoAddress,
+    /// The OS gave no random bytes for a session token.
+    #[error("no random bytes for an MCP session token")]
+    Entropy,
+    /// No port on `127.0.0.1`.
+    #[error("the MCP endpoint could not listen on 127.0.0.1")]
+    Listen(#[from] std::io::Error),
+    /// The endpoint's grant could not be made.
+    #[error(transparent)]
+    Server(#[from] ServerError),
+}
+
+impl McpError {
+    fn bad_reply(what: &'static str) -> McpError {
+        McpError::BadReply { what, source: None }
+    }
+
+    fn undecoded(source: prost::DecodeError) -> McpError {
+        let what = "an answer that does not decode";
+        McpError::BadReply {
+            what,
+            source: Some(source),
+        }
+    }
+}
+
+impl Coded for McpError {
+    fn code(&self) -> Code {
+        match self {
+            McpError::Call(e) => Coded::code(e),
+            // A code the registry does not know is still a failed tool.
+            McpError::Tools { code, .. } => h7_errors::global()
+                .by_text(code)
+                .map_or(codes::TOOLS_FAILED, |spec| spec.code),
+            McpError::BadReply { .. } => codes::SERVER_MCP_BAD_REPLY,
+            McpError::NoAddress | McpError::Listen(_) => codes::SERVER_START,
+            McpError::Entropy => codes::WIRE_ENTROPY,
+            McpError::Server(e) => e.code(),
+        }
+    }
+
+    fn next_step(&self) -> Option<String> {
+        match self {
+            McpError::Call(e) => e.next_step(),
+            McpError::Server(e) => e.next_step(),
+            _ => None,
+        }
+    }
+}
 
 /// The tools the endpoint serves and runs: `svc/tools` in the server.
 pub trait ToolSource: Send + Sync + 'static {
     /// Every registered tool; an error is said to the client.
-    fn list(&self) -> BoxFuture<'_, Result<Vec<t::ToolInfo>, String>>;
+    fn list(&self) -> BoxFuture<'_, Result<Vec<t::ToolInfo>, McpError>>;
     /// Runs `name` (`<plugin>.<tool>`) with `input_json` for `thread`:
     /// the output and whether it is an error.
     fn invoke<'a>(
@@ -51,7 +123,7 @@ pub trait ToolSource: Send + Sync + 'static {
         name: &'a str,
         input_json: &'a str,
         thread: &'a Address,
-    ) -> BoxFuture<'a, Result<(String, bool), String>>;
+    ) -> BoxFuture<'a, Result<(String, bool), McpError>>;
 }
 
 /// The thread's approval gate, for a plugin tool call the backend may not
@@ -89,7 +161,7 @@ impl Endpoint {
     pub async fn start(
         tools: Arc<dyn ToolSource>,
         gate: Arc<dyn ToolGate>,
-    ) -> std::io::Result<Endpoint> {
+    ) -> Result<Endpoint, McpError> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let port = listener.local_addr()?.port();
         let state = Arc::new(server::State {
@@ -114,7 +186,7 @@ impl Endpoint {
 
     /// A session for a backend session of `thread`, on a backend whose
     /// `tool_check` coverage is `reach`.
-    pub fn open(&self, thread: &Address, reach: Reach) -> std::io::Result<Session> {
+    pub fn open(&self, thread: &Address, reach: Reach) -> Result<Session, McpError> {
         let token = self.state.sessions.open(thread, reach)?;
         Ok(Session {
             url: self.url(thread),
@@ -163,36 +235,41 @@ pub struct NodeTools {
 }
 
 impl NodeTools {
-    async fn call(&self, method: &str, args: Vec<u8>, wait: Duration) -> Result<Vec<u8>, String> {
+    async fn call(&self, method: &str, args: Vec<u8>, wait: Duration) -> Result<Vec<u8>, McpError> {
         let call = pb::common::Call {
             target: Some(pb::common::call::Target::Method(method.to_owned())),
             args,
         };
         let body = Body::wire(call.encode_to_vec());
         let got = self.caller.call(&self.at, body, self.grant.clone(), wait);
-        let got = got.await.map_err(|e| format!("{e}: {}", e.code()))?;
+        let got = got.await?;
         let reply = match got.take::<pb::common::Reply>() {
             Ok(reply) => reply,
             Err(body) => {
-                let bytes = body.as_wire().ok_or("the tools service gave no answer")?;
-                pb::common::Reply::decode(bytes.as_ref()).map_err(|e| e.to_string())?
+                let bytes = body
+                    .as_wire()
+                    .ok_or_else(|| McpError::bad_reply("no answer"))?;
+                pb::common::Reply::decode(bytes.as_ref()).map_err(McpError::undecoded)?
             }
         };
         match reply.result {
             Some(pb::common::reply::Result::Ok(bytes)) => Ok(bytes),
-            Some(pb::common::reply::Result::Error(e)) => Err(format!("{}: {}", e.message, e.code)),
-            None => Err("the tools service gave an empty answer".into()),
+            Some(pb::common::reply::Result::Error(e)) => Err(McpError::Tools {
+                code: e.code,
+                message: e.message,
+            }),
+            None => Err(McpError::bad_reply("an empty answer")),
         }
     }
 }
 
 impl ToolSource for NodeTools {
-    fn list(&self) -> BoxFuture<'_, Result<Vec<t::ToolInfo>, String>> {
+    fn list(&self) -> BoxFuture<'_, Result<Vec<t::ToolInfo>, McpError>> {
         Box::pin(async move {
             let bytes = self
                 .call("list", t::ListRequest::default().encode_to_vec(), CALL_WAIT)
                 .await?;
-            let reply = t::ListReply::decode(bytes.as_slice()).map_err(|e| e.to_string())?;
+            let reply = t::ListReply::decode(bytes.as_slice()).map_err(McpError::undecoded)?;
             Ok(reply.tools)
         })
     }
@@ -202,7 +279,7 @@ impl ToolSource for NodeTools {
         name: &'a str,
         input_json: &'a str,
         thread: &'a Address,
-    ) -> BoxFuture<'a, Result<(String, bool), String>> {
+    ) -> BoxFuture<'a, Result<(String, bool), McpError>> {
         Box::pin(async move {
             let req = t::InvokeRequest {
                 name: name.to_owned(),
@@ -212,7 +289,7 @@ impl ToolSource for NodeTools {
             let bytes = self
                 .call("invoke", req.encode_to_vec(), INVOKE_WAIT)
                 .await?;
-            let reply = t::InvokeReply::decode(bytes.as_slice()).map_err(|e| e.to_string())?;
+            let reply = t::InvokeReply::decode(bytes.as_slice()).map_err(McpError::undecoded)?;
             Ok((reply.output, reply.is_error))
         })
     }

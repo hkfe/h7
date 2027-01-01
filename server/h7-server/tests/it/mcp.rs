@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use h7_backend_contract::Reach;
 use h7_kernel::Address;
 use h7_kernel::store::BoxFuture;
-use h7_server::mcp::{Endpoint, Gated, Session, ToolGate, ToolSource};
+use h7_server::mcp::{Endpoint, Gated, McpError, Session, ToolGate, ToolSource};
 use h7_services_api::pb::tools as t;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -36,7 +36,7 @@ fn tool(name: &str, owner: &str, model_doc: Option<&str>) -> t::ToolInfo {
 }
 
 impl ToolSource for Tools {
-    fn list(&self) -> BoxFuture<'_, Result<Vec<t::ToolInfo>, String>> {
+    fn list(&self) -> BoxFuture<'_, Result<Vec<t::ToolInfo>, McpError>> {
         Box::pin(async {
             Ok(vec![
                 tool("loose", "h7://you/laptop/client/x", None),
@@ -54,7 +54,7 @@ impl ToolSource for Tools {
         name: &'a str,
         input_json: &'a str,
         thread: &'a Address,
-    ) -> BoxFuture<'a, Result<(String, bool), String>> {
+    ) -> BoxFuture<'a, Result<(String, bool), McpError>> {
         Box::pin(async move {
             let run = (name.to_owned(), input_json.to_owned(), thread.to_string());
             self.ran.lock().unwrap().push(run);

@@ -17,13 +17,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use h7_backend_contract::Reach;
+use h7_errors::Coded;
 use h7_threads::msg::Gated;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::auth::{Grant, Refused, Sessions};
-use super::{ToolGate, ToolSource};
+use super::{McpError, ToolGate, ToolSource};
 
 /// The protocol versions the endpoint speaks, newest first.
 pub const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -405,7 +406,7 @@ pub fn mcp_name(h7: &str) -> Option<String> {
 
 /// The thread's plugin tools: every `<plugin>.<tool>` in `svc/tools`.
 async fn listed(state: &State) -> Result<Vec<Listed>, (i64, String)> {
-    let tools = state.tools.list().await.map_err(|e| (INTERNAL_ERROR, e))?;
+    let tools = (state.tools.list().await).map_err(|e| (INTERNAL_ERROR, said(&e)))?;
     Ok(tools
         .into_iter()
         .filter_map(|t| {
@@ -435,6 +436,11 @@ fn call_id(params: &Value) -> Option<String> {
         .iter()
         .find_map(|k| meta.get(*k).and_then(Value::as_str))
         .map(str::to_owned)
+}
+
+/// How the client, and so the model, is told of `e`: its text and code.
+fn said(e: &McpError) -> String {
+    format!("{e}: {}", e.code())
 }
 
 fn result(text: String, is_error: bool) -> Value {
@@ -478,7 +484,7 @@ async fn tools_call(state: &State, grant: &Grant, params: &Value) -> Answer {
     Ok(
         match state.tools.invoke(&tool.h7, &text, &grant.thread).await {
             Ok((output, is_error)) => result(output, is_error),
-            Err(why) => result(why, true),
+            Err(e) => result(said(&e), true),
         },
     )
 }

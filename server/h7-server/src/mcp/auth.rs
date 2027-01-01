@@ -15,6 +15,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use h7_backend_contract::Reach;
 use h7_kernel::Address;
 
+use super::McpError;
+
 /// What one token lets its holder do.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Grant {
@@ -48,9 +50,9 @@ impl Sessions {
     }
 
     /// A new token for a session of `thread` on a backend with `reach`.
-    pub fn open(&self, thread: &Address, reach: Reach) -> std::io::Result<String> {
+    pub fn open(&self, thread: &Address, reach: Reach) -> Result<String, McpError> {
         let mut bytes = [0u8; 32];
-        getrandom::fill(&mut bytes).map_err(|e| std::io::Error::other(e.to_string()))?;
+        getrandom::fill(&mut bytes).map_err(|_| McpError::Entropy)?;
         let token = hex::encode(bytes);
         let grant = Grant {
             thread: thread.clone(),
