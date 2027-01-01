@@ -350,6 +350,52 @@ async fn a_kernel_notice_about_a_plugin_is_from_that_plugin() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_once_key_is_one_notice_updated_in_place() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let log = env.addr("svc/notices");
+    let sink = NoticesSink::new(
+        Arc::clone(&store),
+        log.clone(),
+        tokio::runtime::Handle::current(),
+    );
+    let plugin = env.addr("plugin/git");
+    let refused = |detail: &str| {
+        Notice::new("h7/plugin_refused", plugin.clone(), detail, "update it").with_id("once-1")
+    };
+    for (n, detail) in ["first", "second", "third"].into_iter().enumerate() {
+        sink.notice(refused(detail));
+        wait_for(&store, &log, n + 1).await;
+    }
+    // Another key, and a notice with no key: each is its own.
+    sink.notice(refused("other").with_id("once-2"));
+    wait_for(&store, &log, 4).await;
+    sink.notice(Notice::new(
+        "h7/plugin_error",
+        plugin.clone(),
+        "stopped",
+        "wait",
+    ));
+    wait_for(&store, &log, 5).await;
+    let open = open_notices(&read_all(&store, &log, 10).await.unwrap());
+    let ids: Vec<&str> = open.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(open.len(), 3, "{ids:?}");
+    let once = open.iter().find(|n| n.id == "once-1").unwrap();
+    assert_eq!(once.message, "third", "the open notice takes the new words");
+    // Once it is cleared (a start, a revive), the key raises it again.
+    sink.recovered(&plugin);
+    wait_for(&store, &log, 8).await;
+    sink.notice(refused("again"));
+    wait_for(&store, &log, 9).await;
+    let open = open_notices(&read_all(&store, &log, 20).await.unwrap());
+    assert_eq!(open.len(), 1);
+    assert_eq!(
+        (open[0].id.as_str(), open[0].message.as_str()),
+        ("once-1", "again")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_address_that_works_again_has_the_core_s_notices_about_it_cleared() {
     let env = TestEnv::new();
     let store = env.store();

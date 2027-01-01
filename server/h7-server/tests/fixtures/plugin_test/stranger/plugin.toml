@@ -1,0 +1,10 @@
+schema = 4
+name = "stranger"
+version = "1.0.0"
+description = "Exports the consumer does not declare"
+
+[exports]
+version = "1.0.0"
+
+[load]
+eager = true

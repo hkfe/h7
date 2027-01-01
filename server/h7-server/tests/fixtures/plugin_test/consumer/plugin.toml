@@ -1,0 +1,13 @@
+schema = 4
+name = "consumer"
+version = "1.0.0"
+description = "Calls the provider's exports, for the harness's two-plugin tests"
+
+[exports]
+version = "1.0.0"
+
+[dependencies]
+provider = "^1"
+
+[load]
+eager = true
