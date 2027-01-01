@@ -31,6 +31,14 @@ export function decodeConflictKind(raw: number | string | undefined, warnings: E
   return decodeEnum("ConflictKind", CONFLICT_KIND_NAMES, raw, warnings, address);
 }
 
+/** HookReach: the names of its values. */
+export type HookReachName = "all" | "asked";
+const HOOK_REACH_NAMES: Readonly<Record<number, HookReachName>> = { 1: "all", 2: "asked" };
+/** Which tool calls a hook point sees on a provider (plugin API v3 8.6): all of them, or only those the agent asks about before it runs them. A number or name this client does not know is "unknown" and warns. */
+export function decodeHookReach(raw: number | string | undefined, warnings: EnumWarnings, address?: string): HookReachName | "unknown" {
+  return decodeEnum("HookReach", HOOK_REACH_NAMES, raw, warnings, address);
+}
+
 /** OptionKind: the names of its values. */
 export type OptionKindName = "choice" | "toggle" | "text" | "number";
 const OPTION_KIND_NAMES: Readonly<Record<number, OptionKindName>> = { 1: "choice", 2: "toggle", 3: "text", 4: "number" };

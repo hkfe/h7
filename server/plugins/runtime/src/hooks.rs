@@ -11,6 +11,10 @@
 //! The handler runs as a task of its own, queued for the next
 //! [`Vm::deliver`](crate::rt::Vm::deliver), so it may wait like any task.
 //! An error it raises is the plugin's own and counts against it.
+//!
+//! `Hooks:Coverage(thread)` says how much each point sees on the backend
+//! the thread runs on (plugin API v3 8.6), so a guard can say when it is
+//! partly blind.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +23,7 @@ use std::sync::Arc;
 
 use h7_errors::{Code, codes};
 use h7_services_api::luau;
+use h7_services_api::pb::catalog as c;
 use h7_services_api::pb::thread as pb;
 use h7_services_api::registry;
 use h7_services_api::rt::HookInfo;
@@ -102,20 +107,78 @@ impl UserData for Handle {
     }
 }
 
+/// Where `Hooks:Coverage` reads how much each point sees on the backend
+/// a thread runs on now (plugin API v3 8.6): the catalog's provider for
+/// that backend. Must be quick: it is read inside the VM.
+pub trait CoverageOf: Send + Sync + 'static {
+    /// One entry per point for the thread at `thread`; `None` when no
+    /// thread has that address.
+    fn coverage(&self, thread: &str) -> Option<Vec<c::HookCoverage>>;
+}
+
+/// No catalog to read (tests): every thread is unknown.
+pub struct NoCoverage;
+
+impl CoverageOf for NoCoverage {
+    fn coverage(&self, _thread: &str) -> Option<Vec<c::HookCoverage>> {
+        None
+    }
+}
+
 /// The `Hooks` table a plugin's `h7:GetService('Hooks')` returns. `points`
 /// are the dotted names of the points its manifest declares under
-/// `[hooks]`: `On` refuses any other.
-pub fn hooks_local(points: BTreeSet<String>) -> LocalFn {
+/// `[hooks]`: `On` refuses any other. `Coverage` reads `coverage`, for a
+/// plugin that declares at least one point.
+pub fn hooks_local(points: BTreeSet<String>, coverage: Arc<dyn CoverageOf>) -> LocalFn {
     let points = Arc::new(points);
     Arc::new(move |lua: &Lua, _generated: Option<Table>| {
         let table = lua.create_table()?;
+        let guard = !points.is_empty();
         let points = Arc::clone(&points);
         let on = lua.create_function(move |lua, (_this, name, f): (Value, Value, Value)| {
             on(lua, &points, name, f)
         })?;
         table.raw_set("On", on)?;
+        let source = Arc::clone(&coverage);
+        let of = lua.create_function(move |lua, (_this, thread): (Value, Value)| {
+            if !guard {
+                return Err(bad_argument(
+                    "Hooks:Coverage is for a plugin that declares a hook point: add [hooks.tool_check] with why = \"...\" to plugin.toml",
+                ));
+            }
+            coverage_of(lua, source.as_ref(), thread)
+        })?;
+        table.raw_set("Coverage", of)?;
         Ok::<_, mlua::Error>(table)
     })
+}
+
+/// `Hooks:Coverage(thread)`: how much each point sees on the backend the
+/// thread runs on now, as a list of `{ Point = "tool.check", Reach =
+/// "asked" }`. A guard can report a gap in its `health()`. It is read
+/// again on every call, so a thread that moved to another backend answers
+/// for the new one.
+fn coverage_of(lua: &Lua, source: &dyn CoverageOf, thread: Value) -> mlua::Result<Table> {
+    let thread = match thread {
+        Value::String(s) => s.to_str()?.to_string(),
+        other => {
+            return Err(bad_argument(format!(
+                "Hooks:Coverage takes a thread's address, not a {}",
+                other.type_name()
+            )));
+        }
+    };
+    let Some(list) = source.coverage(&thread) else {
+        return Err(thrown(
+            codes::THREADS_NOT_FOUND,
+            format!("no thread {thread}"),
+        ));
+    };
+    let out = lua.create_table()?;
+    for (i, h) in (1..).zip(&list) {
+        out.raw_set(i, luau::to_lua_catalog_hook_coverage(lua, h)?)?;
+    }
+    Ok(out)
 }
 
 /// `Hooks:On(name, fn)`: one handler per point, while the plugin loads.

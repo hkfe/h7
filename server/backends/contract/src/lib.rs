@@ -23,9 +23,9 @@ pub use catalog::{
 pub use event::*;
 pub use lines::{Line, LineBuffer};
 pub use manifest::{
-    BackendInfo, BackendKind, BackendManifest, Capabilities, EffortWhen, Install, ManifestError,
-    ModeSpec, ModelSpec, SeedSpec, SettingField, SettingKind, SubagentSupport, VersionCheck,
-    version_parts,
+    BackendInfo, BackendKind, BackendManifest, Capabilities, EffortWhen, HooksSpec, Install,
+    ManifestError, ModeSpec, ModelSpec, Reach, SeedSpec, SettingField, SettingKind,
+    SubagentSupport, VersionCheck, version_parts,
 };
 pub use parser::{
     Backend, LineHandler, Lines, ParserOptions, StreamParser, TurnGate, opens_turn, replay,

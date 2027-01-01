@@ -18,6 +18,11 @@ thinking = true
 mode_live = true
 model_live = true
 
+# Only the tool calls the agent asks about reach tool.check, as for any
+# ACP agent (plugin API v3 8.6).
+[hooks]
+tool_check = "asked"
+
 [install]
 program = "gemini"
 hint = "Install the Gemini CLI: npm install -g @google/gemini-cli"

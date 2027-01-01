@@ -73,6 +73,10 @@ impl ApprovalHooks for PluginHooks {
         }
     }
 
+    fn guarded(&self) -> bool {
+        self.chains.held(TOOL_CHECK) > 0
+    }
+
     fn decide(&self, req: GateRequest, deadline: Duration) -> BoxFuture<'static, Verdicts> {
         let chains = Arc::clone(&self.chains);
         let begun = Instant::now();
@@ -236,6 +240,10 @@ impl ApprovalHooks for GateHooks {
 
     fn warming(&self) -> Duration {
         self.rules.warming().max(self.plugins.warming())
+    }
+
+    fn guarded(&self) -> bool {
+        self.plugins.guarded()
     }
 
     fn decide(&self, req: GateRequest, deadline: Duration) -> BoxFuture<'static, Verdicts> {
