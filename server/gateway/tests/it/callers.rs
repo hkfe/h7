@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 //! Contract spec 5.3: the caller table and the stamping of a window's
-//! `commands.run`, `plugin.command`, `plugin.key`, `plugin.ui_event` and
-//! `plugin.ask_page`.
+//! `commands.run`, `plugin.command`, `plugin.key`, `plugin.ui_event`,
+//! `plugin.ask_page` and `plugin.complete`.
 
 use std::collections::HashSet;
 
@@ -118,6 +118,20 @@ fn stamped() -> Vec<(&'static str, &'static str, Vec<u8>, Read, CallerKind)> {
             }
             .encode_to_vec(),
             (|b: &[u8]| pb::plugin::AskPageRequest::decode(b).unwrap().caller) as Read,
+            CallerKind::Window,
+        ),
+        (
+            PLUGIN,
+            "complete",
+            pb::plugin::CompleteRequest {
+                name: "review".into(),
+                arg: "target".into(),
+                partial: "ma".into(),
+                thread: Some(T1.into()),
+                caller: forged(),
+            }
+            .encode_to_vec(),
+            (|b: &[u8]| pb::plugin::CompleteRequest::decode(b).unwrap().caller) as Read,
             CallerKind::Window,
         ),
     ]

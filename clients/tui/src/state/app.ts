@@ -42,7 +42,7 @@ import { shownProblem } from "../connection/problem"
 import { problemOfError } from "../connection/sdk/errors"
 import { Burst, type Input } from "../input/burst"
 import { MAX_CLIPBOARD_READ, clipboardImage, clipboardText, cutUtf8, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
-import { Composer, type Draft, draftText, keptOf, sameDraft, unedited } from "../input/composer"
+import { completedLine, Composer, type Draft, draftText, keptOf, sameDraft, unedited } from "../input/composer"
 import { actionFor, BINDINGS, type KeyMode, linkCaps } from "../input/actions"
 import type { Key } from "../input/key"
 import { h7Help, keyReserved, pluginRows, step as keyStep, WHICH_KEY_MS, whichKey as whichKeyRows } from "../input/keymap"
@@ -3231,9 +3231,10 @@ export class App {
     this.optionStep(step, form)
   }
 
-  /** The commands the server lists, in its order, those matching `filter` (the SDK catalog's `commands`). */
+  /** The commands the server lists, in its order, those matching `filter` (the SDK catalog's `commands`), less hidden ones. */
   commandList(filter = ""): CatalogCommand[] {
-    const listed = this.server.catalog?.commands(filter ? { text: filter } : {}) ?? []
+    // A hidden command still runs when typed; it is not offered.
+    const listed = (this.server.catalog?.commands(filter ? { text: filter } : {}) ?? []).filter((c) => !c.hidden)
     // The window's own commands come first, and a catalog row of the same name is left out: it would not run.
     const own = this.server.localCommands?.() ?? []
     if (own.length === 0) return listed
@@ -3741,6 +3742,8 @@ export class App {
     if (entries && this.menuKey(key, entries)) return
     const files = entries ? undefined : this.mentions()
     if (files && this.mentionKey(key, files)) return
+    // Tab in the chips moves out of them, never into an argument.
+    if (!entries && !files && this.chipFocus === undefined && this.argKey(key)) return
     if (this.chipKey(key)) return
     // h7-lint: mirrors ACTIONS: the image paste key.
     if (this.actionOf("composer", key) === "actions.paste_image") return this.pasteImage()
@@ -3761,6 +3764,36 @@ export class App {
     const name = keyName(key)
     if (mode === "composer" && [...name].length === 1 && !this.composer.isEmpty()) return false
     return BINDINGS[mode].byKey.has(name) && this.actionOf(mode, key) === undefined
+  }
+
+  /**
+   * Tab at the end of a `/command ` line completes the argument being
+   * typed (plugin API v3 10.1): to the one choice, or as far as every
+   * choice agrees. A plugin's choices come from plugin.complete, so the
+   * line changes when they come, if it is still what was typed. Tab on
+   * an argument with nothing to complete goes on to the chips.
+   */
+  private argKey(key: Key): boolean {
+    if (key.name !== "tab" || key.shift || key.ctrl || key.alt || this.editing !== undefined) return false
+    const text = this.composer.text()
+    const complete = this.server.completeArg?.bind(this.server)
+    if (!complete || !text.startsWith("/") || !/\s/.test(text) || text.includes("\n") || this.composer.beforeCursor() !== text) return false
+    const thread = this.session?.session_id
+    if (this.server.completesArg?.(text, thread) === false) return false
+    void complete(text, thread).then(
+      (found) => {
+        if (this.composer.text() !== text) return
+        const line = completedLine(
+          found.map((c) => c.line),
+          text,
+        )
+        if (line === undefined) return
+        this.composer.set(line)
+        this.changed()
+      },
+      () => {},
+    )
+    return true
   }
 
   /** The context chips of the thread shown, oldest first. */

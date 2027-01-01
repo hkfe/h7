@@ -36,6 +36,7 @@ local METHODS = {
 	"Replies",
 	"Answer",
 	"Page",
+	"Complete",
 	"Close",
 	"EndSession",
 	"Workspace",

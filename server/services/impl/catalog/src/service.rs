@@ -358,6 +358,14 @@ fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The command that `name` is an alias of, in any case. The merge has
+/// left each alias to one command.
+fn aliased<'a>(commands: &'a [c::Command], name: &str) -> Option<&'a c::Command> {
+    commands
+        .iter()
+        .find(|cmd| cmd.aliases.iter().any(|a| a.eq_ignore_ascii_case(name)))
+}
+
 /// A command name without its leading `/`, and not shadowed: only the
 /// merge sets `shadowed_by`.
 fn bare(mut cmd: c::Command) -> c::Command {
@@ -1101,7 +1109,7 @@ impl Catalog {
 
     /// Who offers the command `name` in the merged commands list (a leading
     /// `/` is ignored): `client`, `builtin`, `plugin:<name>` or
-    /// `skill:<provider>`.
+    /// `skill:<provider>`. A name no command has may be one's alias.
     pub async fn command_source(&self, name: &str) -> Result<Option<String>, ServiceError> {
         let name = name.strip_prefix('/').unwrap_or(name);
         let book = self.book().await?;
@@ -1109,6 +1117,7 @@ impl Catalog {
             .commands
             .iter()
             .find(|cmd| cmd.name == name)
+            .or_else(|| aliased(&book.commands, name))
             .map(|cmd| cmd.source.clone()))
     }
 
@@ -1136,15 +1145,27 @@ impl Catalog {
     /// leading `/` is ignored; names match in any case): for a command
     /// another source shadows, listed as `<plugin>:<name>` or
     /// `<provider>:<name>`, the part after the prefix; else `name` itself.
+    ///
+    /// An alias (plugin API v3 10.1) is the name its command's owner knows.
     pub async fn own_name(&self, name: &str) -> Result<String, ServiceError> {
         let name = name.strip_prefix('/').unwrap_or(name);
         let book = self.book().await?;
-        Ok(book
+        if let Some(cmd) = book
             .commands
             .iter()
             .find(|cmd| cmd.shadowed_by.is_some() && cmd.name.eq_ignore_ascii_case(name))
-            .map_or(name, own_name)
-            .to_owned())
+        {
+            return Ok(own_name(cmd).to_owned());
+        }
+        if !book
+            .commands
+            .iter()
+            .any(|cmd| cmd.name.eq_ignore_ascii_case(name))
+            && let Some(cmd) = aliased(&book.commands, name)
+        {
+            return Ok(own_name(cmd).to_owned());
+        }
+        Ok(name.to_owned())
     }
 
     /// Every provider, in display order, with its models and options, as

@@ -38,6 +38,35 @@ usage = "/wt new <name>"   # starts with /<name>; words after it are arguments
 needs_thread = true
 ```
 
+A command may also give a heading for the `/` menu, other names, and its
+arguments. A client completes each argument as it is typed. `usage` is
+made from the arguments when the table gives none (`/review <target>
+[into]`). A hidden command is left out of the menu but still runs when
+typed:
+
+```toml
+[commands.review]
+description = "Review a branch"
+category = "git"
+aliases = ["rv"]           # other names; one that another command holds is dropped
+hidden = false
+
+[commands.review.args.target]
+kind = "choice"            # text, choice, thread, path, model or option
+required = true            # a required argument comes before any optional one
+complete = true            # a choice the plugin completes with Input:Complete
+doc = "A branch or commit"
+
+[commands.review.args.into]
+kind = "thread"            # thread, path, model and option complete in the client
+```
+
+The plugin completes a choice argument with
+`Input:Complete("review", function(arg, partial, thread) ... end)`, which
+returns at most 200 `{ Id, Label, Detail? }` choices. An alias another
+command's name or an earlier alias already holds is dropped and listed in
+the catalog's conflicts, as two plugins' commands with one name are.
+
 In schema 4 (plugin API 3) a `[hooks.<point>]` table declares a hook
 point the plugin uses, by its schema key. The declaration grants the
 point's scope (`tool_check` grants `hooks:check`), which H7 asks for at

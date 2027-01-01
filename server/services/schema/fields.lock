@@ -477,9 +477,13 @@ risk = "Risk?"
 value = "string"
 
 [messages."h7.svc.catalog.Command".live]
+aliases = 11
 arg_option = 8
+args = 10
 args_hint = 3
+category = 12
 description = 2
+hidden = 13
 name = 1
 needs_thread = 6
 shadowed_by = 9
@@ -490,15 +494,35 @@ usage = 5
 [messages."h7.svc.catalog.Command".retired]
 
 [messages."h7.svc.catalog.Command".types]
+aliases = "list<string>"
 arg_option = "string?"
+args = "list<CommandArg>"
 args_hint = "string"
+category = "string?"
 description = "string"
+hidden = "bool?"
 name = "string"
 needs_thread = "bool?"
 shadowed_by = "string?"
 source = "string"
 takes_args = "bool?"
 usage = "string?"
+
+[messages."h7.svc.catalog.CommandArg".live]
+complete = 4
+doc = 5
+kind = 2
+name = 1
+required = 3
+
+[messages."h7.svc.catalog.CommandArg".retired]
+
+[messages."h7.svc.catalog.CommandArg".types]
+complete = "bool?"
+doc = "string"
+kind = "ArgKind"
+name = "string"
+required = "bool?"
 
 [messages."h7.svc.catalog.CommandsSetEvent".live]
 commands = 1
@@ -2874,6 +2898,30 @@ args = "string"
 caller = "intents.Caller?"
 name = "string"
 request = "string?"
+thread = "address?"
+
+[messages."h7.svc.plugin.CompleteReply".live]
+choices = 1
+
+[messages."h7.svc.plugin.CompleteReply".retired]
+
+[messages."h7.svc.plugin.CompleteReply".types]
+choices = "list<intents.AskChoice>"
+
+[messages."h7.svc.plugin.CompleteRequest".live]
+arg = 2
+caller = 5
+name = 1
+partial = 3
+thread = 4
+
+[messages."h7.svc.plugin.CompleteRequest".retired]
+
+[messages."h7.svc.plugin.CompleteRequest".types]
+arg = "string"
+caller = "intents.Caller?"
+name = "string"
+partial = "string"
 thread = "address?"
 
 [messages."h7.svc.plugin.ExportsReply".live]
@@ -6627,6 +6675,16 @@ surface = 4
 transcript = 3
 
 [enums."h7.svc.catalog.ActionMode".retired]
+
+[enums."h7.svc.catalog.ArgKind".live]
+choice = 2
+model = 5
+option = 6
+path = 4
+text = 1
+thread = 3
+
+[enums."h7.svc.catalog.ArgKind".retired]
 
 [enums."h7.svc.catalog.ConflictKind".live]
 action = 3

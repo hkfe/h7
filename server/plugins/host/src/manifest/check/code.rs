@@ -679,6 +679,7 @@ impl<'a> Lints<'a> {
             ("Storage", "Migrate") if f.op(i + 2, "(") => self.migrate(f, i),
             ("Input", "Command") if call => self.binding(f, i, Binding::Command, "Name"),
             ("Input", "Key" | "Map") if call => self.binding(f, i, Binding::Key, "Action"),
+            ("Input", "Complete") if call => self.completer(f, i),
             ("Tools", "Register") if call => self.binding(f, i, Binding::Tool, "Name"),
             (HOOKS, "On") if call => self.hook_on(f, i),
             ("UI", "Mount") if call => match f.first_table(i + 2).and_then(|t| f.field(t, "Id")) {
@@ -887,6 +888,31 @@ impl<'a> Lints<'a> {
             self.map_differs(f, i, t, &name, decl);
         }
         self.registered.entry(kind).or_default().insert(name);
+    }
+
+    /// `Input:Complete("name", complete)` (plugin API v3 10.1): `name` is
+    /// a declared command with an argument that has `complete = true`, or
+    /// the completer is never called.
+    fn completer(&mut self, f: &File<'_>, i: usize) {
+        let Some(name) = f.first_literal(i + 2, &[","]).map(String::from) else {
+            return;
+        };
+        match self.m.commands.get(&name) {
+            None => {
+                let message = format!(
+                    "Input:Complete registers a completer for {name:?}, which plugin.toml does not declare; add [commands.{name}]"
+                );
+                self.at(f, i + 1, codes::CHECK_BINDING_UNDECLARED, message);
+            }
+            Some(decl) if !decl.args.iter().any(|a| a.complete) => {
+                let message = format!(
+                    "Input:Complete registers a completer for {name:?}, but no argument of [commands.{name}] has complete = true, so it is never called"
+                );
+                self.at(f, i + 1, codes::CHECK_BINDING_UNDECLARED, message)
+                    .level = Severity::Warn;
+            }
+            Some(_) => {}
+        }
     }
 
     /// `Hooks:On("<point>", fn)` at `i`: the point is one of the schema's,

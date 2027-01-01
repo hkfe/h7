@@ -78,7 +78,7 @@ export {
   type Where,
 } from "./client/catalog.js"
 export { decodeCommand, type DecodedOption, decodeOption } from "./client/option.js"
-export { type Action, ActionMode, type Choice, type Command, type Option, OptionKind } from "./gen/pb/h7/svc/catalog_pb.js"
+export { type Action, ActionMode, ArgKind, type Choice, type Command, type CommandArg, type Option, OptionKind } from "./gen/pb/h7/svc/catalog_pb.js"
 // Client parity: the generic Option form and choice list (non-drawing logic shared by every client).
 export {
   type ChangeResult,
@@ -174,7 +174,17 @@ export {
   TOAST_SHOW_MS,
 } from "./model/presentation.js"
 // Command routing (contract spec 6.5): client-local commands, commands.run, and completion.
-export { type CommandResult, CommandRouter, type CommandRouterOptions, commandName, type Completion, isClientCommand } from "./model/commands.js"
+export {
+  type CommandResult,
+  CommandRouter,
+  type CommandRouterOptions,
+  type CompleteAsk,
+  commandName,
+  type Completion,
+  isClientCommand,
+  type PluginCompleter,
+  pluginCompleter,
+} from "./model/commands.js"
 export { CLIENT_COMMANDS, type ClientCommand, RESERVED_KEYS } from "./gen/actions.js"
 export {
   type Ask,

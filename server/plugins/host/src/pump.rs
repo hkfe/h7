@@ -21,7 +21,7 @@ use h7_plugins_runtime::ui::intent::AskOutcome;
 use h7_plugins_runtime::{bridge, exports, stream};
 use h7_services_api::pb::common::{Call, call::Target};
 use h7_services_api::pb::intents as i;
-use h7_services_api::pb::plugin::{AskPageReply, InvokeReply, InvokeRequest};
+use h7_services_api::pb::plugin::{AskPageReply, CompleteReply, InvokeReply, InvokeRequest};
 use h7_services_api::registry;
 use h7_services_api::rt::{self, ServiceError};
 use h7_warden::Refusal;
@@ -783,11 +783,15 @@ impl PumpParts {
                 });
                 self.answer(id, reply).await;
             }
+            Outgoing::Completed { id, result } => {
+                let reply = result.map(|choices| CompleteReply { choices }.encode_to_vec());
+                self.answer(id, reply).await;
+            }
         }
     }
 
     /// Replies to the incoming call the host numbered `id` (an exported
-    /// call or a page), if it still waits.
+    /// call, a page or a completion), if it still waits.
     async fn answer(&self, id: CallId, reply: Result<Vec<u8>, outbox::AnswerError>) {
         let Some((from, cause)) = lock(&self.answers).remove(&id) else {
             return;

@@ -575,4 +575,15 @@ declare extern type Input with
 	--- Runs `run` for the manifest's [keys.<name>] action.
 	--- @since 2.0
 	function Key(self, name: string, run: (inv: KeyInvocation) -> ...any): Handle
+	--- Completes the arguments of /command that the manifest marks
+	--- `complete = true`. `complete` gets the argument's name, what the
+	--- person typed of it so far (empty for all) and the thread the window
+	--- shows, and returns at most 200 choices. It may wait. A second
+	--- completer for the same command replaces the first.
+	--- @since 3.0
+	function Complete(
+		self,
+		command: string,
+		complete: (arg: string, partial: string, thread: string?) -> { Choice }
+	): Handle
 end
