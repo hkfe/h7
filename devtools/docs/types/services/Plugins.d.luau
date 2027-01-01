@@ -105,6 +105,8 @@ export type PluginsPluginInfo = {
 	Refusals: { PluginsRefusal },
 	--- The catalog's conflicts the plugin is in, as winner or loser (contract spec 8.8). Empty from an older server.
 	Conflicts: { CatalogConflict },
+	--- Why it stopped or is parked or broken, as the error codes envelope (error codes spec 9.3).
+	Problem: ProblemsProblem?,
 }
 
 --- The calls the Warden refused a plugin for one tool and code since its last revive (contract spec 8.1): a fault of its manifest, counted, not logged again.
@@ -297,6 +299,6 @@ declare extern type Plugins with
 	--- A plugin stopped (spec 10.2). The hold and next step are live state: plugins.list and the h7/plugin_error notice carry them.
 	--- @signal
 	--- @since 1.10
-	Stopped: Signal<string, string, string, string, number>
+	Stopped: Signal<string, string, string, string, number, ProblemsProblem?>
 end
 
