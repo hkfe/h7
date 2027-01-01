@@ -8,12 +8,13 @@
 use crate::support;
 
 use h7_errors::codes;
+use h7_kernel::budget::RestartPolicy;
 use h7_plugins_host::health::{DEADLINE, timeout_item};
 use h7_services_api::pb::common::{Call, call::Target, reply};
 use h7_services_api::pb::plugin::{HealthReply, HealthRequest};
 use h7_services_api::pb::plugins::{HealthEvent, HealthItem};
 use prost::Message;
-use support::{addr, start, until};
+use support::{addr, start, start_host, until};
 
 fn item(level: &str, text: &str) -> HealthItem {
     HealthItem {
@@ -85,6 +86,21 @@ async fn the_plugin_service_runs_it_on_demand() {
     let h = HealthReply::decode(bytes.as_slice()).unwrap();
     assert_eq!(h.items, expected());
     assert!(h.at_ms.is_some());
+}
+
+/// `plugins.health` (`/plugin`, `h7 plugin health`) shows the run it just
+/// did, even right after the plugin started.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_plugins_service_shows_the_run_it_just_did() {
+    let h = start_host(&["health"], RestartPolicy::plugin()).await;
+    until("started", || {
+        h.store.last(&addr("health"), "plugins.started")
+    })
+    .await;
+    let list = h.host.health(Some("health")).await.unwrap();
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0].health, expected());
+    assert!(list[0].health_ms.is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]

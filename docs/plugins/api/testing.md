@@ -60,7 +60,7 @@ Since 3.1.
 function Health(self): { { Level: string, Text: string, Next: string?, Code: string?, Class: string? } }
 ```
 
-Run the plugin's health() (src/health.luau) now and return its items, each with the class H7 gives its Code: { Level, Text, Next, Code, Class }. Empty for a plugin with no src/health.luau. The clock stands still, so a health() that waits on a timer answers after Advance.
+Run the plugin's health() (src/health.luau) now and return its items, each with the class H7 gives its Code: { Level, Text, Next, Code, Class }. Empty for a plugin with no src/health.luau. The clock stands still, so a health() that waits on a timer does not answer here.
 
 Since 3.1.
 

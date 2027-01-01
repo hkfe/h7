@@ -10,8 +10,9 @@
 //!
 //! The host runs it after load, every [`EVERY`] while the plugin runs, on
 //! `/plugin` and on `h7 plugin health` (`plugins.health`), and a client
-//! through `plugin.health`. Each answer goes back to the incarnation,
-//! which writes it to the plugin's node when it changed.
+//! through `plugin.health`. Each answer is kept here before the run
+//! returns; when it changed it also goes to the incarnation, which writes
+//! it to the plugin's node.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -108,7 +109,7 @@ impl HealthRegistry {
 
     /// Keeps what incarnation `inc` of `plugin` said. True when the items
     /// differ from the last ones, so the node needs them.
-    pub(crate) fn record(&self, plugin: &str, inc: u64, checked: Checked) -> bool {
+    fn record(&self, plugin: &str, inc: u64, checked: Checked) -> bool {
         let mut g = self.lock();
         if !g.live.get(plugin).is_some_and(|l| l.inc == inc) {
             return false;
@@ -164,7 +165,11 @@ impl HealthRegistry {
             items,
             at_ms: now_ms(),
         };
-        post(&ctx, inc, Wake::HealthSeen(checked.clone()));
+        // Kept before the answer goes back, so a list read right after
+        // this run shows it. The incarnation only writes the log entry.
+        if self.record(plugin, inc, checked.clone()) {
+            post(&ctx, inc, Wake::HealthSeen(checked.clone()));
+        }
         Some(checked)
     }
 }

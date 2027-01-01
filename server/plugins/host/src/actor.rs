@@ -198,7 +198,7 @@ pub enum Wake {
     Health(u64),
     /// The health() run numbered so ran past its deadline: stop it.
     HealthStop(u64),
-    /// What a health() run gave: the node gets it when it changed.
+    /// What a health() run gave, when it changed: the node gets it.
     HealthSeen(crate::health::Checked),
 }
 
@@ -1723,18 +1723,16 @@ impl PluginActor {
         }
     }
 
-    /// Writes what a health() run gave to the plugin's node when the items
-    /// changed (plugin API v3 16.3), through its own log. This is
-    /// bookkeeping: a failed write is logged and never stops the plugin.
+    /// Writes what a health() run gave to the plugin's node (plugin API v3
+    /// 16.3), through its own log. The registry posts it only when the
+    /// items changed. This is bookkeeping: a failed write is logged and
+    /// never stops the plugin.
     async fn write_health(&self, ctx: &Ctx, checked: crate::health::Checked) {
         let ev = HealthEvent {
             name: self.name.clone(),
-            items: checked.items.clone(),
+            items: checked.items,
             at_ms: checked.at_ms,
         };
-        if !self.shared.health.record(&self.name, self.inc, checked) {
-            return;
-        }
         let entry = self.entry(ctx, "plugins.health", ev.encode_to_vec());
         if let Err(f) = self.append(ctx, entry).await {
             tracing::warn!(plugin = %self.name, error = %f, "its health was not written");

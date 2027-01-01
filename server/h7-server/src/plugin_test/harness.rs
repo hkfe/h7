@@ -21,7 +21,7 @@
 //! `Health()` runs the plugin's health() now, as `plugin.health` does,
 //! and returns its items with the class the host gives each (plugin API
 //! v3 16.3). Time stands still, so a health() that waits on a timer
-//! answers only after `Advance`.
+//! does not answer here.
 //!
 //! `CallTool(name, input, thread?)` runs one of the plugin's tools through
 //! the host's tool registry, as the tools service's runner does, and
