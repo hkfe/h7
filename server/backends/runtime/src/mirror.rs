@@ -231,8 +231,14 @@ impl Mirror {
         Mirror::restore(root, policy, MirrorState::default())
     }
 
+    /// The mirror of a new process that goes on after the one that left
+    /// `state`. No subagent outlives its process: one that works again
+    /// reopens.
     pub fn restore(root: Address, policy: Arc<dyn TaintPolicy>, state: MirrorState) -> Mirror {
-        let agents: BTreeMap<AgentId, AgentEntry> = state.agents.into_iter().collect();
+        let mut agents: BTreeMap<AgentId, AgentEntry> = state.agents.into_iter().collect();
+        for agent in agents.values_mut() {
+            agent.open = false;
+        }
         let used = agents.values().map(|a| a.address.clone()).collect();
         Mirror {
             root,

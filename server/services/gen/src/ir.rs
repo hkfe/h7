@@ -27,7 +27,8 @@ pub const CORE_AREA: &str = "core";
 /// The holes a code in an area file may use, by area: the raise site fills
 /// them (error codes spec 6.7, rule 6). A service's codes use their typed
 /// fields. An area not listed here gets `DEFAULT_RAISE_SITE_FIELDS`.
-pub const RAISE_SITE_FIELDS: &[(&str, &[&str])] = &[("backend", &["hint"])];
+pub const RAISE_SITE_FIELDS: &[(&str, &[&str])] =
+    &[("account", &["backend", "name"]), ("backend", &["hint"])];
 
 /// The holes of an area that `RAISE_SITE_FIELDS` does not list.
 pub const DEFAULT_RAISE_SITE_FIELDS: &[&str] = &["plugin", "tool", "name"];

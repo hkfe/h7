@@ -25,6 +25,7 @@ use h7_statetree::replicator::{Replicator, ReplicatorConfig};
 use h7_store::store::Store;
 use h7_svc_catalog::Catalog;
 use h7_threads::host::EngineFactory;
+use h7_threads::logins::Logins;
 use h7_wire::transport::pipe::PipeTransport;
 use h7_wire::{AdmitFn, NodeConfig, Peer, PeerKind, WireNode};
 use tokio::task::JoinHandle;
@@ -574,6 +575,9 @@ pub fn serve(home: Option<PathBuf>, listen: Vec<String>, public: bool) -> Result
         let mut server = Server::start_with(booted, listen, public).await?;
         match crate::systems::threads::engines(Arc::new(vault), Some(&home)) {
             Ok(engines) => {
+                // A probe runs on the main login, when that is the usual one.
+                let logins = Logins::open(&server.home, std::env::vars_os());
+                let engines = engines.into_iter().map(|e| logins.guard(e)).collect();
                 let switches = crate::backend_switch::Switches::read(&home);
                 server.offer_switched(engines, Some(switches));
             }

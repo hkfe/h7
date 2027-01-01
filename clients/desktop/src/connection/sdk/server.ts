@@ -23,7 +23,7 @@ import type { Attached, CommandRun, EventMessage, Request, Results, SessionsChan
 import { ServerError } from "../errors"
 import type { ServerLink } from "../link"
 import { Agents } from "./agents"
-import { PageCatalog } from "./catalog"
+import { PageCatalog, providerOf } from "./catalog"
 import { commandsOf } from "./commands"
 import { toServerError } from "./errors"
 import { Facts } from "./facts"
@@ -440,11 +440,13 @@ export class SdkServer implements ServerLink {
     return { ...(cwd === undefined ? {} : { cwd }), ...(mode === undefined ? {} : { mode }), ...(effort === undefined ? {} : { effort }), ...(agent === undefined ? {} : { agent }) }
   }
 
-  /** The name of the thread's coding agent; none for Claude Code. */
+  /** The name of the thread's coding agent; none for Claude Code on its main login. This window does not know accounts by name, so it says only that it is one. */
   private agentOf(thread: string): string | undefined {
     const id = this.node(thread)?.props.get("backend")
     if (typeof id !== "string" || id === "" || id === "claude") return undefined
-    return this.catalog.providers().find((one) => one.id === id)?.label || id
+    const provider = providerOf(id)
+    const label = this.catalog.providers().find((one) => one.id === provider)?.label || provider
+    return id === provider ? label : `${label} (another account)`
   }
 
   /** The thread's mode or effort, as its catalog selection has it (else the Option's default). */

@@ -141,6 +141,7 @@ fn observed_follows_the_main_agent_only() {
         weekly: None,
         resets_at_ms: None,
         limited: false,
+        paid_extra: true,
     };
     seen.observe(&BackendEvent::main(EventBody::Limits(limits.clone())));
     seen.observe(&BackendEvent::main(ended()));
@@ -235,4 +236,57 @@ fn a_launch_spec_takes_cwd_env_and_secret_names_from_the_start() {
         spec.with_hint(Some("npm i -g x".into())).hint.as_deref(),
         Some("npm i -g x")
     );
+}
+
+// Vault secrets go into the process last: one for a variable the account
+// owns would put another login, or another folder, back.
+#[test]
+fn a_start_on_an_account_takes_no_secret_that_picks_a_login() {
+    let manifest = h7_backend_contract::BackendManifest::parse(
+        r#"
+[backend]
+id = "agent"
+name = "Agent"
+kind = "cli"
+protocol = "agent-json"
+[install]
+program = "agent"
+[accounts]
+folder_env = "AGENT_HOME"
+login = ["login"]
+logout = ["logout"]
+status = ["status"]
+login_files = ["auth.json"]
+clear_env = ["VENDOR_*"]
+"#,
+    )
+    .unwrap();
+    let secret = |env: &str| SecretEnv {
+        env: env.into(),
+        secret: "S".into(),
+    };
+    let mut start = SessionStart::new("agent.k7fm2q9x", "/work");
+    start.resume = Some("s1".into());
+    start.env.insert("VENDOR_MODEL".into(), Some("m".into()));
+    start.secrets = ["VENDOR_KEY", "AGENT_HOME", "DB_PASSWORD"]
+        .map(secret)
+        .into();
+    let folder = std::env::temp_dir().join("agent.k7fm2q9x");
+    let (on, left_out) = start
+        .on_account(&manifest, &folder, ["VENDOR_KEY", "PATH"])
+        .unwrap();
+    assert_eq!(on.secrets, [secret("DB_PASSWORD")]);
+    assert_eq!(left_out, ["AGENT_HOME", "VENDOR_KEY", "VENDOR_MODEL"]);
+    assert_eq!(
+        on.env,
+        [
+            ("AGENT_HOME".to_owned(), folder.to_str().map(str::to_owned)),
+            ("VENDOR_KEY".to_owned(), None),
+        ]
+        .into()
+    );
+    // The rest of the start is the same.
+    start.env = on.env.clone();
+    start.secrets = on.secrets.clone();
+    assert_eq!(on, start);
 }

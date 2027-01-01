@@ -349,9 +349,71 @@ test("usage limits: the window keeps the account's limits as the thread's backen
   say(w.gw, { kind: "limits", session: 0.42, weekly: 0.18, limited: false })
   await waitFor(() => w!.app.usageLimits?.session === 0.42, "the limits")
   expect(w.app.usageLimits).toEqual({ session: 0.42, weekly: 0.18, resetsAtMs: undefined, limited: false })
-  say(w.gw, { kind: "limits", session: 1, resets_at_ms: 1_800_000, limited: true })
+  const reset = Date.now() + 3_600_000
+  say(w.gw, { kind: "limits", session: 1, resets_at_ms: reset, limited: true })
   await waitFor(() => w!.app.usageLimits?.limited === true, "limited")
-  expect(w.app.usageLimits).toEqual({ session: 1, weekly: undefined, resetsAtMs: 1_800_000, limited: true })
+  expect(w.app.usageLimits).toEqual({ session: 1, weekly: undefined, resetsAtMs: reset, limited: true })
+})
+
+test("usage limits: a move to another backend or account clears those of the one it left", async () => {
+  w = await sdkWorld()
+  say(w.gw, { kind: "limits", limited: false, paid_extra: true })
+  await waitFor(() => w!.app.usageLimits?.paidExtra === true, "paid extra usage")
+  say(w.gw, { kind: "swapped", from: "claude", backend: "claude.k7fm2q9x" })
+  await waitFor(() => w!.app.usageLimits === undefined, "no limits")
+  say(w.gw, { kind: "limits", session: 0.1, limited: false })
+  await waitFor(() => w!.app.usageLimits?.session === 0.1, "the new account's limits")
+  expect(w.app.usageLimits?.paidExtra).toBeUndefined()
+})
+
+test("usage limits: a new chat on the same account keeps its limits", async () => {
+  w = await sdkWorld()
+  say(w.gw, { kind: "limits", session: 0.5, limited: false })
+  await waitFor(() => w!.app.usageLimits?.session === 0.5, "the limits")
+  say(w.gw, { kind: "swapped", from: "claude", backend: "claude" })
+  say(w.gw, { kind: "text", text: "after the swap" })
+  await waitFor(() => hasText(w!.app, "after the swap"), "the entry after the swap")
+  expect(w.app.usageLimits?.session).toBe(0.5)
+})
+
+test("usage limits: a thread shows what another thread on its account was told last", async () => {
+  w = await sdkWorld()
+  w.gw.set(T1, "Thread", "backend", "claude")
+  say(w.gw, { kind: "limits", session: 0.1, limited: false })
+  await waitFor(() => w!.app.usageLimits?.session === 0.1, "the thread's own limits")
+  w.ports.limits.set("claude", { kind: "limits", session: 0.6, limited: false })
+  w.ports.limits.set("claude.k7fm2q9x", { kind: "limits", session: 0.9, limited: false })
+  w.ports.limitsChanged()
+  await waitFor(() => w!.app.usageLimits?.session === 0.6, "the limits of its account")
+})
+
+test("usage limits: a move shows the last limits of the account it goes to", async () => {
+  w = await sdkWorld()
+  const work = "claude.k7fm2q9x"
+  w.ports.limits.set("claude", { kind: "limits", session: 1, limited: true })
+  // The window learns the thread's backend after its log.
+  w.gw.set(T1, "Thread", "backend", "claude")
+  await waitFor(() => w!.app.usageLimits?.limited === true, "limited")
+  w.ports.limits.set(work, { kind: "limits", session: 0.2, limited: false })
+  // The log says it before the thread's node does.
+  say(w.gw, { kind: "swapped", from: "claude", backend: work })
+  await waitFor(() => w!.app.usageLimits?.session === 0.2, "the limits of the new account")
+  expect(w.app.usageLimits?.limited).toBe(false)
+  // Back to one that reported nothing: no numbers, and none of the other's.
+  w.ports.limits.clear()
+  say(w.gw, { kind: "swapped", from: work, backend: "claude" })
+  await waitFor(() => w!.app.usageLimits === undefined, "no limits")
+})
+
+test("usage limits: opening a thread asks for the limits of the account it moved to", async () => {
+  w = await sdkWorld()
+  w.gw.set(T1, "Thread", "backend", "claude")
+  say(w.gw, { kind: "limits", session: 1, limited: true })
+  say(w.gw, { kind: "swapped", from: "claude", backend: "codex.k7fm2q9x" })
+  w.ports.limits.set("codex.k7fm2q9x", { kind: "limits", weekly: 0.3, limited: false })
+  await w.app.open(T1)
+  await waitFor(() => w!.app.usageLimits?.weekly === 0.3, "its limits")
+  expect(w.app.usageLimits?.limited).toBe(false)
 })
 
 test("thread usage: the window reads the shown thread's context and cost from its Thread node", async () => {

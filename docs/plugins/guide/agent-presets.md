@@ -38,7 +38,7 @@ hint = "Install Kiro from its website"
 reserve_tokens = 12000
 ```
 
-A preset must be `kind = "cli"` and `protocol = "acp"`, must name its program, and has no `[settings]`: the person can pick it as it comes. It leaves out `version_args`: H7 checks the version with `--version` before each start, and the person agreed only to the program and its arguments. Its id may not be one H7 ships or an earlier plugin's; a taken id is left out.
+A preset must be `kind = "cli"` and `protocol = "acp"`, must name its program, and has no `[settings]`: the person can pick it as it comes. It leaves out `version_args`: H7 checks the version with `--version` before each start, and the person agreed only to the program and its arguments. For the same reason it has no `[accounts]`. Its id may not be one H7 ships or an earlier plugin's; a taken id is left out.
 
 A preset runs a program on the person's machine, so it needs the scope `backends:preset`:
 

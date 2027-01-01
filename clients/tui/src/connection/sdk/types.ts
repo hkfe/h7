@@ -20,7 +20,7 @@ import type {
   ViewEventKind,
   ViewEventResult,
 } from "../../model"
-import type { BackendState, SettingAt } from "../port"
+import type { Account, AccountMove, BackendState, LimitsEvent, SettingAt } from "../port"
 
 /** One log entry, decoded from its envelope bytes by the SDK. */
 export interface LogRecord {
@@ -71,6 +71,18 @@ export interface Ports {
   /** commands.update_ready: the server shows the version as ready (h7 update) until it stops. */
   updateReady(version: string): Promise<void>
   viewEvent(req: { view: string; node: number[]; event: ViewEventKind; value?: unknown; rev: number }): Promise<ViewEventResult>
+  /** usage.limits: what a backend or account last reported in any thread; none when it reported nothing. */
+  planLimits(backend: string): Promise<LimitsEvent | undefined>
+  /** Runs when a login reported other limits; returns the stop function. */
+  onPlanLimits(fn: () => void): () => void
+  /** accounts.list: every provider's logins, as last known. */
+  accounts(): Promise<Account[]>
+  /** accounts.check: asks a provider's program about each of its logins; accounts() has the answers then. */
+  checkAccounts(backend: string): Promise<void>
+  /** Runs when the accounts changed (`accounts.changed`); returns the stop function. */
+  onAccounts(fn: () => void): () => void
+  /** thread.use_account. */
+  useAccount(req: { thread: string; account: string; accepted: readonly string[] }): Promise<AccountMove>
   /** tools.list: the tools plugins give, each with its confirm text. */
   tools(): Promise<ToolConfirm[]>
 }

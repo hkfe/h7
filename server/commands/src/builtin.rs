@@ -78,6 +78,13 @@ pub const COMMANDS: &[Builtin] = &[
         arg_option: Some("backend"),
     },
     Builtin {
+        name: "account",
+        summary: "Show your accounts, or move this thread to another one",
+        usage: crate::account::USAGE,
+        needs_thread: false,
+        arg_option: None,
+    },
+    Builtin {
         name: "log",
         summary: "The server's recent log records",
         usage: crate::log::USAGE,

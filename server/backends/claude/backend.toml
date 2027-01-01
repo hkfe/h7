@@ -104,6 +104,91 @@ min_version = "2.1.346"
 checked_version = "2.1.356"
 version_args = ["--version"]
 hint = "Install Claude Code: npm install -g @anthropic-ai/claude-code"
+# What a Claude Code session sets for the programs it runs. A claude that
+# sees them acts as if it were nested in that session, or reaches its
+# messaging socket with its token. Every other CLAUDE_CODE_* variable is a
+# person's own setting (sign-in, provider, limits, certificates) and stays.
+nested_env = [
+  "CLAUDECODE",
+  "CLAUDE_CODE_ENTRYPOINT",
+  "CLAUDE_CODE_SSE_PORT",
+  "CLAUDE_CODE_SESSION_ID",
+  "CLAUDE_CODE_CHILD_SESSION",
+  "CLAUDE_CODE_BRIDGE_SESSION_ID",
+  "CLAUDE_CODE_REMOTE",
+  "CLAUDE_CODE_REMOTE_SESSION_ID",
+  "CLAUDE_CODE_MESSAGING_SOCKET",
+  "CLAUDE_CODE_MESSAGING_TOKEN",
+  "CLAUDE_CODE_CHILD_NOTES_DIR",
+  "CLAUDE_CODE_EXECPATH",
+  "CLAUDE_CODE_SESSION_ATTENDED",
+  "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
+  "CLAUDE_CODE_FORWARD_SUBAGENT_TEXT",
+  "CLAUDE_PID",
+  "CLAUDE_EFFORT",
+]
+
+# Added accounts: one login folder each. The main login keeps the server's
+# environment.
+[accounts]
+folder_env = "CLAUDE_CONFIG_DIR"
+login = ["auth", "login"]
+logout = ["auth", "logout"]
+status = ["auth", "status"]
+login_files = [".credentials.json"]
+default_folder = ".claude"
+# A Console sign-in without an API key is kept in a place all accounts
+# share, and signs the claude.ai logins on this machine out.
+refused_login = ["--console"]
+new_folder = """
+This account starts without your usual settings, skills, MCP servers, allow
+rules and project notes. Claude Code deletes its chats after 30 days unless
+you set cleanupPeriodDays in that folder's settings."""
+notes = { file = "CLAUDE.md", include = "@" }
+# By prefix: a list of names misses the variables that name a model, custom
+# headers (they can carry a gateway's secret) and newer cloud switches.
+clear_env = [
+  "ANTHROPIC_*",
+  "CLAUDE_CODE_USE_*",
+  "CLAUDE_CODE_OAUTH_*",
+  # Logins that a program which starts Claude Code hands to it.
+  "CLAUDE_CODE_API_KEY_*",
+  "CLAUDE_CODE_SESSION_ACCESS_TOKEN",
+  "CLAUDE_CODE_WEBSOCKET_AUTH_FILE_DESCRIPTOR",
+  "CLAUDE_CODE_SKIP_*_AUTH",
+  "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+  "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG",
+  # The claude.ai project the main login's usage is reported under.
+  "CLAUDE_CODE_ATTRIBUTION_PROJECT",
+]
+keep_env = ["CLAUDE_CODE_USE_POWERSHELL_TOOL"]
+
+# Claude keeps some logins as profiles in ~/.config/anthropic, outside its
+# own folder. Each account gets a profile folder of its own.
+[accounts.set_env]
+ANTHROPIC_CONFIG_DIR = "<folder>/anthropic"
+
+[accounts.default_env]
+ANTHROPIC_CONFIG_DIR = ".config/anthropic"
+
+# A model the account's plan lacks is an error, not another model.
+[accounts.model_env]
+CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK = "1"
+
+# A key or an address in a settings file outranks the login.
+[accounts.settings]
+project = [".claude/settings.json", ".claude/settings.local.json"]
+folder = ["settings.json"]
+keys = ["apiKeyHelper"]
+env = "env"
+harmless_env = [
+  "ANTHROPIC_MODEL",
+  "ANTHROPIC_SMALL_FAST_MODEL",
+  "ANTHROPIC_DEFAULT_*",
+  "ANTHROPIC_BETAS",
+  "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG",
+  "CLAUDE_CODE_ATTRIBUTION_PROJECT",
+]
 
 [settings.effort]
 type = "enum"

@@ -406,6 +406,8 @@ fn prompts_queue_while_one_runs_and_the_parser_ends_the_turn() {
         next[0]["params"]["prompt"],
         json!([{"type": "text", "text": "two"}])
     );
+    // Its first word can take long.
+    assert_eq!(events.last(), Some(&EventBody::TurnStarted));
 }
 
 /// An agent's config options: a model and a mode, as ACP's

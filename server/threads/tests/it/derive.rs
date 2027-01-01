@@ -341,6 +341,7 @@ fn children_named_in_the_parents_log_show() {
         kind: "agent".into(),
         title: "w".into(),
         queued: true,
+        prompted: None,
     };
     let m = run(&d, &t, thread::CHILD_SPAWNED, spawned.encode_to_vec());
     assert_eq!(
@@ -517,6 +518,7 @@ fn a_queue_record_sets_the_whole_queue_on_a_thread_only() {
         text: text.into(),
         hashes: vec![vec![1; 32]; images],
         media_types: vec!["image/png".into(); images],
+        held: None,
     };
     // (items, paused) -> the shown list, paused
     let cases = [
@@ -670,6 +672,7 @@ fn a_swap_sets_the_backend_and_resets_model_mode_and_effort() {
         from: "claude".into(),
         model: Some("gpt".into()),
         mode: None,
+        fresh: None,
     }
     .encode_to_vec();
     let m = run(&d, &t, thread::BACKEND_SWAPPED, swapped);
@@ -726,6 +729,42 @@ fn the_set_is_ordered_and_covers_every_kind_once() {
     for kind in thread::ALL {
         assert!(all.contains(&kind), "{kind}");
     }
+}
+
+#[test]
+fn a_moved_thread_shows_its_new_backend_and_not_the_old_model() {
+    let d = ThreadDeriver::new(Arc::new(JsonFacts));
+    let at = "h7://you/laptop/thread/1";
+    let swapped = |from: &str, model: Option<&str>| {
+        let e = pb::thread::BackendSwappedEvent {
+            from: from.into(),
+            backend: "codex".into(),
+            model: model.map(str::to_owned),
+            mode: None,
+            ..Default::default()
+        };
+        run(&d, &a(at), thread::BACKEND_SWAPPED, e.encode_to_vec())
+    };
+    let m = swapped("claude", None);
+    assert_eq!(get(&m, at, "backend"), Some(&Value::from("codex")));
+    assert_eq!(get(&m, at, "model"), Some(&Value::Null));
+    let m = swapped("claude", Some("gpt"));
+    assert_eq!(get(&m, at, "model"), Some(&Value::from("gpt")));
+    // A new chat on the same backend keeps the name of its default.
+    let on = pb::thread::Route {
+        backend: "codex".into(),
+        ..Default::default()
+    };
+    let e = pb::thread::RouteChangedEvent {
+        route: Some(on.clone()),
+        from: Some(on),
+        kind: pb::thread::RouteChange::Session as i32,
+        fresh: Some(true),
+        ..Default::default()
+    };
+    let m = run(&d, &a(at), thread::ROUTE_CHANGED, e.encode_to_vec());
+    assert_eq!(get(&m, at, "backend"), Some(&Value::from("codex")));
+    assert_eq!(get(&m, at, "model"), None);
 }
 
 // Contract 6.1: the typed and derived props, beside the old strings.
@@ -791,6 +830,7 @@ fn tier(t: &str) -> Vec<u8> {
     pb::thread::TierEvent {
         tier: t.into(),
         reason: "test".into(),
+        person: None,
     }
     .encode_to_vec()
 }
@@ -1053,6 +1093,7 @@ fn busy_and_needs_you_truth_table() {
                         kind: "agent".into(),
                         title: "helper".into(),
                         queued: false,
+                        prompted: None,
                     }
                     .encode_to_vec(),
                 ),
@@ -1072,6 +1113,7 @@ fn busy_and_needs_you_truth_table() {
                         kind: "workflow".into(),
                         title: "build".into(),
                         queued: true,
+                        prompted: None,
                     }
                     .encode_to_vec(),
                 ),
@@ -1196,6 +1238,7 @@ fn agents_get_an_ordinal_in_start_order_and_their_end_from_the_end_entry() {
         kind: "agent".into(),
         title: "helper".into(),
         queued: true,
+        prompted: None,
     };
     let m = run_timed(
         &d,
@@ -1262,6 +1305,7 @@ fn a_child_h7_runs_goes_through_every_agent_state() {
             kind: "agent".into(),
             title: "helper".into(),
             queued,
+            prompted: None,
         }
         .encode_to_vec()
     };
@@ -1374,6 +1418,7 @@ fn swapped_to(backend: &str, from: &str) -> Vec<u8> {
         from: from.into(),
         model: None,
         mode: None,
+        fresh: None,
     }
     .encode_to_vec()
 }

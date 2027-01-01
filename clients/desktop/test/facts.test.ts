@@ -7,7 +7,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { create, type MessageInitShape, toBinary } from "@bufbuild/protobuf"
 import { H7Error } from "@h7/client"
-import { BackendSwappedEventSchema, LimitsEventSchema, ToolCallEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
+import { BackendSwappedEventSchema, RouteChange, RouteChangedEventSchema, LimitsEventSchema, ToolCallEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 import type { FakeGateway } from "@h7/client/testing"
 
 import { logDecoders } from "../src/connection/sdk/decode"
@@ -71,6 +71,15 @@ test("the plan's limits show as they are reported, and a limited thread says unt
   // Another agent has its own limits.
   w.gw.append(one, "thread.backend_swapped", toBinary(BackendSwappedEventSchema, create(BackendSwappedEventSchema, { backend: "codex" })))
   await waitFor(() => !w.has(".usage"), "the other agent")
+  // As the server writes a move now; another model alone keeps them.
+  limits(w.gw, one, { session: 0.5, limited: false })
+  await waitFor(() => w.has(".usage"), "the new agent's limits")
+  const changed = (kind: RouteChange) => w.gw.append(one, "thread.route_changed", toBinary(RouteChangedEventSchema, create(RouteChangedEventSchema, { route: { backend: "claude" }, from: { backend: "codex" }, kind, by: "person" })))
+  changed(RouteChange.MODEL)
+  await Bun.sleep(50)
+  expect(w.has(".usage")).toBe(true)
+  changed(RouteChange.SESSION)
+  await waitFor(() => !w.has(".usage"), "the agent moved to")
 })
 
 test("a limit whose reset has passed holds nothing up; one days off has its day", () => {

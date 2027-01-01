@@ -32,6 +32,8 @@ export interface CatalogPick {
   provider?: string
   model?: string
   options: Record<string, string>
+  /** The provider named is the one in use: refused if the thread has gone to another one. */
+  keepLogin?: boolean
 }
 
 /** The layer a `catalog.set` writes (plugin API v3 spec 11.2), and for the thread layer the thread. Without it the value is global. */
@@ -165,7 +167,33 @@ export type Attached = (reply: SessionResult) => void
  */
 export type BackendState = { id: string; name: string; enabled?: boolean; experimental?: boolean; why?: string }
 
-export type LimitsEvent = { kind: "limits"; session?: number; weekly?: number; resets_at_ms?: number; limited: boolean }
+export type LimitsEvent = { kind: "limits"; session?: number; weekly?: number; resets_at_ms?: number; limited: boolean; paid_extra?: boolean }
+
+/** `thread.backend_swapped`: the thread moved to another backend or account, whose limits are others. */
+export type SwappedEvent = { kind: "swapped"; from: string; backend: string }
+
+/** One login of a provider (`accounts.list`). `id` is the backend's own for its main login; `state` and `billing` are the server's words. */
+export interface Account {
+  id: string
+  backend: string
+  name: string
+  state: string
+  billing: string
+  /** Its backend's name for people, when the server gave one. */
+  provider?: string
+  /** New threads of its backend start on it. */
+  isDefault: boolean
+  /** Kept in the list so that threads on it still have its name. */
+  removed: boolean
+}
+
+/** What asking for an account did (`thread.use_account`): with `needsOk`, nothing, until the user agreed to all of it. */
+export interface AccountMove {
+  moved: boolean
+  needsOk: string[]
+  /** The thread is busy: it moves when its turn ends. */
+  pending?: boolean
+}
 
 /**
  * A thread's usage as its tree.Thread node keeps it: how full its context
@@ -224,6 +252,18 @@ export interface Server {
   openBackends?(thread: string): void
   /** The commands the window runs itself, listed before the catalog's; older or fake servers have none. */
   localCommands?(): readonly CatalogCommand[]
+  /** Every provider's logins as last read; none before the first answer, empty when they cannot be read. */
+  readonly accounts?: readonly Account[]
+  /** `accounts` was read again. */
+  onAccounts?(handler: () => void): void
+  /** Reads the accounts now; `check` asks that provider's program first whether each login is saved, which takes a while. */
+  readAccounts?(check?: string): Promise<readonly Account[]>
+  /** The login a thread is on: its backend, or the account it moved to. */
+  login?(thread: string): string | undefined
+  /** Moves a thread to an account, which only the user asks for; `accepted` is the `needsOk` they said yes to. */
+  useAccount?(thread: string, account: string, accepted: readonly string[]): Promise<AccountMove>
+  /** What a login last reported of its limits. */
+  limitsOf?(login: string): Promise<LimitsEvent | undefined>
   /** What the argument being typed in a `/` line completes to: each its whole line; older or fake servers have none. */
   completeArg?(line: string, thread?: string): Promise<readonly { line: string; value: string }[]>
   /** Whether the argument being typed in a `/` line has anything to complete; without it, any can. */

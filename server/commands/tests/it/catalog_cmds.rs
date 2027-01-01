@@ -140,7 +140,7 @@ fn fake(started: bool) -> Arc<Fake> {
             provider: "claude".into(),
             model: "opus".into(),
             options: BTreeMap::from([("mode".to_owned(), "default".to_owned())]),
-            account: None,
+            ..Default::default()
         })),
         providers: providers(),
         answer: Some(true),
@@ -568,6 +568,35 @@ async fn backend_on_a_started_thread_selects_instead_of_swapping() {
 }
 
 #[tokio::test]
+async fn backend_of_the_agent_it_is_on_leaves_a_waiting_account_move() {
+    let f = moving(true, false);
+    let on = |account: Option<&str>| Route {
+        backend: "claude".into(),
+        model: None,
+        account: account.map(str::to_owned),
+    };
+    {
+        let mut thread = f.thread.lock().unwrap();
+        thread.route = Some(on(None));
+        thread.pending = Some(on(Some("work")));
+    }
+    let (_, text, done) = ran(&f, "/backend claude").await;
+    assert_eq!((text.as_str(), done.len()), ("Already on Claude Code", 0));
+    assert!(f.routes.lock().unwrap().is_empty());
+    // A move to another agent is dropped, from an added account too.
+    {
+        let mut thread = f.thread.lock().unwrap();
+        thread.route = Some(on(Some("work")));
+        thread.pending = Some(Route {
+            backend: "codex".into(),
+            ..on(None)
+        });
+    }
+    let (_, text, _) = ran(&f, "/backend claude").await;
+    assert_eq!(text, "Staying on Claude Code");
+}
+
+#[tokio::test]
 async fn backend_on_a_busy_thread_waits_for_the_turn() {
     let f = moving(true, false);
     let (_, text, done) = ran(&f, "/backend codex").await;
@@ -735,6 +764,25 @@ async fn backend_on_its_own_agent_or_an_unknown_one_does_nothing() {
         .unwrap_err();
     assert_eq!(err.code(), "h7/catalog_bad_value");
     assert!(f.done.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn on_an_added_account_they_are_its_agents_and_never_change_the_account() {
+    for line in ["/backend claude", "/backend Claude Code"] {
+        let f = fake(true);
+        f.thread.lock().unwrap().backend = "claude.k7fm2q9x".into();
+        let (_, text, done) = ran(&f, line).await;
+        assert_eq!(text, "Already on Claude Code", "{line}");
+        assert!(done.is_empty(), "{line}: {done:?}");
+    }
+    let f = fake(true);
+    f.thread.lock().unwrap().backend = "claude.k7fm2q9x".into();
+    let (_, _, done) = ran(&f, "/model sonnet high").await;
+    assert_eq!(done, ["catalog.select"]);
+    let picks = f.selects.lock().unwrap().clone();
+    assert_eq!(picks[0].model.as_deref(), Some("sonnet"));
+    // The provider, never the account.
+    assert!(picks[0].provider.as_deref().is_none_or(|p| p == "claude"));
 }
 
 #[test]

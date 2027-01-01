@@ -16,7 +16,7 @@ use crate::codes;
 use crate::mirror::{Mirror, MirrorState, Record, RecordBody, Routed, kinds};
 use crate::record::{LiveEvent, RecordError, Recorder};
 use crate::session::{
-    Engine, EngineError, Input, NoTaint, SessionEvent, SessionStart, TaintPolicy,
+    Engine, EngineError, Input, Life, NoTaint, SessionEvent, SessionStart, TaintPolicy,
 };
 use crate::warm::WarmState;
 
@@ -264,8 +264,14 @@ impl BackendSession {
         self.status.clone()
     }
 
+    /// The engine's process, to know when it is gone.
+    pub fn life(&self) -> Option<Life> {
+        self.engine.life()
+    }
+
     /// Stops the engine, waits for the pump to record everything it sent,
-    /// and returns the warm state (spec 7.3: hot to warm).
+    /// and returns the warm state (spec 7.3: hot to warm). Whether the
+    /// process is gone by then is for [`Self::life`] to say.
     pub async fn stop(self, grace: Duration) -> Result<WarmState, SessionError> {
         let BackendSession {
             engine,

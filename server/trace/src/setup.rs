@@ -3,6 +3,7 @@
 //! trace file for Perfetto). `H7_LOG` sets the filter.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use h7_errors::{Code, codes};
 use opentelemetry::trace::TracerProvider as _;
@@ -135,6 +136,53 @@ impl Exporter {
     }
 }
 
+/// Takes out of a record what server.log must not keep. It runs on the
+/// thread that writes the log, so it must not log itself.
+#[derive(Clone)]
+pub struct Cleaner(Arc<dyn Fn(&str) -> String + Send + Sync>);
+
+impl Cleaner {
+    pub fn new(clean: impl Fn(&str) -> String + Send + Sync + 'static) -> Cleaner {
+        Cleaner(Arc::new(clean))
+    }
+}
+
+impl std::fmt::Debug for Cleaner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Cleaner")
+    }
+}
+
+impl PartialEq for Cleaner {
+    fn eq(&self, other: &Cleaner) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Cleaner {}
+
+/// Cleans each record on its way to `inner`. The appender hands over one
+/// whole record at a time.
+struct CleaningWriter<W> {
+    inner: W,
+    cleaner: Option<Cleaner>,
+}
+
+impl<W: std::io::Write> std::io::Write for CleaningWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let Some(Cleaner(clean)) = &self.cleaner else {
+            return self.inner.write(buf);
+        };
+        let cleaned = clean(&String::from_utf8_lossy(buf));
+        self.inner.write_all(cleaned.as_bytes())?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 /// What to start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TraceSettings {
@@ -145,6 +193,8 @@ pub struct TraceSettings {
     /// spans and events it lets through.
     pub filter: String,
     pub exporters: Vec<Exporter>,
+    /// For server.log only: an exporter gets the records as they are.
+    pub cleaner: Option<Cleaner>,
 }
 
 impl TraceSettings {
@@ -154,7 +204,14 @@ impl TraceSettings {
             rotation,
             filter: "info".to_string(),
             exporters: Vec::new(),
+            cleaner: None,
         }
+    }
+
+    /// Cleans every record of server.log.
+    pub fn with_cleaner(mut self, cleaner: Cleaner) -> TraceSettings {
+        self.cleaner = Some(cleaner);
+        self
     }
 
     /// Applies `H7_TRACE` and `H7_LOG` values. A set `H7_TRACE` replaces the
@@ -342,7 +399,13 @@ pub fn build(settings: &TraceSettings) -> Result<(Dispatch, TraceGuard), TraceEr
     let (writer, log_guard) = tracing_appender::non_blocking::NonBlockingBuilder::default()
         .lossy(false)
         .thread_name(LOG_THREAD)
-        .finish(ReportingWriter::new(log, Box::new(to_stderr)));
+        .finish(ReportingWriter::new(
+            CleaningWriter {
+                inner: log,
+                cleaner: settings.cleaner.clone(),
+            },
+            Box::new(to_stderr),
+        ));
     let mut layers: Vec<BoxedLayer> = vec![
         tracing_subscriber::fmt::layer()
             .with_writer(writer)

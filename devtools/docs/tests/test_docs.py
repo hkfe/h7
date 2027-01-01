@@ -203,6 +203,26 @@ class FrontMatterTest(unittest.TestCase):
         self.assertRegex(model.workspace_version(ROOT), r"^\d+\.\d+\.\d+")
 
 
+class AccountsPagesTest(unittest.TestCase):
+    """The accounts guide and the hand tests name the commands there are."""
+
+    HAND_TESTS = "docs/superpowers/specs/2026-12-28-h7-accounts-hand-tests.md"
+
+    def test_they_name_the_commands_of_h7_account(self):
+        source = (ROOT / "server/h7-server/src/account.rs").read_text(encoding="utf-8")
+        usage = source.split('pub const USAGE: &str = "', 1)[1].split('";', 1)[0]
+        there = set(re.findall(r"(?m)^  ([a-z]+) ", usage))
+        self.assertIn("add", there)
+
+        def named(path):
+            text = (ROOT / path).read_text(encoding="utf-8")
+            return set(re.findall(r"\bh7 account ([a-z]+)", text))
+
+        guide = named("docs/guide/accounts.md")
+        self.assertEqual(guide - {"help"}, there)
+        self.assertLessEqual(named(self.HAND_TESTS), there)
+
+
 class SiteTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

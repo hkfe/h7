@@ -41,11 +41,11 @@ fn level(text: &str) -> Option<Level> {
 impl Pairing {
     /// `tools`: `*` or a comma list (default `*`); `isolation`: a level
     /// 0.6.0 enforces (default I1). `*` does not cover the named-only tools
-    /// (`logs:read`, `server:stop`, `thread:account`): `*,logs:read` keeps
+    /// (`logs:read`, `server:stop`, `accounts:use`): `*,logs:read` keeps
     /// the one it names, other names beside `*` are dropped. So a device
     /// paired with the default cannot read server.log, stop the server or
-    /// change a thread's account; the local owner's window pairs itself
-    /// with `*,logs:read,server:stop,thread:account`.
+    /// choose an account; the local owner's window pairs itself with all
+    /// three.
     pub fn new(
         name: &str,
         key: &str,

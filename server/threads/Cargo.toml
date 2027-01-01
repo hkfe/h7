@@ -8,6 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+h7-accounts = { path = "../accounts" }
 h7-backend-contract = { path = "../backends/contract" }
 h7-backend-runtime = { path = "../backends/runtime" }
 h7-config = { path = "../config" }

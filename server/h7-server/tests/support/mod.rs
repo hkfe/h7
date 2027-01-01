@@ -27,7 +27,7 @@ use prost::Message;
 use tokio::sync::mpsc;
 
 /// How long `first` waits for an answer (R7: a cold devbox).
-const ANSWER_POLLS: usize = 500;
+const ANSWER_POLLS: usize = 3000;
 
 /// The socket goes in `<dir>/run`, which the pipe transport makes 0700:
 /// a tempdir itself is 0755 on Linux and the transport refuses it.
@@ -206,7 +206,7 @@ pub async fn paired_server_on(
     let pairing = Pairing::new(
         "tui-1",
         &key.public().to_hex(),
-        Some("*,logs:read,server:stop"),
+        Some("*,logs:read,server:stop,accounts:use"),
         Some("I0"),
     )
     .unwrap();

@@ -8,6 +8,9 @@ import type { CatalogPick } from "./types"
 
 type Thread = Parameters<Catalog["selection"]>[0]
 
+/** The provider of a thread's backend: `claude.k7fm2q9x`, another account, is one of `claude`'s, whose lists it has. */
+export const providerOf = (backend: string): string => backend.split(".", 1)[0]!
+
 export class PageCatalog extends Catalog {
   constructor(
     private readonly nodes: Replica,
@@ -42,7 +45,7 @@ export class PageCatalog extends Catalog {
       const value = props?.get(name)
       return typeof value === "string" ? value : ""
     }
-    const provider = text("backend")
+    const provider = providerOf(text("backend"))
     if (provider === "") return undefined
     const models = this.models({ provider })
     const model = models.find((m) => m.id === text("model")) ?? models.find((m) => m.default) ?? models[0]

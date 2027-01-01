@@ -293,6 +293,25 @@ fn only_a_missing_chat_is_a_session_not_found() {
 }
 
 #[test]
+fn a_refused_login_is_told_apart_from_other_failed_turns() {
+    let said = |error: Option<&str>| {
+        json!({"type": "assistant", "error": error,
+               "message": {"model": "<synthetic>", "content": []}})
+        .to_string()
+    };
+    let failed = json!({"type": "result", "is_error": true, "result": "401"}).to_string();
+    let refused = said(Some("authentication_failed"));
+    // The next turn starts afresh.
+    assert_eq!(
+        notices(&[&refused, &failed, &failed], ""),
+        [codes::LOGIN_REFUSED, codes::TURN_FAILED]
+    );
+    for other in [None, Some("rate_limit")] {
+        assert_eq!(notices(&[&said(other), &failed], ""), [codes::TURN_FAILED]);
+    }
+}
+
+#[test]
 fn without_a_chat_to_resume_none_can_be_missing() {
     let mut d = driver(&SessionStart::new("claude", "/w"));
     let said = d.exited("No conversation found with session ID: s-1");

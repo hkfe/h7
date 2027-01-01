@@ -51,6 +51,8 @@ fn calls() -> Vec<(&'static str, Vec<u8>)> {
         ("approve", vec![]),
         ("answer_question", vec![]),
         ("close", vec![]),
+        ("swap_backend", vec![]),
+        ("account", vec![]),
         ("rename", vec![]),
         ("pin", vec![]),
         ("fork", vec![]),
@@ -94,9 +96,26 @@ async fn a_client_paired_without_the_tool_is_refused() {
     server.stop().await;
 }
 
+/// `*` is what a phone pairs with, and it is not the right to choose
+/// accounts.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_pairing_that_names_it_moves_a_thread_to_an_account() {
+    for (seed, tools, want) in [
+        (34, None, "h7/tool_not_granted"),
+        (35, Some("*,logs:read"), "h7/tool_not_granted"),
+        (36, Some("*,accounts:use"), "h7/thread_not_created"),
+    ] {
+        let (_home, server, client) = paired_server_with(seed, tools).await;
+        let at = server.node.child("thread", "t1").unwrap();
+        let got = code(&client, &at, "use_account", vec![]).await;
+        assert_eq!(got, want, "{tools:?}");
+        server.stop().await;
+    }
+}
+
 /// The thread's log as a client reads it (`threads.transcript`): each
 /// entry's seq, kind and JSON.
-async fn transcript(
+pub async fn transcript(
     client: &Client,
     threads: &Address,
     thread: &Address,

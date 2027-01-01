@@ -34,6 +34,15 @@ pub struct RulesFile {
     pub global: Vec<Rule>,
 }
 
+impl RulesFile {
+    /// Leaves out the rules only an earlier build kept ([`Rule::retired`]).
+    pub fn drop_retired(&mut self) {
+        for rules in self.folders.values_mut().chain([&mut self.global]) {
+            rules.retain(|rule| !rule.retired());
+        }
+    }
+}
+
 /// The key a folder's rules are kept under: its resolved path, without
 /// Windows' verbatim prefix, lower-cased on Windows (as 0.5).
 pub fn folder_key(dir: &Path) -> String {
@@ -155,9 +164,7 @@ fn load(path: &Path) -> Loaded {
     let parsed = serde_json::from_str::<RulesFile>(text)
         .map_err(Unreadable::from)
         .map(|mut file| {
-            for rules in file.folders.values_mut().chain([&mut file.global]) {
-                rules.retain(|rule| !rule.retired());
-            }
+            file.drop_retired();
             file
         });
     match parsed.and_then(|file| rules_problem(&file).map_or(Ok(file), Err)) {

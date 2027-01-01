@@ -13,6 +13,8 @@ H7 keeps its data in `~/.h7` (`%USERPROFILE%\.h7` on Windows), or in `H7_HOME`:
 | `config.toml` | your settings (below) |
 | `chats.json` | chat names and pins |
 | `threads.json` | the threads to hold again after a restart |
+| `accounts.toml` | the accounts you added, by name ([Several accounts](accounts.md)); no password or token |
+| `accounts/` | a folder for each added account, with its login and chats |
 | `server.lock` | held by the running server |
 | `logs/server.log` | the server's log ([Debugging](debugging.md)) |
 | `plugins/` | your installed plugins and their `lock.json` |

@@ -410,6 +410,7 @@ fn select(
             .collect(),
         account: None,
         caller: None,
+        keep_login: None,
     }
 }
 

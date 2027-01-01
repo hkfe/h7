@@ -42,6 +42,9 @@ pub enum Fact {
     Resumed,
     ModelChanged {
         model: String,
+        /// Someone chose it; else the backend reports what it runs. `None`:
+        /// the log is from before this was noted.
+        asked: Option<bool>,
     },
     ModeChanged {
         mode: String,
@@ -123,6 +126,7 @@ impl RecordFacts for JsonFacts {
             }
             backend::MODEL_CHANGED => Some(Fact::ModelChanged {
                 model: text("model")?,
+                asked: Some(false),
             }),
             backend::MODE_CHANGED => Some(Fact::ModeChanged {
                 mode: text("mode")?,
@@ -263,7 +267,10 @@ impl RecordFacts for SchemaFacts {
             }
             stored::MODEL_CHANGED => {
                 let e: t::ModelChangedEvent = decode(payload)?;
-                Some(Fact::ModelChanged { model: e.model })
+                Some(Fact::ModelChanged {
+                    model: e.model,
+                    asked: e.asked,
+                })
             }
             stored::MODE_CHANGED => {
                 let e: t::ModeChangedEvent = decode(payload)?;

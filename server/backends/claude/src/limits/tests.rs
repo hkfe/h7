@@ -76,6 +76,7 @@ fn both_rejected(five_hour: Value, seven_day: Value) -> Value {
 struct Want {
     reported: Option<bool>,
     limited: Option<bool>,
+    paid: Option<bool>,
     /// Unix seconds.
     until: Option<Option<u64>>,
     session: Option<Option<f64>>,
@@ -114,6 +115,14 @@ impl Want {
     fn open(self) -> Want {
         Want {
             limited: Some(false),
+            ..self
+        }
+    }
+
+    /// Whether turns go on with paid extra usage.
+    fn paid(self, paid: bool) -> Want {
+        Want {
+            paid: Some(paid),
             ..self
         }
     }
@@ -198,6 +207,9 @@ fn check(rows: Vec<(&str, Vec<Step>)>) {
             let now = limits.current().cloned().unwrap_or_default();
             if let Some(limited) = want.limited {
                 assert_eq!(now.limited, limited, "{at}: limited");
+            }
+            if let Some(paid) = want.paid {
+                assert_eq!(now.paid_extra, paid, "{at}: paid extra usage");
             }
             if let Some(until) = want.until {
                 assert_eq!(now.resets_at_ms, until.map(|s| s * 1000), "{at}: reset");
@@ -810,7 +822,7 @@ fn extra_usage_keeps_turns_going_until_it_runs_out() {
                         "rejected",
                         json!({"isUsingOverage": true, "overageStatus": "allowed"}),
                     ),
-                    reported().open().until(None),
+                    reported().open().paid(true).until(None),
                 ),
                 ev(
                     rate_limit_with(
@@ -825,7 +837,7 @@ fn extra_usage_keeps_turns_going_until_it_runs_out() {
                         "rejected",
                         json!({"isUsingOverage": false, "overageStatus": "rejected"}),
                     ),
-                    reported().limited().until(Some(PAST)),
+                    reported().limited().paid(false).until(Some(PAST)),
                 ),
             ],
         ),
@@ -836,7 +848,7 @@ fn extra_usage_keeps_turns_going_until_it_runs_out() {
                     "rejected",
                     json!({"isUsingOverage": true, "overageStatus": "rejected"}),
                 ),
-                reported().open(),
+                reported().open().paid(true),
             )],
         ),
         (
@@ -847,11 +859,11 @@ fn extra_usage_keeps_turns_going_until_it_runs_out() {
                         "rejected",
                         json!({"isUsingOverage": true, "overageStatus": "allowed", "resetsAt": LATER}),
                     ),
-                    reported().open(),
+                    reported().open().paid(true),
                 ),
                 ev(
                     bare(json!({"overageStatus": "rejected"})),
-                    reported().limited().until(Some(LATER)),
+                    reported().limited().paid(false).until(Some(LATER)),
                 ),
             ],
         ),
@@ -862,7 +874,7 @@ fn extra_usage_keeps_turns_going_until_it_runs_out() {
                     json!({"rateLimitType": "overage", "overageStatus": "rejected",
                     "overageResetsAt": LATER}),
                 ),
-                reported().limited().until(Some(LATER)),
+                reported().limited().paid(false).until(Some(LATER)),
             )],
         ),
         (
@@ -891,7 +903,7 @@ fn extra_usage_keeps_turns_going_until_it_runs_out() {
                 ),
                 ev(
                     bare(overage_out.clone()),
-                    reported().limited().until(Some(LATER)),
+                    reported().limited().paid(false).until(Some(LATER)),
                 ),
             ],
         ),
@@ -905,7 +917,7 @@ fn extra_usage_keeps_turns_going_until_it_runs_out() {
                             "five_hour": {"status": "rejected", "resetsAt": LATER},
                             "overage": {"status": "allowed"}}}),
                     ),
-                    reported().open(),
+                    reported().open().paid(true),
                 ),
                 ev(
                     rate_limit_with(
@@ -914,7 +926,7 @@ fn extra_usage_keeps_turns_going_until_it_runs_out() {
                             "five_hour": {"status": "rejected", "resetsAt": LATER - 3600},
                             "overage": {"status": "rejected", "resetsAt": LATER}}}),
                     ),
-                    reported().limited().until(Some(LATER)),
+                    reported().limited().paid(false).until(Some(LATER)),
                 ),
             ],
         ),
@@ -925,15 +937,34 @@ fn extra_usage_keeps_turns_going_until_it_runs_out() {
                     json!({"rateLimitType": "overage", "overageStatus": "rejected",
                     "overageResetsAt": LATER, "unifiedWindows": {"overage": {"status": "rejected"}}}),
                 ),
-                reported().limited().until(Some(LATER)),
+                reported().limited().paid(false).until(Some(LATER)),
             )],
         ),
         (
             "named extra usage still allowed",
             vec![ev(
                 bare(json!({"rateLimitType": "overage", "overageStatus": "allowed"})),
-                reported().open().until(None),
+                reported().open().paid(true).until(None),
             )],
+        ),
+        (
+            "extra usage that is in use, then a new plan window",
+            vec![
+                ev(
+                    rate_limit_with(
+                        "allowed",
+                        json!({"rateLimitType": "overage", "isUsingOverage": true, "overageStatus": "allowed"}),
+                    ),
+                    reported().open().paid(true),
+                ),
+                ev(
+                    rate_limit_with(
+                        "allowed",
+                        json!({"isUsingOverage": false, "overageStatus": "allowed"}),
+                    ),
+                    reported().open().paid(false),
+                ),
+            ],
         ),
     ]);
 }

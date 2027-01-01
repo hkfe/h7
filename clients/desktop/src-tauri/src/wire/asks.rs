@@ -138,6 +138,17 @@ impl Thread {
             }
             // thread.backend_swapped: backend = 1, mode = 4.
             "thread.backend_swapped" => (self.backend, self.mode) = (text(1), text(4)),
+            // thread.route_changed: route = 1 (backend = 1), mode = 5. A new
+            // model alone need not name the mode.
+            "thread.route_changed" => {
+                let to = pb::bytes_at(payload, 1).unwrap_or_default();
+                let to = pb::text_at(to, 1).unwrap_or_default();
+                let mode = text(5);
+                if to != self.backend || !mode.is_empty() {
+                    self.mode = mode;
+                }
+                self.backend = to.to_owned();
+            }
             // thread.session_started: cwd = 3, mode = 4.
             "thread.session_started" => (self.folder, self.mode) = (text(3), text(4)),
             "thread.mode_changed" => self.mode = text(1),
@@ -415,8 +426,11 @@ impl Asks {
     }
 
     /// The coding agent `thread` runs on; empty when its log did not say.
+    /// An account's id (`claude.k7fm2q9x`) is its agent's: the catalog lists
+    /// no accounts, and no pick there changes one.
     pub fn backend(&self, thread: &str) -> &str {
-        self.threads.get(thread).map_or("", |t| t.backend.as_str())
+        let id = self.threads.get(thread).map_or("", |t| t.backend.as_str());
+        id.split_once('.').map_or(id, |(agent, _)| agent)
     }
 
     /// What a dialog calls `thread`: its title, else its address, and its

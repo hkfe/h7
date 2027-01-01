@@ -103,9 +103,32 @@ pub trait HelperCli: Send + Sync + 'static {
     fn answer(&self, stdout: &str) -> Result<HelperAnswer, HelperError>;
 }
 
-/// Asks `cli` once in `cwd`, the prompt on its stdin: its answer, cut to
-/// about `ask.max_tokens`. Past `timeout` the CLI's process tree is
-/// stopped and the call is [`HelperError::TimedOut`].
+/// A helper launch that has not started: the caller may still change
+/// `spec` (the program, the login it runs on).
+pub struct HelperLaunch {
+    pub spec: LaunchSpec,
+    /// Removed when the call is over.
+    _system: Option<SystemFile>,
+}
+
+/// The launch of `ask` in `cwd`, on the server's own environment.
+pub fn prepare(
+    cli: &dyn HelperCli,
+    ask: &HelperAsk,
+    cwd: &Path,
+) -> Result<HelperLaunch, HelperError> {
+    let system = match &ask.system {
+        Some(text) => Some(SystemFile::write(text).map_err(HelperError::SystemFile)?),
+        None => None,
+    };
+    let spec = cli.launch(ask, cwd, system.as_ref().map(SystemFile::path));
+    Ok(HelperLaunch {
+        spec,
+        _system: system,
+    })
+}
+
+/// Asks `cli` once in `cwd` with the launch as [`prepare`] makes it.
 pub async fn ask(
     cli: &dyn HelperCli,
     ask: &HelperAsk,
@@ -113,11 +136,20 @@ pub async fn ask(
     vault: &Vault,
     timeout: Duration,
 ) -> Result<HelperAnswer, HelperError> {
-    let system = match &ask.system {
-        Some(text) => Some(SystemFile::write(text).map_err(HelperError::SystemFile)?),
-        None => None,
-    };
-    let spec = cli.launch(ask, cwd, system.as_ref().map(SystemFile::path));
+    run(cli, ask, prepare(cli, ask, cwd)?, vault, timeout).await
+}
+
+/// Runs `prepared` once, the prompt on its stdin: the answer, cut to about
+/// `ask.max_tokens`. Past `timeout` the CLI's process tree is stopped and
+/// the call is [`HelperError::TimedOut`].
+pub async fn run(
+    cli: &dyn HelperCli,
+    ask: &HelperAsk,
+    prepared: HelperLaunch,
+    vault: &Vault,
+    timeout: Duration,
+) -> Result<HelperAnswer, HelperError> {
+    let spec = &prepared.spec;
     let launch::Spawned {
         mut child,
         tree,
@@ -125,7 +157,7 @@ pub async fn ask(
         mut stdout,
         mut stderr,
         pid,
-    } = launch::spawn(&spec, vault)?;
+    } = launch::spawn(spec, vault)?;
     let program = spec.program.display().to_string();
     io_tap::emit_text(pid, &program, IoStream::In, &ask.prompt);
     let prompt = ask.prompt.clone().into_bytes();

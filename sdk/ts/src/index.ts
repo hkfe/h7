@@ -31,6 +31,7 @@ export { CLIENT_FEATURES, clientHello, type ExpectedServer, type Peer } from "./
 export { Capabilities, type CapsSource, LiveCapabilities, pluginCapabilities, PLUGINS_PATTERN } from "./client/caps.js"
 export { newSeed, type Signer, signerFromSeed } from "./wire/keys.js"
 export { BUSY_WAIT_MS, CLIENT_MAILBOX, fromServiceError, Rpc, type RpcOptions, serviceAddress, type StreamHandle } from "./client/rpc.js"
+export { followEvent, RESUBSCRIBE_MS } from "./client/events.js"
 export type { LogEntry } from "./gen/pb/log_entry_pb.js"
 export { type ConnectOptions, H7Client, type PromptAnswer, SDK_VERSION } from "./client/client.js"
 export { type LogBatchEvent, LogSub, SummarySub, TreeSub } from "./client/streams.js"
@@ -230,6 +231,7 @@ export {
   backendLabel,
   fitsWindow,
   type RouteCatalog,
+  loginOf,
   routeFromProp,
   routeLabel,
   routeOf,

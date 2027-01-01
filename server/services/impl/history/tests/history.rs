@@ -432,10 +432,11 @@ async fn list_and_usage_merge_every_source() {
         ids(list(Some("codex")).await.unwrap()),
         ["codex/b", "codex/a"]
     );
-    assert_eq!(
-        list(Some("gemini")).await.unwrap_err().code,
-        "h7/history_unknown_backend"
-    );
+    // Only the main login's chats are read: an account never gets those.
+    for id in ["gemini", "claude.k7fm2q9x"] {
+        let refused = list(Some(id)).await.unwrap_err();
+        assert_eq!(refused.code, "h7/history_unknown_backend", "{id}");
+    }
     assert_eq!(
         claude.seen(),
         ["list false"],

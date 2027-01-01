@@ -672,6 +672,17 @@ fn kept_rules_carry_into_the_06_rules_file_once() {
     );
 }
 
+/// 0.5 kept rules for a folder that 0.6 always asks about.
+#[test]
+fn a_kept_rule_for_a_codex_folder_does_not_hold_up_the_others() {
+    let old = old_home();
+    let edit = json!({"files": {"tool": "Edit", "dir": "/work/app/.codex"}});
+    let rules = json!({"format": 1, "global": [{"tool": "Glob"}, edit]});
+    write_json(&old.backup, "rules.json", &rules);
+    let carried = settings::carry_rules(&old.backup, &old.home).unwrap();
+    assert_eq!(carried, settings::Carried::Written("1 kept rule(s)".into()));
+}
+
 #[test]
 fn a_rules_file_06_would_refuse_is_not_carried() {
     let old = old_home();

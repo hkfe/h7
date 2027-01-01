@@ -20,16 +20,16 @@ pub const ALL_TOOLS: &str = "*";
 /// envelope of every client link (`h7 debug`): only the owner's own debug
 /// client is paired with it. [`CONSENT_EXEC`] and [`CONSENT_GIT`] let a
 /// plugin make calls whose schema is I0: only a plugin the person
-/// consented for at install has one. `gateway:deliver` sends an intent to
-/// any window (`gateway.deliver`): only the plugin host and the commands
-/// service call it, so no client grant gets it from `*`. `catalog:follow`
-/// rewrites a thread's pick (`catalog.follow_route`): only a thread calls it.
-/// `plugins:hooks` runs plugins' hook chains with any input
-/// (`plugins.run_hook`): only the thread actor calls it. `plugins:dev`
-/// loads a plugin from any folder (`plugins.dev_add`, `h7 plugin dev`):
-/// only the command line of the owner's own computer is paired with it.
-/// [`THREAD_ACCOUNT`] moves a thread to another account: only the person's
-/// own windows name it, so no plugin, agent or `*` device gets it.
+/// consented for at install has one. [`ACCOUNTS_USE`] is for a person's own
+/// window or device: no thread or plugin has it at all. `gateway:deliver`
+/// sends an intent to any window (`gateway.deliver`): only the plugin host
+/// and the commands service call it, so no client grant gets it from `*`.
+/// `catalog:follow` rewrites a thread's pick (`catalog.follow_route`): only
+/// a thread calls it. `plugins:hooks` runs plugins' hook
+/// chains with any input (`plugins.run_hook`): only the thread actor calls
+/// it. `plugins:dev` loads a plugin from any folder (`plugins.dev_add`,
+/// `h7 plugin dev`): only the command line of the owner's own computer is
+/// paired with it.
 pub const NAMED_ONLY_TOOLS: &[&str] = &[
     "logs:read",
     "server:stop",
@@ -38,15 +38,15 @@ pub const NAMED_ONLY_TOOLS: &[&str] = &[
     "catalog:follow",
     "plugins:hooks",
     "plugins:dev",
-    THREAD_ACCOUNT,
     CONSENT_EXEC,
     CONSENT_GIT,
+    ACCOUNTS_USE,
 ];
 
-/// A route that changes a thread's account needs this besides
-/// `thread:control` (owner decision, 31 Dec): the account decides whose
-/// login and plan pays for the thread's turns.
-pub const THREAD_ACCOUNT: &str = "thread:account";
+/// Choosing which of your accounts something runs on. Only a person's own
+/// window or device has it: a thread or a plugin never does, or an agent
+/// could move your work to another login.
+pub const ACCOUNTS_USE: &str = "accounts:use";
 
 /// A plugin may run commands (`exec.run`) at I1: the person said so when
 /// they installed it (owner decision, 28 Dec).
@@ -168,6 +168,20 @@ impl Tools {
                     && host.ends_with(domain)
                     && host.as_bytes()[host.len() - domain.len() - 1] == b'.'
             })
+    }
+
+    /// These without the tool `name`. `*` itself stays whole, so this is for
+    /// the [`NAMED_ONLY_TOOLS`] and for tools held by name.
+    #[must_use]
+    pub fn without(&self, name: &str) -> Tools {
+        let others = |names: &BTreeSet<String>| -> Vec<String> {
+            names.iter().filter(|n| *n != name).cloned().collect()
+        };
+        match self {
+            Tools::All => Tools::All,
+            Tools::AllAnd(extra) => Tools::all_and(others(extra)),
+            Tools::Only(names) => Tools::only(others(names)),
+        }
     }
 
     pub fn meet(&self, other: &Tools) -> Tools {

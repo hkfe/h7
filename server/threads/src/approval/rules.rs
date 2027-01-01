@@ -7,7 +7,7 @@
 //! or arbitrary code (`timeout`, `env`, `bash`, `python -c`, `git -C`),
 //! since that rule would allow anything behind it. A file tool's rule is
 //! the folder of the file it was approved for (never `.git`, `.h7`,
-//! `.claude` or `.ssh`), WebFetch's is the host, and other MCP servers'
+//! `.claude`, `.codex` or `.ssh`), WebFetch's is the host, and other MCP servers'
 //! tools, plan approvals and questions get none. A Codex patch's rule is
 //! the folder all its changed files are in, and none if any of them is
 //! protected; a Codex permission request (sandbox or network escalation)
@@ -182,9 +182,12 @@ fn plugin_name(tool: &str) -> Option<String> {
     (plugin_tool(&dotted).as_deref() == Some(tool)).then_some(dotted)
 }
 
-/// Folders a file rule never covers: Claude's, H7's and git's settings,
+/// Folders a file rule never covers: the agents', H7's and git's settings,
 /// hooks and scripts, and ssh keys. An edit in them is always asked.
-const PROTECTED: &[&str] = &[".git", ".h7", ".claude", ".ssh"]; // h7-lint: allow(agent-name) 0.5 parity
+const PROTECTED: &[&str] = &[".git", ".h7", ".claude", ".codex", ".ssh"]; // h7-lint: allow(agent-name) 0.5 parity
+
+/// Those of [`PROTECTED`] that earlier builds kept rules for.
+const PROTECTED_SINCE: &[&str] = &[".codex"]; // h7-lint: allow(agent-name) as in PROTECTED
 
 /// A written rule H7 would not keep (spec 10.2: no plain-string errors).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -501,10 +504,25 @@ impl Rule {
 
     /// True for a rule an earlier build kept that this one no longer
     /// makes: Codex's whole-tool `Patch` (every patch, anywhere) and
-    /// `Permissions` (every escalation). It allows nothing, and a kept
-    /// file drops it rather than being refused for it.
+    /// `Permissions` (every escalation), and a folder in one of
+    /// [`PROTECTED_SINCE`]. It allows nothing, and a kept file drops it
+    /// rather than being refused for it.
     pub fn retired(&self) -> bool {
-        matches!(self, Rule::Tool(tool) if tool == PATCH || tool == PERMISSIONS)
+        match self {
+            Rule::Tool(tool) => tool == PATCH || tool == PERMISSIONS,
+            Rule::Files { tool, dir } => {
+                let before = |c: Component| match c {
+                    Component::Normal(name) if named(name, PROTECTED_SINCE) => "dir".into(),
+                    c => c.as_os_str().to_owned(),
+                };
+                let before = Rule::Files {
+                    tool: tool.clone(),
+                    dir: dir.components().map(before).collect(),
+                };
+                !self.is_valid() && before.is_valid()
+            }
+            Rule::Command { .. } | Rule::Host { .. } => false,
+        }
     }
 
     /// True if this rule allows the request.
@@ -539,8 +557,8 @@ impl Rule {
 /// request; it is always asked. False for plan approvals and questions;
 /// for a shell command that is compound, empty, or whose program is not a
 /// whole word or runs other commands; for a file tool without a path, or
-/// with `..` or a protected folder (`.git`, `.h7`, `.claude`, `.ssh`, in
-/// any case) in it, or a drive without its root or a drive's name inside
+/// with `..` or a protected folder (`.git`, `.h7`, `.claude`,
+/// `.codex`, `.ssh`, in any case) in it, or a drive without its root or a drive's name inside
 /// it (`C:a.rs`, `/C:/a.rs`, on every OS); for a Codex patch with no changed file, or any such
 /// path among them; for WebFetch without an http(s) host; and for every
 /// MCP tool but H7's own ([`h7_tool`]), whose input is the plugin's to
@@ -586,18 +604,71 @@ fn command_words(tool: &str, command: &str) -> Option<Vec<String>> {
     {
         return None;
     }
+    if own_program(first) && !own_command_ok(words.clone()) {
+        return None;
+    }
     let mut kept = vec![first.to_string()];
     if SUBCOMMANDS.contains(&program_name(first).as_str()) {
         let second = words.next().filter(|w| plain_word(w))?;
+        // `npx h7 account`: what it runs is the word after it, or later.
+        let mut rest = std::iter::once(second).chain(words.clone());
+        let own = rest.any(own_program);
+        if own && !own_command_ok(words) {
+            return None;
+        }
         kept.push(second.to_string());
     }
     Some(kept)
+}
+
+/// H7's own programs. The words after them matter: some of them change
+/// which login your work runs on, or who may.
+const OWN_PROGRAMS: &[&str] = &["h7", "h7-server"];
+
+/// What a kept rule never covers: `h7 account ...` and `h7-server pair ...`
+/// are asked every time.
+const OWN_ASKED: &[&str] = &["account", "pair"];
+
+/// Whether a rule may cover one of H7's own programs with these words: each
+/// is written plainly, and none is one of [`OWN_ASKED`], wherever it is.
+fn own_command_ok<'a>(mut words: impl Iterator<Item = &'a str>) -> bool {
+    words.all(|w| {
+        let spelled = w.contains(['"', '\'', '\\', '$', '*', '?', '%', '[', ']', '^', '~']);
+        !spelled && !OWN_ASKED.contains(&w.to_ascii_lowercase().as_str())
+    })
+}
+
+/// Whether `word` runs one of [`OWN_PROGRAMS`]: by name, by path, or as a
+/// package (`h7@0.6.0`), however it is quoted.
+fn own_program(word: &str) -> bool {
+    let word = word.trim_start_matches('$');
+    // What a shell makes of `"h7"`, `'h7'` and `h\7`. A backslash can also
+    // stand after a folder.
+    let plain = word.replace(['"', '\''], "");
+    own_name(&plain) || own_name(&plain.replace('\\', ""))
+}
+
+fn own_name(word: &str) -> bool {
+    let version = word.char_indices().skip(1).find(|(_, c)| *c == '@');
+    let name = file_name(version.map_or(word, |(at, _)| &word[..at]));
+    OWN_PROGRAMS.contains(&name.as_str())
 }
 
 /// A program as the lists know it: no folder or drive (`C:git.exe`), lower
 /// case, no `.exe`, `.cmd`, `.bat` or `.ps1`, no version (`python3.12` is
 /// `python`).
 fn program_name(program: &str) -> String {
+    let name = file_name(program);
+    let bare = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if bare.is_empty() {
+        name
+    } else {
+        bare.to_owned()
+    }
+}
+
+/// [`program_name`] with its version.
+fn file_name(program: &str) -> String {
     let name = program.rsplit(['/', '\\', ':']).next().unwrap_or(program);
     let name = name.to_ascii_lowercase();
     let name = name
@@ -606,8 +677,7 @@ fn program_name(program: &str) -> String {
         .or_else(|| name.strip_suffix(".bat"))
         .or_else(|| name.strip_suffix(".ps1"))
         .unwrap_or(&name);
-    let bare = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
-    if bare.is_empty() { name } else { bare }.to_string()
+    name.to_owned()
 }
 
 /// A command that runs more than one thing, or redirects: never covered by a rule.
@@ -908,8 +978,13 @@ fn drive_relative(path: &Path) -> bool {
 /// for it: with trailing dots or spaces (`.git.`), with a stream after a
 /// colon (`.git::$INDEX_ALLOCATION`), or as its short name (`GIT~1`).
 fn protected(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_none() || named(name, PROTECTED)
+}
+
+/// Whether `name` is one of `folders`, in any spelling [`protected`] knows.
+fn named(name: &std::ffi::OsStr, folders: &[&str]) -> bool {
     let Some(name) = name.to_str() else {
-        return true;
+        return false;
     };
     let name = name.split(':').next().unwrap_or(name);
     let name = name.trim_end_matches(['.', ' ']);
@@ -920,7 +995,7 @@ fn protected(name: &std::ffi::OsStr) -> bool {
             && base.len() + 1 + n.len() <= 8
             && n.chars().all(|c| c.is_ascii_digit())
     });
-    PROTECTED.iter().any(|p| {
+    folders.iter().any(|p| {
         name.eq_ignore_ascii_case(p)
             || short.is_some_and(|(base, _)| {
                 let long = p.trim_start_matches('.').to_ascii_lowercase();
@@ -981,6 +1056,82 @@ fn plain_word(word: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn no_rule_covers_a_change_of_accounts_or_of_who_may_use_them() {
+        for tool in ["Bash", "PowerShell"] {
+            for command in [
+                "h7 account add claude Work",
+                "h7  account",
+                "/usr/local/bin/h7 account default work",
+                "./h7.exe account list",
+                "H7 ACCOUNT list",
+                "h7 --home x account list",
+                "h7-server pair me 00 --tools *,accounts:use",
+                "h7-server --home x pair me 00",
+                "/opt/h7/h7-server pair me 00",
+                "h7 $X add",
+                "h7 'account' add",
+                "h7 acc\\ount add",
+                "h7 accoun? add",
+                "npx h7 account add claude x",
+                "bunx h7@latest account add claude x",
+                "npx h7-server pair me 00",
+                "npm exec h7 account add claude x",
+                "npx x h7 account add claude x",
+            ] {
+                let input = json!({ "command": command });
+                assert!(Rule::for_request(tool, &input).is_none(), "{command}");
+                assert!(!floor_permits(tool, &input), "{command}");
+                for words in [vec!["h7"], vec!["npx", "h7"], vec!["h7-server"]] {
+                    let kept = Rule::Command {
+                        tool: tool.into(),
+                        words: words.into_iter().map(String::from).collect(),
+                    };
+                    assert!(!kept.allows(tool, &input), "{command}");
+                }
+            }
+            for command in [
+                "h7 --help",
+                "h7 stop",
+                "npx h7 --version",
+                "cargo test account",
+                "accountant pair",
+            ] {
+                let input = json!({ "command": command });
+                assert!(Rule::for_request(tool, &input).is_some(), "{command}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_quoted_name_of_h7_is_still_h7() {
+        let mut wrong = Vec::new();
+        for command in [
+            "\"h7\" account default work",
+            "npx \"h7\" account default work",
+            "npm exec \"h7\" account default work",
+            "npm exec 'h7' account default work",
+            "npm exec h\\7 account default work",
+            "npm exec -- h7 account default work",
+            "pnpm exec \"h7\" account default work",
+            "pnpm dlx 'h7' account default work",
+            "yarn dlx 'h7' account default work",
+            "bun x 'h7' account default work",
+            "uv run 'h7' account default work",
+            "npm exec $'h7' account default work",
+            "npm exec \"./bin/h7\" account default work",
+            "git h7 account default work",
+        ] {
+            let input = json!({ "command": command });
+            let rule = Rule::for_request("Bash", &input);
+            let floor = floor_permits("Bash", &input);
+            if rule.is_some() || floor {
+                wrong.push(format!("{command}: {rule:?}, floor {floor}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
 
     #[test]
     fn a_written_rule_is_one_dont_ask_again_could_have_made() {
@@ -1238,6 +1389,7 @@ mod tests {
             ".git/hooks/pre-commit",
             ".h7/scripts/x.luau",
             ".claude/settings.json",
+            ".codex/config.toml",
             ".GIT/config",
         ] {
             assert!(!top.allows("Write", &file(&at(protected))), "{protected}");
@@ -2074,6 +2226,20 @@ mod tests {
             assert!(Rule::parse_spec(tool).is_err(), "{tool}");
         }
         assert!(!Rule::Tool("Glob".into()).retired());
+    }
+
+    #[test]
+    fn only_a_folder_that_was_not_protected_before_is_retired() {
+        let files = |dir: &str| Rule::Files {
+            tool: "Edit".into(),
+            dir: dir.into(),
+        };
+        for dir in ["/work/.codex", ".codex/x", "/work/.CODEX/agents"] {
+            assert!(!files(dir).is_valid() && files(dir).retired(), "{dir}");
+        }
+        for dir in ["/work/src", "/work/.git", "/work/.codex/.ssh", "../.codex"] {
+            assert!(!files(dir).retired(), "{dir}");
+        }
     }
 
     #[test]

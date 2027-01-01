@@ -11,6 +11,9 @@
 //! - Paused, a turn's end sends nothing: after an interrupt, a failed turn
 //!   or a restart, so a queue does not run on by itself. `send_now` or a
 //!   new message goes on.
+//! - Held, a message goes only by `send_now`: it was written for an
+//!   account the thread did not move to (`route.rs`), and nothing else may
+//!   send it to the one the thread is on. A queue of held ones is paused.
 
 use h7_backend_contract::{Image, TurnStatus};
 use h7_kernel::{ActorFault, Ctx, Hash, MsgId};
@@ -23,7 +26,7 @@ use crate::ThreadError;
 use crate::actor::ThreadActor;
 use crate::hooks::Sending;
 use crate::kinds::thread as tk;
-use crate::msg::{Say, ThreadReply};
+use crate::msg::Say;
 
 /// The code of a send refused because the queue is full (`thread.toml`).
 pub const QUEUE_FULL: &str = h7_errors::codes::THREAD_QUEUE_FULL.as_str();
@@ -45,6 +48,9 @@ pub struct Queued {
     pub rev: u64,
     pub text: String,
     pub images: Vec<QueuedImage>,
+    /// Only [`Queue::send_now`] sends it.
+    #[serde(default)]
+    pub held: bool,
 }
 
 /// Why a queue change was refused.
@@ -88,6 +94,7 @@ impl Queue {
                         media_type: media_type.clone(),
                     })
                     .collect(),
+                held: i.held.unwrap_or(false),
             })
             .collect();
         // Never give an id again that a listed item has.
@@ -115,6 +122,7 @@ impl Queue {
                     text: i.text.clone(),
                     hashes: i.images.iter().map(|m| m.hash.clone()).collect(),
                     media_types: i.images.iter().map(|m| m.media_type.clone()).collect(),
+                    held: i.held.then_some(true),
                 })
                 .collect(),
             paused: Some(self.paused),
@@ -147,7 +155,22 @@ impl Queue {
     }
 
     pub fn resume(&mut self) {
-        self.paused = false;
+        self.paused = self.all_held();
+    }
+
+    /// Holds every message there is, and pauses. A call that saw one
+    /// before is late: it meant the other account.
+    pub fn hold_all(&mut self) {
+        for item in &mut self.items {
+            item.held = true;
+            item.rev = item.rev.saturating_add(1);
+        }
+        self.pause();
+    }
+
+    /// Nothing here goes by itself.
+    fn all_held(&self) -> bool {
+        !self.items.is_empty() && self.items.iter().all(|i| i.held)
     }
 
     /// Adds a message at the end and goes on sending: the item's id.
@@ -163,6 +186,7 @@ impl Queue {
             rev: 1,
             text,
             images,
+            held: false,
         });
         self.paused = false;
         Ok(id)
@@ -189,9 +213,7 @@ impl Queue {
     pub fn withdraw(&mut self, id: &str, rev: u64) -> Result<Queued, QueueRefusal> {
         let at = self.at(id, rev)?;
         let item = self.items.remove(at);
-        if self.items.is_empty() {
-            self.paused = false;
-        }
+        self.paused = !self.items.is_empty() && (self.paused || self.all_held());
         Ok(item)
     }
 
@@ -208,16 +230,21 @@ impl Queue {
     /// when no turn runs, else at this turn's end.
     pub fn send_now(&mut self, id: &str, rev: u64) -> Result<(), QueueRefusal> {
         self.move_to(id, rev, 0)?;
+        self.items[0].held = false;
         self.paused = false;
         Ok(())
     }
 
-    /// The next item to send at a turn's end: the first, unless paused.
+    /// The next item to send at a turn's end: the first that is not held,
+    /// unless paused.
     pub fn take_next(&mut self) -> Option<Queued> {
-        if self.paused || self.items.is_empty() {
+        if self.paused {
             return None;
         }
-        Some(self.items.remove(0))
+        let at = self.items.iter().position(|i| !i.held)?;
+        let item = self.items.remove(at);
+        self.paused = self.all_held();
+        Some(item)
     }
 
     /// Puts an item that could not be sent back first, and pauses.
@@ -261,12 +288,12 @@ impl ThreadActor {
         &mut self,
         ctx: &Ctx,
         say: Say,
-    ) -> Result<Result<String, ThreadReply>, ActorFault> {
+    ) -> Result<Result<String, ThreadError>, ActorFault> {
         let mut images = Vec::with_capacity(say.images.len());
         if !say.images.is_empty() {
             let blobs = match self.deps.store.blobs(&self.blob_space()) {
                 Ok(b) => b,
-                Err(e) => return Ok(Err(ThreadReply::failed(&self.blob_error(e)))),
+                Err(e) => return Ok(Err(self.blob_error(e))),
             };
             for img in &say.images {
                 match blobs.put(img.data.as_bytes()) {
@@ -274,15 +301,14 @@ impl ThreadActor {
                         hash: hash.0.to_vec(),
                         media_type: img.media_type.clone(),
                     }),
-                    Err(e) => return Ok(Err(ThreadReply::failed(&self.blob_error(e)))),
+                    Err(e) => return Ok(Err(self.blob_error(e))),
                 }
             }
         }
         let mut queue = self.state.queue.clone();
         let Ok(id) = queue.push(say.text, images) else {
-            return Ok(Err(ThreadReply::Failed {
-                code: QUEUE_FULL,
-                message: format!("{} has {MAX_QUEUED} messages waiting already", self.me),
+            return Ok(Err(ThreadError::QueueFull {
+                addr: self.me.clone(),
             }));
         };
         self.log_queue(ctx, queue).await?;
@@ -331,10 +357,10 @@ impl ThreadActor {
         &mut self,
         ctx: &Ctx,
         cause: MsgId,
-    ) -> Result<ThreadReply, ActorFault> {
+    ) -> Result<Result<(), ThreadError>, ActorFault> {
         let mut queue = self.state.queue.clone();
         let Some(item) = queue.take_next() else {
-            return Ok(ThreadReply::Accepted);
+            return Ok(Ok(()));
         };
         let say = match self.unqueue(&item) {
             Ok(say) => say,
@@ -342,7 +368,7 @@ impl ThreadActor {
                 self.notice(e.code(), e.to_string());
                 queue.put_back(item);
                 self.log_queue(ctx, queue).await?;
-                return Ok(ThreadReply::failed(&e));
+                return Ok(Err(e));
             }
         };
         let origin = pb::thread::SendOrigin::Queue;
@@ -351,18 +377,18 @@ impl ThreadActor {
             Sending::Held(_) => {
                 queue.put_back(item);
                 self.log_queue(ctx, queue).await?;
-                return Ok(ThreadReply::Accepted);
+                return Ok(Ok(()));
             }
         };
         self.log_queue(ctx, queue.clone()).await?;
-        let reply = self.send_say(ctx, say, cause, origin, taint).await?;
-        if let ThreadReply::Failed { code, message } = &reply {
-            self.notice(code, message.clone());
+        let sent = self.send_say(ctx, say, cause, origin, taint).await?;
+        if let Err(e) = &sent {
+            self.notice(e.code(), e.to_string());
             self.chips_unsent(ctx, &chips).await?;
             queue.put_back(item);
             self.log_queue(ctx, queue).await?;
         }
-        Ok(reply)
+        Ok(sent)
     }
 
     /// The main turn ended: a failed or stopped turn pauses the queue,

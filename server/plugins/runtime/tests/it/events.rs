@@ -150,6 +150,7 @@ fn a_delivered_event_has_its_body_decoded_and_its_stamps() {
         from: "claude".into(),
         model: None,
         mode: None,
+        fresh: None,
     }
     .encode_to_vec();
     deliver(

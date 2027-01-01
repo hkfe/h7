@@ -112,6 +112,7 @@ EXTRA = {
     "server/trace/*": ["h7-lints"],
     # Plan 11b: the import-rules lint (imports.rs) also covers these.
     "server/threads/*": ["h7-lints"],
+    "server/accounts/*": ["h7-lints"],
     "server/h7-server/*": ["h7-lints"],
     # h7-lints checks SDK_ERRORS stays deleted (spec 7.5), and that the
     # TUI and the TS SDK hard-code only client facts (client_facts.rs).

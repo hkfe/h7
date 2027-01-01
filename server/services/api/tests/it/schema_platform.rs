@@ -34,6 +34,10 @@ fn platform_calls_need_their_tool_grant() {
         ("storage", "get", "storage:read"),
         ("notify", "send", "notify:send"),
         ("activity", "set", "activity:set"),
+        ("accounts", "list", "accounts:read"),
+        ("accounts", "check", "accounts:use"),
+        ("accounts", "set_default", "accounts:use"),
+        ("accounts", "agree", "accounts:use"),
     ] {
         assert_eq!(method(key, call).requires.tool, tool, "{key}.{call}");
     }
@@ -99,6 +103,20 @@ fn storage_events_stay_on_the_server() {
             "storage.{event}"
         );
     }
+}
+
+/// Nothing of an account travels but what the user reads anyway: no folder
+/// and no other call.
+#[test]
+fn the_accounts_service_offers_only_what_is_safe_from_afar() {
+    let calls: Vec<&str> = (registry::METHODS.iter())
+        .filter(|m| m.service == "accounts")
+        .map(|m| m.method)
+        .collect();
+    assert_eq!(calls, ["agree", "check", "list", "set_default"]);
+    let changed = registry::event("accounts", "changed").unwrap();
+    assert_eq!(changed.visibility, Visibility::Replicated);
+    assert!(registry::event_by_log_kind("accounts.changed").is_none());
 }
 
 #[test]

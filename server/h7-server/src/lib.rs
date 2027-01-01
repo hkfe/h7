@@ -5,6 +5,7 @@
 //!
 //! `h7-server --help` lists its commands.
 
+pub mod account;
 pub mod args;
 pub mod backend_switch;
 pub mod boot;
@@ -116,6 +117,7 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
         Command::WireDump { opts, input } => wire_dump(opts, input.as_deref()),
         Command::Plugin(cmd) => plugin_cmd::run(cmd),
         Command::Bug(opts) => bug::run(opts),
+        Command::Account(opts) => account::run(opts),
         Command::Explain(cmd) => explain::run(cmd),
     }
 }

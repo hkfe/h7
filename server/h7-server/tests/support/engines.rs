@@ -95,6 +95,7 @@ impl EngineFactory for FakeFactory {
                     }),
                     events: rx,
                     pid: None,
+                    paid_by: Vec::new(),
                 })
             }
         };
@@ -230,6 +231,7 @@ impl EngineFactory for ChatFactory {
                 engine: Box::new(engine),
                 events: rx,
                 pid: None,
+                paid_by: Vec::new(),
             })
         })
     }

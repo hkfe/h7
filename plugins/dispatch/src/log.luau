@@ -4,6 +4,7 @@
 
 local Threads = h7:GetService("Threads")
 local Json = require("./json")
+local Provider = require("./provider")
 
 local M = {}
 
@@ -31,7 +32,7 @@ function M.created(thread: string): Created
 		local data = fieldsOf(entry)
 		local c = if type(data.created) == "table" then data.created else data
 		info.cwd = if type(c.cwd) == "string" then c.cwd else ""
-		info.backend = if type(c.backend) == "string" then c.backend else ""
+		info.backend = if type(c.backend) == "string" then Provider.of(c.backend) else ""
 		info.model = if type(c.model) == "string" and c.model ~= "" then c.model else nil
 		created[thread] = info
 	end

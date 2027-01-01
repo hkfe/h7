@@ -42,15 +42,15 @@ pub trait Caller: Send + Sync {
         Box::pin(async move { Err(CommandsError::CommandFailed { what }.into()) })
     }
 
-    /// Calls `method` of the thread at the address `thread`, the same
-    /// way. A caller that reaches no thread fails `h7/command_failed`.
+    /// A call of the thread service to the thread at the address `thread`,
+    /// with the caller's own grant too.
     fn call_thread<'a>(
         &'a self,
-        thread: &'a str,
+        _thread: &'a str,
         method: &'a str,
         _args: Vec<u8>,
     ) -> BoxFuture<'a, Result<Vec<u8>, ServiceError>> {
-        let what = format!("{thread} {method}");
+        let what = format!("thread.{method}");
         Box::pin(async move { Err(CommandsError::CommandFailed { what }.into()) })
     }
 }
@@ -92,6 +92,8 @@ pub const VERSION_MAX: usize = 64;
 pub struct Commands {
     about: About,
     log_dir: PathBuf,
+    /// What `/account` asked and nobody answered yet.
+    asked: crate::account::Asked,
     /// Who offers the commands that are not built in; none: no plugin
     /// command runs.
     plugins: Option<Arc<dyn PluginCommands>>,
@@ -111,6 +113,7 @@ impl Commands {
         Commands {
             about,
             log_dir,
+            asked: crate::account::Asked::default(),
             plugins: None,
             catalog: None,
             confirmer: None,
@@ -235,6 +238,12 @@ impl Commands {
                 req.client.as_ref(),
                 req.thread.as_deref(),
             )),
+            Line::Account(typed) => {
+                let thread = req.thread.as_deref().filter(|t| !t.is_empty());
+                crate::account::run(&typed, thread, &self.asked, caller)
+                    .await
+                    .map(builtin::show)
+            }
             Line::Log(q) => crate::log::run(&q, caller).await.map(builtin::show),
             Line::Explain(code) => crate::explain::run(&code, caller).await.map(builtin::show),
             Line::Catalog(line) => {

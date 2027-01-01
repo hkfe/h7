@@ -389,3 +389,11 @@ test("a chat on another agent names it, and again none once it is back", async (
   gw.set(T1, "Thread", "backend", "claude", T1)
   await waitFor(() => app.threads.get(T1)?.backend === undefined, "no name")
 })
+
+test("a chat on another account of an agent has the agent's lists, and says that it is another account without its id", async () => {
+  const { app } = await world(undefined, { backend: "claude.k7fm2q9x", model: "opus" })
+  await waitFor(() => app.threads.get(T1)?.backend?.name === "Claude (another account)", "the agent's name")
+  expect(app.link.catalog!.selection(T1)).toMatchObject({ provider: "claude", model: "opus" })
+  pickAgent(app)
+  expect(app.tells.now?.text).toBe("No other agent here can take this chat over")
+})
