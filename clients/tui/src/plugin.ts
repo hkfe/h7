@@ -140,7 +140,7 @@ export const REPLACED: Readonly<Record<string, string>> = {
   tools: "h7 plugin check runs no Luau tools in 0.6, so there is nothing to install",
   play: "h7 plugin test runs a plugin's specs; there is no playground in 0.6",
   consent: "h7 plugin install <name> asks for what the plugin needs, on this terminal or in a window",
-  migrate: "every official plugin is schema 3; h7 plugin check says what a plugin needs",
+  migrate: "run h7-server plugin migrate <folder> to move a schema 3 plugin to schema 4",
 }
 
 /** What `h7 plugin <verb>` says for a 0.5 command H7 0.6.0 does not have. */
