@@ -666,6 +666,22 @@ pub(crate) fn queue(
     Ok(())
 }
 
+/// Drops `task`, a task [`start`] or [`queue`] began: queued or parked,
+/// it never runs again, and its `on_error` is dropped unrun. For a task
+/// its caller gave up on (a tool call past its timeout). It must not be
+/// the task that runs now.
+pub(crate) fn abandon(lua: &Lua, task: &Thread) -> mlua::Result<()> {
+    let scheduler = scheduler(lua)?;
+    let ptr = task.to_pointer();
+    scheduler.parked.borrow_mut().remove(&ptr);
+    scheduler.queue.borrow_mut().retain(|d| match d {
+        Delivery::Begin(t, ..) | Delivery::Resume(t, ..) => t.to_pointer() != ptr,
+        Delivery::Start(..) => true,
+    });
+    drop(scheduler.take_hook(task));
+    Ok(())
+}
+
 /// Runs one slice of `task`, then parks it under `name` if it waited.
 fn slice(
     scheduler: &Scheduler,
@@ -955,6 +971,42 @@ mod tests {
         assert_eq!(seen.len(), 2, "{seen:?}");
         assert!(seen[0].contains("boom"));
         assert!(seen[1].contains("dropped"));
+    }
+
+    #[test]
+    fn an_abandoned_task_never_runs_again_and_skips_its_on_error() {
+        let lua = lua();
+        let a = Signal::new(&lua).unwrap();
+        lua.globals().set("a", a.clone()).unwrap();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let mut tasks = Vec::new();
+        for source in [
+            "return function() a:Wait() ran = 'waiter' end",
+            "return function() ran = 'queued' end",
+        ] {
+            let f: Function = lua.load(source).eval().unwrap();
+            let task = lua.create_thread(f).unwrap();
+            let mine = Rc::clone(&seen);
+            let on_error: OnError = Box::new(move |err| mine.borrow_mut().push(err.to_string()));
+            tasks.push(task.clone());
+            queue(&lua, task, MultiValue::new(), Entry::Call, None, on_error).unwrap();
+            if tasks.len() == 1 {
+                assert_eq!(step(&lua).unwrap(), Slice::Ran);
+                assert_eq!(parked(&lua), 1);
+            }
+        }
+        // One waits, one is queued: both are dropped.
+        for task in &tasks {
+            abandon(&lua, task).unwrap();
+        }
+        assert_eq!(parked(&lua), 0);
+        assert_eq!(pending(&lua), 0);
+        a.fire(&lua, ()).unwrap();
+        drain(&lua).unwrap();
+        a.close();
+        let ran: Value = lua.globals().get("ran").unwrap();
+        assert_eq!(ran, Value::Nil);
+        assert!(seen.borrow().is_empty(), "{:?}", seen.borrow());
     }
 
     #[test]

@@ -86,9 +86,10 @@ class Tree:
         else:
             path.write_text(data, encoding="utf-8")
 
-    def grants(self, services):
+    def grants(self, services, methods=None):
         """Writes grants.json with `services`: {key: {scope: {flags}}}, and
-        params as {key: {"params": {...}}} under the "params" scope name."""
+        params as {key: {"params": {...}}} under the "params" scope name.
+        `methods` is grants.json's own `methods` table."""
         table = {}
         for key, scopes in services.items():
             scopes = dict(scopes)
@@ -104,7 +105,7 @@ class Tree:
             }
         path = self.root / gates.GRANTS
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"services": table}), encoding="utf-8")
+        path.write_text(json.dumps({"services": table, "methods": methods or {}}), encoding="utf-8")
 
     def good(self, name, version="1.0.0", services=""):
         self.write(f"{name}/plugin.toml", GOOD_MANIFEST.format(name=name, version=version, services=services))
@@ -622,6 +623,92 @@ class AgentToolsTest(Base):
         self.assertEqual(gates.services(manifest), {"tools": {"tools": ["a", "b"], "read_only": ["b"]}})
 
 
+class GrantDiffTest(Base):
+    """The diff the host shows on update (plugin API v3 17.2), and the bump
+    it implies."""
+
+    NET_A = 'net = { version = "^1.0", scopes = ["request"], hosts = ["a.example"] }'
+    NET_AB = 'net = { version = "^1.0", scopes = ["request"], hosts = ["a.example", "api.github.com"] }'
+
+    def hooked(self, tree, version, points):
+        tree.good("hello", version)
+        manifest = GOOD_MANIFEST.format(name="hello", version=version, services="")
+        manifest += "".join(f'\n[hooks.{p}]\nwhy = "A reason."\n' for p in points)
+        tree.write("hello/plugin.toml", manifest)
+
+    def diff(self, before, after):
+        table = gates.grants(ROOT)
+        return gates.grant_diff(before, after, table)
+
+    def test_each_field(self):
+        table_rows = [
+            ({}, {"git": {"version": "^1.0", "scopes": ["write"]}}, "added_scopes", ["git.read", "git.write"]),
+            ({"git": {"version": "^1.0", "scopes": ["write"]}}, {"git": {"version": "^1.0"}}, "removed_scopes", ["git.write"]),
+            ({"net": {"scopes": ["request"], "hosts": ["a"]}}, {"net": {"scopes": ["request"], "hosts": ["a", "b"]}}, "added_hosts", ["b"]),
+            ({"exec": {"scopes": ["run"], "programs": ["git"]}}, {"exec": {"scopes": ["run"], "programs": ["gh", "git"]}}, "added_programs", ["gh"]),
+            ({}, {"files": {"read": ["$data/cache"]}}, "added_paths", ["files.read $data/cache"]),
+        ]
+        for old, new, field, want in table_rows:
+            d = self.diff({"services": old}, {"services": new})
+            self.assertEqual(d[field], want, field)
+        d = self.diff({}, {"hooks": {"tool_check": {"why": "a"}}})
+        self.assertEqual(d["added_hooks"], ["tool_check"])
+        d = self.diff({}, {"tools": {"count": {"description": "c"}}})
+        self.assertEqual((d["added_tools"], d["sensitive"]), (["count"], []))
+
+    def test_only_a_path_outside_data_is_sensitive(self):
+        d = self.diff({}, {"services": {"files": {"read": ["$data/cache"]}}})
+        self.assertEqual(d["sensitive"], [])
+        d = self.diff({}, {"services": {"files": {"read": ["$workspace"]}}})
+        self.assertEqual(d["sensitive"], ["new path files.read $workspace"])
+
+    def test_a_data_path_needs_only_a_minor_bump(self):
+        self.base.good("hello", "1.2.0")
+        self.head.good("hello", "1.2.1", 'files = { version = "^1.0", write = ["$data/cache"] }')
+        self.assertEqual(
+            self.problems("hello"),
+            ["hello: semver: services, scopes or parameters changed: 1.2.1 needs at least 1.3.0"],
+        )
+        self.head.good("hello", "1.3.0", 'files = { version = "^1.0", write = ["$data/cache"] }')
+        self.assertEqual(self.problems("hello"), [])
+
+    def test_hosts_the_grant_does_not_hold_are_no_addition(self):
+        d = self.diff({"services": {}}, {"services": {"net": {"hosts": ["a"]}}})
+        self.assertEqual((d["added_hosts"], d["sensitive"]), ([], []))
+
+    def test_a_host_only_addition_needs_a_breaking_bump(self):
+        self.base.good("hello", "1.2.0", self.NET_A)
+        self.head.good("hello", "1.3.0", self.NET_AB)
+        self.assertEqual(
+            self.problems("hello"),
+            ["hello: semver: new host api.github.com: 1.3.0 needs at least 2.0.0"],
+        )
+        self.head.good("hello", "2.0.0", self.NET_AB)
+        self.assertEqual(self.problems("hello"), [])
+
+    def test_a_new_hook_point_needs_a_breaking_bump_and_review(self):
+        self.hooked(self.base, "1.2.0", [])
+        self.hooked(self.head, "1.3.0", ["tool_check"])
+        result = self.result("hello")
+        self.assertEqual(result.problems, ["hello: semver: new hook point tool_check: 1.3.0 needs at least 2.0.0"])
+        self.assertEqual(result.review, ["new hook point tool_check"])
+        self.hooked(self.head, "2.0.0", ["tool_check"])
+        self.assertEqual(self.problems("hello"), [])
+
+    def test_a_removed_hook_point_needs_a_minor_bump(self):
+        self.hooked(self.base, "1.2.0", ["tool_check"])
+        self.hooked(self.head, "1.2.1", [])
+        self.assertEqual(self.problems("hello"), ["hello: semver: hook points changed: 1.2.1 needs at least 1.3.0"])
+        self.hooked(self.head, "1.3.0", [])
+        self.assertEqual(self.result("hello").problems, [])
+        self.assertEqual(self.result("hello").review, [])
+
+    def test_a_removed_scope_needs_only_a_minor_bump(self):
+        self.base.good("hello", "1.2.0", 'git = { version = "^1.0", scopes = ["write"] }')
+        self.head.good("hello", "1.3.0", 'git = { version = "^1.0" }')
+        self.assertEqual(self.problems("hello"), [])
+
+
 class ReviewTest(Base):
     def test_a_new_service_or_scope_needs_review(self):
         self.base.good("hello", "1.0.0", 'git = { version = "^2.0", scopes = ["read"] }')
@@ -665,6 +752,61 @@ class CodeownersTest(Base):
         self.assertEqual(gates.maintainers(self.head.root), {"hkfe"})
 
 
+class LevelsTest(Base):
+    METHODS = {
+        "threads.fork": {"tool": "threads:fork", "level": "proposed"},
+        "threads.list_page": {"tool": "threads:read", "level": "internal", "internal_for": ["chats"]},
+        "threads.list": {"tool": "threads:read"},
+    }
+    CODE = """\
+--!strict
+local Threads = h7:GetService("Threads")
+-- Threads:Fork(1) in a comment is no call
+--[[ Threads:Fork(2)
+]]
+Threads:List({})
+Threads:Fork({})
+h7:GetService("Threads"):ListPage({})
+"""
+
+    def setUp(self):
+        super().setUp()
+        self.base.grants({}, self.METHODS)
+
+    def test_a_proposed_call_is_refused(self):
+        self.head.good("hello")
+        self.head.write("hello/src/init.luau", self.CODE)
+        self.assertEqual(
+            self.problems("hello"),
+            [
+                "hello: levels: src/init.luau:7: Threads:Fork is proposed, and the registry takes only stable calls",
+                "hello: levels: src/init.luau:8: Threads:ListPage is internal, for chats only",
+            ],
+        )
+
+    def test_an_internal_call_is_taken_from_the_plugin_it_is_for(self):
+        self.head.good("chats")
+        self.head.write("chats/src/init.luau", self.CODE)
+        self.assertEqual(
+            self.problems("chats"),
+            ["chats: levels: src/init.luau:7: Threads:Fork is proposed, and the registry takes only stable calls"],
+        )
+
+    def test_stable_calls_pass(self):
+        self.head.good("hello")
+        self.head.write("hello/src/init.luau", '--!strict\nlocal T = h7:GetService("Threads")\nT:List({})\n')
+        self.assertEqual(self.problems("hello"), [])
+
+    def test_the_levels_come_from_the_base_grants(self):
+        self.head.grants({}, {"threads.fork": {"tool": "threads:fork"}})
+        self.head.good("hello")
+        self.head.write("hello/src/init.luau", '--!strict\nlocal T = h7:GetService("Threads")\nT:Fork({})\n')
+        self.assertEqual(
+            self.problems("hello"),
+            ["hello: levels: src/init.luau:3: Threads:Fork is proposed, and the registry takes only stable calls"],
+        )
+
+
 class TokensTest(Base):
     FS = 'files = { version = "^1.0", read = ["$workspace"], write = ["$home/.config/hello"] }'
 
@@ -696,7 +838,8 @@ class TokensTest(Base):
         # A pull request cannot raise its own tier.
         self.base.good("hello", "1.0.0")
         self.base.registry('[plugins.hello]\ntier = "community"\n')
-        self.head.good("hello", "1.1.0", self.FS)
+        # New paths outside $data are a sensitive addition: a breaking bump.
+        self.head.good("hello", "2.0.0", self.FS)
         self.head.registry('[plugins.hello]\ntier = "official"\n')
         self.assertEqual(
             self.problems("hello"),

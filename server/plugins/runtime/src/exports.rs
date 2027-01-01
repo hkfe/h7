@@ -127,6 +127,9 @@ struct Exported {
     /// The depth of the call each task serves, by task, in a weak-keyed
     /// table: a call a task makes is one deeper.
     depths: Table,
+    /// The plugin whose call each task serves, by task, in a weak-keyed
+    /// table: `h7:Deprecate` names it.
+    callers: Table,
     /// [`RUNNER`], compiled once.
     runner: Function,
 }
@@ -150,6 +153,7 @@ fn exported(lua: &Lua) -> mlua::Result<Rc<Exported>> {
         timers: RefCell::default(),
         mirrors: RefCell::default(),
         depths: signal::weak_keys(lua)?,
+        callers: signal::weak_keys(lua)?,
         runner,
     });
     lua.try_set_app_data(Rc::clone(&exported))
@@ -272,6 +276,18 @@ fn depth_now(lua: &Lua, exported: &Exported) -> u32 {
     signal::current(lua)
         .and_then(|task| exported.depths.raw_get::<Option<u32>>(task).ok().flatten())
         .map_or(0, |depth| depth.saturating_add(1))
+}
+
+/// The plugin whose exported call the current task serves, when the host
+/// named it.
+pub fn caller_now(lua: &Lua) -> Option<String> {
+    let exported = lua.app_data_ref::<Rc<Exported>>().map(|e| Rc::clone(&e))?;
+    let task = signal::current(lua)?;
+    exported
+        .callers
+        .raw_get::<Option<String>>(task)
+        .ok()
+        .flatten()
 }
 
 /// Calls `plugin`'s exported `function` with `args`: a Future that
@@ -488,7 +504,20 @@ fn refused(code: h7_errors::Code, message: String, next: &str) -> AnswerError {
 /// the host answers every call it handed this incarnation and did not
 /// see answered with "the plugin stopped".
 pub fn serve(lua: &Lua, id: CallId, function: &str, args: &str, depth: u32) -> mlua::Result<()> {
-    let out = begin(lua, id, function, args, depth);
+    serve_for(lua, id, function, args, depth, None)
+}
+
+/// [`serve`] for the plugin `caller`, when the host knows it: while the
+/// call runs, [`caller_now`] names it.
+pub fn serve_for(
+    lua: &Lua,
+    id: CallId,
+    function: &str,
+    args: &str,
+    depth: u32,
+    caller: Option<&str>,
+) -> mlua::Result<()> {
+    let out = begin(lua, id, function, args, depth, caller);
     if let Err(err) = &out {
         let message = format!("the call could not start: {}", cause_of(&err.to_string()));
         let _ = answer(lua, id, Err(refused(CALL_FAILED, message, BUG)));
@@ -498,7 +527,14 @@ pub fn serve(lua: &Lua, id: CallId, function: &str, args: &str, depth: u32) -> m
 
 /// [`serve`] up to the queued task; an error here means nothing will
 /// answer the call.
-fn begin(lua: &Lua, id: CallId, function: &str, args: &str, depth: u32) -> mlua::Result<()> {
+fn begin(
+    lua: &Lua,
+    id: CallId,
+    function: &str,
+    args: &str,
+    depth: u32,
+    caller: Option<&str>,
+) -> mlua::Result<()> {
     if depth >= MAX_NESTING {
         let message = format!("calls between plugins nested {depth} deep");
         return answer(lua, id, Err(refused(EXPORT_CYCLE, message, LOOK)));
@@ -547,6 +583,9 @@ fn begin(lua: &Lua, id: CallId, function: &str, args: &str, depth: u32) -> mlua:
     }
     let task = lua.create_thread(exported.runner.clone())?;
     exported.depths.raw_set(&task, depth)?;
+    if let Some(caller) = caller {
+        exported.callers.raw_set(&task, caller)?;
+    }
     let weak = lua.weak();
     let excuse = Vm::excuse(lua);
     let on_error: OnError = Box::new(move |err| {
