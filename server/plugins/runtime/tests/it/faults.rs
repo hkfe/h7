@@ -2,10 +2,12 @@
 
 use std::time::{Duration, Instant};
 
+use h7_errors::Severity;
+use h7_errors::once::{SUMMARY_MS, Seen};
 use h7_plugins_runtime::fault::Fault;
 use h7_plugins_runtime::faults::{
-    ERROR_CHARS, FaultBook, LINE_CHARS, Level, REFUSAL_SUMMARY_MS, REFUSALS_KEPT, Refused, Stopped,
-    Verdict, cause_of, error_line, next_step,
+    ERROR_CHARS, FaultBook, LINE_CHARS, Level, PROBLEMS_KEPT, Problem, Stopped, Verdict, cause_of,
+    error_line, next_step,
 };
 
 fn error(text: &str) -> Fault {
@@ -242,31 +244,97 @@ fn a_line_has_no_control_characters() {
 }
 
 #[test]
-fn a_refusal_is_logged_once_per_tool_and_code_and_counted() {
+fn a_refusal_is_logged_once_per_tool_and_counted() {
     let mut book = FaultBook::new("git");
     let first = book.refused("git:read", "h7/tool_not_granted", "declare it", 10);
-    assert_eq!(first, Refused::First);
+    assert_eq!(first, Seen::First);
     let again = book.refused("git:read", "h7/tool_not_granted", "declare it", 20);
-    assert_eq!(again, Refused::Counted);
+    assert_eq!(again, Seen::Counted);
+    // The once key of h7/plugin_refused is the plugin and the tool.
     let other = book.refused("git:read", "h7/read_only", "ask", 30);
-    assert_eq!(other, Refused::First);
-    let lines: Vec<String> = book.take_new().into_iter().map(|l| l.text).collect();
+    assert_eq!(other, Seen::Counted);
+    let lines: Vec<(Level, String)> = (book.take_new().into_iter())
+        .map(|l| (l.level, l.text))
+        .collect();
+    let warn = |t: &str| (Level::Warn, t.to_string());
     assert_eq!(
         lines,
         [
-            "refused git:read (h7/tool_not_granted): declare it",
-            "refused git:read (h7/read_only): ask"
+            warn("h7/plugin_refused git was refused git:read (x3)"),
+            warn("  fix:    declare it"),
+            warn("  next:   update the plugin, or tell its author: /plugin log shows the fix"),
         ]
     );
     let (kept, over) = book.refusals();
-    let r = &kept[1];
+    let r = &kept[0];
     assert_eq!(
         (r.tool.as_str(), r.code.as_str()),
         ("git:read", "h7/tool_not_granted")
     );
-    assert_eq!((r.count, r.first_ms, r.last_ms), (2, 10, 20));
+    assert_eq!((r.count, r.first_ms, r.last_ms), (3, 10, 30));
     assert_eq!(r.fix, "declare it");
     assert_eq!(over, 0);
+}
+
+#[test]
+fn a_problem_is_one_line_with_its_count_fix_and_next() {
+    let mut book = FaultBook::new("git");
+    book.refusals_of("1.0.0");
+    let key = book.key("git/no_repo", &["folder"], |_| {
+        Some("/home/me/notes".into())
+    });
+    let p = || Problem {
+        code: "git/no_repo".into(),
+        severity: Severity::Error,
+        message: "/home/me/notes is not inside a git repository".into(),
+        fix: "check the folder before calling Git:Status".into(),
+        next: "open a chat in a folder inside a repository".into(),
+    };
+    for i in 0..3 {
+        book.problem(&key, p, i);
+    }
+    let lines: Vec<String> = (book.log().iter())
+        .map(|l| format!("{:?} {}", l.level, l.text))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "Error git/no_repo /home/me/notes is not inside a git repository (x3)",
+            "Error   fix:    check the folder before calling Git:Status",
+            "Error   next:   open a chat in a folder inside a repository",
+        ]
+    );
+    // Another folder is another problem; a revive logs the first again.
+    let other = book.key("git/no_repo", &["folder"], |_| Some("/tmp".into()));
+    assert_eq!(book.problem(&other, p, 4), Seen::First);
+    book.revived();
+    book.take_new();
+    assert_eq!(book.problem(&key, p, 5), Seen::First);
+    let head = &book.take_new()[0].text;
+    assert_eq!(
+        head,
+        "git/no_repo /home/me/notes is not inside a git repository"
+    );
+    assert_eq!(book.refusals(), (vec![], 0), "a problem is not a refusal");
+}
+
+#[test]
+fn a_problem_whose_line_left_the_log_is_still_counted() {
+    let mut book = FaultBook::new("p");
+    let key = book.key("p/x", &[], |_| None);
+    let p = || Problem {
+        code: "p/x".into(),
+        severity: Severity::Info,
+        message: "x".into(),
+        fix: String::new(),
+        next: String::new(),
+    };
+    assert_eq!(book.problem(&key, p, 0), Seen::First);
+    for i in 0..250 {
+        book.write(Level::Info, &format!("line {i}"));
+    }
+    assert_eq!(book.problem(&key, p, 1), Seen::Counted);
+    assert!(book.log().iter().all(|l| l.text.starts_with("line ")));
 }
 
 #[test]
@@ -278,7 +346,12 @@ fn three_hundred_refusals_are_one_line_one_notice_and_a_count() {
     for i in 0..300 {
         book.refused("git:write", "h7/tool_not_granted", "declare it", i);
     }
-    assert_eq!(book.take_new().len(), 1, "one log line");
+    let lines = book.take_new();
+    assert_eq!(lines.len(), 3, "one line and its details");
+    assert_eq!(
+        lines[0].text,
+        "h7/plugin_refused git was refused git:write (x300)"
+    );
     let due = book.take_refusals().unwrap();
     assert_eq!(due.notice.len(), 1, "one notice");
     assert_eq!(due.rows[0].count, 300);
@@ -306,8 +379,8 @@ fn a_start_raises_the_rows_again_and_a_new_version_starts_over() {
     assert_eq!(book.take_refusals().unwrap().rows, vec![]);
     book.take_new();
     let first = book.refused("git:write", "h7/tool_not_granted", "declare it", 5);
-    assert_eq!(first, Refused::First);
-    assert_eq!(book.take_new().len(), 1);
+    assert_eq!(first, Seen::First);
+    assert_eq!(book.take_new().len(), 3);
     assert_eq!(book.take_refusals().unwrap().notice.len(), 1);
 }
 
@@ -315,34 +388,34 @@ fn a_start_raises_the_rows_again_and_a_new_version_starts_over() {
 fn a_growing_count_is_summed_up_every_five_minutes() {
     let mut book = FaultBook::new("git");
     let tool = ("git:write", "h7/tool_not_granted", "declare it");
-    assert_eq!(book.refused(tool.0, tool.1, tool.2, 0), Refused::First);
+    assert_eq!(book.refused(tool.0, tool.1, tool.2, 0), Seen::First);
     book.take_refusals();
-    let early = book.refused(tool.0, tool.1, tool.2, REFUSAL_SUMMARY_MS - 1);
-    assert_eq!(early, Refused::Counted);
-    let due = book.refused(tool.0, tool.1, tool.2, REFUSAL_SUMMARY_MS);
-    assert_eq!(due, Refused::Summary(3));
+    let early = book.refused(tool.0, tool.1, tool.2, SUMMARY_MS - 1);
+    assert_eq!(early, Seen::Counted);
+    let due = book.refused(tool.0, tool.1, tool.2, SUMMARY_MS);
+    assert_eq!(due, Seen::Summary(3));
     // The node gets the new count; no second notice.
     let rows = book.take_refusals().unwrap();
     assert_eq!((rows.rows[0].count, rows.notice.len()), (3, 0));
-    let soon = book.refused(tool.0, tool.1, tool.2, REFUSAL_SUMMARY_MS + 1);
-    assert_eq!(soon, Refused::Counted);
+    let soon = book.refused(tool.0, tool.1, tool.2, SUMMARY_MS + 1);
+    assert_eq!(soon, Seen::Counted);
 }
 
 #[test]
 fn refusals_past_the_cap_are_counted_never_logged() {
     let mut book = FaultBook::new("p");
-    for i in 0..REFUSALS_KEPT {
+    for i in 0..PROBLEMS_KEPT {
         let r = book.refused(&format!("net:h{i}"), "h7/tool_not_granted", "x", 0);
-        assert_eq!(r, Refused::First);
+        assert_eq!(r, Seen::First);
     }
     book.take_new();
     for _ in 0..2 {
         let r = book.refused("net:more", "h7/tool_not_granted", "x", 0);
-        assert_eq!(r, Refused::Counted);
+        assert_eq!(r, Seen::Counted);
     }
     assert!(book.take_new().is_empty());
     let (kept, over) = book.refusals();
-    assert_eq!((kept.len(), over), (REFUSALS_KEPT, 2));
+    assert_eq!((kept.len(), over), (PROBLEMS_KEPT, 2));
 }
 
 #[test]

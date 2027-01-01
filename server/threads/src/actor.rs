@@ -573,6 +573,7 @@ impl ThreadActor {
             addr: self.me.clone(),
             detail,
             next: codes::next_step(code),
+            id: None,
         });
     }
 
