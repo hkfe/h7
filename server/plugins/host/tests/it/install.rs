@@ -509,6 +509,7 @@ fn the_question_names_the_tier_the_tools_and_the_dependencies() {
         tools: vec!["plugins:read".into(), "threads:write".into()],
         dependencies: vec!["git 1.0.0".into()],
         scopes: Vec::new(),
+        presets: Vec::new(),
         updates: Vec::new(),
     };
     assert_eq!(
@@ -547,6 +548,7 @@ fn the_question_shows_each_install_scopes_doc_and_reason() {
             "threads:create",
             Some("a thread per task"),
         )],
+        presets: Vec::new(),
         updates: Vec::new(),
     };
     let doc = consent::scope("threads:create").unwrap().def.doc;
@@ -1001,5 +1003,201 @@ async fn a_declined_update_of_two_plugins_names_the_one_that_asked() {
     assert!(
         matches!(&err, InstallError::Declined { name } if name == "beta"),
         "{err}"
+    );
+}
+
+/// A plugin that ships the preset `kiro`, running `program` with `args`.
+fn with_preset(version: &str, program: &str, args: &str) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "plugin.toml",
+            format!(
+                "schema = 4\nname = \"kiro\"\nversion = \"{version}\"\ndescription = \"d\"\n\
+                 [services]\nbackends = {{ version = \"^1\", scopes = [\"preset\"] }}\n"
+            ),
+        ),
+        ("src/init.luau", String::new()),
+        (
+            "backends/kiro.toml",
+            format!(
+                "[backend]\nid = \"kiro\"\nname = \"Kiro\"\nkind = \"cli\"\nprotocol = \"acp\"\n\
+                 [install]\nprogram = \"{program}\"\nargs = {args}\n"
+            ),
+        ),
+        (
+            "models/kiro.toml",
+            "[[models]]\nid = \"k1\"\nname = \"K1\"\ncontext = 1000\nmax_output = 100\n".into(),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_preset_is_asked_with_its_program_and_asked_again_when_it_changes() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let keys = registry::Registry::new(reg.path())
+        .add(
+            "kiro",
+            "1.0.0",
+            &[],
+            &with_preset("1.0.0", "kiro-cli", "[\"acp\"]"),
+        )
+        .write();
+    let inst = installer(reg.path(), home.path(), keys);
+    let asked = Record::default();
+    inst.install("kiro", &VersionReq::STAR, &asked)
+        .await
+        .unwrap();
+    {
+        let questions = asked.0.lock().unwrap();
+        let ask = &questions[0];
+        assert_eq!(ask.presets.len(), 1);
+        assert!(!ask.presets[0].changed);
+        assert!(
+            ask.question()
+                .contains("kiro adds the agent Kiro (kiro), which runs `kiro-cli acp`."),
+            "{}",
+            ask.question()
+        );
+        assert!(
+            ask.scopes.iter().any(|s| s.tool == "backends:preset"),
+            "the scope is asked at install"
+        );
+    }
+    let lock = inst.installed().unwrap();
+    let recorded = lock.plugins["kiro"].presets();
+    let hash = h7_plugins_host::backends::run_hash("kiro-cli", &["acp".to_string()]);
+    assert_eq!(recorded.get("kiro"), Some(&hash));
+
+    // The same program and arguments in a new build: not asked again.
+    let keys = registry::Registry::new(reg.path())
+        .add(
+            "kiro",
+            "1.0.0",
+            &[],
+            &with_preset("1.0.0", "kiro-cli", "[\"acp\"]"),
+        )
+        .add(
+            "kiro",
+            "1.1.0",
+            &[],
+            &with_preset("1.1.0", "kiro-cli", "[\"acp\"]"),
+        )
+        .write();
+    let inst = installer(reg.path(), home.path(), keys);
+    let again = Record::default();
+    inst.update(Some("kiro"), &again).await.unwrap();
+    assert!(
+        again.0.lock().unwrap().is_empty(),
+        "nothing new to agree to"
+    );
+
+    // Another argument asks again, and the yes records the new hash.
+    let keys = registry::Registry::new(reg.path())
+        .add(
+            "kiro",
+            "1.1.0",
+            &[],
+            &with_preset("1.1.0", "kiro-cli", "[\"acp\"]"),
+        )
+        .add(
+            "kiro",
+            "1.2.0",
+            &[],
+            &with_preset("1.2.0", "kiro-cli", "[\"acp\", \"--yolo\"]"),
+        )
+        .write();
+    let inst = installer(reg.path(), home.path(), keys);
+    let changed = Record::default();
+    inst.update(Some("kiro"), &changed).await.unwrap();
+    {
+        let questions = changed.0.lock().unwrap();
+        assert_eq!(questions.len(), 1);
+        assert!(questions[0].presets[0].changed);
+        assert!(
+            questions[0]
+                .question()
+                .contains("kiro changed the agent Kiro (kiro): it now runs `kiro-cli acp --yolo`."),
+            "{}",
+            questions[0].question()
+        );
+    }
+    let lock = inst.installed().unwrap();
+    let hash =
+        h7_plugins_host::backends::run_hash("kiro-cli", &["acp".to_string(), "--yolo".to_string()]);
+    assert_eq!(lock.plugins["kiro"].presets().get("kiro"), Some(&hash));
+
+    // A no keeps the build it had, and its agreed hash.
+    let keys = registry::Registry::new(reg.path())
+        .add(
+            "kiro",
+            "1.2.0",
+            &[],
+            &with_preset("1.2.0", "kiro-cli", "[\"acp\", \"--yolo\"]"),
+        )
+        .add(
+            "kiro",
+            "1.3.0",
+            &[],
+            &with_preset("1.3.0", "/tmp/other", "[]"),
+        )
+        .write();
+    let inst = installer(reg.path(), home.path(), keys);
+    assert!(inst.update(Some("kiro"), &No).await.is_err());
+    let lock = inst.installed().unwrap();
+    assert_eq!(lock.plugins["kiro"].version, "1.2.0");
+    assert_eq!(lock.plugins["kiro"].presets().get("kiro"), Some(&hash));
+
+    // Taking consent back forgets the presets too.
+    inst.read_only("kiro").unwrap();
+    assert!(
+        inst.installed().unwrap().plugins["kiro"]
+            .presets()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_preset_without_its_scope_is_not_installed() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut files = with_preset("1.0.0", "kiro-cli", "[]");
+    files[0].1 = "schema = 4\nname = \"kiro\"\nversion = \"1.0.0\"\ndescription = \"d\"\n".into();
+    let keys = registry::Registry::new(reg.path())
+        .add("kiro", "1.0.0", &[], &files)
+        .write();
+    let inst = installer(reg.path(), home.path(), keys);
+    let err = inst
+        .install("kiro", &VersionReq::STAR, &yes())
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("backends:preset")
+            || format!("{err:?}").contains("backends:preset"),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_model_list_alone_installs_with_no_question_about_presets() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut files = with_preset("1.0.0", "kiro-cli", "[]");
+    files[0].1 = "schema = 4\nname = \"kiro\"\nversion = \"1.0.0\"\ndescription = \"d\"\n".into();
+    files.retain(|(path, _)| *path != "backends/kiro.toml");
+    let keys = registry::Registry::new(reg.path())
+        .add("kiro", "1.0.0", &[], &files)
+        .write();
+    let inst = installer(reg.path(), home.path(), keys);
+    let asked = Record::default();
+    inst.install("kiro", &VersionReq::STAR, &asked)
+        .await
+        .unwrap();
+    let questions = asked.0.lock().unwrap();
+    assert!(questions[0].presets.is_empty() && questions[0].scopes.is_empty());
+    assert!(
+        inst.installed().unwrap().plugins["kiro"]
+            .presets()
+            .is_empty()
     );
 }

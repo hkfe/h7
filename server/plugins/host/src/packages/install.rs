@@ -26,7 +26,8 @@ use super::index::{self, Index};
 use super::keys::Keys;
 use super::resolve::{Installed, Pick, Want, plan};
 use super::{Source, lockfile, plugins_lock, tarball, verify};
-use crate::consent::{self, Ask, Asked, Consent, Scope, Update};
+use crate::backends::{PRESET_SCOPE, Shipped};
+use crate::consent::{self, Ask, Asked, AskedPreset, Consent, Scope, Update};
 use crate::grant_diff::{GrantDiff, Held};
 use crate::manifest::Manifest;
 use crate::workspaces::Consents;
@@ -116,6 +117,9 @@ struct Fetched {
     /// The install scopes a yes agrees to: every one it holds, or for an
     /// update only the ones it adds.
     scopes: Vec<Scope>,
+    /// The presets it ships, by id, with the hash of each one's program
+    /// and arguments: a yes agrees to run each as it is.
+    presets: BTreeMap<String, String>,
 }
 
 /// A plugin an update moved to a new version, with what changed in its
@@ -386,6 +390,8 @@ impl Installer {
             return Err(InstallError::Unknown { name: name.into() });
         };
         entry.clear_consents();
+        // Its presets too: none runs until the person agrees again.
+        entry.set_presets(&BTreeMap::new());
         lockfile::write(&self.home, &lock).map_err(|e| failed(name, e))
     }
 }
@@ -548,6 +554,7 @@ fn prepare(
     let mut fetched = Vec::new();
     let mut tools = BTreeSet::new();
     let mut asked = Vec::new();
+    let mut presets = Vec::new();
     let mut updates = Vec::new();
     let mut diffs = BTreeMap::new();
     // A new plugin always asks; an update only when it adds something
@@ -585,6 +592,30 @@ fn prepare(
             doc: s.def.doc.to_string(),
             why: crate::catalog::why_of(&manifest, &s.tool()),
         }));
+        // Its presets and model lists (plugin API v3 V2.8), read with the
+        // backend contract's parsers. A preset not agreed to as it is now
+        // (new, or another program or other arguments) needs the yes.
+        let shipped = Shipped::from_files(files.iter().map(|(r, b)| (r.as_str(), b.as_slice())))
+            .map_err(|problems| failed(&name, problems.join("; ")))?;
+        if !shipped.presets.is_empty() && !uses.tools.contains(PRESET_SCOPE) {
+            return Err(failed(
+                &name,
+                "it ships presets in backends/ without the scope backends:preset",
+            ));
+        }
+        let agreed = (lock.plugins.get(&name))
+            .map(lockfile::Entry::presets)
+            .unwrap_or_default();
+        let to_ask = shipped.to_ask(&agreed);
+        needs_yes |= !to_ask.is_empty();
+        presets.extend(to_ask.into_iter().map(|p| AskedPreset {
+            plugin: name.clone(),
+            id: p.id().to_owned(),
+            name: p.manifest.backend.name.clone(),
+            program: p.program().to_owned(),
+            args: p.args().to_vec(),
+            changed: agreed.contains_key(p.id()),
+        }));
         match (before, diff) {
             (Some((from, _)), Some(diff)) => {
                 needs_yes |= diff.sensitive;
@@ -606,6 +637,7 @@ fn prepare(
             pick,
             files,
             scopes,
+            presets: shipped.hashes(),
         });
     }
     // The question leads with the plugin asked for, unless it is an
@@ -640,6 +672,7 @@ fn prepare(
             })
             .collect(),
         scopes: asked,
+        presets,
         updates,
         name: lead_name,
         version: lead_version,
@@ -698,6 +731,7 @@ fn commit(
         pick,
         files,
         scopes,
+        presets,
     } in fetched
     {
         let name = pick.name.clone();
@@ -714,6 +748,8 @@ fn commit(
         lock.record(name.clone(), entry);
         if let Some(e) = lock.plugins.get_mut(&name) {
             e.set_consents(&c.scopes, &c.refused);
+            // The yes agrees to run each preset as this build has it.
+            e.set_presets(&presets);
         }
         lockfile::write(home, &lock).map_err(|e| fail(&name, e.to_string(), &done))?;
         done.push((name, pick.version));

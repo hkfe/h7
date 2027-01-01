@@ -295,3 +295,23 @@ fn a_default_build_never_lands_in_a_git_work_tree() {
     assert_eq!(default_out_from(&inside, &inside), out);
     assert_eq!(default_out_from(&checkout, &inside), out);
 }
+
+#[test]
+fn presets_and_model_lists_are_packed_and_only_as_toml() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = plugin(temp.path(), "hello", "\n");
+    fs::create_dir_all(dir.join("backends")).unwrap();
+    fs::create_dir_all(dir.join("models")).unwrap();
+    fs::write(dir.join("backends/kiro.toml"), "[backend]\r\n").unwrap();
+    fs::write(dir.join("models/kiro.toml"), "[[models]]\n").unwrap();
+    let packed = pack_dir(&dir).unwrap();
+    for path in ["backends/kiro.toml", "models/kiro.toml"] {
+        assert!(packed.files.iter().any(|(p, _)| p == path), "{path}");
+    }
+    fs::write(dir.join("backends/run.luau"), "x").unwrap();
+    let err = pack_dir(&dir).unwrap_err().to_string();
+    assert!(
+        err.contains("backends/run.luau: backends/ holds only .toml files"),
+        "{err}"
+    );
+}

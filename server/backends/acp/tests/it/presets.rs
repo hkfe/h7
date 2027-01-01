@@ -136,3 +136,60 @@ fn every_acp_agent_takes_a_thread_over() {
         assert!(manifest.takes_over(), "{}", manifest.backend.id);
     }
 }
+
+/// A preset a plugin ships as data (`backends/<id>.toml`).
+const DATA_PRESET: &str = r#"
+[backend]
+id = "kiro"
+name = "Kiro"
+kind = "cli"
+protocol = "acp"
+
+[install]
+program = "kiro-cli"
+args = ["acp", "--quiet"]
+hint = "Install Kiro"
+
+[seed]
+reserve_tokens = 8000
+"#;
+
+#[test]
+fn a_data_preset_starts_its_program_with_its_own_arguments() {
+    let backend = AcpBackend::preset(DATA_PRESET).unwrap();
+    assert_eq!(backend.id(), "kiro");
+    let start = prepared(&backend, SessionStart::new("kiro", "/w"));
+    assert_eq!(start.args, ["acp", "--quiet"]);
+    let spec = backend.driver(&start).unwrap().launch().unwrap();
+    assert_eq!(spec.program, PathBuf::from("kiro-cli"));
+    assert_eq!(spec.args, ["acp", "--quiet"]);
+}
+
+#[test]
+fn a_data_preset_must_be_an_acp_agent_with_a_program() {
+    for bad in [
+        DATA_PRESET.replace("protocol = \"acp\"", "protocol = \"other\""),
+        DATA_PRESET.replace("program = \"kiro-cli\"\n", ""),
+        format!("{DATA_PRESET}\n[settings.command]\ntype = \"string\"\n"),
+    ] {
+        assert!(AcpBackend::preset(&bad).is_err(), "{bad}");
+    }
+    // The generic agent's manifest has settings, so it is no preset.
+    let generic = AcpBackend::new().unwrap().manifest().clone();
+    assert!(AcpBackend::from_preset(generic).is_err());
+}
+
+#[test]
+fn a_model_list_gives_a_preset_its_windows() {
+    let mut backend = AcpBackend::preset(DATA_PRESET).unwrap();
+    let list = h7_backend_contract::ModelList::parse(
+        "[[models]]\nid = \"kiro-large\"\nname = \"Kiro large\"\ncontext = 300000\nmax_output = 32000\n",
+    )
+    .unwrap();
+    assert!(backend.add_models(&list).unwrap().is_empty());
+    assert_eq!(backend.manifest().window("kiro-large"), Some(300_000));
+    assert_eq!(
+        backend.manifest().windows().get("kiro-large"),
+        Some(&300_000)
+    );
+}

@@ -191,7 +191,7 @@ impl Coded for PluginCmdError {
             }
             PluginCmdError::Layout { .. } => {
                 "move or remove the files named; a plugin folder holds plugin.toml, README.md, \
-                 CHANGELOG.md, src/, tests/ and assets/"
+                 CHANGELOG.md, src/, tests/, assets/, backends/ and models/"
                     .into()
             }
             PluginCmdError::BadName { .. } => "pick a name such as my-plugin".into(),

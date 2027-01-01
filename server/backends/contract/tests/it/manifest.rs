@@ -375,3 +375,135 @@ fn the_seed_table_parses_and_says_the_backend_takes_over() {
         assert!(matches!(err(&bad), ManifestError::BadSeed { .. }), "{bad}");
     }
 }
+
+const PRESET: &str = r#"
+[backend]
+id = "kiro"
+name = "Kiro"
+kind = "cli"
+protocol = "acp"
+
+[install]
+program = "kiro-cli"
+args = ["acp", "--quiet"]
+hint = "Install Kiro"
+"#;
+
+#[test]
+fn a_preset_is_an_acp_agent_with_a_program_and_no_settings() {
+    let m = BackendManifest::parse_preset(PRESET).unwrap();
+    let install = m.install.as_ref().unwrap();
+    assert_eq!(install.program, "kiro-cli");
+    assert_eq!(install.args, ["acp", "--quiet"]);
+    let preset = |text: String| BackendManifest::parse_preset(&text).unwrap_err();
+    for (text, why) in [
+        (
+            format!(
+                "{}\n[[models]]\nid = \"m\"\nname = \"M\"\ncontext = 10\nmax_output = 5\n",
+                PRESET.replace("kind = \"cli\"", "kind = \"api\"")
+            ),
+            "kind",
+        ),
+        (
+            PRESET.replace("protocol = \"acp\"", "protocol = \"other\""),
+            "protocol",
+        ),
+        (
+            PRESET.split("[install]").next().unwrap().to_owned(),
+            "[install]",
+        ),
+        (
+            format!("{PRESET}\n[settings.command]\ntype = \"string\"\n"),
+            "[settings]",
+        ),
+    ] {
+        let e = preset(text);
+        assert!(
+            matches!(&e, ManifestError::BadPreset { why: w } if w.contains(why)),
+            "{why}: {e}"
+        );
+    }
+    // A preset is still a backend.toml: its own checks come first.
+    assert!(matches!(
+        preset(PRESET.replace("program = \"kiro-cli\"", "program = \" \"")),
+        ManifestError::BadInstall { .. }
+    ));
+    // A backend.toml without args starts its program bare.
+    let full = BackendManifest::parse(FULL).unwrap();
+    assert!(full.install.unwrap().args.is_empty());
+}
+
+const MODELS: &str = r#"
+[[models]]
+id = "sonnet"
+name = "Sonnet"
+context = 200000
+max_output = 64000
+default_effort = "high"
+
+[[models]]
+id = "opus"
+name = "Opus again"
+context = 10
+max_output = 5
+"#;
+
+#[test]
+fn a_model_list_adds_models_a_backend_does_not_list_yet() {
+    let list = ModelList::parse(MODELS).unwrap();
+    assert_eq!(list.models.len(), 2);
+    let mut m = BackendManifest::parse(FULL).unwrap();
+    let skipped = m.add_models(&list).unwrap();
+    assert_eq!(skipped, ["opus"], "the backend's own entry wins");
+    assert_eq!(m.model("opus").unwrap().name, "Opus");
+    assert_eq!(m.model("sonnet").unwrap().context, 200_000);
+    assert_eq!(m.default_model().unwrap().id, "opus");
+    assert_eq!(m.windows().get("sonnet"), Some(&200_000));
+
+    // An effort the backend does not take adds nothing.
+    let mut m = BackendManifest::parse(FULL).unwrap();
+    let odd = ModelList::parse(&MODELS.replace("\"high\"", "\"max\"")).unwrap();
+    assert!(matches!(
+        m.add_models(&odd),
+        Err(ManifestError::BadModel { .. })
+    ));
+    assert!(m.model("sonnet").is_none());
+}
+
+#[test]
+fn a_bad_model_list_is_refused() {
+    let list = |text: &str| ModelList::parse(text).unwrap_err();
+    assert!(matches!(list(""), ManifestError::Toml(_)));
+    assert!(matches!(
+        list("models = []"),
+        ManifestError::BadModelList { .. }
+    ));
+    assert!(matches!(
+        list(&MODELS.replace("id = \"opus\"", "id = \"sonnet\"")),
+        ManifestError::DuplicateModel(id) if id == "sonnet"
+    ));
+    assert!(matches!(
+        list(&format!("{MODELS}default = true\n")),
+        ManifestError::BadModelList { .. }
+    ));
+    assert!(matches!(
+        list(&MODELS.replace("context = 10", "context = 0")),
+        ManifestError::BadModel { .. }
+    ));
+    assert!(matches!(
+        list(&format!("{MODELS}\n[backend]\nid = \"x\"\n")),
+        ManifestError::Toml(_)
+    ));
+}
+
+#[test]
+fn windows_join_the_seed_table_and_the_listed_models() {
+    let seeded = format!("{FULL}\n[seed]\nreserve_tokens = 1\n\n[seed.windows]\nopus = 5\nx = 7\n");
+    let w = BackendManifest::parse(&seeded).unwrap().windows();
+    assert_eq!(w.get("x"), Some(&7));
+    assert_eq!(
+        w.get("opus"),
+        Some(&1_000_000),
+        "a listed model's context wins"
+    );
+}

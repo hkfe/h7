@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use h7_backend_contract::BackendManifest;
-use h7_backend_services::{backend_info, catalog, claude_model_label};
+use h7_backend_services::{backend_info, catalog, claude_model_label, plugin_info};
 use h7_svc_backends::Catalog;
 
 const MANIFEST: &str = r#"
@@ -125,6 +125,16 @@ fn no_install_section_gives_an_empty_hint_and_no_prices() {
     assert_eq!(info.install_hint, "");
     assert_eq!(info.models[0].price_input_per_mtok, None);
     assert_eq!(info.models[0].default_effort, None);
+}
+
+#[test]
+fn a_row_says_where_its_backend_comes_from() {
+    let m = BackendManifest::parse(MANIFEST).unwrap();
+    assert_eq!(backend_info(&m).source.as_deref(), Some("builtin"));
+    let preset = plugin_info(&m, "kiro");
+    assert_eq!(preset.source.as_deref(), Some("plugin:kiro"));
+    assert_eq!(preset.id, "claude", "the rest is the manifest's");
+    assert_eq!(preset.models.len(), 1);
 }
 
 #[test]

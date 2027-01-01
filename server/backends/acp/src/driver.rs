@@ -99,11 +99,9 @@ impl AcpDriver {
                     name: "program".into(),
                     why: "an ACP agent needs its command".into(),
                 })?;
-        let windows = manifest
-            .seed
-            .as_ref()
-            .map(|s| s.windows.clone())
-            .unwrap_or_default();
+        // `[seed.windows]`, and the context of each listed model (a
+        // plugin's model list adds them).
+        let windows = manifest.windows();
         Ok(AcpDriver {
             start: start.clone(),
             program,

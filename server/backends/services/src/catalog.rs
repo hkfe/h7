@@ -72,6 +72,19 @@ pub fn backend_info(m: &BackendManifest) -> b::BackendInfo {
         enabled: None,
         experimental: None,
         why: None,
+        source: Some(BUILTIN.into()),
+    }
+}
+
+/// The `source` of a backend this build ships.
+pub const BUILTIN: &str = "builtin";
+
+/// What clients see of a preset the plugin `plugin` ships: `source` is
+/// `plugin:<name>`.
+pub fn plugin_info(m: &BackendManifest, plugin: &str) -> b::BackendInfo {
+    b::BackendInfo {
+        source: Some(format!("plugin:{plugin}")),
+        ..backend_info(m)
     }
 }
 

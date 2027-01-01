@@ -144,13 +144,22 @@ pub fn engines(
         .map_err(|e| ServerError::start("the claude backend", e))?;
     let codex = h7_backend_codex::CodexBackend::new()
         .map_err(|e| ServerError::start("the codex backend", e))?;
-    let acp =
+    let mut acp =
         h7_backend_acp::AcpBackend::new().map_err(|e| ServerError::start("the acp backend", e))?;
     // 0.5's built-in ACP agents, under the same ids.
-    let gemini = h7_backend_acp::AcpBackend::gemini()
+    let mut gemini = h7_backend_acp::AcpBackend::gemini()
         .map_err(|e| ServerError::start("the gemini backend", e))?;
-    let opencode = h7_backend_acp::AcpBackend::opencode()
+    let mut opencode = h7_backend_acp::AcpBackend::opencode()
         .map_err(|e| ServerError::start("the opencode backend", e))?;
+    // What installed plugins add (plugin API v3 V2.8): model lists, whose
+    // windows size a moved thread's seed, and the presets the person
+    // agreed to run. Read once, at start.
+    let offered = home
+        .map(h7_plugins_host::backends::offered)
+        .unwrap_or_default();
+    for backend in [&mut acp, &mut gemini, &mut opencode] {
+        with_models(&offered, backend);
+    }
     let program_for: Option<ProgramFor> = home.map(|home| {
         let home = home.to_path_buf();
         Arc::new(move |id: &str| crate::programs::program_for(&home, id)) as ProgramFor
@@ -163,13 +172,45 @@ pub fn engines(
         };
         Arc::new(f) as Arc<dyn EngineFactory>
     };
-    Ok(vec![
+    let mut built = vec![
         factory(Arc::new(claude)),
         factory(Arc::new(codex)),
         factory(Arc::new(acp)),
         factory(Arc::new(gemini)),
         factory(Arc::new(opencode)),
-    ])
+    ];
+    let ids: Vec<String> = (built.iter())
+        .map(|f| f.manifest().backend.id.clone())
+        .collect();
+    let taken: Vec<&str> = ids.iter().map(String::as_str).collect();
+    for (plugin, preset) in offered.presets_without(&taken) {
+        match h7_backend_acp::AcpBackend::from_preset(preset.manifest.clone()) {
+            Ok(mut backend) => {
+                with_models(&offered, &mut backend);
+                built.push(factory(Arc::new(backend)));
+            }
+            Err(e) => tracing::warn!(
+                plugin = %plugin,
+                backend = %preset.id(),
+                error = %e,
+                "a plugin's preset is not valid; it is left out"
+            ),
+        }
+    }
+    Ok(built)
+}
+
+/// Adds the model lists plugins ship for `backend` to it.
+fn with_models(
+    offered: &h7_plugins_host::backends::Offered,
+    backend: &mut h7_backend_acp::AcpBackend,
+) {
+    let id = h7_backend_contract::Backend::id(backend).to_owned();
+    for (plugin, list) in offered.lists_for(&id) {
+        if let Err(e) = backend.add_models(list) {
+            h7_plugins_host::backends::not_added(plugin, &id, &e);
+        }
+    }
 }
 
 /// The process pool `[limits] process_pool` asks for: `None` when it is 0

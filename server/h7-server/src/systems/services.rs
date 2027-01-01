@@ -15,7 +15,7 @@
 //! host once it starts ([`PluginToolRunner`]; plugin API v3 14.1).
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use bytes::Bytes;
@@ -255,6 +255,29 @@ pub fn backend_manifests() -> Result<Vec<BackendManifest>, ServerError> {
     ])
 }
 
+/// The `backends` catalog: the build's backends with the model lists
+/// installed plugins ship, then each preset a plugin ships that the
+/// person agreed to run, listed with `source = "plugin:<name>"` (plugin
+/// API v3 V2.8). Read once, when the server starts.
+pub fn backend_catalog(home: &Path) -> Result<h7_backend_services::ManifestCatalog, ServerError> {
+    let offered = h7_plugins_host::backends::offered(home);
+    let mut manifests = backend_manifests()?;
+    for m in &mut manifests {
+        offered.add_models(m);
+    }
+    let mut catalog = h7_backend_services::catalog(&manifests);
+    let taken: Vec<&str> = manifests.iter().map(|m| m.backend.id.as_str()).collect();
+    for (plugin, preset) in offered.presets_without(&taken) {
+        let mut m = preset.manifest.clone();
+        offered.add_models(&mut m);
+        catalog
+            .0
+            .0
+            .push(h7_backend_services::plugin_info(&m, plugin));
+    }
+    Ok(catalog)
+}
+
 /// Claude Code's folder, for the history service: `CLAUDE_CONFIG_DIR`, else
 /// `~/.claude`. Read only, and only when a client calls `history`.
 fn claude_dir() -> PathBuf {
@@ -440,7 +463,7 @@ impl ServicesSystem {
         let threads = h7_svc_threads::Threads::new(store.clone())
             .map_err(|e| ServerError::start("the threads service", e))?
             .with_summaries(Arc::new(TreeSummaries(replicator.clone())));
-        let mut backends = h7_backend_services::catalog(&backend_manifests()?);
+        let mut backends = backend_catalog(at.home)?;
         // Each entry says whether config.toml turns it on (as in 0.5).
         let switches = crate::backend_switch::Switches::read(at.home);
         for info in &mut backends.0.0 {
