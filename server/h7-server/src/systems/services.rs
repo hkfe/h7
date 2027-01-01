@@ -735,6 +735,12 @@ impl ServicesSystem {
             .await
             .map_err(|e| ServerError::start("the catalog", e))?;
         ctx.replicator.appended(built.catalog.log());
+        // The log keeps plugin tools from the last run. None runs until
+        // the plugin host starts and lists them again, so they go.
+        let (tools, at) = &built.tools;
+        if let Err(e) = tools.sync_plugins(at, Vec::new()).await {
+            tracing::warn!("the plugins' tools from the last run were not removed: {e}");
+        }
         // A notice raised while the server came up had no replicator to tell.
         if let Ok(log) = service_address(&ctx.core.node, h7_svc_notices::KEY) {
             ctx.replicator.appended(&log);

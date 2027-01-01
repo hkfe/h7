@@ -662,6 +662,8 @@ impl PluginHost {
         let parking = s.shared.hooks.parking(name);
         kernel.park(&addr).await.map_err(HostError::Kernel)?;
         drop(parking);
+        // Its tools are offered again: a lazy one's before it loads.
+        s.shared.tools.forget(name);
         // A stop during the park is cleared too.
         kernel.revive(&addr);
         drop(kernel);
@@ -865,6 +867,7 @@ impl PluginHost {
             drop(parking);
             s.shared.books.revived(name);
             s.shared.hooks.forget(name);
+            s.shared.tools.forget(name);
             kernel.revive(&addr);
         }
         s.recompute_eager();
@@ -966,6 +969,7 @@ impl PluginHost {
         }
         s.shared.books.revived(name);
         s.shared.hooks.forget(name);
+        s.shared.tools.forget(name);
         s.recompute_eager();
         // Its event triggers go with it.
         crate::service::retrigger(s);

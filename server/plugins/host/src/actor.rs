@@ -868,13 +868,15 @@ impl PluginActor {
                     if let Some(call) = self.shared.tools.take(id, &self.name, self.inc) {
                         let (tool, input, thread, reply) =
                             (call.tool, call.input, call.thread, call.reply);
+                        // Its H7 name words a failure; `tool` finds the handler.
+                        let named = format!("{}.{tool}", self.name);
                         // A job that never runs drops `reply`: the caller
                         // hears the plugin stopped.
                         self.job(faults, Entry::Call, move |lua| {
                             let reply: tools::Reply = Box::new(move |outcome| {
                                 let _ = reply.send(outcome);
                             });
-                            tools::serve(lua, &tool, &input, thread.as_deref(), reply)
+                            tools::serve(lua, &named, &tool, &input, thread.as_deref(), reply)
                         })
                         .await;
                     }

@@ -16,7 +16,7 @@
 //! gateway's `deliver`, and the gateway tells it what windows say back
 //! (contract spec 5.5).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
@@ -356,6 +356,7 @@ impl PluginsSystem {
             let (tools, at) = services.tools()?;
             Some(tokio::spawn(feed_tools(
                 host.listings(),
+                host.tools().down(),
                 tools,
                 at,
                 core.node.clone(),
@@ -534,13 +535,18 @@ async fn feed_catalog(
 }
 
 /// The host's listed tools as the tools service lists them: each
-/// `<plugin>.<tool>`, owned by the plugin's address on `node`.
+/// `<plugin>.<tool>`, owned by the plugin's address on `node`. The tools
+/// of a plugin in `down` (its last incarnation stopped) are left out.
 pub fn listed_tools(
     listings: &Listings,
+    down: &BTreeSet<String>,
     node: &Address,
 ) -> Vec<h7_services_api::pb::tools::ToolInfo> {
     let mut out = Vec::new();
     for (plugin, l) in listings.iter() {
+        if down.contains(plugin) {
+            continue;
+        }
         let Ok(owner) = node.child("plugin", plugin) else {
             continue;
         };
@@ -559,17 +565,20 @@ pub fn listed_tools(
 }
 
 /// Lists the plugins' tools in the tools service at `at` now and after
-/// each change of the host's listings, until the host is gone: a plugin
-/// the host can start has its tools listed, a lazy one before it loads,
-/// and a removed plugin's tools go. A refused tool is logged.
+/// each change of the host's listings or of the plugins that are down,
+/// until the host is gone: a plugin the host can start has its tools
+/// listed, a lazy one before it loads, and the tools of a removed or
+/// stopped plugin go (plugin API v3 14.1). A refused tool is logged.
 async fn feed_tools(
     mut listings: watch::Receiver<Listings>,
+    mut down: watch::Receiver<BTreeSet<String>>,
     tools: Arc<h7_svc_tools::Tools>,
     at: Address,
     node: Address,
 ) {
     loop {
-        let now = listed_tools(&listings.borrow_and_update(), &node);
+        let gone = down.borrow_and_update().clone();
+        let now = listed_tools(&listings.borrow_and_update(), &gone, &node);
         match tools.sync_plugins(&at, now).await {
             Ok(refused) => {
                 for (name, e) in refused {
@@ -578,7 +587,11 @@ async fn feed_tools(
             }
             Err(e) => tracing::warn!("the plugins' tools were not listed: {e}"),
         }
-        if listings.changed().await.is_err() {
+        let changed = tokio::select! {
+            r = listings.changed() => r,
+            r = down.changed() => r,
+        };
+        if changed.is_err() {
             return;
         }
     }
@@ -651,7 +664,15 @@ impl System for PluginsSystem {
     }
 
     fn stop(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async move { self.undo() })
+        Box::pin(async move {
+            self.undo();
+            // With no host, no plugin runs its tools: they go.
+            if let Some((tools, at)) = self.services.as_ref().and_then(|s| s.tools())
+                && let Err(e) = tools.sync_plugins(&at, Vec::new()).await
+            {
+                tracing::warn!("the plugins' tools were not removed: {e}");
+            }
+        })
     }
 
     /// The plugins' intents go out through the gateway, and what windows

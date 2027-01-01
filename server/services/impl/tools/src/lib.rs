@@ -491,6 +491,11 @@ impl ToolsService<CallCtx> for Tools {
         req: t::UnregisterRequest,
     ) -> rt::BoxFuture<'a, Result<t::UnregisterReply, ToolsError>> {
         Box::pin(async move {
+            // The plugin host keeps `<plugin>.<tool>` in step with
+            // plugin.toml; a call cannot remove one.
+            if req.name.contains('.') {
+                return Ok(t::UnregisterReply { removed: false });
+            }
             let owner = ctx.caller().to_string();
             let _write = self.write.lock().await;
             let owned = self
@@ -536,6 +541,18 @@ impl ToolsService<CallCtx> for Tools {
                 .map(str::parse::<Address>)
                 .transpose()
                 .map_err(|e| ToolsError::Other(bad_argument(format!("thread: {e}"))))?;
+            // The caller's input, not the tool, is at fault here.
+            match serde_json::from_str::<serde_json::Value>(&req.input_json) {
+                Ok(serde_json::Value::Object(_)) => {}
+                Ok(_) => {
+                    let why = "input_json: a tool's input is a JSON object";
+                    return Err(ToolsError::Other(bad_argument(why)));
+                }
+                Err(e) => {
+                    let why = format!("input_json: not JSON: {e}");
+                    return Err(ToolsError::Other(bad_argument(why)));
+                }
+            }
             // No lock is held while the tool runs.
             let (output, is_error) = self
                 .runner

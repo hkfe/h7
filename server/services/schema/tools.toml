@@ -25,17 +25,17 @@ requires = { tool = "tools:register" }
 errors = ["h7/tools_bad_tool", "h7/tools_taken"]
 
 [calls.unregister]
-doc = "Removes a tool the caller owns."
+doc = "Removes a tool the caller owns. A <plugin>.<tool> name is never removed this way: the plugin host keeps those in step with plugin.toml."
 args = { name = { n = 1, type = "string" } }
 returns = { removed = { n = 1, type = "bool" } }
 requires = { tool = "tools:register" }
 
 [calls.invoke]
-doc = "Runs a tool with JSON input."
+doc = "Runs a tool with JSON input (an object). A plugin tool that fails or takes longer than its timeout_ms answers with is_error set and output that names the code, such as h7/tools_timeout."
 args = { name = { n = 1, type = "string" }, input_json = { n = 2, type = "string" }, thread = { n = 3, type = "address?" } }
 returns = { output = { n = 1, type = "string" }, is_error = { n = 2, type = "bool" } }
 requires = { tool = "tools:invoke" }
-errors = ["h7/tools_unknown", "h7/tools_failed", "h7/tools_timeout"]
+errors = ["h7/tools_unknown", "h7/tools_failed"]
 
 [events.tool_registered]
 doc = "A tool was registered."

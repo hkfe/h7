@@ -184,27 +184,39 @@ pub fn loaded(lua: &Lua) -> Vec<String> {
     }
 }
 
-/// Runs the plugin's handler for `tool` with `input_json` (the model's
-/// input, a JSON object) and `thread` (the calling thread's address, when
-/// known), as a task queued for the next
-/// [`Vm::deliver`](crate::rt::Vm::deliver). `reply` gets the outcome
-/// once. With no handler it gets [`Outcome::NoHandler`] at once.
+/// Runs the plugin's handler for `tool` (its name in `[tools]`) with
+/// `input_json` (the model's input, a JSON object) and `thread` (the
+/// calling thread's address, when known), as a task queued for the next
+/// [`Vm::deliver`](crate::rt::Vm::deliver). `named` is the tool's H7 name
+/// (`<plugin>.<tool>`), which a failure's message starts with. `reply`
+/// gets the outcome once. With no handler it gets [`Outcome::NoHandler`]
+/// at once.
 ///
-/// When the task cannot even start (the input is not JSON, or does not
-/// fit in the VM's heap), `reply` gets a failure and the error comes back
-/// too.
+/// Input that is not JSON is the caller's fault, not the plugin's:
+/// `reply` gets a failure and this returns `Ok`. When the task cannot
+/// start for another reason (the input does not fit in the VM's heap),
+/// `reply` gets a failure and the error comes back too.
 pub fn serve(
     lua: &Lua,
+    named: &str,
     tool: &str,
     input_json: &str,
     thread: Option<&str>,
     reply: Reply,
 ) -> mlua::Result<()> {
     let reply = Rc::new(RefCell::new(Some(reply)));
-    let out = begin(lua, tool, input_json, thread, &reply);
+    let input: serde_json::Value = match serde_json::from_str(input_json) {
+        Ok(input) => input,
+        Err(e) => {
+            let why = format!("the input is not JSON: {e}");
+            send(&reply, Outcome::Failed(failed(named, &why)));
+            return Ok(());
+        }
+    };
+    let out = begin(lua, named, tool, &input, thread, &reply);
     if let Err(err) = &out {
         let why = format!("the tool could not start: {}", cause_of(&err.to_string()));
-        send(&reply, Outcome::Failed(failed(tool, &why)));
+        send(&reply, Outcome::Failed(failed(named, &why)));
     }
     out
 }
@@ -216,15 +228,16 @@ fn send(reply: &Rc<RefCell<Option<Reply>>>, outcome: Outcome) {
     }
 }
 
-/// `h7/tools_failed` for `tool`, with its message filled.
-fn failed(tool: &str, why: &str) -> Failure {
+/// `h7/tools_failed` for the tool H7 names `named`, with its message
+/// filled.
+fn failed(named: &str, why: &str) -> Failure {
     let code = codes::TOOLS_FAILED;
     let next = (h7_errors::global().get(code))
         .map(|s| s.next.to_string())
         .unwrap_or_default();
     Failure {
         code: code.to_string(),
-        message: format!("{tool} failed: {why}"),
+        message: format!("{named} failed: {why}"),
         next,
     }
 }
@@ -232,8 +245,9 @@ fn failed(tool: &str, why: &str) -> Failure {
 /// [`serve`] up to the queued task.
 fn begin(
     lua: &Lua,
+    named: &str,
     tool: &str,
-    input_json: &str,
+    input: &serde_json::Value,
     thread: Option<&str>,
     reply: &Rc<RefCell<Option<Reply>>>,
 ) -> mlua::Result<()> {
@@ -246,9 +260,7 @@ fn begin(
         send(reply, Outcome::NoHandler);
         return Ok(());
     };
-    let input: serde_json::Value = serde_json::from_str(input_json)
-        .map_err(|e| thrown(codes::BAD_ARGUMENT, format!("the input is not JSON: {e}")))?;
-    let input = from_json(lua, &input)?;
+    let input = from_json(lua, input)?;
     let cx = lua.create_table()?;
     if let Some(thread) = thread {
         cx.raw_set("Thread", thread)?;
@@ -256,7 +268,7 @@ fn begin(
     cx.set_readonly(true);
     let answer = {
         let reply = Rc::clone(reply);
-        let tool = tool.to_string();
+        let named = named.to_string();
         lua.create_function(move |lua, out: MultiValue| {
             let mut out = out.into_iter();
             let ok = matches!(out.next(), Some(Value::Boolean(true)));
@@ -264,13 +276,13 @@ fn begin(
             let outcome = if ok {
                 match output(&first) {
                     Ok((text, is_error)) => Outcome::Output { text, is_error },
-                    Err(NotOutput(why)) => Outcome::Failed(failed(&tool, &why)),
+                    Err(NotOutput(why)) => Outcome::Failed(failed(&named, &why)),
                 }
             } else {
                 let raised = crate::errors::checked(lua, first)?;
                 let failure = crate::tasks::failure_of(&raised);
                 if failure.code == codes::PLUGIN_TASK_FAILED.as_str() {
-                    Outcome::Failed(failed(&tool, &failure.message))
+                    Outcome::Failed(failed(&named, &failure.message))
                 } else {
                     Outcome::Failed(failure)
                 }
@@ -282,13 +294,13 @@ fn begin(
     let task = lua.create_thread(held.runner.clone())?;
     let on_error: OnError = {
         let reply = Rc::clone(reply);
-        let tool = tool.to_string();
+        let named = named.to_string();
         Box::new(move |err| {
             let why = cause_of(&err.to_string());
-            send(&reply, Outcome::Failed(failed(&tool, &why)));
+            send(&reply, Outcome::Failed(failed(&named, &why)));
         })
     };
-    let name: Rc<str> = format!("tool:{tool}").into();
+    let name: Rc<str> = format!("tool:{named}").into();
     let args = vec![
         Value::Function(f),
         Value::Function(answer),

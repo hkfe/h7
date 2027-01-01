@@ -5,7 +5,9 @@
 //! The host lists every plugin's `[tools]` in the catalog listing
 //! ([`crate::listing`]); the server writes them to `svc/tools` as
 //! `<plugin>.<tool>`, owned by `plugin/<plugin>`. So a lazy plugin's tools
-//! are listed before it loads, and a removed plugin's go.
+//! are listed before it loads, and a removed plugin's go. A plugin whose
+//! incarnation stopped (it crashed, was parked or stopped) is in
+//! [`ToolRegistry::down`], and its tools go until it starts again.
 //!
 //! A call goes to the running incarnation of the plugin: the registry
 //! numbers it, wakes the plugin's actor, and the actor runs the Luau
@@ -14,7 +16,7 @@
 //! errors by their class ([`h7_svc_tools::model_text`]), never with the
 //! next step written for people.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
 
@@ -24,7 +26,7 @@ use h7_plugins_runtime::future::Failure;
 use h7_plugins_runtime::tools::Outcome;
 use h7_services_api::pb::tools as t;
 use h7_services_api::rt;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use crate::actor::{Stamped, Wake};
 
@@ -65,12 +67,25 @@ struct Inner {
     live: BTreeMap<String, Live>,
     calls: BTreeMap<u64, Pending>,
     next: u64,
+    /// By plugin: the incarnation that started last, tools or not.
+    last: BTreeMap<String, u64>,
 }
 
 /// The host's tool registry. One per plugin host, shared by its actors.
-#[derive(Default)]
 pub struct ToolRegistry {
     inner: Mutex<Inner>,
+    /// The plugins whose last incarnation stopped: their tools are not
+    /// offered. A lazy plugin that never ran is not in it.
+    down: watch::Sender<BTreeSet<String>>,
+}
+
+impl Default for ToolRegistry {
+    fn default() -> ToolRegistry {
+        ToolRegistry {
+            inner: Mutex::default(),
+            down: watch::Sender::new(BTreeSet::new()),
+        }
+    }
 }
 
 impl ToolRegistry {
@@ -81,22 +96,53 @@ impl ToolRegistry {
     /// Incarnation `inc` of `plugin` started with `tools` (name to
     /// timeout in ms). A plugin with none is not listed.
     pub fn started(&self, plugin: &str, inc: u64, ctx: Ctx, tools: BTreeMap<String, u64>) {
-        let mut g = self.lock();
-        if tools.is_empty() {
-            g.live.remove(plugin);
-        } else {
-            g.live.insert(plugin.to_string(), Live { inc, ctx, tools });
+        {
+            let mut g = self.lock();
+            if tools.is_empty() {
+                g.live.remove(plugin);
+            } else {
+                g.live.insert(plugin.to_string(), Live { inc, ctx, tools });
+            }
         }
+        self.up(plugin, inc);
+    }
+
+    /// Incarnation `inc` of `plugin` is the last one to start: it is not
+    /// down.
+    fn up(&self, plugin: &str, inc: u64) {
+        self.lock().last.insert(plugin.to_string(), inc);
+        self.down.send_if_modified(|d| d.remove(plugin));
     }
 
     /// Incarnation `inc` of `plugin` went away, for whatever reason. Its
-    /// waiting calls end unanswered.
+    /// waiting calls end unanswered, and its tools are no longer offered
+    /// unless a later incarnation started.
     pub fn stopped(&self, plugin: &str, inc: u64) {
-        let mut g = self.lock();
-        if g.live.get(plugin).is_some_and(|l| l.inc == inc) {
-            g.live.remove(plugin);
+        let last = {
+            let mut g = self.lock();
+            if g.live.get(plugin).is_some_and(|l| l.inc == inc) {
+                g.live.remove(plugin);
+            }
+            g.calls.retain(|_, c| !(c.plugin == plugin && c.inc == inc));
+            g.last.get(plugin) == Some(&inc)
+        };
+        if last {
+            self.down.send_if_modified(|d| d.insert(plugin.to_string()));
         }
-        g.calls.retain(|_, c| !(c.plugin == plugin && c.inc == inc));
+    }
+
+    /// The person reloaded, updated or removed `plugin`, after its
+    /// incarnation was parked: it is no longer down. A lazy one is offered
+    /// again before it loads; an eager one starts again.
+    pub fn forget(&self, plugin: &str) {
+        self.lock().last.remove(plugin);
+        self.down.send_if_modified(|d| d.remove(plugin));
+    }
+
+    /// The plugins whose tools are not offered, because their last
+    /// incarnation stopped. It changes as plugins start and stop.
+    pub fn down(&self) -> watch::Receiver<BTreeSet<String>> {
+        self.down.subscribe()
     }
 
     /// Runs `plugin`'s handler for `tool` (its name in `[tools]`) with
@@ -358,6 +404,29 @@ mod tests {
         );
         let (text, _) = answer("notes.search", Ran::Outcome(Outcome::NoHandler));
         assert!(text.contains("notes gives it no handler"), "{text}");
+    }
+
+    #[test]
+    fn a_stopped_plugin_is_down_until_it_starts_or_is_forgotten() {
+        let tools = ToolRegistry::default();
+        let down = tools.down();
+        // Never started (a lazy plugin that has not loaded): not down.
+        tools.stopped("notes", 1);
+        assert!(down.borrow().is_empty());
+        tools.up("notes", 1);
+        tools.stopped("notes", 1);
+        assert!(down.borrow().contains("notes"));
+        tools.up("notes", 2);
+        assert!(down.borrow().is_empty());
+        // An old incarnation that ends late changes nothing.
+        tools.stopped("notes", 1);
+        assert!(down.borrow().is_empty());
+        tools.stopped("notes", 2);
+        tools.forget("notes");
+        assert!(down.borrow().is_empty());
+        // A stop seen after the forget does not put it back.
+        tools.stopped("notes", 2);
+        assert!(down.borrow().is_empty());
     }
 
     #[tokio::test]

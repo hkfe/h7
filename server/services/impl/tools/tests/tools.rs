@@ -664,3 +664,46 @@ async fn a_plugin_tool_must_be_named_for_its_owner() {
         err.message
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_cannot_unregister_the_tools_the_host_lists() {
+    let env = TestEnv::new();
+    let svc = Tools::new(env.store(), Arc::new(Echo));
+    let notes = plugin(&env, "notes");
+    let at = notes.service().clone();
+    svc.sync_plugins(&at, vec![offered(&notes, "search", "Search notes")])
+        .await
+        .unwrap();
+    let gone = t::UnregisterRequest {
+        name: "notes.search".into(),
+    };
+    assert!(
+        !call::<t::UnregisterReply>(&svc, &notes, "unregister", gone)
+            .await
+            .unwrap()
+            .removed
+    );
+    assert_eq!(listed(&svc, &notes).await[0].name, "notes.search");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn input_that_is_not_a_json_object_is_bad_argument() {
+    let env = TestEnv::new();
+    let svc = Tools::new(env.store(), Arc::new(Echo));
+    let notes = plugin(&env, "notes");
+    assert!(registered(&svc, &notes, reg("search")).await.unwrap());
+    let agent = env.i1(&["tools:invoke"]);
+    for input in ["not json", "", "[1]", "3"] {
+        let req = t::InvokeRequest {
+            input_json: input.into(),
+            ..invoke("search", None)
+        };
+        assert_eq!(
+            call::<t::InvokeReply>(&svc, &agent, "invoke", req)
+                .await
+                .unwrap_err(),
+            "h7/bad_argument",
+            "{input:?}"
+        );
+    }
+}
