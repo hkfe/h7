@@ -1,0 +1,8 @@
+schema = 4
+name = "guard"
+version = "1.0.0"
+description = "test"
+[hooks.tool_check]
+why = "Stops git push while tests fail."
+priority = 5
+fail = "deny"

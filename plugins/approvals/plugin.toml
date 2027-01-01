@@ -1,6 +1,6 @@
 schema = 4
 name = "approvals"
-version = "0.8.0"
+version = "0.9.0"
 description = "Deny and ask lists for tool approvals, on top of H7's own rules"
 authors = ["h7"]
 license = "MIT"
@@ -23,11 +23,11 @@ type = "list"
 item = "string"
 default = []
 title = "Deny"
-help = "Tool calls H7 refuses: `Tool` or `Tool(glob)`, such as Bash(rm -rf *) or Write(**/.env)."
+help = "Tool calls H7 refuses: `kind` or `kind(glob)`, such as run(rm -rf *) or edit(**/.env). A kind is run, edit, create, look, web, agent, plan, mcp or other; a plugin tool is plugin.tool. A rule holds on every backend."
 
 [settings.ask]
 type = "list"
 item = "string"
 default = []
 title = "Ask"
-help = "Tool calls H7 always asks you about, even when a rule you kept would allow them: Bash(git push*)."
+help = "Tool calls H7 always asks you about, even when a rule you kept would allow them: run(git push*)."

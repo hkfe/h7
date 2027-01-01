@@ -407,6 +407,7 @@
 "h7/thread_route_denied" = { since = "0.6.0" }
 "h7/thread_route_mirrored" = { since = "0.6.0" }
 "h7/thread_route_unknown" = { since = "0.6.0" }
+"h7/thread_rule_backend_bound" = { since = "0.6.0" }
 "h7/thread_session_failed" = { since = "0.6.0" }
 "h7/thread_state" = { since = "0.6.0" }
 "h7/threads_bad_cwd" = { since = "0.6.0" }
