@@ -866,6 +866,7 @@ async fn two_providers_of_an_interface_get_a_setting_that_picks_the_winner() {
     let set = c::SetRequest {
         id: "interfaces/search".into(),
         value: "zed".into(),
+        ..Default::default()
     };
     f.call(&t, "set", set).await.unwrap();
     assert_eq!(
@@ -933,6 +934,7 @@ async fn a_picker_provider_is_offered_in_ui_picker_and_the_window_draws_by_defau
     let set = |value: &str| c::SetRequest {
         id: "ui/picker".into(),
         value: value.into(),
+        ..Default::default()
     };
     f.call(&t, "set", set("fuzzy")).await.unwrap();
     let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
