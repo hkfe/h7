@@ -689,6 +689,9 @@ pub const PLUGIN_FOLDER: Code = Code::new("h7/plugin_folder");
 /// `h7/plugin_header_mismatch`
 pub const PLUGIN_HEADER_MISMATCH: Code = Code::new("h7/plugin_header_mismatch");
 
+/// `h7/plugin_health_timeout`
+pub const PLUGIN_HEALTH_TIMEOUT: Code = Code::new("h7/plugin_health_timeout");
+
 /// `h7/plugin_hook_bad_verdict`
 pub const PLUGIN_HOOK_BAD_VERDICT: Code = Code::new("h7/plugin_hook_bad_verdict");
 

@@ -231,6 +231,7 @@ export type ErrorCode =
 	| "h7/plugin_flood"
 	| "h7/plugin_folder"
 	| "h7/plugin_header_mismatch"
+	| "h7/plugin_health_timeout"
 	| "h7/plugin_hook_bad_verdict"
 	| "h7/plugin_hook_fault"
 	| "h7/plugin_hook_timeout"

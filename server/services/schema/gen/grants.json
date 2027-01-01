@@ -636,7 +636,7 @@
       "params": {}
     },
     "plugin": {
-      "version": "1.4.0",
+      "version": "1.5.0",
       "local": false,
       "scopes": {
         "command": {
@@ -660,6 +660,17 @@
           "eager": false,
           "tiers": [],
           "methods": ["plugin.exports"]
+        },
+        "health": {
+          "doc": "Run a plugin's health().",
+          "basic": false,
+          "implies": [],
+          "grantable": true,
+          "sensitive": false,
+          "consent": "none",
+          "eager": false,
+          "tiers": [],
+          "methods": ["plugin.health"]
         },
         "invoke": {
           "doc": "Call a plugin's exported functions.",
@@ -698,7 +709,7 @@
       "params": {}
     },
     "plugins": {
-      "version": "1.10.0",
+      "version": "1.11.0",
       "local": false,
       "scopes": {
         "hooks": {
@@ -732,7 +743,7 @@
           "consent": "none",
           "eager": false,
           "tiers": [],
-          "methods": ["plugins.list", "plugins.log"]
+          "methods": ["plugins.health", "plugins.list", "plugins.log"]
         }
       },
       "params": {}
@@ -1602,6 +1613,12 @@
       "isolation": "I4",
       "status": "served"
     },
+    "plugin.health": {
+      "tool": "plugin:health",
+      "workspace": "none",
+      "isolation": "I4",
+      "status": "served"
+    },
     "plugin.invoke": {
       "tool": "plugin:invoke",
       "workspace": "none",
@@ -1622,6 +1639,12 @@
     },
     "plugin.ui_event": {
       "tool": "plugin:ui",
+      "workspace": "none",
+      "isolation": "I4",
+      "status": "served"
+    },
+    "plugins.health": {
+      "tool": "plugins:read",
       "workspace": "none",
       "isolation": "I4",
       "status": "served"
