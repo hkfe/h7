@@ -258,10 +258,13 @@ async fn apply_pick(
     caller: Option<&Caller>,
     named: Option<&t::Route>,
 ) -> Result<Applied, CatalogError> {
+    // A missing tool is the caller's to fix (error codes spec 6.4).
     if !ctx.allows(THREAD_CONTROL) {
-        return Err(other(denied(format!(
-            "a pick changes {thread}'s settings, which needs {THREAD_CONTROL}"
-        ))));
+        return Err(other(ServiceError::new(
+            codes::TOOL_NOT_GRANTED.as_str(),
+            format!("a pick changes {thread}'s settings, which needs {THREAD_CONTROL}"),
+            "ask for a grant that lists this tool",
+        )));
     }
     // The account the thread runs or waits for: the route it last named,
     // else the pick.

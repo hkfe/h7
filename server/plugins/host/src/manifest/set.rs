@@ -58,7 +58,7 @@ pub fn check_set(
                 name,
                 Problem::core(
                     name,
-                    codes::legacy::API_MISMATCH,
+                    codes::PLUGIN_API_MISMATCH,
                     format!("{name} needs plugin API {}; this H7 has {api}", m.h7.api),
                 )
                 .with_key(key),
@@ -69,7 +69,7 @@ pub fn check_set(
                 name,
                 Problem::core(
                     name,
-                    codes::legacy::H7_TOO_OLD,
+                    codes::PLUGIN_NEEDS_NEWER_H7,
                     format!("{name} needs H7 {min} or newer; this is {h7}"),
                 )
                 .with_key(vec!["h7".into(), "min".into()]),
@@ -83,7 +83,7 @@ pub fn check_set(
                     name,
                     Problem::core(
                         name,
-                        codes::legacy::DEP_MISSING,
+                        codes::PLUGIN_DEP_MISSING,
                         format!("{name} needs {dep} ({}), which is not installed", d.req),
                     )
                     .with_key(key)
@@ -94,7 +94,7 @@ pub fn check_set(
                     name,
                     Problem::core(
                         name,
-                        codes::legacy::DEP_VERSION,
+                        codes::PLUGIN_DEP_VERSION,
                         format!(
                             "{name} needs {dep} {}; {} is installed",
                             d.req, other.version
@@ -120,7 +120,7 @@ pub fn check_set(
         for name in &cycle {
             blocked.entry(name.clone()).or_default().push(Problem::core(
                 name,
-                codes::legacy::DEP_CYCLE,
+                codes::PLUGIN_DEP_CYCLE,
                 format!("{text} need each other in a cycle"),
             ));
         }
@@ -165,7 +165,7 @@ pub fn check_set(
                 .or_default()
                 .push(Problem::core(
                     loser,
-                    codes::legacy::CONFLICT,
+                    codes::PLUGIN_CONFLICT,
                     format!("{why}; {loser} is not loaded, {winner} is"),
                 ));
         }
@@ -305,7 +305,7 @@ fn propagate(plugins: &BTreeMap<&str, &Manifest>, blocked: &mut BTreeMap<String,
         for (name, dep) in more {
             let p = Problem::core(
                 &name,
-                codes::legacy::DEP_BLOCKED,
+                codes::PLUGIN_DEP_BLOCKED,
                 format!("{name} needs {dep}, which cannot load"),
             )
             .with_key(vec!["dependencies".into(), dep]);

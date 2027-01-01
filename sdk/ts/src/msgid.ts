@@ -4,6 +4,7 @@
 // one generator's ids strictly increase even if the clock goes back.
 
 import { H7Error } from "./errors.js"
+import { Codes } from "./gen/errors.js"
 
 const MAX_MS = 2 ** 48 - 1
 const COUNTER_END = 1n << 74n
@@ -62,7 +63,7 @@ export function idHex(id: Uint8Array): string {
 }
 
 export function idFromHex(s: string): Uint8Array {
-  if (!/^[0-9a-f]{32}$/.test(s)) throw H7Error.sdk("h7/sdk_decode", `message id ${JSON.stringify(s)}`)
+  if (!/^[0-9a-f]{32}$/.test(s)) throw H7Error.sdk(Codes.SDK_DECODE, `message id ${JSON.stringify(s)}`)
   return Uint8Array.from({ length: 16 }, (_, i) => Number.parseInt(s.slice(i * 2, i * 2 + 2), 16))
 }
 

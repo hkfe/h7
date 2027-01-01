@@ -363,6 +363,7 @@ pub(super) fn run(
                 tone: i::Tone::Error as i32,
                 code: Some(PLUGIN_ERROR.to_string()),
                 next: Some("/plugin log shows the error".into()),
+                problem: None,
             };
             if let Err(e) = settle(&lua, &failed, Some(reply), false) {
                 Vm::note(&lua, &e);
@@ -534,6 +535,7 @@ fn unhandled(lua: &Lua, inv: &Rc<Inv>) -> mlua::Result<()> {
         tone: i::Tone::Error as i32,
         code: Some(COMMAND_UNHANDLED.to_string()),
         next: Some("/plugin log shows what it did".into()),
+        problem: None,
     };
     Outbox::post(
         lua,
@@ -607,9 +609,10 @@ fn target_of(
         Value::Nil => Ok((caller_target(&ctx.caller), true)),
         Value::String(s) if all && is_all(&s) => {
             if !may_broadcast(lua) {
-                // `"all"` without the ui scope `broadcast`.
+                // `"all"` without the ui scope `broadcast`: a missing
+                // scope, the caller's to fix (error codes spec 6.4).
                 return Err(thrown(
-                    codes::DENIED,
+                    codes::TOOL_NOT_GRANTED,
                     format!(
                         "{what}: \"all\" needs the ui scope broadcast, which only official plugins have"
                     ),
@@ -692,6 +695,7 @@ fn failed_with(err: &Table) -> mlua::Result<i::Reply> {
         tone: i::Tone::Error as i32,
         code: Some(code),
         next: text("next")?.filter(|n| !n.is_empty()),
+        problem: None,
     })
 }
 
@@ -727,6 +731,7 @@ fn reply_of(what: &str, spec: Value) -> mlua::Result<i::Reply> {
             tone: i::Tone::Normal as i32,
             code: None,
             next: None,
+            problem: None,
         }),
         Value::Table(t) => {
             let text: String = field(&t, "ReplySpec", "Text")?;
@@ -736,6 +741,7 @@ fn reply_of(what: &str, spec: Value) -> mlua::Result<i::Reply> {
                 tone: tone_of(what, tone)?,
                 code: None,
                 next: None,
+                problem: None,
             })
         }
         other => Err(bad_argument(format!(
@@ -849,6 +855,7 @@ fn note_intent(
             tone: tone_of(what, opts.tone)?,
             ttl_ms,
             group: opts.group.filter(|g| !g.is_empty()),
+            problem: None,
         }),
         ..intent(i::IntentKind::Notify)
     };
@@ -1091,6 +1098,7 @@ fn invocation(
                         tone: i::Tone::Error as i32,
                         code: None,
                         next: None,
+                        problem: None,
                     },
                 };
                 match &ctx.inv {
