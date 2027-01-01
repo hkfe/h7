@@ -4,6 +4,7 @@
 
 pub mod actor;
 pub mod audit;
+pub mod backends;
 pub mod books;
 pub mod catalog;
 pub mod clock;

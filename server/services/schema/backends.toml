@@ -1,15 +1,16 @@
 #:schema ./schema.json
-# Which backends and models exist (from each backend.toml, spec 11) and
+# Which backends and models exist (from each backend.toml, spec 11, and
+# the presets and model lists plugins ship, plugin API v3 V2.8) and
 # one-shot helper completions (0.5 Model.Complete; Plan 9's helper queue).
 [service]
 name = "Backends"
 key = "backends"
-version = "1.0.0"
+version = "1.1.0"
 doc = "Backends, their models, and helper completions."
 
 [types.ModelInfo]
 doc = "A model a backend offers."
-fields = { id = { n = 1, type = "string" }, name = { n = 2, type = "string" }, description = { n = 3, type = "string" }, context = { n = 4, type = "u64" }, max_output = { n = 5, type = "u64" }, efforts = { n = 6, type = "list<string>" }, default_effort = { n = 7, type = "string?" }, images = { n = 8, type = "bool" }, default = { n = 9, type = "bool" }, hidden = { n = 10, type = "bool" }, price_input_per_mtok = { n = 11, type = "f64?" }, price_output_per_mtok = { n = 12, type = "f64?" } }
+fields = { id = { n = 1, type = "string" }, name = { n = 2, type = "string" }, description = { n = 3, type = "string" }, context = { n = 4, type = "u64" }, max_output = { n = 5, type = "u64" }, efforts = { n = 6, type = "list<string>" }, default_effort = { n = 7, type = "string?" }, images = { n = 8, type = "bool" }, default = { n = 9, type = "bool" }, hidden = { n = 10, type = "bool" }, price_input_per_mtok = { n = 11, type = "f64?" }, price_output_per_mtok = { n = 12, type = "f64?" }, source = { n = 13, type = "string?", doc = "builtin, or plugin:<name> for a model a plugin's model list or preset adds. Unset (and before 1.1) reads as builtin." } }
 
 [types.ModeInfo]
 doc = "A mode a backend offers."
@@ -17,7 +18,7 @@ fields = { id = { n = 1, type = "string" }, name = { n = 2, type = "string" }, d
 
 [types.BackendInfo]
 doc = "A backend: kind is cli or api; subagents is none, opaque or mirrored. enabled says whether threads may run on it, experimental whether config.toml must turn it on, and why how to turn it on when it is off."
-fields = { id = { n = 1, type = "string" }, name = { n = 2, type = "string" }, kind = { n = 3, type = "string" }, fork = { n = 4, type = "bool" }, resume = { n = 5, type = "bool" }, subagents = { n = 6, type = "string" }, images = { n = 7, type = "bool" }, steer = { n = 8, type = "bool" }, models = { n = 9, type = "list<ModelInfo>" }, modes = { n = 10, type = "list<ModeInfo>" }, install_hint = { n = 11, type = "string" }, enabled = { n = 12, type = "bool?" }, experimental = { n = 13, type = "bool?" }, why = { n = 14, type = "string?" } }
+fields = { id = { n = 1, type = "string" }, name = { n = 2, type = "string" }, kind = { n = 3, type = "string" }, fork = { n = 4, type = "bool" }, resume = { n = 5, type = "bool" }, subagents = { n = 6, type = "string" }, images = { n = 7, type = "bool" }, steer = { n = 8, type = "bool" }, models = { n = 9, type = "list<ModelInfo>" }, modes = { n = 10, type = "list<ModeInfo>" }, install_hint = { n = 11, type = "string" }, enabled = { n = 12, type = "bool?" }, experimental = { n = 13, type = "bool?" }, why = { n = 14, type = "string?" }, source = { n = 15, type = "string?", doc = "builtin, or plugin:<name> for a preset a plugin ships. Unset (and before 1.1) reads as builtin." } }
 
 [calls.list]
 doc = "Every backend."
@@ -77,3 +78,11 @@ basic = true
 
 [scopes.complete]
 doc = "Ask a backend's model for short helper answers, from your token budget."
+
+# A plugin's backends/<id>.toml presets: each names a program H7 runs as
+# an agent. The lock records each preset's program and arguments, and a
+# change asks again. Model lists (models/<backend>.toml) need no scope.
+[scopes.preset]
+doc = "Add agents to the backend list: each runs a program the plugin names, with the arguments it gives."
+sensitive = true
+consent = "install"

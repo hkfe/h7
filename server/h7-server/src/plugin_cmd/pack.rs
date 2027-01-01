@@ -267,6 +267,19 @@ fn layout(dir: &Path) -> Result<Vec<String>, PluginCmdError> {
                     }
                 }
             }
+            // Presets and model lists (plugin API v3 V2.8): data only.
+            ("backends" | "models", Kind::Dir) => {
+                for (file, kind) in entries(&dir.join(&name))? {
+                    match kind {
+                        Kind::File(_) if file.ends_with(".toml") => {
+                            found.push(format!("{name}/{file}"));
+                        }
+                        _ => problems.push(format!(
+                            "{name}/{file}: {name}/ holds only .toml files, with no folders"
+                        )),
+                    }
+                }
+            }
             _ => problems.push(format!("{name} is not part of a plugin folder (spec 13.1)")),
         }
     }
