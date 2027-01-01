@@ -4413,7 +4413,28 @@ export class App {
         this.answering.delete(requestId)
         taken?.()
       })
-      .catch((error) => this.unanswered("could not answer", error, session.session_id, requestId))
+      .catch((error) => {
+        if (answer.decision === "always" && this.offerGone(error, session.session_id, requestId)) return
+        void this.unanswered("could not answer", error, session.session_id, requestId)
+      })
+  }
+
+  /**
+   * The server refused "always" for a plugin tool whose offer the card made
+   * up (a 0.6 server sends none): a hook took the offer away. The card
+   * comes back without the option, so the person can allow or deny it.
+   */
+  private offerGone(error: unknown, sessionId: string, requestId: string): boolean {
+    const card = this.answering.get(requestId)
+    if (card?.kind !== "approval" || !card.plugin || card.always !== undefined) return false
+    if ((error as { code?: string }).code !== "bad_request") return false
+    this.answering.delete(requestId)
+    if (this.session?.session_id !== sessionId || this.cards.some((c) => cardId(c) === requestId)) return true
+    card.scopes = []
+    this.cards.push(card)
+    this.showToast("This approval does not offer always allow: allow or deny it")
+    this.changed()
+    return true
   }
 
   /** An item put in at `at`: the unfolded items at or after it move one on (a batch's key is `-(first + 1)`). */

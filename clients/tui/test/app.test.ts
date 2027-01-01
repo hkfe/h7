@@ -1111,6 +1111,27 @@ test("a plugin tool's card fills its confirm text and always allows the tool by 
   expect(sent(w, "session.approve")[0]).toMatchObject({ request_id: "t1", decision: "always" })
 })
 
+// A hook can take the offer away (tool.check or an approvals hook): the
+// server refuses "always", and the card comes back without it.
+test("a plugin tool's card whose offer a hook took away comes back without always allow", async () => {
+  w = await world()
+  serverSays(w, { kind: "approval_needed", request_id: "t3", tool: "notes.search", input: { query: "milk" } })
+  w.server.refuse.set("session.approve", "this approval does not offer that always scope")
+  w.server.refuseCode.set("session.approve", "bad_request")
+  w.advance(GUARD_MS)
+  press(w.app, { name: "char", char: "2" })
+  await waitFor(() => w.app.cards.length === 1 && sent(w, "session.approve").length > 0, "the card back")
+  const card = w.app.cards[0]!
+  if (card.kind !== "approval") throw new Error("not an approval")
+  expect(approvalOptions(card).map((o) => o.label)).toEqual(["Yes", "No, and tell it what to do differently (esc)"])
+  expect(hasText(w.app, "could not answer")).toBe(false)
+  w.server.refuse.delete("session.approve")
+  w.advance(GUARD_MS)
+  press(w.app, { name: "char", char: "1" })
+  await waitFor(() => sent(w, "session.approve").length > 1, "the allow")
+  expect(sent(w, "session.approve").at(-1)).toMatchObject({ request_id: "t3", decision: "allow" })
+})
+
 test("a plugin tool's card stays as it is when the server cannot list its tools", async () => {
   w = await world()
   Object.assign(w.app.server, { tools: async () => Promise.reject(new Error("refused")) })

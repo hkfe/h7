@@ -44,7 +44,10 @@ export const WHERE: Record<ApproveScope, string> = { session: "this session", fo
 
 /**
  * The rule "don't ask again" keeps: the server's, or for a plugin tool its
- * H7 name, which the server keeps for every plugin tool (plugin API v3 14.1).
+ * H7 name (plugin API v3 14.1). A 0.6 server sends no offer with the
+ * approval, so the card offers the session for a plugin tool. A hook can
+ * take that offer away: the server then refuses the answer and the card
+ * comes back with no scopes, so without the option.
  */
 export const alwaysRule = (card: Approval) => card.always ?? card.plugin?.rule
 
