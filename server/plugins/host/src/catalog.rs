@@ -170,8 +170,8 @@ pub fn uses(m: &Manifest, grants: &'static [ServiceGrant]) -> Result<Uses, UseEr
 /// scope that holds their calls. Each `[hooks.<key>]` adds its point's
 /// scope (`hooks:check`), as a program adds `exec:<program>` (plugin API
 /// v3 8.4); a `hooks` entry under `[services]` is refused. A
-/// `[schedule.<name>]` adds the Schedule service and `schedule:jobs`
-/// (plugin API v3 23.5).
+/// `[schedule.<name>]` adds the Schedule service, `schedule:jobs` and
+/// `schedule:subscribe` (plugin API v3 23.5).
 pub fn uses_for(
     m: &Manifest,
     grants: &'static [ServiceGrant],
@@ -238,6 +238,11 @@ pub fn uses_for(
         let def = by_key(SCHEDULE).ok_or_else(no_such)?;
         out.names.insert(def.name.to_string());
         out.tools.insert(format!("{SCHEDULE}:{}", scope.name));
+        // The runtime opens the service's events when it builds the
+        // table, as for a listed service.
+        if EVENTS.iter().any(|e| e.service == grant.key) {
+            out.tools.insert(format!("{SCHEDULE}:subscribe"));
+        }
     }
     Ok(out)
 }

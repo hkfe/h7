@@ -30,6 +30,12 @@ fn a_job_grants_schedule_jobs_and_the_service() {
     assert_eq!(m.schedule["refresh"].why, "Refreshes the feed every hour.");
     let uses = catalog::uses(&m, GRANTS).unwrap();
     assert!(uses.tools.contains("schedule:jobs"), "{:?}", uses.tools);
+    // The runtime opens the service's events when it builds the table.
+    assert!(
+        uses.tools.contains("schedule:subscribe"),
+        "{:?}",
+        uses.tools
+    );
     assert!(uses.names.contains("Schedule"), "{:?}", uses.names);
     // A job does not load its plugin at start: its firing does.
     assert_eq!(uses.forced, None);
