@@ -459,6 +459,14 @@ impl ThreadActor {
                     offer: off.clone(),
                 };
                 let verdicts = ask_hooks(self.deps.hooks.as_ref(), req).await;
+                for rule in verdicts.iter().flat_map(|v| &v.backend_bound) {
+                    self.notice(
+                        codes::THREAD_RULE_BACKEND_BOUND,
+                        format!(
+                            "{rule} names a tool only one backend has, so it matches only there"
+                        ),
+                    );
+                }
                 match compose(&el, off, verdicts.as_ref()) {
                     Final::Allow { .. } => {
                         self.answer(Input::Approval {

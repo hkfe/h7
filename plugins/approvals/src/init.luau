@@ -4,8 +4,10 @@
 -- On H7 0.6 the gate itself applies the approvals service's deny and ask
 -- rules, in every thread, before any rule you kept. This plugin keeps one
 -- rule per list entry: a call matching `deny` is refused ("matches
--- Bash(rm -rf *)"); one matching `ask` is always shown to you, even when a
+-- run(rm -rf *)"); one matching `ask` is always shown to you, even when a
 -- rule you kept would allow it. Change a list and the rules follow at once.
+-- Entries name a tool kind (`run`, `edit`, `create`, `look`, `web`), so
+-- they hold on every backend.
 --
 -- It touches only the rules it added. Lists are a convenience, not a
 -- sandbox: a command can reach the same thing in ways a glob does not see
