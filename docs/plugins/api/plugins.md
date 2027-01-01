@@ -2,9 +2,9 @@
 
 # Plugins
 
-The plugin host (spec 12): list, log, reload, install, update and remove plugins.
+The plugin host (spec 12): list, log, reload, install, update and remove plugins, and add dev folders.
 
-Version 1.10.0. Declare it under `[services]` in `plugin.toml` as `plugins = "^1.10"`, then get it with `local Plugins = h7:GetService("Plugins")`.
+Version 1.11.0. Declare it under `[services]` in `plugin.toml` as `plugins = "^1.11"`, then get it with `local Plugins = h7:GetService("Plugins")`.
 
 Its types are in `devtools/docs/types/services/Plugins.d.luau` in the repo.
 
@@ -14,6 +14,7 @@ A plugin that declares this service gets its basic scopes, and any other it list
 
 | Scope | Allows | Granted | Consent | Includes | Calls |
 |---|---|---|---|---|---|
+| `plugins:dev` | Load plugins from folders for the life of the server (h7 plugin dev). Only the command line of your own computer holds it. | never | none | - | `plugins.dev_add`, `plugins.dev_remove` |
 | `plugins:hooks` | Run plugins' hook chains. Only the thread actor holds it. | never | none | - | `plugins.run_hook` |
 | `plugins:manage` | Reload, install, update and remove plugins. Only your own windows hold it. | never | none | - | `plugins.install`, `plugins.read_only`, `plugins.reload`, `plugins.remove`, `plugins.update` |
 | `plugins:read` | See the plugins and their logs. | basic | none | - | `plugins.list`, `plugins.log` |
@@ -24,15 +25,25 @@ Each returns a `Future` (a `Stream` for a stream call): `:Await()` (a Stream: `:
 
 | Call | Returns | Needs | Errors |
 |---|---|---|---|
+| `DevAdd(dir: string)` | `Future<PluginsDevAddReply>` | `plugins:dev`, isolation up to I1 | - |
+| `DevRemove(dir: string)` | `Future<string>` | `plugins:dev`, isolation up to I1 | - |
 | `Install(name: string, version: string?)` | `Future<string>` | `plugins:manage`, isolation up to I1 | `h7/plugin_install`, `h7/plugin_declined`, `h7/plugin_incompatible` |
 | `List()` | `Future<{ PluginsPluginInfo }>` | `plugins:read` | - |
-| `Log(name: string)` | `Future<{ PluginsLogLine }>` | `plugins:read` | `h7/plugin_unknown` |
+| `Log(name: string, peek: boolean)` | `Future<{ PluginsLogLine }>` | `plugins:read` | `h7/plugin_unknown` |
 | `ReadOnly(name: string)` | `Future<nil>` | `plugins:manage`, isolation up to I1 | `h7/plugin_unknown`, `h7/plugin_install` |
 | `Reload(name: string)` | `Future<nil>` | `plugins:manage`, isolation up to I1 | `h7/plugin_unknown` |
 | `Remove(name: string)` | `Future<nil>` | `plugins:manage`, isolation up to I1 | `h7/plugin_unknown` |
 | `Reply(prompt: string, answer: string?, by: string?, timed_out: boolean)` | `Future<nil>` | `prompt:reply`, isolation up to I0 | - |
 | `RunHook(point: string, input: buffer, deadline_ms: number)` | `Future<PluginsRunHookReply>` | `plugins:hooks`, isolation up to I0 | - |
 | `Update(name: string?)` | `Future<{ string }>` | `plugins:manage`, isolation up to I1 | `h7/plugin_unknown`, `h7/plugin_install`, `h7/plugin_declined`, `h7/plugin_incompatible` |
+
+### DevAdd
+
+Loads a plugin from a folder for the life of the server (h7 plugin dev, plugin API v3 16.1), in front of an installed plugin of the same name, and reloads it 200 ms after each change to its files. Adding the same folder again, or one config.toml lists, changes nothing and answers added false. A dev plugin gets no secrets.
+
+### DevRemove
+
+Stops and drops a plugin that plugins.dev_add loaded from this folder, and stops watching it. An installed plugin of the same name starts again. A folder config.toml lists stays loaded.
 
 ### Install
 
@@ -44,7 +55,7 @@ Every plugin.
 
 ### Log
 
-A plugin's last log lines. A stopped plugin is revived (spec 7.4).
+A plugin's last log lines. A stopped plugin is revived (spec 7.4), unless peek is set.
 
 ### ReadOnly
 

@@ -244,7 +244,7 @@ These H7 0.5 commands are gone:
 | `h7-server plugin install` | install and update with /plugin in a client; the server asks before it installs |
 | `h7-server plugin update` | install and update with /plugin in a client; the server asks before it installs |
 | `h7-server plugin consent` | install and update with /plugin in a client; the server asks before it installs |
-| `h7-server plugin dev` | list the folder under [plugins] dev in config.toml: H7 loads it and reloads it on save |
+| `h7-server plugin dev` | run h7 plugin dev on the folder, or list it under [plugins] dev in config.toml: H7 loads it and reloads it on save |
 | `h7-server plugin play` | run h7-server plugin test, or load the folder as a dev folder |
 | `h7-server plugin tools` | H7 0.6 installs no Luau tools; plugin check skips the type, style and lint stages |
 | `h7-server plugin-check` | use h7-server plugin check |

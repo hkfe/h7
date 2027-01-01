@@ -106,6 +106,8 @@
 "call:plugin.key" = "gap until 2027-03-31: drawn, but no conformance scenario backs it yet"
 "call:plugin.reply" = "no: the gateway's prompt desk sends it; the TUI answers with gateway.answer_prompt"
 "call:plugin.ui_event" = "gap until 2027-03-31: drawn, and it feeds a picker provider its ask (plugin API v3 9.3), but no conformance scenario backs it yet"
+"call:plugins.dev_add" = "gap until 2027-03-31: h7 plugin dev calls it, but no conformance scenario backs it yet"
+"call:plugins.dev_remove" = "gap until 2027-03-31: h7 plugin dev calls it, but no conformance scenario backs it yet"
 "call:plugins.install" = "gap until 2027-03-31: no plugins view on 0.6"
 "call:plugins.list" = "gap until 2027-03-31: no plugins view on 0.6"
 "call:plugins.log" = "gap until 2027-03-31: no plugins view on 0.6"

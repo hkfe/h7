@@ -36,7 +36,7 @@ import type { Decoders, Ports } from "./types"
 
 export { UNBOUND } from "./ports"
 // The pairing rules live in @h7/client; the window's files stay here.
-export { DEBUG_TOOLS, LOCAL_ISOLATION, LOCAL_TOOLS, lacksNamed, refusedUnpaired } from "@h7/client"
+export { CLI_TOOLS, DEBUG_TOOLS, LOCAL_ISOLATION, LOCAL_TOOLS, lacksNamed, refusedUnpaired } from "@h7/client"
 /** About 10 minutes of redials at the 10 s backoff cap. */
 export const REDIALS = 60
 
@@ -330,15 +330,21 @@ export async function connectSdk(
   return new SdkServer(client, ports, opts.decoders ?? logDecoders(client.warnings))
 }
 
-/** The window's whole first-run-safe connect: key, pairing, start, identity. */
+/**
+ * The window's whole first-run-safe connect: key, pairing, start, identity.
+ * `tools` is what the client pairs with (default LOCAL_TOOLS, the window's;
+ * `h7 plugin dev` gives CLI_TOOLS), always at LOCAL_ISOLATION.
+ */
 export async function openSdk(
   home: string,
-  opts: { env?: NodeJS.ProcessEnv; log?: string; start?: (path: string) => Started | void; pair?: Pair; pairDebug?: Pair; dial?: DialFn; maxRedials?: number } = {},
+  opts: { env?: NodeJS.ProcessEnv; log?: string; start?: (path: string) => Started | void; pair?: Pair; pairDebug?: Pair; dial?: DialFn; maxRedials?: number; tools?: string } = {},
 ): Promise<SdkServer> {
   const env = opts.env ?? process.env
   const name = clientName(env)
   const server = serverPath06(env)
-  const fresh = await prepareClient(home, name, opts.pair ?? ((n, k) => pairLocal(home, n, k, server, env)))
+  const tools = opts.tools ?? LOCAL_TOOLS
+  const pair = opts.pair ?? ((n: string, k: string) => pairLocal(home, n, k, server, env, { tools, isolation: LOCAL_ISOLATION }))
+  const fresh = await prepareClient(home, name, pair, tools, LOCAL_ISOLATION)
   // `h7 debug` links as its own read-only client: paired now, before a
   // server starts, so the server reads it. Best effort: the window does
   // not need it. Tests that pass their own `pair` pair only the window.
