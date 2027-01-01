@@ -39,6 +39,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use h7_errors::codes;
@@ -491,7 +492,9 @@ async fn run_hook(
 
 /// Runs the plugin's handler for `tool` with `input` (JSON) through the
 /// host's tool registry, answering service calls meanwhile (a handler may
-/// wait on one).
+/// wait on one). While the handler waits on nothing but time, time
+/// passes, up to the tool's timeout, as it would for the runner: a
+/// handler that waits past it is stopped and the call times out.
 async fn run_tool(
     lua: &Lua,
     test: &Test,
@@ -500,15 +503,37 @@ async fn run_tool(
     input: String,
     thread: Option<String>,
 ) -> mlua::Result<ToolRan> {
+    let clock = (test.node.borrow().as_ref())
+        .map(|n| n.clock.clone())
+        .ok_or_else(|| bad("the H7Test has stopped"))?;
     let tools = parts.host.tools();
+    let ms = tools.timeout_ms(&test.plugin.name, tool).unwrap_or(0);
+    let deadline = clock.now().saturating_add(ms);
     let run = tools.run(&test.plugin.name, tool, input, thread);
     tokio::pin!(run);
     loop {
-        serve(lua, test, parts)?;
-        tokio::select! {
-            r = &mut run => return Ok(r),
-            () = parts.fakes.notify.notified() => {}
+        // The first poll sends the call and starts its timeout.
+        let polled = std::future::poll_fn(|cx| Poll::Ready(run.as_mut().poll(cx))).await;
+        if let Poll::Ready(r) = polled {
+            return Ok(r);
         }
+        settle(lua, test, parts).await?;
+        let polled = std::future::poll_fn(|cx| Poll::Ready(run.as_mut().poll(cx))).await;
+        if let Poll::Ready(r) = polled {
+            return Ok(r);
+        }
+        // Nothing more happens now: move to the next timer, the
+        // handler's or the call's timeout.
+        let now = clock.now();
+        if now >= deadline {
+            return Err(bad(format!(
+                "{}.{tool} neither answered nor timed out at its {ms} ms timeout",
+                test.plugin.name
+            )));
+        }
+        let next = clock.next_due(deadline).unwrap_or(deadline);
+        clock.set(next);
+        tokio::time::advance(Duration::from_millis(next - now)).await;
     }
 }
 
