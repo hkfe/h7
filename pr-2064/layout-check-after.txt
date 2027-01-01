@@ -1,0 +1,18 @@
+info home@1920: header 140..1780 footer 140..1780
+info docs@1920: header 140..1780 footer 140..1780
+info roadmap@1920: header 140..1780 footer 140..1780
+info status@1920: header 140..1780 footer 140..1780
+info home@1440: header 72..1368 footer 72..1368
+info docs@1440: header 72..1368 footer 72..1368
+info roadmap@1440: header 72..1368 footer 72..1368
+info status@1440: header 72..1368 footer 72..1368
+info home@1024: header 51..973 footer 51..973
+info docs@1024: header 51..973 footer 51..973
+info roadmap@1024: header 51..973 footer 51..973
+info status@1024: header 51..973 footer 51..973
+info home@390: header 20..370 footer 20..370
+info docs@390: header 20..370 footer 20..370
+info roadmap@390: header 20..370 footer 20..370
+info status@390: header 20..370 footer 20..370
+
+0 problem(s)

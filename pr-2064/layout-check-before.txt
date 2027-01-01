@@ -1,0 +1,107 @@
+FAIL plugins@1920: cards in the row at y=526: .pl-svcs tops differ (718, 718, 718, 666)
+FAIL plugins@1920: cards in the row at y=526: .pl-card-foot tops differ (754, 754, 754, 702)
+FAIL plugins@1920: cards in the row at y=1607: .pl-svcs tops differ (1776, 1748, 1748, 1776)
+FAIL plugins@1920: cards in the row at y=1876: .pl-svcs tops differ (2044, 2016)
+FAIL category-chats@1920: cards in the row at y=447: .pl-svcs tops differ (616, 616, 616, 588)
+FAIL category-chats@1920: cards in the row at y=716: .pl-svcs tops differ (884, 884, 856)
+FAIL changelog@1920: summary drawn with a Markdown bullet "- ": "16 changes over 5 days"
+FAIL changelog@1920: summary drawn with a Markdown bullet "+ ": "1 change over 1 day"
+FAIL changelog@1920: summary drawn with a Markdown bullet "+ ": "7 changes over 1 day"
+FAIL changelog@1920: summary drawn with a Markdown bullet "+ ": "6 changes over 1 day"
+FAIL changelog@1920: summary drawn with a Markdown bullet "+ ": "3 changes over 1 day"
+FAIL changelog@1920: summary drawn with a Markdown bullet "+ ": "7 changes over 3 days"
+FAIL changelog-full@1920: summary drawn with a Markdown bullet "- ": "16 changes over 5 days"
+FAIL changelog-full@1920: summary drawn with a Markdown bullet "+ ": "1 change over 1 day"
+FAIL changelog-full@1920: summary drawn with a Markdown bullet "+ ": "7 changes over 1 day"
+FAIL changelog-full@1920: summary drawn with a Markdown bullet "+ ": "6 changes over 1 day"
+FAIL changelog-full@1920: summary drawn with a Markdown bullet "+ ": "3 changes over 1 day"
+FAIL changelog-full@1920: summary drawn with a Markdown bullet "+ ": "7 changes over 3 days"
+FAIL changelog-deep@1920: summary drawn with a Markdown bullet "- ": "16 changes over 5 days"
+FAIL changelog-deep@1920: summary drawn with a Markdown bullet "+ ": "1 change over 1 day"
+FAIL changelog-deep@1920: summary drawn with a Markdown bullet "+ ": "7 changes over 1 day"
+FAIL changelog-deep@1920: summary drawn with a Markdown bullet "+ ": "6 changes over 1 day"
+FAIL changelog-deep@1920: summary drawn with a Markdown bullet "- ": "3 changes over 1 day"
+FAIL changelog-deep@1920: summary drawn with a Markdown bullet "+ ": "7 changes over 3 days"
+info home@1920: header 140..1780 footer 140..1780
+info docs@1920: header 140..1780 footer 140..1780
+info roadmap@1920: header 140..1780 footer 140..1780
+info status@1920: header 140..1780 footer 140..1780
+FAIL plugins@1440: cards in the row at y=690: .pl-svcs tops differ (830, 882, 882)
+FAIL plugins@1440: cards in the row at y=690: .pl-card-foot tops differ (866, 918, 918)
+FAIL plugins@1440: cards in the row at y=1749: .pl-svcs tops differ (1917, 1917, 1889)
+FAIL plugins@1440: cards in the row at y=2017: .pl-svcs tops differ (2158, 2186, 2186)
+FAIL category-chats@1440: cards in the row at y=623: .pl-svcs tops differ (764, 792, 792)
+FAIL changelog@1440: summary drawn with a Markdown bullet "- ": "16 changes over 5 days"
+FAIL changelog@1440: summary drawn with a Markdown bullet "+ ": "1 change over 1 day"
+FAIL changelog@1440: summary drawn with a Markdown bullet "+ ": "7 changes over 1 day"
+FAIL changelog@1440: summary drawn with a Markdown bullet "+ ": "6 changes over 1 day"
+FAIL changelog@1440: summary drawn with a Markdown bullet "+ ": "3 changes over 1 day"
+FAIL changelog@1440: summary drawn with a Markdown bullet "+ ": "7 changes over 3 days"
+FAIL changelog-full@1440: summary drawn with a Markdown bullet "- ": "16 changes over 5 days"
+FAIL changelog-full@1440: summary drawn with a Markdown bullet "+ ": "1 change over 1 day"
+FAIL changelog-full@1440: summary drawn with a Markdown bullet "+ ": "7 changes over 1 day"
+FAIL changelog-full@1440: summary drawn with a Markdown bullet "+ ": "6 changes over 1 day"
+FAIL changelog-full@1440: summary drawn with a Markdown bullet "+ ": "3 changes over 1 day"
+FAIL changelog-full@1440: summary drawn with a Markdown bullet "+ ": "7 changes over 3 days"
+FAIL changelog-deep@1440: summary drawn with a Markdown bullet "- ": "16 changes over 5 days"
+FAIL changelog-deep@1440: summary drawn with a Markdown bullet "+ ": "1 change over 1 day"
+FAIL changelog-deep@1440: summary drawn with a Markdown bullet "+ ": "7 changes over 1 day"
+FAIL changelog-deep@1440: summary drawn with a Markdown bullet "+ ": "6 changes over 1 day"
+FAIL changelog-deep@1440: summary drawn with a Markdown bullet "- ": "3 changes over 1 day"
+FAIL changelog-deep@1440: summary drawn with a Markdown bullet "+ ": "7 changes over 3 days"
+info home@1440: header 72..1368 footer 72..1368
+info docs@1440: header 72..1368 footer 72..1368
+info roadmap@1440: header 72..1368 footer 72..1368
+info status@1440: header 72..1368 footer 72..1368
+FAIL plugins@1024: cards in the row at y=634: .pl-svcs tops differ (826, 774)
+FAIL plugins@1024: cards in the row at y=634: .pl-card-foot tops differ (862, 810)
+FAIL plugins@1024: cards in the row at y=2482: .pl-svcs tops differ (2650, 2622)
+FAIL plugins@1024: cards in the row at y=2750: .pl-svcs tops differ (2891, 2919)
+FAIL plugins@1024: cards in the row at y=3019: .pl-svcs tops differ (3187, 3159)
+FAIL category-chats@1024: cards in the row at y=573: .pl-svcs tops differ (741, 713)
+FAIL changelog@1024: summary drawn with a Markdown bullet "- ": "16 changes over 5 days"
+FAIL changelog@1024: summary drawn with a Markdown bullet "+ ": "1 change over 1 day"
+FAIL changelog@1024: summary drawn with a Markdown bullet "+ ": "7 changes over 1 day"
+FAIL changelog@1024: summary drawn with a Markdown bullet "+ ": "6 changes over 1 day"
+FAIL changelog@1024: summary drawn with a Markdown bullet "+ ": "3 changes over 1 day"
+FAIL changelog@1024: summary drawn with a Markdown bullet "+ ": "7 changes over 3 days"
+FAIL changelog-full@1024: summary drawn with a Markdown bullet "- ": "16 changes over 5 days"
+FAIL changelog-full@1024: summary drawn with a Markdown bullet "+ ": "1 change over 1 day"
+FAIL changelog-full@1024: summary drawn with a Markdown bullet "+ ": "7 changes over 1 day"
+FAIL changelog-full@1024: summary drawn with a Markdown bullet "+ ": "6 changes over 1 day"
+FAIL changelog-full@1024: summary drawn with a Markdown bullet "+ ": "3 changes over 1 day"
+FAIL changelog-full@1024: summary drawn with a Markdown bullet "+ ": "7 changes over 3 days"
+FAIL changelog-deep@1024: summary drawn with a Markdown bullet "- ": "16 changes over 5 days"
+FAIL changelog-deep@1024: summary drawn with a Markdown bullet "+ ": "1 change over 1 day"
+FAIL changelog-deep@1024: summary drawn with a Markdown bullet "+ ": "7 changes over 1 day"
+FAIL changelog-deep@1024: summary drawn with a Markdown bullet "+ ": "6 changes over 1 day"
+FAIL changelog-deep@1024: summary drawn with a Markdown bullet "- ": "3 changes over 1 day"
+FAIL changelog-deep@1024: summary drawn with a Markdown bullet "+ ": "7 changes over 3 days"
+info home@1024: header 51..973 footer 51..973
+info docs@1024: header 51..973 footer 51..973
+info roadmap@1024: header 51..973 footer 51..973
+info status@1024: header 51..973 footer 51..973
+FAIL changelog@390: summary drawn with a Markdown bullet "- ": "16 changes over 5 days"
+FAIL changelog@390: summary drawn with a Markdown bullet "+ ": "1 change over 1 day"
+FAIL changelog@390: summary drawn with a Markdown bullet "+ ": "7 changes over 1 day"
+FAIL changelog@390: summary drawn with a Markdown bullet "+ ": "6 changes over 1 day"
+FAIL changelog@390: summary drawn with a Markdown bullet "+ ": "3 changes over 1 day"
+FAIL changelog@390: summary drawn with a Markdown bullet "+ ": "7 changes over 3 days"
+FAIL changelog-full@390: summary drawn with a Markdown bullet "- ": "16 changes over 5 days"
+FAIL changelog-full@390: summary drawn with a Markdown bullet "+ ": "1 change over 1 day"
+FAIL changelog-full@390: summary drawn with a Markdown bullet "+ ": "7 changes over 1 day"
+FAIL changelog-full@390: summary drawn with a Markdown bullet "+ ": "6 changes over 1 day"
+FAIL changelog-full@390: summary drawn with a Markdown bullet "+ ": "3 changes over 1 day"
+FAIL changelog-full@390: summary drawn with a Markdown bullet "+ ": "7 changes over 3 days"
+FAIL changelog-deep@390: summary drawn with a Markdown bullet "- ": "16 changes over 5 days"
+FAIL changelog-deep@390: summary drawn with a Markdown bullet "+ ": "1 change over 1 day"
+FAIL changelog-deep@390: summary drawn with a Markdown bullet "+ ": "7 changes over 1 day"
+FAIL changelog-deep@390: summary drawn with a Markdown bullet "+ ": "6 changes over 1 day"
+FAIL changelog-deep@390: summary drawn with a Markdown bullet "- ": "3 changes over 1 day"
+FAIL changelog-deep@390: summary drawn with a Markdown bullet "+ ": "7 changes over 3 days"
+info home@390: header 20..370 footer 20..370
+info docs@390: header 20..370 footer 20..370
+info roadmap@390: header 20..370 footer 20..370
+info status@390: header 20..370 footer 20..370
+
+89 problem(s)
