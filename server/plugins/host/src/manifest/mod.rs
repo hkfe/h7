@@ -109,6 +109,12 @@ pub struct Manifest {
     /// Plugin API 3: `[hooks.<key>]`, the hook points it uses, by schema
     /// key (`tool_check`). Declaring one grants the point's scope.
     pub hooks: BTreeMap<String, HookDecl>,
+    /// Plugin API 3: `[provides]`, the named interfaces it provides, by
+    /// name, with the version it gives (plugin API v3 13.2).
+    pub provides: BTreeMap<String, semver::Version>,
+    /// Plugin API 3: `[uses]`, the named interfaces it uses, by name, with
+    /// the range it takes.
+    pub uses: BTreeMap<String, semver::VersionReq>,
     /// In file order, which is the order of the settings form.
     pub settings: Vec<Setting>,
     pub errors: BTreeMap<String, ErrorDoc>,

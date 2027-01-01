@@ -24,8 +24,8 @@ use prost::Message;
 use tokio::sync::{Mutex, watch};
 
 use crate::book::{
-    Book, Refused, apply, bound_actions, conflicts, merged_actions, merged_commands,
-    merged_settings, own_name,
+    Book, Providers, Refused, apply, bound_actions, conflicts, interface_winners, merged_actions,
+    merged_commands, merged_settings, own_name,
 };
 use crate::settings::{PluginSettings, local_key, out_of_range, valid_plugin};
 
@@ -62,12 +62,15 @@ pub struct KeyBindings {
 /// What one plugin's manifest offers (spec 9.5): its commands, its
 /// settings as Options and its `[keys]` as Actions. The catalog sets each
 /// one's source to `plugin:<name>` and fills the values from the plugin's
-/// settings file.
+/// settings file. `provides` names the interfaces it provides (plugin API
+/// v3 13.2): the catalog offers a setting to pick among several
+/// providers and lists the ones not picked as conflicts.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PluginOffer {
     pub commands: Vec<c::Command>,
     pub options: Vec<CatOption>,
     pub actions: Vec<c::Action>,
+    pub provides: Vec<String>,
 }
 
 pub struct Catalog {
@@ -112,11 +115,29 @@ pub struct Catalog {
     refused: std::sync::Mutex<BTreeMap<(String, String), bool>>,
     /// The conflicts list after each merge, for `/plugin`.
     conflicts: watch::Sender<Vec<c::Conflict>>,
+    /// The plugin each named interface goes to after each merge, for the
+    /// plugin host.
+    interfaces: watch::Sender<BTreeMap<String, String>>,
 }
 
 /// What a `h7/catalog_name_collision` notice says: the name, who keeps it
 /// and who lost it.
 fn collision_detail(row: &c::Conflict) -> String {
+    let setting = matches!(
+        c::ConflictKind::try_from(row.kind),
+        Ok(c::ConflictKind::Setting)
+    );
+    // An interface's row is the builtin setting that picks among its
+    // providers: no plugin offers that setting.
+    if let Some(name) = row.name.strip_prefix("interfaces/").filter(|_| setting) {
+        return format!(
+            "{} and {} both provide {name}: the setting {} picks {}",
+            row.winner,
+            row.losers.join(", "),
+            row.name,
+            row.winner
+        );
+    }
     let what = match c::ConflictKind::try_from(row.kind) {
         Ok(c::ConflictKind::Command) => format!("the command /{}", row.name),
         Ok(c::ConflictKind::Setting) => format!("the setting {}", row.name),
@@ -523,6 +544,7 @@ fn cleaned(name: &str, offer: PluginOffer) -> PluginOffer {
         commands,
         options,
         actions,
+        provides: offer.provides,
     }
 }
 
@@ -606,6 +628,7 @@ impl Catalog {
             raised: std::sync::Mutex::new(BTreeSet::new()),
             refused: std::sync::Mutex::new(BTreeMap::new()),
             conflicts: watch::Sender::new(Vec::new()),
+            interfaces: watch::Sender::new(BTreeMap::new()),
         })
     }
 
@@ -628,6 +651,29 @@ impl Catalog {
     /// The conflicts list, after each merge (contract spec 8.8).
     pub fn conflicts(&self) -> watch::Receiver<Vec<c::Conflict>> {
         self.conflicts.subscribe()
+    }
+
+    /// The plugin each named interface goes to, by interface, after each
+    /// merge: the setting `interfaces/<name>`, else the first provider by
+    /// name (plugin API v3 13.2).
+    pub fn interfaces(&self) -> watch::Receiver<BTreeMap<String, String>> {
+        self.interfaces.subscribe()
+    }
+
+    /// Who provides each named interface, from the plugin host's last
+    /// offer.
+    fn interface_providers(&self) -> Providers {
+        let offered = self
+            .offered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut out = Providers::new();
+        for (plugin, offer) in offered.iter().flatten() {
+            for name in &offer.provides {
+                out.entry(name.clone()).or_default().push(plugin.clone());
+            }
+        }
+        out
     }
 
     /// Raises `h7/catalog_name_collision` once per kind and name. A row
@@ -753,7 +799,12 @@ impl Catalog {
 
     async fn settings_of(&self, book: &Book) -> Result<Vec<CatOption>, ServiceError> {
         let values = self.plugin_values(book).await?;
-        Ok(merged_settings(&self.settings, book, &values))
+        Ok(merged_settings(
+            &self.settings,
+            book,
+            &values,
+            &self.interface_providers(),
+        ))
     }
 
     /// Writes the merged lists again where they changed. Every change ends
@@ -766,7 +817,15 @@ impl Catalog {
                 .await?;
         }
         let settings = self.settings_of(&book).await?;
-        let found = conflicts(&self.commands, &self.actions, &settings, &book, &self.keys);
+        let providers = self.interface_providers();
+        let found = conflicts(
+            &self.commands,
+            &self.actions,
+            &settings,
+            &book,
+            &providers,
+            &self.keys,
+        );
         if settings != book.settings {
             self.append("settings_set", &c::SettingsSetEvent { settings }, origin)
                 .await?;
@@ -785,6 +844,8 @@ impl Catalog {
         self.raise(&found);
         self.refuse(refused);
         self.conflicts.send_replace(found);
+        self.interfaces
+            .send_replace(interface_winners(&providers, &book));
         Ok(())
     }
 
