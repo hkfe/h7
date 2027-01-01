@@ -37,7 +37,10 @@
 //! - each `Hooks:On("<point>", fn)` names a hook point the manifest
 //!   declares as `[hooks.<key>]`, mapped through `registry::HOOKS`, and
 //!   each declared point has a `Hooks:On` (`h7/check_binding_undeclared`,
-//!   `h7/check_handler_missing`; plugin API v3 8.4).
+//!   `h7/check_handler_missing`; plugin API v3 8.4);
+//! - each `Schedule:On("<name>", fn)` and `Schedule:Set("<name>", ...)`
+//!   names a job the manifest declares as `[schedule.<name>]`, and each
+//!   declared job has a `Schedule:On` (a warning; plugin API v3 23.5).
 //!
 //! The lints read names and literals: a handle is a local assigned from
 //! `h7:GetService("<Name>")`. What they cannot see statically (a name built
@@ -81,6 +84,7 @@ enum Binding {
     Command,
     Key,
     Tool,
+    Job,
 }
 
 impl Binding {
@@ -89,6 +93,7 @@ impl Binding {
             Binding::Command => "commands",
             Binding::Key => "keys",
             Binding::Tool => "tools",
+            Binding::Job => "schedule",
         }
     }
 
@@ -97,6 +102,7 @@ impl Binding {
             Binding::Command => "Input:Command",
             Binding::Key => "Input:Key",
             Binding::Tool => "Tools:Handle",
+            Binding::Job => "Schedule:On",
         }
     }
 }
@@ -526,6 +532,18 @@ impl<'a> Lints<'a> {
             }
             return;
         }
+        // Schedule comes with the jobs a plugin declares under [schedule],
+        // never from [services] (plugin API v3 23.5).
+        if let Some(def) = crate::catalog::by_name(name)
+            && def.key == catalog::SCHEDULE
+            && !self.m.schedule.is_empty()
+        {
+            f.closes.insert(end, Bound::Schema(def.key));
+            if let Some(local) = f.assigned(i) {
+                f.names.insert(local, Bound::Schema(def.key));
+            }
+            return;
+        }
         // Hooks is the runtime's own table: a plugin declares the points it
         // uses under [hooks], never the service.
         if name == HOOKS {
@@ -598,6 +616,14 @@ impl<'a> Lints<'a> {
         // (plugin API v3 14.1).
         if colon && key == "tools" && member == "Handle" {
             self.binding(f, i, Binding::Tool, "Name");
+        }
+        // `Schedule:On("name", fn)` gives a declared job its handler, and
+        // `Schedule:Set("name", spec)` sets one (plugin API v3 23.5).
+        if colon && key == catalog::SCHEDULE && member == "On" {
+            self.binding(f, i, Binding::Job, "Name");
+        }
+        if colon && key == catalog::SCHEDULE && member == "Set" {
+            self.job_set(f, i);
         }
         let Some(info) = METHODS
             .iter()
@@ -905,6 +931,7 @@ impl<'a> Lints<'a> {
             Binding::Command => self.m.commands.contains_key(&name),
             Binding::Key => self.m.keys.contains_key(&name),
             Binding::Tool => self.m.tools.contains_key(&name),
+            Binding::Job => self.m.schedule.contains_key(&name),
         };
         if !declared {
             let message = format!(
@@ -918,6 +945,20 @@ impl<'a> Lints<'a> {
             self.map_differs(f, i, t, &name, decl);
         }
         self.registered.entry(kind).or_default().insert(name);
+    }
+
+    /// `Schedule:Set("name", spec)` at `i`: `name` is a job the manifest
+    /// declares, or the service refuses it (`h7/schedule_undeclared`).
+    fn job_set(&mut self, f: &File<'_>, i: usize) {
+        let Some(name) = f.first_literal(i + 2, &[","]).map(String::from) else {
+            return;
+        };
+        if !self.m.schedule.contains_key(&name) {
+            let message = format!(
+                "Schedule:Set sets {name:?}, which plugin.toml does not declare; add [schedule.{name}] with why = \"...\""
+            );
+            self.at(f, i + 1, codes::CHECK_BINDING_UNDECLARED, message);
+        }
     }
 
     /// `Input:Complete("name", complete)` (plugin API v3 10.1): `name` is
@@ -1062,7 +1103,7 @@ impl<'a> Lints<'a> {
                 );
             }
         }
-        for kind in [Binding::Command, Binding::Key, Binding::Tool] {
+        for kind in [Binding::Command, Binding::Key, Binding::Tool, Binding::Job] {
             if self.dynamic.contains(&kind) {
                 continue;
             }
@@ -1070,11 +1111,16 @@ impl<'a> Lints<'a> {
                 Binding::Command => m.commands.keys().cloned().collect(),
                 Binding::Key => m.keys.keys().cloned().collect(),
                 Binding::Tool => m.tools.keys().cloned().collect(),
+                Binding::Job => m.schedule.keys().cloned().collect(),
             };
             let registered = self.registered.get(&kind).cloned().unwrap_or_default();
             // A command, key or tool with no handler does nothing when
-            // the person or the agent uses it.
-            let level = Severity::Error;
+            // the person or the agent uses it. A job with none does nothing
+            // when it comes due, which the plugin's log says.
+            let level = match kind {
+                Binding::Job => Severity::Warn,
+                _ => Severity::Error,
+            };
             for name in declared.into_iter().filter(|n| !registered.contains(n)) {
                 let message = format!(
                     "[{}.{name}] is declared but the code never registers it with {}",
@@ -1170,6 +1216,11 @@ fn held_tools(m: &Manifest) -> BTreeMap<String, BTreeSet<String>> {
         };
         let tools = scopes.iter().map(|s| format!("{key}:{}", s.name)).collect();
         out.insert(key.clone(), tools);
+    }
+    // A `[schedule.<name>]` grants `schedule:jobs` (plugin API v3 23.5).
+    if !m.schedule.is_empty() {
+        let tool = format!("{}:{}", catalog::SCHEDULE, catalog::JOBS);
+        out.insert(catalog::SCHEDULE.to_string(), BTreeSet::from([tool]));
     }
     out
 }

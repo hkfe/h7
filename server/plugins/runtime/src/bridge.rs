@@ -94,6 +94,12 @@ fn post_call(
     decode: DecodeFn,
     at: Option<String>,
 ) -> mlua::Result<Value> {
+    // A scheduled run acts for no person (plugin API v3 23.5).
+    if let Some(what) = crate::schedule::needs_person(info.service, info.method)
+        && crate::ui::intent::scheduled(lua)
+    {
+        return Err(crate::schedule::no_person(what));
+    }
     let id = Outbox::of(lua)?.next_id();
     wires(lua)?.decoders.borrow_mut().insert(id, decode);
     let fut = match future::pending(lua, id) {

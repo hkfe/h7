@@ -33,6 +33,7 @@ pub(crate) const OBJECT_METHODS: &[(&str, &str, &str)] = &[
 pub(crate) const RUNTIME_MEMBERS: &[(&str, &[&str])] = &[
     ("net", &["Get", "Post"]),
     ("plugins", &["Export", "Get", "Interface", "Stale"]),
+    ("schedule", &["On"]),
     ("secrets", &["Get"]),
     ("tools", &["Handle"]),
 ];
