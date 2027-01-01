@@ -677,6 +677,9 @@ impl PluginActor {
             broadcast,
             stopped: Arc::clone(&stopped),
             events: Arc::clone(&events),
+            // A dry run begun for this plugin (`dry::begin`) holds back
+            // every call that is not a read.
+            dry: crate::dry::of(ctx.addr()),
         });
         self.live = Some(Live {
             ctx: ctx.clone(),

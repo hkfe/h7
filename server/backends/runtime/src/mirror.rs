@@ -161,7 +161,8 @@ pub fn entry_kind(body: &EventBody) -> Option<&'static str> {
         | EventBody::ToolOutput { .. }
         | EventBody::ModelsOffered { .. }
         | EventBody::CommandsOffered { .. }
-        | EventBody::SelectionReported { .. } => return None,
+        | EventBody::SelectionReported { .. }
+        | EventBody::ToolPrecheck { .. } => return None,
         EventBody::Text { .. } => kinds::TEXT,
         EventBody::Thinking { .. } => kinds::THINKING,
         EventBody::ToolCall { .. } => kinds::TOOL_CALL,

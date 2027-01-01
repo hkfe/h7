@@ -673,7 +673,8 @@ impl Pump {
                 output,
                 is_error,
             })),
-            Input::Interrupt
+            Input::Precheck { .. }
+            | Input::Interrupt
             | Input::SetModel { .. }
             | Input::SetMode { .. }
             | Input::SetEffort { .. } => Vec::new(),
