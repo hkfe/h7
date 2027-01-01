@@ -25,13 +25,16 @@ pub const ALL_TOOLS: &str = "*";
 /// sends an intent to any window (`gateway.deliver`): only the plugin host
 /// and the commands service call it, so no client grant gets it from `*`.
 /// `catalog:follow` rewrites a thread's pick (`catalog.follow_route`): only
-/// a thread calls it.
+/// a thread calls it. `plugins:hooks` runs plugins' hook
+/// chains with any input (`plugins.run_hook`): only the thread actor calls
+/// it.
 pub const NAMED_ONLY_TOOLS: &[&str] = &[
     "logs:read",
     "server:stop",
     "debug:tap",
     "gateway:deliver",
     "catalog:follow",
+    "plugins:hooks",
     CONSENT_EXEC,
     CONSENT_GIT,
     ACCOUNTS_USE,

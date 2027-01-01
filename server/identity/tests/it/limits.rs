@@ -350,6 +350,12 @@ fn tools_allow() {
             false,
         ),
         (
+            "every tool leaves out plugins:hooks",
+            Tools::All,
+            "plugins:hooks",
+            false,
+        ),
+        (
             "every tool leaves out accounts:use",
             Tools::All,
             "accounts:use",

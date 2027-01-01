@@ -192,3 +192,23 @@ fn global_overloads_cover_every_service_with_calls_or_events() {
     );
     assert_eq!(global.matches("The service named.").count(), 1, "{global}");
 }
+
+/// The threads service's file declares the typed events plugins get from
+/// `Threads.Events` (plugin API v3 8.5): one arm per logged kind, the body
+/// typed as its message.
+#[test]
+fn threads_declares_typed_events() {
+    let schema = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema");
+    let ir = h7_services_gen::build::load_checked(&schema, &schema.join("fields.lock")).unwrap();
+    let files = dluau::emit(&ir);
+    let threads = file(&files, "luau/Threads.d.luau");
+    assert!(threads.contains("export type ThreadsEventOf<K, B> = {\n"));
+    assert!(threads.contains("\t| ThreadsEventOf<\"thread.turn_ended\", {"));
+    assert!(threads.contains("\t| ThreadsEventOf<\"thread.backend_swapped\", { Backend: string, From: string, Model: string?, Mode: string?, Fresh: boolean? }>\n"));
+    assert!(threads.contains("declare extern type ThreadsEvents with\n"));
+    assert!(threads.contains("\tfunction Connect(self, filter: ThreadsEventFilter, fn: (ThreadsEvent) -> (), onError: ((code: string, lastSeq: number, message: string) -> ())?): Connection\n"));
+    assert!(threads.contains("declare extern type Threads with\n\t--- Typed thread events (plugin API v3 8.5). Bodies need threads:read.\n\tEvents: ThreadsEvents\n"));
+    // Only the threads service gets them.
+    let sample = file(&dluau::emit(&common::sample_ir()), "luau/Sample.d.luau").to_string();
+    assert!(!sample.contains("EventOf<"));
+}
