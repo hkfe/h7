@@ -3544,6 +3544,19 @@ A call that needs the gateway's attach stream was made before the attach finishe
 - Next: wait for the attach to finish
 - Since: 0.6.0
 
+<a id="h7-sdk_not_plugin_action"></a>
+
+### `h7/sdk_not_plugin_action`
+
+input · error · H7 · do not retry
+
+**Not a plugin's action**
+
+The client asked the SDK to run a catalog action as a plugin's, but the action's source is not plugin:&lt;name> or its id does not start with that plugin's name.
+
+- Next: press only actions whose source is plugin:&lt;name>
+- Since: 0.6.0
+
 <a id="h7-sdk_protocol"></a>
 
 ### `h7/sdk_protocol`
