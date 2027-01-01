@@ -3233,6 +3233,19 @@ The Warden refused a call against the plugin's own grant: a fault of its manifes
 - Fix: declare the scope the call needs in [services] in plugin.toml; the plugin log and /plugin name it
 - Since: 0.6.0
 
+<a id="h7-plugin_revoked"></a>
+
+### `h7/plugin_revoked`
+
+grant · warn · you · do not retry
+
+**A plugin version was revoked**
+
+The registry's signed revocation feed lists the installed version (plugin API v3 17.4). A disable entry stops the plugin and marks it broken, never deleted; a warn entry, and any entry for a dev plugin, only shows the reason.
+
+- Next: update it when /plugin offers a safe version, or remove it with /plugin remove
+- Since: 0.6.0
+
 <a id="h7-plugin_runs_parked"></a>
 
 ### `h7/plugin_runs_parked`
