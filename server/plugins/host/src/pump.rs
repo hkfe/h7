@@ -135,6 +135,9 @@ pub(crate) struct PumpParts {
     pub stopped: Arc<AtomicBool>,
     /// Its `Threads.Events` connections (shared with the actor).
     pub events: Arc<crate::events::Book>,
+    /// Its dry run, when one was begun (`dry`): calls that are not reads
+    /// are recorded and answered with an empty success.
+    pub dry: Option<Arc<crate::dry::DryRun>>,
 }
 
 /// Aborts its task on drop.
@@ -538,6 +541,9 @@ impl PumpParts {
     /// refused `h7/consent_needed`. The calls already agreed to keep going
     /// meanwhile.
     async fn checked(&mut self, out: Outgoing, answer: Option<Answer>, held: &mut Held) {
+        let Some(out) = self.dry_run(out) else {
+            return;
+        };
         let call = match &out {
             Outgoing::Call {
                 id,
@@ -593,6 +599,67 @@ impl PumpParts {
             self.failed_stream(id, CONSENT_NEEDED, why);
         } else {
             self.failed(id, CONSENT_NEEDED, why);
+        }
+    }
+
+    /// In a dry run (`dry`), a call that is not a read is recorded and
+    /// settles with an empty success: the method's reply with every field
+    /// at its default, or a stream that ends at once. A call to another
+    /// plugin's export answers `null`. Everything else comes back to go on.
+    fn dry_run(&self, out: Outgoing) -> Option<Outgoing> {
+        let Some(dry) = &self.dry else {
+            return Some(out);
+        };
+        let at = self.ctx.addr();
+        match out {
+            Outgoing::Call {
+                id,
+                service,
+                method,
+                ref request,
+                ..
+            } if !crate::dry::is_read(service, method) => {
+                dry.call(at, service, method, request);
+                let bytes = crate::dry::empty_reply();
+                self.vm.post(move |vm| {
+                    if let Some(vm) = vm {
+                        let _ = vm.run(Entry::Event, |lua| bridge::reply(lua, id, &bytes));
+                    }
+                });
+                None
+            }
+            Outgoing::Open {
+                id,
+                service,
+                method,
+                ref request,
+                ..
+            } if !crate::dry::is_read(service, method) => {
+                dry.call(at, service, method, request);
+                self.vm.post(move |vm| {
+                    if let Some(vm) = vm {
+                        let _ = vm.run(Entry::Event, |lua| stream::end(lua, id, None));
+                    }
+                });
+                None
+            }
+            Outgoing::Invoke {
+                id,
+                ref plugin,
+                ref function,
+                ..
+            } => {
+                dry.invoke(at, plugin, function);
+                self.vm.post(move |vm| {
+                    if let Some(vm) = vm {
+                        let _ = vm.run(Entry::Event, |lua| {
+                            exports::answered(lua, id, Ok("null".into()))
+                        });
+                    }
+                });
+                None
+            }
+            out => Some(out),
         }
     }
 

@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use h7_server::plugin_test::{Report, TestError, run};
+use h7_server::plugin_test::{Report, SCRATCH_THREAD, TestError, dry_run, run};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -146,6 +146,47 @@ fn the_tool_driver_gives_what_the_model_reads() {
             "toolbox > tools > fails for a tool the plugin does not declare",
         ]
     );
+}
+
+/// `H7Test.new({ Dry = true })` and `h:Effects()` (plugin API v3 16.6):
+/// the Warden's dry mode holds back every call that is not a read.
+#[test]
+fn a_dry_run_holds_back_what_is_not_a_read() {
+    let report = run(&fixture("dry"), None).unwrap();
+    assert_eq!(report.failed, 0, "{}", report.text());
+    assert_eq!(
+        names(&report),
+        [
+            "dry > dry run > records a write and does not do it",
+            "dry > dry run > gives the empty success shaped as the call's reply",
+            "dry > dry run > lets a read go through",
+            "dry > dry run > lists every call it held back in order",
+            "dry > dry run > holds back a call to another plugin's export",
+            "dry > dry run > is not dry unless asked",
+        ]
+    );
+}
+
+/// `h7-server plugin dry-run`: the plugin runs on a scratch thread with
+/// its dependencies beside it, and the trace lists what it held back.
+#[test]
+fn the_dry_run_command_runs_on_a_scratch_thread() {
+    let trace = dry_run(&fixture("dry")).unwrap();
+    assert_eq!(trace.name, "dry");
+    assert_eq!(trace.thread, SCRATCH_THREAD);
+    assert_eq!(trace.status, "running");
+    assert!(trace.refused.is_empty(), "{:?}", trace.refused);
+    // The fixture writes a file when a turn ends: held back, not done.
+    let methods: Vec<&str> = trace.effects.iter().map(|e| e.method.as_str()).collect();
+    assert_eq!(methods, ["files.write"], "{:?}", trace.effects);
+    assert!(trace.effects[0].args_summary.contains("turns.txt"));
+    assert!(trace.reads.is_empty(), "{:?}", trace.reads);
+}
+
+#[test]
+fn the_dry_run_command_refuses_a_folder_that_is_not_a_plugin() {
+    let err = dry_run(&fixture("nothing-here")).unwrap_err();
+    assert!(matches!(err, TestError::NotAPlugin { .. }), "{err}");
 }
 
 #[test]

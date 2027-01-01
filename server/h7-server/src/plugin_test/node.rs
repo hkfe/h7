@@ -39,6 +39,7 @@ use h7_plugins_host::books::{Books, PluginNotices};
 use h7_plugins_host::catalog::writes_in_workspace;
 use h7_plugins_host::clock::{ClockGuard, PluginClock};
 use h7_plugins_host::consent::{self, Scope};
+use h7_plugins_host::dry::{self, DryGuard};
 use h7_plugins_host::first_use::{self, FirstUse, FirstUseGuard};
 use h7_plugins_host::grant::GRANT_LIFETIME;
 use h7_plugins_host::host::{PluginHost, PluginHostConfig};
@@ -821,6 +822,8 @@ pub(crate) struct Parts {
     refused: Arc<Mutex<Vec<Refused>>>,
     notices: Arc<NoticeLog>,
     ui: Arc<TreeUi>,
+    /// The plugin under test's dry run, when the spec asked for one.
+    pub dry: Option<DryGuard>,
     _clock: ClockGuard,
     _answers: FirstUseGuard,
     _home: tempfile::TempDir,
@@ -860,6 +863,8 @@ impl Drop for Node {
 pub(crate) struct Gates {
     pub workspaces: Arc<SpecWorkspaces>,
     pub consents: SpecConsents,
+    /// Runs the plugin under test dry (plugin API v3 16.6).
+    pub dry: bool,
 }
 
 /// A reply the spec waits for, or why it never came.
@@ -1002,6 +1007,8 @@ impl Node {
                 refused: Arc::clone(&refused),
             }),
         );
+        // Begun before the host starts: the plugin reads it at boot.
+        let dry = gates.dry.then(|| dry::begin(&plugin));
         let registry = home.path().join("registry");
         std::fs::create_dir_all(home.path().join("plugins")).map_err(NodeError::Home)?;
         if !settings.is_empty() {
@@ -1067,6 +1074,7 @@ impl Node {
             refused,
             notices,
             ui,
+            dry,
             _clock: guard,
             _answers: answers,
             _home: home,

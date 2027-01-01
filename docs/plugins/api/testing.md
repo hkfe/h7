@@ -362,6 +362,16 @@ Run fn, in whose steps the plugin's calls may be refused with code: those do not
 
 Since 3.0.
 
+### `H7TestHarness:Effects`
+
+```luau
+function Effects(self): {H7TestEffect}
+```
+
+In a dry run (H7Test.new({ Dry = true })), every call H7 held back, oldest first. A read (no workspace write, no sensitive scope) goes through; any other call gets an empty success and is listed here. Method is <service>.<call> (plugin.invoke for another plugin's export), Args the call's arguments as JSON with secrets hidden, At the clock in Unix ms. Raises when the H7Test is not dry.
+
+Since 3.1.
+
 ### `H7TestHarness.Clock`
 
 ```luau
@@ -1282,6 +1292,16 @@ export type H7TestRefusal = { To: string, Action: string, Tool: string, Code: st
 A call of the plugin's that H7 refused: by the Warden, by the service, or for want of consent. Tool is the tool it needed ("git:read"), Action the same as the Warden's audit names it ("tool:git:read"), To the service's address, From the plugin's address.
 
 Since 2.0. From since 3.0.
+
+### `H7TestEffect`
+
+```luau
+export type H7TestEffect = { Method: string, Args: string, At: number }
+```
+
+A call a dry run held back: what the plugin tried.
+
+Since 3.1.
 
 ### `H7TestNotice`
 

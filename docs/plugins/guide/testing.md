@@ -60,6 +60,7 @@ end)
 | --- | --- |
 | `H7Test.new({ Now = ms }?)` | a fake H7 whose clock starts at `Now` (Unix ms; by default 2026-01-01T00:00:00Z) |
 | `H7Test.new({ Plugins = { "provider" } })` | also loads other plugins beside yours, each with its own grant, so `Plugins:Get` and the calls between you go the real way. A name is a folder next to your plugin, else one of the repo's `plugins/`. The other methods act on your plugin; `h:Status(name)` and `h:Log(name)` read another |
+| `H7Test.new({ Dry = true })` | runs your plugin dry. See [Dry run](#dry-run) |
 | `h:Start()` | starts the host with your plugin. An eager plugin loads now. A lazy one loads when one of its triggers comes, as in H7 |
 | `h:Command(name, args?)` | runs a plugin command as a person would, from the spec's window. Returns whether a handler ran |
 | `h:Key(action)` | runs a key action from the spec's window |
@@ -75,6 +76,7 @@ end)
 | `h:Refused()` | every call of yours that H7 refused: `{ To, Action, Tool, Code }`. See [Grants and refusals](#grants-and-refusals) |
 | `h:LastRefusal()` | the last call of yours that H7 refused, or `nil` |
 | `h:ExpectRefusal(code, fn)` | runs `fn`, whose steps may see your calls refused with `code`, and returns the first such refusal |
+| `h:Effects()` | in a dry run, every call H7 held back, oldest first: `{ Method, Args, At }` |
 | `h:Workspace(path, level)` | a workspace at `path`, `"read"` or `"write"`. Without one, every workspace call is refused |
 | `h:Consent(scope, yes)` | the person's answer when your plugin asks for `scope` (`"exec:run"`). Without one, the answer is no |
 | `h:Node(path?)` | the properties of your plugin's state node, or of a node below it (a mount at `"ui/<id>"`, an accent at `"accent/<id>"`), as clients see them. `nil` when the node does not exist |
@@ -143,6 +145,21 @@ h:Emit("thread/t1", "turn_started", {})
 h:Emit("thread/t1", "text", { Text = "hello" })
 expect(h:Invoke("LastText")):toBe("hello")
 ```
+
+## Dry run
+
+`H7Test.new({ Dry = true })` runs your plugin dry. A call that only reads (it writes in no workspace and needs no sensitive scope) goes through as usual. Any other call is not done: your code gets an empty success, the reply with every field at its default, and `h:Effects()` lists the call. A call to another plugin's export is held back too, and gives `nil`. A held call asks for no consent and never reaches a fake:
+
+```luau-fragment
+local h = H7Test.new({ Dry = true })
+h:Workspace("/work/app", "write")
+h:Start()
+h:Command("save", "/work/app/a.txt")   -- calls Files:Write
+expect(#h:Calls("Files")):toBe(0)
+expect(h:Effects()[1].Method):toBe("files.write")
+```
+
+`Method` is `<service>.<call>`, `Args` the call's arguments as JSON (secrets hidden, cut when long) and `At` the clock in Unix ms. `h7-server plugin dry-run [dir]` runs your plugin dry on a scratch thread with no spec and prints the same list. It shows what your plugin tries, not proof of what it will do.
 
 ## Time
 
