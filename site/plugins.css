@@ -255,6 +255,7 @@
 .pl-facts code { font: 400 13px/22px var(--mono); }
 .pl-facts a { color: var(--fg); text-underline-offset: 4px; }
 .pl-facts a:hover { color: var(--ember); }
+.pl-side-h { margin: 0 0 -12px; color: var(--night-3); font: 400 12px/22px var(--pixel); }
 .pl-links { display: grid; gap: 6px; }
 .pl-links a { display: inline-flex; align-items: center; gap: 8px; width: fit-content; color: var(--night-2); font: 400 var(--t-note)/24px var(--pixel); text-decoration: none; }
 .pl-links a:hover { color: var(--ember); }

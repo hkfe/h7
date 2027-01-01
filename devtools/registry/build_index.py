@@ -73,6 +73,18 @@ Each version ``build`` makes from a folder gets ``quality``: ``bronze``,
 ``tier``: a build's ``tier`` is who signed it (official, verified or
 community).
 
+Each plugin also gets ``trust_card``, next to ``trust``: the trust card
+of its latest version (plugin API v3 spec 17.3), the same card the host
+builds (``plugins.TrustCard``, ``server/plugins/host/src/trust_card.rs``),
+for the site. What it can do is each held scope's ``doc`` from
+``grants.json``; network and programs are what the grant holds, with each
+ACP preset's program; hooks, tools and jobs carry the manifest's words.
+The checks (scan, quality, ``works_with``, ``commit`` and
+``attestation``) are copied from the version entry, so a value publishing
+fills in later shows once the index is built again. Every badge comes from
+a check; ``since``, ``adds`` and ``drops`` are for an update, so they stay
+empty here.
+
 Standard library only (Python 3.11+, for ``tomllib``).
 """
 
@@ -82,6 +94,7 @@ import json
 import re
 import sys
 import tomllib
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -96,6 +109,12 @@ import quality  # noqa: E402
 
 PLUGINS = "plugins"
 REGISTRY = f"{PLUGINS}/registry.toml"
+#: The schema, for the scope each hook point needs (``[hooks.<key>] scope``).
+SCHEMA = "server/services/schema"
+#: The scope a ``[schedule.<name>]`` table grants (plugin API v3 23.5).
+JOBS_SCOPE = "schedule:jobs"
+#: The folder of a plugin's ACP presets, which run outside the sandbox.
+PRESETS = "backends"
 #: The index's format: 1 and 2 were 0.4's v1 indexes.
 FORMAT = 3
 TIERS = ("official", "community")
@@ -526,12 +545,15 @@ def build(root: Path, previous: dict | None = None, compat: dict | None = None) 
             continue
         plugin = entry(root / PLUGINS / name, manifests[name], entries[name])
         add_quality(root, root / PLUGINS / name, manifests[name], plugin, compat)
+        plugin["trust_card"] = trust_card(root, root / PLUGINS / name, manifests[name], plugin["tier"])
         kept = published(old, name).get("versions")
         kept = kept if isinstance(kept, dict) else {}
         plugin["versions"] = {**kept, **plugin["versions"]}
         plugins[name] = plugin
     if compat is not None:
         add_works_with(plugins, compat)
+    for plugin in plugins.values():
+        card_checks(plugin["trust_card"], plugin["versions"][plugin["latest"]])
     for name, reason in sorted(removed(root).items()):
         was = published(old, name)
         if name in plugins or not was:
@@ -553,6 +575,114 @@ def add_quality(root: Path, folder: Path, manifest: dict, plugin: dict, compat: 
     results = results.get(version) if isinstance(results, dict) else None
     passed = quality.checks(folder, manifest, results if isinstance(results, dict) else None, root=root)
     plugin["versions"][version]["quality"] = quality.tier(passed)
+
+
+@cache
+def hook_scopes(folder: Path) -> dict[str, str]:
+    """{hook point key: the scope it needs, ``<key>:<scope>``}, from the
+    schema's ``[hooks.<key>]`` tables under ``folder``."""
+    found = {}
+    for path in sorted(folder.glob("*.toml")):
+        try:
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        hooks = data.get("hooks")
+        for key, hook in (hooks if isinstance(hooks, dict) else {}).items():
+            if isinstance(hook, dict) and isinstance(hook.get("scope"), str):
+                found[key] = hook["scope"]
+    return found
+
+
+def presets(folder: Path) -> list[tuple[str, list[str]]]:
+    """Each ACP preset in ``folder/backends/``: its program and arguments."""
+    found = []
+    for path in sorted((folder / PRESETS).glob("*.toml")):
+        try:
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        install = data.get("install") if isinstance(data.get("install"), dict) else {}
+        program = install.get("program")
+        args = install.get("args")
+        if isinstance(program, str) and program:
+            found.append((program, [str(a) for a in args] if isinstance(args, list) else []))
+    return found
+
+
+def named(manifest: dict, table: str, key: str) -> list[dict]:
+    """``[<table>.<name>]`` of the manifest as ``{label, detail}``, by name,
+    the detail its ``key``."""
+    found = manifest.get(table)
+    found = found if isinstance(found, dict) else {}
+    out = []
+    for name in sorted(found):
+        detail = found[name].get(key) if isinstance(found[name], dict) else None
+        out.append({"label": name, "detail": detail if isinstance(detail, str) else ""})
+    return out
+
+
+def trust_card(root: Path, folder: Path, manifest: dict, tier: str) -> dict:
+    """The trust card of the version in ``folder`` (plugin API v3 17.3),
+    as the host builds it. Its checks start empty: :func:`card_checks`
+    copies them from the version entry."""
+    # gates imports build_index: read it once this file is loaded.
+    from gates import grants, held, params_held
+
+    table = grants(root)
+    tools = {f"{k}:{s}" for k, s in held(manifest, table)}
+    schema = root / SCHEMA if (root / SCHEMA).is_dir() else ROOT / SCHEMA
+    points = hook_scopes(schema)
+    hooks = manifest.get("hooks") if isinstance(manifest.get("hooks"), dict) else {}
+    tools.update(points[p] for p in hooks if p in points)
+    if isinstance(manifest.get("schedule"), dict) and manifest["schedule"]:
+        tools.add(JOBS_SCOPE)
+    can_do = []
+    for tool in sorted(tools):
+        key, scope = tool.split(":", 1)
+        service = table.get(key) if isinstance(table.get(key), dict) else {}
+        rule = (service.get("scopes") or {}).get(scope)
+        doc = rule.get("doc") if isinstance(rule, dict) else None
+        if isinstance(doc, str) and doc.strip() and doc.strip() not in can_do:
+            can_do.append(doc.strip())
+    params = params_held(manifest, table)
+    shipped = presets(folder)
+    authors = manifest.get("authors")
+    if not isinstance(authors, list):
+        authors = [manifest["author"]] if isinstance(manifest.get("author"), str) else []
+    outside = sorted({" ".join([program, *args]) for program, args in shipped})
+    return {
+        "name": str(manifest.get("name", folder.name)),
+        "version": str(manifest.get("version", "")),
+        "can_do": can_do,
+        "network": sorted(params["hosts"]),
+        "programs": sorted(params["programs"] | {program for program, _ in shipped}),
+        "outside_sandbox": outside,
+        "hooks": named(manifest, "hooks", "why"),
+        "tools": named(manifest, "tools", "description"),
+        "jobs": named(manifest, "schedule", "why"),
+        "since": "",
+        "adds": [],
+        "drops": [],
+        "authors": [str(a) for a in authors],
+        "verified": tier in ("official", "verified"),
+        "scan": "",
+        "quality": "",
+        "works_with": [],
+        "commit": "",
+        "attestation": "",
+        "labels": [] if outside else ["sandboxed"],
+    }
+
+
+def card_checks(card: dict, version: dict) -> None:
+    """Copies what the registry checked of ``version`` (its index entry)
+    into ``card``: the scan, quality tier, compat result and provenance."""
+    for key in ("scan", "quality", "commit", "attestation"):
+        value = version.get(key)
+        card[key] = value if isinstance(value, str) else ""
+    passed = version.get("works_with")
+    card["works_with"] = [str(v) for v in passed] if isinstance(passed, list) else []
 
 
 def add_works_with(plugins: dict, compat: dict) -> None:

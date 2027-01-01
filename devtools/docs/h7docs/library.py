@@ -690,6 +690,73 @@ def facts_html(name: str, plugin: dict, names: set) -> str:
     return '<div class="table">' + _dl(rows, "pl-facts") + "</div>"
 
 
+def _strings(value) -> List[str]:
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _named(value) -> List[str]:
+    """A card line of ``{label, detail}`` entries, as HTML."""
+    out = []
+    for e in value if isinstance(value, list) else []:
+        if not isinstance(e, dict) or not isinstance(e.get("label"), str):
+            continue
+        detail = e.get("detail")
+        line = f"<code>{esc(e['label'])}</code>"
+        if isinstance(detail, str) and detail.strip():
+            line += f" {esc(detail.strip())}"
+        out.append(line)
+    return out
+
+
+def trust_html(plugin: dict) -> str:
+    """The trust card of the plugin's latest version (plugin API v3 17.3),
+    as build_index.py wrote it next to ``trust``: what it can do and what
+    checked it. Every badge comes from a check. Empty without a card."""
+    card = plugin.get("trust_card")
+    if not isinstance(card, dict):
+        return ""
+    rows = []
+    can_do = _strings(card.get("can_do"))
+    if can_do:
+        rows.append(("What it can do", " ".join(esc(d) for d in can_do)))
+    for key, title in (("network", "Network"), ("programs", "Programs")):
+        items = _strings(card.get(key))
+        if items:
+            rows.append((title, _words(items)))
+    outside = _strings(card.get("outside_sandbox"))
+    if outside:
+        rows.append(("Outside the sandbox", "; ".join(f"<code>{esc(o)}</code>" for o in outside)))
+    for key, title in (("hooks", "Hooks"), ("tools", "Model tools"), ("jobs", "Jobs")):
+        lines = _named(card.get(key))
+        if lines:
+            rows.append((title, "; ".join(lines)))
+    authors = ", ".join(esc(a) for a in _strings(card.get("authors")))
+    if card.get("verified") is True:
+        authors = f"{authors}, verified" if authors else "verified"
+    if authors:
+        rows.append(("Author", authors))
+    checks = []
+    if isinstance(card.get("scan"), str) and card["scan"]:
+        checks.append(f"scan {esc(card['scan'])}")
+    if isinstance(card.get("quality"), str) and card["quality"]:
+        checks.append(esc(card["quality"]))
+    works = _strings(card.get("works_with"))
+    if works:
+        checks.append("works with H7 " + ", ".join(esc(w) for w in works))
+    commit = card.get("commit")
+    if isinstance(commit, str) and commit:
+        link = f'<a href="{GITHUB}/commit/{esc(commit)}"><code>{esc(commit[:12])}</code></a>'
+        checks.append(f"built by H7 CI from {link}")
+    if checks:
+        rows.append(("Checks", "; ".join(checks)))
+    labels = _strings(card.get("labels"))
+    if labels:
+        rows.append(("Labels", " ".join(f'<span class="pl-tier">{esc(label)}</span>' for label in labels)))
+    if not rows:
+        return ""
+    return '<h2 class="pl-side-h" id="trust">Trust card</h2><div class="table">' + _dl(rows, "pl-facts pl-trust") + "</div>"
+
+
 def install_html(name: str, plugin: dict) -> str:
     """The install panel of the plugin's header."""
     h7 = old_h7(plugin)
@@ -885,6 +952,7 @@ def plugin_page(
     side = [
         '<aside class="pl-side" aria-label="About this plugin">',
         facts_html(name, plugin, names),
+        trust_html(plugin),
         f'<p class="pl-links"><a href="/plugins/{esc(name)}/health">How it runs: health</a>'
         f'<a href="{GITHUB}/tree/staging/plugins/{esc(name)}">Source on GitHub{OUT}</a></p>',
         "</aside>",
