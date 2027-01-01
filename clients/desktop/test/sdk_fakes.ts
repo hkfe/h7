@@ -122,6 +122,8 @@ export function fakePorts(calls: string[], gw?: FakeGateway): Ports & { delta: (
     accounts: async () => [],
     checkAccounts: async (backend) => void calls.push(`check ${backend}`),
     onAccounts: () => () => {},
+    planLimits: async () => new Map(),
+    onPlanLimits: () => () => {},
     useAccount: async (req) => {
       calls.push(`account ${req.thread} ${req.account} ${JSON.stringify(req.accepted)}`)
       return { moved: true, needsOk: [] }

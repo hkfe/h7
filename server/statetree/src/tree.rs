@@ -438,6 +438,16 @@ impl StateTree {
         self.floors.get(thread).copied().unwrap_or(0)
     }
 
+    /// Every thread with a floor above 0 (its removals up to that seq are
+    /// forgotten: tombstone cap, or a restart from a checkpoint), with the
+    /// floor.
+    pub fn floors(&self) -> impl Iterator<Item = (&Address, u64)> + '_ {
+        self.floors
+            .iter()
+            .filter(|(_, s)| **s > 0)
+            .map(|(a, s)| (a, *s))
+    }
+
     pub fn changes_after(
         &self,
         after: u64,

@@ -139,6 +139,13 @@ impl TreeSub {
                 // log head of a thread outside it.
                 sub.keep_after.insert(t.clone(), m.seq);
             }
+            // A thread the client keeps no mark for (none, or one that
+            // resets) whose removals the tree forgot: one of them may have
+            // removed a node the client still holds, and no kept tombstone
+            // can name it, so resend everything.
+            if resume && tree.floors().any(|(t, _)| !sub.keep_after.contains_key(t)) {
+                resume = false;
+            }
         }
         if resume {
             let mut header = TreeBatch {

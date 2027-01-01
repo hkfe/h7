@@ -152,8 +152,8 @@ PATHS = [
     ("server/wire/tests/golden/link/hello.json", {"rust", "sdk"}),
     # Cross-crate test crates other than the release layer.
     # The workspace manifest and lock.
-    ("Cargo.toml", {"desktop", "rust"}),
-    ("Cargo.lock", {"build", "desktop", "rust"}),
+    ("Cargo.toml", {"rust"}),
+    ("Cargo.lock", {"build", "rust"}),
     # Nightly bench baselines, and the criterion benches (a standalone
     # workspace the nightly job runs).
     ("devtools/bench/baselines/h7-warden.json", set()),
@@ -180,14 +180,14 @@ class PlanTest(unittest.TestCase):
         # The manifest also runs desktop: its installers name the licence
         # of every server crate.
         self.assertEqual(runs(files[:1]), {"rust"})
-        self.assertEqual(runs(files), {"rust", "desktop"})
+        self.assertEqual(runs(files), {"rust"})
         self.assertEqual(legs(files), set())
 
     def test_a_new_crate_with_its_manifest_and_lock_lines(self):
         # A crate, its members line and its lock entries.
         files = ["server/kernel/src/lib.rs", "server/kernel/Cargo.toml", "Cargo.toml", "Cargo.lock"]
-        # The root Cargo.toml runs desktop: its Rust core inherits from it.
-        self.assertEqual(runs(files), {"rust", "build", "desktop"})
+        # The root Cargo.toml runs desktop on the push, not here.
+        self.assertEqual(runs(files), {"rust", "build"})
 
     def test_the_lockfile_plans_rust_on_linux_only(self):
         # affected.py tests every package for it (ALL).
@@ -209,14 +209,16 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["clients/desktop/src-tauri/Cargo.lock"]), {"desktop", "python"})
 
     def test_what_the_desktop_builds_with_runs_it(self):
-        # Cargo's settings apply to every folder below the root.
-        for path in ("Cargo.toml", "rust-toolchain.toml", "clippy.toml", ".cargo/config.toml"):
-            self.assertIn("desktop", runs([path]), path)
         for path in ("server/threads/src/lib.rs", "clients/tui/src/main.tsx", "plugins/celebrate/init.luau"):
             self.assertNotIn("desktop", runs([path], defaults=["status"]), path)
-        # Its installers name the licence of every crate in them.
-        for path in ("Cargo.lock", "server/threads/Cargo.toml"):
-            self.assertIn("desktop", runs([path], defaults=["status"]), path)
+        # The root manifest, the lock and
+        # the server's manifests (the installers' licence list), and the
+        # toolchain and cargo settings: on pushes only.
+        for path in ("Cargo.toml", "Cargo.lock", "server/threads/Cargo.toml", "rust-toolchain.toml", "clippy.toml",
+                     ".cargo/config.toml"):
+            self.assertNotIn("desktop", runs([path], defaults=["status"]), path)
+            for ref in ("refs/heads/staging", "refs/heads/core-0.6"):
+                self.assertIn("desktop", pushed([path], ref=ref), (path, ref))
 
     def test_the_release_layer_plans_nothing(self):
         paths = ["devtools/e2e/Cargo.toml", "devtools/e2e/tests/record_reopen.rs", "devtools/e2e/build.rs"]

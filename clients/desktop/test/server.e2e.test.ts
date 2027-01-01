@@ -423,6 +423,19 @@ staged("a question is a card, and goes once it is answered elsewhere", async (st
   await until(() => app.session.cards.length === 0, "the card to go")
 })
 
+staged("a chat that said nothing yet shows the plan's limits another one on its login heard", async (stage) => {
+  const { id, send } = await playing(stage, "text.jsonl")
+  const app = await stage.window()
+  await show(app, id)
+  await send("say it")
+  await until(() => app.link.facts.of(id).limits !== undefined, "the limits")
+  const second = (await (await stage.other()).request({ type: "session.open", cwd: stage.cwd })).session.session_id
+  await show(app, second)
+  await until(() => app.link.facts.of(second).limits !== undefined, "the same limits")
+  expect(app.link.facts.of(second).limits).toEqual(app.link.facts.of(id).limits)
+  expect(app.facts.limits).toEqual(app.link.facts.of(id).limits)
+})
+
 staged("switching threads and back misses nothing", async (stage) => {
   const { id, send } = await playing(stage, "text.jsonl")
   const second = (await (await stage.other()).request({ type: "session.open", cwd: stage.cwd })).session.session_id
