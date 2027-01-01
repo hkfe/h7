@@ -4,7 +4,7 @@
 
 State tree node types and the entries it derives from logs.
 
-Version 1.10.0. Declare it under `[services]` in `plugin.toml` as `tree = "^1.10"`, then get it with `local Tree = h7:GetService("Tree")`.
+Version 1.11.0. Declare it under `[services]` in `plugin.toml` as `tree = "^1.11"`, then get it with `local Tree = h7:GetService("Tree")`.
 
 Its types are in `devtools/docs/types/services/Tree.d.luau` in the repo.
 
