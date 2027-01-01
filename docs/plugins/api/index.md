@@ -52,4 +52,6 @@ Their calls go to H7, and each needs a scope, listed under Permissions on its pa
 | [Usage](usage.md) | 1.0.0 | Tokens used by day and model, and what the caller's budget allows. |
 | [Workspace](workspace.md) | 1.0.0 | Which folders and repositories threads work in. |
 
+[Hooks](hooks.md#points) lists every hook point with its input and its verdicts. [Thread events](events.md) lists every log kind `Threads.Events` hands a plugin. [Error classes](error-classes.md) says what each class of error means.
+
 [The test harness](testing.md) runs a plugin's specs. The pages of H7 0.5's plugin API are in `docs/archive/plugins-0.5` in the repo.
