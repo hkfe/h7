@@ -1463,6 +1463,8 @@ dependencies = [
  "h7-backend-contract",
  "h7-backend-runtime",
  "h7-errors",
+ "h7-services-api",
+ "h7-svc-tools",
  "h7-warden",
  "jsonschema",
  "serde",
