@@ -2,10 +2,12 @@
 //!
 //! `[load] on` lists what loads a plugin: a command or key action it
 //! declares, a service signal, a file at the root of a folder a thread
-//! opens in, a folder path, a row kind a window first draws, or a tool
-//! the agent first calls. `eager = true` loads it at start, and so does
-//! declaring a scope that forces it (`approvals.narrow`: a narrower must
-//! never be missed). A plugin with neither is a library, loaded when a
+//! opens in (or of its repo), a folder path, a row kind a window first
+//! draws, or a tool the agent first calls. `eager = true` loads it at
+//! start, and so does declaring a scope that forces it (a hook scope: a
+//! guard must never be missed). With no `[load] on`, its triggers are
+//! [`derived`] from the commands, keys and tools it declares (plugin API
+//! v3 12). A plugin with none of these is a library, loaded when a
 //! dependent calls `Plugins:Get`.
 //!
 //! [`plan`] turns a manifest's `[load]` into a [`Load`]. [`Lazy`] holds
@@ -69,7 +71,8 @@ pub enum Trigger {
     Key(String),
     /// `event:Sessions.TurnEnded`: a service signal.
     Event(String),
-    /// `file:Cargo.toml`: a name glob matched at a folder's root. A glob
+    /// `file:Cargo.toml`: a name glob matched at the root of the folder a
+    /// thread opens in, and at the root of the repo that holds it. A glob
     /// looks at the first 2000 entries only, in the order the file system
     /// lists them (unspecified), so in a larger folder it may miss a match;
     /// a name with no `*` or `?` is always found. Case follows
@@ -208,7 +211,10 @@ impl Trigger {
             | (Trigger::Event(a), Happening::Event(b))
             | (Trigger::Row(a), Happening::Row(b)) => a == b,
             (Trigger::Tool(a), Happening::Tool { plugin, tool }) => owner == *plugin && a == tool,
-            (Trigger::File(glob), Happening::Opened(root)) => at_root(root, glob),
+            (Trigger::File(glob), Happening::Opened(folder)) => {
+                at_root(folder, glob)
+                    || repo_root(folder).is_some_and(|root| root != *folder && at_root(&root, glob))
+            }
             (Trigger::Folder(glob), Happening::Opened(folder)) => folder_matches(glob, folder),
             _ => false,
         }
@@ -239,7 +245,7 @@ pub enum Happening<'a> {
     Key(&'a str),
     /// A service signal fired (`Sessions.TurnEnded`).
     Event(&'a str),
-    /// A thread opened in this folder.
+    /// A thread opened in this folder, or its folder changed.
     Opened(&'a Path),
     /// A window first drew a row of this kind.
     Row(&'a str),
@@ -308,6 +314,24 @@ pub fn plan(
         (false, true) => Load::Library,
         (false, false) => Load::Lazy(triggers),
     })
+}
+
+/// The `[load] on` of a plugin that writes none (plugin API v3 12): a
+/// trigger for each command, key action and tool it declares, in that
+/// order, as `plan` reads them. Commands and tools are named as in the
+/// manifest; actions are its own, `<owner>.<action>`.
+pub fn derived<'a>(
+    owner: &str,
+    commands: impl IntoIterator<Item = &'a str>,
+    actions: impl IntoIterator<Item = &'a str>,
+    tools: impl IntoIterator<Item = &'a str>,
+) -> Vec<String> {
+    let mut on: Vec<String> = (commands.into_iter())
+        .map(|c| format!("command:{c}"))
+        .collect();
+    on.extend(actions.into_iter().map(|a| format!("key:{owner}.{a}")));
+    on.extend(tools.into_iter().map(|t| format!("tool:{t}")));
+    on
 }
 
 /// What loaded a plugin.
@@ -547,6 +571,15 @@ fn folder_matches(pattern: &str, folder: &Path) -> bool {
         true => glob(&pattern, path),
         false => glob(&pattern, path.rsplit('/').next().unwrap_or(path)),
     }
+}
+
+/// The root of the git repo that holds `folder`: the nearest folder,
+/// `folder` itself included, with a `.git` entry (a folder, or the file
+/// of a worktree). `None` outside a repo.
+pub fn repo_root(folder: &Path) -> Option<std::path::PathBuf> {
+    (folder.ancestors())
+        .find(|dir| dir.join(".git").symlink_metadata().is_ok())
+        .map(Path::to_path_buf)
 }
 
 /// A `file:` glob: something at `root` whose name matches.
