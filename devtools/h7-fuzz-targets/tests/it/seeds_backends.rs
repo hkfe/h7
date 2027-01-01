@@ -155,9 +155,13 @@ fn acp_fixtures() -> io::Result<()> {
 #[test]
 #[ignore = "nightly"]
 fn claude_fixtures() -> io::Result<()> {
-    // Recorded stream-json output, without the history import's session
-    // files, plus the fake CLI's scenarios.
-    let mut recorded = streams_except("../../server/backends/claude/tests/fixtures", &["history"])?;
+    // Recorded stream-json output, without the session files of the
+    // history import and the session file trial, plus the fake CLI's
+    // scenarios.
+    let mut recorded = streams_except(
+        "../../server/backends/claude/tests/fixtures",
+        &["history", "seedfile"],
+    )?;
     recorded.extend(streams("../fake-claude/scenarios")?);
     let extra: [&[u8]; 3] = [
         ODD_LINES,

@@ -17,7 +17,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file h7/svc/catalog.proto.
  */
 export const file_h7_svc_catalog: GenFile = /*@__PURE__*/
-  fileDesc("ChRoNy9zdmMvY2F0YWxvZy5wcm90bxIOaDcuc3ZjLmNhdGFsb2ciJAoHQWNjb3VudBIKCgJpZBgBIAEoCRINCgVsYWJlbBgCIAEoCSKeAQoGQWN0aW9uEgoKAmlkGAEgASgJEg0KBWxhYmVsGAIgASgJEgsKA2RvYxgDIAEoCRIMCgRrZXlzGAQgAygJEigKBG1vZGUYBSABKA4yGi5oNy5zdmMuY2F0YWxvZy5BY3Rpb25Nb2RlEg4KBnNvdXJjZRgGIAEoCRIWCglrZXlzX2Zyb20YByABKAlIAIgBAUIMCgpfa2V5c19mcm9tImYKBkNob2ljZRINCgV2YWx1ZRgBIAEoCRINCgVsYWJlbBgCIAEoCRIMCgRoZWxwGAMgASgJEicKBHJpc2sYBCABKA4yFC5oNy5zdmMuY2F0YWxvZy5SaXNrSACIAQFCBwoFX3Jpc2sikwIKB0NvbW1hbmQSDAoEbmFtZRgBIAEoCRITCgtkZXNjcmlwdGlvbhgCIAEoCRIRCglhcmdzX2hpbnQYAyABKAkSDgoGc291cmNlGAQgASgJEhIKBXVzYWdlGAUgASgJSACIAQESGQoMbmVlZHNfdGhyZWFkGAYgASgISAGIAQESFwoKdGFrZXNfYXJncxgHIAEoCEgCiAEBEhcKCmFyZ19vcHRpb24YCCABKAlIA4gBARIYCgtzaGFkb3dlZF9ieRgJIAEoCUgEiAEBQggKBl91c2FnZUIPCg1fbmVlZHNfdGhyZWFkQg0KC190YWtlc19hcmdzQg0KC19hcmdfb3B0aW9uQg4KDF9zaGFkb3dlZF9ieSJkCghDb25mbGljdBIMCgRuYW1lGAEgASgJEioKBGtpbmQYAiABKA4yHC5oNy5zdmMuY2F0YWxvZy5Db25mbGljdEtpbmQSDgoGd2lubmVyGAMgASgJEg4KBmxvc2VycxgEIAMoCSJHCgxIb29rQ292ZXJhZ2USDQoFcG9pbnQYASABKAkSKAoFcmVhY2gYAiABKA4yGS5oNy5zdmMuY2F0YWxvZy5Ib29rUmVhY2gizwEKCk1vZGVsRW50cnkSCgoCaWQYASABKAkSDQoFbGFiZWwYAiABKAkSDAoEaGVscBgDIAEoCRInCgdvcHRpb25zGAQgAygLMhYuaDcuc3ZjLmNhdGFsb2cuT3B0aW9uEg8KB2RlZmF1bHQYBSABKAgSDgoGaGlkZGVuGAYgASgIEhMKBmltYWdlcxgHIAEoCEgAiAEBEhsKDmNvbnRleHRfd2luZG93GAggASgNSAGIAQFCCQoHX2ltYWdlc0IRCg9fY29udGV4dF93aW5kb3ciwQIKBk9wdGlvbhIKCgJpZBgBIAEoCRINCgVsYWJlbBgCIAEoCRIMCgRoZWxwGAMgASgJEigKBGtpbmQYBCABKA4yGi5oNy5zdmMuY2F0YWxvZy5PcHRpb25LaW5kEicKB2Nob2ljZXMYBSADKAsyFi5oNy5zdmMuY2F0YWxvZy5DaG9pY2USEgoFdmFsdWUYBiABKAlIAIgBARIUCgdkZWZhdWx0GAcgASgJSAGIAQESDwoHZW5hYmxlZBgIIAEoCBITCgZyZWFzb24YCSABKAlIAogBARIOCgZzb3VyY2UYCiABKAkSEQoEbGlzdBgLIAEoCEgDiAEBEhMKBnNlY3JldBgMIAEoCEgEiAEBQggKBl92YWx1ZUIKCghfZGVmYXVsdEIJCgdfcmVhc29uQgcKBV9saXN0QgkKB19zZWNyZXQihQEKEkZvbGxvd1JvdXRlUmVxdWVzdBIOCgZ0aHJlYWQYASABKAkSIwoFcm91dGUYAiABKAsyFC5oNy5zdmMudGhyZWFkLlJvdXRlEhEKBG1vZGUYAyABKAlIAIgBARITCgZlZmZvcnQYBCABKAlIAYgBAUIHCgVfbW9kZUIJCgdfZWZmb3J0IhIKEEZvbGxvd1JvdXRlUmVwbHkimAIKDVNlbGVjdFJlcXVlc3QSDgoGdGhyZWFkGAEgASgJEhUKCHByb3ZpZGVyGAIgASgJSACIAQESEgoFbW9kZWwYAyABKAlIAYgBARI7CgdvcHRpb25zGAQgAygLMiouaDcuc3ZjLmNhdGFsb2cuU2VsZWN0UmVxdWVzdC5PcHRpb25zRW50cnkSFAoHYWNjb3VudBgFIAEoCUgCiAEBEiYKBmNhbGxlchgGIAEoCzIWLmg3LnN2Yy5pbnRlbnRzLkNhbGxlchouCgxPcHRpb25zRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4AUILCglfcHJvdmlkZXJCCAoGX21vZGVsQgoKCF9hY2NvdW50Ik0KC1NlbGVjdFJlcGx5EhQKB3BlbmRpbmcYASABKAhIAIgBARISCgVhc2tlZBgCIAEoCEgBiAEBQgoKCF9wZW5kaW5nQggKBl9hc2tlZCInCgpTZXRSZXF1ZXN0EgoKAmlkGAEgASgJEg0KBXZhbHVlGAIgASgJIgoKCFNldFJlcGx5IkIKF1NldFBsdWdpbkFjdGlvbnNSZXF1ZXN0EicKB2FjdGlvbnMYASADKAsyFi5oNy5zdmMuY2F0YWxvZy5BY3Rpb24iFwoVU2V0UGx1Z2luQWN0aW9uc1JlcGx5IkUKGFNldFBsdWdpbkNvbW1hbmRzUmVxdWVzdBIpCghjb21tYW5kcxgBIAMoCzIXLmg3LnN2Yy5jYXRhbG9nLkNvbW1hbmQiGAoWU2V0UGx1Z2luQ29tbWFuZHNSZXBseSJCChdTZXRQbHVnaW5PcHRpb25zUmVxdWVzdBInCgdvcHRpb25zGAEgAygLMhYuaDcuc3ZjLmNhdGFsb2cuT3B0aW9uIhcKFVNldFBsdWdpbk9wdGlvbnNSZXBseSI6Cg9BY3Rpb25zU2V0RXZlbnQSJwoHYWN0aW9ucxgBIAMoCzIWLmg3LnN2Yy5jYXRhbG9nLkFjdGlvbiI9ChBDb21tYW5kc1NldEV2ZW50EikKCGNvbW1hbmRzGAEgAygLMhcuaDcuc3ZjLmNhdGFsb2cuQ29tbWFuZCJAChFDb25mbGljdHNTZXRFdmVudBIrCgljb25mbGljdHMYASADKAsyGC5oNy5zdmMuY2F0YWxvZy5Db25mbGljdCJQChVQbHVnaW5BY3Rpb25zU2V0RXZlbnQSDgoGcGx1Z2luGAEgASgJEicKB2FjdGlvbnMYAiADKAsyFi5oNy5zdmMuY2F0YWxvZy5BY3Rpb24iUwoWUGx1Z2luQ29tbWFuZHNTZXRFdmVudBIOCgZwbHVnaW4YASABKAkSKQoIY29tbWFuZHMYAiADKAsyFy5oNy5zdmMuY2F0YWxvZy5Db21tYW5kIlAKFVBsdWdpbk9wdGlvbnNTZXRFdmVudBIOCgZwbHVnaW4YASABKAkSJwoHb3B0aW9ucxgCIAMoCzIWLmg3LnN2Yy5jYXRhbG9nLk9wdGlvbiIiChRQcm92aWRlclJlbW92ZWRFdmVudBIKCgJpZBgBIAEoCSLuAgoQUHJvdmlkZXJTZXRFdmVudBIKCgJpZBgBIAEoCRINCgVsYWJlbBgCIAEoCRIPCgdlbmFibGVkGAMgASgIEhMKBnJlYXNvbhgEIAEoCUgAiAEBEg0KBW9yZGVyGAUgASgNEioKBm1vZGVscxgGIAMoCzIaLmg3LnN2Yy5jYXRhbG9nLk1vZGVsRW50cnkSKQoIY29tbWFuZHMYByADKAsyFy5oNy5zdmMuY2F0YWxvZy5Db21tYW5kEhcKCnRha2VzX292ZXIYCCABKAhIAYgBARIUCgdkZWZhdWx0GAkgASgISAKIAQESKQoIYWNjb3VudHMYCiADKAsyFy5oNy5zdmMuY2F0YWxvZy5BY2NvdW50EjMKDWhvb2tfY292ZXJhZ2UYCyADKAsyHC5oNy5zdmMuY2F0YWxvZy5Ib29rQ292ZXJhZ2VCCQoHX3JlYXNvbkINCgtfdGFrZXNfb3ZlckIKCghfZGVmYXVsdCLPAQoNU2VsZWN0ZWRFdmVudBIOCgZ0aHJlYWQYASABKAkSEAoIcHJvdmlkZXIYAiABKAkSDQoFbW9kZWwYAyABKAkSOwoHb3B0aW9ucxgEIAMoCzIqLmg3LnN2Yy5jYXRhbG9nLlNlbGVjdGVkRXZlbnQuT3B0aW9uc0VudHJ5EhQKB2FjY291bnQYBSABKAlIAIgBARouCgxPcHRpb25zRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4AUIKCghfYWNjb3VudCIwChNTZXR0aW5nQ2hhbmdlZEV2ZW50EgoKAmlkGAEgASgJEg0KBXZhbHVlGAIgASgJIjwKEFNldHRpbmdzU2V0RXZlbnQSKAoIc2V0dGluZ3MYASADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24iuAEKC0NhdGFsb2dOb2RlEikKCGNvbW1hbmRzGAEgAygLMhcuaDcuc3ZjLmNhdGFsb2cuQ29tbWFuZBIoCghzZXR0aW5ncxgCIAMoCzIWLmg3LnN2Yy5jYXRhbG9nLk9wdGlvbhInCgdhY3Rpb25zGAMgAygLMhYuaDcuc3ZjLmNhdGFsb2cuQWN0aW9uEisKCWNvbmZsaWN0cxgEIAMoCzIYLmg3LnN2Yy5jYXRhbG9nLkNvbmZsaWN0IrgBCgtDYXRhbG9nVmlldxIpCghjb21tYW5kcxgBIAMoCzIXLmg3LnN2Yy5jYXRhbG9nLkNvbW1hbmQSKAoIc2V0dGluZ3MYAiADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24SJwoHYWN0aW9ucxgDIAMoCzIWLmg3LnN2Yy5jYXRhbG9nLkFjdGlvbhIrCgljb25mbGljdHMYBCADKAsyGC5oNy5zdmMuY2F0YWxvZy5Db25mbGljdCL5AQoJTW9kZWxOb2RlEg0KBWxhYmVsGAEgASgJEgwKBGhlbHAYAiABKAkSJwoHb3B0aW9ucxgDIAMoCzIWLmg3LnN2Yy5jYXRhbG9nLk9wdGlvbhIPCgdkZWZhdWx0GAQgASgIEg0KBW9yZGVyGAUgASgNEhMKBmhpZGRlbhgGIAEoCEgAiAEBEhMKBmltYWdlcxgHIAEoCEgBiAEBEhsKDmNvbnRleHRfd2luZG93GAggASgNSAKIAQESDwoCaWQYCSABKAlIA4gBAUIJCgdfaGlkZGVuQgkKB19pbWFnZXNCEQoPX2NvbnRleHRfd2luZG93QgUKA19pZCL5AQoJTW9kZWxWaWV3Eg0KBWxhYmVsGAEgASgJEgwKBGhlbHAYAiABKAkSJwoHb3B0aW9ucxgDIAMoCzIWLmg3LnN2Yy5jYXRhbG9nLk9wdGlvbhIPCgdkZWZhdWx0GAQgASgIEg0KBW9yZGVyGAUgASgNEhMKBmhpZGRlbhgGIAEoCEgAiAEBEhMKBmltYWdlcxgHIAEoCEgBiAEBEhsKDmNvbnRleHRfd2luZG93GAggASgNSAKIAQESDwoCaWQYCSABKAlIA4gBAUIJCgdfaGlkZGVuQgkKB19pbWFnZXNCEQoPX2NvbnRleHRfd2luZG93QgUKA19pZCKHAgoMUHJvdmlkZXJOb2RlEg0KBWxhYmVsGAEgASgJEg8KB2VuYWJsZWQYAiABKAgSEwoGcmVhc29uGAMgASgJSACIAQESDQoFb3JkZXIYBCABKA0SFwoKdGFrZXNfb3ZlchgFIAEoCEgBiAEBEhQKB2RlZmF1bHQYBiABKAhIAogBARIpCghhY2NvdW50cxgHIAMoCzIXLmg3LnN2Yy5jYXRhbG9nLkFjY291bnQSMwoNaG9va19jb3ZlcmFnZRgIIAMoCzIcLmg3LnN2Yy5jYXRhbG9nLkhvb2tDb3ZlcmFnZUIJCgdfcmVhc29uQg0KC190YWtlc19vdmVyQgoKCF9kZWZhdWx0IocCCgxQcm92aWRlclZpZXcSDQoFbGFiZWwYASABKAkSDwoHZW5hYmxlZBgCIAEoCBITCgZyZWFzb24YAyABKAlIAIgBARINCgVvcmRlchgEIAEoDRIXCgp0YWtlc19vdmVyGAUgASgISAGIAQESFAoHZGVmYXVsdBgGIAEoCEgCiAEBEikKCGFjY291bnRzGAcgAygLMhcuaDcuc3ZjLmNhdGFsb2cuQWNjb3VudBIzCg1ob29rX2NvdmVyYWdlGAggAygLMhwuaDcuc3ZjLmNhdGFsb2cuSG9va0NvdmVyYWdlQgkKB19yZWFzb25CDQoLX3Rha2VzX292ZXJCCgoIX2RlZmF1bHQivwEKDVNlbGVjdGlvbk5vZGUSEAoIcHJvdmlkZXIYASABKAkSDQoFbW9kZWwYAiABKAkSOwoHb3B0aW9ucxgDIAMoCzIqLmg3LnN2Yy5jYXRhbG9nLlNlbGVjdGlvbk5vZGUuT3B0aW9uc0VudHJ5EhQKB2FjY291bnQYBCABKAlIAIgBARouCgxPcHRpb25zRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4AUIKCghfYWNjb3VudCK/AQoNU2VsZWN0aW9uVmlldxIQCghwcm92aWRlchgBIAEoCRINCgVtb2RlbBgCIAEoCRI7CgdvcHRpb25zGAMgAygLMiouaDcuc3ZjLmNhdGFsb2cuU2VsZWN0aW9uVmlldy5PcHRpb25zRW50cnkSFAoHYWNjb3VudBgEIAEoCUgAiAEBGi4KDE9wdGlvbnNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBQgoKCF9hY2NvdW50IjMKFkNhdGFsb2dCYWRWYWx1ZURldGFpbHMSCgoCaWQYASABKAkSDQoFdmFsdWUYAiABKAkiNAoWQ2F0YWxvZ0Rpc2FibGVkRGV0YWlscxIKCgJpZBgBIAEoCRIOCgZyZWFzb24YAiABKAkiKwobQ2F0YWxvZ05hbWVDb2xsaXNpb25EZXRhaWxzEgwKBG5hbWUYASABKAkiKQobQ2F0YWxvZ1Vua25vd25PcHRpb25EZXRhaWxzEgoKAmlkGAEgASgJKpABCgpBY3Rpb25Nb2RlEhsKF0FDVElPTl9NT0RFX1VOU1BFQ0lGSUVEEAASFgoSQUNUSU9OX01PREVfR0xPQkFMEAESGAoUQUNUSU9OX01PREVfQ09NUE9TRVIQAhIaChZBQ1RJT05fTU9ERV9UUkFOU0NSSVBUEAMSFwoTQUNUSU9OX01PREVfU1VSRkFDRRAEKpQBCgxDb25mbGljdEtpbmQSHQoZQ09ORkxJQ1RfS0lORF9VTlNQRUNJRklFRBAAEhkKFUNPTkZMSUNUX0tJTkRfQ09NTUFORBABEhkKFUNPTkZMSUNUX0tJTkRfU0VUVElORxACEhgKFENPTkZMSUNUX0tJTkRfQUNUSU9OEAMSFQoRQ09ORkxJQ1RfS0lORF9LRVkQBCpRCglIb29rUmVhY2gSGgoWSE9PS19SRUFDSF9VTlNQRUNJRklFRBAAEhIKDkhPT0tfUkVBQ0hfQUxMEAESFAoQSE9PS19SRUFDSF9BU0tFRBACKocBCgpPcHRpb25LaW5kEhsKF09QVElPTl9LSU5EX1VOU1BFQ0lGSUVEEAASFgoST1BUSU9OX0tJTkRfQ0hPSUNFEAESFgoST1BUSU9OX0tJTkRfVE9HR0xFEAISFAoQT1BUSU9OX0tJTkRfVEVYVBADEhYKEk9QVElPTl9LSU5EX05VTUJFUhAEKlEKBFJpc2sSFAoQUklTS19VTlNQRUNJRklFRBAAEg8KC1JJU0tfTk9STUFMEAESEQoNUklTS19FTEVWQVRFRBACEg8KC1JJU0tfQllQQVNTEAMykAQKB0NhdGFsb2cSUwoLRm9sbG93Um91dGUSIi5oNy5zdmMuY2F0YWxvZy5Gb2xsb3dSb3V0ZVJlcXVlc3QaIC5oNy5zdmMuY2F0YWxvZy5Gb2xsb3dSb3V0ZVJlcGx5EkQKBlNlbGVjdBIdLmg3LnN2Yy5jYXRhbG9nLlNlbGVjdFJlcXVlc3QaGy5oNy5zdmMuY2F0YWxvZy5TZWxlY3RSZXBseRI7CgNTZXQSGi5oNy5zdmMuY2F0YWxvZy5TZXRSZXF1ZXN0GhguaDcuc3ZjLmNhdGFsb2cuU2V0UmVwbHkSYgoQU2V0UGx1Z2luQWN0aW9ucxInLmg3LnN2Yy5jYXRhbG9nLlNldFBsdWdpbkFjdGlvbnNSZXF1ZXN0GiUuaDcuc3ZjLmNhdGFsb2cuU2V0UGx1Z2luQWN0aW9uc1JlcGx5EmUKEVNldFBsdWdpbkNvbW1hbmRzEiguaDcuc3ZjLmNhdGFsb2cuU2V0UGx1Z2luQ29tbWFuZHNSZXF1ZXN0GiYuaDcuc3ZjLmNhdGFsb2cuU2V0UGx1Z2luQ29tbWFuZHNSZXBseRJiChBTZXRQbHVnaW5PcHRpb25zEicuaDcuc3ZjLmNhdGFsb2cuU2V0UGx1Z2luT3B0aW9uc1JlcXVlc3QaJS5oNy5zdmMuY2F0YWxvZy5TZXRQbHVnaW5PcHRpb25zUmVwbHliBnByb3RvMw", [file_h7_svc_intents, file_h7_svc_thread]);
+  fileDesc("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b2cuU2VsZWN0UmVxdWVzdC5PcHRpb25zRW50cnkSFAoHYWNjb3VudBgFIAEoCUgCiAEBEiYKBmNhbGxlchgGIAEoCzIWLmg3LnN2Yy5pbnRlbnRzLkNhbGxlchouCgxPcHRpb25zRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4AUILCglfcHJvdmlkZXJCCAoGX21vZGVsQgoKCF9hY2NvdW50Ik0KC1NlbGVjdFJlcGx5EhQKB3BlbmRpbmcYASABKAhIAIgBARISCgVhc2tlZBgCIAEoCEgBiAEBQgoKCF9wZW5kaW5nQggKBl9hc2tlZCInCgpTZXRSZXF1ZXN0EgoKAmlkGAEgASgJEg0KBXZhbHVlGAIgASgJIgoKCFNldFJlcGx5IkIKF1NldFBsdWdpbkFjdGlvbnNSZXF1ZXN0EicKB2FjdGlvbnMYASADKAsyFi5oNy5zdmMuY2F0YWxvZy5BY3Rpb24iFwoVU2V0UGx1Z2luQWN0aW9uc1JlcGx5IkUKGFNldFBsdWdpbkNvbW1hbmRzUmVxdWVzdBIpCghjb21tYW5kcxgBIAMoCzIXLmg3LnN2Yy5jYXRhbG9nLkNvbW1hbmQiGAoWU2V0UGx1Z2luQ29tbWFuZHNSZXBseSJCChdTZXRQbHVnaW5PcHRpb25zUmVxdWVzdBInCgdvcHRpb25zGAEgAygLMhYuaDcuc3ZjLmNhdGFsb2cuT3B0aW9uIhcKFVNldFBsdWdpbk9wdGlvbnNSZXBseSI6Cg9BY3Rpb25zU2V0RXZlbnQSJwoHYWN0aW9ucxgBIAMoCzIWLmg3LnN2Yy5jYXRhbG9nLkFjdGlvbiI9ChBDb21tYW5kc1NldEV2ZW50EikKCGNvbW1hbmRzGAEgAygLMhcuaDcuc3ZjLmNhdGFsb2cuQ29tbWFuZCJAChFDb25mbGljdHNTZXRFdmVudBIrCgljb25mbGljdHMYASADKAsyGC5oNy5zdmMuY2F0YWxvZy5Db25mbGljdCJQChVQbHVnaW5BY3Rpb25zU2V0RXZlbnQSDgoGcGx1Z2luGAEgASgJEicKB2FjdGlvbnMYAiADKAsyFi5oNy5zdmMuY2F0YWxvZy5BY3Rpb24iUwoWUGx1Z2luQ29tbWFuZHNTZXRFdmVudBIOCgZwbHVnaW4YASABKAkSKQoIY29tbWFuZHMYAiADKAsyFy5oNy5zdmMuY2F0YWxvZy5Db21tYW5kIlAKFVBsdWdpbk9wdGlvbnNTZXRFdmVudBIOCgZwbHVnaW4YASABKAkSJwoHb3B0aW9ucxgCIAMoCzIWLmg3LnN2Yy5jYXRhbG9nLk9wdGlvbiIiChRQcm92aWRlclJlbW92ZWRFdmVudBIKCgJpZBgBIAEoCSK5AgoQUHJvdmlkZXJTZXRFdmVudBIKCgJpZBgBIAEoCRINCgVsYWJlbBgCIAEoCRIPCgdlbmFibGVkGAMgASgIEhMKBnJlYXNvbhgEIAEoCUgAiAEBEg0KBW9yZGVyGAUgASgNEioKBm1vZGVscxgGIAMoCzIaLmg3LnN2Yy5jYXRhbG9nLk1vZGVsRW50cnkSKQoIY29tbWFuZHMYByADKAsyFy5oNy5zdmMuY2F0YWxvZy5Db21tYW5kEhcKCnRha2VzX292ZXIYCCABKAhIAYgBARIUCgdkZWZhdWx0GAkgASgISAKIAQESKQoIYWNjb3VudHMYCiADKAsyFy5oNy5zdmMuY2F0YWxvZy5BY2NvdW50QgkKB19yZWFzb25CDQoLX3Rha2VzX292ZXJCCgoIX2RlZmF1bHQizwEKDVNlbGVjdGVkRXZlbnQSDgoGdGhyZWFkGAEgASgJEhAKCHByb3ZpZGVyGAIgASgJEg0KBW1vZGVsGAMgASgJEjsKB29wdGlvbnMYBCADKAsyKi5oNy5zdmMuY2F0YWxvZy5TZWxlY3RlZEV2ZW50Lk9wdGlvbnNFbnRyeRIUCgdhY2NvdW50GAUgASgJSACIAQEaLgoMT3B0aW9uc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAFCCgoIX2FjY291bnQiMAoTU2V0dGluZ0NoYW5nZWRFdmVudBIKCgJpZBgBIAEoCRINCgV2YWx1ZRgCIAEoCSI8ChBTZXR0aW5nc1NldEV2ZW50EigKCHNldHRpbmdzGAEgAygLMhYuaDcuc3ZjLmNhdGFsb2cuT3B0aW9uIrgBCgtDYXRhbG9nTm9kZRIpCghjb21tYW5kcxgBIAMoCzIXLmg3LnN2Yy5jYXRhbG9nLkNvbW1hbmQSKAoIc2V0dGluZ3MYAiADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24SJwoHYWN0aW9ucxgDIAMoCzIWLmg3LnN2Yy5jYXRhbG9nLkFjdGlvbhIrCgljb25mbGljdHMYBCADKAsyGC5oNy5zdmMuY2F0YWxvZy5Db25mbGljdCK4AQoLQ2F0YWxvZ1ZpZXcSKQoIY29tbWFuZHMYASADKAsyFy5oNy5zdmMuY2F0YWxvZy5Db21tYW5kEigKCHNldHRpbmdzGAIgAygLMhYuaDcuc3ZjLmNhdGFsb2cuT3B0aW9uEicKB2FjdGlvbnMYAyADKAsyFi5oNy5zdmMuY2F0YWxvZy5BY3Rpb24SKwoJY29uZmxpY3RzGAQgAygLMhguaDcuc3ZjLmNhdGFsb2cuQ29uZmxpY3Qi+QEKCU1vZGVsTm9kZRINCgVsYWJlbBgBIAEoCRIMCgRoZWxwGAIgASgJEicKB29wdGlvbnMYAyADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24SDwoHZGVmYXVsdBgEIAEoCBINCgVvcmRlchgFIAEoDRITCgZoaWRkZW4YBiABKAhIAIgBARITCgZpbWFnZXMYByABKAhIAYgBARIbCg5jb250ZXh0X3dpbmRvdxgIIAEoDUgCiAEBEg8KAmlkGAkgASgJSAOIAQFCCQoHX2hpZGRlbkIJCgdfaW1hZ2VzQhEKD19jb250ZXh0X3dpbmRvd0IFCgNfaWQi+QEKCU1vZGVsVmlldxINCgVsYWJlbBgBIAEoCRIMCgRoZWxwGAIgASgJEicKB29wdGlvbnMYAyADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24SDwoHZGVmYXVsdBgEIAEoCBINCgVvcmRlchgFIAEoDRITCgZoaWRkZW4YBiABKAhIAIgBARITCgZpbWFnZXMYByABKAhIAYgBARIbCg5jb250ZXh0X3dpbmRvdxgIIAEoDUgCiAEBEg8KAmlkGAkgASgJSAOIAQFCCQoHX2hpZGRlbkIJCgdfaW1hZ2VzQhEKD19jb250ZXh0X3dpbmRvd0IFCgNfaWQi0gEKDFByb3ZpZGVyTm9kZRINCgVsYWJlbBgBIAEoCRIPCgdlbmFibGVkGAIgASgIEhMKBnJlYXNvbhgDIAEoCUgAiAEBEg0KBW9yZGVyGAQgASgNEhcKCnRha2VzX292ZXIYBSABKAhIAYgBARIUCgdkZWZhdWx0GAYgASgISAKIAQESKQoIYWNjb3VudHMYByADKAsyFy5oNy5zdmMuY2F0YWxvZy5BY2NvdW50QgkKB19yZWFzb25CDQoLX3Rha2VzX292ZXJCCgoIX2RlZmF1bHQi0gEKDFByb3ZpZGVyVmlldxINCgVsYWJlbBgBIAEoCRIPCgdlbmFibGVkGAIgASgIEhMKBnJlYXNvbhgDIAEoCUgAiAEBEg0KBW9yZGVyGAQgASgNEhcKCnRha2VzX292ZXIYBSABKAhIAYgBARIUCgdkZWZhdWx0GAYgASgISAKIAQESKQoIYWNjb3VudHMYByADKAsyFy5oNy5zdmMuY2F0YWxvZy5BY2NvdW50QgkKB19yZWFzb25CDQoLX3Rha2VzX292ZXJCCgoIX2RlZmF1bHQivwEKDVNlbGVjdGlvbk5vZGUSEAoIcHJvdmlkZXIYASABKAkSDQoFbW9kZWwYAiABKAkSOwoHb3B0aW9ucxgDIAMoCzIqLmg3LnN2Yy5jYXRhbG9nLlNlbGVjdGlvbk5vZGUuT3B0aW9uc0VudHJ5EhQKB2FjY291bnQYBCABKAlIAIgBARouCgxPcHRpb25zRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4AUIKCghfYWNjb3VudCK/AQoNU2VsZWN0aW9uVmlldxIQCghwcm92aWRlchgBIAEoCRINCgVtb2RlbBgCIAEoCRI7CgdvcHRpb25zGAMgAygLMiouaDcuc3ZjLmNhdGFsb2cuU2VsZWN0aW9uVmlldy5PcHRpb25zRW50cnkSFAoHYWNjb3VudBgEIAEoCUgAiAEBGi4KDE9wdGlvbnNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBQgoKCF9hY2NvdW50IjMKFkNhdGFsb2dCYWRWYWx1ZURldGFpbHMSCgoCaWQYASABKAkSDQoFdmFsdWUYAiABKAkiNAoWQ2F0YWxvZ0Rpc2FibGVkRGV0YWlscxIKCgJpZBgBIAEoCRIOCgZyZWFzb24YAiABKAkiKwobQ2F0YWxvZ05hbWVDb2xsaXNpb25EZXRhaWxzEgwKBG5hbWUYASABKAkiKQobQ2F0YWxvZ1Vua25vd25PcHRpb25EZXRhaWxzEgoKAmlkGAEgASgJKpABCgpBY3Rpb25Nb2RlEhsKF0FDVElPTl9NT0RFX1VOU1BFQ0lGSUVEEAASFgoSQUNUSU9OX01PREVfR0xPQkFMEAESGAoUQUNUSU9OX01PREVfQ09NUE9TRVIQAhIaChZBQ1RJT05fTU9ERV9UUkFOU0NSSVBUEAMSFwoTQUNUSU9OX01PREVfU1VSRkFDRRAEKpwBCgdBcmdLaW5kEhgKFEFSR19LSU5EX1VOU1BFQ0lGSUVEEAASEQoNQVJHX0tJTkRfVEVYVBABEhMKD0FSR19LSU5EX0NIT0lDRRACEhMKD0FSR19LSU5EX1RIUkVBRBADEhEKDUFSR19LSU5EX1BBVEgQBBISCg5BUkdfS0lORF9NT0RFTBAFEhMKD0FSR19LSU5EX09QVElPThAGKpQBCgxDb25mbGljdEtpbmQSHQoZQ09ORkxJQ1RfS0lORF9VTlNQRUNJRklFRBAAEhkKFUNPTkZMSUNUX0tJTkRfQ09NTUFORBABEhkKFUNPTkZMSUNUX0tJTkRfU0VUVElORxACEhgKFENPTkZMSUNUX0tJTkRfQUNUSU9OEAMSFQoRQ09ORkxJQ1RfS0lORF9LRVkQBCqHAQoKT3B0aW9uS2luZBIbChdPUFRJT05fS0lORF9VTlNQRUNJRklFRBAAEhYKEk9QVElPTl9LSU5EX0NIT0lDRRABEhYKEk9QVElPTl9LSU5EX1RPR0dMRRACEhQKEE9QVElPTl9LSU5EX1RFWFQQAxIWChJPUFRJT05fS0lORF9OVU1CRVIQBCpRCgRSaXNrEhQKEFJJU0tfVU5TUEVDSUZJRUQQABIPCgtSSVNLX05PUk1BTBABEhEKDVJJU0tfRUxFVkFURUQQAhIPCgtSSVNLX0JZUEFTUxADMpAECgdDYXRhbG9nElMKC0ZvbGxvd1JvdXRlEiIuaDcuc3ZjLmNhdGFsb2cuRm9sbG93Um91dGVSZXF1ZXN0GiAuaDcuc3ZjLmNhdGFsb2cuRm9sbG93Um91dGVSZXBseRJECgZTZWxlY3QSHS5oNy5zdmMuY2F0YWxvZy5TZWxlY3RSZXF1ZXN0GhsuaDcuc3ZjLmNhdGFsb2cuU2VsZWN0UmVwbHkSOwoDU2V0EhouaDcuc3ZjLmNhdGFsb2cuU2V0UmVxdWVzdBoYLmg3LnN2Yy5jYXRhbG9nLlNldFJlcGx5EmIKEFNldFBsdWdpbkFjdGlvbnMSJy5oNy5zdmMuY2F0YWxvZy5TZXRQbHVnaW5BY3Rpb25zUmVxdWVzdBolLmg3LnN2Yy5jYXRhbG9nLlNldFBsdWdpbkFjdGlvbnNSZXBseRJlChFTZXRQbHVnaW5Db21tYW5kcxIoLmg3LnN2Yy5jYXRhbG9nLlNldFBsdWdpbkNvbW1hbmRzUmVxdWVzdBomLmg3LnN2Yy5jYXRhbG9nLlNldFBsdWdpbkNvbW1hbmRzUmVwbHkSYgoQU2V0UGx1Z2luT3B0aW9ucxInLmg3LnN2Yy5jYXRhbG9nLlNldFBsdWdpbk9wdGlvbnNSZXF1ZXN0GiUuaDcuc3ZjLmNhdGFsb2cuU2V0UGx1Z2luT3B0aW9uc1JlcGx5YgZwcm90bzM", [file_h7_svc_intents, file_h7_svc_thread]);
 
 /**
  * One login of a provider, made with the backend's own tool and named in the server's config.
@@ -228,6 +228,34 @@ export type Command = Message<"h7.svc.catalog.Command"> & {
    * @generated from field: optional string shadowed_by = 9;
    */
   shadowedBy?: string | undefined;
+
+  /**
+   * Its arguments in the order they are typed. Empty before 1.7 and for a command that declares none.
+   *
+   * @generated from field: repeated h7.svc.catalog.CommandArg args = 10;
+   */
+  args: CommandArg[];
+
+  /**
+   * Other names it runs by, without the slash. An alias another command's name or alias already holds is dropped and listed in conflicts. Empty before 1.7.
+   *
+   * @generated from field: repeated string aliases = 11;
+   */
+  aliases: string[];
+
+  /**
+   * The heading a client lists it under, such as git. Unset lists it with no heading.
+   *
+   * @generated from field: optional string category = 12;
+   */
+  category?: string | undefined;
+
+  /**
+   * True when a client leaves it out of the / menu and its completion; it still runs when typed. Unset reads as false.
+   *
+   * @generated from field: optional bool hidden = 13;
+   */
+  hidden?: boolean | undefined;
 };
 
 /**
@@ -236,6 +264,55 @@ export type Command = Message<"h7.svc.catalog.Command"> & {
  */
 export const CommandSchema: GenMessage<Command> = /*@__PURE__*/
   messageDesc(file_h7_svc_catalog, 3);
+
+/**
+ * One argument of a command, in the order it is typed (a manifest's [commands.<name>.args.<arg>]).
+ *
+ * @generated from message h7.svc.catalog.CommandArg
+ */
+export type CommandArg = Message<"h7.svc.catalog.CommandArg"> & {
+  /**
+   * Its name, as usage shows it.
+   *
+   * @generated from field: string name = 1;
+   */
+  name: string;
+
+  /**
+   * What it takes, and where its completion comes from.
+   *
+   * @generated from field: h7.svc.catalog.ArgKind kind = 2;
+   */
+  kind: ArgKind;
+
+  /**
+   * True when the command needs it. Unset reads as false.
+   *
+   * @generated from field: optional bool required = 3;
+   */
+  required?: boolean | undefined;
+
+  /**
+   * A choice argument: true when the plugin completes it through plugin.complete. Unset reads as false.
+   *
+   * @generated from field: optional bool complete = 4;
+   */
+  complete?: boolean | undefined;
+
+  /**
+   * One line on what it takes; may be empty.
+   *
+   * @generated from field: string doc = 5;
+   */
+  doc: string;
+};
+
+/**
+ * Describes the message h7.svc.catalog.CommandArg.
+ * Use `create(CommandArgSchema)` to create a new message.
+ */
+export const CommandArgSchema: GenMessage<CommandArg> = /*@__PURE__*/
+  messageDesc(file_h7_svc_catalog, 4);
 
 /**
  * A name two sources offer that the precedence of Command does not settle
@@ -281,32 +358,6 @@ export type Conflict = Message<"h7.svc.catalog.Conflict"> & {
  * Use `create(ConflictSchema)` to create a new message.
  */
 export const ConflictSchema: GenMessage<Conflict> = /*@__PURE__*/
-  messageDesc(file_h7_svc_catalog, 4);
-
-/**
- * How much of a provider's work one hook point sees, from the backend's backend.toml [hooks]. prompt.before_send and turn.on_stop are all on every provider, because H7 runs them.
- *
- * @generated from message h7.svc.catalog.HookCoverage
- */
-export type HookCoverage = Message<"h7.svc.catalog.HookCoverage"> & {
-  /**
-   * The point's dotted name: tool.check.
-   *
-   * @generated from field: string point = 1;
-   */
-  point: string;
-
-  /**
-   * @generated from field: h7.svc.catalog.HookReach reach = 2;
-   */
-  reach: HookReach;
-};
-
-/**
- * Describes the message h7.svc.catalog.HookCoverage.
- * Use `create(HookCoverageSchema)` to create a new message.
- */
-export const HookCoverageSchema: GenMessage<HookCoverage> = /*@__PURE__*/
   messageDesc(file_h7_svc_catalog, 5);
 
 /**
@@ -966,13 +1017,6 @@ export type ProviderSetEvent = Message<"h7.svc.catalog.ProviderSetEvent"> & {
    * @generated from field: repeated h7.svc.catalog.Account accounts = 10;
    */
   accounts: Account[];
-
-  /**
-   * The Provider node's hook_coverage.
-   *
-   * @generated from field: repeated h7.svc.catalog.HookCoverage hook_coverage = 11;
-   */
-  hookCoverage: HookCoverage[];
 };
 
 /**
@@ -1374,13 +1418,6 @@ export type ProviderNode = Message<"h7.svc.catalog.ProviderNode"> & {
    * @generated from field: repeated h7.svc.catalog.Account accounts = 7;
    */
   accounts: Account[];
-
-  /**
-   * How much each hook point sees on it, one entry per point (plugin API v3 8.6). A guard plugin reads it with Hooks:Coverage. Empty before 1.7.
-   *
-   * @generated from field: repeated h7.svc.catalog.HookCoverage hook_coverage = 8;
-   */
-  hookCoverage: HookCoverage[];
 };
 
 /**
@@ -1444,13 +1481,6 @@ export type ProviderView = Message<"h7.svc.catalog.ProviderView"> & {
    * @generated from field: repeated h7.svc.catalog.Account accounts = 7;
    */
   accounts: Account[];
-
-  /**
-   * How much each hook point sees on it, one entry per point (plugin API v3 8.6). A guard plugin reads it with Hooks:Coverage. Empty before 1.7.
-   *
-   * @generated from field: repeated h7.svc.catalog.HookCoverage hook_coverage = 8;
-   */
-  hookCoverage: HookCoverage[];
 };
 
 /**
@@ -1673,6 +1703,57 @@ export const ActionModeSchema: GenEnum<ActionMode> = /*@__PURE__*/
   enumDesc(file_h7_svc_catalog, 0);
 
 /**
+ * What a command argument takes, and where its completion comes from: text
+ * completes nothing; choice asks the plugin (plugin.complete) when the
+ * argument says complete; thread, path, model and option complete in the
+ * client from what it already holds.
+ *
+ * @generated from enum h7.svc.catalog.ArgKind
+ */
+export enum ArgKind {
+  /**
+   * @generated from enum value: ARG_KIND_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: ARG_KIND_TEXT = 1;
+   */
+  TEXT = 1,
+
+  /**
+   * @generated from enum value: ARG_KIND_CHOICE = 2;
+   */
+  CHOICE = 2,
+
+  /**
+   * @generated from enum value: ARG_KIND_THREAD = 3;
+   */
+  THREAD = 3,
+
+  /**
+   * @generated from enum value: ARG_KIND_PATH = 4;
+   */
+  PATH = 4,
+
+  /**
+   * @generated from enum value: ARG_KIND_MODEL = 5;
+   */
+  MODEL = 5,
+
+  /**
+   * @generated from enum value: ARG_KIND_OPTION = 6;
+   */
+  OPTION = 6,
+}
+
+/**
+ * Describes the enum h7.svc.catalog.ArgKind.
+ */
+export const ArgKindSchema: GenEnum<ArgKind> = /*@__PURE__*/
+  enumDesc(file_h7_svc_catalog, 1);
+
+/**
  * What two sources offered under one name: a command, a setting, an action id or a default key.
  *
  * @generated from enum h7.svc.catalog.ConflictKind
@@ -1708,34 +1789,6 @@ export enum ConflictKind {
  * Describes the enum h7.svc.catalog.ConflictKind.
  */
 export const ConflictKindSchema: GenEnum<ConflictKind> = /*@__PURE__*/
-  enumDesc(file_h7_svc_catalog, 1);
-
-/**
- * Which tool calls a hook point sees on a provider (plugin API v3 8.6): all of them, or only those the agent asks about before it runs them.
- *
- * @generated from enum h7.svc.catalog.HookReach
- */
-export enum HookReach {
-  /**
-   * @generated from enum value: HOOK_REACH_UNSPECIFIED = 0;
-   */
-  UNSPECIFIED = 0,
-
-  /**
-   * @generated from enum value: HOOK_REACH_ALL = 1;
-   */
-  ALL = 1,
-
-  /**
-   * @generated from enum value: HOOK_REACH_ASKED = 2;
-   */
-  ASKED = 2,
-}
-
-/**
- * Describes the enum h7.svc.catalog.HookReach.
- */
-export const HookReachSchema: GenEnum<HookReach> = /*@__PURE__*/
   enumDesc(file_h7_svc_catalog, 2);
 
 /**

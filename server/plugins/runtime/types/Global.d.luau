@@ -87,6 +87,13 @@ declare extern type H7 with
 	--- True when err has this code, or a code that replaced it.
 	--- @since 3.0
 	function Is(self, err: any, code: string): boolean
+
+	--- Marks one of this plugin's exports deprecated, as the schema marks a
+	--- call: call it first thing in the export. It logs one warning per
+	--- caller, naming what to use instead (nil for nothing) and the version
+	--- that removes it: h7:Deprecate("Old", "New", "2.0").
+	--- @since 3.0
+	function Deprecate(self, name: string, use: string?, removal: string): ()
 end
 
 declare h7: H7

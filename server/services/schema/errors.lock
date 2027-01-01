@@ -63,6 +63,7 @@
 "h7/catalog_disabled" = { since = "0.6.0" }
 "h7/catalog_name_collision" = { since = "0.6.0" }
 "h7/catalog_unknown_option" = { since = "0.6.0" }
+"h7/check_api_level" = { since = "0.6.0" }
 "h7/check_binding_differs" = { since = "0.6.0" }
 "h7/check_binding_undeclared" = { since = "0.6.0" }
 "h7/check_code_foreign" = { since = "0.6.0" }
@@ -83,6 +84,7 @@
 "h7/check_scope_missing" = { since = "0.6.0" }
 "h7/check_service_unused" = { since = "0.6.0" }
 "h7/check_setting_getter" = { since = "0.6.0" }
+"h7/check_since" = { since = "0.6.0" }
 "h7/check_store_migration" = { since = "0.6.0" }
 "h7/check_store_undeclared" = { since = "0.6.0" }
 "h7/check_style" = { since = "0.6.0" }
@@ -258,6 +260,7 @@
 "h7/placement_remote" = { since = "0.6.0" }
 "h7/placement_stale" = { since = "0.6.0" }
 "h7/placement_unknown_node" = { since = "0.6.0" }
+"h7/plugin_api_level" = { since = "0.6.0" }
 "h7/plugin_api_mismatch" = { since = "0.6.0" }
 "h7/plugin_api_old" = { since = "0.6.0" }
 "h7/plugin_call_failed" = { since = "0.6.0" }
@@ -421,6 +424,7 @@
 "h7/tools_bad_tool" = { since = "0.6.0" }
 "h7/tools_failed" = { since = "0.6.0" }
 "h7/tools_taken" = { since = "0.6.0" }
+"h7/tools_timeout" = { since = "0.6.0" }
 "h7/tools_unknown" = { since = "0.6.0" }
 "h7/trace_setup" = { since = "0.6.0" }
 "h7/tree_bad_checkpoint" = { since = "0.6.0" }

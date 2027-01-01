@@ -1,5 +1,6 @@
 //! H7's Claude Code backend (spec 11): its stream-json output as
-//! normalized backend events, its history import and its backend.toml.
+//! normalized backend events, its history import and its backend.toml,
+//! and the session file trial (`seedfile`, routes spec 7.8).
 //! Pure: Plan 6B starts the CLI.
 
 mod backend;
@@ -11,6 +12,7 @@ pub mod history;
 pub mod keyed;
 pub mod limits;
 mod parse;
+pub mod seedfile;
 pub mod wire;
 
 pub use backend::{ClaudeBackend, MANIFEST};

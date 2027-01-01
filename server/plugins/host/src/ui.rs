@@ -394,21 +394,35 @@ pub fn sender_of(intent: &str) -> Option<&str> {
         .filter(|p| !p.is_empty())
 }
 
-/// Checks and stamps an intent of `plugin` (contract spec 5.5): a mount
-/// view is the plugin's own (it is filled in when unset), `from` is
-/// `plugin:<name>`, and it gets a fresh id and the time.
-pub fn stamp(plugin: &str, intent: &mut i::Intent, now_ms: u64) -> Result<(), ServiceError> {
-    if let Some(view) = intent.view.as_mut()
-        && view.kind == i::ViewKind::Mount as i32
-    {
-        match view.plugin.as_deref() {
-            None | Some("") => view.plugin = Some(plugin.to_string()),
-            Some(p) if p == plugin => {}
-            Some(other) => {
-                let mount = view.mount.as_deref().unwrap_or_default();
-                return Err(not_yours(plugin, &format!("{other}'s mount {mount}")));
-            }
+/// Checks that a mount view is `plugin`'s own, and fills it in when unset.
+fn own_mount(plugin: &str, view: &mut i::View) -> Result<(), ServiceError> {
+    if view.kind != i::ViewKind::Mount as i32 {
+        return Ok(());
+    }
+    match view.plugin.as_deref() {
+        None | Some("") => view.plugin = Some(plugin.to_string()),
+        Some(p) if p == plugin => {}
+        Some(other) => {
+            let mount = view.mount.as_deref().unwrap_or_default();
+            return Err(not_yours(plugin, &format!("{other}'s mount {mount}")));
         }
+    }
+    Ok(())
+}
+
+/// Checks and stamps an intent of `plugin` (contract spec 5.5): a mount
+/// view, and an ask's preview, is the plugin's own (it is filled in when
+/// unset), `from` is `plugin:<name>`, and it gets a fresh id and the time.
+pub fn stamp(plugin: &str, intent: &mut i::Intent, now_ms: u64) -> Result<(), ServiceError> {
+    if let Some(view) = intent.view.as_mut() {
+        own_mount(plugin, view)?;
+    }
+    if let Some(preview) = intent.ask.as_mut().and_then(|a| a.preview.as_mut()) {
+        own_mount(plugin, preview)?;
+    }
+    // A plugin pages only its own asks.
+    if let Some(source) = intent.ask.as_mut().and_then(|a| a.source.as_mut()) {
+        *source = plugin.to_string();
     }
     // An error reply with a code carries the envelope (error codes spec
     // 11.4); its old code field keeps a renamed code's old name.
@@ -462,8 +476,11 @@ pub fn ask_wait_ms(ask: &i::Ask) -> u64 {
 
 /// The props of the live `Prompt` node an ask opens (`tree.Prompt`):
 /// `choices` holds the answers a client sends back (yes and no, or each
-/// pick's id), `choices_detail` their labels. `deadline_ms` comes before
-/// `status`, so the prompt desk sees an open prompt with its deadline.
+/// pick's or multi's id), `choices_detail` their labels, `pattern` the
+/// regex the gateway checks a text answer against, `source` the plugin
+/// that pages a paged ask's choices (it lists none). `deadline_ms` comes
+/// before `status`, so the prompt desk sees an open prompt with its
+/// deadline.
 /// `state` is always open: the host removes the node once the ask ends.
 pub fn prompt_props(
     ask: &i::Ask,
@@ -484,6 +501,11 @@ pub fn prompt_props(
         ("form", Value::I64(i64::from(ask.form))),
         ("client", client.map_or(Value::Null, addr_prop)),
         ("choices_detail", list(&ask.choices)),
+        (
+            "pattern",
+            ask.pattern.clone().map_or(Value::Null, Value::Str),
+        ),
+        ("source", ask.source.clone().map_or(Value::Null, Value::Str)),
         ("deadline_ms", Value::Time(deadline_ms)),
         ("state", Value::I64(i64::from(PromptState::Open as i32))),
         ("status", Value::Str("open".into())),

@@ -443,6 +443,7 @@ async fn fold_replays_the_log() {
             description: "stolen".into(),
             input_schema_json: r#"{"type":"object"}"#.into(),
             owner: other.caller().to_string(),
+            ..Default::default()
         }),
     };
     append_event(
@@ -558,4 +559,150 @@ async fn registrations_survive_a_new_service() {
             .unwrap_err(),
         "h7/tools_taken"
     );
+}
+
+/// A tool the plugin host lists for `owner`, named `<plugin>.<name>`.
+fn offered(owner: &CallCtx, name: &str, description: &str) -> t::ToolInfo {
+    let plugin = owner.caller().id().unwrap();
+    t::ToolInfo {
+        name: format!("{plugin}.{name}"),
+        description: description.into(),
+        input_schema_json: r#"{ "type": "object" }"#.into(),
+        owner: owner.caller().to_string(),
+        model_doc: Some(format!("{description}, for a model")),
+        confirm: None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_plugin_host_lists_each_plugins_tools_and_removes_the_rest() {
+    let env = TestEnv::new();
+    // One store: a second one on the same home is locked out.
+    let store = env.store();
+    let svc = Tools::new(Arc::clone(&store), Arc::new(Echo));
+    let notes = plugin(&env, "notes");
+    let git = plugin(&env, "git");
+    let at = notes.service().clone();
+    // A tool registered over the wire is not the host's: it stays.
+    assert!(registered(&svc, &notes, reg("own")).await.unwrap());
+    let first = vec![
+        offered(&notes, "search", "Search notes"),
+        offered(&notes, "count", "Count notes"),
+        offered(&git, "status", "Git status"),
+    ];
+    assert!(
+        svc.sync_plugins(&at, first.clone())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let names =
+        |tools: Vec<t::ToolInfo>| -> Vec<String> { tools.into_iter().map(|t| t.name).collect() };
+    assert_eq!(
+        names(listed(&svc, &notes).await),
+        ["git.status", "notes.count", "notes.search", "own"]
+    );
+    let search = listed(&svc, &notes)
+        .await
+        .into_iter()
+        .find(|t| t.name == "notes.search")
+        .unwrap();
+    assert_eq!(
+        search.input_schema_json, r#"{"type":"object"}"#,
+        "canonical"
+    );
+    assert_eq!(
+        search.model_doc.as_deref(),
+        Some("Search notes, for a model")
+    );
+    assert_eq!(search.owner, "h7://you/laptop/plugin/notes");
+    // The same listing again writes nothing.
+    let before = read_all(&store, &at, 1000).await.unwrap().len();
+    svc.sync_plugins(&at, first).await.unwrap();
+    assert_eq!(read_all(&store, &at, 1000).await.unwrap().len(), before);
+    // git was removed and notes lost a tool.
+    let second = vec![offered(&notes, "search", "Search the notes")];
+    assert!(svc.sync_plugins(&at, second).await.unwrap().is_empty());
+    let now = listed(&svc, &notes).await;
+    assert_eq!(names(now.clone()), ["notes.search", "own"]);
+    assert_eq!(now[0].description, "Search the notes");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_tool_must_be_named_for_its_owner() {
+    let env = TestEnv::new();
+    let svc = Tools::new(env.store(), Arc::new(Echo));
+    let notes = plugin(&env, "notes");
+    let git = plugin(&env, "git");
+    let at = notes.service().clone();
+    let mut stolen = offered(&notes, "push", "Push");
+    stolen.name = "git.push".into();
+    let refused = svc
+        .sync_plugins(&at, vec![stolen, offered(&git, "status", "Status")])
+        .await
+        .unwrap();
+    let refused: Vec<(&str, &str)> = refused
+        .iter()
+        .map(|(n, e)| (n.as_str(), e.code()))
+        .collect();
+    assert_eq!(refused, [("git.push", "h7/tools_bad_tool")]);
+    assert_eq!(
+        listed(&svc, &notes)
+            .await
+            .into_iter()
+            .map(|t| t.name)
+            .collect::<Vec<_>>(),
+        ["git.status"]
+    );
+    // Over the wire, a name with a dot is refused: only the host makes one.
+    let err = call_err(&svc, &notes, "register", reg("notes.sneak")).await;
+    assert_eq!(err.code, "h7/tools_bad_tool");
+    assert!(
+        err.message.contains("plugin.toml [tools]"),
+        "{}",
+        err.message
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_cannot_unregister_the_tools_the_host_lists() {
+    let env = TestEnv::new();
+    let svc = Tools::new(env.store(), Arc::new(Echo));
+    let notes = plugin(&env, "notes");
+    let at = notes.service().clone();
+    svc.sync_plugins(&at, vec![offered(&notes, "search", "Search notes")])
+        .await
+        .unwrap();
+    let gone = t::UnregisterRequest {
+        name: "notes.search".into(),
+    };
+    assert!(
+        !call::<t::UnregisterReply>(&svc, &notes, "unregister", gone)
+            .await
+            .unwrap()
+            .removed
+    );
+    assert_eq!(listed(&svc, &notes).await[0].name, "notes.search");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn input_that_is_not_a_json_object_is_bad_argument() {
+    let env = TestEnv::new();
+    let svc = Tools::new(env.store(), Arc::new(Echo));
+    let notes = plugin(&env, "notes");
+    assert!(registered(&svc, &notes, reg("search")).await.unwrap());
+    let agent = env.i1(&["tools:invoke"]);
+    for input in ["not json", "", "[1]", "3"] {
+        let req = t::InvokeRequest {
+            input_json: input.into(),
+            ..invoke("search", None)
+        };
+        assert_eq!(
+            call::<t::InvokeReply>(&svc, &agent, "invoke", req)
+                .await
+                .unwrap_err(),
+            "h7/bad_argument",
+            "{input:?}"
+        );
+    }
 }

@@ -6,7 +6,8 @@
         [--signatures FILE] [--previous DIR]
         [--stable-version V --stable-apis DIR [--stable-schema DIR]]
         [--next-version V --next-apis DIR [--next-schema DIR]]
-        [--released DIR] [--attestation ID --commit SHA] [--scan FILE] [--summary FILE]
+        [--released DIR] [--attestation ID --commit SHA] [--scan FILE] [--compat FILE]
+        [--summary FILE]
     python devtools/plugins/sign_plugin.py countersign --pending FILE --builds DIR --keys FILE
         --key-id ID (--key-file FILE | --key-env NAME) --signatures FILE
     python devtools/plugins/sign_plugin.py verify --dir DIR --keys FILE
@@ -78,6 +79,15 @@ With ``--scan`` (design spec 17.8), the results of
 ``devtools/registry/scan.py run``, a version not published yet must have
 passed its scan. One that failed is held with ``scan = "failed: <reason>"``,
 and each build this run publishes records ``scan = "passed"``.
+
+With ``--compat`` (plugin API v3 spec 17.8), the weekly compat matrix
+(``compat.json`` from devtools/registry/compat.py, on the plugin-compat
+branch), each version it lists gets ``works_with``: the H7 versions its
+specs passed on, oldest first, as build_index.py writes it for the site.
+Published versions get it too, so it changes from week to week. A version
+the matrix does not list keeps what it had. H7 ignores the key. A matrix
+that does not read changes nothing and is reported, so it never stops a
+publish or the revocation feed.
 
 Held builds are listed under ``held`` in the index (H7 ignores the key; the
 site shows it) and tried again on the next run. A version published before
@@ -809,6 +819,21 @@ def read_scans(path: Path | None) -> dict[str, str] | None:
     return data
 
 
+def read_compat(path: Path | None) -> dict[str, dict[str, list[str]]] | None:
+    """The compat matrix (``compat.json``) as {name: {version: [the H7
+    versions its specs passed on]}}, None without one."""
+    if path is None:
+        return None
+    # devtools/registry/compat.py reads the matrix, for build_index.py too.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "registry"))
+    import compat
+
+    try:
+        return compat.works_with(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, compat.CompatError) as e:
+        raise SignError(f"{path.name} is not a compat matrix: {e}") from None
+
+
 def _registry(path: Path) -> dict[str, dict]:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -892,6 +917,7 @@ def publish(
     stable_keys: dict[str, Key] | None = None,
     built: dict[str, str] | None = None,
     scans: dict[str, str] | None = None,
+    compat: dict[str, dict[str, list[str]]] | None = None,
 ) -> dict:
     """Writes the signed index, its signature, its builds and
     ``pending.json`` to ``out``; returns what was published and held.
@@ -899,7 +925,8 @@ def publish(
     exactly its folder's files. ``stable_keys`` is the latest stable H7's
     keys.toml, None if it has none. ``built`` is :func:`provenance`'s
     keys, added to each build this run publishes. ``scans`` is
-    :func:`read_scans`' result, None to publish without a scan."""
+    :func:`read_scans`' result, None to publish without a scan. ``compat``
+    is :func:`read_compat`'s result, None to leave ``works_with`` as it was."""
     ci = _signer(keys, key_id, seed)
     if not ci.index:
         raise SignError(f"key {key_id} may not sign the index")
@@ -1131,6 +1158,8 @@ def publish(
                 plugin[key] = value
             else:
                 plugin.pop(key, None)
+    if compat is not None:
+        _works_with(index, compat)
     _raise_floors(index)
     _narrow(index, plugins)
     _check_published(index, report)
@@ -1187,6 +1216,16 @@ def _check_dependencies(index: dict, fresh: list, plugins: dict, held: dict, rep
             if not index["plugins"][name]["versions"]:
                 del index["plugins"][name]
             changed = True
+
+
+def _works_with(index: dict, compat: dict[str, dict[str, list[str]]]) -> None:
+    """Sets ``works_with`` on each version ``compat`` lists, published or
+    new. The others keep what they had."""
+    for name, plugin in index["plugins"].items():
+        for version, build in plugin["versions"].items():
+            passed = compat.get(name, {}).get(version)
+            if passed is not None:
+                build["works_with"] = passed
 
 
 def _raise_floors(index: dict) -> None:
@@ -1392,6 +1431,7 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None, stderr: Te
     p.add_argument("--attestation")
     p.add_argument("--commit")
     p.add_argument("--scan", type=Path)
+    p.add_argument("--compat", type=Path)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--summary", type=Path)
     _key_args(p)
@@ -1411,6 +1451,11 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None, stderr: Te
     args = parser.parse_args(argv)
     try:
         if args.command == "publish":
+            compat, compat_problem = None, None
+            try:
+                compat = read_compat(args.compat)
+            except SignError as e:
+                compat_problem = str(e)
             report = publish(
                 packed=args.packed, sources=args.plugins, registry=args.registry, signatures=args.signatures,
                 previous=args.previous, keys=read_keys(args.keys), key_id=args.key_id, seed=_seed(args),
@@ -1420,12 +1465,16 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None, stderr: Te
                 stable_keys=read_keys(args.stable_keys) if args.stable_keys else None,
                 built=provenance(args.attestation, args.commit),
                 scans=read_scans(args.scan),
+                compat=compat,
             )
             lines = [f"- published {w}" for w in report["published"]]
             lines += [f"- held {w}" for w in report["held"]]
             lines += [f"- broken {w}" for w in report["broken"]]
             lines += [f"- skipped {w}" for w in report["skipped"]]
-            text = "\n".join(lines or ["- nothing new to publish"])
+            lines = lines or ["- nothing new to publish"]
+            if compat_problem:
+                lines.append(f"- works_with not updated: {compat_problem}")
+            text = "\n".join(lines)
             print(text, file=stdout)
             if args.summary:
                 with args.summary.open("a", encoding="utf-8") as f:

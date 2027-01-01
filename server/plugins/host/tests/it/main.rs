@@ -10,15 +10,18 @@ mod registry;
 mod support;
 
 mod actor;
+mod api_levels;
 mod catalog;
 mod derive;
 mod first_use;
 mod grant;
+mod grant_diff;
 mod handlers;
 mod hooks;
 mod host;
 mod install;
 mod intents;
+mod interfaces;
 mod language;
 mod lazy;
 mod listing;

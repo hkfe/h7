@@ -1,0 +1,9 @@
+{
+  "id": "intent.ask_pattern",
+  "doc": "a text ask with a pattern shows like any text ask; the window checks the answer before it sends it.",
+  "covers": [],
+  "steps": [
+    {"intent": {"kind": "INTENT_KIND_ASK", "ask": {"prompt": "h7://you/laptop/plugin/conformance/prompt/1", "form": "ASK_FORM_TEXT", "question": "Name the tag", "placeholder": "v1.2.3", "pattern": "v[0-9]+\\.[0-9]+\\.[0-9]+"}}, "expect": "done"},
+    {"mark": "pattern", "expect": {"shows": ["Name the tag"]}}
+  ]
+}

@@ -378,6 +378,48 @@ fn a_route_change_to_another_backend_owes_a_seed_and_seed_sent_pays_it() {
     assert_eq!(log.state.native["codex"].synced_to, 13);
 }
 
+/// Routes spec 7.8: a session file seed is paid when its turn completes,
+/// unless the CLI said it lacks that chat: then the seed is owed again.
+#[test]
+fn a_session_file_the_cli_did_not_open_is_owed_again() {
+    for lost in [false, true] {
+        let mut log = Log::new();
+        let claude = route("claude", "opus");
+        log.changed(&route("codex", "gpt-5"), t::RouteChange::Session, None);
+        log.said("on codex", t::TurnStatus::Completed);
+        log.changed(&claude, t::RouteChange::Session, None);
+        let sent = t::SeedSentEvent {
+            kind: t::SeedKind::SessionFile as i32,
+            route: Some(claude.to_pb()),
+            ..Default::default()
+        };
+        log.push(thread::SEED_SENT, sent.encode_to_vec());
+        let said = t::UserMessageEvent {
+            text: "back".into(),
+            images: 0,
+        };
+        log.push(stored::USER_MESSAGE, said.encode_to_vec());
+        if lost {
+            let notice = t::NoticeEvent {
+                text: "claude could not resume the chat".into(),
+                code: Some(h7_backend_contract::codes::SESSION_NOT_FOUND.into()),
+                ..Default::default()
+            };
+            log.push(stored::NOTICE, notice.encode_to_vec());
+        }
+        log.push(
+            stored::TURN_STARTED,
+            t::TurnStartedEvent::default().encode_to_vec(),
+        );
+        let ended = t::TurnEndedEvent {
+            status: t::TurnStatus::Completed as i32,
+            ..Default::default()
+        };
+        log.push(stored::TURN_ENDED, ended.encode_to_vec());
+        assert_eq!(log.state.seed_due.is_some(), lost, "lost = {lost}");
+    }
+}
+
 #[test]
 fn another_account_is_another_native_session() {
     let mut log = Log::new();

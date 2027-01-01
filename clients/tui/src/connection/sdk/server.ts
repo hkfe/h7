@@ -20,9 +20,11 @@ import {
   CLIENT_COMMANDS,
   CommandRouter,
   Codes,
+  type Completion,
   type MountView,
   mounts,
   noticeIdOf,
+  pluginCompleter,
   problemOf,
   type ProblemWarnings,
   sendUiEvent,
@@ -46,6 +48,7 @@ import { AskChoiceSchema } from "@h7/client/pb/h7/svc/intents_pb"
 import { type Problem as PbProblem, ProblemSchema } from "@h7/client/pb/h7/svc/problems_pb"
 
 import { boundActions, linkCaps } from "../../input/actions"
+import { filesIn } from "../../input/attach"
 import type { Agent, AgentState, Chat, Chip, Event, KeyBinding, Level, UiPiece, QueueGetResult, QueueOp, SessionInfo, SessionResult, Todo } from "../../model"
 import { entrySeqs } from "../../view/transcript"
 import type { Attached, BackendState, CatalogCommand, CatalogPick, ChipsMessage, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, ThreadUsage, UiMessage } from "../port"
@@ -252,6 +255,13 @@ export class SdkServer implements LinkedServer {
         const backend = this.node(thread)?.props.get("backend")
         return typeof backend === "string" ? backend : undefined
       },
+      // Command arguments (plugin API v3 10.1): a plugin's choices through plugin.complete, threads and files from what this window holds.
+      complete: pluginCompleter(client),
+      threads: () => this.sessions().map((s) => ({ id: s.session_id, label: s.title?.trim() || s.cwd || s.session_id })),
+      paths: (partial, thread) => {
+        const cwd = thread ? this.sessions().find((s) => s.session_id === thread)?.cwd : undefined
+        return cwd ? filesIn(cwd).filter((f) => f.startsWith(partial)).slice(0, 50) : []
+      },
     })
     for (const t of this.trees) {
       this.stops.push(t.replica.changed.connect((c) => this.treeChanged(c)))
@@ -269,6 +279,16 @@ export class SdkServer implements LinkedServer {
         for (const fn of this.goneFns) fn(e)
       }),
     )
+  }
+
+  /** What a typed command's argument completes to (plugin API v3 10.1), a plugin's own choices included. */
+  completeArg(line: string, thread?: string): Promise<Completion[]> {
+    return this.router.complete(line, thread)
+  }
+
+  /** Whether the argument being typed in a `/` line has anything to complete. */
+  completesArg(line: string, thread?: string): boolean {
+    return this.router.canComplete(line, thread)
   }
 
   /** The commands this window runs itself (/clear, /resume, /quit), for the `/` menu when the catalog does not list them. */
@@ -512,10 +532,16 @@ export class SdkServer implements LinkedServer {
       }
       case "ui.reply": {
         // An ask's pick: the SDK answers its prompt.
-        if (this.intents.answered(r.ui_id, r.value, r.text)) return {}
+        if (this.intents.answered(r.ui_id, r.value, r.text, r.values)) return {}
         if (this.backendPicks.has(r.ui_id)) return this.backendPicked(r.ui_id, r.value)
         if (r.value === null) return {}
         return this.replyPrompt(r.ui_id, r.value)
+      }
+      case "ui.highlight": {
+        // An ask's preview hears the highlighted choice's id.
+        const id = this.intents.choiceId(r.ui_id, r.value)
+        if (id !== undefined) void this.intentHandler.highlight(r.ui_id, id)
+        return {}
       }
       case "server.stop":
         await this.stopServer(false)
@@ -1075,7 +1101,8 @@ export class SdkServer implements LinkedServer {
    * An ask's prompt (it has a form). Only the window the ask went to pops
    * it up, through the intent (spec 5.4). Any other window may answer it,
    * so one with the ask's thread lists it as a question card in that chat,
-   * which pops nothing up; an ask with no thread shows only where it went.
+   * which pops nothing up; an ask with no thread, or a paged one, shows
+   * only where it went.
    */
   private askChanged(node: ReplicaNode): void {
     const address = node.address
@@ -1086,6 +1113,9 @@ export class SdkServer implements LinkedServer {
     }
     const thread = threadOf(address)
     if (!thread || this.intents.asking(address) || this.askCards.has(address)) return
+    // A paged ask lists no choices here and a card cannot page them, so it
+    // shows only where it went: typed text is no picked id.
+    if (typeof node.props.get("source") === "string") return
     const choices = askChoices(node)
     this.askCards.set(address, choices.map((c) => c.id))
     const asked = node.props.get("question")

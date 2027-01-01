@@ -114,6 +114,11 @@ pub fn settle(lua: &Lua, id: CallId, answer: Result<Value, Failure>) -> mlua::Re
     }
 }
 
+/// Whether call `id` has a Future that still waits for its reply.
+pub fn waits(lua: &Lua, id: CallId) -> bool {
+    futures(lua).is_ok_and(|fs| fs.calls.borrow().get(&id).is_some_and(|s| s.pending()))
+}
+
 /// Drops call `id` without settling it.
 pub fn forget(lua: &Lua, id: CallId) {
     if let Ok(fs) = futures(lua) {
