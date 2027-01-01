@@ -414,6 +414,14 @@ impl HostState {
         }
     }
 
+    /// Whether `name` has an incarnation, loaded or still loading.
+    pub(crate) fn is_live(&self, name: &str) -> bool {
+        match (self.kernel.upgrade(), self.plugin_addr(name)) {
+            (Some(k), Ok(addr)) => matches!(k.presence(&addr), Presence::Live),
+            _ => false,
+        }
+    }
+
     /// Writes why `name` loads at start to its log, so `/plugin log` and
     /// `h7 plugin dev` show it (plugin API v3 12). A plugin made eager
     /// late already has the fallback's line.
@@ -538,6 +546,7 @@ impl PluginHost {
             hooks: Arc::default(),
             coverage: Arc::clone(&cfg.coverage),
             tools: Arc::default(),
+            jobs: Arc::default(),
             threads: crate::events::Threads::default(),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.
@@ -635,6 +644,52 @@ impl PluginHost {
         Arc::clone(&self.0.shared.tools)
     }
 
+    /// The running plugins that declare jobs: scheduled runs reach them
+    /// through it (plugin API v3 23.5).
+    pub fn jobs(&self) -> Arc<crate::schedule::JobRegistry> {
+        Arc::clone(&self.0.shared.jobs)
+    }
+
+    /// Whether `name`'s jobs may fire now: it is known and running, or a
+    /// lazy plugin waiting for its first letter. A plugin held or parked
+    /// after a stop, being parked, or removed may not.
+    pub fn job_live(&self, name: &str) -> bool {
+        let s = &self.0;
+        if s.spec(name).is_none() {
+            return false;
+        }
+        let (Some(kernel), Ok(addr)) = (s.kernel.upgrade(), s.plugin_addr(name)) else {
+            return false;
+        };
+        match kernel.presence(&addr) {
+            Presence::Live => true,
+            Presence::Parked => !s.shared.books.with(name, |b| b.halted()),
+            Presence::Parking | Presence::Cold { .. } => false,
+        }
+    }
+
+    /// A job of `name` is due: a lazy `name` that waits is woken by it
+    /// (its derived trigger `schedule:<job>`, plugin API v3 12), and the
+    /// trigger goes to its log. Waits for the start.
+    pub async fn wake_for_job(&self, name: &str, job: &str) {
+        if !self.0.waits(name) {
+            return;
+        }
+        let line = format!(
+            "loaded by {}",
+            Cause::Trigger(Trigger::Schedule(job.to_string()))
+        );
+        self.note(name, Level::Info, &line);
+        if let Err(e) = self.ensure_plugin(name).await {
+            tracing::warn!(plugin = %name, error = %e, "waking a plugin for its job failed");
+        }
+    }
+
+    /// Writes `line` to `name`'s log.
+    pub(crate) fn note(&self, name: &str, level: Level, line: &str) {
+        self.0.shared.books.with(name, |b| b.write(level, line));
+    }
+
     /// Plugins read typed thread events (`Threads.Events`) from `source`
     /// from now on. Until it is set, they get none.
     pub fn set_threads(&self, source: Arc<dyn crate::events::ThreadSource>) {
@@ -703,19 +758,28 @@ impl PluginHost {
         let kernel = s.kernel()?;
         // The lock again: the person may have taken their consents back.
         // An installed folder the lock does not name agreed to nothing.
-        let consents = match origin {
-            Origin::Registry => tiers_of(&s.home)
-                .remove(name)
-                .map(|(_, c)| c)
-                .unwrap_or_default(),
-            _ => Consents::dev(),
-        };
-        let fresh = {
-            let dir = dir.clone();
-            tokio::task::spawn_blocking(move || read_one(&dir, origin, tier, consents))
-                .await
-                .map_err(std::io::Error::other)?
-        };
+        // A fork keeps the answers it was given while loaded.
+        let kept = s
+            .spec(name)
+            .filter(|spec| spec.origin == Origin::Dev && spec.consents.may_ask)
+            .map(|spec| spec.consents);
+        let home = s.home.clone();
+        let (folder, name_of) = (dir, name.to_string());
+        let fresh = tokio::task::spawn_blocking(move || {
+            let consents = match origin {
+                Origin::Registry => tiers_of(&home)
+                    .remove(&name_of)
+                    .map(|(_, c)| c)
+                    .unwrap_or_default(),
+                Origin::Dev => match dev_consents(&folder) {
+                    fork if fork.may_ask => kept.unwrap_or(fork),
+                    other => other,
+                },
+            };
+            read_one(&folder, origin, tier, consents)
+        })
+        .await
+        .map_err(std::io::Error::other)?;
         let fresh = fresh.and_then(|spec| renamed(name, spec));
         s.place(name, fresh);
         let books = &s.shared.books;
@@ -1317,7 +1381,7 @@ impl PluginHost {
         let fresh = {
             let dir = dir.to_path_buf();
             tokio::task::spawn_blocking(move || {
-                read_one(&dir, Origin::Dev, UNVERIFIED, Consents::dev())
+                read_one(&dir, Origin::Dev, UNVERIFIED, dev_consents(&dir))
             })
             .await
             .map_err(std::io::Error::other)?
@@ -1516,6 +1580,8 @@ impl PluginHost {
         s.shared.books.revived(name);
         s.shared.hooks.forget(name);
         s.shared.tools.forget(name);
+        // Its jobs go with it (plugin API v3 23.5).
+        s.shared.jobs.removed(name);
         s.recompute_eager();
         // Its event triggers go with it.
         crate::service::retrigger(s);
@@ -1748,6 +1814,26 @@ struct Found {
 
 const UNVERIFIED: &str = "unverified";
 
+/// The file `h7 plugin fork` writes at the root of a fork's folder, with
+/// the fork's upstream (plugin API v3 16.1). The check and the pack skip it.
+pub const FORK_FILE: &str = ".h7-fork.toml";
+
+/// What the dev folder `dir` starts with. A fork (a folder with
+/// [`FORK_FILE`]) is asked again for each consent it needs, as the spec
+/// says (plugin API v3 16.1). It has no lock entry of its own, so the
+/// answers are kept in memory for as long as the fork is loaded. Any other
+/// dev folder gets `Consents::dev()`. Blocking: it reads the folder.
+fn dev_consents(dir: &Path) -> Consents {
+    if dir.join(FORK_FILE).is_file() {
+        Consents {
+            may_ask: true,
+            ..Consents::default()
+        }
+    } else {
+        Consents::dev()
+    }
+}
+
 /// Where a plugin comes from, for its node's `trust` (contract spec 6.1).
 /// A dev folder is dev. A registry plugin goes by the tier its index entry
 /// gave the lock: official is official, verified and community are
@@ -1788,6 +1874,8 @@ fn tiers_of(home: &Path) -> BTreeMap<String, (&'static str, Consents)> {
 
 /// Records the person's answer when `plugin` was asked for `scope` on
 /// first use, in the lock and in the plugin's spec for its next start.
+/// A fork has no lock entry of its own (the entry of its name is the
+/// installed copy's), so its answer is kept in the spec only.
 pub(crate) async fn record_first_use(
     state: &Arc<HostState>,
     plugin: &str,
@@ -1795,13 +1883,18 @@ pub(crate) async fn record_first_use(
     answer: crate::first_use::Answer,
 ) -> Result<(), InstallError> {
     let yes = answer == crate::first_use::Answer::Yes;
-    let (st, who) = (Arc::clone(state), plugin.to_string());
-    tokio::task::spawn_blocking(move || st.installer.first_use(&who, &scope, yes))
-        .await
-        .map_err(|e| InstallError::Failed {
-            name: plugin.to_string(),
-            why: e.to_string(),
-        })??;
+    let dev = read(&state.shared.specs)
+        .get(plugin)
+        .is_some_and(|spec| spec.origin == Origin::Dev);
+    if !dev {
+        let (st, who) = (Arc::clone(state), plugin.to_string());
+        tokio::task::spawn_blocking(move || st.installer.first_use(&who, &scope, yes))
+            .await
+            .map_err(|e| InstallError::Failed {
+                name: plugin.to_string(),
+                why: e.to_string(),
+            })??;
+    }
     if let Some(spec) = write(&state.shared.specs).get_mut(plugin) {
         if yes {
             spec.consents.allow(&scope);
@@ -1873,9 +1966,9 @@ fn read_all(home: &Path, dev: &[PathBuf], h7: &Version) -> std::io::Result<Found
         );
     }
     // A dev plugin was never installed, so never consented to (see
-    // `Consents::dev`).
+    // `Consents::dev`). A fork is asked again (see `dev_consents`).
     for dir in dev {
-        put(read_one(dir, Origin::Dev, UNVERIFIED, Consents::dev()));
+        put(read_one(dir, Origin::Dev, UNVERIFIED, dev_consents(dir)));
     }
     // The set: API, H7 version, dependencies, conflicts, cycles.
     let origins: Vec<manifest::Origin> = specs
@@ -2032,20 +2125,25 @@ fn renamed(name: &str, spec: PluginSpec) -> Result<PluginSpec, Box<Broken>> {
 /// When `spec` loads, from `[load]` alone (`catalog::uses` is not asked:
 /// a forced plugin is eager whatever it says). With no `[load] on`, its
 /// triggers come from its commands, keys and tools (plugin API v3 12).
+/// Each job it declares is a trigger either way (plugin API v3 23.5): a
+/// job that fires must wake it.
 // h7-lint: allow(plain-error) rt::lazy::plan's message, which plugins.list shows
 fn load_of(spec: &PluginSpec) -> Result<Load, String> {
     let m = &spec.manifest;
-    let on: Vec<&str> = m.load.on.iter().map(String::as_str).collect();
-    // h7-lint: allow(plain-error) the same message, shown in plugins.list
-    let load = plan(&spec.name, &on, m.load.eager, None).map_err(|e| e.to_string())?;
+    let jobs = m.schedule.keys().map(|j| format!("schedule:{j}"));
+    let mut on: Vec<String> = m.load.on.clone();
     if !on.is_empty() {
-        return Ok(load);
+        on.extend(jobs);
+        let on: Vec<&str> = on.iter().map(String::as_str).collect();
+        // h7-lint: allow(plain-error) the same message, shown in plugins.list
+        return plan(&spec.name, &on, m.load.eager, None).map_err(|e| e.to_string());
     }
     let on = derived(
         &spec.name,
         m.commands.keys().map(String::as_str),
         m.keys.keys().map(String::as_str),
         m.tools.keys().map(String::as_str),
+        m.schedule.keys().map(String::as_str),
     );
     let on: Vec<&str> = on.iter().map(String::as_str).collect();
     // h7-lint: allow(plain-error) the same message, shown in plugins.list

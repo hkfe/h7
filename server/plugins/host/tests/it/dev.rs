@@ -200,3 +200,114 @@ async fn a_config_folder_added_again_stays_loaded_after_the_remove() {
     assert_eq!(origin(&h, "hello").as_deref(), Some("dev"));
     assert_eq!(starts(&h, "hello"), 1, "neither call restarted it");
 }
+
+/// `h7 plugin fork` (plugin API v3 16.1): a copy of an installed plugin,
+/// added as a dev folder, stands in front of the installed copy, which
+/// stops. The fork runs as dev: trust `dev`, and nothing the person
+/// agreed to for the installed copy. Unlike another dev folder, it is
+/// asked again for each grant it needs, and the answers are not written
+/// to the installed copy's lock entry. A change reloads it. Taking it out
+/// starts the installed copy again, with its consents.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_stops_the_installed_copy_until_it_is_taken_out() {
+    use h7_plugins_host::actor::Origin;
+    use h7_plugins_host::consent;
+    use h7_plugins_host::host::trust_of;
+    use h7_plugins_host::packages::install::consents_of;
+    use h7_plugins_host::packages::lockfile;
+    use h7_plugins_host::workspaces::Consents;
+    use h7_services_api::pb::plugins::Trust;
+
+    let home = tempfile::tempdir().unwrap();
+    let installed = home.path().join("plugins").join("hello");
+    copy(&fixture("hello"), &installed);
+    let mut agreed = Consents::default();
+    agreed.allow(&consent::scope("thread:send").unwrap());
+    let mut entry = lockfile::Entry {
+        version: "1.0.0".into(),
+        hash: String::new(),
+        source: "registry".into(),
+        requires: Vec::new(),
+        other: Default::default(),
+    };
+    entry.other.insert("tier".into(), "official".into());
+    entry.set_consents(&agreed.scopes, &agreed.refused);
+    let mut lock = lockfile::read(home.path()).unwrap();
+    lock.plugins.insert("hello".into(), entry);
+    lockfile::write(home.path(), &lock).unwrap();
+    let h = start_host_dirs(home, Vec::new(), RestartPolicy::plugin()).await;
+    until("started", || (starts(&h, "hello") == 1).then_some(())).await;
+    let spec = h.host.spec("hello").unwrap();
+    assert_eq!(trust_of(spec.origin, spec.tier), Some(Trust::Official));
+    assert_eq!(spec.consents.scopes, agreed.scopes);
+
+    // The fork: the installed build and its upstream file, as the
+    // command writes them.
+    let dev = tempfile::tempdir().unwrap();
+    let fork = dev.path().join("my-hello");
+    copy(&installed, &fork);
+    std::fs::write(
+        fork.join(".h7-fork.toml"),
+        "name = \"hello\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    assert_eq!(add(&h, &fork).await.unwrap(), hello(true));
+    // The installed copy stopped, and the fork started in its place.
+    until("the fork started", || {
+        (starts(&h, "hello") == 2).then_some(())
+    })
+    .await;
+    let spec = h.host.spec("hello").unwrap();
+    assert_eq!(
+        (spec.origin, spec.dir.as_path()),
+        (Origin::Dev, fork.as_path())
+    );
+    assert_eq!(trust_of(spec.origin, spec.tier), Some(Trust::Dev));
+    let asks = Consents {
+        may_ask: true,
+        ..Consents::default()
+    };
+    assert_eq!(spec.consents, asks, "nothing carried over");
+    // Its first use of a scope asks the person, where another dev
+    // folder is never asked.
+    let send = consent::scope("thread:send").unwrap();
+    assert!(spec.consents.may_ask(&send));
+    assert!(!Consents::dev().may_ask(&send));
+    assert!(
+        !(h.host.log("hello").unwrap().iter()).any(|l| l.text.contains(".h7-fork.toml")),
+        "the check skips the upstream file"
+    );
+
+    // Edit, reload.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let init = fork.join("src").join("init.luau");
+    let mut code = std::fs::read_to_string(&init).unwrap();
+    code.push_str("\n-- changed\n");
+    std::fs::write(&init, code).unwrap();
+    until("the fork reloaded", || {
+        (starts(&h, "hello") == 3).then_some(())
+    })
+    .await;
+    assert!(log_has(&h, "hello", "a file changed in"));
+    assert_eq!(h.host.spec("hello").unwrap().consents, asks);
+    // The installed copy is untouched.
+    assert!(!installed.join(".h7-fork.toml").exists());
+    assert!(
+        !std::fs::read_to_string(installed.join("src").join("init.luau"))
+            .unwrap()
+            .contains("-- changed")
+    );
+
+    // Taking the fork out starts the installed copy again.
+    assert_eq!(remove(&h, &fork).await.unwrap(), "hello");
+    until("the installed copy started again", || {
+        (starts(&h, "hello") == 4).then_some(())
+    })
+    .await;
+    let spec = h.host.spec("hello").unwrap();
+    assert_eq!(spec.origin, Origin::Registry);
+    assert_eq!(trust_of(spec.origin, spec.tier), Some(Trust::Official));
+    assert_eq!(spec.consents.scopes, agreed.scopes);
+    let lock = lockfile::read(&h.home).unwrap();
+    assert_eq!(consents_of(&lock.plugins["hello"]).scopes, agreed.scopes);
+}

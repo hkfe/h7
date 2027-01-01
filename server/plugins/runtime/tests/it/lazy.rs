@@ -384,10 +384,16 @@ fn a_plugin_with_no_trigger_is_a_library_that_get_loads() {
 
 #[test]
 fn with_no_load_on_the_commands_keys_and_tools_are_the_triggers() {
-    let on = derived("p", ["wt", "usage"], ["jump"], ["status"]);
+    let on = derived("p", ["wt", "usage"], ["jump"], ["status"], ["refresh"]);
     assert_eq!(
         on,
-        ["command:wt", "command:usage", "key:p.jump", "tool:status"]
+        [
+            "command:wt",
+            "command:usage",
+            "key:p.jump",
+            "tool:status",
+            "schedule:refresh"
+        ]
     );
     let on: Vec<&str> = on.iter().map(String::as_str).collect();
     assert_eq!(
@@ -397,6 +403,7 @@ fn with_no_load_on_the_commands_keys_and_tools_are_the_triggers() {
             Trigger::Command("usage".into()),
             Trigger::Key("p.jump".into()),
             Trigger::Tool("status".into()),
+            Trigger::Schedule("refresh".into()),
         ])
     );
     let mut l = Lazy::default();
@@ -407,7 +414,7 @@ fn with_no_load_on_the_commands_keys_and_tools_are_the_triggers() {
         Some(&Cause::Trigger(Trigger::Key("p.jump".into())))
     );
     // A plugin that declares none of them stays a library.
-    let none = derived("p", [], [], []);
+    let none = derived("p", [], [], [], []);
     assert!(none.is_empty());
     assert_eq!(lazy(&[]), Load::Library);
     // A forced scope still wins over derived triggers.
@@ -526,5 +533,33 @@ fn the_lasting_list_is_the_specs() {
             "UI:Segment",
             "UI:SetWorkingWords",
         ]
+    );
+}
+
+#[test]
+fn a_job_coming_due_loads_only_its_own_plugin() {
+    let mut l = Lazy::default();
+    l.add("a", lazy(&["schedule:refresh"]));
+    l.add("b", lazy(&["schedule:refresh"]));
+    let due = |plugin| Happening::Schedule {
+        plugin,
+        job: "refresh",
+    };
+    assert_eq!(l.fire(&due("b")), ["b"]);
+    assert_eq!(
+        l.cause("b"),
+        Some(&Cause::Trigger(Trigger::Schedule("refresh".into())))
+    );
+    assert!(l.fire(&due("b")).is_empty(), "already loading");
+    assert!(
+        l.fire(&Happening::Schedule {
+            plugin: "a",
+            job: "other"
+        })
+        .is_empty()
+    );
+    assert_eq!(
+        Cause::Trigger(Trigger::Schedule("refresh".into())).to_string(),
+        "schedule:refresh"
     );
 }

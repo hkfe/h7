@@ -216,3 +216,41 @@ export async function runDev(argv: string[], deps: DevDeps = {}): Promise<number
     link.close()
   }
 }
+
+export const FORK_USAGE = "usage: h7 plugin fork <name> [dir]"
+
+/** The plugin `h7 plugin fork` copies and the folder it copies it to (`./<name>` by default), resolved against `cwd`, or why the words are wrong. */
+export function parseFork(argv: string[], cwd: string): { name: string; dir: string } | { error: string } {
+  const words = argv.filter((w) => w !== "")
+  const flag = words.find((w) => w.startsWith("-"))
+  if (flag !== undefined) return { error: `h7 plugin fork has no ${flag}\n${FORK_USAGE}` }
+  const [name, dir, ...extra] = words
+  if (name === undefined) return { error: `h7 plugin fork takes the name of an installed plugin\n${FORK_USAGE}` }
+  if (extra.length > 0) return { error: `h7 plugin fork takes a name and one folder\n${FORK_USAGE}` }
+  return { name, dir: resolve(cwd, dir ?? name) }
+}
+
+export interface ForkDeps extends DevDeps {
+  /** Runs `h7-server plugin fork <name> <dir> --home <home>`: copies the installed build and writes `.h7-fork.toml`. Returns its exit code. */
+  copy: (name: string, dir: string, home: string) => number
+}
+
+/**
+ * `h7 plugin fork <name> [dir]` (plugin API v3 16.1): h7-server copies the
+ * installed build into the folder and records its upstream, then the
+ * folder runs as `h7 plugin dev` runs it. The server stops the installed
+ * copy while the fork runs; Ctrl+C takes the fork out and the installed
+ * copy starts again. `h7 plugin dev <dir>` runs the fork again later.
+ */
+export async function runFork(argv: string[], deps: ForkDeps): Promise<number> {
+  const env = deps.env ?? process.env
+  const err = deps.err ?? ((text: string) => void process.stderr.write(`${text}\n`))
+  const parsed = parseFork(argv, deps.cwd ?? process.cwd())
+  if ("error" in parsed) {
+    err(parsed.error)
+    return 2
+  }
+  const code = deps.copy(parsed.name, parsed.dir, h7Home(env))
+  if (code !== 0) return code
+  return runDev([parsed.dir], deps)
+}

@@ -4,7 +4,7 @@ import { resolve } from "node:path"
 import { ServerError } from "../src/connection/port"
 import { exitStatus } from "../src/exit"
 import { runPlugin } from "../src/plugin"
-import { type DevLine, type DevLink, type DevPlugin, parseDev, runDev, stateLine } from "../src/plugin_dev"
+import { type DevLine, type DevLink, type DevPlugin, parseDev, parseFork, runDev, runFork, stateLine } from "../src/plugin_dev"
 
 /**
  * A fake server for one dev folder: `states` and `logs` are what each read
@@ -175,4 +175,64 @@ test("h7 plugin dev runs the dev command, and a bad word is a usage error", asyn
   expect(await runPlugin(["dev"], { H7_HOME: "/h" }, { out: out_, err: err_, dev: { open: async () => fake.link, stopped, cwd: "/work" } })).toBe(0)
   expect(fake.calls).toEqual([`add ${resolve("/work", ".")}`, `remove ${resolve("/work", ".")}`])
   expect(out.at(-1)).toContain("no longer runs from it")
+})
+
+test("fork takes an installed plugin's name and a folder, ./<name> by default", () => {
+  expect(parseFork(["git"], "/work")).toEqual({ name: "git", dir: resolve("/work", "git") })
+  expect(parseFork(["git", "forks/git"], "/work")).toEqual({ name: "git", dir: resolve("/work", "forks/git") })
+  expect(parseFork([], "/work")).toEqual({ error: "h7 plugin fork takes the name of an installed plugin\nusage: h7 plugin fork <name> [dir]" })
+  expect(parseFork(["a", "b", "c"], "/work")).toEqual({ error: "h7 plugin fork takes a name and one folder\nusage: h7 plugin fork <name> [dir]" })
+  expect(parseFork(["a", "--json"], "/work")).toEqual({ error: "h7 plugin fork has no --json\nusage: h7 plugin fork <name> [dir]" })
+})
+
+test("fork copies the installed build, then runs the folder as dev does and takes it out on Ctrl+C", async () => {
+  const fake = fakeDev({ states: [running] })
+  const copies: string[][] = []
+  const copy = (name: string, dir: string, home: string) => {
+    copies.push([name, dir, home])
+    return 0
+  }
+  const { out, err, out_, err_ } = io()
+  const stopped = async () => {}
+  const code = await runFork(["hello", "forks/hello"], { env: { H7_HOME: "/h" }, cwd: "/work", out: out_, err: err_, open: async () => fake.link, stopped, copy })
+  const dir = resolve("/work", "forks/hello")
+  expect(code).toBe(0)
+  expect(err).toEqual([])
+  expect(copies).toEqual([["hello", dir, "/h"]])
+  expect(fake.calls[0]).toBe(`add ${dir}`)
+  expect(fake.calls.at(-1)).toBe(`remove ${dir}`)
+  expect(out.at(-1)).toBe(`h7: took ${dir} out; hello no longer runs from it.`)
+})
+
+test("a fork h7-server cannot make exits with its code and loads nothing", async () => {
+  const fake = fakeDev({ states: [running] })
+  let opened = false
+  const open = async () => {
+    opened = true
+    return fake.link
+  }
+  const { err_, out_ } = io()
+  const code = await runFork(["nope"], { env: { H7_HOME: "/h" }, cwd: "/work", out: out_, err: err_, open, stopped: async () => {}, copy: () => 4 })
+  expect(code).toBe(4)
+  expect(opened).toBe(false)
+  expect(fake.calls).toEqual([])
+})
+
+test("h7 plugin fork runs h7-server plugin fork with the home, then the dev loop", async () => {
+  const fake = fakeDev({ states: [running] })
+  const runs: [string, string[], string | undefined][] = []
+  const run = (program: string, args: string[], env: NodeJS.ProcessEnv) => {
+    runs.push([program, args, env.H7_HOME])
+    return 0
+  }
+  const { out_, err_, err } = io()
+  const env = { H7_HOME: "/h", H7_SERVER: "/bin/h7-server" }
+  const code = await runPlugin(["fork", "hello"], env, { out: out_, err: err_, run, dev: { open: async () => fake.link, stopped: async () => {}, cwd: "/work" } })
+  const dir = resolve("/work", "hello")
+  expect(code).toBe(0)
+  expect(err).toEqual([])
+  expect(runs).toEqual([["/bin/h7-server", ["plugin", "fork", "hello", dir, "--home", "/h"], "/h"]])
+  expect(fake.calls).toEqual([`add ${dir}`, `remove ${dir}`])
+  expect(await runPlugin(["fork"], env, { out: out_, err: err_, run })).toBe(2)
+  expect(runs.length).toBe(1)
 })
