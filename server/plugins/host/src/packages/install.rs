@@ -26,7 +26,8 @@ use super::index::{self, Index};
 use super::keys::Keys;
 use super::resolve::{Installed, Pick, Want, plan};
 use super::{Source, lockfile, plugins_lock, tarball, verify};
-use crate::consent::{self, Ask, Asked, Consent, Scope};
+use crate::consent::{self, Ask, Asked, Consent, Scope, Update};
+use crate::grant_diff::{GrantDiff, Held};
 use crate::manifest::Manifest;
 use crate::workspaces::Consents;
 
@@ -112,15 +113,44 @@ fn coded(e: &impl Coded) -> String {
 struct Fetched {
     pick: Pick,
     files: Vec<(String, Vec<u8>)>,
-    /// The scopes it holds that are asked for at install.
+    /// The install scopes a yes agrees to: every one it holds, or for an
+    /// update only the ones it adds.
     scopes: Vec<Scope>,
 }
+
+/// A plugin an update moved to a new version, with what changed in its
+/// grant (plugin API v3 17.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Updated {
+    pub name: String,
+    pub version: Version,
+    /// From the installed build's grant; `None` when that build could not
+    /// be read, so the update was asked as an install.
+    pub diff: Option<GrantDiff>,
+}
+
+impl Updated {
+    /// The update notice's line: what it adds and drops, or `None` when
+    /// the grant did not change.
+    pub fn notice(&self) -> Option<String> {
+        let diff = self.diff.as_ref().filter(|d| !d.is_empty())?;
+        Some(format!("updated to {}; it {}", self.version, diff.text()))
+    }
+}
+
+/// The builds a change placed, dependencies first, and each updated
+/// plugin's grant diff by name.
+type Applied = (Vec<(String, Version)>, BTreeMap<String, GrantDiff>);
 
 /// What the first, read-only half of a change found.
 struct Prepared {
     lock: lockfile::Lock,
     fetched: Vec<Fetched>,
+    /// `None` when nothing needs a yes: no new plugin, and no update that
+    /// adds anything sensitive.
     ask: Option<Ask>,
+    /// Each installed plugin's grant diff, by name.
+    diffs: BTreeMap<String, GrantDiff>,
     /// An install (the picks asked for become the person's own); `false`
     /// for an update, which never changes who asked for a plugin.
     mark_explicit: bool,
@@ -168,16 +198,18 @@ impl Installer {
             req: req.clone(),
             upgrade: true,
         }];
-        self.apply(name, wants, true, false, consent).await
+        let (done, _) = self.apply(name, wants, true, false, consent).await?;
+        Ok(done)
     }
 
     /// Updates `name`, or every plugin asked for that is not pinned; the
-    /// names updated.
+    /// plugins updated, with what changed in each grant. Only an update
+    /// that adds something sensitive asks (plugin API v3 17.2).
     pub async fn update(
         &self,
         name: Option<&str>,
         consent: &dyn Consent,
-    ) -> Result<Vec<String>, InstallError> {
+    ) -> Result<Vec<Updated>, InstallError> {
         let label = name.unwrap_or("plugins");
         let lock = self.installed().map_err(|e| failed(label, e))?;
         let names: Vec<String> = match name {
@@ -202,15 +234,22 @@ impl Installer {
             .collect();
         // Updating everything passes over a plugin that no longer starts
         // on this H7; naming one says why.
-        let done = self
+        let (done, mut diffs) = self
             .apply(label, wants, false, name.is_none(), consent)
             .await?;
-        Ok(done.into_iter().map(|(n, _)| n).collect())
+        Ok((done.into_iter())
+            .map(|(name, version)| Updated {
+                diff: diffs.remove(&name),
+                name,
+                version,
+            })
+            .collect())
     }
 
-    /// Resolve, fetch and check every build, ask once, then place each
-    /// build, dependencies first. With `pass_over`, a plugin the registry
-    /// says does not start on this H7 is left out, not refused.
+    /// Resolve, fetch and check every build, ask once when something needs
+    /// a yes, then place each build, dependencies first; with each updated
+    /// plugin's grant diff. With `pass_over`, a plugin the registry says
+    /// does not start on this H7 is left out, not refused.
     async fn apply(
         &self,
         label: &str,
@@ -218,7 +257,7 @@ impl Installer {
         mark_explicit: bool,
         pass_over: bool,
         consent: &dyn Consent,
-    ) -> Result<Vec<(String, Version)>, InstallError> {
+    ) -> Result<Applied, InstallError> {
         let home = self.home.clone();
         let source = Arc::clone(&self.source);
         let keys = self.keys.clone();
@@ -241,21 +280,25 @@ impl Installer {
         })
         .await
         .map_err(|e| failed(label, e))??;
-        let Some(ask) = prepared.ask.clone() else {
-            return Ok(Vec::new());
-        };
-        if !consent.ask(ask.clone()).await {
+        if prepared.fetched.is_empty() {
+            return Ok((Vec::new(), BTreeMap::new()));
+        }
+        if let Some(ask) = prepared.ask.clone()
+            && !consent.ask(ask.clone()).await
+        {
             return Err(InstallError::Declined { name: ask.name });
         }
+        let diffs = prepared.diffs.clone();
         let home = self.home.clone();
         let registry = self.source.describe();
-        tokio::task::spawn_blocking(move || {
+        let done = tokio::task::spawn_blocking(move || {
             let done = commit(&home, &registry, prepared);
             drop(held);
             done
         })
         .await
-        .map_err(|e| failed(label, e))?
+        .map_err(|e| failed(label, e))??;
+        Ok((done, diffs))
     }
 
     /// Removes `name`, unless another plugin needs it. Blocking: call it
@@ -498,12 +541,18 @@ fn prepare(
             lock,
             fetched: Vec::new(),
             ask: None,
+            diffs: BTreeMap::new(),
             mark_explicit,
         });
     };
     let mut fetched = Vec::new();
     let mut tools = BTreeSet::new();
     let mut asked = Vec::new();
+    let mut updates = Vec::new();
+    let mut diffs = BTreeMap::new();
+    // A new plugin always asks; an update only when it adds something
+    // sensitive (plugin API v3 17.2).
+    let mut needs_yes = false;
     for pick in picks {
         let name = pick.name.clone();
         own_folder(home, &lock, &name).map_err(|e| failed(&name, e))?;
@@ -515,8 +564,20 @@ fn prepare(
         let tier = Some(pick.build.tier.as_str());
         let uses = crate::catalog::uses_for(&manifest, h7_services_api::registry::GRANTS, tier)
             .map_err(|e| failed(&name, coded(&e)))?;
+        let before = (lock.plugins.get(&name)).and_then(|e| {
+            Some((
+                Version::parse(&e.version).ok()?,
+                installed_grant(home, &name)?,
+            ))
+        });
+        let diff =
+            (before.as_ref()).map(|(_, old)| GrantDiff::between(old, &Held::of(&manifest, &uses)));
         let scopes: Vec<Scope> = (consent::held(&uses).into_iter())
             .filter(Scope::at_install)
+            .filter(|s| {
+                diff.as_ref()
+                    .is_none_or(|d| d.added_scopes.contains(&s.tool()))
+            })
             .collect();
         asked.extend(scopes.iter().map(|s| Asked {
             plugin: name.clone(),
@@ -524,7 +585,21 @@ fn prepare(
             doc: s.def.doc.to_string(),
             why: crate::catalog::why_of(&manifest, &s.tool()),
         }));
-        tools.extend(uses.tools);
+        match (before, diff) {
+            (Some((from, _)), Some(diff)) => {
+                needs_yes |= diff.sensitive;
+                updates.push(Update {
+                    plugin: name.clone(),
+                    from,
+                    diff: diff.clone(),
+                });
+                diffs.insert(name.clone(), diff);
+            }
+            _ => {
+                needs_yes = true;
+                tools.extend(uses.tools);
+            }
+        }
         fetched.push(Fetched {
             pick,
             files,
@@ -550,13 +625,29 @@ fn prepare(
             })
             .collect(),
         scopes: asked,
+        updates,
     };
     Ok(Prepared {
         lock,
         fetched,
-        ask: Some(ask),
+        ask: needs_yes.then_some(ask),
+        diffs,
         mark_explicit,
     })
+}
+
+/// What the installed build of `name` may do, from its `plugin.toml`;
+/// `None` when it cannot be read or no longer starts on this H7, so the
+/// update is asked as an install.
+fn installed_grant(home: &Path, name: &str) -> Option<Held> {
+    let path = lockfile::plugins_dir(home).join(name).join("plugin.toml");
+    let text = std::fs::read_to_string(path).ok()?;
+    let m = crate::manifest::parse(&text, "plugin.toml").ok()?;
+    if crate::manifest::api_old(&m).is_some() {
+        return None;
+    }
+    let uses = crate::catalog::uses(&m, h7_services_api::registry::GRANTS).ok()?;
+    Some(Held::of(&m, &uses))
 }
 
 /// The writing half, after a yes: place each build and record it, one at a

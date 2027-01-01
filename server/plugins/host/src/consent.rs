@@ -15,6 +15,7 @@ use h7_services_api::{registry, rt};
 use semver::Version;
 
 use crate::catalog::Uses;
+use crate::grant_diff::GrantDiff;
 
 /// A boxed future that may cross threads.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -91,18 +92,54 @@ pub struct Ask {
     pub dependencies: Vec<String>,
     /// The `consent = "install"` scopes of every build installed. Saying
     /// install agrees to each, and the lock records it until the person
-    /// takes it back.
+    /// takes it back. For an update, only the ones it adds.
     pub scopes: Vec<Asked>,
+    /// The installed plugins it updates (plugin API v3 17.2): the
+    /// question shows only what each adds and drops.
+    pub updates: Vec<Update>,
+}
+
+/// An installed plugin a change moves to a new build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Update {
+    pub plugin: String,
+    /// The version installed now.
+    pub from: Version,
+    pub diff: GrantDiff,
 }
 
 impl Ask {
     /// The prompt's text.
     pub fn question(&self) -> String {
-        let mut q = format!("Install {} {} ({})?", self.name, self.version, self.tier);
-        if self.tools.is_empty() {
-            q.push_str(" It uses no services.");
-        } else {
-            q.push_str(&format!(" It may use: {}.", self.tools.join(", ")));
+        let update = self.updates.iter().find(|u| u.plugin == self.name);
+        let mut q = match update {
+            Some(u) => format!(
+                "Update {} {} to {} ({})?",
+                self.name, u.from, self.version, self.tier
+            ),
+            None => format!("Install {} {} ({})?", self.name, self.version, self.tier),
+        };
+        // An update shows its diff; the tools are the new plugins' own.
+        match (update, self.tools.is_empty()) {
+            (None, true) => q.push_str(" It uses no services."),
+            (None, false) => q.push_str(&format!(" It may use: {}.", self.tools.join(", "))),
+            (Some(_), true) => {}
+            (Some(_), false) => q.push_str(&format!(
+                " The plugins it installs may use: {}.",
+                self.tools.join(", ")
+            )),
+        }
+        for u in &self.updates {
+            let text = u.diff.text();
+            if text.is_empty() {
+                continue;
+            }
+            let who = if u.plugin == self.name {
+                "It"
+            } else {
+                u.plugin.as_str()
+            };
+            q.push_str(&format!(" {who} {text}"));
         }
         if !self.dependencies.is_empty() {
             q.push_str(&format!(
@@ -110,7 +147,9 @@ impl Ask {
                 self.dependencies.join(", ")
             ));
         }
-        for s in &self.scopes {
+        // An update's scopes are in its diff already.
+        let updated = |p: &str| self.updates.iter().any(|u| u.plugin == p);
+        for s in self.scopes.iter().filter(|s| !updated(&s.plugin)) {
             let who = if s.plugin == self.name {
                 "It"
             } else {
