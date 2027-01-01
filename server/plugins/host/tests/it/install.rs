@@ -1436,7 +1436,8 @@ async fn a_rollback_puts_back_the_presets_agreed_to_for_the_old_build() {
         &with_preset("1.1.0", "kiro-cli", "[\"acp\", \"--yolo\"]"),
     );
     r.write();
-    inst.update(Some("kiro"), &yes()).await.unwrap();
+    // The changed preset asks an update question, not an install one.
+    inst.update(Some("kiro"), &Record::default()).await.unwrap();
     let new =
         h7_plugins_host::backends::run_hash("kiro-cli", &["acp".to_string(), "--yolo".to_string()]);
     let lock = inst.installed().unwrap();
