@@ -19,7 +19,54 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file h7/svc/plugins.proto.
  */
 export const file_h7_svc_plugins: GenFile = /*@__PURE__*/
-  fileDesc("ChRoNy9zdmMvcGx1Z2lucy5wcm90bxIOaDcuc3ZjLnBsdWdpbnMifgoKSG9va0Fuc3dlchIOCgZwbHVnaW4YASABKAkSKgoDb3V0GAIgASgLMh0uaDcuc3ZjLnRocmVhZC5Ib29rVmVyZGljdE91dBIKCgJtcxgDIAEoDRIRCgRjb2RlGAQgASgJSACIAQESDAoEbG9zdBgFIAEoCEIHCgVfY29kZSIyCgdMb2dMaW5lEgoKAmF0GAEgASgEEg0KBWxldmVsGAIgASgJEgwKBHRleHQYAyABKAkipwIKDFBhbmVsRWxlbWVudBIKCgJpZBgBIAEoCRIuCgRraW5kGAIgASgOMiAuaDcuc3ZjLnBsdWdpbnMuUGFuZWxFbGVtZW50S2luZBIMCgR0ZXh0GAMgASgJEgwKBHRvbmUYBCABKAkSKAoFaXRlbXMYBSADKAsyGS5oNy5zdmMucGx1Z2lucy5QYW5lbEl0ZW0SDwoHY29sdW1ucxgGIAMoCRImCgRyb3dzGAcgAygLMhguaDcuc3ZjLnBsdWdpbnMuUGFuZWxSb3cSDQoFbGFiZWwYCCABKAkSDQoFdmFsdWUYCSABKAESDgoGZGV0YWlsGAogASgJEg8KB29wdGlvbnMYCyADKAkSDwoHY29tbWFuZBgMIAEoCRIMCgRhcmdzGA0gASgJIioKCVBhbmVsSXRlbRINCgVsYWJlbBgBIAEoCRIOCgZkZXRhaWwYAiABKAkiGQoIUGFuZWxSb3cSDQoFY2VsbHMYASADKAkivwIKClBsdWdpbkluZm8SDAoEbmFtZRgBIAEoCRIPCgd2ZXJzaW9uGAIgASgJEg4KBnN0YXR1cxgDIAEoCRIMCgRydW5zGAQgASgJEg4KBm9yaWdpbhgFIAEoCRIQCghyZXN0YXJ0cxgGIAEoDRIMCgRjb2RlGAcgASgJEg8KB21lc3NhZ2UYCCABKAkSDAoEbmV4dBgJIAEoCRIVCghyZXRyeV9tcxgKIAEoBEgAiAEBEikKCHJlZnVzYWxzGAsgAygLMhcuaDcuc3ZjLnBsdWdpbnMuUmVmdXNhbBIrCgljb25mbGljdHMYDCADKAsyGC5oNy5zdmMuY2F0YWxvZy5Db25mbGljdBIpCgdwcm9ibGVtGA0gASgLMhguaDcuc3ZjLnByb2JsZW1zLlByb2JsZW1CCwoJX3JldHJ5X21zImsKB1JlZnVzYWwSDAoEdG9vbBgBIAEoCRIMCgRjb2RlGAIgASgJEg0KBWNvdW50GAMgASgEEhIKCnNjb3BlX2hpbnQYBCABKAkSEAoIZmlyc3RfbXMYBSABKAQSDwoHbGFzdF9tcxgGIAEoBCImCgdVaUNvbG9yEgwKBHRvbmUYASABKAkSDQoFY29sb3IYAiABKAkiUAoGVWlJdGVtEgoKAmlkGAEgASgJEg0KBWxhYmVsGAIgASgJEg4KBmRldGFpbBgDIAEoCRINCgVkZXB0aBgEIAEoDRIMCgR0b25lGAUgASgJIo4FCgZVaU5vZGUSDAoEcGF0aBgBIAEoCRINCgVkZXB0aBgCIAEoDRIuCgljb21wb25lbnQYAyABKA4yGy5oNy5zdmMucGx1Z2lucy5VaUNvbXBvbmVudBILCgNrZXkYBCABKAkSEAoIZmFsbGJhY2sYBSABKAkSDgoGZXZlbnRzGAYgAygJEgwKBHRleHQYByABKAkSDAoEdG9uZRgIIAEoCRINCgV0aXRsZRgJIAEoCRINCgVsYWJlbBgKIAEoCRIOCgZkZXRhaWwYCyABKAkSEAoIbGFuZ3VhZ2UYDCABKAkSEwoLcGxhY2Vob2xkZXIYDSABKAkSJQoFaXRlbXMYDiADKAsyFi5oNy5zdmMucGx1Z2lucy5VaUl0ZW0SEAoIc2VsZWN0ZWQYDyABKAkSDwoHY29sdW1ucxgQIAMoCRIjCgRyb3dzGBEgAygLMhUuaDcuc3ZjLnBsdWdpbnMuVWlSb3cSDQoFdmFsdWUYEiABKAESCgoCb24YEyABKAgSDQoFcmF0aW8YFCABKAESEAoIdmVydGljYWwYFSABKAgSEQoJbXVsdGlsaW5lGBYgASgIEg0KBWNoYXJ0GBcgASgJEigKBnNlcmllcxgYIAMoCzIYLmg3LnN2Yy5wbHVnaW5zLlVpU2VyaWVzEg0KBWNlbGxzGBkgAygJEiYKBmxlZ2VuZBgaIAMoCzIWLmg3LnN2Yy5wbHVnaW5zLlVpSXRlbRIOCgZwaXhlbHMYGyABKAgSDwoHb3B0aW9ucxgcIAMoCRIOCgZzdWJtaXQYHSABKAkSLQoGbW90aW9uGB4gASgOMhguaDcuc3ZjLnBsdWdpbnMuVWlNb3Rpb25IAIgBAUIJCgdfbW90aW9uIhYKBVVpUm93Eg0KBWNlbGxzGAEgAygJIikKCFVpU2VyaWVzEg0KBWxhYmVsGAEgASgJEg4KBnZhbHVlcxgCIAMoASIcCg1EZXZBZGRSZXF1ZXN0EgsKA2RpchgBIAEoCSIqCgtEZXZBZGRSZXBseRIMCgRuYW1lGAEgASgJEg0KBWFkZGVkGAIgASgIIh8KEERldlJlbW92ZVJlcXVlc3QSCwoDZGlyGAEgASgJIh4KDkRldlJlbW92ZVJlcGx5EgwKBG5hbWUYASABKAkiQAoOSW5zdGFsbFJlcXVlc3QSDAoEbmFtZRgBIAEoCRIUCgd2ZXJzaW9uGAIgASgJSACIAQFCCgoIX3ZlcnNpb24iHwoMSW5zdGFsbFJlcGx5Eg8KB3ZlcnNpb24YASABKAkiDQoLTGlzdFJlcXVlc3QiOAoJTGlzdFJlcGx5EisKB3BsdWdpbnMYASADKAsyGi5oNy5zdmMucGx1Z2lucy5QbHVnaW5JbmZvIigKCkxvZ1JlcXVlc3QSDAoEbmFtZRgBIAEoCRIMCgRwZWVrGAIgASgIIjIKCExvZ1JlcGx5EiYKBWxpbmVzGAEgAygLMhcuaDcuc3ZjLnBsdWdpbnMuTG9nTGluZSI8CgpQaW5SZXF1ZXN0EgwKBG5hbWUYASABKAkSFAoHdmVyc2lvbhgCIAEoCUgAiAEBQgoKCF92ZXJzaW9uIhsKCFBpblJlcGx5Eg8KB3ZlcnNpb24YASABKAkiHwoPUmVhZE9ubHlSZXF1ZXN0EgwKBG5hbWUYASABKAkiDwoNUmVhZE9ubHlSZXBseSIdCg1SZWxvYWRSZXF1ZXN0EgwKBG5hbWUYASABKAkiDQoLUmVsb2FkUmVwbHkiHQoNUmVtb3ZlUmVxdWVzdBIMCgRuYW1lGAEgASgJIg0KC1JlbW92ZVJlcGx5ImkKDFJlcGx5UmVxdWVzdBIOCgZwcm9tcHQYASABKAkSEwoGYW5zd2VyGAIgASgJSACIAQESDwoCYnkYAyABKAlIAYgBARIRCgl0aW1lZF9vdXQYBCABKAhCCQoHX2Fuc3dlckIFCgNfYnkiDAoKUmVwbHlSZXBseSJDCg5SdW5Ib29rUmVxdWVzdBINCgVwb2ludBgBIAEoCRINCgVpbnB1dBgCIAEoDBITCgtkZWFkbGluZV9tcxgDIAEoDSKSAQoMUnVuSG9va1JlcGx5EioKA291dBgBIAEoCzIdLmg3LnN2Yy50aHJlYWQuSG9va1ZlcmRpY3RPdXQSKQoFY2hpcHMYAiADKAsyGi5oNy5zdmMudGhyZWFkLkNvbnRleHRDaGlwEisKB2Fuc3dlcnMYAyADKAsyGi5oNy5zdmMucGx1Z2lucy5Ib29rQW5zd2VyIhwKDFVucGluUmVxdWVzdBIMCgRuYW1lGAEgASgJIgwKClVucGluUmVwbHkiKwoNVXBkYXRlUmVxdWVzdBIRCgRuYW1lGAEgASgJSACIAQFCBwoFX25hbWUiHgoLVXBkYXRlUmVwbHkSDwoHdXBkYXRlZBgBIAMoCSItChFQYW5lbFJlbW92ZWRFdmVudBIMCgRuYW1lGAEgASgJEgoKAmlkGAIgASgJImgKDVBhbmVsU2V0RXZlbnQSDAoEbmFtZRgBIAEoCRIKCgJpZBgCIAEoCRINCgV0aXRsZRgDIAEoCRIuCghlbGVtZW50cxgEIAMoCzIcLmg3LnN2Yy5wbHVnaW5zLlBhbmVsRWxlbWVudCJHCgxSZWZ1c2VkRXZlbnQSDAoEbmFtZRgBIAEoCRIpCghyZWZ1c2FscxgCIAMoCzIXLmg3LnN2Yy5wbHVnaW5zLlJlZnVzYWwicAoMU3RhcnRlZEV2ZW50EgwKBG5hbWUYASABKAkSDwoHdmVyc2lvbhgCIAEoCRIMCgRydW5zGAMgASgJEikKBXRydXN0GAQgASgOMhUuaDcuc3ZjLnBsdWdpbnMuVHJ1c3RIAIgBAUIICgZfdHJ1c3QihwEKDFN0b3BwZWRFdmVudBIMCgRuYW1lGAEgASgJEgwKBGNvZGUYAiABKAkSDwoHbWVzc2FnZRgDIAEoCRINCgVjYXVzZRgEIAEoCRIQCghyZXN0YXJ0cxgFIAEoDRIpCgdwcm9ibGVtGAYgASgLMhguaDcuc3ZjLnByb2JsZW1zLlByb2JsZW0ifQoKQWNjZW50Tm9kZRIoCgRraW5kGAEgASgOMhouaDcuc3ZjLnBsdWdpbnMuQWNjZW50S2luZBINCgVsYWJlbBgCIAEoCRInCgZjb2xvcnMYAyADKAsyFy5oNy5zdmMucGx1Z2lucy5VaUNvbG9yEg0KBXdvcmRzGAQgAygJIn0KCkFjY2VudFZpZXcSKAoEa2luZBgBIAEoDjIaLmg3LnN2Yy5wbHVnaW5zLkFjY2VudEtpbmQSDQoFbGFiZWwYAiABKAkSJwoGY29sb3JzGAMgAygLMhcuaDcuc3ZjLnBsdWdpbnMuVWlDb2xvchINCgV3b3JkcxgEIAMoCSL6AQoJTW91bnROb2RlEiQKBHNsb3QYASABKA4yFi5oNy5zdmMucGx1Z2lucy5VaVNsb3QSJAoEc2hvdxgCIAEoDjIWLmg3LnN2Yy5wbHVnaW5zLlVpU2hvdxINCgV0aXRsZRgDIAEoCRINCgVvcmRlchgEIAEoARIOCgZ0YXJnZXQYBSABKAkSCgoCYXQYBiABKAQSJQoFbm9kZXMYByADKAsyFi5oNy5zdmMucGx1Z2lucy5VaU5vZGUSFAoHcHJvYmxlbRgIIAEoCUgAiAEBEhMKBmNsaWVudBgJIAEoCUgBiAEBQgoKCF9wcm9ibGVtQgkKB19jbGllbnQi+gEKCU1vdW50VmlldxIkCgRzbG90GAEgASgOMhYuaDcuc3ZjLnBsdWdpbnMuVWlTbG90EiQKBHNob3cYAiABKA4yFi5oNy5zdmMucGx1Z2lucy5VaVNob3cSDQoFdGl0bGUYAyABKAkSDQoFb3JkZXIYBCABKAESDgoGdGFyZ2V0GAUgASgJEgoKAmF0GAYgASgEEiUKBW5vZGVzGAcgAygLMhYuaDcuc3ZjLnBsdWdpbnMuVWlOb2RlEhQKB3Byb2JsZW0YCCABKAlIAIgBARITCgZjbGllbnQYCSABKAlIAYgBAUIKCghfcHJvYmxlbUIJCgdfY2xpZW50IkoKCVBhbmVsTm9kZRINCgV0aXRsZRgBIAEoCRIuCghlbGVtZW50cxgCIAMoCzIcLmg3LnN2Yy5wbHVnaW5zLlBhbmVsRWxlbWVudCJKCglQYW5lbFZpZXcSDQoFdGl0bGUYASABKAkSLgoIZWxlbWVudHMYAiADKAsyHC5oNy5zdmMucGx1Z2lucy5QYW5lbEVsZW1lbnQi6QIKClBsdWdpbk5vZGUSDwoHdmVyc2lvbhgBIAEoCRIOCgZzdGF0dXMYAiABKAkSDAoEcnVucxgDIAEoCRIQCghyZXN0YXJ0cxgEIAEoDRIMCgRjb2RlGAUgASgJEg8KB21lc3NhZ2UYBiABKAkSDQoFY2F1c2UYByABKAkSLwoFc3RhdGUYCCABKA4yGy5oNy5zdmMucGx1Z2lucy5QbHVnaW5TdGF0ZUgAiAEBEikKBXRydXN0GAkgASgOMhUuaDcuc3ZjLnBsdWdpbnMuVHJ1c3RIAYgBARIXCgpjYXBhYmlsaXR5GAogASgJSAKIAQESKQoIcmVmdXNhbHMYCyADKAsyFy5oNy5zdmMucGx1Z2lucy5SZWZ1c2FsEikKB3Byb2JsZW0YDCABKAsyGC5oNy5zdmMucHJvYmxlbXMuUHJvYmxlbUIICgZfc3RhdGVCCAoGX3RydXN0Qg0KC19jYXBhYmlsaXR5IukCCgpQbHVnaW5WaWV3Eg8KB3ZlcnNpb24YASABKAkSDgoGc3RhdHVzGAIgASgJEgwKBHJ1bnMYAyABKAkSEAoIcmVzdGFydHMYBCABKA0SDAoEY29kZRgFIAEoCRIPCgdtZXNzYWdlGAYgASgJEg0KBWNhdXNlGAcgASgJEi8KBXN0YXRlGAggASgOMhsuaDcuc3ZjLnBsdWdpbnMuUGx1Z2luU3RhdGVIAIgBARIpCgV0cnVzdBgJIAEoDjIVLmg3LnN2Yy5wbHVnaW5zLlRydXN0SAGIAQESFwoKY2FwYWJpbGl0eRgKIAEoCUgCiAEBEikKCHJlZnVzYWxzGAsgAygLMhcuaDcuc3ZjLnBsdWdpbnMuUmVmdXNhbBIpCgdwcm9ibGVtGAwgASgLMhguaDcuc3ZjLnByb2JsZW1zLlByb2JsZW1CCAoGX3N0YXRlQggKBl90cnVzdEINCgtfY2FwYWJpbGl0eSIyChRDb25zZW50TmVlZGVkRGV0YWlscxIMCgRuYW1lGAEgASgJEgwKBGNhbGwYAiABKAkiJQoVUGx1Z2luRGVjbGluZWREZXRhaWxzEgwKBG5hbWUYASABKAkiXgobUGx1Z2luSG9va0JhZFZlcmRpY3REZXRhaWxzEg4KBnBsdWdpbhgBIAEoCRINCgVwb2ludBgCIAEoCRIPCgd2ZXJkaWN0GAMgASgJEg8KB2FsbG93ZWQYBCABKAkiRAoWUGx1Z2luSG9va0ZhdWx0RGV0YWlscxIOCgZwbHVnaW4YASABKAkSDQoFcG9pbnQYAiABKAkSCwoDd2h5GAMgASgJIkUKGFBsdWdpbkhvb2tUaW1lb3V0RGV0YWlscxIOCgZwbHVnaW4YASABKAkSCgoCbXMYAiABKAQSDQoFcG9pbnQYAyABKAkiNgoZUGx1Z2luSW5jb21wYXRpYmxlRGV0YWlscxIMCgRuYW1lGAEgASgJEgsKA3doeRgCIAEoCSIxChRQbHVnaW5JbnN0YWxsRGV0YWlscxIMCgRuYW1lGAEgASgJEgsKA3doeRgCIAEoCSIkChRQbHVnaW5Vbmtub3duRGV0YWlscxIMCgRuYW1lGAEgASgJKlkKCkFjY2VudEtpbmQSGwoXQUNDRU5UX0tJTkRfVU5TUEVDSUZJRUQQABIXChNBQ0NFTlRfS0lORF9QQUxFVFRFEAESFQoRQUNDRU5UX0tJTkRfV09SRFMQAirrAQoQUGFuZWxFbGVtZW50S2luZBIiCh5QQU5FTF9FTEVNRU5UX0tJTkRfVU5TUEVDSUZJRUQQABIbChdQQU5FTF9FTEVNRU5UX0tJTkRfVEVYVBABEhsKF1BBTkVMX0VMRU1FTlRfS0lORF9MSVNUEAISHAoYUEFORUxfRUxFTUVOVF9LSU5EX1RBQkxFEAMSHwobUEFORUxfRUxFTUVOVF9LSU5EX1BST0dSRVNTEAQSGwoXUEFORUxfRUxFTUVOVF9LSU5EX0ZPUk0QBRIdChlQQU5FTF9FTEVNRU5UX0tJTkRfQlVUVE9OEAYqqwEKC1BsdWdpblN0YXRlEhwKGFBMVUdJTl9TVEFURV9VTlNQRUNJRklFRBAAEhgKFFBMVUdJTl9TVEFURV9SVU5OSU5HEAESGAoUUExVR0lOX1NUQVRFX1dBSVRJTkcQAhIYChRQTFVHSU5fU1RBVEVfU1RPUFBFRBADEhcKE1BMVUdJTl9TVEFURV9QQVJLRUQQBBIXChNQTFVHSU5fU1RBVEVfQlJPS0VOEAUqVgoFVHJ1c3QSFQoRVFJVU1RfVU5TUEVDSUZJRUQQABISCg5UUlVTVF9PRkZJQ0lBTBABEhMKD1RSVVNUX0NPTU1VTklUWRACEg0KCVRSVVNUX0RFVhADKqYECgtVaUNvbXBvbmVudBIcChhVSV9DT01QT05FTlRfVU5TUEVDSUZJRUQQABIWChJVSV9DT01QT05FTlRfU1RBQ0sQARIUChBVSV9DT01QT05FTlRfUk9XEAISFgoSVUlfQ09NUE9ORU5UX1NQTElUEAMSFwoTVUlfQ09NUE9ORU5UX1NDUk9MTBAEEhUKEVVJX0NPTVBPTkVOVF9UQUJTEAUSFQoRVUlfQ09NUE9ORU5UX1RFWFQQBhIZChVVSV9DT01QT05FTlRfTUFSS0RPV04QBxIVChFVSV9DT01QT05FTlRfQ09ERRAIEhYKElVJX0NPTVBPTkVOVF9UQUJMRRAJEhUKEVVJX0NPTVBPTkVOVF9MSVNUEAoSFQoRVUlfQ09NUE9ORU5UX1RSRUUQCxIZChVVSV9DT01QT05FTlRfUFJPR1JFU1MQDBIWChJVSV9DT01QT05FTlRfQkFER0UQDRIWChJVSV9DT01QT05FTlRfQ0hBUlQQDhIVChFVSV9DT01QT05FTlRfR1JJRBAPEhgKFFVJX0NPTVBPTkVOVF9ESVZJREVSEBASFwoTVUlfQ09NUE9ORU5UX0JVVFRPThAREhcKE1VJX0NPTVBPTkVOVF9UT0dHTEUQEhIXChNVSV9DT01QT05FTlRfU0VMRUNUEBMSFgoSVUlfQ09NUE9ORU5UX0lOUFVUEBQSFQoRVUlfQ09NUE9ORU5UX0ZPUk0QFSp6CghVaU1vdGlvbhIZChVVSV9NT1RJT05fVU5TUEVDSUZJRUQQABISCg5VSV9NT1RJT05fU1BJThABEhMKD1VJX01PVElPTl9QVUxTRRACEhMKD1VJX01PVElPTl9TV0VFUBADEhUKEVVJX01PVElPTl9UV0lOS0xFEAQqWAoGVWlTaG93EhcKE1VJX1NIT1dfVU5TUEVDSUZJRUQQABISCg5VSV9TSE9XX0xJU1RFRBABEg8KC1VJX1NIT1dfTk9XEAISEAoMVUlfU0hPV19JRExFEAMqmwEKBlVpU2xvdBIXChNVSV9TTE9UX1VOU1BFQ0lGSUVEEAASEgoOVUlfU0xPVF9TQ1JFRU4QARITCg9VSV9TTE9UX1NJREVCQVIQAhISCg5VSV9TTE9UX1NUQVRVUxADEhEKDVVJX1NMT1RfVE9BU1QQBBIWChJVSV9TTE9UX0RFQ09SQVRJT04QBRIQCgxVSV9TTE9UX0NBUkQQBjKOBwoHUGx1Z2lucxJECgZEZXZBZGQSHS5oNy5zdmMucGx1Z2lucy5EZXZBZGRSZXF1ZXN0GhsuaDcuc3ZjLnBsdWdpbnMuRGV2QWRkUmVwbHkSTQoJRGV2UmVtb3ZlEiAuaDcuc3ZjLnBsdWdpbnMuRGV2UmVtb3ZlUmVxdWVzdBoeLmg3LnN2Yy5wbHVnaW5zLkRldlJlbW92ZVJlcGx5EkcKB0luc3RhbGwSHi5oNy5zdmMucGx1Z2lucy5JbnN0YWxsUmVxdWVzdBocLmg3LnN2Yy5wbHVnaW5zLkluc3RhbGxSZXBseRI+CgRMaXN0EhsuaDcuc3ZjLnBsdWdpbnMuTGlzdFJlcXVlc3QaGS5oNy5zdmMucGx1Z2lucy5MaXN0UmVwbHkSOwoDTG9nEhouaDcuc3ZjLnBsdWdpbnMuTG9nUmVxdWVzdBoYLmg3LnN2Yy5wbHVnaW5zLkxvZ1JlcGx5EjsKA1BpbhIaLmg3LnN2Yy5wbHVnaW5zLlBpblJlcXVlc3QaGC5oNy5zdmMucGx1Z2lucy5QaW5SZXBseRJKCghSZWFkT25seRIfLmg3LnN2Yy5wbHVnaW5zLlJlYWRPbmx5UmVxdWVzdBodLmg3LnN2Yy5wbHVnaW5zLlJlYWRPbmx5UmVwbHkSRAoGUmVsb2FkEh0uaDcuc3ZjLnBsdWdpbnMuUmVsb2FkUmVxdWVzdBobLmg3LnN2Yy5wbHVnaW5zLlJlbG9hZFJlcGx5EkQKBlJlbW92ZRIdLmg3LnN2Yy5wbHVnaW5zLlJlbW92ZVJlcXVlc3QaGy5oNy5zdmMucGx1Z2lucy5SZW1vdmVSZXBseRJBCgVSZXBseRIcLmg3LnN2Yy5wbHVnaW5zLlJlcGx5UmVxdWVzdBoaLmg3LnN2Yy5wbHVnaW5zLlJlcGx5UmVwbHkSRwoHUnVuSG9vaxIeLmg3LnN2Yy5wbHVnaW5zLlJ1bkhvb2tSZXF1ZXN0GhwuaDcuc3ZjLnBsdWdpbnMuUnVuSG9va1JlcGx5EkEKBVVucGluEhwuaDcuc3ZjLnBsdWdpbnMuVW5waW5SZXF1ZXN0GhouaDcuc3ZjLnBsdWdpbnMuVW5waW5SZXBseRJECgZVcGRhdGUSHS5oNy5zdmMucGx1Z2lucy5VcGRhdGVSZXF1ZXN0GhsuaDcuc3ZjLnBsdWdpbnMuVXBkYXRlUmVwbHliBnByb3RvMw", [file_h7_svc_catalog, file_h7_svc_problems, file_h7_svc_thread]);
+  fileDesc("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IAEoCRIoCgZzZXJpZXMYGCADKAsyGC5oNy5zdmMucGx1Z2lucy5VaVNlcmllcxINCgVjZWxscxgZIAMoCRImCgZsZWdlbmQYGiADKAsyFi5oNy5zdmMucGx1Z2lucy5VaUl0ZW0SDgoGcGl4ZWxzGBsgASgIEg8KB29wdGlvbnMYHCADKAkSDgoGc3VibWl0GB0gASgJEi0KBm1vdGlvbhgeIAEoDjIYLmg3LnN2Yy5wbHVnaW5zLlVpTW90aW9uSACIAQFCCQoHX21vdGlvbiIWCgVVaVJvdxINCgVjZWxscxgBIAMoCSIpCghVaVNlcmllcxINCgVsYWJlbBgBIAEoCRIOCgZ2YWx1ZXMYAiADKAEiHAoNRGV2QWRkUmVxdWVzdBILCgNkaXIYASABKAkiKgoLRGV2QWRkUmVwbHkSDAoEbmFtZRgBIAEoCRINCgVhZGRlZBgCIAEoCCIfChBEZXZSZW1vdmVSZXF1ZXN0EgsKA2RpchgBIAEoCSIeCg5EZXZSZW1vdmVSZXBseRIMCgRuYW1lGAEgASgJIisKDUhlYWx0aFJlcXVlc3QSEQoEbmFtZRgBIAEoCUgAiAEBQgcKBV9uYW1lIjoKC0hlYWx0aFJlcGx5EisKB3BsdWdpbnMYASADKAsyGi5oNy5zdmMucGx1Z2lucy5QbHVnaW5JbmZvIkAKDkluc3RhbGxSZXF1ZXN0EgwKBG5hbWUYASABKAkSFAoHdmVyc2lvbhgCIAEoCUgAiAEBQgoKCF92ZXJzaW9uIh8KDEluc3RhbGxSZXBseRIPCgd2ZXJzaW9uGAEgASgJIg0KC0xpc3RSZXF1ZXN0IjgKCUxpc3RSZXBseRIrCgdwbHVnaW5zGAEgAygLMhouaDcuc3ZjLnBsdWdpbnMuUGx1Z2luSW5mbyIoCgpMb2dSZXF1ZXN0EgwKBG5hbWUYASABKAkSDAoEcGVlaxgCIAEoCCIyCghMb2dSZXBseRImCgVsaW5lcxgBIAMoCzIXLmg3LnN2Yy5wbHVnaW5zLkxvZ0xpbmUiHwoPUmVhZE9ubHlSZXF1ZXN0EgwKBG5hbWUYASABKAkiDwoNUmVhZE9ubHlSZXBseSIdCg1SZWxvYWRSZXF1ZXN0EgwKBG5hbWUYASABKAkiDQoLUmVsb2FkUmVwbHkiHQoNUmVtb3ZlUmVxdWVzdBIMCgRuYW1lGAEgASgJIg0KC1JlbW92ZVJlcGx5ImkKDFJlcGx5UmVxdWVzdBIOCgZwcm9tcHQYASABKAkSEwoGYW5zd2VyGAIgASgJSACIAQESDwoCYnkYAyABKAlIAYgBARIRCgl0aW1lZF9vdXQYBCABKAhCCQoHX2Fuc3dlckIFCgNfYnkiDAoKUmVwbHlSZXBseSJDCg5SdW5Ib29rUmVxdWVzdBINCgVwb2ludBgBIAEoCRINCgVpbnB1dBgCIAEoDBITCgtkZWFkbGluZV9tcxgDIAEoDSKSAQoMUnVuSG9va1JlcGx5EioKA291dBgBIAEoCzIdLmg3LnN2Yy50aHJlYWQuSG9va1ZlcmRpY3RPdXQSKQoFY2hpcHMYAiADKAsyGi5oNy5zdmMudGhyZWFkLkNvbnRleHRDaGlwEisKB2Fuc3dlcnMYAyADKAsyGi5oNy5zdmMucGx1Z2lucy5Ib29rQW5zd2VyIisKDVVwZGF0ZVJlcXVlc3QSEQoEbmFtZRgBIAEoCUgAiAEBQgcKBV9uYW1lIh4KC1VwZGF0ZVJlcGx5Eg8KB3VwZGF0ZWQYASADKAkiWAoOSGVhbHRoU2V0RXZlbnQSDAoEbmFtZRgBIAEoCRIpCgVpdGVtcxgCIAMoCzIaLmg3LnN2Yy5wbHVnaW5zLkhlYWx0aEl0ZW0SDQoFYXRfbXMYAyABKAQiLQoRUGFuZWxSZW1vdmVkRXZlbnQSDAoEbmFtZRgBIAEoCRIKCgJpZBgCIAEoCSJoCg1QYW5lbFNldEV2ZW50EgwKBG5hbWUYASABKAkSCgoCaWQYAiABKAkSDQoFdGl0bGUYAyABKAkSLgoIZWxlbWVudHMYBCADKAsyHC5oNy5zdmMucGx1Z2lucy5QYW5lbEVsZW1lbnQiRwoMUmVmdXNlZEV2ZW50EgwKBG5hbWUYASABKAkSKQoIcmVmdXNhbHMYAiADKAsyFy5oNy5zdmMucGx1Z2lucy5SZWZ1c2FsInAKDFN0YXJ0ZWRFdmVudBIMCgRuYW1lGAEgASgJEg8KB3ZlcnNpb24YAiABKAkSDAoEcnVucxgDIAEoCRIpCgV0cnVzdBgEIAEoDjIVLmg3LnN2Yy5wbHVnaW5zLlRydXN0SACIAQFCCAoGX3RydXN0IocBCgxTdG9wcGVkRXZlbnQSDAoEbmFtZRgBIAEoCRIMCgRjb2RlGAIgASgJEg8KB21lc3NhZ2UYAyABKAkSDQoFY2F1c2UYBCABKAkSEAoIcmVzdGFydHMYBSABKA0SKQoHcHJvYmxlbRgGIAEoCzIYLmg3LnN2Yy5wcm9ibGVtcy5Qcm9ibGVtIn0KCkFjY2VudE5vZGUSKAoEa2luZBgBIAEoDjIaLmg3LnN2Yy5wbHVnaW5zLkFjY2VudEtpbmQSDQoFbGFiZWwYAiABKAkSJwoGY29sb3JzGAMgAygLMhcuaDcuc3ZjLnBsdWdpbnMuVWlDb2xvchINCgV3b3JkcxgEIAMoCSJ9CgpBY2NlbnRWaWV3EigKBGtpbmQYASABKA4yGi5oNy5zdmMucGx1Z2lucy5BY2NlbnRLaW5kEg0KBWxhYmVsGAIgASgJEicKBmNvbG9ycxgDIAMoCzIXLmg3LnN2Yy5wbHVnaW5zLlVpQ29sb3ISDQoFd29yZHMYBCADKAki+gEKCU1vdW50Tm9kZRIkCgRzbG90GAEgASgOMhYuaDcuc3ZjLnBsdWdpbnMuVWlTbG90EiQKBHNob3cYAiABKA4yFi5oNy5zdmMucGx1Z2lucy5VaVNob3cSDQoFdGl0bGUYAyABKAkSDQoFb3JkZXIYBCABKAESDgoGdGFyZ2V0GAUgASgJEgoKAmF0GAYgASgEEiUKBW5vZGVzGAcgAygLMhYuaDcuc3ZjLnBsdWdpbnMuVWlOb2RlEhQKB3Byb2JsZW0YCCABKAlIAIgBARITCgZjbGllbnQYCSABKAlIAYgBAUIKCghfcHJvYmxlbUIJCgdfY2xpZW50IvoBCglNb3VudFZpZXcSJAoEc2xvdBgBIAEoDjIWLmg3LnN2Yy5wbHVnaW5zLlVpU2xvdBIkCgRzaG93GAIgASgOMhYuaDcuc3ZjLnBsdWdpbnMuVWlTaG93Eg0KBXRpdGxlGAMgASgJEg0KBW9yZGVyGAQgASgBEg4KBnRhcmdldBgFIAEoCRIKCgJhdBgGIAEoBBIlCgVub2RlcxgHIAMoCzIWLmg3LnN2Yy5wbHVnaW5zLlVpTm9kZRIUCgdwcm9ibGVtGAggASgJSACIAQESEwoGY2xpZW50GAkgASgJSAGIAQFCCgoIX3Byb2JsZW1CCQoHX2NsaWVudCJKCglQYW5lbE5vZGUSDQoFdGl0bGUYASABKAkSLgoIZWxlbWVudHMYAiADKAsyHC5oNy5zdmMucGx1Z2lucy5QYW5lbEVsZW1lbnQiSgoJUGFuZWxWaWV3Eg0KBXRpdGxlGAEgASgJEi4KCGVsZW1lbnRzGAIgAygLMhwuaDcuc3ZjLnBsdWdpbnMuUGFuZWxFbGVtZW50IrsDCgpQbHVnaW5Ob2RlEg8KB3ZlcnNpb24YASABKAkSDgoGc3RhdHVzGAIgASgJEgwKBHJ1bnMYAyABKAkSEAoIcmVzdGFydHMYBCABKA0SDAoEY29kZRgFIAEoCRIPCgdtZXNzYWdlGAYgASgJEg0KBWNhdXNlGAcgASgJEi8KBXN0YXRlGAggASgOMhsuaDcuc3ZjLnBsdWdpbnMuUGx1Z2luU3RhdGVIAIgBARIpCgV0cnVzdBgJIAEoDjIVLmg3LnN2Yy5wbHVnaW5zLlRydXN0SAGIAQESFwoKY2FwYWJpbGl0eRgKIAEoCUgCiAEBEikKCHJlZnVzYWxzGAsgAygLMhcuaDcuc3ZjLnBsdWdpbnMuUmVmdXNhbBIpCgdwcm9ibGVtGAwgASgLMhguaDcuc3ZjLnByb2JsZW1zLlByb2JsZW0SKgoGaGVhbHRoGA0gAygLMhouaDcuc3ZjLnBsdWdpbnMuSGVhbHRoSXRlbRIWCgloZWFsdGhfbXMYDiABKARIA4gBAUIICgZfc3RhdGVCCAoGX3RydXN0Qg0KC19jYXBhYmlsaXR5QgwKCl9oZWFsdGhfbXMiuwMKClBsdWdpblZpZXcSDwoHdmVyc2lvbhgBIAEoCRIOCgZzdGF0dXMYAiABKAkSDAoEcnVucxgDIAEoCRIQCghyZXN0YXJ0cxgEIAEoDRIMCgRjb2RlGAUgASgJEg8KB21lc3NhZ2UYBiABKAkSDQoFY2F1c2UYByABKAkSLwoFc3RhdGUYCCABKA4yGy5oNy5zdmMucGx1Z2lucy5QbHVnaW5TdGF0ZUgAiAEBEikKBXRydXN0GAkgASgOMhUuaDcuc3ZjLnBsdWdpbnMuVHJ1c3RIAYgBARIXCgpjYXBhYmlsaXR5GAogASgJSAKIAQESKQoIcmVmdXNhbHMYCyADKAsyFy5oNy5zdmMucGx1Z2lucy5SZWZ1c2FsEikKB3Byb2JsZW0YDCABKAsyGC5oNy5zdmMucHJvYmxlbXMuUHJvYmxlbRIqCgZoZWFsdGgYDSADKAsyGi5oNy5zdmMucGx1Z2lucy5IZWFsdGhJdGVtEhYKCWhlYWx0aF9tcxgOIAEoBEgDiAEBQggKBl9zdGF0ZUIICgZfdHJ1c3RCDQoLX2NhcGFiaWxpdHlCDAoKX2hlYWx0aF9tcyIyChRDb25zZW50TmVlZGVkRGV0YWlscxIMCgRuYW1lGAEgASgJEgwKBGNhbGwYAiABKAkiJQoVUGx1Z2luRGVjbGluZWREZXRhaWxzEgwKBG5hbWUYASABKAkiXgobUGx1Z2luSG9va0JhZFZlcmRpY3REZXRhaWxzEg4KBnBsdWdpbhgBIAEoCRINCgVwb2ludBgCIAEoCRIPCgd2ZXJkaWN0GAMgASgJEg8KB2FsbG93ZWQYBCABKAkiRAoWUGx1Z2luSG9va0ZhdWx0RGV0YWlscxIOCgZwbHVnaW4YASABKAkSDQoFcG9pbnQYAiABKAkSCwoDd2h5GAMgASgJIkUKGFBsdWdpbkhvb2tUaW1lb3V0RGV0YWlscxIOCgZwbHVnaW4YASABKAkSCgoCbXMYAiABKAQSDQoFcG9pbnQYAyABKAkiNgoZUGx1Z2luSW5jb21wYXRpYmxlRGV0YWlscxIMCgRuYW1lGAEgASgJEgsKA3doeRgCIAEoCSIxChRQbHVnaW5JbnN0YWxsRGV0YWlscxIMCgRuYW1lGAEgASgJEgsKA3doeRgCIAEoCSIkChRQbHVnaW5Vbmtub3duRGV0YWlscxIMCgRuYW1lGAEgASgJKlkKCkFjY2VudEtpbmQSGwoXQUNDRU5UX0tJTkRfVU5TUEVDSUZJRUQQABIXChNBQ0NFTlRfS0lORF9QQUxFVFRFEAESFQoRQUNDRU5UX0tJTkRfV09SRFMQAirrAQoQUGFuZWxFbGVtZW50S2luZBIiCh5QQU5FTF9FTEVNRU5UX0tJTkRfVU5TUEVDSUZJRUQQABIbChdQQU5FTF9FTEVNRU5UX0tJTkRfVEVYVBABEhsKF1BBTkVMX0VMRU1FTlRfS0lORF9MSVNUEAISHAoYUEFORUxfRUxFTUVOVF9LSU5EX1RBQkxFEAMSHwobUEFORUxfRUxFTUVOVF9LSU5EX1BST0dSRVNTEAQSGwoXUEFORUxfRUxFTUVOVF9LSU5EX0ZPUk0QBRIdChlQQU5FTF9FTEVNRU5UX0tJTkRfQlVUVE9OEAYqqwEKC1BsdWdpblN0YXRlEhwKGFBMVUdJTl9TVEFURV9VTlNQRUNJRklFRBAAEhgKFFBMVUdJTl9TVEFURV9SVU5OSU5HEAESGAoUUExVR0lOX1NUQVRFX1dBSVRJTkcQAhIYChRQTFVHSU5fU1RBVEVfU1RPUFBFRBADEhcKE1BMVUdJTl9TVEFURV9QQVJLRUQQBBIXChNQTFVHSU5fU1RBVEVfQlJPS0VOEAUqVgoFVHJ1c3QSFQoRVFJVU1RfVU5TUEVDSUZJRUQQABISCg5UUlVTVF9PRkZJQ0lBTBABEhMKD1RSVVNUX0NPTU1VTklUWRACEg0KCVRSVVNUX0RFVhADKqYECgtVaUNvbXBvbmVudBIcChhVSV9DT01QT05FTlRfVU5TUEVDSUZJRUQQABIWChJVSV9DT01QT05FTlRfU1RBQ0sQARIUChBVSV9DT01QT05FTlRfUk9XEAISFgoSVUlfQ09NUE9ORU5UX1NQTElUEAMSFwoTVUlfQ09NUE9ORU5UX1NDUk9MTBAEEhUKEVVJX0NPTVBPTkVOVF9UQUJTEAUSFQoRVUlfQ09NUE9ORU5UX1RFWFQQBhIZChVVSV9DT01QT05FTlRfTUFSS0RPV04QBxIVChFVSV9DT01QT05FTlRfQ09ERRAIEhYKElVJX0NPTVBPTkVOVF9UQUJMRRAJEhUKEVVJX0NPTVBPTkVOVF9MSVNUEAoSFQoRVUlfQ09NUE9ORU5UX1RSRUUQCxIZChVVSV9DT01QT05FTlRfUFJPR1JFU1MQDBIWChJVSV9DT01QT05FTlRfQkFER0UQDRIWChJVSV9DT01QT05FTlRfQ0hBUlQQDhIVChFVSV9DT01QT05FTlRfR1JJRBAPEhgKFFVJX0NPTVBPTkVOVF9ESVZJREVSEBASFwoTVUlfQ09NUE9ORU5UX0JVVFRPThAREhcKE1VJX0NPTVBPTkVOVF9UT0dHTEUQEhIXChNVSV9DT01QT05FTlRfU0VMRUNUEBMSFgoSVUlfQ09NUE9ORU5UX0lOUFVUEBQSFQoRVUlfQ09NUE9ORU5UX0ZPUk0QFSp6CghVaU1vdGlvbhIZChVVSV9NT1RJT05fVU5TUEVDSUZJRUQQABISCg5VSV9NT1RJT05fU1BJThABEhMKD1VJX01PVElPTl9QVUxTRRACEhMKD1VJX01PVElPTl9TV0VFUBADEhUKEVVJX01PVElPTl9UV0lOS0xFEAQqWAoGVWlTaG93EhcKE1VJX1NIT1dfVU5TUEVDSUZJRUQQABISCg5VSV9TSE9XX0xJU1RFRBABEg8KC1VJX1NIT1dfTk9XEAISEAoMVUlfU0hPV19JRExFEAMqmwEKBlVpU2xvdBIXChNVSV9TTE9UX1VOU1BFQ0lGSUVEEAASEgoOVUlfU0xPVF9TQ1JFRU4QARITCg9VSV9TTE9UX1NJREVCQVIQAhISCg5VSV9TTE9UX1NUQVRVUxADEhEKDVVJX1NMT1RfVE9BU1QQBBIWChJVSV9TTE9UX0RFQ09SQVRJT04QBRIQCgxVSV9TTE9UX0NBUkQQBjLUBgoHUGx1Z2lucxJECgZEZXZBZGQSHS5oNy5zdmMucGx1Z2lucy5EZXZBZGRSZXF1ZXN0GhsuaDcuc3ZjLnBsdWdpbnMuRGV2QWRkUmVwbHkSTQoJRGV2UmVtb3ZlEiAuaDcuc3ZjLnBsdWdpbnMuRGV2UmVtb3ZlUmVxdWVzdBoeLmg3LnN2Yy5wbHVnaW5zLkRldlJlbW92ZVJlcGx5EkQKBkhlYWx0aBIdLmg3LnN2Yy5wbHVnaW5zLkhlYWx0aFJlcXVlc3QaGy5oNy5zdmMucGx1Z2lucy5IZWFsdGhSZXBseRJHCgdJbnN0YWxsEh4uaDcuc3ZjLnBsdWdpbnMuSW5zdGFsbFJlcXVlc3QaHC5oNy5zdmMucGx1Z2lucy5JbnN0YWxsUmVwbHkSPgoETGlzdBIbLmg3LnN2Yy5wbHVnaW5zLkxpc3RSZXF1ZXN0GhkuaDcuc3ZjLnBsdWdpbnMuTGlzdFJlcGx5EjsKA0xvZxIaLmg3LnN2Yy5wbHVnaW5zLkxvZ1JlcXVlc3QaGC5oNy5zdmMucGx1Z2lucy5Mb2dSZXBseRJKCghSZWFkT25seRIfLmg3LnN2Yy5wbHVnaW5zLlJlYWRPbmx5UmVxdWVzdBodLmg3LnN2Yy5wbHVnaW5zLlJlYWRPbmx5UmVwbHkSRAoGUmVsb2FkEh0uaDcuc3ZjLnBsdWdpbnMuUmVsb2FkUmVxdWVzdBobLmg3LnN2Yy5wbHVnaW5zLlJlbG9hZFJlcGx5EkQKBlJlbW92ZRIdLmg3LnN2Yy5wbHVnaW5zLlJlbW92ZVJlcXVlc3QaGy5oNy5zdmMucGx1Z2lucy5SZW1vdmVSZXBseRJBCgVSZXBseRIcLmg3LnN2Yy5wbHVnaW5zLlJlcGx5UmVxdWVzdBoaLmg3LnN2Yy5wbHVnaW5zLlJlcGx5UmVwbHkSRwoHUnVuSG9vaxIeLmg3LnN2Yy5wbHVnaW5zLlJ1bkhvb2tSZXF1ZXN0GhwuaDcuc3ZjLnBsdWdpbnMuUnVuSG9va1JlcGx5EkQKBlVwZGF0ZRIdLmg3LnN2Yy5wbHVnaW5zLlVwZGF0ZVJlcXVlc3QaGy5oNy5zdmMucGx1Z2lucy5VcGRhdGVSZXBseWIGcHJvdG8z", [file_h7_svc_catalog, file_h7_svc_problems, file_h7_svc_thread]);
+
+/**
+ * One line of a plugin's health() (plugin API v3 16.3).
+ *
+ * @generated from message h7.svc.plugins.HealthItem
+ */
+export type HealthItem = Message<"h7.svc.plugins.HealthItem"> & {
+  /**
+   * ok, info, warn or error.
+   *
+   * @generated from field: string level = 1;
+   */
+  level: string;
+
+  /**
+   * @generated from field: string text = 2;
+   */
+  text: string;
+
+  /**
+   * What the person can do about it.
+   *
+   * @generated from field: optional string next = 3;
+   */
+  next?: string | undefined;
+
+  /**
+   * One of the plugin's declared codes, or an h7/ code it received.
+   *
+   * @generated from field: optional string code = 4;
+   */
+  code?: string | undefined;
+
+  /**
+   * The code's class, from the plugin's manifest or H7's registry: who must act. Unset with no code, or for a code nobody declares.
+   *
+   * @generated from field: optional string class = 5;
+   */
+  class?: string | undefined;
+};
+
+/**
+ * Describes the message h7.svc.plugins.HealthItem.
+ * Use `create(HealthItemSchema)` to create a new message.
+ */
+export const HealthItemSchema: GenMessage<HealthItem> = /*@__PURE__*/
+  messageDesc(file_h7_svc_plugins, 0);
 
 /**
  * One plugin's part in a hook chain (plugin API v3 8.3). A fault, or a lost holder, answers the plugin's fail choice.
@@ -62,7 +109,7 @@ export type HookAnswer = Message<"h7.svc.plugins.HookAnswer"> & {
  * Use `create(HookAnswerSchema)` to create a new message.
  */
 export const HookAnswerSchema: GenMessage<HookAnswer> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 0);
+  messageDesc(file_h7_svc_plugins, 1);
 
 /**
  * One line of a plugin's log.
@@ -91,7 +138,7 @@ export type LogLine = Message<"h7.svc.plugins.LogLine"> & {
  * Use `create(LogLineSchema)` to create a new message.
  */
 export const LogLineSchema: GenMessage<LogLine> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 1);
+  messageDesc(file_h7_svc_plugins, 2);
 
 /**
  * One panel element (spec 9.6). Only the fields of its kind are set.
@@ -194,7 +241,7 @@ export type PanelElement = Message<"h7.svc.plugins.PanelElement"> & {
  * Use `create(PanelElementSchema)` to create a new message.
  */
 export const PanelElementSchema: GenMessage<PanelElement> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 2);
+  messageDesc(file_h7_svc_plugins, 3);
 
 /**
  * One entry of a list element.
@@ -218,7 +265,7 @@ export type PanelItem = Message<"h7.svc.plugins.PanelItem"> & {
  * Use `create(PanelItemSchema)` to create a new message.
  */
 export const PanelItemSchema: GenMessage<PanelItem> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 3);
+  messageDesc(file_h7_svc_plugins, 4);
 
 /**
  * One row of a table element: its cells, in column order.
@@ -237,7 +284,7 @@ export type PanelRow = Message<"h7.svc.plugins.PanelRow"> & {
  * Use `create(PanelRowSchema)` to create a new message.
  */
 export const PanelRowSchema: GenMessage<PanelRow> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 4);
+  messageDesc(file_h7_svc_plugins, 5);
 
 /**
  * One plugin as the host sees it.
@@ -323,6 +370,20 @@ export type PluginInfo = Message<"h7.svc.plugins.PluginInfo"> & {
    * @generated from field: h7.svc.problems.Problem problem = 13;
    */
   problem?: Problem | undefined;
+
+  /**
+   * What its health() said last (plugin API v3 16.3). Empty when it has no src/health.luau, is not running, or from an older server.
+   *
+   * @generated from field: repeated h7.svc.plugins.HealthItem health = 14;
+   */
+  health: HealthItem[];
+
+  /**
+   * When its health() last answered; unset before the first time.
+   *
+   * @generated from field: optional uint64 health_ms = 15;
+   */
+  healthMs?: bigint | undefined;
 };
 
 /**
@@ -330,7 +391,7 @@ export type PluginInfo = Message<"h7.svc.plugins.PluginInfo"> & {
  * Use `create(PluginInfoSchema)` to create a new message.
  */
 export const PluginInfoSchema: GenMessage<PluginInfo> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 5);
+  messageDesc(file_h7_svc_plugins, 6);
 
 /**
  * The calls the Warden refused a plugin for one tool and code since its last revive (contract spec 8.1): a fault of its manifest, counted, not logged again.
@@ -380,7 +441,7 @@ export type Refusal = Message<"h7.svc.plugins.Refusal"> & {
  * Use `create(RefusalSchema)` to create a new message.
  */
 export const RefusalSchema: GenMessage<Refusal> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 6);
+  messageDesc(file_h7_svc_plugins, 7);
 
 /**
  * One colour of a palette accent: the tone it is for and #rrggbb.
@@ -406,7 +467,7 @@ export type UiColor = Message<"h7.svc.plugins.UiColor"> & {
  * Use `create(UiColorSchema)` to create a new message.
  */
 export const UiColorSchema: GenMessage<UiColor> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 7);
+  messageDesc(file_h7_svc_plugins, 8);
 
 /**
  * One entry of a list, tree, tabs or select node, or one legend entry of a grid (id is the cell's character).
@@ -449,7 +510,7 @@ export type UiItem = Message<"h7.svc.plugins.UiItem"> & {
  * Use `create(UiItemSchema)` to create a new message.
  */
 export const UiItemSchema: GenMessage<UiItem> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 8);
+  messageDesc(file_h7_svc_plugins, 9);
 
 /**
  * One node of a plugin UI tree (spec 9.6), in pre-order: depth says where it sits. Only the fields of its component are set.
@@ -671,7 +732,7 @@ export type UiNode = Message<"h7.svc.plugins.UiNode"> & {
  * Use `create(UiNodeSchema)` to create a new message.
  */
 export const UiNodeSchema: GenMessage<UiNode> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 9);
+  messageDesc(file_h7_svc_plugins, 10);
 
 /**
  * One row of a table node: its cells, in column order.
@@ -690,7 +751,7 @@ export type UiRow = Message<"h7.svc.plugins.UiRow"> & {
  * Use `create(UiRowSchema)` to create a new message.
  */
 export const UiRowSchema: GenMessage<UiRow> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 10);
+  messageDesc(file_h7_svc_plugins, 11);
 
 /**
  * One series of a chart node.
@@ -714,7 +775,7 @@ export type UiSeries = Message<"h7.svc.plugins.UiSeries"> & {
  * Use `create(UiSeriesSchema)` to create a new message.
  */
 export const UiSeriesSchema: GenMessage<UiSeries> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 11);
+  messageDesc(file_h7_svc_plugins, 12);
 
 /**
  * Arguments of `dev_add`.
@@ -735,7 +796,7 @@ export type DevAddRequest = Message<"h7.svc.plugins.DevAddRequest"> & {
  * Use `create(DevAddRequestSchema)` to create a new message.
  */
 export const DevAddRequestSchema: GenMessage<DevAddRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 12);
+  messageDesc(file_h7_svc_plugins, 13);
 
 /**
  * Reply of `dev_add`.
@@ -763,7 +824,7 @@ export type DevAddReply = Message<"h7.svc.plugins.DevAddReply"> & {
  * Use `create(DevAddReplySchema)` to create a new message.
  */
 export const DevAddReplySchema: GenMessage<DevAddReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 13);
+  messageDesc(file_h7_svc_plugins, 14);
 
 /**
  * Arguments of `dev_remove`.
@@ -784,7 +845,7 @@ export type DevRemoveRequest = Message<"h7.svc.plugins.DevRemoveRequest"> & {
  * Use `create(DevRemoveRequestSchema)` to create a new message.
  */
 export const DevRemoveRequestSchema: GenMessage<DevRemoveRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 14);
+  messageDesc(file_h7_svc_plugins, 15);
 
 /**
  * Reply of `dev_remove`.
@@ -803,7 +864,47 @@ export type DevRemoveReply = Message<"h7.svc.plugins.DevRemoveReply"> & {
  * Use `create(DevRemoveReplySchema)` to create a new message.
  */
 export const DevRemoveReplySchema: GenMessage<DevRemoveReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 15);
+  messageDesc(file_h7_svc_plugins, 16);
+
+/**
+ * Arguments of `health`.
+ *
+ * @generated from message h7.svc.plugins.HealthRequest
+ */
+export type HealthRequest = Message<"h7.svc.plugins.HealthRequest"> & {
+  /**
+   * @generated from field: optional string name = 1;
+   */
+  name?: string | undefined;
+};
+
+/**
+ * Describes the message h7.svc.plugins.HealthRequest.
+ * Use `create(HealthRequestSchema)` to create a new message.
+ */
+export const HealthRequestSchema: GenMessage<HealthRequest> = /*@__PURE__*/
+  messageDesc(file_h7_svc_plugins, 17);
+
+/**
+ * Reply of `health`.
+ *
+ * @generated from message h7.svc.plugins.HealthReply
+ */
+export type HealthReply = Message<"h7.svc.plugins.HealthReply"> & {
+  /**
+   * Only the named plugin when name is set.
+   *
+   * @generated from field: repeated h7.svc.plugins.PluginInfo plugins = 1;
+   */
+  plugins: PluginInfo[];
+};
+
+/**
+ * Describes the message h7.svc.plugins.HealthReply.
+ * Use `create(HealthReplySchema)` to create a new message.
+ */
+export const HealthReplySchema: GenMessage<HealthReply> = /*@__PURE__*/
+  messageDesc(file_h7_svc_plugins, 18);
 
 /**
  * Arguments of `install`.
@@ -827,7 +928,7 @@ export type InstallRequest = Message<"h7.svc.plugins.InstallRequest"> & {
  * Use `create(InstallRequestSchema)` to create a new message.
  */
 export const InstallRequestSchema: GenMessage<InstallRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 16);
+  messageDesc(file_h7_svc_plugins, 19);
 
 /**
  * Reply of `install`.
@@ -846,7 +947,7 @@ export type InstallReply = Message<"h7.svc.plugins.InstallReply"> & {
  * Use `create(InstallReplySchema)` to create a new message.
  */
 export const InstallReplySchema: GenMessage<InstallReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 17);
+  messageDesc(file_h7_svc_plugins, 20);
 
 /**
  * Arguments of `list`.
@@ -861,7 +962,7 @@ export type ListRequest = Message<"h7.svc.plugins.ListRequest"> & {
  * Use `create(ListRequestSchema)` to create a new message.
  */
 export const ListRequestSchema: GenMessage<ListRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 18);
+  messageDesc(file_h7_svc_plugins, 21);
 
 /**
  * Reply of `list`.
@@ -880,7 +981,7 @@ export type ListReply = Message<"h7.svc.plugins.ListReply"> & {
  * Use `create(ListReplySchema)` to create a new message.
  */
 export const ListReplySchema: GenMessage<ListReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 19);
+  messageDesc(file_h7_svc_plugins, 22);
 
 /**
  * Arguments of `log`.
@@ -906,7 +1007,7 @@ export type LogRequest = Message<"h7.svc.plugins.LogRequest"> & {
  * Use `create(LogRequestSchema)` to create a new message.
  */
 export const LogRequestSchema: GenMessage<LogRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 20);
+  messageDesc(file_h7_svc_plugins, 23);
 
 /**
  * Reply of `log`.
@@ -925,7 +1026,7 @@ export type LogReply = Message<"h7.svc.plugins.LogReply"> & {
  * Use `create(LogReplySchema)` to create a new message.
  */
 export const LogReplySchema: GenMessage<LogReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 21);
+  messageDesc(file_h7_svc_plugins, 24);
 
 /**
  * Arguments of `pin`.
@@ -991,7 +1092,7 @@ export type ReadOnlyRequest = Message<"h7.svc.plugins.ReadOnlyRequest"> & {
  * Use `create(ReadOnlyRequestSchema)` to create a new message.
  */
 export const ReadOnlyRequestSchema: GenMessage<ReadOnlyRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 24);
+  messageDesc(file_h7_svc_plugins, 25);
 
 /**
  * Reply of `read_only`.
@@ -1006,7 +1107,7 @@ export type ReadOnlyReply = Message<"h7.svc.plugins.ReadOnlyReply"> & {
  * Use `create(ReadOnlyReplySchema)` to create a new message.
  */
 export const ReadOnlyReplySchema: GenMessage<ReadOnlyReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 25);
+  messageDesc(file_h7_svc_plugins, 26);
 
 /**
  * Arguments of `reload`.
@@ -1025,7 +1126,7 @@ export type ReloadRequest = Message<"h7.svc.plugins.ReloadRequest"> & {
  * Use `create(ReloadRequestSchema)` to create a new message.
  */
 export const ReloadRequestSchema: GenMessage<ReloadRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 26);
+  messageDesc(file_h7_svc_plugins, 27);
 
 /**
  * Reply of `reload`.
@@ -1040,7 +1141,7 @@ export type ReloadReply = Message<"h7.svc.plugins.ReloadReply"> & {
  * Use `create(ReloadReplySchema)` to create a new message.
  */
 export const ReloadReplySchema: GenMessage<ReloadReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 27);
+  messageDesc(file_h7_svc_plugins, 28);
 
 /**
  * Arguments of `remove`.
@@ -1059,7 +1160,7 @@ export type RemoveRequest = Message<"h7.svc.plugins.RemoveRequest"> & {
  * Use `create(RemoveRequestSchema)` to create a new message.
  */
 export const RemoveRequestSchema: GenMessage<RemoveRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 28);
+  messageDesc(file_h7_svc_plugins, 29);
 
 /**
  * Reply of `remove`.
@@ -1074,7 +1175,7 @@ export type RemoveReply = Message<"h7.svc.plugins.RemoveReply"> & {
  * Use `create(RemoveReplySchema)` to create a new message.
  */
 export const RemoveReplySchema: GenMessage<RemoveReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 29);
+  messageDesc(file_h7_svc_plugins, 30);
 
 /**
  * Arguments of `reply`.
@@ -1108,7 +1209,7 @@ export type ReplyRequest = Message<"h7.svc.plugins.ReplyRequest"> & {
  * Use `create(ReplyRequestSchema)` to create a new message.
  */
 export const ReplyRequestSchema: GenMessage<ReplyRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 30);
+  messageDesc(file_h7_svc_plugins, 31);
 
 /**
  * Reply of `reply`.
@@ -1123,7 +1224,7 @@ export type ReplyReply = Message<"h7.svc.plugins.ReplyReply"> & {
  * Use `create(ReplyReplySchema)` to create a new message.
  */
 export const ReplyReplySchema: GenMessage<ReplyReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 31);
+  messageDesc(file_h7_svc_plugins, 32);
 
 /**
  * Arguments of `run_hook`.
@@ -1158,7 +1259,7 @@ export type RunHookRequest = Message<"h7.svc.plugins.RunHookRequest"> & {
  * Use `create(RunHookRequestSchema)` to create a new message.
  */
 export const RunHookRequestSchema: GenMessage<RunHookRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 32);
+  messageDesc(file_h7_svc_plugins, 33);
 
 /**
  * Reply of `run_hook`.
@@ -1193,7 +1294,7 @@ export type RunHookReply = Message<"h7.svc.plugins.RunHookReply"> & {
  * Use `create(RunHookReplySchema)` to create a new message.
  */
 export const RunHookReplySchema: GenMessage<RunHookReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 33);
+  messageDesc(file_h7_svc_plugins, 34);
 
 /**
  * Arguments of `unpin`.
@@ -1246,7 +1347,7 @@ export type UpdateRequest = Message<"h7.svc.plugins.UpdateRequest"> & {
  * Use `create(UpdateRequestSchema)` to create a new message.
  */
 export const UpdateRequestSchema: GenMessage<UpdateRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 36);
+  messageDesc(file_h7_svc_plugins, 35);
 
 /**
  * Reply of `update`.
@@ -1265,6 +1366,35 @@ export type UpdateReply = Message<"h7.svc.plugins.UpdateReply"> & {
  * Use `create(UpdateReplySchema)` to create a new message.
  */
 export const UpdateReplySchema: GenMessage<UpdateReply> = /*@__PURE__*/
+  messageDesc(file_h7_svc_plugins, 36);
+
+/**
+ * What a plugin's health() said (plugin API v3 16.3), for the Plugin node's health. The plugin host writes it to the plugin's own log when the items change, the first time after each start included.
+ *
+ * @generated from message h7.svc.plugins.HealthSetEvent
+ */
+export type HealthSetEvent = Message<"h7.svc.plugins.HealthSetEvent"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+
+  /**
+   * @generated from field: repeated h7.svc.plugins.HealthItem items = 2;
+   */
+  items: HealthItem[];
+
+  /**
+   * @generated from field: uint64 at_ms = 3;
+   */
+  atMs: bigint;
+};
+
+/**
+ * Describes the message h7.svc.plugins.HealthSetEvent.
+ * Use `create(HealthSetEventSchema)` to create a new message.
+ */
+export const HealthSetEventSchema: GenMessage<HealthSetEvent> = /*@__PURE__*/
   messageDesc(file_h7_svc_plugins, 37);
 
 /**
@@ -1760,6 +1890,20 @@ export type PluginNode = Message<"h7.svc.plugins.PluginNode"> & {
    * @generated from field: h7.svc.problems.Problem problem = 12;
    */
   problem?: Problem | undefined;
+
+  /**
+   * What its health() said (plugin API v3 16.3), set when the items change. A start clears it until the first answer; a stop clears it.
+   *
+   * @generated from field: repeated h7.svc.plugins.HealthItem health = 13;
+   */
+  health: HealthItem[];
+
+  /**
+   * When health() first gave these items.
+   *
+   * @generated from field: optional uint64 health_ms = 14;
+   */
+  healthMs?: bigint | undefined;
 };
 
 /**
@@ -1846,6 +1990,20 @@ export type PluginView = Message<"h7.svc.plugins.PluginView"> & {
    * @generated from field: h7.svc.problems.Problem problem = 12;
    */
   problem?: Problem | undefined;
+
+  /**
+   * What its health() said (plugin API v3 16.3), set when the items change. A start clears it until the first answer; a stop clears it.
+   *
+   * @generated from field: repeated h7.svc.plugins.HealthItem health = 13;
+   */
+  health: HealthItem[];
+
+  /**
+   * When health() first gave these items.
+   *
+   * @generated from field: optional uint64 health_ms = 14;
+   */
+  healthMs?: bigint | undefined;
 };
 
 /**
@@ -2476,6 +2634,16 @@ export const Plugins: GenService<{
     methodKind: "unary";
     input: typeof DevRemoveRequestSchema;
     output: typeof DevRemoveReplySchema;
+  },
+  /**
+   * Runs health() now on one running plugin, or on every running plugin when name is unset (plugin API v3 16.3), each with its 1 s deadline, then lists them as list does.
+   *
+   * @generated from rpc h7.svc.plugins.Plugins.Health
+   */
+  health: {
+    methodKind: "unary";
+    input: typeof HealthRequestSchema;
+    output: typeof HealthReplySchema;
   },
   /**
    * Installs a plugin from the registry, after the person agrees.

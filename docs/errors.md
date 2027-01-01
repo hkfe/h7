@@ -3203,6 +3203,21 @@ The plugin's --! header lines and its plugin.toml disagree; plugin.toml wins.
 - Since: 0.6.0
 - Renamed from: `h7/header_mismatch`
 
+<a id="h7-plugin_health_timeout"></a>
+
+### `h7/plugin_health_timeout`
+
+plugin · error · plugin author · do not retry
+
+**A plugin's health() took too long**
+
+A plugin's health() did not answer within its 1 s deadline (plugin API v3 16.3). The host shows it as an error item of the plugin's health.
+
+- Message: `{name}'s health() took longer than {ms} ms`
+- Next: update the plugin, or tell its author: /plugin log shows what it did
+- Fix: make health() answer well within 1 s; read what it reports from state the plugin keeps
+- Since: 0.6.0
+
 <a id="h7-plugin_hook_bad_verdict"></a>
 
 ### `h7/plugin_hook_bad_verdict`

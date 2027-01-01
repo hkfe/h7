@@ -68,6 +68,7 @@ export type ThreadsEvent =
 	| ThreadsEventOf<"catalog.settings_set", { Settings: { CatalogOption } }>
 	| ThreadsEventOf<"config.plugin_settings_saved", { Plugin: string, Rev: string }>
 	| ThreadsEventOf<"limits.changed", { Hot: number, Warm: number, Parked: number, HotMb: number, BudgetMb: number, Rate: { LimitsRateWait }, SpawnsWaiting: number, HelpersWaiting: number, AtMs: number }>
+	| ThreadsEventOf<"plugins.health_set", { Name: string, Items: { PluginsHealthItem }, AtMs: number }>
 	| ThreadsEventOf<"plugins.panel_removed", { Name: string, Id: string }>
 	| ThreadsEventOf<"plugins.panel_set", { Name: string, Id: string, Title: string, Elements: { PluginsPanelElement } }>
 	| ThreadsEventOf<"plugins.refused", { Name: string, Refusals: { PluginsRefusal } }>

@@ -27,6 +27,19 @@ export type PluginsUiShow = "listed" | "now" | "idle"
 --- Where a plugin's mount shows (spec 9.6). Adding one is a spec change, a schema change and a renderer in every client.
 export type PluginsUiSlot = "screen" | "sidebar" | "status" | "toast" | "decoration" | "card"
 
+--- One line of a plugin's health() (plugin API v3 16.3).
+export type PluginsHealthItem = {
+	--- ok, info, warn or error.
+	Level: string,
+	Text: string,
+	--- What the person can do about it.
+	Next: string?,
+	--- One of the plugin's declared codes, or an h7/ code it received.
+	Code: string?,
+	--- The code's class, from the plugin's manifest or H7's registry: who must act. Unset with no code, or for a code nobody declares.
+	Class: string?,
+}
+
 --- One plugin's part in a hook chain (plugin API v3 8.3). A fault, or a lost holder, answers the plugin's fail choice.
 export type PluginsHookAnswer = {
 	Plugin: string,
@@ -107,6 +120,10 @@ export type PluginsPluginInfo = {
 	Conflicts: { CatalogConflict },
 	--- Why it stopped or is parked or broken, as the error codes envelope (error codes spec 9.3).
 	Problem: ProblemsProblem?,
+	--- What its health() said last (plugin API v3 16.3). Empty when it has no src/health.luau, is not running, or from an older server.
+	Health: { PluginsHealthItem },
+	--- When its health() last answered; unset before the first time.
+	HealthMs: number?,
 }
 
 --- The calls the Warden refused a plugin for one tool and code since its last revive (contract spec 8.1): a fault of its manifest, counted, not logged again.
@@ -243,6 +260,11 @@ declare extern type Plugins with
 	--- @isolation I1
 	--- @since 1.12
 	function DevRemove(self, dir: string): Future<string>
+	--- Runs health() now on one running plugin, or on every running plugin when name is unset (plugin API v3 16.3), each with its 1 s deadline, then lists them as list does.
+	--- @tool plugins:read
+	--- @error h7/plugin_unknown
+	--- @since 1.12
+	function Health(self, name: string?): Future<{ PluginsPluginInfo }>
 	--- Installs a plugin from the registry, after the person agrees.
 	--- @tool plugins:manage
 	--- @isolation I1
@@ -312,6 +334,10 @@ declare extern type Plugins with
 	--- @error h7/plugin_incompatible
 	--- @since 1.12
 	function Update(self, name: string?): Future<{ string }>
+	--- What a plugin's health() said (plugin API v3 16.3), for the Plugin node's health. The plugin host writes it to the plugin's own log when the items change, the first time after each start included.
+	--- @signal
+	--- @since 1.12
+	HealthSet: Signal<string, { PluginsHealthItem }, number>
 	--- A plugin removed one of its panels (UI:RemovePanel).
 	--- @signal
 	--- @since 1.12

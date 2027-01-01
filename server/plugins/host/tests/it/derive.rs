@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use h7_kernel::{Address, LogEntry};
 use h7_plugins_host::derive::{KINDS, PluginDeriver, capability};
 use h7_services_api::pb::plugins::{
-    PanelElement, PanelElementKind, PanelRemovedEvent, PanelSetEvent, PluginState, Refusal,
-    RefusedEvent, StartedEvent, StoppedEvent, Trust,
+    HealthItem, HealthSetEvent, PanelElement, PanelElementKind, PanelRemovedEvent, PanelSetEvent,
+    PluginState, Refusal, RefusedEvent, StartedEvent, StoppedEvent, Trust,
 };
 use h7_statetree::Value;
 use h7_statetree::derive::{DeriveError, Deriver, Op, Tx};
@@ -560,6 +560,64 @@ fn refusals_for_another_plugin_are_refused() {
     let mut tx = Tx::new(&tree);
     let err = PluginDeriver
         .derive(&plugin(), &refused("git", 1), &mut tx)
+        .unwrap_err();
+    assert!(matches!(err, DeriveError::Payload { .. }), "{err:?}");
+}
+
+fn health(name: &str, level: &str, at_ms: u64) -> LogEntry {
+    let e = HealthSetEvent {
+        name: name.into(),
+        items: vec![HealthItem {
+            level: level.into(),
+            text: "offline".into(),
+            next: Some("check your connection".into()),
+            code: Some("h7/net_unreachable".into()),
+            class: Some("network".into()),
+        }],
+        at_ms,
+    };
+    entry("plugins.health_set", e.encode_to_vec())
+}
+
+/// The `health` items, decoded.
+fn health_items(tree: &Tree) -> Vec<HealthItem> {
+    match prop(tree, "health") {
+        Some(Value::List(items)) => (items.iter())
+            .map(|v| match v {
+                Value::Bytes(b) => HealthItem::decode(b.as_ref()).unwrap(),
+                other => panic!("not bytes: {other:?}"),
+            })
+            .collect(),
+        None => Vec::new(),
+        other => panic!("not a list: {other:?}"),
+    }
+}
+
+#[test]
+fn health_items_reach_the_node_with_their_class_and_go_at_a_stop() {
+    let mut tree = Tree::default();
+    derive_into(&mut tree, &started("1.2.0", None));
+    derive_into(&mut tree, &health("manager", "warn", 7));
+    derive_into(&mut tree, &health("manager", "error", 9));
+    let items = health_items(&tree);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].level, "error");
+    assert_eq!(items[0].class.as_deref(), Some("network"));
+    assert_eq!(prop(&tree, "health_ms"), Some(Value::Time(9)));
+    derive_into(&mut tree, &stopped());
+    assert!(health_items(&tree).is_empty(), "a stop clears them");
+    assert_eq!(prop(&tree, "health_ms"), None);
+    derive_into(&mut tree, &health("manager", "ok", 11));
+    derive_into(&mut tree, &started("1.2.0", None));
+    assert!(health_items(&tree).is_empty(), "a start clears them");
+}
+
+#[test]
+fn health_for_another_plugin_is_refused() {
+    let tree = Tree::default();
+    let mut tx = Tx::new(&tree);
+    let err = PluginDeriver
+        .derive(&plugin(), &health("git", "ok", 1), &mut tx)
         .unwrap_err();
     assert!(matches!(err, DeriveError::Payload { .. }), "{err:?}");
 }

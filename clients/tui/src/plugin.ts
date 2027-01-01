@@ -1,7 +1,7 @@
 // `h7 plugin <command>`. On H7 0.6 the server manages plugins (its plugins
-// service): `list`, `install`, `update`, `pin`, `unpin`, `remove`, `reload`
-// and `log` run `/plugin <command>` over this window's link to the home's
-// server, as in a window, and an install's question is asked on this terminal
+// service): `list`, `install`, `update`, `pin`, `unpin`, `remove`, `reload`,
+// `log` and `health` run `/plugin <command>` over this window's link to the
+// home's server, as in a window, and an install's question is asked on this terminal
 // (`runOnServer`). `search` and `info` read the registry with the Python
 // handler (`packaging/h7pkg`), which finds Python as `/plugin` in 0.5 did:
 // `py -3`, then `python3`, then `python` on PATH, trying the `WindowsApps`
@@ -122,14 +122,14 @@ function serverVersion(server: string): string | undefined {
 }
 
 /** `h7 plugin` commands the H7 0.6 server runs: `/plugin <command>` over the link. */
-export const SERVER_VERBS: readonly string[] = ["list", "install", "update", "pin", "unpin", "remove", "reload", "log"]
+export const SERVER_VERBS: readonly string[] = ["list", "install", "update", "pin", "unpin", "remove", "reload", "log", "health"]
 /** `h7 plugin` commands the Python handler runs: registry reads, no server. */
 export const PKG_VERBS: readonly string[] = ["search", "info"]
 /** `h7 plugin` commands the h7-server binary runs itself (`h7-server plugin <command>`), with no server running. */
 export const CLI_VERBS: readonly string[] = ["test", "dry-run", "new", "check", "types", "pack", "publish", "defaults"]
 
 export const PLUGIN_USAGE = `usage: h7 plugin list | install <name> [version] | update [name] | pin <name> [version] | unpin <name>
-       h7 plugin remove <name> | reload <name> | log <name> [lines]
+       h7 plugin remove <name> | reload <name> | log <name> [lines] | health [name]
        h7 plugin search <words> | info <name>
        h7 plugin dev [dir] | fork <name> [dir]
        h7 plugin test [dir] [--json] [-k <text>] | dry-run [dir] [--json]

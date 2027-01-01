@@ -3074,6 +3074,20 @@ version = "string"
 
 [messages."h7.svc.plugin.ExportsRequest".retired]
 
+[messages."h7.svc.plugin.HealthReply".live]
+at_ms = 2
+items = 1
+
+[messages."h7.svc.plugin.HealthReply".retired]
+
+[messages."h7.svc.plugin.HealthReply".types]
+at_ms = "time?"
+items = "list<plugins.HealthItem>"
+
+[messages."h7.svc.plugin.HealthRequest".live]
+
+[messages."h7.svc.plugin.HealthRequest".retired]
+
 [messages."h7.svc.plugin.InvokeReply".live]
 result = 1
 
@@ -3127,6 +3141,16 @@ what = 2
 [messages."h7.svc.plugin.PluginCommandUnhandledDetails".types]
 name = "string"
 what = "string"
+
+[messages."h7.svc.plugin.PluginHealthTimeoutDetails".live]
+ms = 2
+name = 1
+
+[messages."h7.svc.plugin.PluginHealthTimeoutDetails".retired]
+
+[messages."h7.svc.plugin.PluginHealthTimeoutDetails".types]
+ms = "u64"
+name = "string"
 
 [messages."h7.svc.plugin.PluginStoppedDetails".live]
 name = 1
@@ -3265,6 +3289,50 @@ dir = 1
 
 [messages."h7.svc.plugins.DevRemoveRequest".types]
 dir = "string"
+
+[messages."h7.svc.plugins.HealthItem".live]
+class = 5
+code = 4
+level = 1
+next = 3
+text = 2
+
+[messages."h7.svc.plugins.HealthItem".retired]
+
+[messages."h7.svc.plugins.HealthItem".types]
+class = "string?"
+code = "string?"
+level = "string"
+next = "string?"
+text = "string"
+
+[messages."h7.svc.plugins.HealthReply".live]
+plugins = 1
+
+[messages."h7.svc.plugins.HealthReply".retired]
+
+[messages."h7.svc.plugins.HealthReply".types]
+plugins = "list<PluginInfo>"
+
+[messages."h7.svc.plugins.HealthRequest".live]
+name = 1
+
+[messages."h7.svc.plugins.HealthRequest".retired]
+
+[messages."h7.svc.plugins.HealthRequest".types]
+name = "string?"
+
+[messages."h7.svc.plugins.HealthSetEvent".live]
+at_ms = 3
+items = 2
+name = 1
+
+[messages."h7.svc.plugins.HealthSetEvent".retired]
+
+[messages."h7.svc.plugins.HealthSetEvent".types]
+at_ms = "time"
+items = "list<HealthItem>"
+name = "string"
 
 [messages."h7.svc.plugins.HookAnswer".live]
 code = 4
@@ -3561,6 +3629,8 @@ why = "string"
 [messages."h7.svc.plugins.PluginInfo".live]
 code = 7
 conflicts = 12
+health = 14
+health_ms = 15
 message = 8
 name = 1
 next = 9
@@ -3578,6 +3648,8 @@ version = 2
 [messages."h7.svc.plugins.PluginInfo".types]
 code = "string"
 conflicts = "list<catalog.Conflict>"
+health = "list<HealthItem>"
+health_ms = "time?"
 message = "string"
 name = "string"
 next = "string"
@@ -3604,6 +3676,8 @@ why = "string"
 capability = 10
 cause = 7
 code = 5
+health = 13
+health_ms = 14
 message = 6
 problem = 12
 refusals = 11
@@ -3620,6 +3694,8 @@ version = 1
 capability = "string?"
 cause = "string"
 code = "string"
+health = "list<HealthItem>"
+health_ms = "time?"
 message = "string"
 problem = "problems.Problem?"
 refusals = "list<Refusal>"
@@ -3642,6 +3718,8 @@ name = "string"
 capability = 10
 cause = 7
 code = 5
+health = 13
+health_ms = 14
 message = 6
 problem = 12
 refusals = 11
@@ -3658,6 +3736,8 @@ version = 1
 capability = "string?"
 cause = "string"
 code = "string"
+health = "list<HealthItem>"
+health_ms = "time?"
 message = "string"
 problem = "problems.Problem?"
 refusals = "list<Refusal>"

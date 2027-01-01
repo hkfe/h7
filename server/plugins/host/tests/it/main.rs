@@ -20,6 +20,7 @@ mod folders;
 mod grant;
 mod grant_diff;
 mod handlers;
+mod health;
 mod hooks;
 mod host;
 mod install;

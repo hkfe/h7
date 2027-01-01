@@ -108,6 +108,12 @@ export class PluginsClient {
     return fromBinary(pb.DevRemoveReplySchema, reply);
   }
 
+  /** Runs health() now on one running plugin, or on every running plugin when name is unset (plugin API v3 16.3), each with its 1 s deadline, then lists them as list does. Needs `plugins:read`. Errors: h7/plugin_unknown. */
+  async health(request: MessageInitShape<typeof pb.HealthRequestSchema>): Promise<pb.HealthReply> {
+    const reply = await this.transport.call(SERVICE, "health", toBinary(pb.HealthRequestSchema, create(pb.HealthRequestSchema, request)));
+    return fromBinary(pb.HealthReplySchema, reply);
+  }
+
   /** Installs a plugin from the registry, after the person agrees. Needs `plugins:manage`, isolation up to I1. Errors: h7/plugin_install, h7/plugin_declined, h7/plugin_incompatible. */
   async install(request: MessageInitShape<typeof pb.InstallRequestSchema>): Promise<pb.InstallReply> {
     const reply = await this.transport.call(SERVICE, "install", toBinary(pb.InstallRequestSchema, create(pb.InstallRequestSchema, request)));
@@ -172,6 +178,11 @@ export class PluginsClient {
   async update(request: MessageInitShape<typeof pb.UpdateRequestSchema>): Promise<pb.UpdateReply> {
     const reply = await this.transport.call(SERVICE, "update", toBinary(pb.UpdateRequestSchema, create(pb.UpdateRequestSchema, request)));
     return fromBinary(pb.UpdateReplySchema, reply);
+  }
+
+  /** What a plugin's health() said (plugin API v3 16.3), for the Plugin node's health. The plugin host writes it to the plugin's own log when the items change, the first time after each start included. */
+  onHealthSet(fn: (event: pb.HealthSetEvent) => void): () => void {
+    return this.transport.subscribe(SERVICE, "health_set", (payload) => fn(fromBinary(pb.HealthSetEventSchema, payload)));
   }
 
   /** A plugin removed one of its panels (UI:RemovePanel). */

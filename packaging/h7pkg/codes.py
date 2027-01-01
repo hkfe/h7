@@ -4804,6 +4804,26 @@ CODES = {
         "deprecated": None,
         "replaces": ["h7/header_mismatch"]
     },
+    "h7/plugin_health_timeout": {
+        "area": "plugin",
+        "title": "A plugin's health() took too long",
+        "message": "{name}'s health() took longer than {ms} ms",
+        "next": "update the plugin, or tell its author: /plugin log shows what it did",
+        "fix": "make health() answer well within 1 s; read what it reports from state the plugin keeps",
+        "doc": "A plugin's health() did not answer within its 1 s deadline (plugin API v3 16.3). The host shows it as an error item of the plugin's health.",
+        "class": "plugin",
+        "severity": "error",
+        "fixer": "author",
+        "retry": "no",
+        "show": "message",
+        "caller_fault": False,
+        "link": None,
+        "once": [],
+        "fields": ["name", "ms"],
+        "since": "0.6.0",
+        "deprecated": None,
+        "replaces": []
+    },
     "h7/plugin_hook_bad_verdict": {
         "area": "plugin",
         "title": "A plugin's hook answered a verdict its point does not take",

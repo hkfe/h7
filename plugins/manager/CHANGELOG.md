@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.0
+
+- The panel lists each warn or error item of a plugin's health(), with its code and what to do. A plugin with one gets a log button.
+
 ## 0.12.0
 
 - Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).

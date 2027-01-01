@@ -2,7 +2,7 @@
 [service]
 name = "Plugin"
 key = "plugin"
-version = "1.4.0"
+version = "1.5.0"
 doc = """What every plugin actor answers (spec 12), at h7://<owner>/<node>/plugin/<name>.
 Clients run commands and keys through it; plugins call each other's exports through it.
 Plugins never get this service from h7:GetService."""
@@ -56,6 +56,13 @@ returns = { choices = { n = 1, type = "list<intents.AskChoice>", doc = "At most 
 requires = { tool = "plugin:command" }
 errors = ["h7/plugin_stopped"]
 
+[calls.health]
+doc = "Runs the plugin's health() now (plugin API v3 16.3): src/health.luau, with a 1 s deadline. A timeout is an error item with h7/plugin_health_timeout. Empty items for a plugin with no src/health.luau."
+args = {}
+returns = { items = { n = 1, type = "list<plugins.HealthItem>" }, at_ms = { n = 2, type = "time?", doc = "When it answered; unset when it has no health()." } }
+requires = { tool = "plugin:health" }
+errors = ["h7/plugin_stopped"]
+
 [calls.reply]
 doc = "The prompt desk's answer to one of the plugin's asks (prompt.reply, contract spec 5.4): the first answer settles it, and its live Prompt node goes."
 args = { prompt = { n = 1, type = "address" }, answer = { n = 2, type = "string?" }, by = { n = 3, type = "address?" }, timed_out = { n = 4, type = "bool" } }
@@ -96,6 +103,18 @@ severity = "error"
 fixer = "author"
 retry = "no"
 
+[errors.plugin_health_timeout]
+title = "A plugin's health() took too long"
+doc = "A plugin's health() did not answer within its 1 s deadline (plugin API v3 16.3). The host shows it as an error item of the plugin's health."
+message = "{name}'s health() took longer than {ms} ms"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "make health() answer well within 1 s; read what it reports from state the plugin keeps"
+fields = { name = { n = 1, type = "string" }, ms = { n = 2, type = "u64" } }
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+
 [scopes.command]
 doc = "Run a plugin's commands."
 
@@ -110,3 +129,6 @@ doc = "Call a plugin's exported functions."
 
 [scopes.exports]
 doc = "See a plugin's exports."
+
+[scopes.health]
+doc = "Run a plugin's health()."

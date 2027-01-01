@@ -50,10 +50,39 @@ local function troubled(p: PluginsPluginInfo): boolean
 	return statusOf(p).Rank <= PROBLEM_RANK or p.Code ~= ""
 end
 
---- True when the plugin is not working as it should, or the Warden
---- refused it calls.
+-- The warn and error items of its health(); an older H7 sends none.
+local function redHealth(p: PluginsPluginInfo): { PluginsHealthItem }
+	local out = {}
+	for _, h in p.Health or {} do
+		if h.Level == "warn" or h.Level == "error" then
+			table.insert(out, h)
+		end
+	end
+	return out
+end
+
+--- True when the plugin is not working as it should, the Warden refused
+--- it calls, or its health() says something is wrong.
 function M.isProblem(p: PluginsPluginInfo): boolean
-	return troubled(p) or #refusalsOf(p) > 0
+	return troubled(p) or #refusalsOf(p) > 0 or #redHealth(p) > 0
+end
+
+--- One line per warn or error item of the plugin's health() (plugin API
+--- v3 16.3): "git: health error: not logged in (git/no_login) · log in",
+--- what to do last.
+function M.health(p: PluginsPluginInfo): { string }
+	local out = {}
+	for _, h in redHealth(p) do
+		local line = `{p.Name}: health {h.Level}: {h.Text}`
+		if h.Code then
+			line ..= ` ({h.Code})`
+		end
+		if h.Next and h.Next ~= "" then
+			line ..= ` · {h.Next}`
+		end
+		table.insert(out, line)
+	end
+	return out
 end
 
 --- One line per tool the Warden refused the plugin: "refused git:write
