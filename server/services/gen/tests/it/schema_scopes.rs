@@ -94,6 +94,8 @@ const TABLE: &[(&str, &str, Column)] = &[
     ("plugin", "invoke", Listed),
     ("plugin", "key", Listed),
     ("plugin", "ui", Listed),
+    // Only the owner's command line loads a folder (h7 plugin dev).
+    ("plugins", "dev", NotGrantable),
     // Only the thread actor runs a hook chain.
     ("plugins", "hooks", NotGrantable),
     ("plugins", "manage", NotGrantable),
@@ -152,8 +154,9 @@ fn every_scope_sits_in_the_column_the_plan_gives_it() {
 }
 
 /// `NEVER_GRANTED` in `server/plugins/host/src/catalog.rs` before scopes
-/// moved into the schema, `thread:account` (owner decision, 31 Dec) and
-/// `plugins:hooks` (plugin API v3 8.3).
+/// moved into the schema, `thread:account` (owner decision, 31 Dec),
+/// `plugins:hooks` (plugin API v3 8.3) and `plugins:dev` (plugin API v3
+/// 16.1).
 const NEVER_GRANTED: &[&str] = &[
     "plugins:manage",
     "logs:read",
@@ -169,6 +172,7 @@ const NEVER_GRANTED: &[&str] = &[
     "catalog:follow",
     "thread:account",
     "plugins:hooks",
+    "plugins:dev",
 ];
 
 #[test]

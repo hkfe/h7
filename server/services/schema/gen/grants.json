@@ -698,9 +698,20 @@
       "params": {}
     },
     "plugins": {
-      "version": "1.10.0",
+      "version": "1.11.0",
       "local": false,
       "scopes": {
+        "dev": {
+          "doc": "Load plugins from folders for the life of the server (h7 plugin dev). Only the command line of your own computer holds it.",
+          "basic": false,
+          "implies": [],
+          "grantable": false,
+          "sensitive": false,
+          "consent": "none",
+          "eager": false,
+          "tiers": [],
+          "methods": ["plugins.dev_add", "plugins.dev_remove"]
+        },
         "hooks": {
           "doc": "Run plugins' hook chains. Only the thread actor holds it.",
           "basic": false,
@@ -1624,6 +1635,18 @@
       "tool": "plugin:ui",
       "workspace": "none",
       "isolation": "I4",
+      "status": "served"
+    },
+    "plugins.dev_add": {
+      "tool": "plugins:dev",
+      "workspace": "none",
+      "isolation": "I1",
+      "status": "served"
+    },
+    "plugins.dev_remove": {
+      "tool": "plugins:dev",
+      "workspace": "none",
+      "isolation": "I1",
       "status": "served"
     },
     "plugins.install": {

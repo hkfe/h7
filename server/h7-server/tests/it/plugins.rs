@@ -18,7 +18,7 @@ use h7_store::StoreConfig;
 use h7_store::store::Store;
 use h7_warden::{Action, Classify};
 use prost::Message;
-use support::{paired_server, paired_server_in};
+use support::{paired_server, paired_server_in, paired_server_with};
 
 fn call(to: &str, method: &str) -> Letter {
     let body = Call {
@@ -204,6 +204,56 @@ fn answered<R: Message + Default>(answer: &Envelope) -> Result<R, String> {
         Some(ReplyResult::Ok(bytes)) => Ok(R::decode(bytes.as_slice()).unwrap()),
         other => Err(format!("{other:?}")),
     }
+}
+
+/// `h7 plugin dev` (plugin API v3 16.1): `plugins.dev_add` needs
+/// `plugins:dev`, which `*` leaves out. A client paired with the default
+/// `*` is refused by the Warden. The command line, paired with
+/// `*,plugins:dev`, adds the folder, sees it listed as a dev plugin, and
+/// removes it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn dev_folders_need_plugins_dev_beside_the_star() {
+    use h7_services_api::pb::plugins as p;
+
+    let dev = tempfile::tempdir().unwrap();
+    let dir = h7_server::plugin_cmd::create("hi", dev.path()).unwrap();
+    let add = p::DevAddRequest {
+        dir: dir.display().to_string(),
+    }
+    .encode_to_vec();
+
+    let (_home, server, client) = paired_server(51).await;
+    let plugins = server.node.child("svc", "plugins").unwrap();
+    let refused = answered::<p::DevAddReply>(&client.call(&plugins, "dev_add", add.clone()).await);
+    let e = refused.expect_err("dev_add was not refused at the default pairing");
+    assert!(e.contains("h7/tool_not_granted"), "{e}");
+    server.stop().await;
+
+    let (_home, server, client) = paired_server_with(52, Some("*,plugins:dev")).await;
+    let plugins = server.node.child("svc", "plugins").unwrap();
+    let added: p::DevAddReply =
+        answered(&client.call(&plugins, "dev_add", add).await).expect("plugins.dev_add");
+    assert_eq!((added.name.as_str(), added.added), ("hi", true));
+    let list = p::ListRequest {}.encode_to_vec();
+    let listed: p::ListReply =
+        answered(&client.call(&plugins, "list", list.clone()).await).expect("plugins.list");
+    let hi = listed
+        .plugins
+        .iter()
+        .find(|x| x.name == "hi")
+        .expect("hi is listed");
+    assert_eq!(hi.origin, "dev");
+    let remove = p::DevRemoveRequest {
+        dir: dir.display().to_string(),
+    }
+    .encode_to_vec();
+    let removed: p::DevRemoveReply =
+        answered(&client.call(&plugins, "dev_remove", remove).await).expect("plugins.dev_remove");
+    assert_eq!(removed.name, "hi");
+    let listed: p::ListReply =
+        answered(&client.call(&plugins, "list", list).await).expect("plugins.list");
+    assert!(listed.plugins.iter().all(|x| x.name != "hi"), "{listed:?}");
+    server.stop().await;
 }
 
 /// The server path of a plugin tool (plugin API v3 14.1): the host lists

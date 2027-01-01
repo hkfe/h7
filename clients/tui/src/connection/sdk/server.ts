@@ -46,6 +46,7 @@ import {
 import { create, fromBinary } from "@bufbuild/protobuf"
 import { type Action as CatalogAction, ActionSchema, CommandSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 import { AskChoiceSchema } from "@h7/client/pb/h7/svc/intents_pb"
+import { plugins as pluginsSvc } from "@h7/client/gen"
 import { type Problem as PbProblem, ProblemSchema } from "@h7/client/pb/h7/svc/problems_pb"
 
 import { boundActions, linkCaps } from "../../input/actions"
@@ -459,6 +460,11 @@ export class SdkServer implements LinkedServer {
 
   onGone(handler: (error: Error) => void): void {
     this.goneFns.add(handler)
+  }
+
+  /** The plugins service over this link: `h7 plugin dev` lists, logs and adds folders through it. */
+  plugins(): pluginsSvc.PluginsClient {
+    return new pluginsSvc.PluginsClient(this.client.transport)
   }
 
   close(): void {
