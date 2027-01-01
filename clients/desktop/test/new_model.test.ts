@@ -1,0 +1,85 @@
+// The model's button before there is a thread: what the last new one got.
+
+import { afterEach, beforeEach, expect, test } from "bun:test"
+
+import type { Event } from "../src/model"
+import { App } from "../src/state/app"
+import { keepModel, keptModel } from "../src/state/new_model"
+import { waitFor } from "./helpers"
+import { MockServer } from "./mock"
+import { noNative } from "./sdk_fakes"
+
+const kept = new Map<string, string>()
+const links: { close(): void }[] = []
+beforeEach(() => {
+  kept.clear()
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value) } })
+})
+afterEach(() => {
+  links.splice(0).forEach((link) => link.close())
+  Reflect.deleteProperty(globalThis, "localStorage")
+})
+
+const started = (model: string) => ({ kind: "started", session_id: "c9", model }) as Event
+
+/** A window with a new thread, whose record is as `change` says. */
+async function begun(change: object = {}, newModel?: string): Promise<{ app: App; mock: MockServer; play: (...events: Event[]) => Promise<void> }> {
+  const mock = new MockServer()
+  mock.newModel = newModel
+  mock.thread({ cwd: "/work", session_id: "s1", model: undefined })
+  const link = await mock.connect()
+  links.push(link)
+  const app = new App(link, noNative)
+  await app.enter()
+  await app.session.startNew("/work")
+  const id = app.session.info!.session_id
+  Object.assign(app.session.info!, change)
+  return {
+    app,
+    mock,
+    play: async (...events) => {
+      mock.play(id, ...events)
+      await waitFor(() => { const last = events.at(-1); return last?.kind !== "started" || app.session.info?.model === last.model }, "the agent's start")
+    },
+  }
+}
+
+test("the model the agent picked is the next new thread's; the home screen says it", async () => {
+  const { app, mock, play } = await begun()
+  expect(app.session.model).toBeUndefined()
+  mock.update(app.session.info!.session_id, { model: "claude-opus-5-6" })
+  await play(started("claude-opus-5-6"))
+  await waitFor(() => keptModel() !== undefined, "the model to be kept")
+  expect(keptModel()).toEqual({ model: "claude-opus-5-6", backend: "" })
+  app.session.home()
+  expect([app.session.info, app.session.model]).toEqual([undefined, "claude-opus-5-6"])
+})
+
+test("one the user chose is that thread's alone", async () => {
+  const { app, mock, play } = await begun({}, "opus")
+  mock.update(app.session.info!.session_id, { model: "haiku" })
+  await play(started("claude-haiku-5-5"))
+  expect(app.session.model).toBe("claude-haiku-5-5")
+  app.session.home()
+  expect(app.session.model).toBe("opus")
+})
+
+test("a new thread says the one it is to get until it runs, on the same agent only", async () => {
+  keepModel({ model: "opus", backend: "" })
+  expect((await begun()).app.session.model).toBe("opus")
+  expect((await begun({ backend: { id: "codex", name: "Codex" } })).app.session.model).toBeUndefined()
+})
+
+test("an older thread that says no model gets none made up", async () => {
+  keepModel({ model: "opus", backend: "" })
+  const { app, mock } = await begun()
+  await app.session.open({ session_id: mock.address("s1"), cwd: "/work", title: "" })
+  expect(app.session.model).toBeUndefined()
+})
+
+test("what is kept and cannot be read counts as none", () => {
+  for (const bad of ["{", "null", "7", '{"model":""}', '{"model":"opus"}']) {
+    kept.set("h7.model.new", bad)
+    expect(keptModel()).toBeUndefined()
+  }
+})

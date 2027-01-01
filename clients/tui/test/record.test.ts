@@ -3,7 +3,7 @@
 
 import { afterEach, expect, test } from "bun:test"
 
-import type { Chat } from "../src/protocol"
+import type { Chat } from "../src/model"
 import { ctrl } from "../src/input/key"
 import { tabTitle, topLine } from "../src/ui/chrome"
 import { frameText, screen } from "../src/ui/screen"

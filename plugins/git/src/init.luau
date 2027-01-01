@@ -1,60 +1,295 @@
 --!strict
--- git: the window's folder's branch at the right of the top line,
+-- git: each thread's branch in the status line,
 --
---   h7.dev  fix the login button                      feature/login ●3 ↑2
+--   feature/login ●3 ↑2
 --
--- one segment per window, so two windows on two repositories each show their
--- own. Git does the reading: one watcher per repository, shared by every
--- plugin, updated when git's files change and after each turn.
+-- one status segment per thread, targeted at it, so a window shows the
+-- branch of the thread it shows. One task reads everything: it learns each
+-- thread's folder from its first log entry (thread.created), then asks Git
+-- for each folder's status every 2 s and redraws what changed.
 --
--- With follow_pr on, it also follows the branch's pull request
--- (src/follower.luau).
+-- The PR follower (follower.luau, off by default) is a second task: every
+-- 2 minutes it looks at the PR of each idle thread with gh.
 
 local UI = h7:GetService("UI")
-local Git = h7:GetService("Git")
+local Tasks = h7:GetService("Tasks")
 local Settings = h7:GetService("Settings")
+local Git = h7:GetService("Git")
+local Threads = h7:GetService("Threads")
+local Thread = h7:GetService("Thread")
+local Exec = h7:GetService("Exec")
+local Notify = h7:GetService("Notify")
+local Storage = h7:GetService("Storage")
+
+local Follower = require("./follower")
+local Json = require("./json")
 local Segment = require("./segment")
 
-UI:Segment({
-	Id = "branch",
-	Bar = "top",
-	Order = 100,
-	Render = function(scope: Scope, win: Window): Rendered
-		-- Switching the window to another thread switches the folder.
-		local status = scope:Computed(function(use: Use): GitStatus?
-			local session = use(win.Session)
-			if not session then
-				return nil
+local EVERY_MS = 2000
+-- A plugin holds at most 64 mounts: the newest threads get a segment.
+local MAX_SEGMENTS = 48
+
+local counts = Settings:Bool("show_counts")
+local aheadBehind = Settings:Bool("show_ahead_behind")
+local followPr = Settings:Bool("follow_pr")
+local autoSend = Settings:Bool("auto_send")
+
+-- thread address -> its folder, once read ("" when it has none).
+local folderOf: { [string]: string } = {}
+-- Threads whose folder is still to read, oldest first.
+local toLearn: { string } = {}
+local learning: { [string]: boolean } = {}
+-- folder -> its last status (false outside a repository or unreadable).
+local statusOf: { [string]: Segment.Status | false } = {}
+-- thread -> the text its segment shows now.
+local shown: { [string]: string } = {}
+local shownCount = 0
+
+local function options(): Segment.Options
+	return { Counts = counts:Get(), AheadBehind = aheadBehind:Get() }
+end
+
+local function hide(thread: string)
+	if shown[thread] then
+		UI:Unmount(Segment.id(thread))
+		shown[thread] = nil
+		shownCount -= 1
+	end
+end
+
+local function draw(thread: string)
+	local folder = folderOf[thread]
+	local status = if folder and folder ~= "" then statusOf[folder] else nil
+	local parts = Segment.parts(if status then status else nil, options())
+	if #parts == 0 then
+		hide(thread)
+		return
+	end
+	local words = {}
+	for _, p in parts do
+		table.insert(words, p.Tone .. ":" .. p.Text)
+	end
+	local key = table.concat(words, " ")
+	if shown[thread] == key then
+		return
+	end
+	if not shown[thread] then
+		if shownCount >= MAX_SEGMENTS then
+			return
+		end
+		shownCount += 1
+	end
+	shown[thread] = key
+	UI:Mount({
+		Id = Segment.id(thread),
+		Slot = "status",
+		Target = thread,
+		Order = 100,
+		Render = function()
+			local children = {}
+			for _, p in parts do
+				table.insert(children, UI.Text({ Text = p.Text, Tone = p.Tone }))
 			end
-			-- Watch returns the same live value for every folder of one repository.
-			return use(Git:Watch(session.Cwd))
-		end)
-		local parts = scope:Computed(function(use: Use): { Segment.Part }
-			local session = use(win.Session)
-			if not session then
-				return {}
-			end
-			-- A repository's .h7/config.toml may turn the counts off for its folder.
-			local here = Settings:For(session.Cwd)
-			return Segment.parts(use(status), {
-				Counts = use(here:Bool("show_counts")),
-				AheadBehind = use(here:Bool("show_ahead_behind")),
-			})
-		end)
-		-- Nothing to show draws no segment at all (nil), not an empty one.
-		return scope:Computed(function(use: Use): Node?
-			local shown = use(parts)
-			if #shown == 0 then
-				return nil
-			end
-			local children: { Node } = {}
-			for _, part in shown do
-				table.insert(children, UI.Text({ Text = part.Text, Color = part.Color, Bold = part.Bold }))
-			end
-			return UI.Row({ Gap = 1, Children = children })
-		end)
+			return UI.Row({ Children = children })
+		end,
+	})
+end
+
+local function drawAll()
+	for thread in folderOf do
+		draw(thread)
+	end
+end
+
+local function want(thread: string)
+	-- A subagent's own log: its parent thread speaks for it.
+	if string.find(thread, "/agent/", 1, true) then
+		return
+	end
+	if folderOf[thread] or learning[thread] then
+		return
+	end
+	learning[thread] = true
+	table.insert(toLearn, thread)
+end
+
+-- Threads with a turn running (from their log): the follower waits.
+local busy: { [string]: boolean } = {}
+
+local follower = Follower.new({
+	gh = function(folder: string, args: { string }): (string?, string?)
+		local run, err = Exec:Run("gh", args, folder, nil, 30000, {}):Await()
+		if err then
+			return nil, err.message
+		end
+		if not run or run.Code ~= 0 then
+			return nil, nil
+		end
+		return buffer.tostring(run.Stdout), nil
 	end,
+	attach = function(thread: string, title: string, kind: string, body: string): (string?, string?)
+		local id, err = Thread:At(thread):AttachContext(title, kind, body):Await()
+		return id, if err then err.message else nil
+	end,
+	remove = function(thread: string, id: string): (boolean?, string?)
+		local removed, err = Thread:At(thread):RemoveContext(id):Await()
+		return removed, if err then err.message else nil
+	end,
+	send = function(thread: string, text: string): string?
+		local _, err = Thread:At(thread):Send(text, {}):Await()
+		return if err then err.message else nil
+	end,
+	notify = function(title: string, body: string, tag: string): string?
+		local _, err = Notify:Send(title, body, tag, nil):Await()
+		return if err then err.message else nil
+	end,
+	load = function(thread: string): string?
+		local stored = Storage:Get("pr:" .. thread):Await()
+		return if stored then buffer.tostring(stored) else nil
+	end,
+	save = function(thread: string, text: string)
+		local _, err = Storage:Set("pr:" .. thread, buffer.fromstring(text)):Await()
+		if err then
+			print("git: could not keep what " .. thread .. " has seen of its PR: " .. err.message)
+		end
+	end,
+	autoSend = function(): boolean
+		return autoSend:Get()
+	end,
+	log = print,
 })
 
--- The PR follower: it does nothing until follow_pr is on.
-require("./follower").start()
+local function forget(thread: string)
+	follower.forget(thread)
+	busy[thread] = nil
+	hide(thread)
+	folderOf[thread] = nil
+	learning[thread] = nil
+end
+
+-- The folder a thread was created in, from its first log entry.
+local function learn(thread: string)
+	local stream = Threads:Transcript(thread, 0, nil, 1)
+	local entry, err = stream:Next()
+	learning[thread] = nil
+	if err then
+		print("threads.transcript " .. thread .. ": " .. err.message)
+		return
+	end
+	local cwd = ""
+	if entry and entry.Kind == "thread.created" and entry.Json ~= "" then
+		local data = Json.decode(entry.Json)
+		if type(data) == "table" then
+			local created = if type(data.created) == "table" then data.created else data
+			if type(created.cwd) == "string" then
+				cwd = created.cwd
+			end
+		end
+	end
+	folderOf[thread] = cwd
+	if cwd ~= "" and statusOf[cwd] == nil then
+		statusOf[cwd] = false
+	end
+end
+
+local function same(a: Segment.Status | false | nil, b: Segment.Status | false | nil): boolean
+	if not a or not b then
+		return a == b
+	end
+	return a.Branch == b.Branch
+		and a.Detached == b.Detached
+		and a.Ahead == b.Ahead
+		and a.Behind == b.Behind
+		and a.Staged == b.Staged
+		and a.Unstaged == b.Unstaged
+		and a.Untracked == b.Untracked
+		and a.Conflicted == b.Conflicted
+end
+
+-- folder -> the error it last gave, so the log has it once.
+local failedWith: { [string]: string } = {}
+
+local function readFolder(folder: string)
+	local status, err = Git:Status(folder):Await()
+	if err then
+		if failedWith[folder] ~= err.code then
+			failedWith[folder] = err.code
+			print("git.status " .. folder .. ": " .. err.message)
+		end
+		status = nil
+	else
+		failedWith[folder] = nil
+	end
+	local now: Segment.Status | false = if status then status :: any else false
+	if same(statusOf[folder], now) then
+		return
+	end
+	statusOf[folder] = now
+	for thread, f in folderOf do
+		if f == folder then
+			draw(thread)
+		end
+	end
+end
+
+Tasks:Spawn(function()
+	local list, err = Threads:List(nil, 0):Await()
+	if err then
+		print("threads.list: " .. err.message)
+	else
+		for _, info in list or {} do
+			want(info.Address)
+		end
+	end
+	while true do
+		while #toLearn > 0 do
+			local thread = table.remove(toLearn, 1) :: string
+			if learning[thread] then
+				learn(thread)
+			end
+		end
+		local folders = {}
+		for folder in statusOf do
+			table.insert(folders, folder)
+		end
+		for _, folder in folders do
+			readFolder(folder)
+		end
+		Tasks:Sleep(EVERY_MS):Await()
+	end
+end)
+
+Tasks:Spawn(function()
+	while true do
+		Tasks:Sleep(Follower.EVERY_MS):Await()
+		if followPr:Get() then
+			local folders = {}
+			for thread, folder in folderOf do
+				if folder ~= "" and not busy[thread] then
+					folders[thread] = folder
+				end
+			end
+			for thread, folder in folders do
+				local ok, why = pcall(follower.look, thread, folder)
+				if not ok then
+					print("git: the PR follower failed on " .. thread .. ": " .. tostring(why))
+				end
+			end
+		end
+	end
+end)
+
+Threads.Appended:Connect(function(thread: string, _seq: number, kind: string)
+	if kind == "thread.created" then
+		want(thread)
+	elseif kind == "thread.closed" then
+		forget(thread)
+	elseif kind == "thread.turn_started" then
+		busy[thread] = true
+	elseif kind == "thread.turn_ended" then
+		busy[thread] = nil
+	end
+end)
+
+counts.Changed:Connect(drawAll)
+aheadBehind.Changed:Connect(drawAll)

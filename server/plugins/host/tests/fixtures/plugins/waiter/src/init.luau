@@ -1,0 +1,12 @@
+local Input = h7:GetService("Input")
+local Tasks = h7:GetService("Tasks")
+local Hang = h7:GetService("Plugins"):Get("hang")
+local Said = h7.Root:Value("waiting")
+Input:Command("hold", function()
+	Tasks:Spawn(function()
+		-- Await returns (value, error); it does not throw.
+		local _, e = Hang.Hold():Await()
+		Said:Set(e and tostring(e.code) or "answered")
+	end)
+end)
+h7:GetService("Plugins"):Export({ State = function() return Said:Get() end })

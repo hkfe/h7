@@ -1,0 +1,1 @@
+{"type":"control_response","response":{"subtype":"success","request_id":"h7-initialize","response":{"models":[{"value":"default","displayName":"Default","description":"The recommended model","supportsEffort":true,"supportedEffortLevels":["low"]}],"commands":[]}}}

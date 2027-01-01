@@ -1,135 +1,140 @@
 --!strict
 -- approvals: deny and ask lists on top of H7's approval gate.
 --
--- H7's core decides what "don't ask again" covers; this plugin can only
--- narrow that. A call matching `deny` is refused (Claude is told "matches
--- Bash(rm -rf *)"); one matching `ask` is always shown to you, even when a
--- rule you kept would allow it. `offer_scopes` limits where "don't ask
--- again" may keep a rule.
+-- On H7 0.6 the gate itself applies the approvals service's deny and ask
+-- rules, in every thread, before any rule you kept. This plugin keeps one
+-- rule per list entry: a call matching `deny` is refused ("matches
+-- run(rm -rf *)"); one matching `ask` is always shown to you, even when a
+-- rule you kept would allow it. Change a list and the rules follow at once.
+-- Entries name a tool kind (`run`, `edit`, `create`, `look`, `web`), so
+-- they hold on every backend.
 --
--- A tool row it turned into Ask or Deny gets a `!` in its gutter, red for
--- refused and amber for asked (a refused row already has core's `×`).
--- Enter on the row in transcript mode says which pattern matched.
+-- It touches only the rules it added. Lists are a convenience, not a
+-- sandbox: a command can reach the same thing in ways a glob does not see
+-- (a script, a variable, `$(...)`).
 --
--- With nothing set, no narrower is registered, so approvals never wait for
--- this plugin. Lists set later take effect at once (the settings are live).
---
--- Lists are a convenience, not a sandbox: a command can reach the same
--- thing in ways a glob does not see (a script, a variable, `$(...)`).
+-- It also holds one rule a list cannot say, as a tool.check handler: with
+-- `deny_push_after_failed_tests` on, a `git push` is denied while the last
+-- test run in its thread failed. It reads each thread's tool calls and
+-- results to know (policy.luau). Off by default; off, it always passes.
 
 local Settings = h7:GetService("Settings")
 local Approvals = h7:GetService("Approvals")
-local UI = h7:GetService("UI")
-local Sessions = h7:GetService("Sessions")
-local Match = require("./match")
+local Tasks = h7:GetService("Tasks")
+local Threads = h7:GetService("Threads")
+local Hooks = h7:GetService("Hooks")
+local Rules = require("./rules")
+local Policy = require("./policy")
 
 local deny = Settings:List("deny")
 local ask = Settings:List("ask")
-local offerScopes = Settings:MaybeList("offer_scopes")
--- Path patterns ignore case on Windows.
-local windows = h7:About().Os == "windows"
+local guardPush = Settings:Bool("deny_push_after_failed_tests")
 
--- The calls it turned into Ask or Deny, by tool call id, with the pattern
--- that matched; the newest KEPT.
-type Mark = { Verdict: "ask" | "deny", Pattern: string }
-local KEPT = 500
-local marks: Value<{ [string]: Mark }> = h7.Root:Value({} :: { [string]: Mark })
-local marked: { string } = {}
+-- Rules are added "by" the plugin's own address, which ends so.
+local SUFFIX = "/plugin/" .. h7.Self.Name
 
-local function mark(id: string, verdict: "ask" | "deny", pattern: string)
-	-- A call H7 cannot name (a re-check) keeps the mark it got first.
-	if id == "" then
+local function mine(by: string): boolean
+	return string.sub(by, -#SUFFIX) == SUFFIX
+end
+
+-- Syncs run one at a time; a change during one runs another after it.
+local syncing, again = false, false
+
+local function sync()
+	if syncing then
+		again = true
 		return
 	end
-	local now = table.clone(marks:Get())
-	if not now[id] then
-		table.insert(marked, id)
-	end
-	now[id] = { Verdict = verdict, Pattern = pattern }
-	while #marked > KEPT do
-		now[table.remove(marked, 1) :: string] = nil
-	end
-	marks:Set(now)
-end
-
--- The thread's folder, for a Codex change's relative paths; nil when H7
--- does not say.
-local function folderOf(req: ApprovalRequest): string?
-	local ok, cwd = pcall(function(): any
-		local thread: any = Sessions:Get(req.Session.Id) or req.Session
-		return thread.Cwd
-	end)
-	return if ok and type(cwd) == "string" then cwd else nil
-end
-
-local function decide(req: ApprovalRequest): Verdict?
-	local cwd = if req.Tool.Name == "Patch" then folderOf(req) else nil
-	local denied, unsure = Match.first(deny:Get(), req.Tool, windows, cwd)
-	if denied then
-		mark(req.Tool.Id, "deny", denied)
-		return { Verdict = "deny", Reason = "matches " .. denied }
-	end
-	local wanted = offerScopes:Get()
-	local offer = if wanted then Match.offer(wanted, req.Offer) else nil
-	-- A Codex change whose files are not known is asked about when a file
-	-- pattern could have matched it.
-	local asked, unsureAsk = Match.first(ask:Get(), req.Tool, windows, cwd)
-	local why = asked or unsure or unsureAsk
-	if why then
-		mark(req.Tool.Id, "ask", why)
-		return { Verdict = "ask", Offer = offer }
-	end
-	if offer then
-		return { Offer = offer }
-	end
-	return nil
-end
-
--- Whether anything is set: only then is there a narrower.
-local function configured(): boolean
-	return #deny:Get() > 0 or #ask:Get() > 0 or offerScopes:Get() ~= nil
-end
-
-local narrowing: Handle? = nil
-
-local function arm()
-	local on = configured()
-	if on and not narrowing then
-		narrowing = Approvals:Narrow(decide)
-	elseif not on and narrowing then
-		narrowing:Remove()
-		narrowing = nil
-	end
-end
-
-arm()
-for _, list in { deny, ask, offerScopes } :: { ReadValue<any> } do
-	h7.Root:Observer(list):OnChange(arm)
-end
-
--- The gutter mark on the rows it turned into Ask or Deny.
-local function said(m: Mark): string
-	return "approvals: " .. (if m.Verdict == "deny" then "refused" else "asked") .. ", matches " .. m.Pattern
-end
-
-UI:Decorate({
-	Id = "matched",
-	Rows = "tool",
-	Place = "gutter",
-	Render = function(scope: Scope, row: ChatRow, _win: Window): Rendered
-		return scope:Computed(function(use: Use): Node?
-			local m = use(marks)[row.Id]
-			if not m then
-				return nil
+	syncing = true
+	Tasks:Spawn(function()
+		repeat
+			again = false
+			local want, bad = Rules.wanted(deny:Get(), ask:Get())
+			for _, why in bad do
+				print("approvals: skipped " .. why)
 			end
-			local refused = m.Verdict == "deny"
-			return UI.Text({ Text = "!", Color = if refused then "err" else "warn" })
-		end)
-	end,
-	OnActivate = function(row: ChatRow, win: Window)
-		local m = marks:Get()[row.Id]
-		if m then
-			UI:Toast(win, said(m))
-		end
-	end,
-})
+			local list, err = Approvals:ListRules(nil):Await()
+			if err then
+				print("approvals: could not read the rules: " .. err.message)
+				break
+			end
+			local have: { [string]: Rules.Rule } = {}
+			for _, r in list or {} do
+				if mine(r.By) and (r.Decision == "deny" or r.Decision == "ask") then
+					have[r.Id] = { Tool = r.Tool, Pattern = r.Pattern, Decision = r.Decision }
+				end
+			end
+			local add, remove = Rules.diff(have, want)
+			for _, id in remove do
+				local _, e = Approvals:RemoveRule(id):Await()
+				if e then
+					print("approvals: could not remove rule " .. id .. ": " .. e.message)
+				end
+			end
+			for _, r in add do
+				local _, e = Approvals:AddRule(r.Tool, r.Pattern, r.Decision, nil):Await()
+				if e then
+					print(string.format("approvals: could not add %s(%s): %s", r.Tool, r.Pattern, e.message))
+				end
+			end
+		until not again
+		syncing = false
+	end)
+end
+
+deny.Changed:Connect(sync)
+ask.Changed:Connect(sync)
+sync()
+
+-- The push rule. Each thread's test runs come from its log as they happen;
+-- a thread's runs before the plugin started are not known.
+local tracker = Policy.new()
+
+local function onEvent(ev: ThreadsEvent)
+	if ev.Kind == "thread.tool_call" then
+		local view = ev.Body.View
+		Policy.called(tracker, ev.Thread, ev.Body.Id, view and view.Command)
+	elseif ev.Kind == "thread.tool_result" then
+		Policy.finished(tracker, ev.Thread, ev.Body.Id, ev.Body.IsError)
+	elseif ev.Kind == "thread.approval_needed" then
+		Policy.asked(tracker, ev.Thread, ev.Body.RequestId, ev.Body.ToolUseId)
+	elseif ev.Kind == "thread.approval" then
+		Policy.answered(tracker, ev.Thread, ev.Body.RequestId, ev.Body.Decision ~= "deny")
+	elseif ev.Kind == "thread.approval_cancelled" then
+		Policy.answered(tracker, ev.Thread, ev.Body.RequestId, false)
+	elseif ev.Kind == "thread.turn_ended" then
+		Policy.turnEnded(tracker, ev.Thread, ev.Body.Status)
+	elseif ev.Kind == "thread.closed" then
+		Policy.closed(tracker, ev.Thread)
+	end
+end
+
+local listen: () -> ()
+
+local function onError(code: string, lastSeq: number, message: string)
+	print("approvals: thread events: " .. code .. " after seq " .. lastSeq .. ": " .. message)
+	-- Fell behind: listen again. A result missed meanwhile is not known.
+	if code == "h7/svc_busy" then
+		listen()
+	end
+end
+
+listen = function()
+	Threads.Events:Connect({
+		Kinds = {
+			"tool_call",
+			"tool_result",
+			"approval_needed",
+			"approval",
+			"approval_cancelled",
+			"turn_ended",
+			"closed",
+		},
+	}, onEvent, onError)
+end
+
+listen()
+
+Hooks:On("tool.check", function(req: ThreadToolCheck): ThreadToolCheckVerdict
+	return Policy.check(tracker, req, guardPush:Get())
+end)

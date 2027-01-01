@@ -1,20 +1,28 @@
-// Crash records for errors nobody caught in the window: the same format
-// as the server's (server/h7-server/src/crash.rs), as
-// `<home>/crashes/tui-<id>.json`, private, the newest 20 kept. Only the
+// Crash records for errors nobody caught in the window, in the format
+// 0.5's server wrote (server/h7-server/src/bug.rs reads them for `h7 bug`),
+// as `<home>/crashes/tui-<id>.json`, private, the newest 20 kept. Only the
 // error is written (no messages, no transcript); it stays on this
 // machine, and `h7 bug` scrubs it before anyone sees it.
 
 import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs"
 import { join } from "node:path"
 
-import { CLIENT_VERSION } from "./connection/client"
-import { encode } from "./connection/lines"
-import { PROTOCOL } from "./protocol"
+import { PROTOWIRE_VERSION } from "@h7/client"
+
+import { CLIENT_VERSION } from "./version"
 
 export const DIR = "crashes"
 /** Records kept, of all components together (as the server keeps). */
 export const KEEP = 20
 const FRAMES = 100
+
+/** Half a surrogate pair with no other half. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
+
+/** A record as one JSON line, half surrogate pairs (cut text) as U+FFFD. */
+function encode(record: unknown): string {
+  return `${JSON.stringify(record, (_key, value: unknown) => (typeof value === "string" ? value.replace(LONE_SURROGATE, "\uFFFD") : value))}\n`
+}
 
 export type Crash = {
   v: 1
@@ -105,7 +113,7 @@ export function crashOf(error: unknown, now?: Date): Crash {
     kind: "uncaught",
     recovered: false,
     version: CLIENT_VERSION,
-    protocol: PROTOCOL,
+    protocol: PROTOWIRE_VERSION,
     os: os(),
     arch: arch(),
     thread: null,
@@ -156,7 +164,7 @@ export function writeCrash(
   mkdirSync(dir, { recursive: true })
   const path = join(dir, `tui-${crash.id}.json`)
   const temp = `${path}.${process.pid}-${next++}.tmp`
-  // `encode` replaces half surrogate pairs: the server's JSON reader refuses them.
+  // Half surrogate pairs become U+FFFD: the server's JSON reader refuses them.
   const bytes = Buffer.from(encode(crash))
   closeSync(openSync(path, "wx", 0o600))
   let whole = false

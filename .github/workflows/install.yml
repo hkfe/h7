@@ -2,43 +2,63 @@ name: Install scripts
 
 # packaging/install/install.sh and install.ps1 (served at h7.adam.lol/install.sh
 # and /install.ps1) against a fake release on 127.0.0.1: a generated
-# archive for every target around this checkout's tools/h7up, and its
+# archive for every target around this checkout's packaging/h7up, and its
 # SHA256SUMS. install.sh on Linux and macOS, install.ps1 on Windows, each
 # also piped as the site tells people to run it. No network.
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "packaging/install/**"
-      - "tools/h7up/**"
+      - "packaging/h7up/**"
       - ".github/workflows/install.yml"
   push:
     branches: [staging, master]
     paths:
       - "packaging/install/**"
-      - "tools/h7up/**"
+      - "packaging/h7up/**"
       - ".github/workflows/install.yml"
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Branch, tag or SHA to check out (default: the caller's ref)."
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
+  # A newer push to a pull request or a work branch cancels the older run.
+  # Pushes to master, staging and core-0.6 never cancel each other.
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || !contains(fromJSON('["refs/heads/master","refs/heads/staging","refs/heads/core-0.6"]'), github.ref) }}
 
 jobs:
   shellcheck:
+    # Not on the core-0.6 to staging sync pull request unless labelled
+    # `ci:sync` (core-0.6's own push runs test those commits), and not on
+    # a draft: marking it ready for review runs this.
+    if: (github.event_name != 'pull_request' || github.head_ref != 'core-0.6' || contains(github.event.pull_request.labels.*.name, 'ci:sync')) && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - name: shellcheck (POSIX sh)
         run: shellcheck --shell=sh packaging/install/install.sh
       - name: Runs under dash
         run: dash -n packaging/install/install.sh
 
   scripts:
+    # Not on the core-0.6 to staging sync pull request unless labelled
+    # `ci:sync` (core-0.6's own push runs test those commits), and not on
+    # a draft: marking it ready for review runs this.
+    if: (github.event_name != 'pull_request' || github.head_ref != 'core-0.6' || contains(github.event.pull_request.labels.*.name, 'ci:sync')) && !github.event.pull_request.draft
     name: scripts (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -50,6 +70,8 @@ jobs:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - name: install.ps1 parses in Windows PowerShell 5.1
         if: runner.os == 'Windows'
         shell: powershell

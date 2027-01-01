@@ -110,9 +110,10 @@ end
 --- them as tab-separated lines (gh runs jq itself): `pr`, then a `check`
 --- per check and a `comment` per comment or review. @tsv writes a tab,
 --- line break, carriage return or backslash in a field as \t, \n, \r, \\.
-M.FIELDS = "number,state,url,mergeable,statusCheckRollup,comments,reviews"
+M.FIELDS = "number,state,url,mergeable,headRefName,statusCheckRollup,comments,reviews"
 M.JQ = table.concat({
-	"([\"pr\", (.number | tostring), (.state // \"\"), (.mergeable // \"\"), (.url // \"\")] | @tsv),",
+	"([\"pr\", (.number | tostring), (.state // \"\"), (.mergeable // \"\"), (.url // \"\"),",
+	" (.headRefName // \"\")] | @tsv),",
 	"(.statusCheckRollup[]? | [\"check\", (.__typename // \"\"), (.name // .context // \"\"), (.status // \"\"),",
 	" (.conclusion // .state // \"\"), (.detailsUrl // .targetUrl // \"\")] | @tsv),",
 	"((.comments[]?, .reviews[]?) | [\"comment\", (.id | tostring), (.author.login // \"\"), (.body // \"\")] | @tsv)",
@@ -141,6 +142,7 @@ function M.parse(text: string): any?
 				state = f[3],
 				mergeable = f[4],
 				url = f[5],
+				headRefName = f[6] or "",
 				statusCheckRollup = {},
 				comments = {},
 			}
@@ -160,6 +162,57 @@ function M.parse(text: string): any?
 		return nil
 	end
 	return pr
+end
+
+local ESCAPE = { ["\t"] = "\\t", ["\n"] = "\\n", ["\r"] = "\\r", ["\\"] = "\\\\" }
+
+local function escape(text: string): string
+	return (string.gsub(text, "[\t\n\r\\]", ESCAPE))
+end
+
+--- What a thread has seen, as the text the follower stores: a line per
+--- field, the same escapes as M.JQ's.
+function M.encode(seen: Seen): string
+	local out = {
+		"branch\t" .. escape(seen.branch),
+		"pr\t" .. seen.pr,
+		"done\t" .. (if seen.done then "1" else "0"),
+		"conflict\t" .. (if seen.conflict then "1" else "0"),
+	}
+	for _, key in seen.checks do
+		table.insert(out, "check\t" .. escape(key))
+	end
+	for _, id in seen.comments do
+		table.insert(out, "comment\t" .. escape(id))
+	end
+	return table.concat(out, "\n")
+end
+
+--- M.encode's text as what was seen; nil when it is not that.
+function M.decode(text: string): Seen?
+	local seen = M.fresh("")
+	local branch = false
+	for line in string.gmatch(text, "[^\n]+") do
+		local tab = string.find(line, "\t", 1, true)
+		if not tab then
+			return nil
+		end
+		local name, value = string.sub(line, 1, tab - 1), field(string.sub(line, tab + 1))
+		if name == "branch" then
+			seen.branch, branch = value, true
+		elseif name == "pr" then
+			seen.pr = tonumber(value) or 0
+		elseif name == "done" then
+			seen.done = value == "1"
+		elseif name == "conflict" then
+			seen.conflict = value == "1"
+		elseif name == "check" then
+			table.insert(seen.checks, value)
+		elseif name == "comment" then
+			table.insert(seen.comments, value)
+		end
+	end
+	return if branch then seen else nil
 end
 
 local function has(list: { string }, item: string): boolean

@@ -1,6 +1,8 @@
 --!strict
 -- OS notifications.
+local Json = require("../src/json")
 local Text = require("../src/text")
+local Watch = require("../src/watch")
 
 describe("the words", function()
 	it("reads quiet hours, across midnight too", function()
@@ -26,273 +28,196 @@ describe("the words", function()
 	end)
 end)
 
-describe("notes", function()
-	local h: H7TestHarness
-	local s: FakeSession
-
-	beforeEach(function()
-		h = H7Test.new()
-		s = h:Session({ Cwd = "/w/h7", Title = "fix the secret leak" })
+describe("json", function()
+	it("reads the log's JSON", function()
+		local v = Json.decode("{\"a\":\"x\\u00e9\\n\",\"b\":[1,-2.5e1,true,null],\"c\":{},\"d\":\"12\"}")
+		expect(v.a):toBe("xé\n")
+		expect(v.b[1]):toBe(1)
+		expect(v.b[2]):toBe(-25)
+		expect(v.b[3]):toBe(true)
+		expect(v.d):toBe("12")
 	end)
 
-	local function turn(ms: number, result: { [string]: any }?)
-		h:Fire("Sessions.TurnStarted", s)
-		h.Clock:Advance(ms)
-		local r: { [string]: any } =
-			{ Id = "t" .. h.Clock:Now(), AtMs = h.Clock:Now(), IsError = false, Interrupted = false }
-		for k, v in result or {} do
-			r[k] = v
-		end
-		h:Fire("Sessions.TurnEnded", s, r)
+	it("says why it cannot read", function()
+		local v, err = Json.decode("{\"a\":")
+		expect(v):toBeNil()
+		expect(err).never:toBeNil()
+		expect((Json.decode("[1] 2"))):toBeNil()
+	end)
+end)
+
+describe("notes", function()
+	local T = "node/thread/1"
+	local function opts(): Watch.Options
+		return { needsYou = true, finished = true, finishedAfterS = 30, errors = true, limits = true, previews = false }
+	end
+	-- One entry, live; the notes it calls for.
+	local function feed(s: Watch.State, kind: string, data: any, at: number?, o: Watch.Options?): { Watch.Action }
+		return Watch.apply(s, T, kind, data, at or 0, true, o or opts())
+	end
+	local function started(): Watch.State
+		local s = Watch.new()
+		Watch.apply(s, T, "thread.created", { cwd = "/home/me/proj", title = "Fix the bug" }, 0, false, opts())
+		return s
 	end
 
-	-- parity: P-NOTIFY-01
-	it("tells you an approval still waits after needs_you_after_s", function()
-		h:Start()
-		local p = h:Approval(s, { Tool = { Name = "Bash", Target = "cargo test" } })
-		h.Clock:Advance(14000)
-		expect(#h.Notes):toBe(0)
-		h.Clock:Advance(1000)
-		expect(#h.Notes):toBe(1)
-		local note = h.Notes[1]
-		expect(note.Title):toBe("h7 needs you")
+	it("waits on an approval, then tells you while it still waits", function()
+		local s = started()
+		local out = feed(
+			s,
+			"thread.approval_needed",
+			{ request_id = "r1", tool = "Bash", input_json = "{\"command\":\"rm x\"}" }
+		)
+		expect(out[1].Wait):toBe("r1")
+		local note = Watch.needs(s, T, "r1", false) :: Watch.Note
+		expect(note.Title):toBe("proj needs you")
 		expect(note.Body):toBe("Allow Bash?")
 		expect(note.Urgency):toBe("critical")
-		expect(note.Tag):toBe("h7-s1")
-		expect(note.Session):toBe(s)
-		h:ResolveApproval(p, "allowed")
+		expect((Watch.needs(s, T, "r1", true) :: Watch.Note).Body):toBe("Allow Bash: rm x?")
 	end)
 
-	it("says nothing for an approval answered in time", function()
-		h:Start()
-		local p = h:Approval(s, { Tool = { Name = "Bash" } })
-		h.Clock:Advance(5000)
-		h:ResolveApproval(p, "allowed")
-		h.Clock:Advance(20000)
-		expect(#h.Notes):toBe(0)
-	end)
-
-	it("says nothing for an approval on screen that you look at", function()
-		local win = h:Window({ Session = s })
-		h:Start()
-		local p = h:Approval(s, { Tool = { Name = "Bash" } })
-		h:SeeApproval(p)
-		h.Clock:Advance(15000)
-		expect(#h.Notes):toBe(0)
-
-		-- Seen, but you walked away: it waits for you all the same.
-		local q = h:Approval(s, { Tool = { Name = "Edit" } })
-		h:SeeApproval(q)
-		win.Focused:Set(false)
-		h.Clock:Advance(15000)
-		expect(#h.Notes):toBe(1)
-		expect(h.Notes[1].Body):toBe("Allow Edit?")
+	it("says nothing for an approval answered or cancelled in time", function()
+		local s = started()
+		feed(s, "thread.approval_needed", { request_id = "r1", tool = "Bash", input_json = "{}" })
+		feed(s, "thread.approval", { request_id = "r1", decision = "allow" })
+		expect(Watch.needs(s, T, "r1", false)):toBeNil()
+		feed(s, "thread.question", { request_id = "q1", questions = { { question = "Which?" } } })
+		feed(s, "thread.approval_cancelled", { request_id = "q1" })
+		expect(Watch.needs(s, T, "q1", false)):toBeNil()
 	end)
 
 	it("tells you about a question, its text only with previews", function()
-		h:Start()
-		local input = { questions = { { question = "Which database?" } } }
-		h:Approval(s, { Tool = { Name = "AskUserQuestion", Kind = "other", Input = input } })
-		h.Clock:Advance(15000)
-		expect(h.Notes[1].Title):toBe("h7 has a question")
-		expect(h.Notes[1].Body):toBe("Claude asks you something")
-
-		h:SetSetting("previews", true)
-		h:Approval(s, { Tool = { Name = "AskUserQuestion", Kind = "other", Input = input } })
-		h.Clock:Advance(15000)
-		expect(h.Notes[2].Body):toBe("Which database?")
+		local s = started()
+		feed(s, "thread.question", { request_id = "q1", questions = { { question = "Which one?" } } })
+		expect((Watch.needs(s, T, "q1", false) :: Watch.Note).Body):toBe("The agent asks you something")
+		expect((Watch.needs(s, T, "q1", true) :: Watch.Note).Body):toBe("Which one?")
+		expect((Watch.needs(s, T, "q1", true) :: Watch.Note).Title):toBe("Fix the bug has a question")
 	end)
 
-	-- parity: P-NOTIFY-02
-	it("tells you a long turn finished while nobody looks", function()
-		h:Start()
-		turn(72000, { DurationMs = 72000, LastText = "All green." })
-		expect(#h.Notes):toBe(1)
-		expect(h.Notes[1].Title):toBe("h7 finished")
-		expect(h.Notes[1].Body):toBe("Done after 1m 12s")
-		expect(h.Notes[1].Urgency):toBe("normal")
+	it("waits on nothing when needs_you is off", function()
+		local o = opts()
+		o.needsYou = false
+		expect(#feed(started(), "thread.approval_needed", { request_id = "r1", tool = "Bash" }, 0, o)):toBe(0)
 	end)
 
-	it("times a turn that reports no duration, and skips short ones", function()
-		h:Start()
-		turn(10000)
-		expect(#h.Notes):toBe(0)
-		h.Clock:Advance(20000)
-		turn(45000)
-		expect(h.Notes[1].Body):toBe("Done after 45s")
+	it("tells you a long turn finished, and times one that reports no duration", function()
+		local s = started()
+		feed(s, "thread.turn_started", {}, 1000)
+		local out = feed(s, "thread.turn_ended", { status = "completed", duration_ms = "45000" }, 46000)
+		expect((out[1].Note :: Watch.Note).Title):toBe("proj finished")
+		expect((out[1].Note :: Watch.Note).Body):toBe("Done after 45s")
+		feed(s, "thread.turn_started", {}, 100000)
+		out = feed(s, "thread.turn_ended", { status = "completed", duration_ms = "0" }, 172000)
+		expect((out[1].Note :: Watch.Note).Body):toBe("Done after 1m 12s")
+		feed(s, "thread.turn_started", {}, 200000)
+		expect(#feed(s, "thread.turn_ended", { status = "completed", duration_ms = "5000" }, 205000)):toBe(0)
 	end)
 
-	it("says nothing about a turn you look at, unless when_looking", function()
-		local win = h:Window({ Session = s })
-		h:Start()
-		turn(60000)
-		expect(#h.Notes):toBe(0)
-
-		-- Idle for over two minutes: nobody looks.
-		win.IdleMs:Set(130000)
-		turn(60000)
-		expect(#h.Notes):toBe(1)
-
-		win.IdleMs:Set(0)
-		h:SetSetting("when_looking", true)
-		h.Clock:Advance(20000)
-		turn(60000)
-		expect(#h.Notes):toBe(2)
+	it("adds the reply's first line with previews", function()
+		local o = opts()
+		o.previews = true
+		local s = started()
+		feed(s, "thread.turn_started", {}, 0, o)
+		feed(s, "thread.text", { text = "All done.\nMore" }, 0, o)
+		local out = feed(s, "thread.turn_ended", { status = "completed", duration_ms = "40000" }, 40000, o)
+		expect((out[1].Note :: Watch.Note).Title):toBe("Fix the bug finished")
+		expect((out[1].Note :: Watch.Note).Body):toBe("Done after 40s: All done.")
 	end)
 
-	-- parity: P-NOTIFY-03
-	it("tells you a turn failed or the agent stopped mid-turn", function()
-		h:Start()
-		h:Fire("Sessions.TurnStarted", s)
-		h:Fire("Sessions.Notice", s, { Level = "error", Text = "API error 529" })
-		h:Fire("Sessions.TurnEnded", s, { Id = "t1", AtMs = 0, IsError = true, Interrupted = false })
-		expect(h.Notes[1].Title):toBe("h7 failed")
-		expect(h.Notes[1].Body):toBe("The turn ended with an error")
-
-		-- Core sends every notice as "info" today: no reason, even with previews.
-		h:SetSetting("previews", true)
-		h.Clock:Advance(20000)
-		h:Fire("Sessions.TurnStarted", s)
-		h:Fire("Sessions.Notice", s, { Level = "info", Text = "compacting" })
-		h:Fire("Sessions.TurnEnded", s, { Id = "t2", AtMs = 0, IsError = true, Interrupted = false })
-		expect(h.Notes[2].Body):toBe("The turn ended with an error")
-		h.Clock:Advance(20000)
-		h:Fire("Sessions.TurnStarted", s)
-		h:Fire("Sessions.Notice", s, { Level = "error", Text = "API error 529" })
-		h:Fire("Sessions.TurnEnded", s, { Id = "t3", AtMs = 0, IsError = true, Interrupted = false })
-		expect(h.Notes[3].Body):toBe("API error 529")
-		h:SetSetting("previews", false)
-
-		h.Clock:Advance(20000)
-		h:Fire("Sessions.TurnStarted", s)
-		h:Fire("Sessions.Ended", s, "exit code 1")
-		expect(h.Notes[4].Title):toBe("h7 stopped")
-		expect(h.Notes[4].Body):toBe("Claude stopped mid-turn")
+	it("tells you a turn failed, with the reason only with previews", function()
+		local s = started()
+		feed(s, "thread.turn_started", {})
+		feed(s, "thread.notice", { level = "error", text = "API down" })
+		local out = feed(s, "thread.turn_ended", { status = "failed", duration_ms = "1" })
+		expect((out[1].Note :: Watch.Note).Title):toBe("proj failed")
+		expect((out[1].Note :: Watch.Note).Body):toBe("The turn ended with an error")
 	end)
 
-	it("says nothing when you stop a turn, or when an idle thread ends", function()
-		h:Start()
-		turn(60000, { Interrupted = true })
-		h:Fire("Sessions.Ended", s, "closed")
-		expect(#h.Notes):toBe(0)
+	it("says nothing when you stop a turn", function()
+		local s = started()
+		feed(s, "thread.turn_started", {})
+		expect(#feed(s, "thread.turn_ended", { status = "interrupted", duration_ms = "99000" })):toBe(0)
 	end)
 
-	it("says nothing when you close a thread in the middle of a turn", function()
-		h:Start()
-		h:Fire("Sessions.TurnStarted", s)
-		h.Clock:Advance(60000)
-		h:Fire("Sessions.Ended", s, "closed")
-		h:Fire("Sessions.Closed", s)
-		expect(#h.Notes):toBe(0)
-	end)
-
-	-- parity: P-NOTIFY-04
-	it("sends nothing in quiet hours", function()
-		h:Start()
-		local function minute(): number
-			local t = os.date("*t", h.Clock:Now() // 1000)
-			return t.hour * 60 + t.min
-		end
-		local function at(m: number): string
-			m %= 24 * 60
-			return string.format("%02d:%02d", m // 60, m % 60)
-		end
-		local now = minute()
-		h:SetSetting("quiet_hours", at(now - 60) .. "-" .. at(now + 60))
-		local p = h:Approval(s, { Tool = { Name = "Bash" } })
-		h.Clock:Advance(15000)
-		turn(60000)
-		expect(#h.Notes):toBe(0)
-		h:ResolveApproval(p, "denied")
-
-		h:SetSetting("quiet_hours", at(now + 120) .. "-" .. at(now + 180))
-		h.Clock:Advance(20000)
-		turn(60000)
-		expect(#h.Notes):toBe(1)
-	end)
-
-	-- parity: P-NOTIFY-05
-	it("keeps titles, commands, questions and replies out without previews", function()
-		h:Start()
-		h:Approval(s, { Tool = { Name = "Bash", Target = "curl -H 'token: abc' x" } })
-		h.Clock:Advance(15000)
-		h.Clock:Advance(20000)
-		turn(60000, { LastText = "The secret is 42" })
-		h.Clock:Advance(20000)
-		h:Fire("Sessions.TurnStarted", s)
-		h:Fire("Sessions.Notice", s, { Level = "error", Text = "token abc refused" })
-		h:Fire("Sessions.TurnEnded", s, { Id = "t9", AtMs = 0, IsError = true, Interrupted = false })
-		expect(#h.Notes):toBe(3)
-		for _, note in h.Notes do
-			local all = note.Title .. " " .. note.Body
-			for _, secret in { "secret", "leak", "token", "abc", "curl", "42" } do
-				expect(string.find(all, secret, 1, true)):toBeNil()
-			end
-		end
-
-		h:SetSetting("previews", true)
-		h.Clock:Advance(20000)
-		turn(60000, { LastText = "All green." })
-		expect(h.Notes[4].Title):toBe("fix the secret leak finished")
-		expect(h.Notes[4].Body):toBe("Done after 1m 0s: All green.")
+	it("tells you the agent stopped mid-turn, not when you close a thread", function()
+		local s = started()
+		feed(s, "thread.turn_started", {})
+		local out = feed(s, "thread.closed", { reason = "agent exited" })
+		expect((out[1].Note :: Watch.Note).Title):toBe("proj stopped")
+		s = started()
+		feed(s, "thread.turn_started", {})
+		expect(#feed(s, "thread.closed", { reason = "closed" })):toBe(0)
+		expect(#feed(started(), "thread.closed", { reason = "agent exited" })):toBe(0)
 	end)
 
 	it("names a thread by the name you gave it", function()
-		s:Set("Name", "release")
-		h:Start()
-		turn(60000)
-		expect(h.Notes[1].Title):toBe("release finished")
+		local s = started()
+		feed(s, "thread.renamed", { title = "Release" })
+		feed(s, "thread.turn_started", {})
+		local out = feed(s, "thread.turn_ended", { status = "failed" })
+		expect((out[1].Note :: Watch.Note).Title):toBe("Release failed")
 	end)
 
-	-- parity: P-NOTIFY-06
-	it("drops a second note within 10 s for one thread; critical always passes", function()
-		h:Start()
-		turn(60000)
-		h:Fire("Sessions.TurnStarted", s)
-		h:Fire("Sessions.TurnEnded", s, { Id = "t2", AtMs = 0, IsError = true, Interrupted = false })
-		expect(#h.Notes):toBe(1)
-
-		h:SetSetting("needs_you_after_s", 0)
-		h:Approval(s, { Tool = { Name = "Bash" } })
-		h.Clock:Advance(0)
-		expect(#h.Notes):toBe(2)
-		expect(h.Notes[2].Urgency):toBe("critical")
+	it("sends nothing for history", function()
+		local s = Watch.new()
+		local out = Watch.apply(s, T, "thread.turn_ended", { status = "failed" }, 0, false, opts())
+		expect(#out):toBe(0)
+		expect(#Watch.apply(s, T, "thread.approval_needed", { request_id = "r" }, 0, false, opts())):toBe(0)
+		-- A request from history still waiting is still pending.
+		expect(Watch.needs(s, T, "r", false)).never:toBeNil()
 	end)
 
 	it("tells you at 95% of a usage limit and when it resets", function()
-		h:Start()
-		s:Set("Limits", { Session = 0.9, Limited = false })
-		expect(#h.Notes):toBe(0)
-		s:Set("Limits", { Session = 0.96, Limited = false })
-		expect(h.Notes[1].Title):toBe("Usage at 96%")
-		expect(h.Notes[1].Body):toBe("of the 5-hour limit")
-		s:Set("Limits", { Session = 1, Limited = true })
-		h.Clock:Advance(20000)
-		s:Set("Limits", { Session = 0, Limited = false })
-		expect(h.Notes[2].Title):toBe("Usage limit reset")
-
-		h:SetSetting("limits", false)
-		h.Clock:Advance(20000)
-		s:Set("Limits", { Weekly = 0.97, Limited = false })
-		expect(#h.Notes):toBe(2)
+		local s = started()
+		expect(#feed(s, "thread.limits", { session = 0.5, weekly = 0.2, limited = false })):toBe(0)
+		local out = feed(s, "thread.limits", { session = 0.96, weekly = 0.2, limited = false })
+		expect((out[1].Note :: Watch.Note).Title):toBe("Usage at 96%")
+		expect((out[1].Note :: Watch.Note).Body):toBe("of the 5-hour limit")
+		out = feed(s, "thread.limits", { session = 0.97, weekly = 0.96, limited = true })
+		expect((out[1].Note :: Watch.Note).Body):toBe("of the weekly limit")
+		out = feed(s, "thread.limits", { session = 0, weekly = 0.1, limited = false })
+		expect((out[1].Note :: Watch.Note).Title):toBe("Usage limit reset")
 	end)
 
 	it("does not call a closed limited thread a reset", function()
-		local other = h:Session({ Cwd = "/w/api" })
-		h:Start()
-		other:Set("Limits", { Session = 1, Limited = true })
-		s:Set("Limits", { Session = 0.5, Limited = false })
-		h.Clock:Advance(20000)
-		h:Fire("Sessions.Closed", other)
-		h.Clock:Advance(20000)
-		expect(#h.Notes):toBe(1)
-		expect(h.Notes[1].Title):toBe("Usage at 100%")
+		local s = started()
+		feed(s, "thread.limits", { session = 1, weekly = 0.5, limited = true })
+		local out = feed(s, "thread.closed", { reason = "closed" })
+		expect(#out):toBe(0)
+	end)
+end)
 
-		-- A thread still open that is no longer limited: that is a reset.
-		s:Set("Limits", { Session = 1, Limited = true })
-		expect(h.Notes[2].Title):toBe("Usage at 100%")
-		h.Clock:Advance(20000)
-		s:Set("Limits", { Session = 0, Limited = false })
-		expect(h.Notes[3].Title):toBe("Usage limit reset")
+describe("notifications on H7", function()
+	it("reads a thread again from the start when its log is not where it was", function()
+		local T1 = "h7://you/laptop/thread/t1"
+		local CREATED = {
+			Seq = 1,
+			Hash = "h1",
+			Kind = "thread.created",
+			TimeMs = 0,
+			Json = "{\"cwd\":\"/work/api\"}",
+			Taint = 0,
+		}
+		local moved = false
+		local h = H7Test.new()
+		h:Stub("Threads", "Transcript", function(args)
+			if args.AfterSeq == 0 then
+				return { CREATED }
+			end
+			if not moved then
+				moved = true
+				return H7Test.Error("h7/threads_bad_position", "the log is not where it was")
+			end
+			return {}
+		end)
+		h:Start()
+		h:Emit("Threads", "Appended", { Thread = T1, Seq = 1, Kind = "thread.created", FromSeq = 0 })
+		h:Advance(0)
+		local from: { number } = {}
+		for _, c in h:Calls("Threads") do
+			table.insert(from, c.Args.AfterSeq)
+		end
+		expect(from):toEqual({ 0, 1, 0, 1 })
+		expect(h:Status().Status):toBe("running")
 	end)
 end)

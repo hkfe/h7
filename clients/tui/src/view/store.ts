@@ -4,10 +4,10 @@
 // its tree, leaves the view as it was and asks the server for a fresh
 // mount (`view.resync`).
 //
-// The ops are those of h7-protocol's `view::ops`: a path names a node by
+// The ops of a view: a path names a node by
 // child indices from the root, and the ops of one patch apply in order.
 
-import type { ServerMessage, ViewNode, ViewOp, ViewSurface } from "../protocol"
+import type { ServerMessage, ViewNode, ViewOp, ViewSurface } from "../model"
 
 export type ViewMessage = Extract<ServerMessage, { type: "view.mount" | "view.patch" | "view.unmount" }>
 
@@ -119,7 +119,7 @@ export function applyOp(tree: ViewNode, op: ViewOp): ViewNode | undefined {
   }
 }
 
-/** What segments are drawn by, lowest first: `order`, then the plugin name, then the rest of the view id (h7-protocol's `segment_key`). */
+/** What segments are drawn by, lowest first: `order`, then the plugin name, then the rest of the view id. */
 export function segmentKey(order: number, view: string): [number, string, string] {
   const at = view.indexOf("/")
   return at < 0 ? [order, view, ""] : [order, view.slice(0, at), view.slice(at + 1)]

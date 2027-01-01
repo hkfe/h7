@@ -1,47 +1,27 @@
 --!strict
--- fork: /fork [name] branches this thread into a new chat and opens it.
+-- fork: /fork [name] branches this thread into a new thread.
 --
--- The new thread has this thread's transcript; its first message starts a
--- chat of its own, and this one is left as it was. It is named `name`, or
--- "fork: <this chat's name>". In transcript mode, the fork ends at the
--- focused row.
+-- The new thread has this thread's conversation; its first message forks
+-- the agent's session, and this one is left as it was. It is named `name`,
+-- or "fork: <this chat's name>".
 
 local Input = h7:GetService("Input")
-local UI = h7:GetService("UI")
-local Chat = h7:GetService("Chat")
-local Tasks = h7:GetService("Tasks")
+local Thread = h7:GetService("Thread")
 
--- The entry a transcript row stands for: a folded batch's row is
--- "batch:<first tool call id>".
-local function entryOf(row: ChatRow?): string?
-	if not row then
-		return nil
+local Title = require("./title")
+
+-- The return value is the reply, in the window that ran it.
+Input:Command("fork", function(inv)
+	local thread = inv.Thread
+	if not thread or thread == "" then
+		return { Text = "fork: open a thread first", Tone = "warn" }
 	end
-	return string.match(row.Id, "^batch:(.+)$") or row.Id
-end
-
-Input:Command({
-	Name = "fork",
-	Description = "Branch this thread into a new chat: /fork [name]",
-	Args = "[name]",
-	Run = function(inv: Invocation)
-		local session = inv.Session
-		if not session then
-			UI:Toast(inv.Window, "fork: open a thread first", "warn")
-			return
-		end
-		local name = inv.Args
-		-- A command's Run cannot wait: the copy is awaited in a task.
-		Tasks:Spawn(function()
-			local new, err = Chat:Fork(session, {
-				Name = if name ~= "" then name else nil,
-				AtEntry = entryOf(inv.Row),
-			}):Await()
-			if not new then
-				UI:Toast(inv.Window, "fork: " .. (if err then err.message else "the chat was not copied"), "warn")
-				return
-			end
-			inv.Window:OpenSession(new)
-		end)
-	end,
-})
+	local new, err = Thread:At(thread):Fork(nil, Title.of(inv.Args)):Await()
+	if err or not new then
+		return {
+			Text = "fork: " .. (if err and err.message then err.message else "the thread was not copied"),
+			Tone = "warn",
+		}
+	end
+	return { Text = "forked into a new thread: pick it in the chat list", Tone = "normal" }
+end)

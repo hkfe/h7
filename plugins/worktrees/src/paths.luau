@@ -38,22 +38,17 @@ function M.clean(path: string): string
 	return root .. table.concat(parts, "/")
 end
 
-local function absolute(path: string): boolean
-	return string.match(path, "^[/\\]") ~= nil or string.match(path, "^%a:[/\\]") ~= nil
+--- The folder for branch's worktree: <main>/.worktrees/<branch>, inside
+--- the repository so it stays in the workspace. Slashes in the branch
+--- become dashes.
+function M.worktree(main: string, branch: string): string
+	return M.clean(main) .. "/.worktrees/" .. (string.gsub(branch, "/", "-"))
 end
 
---- The folder for branch's worktree: <main>.worktrees/<branch>, or
---- <dir>/<repo>/<branch> with the dir setting (a relative dir starts at
---- the main repository). Slashes in the branch become dashes.
-function M.worktree(main: string, branch: string, dir: string?): string
-	main = M.clean(main)
-	local base = main .. ".worktrees"
-	if dir and dir ~= "" then
-		local repo = string.match(main, "[^/]+$") or main
-		local root = if absolute(dir) then dir else main .. "/" .. dir
-		base = M.clean(root) .. "/" .. repo
-	end
-	return base .. "/" .. (string.gsub(branch, "/", "-"))
+--- Whether path is folder or inside it.
+function M.inside(path: string, folder: string): boolean
+	local p, f = M.clean(path), M.clean(folder)
+	return p == f or string.sub(p, 1, #f + 1) == f .. "/"
 end
 
 return M

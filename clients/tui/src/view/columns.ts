@@ -1,7 +1,7 @@
 // Laying out a script's list columns, and its `ago` cells: plain data to
 // lines, shared by the list (`ui/list`) and plugin views (`view/collections`).
 
-import type { Column } from "../protocol"
+import type { Column } from "../model"
 import { type Line, clip, plain, span, width } from "./text"
 
 /** `▌`, the mark, a space: the glyph is in column 3. */

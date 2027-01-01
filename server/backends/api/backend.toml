@@ -1,0 +1,84 @@
+# The Claude API with no process: light agents (spec 7.3, 11).
+[backend]
+id = "api"
+name = "Claude API"
+kind = "api"
+protocol = "anthropic-messages"
+
+[capabilities]
+fork = true
+resume = true
+subagents = "none"
+images = true
+text_deltas = true
+thinking = true
+cost = true
+context = true
+model_live = true
+effort = "per-turn"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+
+# Which tool calls H7's tool.check hook sees (plugin API v3 8.6): every
+# one, as H7 runs the tools itself and gates each call.
+[hooks]
+tool_check = "all"
+
+# How the agent gets plugin tools (plugin API v3 14.1): H7 runs them
+# itself, as ApiTools, and gates each call. No MCP.
+[tools]
+plugin_tools = "native"
+
+[[models]]
+id = "claude-opus-5-6"
+name = "Claude Opus 5.6"
+description = "The default; needs 30-day data retention"
+context = 1000000
+max_output = 128000
+price_input_per_mtok = 4.0
+price_output_per_mtok = 20.0
+price_cache_read_per_mtok = 0.4
+price_cache_write_per_mtok = 5.0
+default_effort = "medium"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+default = true
+
+[[models]]
+id = "claude-sonnet-5-6"
+name = "Claude Sonnet 5.6"
+context = 1000000
+max_output = 128000
+price_input_per_mtok = 2.0
+price_output_per_mtok = 10.0
+price_cache_read_per_mtok = 0.2
+price_cache_write_per_mtok = 2.5
+default_effort = "medium"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+
+[[models]]
+id = "claude-haiku-5-5"
+name = "Claude Haiku 5.5"
+context = 1000000
+max_output = 128000
+price_input_per_mtok = 0.10
+price_output_per_mtok = 0.50
+price_cache_read_per_mtok = 0.01
+price_cache_write_per_mtok = 0.125
+default_effort = "medium"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+
+[settings.api_key]
+type = "string"
+description = "The Claude API key, from the vault; added at send time only"
+secret = true
+required = true
+
+[settings.effort]
+type = "enum"
+description = "Effort for each request (sent explicitly)"
+choices = ["low", "medium", "high", "xhigh", "max"]
+default = "medium"
+
+[settings.max_tokens]
+type = "integer"
+description = "Output cap per streamed request"
+default = 64000

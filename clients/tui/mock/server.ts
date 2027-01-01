@@ -1,11 +1,11 @@
-// A stand-in for h7-server, for tests and `bun run dev:mock`: it speaks
-// the protocol and replays scripted sessions. Never shipped.
+// A stand-in for the server behind the App's Server port, for tests: it
+// takes the App's requests and replays scripted sessions, in memory (each
+// window is a MockClient). Never shipped.
 
-import { createServer, type Server as NetServer, type Socket } from "node:net"
-
-import { encode, LineReader } from "../src/connection/lines"
 import { userItem } from "../src/view/transcript"
-import { type Attachment, type Chat, type Chip, type ClientMessage, type Command, type ErrorCode, type Event, MIN_PROTOCOL, PROTOCOL, type Queued, type SendState, type ServerMessage, type SessionInfo, type UiPiece, type ViewCaps, type ViewNode, type ViewOp } from "../src/protocol"
+import { type Attachment, type Chat, type Chip, type ClientMessage, type Command, type ErrorCode, type Event, type Queued, type SendState, type ServerMessage, type SessionInfo, type UiPiece, type ViewNode, type ViewOp } from "../src/model"
+import { MockClient } from "./client"
+import { catalogCommand, MockCatalog, mockModels, threadAt } from "./catalog"
 import { withView } from "./view"
 
 /** How often the server looks whether a held interrupt can go (`ASK_POLL`). */
@@ -38,13 +38,6 @@ function utf8Start(text: string, most: number): [string, number] {
     end += ch.length
   }
   return [text.slice(0, end), bytes]
-}
-
-/** A record as a client of `protocol` reads it: a protocol-6 one gets no queue. */
-function recordFor(info: SessionInfo, protocol: number | undefined): SessionInfo {
-  if ((protocol ?? PROTOCOL) >= 7 || info.queued === undefined) return info
-  const { queued: _, ...old } = info
-  return old
 }
 
 export interface Turn {
@@ -98,20 +91,6 @@ export const BUILTINS: Command[] = [
   { name: "panel", description: "Toggle a panel", source: "script", detail: "demo.luau", runs: true },
 ]
 
-/**
- * As h7-server's `session.send` for a client with `commands.claude`:
- * `/claude:name rest` goes to Claude as `/name rest`, unless `claude:name`
- * is a real command; an H7 built-in's name is refused.
- */
-export function claudeText(text: string, commands: Command[]): string | { error: string } {
-  const name = /^\/(claude:\S*)/.exec(text)?.[1]
-  if (name === undefined) return text
-  const claude = name.slice("claude:".length)
-  if (claude === "" || commands.some((c) => c.name === name && c.sends === undefined)) return text
-  if (commands.some((c) => c.source === "h7" && c.name === claude)) return { error: `/${name}: H7's /${claude} stands in for Claude's, which is not sent` }
-  return `/${claude}${text.slice(1 + name.length)}`
-}
-
 interface Session {
   info: SessionInfo
   seq: number
@@ -148,135 +127,22 @@ function withContext(chips: Chip[], text: string): string {
   return chips.map((c) => `<context source="${attr(`${c.plugin}: ${c.title}`)}">\n${c.body.replaceAll("</context>", "&lt;/context>")}\n</context>\n\n`).join("") + text
 }
 
-/** As h7-protocol reads a declaration's `view` (`ViewCaps`): why it cannot, if it cannot. Any protocol: the hello is read whole first. */
-function viewReadError(view: unknown): string | undefined {
-  if (typeof view !== "object" || view === null || Array.isArray(view)) return "declaration.view: not an object"
-  const caps = view as Partial<Record<keyof ViewCaps, unknown>>
-  if (caps.anim !== undefined && typeof caps.anim !== "boolean") return "declaration.view.anim: not a boolean"
-  if (caps.color !== undefined && typeof caps.color !== "string") return "declaration.view.color: not a string"
-  const columns = caps.min_columns
-  if (columns !== undefined && columns !== null && !(Number.isInteger(columns) && (columns as number) >= 0 && (columns as number) < 2 ** 32))
-    return "declaration.view.min_columns: not a whole number"
-  // Absent is an empty list; `null` is not a list (serde's `default` reads only absent).
-  for (const field of ["components", "surfaces"] as const) {
-    const names = caps[field]
-    if (names !== undefined && !(Array.isArray(names) && names.every((name) => typeof name === "string")))
-      return `declaration.view.${field}: not a list of names`
-  }
-  return undefined
-}
-
-/** As h7-protocol's `ViewCaps` reading and `check`: why a declaration's `view` is refused, if it is. */
-export function viewCapsError(view: unknown): string | undefined {
-  const unread = viewReadError(view)
-  if (unread) return unread
-  const caps = view as Partial<Record<keyof ViewCaps, unknown>>
-  const lists: [string, string[], number][] = [
-    ["components", (caps.components ?? []) as string[], 256],
-    ["surfaces", (caps.surfaces ?? []) as string[], 32],
-  ]
-  for (const [field, names, most] of lists) {
-    if (names.length > most) return `declaration.view.${field}: at most ${most}`
-    for (const name of names) {
-      const n = [...name].length
-      if (n === 0 || n > 32 || /[\u0000-\u001f\u007f-\u009f]/.test(name))
-        return `declaration.view.${field}: names of 1 to 32 characters`
-    }
-  }
-  return undefined
-}
-
-const isU32 = (n: unknown) => Number.isInteger(n) && (n as number) >= 0 && (n as number) < 2 ** 32
-// serde refuses a u64 past 2^64 - 1 (and 1e20, say, is one). JSON.parse rounds
-// anything above about 2^64 - 2048 to 2^64, so this bound is only about 2^64.
-const isU64 = (n: unknown) => Number.isInteger(n) && (n as number) >= 0 && (n as number) < 2 ** 64
-
-/** As h7-protocol's `ClientDeclaration::check` of `caps`: why they are refused, if they are. */
-export function capsError(caps: unknown): string | undefined {
-  if (!Array.isArray(caps) || !caps.every((cap) => typeof cap === "string")) return "declaration.caps: not a list of names"
-  if (caps.length > 64) return "declaration.caps: at most 64"
-  const bad = caps.findIndex((cap) => !/^[a-z0-9._-]{1,32}$/.test(cap))
-  return bad >= 0 ? `declaration.caps[${bad}]: not 1 to 32 of a-z 0-9 . _ -` : undefined
-}
-
-/** A declaration's `view`, as h7-server reads it: `null` is absent. */
-const viewError = (view: unknown) => (view === undefined || view === null ? undefined : viewCapsError(view))
-
-/** As h7-server reads a hello's declaration, at any protocol (6 too, which then ignores it): why it cannot, if it cannot. */
-function declarationReadError(declared: unknown): string | undefined {
-  if (declared === undefined || declared === null) return undefined
-  if (typeof declared !== "object" || Array.isArray(declared)) return "declaration: not an object"
-  const fields = declared as Record<string, unknown>
-  // As h7-protocol's `ClientDeclaration`: these have no default.
-  for (const field of ["kind", "name", "version", "instance"]) {
-    if (typeof fields[field] !== "string") return `declaration.${field}: not a string`
-  }
-  const { caps, view } = fields
-  if (caps !== undefined && !(Array.isArray(caps) && caps.every((cap) => typeof cap === "string"))) return "declaration.caps: not a list of names"
-  return view === undefined || view === null ? undefined : viewReadError(view)
-}
-
-/** As h7-server reads a `view.*` request: why it cannot, if it cannot. */
-export function viewRequestError(m: Record<string, unknown>): string | undefined {
-  if (!["view.event", "view.resync", "view.size"].includes(m.type as string)) return `not a request: unknown type ${m.type}`
-  if (!isU64(m.id)) return `${m.type}.id: not a whole number`
-  if (m.type === "view.size") {
-    if (!isU64(m.window)) return "view.size.window: not a whole number"
-    if (!isU32(m.columns) || !isU32(m.rows)) return "view.size: columns and rows are whole numbers"
-    return undefined
-  }
-  if (typeof m.view !== "string") return `${m.type}.view: not a string`
-  if (m.type === "view.resync") return undefined
-  if (!Array.isArray(m.node) || !m.node.every(isU32)) return "view.event.node: not a list of child indices"
-  // Any name is read (an unknown one as `other`), but only a name.
-  if (typeof m.event !== "string") return "view.event.event: not a string"
-  if (!isU64(m.rev)) return "view.event.rev: not a whole number"
-  return undefined
-}
-
-/** As h7-server: an id an error repeats is cut to 64 characters. */
-function cutId(id: string): string {
-  const chars = [...id]
-  return chars.length > 64 ? `${chars.slice(0, 64).join("")}...` : id
-}
-
 /** The capabilities the mock grants: h7-server's `caps::ALL` but `ui.form`, `debug` and `debug.lock` (it answers no `debug.*`). */
-const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "lanes", "output.delta", "commands.claude", "update", "view", "chips", "clipboard", "approvals.seen"]
-
-/** What a debug client may ask, as h7-server: the lists (and `debug.*`, which the mock does not grant). */
-const READ_ONLY = new Set(["sessions.list", "chats.list", "backends.list"])
-
-/** What a client without `errors.v2` is sent instead of a newer code, as the server's `ErrorCode::older`. */
-function older(code: ErrorCode): ErrorCode {
-  switch (code) {
-    case "overloaded":
-    case "deadline_exceeded":
-    case "unavailable":
-      return "busy"
-    case "unauthorized":
-    case "forbidden":
-    case "cancelled":
-    case "too_large":
-      return "bad_request"
-    case "unknown":
-      return "internal"
-    default:
-      return code
-  }
-}
+const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "lanes", "output.delta", "update", "view", "chips", "clipboard", "approvals.seen", "window.state"]
+/** The services the mock lists as an H7 0.6 server does, whatever the client declared: its catalog and the shared actions. Not as an older server (`caps` given). */
+const SERVICE_CAPS = ["catalog.v1", "actions.v1"]
 
 interface Connection {
-  socket: Socket
-  helloDone: boolean
-  /** It was cut off (as h7-server does after a hello it refused): lines after are not read. */
-  closed?: boolean
-  /** Its number, as `hello_ok` says (protocol 7). */
+  /** The window's end. */
+  client: MockClient
+  /** Cut off or closed: nothing more goes either way. */
+  destroyed: boolean
+  /** Its number (its window). */
   id: number
-  /** The protocol it speaks, and the capabilities it was granted. */
-  protocol?: number
-  caps?: string[]
-  /** Its declaration's kind is `debug`: it is read-only. */
-  debug?: boolean
+  /** The capabilities it was granted. */
+  caps: string[]
+  /** Written in this I/O turn, not read yet. */
+  outbox?: ServerMessage[]
   /** The one thread it is on. */
   on?: string
   /** Its views by id, at their rev, as h7-server keeps them (for `view.resync`). */
@@ -308,7 +174,8 @@ export class MockServer {
   withReply: Event[] = []
   /** Every request received, in order. */
   readonly received: ClientMessage[] = []
-  private server: NetServer | undefined
+  /** Taking connections (between `listen` and `close`). */
+  private listening = false
   private sessions = new Map<string, Session>()
   private picks = new Map<string, (value: unknown) => void>()
   /** Every `ui.key` request, in order. */
@@ -321,10 +188,14 @@ export class MockServer {
   private viewSegments = new Map<string, MockSegment>()
   /** The version `h7 update` waits to switch to, and its connection (`server.update_ready`). */
   private updateWaits: { by: Connection; version: string } | undefined
+  /** How long a new connection takes to be made, in ms: a window is seen reconnecting meanwhile. */
+  connectDelay = 0
   /** Requests answered this many ms late, by type: for races. */
   readonly slow = new Map<ClientMessage["type"], number>()
   /** Requests refused with this message, by type, changing nothing: as a rule the server could not keep. */
   readonly refuse = new Map<ClientMessage["type"], string>()
+  /** The code a refusal in `refuse` goes with; `internal` when not set. */
+  readonly refuseCode = new Map<ClientMessage["type"], ErrorCode>()
   /**
    * Events each coming attach plays in its thread right after its reply,
    * written in the same chunk as the reply (live events a client reads
@@ -336,6 +207,7 @@ export class MockServer {
   /** Folders gone from disk: a new chat there is refused, as the server's is. */
   readonly missing = new Set<string>()
   onStop: (() => void) | undefined
+  private served: MockCatalog | undefined
 
   constructor(
     private script: Script,
@@ -343,22 +215,101 @@ export class MockServer {
     private options: { stepDelay?: number; caps?: string[] } = {},
   ) {}
 
-  listen(address: string): Promise<void> {
-    return new Promise((resolve, reject) => {
-      this.server = createServer((socket) => this.connect(socket))
-      this.server.once("error", reject)
-      this.server.listen(address, () => resolve())
-    })
+  /** The catalog it serves through its gateway: the commands, the models and each thread's selection. */
+  get catalog(): MockCatalog {
+    if (!this.served) throw new Error("the mock serves its catalog once it listens")
+    return this.served
   }
 
-  close(): Promise<void> {
-    for (const c of this.connections) c.socket.destroy()
-    return new Promise((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()))
+  /** The server lists its commands again (a plugin's changed): the catalog's list is written again, whole, from the script's. */
+  relist() {
+    this.catalog.writeCommands([...BUILTINS, ...(this.script.commands ?? [])].map(catalogCommand))
+  }
+
+  /** Starts taking connections (and serving its catalog). */
+  async listen(): Promise<void> {
+    this.served ??= await MockCatalog.create([...BUILTINS, ...(this.script.commands ?? [])], mockModels(this.script.model))
+    this.listening = true
+  }
+
+  async close(): Promise<void> {
+    this.listening = false
+    for (const c of [...this.connections]) this.cut(c)
   }
 
   /** Cuts every client off and keeps listening, sessions and all: as when the server lets a window go. */
   drop() {
-    for (const c of this.connections) c.socket.destroy()
+    for (const c of [...this.connections]) this.cut(c)
+  }
+
+  /**
+   * A new window's connection, with the capabilities the mock grants (all
+   * of CAPS, or the `caps` it was made with) and the thread list. Fails as
+   * a pipe nobody listens on when the mock is not listening.
+   */
+  async connect(): Promise<MockClient> {
+    if (this.connectDelay > 0) await sleep(this.connectDelay)
+    if (!this.listening) throw Object.assign(new Error("connect ECONNREFUSED (the mock server is not listening)"), { code: "ECONNREFUSED" })
+    const id = ++this.connected
+    const caps = (this.options.caps ?? CAPS)
+      .filter((cap) => !this.script.without?.includes(cap))
+      .concat(this.options.caps ? [] : SERVICE_CAPS.filter((cap) => !this.script.without?.includes(cap)))
+    const c = { destroyed: false, id, caps } as Connection
+    c.client = new MockClient(
+      { conn: id, caps, serverVersion: "0.1.0-mock", epoch: this.epoch },
+      (sent) => {
+        // A copy as of now, as a pipe carries it.
+        const message = JSON.parse(JSON.stringify(sent)) as ClientMessage
+        setImmediate(() => {
+          if (!c.destroyed) void this.handle(c, message)
+        })
+      },
+      () => setImmediate(() => this.disconnect(c)),
+    )
+    this.connections.add(c)
+    this.write(c, { type: "sessions_changed", sessions: [...this.sessions.values()].map((x) => x.info), full: true })
+    if (this.updateWaits && caps.includes("update")) this.write(c, { type: "update_ready", version: this.updateWaits.version })
+    // As the server's surface manager: every segment, mounted on a window that draws views.
+    for (const [name, segment] of this.viewSegments) this.mountSegment(c, name, segment)
+    return c.client
+  }
+
+  /** Cuts `c` off: its window hears the connection closed. */
+  private cut(c: Connection) {
+    if (c.destroyed) return
+    c.destroyed = true
+    setImmediate(() => c.client.cut())
+    this.disconnect(c)
+  }
+
+  /** `c` is gone: as the server does, it leaves its thread, and an update it waited for goes. */
+  private disconnect(c: Connection) {
+    c.destroyed = true
+    if (!this.connections.delete(c)) return
+    if (this.updateWaits?.by === c) {
+      this.updateWaits = undefined
+      this.updateReady(undefined)
+    }
+    this.leave(c)
+  }
+
+  /**
+   * Messages for `c`'s window, read one I/O turn later together with all
+   * else written to it in this turn, as a pipe delivers what was written
+   * at once in one read. Each is a copy as of now: the window never shares
+   * the mock's records.
+   */
+  private deliver(c: Connection, written: ServerMessage[]) {
+    if (c.destroyed) return
+    const messages = JSON.parse(JSON.stringify(written)) as ServerMessage[]
+    if (c.outbox) return void c.outbox.push(...messages)
+    c.outbox = messages
+    // What was written before a cut still arrives, before the cut does.
+    setImmediate(() => {
+      const read = c.outbox ?? []
+      c.outbox = undefined
+      c.client.receive(read)
+    })
   }
 
   /** Forgets session `sessionId` and tells nobody: requests about it get `not_found`. */
@@ -401,7 +352,7 @@ export class MockServer {
   clipboard(text?: string): number {
     const req = this.nextId++
     const message: ServerMessage = text === undefined ? { type: "clipboard.read", req } : { type: "clipboard.copy", req, text }
-    const target = [...this.connections].filter((c) => c.caps?.includes("clipboard")).at(-1)
+    const target = [...this.connections].filter((c) => c.caps.includes("clipboard")).at(-1)
     if (target) {
       this.clipboardAsked.set(req, target)
       this.write(target, message)
@@ -443,46 +394,26 @@ export class MockServer {
 
   /** Sends `message` as is to every window with `view`, kept nowhere: a patch a client must refuse, say. */
   rawView(message: Extract<ServerMessage, { type: "view.mount" | "view.patch" | "view.unmount" }>) {
-    for (const c of this.connections) if (c.caps?.includes("view")) this.write(c, message)
+    for (const c of this.connections) if (c.caps.includes("view")) this.write(c, message)
   }
 
   private mountSegment(c: Connection, name: string, segment: MockSegment) {
-    if (!c.helloDone || !c.caps?.includes("view")) return
+    if (!c.caps.includes("view")) return
     const view = `${name}#w${c.id}`
     const mount = { type: "view.mount" as const, view, window: c.id, surface: { kind: "segment" as const, bar: segment.bar, order: segment.order }, rev: 1, tree: segment.tree }
     ;(c.views ??= new Map()).set(view, mount)
     this.write(c, mount)
   }
 
-  private connect(socket: Socket) {
-    const connection: Connection = { socket, helloDone: false, id: ++this.connected }
-    this.connections.add(connection)
-    const reader = new LineReader()
-    socket.on("data", (chunk: Buffer) => {
-      for (const line of reader.push(chunk)) if (!connection.closed) void this.handle(connection, JSON.parse(line) as ClientMessage)
-    })
-    socket.on("error", () => {})
-    socket.on("close", () => {
-      this.connections.delete(connection)
-      // As the server does: the update that waited went away.
-      if (this.updateWaits?.by === connection) {
-        this.updateWaits = undefined
-        this.updateReady(undefined)
-      }
-      // As the server does: it leaves its thread, which ends if it was empty.
-      this.leave(connection)
-    })
-  }
-
   /** Tells every window that reads `update_ready`. */
   private updateReady(version: string | undefined) {
     for (const c of this.connections) {
-      if (c.helloDone && c.caps?.includes("update")) this.write(c, { type: "update_ready", ...(version ? { version } : {}) })
+      if (c.caps.includes("update")) this.write(c, { type: "update_ready", ...(version ? { version } : {}) })
     }
   }
 
   private write(c: Connection, message: ServerMessage) {
-    if (!c.socket.destroyed) c.socket.write(encode(this.forClient(c, this.viewed(message))))
+    this.deliver(c, [this.viewed(message)])
   }
 
   /** `message` with the views the server puts on tool calls and approvals. */
@@ -511,34 +442,12 @@ export class MockServer {
     }
   }
 
-  /** `message` as `c` reads it: a protocol-6 client gets no queue in any record. */
-  private forClient(c: Connection, message: ServerMessage): ServerMessage {
-    if ((c.protocol ?? PROTOCOL) >= 7) return message
-    const old = (info: SessionInfo) => recordFor(info, c.protocol)
-    if (message.type === "sessions_changed") return { ...message, sessions: message.sessions.map(old) }
-    if (message.type === "event" && message.event.kind === "session_updated") return { ...message, event: { ...message.event, session: old(message.event.session) } }
-    if (message.type === "ok") {
-      const result = message.result as { sessions?: SessionInfo[]; session?: SessionInfo } | undefined
-      if (result?.sessions) return { ...message, result: { ...result, sessions: result.sessions.map(old) } }
-      if (result?.session) return { ...message, result: { ...result, session: old(result.session) } }
-    }
-    return message
-  }
-
   private ok(c: Connection, id: number, result: unknown = {}) {
     this.write(c, { type: "ok", id, result })
   }
 
-  /** As h7-server: an id that is not a whole number is not repeated (it reads an id only as a u64). A client without errors.v2 gets a code it knows. */
-  private error(c: Connection, id: unknown, code: ErrorCode, message: string) {
-    this.write(c, { type: "error", ...(isU64(id) ? { id: id as number } : {}), code: c.caps?.includes("errors.v2") ? code : older(code), message })
-  }
-
-  /** As h7-server, for a hello it refuses or a line before hello it cannot read: the error, then the connection closes, unread lines and all. */
-  private refuseHello(c: Connection, id: unknown, message: string) {
-    this.error(c, id, "bad_request", message)
-    c.closed = true
-    c.socket.end()
+  private error(c: Connection, id: number, code: ErrorCode, message: string) {
+    this.write(c, { type: "error", id, code, message })
   }
 
   /** Changes the session's record and sends it whole, with a higher rev: to its clients, and to every client as news. */
@@ -564,7 +473,7 @@ export class MockServer {
 
   /** Tells every client of sessions changed or removed, as the server does. */
   private tell(sessions: SessionInfo[], removed: string[] = []) {
-    for (const c of this.connections) if (c.helloDone) this.write(c, { type: "sessions_changed", sessions, removed })
+    for (const c of this.connections) this.write(c, { type: "sessions_changed", sessions, removed })
   }
 
   /** As a plugin's `Prompt:Attach`: a chip on thread `sessionId`, which every window on it shows. Its id. */
@@ -590,7 +499,7 @@ export class MockServer {
 
   /** The thread's chips, to each window on it that shows them. */
   private showChips(s: Session) {
-    for (const c of s.clients) if (c.caps?.includes("chips")) this.write(c, { type: "chips", session_id: s.info.session_id, chips: s.chips })
+    for (const c of s.clients) if (c.caps.includes("chips")) this.write(c, { type: "chips", session_id: s.info.session_id, chips: s.chips })
   }
 
   private emit(session: Session, event: Event) {
@@ -605,69 +514,11 @@ export class MockServer {
 
   private async handle(c: Connection, m: ClientMessage) {
     this.received.push(m)
-    // As h7-server: a line without a `type` it knows is not a request.
-    // Before hello, a line it cannot read is most likely a hello: refused, and the connection closes.
-    const unread = (why: string) => (c.helloDone ? this.error(c, (m as { id?: unknown } | null)?.id, "bad_request", why) : this.refuseHello(c, (m as { id?: unknown } | null)?.id, why))
-    if (typeof m !== "object" || m === null || typeof (m as { type?: unknown }).type !== "string") return unread("not a request: no type")
-    if (m.type.startsWith("view.")) {
-      const why = viewRequestError(m as unknown as Record<string, unknown>)
-      if (why) return unread(why)
-    }
     const late = this.slow.get(m.type)
     if (late) await sleep(late)
-    if (m.type === "hello") {
-      // As h7-server: the hello is read whole first, its declaration too, at any protocol.
-      const unreadable = declarationReadError(m.declaration)
-      if (unreadable) return unread(unreadable)
-      // As h7-server negotiates: the highest both speak, from 6 to 8.
-      const spoken = Math.min(m.protocol, PROTOCOL)
-      if (spoken < MIN_PROTOCOL || spoken < (m.min_protocol ?? m.protocol))
-        return this.error(c, m.id, "protocol_mismatch", `the server speaks protocol ${MIN_PROTOCOL} to ${PROTOCOL}, not ${m.protocol}`)
-      if (c.helloDone) return this.error(c, m.id, "bad_request", "already said hello")
-      // As h7-server: protocol 6 ignores the declaration's limits (the legacy profile).
-      const declared = spoken >= 7 ? m.declaration : undefined
-      // As h7-server: a hello refused for its declaration closes the connection.
-      const why = spoken >= 7 && !declared
-        ? `a protocol-${spoken} hello needs a declaration`
-        : (declared?.caps !== undefined ? capsError(declared.caps) : undefined) ?? viewError(declared?.view)
-      if (why) return this.refuseHello(c, m.id, why)
-      c.helloDone = true
-      c.protocol = spoken
-      // Views are protocol 8, for a client that says what it draws; a debug client is read-only, so it gets none.
-      const draws = spoken >= 8 && declared?.view != null && declared.kind !== "debug"
-      const caps =
-        spoken >= 7
-          ? (this.options.caps ?? CAPS).filter(
-              (cap) =>
-                (declared?.caps ?? []).includes(cap) &&
-                !this.script.without?.includes(cap) &&
-                (cap !== "view" || draws) &&
-                // Read-only, a debug client could not answer a clipboard request.
-                (cap !== "clipboard" || declared?.kind !== "debug"),
-            )
-          : []
-      c.caps = caps
-      c.debug = declared?.kind === "debug"
-      const limits = {
-        max_line: 16 << 20, backlog: 4 << 20, max_backlog: 64 << 20,
-        ...(caps.includes("lanes") ? { in_flight: 64, in_flight_bytes: 32 << 20 } : {}),
-      }
-      const v7 = spoken >= 7 ? { conn: c.id, ...(caps.length > 0 ? { caps } : {}), limits } : {}
-      this.write(c, { type: "hello_ok", id: m.id, protocol: spoken, server_version: "0.1.0-mock", epoch: this.epoch, ...v7 })
-      this.write(c, { type: "sessions_changed", sessions: [...this.sessions.values()].map((x) => x.info), full: true })
-      if (this.updateWaits && caps.includes("update")) this.write(c, { type: "update_ready", version: this.updateWaits.version })
-      // As h7-server's surface manager: every segment, mounted on a window that draws views.
-      for (const [name, segment] of this.viewSegments) this.mountSegment(c, name, segment)
-      return
-    }
-    if (!c.helloDone) return this.error(c, m.id, "bad_request", "say hello first")
-    // As h7-server, with `forbidden` only for a client that has `errors.v2`.
-    const refused = c.caps?.includes("errors.v2") ? "forbidden" : "bad_request"
-    if ((m.type as string).startsWith("debug.")) return this.error(c, m.id, refused, "needs the debug capability")
-    // A debug client is read-only; `view.*` is read first, below.
-    if (c.debug && !READ_ONLY.has(m.type) && !m.type.startsWith("view.")) return this.error(c, m.id, refused, "a debug client is read-only")
+    if ((m.type as string).startsWith("debug.")) return this.error(c, m.id, "forbidden", "needs the debug capability")
     const refusal = this.refuse.get(m.type)
-    if (refusal !== undefined) return this.error(c, m.id, "internal", refusal)
+    if (refusal !== undefined) return this.error(c, m.id, this.refuseCode.get(m.type) ?? "internal", refusal)
     const session = "session_id" in m && m.session_id ? this.sessions.get(m.session_id) : undefined
     const needSession = () => {
       if (!session) this.error(c, m.id, "not_found", "no such session")
@@ -688,7 +539,9 @@ export class MockServer {
         const stored = m.chat_id ? this.chats(m.cwd).find((chat) => chat.id === m.chat_id) : undefined
         if (m.chat_id && !stored) return this.error(c, m.id, "not_found", `no chat ${m.chat_id}`)
         if (this.missing.has(stored?.cwd ?? m.cwd)) return this.error(c, m.id, "bad_request", `${m.cwd} is not a folder`)
-        const id = `s${this.epoch}-${this.nextId++}`
+        // A thread's address, as a 0.6 server names it: the catalog's selection is under it.
+        const id = threadAt(`s${this.epoch}-${this.nextId++}`)
+        this.catalog.opened(id)
         const s: Session = {
           info: {
             session_id: id,
@@ -747,8 +600,7 @@ export class MockServer {
           this.refuseSends--
           return this.error(c, m.id, "claude_failed", "the send was cut off")
         }
-        const text = c.caps?.includes("commands.claude") ? claudeText(m.text, [...BUILTINS, ...(this.script.commands ?? [])]) : m.text
-        if (typeof text !== "string") return this.error(c, m.id, "bad_request", text.error)
+        const text = m.text
         if (this.script.refuseSend?.includes(m.text)) return this.error(c, m.id, "bad_request", "refused")
         const sendId = m.send_id
         if (sendId !== undefined) {
@@ -767,7 +619,7 @@ export class MockServer {
           session!.sends.set(sendId, "sending")
           const reply: ServerMessage = { type: "ok", id: m.id, result: { send_id: sendId, state: "sending" } }
           const after = this.withReply.splice(0).map((event) => this.played(session!, event, c))
-          if (!c.socket.destroyed) c.socket.write([reply, ...after].map(encode).join(""))
+          this.deliver(c, [reply, ...after])
           return
         }
         const state: SendState = session!.info.busy ? "queued" : "accepted"
@@ -783,7 +635,7 @@ export class MockServer {
         this.ok(c, m.id, sendId === undefined ? {} : { send_id: sendId, state })
         // As the server does: the chips go with a message from a window
         // that shows them, not with a slash command.
-        const withChips = (c.caps?.includes("chips") ?? false) && !text.startsWith("/")
+        const withChips = (c.caps.includes("chips") ?? false) && !text.startsWith("/")
         // As the server does: a message sent during a turn waits for it to
         // end, and takes the chips only when it goes.
         if (session!.info.busy) {
@@ -836,12 +688,12 @@ export class MockServer {
         return
       }
       case "session.seen": {
-        if (!c.caps?.includes("approvals.seen")) return this.error(c, m.id, "bad_request", "session.seen needs the approvals.seen capability")
+        if (!c.caps.includes("approvals.seen")) return this.error(c, m.id, "bad_request", "session.seen needs the approvals.seen capability")
         if (!needSession()) return
         return this.ok(c, m.id)
       }
       case "session.chip_remove": {
-        if (!c.caps?.includes("chips")) return this.error(c, m.id, "bad_request", "session.chip_remove needs the chips capability")
+        if (!c.caps.includes("chips")) return this.error(c, m.id, "bad_request", "session.chip_remove needs the chips capability")
         if (!needSession()) return
         const s = session!
         if (!s.chips.some((chip) => chip.id === m.chip)) return this.error(c, m.id, "not_found", `no chip ${m.chip}`)
@@ -911,8 +763,7 @@ export class MockServer {
           return this.error(c, m.id, "busy", "the plugins did not list their commands in time")
         }
         const commands = [...BUILTINS, ...(this.script.commands ?? [])]
-        if (c.caps?.includes("commands.claude")) return this.ok(c, m.id, { commands })
-        // As h7-server without commands.claude: Claude's row keeps its own name and does not run.
+        // As h7-server for a client without commands.claude (this TUI): Claude's row keeps its own name and does not run.
         return this.ok(c, m.id, { commands: commands.map(({ sends, ...row }) => (sends === undefined ? row : { ...row, name: sends, runs: false })) })
       }
       case "command.run":
@@ -944,23 +795,24 @@ export class MockServer {
       case "view.event":
       case "view.resync":
       case "view.size": {
-        // A request it cannot read was refused above, before anything else.
-        // As the server does: a debug client is read-only (`bad_request` without `errors.v2`).
-        if (c.debug) return this.error(c, m.id, refused, "a debug client is read-only")
         // As the server does: a view request needs the capability.
-        if (!c.caps?.includes("view")) return this.error(c, m.id, "bad_request", "needs the view capability")
+        if (!c.caps.includes("view")) return this.error(c, m.id, "bad_request", "needs the view capability")
         // A window is its connection: `hello_ok.conn`.
         if (m.type === "view.size") return m.window === c.id ? this.ok(c, m.id, {}) : this.error(c, m.id, "not_found", `no window ${m.window}`)
         const shown = c.views?.get(m.view)
-        if (!shown) return this.error(c, m.id, "not_found", `no view ${cutId(m.view)}`)
+        if (!shown) return this.error(c, m.id, "not_found", `no view ${m.view}`)
         // As h7-server: the `ok`, then the view mounted again at its rev; an event does nothing on a segment.
         this.ok(c, m.id, {})
         if (m.type === "view.resync") this.write(c, shown)
         return
       }
+      case "window.state":
+        if (!c.caps.includes("window.state")) return this.error(c, m.id, "bad_request", "needs the window.state capability")
+        // A window is its connection: `hello_ok.conn`, as for `view.size`.
+        if (m.window !== c.id) return this.error(c, m.id, "not_found", `no window ${m.window}`)
+        return this.ok(c, m.id)
       case "clipboard.reply":
-        if (c.debug) return this.error(c, m.id, refused, "a debug client is read-only")
-        if (!c.caps?.includes("clipboard")) return this.error(c, m.id, "bad_request", "needs the clipboard capability")
+        if (!c.caps.includes("clipboard")) return this.error(c, m.id, "bad_request", "needs the clipboard capability")
         // As the server does: only the window asked answers, once.
         if (this.clipboardAsked.get(m.req) !== c) return this.error(c, m.id, "not_found", `no clipboard request ${m.req}`)
         this.clipboardAsked.delete(m.req)
@@ -1005,9 +857,9 @@ export class MockServer {
         lines.push({ type: "ui", ui_id: `ui-${this.nextId++}`, session_id: s.info.session_id, piece })
       }
     }
-    if (c.caps?.includes("chips")) lines.push({ type: "chips", session_id: s.info.session_id, chips: s.chips })
+    if (c.caps.includes("chips")) lines.push({ type: "chips", session_id: s.info.session_id, chips: s.chips })
     lines.push(...(this.after.shift() ?? []).map((event) => this.played(s, event, c)))
-    if (!c.socket.destroyed) c.socket.write(lines.map((line) => encode(this.forClient(c, this.viewed(line)))).join(""))
+    this.deliver(c, lines.map((line) => this.viewed(line)))
     if (!on) this.tell([s.info])
     // After the reply, as the server does.
     if (left !== undefined) this.leave(c, left)

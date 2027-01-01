@@ -1,6 +1,6 @@
-schema = 3
+schema = 4
 name = "saver"
-version = "0.5.1"
+version = "0.7.0"
 description = "The Game of Life screensaver"
 authors = ["h7"]
 license = "MIT"
@@ -9,15 +9,8 @@ categories = ["ui"]
 default = true
 
 [h7]
-min = "0.5.0"
+min = "0.6.0"
 
-# Input:Idle is lasting: the window idles into the saver from the start.
+# The saver's screen is mounted from the start; clients show it when idle.
 [load]
 eager = true
-
-[services]
-ui = "^2.0"
-input = "^2.0"
-tasks = "^2.0"
-theme = "^2.0"
-sessions = { version = "^2.0", scopes = ["read"], why = "says how many threads run and wait, under the saver" }

@@ -8,7 +8,7 @@
 //   │ [git: PR #212 · 2 failing checks ×] [usage: limit at 96% ×] │
 //   └──────────────────────────────────────────── tab chips ───┘
 
-import type { Chip } from "../protocol"
+import type { Chip } from "../model"
 import { type Line, type Style, clip, cutTo, fill, span, width } from "../view/text"
 import { chipLabel, chipPage } from "../state/chips"
 

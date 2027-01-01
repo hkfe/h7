@@ -14,19 +14,27 @@
 //  ● Edit hello.py ……………………………………………………………………………… +2 −1
 //    │   5 -  print('hello')
 //
-//  ▸ thought for 4s about reading argv
+//  ▸ thought for 4s · reading argv
 //
 //  • Done. hello.py reads a name.
 
-import type { Event } from "../protocol"
+import type { Event, RouteTone, ShownProblem } from "../model"
 import { markdownLines } from "./markdown"
 import { type Line, type Span, type Style, clip, fill, plain, span, width, wrap, wrapHanging } from "./text"
+import { thoughtWords } from "./thought"
 import { type Tool, dur, editStarts, outcome, running, serverCut, toolLine, toolRows } from "./tools"
+
+/**
+ * The seq of the thread log entry each event came from, as the SDK server
+ * read it: plugin UI decorations and cards (spec 9.6) name entries by seq.
+ */
+export const entrySeqs = new WeakMap<Event, number>()
 
 export type Item =
   /** `context`: the sources of the context chips that went with it, as tags under it. */
   | { kind: "user"; text: string; context?: string[] }
-  | { kind: "assistant"; text: string; done: boolean }
+  /** `origin`: the route that wrote it, in the catalog's words ("Codex, GPT-6.3"). */
+  | { kind: "assistant"; text: string; done: boolean; origin?: string }
   | {
       kind: "thinking"
       text: string
@@ -38,9 +46,20 @@ export type Item =
       ms?: number
     }
   | { kind: "tool"; tool: Tool }
-  | { kind: "notice"; text: string; level: "info" | "warn" | "error" }
+  /**
+   * A notice; `id` is the server's (its Notice node), and `resolved` is set
+   * once the server removed it: it then shows plain, as an info line. One
+   * with a `problem` shows its key hints and opens to its details.
+   */
+  | { kind: "notice"; text: string; level: "info" | "warn" | "error"; id?: string; resolved?: boolean; problem?: ShownProblem }
   /** Lines shown as they are (help). */
   | { kind: "info"; lines: Line[] }
+  /**
+   * A route row (routes spec 11), by the SDK's row key: the thread moved,
+   * waits to move (always last), what history a message carried, or a
+   * summary, which opens to its text.
+   */
+  | { kind: "route"; key: string; tone: RouteTone; text: string; body?: string }
   /** What the user answered a subagent: `◆ agent 2 · name   approved <what> ……… 1 · by you`. */
   | { kind: "record"; n: number; name: string; verb: string; what: string; answer: string; question: boolean }
 
@@ -129,8 +148,13 @@ function finished(item: Item): boolean {
   }
 }
 
-/** Items that open: tools, thoughts, and your long messages. */
-export const folds = (item: Item | undefined) => item?.kind === "tool" || item?.kind === "thinking" || item?.kind === "user"
+/** Items that open: tools, thoughts, your long messages, summaries, and problems with details. */
+export const folds = (item: Item | undefined) =>
+  item?.kind === "tool" ||
+  item?.kind === "thinking" ||
+  item?.kind === "user" ||
+  (item?.kind === "route" && item.body !== undefined) ||
+  (item?.kind === "notice" && item.problem?.detail !== undefined)
 
 const T1: Style = { fg: "t1" }
 const T2: Style = { fg: "t2" }
@@ -161,6 +185,8 @@ function markOf(item: Item): string {
     // the stored log has no output events, and is no new row.
     case "tool":
       return `tool:${item.tool.id}#${item.tool.result ? "done" : (item.tool.outputs ?? 0)}`
+    case "route":
+      return `route:${item.key}#${item.text.length}`
     default:
       return `${item.kind}#`
   }
@@ -168,6 +194,9 @@ function markOf(item: Item): string {
 
 /** What an item is, from its mark (see `markOf`). */
 export const markKind = (mark: string) => mark.slice(0, mark.lastIndexOf("#"))
+
+/** How a thought's own words come in (0.5's thinking plugin faded them in). */
+const FADE_IN: Style = { anim: { preset: "fade_in" } }
 
 /** A block: one item, or a batch of tools. */
 type Block = { kind: "item"; index: number } | { kind: "batch"; first: number; last: number; closed: boolean }
@@ -181,19 +210,49 @@ export class Transcript {
   changes = 0
   /** Items the window added (notices, help, records), not the server's: a replay of the chat lacks them. */
   private own = new WeakSet<Item>()
+  /** The seq of the log entry that made each item, when known (`entrySeqs`). */
+  private seqs = new WeakMap<Item, number>()
 
   /**
    * `cwd`: the folder paths are shown relative to. `delta`: the server
    * sends tool output as what it adds, which may end mid-line
    * (`output.delta`); else each event is whole lines, as before.
+   * `working`: the subagent a tool call started still runs or waits (a
+   * background one's call is answered at once, while it works on).
+   * `words`: a finished thought's line ends in its first words (the
+   * `thinking.summary` setting), when no script labelled it.
    */
   constructor(
     public cwd = "",
     private delta: () => boolean = () => true,
+    private working: (id: string) => boolean = () => false,
+    private words: () => boolean = () => false,
   ) {}
 
   /** Applies a server event; `now` when it comes live, to time tools and thoughts. */
   apply(event: Event, now?: number) {
+    const before = this.items.length
+    this.applyEvent(event, now)
+    const seq = entrySeqs.get(event)
+    if (seq !== undefined) for (let i = before; i < this.items.length; i++) this.seqs.set(this.items[i]!, seq)
+    // A route that waits for the turn to end stays the last row.
+    const waiting = this.items.findIndex((item) => item.kind === "route" && item.tone === "pending")
+    if (waiting >= 0 && waiting < this.items.length - 1) this.items.push(...this.items.splice(waiting, 1))
+  }
+
+  /**
+   * The item of log entry `seq`: the last one an entry up to it made;
+   * undefined when none did.
+   */
+  itemAtSeq(seq: number): number | undefined {
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const s = this.seqs.get(this.items[i]!)
+      if (s !== undefined && s <= seq) return i
+    }
+    return undefined
+  }
+
+  private applyEvent(event: Event, now?: number) {
     // The server's last item: a notice of the window's own after a reply
     // still streaming does not cut it in two.
     const last = this.lastServer()
@@ -225,12 +284,27 @@ export class Transcript {
       case "text": {
         this.finishThinking(now)
         const current = this.lastServer()
+        const origin = event.origin ? { origin: event.origin } : {}
         if (current?.kind === "assistant" && !current.done) {
           current.text = event.text
           current.done = true
+          Object.assign(current, origin)
         } else {
-          this.items.push({ kind: "assistant", text: event.text, done: true })
+          this.items.push({ kind: "assistant", text: event.text, done: true, ...origin })
         }
+        break
+      }
+      case "route": {
+        // The same row again (a summary that came, a pending route that went): in its place.
+        const at = this.items.findIndex((item) => item.kind === "route" && item.key === event.key)
+        if (event.gone) {
+          if (at < 0) return
+          this.items.splice(at, 1)
+          break
+        }
+        const item: Item = { kind: "route", key: event.key, tone: event.tone, text: event.text, ...(event.body === undefined ? {} : { body: event.body }) }
+        if (at >= 0) this.items[at] = item
+        else this.items.push(item)
         break
       }
       case "tool_call":
@@ -330,7 +404,7 @@ export class Transcript {
         break
       }
       case "notice":
-        this.items.push({ kind: "notice", text: event.text, level: event.level })
+        this.items.push({ kind: "notice", text: event.text, level: event.level, ...(event.problem === undefined ? {} : { problem: event.problem }) })
         break
       case "turn_ended":
         this.close(now)
@@ -360,15 +434,35 @@ export class Transcript {
     return undefined
   }
 
+  /** A finished thought's own words, faded in, when the setting shows them. */
+  private ownLabel(item: Extract<Item, { kind: "thinking" }>): Label | undefined {
+    if (!item.done || !this.words()) return undefined
+    const text = thoughtWords(item.text)
+    return text ? { text, style: FADE_IN } : undefined
+  }
+
   /** A script's label for thought `id`; empty text removes it. */
   label(id: string, text: string, style?: Style) {
     if (text) this.labels.set(id, style ? { text, style } : { text })
     else this.labels.delete(id)
   }
 
-  notice(text: string, level: "info" | "warn" | "error" = "info") {
+  notice(text: string, level: "info" | "warn" | "error" = "info", id?: string, problem?: ShownProblem) {
     this.changes++
-    this.ownPush({ kind: "notice", text, level })
+    this.ownPush({ kind: "notice", text, level, ...(id === undefined ? {} : { id }), ...(problem === undefined ? {} : { problem }) })
+  }
+
+  /** The server removed notice `id`: each item of it shows as resolved. True when one was shown. */
+  resolveNotice(id: string): boolean {
+    let found = false
+    for (const item of this.items) {
+      if (item.kind === "notice" && item.id === id && !item.resolved) {
+        item.resolved = true
+        found = true
+      }
+    }
+    if (found) this.changes++
+    return found
   }
 
   info(lines: Line[]) {
@@ -507,7 +601,7 @@ export class Transcript {
     if (!b.closed || b.last - b.first + 1 < FOLD_AT) return false
     for (let i = b.first; i <= b.last; i++) {
       const item = this.items[i]!
-      if (item.kind === "tool" && running(item.tool)) return false
+      if (item.kind === "tool" && (running(item.tool) || this.working(item.tool.id))) return false
     }
     return true
   }
@@ -607,6 +701,8 @@ export class Transcript {
     const focus = options.focus
     const ids = options.decor ? this.entryIds() : undefined
     const after = this.customAfter(options.custom ?? [])
+    // Counted once a draw, not once an answer: rows() runs on every change.
+    const routes = this.routeCount()
     // The cursor's mark, else the gutter: in place of the row's first cell.
     const push = (rows: Line[], owner: number | string, indent = TEXT_COLUMN, mark?: Span) => {
       rows.forEach((row, n) => {
@@ -624,7 +720,7 @@ export class Transcript {
       // A row that waits on the user's approval or answer is never replaced: the server may not know yet.
       const row = this.items[i]!
       if (decor?.replace && row.kind === "tool" && (options.asked ?? options.waiting)?.(row.tool) === true) decor = { below: decor.below, label: decor.label, ...(decor.gutter ? { gutter: decor.gutter } : {}) }
-      let rows = decor?.replace ? decor.replace(columns) : this.itemRows(i, columns, expanded(i), options)
+      let rows = decor?.replace ? decor.replace(columns) : this.itemRows(i, columns, expanded(i), options, routes)
       if (decor) rows = decorated(rows, decor, columns)
       // Your message draws its own band from column 0; a replace has none, so it sits at the chat's column.
       const at = decor?.replace && row.kind === "user" ? TEXT_COLUMN : indent
@@ -650,11 +746,16 @@ export class Transcript {
       }
     }
     const isRecord = (b: Block | undefined) => b?.kind === "item" && this.items[b.index]!.kind === "record"
+    const level = (b: Block | undefined) => {
+      const it = b?.kind === "item" ? this.items[b.index] : undefined
+      return it?.kind === "notice" ? it.level : undefined
+    }
     let previous: Block | undefined
     for (const block of this.blocks()) {
       const owner = block.kind === "item" ? block.index : block.first
-      // Records of answers sit together.
-      const together = isRecord(block) && isRecord(previous)
+      // Records of answers sit together, and so do notices of one level
+      // in a row (a command's help comes one notice a line).
+      const together = (isRecord(block) && isRecord(previous)) || (level(block) !== undefined && level(block) === level(previous))
       previous = block
       if (lines.length > 0 && !together) {
         lines.push([])
@@ -675,18 +776,43 @@ export class Transcript {
     return focusAt === undefined ? { lines, owners } : { lines, owners, focusAt }
   }
 
-  /** Item `i`'s rows, from the cache when it is finished. */
-  private itemRows(i: number, columns: number, open: boolean, options: RowOptions): Line[] {
+  /**
+   * The route an agent answer names above it: once the thread has run on
+   * more than one route, the first answer of each turn, and any answer
+   * whose route is not the one before it. `routes` is `routeCount()`.
+   */
+  private originOf(i: number, routes: number): string | undefined {
+    const item = this.items[i]!
+    if (item.kind !== "assistant" || item.origin === undefined || routes < 2) return undefined
+    for (let j = i - 1; j >= 0; j--) {
+      const before = this.items[j]!
+      if (before.kind === "user" || before.kind === "route") return item.origin
+      if (before.kind === "assistant" && before.origin !== undefined) return before.origin === item.origin ? undefined : item.origin
+    }
+    return item.origin
+  }
+
+  /** How many routes wrote the agent's answers. */
+  private routeCount(): number {
+    const origins = new Set<string>()
+    for (const it of this.items) if (it.kind === "assistant" && it.origin !== undefined) origins.add(it.origin)
+    return origins.size
+  }
+
+  /** Item `i`'s rows, from the cache when it is finished; `routes` is `routeCount()`. */
+  private itemRows(i: number, columns: number, open: boolean, options: RowOptions, routes: number): Line[] {
     const item = this.items[i]!
     const shown = item.kind === "assistant" ? options.shown?.(item) : undefined
-    const label = item.kind === "thinking" && item.id ? this.labels.get(item.id) : undefined
-    const key = `${columns}:${open}:${label ? JSON.stringify(label) : ""}`
+    const label = item.kind === "thinking" && item.id ? (this.labels.get(item.id) ?? this.ownLabel(item)) : undefined
+    const origin = this.originOf(i, routes)
+    const key = `${columns}:${open}:${label ? JSON.stringify(label) : ""}:${origin ?? ""}`
     let cached = this.cache.get(item)
     const keep = finished(item) && shown === undefined
     if (!cached || cached.key !== key || !keep) {
       const drawn: Item = shown === undefined ? item : { kind: "assistant", text: shown, done: false }
       const waits = item.kind === "tool" && options.waiting?.(item.tool) === true
-      cached = { key, lines: itemLines(drawn, columns, open, this.cwd, waits ? "◆" : options.spinner, options.now, label, waits) }
+      const lines = itemLines(drawn, columns, open, this.cwd, waits ? "◆" : options.spinner, options.now, label, waits)
+      cached = { key, lines: origin === undefined ? lines : [clip([span(origin, T3)], columns), ...lines] }
       if (keep) this.cache.set(item, cached)
     }
     return cached.lines
@@ -711,18 +837,19 @@ export class Transcript {
     if (lastTool.name === "Bash" || lastTool.name === "PowerShell") {
       // The last command's result, without its time: the batch has its own.
       const result = outcome(lastTool, this.cwd, columns).right
-      if (result.length > 0) right.push(...result, span(" · ", T4))
+      right.push(...result)
     }
+    const tail: Line = []
     const start = tools[0]!.started
     const end = lastTool.finished
-    if (start !== undefined && end !== undefined) right.push(span(dur(end - start), T3))
-    else if (right.length > 0) right.pop()
-    right.push(span("  "), span(open ? "−" : "▸", T3))
+    if (start !== undefined && end !== undefined) tail.push(...(right.length > 0 ? [span(" · ", T4)] : []), span(dur(end - start), T3))
+    tail.push(span("  "), span(open ? "−" : "▸", T3))
     return toolLine(
       [span("●", T2)],
       [span(`${tools.length} tools`, { fg: "t0b", bold: true })],
       [span("· ", T4), span(words.join(" · "), T2)],
       right,
+      tail,
       columns,
       true,
     )
@@ -778,28 +905,59 @@ export function itemLines(
     case "tool":
       return toolRows(item.tool, cwd, columns, open, spinner, now, waits)
     case "notice": {
-      const error = item.level === "error" || item.text.startsWith("error") || item.text.startsWith("could not")
-      const warn = item.level === "warn"
+      // A notice the server resolved shows plain, as an info line.
+      const error = !item.resolved && (item.level === "error" || item.text.startsWith("error") || item.text.startsWith("could not"))
+      const warn = !item.resolved && item.level === "warn"
       // Each of its lines on rows of its own (a draft it shows has several).
       const lines = item.text.split(/\r\n?|\n/)
-      if (!error && !warn) return lines.flatMap((text) => (text ? wrap([span(text, T3)], columns) : [[]]))
+      const extra = item.problem && !item.resolved ? problemRows(item.problem, columns, open) : []
+      if (!error && !warn) return [...lines.flatMap((text) => (text ? wrap([span(text, T3)], columns) : [[]])), ...extra]
       const mark = error ? span("× ", { fg: "err" }) : span("! ", { fg: "accent" })
-      return lines.flatMap((text, i) => (i === 0 ? wrapHanging([mark, span(text, T1)], columns) : wrapHanging([span("  "), span(text, T1)], columns)))
+      return [...lines.flatMap((text, i) => (i === 0 ? wrapHanging([mark, span(text, T1)], columns) : wrapHanging([span("  "), span(text, T1)], columns))), ...extra]
     }
     case "info":
       return item.lines.flatMap((line) => wrapHanging(line, columns))
+    case "route":
+      return routeLines(item, columns, open)
     case "record":
       return [
         toolLine(
           [span("◆", { fg: "accent_dim" })],
           [span(`agent ${item.n}`, { fg: "agent", bold: true }), span(" · ", T4), span(item.name, T2)],
           [span(`  ${item.verb} `, T2), span(item.what, T3)],
-          [span(item.answer, item.question ? { fg: "accent" } : T3), span(" · by you", T3), span("  ")],
+          [span(item.answer, item.question ? { fg: "accent" } : T3)],
+          [span(" · by you", T3), span("  ")],
           columns,
           true,
         ),
       ]
   }
+}
+
+/** The hint line under a notice with a problem: each key and what it does, and enter for the details. */
+export function hintLine(problem: ShownProblem, open: boolean): string {
+  const parts = problem.hints.map((h) => `${h.key} ${h.label}`)
+  if (problem.detail) parts.push(open ? "enter hides details" : "enter details")
+  return parts.join(" · ")
+}
+
+/** Under a notice with a problem: its details when open, then its key hints. */
+function problemRows(problem: ShownProblem, columns: number, open: boolean): Line[] {
+  const detail = open && problem.detail ? problem.detail.split(/\r\n?|\n/).flatMap((text) => wrapHanging([span("  "), span(text, T3)], columns)) : []
+  const hints = hintLine(problem, open)
+  return [...detail, ...(hints ? wrapHanging([span("  "), span(hints, T4)], columns) : [])]
+}
+
+/**
+ * A route row: a move in the accent, the rest quiet. A summary is one line
+ * that opens to its text.
+ */
+function routeLines(item: Extract<Item, { kind: "route" }>, columns: number, open: boolean): Line[] {
+  if (item.tone === "route") return wrap([span(item.text, { fg: "accent" })], columns)
+  if (item.body === undefined) return wrap([span(item.text, T3)], columns)
+  const head = wrapHanging([span(open ? "− " : "▸ ", T3), span(item.text, T2)], columns)
+  if (!open) return head
+  return [...head, ...item.body.split(/\r\n?|\n/).flatMap((text) => (text ? wrap([span("  "), span(text, T3)], columns) : [[]]))]
 }
 
 /**
@@ -846,7 +1004,7 @@ export function userLines(text: string, columns: number, open = false): Line[] {
 
 /**
  * A thought: nothing while it runs (the working line under the chat says
- * Claude is thinking, once); then `▸ thought for 4s about <label>`, or
+ * Claude is thinking, once); then `▸ thought for 4s · <label>`, or
  * `· thought for 6s` when Claude kept it to itself; open, its text on a
  * rail.
  */
@@ -861,7 +1019,7 @@ function thinkingLines(
   const text = item.text.trim()
   if (!item.done) return []
   const secs = item.ms !== undefined ? ` for ${Math.max(1, Math.round(item.ms / 1000))}s` : ""
-  const about: Line = label ? [span(" about ", T3), span(label.text, { ...T3, ...label.style })] : []
+  const about: Line = label ? [span(" · ", T4), span(label.text, { ...T3, ...label.style })] : []
   if (!text) return [[span("·", T4), span(" "), span(`thought${secs}`, T3)]]
   const head: Line = [span(open ? "−" : "▸", { fg: "think" }), span(" "), span(`thought${secs}`, T3), ...about]
   if (!open) return [head]

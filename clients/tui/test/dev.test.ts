@@ -3,7 +3,6 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { devDeclared } from "../src/connection/declare"
 import { devScript } from "../src/dev"
 import { devLabel, tabTitle, topLine } from "../src/ui/chrome"
 import { plain } from "../src/view/text"
@@ -42,8 +41,6 @@ test("a dev window is labelled; a real one is not", () => {
   expect(devLabel({ H7_DEV: "1", H7_DEV_LABEL: "main@abc1234" })).toBe("dev main@abc1234")
   // No control characters reach the terminal.
   expect(devLabel({ H7_DEV: "1", H7_DEV_LABEL: "dev x\u001b[2Jy" })).toBe("dev x[2Jy")
-  expect(devDeclared({})).toBeUndefined()
-  expect(devDeclared({ H7_DEV: "1", H7_DEV_LABEL: "dev main@abc1234" })).toBe("dev main@abc1234")
 })
 
 test("the top line and the tab say dev, with the branch and commit", async () => {

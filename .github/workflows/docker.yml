@@ -13,8 +13,12 @@ name: Docker
 # - On pull requests that change the image: it builds the image from the
 #   latest release, without Claude Code and without pushing, to check the
 #   Dockerfile.
+# - From H7 0.6 on, before pushing, it runs the amd64 image and checks that
+#   the home's socket exists and that the WebSocket port published on the
+#   runner's 127.0.0.1 answers: the server is reachable from outside the
+#   container (`serve --public`, see the Dockerfile's CMD).
 #
-# See docs/docker.md and packaging/docker/h7-server.Dockerfile.
+# See docs/reference/docker.md and packaging/docker/h7-server.Dockerfile.
 
 on:
   workflow_call:
@@ -30,6 +34,7 @@ on:
         type: string
         required: true
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "packaging/docker/**"
       - ".github/workflows/docker.yml"
@@ -43,6 +48,10 @@ concurrency:
 
 jobs:
   image:
+    # Not on the core-0.6 to staging sync pull request unless labelled
+    # `ci:sync` (core-0.6's own push runs test those commits), and not on
+    # a draft: marking it ready for review runs this.
+    if: (github.event_name != 'pull_request' || github.head_ref != 'core-0.6' || contains(github.event.pull_request.labels.*.name, 'ci:sync')) && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -115,18 +124,57 @@ jobs:
           fi
           claude=stable
           if [ "$PUSH" != true ]; then claude=none; fi
+          # 0.5 servers listen on their socket only: nothing to knock on.
+          smoke=false
+          if [ -d build/amd64 ] && printf '%s\n' 0.6.0 "$version" | sort -V -C; then
+            smoke=true
+          fi
           echo "Image $image from $TAG for ${platforms#,}: $tags (Claude Code: $claude)"
           {
             echo "version=$version"
             echo "platforms=${platforms#,}"
             echo "tags=$tags"
             echo "claude=$claude"
+            echo "smoke=$smoke"
           } >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-qemu-action@v4
         if: contains(steps.release.outputs.platforms, 'arm64')
 
       - uses: docker/setup-buildx-action@v4
+
+      - name: Smoke test (amd64)
+        if: steps.release.outputs.smoke == 'true'
+        run: |
+          set -euo pipefail
+          docker buildx build --load --platform linux/amd64 \
+            -f packaging/docker/h7-server.Dockerfile --build-arg CLAUDE_VERSION=none \
+            -t h7-server:smoke build
+          docker run -d --name h7-smoke -p 127.0.0.1:7457:7457 h7-server:smoke
+          code=000
+          for _ in $(seq 1 30); do
+            # A WebSocket upgrade with no Origin (a native client): 101 means
+            # the server's listener answered through the published port.
+            # Docker's proxy accepts the TCP connection on its own, so only
+            # the upgrade proves the server is there. -m: the socket stays open.
+            code="$(curl -s -m 3 -o /dev/null -w '%{http_code}' \
+              -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+              -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: aDdzbW9rZXRlc3RrZXkxMg==' \
+              http://127.0.0.1:7457/h7 || true)"
+            [ "$code" = 101 ] && break
+            sleep 1
+          done
+          docker logs h7-smoke
+          if [ "$code" != 101 ]; then
+            echo "::error::the server in the container did not upgrade a WebSocket on the published port 7457 (HTTP $code)."
+            exit 1
+          fi
+          docker exec h7-smoke test -S /data/h7/run/h7.sock || {
+            echo "::error::the server in the container has no socket at /data/h7/run/h7.sock."
+            exit 1
+          }
+          echo "The WebSocket upgrade answered 101; the socket exists."
+          docker rm -f h7-smoke > /dev/null
 
       - uses: docker/login-action@v4
         if: env.PUSH == 'true'

@@ -14,7 +14,7 @@
 // plugin, so every one is checked: a wrong type is ignored, never thrown
 // on. Colours are theme tokens (palette names); a `#rrggbb` is ignored.
 
-import type { Anim, AnimKind, ClientMessage, ViewColor, ViewEventKind, ViewNode } from "../protocol"
+import type { Anim, AnimKind, ClientMessage, ViewColor, ViewEventKind, ViewNode } from "../model"
 import { ago } from "./columns"
 import { FALLBACK_MOTION } from "./motion"
 import { own } from "./palette"
@@ -262,6 +262,7 @@ export function textStyle(p: Props, color?: ViewColor): Style | undefined {
   return Object.keys(out).length > 0 ? out : undefined
 }
 
+// h7-lint: mirrors enum plugins.UiMotion: the anim kinds share some motion names.
 const ANIM_KINDS: ReadonlySet<string> = new Set<AnimKind>(["spin", "pulse", "sweep", "fade", "tween"])
 
 /** An anim from a plugin, field by field: a field of the wrong type or a colour that is not a token is dropped; an unknown kind drops the anim. */

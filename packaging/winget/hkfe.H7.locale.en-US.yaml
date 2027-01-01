@@ -1,6 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
+# Made by .github/scripts/packages.py for each release: do not edit by hand.
 PackageIdentifier: hkfe.H7
-PackageVersion: 0.4.0
+PackageVersion: 0.5.0
 PackageLocale: en-US
 Publisher: hkfe
 PackageName: H7
@@ -8,6 +9,6 @@ PackageUrl: https://github.com/hkfe/h7
 License: MIT
 LicenseUrl: https://github.com/hkfe/h7/blob/master/LICENSE
 ShortDescription: Terminal UI and server for Claude Code
-ReleaseNotesUrl: https://github.com/hkfe/h7/releases/tag/v0.4.0
+ReleaseNotesUrl: https://github.com/hkfe/h7/releases/tag/v0.5.0
 ManifestType: defaultLocale
 ManifestVersion: 1.28.0

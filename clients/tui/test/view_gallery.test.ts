@@ -8,7 +8,7 @@ import { expect, test } from "bun:test"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
-import type { ViewColor, ViewNode } from "../src/protocol"
+import type { ViewColor, ViewNode } from "../src/model"
 import { SCHEMA } from "../src/view/components"
 import { renderView } from "../src/view/node"
 import { plain } from "../src/view/text"

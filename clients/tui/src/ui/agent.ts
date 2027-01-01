@@ -13,7 +13,7 @@
 // └─────────────────────────────────────────────────────────────────────────┘
 //   agent 4/15   main chat idle                          3/14 tasks   │   ⠼ 15 agents
 
-import type { Agent } from "../protocol"
+import type { Agent } from "../model"
 import type { App } from "../state/app"
 import { type Line, type Style, clip, fill, plain, span, width, wrap } from "../view/text"
 import { clock, statusLine } from "./chrome"

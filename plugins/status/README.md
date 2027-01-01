@@ -1,31 +1,26 @@
 # status
 
-The status line's right side:
+Each thread's context, cost and usage limits in the status line:
 
 ```
-opus 5.5 high · ────── 21% · $1.84 · 2/14 tasks  ctrl+t · ◎ goal · 5h 82% · ▤ 2 queued   │   ⠹ 9 running · 2 waiting  ctrl+b
+━───── 21%  $1.84  5h 42%  week 18%
 ```
 
-![The status line](assets/status.png)
+- how full the context is after the last turn, or `12k context` when the
+  backend did not say of how much;
+- what the thread has cost so far;
+- the account's usage windows as the thread's backend last reported them,
+  in warn from 95%, and `limited · resets 14:05` while the backend
+  refuses turns, until that reset passes, or `paid extra usage` while
+  turns go on with it. They go when the thread moves to another backend or
+  account.
 
-- the model (as its backend labels it) and the effort;
-- how full the context is, or `12k context` for a reopened chat whose
-  window is not known yet;
-- the chat's cost;
-- the todo list's progress;
-- the thread's `/goal` while it is on, then `✓ goal met` for a few
-  seconds;
-- the 5-hour usage window from 80%, in warn from 95%, and
-  `limited · resets 14:05` once the limit is reached;
-- the messages queued for after the turn;
-- the subagents running or waiting now, the waiting count pulsing; after
-  the batch, `✓ 15 done` for a few seconds, fading out at the end.
+Parts with nothing to say are left out. The segment of a thread shows
+only in a window that shows that thread.
 
-Parts with nothing to say are left out.
+It is drawn from the thread's typed events (`Threads.Events`: `turn_ended`,
+`limits` and `route_changed`). The first time it hears of a thread, it reads those
+entries back from the thread's log, so a reopened chat shows its whole
+cost.
 
-## Settings
-
-`[plugins.status]` in `config.toml`:
-
-- `done_seconds` (default 4): how long `✓ 15 done` stays after a batch of
-  subagents finishes.
+It has no settings.

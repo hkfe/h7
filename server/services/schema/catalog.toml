@@ -1,0 +1,472 @@
+#:schema ./schema.json
+[service]
+name = "Catalog"
+key = "catalog"
+version = "1.8.0"
+doc = """
+What a person can pick: providers, models, their options, commands, settings
+and the actions keys bind to.
+The server owns every list and writes all wording (labels, help, reasons);
+clients only draw what it sends. On any change the server writes the whole
+list again: there are no partial merges."""
+
+[enums.OptionKind]
+doc = "How a client draws an Option and what its value holds."
+values = { choice = 1, toggle = 2, text = 3, number = 4 }
+
+[enums.ActionMode]
+doc = "Where an Action's keys act: everywhere, in the composer, in the transcript, or only in its plugin's own surface."
+values = { global = 1, composer = 2, transcript = 3, surface = 4 }
+
+[enums.ConflictKind]
+doc = "What two sources offered under one name: a command, a setting, an action id or a default key."
+values = { command = 1, setting = 2, action = 3, key = 4 }
+
+[enums.ArgKind]
+doc = """
+What a command argument takes, and where its completion comes from: text
+completes nothing; choice asks the plugin (plugin.complete) when the
+argument says complete; thread, path, model and option complete in the
+client from what it already holds."""
+values = { text = 1, choice = 2, thread = 3, path = 4, model = 5, option = 6 }
+
+[enums.Risk]
+doc = """
+How much a Choice lets the agent do without asking. A client confirms a
+change to elevated, and asks again with a system dialog for bypass. Unset
+reads as normal."""
+values = { normal = 1, elevated = 2, bypass = 3 }
+
+[enums.SettingLayer]
+doc = """
+Where a setting's value comes from (plugin API v3 spec 11). A value
+resolves thread, then folder, then global, then the default."""
+values = { global = 1, folder = 2, thread = 3 }
+
+[types.LayerValue]
+doc = "One layer that may set a setting, with the value it sets there."
+fields = { layer = { n = 1, type = "SettingLayer", doc = "The layer." }, value = { n = 2, type = "string?", doc = "Its value in that layer; unset when the layer sets none, or when the catalog cannot know it (a folder's value differs by repo)." } }
+
+[types.Choice]
+doc = "One value a choice Option can take."
+
+[types.Choice.fields]
+value = { n = 1, type = "string", doc = "What the Option's value is set to when this is picked." }
+label = { n = 2, type = "string", doc = "What the person sees." }
+help = { n = 3, type = "string", doc = "One line on what it does; may be empty." }
+risk = { n = 4, type = "Risk?", doc = "How much it lets the agent do without asking, from the backend: a mode such as acceptEdits is elevated, bypassPermissions is bypass. Unset (and before 1.4) reads as normal." }
+
+[types.Option]
+doc = """
+One user choice: effort, mode, model, permission mode, a setting or a plugin
+setting. Values are strings: for choice, a Choice.value; for toggle, "true" or
+"false"; for text, the text; for number, a decimal. `source` is "builtin",
+"plugin:<name>" or "provider:<id>". All wording comes from the server.
+Permission mode is a provider Option on Model.options, like effort and mode,
+and a thread's pick of it is kept in Selection.options."""
+
+[types.Option.fields]
+id = { n = 1, type = "string", doc = "Unique within its list; the key in Selection.options and in set." }
+label = { n = 2, type = "string", doc = "What the person sees." }
+help = { n = 3, type = "string", doc = "One line on what it does; may be empty." }
+kind = { n = 4, type = "OptionKind", doc = "How to draw it." }
+choices = { n = 5, type = "list<Choice>", doc = "The values a choice Option can take, in display order; empty for other kinds." }
+value = { n = 6, type = "string?", doc = "The current value, when one is set." }
+default = { n = 7, type = "string?", doc = "The value used when none is set." }
+enabled = { n = 8, type = "bool", doc = "Whether the person can change it now." }
+reason = { n = 9, type = "string?", doc = "Why it is disabled; set exactly when enabled is false." }
+source = { n = 10, type = "string", doc = "Who offers it: builtin, plugin:<name> or provider:<id>." }
+list = { n = 11, type = "bool?", doc = "True for a list of values of its kind: value and default hold one item per line, in order, each fitting kind (a choice list's items are Choice values). Unset (and before 1.1) for one value." }
+secret = { n = 12, type = "bool?", doc = "True for a secret (a plugin's secret setting): its value is never in the catalog, so value is unset, and catalog.set refuses it: a client stores it with secrets.set_plugin (the plugin is source's name, the key is id). Unset (and before 1.1) for any other Option; disabled with a reason before 1.2." }
+origin = { n = 13, type = "SettingLayer?", doc = "A setting's layer that value comes from. Unset when the default applies, for a model's option, and before 1.7." }
+layers = { n = 14, type = "list<LayerValue>", doc = "A setting's layers that may set it, the one that wins first: thread, folder, global. In the catalog's settings list only global carries a value; a client reads a thread's values from its Selection.options (see the SDK's settingsFor). A plugin lists folder and thread when its manifest allows them; the catalog adds global. Empty for a model's option and before 1.7." }
+
+[types.Command]
+doc = """
+One command a person can run from a client. When two sources offer one
+name, the first of client, builtin, plugin and the skills of a provider
+keeps it. The loser is still listed, as <plugin>:<name> for a plugin's
+command or <provider>:<name> for a skill, with shadowed_by set. Skills are
+listed per provider: two providers' skills never shadow each other, and a
+client shows only those of the thread's provider."""
+
+[types.Command.fields]
+name = { n = 1, type = "string", doc = "What the person types, without the leading slash." }
+description = { n = 2, type = "string", doc = "One line on what it does." }
+args_hint = { n = 3, type = "string", doc = "A short hint for its arguments; may be empty." }
+source = { n = 4, type = "string", doc = "Who offers it: client, builtin, plugin:<name> or skill:<provider> (any command a backend reports)." }
+usage = { n = 5, type = "string?", doc = "How to type it with its arguments, such as /plugin reload <name>. Unset shows nothing." }
+needs_thread = { n = 6, type = "bool?", doc = "True when it runs only in a thread, as a skill does. Unset reads as false." }
+takes_args = { n = 7, type = "bool?", doc = "True when it takes words after its name. Unset reads as false." }
+arg_option = { n = 8, type = "string?", doc = "The id of a catalog Option whose choices complete its argument, such as mode for /mode. Unset completes nothing." }
+shadowed_by = { n = 9, type = "string?", doc = "Set when another source took its name: the source of the command that keeps it. Its name is then <plugin>:<name> or <provider>:<name>. Unset for a command that keeps its name." }
+args = { n = 10, type = "list<CommandArg>", doc = "Its arguments in the order they are typed. Empty before 1.7 and for a command that declares none." }
+aliases = { n = 11, type = "list<string>", doc = "Other names it runs by, without the slash. An alias another command's name or alias already holds is dropped and listed in conflicts. Empty before 1.7." }
+category = { n = 12, type = "string?", doc = "The heading a client lists it under, such as git. Unset lists it with no heading." }
+hidden = { n = 13, type = "bool?", doc = "True when a client leaves it out of the / menu and its completion; it still runs when typed. Unset reads as false." }
+
+[types.CommandArg]
+doc = "One argument of a command, in the order it is typed (a manifest's [commands.<name>.args.<arg>])."
+
+[types.CommandArg.fields]
+name = { n = 1, type = "string", doc = "Its name, as usage shows it." }
+kind = { n = 2, type = "ArgKind", doc = "What it takes, and where its completion comes from." }
+required = { n = 3, type = "bool?", doc = "True when the command needs it. Unset reads as false." }
+complete = { n = 4, type = "bool?", doc = "A choice argument: true when the plugin completes it through plugin.complete. Unset reads as false." }
+doc = { n = 5, type = "string", doc = "One line on what it takes; may be empty." }
+
+[types.Action]
+doc = """
+One action a key can run: a built-in client action from the actions
+registry, or a plugin's [keys.<name>]. A client binds keys to it through
+@h7/client's keymap; a press on a plugin action calls plugin.key with the
+part of id after the plugin's name."""
+
+[types.Action.fields]
+id = { n = 1, type = "string", doc = "actions.<name> for a built-in action, <plugin>.<name> for a plugin's." }
+label = { n = 2, type = "string", doc = "What the person sees." }
+doc = { n = 3, type = "string", doc = "One line on what it does; may be empty." }
+keys = { n = 4, type = "list<string>", doc = "Its default keys (ctrl+b, or a chord such as <leader>g s); empty for none." }
+mode = { n = 5, type = "ActionMode", doc = "Where its keys act. Built-in actions are global; each client places its own keys." }
+source = { n = 6, type = "string", doc = "Who offers it: builtin or plugin:<name>." }
+keys_from = { n = 7, type = "string?", doc = "Who set keys when they are not its defaults: user for the person's config.toml [keys], folder for a folder's .h7/config.toml [keys] (which may only unbind). A chord that starts with a reserved key is left out. Unset (and before 1.7) for its default keys." }
+
+[types.Conflict]
+doc = """
+A name two sources offer that the precedence of Command does not settle
+(contract spec 8.8): two plugins' commands, a setting or action id offered
+twice, or a default key two actions want where both act. The winner keeps
+it; each loser's command is still listed under its prefix, but a losing
+setting, action or key is left out."""
+
+[types.Conflict.fields]
+name = { n = 1, type = "string", doc = "The name: a command without its slash, a setting or action id, or a key such as ctrl+b." }
+kind = { n = 2, type = "ConflictKind", doc = "What the name is." }
+winner = { n = 3, type = "string", doc = "Who keeps it: a source (builtin, plugin:<name>) for a command, setting or action; an action id for a key." }
+losers = { n = 4, type = "list<string>", doc = "Who lost it, in merge order, named as winner is." }
+
+[types.Account]
+doc = "One login of a provider, made with the backend's own tool and named in the server's config."
+fields = { id = { n = 1, type = "string", doc = "What a route and select name it by." }, label = { n = 2, type = "string", doc = "What the person sees." } }
+
+[enums.HookReach]
+doc = "Which tool calls a hook point sees on a provider (plugin API v3 8.6): all of them, or only those the agent asks about before it runs them."
+values = { all = 1, asked = 2 }
+
+[enums.PluginTools]
+doc = "How a provider's agent gets the tools plugins give (plugin API v3 14.1), from the backend's backend.toml [tools]: through H7's MCP endpoint, run by H7 itself, or not at all."
+values = { mcp = 1, native = 2, none = 3 }
+
+[types.HookCoverage]
+doc = "How much of a provider's work one hook point sees, from the backend's backend.toml [hooks]. prompt.before_send and turn.on_stop are all on every provider, because H7 runs them."
+fields = { point = { n = 1, type = "string", doc = "The point's dotted name: tool.check." }, reach = { n = 2, type = "HookReach" } }
+
+[types.ModelEntry]
+doc = """
+One model in a provider_set event: the Model node's properties and the id
+its address ends with. The catalog service fills order from the list order."""
+
+[types.ModelEntry.fields]
+id = { n = 1, type = "string", doc = "The provider's id of the model: its Model node's id prop. The node's last address segment is this id encoded (see nodes.Model)." }
+label = { n = 2, type = "string", doc = "What the person sees." }
+help = { n = 3, type = "string", doc = "One line on the model; may be empty." }
+options = { n = 4, type = "list<Option>", doc = "Its options, with no value." }
+default = { n = 5, type = "bool", doc = "Whether it is the provider's default model." }
+hidden = { n = 6, type = "bool", doc = "Whether the provider hides it from pickers." }
+images = { n = 7, type = "bool?", doc = "Whether it accepts images, when the provider says." }
+context_window = { n = 8, type = "u32?", doc = "Its context window in tokens, when the provider says." }
+
+[calls.select]
+doc = "Picks a thread's provider, model, account and model options. Omitted parts keep their current value. In options, an empty string clears that option, so the model's default applies again. A change of provider, model or account moves the thread with thread.set_route."
+args = { thread = { n = 1, type = "address" }, provider = { n = 2, type = "string?" }, model = { n = 3, type = "string?" }, options = { n = 4, type = "map<string, string>" }, account = { n = 5, type = "string?", doc = "The provider's account; unset keeps the current one." }, caller = { n = 6, type = "intents.Caller?", doc = "Stamped by the gateway; a client-sent value is replaced." }, keep_login = { n = 7, type = "bool?", doc = "Refuse the pick if the thread now runs on, or waits for, another login than the provider's it names. A pick that names neither provider nor account always keeps the login." } }
+returns = { pending = { n = 1, type = "bool?", doc = "True when the route waits for the thread's turn to end. Unset reads as false." }, asked = { n = 2, type = "bool?", doc = "True when a hook asked the person to confirm; the answer decides later. Unset reads as false." } }
+requires = { tool = "catalog:select" }
+errors = ["h7/catalog_unknown_option", "h7/catalog_bad_value", "h7/catalog_disabled"]
+
+[calls.follow_route]
+doc = """
+The thread names the route it now runs or waits for, with its mode and
+effort, so Selection follows a change that did not come through select.
+Server-only: only a thread calls it, and no client or plugin grant names
+catalog:follow."""
+args = { thread = { n = 1, type = "address" }, route = { n = 2, type = "thread.Route" }, mode = { n = 3, type = "string?" }, effort = { n = 4, type = "string?" } }
+requires = { tool = "catalog:follow", isolation = "I0" }
+
+[calls.set]
+doc = """
+Sets one setting from the catalog's settings list in one layer. An empty
+value clears it in that layer, so the layer below applies again. The
+thread layer keeps the value in the thread's Selection.options, under the
+setting's id; it is refused for a setting whose layers do not list thread,
+and for a thread with no Selection yet. A thread's setting values stay
+when its route changes, and a fork starts with them. The folder layer is a
+repo's .h7/config.toml: set refuses it."""
+args = { id = { n = 1, type = "string" }, value = { n = 2, type = "string" }, layer = { n = 3, type = "SettingLayer?", doc = "The layer to set; unset is global." }, thread = { n = 4, type = "address?", doc = "The thread, for the thread layer." } }
+requires = { tool = "catalog:set" }
+errors = ["h7/catalog_unknown_option", "h7/catalog_bad_value", "h7/catalog_disabled"]
+
+[calls.set_plugin_commands]
+doc = """
+Replaces the calling plugin's whole contribution to the commands list. The
+server sets each command's source to plugin:<name> from the caller's verified
+grant, whatever the list says; a caller that is not a plugin gets h7/denied.
+It refuses a list with a duplicate name with h7/catalog_bad_value. The
+server then writes the whole merged commands list again as one commands_set
+event, never a partial change. Both plugin calls share the tool
+catalog:plugin, so one grant lets a plugin feed its commands and settings."""
+args = { commands = { n = 1, type = "list<Command>" } }
+requires = { tool = "catalog:plugin" }
+errors = ["h7/catalog_bad_value"]
+
+[calls.set_plugin_options]
+doc = """
+Replaces the calling plugin's whole contribution to the settings list. The
+server sets each option's source to plugin:<name> from the caller's verified
+grant, whatever the list says; a caller that is not a plugin gets h7/denied.
+The server ignores each option's value: it fills value from the plugin's
+stored settings (<home>/plugins/<name>/settings.toml), so the settings form
+has one source of truth. It refuses a list with a duplicate id, a disabled
+option with no reason, a choice option with no choices, or a default that is
+not one of its choices, with h7/catalog_bad_value. The server then writes
+the whole merged settings list again as one settings_set event, never a
+partial change. Both plugin calls
+share the tool catalog:plugin, so one grant lets a plugin feed its commands
+and settings."""
+args = { options = { n = 1, type = "list<Option>" } }
+requires = { tool = "catalog:plugin" }
+errors = ["h7/catalog_bad_value"]
+
+[calls.set_plugin_actions]
+doc = """
+Replaces the calling plugin's whole contribution to the actions list. The
+server sets each action's source to plugin:<name> from the caller's verified
+grant, whatever the list says; a caller that is not a plugin gets h7/denied.
+It refuses a list with an id that does not start with <name>. or that is
+repeated, with h7/catalog_bad_value. The server then writes the whole merged
+actions list again as one actions_set event, never a partial change. It
+shares the tool catalog:plugin with the other plugin calls."""
+args = { actions = { n = 1, type = "list<Action>" } }
+requires = { tool = "catalog:plugin" }
+errors = ["h7/catalog_bad_value"]
+
+[events.commands_set]
+doc = """
+The commands list changed. It holds the whole merged list, never a partial
+change. The catalog service writes it to its own service log (the Plan 7 host
+own_log), from which the replicator rebuilds catalog/main.commands on restart."""
+visibility = "replicated"
+log = true
+fields = { commands = { n = 1, type = "list<Command>" } }
+
+[events.settings_set]
+doc = """
+The settings list changed. It holds the whole merged list, never a partial
+change. The catalog service writes it to its own service log (the Plan 7 host
+own_log), from which the replicator rebuilds catalog/main.settings on restart."""
+visibility = "replicated"
+log = true
+fields = { settings = { n = 1, type = "list<Option>" } }
+
+[events.actions_set]
+doc = """
+The actions list changed. It holds the whole merged list, never a partial
+change. The catalog service writes it to its own service log, from which
+the replicator rebuilds catalog/main.actions on restart."""
+visibility = "replicated"
+log = true
+fields = { actions = { n = 1, type = "list<Action>" } }
+
+[events.conflicts_set]
+doc = """
+The conflicts list changed. It holds the whole list, never a partial
+change. The catalog service writes it to its own service log after a
+merge, from which the replicator rebuilds catalog/main.conflicts."""
+visibility = "replicated"
+log = true
+fields = { conflicts = { n = 1, type = "list<Conflict>" } }
+
+[events.provider_set]
+doc = """
+A provider's whole entry changed: its state, every model and every command.
+Written to the catalog service's own log; the catalog deriver replaces the
+provider's node and all its Model nodes with it."""
+visibility = "server-only"
+log = true
+fields = { id = { n = 1, type = "string" }, label = { n = 2, type = "string" }, enabled = { n = 3, type = "bool" }, reason = { n = 4, type = "string?" }, order = { n = 5, type = "u32" }, models = { n = 6, type = "list<ModelEntry>" }, commands = { n = 7, type = "list<Command>" }, takes_over = { n = 8, type = "bool?", doc = "The Provider node's takes_over." }, default = { n = 9, type = "bool?", doc = "The Provider node's default." }, accounts = { n = 10, type = "list<Account>", doc = "The Provider node's accounts." }, hook_coverage = { n = 11, type = "list<HookCoverage>", doc = "The Provider node's hook_coverage." }, plugin_tools = { n = 12, type = "PluginTools?", doc = "The Provider node's plugin_tools." } }
+
+[events.provider_removed]
+doc = "A provider is gone; the catalog deriver removes its node and its models."
+visibility = "server-only"
+log = true
+fields = { id = { n = 1, type = "string" } }
+
+[events.plugin_commands_set]
+doc = "A plugin's whole contribution to the commands list (set_plugin_commands)."
+visibility = "server-only"
+log = true
+fields = { plugin = { n = 1, type = "string" }, commands = { n = 2, type = "list<Command>" } }
+
+[events.plugin_options_set]
+doc = "A plugin's whole contribution to the settings list (set_plugin_options), with no values."
+visibility = "server-only"
+log = true
+fields = { plugin = { n = 1, type = "string" }, options = { n = 2, type = "list<Option>" } }
+
+[events.plugin_actions_set]
+doc = "A plugin's whole contribution to the actions list (set_plugin_actions, or its manifest's [keys])."
+visibility = "server-only"
+log = true
+fields = { plugin = { n = 1, type = "string" }, actions = { n = 2, type = "list<Action>" } }
+
+[events.setting_changed]
+doc = "A builtin setting's value changed (set). An empty value clears it."
+visibility = "server-only"
+log = true
+fields = { id = { n = 1, type = "string" }, value = { n = 2, type = "string" } }
+
+[events.selected]
+doc = """
+A thread's whole selection changed (select). The catalog deriver writes it
+to the thread's Selection node."""
+visibility = "server-only"
+log = true
+fields = { thread = { n = 1, type = "address" }, provider = { n = 2, type = "string" }, model = { n = 3, type = "string" }, options = { n = 4, type = "map<string, string>" }, account = { n = 5, type = "string?", doc = "The picked account; unset is the provider's default login." } }
+
+[errors.catalog_unknown_option]
+title = "No such option"
+doc = "No option has that id."
+message = "no option {id}"
+next = "pick one the client lists"
+fields = { id = { n = 1, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.catalog_bad_value]
+title = "The value is not one the option takes"
+doc = "The value is not one the option takes."
+message = "{value} is not a valid value for {id}"
+next = "pick one of the values the client lists"
+fields = { id = { n = 1, type = "string" }, value = { n = 2, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.catalog_disabled]
+title = "The option cannot be changed now"
+doc = "The option cannot be changed now."
+message = "{id} is unavailable: {reason}"
+next = "pick another option, or fix what the reason names"
+fields = { id = { n = 1, type = "string" }, reason = { n = 2, type = "string" } }
+class = "state"
+severity = "warn"
+fixer = "person"
+retry = "no"
+
+[errors.catalog_name_collision]
+title = "Two sources offer one name"
+doc = "Two plugins offer a command with one name, an action or setting id is offered twice, or two actions want one default key where both act (contract spec 8.8). The merge keeps the first and lists the rest in catalog/main's conflicts; a losing command stays reachable as /<plugin>:<name>. One notice is raised per name."
+message = "two sources offer {name}"
+next = "remove or rename one of them; /plugin lists who keeps the name"
+fields = { name = { n = 1, type = "string" } }
+class = "config"
+severity = "warn"
+fixer = "person"
+retry = "no"
+once = ["name"]
+
+[nodes.Catalog]
+doc = """
+The machine's catalog, at h7://<owner>/<node>/catalog/main. The server
+always writes a whole list (no partial merges)."""
+path = "catalog/{id}"
+visibility = "replicated"
+children = ["Provider"]
+
+[nodes.Catalog.props]
+commands = { n = 1, type = "list<Command>", visibility = "replicated", doc = "Every command, client, builtin, plugin and skill ones together, with the losers of a name listed under their prefix (see Command)." }
+settings = { n = 2, type = "list<Option>", visibility = "replicated", doc = "Every setting; clients draw one generic settings form from them." }
+actions = { n = 3, type = "list<Action>", visibility = "replicated", doc = "Every action keys bind to: the built-in client actions, then each plugin's [keys], by plugin name, with the person's own [keys] applied (see Action.keys_from). Unset before 1.3." }
+conflicts = { n = 4, type = "list<Conflict>", visibility = "replicated", doc = "Every name the merge could not settle by precedence (see Conflict). Each new one is raised once as h7/catalog_name_collision. Unset before 1.6, and when there are none." }
+
+[nodes.Provider]
+doc = """
+One provider, at h7://<owner>/<node>/catalog/main/provider/<id>. The server
+always writes a whole list (no partial merges)."""
+path = "provider/{id}"
+visibility = "replicated"
+children = ["Model"]
+
+[nodes.Provider.props]
+label = { n = 1, type = "string", visibility = "replicated", doc = "What the person sees." }
+enabled = { n = 2, type = "bool", visibility = "replicated", doc = "Whether it can be picked now." }
+reason = { n = 3, type = "string?", visibility = "replicated", doc = "Why it is disabled; set exactly when enabled is false." }
+order = { n = 4, type = "u32", visibility = "replicated", doc = "Display position among providers, lowest first." }
+takes_over = { n = 5, type = "bool?", visibility = "replicated", doc = "True when its agent can continue a thread in place, so /backend moves the thread instead of starting a new one. Unset (and before 1.4) reads as false." }
+default = { n = 6, type = "bool?", visibility = "replicated", doc = "True for the provider a new thread starts on. Unset (and before 1.4) reads as false." }
+accounts = { n = 7, type = "list<Account>", visibility = "replicated", doc = "The accounts the person configured. Empty means only the default login, and pickers show no account choice." }
+hook_coverage = { n = 8, type = "list<HookCoverage>", visibility = "replicated", doc = "How much each hook point sees on it, one entry per point (plugin API v3 8.6). A guard plugin reads it with Hooks:Coverage. Empty before 1.7." }
+plugin_tools = { n = 9, type = "PluginTools?", visibility = "replicated", doc = "How its agent gets plugin tools (plugin API v3 14.1). With none, a thread on it shows its plugin tools as not available on this agent. Unset (and before 1.8) reads as none." }
+
+[nodes.Model]
+doc = """
+One model of a provider, at h7://<owner>/<node>/catalog/main/provider/<id>/model/<m>,
+filled from the real provider. The server always writes a whole list (no
+partial merges). A model the provider hides is still written, with hidden set:
+clients leave it out of pickers but still show it when a thread has it.
+
+<m> is the model's id encoded, because a provider id may hold bytes an address
+segment does not take (Claude's opus[1m]). Each UTF-8 byte other than A-Z a-z
+0-9 - _ . is written as ~ and two uppercase hex digits (~ itself is ~7E), and
+an id made only of dots has every dot written ~2E: opus[1m] is opus~5B1m~5D,
+and an id of only kept bytes is its own segment. Decoding turns each ~XX back
+into its byte. Clients read the real id from the id prop, never from the
+address; a model whose encoded id is longer than 128 bytes is left out."""
+path = "model/{id}"
+visibility = "replicated"
+
+[nodes.Model.props]
+label = { n = 1, type = "string", visibility = "replicated", doc = "What the person sees." }
+help = { n = 2, type = "string", visibility = "replicated", doc = "One line on the model; may be empty." }
+options = { n = 3, type = "list<Option>", visibility = "replicated", doc = "Its options, such as effort, mode and permission mode. Option.value is unset here: a thread's current value lives only in Selection.options, and default is what applies when the thread sets none." }
+default = { n = 4, type = "bool", visibility = "replicated", doc = "Whether it is the provider's default model." }
+order = { n = 5, type = "u32", visibility = "replicated", doc = "Display position among the provider's models, lowest first." }
+hidden = { n = 6, type = "bool?", visibility = "replicated", doc = "Set to true when the provider hides it from pickers; unset means shown." }
+images = { n = 7, type = "bool?", visibility = "replicated", doc = "Whether it accepts images, when the provider says." }
+context_window = { n = 8, type = "u32?", visibility = "replicated", doc = "Its context window in tokens, when the provider says." }
+id = { n = 9, type = "string?", visibility = "replicated", doc = "The provider's id of the model, as select and Selection.model take it; the node's address ends in it encoded. The server always sets it; a client that finds it unset decodes the segment." }
+
+[nodes.Selection]
+doc = """
+A thread's current pick, at h7://<owner>/<node>/thread/<id>/selection/current.
+The server always writes a whole list (no partial merges). Its parent is a
+tree.Thread, which lists it as a child. Only select changes it,
+follow_route when the route changed another way, set in the thread
+layer, and a fork, which starts with its thread's setting values. It holds the latest route
+asked for, so it differs from the Thread's route while one waits."""
+path = "selection/{id}"
+visibility = "replicated"
+
+[nodes.Selection.props]
+provider = { n = 1, type = "string", visibility = "replicated", doc = "The provider id." }
+model = { n = 2, type = "string", visibility = "replicated", doc = "The model id: the Model node's id prop, not its address segment." }
+options = { n = 3, type = "map<string, string>", visibility = "replicated", doc = "Option id to value, such as effort and mode, and the thread's own setting values by setting id (catalog.set in the thread layer)." }
+account = { n = 4, type = "string?", visibility = "replicated", doc = "The picked account; unset is the provider's default login." }
+
+[scopes.select]
+doc = "Pick a thread's provider, model and options, including a mode that skips approvals."
+sensitive = true
+
+[scopes.set]
+doc = "Change H7's settings from the catalog, including the default mode, which can skip approvals."
+sensitive = true
+
+[scopes.plugin]
+doc = "Publish a plugin's commands, settings and actions. The host does this for each plugin."
+grantable = false
+
+[scopes.follow]
+doc = "Tell the catalog which route a thread now runs. Only the thread does this."
+grantable = false

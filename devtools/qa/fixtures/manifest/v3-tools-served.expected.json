@@ -1,0 +1,6 @@
+{
+  "valid": true,
+  "normalized": {
+    "services.tools.version": "^2.0"
+  }
+}

@@ -4,20 +4,21 @@ import { testRender } from "@opentui/solid"
 
 import { withView } from "../mock/view"
 import { char, ctrl, key } from "../src/input/key"
+import { h7Shortcuts } from "../src/input/keymap"
 import { duration } from "../src/state/picker"
 import { Reveal } from "../src/state/reveal"
 import { frame, frameText, screen } from "../src/ui/screen"
 import { Scroll } from "../src/state/scroll"
 import { Questions } from "../src/state/questions"
 import { GUARD_MS } from "../src/state/app"
-import type { SessionInfo } from "../src/protocol"
-import { fitParts, shortModel, workingLine } from "../src/ui/chrome"
+import type { SessionInfo } from "../src/model"
+import { fitParts, workingLine } from "../src/ui/chrome"
 import { wordmark } from "../src/ui/home"
 import { spinnerFrame } from "../src/ui/spinner"
 import { selectionColors } from "../src/ui/theme"
 import { Window } from "../src/ui/window"
 import { span, width } from "../src/view/text"
-import { demo, press, type, waitFor, type World, world } from "./helpers"
+import { catalogWorld, demo, press, type, waitFor, type World, world } from "./helpers"
 
 let w: World
 afterEach(() => w?.close())
@@ -67,7 +68,7 @@ function backgrounds(s: ReturnType<typeof screen>): string[] {
 }
 
 test("the window: the top line, the chat under it, the composer pinned at the bottom over the status line", async () => {
-  w = await world()
+  w = await catalogWorld()
   await pong(w)
   const rows = shown(w, 100, 24)
   expect(rows.length).toBe(24)
@@ -82,12 +83,12 @@ test("the window: the top line, the chat under it, the composer pinned at the bo
   const box = inputBox(rows)
   expect(box).toEqual([`┌${"─".repeat(98)}┐`, `│ ❯${" ".repeat(96)}│`, `└${"─".repeat(98)}┘`])
   expect(rows.indexOf(box[2]!)).toBe(22)
-  expect(rows[23]).toBe("  default")
+  expect(rows[23]).toStartWith("  default")
   expect(rows.join("\n")).not.toContain("claude-fable")
 })
 
 test("H7's health is the last to go from a short status line, after the need-you count", async () => {
-  w = await world()
+  w = await catalogWorld()
   w.app.segments.set("a.luau", { spans: [span("git main", { fg: "t2" })] })
   w.app.segments.set("~h7.health", { spans: [span("! disk full", { fg: "err" })] })
   w.app.threads.set("other", { session_id: "other", waiting: true, attached_clients: 0, since_ms: 1 } as SessionInfo)
@@ -104,7 +105,7 @@ test("H7's health is the last to go from a short status line, after the need-you
 })
 
 test("script segments go on the right of the status line, in order of their keys, joined by a bar", async () => {
-  w = await world()
+  w = await catalogWorld()
   w.app.segments.set("b.luau", { spans: [span("opus 5.5", { fg: "t2" }), span(" · ", { fg: "t4" }), span("$0.04", { fg: "t2" })] })
   w.app.segments.set("c.luau", { spans: [span("3 agents", { fg: "t1" })] })
   w.app.segments.set("a.luau", { spans: [span("git main", { fg: "t2" })] })
@@ -128,10 +129,12 @@ test("script segments go on the right of the status line, in order of their keys
   expect(spans.find((s) => s.text === "   │   ")?.style).toEqual({ fg: "t4" })
 })
 
-test("the permission mode shows on the left of the status line", async () => {
-  w = await world()
-  w.app.session!.mode = "acceptEdits"
-  expect(shown(w, 80, 20)[19]).toBe("  accept edits")
+test("the mode the server labels shows on the left of the status line, and follows the thread's selection", async () => {
+  w = await catalogWorld()
+  expect(shown(w, 80, 20)[19]).toStartWith("  default")
+  const thread = w.app.session!.session_id
+  w.server.catalog.select(thread, { options: { mode: "acceptEdits" } })
+  await waitFor(() => shown(w, 80, 20)[19]!.startsWith("  accept edits "), "the new mode's label")
 })
 
 test("the composer spans the window", async () => {
@@ -143,7 +146,7 @@ test("the composer spans the window", async () => {
 })
 
 test("the layout fits at 120x40, 80x24 and 50x12", async () => {
-  w = await world()
+  w = await catalogWorld()
   fill(w, 3)
   for (const [columns, rows] of [
     [120, 40],
@@ -157,7 +160,7 @@ test("the layout fits at 120x40, 80x24 and 50x12", async () => {
     const box = inputBox(text)
     expect(box.length).toBe(3)
     expect(box[1]).toStartWith("│ ❯ ")
-    expect(text[rows - 1]).toBe("  default")
+    expect(text[rows - 1]).toStartWith("  default")
     for (const row of text) expect(width(row)).toBeLessThanOrEqual(columns)
     expect(s.cursor).toEqual([4, rows - 3])
   }
@@ -212,8 +215,6 @@ test("the working line says what the turn does", async () => {
   expect(w.app.activity()).toBe("Reading hello.py")
   t.apply({ kind: "text_delta", text: "So" })
   expect(w.app.activity()).toBe("Writing")
-  expect(shortModel("claude-opus-5-5[1m]")).toBe("opus 5.5")
-  expect(shortModel("claude-3-5-haiku-20241022")).toBe("haiku 3.5")
 })
 
 test("the spinner turns in braille, which Cascadia Mono has", () => {
@@ -224,7 +225,7 @@ test("the spinner turns in braille, which Cascadia Mono has", () => {
 })
 
 test("an empty chat is the home screen: the h7.dev wordmark, a meta line, recent chats and the start keys, a tip", async () => {
-  w = await world()
+  w = await catalogWorld()
   await waitFor(() => w.app.recent.length > 0, "the recent chats")
   // Roomy: the wordmark, centred, with the meta line, the two columns and the tip under it.
   let rows = shown(w, 120, 40)
@@ -279,16 +280,17 @@ test("an empty chat is the home screen: the h7.dev wordmark, a meta line, recent
 })
 
 test("? shows the shortcuts in a box over the input", async () => {
-  w = await world()
+  w = await catalogWorld()
   type(w.app, "?")
   const rows = shown(w, 100, 24)
   const box = titled(rows, "shortcuts")
-  expect(box.length).toBeGreaterThan(3)
-  expect(box.join("\n")).toMatch(/\/ +commands/)
-  expect(box.join("\n")).toMatch(/alt\+o +expand tools/)
+  // Every action the server allows shows its key (the mock is a 0.5 server, which gates none).
+  const keys = h7Shortcuts(w.app.actionCaps()).map(([key]) => key)
+  expect(keys.length).toBeGreaterThan(0)
+  for (const key of keys) expect([key, box.join("\n").includes(key)]).toEqual([key, true])
   expect(box[box.length - 1]).toContain("? or esc close")
   expect(rows.indexOf(box[box.length - 1]!) + 1).toBe(rows.indexOf(inputBox(rows)[0]!))
-  expect(rows[23]).toBe("  default")
+  expect(rows[23]).toStartWith("  default")
   type(w.app, "?")
   expect(titled(shown(w, 100, 24), "shortcuts")).toEqual([])
 })
@@ -411,7 +413,7 @@ test("alt+o unfolds every tool, and again folds them", async () => {
 })
 
 test("an approval takes the composer's place: a rounded ember box, the ask on its top edge, the keys on its bottom edge", async () => {
-  w = await world()
+  w = await catalogWorld()
   type(w.app, "create a file")
   press(w.app, "enter")
   await waitFor(() => w.app.cards.length > 0, "the approval")
@@ -437,7 +439,7 @@ test("an approval takes the composer's place: a rounded ember box, the ask on it
   )
   // It ends over the status line, where the composer was; the working line waits over it.
   expect(rows.indexOf(`╰${"─".repeat(59)} 1-2 or ↑↓ enter ──╯`)).toBe(22)
-  expect(rows[23]).toBe("  default")
+  expect(rows[23]).toStartWith("  default")
   expect(rows[top - 1]).toMatch(/^ ◆ waiting for you · 0:\d\d  ─+$/)
   expect(rows.join("\n")).not.toContain("❯ create")
   expect(s.cursor).toBeUndefined()
@@ -516,44 +518,6 @@ test("a question is the same box: steps along the top, options with what they me
   expect(rows.some((r) => r.startsWith("│ ❯ 1. Submit answers"))).toBe(true)
 })
 
-test("the / menu: a hairline with what is typed and how many match, the commands grouped by where they come from", async () => {
-  w = await world()
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  type(w.app, "/h")
-  let rows = shown(w, 80, 24)
-  const input = inputBox(rows)
-  expect(input[1]).toStartWith("│ ❯ /h")
-  const head = rows.findIndex((r) => r.startsWith(" ── /h "))
-  expect(rows[head]).toMatch(/^ ── \/h ─+ 2 commands ──$/)
-  expect(rows.slice(head + 1, head + 6).map((r) => r.trimEnd())).toEqual([
-    `   h7 ${"─".repeat(24)}`,
-    ` ▌   /help             Keys and commands${" ".repeat(36)}h7`,
-    `   script ${"─".repeat(20)}`,
-    `     /hello            Say hello${" ".repeat(27)}script · hello.luau`,
-    `${" ".repeat(42)}tab complete   enter run   esc close`,
-  ])
-  expect(rows.indexOf(input[0]!)).toBe(head + 6)
-  const lines = frame(screen(w.app, 80, 24))
-  const help = lines[head + 2]!
-  expect(help.find((sp) => sp.text === "▌")?.style?.fg).toBe("accent")
-  expect(help.find((sp) => sp.text === "h")?.style).toEqual({ fg: "accent", underline: true, bold: true })
-  expect(help.find((sp) => sp.text === "elp")?.style).toEqual({ fg: "accent", bold: true })
-  expect(help.find((sp) => sp.text === "Keys and commands")?.style?.fg).toBe("t0")
-  expect(help.find((sp) => sp.text === "h7")?.style?.fg).toBe("src_h7")
-  expect(lines[head + 1]!.find((sp) => sp.text === "h7")?.style).toEqual({ fg: "src_h7", bold: true })
-  // Down moves to the next command, past its group's header.
-  press(w.app, "down")
-  expect(w.app.menu()![w.app.menuSelected]!.name).toBe("hello")
-  rows = shown(w, 80, 24)
-  expect(rows[head + 4]).toStartWith(" ▌   /hello")
-  // Scrolled: how many above, on the hairline; how many below, on the last row.
-  w.app.composer.set("/")
-  w.app.menuSelected = 0
-  for (let i = 0; i < 12; i++) press(w.app, "down")
-  rows = shown(w, 80, 30)
-  expect(rows.some((r) => / ↑ \d+ more ─+ \d+ commands ──$/.test(r))).toBe(true)
-})
-
 test("the chat picker is a box over the composer, whose filter is typed in the composer", async () => {
   w = await world()
   press(w.app, ctrl("r"))
@@ -562,7 +526,7 @@ test("the chat picker is a box over the composer, whose filter is typed in the c
   let rows = frameText(s)
   const chats = titled(rows, "chats")
   expect(chats[0]).toMatch(/^ ╭─ chats ─+ 2 ─╮$/)
-  expect(chats.join("\n")).toMatch(/❯ Earlier question\s+here\s+\S+( ago)?\s+│/)
+  expect(chats.join("\n")).toMatch(/│ \/work\/demo \(here\)\s+│\n │ ❯ Earlier question\s+\S+( ago)?\s+│/)
   expect(chats[chats.length - 1]).toContain("↑↓ select · enter open · esc cancel")
   // The cursor sits in the composer, which holds the filter.
   expect(rows[s.cursor![1]]).toContain("❯ type to filter chats")
@@ -572,39 +536,6 @@ test("the chat picker is a box over the composer, whose filter is typed in the c
   rows = frameText(s)
   expect(inputBox(rows)[1]).toStartWith("│ ❯ plan")
   expect(titled(rows, "chats").join("\n")).not.toContain("Earlier question")
-})
-
-test("menu rows say where each command comes from, on the right", async () => {
-  w = await world()
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  fill(w, 1)
-  type(w.app, "/")
-  let rows = shown(w, 80, 30)
-  const row = (name: string) => rows.find((r) => r.includes(` /${name} `)) ?? ""
-  // Claude's /clear is listed as /claude:clear: the plugin's /clear has the name alone.
-  expect(row("clear")).toMatch(/script · chats$/)
-  type(w.app, "d")
-  rows = shown(w, 80, 30)
-  expect(row("deploy")).toMatch(/project$/)
-  w.app.composer.set("/h")
-  rows = shown(w, 80, 30)
-  expect(rows.some((r) => r.includes("/hello") && / script · hello\.luau$/.test(r))).toBe(true)
-})
-
-test("help lists the keys, then commands grouped by where they come from", async () => {
-  w = await world()
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  w.app.help()
-  const rows = shown(w, 120, 90).map((r) => r.slice(1))
-  const at = (text: string) => rows.indexOf(text)
-  expect(at("Keys")).toBeGreaterThan(0)
-  expect(rows.some((r) => r.includes("shift+enter, ctrl+j") && r.includes("new line"))).toBe(true)
-  expect(at("h7")).toBeLessThan(at("script"))
-  expect(at("script")).toBeLessThan(at("skill"))
-  expect(at("skill")).toBeLessThan(at("project"))
-  expect(at("project")).toBeLessThan(at("claude"))
-  expect(rows.some((r) => r.startsWith("  /claude:clear") && r.endsWith("Clear the conversation (sends /clear)"))).toBe(true)
-  expect(rows.some((r) => r.includes("Say hello (hello.luau)"))).toBe(true)
 })
 
 test("plugin panels show in a dim box above the input", async () => {
@@ -624,8 +555,8 @@ test("plugin panels show in a dim box above the input", async () => {
 })
 
 test("no background is painted but on your message's band and diff lines: not the answers, the home screen, the boxes, the menu or the picker", async () => {
-  w = await world()
-  await waitFor(() => w.app.commands.length > 0, "the commands")
+  w = await catalogWorld()
+  await waitFor(() => w.app.commandList().length > 0, "the commands")
   await waitFor(() => w.app.recent.length > 0, "the recent chats")
   w.app.segments.set("cost.luau", { spans: [span("$0.04")] })
   expect(backgrounds(screen(w.app, 120, 35))).toEqual([])
@@ -658,7 +589,7 @@ test("no background is painted but on your message's band and diff lines: not th
 })
 
 test("on a terminal: the window fills it on the terminal's own colours, the wheel scrolls, and it redraws on resize", async () => {
-  w = await world({ ...demo })
+  w = await catalogWorld({ ...demo })
   fill(w, 20)
   const setup = await testRender(() => <Window app={w.app} />, { width: 80, height: 24, useMouse: true })
   try {
@@ -719,8 +650,8 @@ test("on a terminal: a click on a tool unfolds it", async () => {
 })
 
 test("on a terminal: the menu opens over the input without moving the chat", async () => {
-  w = await world()
-  await waitFor(() => w.app.commands.length > 0, "the commands")
+  w = await catalogWorld()
+  await waitFor(() => w.app.commandList().length > 0, "the commands")
   fill(w, 20)
   const setup = await testRender(() => <Window app={w.app} />, { width: 80, height: 24, useMouse: true })
   try {

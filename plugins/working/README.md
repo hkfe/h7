@@ -1,25 +1,21 @@
 # working
 
-Playful words on the working line while Claude thinks:
+Playful words on the working line while an agent thinks: `Pondering`,
+`Mulling`, `Tinkering`... in place of `Thinking`. What the agent is doing
+with a tool (`Reading main.rs`, `Running cargo`) stays as it is.
 
-```
-⠹ Pondering…  (0:12 · esc to interrupt)
-```
-
-in place of `Thinking…`. A word at random each turn, another every few
-seconds, each fading in. What Claude is doing with a tool
-(`Reading main.rs`, `Running cargo`) and the finished line stay as they
-are.
+The words are an accent: pick "Playful" in your client (the TUI: its
+working words choice). The client shows a word at random each turn and
+another every few seconds.
 
 ## Settings
 
-In `config.toml`, or with `/plugin settings working`:
+With `/plugin settings working`, or in `<home>/plugins/working/settings.toml`:
 
 ```toml
-[plugins.working]
 words = ["Thinking", "Plotting"]   # these instead of the built-in list
 extra_words = ["Yak-shaving"]      # these as well as the list
-every_s = 4                        # a new word every 4 s; 0: one a turn
 ```
 
-A change applies from the next word.
+`every_s` (a new word every so many seconds) is read by H7 0.5 only; on
+0.6 your client sets the pace.

@@ -3,7 +3,7 @@
 // Tab and Shift+Tab move between them and a last step reviews the answers
 // before they go.
 
-import type { Event } from "../protocol"
+import type { Event } from "../model"
 
 export type Question = Extract<Event, { kind: "question" }>["questions"][number]
 

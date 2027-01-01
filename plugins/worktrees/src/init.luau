@@ -1,306 +1,312 @@
 --!strict
--- worktrees: /wt starts a thread in its own git worktree, lists worktrees
--- and their threads, and removes finished worktrees.
+-- worktrees: /wt new <branch> [task], /wt [list], /wt rm <branch>, /wt prune
+-- in the git repository of the thread the command ran in.
 --
---   /wt new <branch> [task]  checks out the branch (made from HEAD when new)
---                            in a worktree; with a task, starts a thread
---                            there and opens it here
---   /wt, /wt list            this repository's worktrees; enter opens a live thread
---   /wt rm <branch>          removes a clean worktree with no live thread,
---                            then its branch (git keeps an unmerged one)
---   /wt prune                clears git's records of worktrees that are gone
---
--- Worktrees go in <repo>.worktrees beside the main repository, or under the
--- `dir` setting. Slashes in the branch name become dashes in the folder name.
+-- Worktrees go in <repo>/.worktrees/<branch>, inside the repository so
+-- they stay in your workspace; a .gitignore of "*" inside .worktrees/
+-- keeps them out of git status without touching the repository's files.
 
 local Input = h7:GetService("Input")
 local UI = h7:GetService("UI")
-local Git = h7:GetService("Git")
-local Agents = h7:GetService("Agents")
-local Workspace = h7:GetService("Workspace")
-local Settings = h7:GetService("Settings")
 local Tasks = h7:GetService("Tasks")
+local Settings = h7:GetService("Settings")
+local Git = h7:GetService("Git")
+local Exec = h7:GetService("Exec")
+local Files = h7:GetService("Files")
+local Threads = h7:GetService("Threads")
+local Thread = h7:GetService("Thread")
 
+local Json = require("./json")
 local Paths = require("./paths")
 
 local USAGE = "usage: /wt [list] · /wt new <branch> [task...] · /wt rm <branch> · /wt prune"
+-- At most this many threads are read to find what runs in each worktree.
+local MAX_THREADS = 200
 
-local dirSetting = Settings:String("dir")
 local modelSetting = Settings:String("model")
 
-local function say(win: Window, text: string, level: Level?)
-	UI:Toast(win, text, level)
+-- A short note that goes away by itself, in the window that ran /wt.
+local function say(text: string, tone: string?)
+	UI:Notify(text, { Tone = (tone or "normal") :: any, TtlMs = 10000, Group = "worktrees" })
 end
 
-local function why(err: H7Error?): string
-	return if err then err.message else "git failed"
+local function why(err: any): string
+	return if err and err.message then err.message else "git failed"
 end
 
--- The repository of the window's thread: its status, or nil after saying why.
-local function repoOf(inv: Invocation): GitStatus?
-	local session = inv.Session
-	if not session then
-		say(inv.Window, "wt: open a thread in a git repository first", "warn")
+type Created = { cwd: string, backend: string }
+
+-- thread -> what its first log entry says (cwd "" when unknown).
+local created: { [string]: Created } = {}
+
+local function createdOf(thread: string): Created
+	local known = created[thread]
+	if known then
+		return known
+	end
+	local info: Created = { cwd = "", backend = "" }
+	local entry, err = Threads:Transcript(thread, 0, nil, 1):Next()
+	if not err and entry and entry.Kind == "thread.created" and entry.Json ~= "" then
+		local data = Json.decode(entry.Json)
+		if type(data) == "table" then
+			local c = if type(data.created) == "table" then data.created else data
+			info.cwd = if type(c.cwd) == "string" then c.cwd else ""
+			info.backend = if type(c.backend) == "string" then c.backend else ""
+		end
+	end
+	created[thread] = info
+	return info
+end
+
+type Repo = { thread: string, cwd: string, backend: string, main: string, trees: { any } }
+
+-- The repository of the thread the command ran in, or nil after saying why.
+local function repoOf(inv: any): Repo?
+	local thread = inv.Thread
+	if not thread or thread == "" then
+		say("wt: open a thread in a git repository first", "warn")
 		return nil
 	end
-	local status = Git:Status(session):Await()
-	if not status then
-		say(inv.Window, "wt: this thread's folder is not in a git repository", "warn")
+	local c = createdOf(thread)
+	if c.cwd == "" then
+		say("wt: this thread's folder is not known", "warn")
 		return nil
 	end
-	return status
+	local trees, err = Git:Worktrees(c.cwd):Await()
+	if err or not trees or #trees == 0 then
+		if err and h7:Is(err, "h7/git_not_repo") then
+			say("wt: this thread's folder is not in a git repository", "warn")
+		else
+			say("wt: " .. why(err), "error")
+		end
+		return nil
+	end
+	-- git lists the main worktree first.
+	return { thread = thread, cwd = c.cwd, backend = c.backend, main = trees[1].Path, trees = trees }
 end
 
--- The live threads in worktree `path`: in its folder or below it, but not
--- in another worktree nested inside it. Workspace counts every thread H7
--- holds; a dormant or ended one is not live.
-local function liveIn(path: string, trees: { Worktree }): { Session }
-	local out = {}
-	for _, folder in Workspace.Folders:Get() do
-		if folder.Threads > 0 and Workspace:Inside(folder.Path, path) then
-			local nested = false
-			for _, other in trees do
-				if
-					other.Path ~= path
-					and Workspace:Inside(other.Path, path)
-					and Workspace:Inside(folder.Path, other.Path)
-				then
-					nested = true
+-- The threads made in each of trees' folders (a nested worktree's threads
+-- are its own, not its parent's).
+local function threadsIn(trees: { any }): { [string]: number }
+	local out: { [string]: number } = {}
+	local list = Threads:List(nil, MAX_THREADS):Await()
+	for _, info in list or {} do
+		if not string.find(info.Address, "/agent/", 1, true) then
+			local cwd = createdOf(info.Address).cwd
+			local best: string? = nil
+			for _, t in trees do
+				if cwd ~= "" and Paths.inside(cwd, t.Path) and (best == nil or #t.Path > #best) then
+					best = t.Path
 				end
 			end
-			if not nested then
-				for _, session in folder.Sessions do
-					local state = session.State:Get()
-					if state ~= "dormant" and state ~= "ended" then
-						table.insert(out, session)
-					end
-				end
+			if best then
+				out[best] = (out[best] or 0) + 1
 			end
 		end
 	end
 	return out
 end
 
-local function new(inv: Invocation, branch: string, task: string)
-	local status = repoOf(inv)
-	if not status then
+-- .worktrees/.gitignore with "*": git status leaves .worktrees/ out.
+local function ignore(main: string): any
+	local path = main .. "/.worktrees/.gitignore"
+	local found = Files:Exists(path):Await()
+	if found and found.Exists then
+		return nil
+	end
+	local _, err = Files:Write(path, buffer.fromstring("*\n"), true):Await()
+	return err
+end
+
+local function add(repo: Repo, branch: string, path: string): any
+	local _, err = Git:AddWorktree(repo.main, branch, path, nil):Await()
+	if not err or not string.find(err.message or "", "already exists", 1, true) then
+		return err
+	end
+	-- An existing branch: check it out there, as git worktree add does.
+	local run, failed = Exec:Run("git", { "worktree", "add", "--quiet", path, branch }, repo.main, nil, nil, {}):Await()
+	if failed then
+		return failed
+	end
+	if run.Code ~= 0 then
+		return h7:Error("git_failed", { stderr = buffer.tostring(run.Stderr) })
+	end
+	return nil
+end
+
+local function new(inv: any, branch: string, task: string)
+	if not Paths.validBranch(branch) then
+		say("wt: " .. branch .. " is not a branch name /wt takes", "warn")
 		return
 	end
-	local main = status.MainRoot or status.Root
-	local path = Paths.worktree(main, branch, dirSetting:Get())
-	local _, err = Git:AddWorktree(status.Root, branch, path):Await()
+	local repo = repoOf(inv)
+	if not repo then
+		return
+	end
+	local path = Paths.worktree(repo.main, branch)
+	local kept = ignore(repo.main)
+	if kept then
+		say("wt: " .. why(kept), "error")
+		return
+	end
+	local err = add(repo, branch, path)
 	if err then
-		say(inv.Window, "wt: " .. why(err), "error")
+		say("wt: " .. why(err), "error")
 		return
 	end
 	local message = "worktree " .. branch .. " at " .. path
 	if not string.find(task, "%S") then
-		say(inv.Window, message .. "\nstart a chat there with /wt new <branch> <task> next time")
+		say(message .. "\nstart a thread there with /wt new <branch> <task> next time")
 		return
 	end
 	local model = modelSetting:Get()
-	local started, failed = Agents:Start({
-		Cwd = path,
-		Prompt = task,
-		Name = branch,
-		Model = if model ~= "" then model else nil,
-	}):Await()
-	if not started then
-		say(inv.Window, message .. "\ncould not start a thread: " .. why(failed), "error")
+	local thread, failed = Threads:Create(branch, repo.backend, if model ~= "" then model else nil, path):Await()
+	if failed or not thread then
+		say(message .. "\ncould not start a thread: " .. why(failed), "error")
 		return
 	end
-	inv.Window:OpenSession(started)
-	say(inv.Window, message)
+	local _, unsent = Thread:At(thread):Send(task, {}):Await()
+	if unsent then
+		say(message .. "\nstarted thread " .. branch .. ", but it did not take the task: " .. why(unsent), "warn")
+		return
+	end
+	say(message .. "\nstarted thread " .. branch .. " with your task: pick it in the chat list")
 end
 
--- The changes cell: "●3 ↑2 ↓1", or "" when clean and in step.
-local function changes(t: Worktree): string
+local function changes(status: any): string
+	if not status then
+		return ""
+	end
 	local parts = {}
-	if t.Prunable then
-		return "gone"
+	local changed = status.Staged + status.Unstaged + status.Untracked
+	if changed > 0 then
+		table.insert(parts, "●" .. changed)
 	end
-	if t.Dirty and t.Changed then
-		table.insert(parts, "●" .. t.Changed)
+	if status.Ahead > 0 then
+		table.insert(parts, "↑" .. status.Ahead)
 	end
-	if t.Ahead and t.Ahead > 0 then
-		table.insert(parts, "↑" .. t.Ahead)
-	end
-	if t.Behind and t.Behind > 0 then
-		table.insert(parts, "↓" .. t.Behind)
+	if status.Behind > 0 then
+		table.insert(parts, "↓" .. status.Behind)
 	end
 	return table.concat(parts, " ")
 end
 
-local function branchOf(t: Worktree): string
-	local name = t.Branch or ("@" .. string.sub(t.Head, 1, 7))
-	return if t.Main then name .. " (main)" else name
+local function listId(thread: string): string
+	return string.sub("list-" .. string.gsub(thread, "[^%w]", "-"), 1, 128)
 end
 
--- What /wt shows in each window: the worktrees, read when it opened.
-local shown: { [number]: { Worktree } } = {}
-
-local list: Openable
-list = UI:Float({
-	Id = "worktrees",
-	Anchor = "center",
-	Width = 100,
-	Title = "worktrees",
-	Footer = "↑↓ move · enter open thread · esc close",
-	Render = function(scope: Scope, win: Window, _props: any): Rendered
-		local trees = shown[win.Id] or {}
-		local rows: { TableRow } = {}
-		for _, t in trees do
-			local live = liveIn(t.Path, trees)
-			table.insert(rows, {
-				Id = t.Path,
-				Cells = {
-					branch = branchOf(t),
-					changes = changes(t),
-					path = t.Path,
-					thread = if #live > 0 then "live" else "-",
-				},
-				Dim = t.Prunable,
-			})
-		end
-		local selected = scope:Value(if rows[1] then rows[1].Id else nil :: string?)
-		return UI.Table({
-			Columns = {
-				{ Key = "branch", Title = "branch", Min = 16, Max = 36, Flex = true },
-				{ Key = "changes", Title = "changes", Min = 8 },
-				{ Key = "path", Title = "path", Min = 20, Flex = true, Drop = 1 },
-				{ Key = "thread", Title = "thread", Min = 6 },
-			},
-			Header = true,
-			Rows = rows,
-			Selected = selected,
-			Empty = "no worktrees",
-			OnActivate = function(id: string)
-				for _, t in trees do
-					if t.Path == id then
-						local live = liveIn(t.Path, trees)
-						if #live == 0 then
-							say(win, (t.Branch or t.Path) .. " has no live thread")
-							return
-						end
-						list:Close(win)
-						win:OpenSession(live[1])
-						return
-					end
-				end
-			end,
+local function show(inv: any)
+	local repo = repoOf(inv)
+	if not repo then
+		return
+	end
+	local counts = threadsIn(repo.trees)
+	local rows = {}
+	for i, t in repo.trees do
+		local status = Git:Status(t.Path):Await()
+		local name = t.Branch or (if t.Head then "@" .. string.sub(t.Head, 1, 7) else "?")
+		local n = counts[t.Path] or 0
+		table.insert(rows, {
+			if i == 1 then name .. " (main)" else name,
+			changes(status),
+			t.Path,
+			if n > 0 then tostring(n) else "-",
 		})
-	end,
-})
-list.Closed:Connect(function(win: Window)
-	if not list:IsOpen(win):Get() then
-		shown[win.Id] = nil
 	end
-end)
-
-local function show(inv: Invocation)
-	local status = repoOf(inv)
-	if not status then
-		return
-	end
-	local trees, err = Git:Worktrees(status.Root):Await()
-	if not trees then
-		say(inv.Window, "wt: " .. why(err), "error")
-		return
-	end
-	shown[inv.Window.Id] = trees
-	list:Open(inv.Window)
+	local id = listId(repo.thread)
+	UI:Mount({
+		Id = id,
+		Slot = "card",
+		Target = repo.thread,
+		Title = "worktrees",
+		Render = function()
+			return UI.Stack({
+				Children = {
+					UI.Table({ Columns = { "branch", "changes", "path", "threads" }, Rows = rows }),
+					UI.Button({
+						Text = "Close",
+						OnPress = function()
+							UI:Unmount(id)
+						end,
+					}),
+				},
+			})
+		end,
+	})
 end
 
-local function remove(inv: Invocation, branch: string)
-	local status = repoOf(inv)
-	if not status then
+local function remove(inv: any, branch: string)
+	local repo = repoOf(inv)
+	if not repo then
 		return
 	end
-	local win = inv.Window
-	local trees, err = Git:Worktrees(status.Root):Await()
-	if not trees then
-		say(win, "wt: " .. why(err), "error")
-		return
-	end
-	for _, t in trees do
+	for i, t in repo.trees do
 		if t.Branch == branch then
-			if t.Main then
-				say(win, "cannot remove the main worktree", "warn")
+			if i == 1 then
+				say("cannot remove the main worktree", "warn")
 				return
 			end
-			if #liveIn(t.Path, trees) > 0 then
-				say(win, branch .. " has a live thread: close it first", "warn")
-				return
-			end
-			-- Git deletes the whole folder, a worktree nested in it included.
-			for _, other in trees do
-				if other.Path ~= t.Path and Workspace:Inside(other.Path, t.Path) then
-					say(win, branch .. " holds the worktree " .. other.Path .. ": remove that first", "warn")
+			for _, other in repo.trees do
+				if other.Path ~= t.Path and Paths.inside(other.Path, t.Path) then
+					say(branch .. " holds the worktree " .. other.Path .. ": remove that first", "warn")
 					return
 				end
 			end
 			local dirty = branch .. " has uncommitted or untracked files: commit, stash or delete them first"
-			if t.Dirty then
-				say(win, dirty, "warn")
+			local status = Git:Status(t.Path):Await()
+			if status and status.Staged + status.Unstaged + status.Untracked > 0 then
+				say(dirty, "warn")
 				return
 			end
-			local _, failed = Git:RemoveWorktree(status.Root, t.Path):Await()
+			local _, failed = Git:RemoveWorktree(repo.main, t.Path):Await()
 			if failed then
-				say(win, if failed.code == "h7/git_dirty" then dirty else "wt: " .. why(failed), "warn")
+				say("wt: " .. why(failed), "warn")
 				return
 			end
-			local _, kept = Git:DeleteBranch(status.Root, branch):Await()
+			local _, kept = Git:DeleteBranch(repo.main, branch, false):Await()
 			if kept then
-				say(win, "removed worktree, kept branch " .. branch .. ": " .. why(kept))
+				say("removed worktree, kept branch " .. branch .. ": " .. why(kept))
 				return
 			end
-			say(win, "removed worktree and branch " .. branch)
+			say("removed worktree and branch " .. branch)
 			return
 		end
 	end
-	say(win, "no worktree for " .. branch, "warn")
+	say("no worktree for " .. branch, "warn")
 end
 
-local function prune(inv: Invocation)
-	local status = repoOf(inv)
-	if not status then
+local function prune(inv: any)
+	local repo = repoOf(inv)
+	if not repo then
 		return
 	end
-	local _, err = Git:PruneWorktrees(status.Root):Await()
+	local _, err = Git:PruneWorktrees(repo.main):Await()
 	if err then
-		say(inv.Window, "wt: " .. why(err), "error")
+		say("wt: " .. why(err), "error")
 		return
 	end
-	say(inv.Window, "worktree prune done")
+	say("pruned the records of worktrees whose folders are gone")
 end
 
-Input:Command({
-	Name = "wt",
-	Description = "Start a thread in a git worktree, list worktrees or clean them up",
-	Args = "[list | new <branch> [task] | rm <branch> | prune]",
-	Run = function(inv: Invocation)
-		local text = inv.Args
-		local command, branch, task = string.match(text, "^(%S+)%s+(%S+)%s*(.*)$")
-		-- A command's Run cannot wait: the git work is awaited in a task.
-		if text == "prune" then
-			Tasks:Spawn(function()
-				prune(inv)
-			end)
-		elseif text == "" or text == "list" then
-			Tasks:Spawn(function()
-				show(inv)
-			end)
-		elseif command == "new" and branch and Paths.validBranch(branch) then
-			local said = string.match(task or "", "^\"(.*)\"$") or task or ""
-			Tasks:Spawn(function()
-				new(inv, branch, said)
-			end)
-		elseif command == "rm" and branch and Paths.validBranch(branch) and task == "" then
-			Tasks:Spawn(function()
-				remove(inv, branch)
-			end)
+Input:Command("wt", function(inv)
+	local args = string.match(inv.Args or "", "^%s*(.-)%s*$") or ""
+	local verb, rest = string.match(args, "^(%S+)%s*(.*)$")
+	Tasks:Spawn(function()
+		if args == "" or verb == "list" then
+			show(inv)
+		elseif verb == "new" then
+			local branch, task = string.match(rest or "", "^(%S+)%s*(.*)$")
+			if not branch then
+				say(USAGE, "warn")
+				return
+			end
+			new(inv, branch, task or "")
+		elseif verb == "rm" and rest and rest ~= "" and not string.find(rest, "%s") then
+			remove(inv, rest)
+		elseif verb == "prune" and (rest == nil or rest == "") then
+			prune(inv)
 		else
-			say(inv.Window, USAGE, "warn")
+			say(USAGE, "warn")
 		end
-	end,
-})
+	end)
+end)

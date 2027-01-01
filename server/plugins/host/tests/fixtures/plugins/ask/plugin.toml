@@ -1,0 +1,10 @@
+schema = 4
+name = "ask"
+version = "1.0.0"
+description = "test"
+[exports]
+version = "1.0.0"
+[services]
+plugins = { version = "^1" }
+[load]
+eager = true

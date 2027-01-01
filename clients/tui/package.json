@@ -1,11 +1,11 @@
 {
   "name": "h7-tui",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "bun src/main.tsx",
-    "dev:mock": "bun mock/dev.ts",
+    "dev:mock": "bun mock/dev.tsx",
     "test": "bun test",
     "typecheck": "tsc --noEmit -p .",
     "build": "bun scripts/build.ts",
@@ -17,6 +17,8 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
+    "@bufbuild/protobuf": "2.17.0",
+    "@h7/client": "file:../../sdk/ts",
     "@opentui/core": "^0.9.17",
     "@opentui/solid": "^0.9.17",
     "solid-js": "^1.9.21"

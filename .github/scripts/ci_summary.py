@@ -5,7 +5,7 @@ Standard library only.
     ci_summary.py ARTIFACTS
 
 ARTIFACTS is the folder the test harness copies a failed test's evidence
-into (``H7_ARTIFACTS``; server/h7-server/tests/support/mod.rs). For each
+into (``H7_ARTIFACTS``). For each
 test folder under ``ARTIFACTS/<job>/`` it prints the first error line of
 its ``server.log``, the end of that log, crash records, the last tap
 records of each server's trace, and the end of each ``fake-claude-*.log``. The whole output stays under ``MAX_BYTES`` so

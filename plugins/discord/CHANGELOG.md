@@ -1,5 +1,23 @@
 # discord
 
+## 0.8.1
+
+- Matches `h7/threads_bad_position` with `h7:Is`, which follows renames. No change in behaviour.
+
+## 0.8.0
+
+- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
+
+## 0.7.0
+
+- Lists the scopes its calls need: `activity` `set`. H7 0.6 grants a scope that is not basic only when the plugin lists it.
+
+## 0.6.0
+
+- Runs on H7 0.6: it hears the threads' log entries (`threads.appended`), reads the ones that change the card with `threads.transcript`, and sends the card through the Activity service.
+- The card no longer shows an idle thread that a window shows ("Idle"): H7 0.6 does not tell plugins what clients show. With nothing working or waiting, the card is cleared.
+- A card Discord could not take is tried again on the next change, not every 30 s.
+
 ## 0.5.1
 
 - `h7 plugin check` passes with the Luau tools installed: the card's activity is typed as Presence's `Activity`, and the specs read it through one helper. No change in behaviour.

@@ -1,0 +1,113 @@
+#:schema ./schema.json
+[service]
+name = "Commands"
+key = "commands"
+version = "1.5.0"
+doc = "H7's built-in commands (spec 12): /help /quit /version /account /plugin /log /explain, the catalog's /model /mode /effort /backend (contract spec 6.5), and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, /explain `problems:read`, /account `accounts:use`, `stop` and `update_ready` `server:stop`."
+
+[enums.Action]
+doc = "What the client does after it shows the text. Deprecated: a client reads run's reply instead; removed at 0.7."
+values = { show = 1, quit = 2, help = 3 }
+
+[types.Command]
+doc = "One built-in command, as /help and completion list it. Deprecated: read catalog.Command, which lists every command; removed at 0.7."
+fields = { name = { n = 1, type = "string", doc = "Without the slash, for example `plugin`." }, summary = { n = 2, type = "string" }, usage = { n = 3, type = "string", doc = "For example `/plugin reload <name>`." } }
+
+[types.Client]
+doc = "The client that runs a command, as it describes itself (for /version)."
+fields = { kind = { n = 1, type = "string" }, name = { n = 2, type = "string" }, version = { n = 3, type = "string" }, os = { n = 4, type = "string" }, arch = { n = 5, type = "string" }, terminal = { n = 6, type = "string?" } }
+
+[calls.list]
+doc = "Lists the built-in commands, for /help and completion. Deprecated: read the catalog's commands list (catalog/main.commands); removed at 0.7."
+returns = { commands = { n = 1, type = "list<Command>" } }
+requires = { tool = "commands:list" }
+
+[calls.run]
+doc = "Runs one command line, for example `/plugin reload manager`. A name that is not built in but that the catalog lists with the source plugin:<name> runs as that plugin's plugin.command (args: the rest of the line; thread: this call's thread) with the caller's grant, so the caller needs `plugin:command` too; it shows no text, and the plugin's own errors come back as they are. /model, /mode, /effort and /backend pick through catalog.select with the caller's grant, and /backend may call threads.create or the thread's swap_backend: the errors of those calls come back as they are too. /backend fails h7/catalog_bad_value for an agent the catalog does not list and h7/catalog_disabled for one that is off. A line that names no built-in or plugin command fails with h7/command_unknown, so the client can send it to the thread instead. `/log` also needs `logs:read` (see `log`)."
+args = { line = { n = 1, type = "string" }, thread = { n = 2, type = "address?", doc = "The thread the client shows, if any." }, client = { n = 3, type = "Client?" }, caller = { n = 4, type = "intents.Caller?", doc = "Who ran it. The gateway fills it and overwrites one a client sent; unset means no window ran it, so intents go to the default window." } }
+returns = { text = { n = 1, type = "string" }, action = { n = 2, type = "Action" }, reply = { n = 3, type = "intents.CommandReply?", doc = "How the line settled and what the calling window does. Unset (an older server) reads as handled, built from text and action." } }
+requires = { tool = "commands:run" }
+errors = ["h7/command_unknown", "h7/command_usage", "h7/command_log_unreadable", "h7/command_failed", "h7/catalog_unknown_option", "h7/catalog_bad_value", "h7/catalog_disabled", "h7/threads_bad_cwd"]
+
+[calls.log]
+doc = "The newest records of server.log, oldest first (what /log shows). /log calls it with the caller's grant, so a client that may run commands still needs `logs:read` to read the log: the local owner's window has it, a paired device only when the owner names it."
+args = { lines = { n = 1, type = "u32", doc = "How many records, at most; 0 means 50, above 1000 means 1000." }, level = { n = 2, type = "string?", doc = "`warn` (WARN and ERROR) or `error`." }, code = { n = 3, type = "string?", doc = "Only records that hold this h7/ code." } }
+returns = { text = { n = 1, type = "string" } }
+requires = { tool = "logs:read" }
+errors = ["h7/command_usage", "h7/command_log_unreadable"]
+
+[calls.stop]
+doc = "Stops the server (h7 stop): it replies, then stops as on Ctrl-C. With if_idle it stops only when no thread runs a turn or waits for an answer, else it fails h7/command_threads_busy and keeps running (h7 stop --when-idle asks again until it stops). Needs `server:stop`, which `*` does not cover: the local owner's window has it, a paired device only when the owner names it."
+args = { if_idle = { n = 1, type = "bool" } }
+returns = {}
+requires = { tool = "server:stop" }
+errors = ["h7/command_threads_busy", "h7/command_failed"]
+
+[calls.update_ready]
+doc = "Says an update is ready (h7 update): until it stops, the server shows version as update_ready on its node's server/main, so every window can say the update switches once the threads are idle. version is 1 to 64 characters, none of them control characters. Needs `server:stop`, as h7 update then stops the server."
+args = { version = { n = 1, type = "string" } }
+returns = {}
+requires = { tool = "server:stop" }
+errors = ["h7/command_usage", "h7/command_failed"]
+
+[errors.command_unknown]
+title = "No such command"
+doc = "The line names no built-in command and no plugin command."
+message = "/{name} is not a built-in command"
+next = "type /help to see the commands"
+fields = { name = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.command_usage]
+title = "The command was given the wrong words"
+doc = "A built-in command was given the wrong words."
+message = "usage: {usage}"
+next = "fix the command and run it again; /help shows every command"
+fields = { usage = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.command_log_unreadable]
+title = "/log cannot read server.log"
+doc = "/log cannot read server.log."
+message = "cannot read {path}"
+next = "check that H7 can read its home folder, then run /log again"
+fields = { path = { n = 1, type = "string" } }
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.command_failed]
+title = "A command got no answer"
+doc = "A command reached a service that did not answer."
+message = "{what} did not answer"
+next = "try again; /log shows what the server wrote"
+fields = { what = { n = 1, type = "string" } }
+class = "transient"
+severity = "error"
+fixer = "none"
+retry = "yes"
+
+[errors.command_threads_busy]
+title = "Threads still run, so the server keeps running"
+doc = "h7 stop --when-idle: a thread still runs a turn or waits for an answer, so the server keeps running."
+message = "the server keeps running: {threads}"
+next = "wait until those threads are done, or stop the server now with h7 stop"
+fields = { threads = { n = 1, type = "string", doc = "The busy threads, one per line: a title (or folder) and what it does." } }
+class = "state"
+severity = "warn"
+fixer = "person"
+retry = "yes"
+
+[scopes.list]
+doc = "List the built-in commands. Deprecated: read the catalog's commands list; removed at 0.7."
+basic = true
+
+[scopes.run]
+doc = "Run built-in commands such as /plugin reload. Each command also needs its own tool."

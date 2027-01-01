@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { shellEnv } from "../src/connection/env"
 import { key } from "../src/input/key"
-import { press, type, waitFor, world } from "./helpers"
+import { catalogWorld, press, type, waitFor, world } from "./helpers"
 
 test("only toolchain variables leave the window, never secrets", () => {
   const env = shellEnv({ PATH: "/a", VIRTUAL_ENV: "/p/.venv", GITHUB_TOKEN: "secret", HOME: "/home/u" })
@@ -46,9 +46,9 @@ test("a window given none sends none", async () => {
 })
 
 test("/info tells what the thread kept", async () => {
-  const w = await world(undefined, "/work/demo", { env: { PATH: "/shell/bin", VIRTUAL_ENV: "/v" } })
+  const w = await catalogWorld(undefined, "/work/demo", { env: { PATH: "/shell/bin", VIRTUAL_ENV: "/v" } })
   try {
-    await waitFor(() => w.app.commands.length > 0, "the commands")
+    await waitFor(() => w.app.commandList().length > 0, "the commands")
     type(w.app, "/info")
     press(w.app, key("enter"))
     await waitFor(() => JSON.stringify(w.app.transcript.items).includes("kept: VIRTUAL_ENV"), "the /info notices")

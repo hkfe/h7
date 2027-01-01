@@ -4,12 +4,12 @@
 
 import { expect, test } from "bun:test"
 
-import { Client } from "../src/connection/client"
+import type { MockClient as Client } from "../mock/client"
 import { hasReply, hasText, press, type, waitFor, world } from "./helpers"
 
 test("a thread closed in another window leaves this one on a new chat, with a notice", async () => {
   const w = await world()
-  const other = await Client.connect(w.address)
+  const other = await w.server.connect()
   try {
     await w.app.open("chat-1")
     const closed = w.app.session!.session_id

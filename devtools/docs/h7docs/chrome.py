@@ -22,6 +22,7 @@ import re
 import sys
 from functools import lru_cache
 from pathlib import Path
+from typing import List
 
 SITE = Path(__file__).resolve().parents[3] / "site"
 
@@ -121,6 +122,63 @@ def fill(text: str) -> str:
         return f"{opening}\n{body}\n<!-- /site-{kind} -->"
 
     return stamp(BLOCK.sub(one, text))
+
+
+OLD_FRAME = 'class="site-header"'
+_MAIN = re.compile(r'<main id="content" class="docs-main">.*?</main>', re.S)
+_TOC = re.compile(r'<nav class="toc"[^>]*>.*?</nav>', re.S)
+_NOTOC = re.compile(r'\n?<nav class="toc"[^>]*>.*?</nav>', re.S)
+_TITLE = re.compile(r"<title>.*?</title>", re.S)
+_DESC = re.compile(r'<meta name="description" content="[^"]*">')
+_RELS = re.compile(r'<link rel="(?:prev|next)" href="[^"]*">\n?')
+_MNAV = re.compile(r'(<details class="m-nav"><summary><span class="label">[^<]*</span><b>)[^<]*(</b>)')
+
+
+def reframe(old: str, template: str) -> str:
+    """A docs page the docs generator built in the old design (its
+    `site-header` and `site-footer`), moved into the current design's frame:
+    `template` is a docs page of that design (the overlaid site-next
+    snapshot's), and the old page gives it its title, description,
+    previous/next links, main column and "On this page" list. Both share
+    the docs layout (docs-layout, docs-main, article.doc, nav.toc), so
+    the page's own markup is kept as it is; its header, footer, side
+    menu, stylesheets and scripts become the template's. The side menu
+    marks no page as current: it lists the design's pages only."""
+    main = _MAIN.search(old)
+    if not main or not _MAIN.search(template):
+        raise ValueError("reframe: a page has no docs-main")
+    body = main.group(0).replace('<p class="jump"><a href="#docs-nav">All docs pages and search</a></p>\n', "")
+    out = _MAIN.sub(lambda m: body, template, count=1)
+    toc = _TOC.search(old)
+    out = _TOC.sub(lambda m: toc.group(0), out, count=1) if toc else _NOTOC.sub("", out, count=1)
+    for pattern in (_TITLE, _DESC):
+        found = pattern.search(old)
+        if found:
+            out = pattern.sub(lambda m: found.group(0), out, count=1)
+    rels = "".join(m.group(0).rstrip("\n") + "\n" for m in _RELS.finditer(old))
+    out = _RELS.sub("", out)
+    if rels:
+        out = out.replace("</head>", rels + "</head>", 1)
+    out = re.sub(r'(<details class="side-g"[^>]*>.*?)</details>', lambda m: m.group(0).replace(' aria-current="page"', ""), out, flags=re.S)
+    h1 = re.search(r"<h1>(.*?)</h1>", body, re.S)
+    if h1:
+        out = _MNAV.sub(lambda m: m.group(1) + h1.group(1) + m.group(2), out, count=1)
+    return out
+
+
+def reframe_site(docs: Path, template: Path) -> List[Path]:
+    """Reframes every page under `docs` still in the old design (see
+    reframe) with `template`, and returns them."""
+    frame = template.read_text(encoding="utf-8")
+    done = []
+    for page in sorted(docs.rglob("*.html")):
+        text = page.read_text(encoding="utf-8")
+        if OLD_FRAME not in text:
+            continue
+        with open(page, "w", encoding="utf-8", newline="\n") as f:
+            f.write(reframe(text, frame))
+        done.append(page)
+    return done
 
 
 def main(paths) -> int:

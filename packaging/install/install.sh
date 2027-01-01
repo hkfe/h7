@@ -96,19 +96,20 @@ case $width in '' | *[!0-9]*) width=80 ;; esac
 [ "$width" -ge 40 ] || width=40
 [ "$width" -le 96 ] || width=96
 
-# The ember palette (plugins/themes): 24-bit where the terminal says
-# it has it, else the nearest of the 256 colours.
+# The palette of h7 update (packaging/h7up/ui.py): H7's orange #FF6A1F and
+# greys, 24-bit where the terminal says it has it, else the nearest of
+# the 256 colours; the terminal's own green, red and yellow for results.
 E=$(printf '\033')
 if [ "$color" = 1 ]; then
     case ${COLORTERM:-} in
         truecolor | 24bit)
-            c_accent="${E}[38;2;255;143;64m" c_text="${E}[38;2;236;236;236m" c_body="${E}[38;2;204;204;204m"
-            c_dim="${E}[38;2;140;140;140m" c_faint="${E}[38;2;95;95;95m" c_ok="${E}[38;2;163;207;138m"
-            c_err="${E}[38;2;239;122;104m" c_warn="${E}[38;2;255;208;138m"
+            c_accent="${E}[38;2;255;106;31m" c_text="${E}[38;2;236;236;236m" c_body="${E}[38;2;204;204;204m"
+            c_dim="${E}[38;2;138;138;138m" c_faint="${E}[38;2;95;95;95m" c_ok="${E}[32m"
+            c_err="${E}[31m" c_warn="${E}[33m"
             ;;
         *)
-            c_accent="${E}[38;5;208m" c_text="${E}[38;5;255m" c_body="${E}[38;5;252m" c_dim="${E}[38;5;245m"
-            c_faint="${E}[38;5;240m" c_ok="${E}[38;5;150m" c_err="${E}[38;5;210m" c_warn="${E}[38;5;222m"
+            c_accent="${E}[38;5;202m" c_text="${E}[38;5;255m" c_body="${E}[38;5;252m" c_dim="${E}[38;5;245m"
+            c_faint="${E}[38;5;240m" c_ok="${E}[32m" c_err="${E}[31m" c_warn="${E}[33m"
             ;;
     esac
     c_bold="${E}[1m" c_off="${E}[0m"
@@ -117,9 +118,14 @@ else
 fi
 if [ "$utf8" = 1 ] && [ "$tty" = 1 ]; then
     g_h='─' g_v='│' g_tl='╭' g_tr='╮' g_bl='╰' g_br='╯'
+    m_ok='✓' m_fail='✗' m_warn='▲' m_skip='–' spin='⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏'
 else
     g_h='-' g_v='|' g_tl='+' g_tr='+' g_bl='+' g_br='+'
+    # shellcheck disable=SC1003 # a backslash, the last frame
+    m_ok='+' m_fail='x' m_warn='!' m_skip='-' spin='| / - \'
 fi
+spin_n=0
+started=$(date +%s 2>/dev/null || echo 0)
 # Text that is padded stays ASCII: sh counts bytes, not characters.
 
 out() { printf '%s\n' "$*"; }
@@ -175,34 +181,39 @@ step_n=0
 step_total=0
 step_label=
 step_open=0
-# step_line STATUS DETAIL: one line per step: number, name, what it did, and
-# one status word.
+# step_line STATUS DETAIL: one line per step. Off a terminal: number, name,
+# one status word, what it did. On one, as h7 update shows a step: a
+# spinner while it runs (it moves with each progress line), then a check,
+# a cross, a warning or a dash, the name and what it did.
 step_line() {
     if [ "$tty" = 0 ]; then
         printf '[%s/%s] %-8s %-4s %s\n' "$step_n" "$step_total" "$step_label" "$1" "$2" | sed 's/ *$//'
         return
     fi
-    numw=5
-    [ "$width" -ge 60 ] || numw=0
     # One column short of the width: a line that fills it wraps in some terminals.
-    room=$((width - 2 - numw - 10 - 7))
+    room=$((width - 2 - 2 - 10 - 1))
+    status=$1
     d=$(limit "$2" "$room")
-    case $1 in
-        ok) word=$(paint "$c_ok" ok) ;;
-        fail) word=$(paint "$c_err" fail) ;;
-        warn) word=$(paint "$c_warn" warn) ;;
-        skip) word=$(paint "$c_dim" skip) ;;
-        *) word=$(paint "$c_faint" ..) ;;
+    case $status in
+        ok) mark=$(paint "$c_ok" "$m_ok") ;;
+        fail) mark=$(paint "$c_err" "$m_fail") ;;
+        warn) mark=$(paint "$c_warn" "$m_warn") ;;
+        skip) mark=$(paint "$c_dim" "$m_skip") ;;
+        *)
+            spin_n=$((spin_n + 1))
+            # shellcheck disable=SC2086 # the frames, one word each
+            set -- $spin
+            shift $((spin_n % $#))
+            mark=$(paint "$c_accent" "$1")
+            ;;
     esac
-    case $1 in
+    case $status in
         fail) dc=$c_err ;;
-        '') dc=$c_dim ;;
+        '' | skip) dc=$c_dim ;;
         *) dc=$c_body ;;
     esac
-    num=
-    [ "$numw" = 0 ] || num=$(paint "$c_faint" "$(printf '%-5s' "$step_n/$step_total")")
-    printf '\r  %s%s%s  %s%s' "$num" "$(paint "$c_text" "$(padr "$step_label" 10)")" \
-        "$(paint "$dc" "$(padr "$d" "$room")")" "$word" "${E}[K"
+    printf '\r  %s %s%s%s' "$mark" "$(paint "$c_text" "$(padr "$step_label" 10)")" \
+        "$(paint "$dc" "$d")" "${E}[K"
 }
 step() { # LABEL DETAIL
     step_n=$((step_n + 1))
@@ -270,12 +281,11 @@ die() {
     out "" >&2
     if [ "$tty" = 1 ]; then
         first=1
+        out "  $(paint "$c_err" "$m_fail") $(paint "$c_bold$c_err" Error)" >&2
         printf '%s\n' "$*" | while IFS= read -r para; do
-            wrap "$para" $((width - 11))
+            wrap "$para" $((width - 6))
         done | while IFS= read -r l; do
-            if [ "$first" = 1 ]; then lead="$(paint "$c_bold$c_err" error)  "; else lead='       '; fi
-            first=0
-            out "  $lead$(paint "$c_text" "$l")"
+            out "    $(paint "$c_text" "$l")"
         done >&2
         out "" >&2
     else
@@ -744,14 +754,17 @@ Nothing was installed. Try again later; if it happens again, report it at https:
         --home "$dir" --channel "$channel" --no-path >"$tmp/h7up.log" 2>&1; then
         done_step fail "$(shown "$dir")"
         while IFS= read -r l; do note "$l" "$c_err"; done <"$tmp/h7up.log"
-        why=$(sed -n 's/^error: *//p' "$tmp/h7up.log" | head -n 1)
+        # The updater ends its error line with the code (: h7/update_failed).
+        # The sentence here reads better without it; the code is shown above.
+        why=$(sed -n 's/^error: *//p' "$tmp/h7up.log" | head -n 1 | sed 's/: h7\/[a-z0-9_]*$//')
+        case $why in '' | *.) ;; *) why="$why." ;; esac
         die "${why:-the updater failed (its output is above).} Nothing else was changed."
     fi
     plugins=$(grep -c '^default plugins: installed' "$tmp/h7up.log" || true)
     if grep -q 'installed already' "$tmp/h7up.log"; then what="$version was installed already"; else what="installed h7 $version"; fi
     [ "${plugins:-0}" = 0 ] || what="$what, $plugins default plugins"
     done_step ok "$what"
-    grep '^warning:' "$tmp/h7up.log" | grep -v 'h7-server seed' | while IFS= read -r l; do note "$l" "$c_warn"; done
+    grep '^warning:' "$tmp/h7up.log" | while IFS= read -r l; do note "$l" "$c_warn"; done
 }
 
 if [ "$from_source" = 1 ]; then
@@ -824,11 +837,15 @@ title="H7 $version is installed"
     [ -z "$hint" ] || printf 'terminals\t%s\n' "$hint"
     printf '\n'
     if [ "$no_path" = 1 ] || { [ "$add_path" = 0 ] && [ "$path_there" = 0 ]; }; then
-        printf 'start\t%s/h7 (it needs Claude Code, signed in)\n' "$(shown "$bin")"
+        printf 'start\t%s/h7 (it needs an agent CLI such as Claude Code, signed in)\n' "$(shown "$bin")"
     else
-        printf 'h7\tstart H7 (it needs Claude Code, signed in)\n'
+        printf 'h7\tstart H7 (it needs an agent CLI such as Claude Code, signed in)\n'
     fi
     printf 'h7 update\tupdate it, on the same channel\n'
     printf 'uninstall\trun this installer with --uninstall\n'
 } | box "$title"
+if [ "$tty" = 1 ] && [ "$started" -gt 0 ]; then
+    out ""
+    out "  $(paint "$c_dim" "Done in $(($(date +%s) - started))s")"
+fi
 out ""

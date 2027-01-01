@@ -5,13 +5,14 @@
 --     ◆ release notes    docs       asks: Allow Bash?      9m ago
 --       ⠋ audit hub.rs              Read src/hub.rs        1m ago
 --       ✓ 3 done
---     · refactor         2 windows  idle                   1h ago
+--     · refactor         2 windows  Codex CLI · idle       1h ago
 --     ○ old chat         api                               3d ago (dimmed)
 --
 -- This window's thread first (▶), then the ones that need you (waiting on
 -- an answer with no window on them, the oldest wait first), then the rest
--- by last activity, then the dormant ones, dimmed. A thread's running and
--- waiting subagents are under it; its finished ones fold into one
+-- by last activity, then the dormant ones, dimmed. A thread on another
+-- agent than Claude Code says which before what it is doing. A thread's
+-- running and waiting subagents are under it; its finished ones fold into one
 -- "✓ N done" row that Enter unfolds.
 --
 -- With the groups plugin, threads of one group stay together under a
@@ -20,6 +21,7 @@
 
 local UI = h7:GetService("UI")
 local Agents = h7:GetService("Agents")
+local Backends = h7:GetService("Backends")
 
 local M = {}
 
@@ -152,6 +154,26 @@ local function now(t: Info): Node?
 		return text("its claude ended", "err")
 	end
 	return text("idle", "t3")
+end
+
+-- "Codex CLI · idle": the agent it runs on, unless that is Claude Code, then
+-- what it is doing. First, so that a narrow window cuts the rest; a long
+-- name (config.toml's) is cut itself, so that the rest shows.
+local AGENT_MAX = 16
+local function onAgent(session: Session, doingNow: Node?): Node?
+	if session.Backend == "claude" then
+		return doingNow
+	end
+	local backend = Backends:Get(session.Backend)
+	local name = if backend then backend.Name else session.Backend
+	local over = utf8.offset(name, AGENT_MAX + 1)
+	if over and over <= #name then
+		name = string.sub(name, 1, (utf8.offset(name, AGENT_MAX) :: number) - 1) .. "…"
+	end
+	if not doingNow then
+		return text(name, "t3")
+	end
+	return spans({ text(name .. " · ", "t3"), doingNow })
 end
 
 local function where(t: Info, here: boolean): Node
@@ -299,7 +321,7 @@ function M.rows(
 		local isHere = hasHere and item.Index == 1
 		local background = t.Session.Background
 		local name = if background then background.Name elseif t.Title ~= "" then t.Title else nil
-		local doingNow = now(t)
+		local doingNow = onAgent(t.Session, now(t))
 		table.insert(rows, {
 			Id = "t:" .. sid,
 			Mark = if isHere then text("▶", "accent") else nil,

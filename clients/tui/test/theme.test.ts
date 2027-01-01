@@ -10,8 +10,8 @@ import { demo, world } from "./helpers"
 
 test("without a theme from the server, the built-in ember palette", () => {
   for (const value of Object.values(FALLBACK)) expect(value).toMatch(/^#[0-9a-f]{6}$/)
-  expect(hex("accent")).toBe("#ff8f40")
-  expect(hex("user_bg")).toBe("#2a1d13")
+  expect(hex("accent")).toBe("#ff6a1f")
+  expect(hex("user_bg")).toBe("#2a1b13")
   // Older names map onto the palette; a #hex is itself; `fg` is the terminal's.
   expect(hex("green")).toBe(FALLBACK.ok)
   expect(hex("dim")).toBe(FALLBACK.t3)

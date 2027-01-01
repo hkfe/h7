@@ -5,7 +5,7 @@ the downloads (/download/v<version>/<file>), a tampered copy of them
 (/bad/...), and the scripts themselves (/install.sh, /install.ps1, for the
 piped forms). Two releases, 0.8.0 and 0.9.0, each with an archive for
 every target, built as build.yml packs them, around this checkout's
-tools/h7up and stand-in h7 and h7-server programs. Nothing leaves the
+packaging/h7up and stand-in h7 and h7-server programs. Nothing leaves the
 machine. install.sh runs outside Windows, install.ps1 on Windows:
 
     python packaging/install/tests/test_install.py -v
@@ -55,7 +55,7 @@ NIGHTLY = "0.10.0-nightly.202612190341"
 
 def stand_in(name: str, version: str) -> bytes:
     """h7 or h7-server. Outside Windows a script that answers --version;
-    on Windows only a file with the name (h7up's seed step then warns)."""
+    on Windows only a file with the name."""
     if name == "h7":
         return f'#!/bin/sh\n[ "$1" = --version ] && echo "h7 {version}"\nexit 0\n'.encode()
     return b"#!/bin/sh\nexit 0\n"
@@ -70,8 +70,8 @@ def archive(version: str, target: str) -> tuple[str, bytes]:
         f"{top}/h7pkg/__main__.py": (b"", 0o644),
         f"{top}/README.txt": (f"h7 {version} ({target})\n".encode(), 0o644),
     }
-    for path in sorted((REPO / "tools" / "h7up").rglob("*.py")):
-        rel = path.relative_to(REPO / "tools" / "h7up")
+    for path in sorted((REPO / "packaging" / "h7up").rglob("*.py")):
+        rel = path.relative_to(REPO / "packaging" / "h7up")
         if rel.parts[0] != "tests":
             files[f"{top}/h7up/{rel.as_posix()}"] = (path.read_bytes(), 0o644)
     buf = io.BytesIO()

@@ -1,5 +1,6 @@
 #!/bin/sh
-# The image's entry point (under tini): runs h7-server, and on `docker stop`
+# The image's entry point (under tini): runs h7-server with the image's
+# arguments (CMD: serve on the home's socket and on ws:0.0.0.0:7457), and on `docker stop`
 # (SIGTERM) or Ctrl+C stops it the way h7 does, with `h7 stop`, so it
 # drains what plugins have not written yet and records a clean shutdown.
 # A signal it cannot pass on that way falls back to SIGTERM.

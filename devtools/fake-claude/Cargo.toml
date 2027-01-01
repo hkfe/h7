@@ -11,6 +11,10 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+# The real parsers read what the fakes write.
+h7-backend-claude = { path = "../../server/backends/claude" }
+h7-backend-codex = { path = "../../server/backends/codex" }
+h7-backend-contract = { path = "../../server/backends/contract" }
 serde_json.workspace = true
 tempfile.workspace = true
 

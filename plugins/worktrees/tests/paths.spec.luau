@@ -1,0 +1,26 @@
+--!strict
+local Paths = require("../src/paths")
+
+describe("Paths.worktree", function()
+	it("puts a worktree in .worktrees inside the repository, slashes as dashes", function()
+		expect(Paths.worktree("/work/api", "feat/login")):toBe("/work/api/.worktrees/feat-login")
+		expect(Paths.worktree("C:\\work\\api\\", "fix")):toBe("C:/work/api/.worktrees/fix")
+	end)
+end)
+
+describe("Paths.inside", function()
+	it("is true for the folder and below it, not for a sibling with the same start", function()
+		expect(Paths.inside("/work/api", "/work/api")):toBe(true)
+		expect(Paths.inside("/work/api/.worktrees/x", "/work/api")):toBe(true)
+		expect(Paths.inside("/work/api-2", "/work/api")):toBe(false)
+	end)
+end)
+
+describe("Paths.validBranch", function()
+	it("takes plain names and refuses option-like or odd ones", function()
+		expect(Paths.validBranch("feat/login")):toBe(true)
+		expect(Paths.validBranch("-x")):toBe(false)
+		expect(Paths.validBranch("a..b")):toBe(false)
+		expect(Paths.validBranch("x.lock")):toBe(false)
+	end)
+end)

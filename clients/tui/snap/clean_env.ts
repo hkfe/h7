@@ -1,4 +1,4 @@
-// Imported first by the snapshot runners (snap/run.ts, snap/golden.ts),
+// Imported first by the snapshot runners (snap/run.ts, scripts/render-readme-images.tsx),
 // before the TUI's modules: a frame never shows the environment it was
 // drawn in. chrome.ts reads H7_DEV when it loads, so a run from an
 // `h7 dev` shell would put the dev badge in every frame.

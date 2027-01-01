@@ -3,7 +3,7 @@
 //
 //   bun snap/run.ts [--scene <glob>] [--out <dir>] [--update] [--repeat N] [--json]
 //
-// H7_SERVER names a built h7-server with fake-claude next to it.
+// The scenes play over the SDK's FakeGateway: no server is started.
 // --update writes snap/baselines/ (and, with no --scene, removes
 // baselines of scenes that are gone). --repeat N plays each scene N
 // times, each in a fresh world, and fails if the frames differ.
@@ -17,7 +17,7 @@ import "./clean_env"
 import { mkdirSync, readdirSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { BASELINES, loadScenes, play } from "./stage"
+import { BASELINES, type Frame, loadScenes, playFrames } from "./stage"
 
 function usage(text: string): never {
   console.error(`snap: ${text}\nusage: bun snap/run.ts [--scene <glob>] [--out <dir>] [--update] [--repeat N] [--json]`)
@@ -41,29 +41,35 @@ function options(argv: string[]) {
 }
 
 const o = options(process.argv.slice(2))
-const server = process.env.H7_SERVER
-if (!server) usage("set H7_SERVER to a built h7-server, with fake-claude next to it")
 const all = await loadScenes().catch((e) => usage(String(e)))
 const chosen = o.scene ? all.filter((s) => new Bun.Glob(o.scene!).match(s.name)) : all
 if (!chosen.length) usage(`no scene matches ${o.scene}`)
 const out = o.update ? BASELINES : (o.out ?? join(import.meta.dir, "out"))
 mkdirSync(out, { recursive: true })
 
+/** Every file written: two scenes must not draw the same one. */
+const written = new Set<string>()
 const results: { name: string; ok: boolean; error?: string }[] = []
 for (const scene of chosen) {
   try {
-    const plays: string[] = []
-    for (let i = 0; i < o.repeat; i++) plays.push(await play(server, scene))
-    const differs = plays.findIndex((p) => p !== plays[0])
+    const plays: Frame[][] = []
+    for (let i = 0; i < o.repeat; i++) plays.push(await playFrames(scene))
+    const joined = (frames: Frame[]) => frames.map((f) => f.text).join("")
+    const differs = plays.findIndex((p) => joined(p) !== joined(plays[0]!))
     if (differs > 0) {
       // Never a baseline: the frames go next to the output for a look.
       const look = o.update ? join(import.meta.dir, "out") : out
       mkdirSync(look, { recursive: true })
-      writeFileSync(join(look, `${scene.name}.unstable-1.txt`), plays[0]!)
-      writeFileSync(join(look, `${scene.name}.unstable-${differs + 1}.txt`), plays[differs]!)
+      writeFileSync(join(look, `${scene.name}.unstable-1.txt`), joined(plays[0]!))
+      writeFileSync(join(look, `${scene.name}.unstable-${differs + 1}.txt`), joined(plays[differs]!))
       throw new Error(`play ${differs + 1} of ${o.repeat} drew another frame`)
     }
-    writeFileSync(join(out, `${scene.name}.snap`), plays[0]!)
+    for (const f of plays[0]!) {
+      const file = `${scene.name}${f.suffix}.snap`
+      if (written.has(file)) throw new Error(`another scene draws ${file} too`)
+      written.add(file)
+      writeFileSync(join(out, file), f.text)
+    }
     results.push({ name: scene.name, ok: true })
     if (!o.json) console.log(`${scene.name}: written`)
   } catch (e) {
@@ -71,12 +77,11 @@ for (const scene of chosen) {
     if (!o.json) console.error(`${scene.name}: ${e}`)
   }
 }
-// Baselines of scenes that are gone go only when every scene played.
+// Baselines of scenes and frames that are gone go only when every scene played.
 if (o.update && !o.scene && results.every((r) => r.ok)) {
-  const names = new Set(all.map((s) => `${s.name}.snap`))
-  for (const f of readdirSync(BASELINES).filter((f) => f.endsWith(".snap") && !names.has(f))) {
+  for (const f of readdirSync(BASELINES).filter((f) => f.endsWith(".snap") && !written.has(f))) {
     unlinkSync(join(BASELINES, f))
-    if (!o.json) console.log(`${f}: removed (no such scene)`)
+    if (!o.json) console.log(`${f}: removed (no scene draws it)`)
   }
 }
 if (o.json) console.log(JSON.stringify({ scenes: results }))

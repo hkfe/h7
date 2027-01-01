@@ -1,601 +1,788 @@
-//! `h7 plugin check [--fix] [dir...]` (spec §13.2): for each plugin folder
-//! the manifest, layout, H7 lints and docs (`h7_manifest::check_dir`),
-//! then, for a schema-3 plugin, the Luau tools:
-//!
-//! - types: `luau-lsp analyze` with H7's type bundle from `<home>/types`
-//!   (`h7.d.luau` for `src/`, `h7-test.d.luau` for `tests/`) and the
-//!   plugin's generated types (`<home>/types/plugins/<name>/*.d.luau`).
-//!   A missing bundle is written from the binary first, as the server
-//!   writes them at start. Requires are relative to the file, as H7 loads
-//!   them ([`LSP_SETTINGS`]). luau-analyze cannot load definition files,
-//!   so luau-lsp runs it;
-//! - style: `stylua --check` with H7's `stylua.toml` (`--fix` formats
-//!   first). A file with CRLF line endings (a Windows checkout) goes to
-//!   StyLua on stdin with LF ones, and `--fix` keeps its CRLF: StyLua's
-//!   `line_endings = "Unix"` would fail every line of it;
-//! - lint: `selene` with H7's `selene.toml` (`selene-tests.toml` for
-//!   tests), run from `<home>/tools`, where H7's `h7.yml` standard library
-//!   is.
-//!
-//! The tools and configs are those `h7 plugin tools` installs into
-//! `<home>/tools`: [`CHECK_TOOLS`], each the pinned version for this
-//! platform, unchanged since its install. A tool or config not installed
-//! there skips its stage with a warning for now, and with an error once the
-//! check installs the tools itself ([`Toolbox::missing_is_error`]).
-//!
-//! Before the types stage the check writes the plugin's generated types
-//! (its settings, stores and dependencies' exports) into
-//! `<home>/types/plugins/<name>/`, where the types stage and editors read
-//! them ([`Luau::generate`]).
+//! `h7-server plugin check`: every problem of each plugin folder, and
+//! whether this H7 can start it.
 
-use std::ffi::OsString;
-use std::io;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use h7_manifest::{Level, Problem};
+use h7_errors::{Coded, codes};
+use h7_plugins_host::catalog;
+use h7_plugins_host::host::PLUGIN_API;
+use h7_plugins_host::manifest::{self, Manifest, Problem, Severity};
+use semver::Version;
 
-/// The tools the check runs; the toolchain (M2.4) must install all of
-/// them. luau-lsp is one: types needs `--definitions`, which luau-analyze
-/// does not take.
-pub(crate) const CHECK_TOOLS: [&str; 3] = ["luau-lsp", "stylua", "selene"];
+use crate::term::Term;
 
-/// luau-lsp's settings for the types stage, written to
-/// `<home>/types/luau-lsp.json`: `require("./greet")` in `src/init.luau`
-/// is `src/greet.luau`, as H7 loads it. luau-lsp 1.71 otherwise follows
-/// Luau's newer rule for init files and looks next to the plugin folder;
-/// its older `require.mode` setting no longer changes that.
-pub(crate) const LSP_SETTINGS: &str =
-    "{\n  \"luau-lsp.require.useOriginalRequireByStringSemantics\": true\n}\n";
+// `REGISTRY_COMMANDS` and `REGISTRY_ALIASES`, from build.rs.
+include!(concat!(env!("OUT_DIR"), "/registry_commands.rs"));
 
-/// Most lines of one tool's output kept as problems.
-const MAX_LINES: usize = 200;
-
-/// Finds and runs the Luau tools; tests use a fake.
-pub(crate) trait Toolbox {
-    /// The installed binary of `tool` (`luau-lsp`, `stylua`, `selene`).
-    fn find(&self, tool: &str) -> Option<PathBuf>;
-    /// Runs `program` in `cwd`: whether it succeeded, and its output
-    /// (stdout, then stderr).
-    fn run(&self, program: &Path, args: &[OsString], cwd: &Path) -> io::Result<(bool, String)>;
-    /// Whether a missing tool or config fails the check. True once `find`
-    /// installs what is missing, so only a failed install is left.
-    fn missing_is_error(&self) -> bool;
-    /// [`Toolbox::run`] with `input` on the program's stdin: whether it
-    /// succeeded, its stdout, and its stderr. A toolbox that cannot give
-    /// input runs it without, and gives no stdout.
-    fn run_input(
-        &self,
-        program: &Path,
-        args: &[OsString],
-        cwd: &Path,
-        input: &[u8],
-    ) -> io::Result<(bool, Vec<u8>, String)> {
-        let _ = input;
-        let (ok, text) = self.run(program, args, cwd)?;
-        Ok((ok, Vec::new(), text))
-    }
-}
-
-/// The tools `h7 plugin tools` installs into `<home>/tools`.
-pub(crate) struct Installed {
-    pub home: PathBuf,
-}
-
-impl Toolbox for Installed {
-    /// The pinned build of `tool` for this platform, as `h7 plugin tools`
-    /// installs it (`<home>/tools/<tool>-<version>-<platform>-<hash>/`),
-    /// if it is there and unchanged since. Another version's folder (an
-    /// older or newer pin, another platform's, one made by hand) is never
-    /// run. Installing what is missing waits for M2.4's
-    /// `toolchain::pinned().ensure`.
-    fn find(&self, tool: &str) -> Option<PathBuf> {
-        crate::toolchain::pinned().installed(&self.home, tool)
-    }
-
-    fn run(&self, program: &Path, args: &[OsString], cwd: &Path) -> io::Result<(bool, String)> {
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .current_dir(cwd)
-            .stdin(std::process::Stdio::null());
-        crate::pkg::no_window(&mut command);
-        let done = command.output()?;
-        let mut text = String::from_utf8_lossy(&done.stdout).into_owned();
-        text.push_str(&String::from_utf8_lossy(&done.stderr));
-        Ok((done.status.success(), text))
-    }
-
-    fn run_input(
-        &self,
-        program: &Path,
-        args: &[OsString],
-        cwd: &Path,
-        input: &[u8],
-    ) -> io::Result<(bool, Vec<u8>, String)> {
-        use std::io::Write as _;
-        use std::process::Stdio;
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        crate::pkg::no_window(&mut command);
-        let mut child = command.spawn()?;
-        // Written from its own thread: a tool that answers before it has
-        // read all of its input must not block on a full pipe.
-        let writer = child.stdin.take().map(|mut stdin| {
-            let input = input.to_vec();
-            std::thread::spawn(move || {
-                let _ = stdin.write_all(&input);
-            })
-        });
-        let done = child.wait_with_output()?;
-        if let Some(writer) = writer {
-            let _ = writer.join();
-        }
-        let text = String::from_utf8_lossy(&done.stderr).into_owned();
-        Ok((done.status.success(), done.stdout, text))
-    }
-
-    /// False until `find` calls M2.4's `ensure` (#709): until then a home
-    /// without `h7 plugin tools` would fail every check.
-    fn missing_is_error(&self) -> bool {
-        false
-    }
-}
-
-/// What one plugin folder's check found.
-pub(crate) struct Checked {
+/// One folder's problems.
+#[derive(Debug)]
+pub struct Checked {
+    pub dir: PathBuf,
     pub problems: Vec<Problem>,
 }
 
 impl Checked {
-    pub(crate) fn failed(&self) -> bool {
-        self.problems.iter().any(|p| p.level == Level::Error)
+    /// An error-level problem stops the plugin.
+    pub fn failed(&self) -> bool {
+        self.problems.iter().any(|p| p.level == Severity::Error)
     }
-}
 
-/// Checks the plugin folder `dir`. `home` holds the type bundles and the
-/// tool configs.
-pub(crate) fn check(dir: &Path, home: &Path, tools: &dyn Toolbox, fix: bool) -> Checked {
-    let manifest = h7_manifest::parse_dir(dir).ok();
-    let mut problems = Vec::new();
-    // Formatting first, so the checks see the result.
-    let mut formatted = Vec::new();
-    if let Some(m) = manifest.as_ref().filter(|m| fix && m.schema >= 3) {
-        let mut luau = Luau::new(dir, home, tools, &m.name);
-        luau.format();
-        formatted = luau.out;
-        problems.extend(formatted.iter().cloned());
-    }
-    problems.extend(h7_manifest::check_dir(dir));
-    if let Some(m) = manifest.as_ref().filter(|m| m.schema >= 3) {
-        let mut luau = Luau::new(dir, home, tools, &m.name);
-        luau.configs();
-        luau.generate();
-        luau.types();
-        luau.style();
-        luau.lint();
-        // What `--fix` already said (StyLua or its config missing) is
-        // said once.
-        problems.extend((luau.out.into_iter()).filter(|p| !formatted.contains(p)));
-    }
-    Checked { problems }
-}
-
-/// The Luau tools' stages for one schema-3 plugin.
-struct Luau<'a> {
-    dir: &'a Path,
-    home: &'a Path,
-    tools: &'a dyn Toolbox,
-    name: &'a str,
-    src: Vec<PathBuf>,
-    tests: Vec<PathBuf>,
-    out: Vec<Problem>,
-}
-
-impl<'a> Luau<'a> {
-    fn new(dir: &'a Path, home: &'a Path, tools: &'a dyn Toolbox, name: &'a str) -> Luau<'a> {
-        let dir_abs = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
-        let src = luau_files(&dir_abs.join("src"), ".luau");
-        let tests = luau_files(&dir_abs.join("tests"), ".spec.luau");
-        Luau {
-            dir,
-            home,
-            tools,
-            name,
-            src,
-            tests,
-            out: Vec::new(),
+    /// One line per problem, or `ok <dir>`; on a terminal (`t`), the
+    /// folder with a check or a cross and its problems under it.
+    pub fn render(&self, t: &Term) -> String {
+        let shown = self.dir.display().to_string();
+        if self.problems.is_empty() {
+            return t.ok(&format!("ok {shown}"), &shown, "no problems");
         }
-    }
-
-    fn warn(&mut self, code: &str, message: String) {
-        self.out
-            .push(Problem::core(self.name, code, message).with_level(Level::Warn));
-    }
-
-    /// A tool or config is missing: a warning, or an error when the
-    /// toolbox says so.
-    fn missing(&mut self, code: &str, message: String) {
-        if self.tools.missing_is_error() {
-            self.error(code, message);
+        let lines: Vec<String> = self
+            .problems
+            .iter()
+            .map(|p| t.detail(&format!("{shown}: {p}"), &p.to_string()))
+            .collect();
+        if !t.rich {
+            return lines.join("\n");
+        }
+        let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+        let errors = self
+            .problems
+            .iter()
+            .filter(|p| p.level == Severity::Error)
+            .count();
+        let head = if errors > 0 {
+            t.fail("", &shown, &count(errors, "problem"))
         } else {
-            self.warn(code, message);
+            t.warn("", &shown, &count(self.problems.len(), "warning"))
+        };
+        format!("{head}\n{}", lines.join("\n"))
+    }
+}
+
+/// Checks each folder. `strict`: a plugin this H7 (`h7`) cannot start, or
+/// a command name it shares, is an error; otherwise a warning, since the
+/// registry also serves older H7s.
+pub fn check_dirs(dirs: &[PathBuf], strict: bool, h7: &Version) -> Vec<Checked> {
+    let mut checked: Vec<Checked> = dirs
+        .iter()
+        .map(|dir| {
+            // `.` is named by the folder it is, as the manifest names it.
+            let dir = super::pack::resolved(dir).unwrap_or_else(|_| dir.clone());
+            Checked {
+                problems: check_one(&dir, strict, h7),
+                dir,
+            }
+        })
+        .collect();
+    let manifests: Vec<Option<Manifest>> = checked
+        .iter()
+        .map(|c| manifest::parse_dir(&c.dir).ok())
+        .collect();
+    let level = if strict {
+        Severity::Error
+    } else {
+        Severity::Warn
+    };
+    let found = collisions(&manifests, REGISTRY_COMMANDS, REGISTRY_ALIASES, level);
+    for (c, found) in checked.iter_mut().zip(found) {
+        c.problems.extend(found);
+    }
+    checked
+}
+
+/// The command names and aliases each plugin shares (contract spec 8.8,
+/// plugin API v3 10.1): a client command (`/clear`), a built-in one
+/// (`/model`), another plugin's among those checked together, or a
+/// registry plugin's (`registry`, as (plugin, command), and
+/// `registry_aliases`, as (plugin, alias)). A registry plugin that is also
+/// checked counts as checked, so CI's run over every registry plugin flags
+/// each clash once. As the catalog merges them, a name beats an alias, and
+/// between two plugins the first by name keeps a name or an alias, so the
+/// other is flagged; a checked plugin that keeps one a registry plugin
+/// also has is flagged too, as the two clash when both are installed. An
+/// alias is flagged at `["commands", <command>, "aliases", <i>]`. One list
+/// per manifest, in order.
+pub fn collisions(
+    manifests: &[Option<Manifest>],
+    registry: &[(&str, &str)],
+    registry_aliases: &[(&str, &str)],
+    level: Severity,
+) -> Vec<Vec<Problem>> {
+    let mut out: Vec<Vec<Problem>> = vec![Vec::new(); manifests.len()];
+    let client = |n: &str| {
+        h7_services_api::registry::CLIENT_COMMANDS
+            .iter()
+            .any(|c| c.name.eq_ignore_ascii_case(n))
+    };
+    let builtin = |n: &str| {
+        h7_commands::COMMANDS
+            .iter()
+            .any(|c| c.name.eq_ignore_ascii_case(n))
+    };
+    // Each command name and alias, lowercased: who declares it.
+    let mut owners: BTreeMap<String, Vec<Holder>> = BTreeMap::new();
+    for (i, m) in manifests.iter().enumerate() {
+        let Some(m) = m else { continue };
+        let flag = |key: Vec<String>, why: String| {
+            Problem::core(&m.name, codes::CATALOG_NAME_COLLISION, why)
+                .with_key(key)
+                .with_level(level)
+        };
+        for (name, decl) in &m.commands {
+            let key = vec!["commands".to_owned(), name.clone()];
+            if client(name) {
+                out[i].push(flag(key, format!(
+                    "/{name} is a client command: a window runs it itself, so this one is only reached as /{}:{name}; rename it",
+                    m.name
+                )));
+            } else if builtin(name) {
+                out[i].push(flag(key, format!(
+                    "/{name} is an H7 command, so this one is only reached as /{}:{name}; rename it",
+                    m.name
+                )));
+            } else {
+                owners
+                    .entry(name.to_ascii_lowercase())
+                    .or_default()
+                    .push(Holder {
+                        alias: false,
+                        plugin: &m.name,
+                        at: Some((i, key)),
+                        command: name,
+                    });
+            }
+            for (j, alias) in decl.aliases.iter().enumerate() {
+                let key = vec![
+                    "commands".to_owned(),
+                    name.clone(),
+                    "aliases".to_owned(),
+                    j.to_string(),
+                ];
+                if client(alias) {
+                    out[i].push(flag(key, format!(
+                        "the alias /{alias} of /{name} is a client command, so the alias is dropped; rename it"
+                    )));
+                } else if builtin(alias) {
+                    out[i].push(flag(key, format!(
+                        "the alias /{alias} of /{name} is an H7 command, so the alias is dropped; rename it"
+                    )));
+                } else {
+                    owners
+                        .entry(alias.to_ascii_lowercase())
+                        .or_default()
+                        .push(Holder {
+                            alias: true,
+                            plugin: &m.name,
+                            at: Some((i, key)),
+                            command: name,
+                        });
+                }
+            }
         }
     }
-
-    /// The tool's binary, or a problem saying its stage was skipped.
-    fn tool(&mut self, code: &str, tool: &str) -> Option<PathBuf> {
-        debug_assert!(CHECK_TOOLS.contains(&tool), "{tool} is not in CHECK_TOOLS");
-        let found = self.tools.find(tool);
-        if found.is_none() {
-            self.missing(
-                code,
+    let checked = |plugin: &str| manifests.iter().flatten().any(|m| m.name == plugin);
+    let theirs = registry
+        .iter()
+        .map(|&(p, n)| (p, n, false))
+        .chain(registry_aliases.iter().map(|&(p, n)| (p, n, true)));
+    for (plugin, name, alias) in theirs {
+        if checked(plugin) {
+            continue;
+        }
+        if let Some(holders) = owners.get_mut(&name.to_ascii_lowercase()) {
+            holders.push(Holder {
+                alias,
+                plugin,
+                at: None,
+                command: name,
+            });
+        }
+    }
+    for (name, mut holders) in owners {
+        // Names before aliases, then by plugin; one each per plugin.
+        holders.sort_by(|a, b| (a.alias, a.plugin).cmp(&(b.alias, b.plugin)));
+        let mut seen = std::collections::BTreeSet::new();
+        holders.retain(|h| seen.insert(h.plugin));
+        let Some((first, rest)) = holders.split_first() else {
+            continue;
+        };
+        let winner = first.plugin;
+        let what = if first.alias { "alias" } else { "command" };
+        for h in rest {
+            let Some((i, key)) = &h.at else { continue };
+            let why = if h.alias {
                 format!(
-                    "skipped: {tool} is not installed in {}; `h7 plugin tools` installs it",
-                    self.home.join("tools").display()
-                ),
+                    "the alias /{name} of /{} is also {winner}'s {what}, which keeps it, so the alias is dropped; rename it",
+                    h.command
+                )
+            } else {
+                format!(
+                    "/{name} is also {winner}'s command, which keeps it, so this one is only reached as /{}:{name}; rename it",
+                    h.plugin
+                )
+            };
+            out[*i].push(
+                Problem::core(h.plugin, codes::CATALOG_NAME_COLLISION, why)
+                    .with_key(key.clone())
+                    .with_level(level),
             );
         }
-        found
-    }
-
-    /// One of H7's configs in `<home>/tools`, or a problem.
-    fn config(&mut self, code: &str, file: &str) -> Option<PathBuf> {
-        let path = self.home.join("tools").join(file);
-        if path.is_file() {
-            return Some(path);
-        }
-        self.missing(
-            code,
-            format!(
-                "skipped: {} is missing; `h7 plugin tools` writes it",
-                path.display()
-            ),
-        );
-        None
-    }
-
-    /// Runs a tool; its output lines become `code` errors when it fails.
-    fn run(&mut self, code: &str, tool: &str, program: &Path, args: Vec<OsString>, cwd: &Path) {
-        match self.tools.run(program, &args, cwd) {
-            Ok((true, _)) => {}
-            Ok((false, output)) => self.failed(code, tool, &output),
-            Err(e) => self.error(code, format!("cannot run {}: {e}", program.display())),
-        }
-    }
-
-    /// A tool failed: each line of its `output` is a `code` error.
-    fn failed(&mut self, code: &str, tool: &str, output: &str) {
-        let lines: Vec<String> = output
-            .lines()
-            .map(|l| self.shorten(l.trim_end()))
-            // luau-lsp's log lines (`[INFO] Loading ...`) are not
-            // problems; its `[ERROR]` lines are.
-            .filter(|l| !l.trim().is_empty())
-            .filter(|l| !l.starts_with("[INFO]") && !l.starts_with("[WARN]"))
+        // A checked plugin keeps it, but a registry plugin has it too.
+        let Some((i, key)) = &first.at else { continue };
+        let flag = |why: String| {
+            Problem::core(winner, codes::CATALOG_NAME_COLLISION, why)
+                .with_key(key.clone())
+                .with_level(level)
+        };
+        let named: Vec<&str> = rest
+            .iter()
+            .filter(|h| h.at.is_none() && !h.alias)
+            .map(|h| h.plugin)
             .collect();
-        if lines.is_empty() {
-            self.error(code, format!("{tool} failed and said nothing"));
+        if !named.is_empty() {
+            let reached: Vec<String> = named.iter().map(|p| format!("/{p}:{name}")).collect();
+            out[*i].push(flag(format!(
+                "/{name} is also a command of {} in the registry: where both are installed, this one keeps it and theirs is only reached as {}; rename it",
+                named.join(", "),
+                reached.join(", ")
+            )));
         }
-        let more = lines.len().saturating_sub(MAX_LINES);
-        for line in lines.into_iter().take(MAX_LINES) {
-            self.error(code, line);
-        }
-        if more > 0 {
-            self.error(code, format!("... and {more} more lines from {tool}"));
-        }
-    }
-
-    fn error(&mut self, code: &str, message: String) {
-        self.out.push(Problem::core(self.name, code, message));
-    }
-
-    /// A tool's line with the plugin folder's path taken off its paths.
-    fn shorten(&self, line: &str) -> String {
-        let abs = std::path::absolute(self.dir).unwrap_or_else(|_| self.dir.to_path_buf());
-        let mut prefix = abs.to_string_lossy().into_owned();
-        prefix.push(std::path::MAIN_SEPARATOR);
-        line.replace(&prefix, "")
-    }
-
-    /// A plugin's own `.stylua.toml` and `selene.toml` must match H7's
-    /// (spec §13.1); line endings aside. Skipped when H7's copy is missing:
-    /// the style and lint stages say so.
-    fn configs(&mut self) {
-        for (own, h7) in [
-            (".stylua.toml", "stylua.toml"),
-            ("selene.toml", "selene.toml"),
-        ] {
-            let path = self.dir.join(own);
-            if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
-                continue;
-            }
-            let Ok(want) = std::fs::read(self.home.join("tools").join(h7)) else {
-                continue;
-            };
-            let got = std::fs::read(&path).unwrap_or_default();
-            if crlf_to_lf(&got) != crlf_to_lf(&want) {
-                self.error(
-                    "layout",
-                    format!(
-                        "{own} differs from H7's {}; remove it or copy H7's",
-                        self.home.join("tools").join(h7).display()
-                    ),
-                );
-            }
+        let aliased: Vec<&str> = rest
+            .iter()
+            .filter(|h| h.at.is_none() && h.alias)
+            .map(|h| h.plugin)
+            .collect();
+        if !aliased.is_empty() {
+            out[*i].push(flag(format!(
+                "/{name} is also an alias of {} in the registry: where both are installed, this one keeps it and their alias is dropped; rename it",
+                aliased.join(", ")
+            )));
         }
     }
+    out
+}
 
-    fn types(&mut self) {
-        let Some(lsp) = self.tool("types", "luau-lsp") else {
-            return;
+/// One plugin's claim on a command name: by a command's name or an alias,
+/// with the command, and where it is flagged when it is checked (none for
+/// a registry plugin).
+struct Holder<'a> {
+    alias: bool,
+    plugin: &'a str,
+    at: Option<(usize, Vec<String>)>,
+    command: &'a str,
+}
+
+fn check_one(dir: &Path, strict: bool, h7: &Version) -> Vec<Problem> {
+    let mut out = manifest::check_dir(dir);
+    // A parked capability is judged for the H7 asked about (contract spec
+    // 7.6): a warning before PARKED_REFUSES_FROM, an error from it on.
+    let parked = manifest::parked_level(h7);
+    for p in &mut out {
+        if p.code.as_str() == codes::CHECK_PARKED.as_str() {
+            p.level = parked;
+        }
+    }
+    if let Ok(m) = manifest::parse_dir(dir) {
+        let level = if strict {
+            Severity::Error
+        } else {
+            Severity::Warn
         };
-        let types = self.home.join("types");
-        // The bundles are the binary's own: written here when one is
-        // missing (a fresh home, registry CI), so the stage does not wait
-        // for a server start. Present ones are left alone; the server keeps
-        // them current.
-        let missing = (crate::TYPE_BUNDLES.iter()).any(|(name, _)| !types.join(name).is_file());
-        if missing && let Err(e) = crate::install_types(self.home) {
-            self.error("types", format!("cannot write {}: {e}", types.display()));
-            return;
-        }
-        let settings = types.join("luau-lsp.json");
-        if std::fs::read(&settings).ok().as_deref() != Some(LSP_SETTINGS.as_bytes())
-            && let Err(e) = std::fs::write(&settings, LSP_SETTINGS)
-        {
-            self.error("types", format!("cannot write {}: {e}", settings.display()));
-            return;
-        }
-        let own: Vec<PathBuf> = luau_files(&types.join("plugins").join(self.name), ".d.luau");
-        for (files, bundle) in [
-            (self.src.clone(), "h7.d.luau"),
-            (self.tests.clone(), "h7-test.d.luau"),
-        ] {
-            if files.is_empty() {
-                continue;
-            }
-            let Some(bundle) = Some(types.join(bundle)).filter(|p| p.is_file()) else {
-                self.missing(
-                    "types",
-                    format!("skipped: {} is missing", types.join(bundle).display()),
-                );
-                continue;
-            };
-            let mut args: Vec<OsString> = vec!["analyze".into(), "--platform=standard".into()];
-            let mut arg = OsString::from("--settings=");
-            arg.push(&settings);
-            args.push(arg);
-            args.push(definitions("h7", &bundle));
-            for (i, path) in own.iter().enumerate() {
-                args.push(definitions(&format!("h7_plugin{i}"), path));
-            }
-            args.extend(files.iter().map(|p| p.clone().into_os_string()));
-            let dir = self.dir.to_path_buf();
-            self.run("types", "luau-lsp", &lsp, args, &dir);
-        }
+        out.extend(fit(&m, h7).into_iter().map(|p| p.with_level(level)));
+        out.extend(refresh_types(dir, &m));
     }
+    out
+}
 
-    /// Writes the plugin's generated types into
-    /// `<home>/types/plugins/<name>/` (`h7_manifest::types_gen`): its
-    /// settings' and stores' types, and `Exports_<dep>` for each
-    /// dependency that has `[exports]`, read from `<home>/scripts/<dep>`
-    /// or else from a folder of that name next to the plugin's (a checkout
-    /// of the registry, where the plugins are side by side). The types
-    /// stage and editors load them. Its warnings are problems.
-    fn generate(&mut self) {
-        let scripts = self.home.join("scripts");
-        let beside = std::path::absolute(self.dir)
-            .ok()
-            .and_then(|d| d.parent().map(Path::to_path_buf));
-        let find = |dep: &str| -> Option<PathBuf> {
-            let plugin = |d: &PathBuf| d.join("plugin.toml").is_file();
-            Some(scripts.join(dep))
-                .filter(plugin)
-                .or_else(|| beside.as_ref().map(|b| b.join(dep)).filter(plugin))
-        };
-        match h7_manifest::types_gen::generate_dir(self.home, self.dir, &find) {
-            Ok((_, problems)) => self.out.extend(problems),
-            Err(e) => self.error(
-                "types",
+/// Writes `types/plugin.d.luau` again when the folder has `types/`
+/// (plugin API v3 16.2), so the types editors check against match the
+/// manifest: the warnings, and why it could not be written.
+fn refresh_types(dir: &Path, m: &Manifest) -> Vec<Problem> {
+    let api = super::types::shipped();
+    match super::types::refresh(dir, m, api.as_deref()) {
+        None => Vec::new(),
+        Some(Ok(written)) => written.problems,
+        Some(Err(e)) => vec![
+            Problem::core(
+                &m.name,
+                codes::CHECK_TYPES,
+                format!("{e}, so editors check the plugin against stale types"),
+            )
+            .with_level(Severity::Warn),
+        ],
+    }
+}
+
+/// Why this H7 (`h7`) would not start plugin `m`, as the host decides at
+/// start: its schema, plugin API, H7 version and `[services]`. Empty when
+/// it starts.
+pub fn fit(m: &Manifest, h7: &Version) -> Vec<Problem> {
+    let mut out = Vec::new();
+    if m.schema < 3 {
+        out.push(
+            Problem::core(
+                &m.name,
+                codes::MANIFEST_NEEDS_MIGRATE,
                 format!(
-                    "cannot write its types into {}: {e}",
-                    self.home.join("types").join("plugins").display()
+                    "{} is written for plugin.toml schema {}; this H7 runs schema 4",
+                    m.name, m.schema
                 ),
-            ),
-        }
+            )
+            .with_key(vec!["schema".into()]),
+        );
+        return out;
     }
-
-    fn style(&mut self) {
-        let Some(stylua) = self.tool("style", "stylua") else {
-            return;
-        };
-        let Some(config) = self.config("style", "stylua.toml") else {
-            return;
-        };
-        let (lf, crlf) = self.files_by_line_ending();
-        let dir = self.dir.to_path_buf();
-        if !lf.is_empty() {
-            let mut args: Vec<OsString> = vec![
-                "--check".into(),
-                "--config-path".into(),
-                config.clone().into(),
-            ];
-            args.extend(lf);
-            self.run("style", "stylua", &stylua, args, &dir);
-        }
-        for (path, text) in crlf {
-            let args = stdin_args(&["--check"], &config, &path);
-            let input = crlf_to_lf(&text);
-            match self.tools.run_input(&stylua, &args, &dir, &input) {
-                Ok((true, _, _)) => {}
-                Ok((false, stdout, stderr)) => {
-                    let output = stdin_output(&stdout, &stderr, &path);
-                    self.failed("style", "stylua", &output);
-                }
-                Err(e) => self.error("style", format!("cannot run {}: {e}", stylua.display())),
-            }
-        }
+    if let Some(old) = manifest::api_old(m) {
+        out.push(old);
+    } else if !m.h7.api.matches(&PLUGIN_API) {
+        out.push(
+            Problem::core(
+                &m.name,
+                codes::PLUGIN_API_MISMATCH,
+                format!(
+                    "{} needs plugin API {}; this H7 has {PLUGIN_API}",
+                    m.name, m.h7.api
+                ),
+            )
+            .with_key(vec!["schema".into()]),
+        );
     }
-
-    /// `--fix`: StyLua formats the files in place. A file with CRLF line
-    /// endings is formatted with LF ones and written back with CRLF, so a
-    /// checkout that turns LF into CRLF sees no change.
-    fn format(&mut self) {
-        let Some(stylua) = self.tool("style", "stylua") else {
-            return;
-        };
-        let Some(config) = self.config("style", "stylua.toml") else {
-            return;
-        };
-        let (lf, crlf) = self.files_by_line_ending();
-        let dir = self.dir.to_path_buf();
-        if !lf.is_empty() {
-            let mut args: Vec<OsString> = vec!["--config-path".into(), config.clone().into()];
-            args.extend(lf);
-            self.run("style", "stylua", &stylua, args, &dir);
-        }
-        for (path, text) in crlf {
-            let args = stdin_args(&[], &config, &path);
-            let input = crlf_to_lf(&text);
-            match self.tools.run_input(&stylua, &args, &dir, &input) {
-                // No output is no formatted file: the file is left alone.
-                Ok((true, stdout, _)) if !stdout.is_empty() => {
-                    let formatted = lf_to_crlf(&stdout);
-                    if formatted != text
-                        && let Err(e) = std::fs::write(&path, &formatted)
-                    {
-                        self.error("style", format!("cannot write {}: {e}", path.display()));
-                    }
-                }
-                Ok((true, _, _)) => {}
-                Ok((false, stdout, stderr)) => {
-                    let output = stdin_output(&stdout, &stderr, &path);
-                    self.failed("style", "stylua", &output);
-                }
-                Err(e) => self.error("style", format!("cannot run {}: {e}", stylua.display())),
-            }
-        }
+    // As the host decides: 0.6.0-dev meets a floor of 0.6.0.
+    if let Some(min) = &m.h7.min
+        && manifest::cmp_release(h7, min).is_lt()
+    {
+        out.push(
+            Problem::core(
+                &m.name,
+                codes::PLUGIN_NEEDS_NEWER_H7,
+                format!("{} needs H7 {min} or newer; this is {h7}", m.name),
+            )
+            .with_key(vec!["h7".into(), "min".into()]),
+        );
     }
-
-    /// The files StyLua gets, split by line endings: those with none or
-    /// only LF ones (as paths), and those with a CRLF one, with their
-    /// bytes. A file that cannot be read goes with the first: StyLua
-    /// says why.
-    fn files_by_line_ending(&self) -> (Vec<OsString>, Vec<(PathBuf, Vec<u8>)>) {
-        let mut lf = Vec::new();
-        let mut crlf = Vec::new();
-        for path in self.src.iter().chain(&self.tests) {
-            match std::fs::read(path) {
-                Ok(text) if text.windows(2).any(|w| w == b"\r\n") => {
-                    crlf.push((path.clone(), text));
-                }
-                _ => lf.push(path.clone().into_os_string()),
-            }
+    if let Err(e) = catalog::uses(m, h7_services_api::registry::GRANTS) {
+        let mut p = Problem::core(&m.name, e.code(), format!("this H7 cannot start it: {e}"))
+            .with_key(vec!["services".into()]);
+        if let Some(next) = e.next_step() {
+            p.message = format!("{} ({next})", p.message);
         }
-        (lf, crlf)
-    }
-
-    fn lint(&mut self) {
-        let Some(selene) = self.tool("lint", "selene") else {
-            return;
-        };
-        let tools = self.home.join("tools");
-        for (files, file) in [
-            (self.src.clone(), "selene.toml"),
-            (self.tests.clone(), "selene-tests.toml"),
-        ] {
-            if files.is_empty() {
-                continue;
-            }
-            let Some(config) = self.config("lint", file) else {
-                continue;
-            };
-            let mut args: Vec<OsString> = vec![
-                "--config".into(),
-                config.into(),
-                "--display-style=quiet".into(),
-                "--no-summary".into(),
-            ];
-            args.extend(files.iter().map(|p| p.clone().into_os_string()));
-            self.run("lint", "selene", &selene, args, &tools);
-        }
-    }
-}
-
-/// StyLua's arguments to read a file from stdin: `flags`, H7's `config`,
-/// and `path`, which StyLua names in what it says.
-fn stdin_args(flags: &[&str], config: &Path, path: &Path) -> Vec<OsString> {
-    let mut args: Vec<OsString> = flags.iter().map(OsString::from).collect();
-    args.extend([
-        "--config-path".into(),
-        config.as_os_str().to_owned(),
-        "--stdin-filepath".into(),
-        path.as_os_str().to_owned(),
-        "-".into(),
-    ]);
-    args
-}
-
-/// What StyLua said about the file at `path` it read from stdin: it
-/// names the file `stdin` in its diffs.
-fn stdin_output(stdout: &[u8], stderr: &str, path: &Path) -> String {
-    let said = format!("{}{stderr}", String::from_utf8_lossy(stdout));
-    said.replace("Diff in stdin:", &format!("Diff in {}:", path.display()))
-}
-
-/// `bytes` with every LF line ending turned into CRLF (one that is CRLF
-/// already stays).
-fn lf_to_crlf(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len() + bytes.len() / 16);
-    for (i, &b) in bytes.iter().enumerate() {
-        if b == b'\n' && (i == 0 || bytes[i - 1] != b'\r') {
-            out.push(b'\r');
-        }
-        out.push(b);
+        out.push(p);
     }
     out
 }
 
-/// `bytes` with every CRLF line ending turned into LF.
-fn crlf_to_lf(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len());
-    for (i, &b) in bytes.iter().enumerate() {
-        if !(b == b'\r' && bytes.get(i + 1) == Some(&b'\n')) {
-            out.push(b);
-        }
-    }
-    out
-}
-
-/// `--definitions=@<name>=<path>`.
-fn definitions(name: &str, path: &Path) -> OsString {
-    let mut arg = OsString::from(format!("--definitions=@{name}="));
-    arg.push(path);
-    arg
-}
-
-/// The plain files in `dir` whose names end in `suffix`, sorted. Links,
-/// and every file of a `dir` that is itself a link, are left out; the
-/// layout check reports them.
-fn luau_files(dir: &Path, suffix: &str) -> Vec<PathBuf> {
-    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
-        return Vec::new();
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut out: Vec<PathBuf> = entries
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().ends_with(suffix))
-        .filter(|e| std::fs::symlink_metadata(e.path()).is_ok_and(|m| m.is_file()))
-        .map(|e| e.path())
+/// The folders' problems as JSON: `[{dir, ok, problems: [{code, level,
+/// message, key, at}]}]`.
+pub fn to_json(checked: &[Checked]) -> serde_json::Value {
+    let folders: Vec<serde_json::Value> = checked
+        .iter()
+        .map(|c| {
+            let problems: Vec<serde_json::Value> = c
+                .problems
+                .iter()
+                .map(|p| {
+                    serde_json::json!({
+                        "plugin": p.plugin,
+                        "code": p.code.as_str(),
+                        "level": p.level.as_str(),
+                        "message": p.message,
+                        "key": p.key,
+                        "at": p.at.as_ref().map(|(file, line, column)| {
+                            serde_json::json!({ "file": file, "line": line, "column": column })
+                        }),
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "dir": c.dir,
+                "ok": !c.failed(),
+                "problems": problems,
+            })
+        })
         .collect();
-    out.sort();
-    out
+    serde_json::Value::Array(folders)
+}
+
+#[cfg(test)]
+mod fit_tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+    use super::*;
+
+    fn with_min(min: &str) -> Manifest {
+        let text = format!(
+            "schema = 4\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"t\"\n\n[h7]\nmin = \"{min}\"\n"
+        );
+        manifest::parse(&text, "plugin.toml").expect("a valid plugin.toml")
+    }
+
+    fn codes(m: &Manifest, h7: &str) -> Vec<String> {
+        let h7 = Version::parse(h7).unwrap();
+        fit(m, &h7)
+            .iter()
+            .map(|p| p.code.as_str().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_dev_build_meets_its_own_release_as_a_floor() {
+        assert!(codes(&with_min("0.6.0"), "0.6.0-dev").is_empty());
+        assert!(codes(&with_min("0.6.0"), "0.6.0").is_empty());
+        assert!(codes(&with_min("0.5.0"), "0.6.0-dev").is_empty());
+    }
+
+    #[test]
+    fn a_floor_above_the_release_still_refuses() {
+        assert_eq!(
+            codes(&with_min("0.6.1"), "0.6.0-dev"),
+            ["h7/plugin_needs_newer_h7"]
+        );
+        assert_eq!(
+            codes(&with_min("0.7.0"), "0.6.0"),
+            ["h7/plugin_needs_newer_h7"]
+        );
+    }
+
+    #[test]
+    fn a_plugin_api_2_manifest_is_refused_with_the_migrate_step() {
+        let text = "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"t\"\n";
+        let m = manifest::parse(text, "plugin.toml").expect("schema 3 still reads");
+        let h7 = Version::parse("0.6.0-dev").unwrap();
+        let problems = fit(&m, &h7);
+        let got: Vec<&str> = problems.iter().map(|p| p.code.as_str()).collect();
+        assert_eq!(got, ["h7/plugin_api_old"]);
+        assert!(
+            problems[0].message.contains("plugin migrate"),
+            "{problems:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod parked_tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+    use super::*;
+
+    /// A plugin folder that declares a tool.
+    fn with_a_tool(root: &Path) -> PathBuf {
+        let dir = root.join("demo");
+        for sub in ["src", "tests", "assets"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        let manifest = "schema = 4\nname = \"demo\"\nversion = \"0.1.0\"\ndescription = \"d\"\n\
+                        [services]\ntools = \"^1.0\"\n\
+                        [tools.status]\ndescription = \"The status\"\n";
+        std::fs::write(dir.join("plugin.toml"), manifest).unwrap();
+        std::fs::write(dir.join("README.md"), "# demo\n").unwrap();
+        std::fs::write(dir.join("CHANGELOG.md"), "## 0.1.0\n").unwrap();
+        std::fs::write(dir.join("src").join("init.luau"), "--!strict\n").unwrap();
+        std::fs::write(dir.join("tests").join("a.spec.luau"), "--!strict\n").unwrap();
+        dir
+    }
+
+    fn parked(dir: &Path, h7: &str) -> Vec<Severity> {
+        check_one(dir, false, &Version::parse(h7).unwrap())
+            .into_iter()
+            .filter(|p| p.code.as_str() == codes::CHECK_PARKED.as_str())
+            .map(|p| p.level)
+            .collect()
+    }
+
+    /// Plugin tools run (plugin API v3 14.1): `[tools]` is not parked on
+    /// any H7.
+    #[test]
+    fn a_tools_table_is_not_parked() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = with_a_tool(root.path());
+        for h7 in ["0.6.0-dev", "0.6.9", "0.7.0-dev", "0.7.1"] {
+            assert!(parked(&dir, h7).is_empty(), "{h7}");
+        }
+    }
+
+    #[test]
+    fn the_switch_is_one_version() {
+        assert_eq!(manifest::PARKED_REFUSES_FROM, Version::new(0, 7, 0));
+    }
+}
+
+#[cfg(test)]
+mod collision_tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+    use super::*;
+
+    fn with_commands(name: &str, commands: &[&str]) -> Option<Manifest> {
+        let mut text =
+            format!("schema = 3\nname = \"{name}\"\nversion = \"1.0.0\"\ndescription = \"t\"\n");
+        for c in commands {
+            text.push_str(&format!("\n[commands.{c}]\ndescription = \"does {c}\"\n"));
+        }
+        Some(manifest::parse(&text, "plugin.toml").expect("a valid plugin.toml"))
+    }
+
+    fn flagged(found: &[Problem]) -> Vec<(&str, &str, Severity)> {
+        found
+            .iter()
+            .map(|p| (p.code.as_str(), p.key[1].as_str(), p.level))
+            .collect()
+    }
+
+    #[test]
+    fn a_plugin_command_named_clear_or_model_is_flagged() {
+        let found = collisions(
+            &[with_commands("p", &["clear", "model", "own"])],
+            &[],
+            &[],
+            Severity::Error,
+        );
+        assert_eq!(
+            flagged(&found[0]),
+            [
+                ("h7/catalog_name_collision", "clear", Severity::Error),
+                ("h7/catalog_name_collision", "model", Severity::Error),
+            ]
+        );
+        assert!(
+            found[0][0].message.contains("/p:clear"),
+            "{}",
+            found[0][0].message
+        );
+    }
+
+    #[test]
+    fn of_two_plugins_with_one_command_the_later_by_name_is_flagged() {
+        let found = collisions(
+            &[
+                with_commands("zed", &["deploy"]),
+                None,
+                with_commands("alpha", &["deploy", "ship"]),
+            ],
+            &[],
+            &[],
+            Severity::Warn,
+        );
+        assert_eq!(
+            flagged(&found[0]),
+            [("h7/catalog_name_collision", "deploy", Severity::Warn)]
+        );
+        assert!(
+            found[0][0].message.contains("alpha's command"),
+            "{}",
+            found[0][0].message
+        );
+        assert!(found[1].is_empty());
+        assert!(found[2].is_empty(), "alpha keeps it");
+    }
+
+    #[test]
+    fn a_command_a_registry_plugin_also_has_is_flagged() {
+        let registry = [("fork", "fork"), ("worktrees", "wt")];
+        let found = collisions(
+            &[
+                with_commands("zed", &["fork"]),
+                with_commands("alpha", &["wt", "own"]),
+            ],
+            &registry,
+            &[],
+            Severity::Error,
+        );
+        assert_eq!(
+            flagged(&found[0]),
+            [("h7/catalog_name_collision", "fork", Severity::Error)]
+        );
+        assert!(
+            found[0][0].message.contains("fork's command"),
+            "{}",
+            found[0][0].message
+        );
+        // alpha keeps /wt over worktrees, but the two still clash.
+        assert_eq!(
+            flagged(&found[1]),
+            [("h7/catalog_name_collision", "wt", Severity::Error)]
+        );
+        assert!(
+            found[1][0].message.contains("/worktrees:wt"),
+            "{}",
+            found[1][0].message
+        );
+    }
+
+    #[test]
+    fn a_registry_plugin_that_is_checked_counts_as_checked() {
+        let found = collisions(
+            &[with_commands("fork", &["fork"])],
+            &[("fork", "fork")],
+            &[],
+            Severity::Error,
+        );
+        assert!(found[0].is_empty(), "{:?}", found[0]);
+    }
+
+    #[test]
+    fn an_alias_is_checked_as_a_name_is() {
+        let mut zed = with_commands("zed", &["review"]).unwrap();
+        zed.commands.get_mut("review").unwrap().aliases =
+            vec!["clear".into(), "deploy".into(), "rv".into(), "fk".into()];
+        let mut alpha = with_commands("alpha", &["deploy", "lint"]).unwrap();
+        alpha.commands.get_mut("lint").unwrap().aliases = vec!["rv".into()];
+        let found = collisions(
+            &[Some(zed), Some(alpha)],
+            &[],
+            &[("fork", "fk")],
+            Severity::Error,
+        );
+        let keys: Vec<&[String]> = found[0].iter().map(|p| p.key.as_slice()).collect();
+        assert_eq!(
+            keys,
+            [
+                ["commands", "review", "aliases", "0"],
+                ["commands", "review", "aliases", "1"],
+                ["commands", "review", "aliases", "3"],
+                ["commands", "review", "aliases", "2"],
+            ]
+        );
+        assert!(
+            found[0][0].message.contains("client command"),
+            "{}",
+            found[0][0].message
+        );
+        // alpha's name beats zed's alias; alpha is first by name for rv.
+        assert!(
+            found[0][1].message.contains("alpha's command"),
+            "{}",
+            found[0][1].message
+        );
+        // fork is first by name for fk, so the registry plugin keeps it.
+        assert!(
+            found[0][2].message.contains("fork's alias"),
+            "{}",
+            found[0][2].message
+        );
+        assert!(
+            found[0][3].message.contains("alpha's alias"),
+            "{}",
+            found[0][3].message
+        );
+        assert!(found[1].is_empty(), "{:?}", found[1]);
+    }
+}
+
+#[cfg(test)]
+mod render_tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_with_no_problems_says_ok() {
+        let c = Checked {
+            dir: PathBuf::from("plugins/a"),
+            problems: Vec::new(),
+        };
+        assert_eq!(c.render(&Term::PLAIN), format!("ok {}", c.dir.display()));
+        let rich = Term {
+            rich: true,
+            truecolor: false,
+            unicode: true,
+        };
+        let shown = c.render(&rich);
+        assert!(
+            shown.contains('\u{2713}') && shown.contains("no problems"),
+            "{shown}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod types_tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+    use super::*;
+
+    /// A plugin folder with a dependency beside it, whose export takes a
+    /// number, and a declared error code.
+    fn with_types(root: &Path, types: bool) -> PathBuf {
+        let dep = root.join("dep");
+        std::fs::create_dir_all(dep.join("src")).unwrap();
+        std::fs::write(
+            dep.join("plugin.toml"),
+            "schema = 4\nname = \"dep\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[exports]\nversion = \"1.0.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dep.join("src").join("exports.luau"),
+            "--!strict\nexport type Exports = {\n\tDouble: (n: number) -> number,\n}\n",
+        )
+        .unwrap();
+        let dir = root.join("user");
+        for sub in ["src", "tests"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        if types {
+            std::fs::create_dir_all(dir.join("types")).unwrap();
+            std::fs::write(dir.join("types").join("plugin.d.luau"), "-- stale\n").unwrap();
+        }
+        let manifest = "schema = 4\nname = \"user\"\nversion = \"0.1.0\"\ndescription = \"d\"\n\
+                        [dependencies]\ndep = \"^1.0\"\n\
+                        [errors.busy]\ntitle = \"Busy\"\nmessage = \"busy\"\nnext = \"wait\"\n\
+                        class = \"state\"\nseverity = \"error\"\nfixer = \"person\"\n";
+        std::fs::write(dir.join("plugin.toml"), manifest).unwrap();
+        std::fs::write(dir.join("README.md"), "# user\n").unwrap();
+        std::fs::write(dir.join("CHANGELOG.md"), "## 0.1.0\n").unwrap();
+        std::fs::write(
+            dir.join("src").join("init.luau"),
+            "--!strict\nerror(h7:Error(\"busy\"))\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("tests").join("a.spec.luau"), "--!strict\n").unwrap();
+        dir
+    }
+
+    fn check(dir: &Path) -> Vec<Problem> {
+        check_one(dir, false, &Version::parse("0.6.0").unwrap())
+    }
+
+    /// `check` writes the types again before anything reads them: the
+    /// dependency's export and the error codes are in the file, and the
+    /// `types/` folder is no layout problem.
+    #[test]
+    fn check_writes_the_types_again_when_the_folder_has_them() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = with_types(root.path(), true);
+        let problems = check(&dir);
+        let layout: Vec<_> = (problems.iter())
+            .filter(|p| p.code.as_str() == codes::CHECK_LAYOUT.as_str())
+            .collect();
+        assert!(layout.is_empty(), "{layout:?}");
+        let text = std::fs::read_to_string(dir.join("types").join("plugin.d.luau")).unwrap();
+        assert!(!text.contains("stale"), "{text}");
+        assert!(text.contains("\tDouble: (n: number) -> number,"), "{text}");
+        assert!(
+            text.contains("export type PluginErrorCode = \"busy\" | \"user/busy\"\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn check_adds_no_types_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = with_types(root.path(), false);
+        check(&dir);
+        assert!(!dir.join("types").exists());
+    }
+
+    /// An undeclared code fails `check` on its own, with or without the
+    /// types: the static pass finds it, as luau-lsp does in an editor.
+    #[test]
+    fn check_catches_an_undeclared_error_code() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = with_types(root.path(), true);
+        std::fs::write(
+            dir.join("src").join("init.luau"),
+            "--!strict\nerror(h7:Error(\"busy\"))\nerror(h7:Error(\"missing\"))\n",
+        )
+        .unwrap();
+        let problems = check(&dir);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.code.as_str() == codes::CHECK_CODE_UNDECLARED.as_str()
+                    && p.message.contains("missing")),
+            "{problems:?}"
+        );
+    }
 }

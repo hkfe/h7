@@ -7,7 +7,7 @@ import { expect, test } from "bun:test"
 import { join } from "node:path"
 
 import { withView } from "../mock/view"
-import type { Event, ViewNode, ViewSurface } from "../src/protocol"
+import type { Event, ViewNode, ViewSurface } from "../src/model"
 import { GUARD_MS, pendingCalls } from "../src/state/app"
 import type { Card } from "../src/state/cards"
 import { frameText, screen } from "../src/ui/screen"
@@ -426,7 +426,7 @@ test("decorations are laid out once per views change, and drawn once per rev unl
 })
 
 test("row ids agree with the server's on the shared cases, an interrupted answer and an ended thread too", async () => {
-  const cases = (await Bun.file(join(import.meta.dir, "..", "..", "..", "qa", "fixtures", "row-ids.json")).json()) as { events: Event[]; ids: string[] }
+  const cases = (await Bun.file(join(import.meta.dir, "..", "..", "..", "devtools", "qa", "fixtures", "row-ids.json")).json()) as { events: Event[]; ids: string[] }
   const t = new Transcript()
   for (const event of cases.events) t.apply(event)
   expect(t.entryIds().filter((id) => id !== undefined)).toEqual(cases.ids)

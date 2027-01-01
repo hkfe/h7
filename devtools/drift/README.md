@@ -65,10 +65,10 @@ own after the stop, and it was not lost.
 
 H7 steers Claude Code only after both are proven. To turn it on, promote
 reviewed `steer_mid_turn.jsonl` and `steer_then_stop.jsonl` recordings to
-`server/h7-claude/tests/fixtures/steer.jsonl` and `steer_stop.jsonl`,
-and set `STEER_SINCE` in `server/h7-claude/src/steer.rs` to the version
-they were recorded with. `cargo test -p h7-claude --test steer` replays
-them and fails if they do not prove it.
+`server/backends/claude/tests/fixtures/steer.jsonl` and `steer_stop.jsonl`,
+and set `steer = true` in `server/backends/claude/backend.toml`. The
+backend contract suite (`cargo test -p h7-backend-claude --test it`)
+replays every fixture there.
 
 In `scenarios.toml`, use a fresh `[name]` distinct from every fixture
 stem. Keep `messages = ["first prompt", "next prompt"]` on one line.
@@ -106,7 +106,7 @@ never promotes recordings to fixtures. Promotion requires a separate
 reviewed pull request.
 
 Only the sanitized files from this invocation are fingerprinted against
-`server/h7-claude/tests/fixtures/shape.json`. The report uses the
+`server/backends/claude/tests/fixtures/shape.json`. The report uses the
 `compare` severities below. A missing type, a new `control_request`
 subtype or a changed discriminator that replaces a group H7 reads
 counts as `breaking`. The recorder compares groups within each observed
@@ -125,7 +125,7 @@ Regenerate the fixture baseline and check it. Recorder tests use temporary
 fake CLI and server scripts.
 
 ```
-python devtools/drift/drift.py fingerprint "server/h7-claude/tests/fixtures/*.jsonl" --out server/h7-claude/tests/fixtures/shape.json
+python devtools/drift/drift.py fingerprint "server/backends/claude/tests/fixtures/*.jsonl" --out server/backends/claude/tests/fixtures/shape.json
 python -m unittest discover -s devtools/drift -p "test_*.py" -v
 ```
 
@@ -146,7 +146,7 @@ like a missing field.
 
 ```
 python devtools/drift/drift.py fingerprint "recordings/*.jsonl" --out new.json
-python devtools/drift/drift.py compare server/h7-claude/tests/fixtures/shape.json new.json
+python devtools/drift/drift.py compare server/backends/claude/tests/fixtures/shape.json new.json
 ```
 
 - `breaking` means a path H7 reads disappeared or its set of types changed.
@@ -162,22 +162,22 @@ name in `rate_limit_info.unifiedWindows.*.resetsAt`.
 In mixed user messages H7 skips text blocks and reads tool results.
 Keep each entry in the form `"key" = ["path", ...]` with JSON arrays
 so Python 3.9 can read it. Update it with the parser. The Rust test
-`server/h7-claude/tests/reads.rs` checks literal field names only.
+`server/backends/claude/tests/it/reads.rs` checks literal field names only.
 Check the full paths and indirect lookups by hand.
 
 ## Replay
 
 ```
-cargo run -q -p h7-claude --example replay -- server/h7-claude/tests/fixtures/text.jsonl
+cargo run -q -p h7-backend-claude --example replay -- server/backends/claude/tests/fixtures/text.jsonl
 ```
 
 Omit the file to read stdin. The example feeds each line to the same
-`h7_claude::Parser` and writes one JSON line per event. It starts no
+`h7_backend_claude::Parser` and writes one JSON line per event. It starts no
 CLI and discards control replies.
 
 ## Limits
 
-`server/h7-claude/tests/reads.rs` checks only that every field name the
+`server/backends/claude/tests/it/reads.rs` checks only that every field name the
 parser quotes (`["name"]`, `.get("name")`) appears somewhere in
 `reads.toml`. It does not check the path a name sits on, names the
 parser builds (`usage[k]`), or entries the parser no longer reads: a
@@ -186,8 +186,9 @@ change to `reads.toml` still needs a look at `parse.rs`.
 ## Watch
 
 `.github/workflows/claude-version-watch.yml` runs every day. When npm
-has a newer `@anthropic-ai/claude-code` than the newest "Recorded with"
-version in `server/h7-claude/tests/fixtures/README.md`
-(`devtools/drift/watch.py`), it opens or updates one issue labelled
-`drift`. It never runs `claude`. After recording new fixtures, update
-that column and close the issue.
+has a newer `@anthropic-ai/claude-code` than the newest version in
+`server/backends/claude/tests/fixtures/README.md`, from its "Recorded with"
+column or its "Last drift check" line (`devtools/drift/watch.py`), it
+opens or updates one issue labelled `drift`. It never runs `claude`.
+After a check with no breaking changes, update that line; after
+recording new fixtures, update the column. Then close the issue.

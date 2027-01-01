@@ -1,0 +1,22 @@
+schema = 4
+name = "prefs"
+version = "1.0.0"
+description = "test"
+[exports]
+version = "1.0.0"
+[services]
+settings = "^3.0"
+[load]
+eager = true
+[settings.greeting]
+type = "string"
+default = "hello"
+title = "Greeting"
+[settings.count]
+type = "int"
+default = 3
+title = "Count"
+[settings.loud]
+type = "bool"
+default = false
+title = "Loud"

@@ -1,5 +1,5 @@
 // `h7 update [--check | --rollback] [--channel NAME | --pr N] [--path]`: runs the Python
-// updater (`tools/h7up`), found and started the way `h7 plugin` runs h7pkg.
+// updater (`packaging/h7up`), found and started the way `h7 plugin` runs h7pkg.
 // An H7 that `python install.py` installed is rebuilt from its clone; one
 // unpacked from a release archive gets the latest GitHub release (checked
 // against SHA256SUMS). Either way the new version goes into
@@ -13,51 +13,61 @@
 // approvals, tells the windows the version is ready (their status line
 // says so), and stops the server once none is left.
 
-import { spawnSync } from "node:child_process"
+import { type SpawnSyncOptions, type SpawnSyncReturns, spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import { dirname, join } from "node:path"
 
+import { Codes } from "@h7/client"
+
 import { h7Home } from "./connection/address"
-import { Client, ServerError, type Request } from "./connection/client"
-import { nothingListens } from "./connection/start"
-import { findPython, repoTool } from "./plugin"
-import type { SessionInfo, SessionsListResult } from "./protocol"
+import type { Request } from "./connection/port"
+import type { Identity } from "./connection/sdk/identity"
+import { failedWith } from "./connection/sdk/errors"
+import { linkToStop, type StopDeps, stopOutcome } from "./connection/stop"
+import { childStatus, fail } from "./exit"
+import { findPython, type Python, repoTool } from "./plugin"
+import type { SessionInfo, SessionsListResult } from "./model"
 
 /** How often a waiting update looks at the threads. */
 export const IDLE_POLL_MS = 500
 
-export const NO_PYTHON_UPDATE =
-  "h7 update needs Python 3.9 or later, and none was found (tried py -3, python3 and python). " +
-  "Install it from https://www.python.org/downloads/ and try again."
+/** What the server's stop says when a thread got busy after the last look (it keeps running). */
+export const THREADS_BUSY = Codes.COMMAND_THREADS_BUSY
 
-/** `H7_UP`, else `h7up` next to this executable, else (from the sources) the repo's `tools/h7up`. */
+export const NO_PYTHON_UPDATE =
+  "h7: h7 update needs Python 3.9 or later, and none was found (tried py -3, python3 and python); " +
+  "it is at https://www.python.org/downloads/"
+
+/** What runUpdate runs through; tests give fakes. */
+export interface UpdateDeps {
+  findPython?: (path: string | undefined) => Python | undefined
+  /** The updater's folder (default updaterPath). */
+  updater?: () => string | undefined
+  spawn?: (program: string, args: string[], options: SpawnSyncOptions) => Pick<SpawnSyncReturns<string | Buffer>, "status" | "signal" | "error">
+  /** Where a failure is said; default stderr. */
+  err?: (text: string) => void
+}
+
+/** `H7_UP`, else `h7up` next to this executable, else (from the sources) the repo's `packaging/h7up`. */
 export function updaterPath(env: NodeJS.ProcessEnv = process.env, exe = process.execPath): string | undefined {
   const options = [env.H7_UP, join(dirname(exe), "h7up"), repoTool("h7up")]
   return options.find((dir) => dir && existsSync(join(dir, "__main__.py")))
 }
 
 /** Runs `h7 update <argv>`; returns the exit code. Output goes to this terminal. */
-export function runUpdate(argv: string[], env: NodeJS.ProcessEnv = process.env, exe = process.execPath): number {
-  const python = findPython(env.PATH ?? env.Path)
-  if (!python) {
-    process.stderr.write(`${NO_PYTHON_UPDATE}\n`)
-    return 1
-  }
-  const updater = updaterPath(env, exe)
-  if (!updater) {
-    process.stderr.write("h7: the updater (h7up) is missing: it belongs next to h7, or set H7_UP to its folder\n")
-    return 1
-  }
-  const done = spawnSync(python.program, [...python.args, "-I", "-B", updater, "update", ...argv], {
+export function runUpdate(argv: string[], env: NodeJS.ProcessEnv = process.env, exe = process.execPath, deps: UpdateDeps = {}): number {
+  const python = (deps.findPython ?? findPython)(env.PATH ?? env.Path)
+  if (!python) return fail(Codes.CLIENT_NO_PYTHON, NO_PYTHON_UPDATE, deps.err)
+  const updater = deps.updater ? deps.updater() : updaterPath(env, exe)
+  if (!updater) return fail(Codes.CLIENT_NO_UPDATER, "h7: the updater (h7up) is missing: it belongs next to h7, or set H7_UP to its folder", deps.err)
+  const spawn: NonNullable<UpdateDeps["spawn"]> = deps.spawn ?? spawnSync
+  const done = spawn(python.program, [...python.args, "-I", "-B", updater, "update", ...argv], {
     stdio: "inherit",
     windowsHide: true,
     env: { ...env, H7_HOME: h7Home(env), H7_UPDATE_EXE: exe, PYTHONDONTWRITEBYTECODE: "1" },
   })
-  if (done.error) {
-    process.stderr.write(`h7: could not run ${python.program}: ${done.error.message}\n`)
-    return 1
-  }
-  return done.status ?? 1
+  if (done.error) return fail(Codes.CLIENT_SPAWN_FAILED, `h7: could not run ${python.program}: ${done.error.message}`, deps.err)
+  return childStatus(done)
 }
 
 /** What an update waits for, one line per thread: a running turn, or a question or approval open. */
@@ -74,6 +84,12 @@ export function busyLines(sessions: SessionInfo[]): string[] {
 /** What `waitIdleAndStop` needs of the connection. */
 export interface IdleServer {
   request(request: Request): Promise<unknown>
+  /**
+   * Stops the server only if no thread is busy at that moment (0.6's
+   * commands.stop with if_idle), else fails h7/command_threads_busy. Without
+   * it the last step is a plain `server.stop`.
+   */
+  stopIfIdle?(): Promise<void>
 }
 
 export interface IdleOptions {
@@ -101,10 +117,24 @@ export async function waitIdleAndStop(server: IdleServer, options: IdleOptions):
     }
   }
   let said: string | undefined
+  const pause = () => sleep(options.pollMs ?? IDLE_POLL_MS)
   for (;;) {
     const { sessions } = (await server.request({ type: "sessions.list" })) as SessionsListResult
     const busy = busyLines(sessions)
-    if (busy.length === 0) break
+    if (busy.length === 0) {
+      if (!server.stopIfIdle) break
+      try {
+        // The server looks again as it stops: a turn that started after
+        // this look keeps it running, and the wait goes on.
+        await server.stopIfIdle()
+      } catch (error) {
+        if (!failedWith(error, THREADS_BUSY)) throw error
+        await pause()
+        continue
+      }
+      if (said !== undefined) say(version !== undefined ? "every thread is idle: switching" : "every thread is idle: stopping the server")
+      return
+    }
     const now = busy.join("\n")
     if (now !== said) {
       if (said === undefined) {
@@ -117,42 +147,53 @@ export async function waitIdleAndStop(server: IdleServer, options: IdleOptions):
       busy.forEach((line) => say(`  ${line}`))
       said = now
     }
-    await sleep(options.pollMs ?? IDLE_POLL_MS)
+    await pause()
   }
   if (said !== undefined) say(version !== undefined ? "every thread is idle: switching" : "every thread is idle: stopping the server")
   await server.request({ type: "server.stop" })
 }
 
-/**
- * `h7 stop --when-idle [--update VERSION]`: what to print and the exit
- * code, as `stopServer`. A connection that ends while it waits is a
- * server gone (stopped or crashed): nothing is left to wait for.
- */
-export async function stopWhenIdle(address: string, version?: string): Promise<{ code: number; text: string }> {
-  let client: Client
-  try {
-    client = await Client.connectAny(address)
-  } catch (error) {
-    if (nothingListens(error)) return { code: 0, text: "h7-server is not running" }
-    return { code: 1, text: `h7: cannot reach h7-server: ${(error as Error).message}` }
-  }
-  try {
-    await waitIdleAndStop(client, { version, say: (text) => console.log(text) })
-  } catch (error) {
-    return whenIdleFailed(error, client.isClosed)
-  } finally {
-    client.close()
-  }
-  return { code: 0, text: "" }
+/** The link `h7 stop --when-idle` waits on: the threads as the server's tree has them. */
+export interface IdleLink extends IdleServer {
+  /** Resolves once the threads' tree has its first copy. */
+  ready(): Promise<void>
+  /** The link gave up for good (the server went). */
+  onGone(handler: (error: Error) => void): void
+  close(): void
 }
 
+/** Thrown into the wait when the link is gone: nothing is left to wait for. */
+class Gone extends Error {}
+
 /**
- * What `stopWhenIdle` says when the wait throws: a connection that ended
- * (`closed`) is a server gone, so 0; any other error (a refused request,
- * a bug) is a failure, so the updater does not think the server stopped.
+ * `h7 stop --when-idle [--update VERSION]` on the home's 0.6 server: what
+ * to print and the exit code, as `stopServer`. A link that goes while it
+ * waits is a server gone (stopped or crashed): nothing is left to wait for.
  */
-export function whenIdleFailed(error: unknown, closed: boolean): { code: number; text: string } {
-  if (closed && !(error instanceof ServerError)) return { code: 0, text: "" }
-  const message = error instanceof Error ? error.message : String(error)
-  return { code: 1, text: `h7: h7-server did not stop: ${message}` }
+export async function stopWhenIdle(
+  home: string,
+  version?: string,
+  deps: Pick<StopDeps, "env" | "listens" | "pair"> & { connect?: (id: Identity) => Promise<IdleLink>; sleep?: (ms: number) => Promise<void>; say?: (text: string) => void } = {},
+): Promise<{ code: number; text: string }> {
+  const sdk = await import("./connection/sdk/identity")
+  const linked = await linkToStop<IdleLink>(home, deps.connect ?? ((i) => sdk.connectSdk(i, { maxRedials: 0 })), deps)
+  if (!linked.link) return { code: linked.code, text: linked.text }
+  const server = linked.link
+  let gone = false
+  server.onGone(() => (gone = true))
+  const pause = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+  const sleep = async (ms: number) => {
+    await pause(ms)
+    if (gone) throw new Gone()
+  }
+  try {
+    await server.ready()
+    await waitIdleAndStop(server, { ...(version === undefined ? {} : { version }), say: deps.say ?? ((text) => console.log(text)), sleep })
+  } catch (error) {
+    if (error instanceof Gone) return { code: 0, text: "" }
+    return stopOutcome(error)
+  } finally {
+    server.close()
+  }
+  return { code: 0, text: "" }
 }

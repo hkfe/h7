@@ -1,7 +1,7 @@
-schema = 3
+schema = 4
 name = "chats"
-version = "0.5.0"
-description = "The chat commands: /clear, /resume, /rename, /pin, /unpin"
+version = "0.8.0"
+description = "The chat commands: /rename, /pin, /unpin"
 authors = ["h7"]
 license = "MIT"
 repository = "https://github.com/hkfe/h7"
@@ -9,23 +9,13 @@ categories = ["chats"]
 default = true
 
 [h7]
-min = "0.5.0"
+min = "0.6.0"
 
 [services]
-input = "^2.0"
-ui = "^2.0"
-chat = { version = "^2.0", scopes = ["write"], why = "names and pins your chats" }
-windows = { version = "^2.0", scopes = ["drive"], why = "starts a new chat, or opens the chat picker, in your window" }
-sessions = { version = "^2.0", scopes = ["read"], why = "knows which thread you ran a command in" }
+thread = { version = "^1.0", scopes = ["edit"], why = "names and pins the thread you ran the command in" }
 
 [load]
-on = ["command:clear", "command:resume", "command:rename", "command:pin", "command:unpin"]
-
-[commands.clear]
-description = "Start a new chat in this thread's folder"
-
-[commands.resume]
-description = "Open another chat"
+on = ["command:rename", "command:pin", "command:unpin"]
 
 [commands.rename]
 description = "Name this chat in H7: /rename <name>, or /rename alone to type it"

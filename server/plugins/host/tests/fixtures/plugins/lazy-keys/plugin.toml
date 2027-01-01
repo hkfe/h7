@@ -1,0 +1,9 @@
+schema = 4
+name = "lazy-keys"
+version = "1.0.0"
+description = "test"
+[keys.jump]
+description = "Jump to the mark"
+keys = ["ctrl+g"]
+[load]
+on = ["key:lazy-keys.jump"]

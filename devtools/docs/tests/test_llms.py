@@ -98,8 +98,9 @@ class RepoTest(unittest.TestCase):
             "/docs/plugins/index.md",
             "/docs/plugins/first-plugin.md",
             "/docs/plugins/api/index.md",
-            "/docs/plugins/api/ui.md",
-            "/docs/plugins/api/sessions.md",
+            "/docs/plugins/api/hooks.md",
+            "/docs/plugins/api/events.md",
+            "/docs/plugins/api/error-classes.md",
             "/docs/api/manifest.md",
         ]:
             self.assertIn(f"({llms.SITE}{url})", text)

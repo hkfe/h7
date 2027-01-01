@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1
+
+- No longer a default plugin: H7 0.6 draws the first words of each finished thinking block itself (the `summary` setting, visible or off). On H7 0.5 it still works when installed.
+
 ## 0.5.0
 
 - Plugin API v2: schema 3 manifest, `src/` layout and specs.

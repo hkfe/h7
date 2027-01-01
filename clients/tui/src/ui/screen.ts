@@ -21,9 +21,11 @@
 // or a question is a box just over the composer too. Nothing here knows
 // about OpenTUI: tests read the frame as text.
 
+import { actionInfo, type CapabilitySet } from "@h7/client"
 import type { App } from "../state/app"
-import { H7_SHORTCUTS, pluginRows } from "../input/keymap"
-import type { KeyBinding } from "../protocol"
+import type { SettingsForm } from "../state/options"
+import { h7Shortcuts, pluginRows } from "../input/keymap"
+import type { KeyBinding } from "../model"
 import { type Line, type Style, clip, fill, plain, span, width, wrapHanging } from "../view/text"
 import { box } from "./box"
 import { chipsBox } from "./chips"
@@ -35,11 +37,18 @@ import { statusLine, topLine, winbarLine, workingLine } from "./chrome"
 import { inputBox, MAX_INPUT_ROWS, queueBox } from "./composer"
 import { homeScreen } from "./home"
 import { MENU_ROWS, mentionRows, menuRows } from "./menu"
+import { optionScreen } from "./options"
+import { accountAskBox, accountBox } from "./accounts"
+import { browserScreen } from "./browser"
 import { pickerBox } from "./picker"
 import { toolView } from "../view/tools"
 import { customOf, decorOf } from "../view/decorations"
 import type { ScreenView } from "../view/store"
 import { floatBox, paste, screenRows, withSplits } from "./surfaces"
+import { subagentDecor } from "./subagent_cards"
+import { exactly, mergeDecor, mountScreen, sidebarRows, sidebarWidth, threadMounts, toastRows } from "./mounts"
+import type { MountView } from "@h7/client"
+import type { MountFocus } from "../state/plugin_ui"
 
 export interface Screen {
   columns: number
@@ -64,6 +73,15 @@ export interface Screen {
 
 const DIM: Style = { fg: "dim" }
 const ACCENT: Style = { fg: "accent" }
+
+/** The settings form, the whole window: its rows, an open choice list over them, its keys line at the bottom. */
+function settingsScreen(form: SettingsForm, columns: number, rows: number): Screen {
+  // h7-lint: mirrors ACTIONS: the title is the action's label.
+  const { lines, hint, cursor, overlay } = optionScreen(form, actionInfo("actions.open_settings").label, columns, rows)
+  const chat = lines.slice(0, Math.max(0, rows - hint.length))
+  while (chat.length < rows - hint.length) chat.push([])
+  return { columns, rows, top: [], chat, chatTop: 0, owners: [], overlay: overlay ?? [], bottom: hint, cursor }
+}
 
 /**
  * The window at `now`: laid out, then every span that moves drawn for this
@@ -96,6 +114,20 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
     const chat = app.pager.view(columns, rows - bottom.length)
     return { columns, rows, top: [], chat, chatTop: 0, owners: [], overlay: [], bottom, cursor: app.pager.cursor(rows - bottom.length) }
   }
+  // A plugin's idle screen (a screensaver) over everything but the pager, until a key.
+  const idle = app.idleMount()
+  if (idle) return mountWindow(app, idle, undefined, columns, rows, undefined)
+  if (app.settings) return settingsScreen(app.settings, columns, rows)
+  const listed = app.browserMount()
+  if (listed) return mountWindow(app, listed, app.mountFocus(listed.address), columns, rows, "back")
+  if (app.uiBrowser) {
+    const { lines, hint } = browserScreen({ browser: app.uiBrowser, entries: app.browserEntries() }, columns, rows)
+    const chat = lines.slice(0, Math.max(0, rows - hint.length))
+    while (chat.length < rows - hint.length) chat.push([])
+    return { columns, rows, top: [], chat, chatTop: 0, owners: [], overlay: [], bottom: hint, cursor: undefined }
+  }
+  const nowScreen = app.nowMount()
+  if (nowScreen) return mountWindow(app, nowScreen, app.mountFocus(nowScreen.address), columns, rows, "close")
   const script = app.screenOnTop()
   if (script) return pluginScreen(app, script, columns, rows, now)
   const viewing = app.agentOf(app.agentShown())
@@ -137,7 +169,7 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   }
 
   // Plugin panels, over the rest, as many as fit leaving the chat some rows.
-  let panelRows = indent(panels(app, bw))
+  let panelRows = [...indent(panels(app, bw)), ...indent(toastRows(app, bw, now))]
   const fixed = top.length + input.lines.length + 1 + over.length + queued.length
   const keep = Math.max(0, rows - fixed - 6)
   if (panelRows.length > keep) panelRows = panelRows.slice(panelRows.length - keep)
@@ -151,10 +183,15 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   // Over the bottom of the chat, without moving it: what the composer opened.
   let overlay: Line[] = []
   const room = Math.max(0, chatHeight - 1)
-  if (app.picker) overlay = indent(pickerBox(app.picker, app.here(), bw, now, room - 2))
+  if (app.picker?.kind === "accounts") overlay = indent(accountBox(app, app.picker.accounts, bw, room - 2))
+  else if (app.picker?.kind === "account_ask") {
+    const guard = app.guardLeft(now)
+    if (guard > 0) app.animator.need(guard)
+    overlay = indent(accountAskBox(app, app.picker.ask, bw, room - 2, guard > 0))
+  } else if (app.picker) overlay = indent(pickerBox(app.picker, app.here(), bw, now, room - 2, app.home))
   else if (entries) overlay = menuRows(app, entries, columns, Math.min(MENU_ROWS + 2, room - 2))
   else if (files) overlay = mentionRows(app, files, columns, Math.min(MENU_ROWS, room - 2))
-  else if (app.shortcuts && !waiting) overlay = indent(shortcuts(bw, app.bindings))
+  else if (app.shortcuts && !waiting) overlay = indent(shortcuts(bw, app.bindings, app.actionCaps()))
   else if (!waiting) {
     // Passive: it takes no keys, and never covers a card.
     const which = app.whichKey(now)
@@ -169,9 +206,16 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
     const drawn = chatRows(app, w, h + (h < shown ? 0 : overlay.length), now)
     return { chat: drawn.chat.slice(0, h), owners: drawn.owners.slice(0, h) }
   }
+  // Plugin sidebars: a right column beside the chat in a wide window.
+  const side = sidebarWidth(app, columns)
+  const chatW = side > 0 ? columns - side - 1 : columns
   // A fractional bottom split is a share of the whole chat area, menu or not.
-  const all = withSplits(app, app.views.splits(), columns, shown, now, drawChat, chatHeight)
+  const all = withSplits(app, app.views.splits(), chatW, shown, now, drawChat, chatHeight)
   const chat = all.chat.slice(0, shown)
+  if (side > 0) {
+    const bar = sidebarRows(app, side, shown)
+    for (let i = 0; i < chat.length; i++) chat[i] = [...exactly(chat[i]!, chatW + 1), ...(bar[i] ?? [])]
+  }
   const owners = all.owners.slice(0, shown)
   // Plugin floats over the chat rows, the newest on top; never over the rows under them
   // nor over a script's popup, which takes the keys before them (design §9.5).
@@ -316,8 +360,8 @@ function keyColumns(keys: [string, string][], w: number, minKey: number, maxKey:
 }
 
 /** `?` on an empty input: H7's keys, then the plugins', in columns, in a box over the input. */
-function shortcuts(w: number, bindings: KeyBinding[]): Line[] {
-  const rows = keyColumns([...H7_SHORTCUTS, ...pluginRows(bindings)], w, 13, 17, 18)
+function shortcuts(w: number, bindings: KeyBinding[], caps: CapabilitySet): Line[] {
+  const rows = keyColumns([...h7Shortcuts(caps), ...pluginRows(bindings)], w, 13, 17, 18)
   return box(rows, w, { title: [span("shortcuts", { bold: true })], footer: [span("? or esc close", DIM)] })
 }
 
@@ -340,8 +384,7 @@ function chatRows(app: App, w: number, height: number, now: number): { chat: Lin
     waiting: (tool) => waiting.has(tool.id),
     asked: (tool) => asked.has(tool.id),
     // Plugin views on the rows (protocol 8), and transcript mode's cursor.
-    decor: decorOf(app.views, app.session?.session_id, { now, presets: app.motion.presets }),
-    custom: customOf(app.views, app.session?.session_id, { now, presets: app.motion.presets }),
+    ...mountDecor(app, now),
     ...(app.cursor ? { focus: app.cursor, hints: true } : {}),
   })
   // A row to spare under the last line, so it never touches the input.
@@ -368,6 +411,25 @@ function chatRows(app: App, w: number, height: number, now: number): { chat: Lin
     chat[height - 1] = [...fill(clip(chat[height - 1]!, at), at), note]
   }
   return { chat, owners: shown }
+}
+
+/** The rows plugins draw in the transcript: protocol 8 views, then plugin UI decorations and cards (spec 9.6). */
+function mountDecor(app: App, now: number) {
+  const base = decorOf(app.views, app.session?.session_id, { now, presets: app.motion.presets })
+  const custom = customOf(app.views, app.session?.session_id, { now, presets: app.motion.presets })
+  const mine = threadMounts(app)
+  // Live subagents' cards under their Task rows, as 0.5's agents plugin drew them.
+  for (const [id, card] of subagentDecor(app, now)) mine.decor.set(id, mergeDecor(mine.decor.get(id), card)!)
+  const decor = mine.decor.size === 0 ? base : (id: string) => mergeDecor(base?.(id), mine.decor.get(id))
+  return { ...(decor ? { decor } : {}), custom: [...custom, ...mine.custom] }
+}
+
+/** A plugin's screen mount over the whole window: the tree, then its keys. */
+function mountWindow(app: App, mount: MountView, focus: MountFocus | undefined, columns: number, rows: number, close: "back" | "close" | undefined): Screen {
+  const { lines, hint, cursor } = mountScreen(app, mount, focus, columns, rows, close)
+  const chat = lines.slice(0, Math.max(0, rows - hint.length))
+  while (chat.length < rows - hint.length) chat.push([])
+  return { columns, rows, top: [], chat, chatTop: 0, owners: [], overlay: [], bottom: hint, cursor }
 }
 
 /** Plugin panels, each in a dim box with its title. */

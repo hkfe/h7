@@ -81,8 +81,14 @@ export function queueBox(app: App, columns: number, room = QUEUE_ROWS + 2): Line
 
 /** The composer's text rows for `width` columns of text, and the cursor in them. */
 export function composerLines(app: App, width: number, rows = MAX_INPUT_ROWS): { lines: Line[]; cursor: [number, number] } {
+  // The question about a move is answered with its buttons, not typed at.
+  if (app.picker?.kind === "account_ask") return { lines: [[]], cursor: [0, 0] }
+  if (app.picker?.kind === "accounts") {
+    const filter = app.picker.accounts.filter
+    return { lines: [[filter ? span(filter, { fg: "t0" }) : span("type to filter accounts", { fg: "t3" })]], cursor: [columnsOf(filter), 0] }
+  }
   if (app.picker) {
-    const filter = app.picker.picker.filter
+    const filter = app.picker.kind === "chats" ? app.picker.picker.filter : app.picker.kind === "option" ? app.picker.option.pick.list.filter : app.picker.list.filter
     const shown = filter ? span(filter, { fg: "t0" }) : span(app.picker.kind === "chats" ? "type to filter chats" : "type to filter", { fg: "t3" })
     return { lines: [[shown]], cursor: [columnsOf(filter), 0] }
   }

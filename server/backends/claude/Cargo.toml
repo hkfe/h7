@@ -1,0 +1,34 @@
+[package]
+name = "h7-backend-claude"
+description = "H7's Claude Code backend: stream-json parsing, history import and backend.toml."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+h7-backend-contract = { path = "../contract" }
+h7-backend-runtime = { path = "../runtime" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+# The backend contract suite (tests/contract.rs).
+h7-backend-contract = { path = "../contract", features = ["testing"] }
+h7-test-support = { workspace = true, features = ["proptest"] }
+# tests/session.rs: a session against fake-claude, recorded in memory.
+h7-backend-runtime = { path = "../runtime", features = ["test-util"] }
+h7-warden = { path = "../../warden" }
+proptest.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync"] }
+
+# Model tests only: RUSTFLAGS="--cfg h7_loom" (see src/history/cache.rs and
+# build.rs: not `--cfg loom`, which tokio reads too).
+[target.'cfg(h7_loom)'.dependencies]
+loom = "0.7"
+
+[lints]
+workspace = true

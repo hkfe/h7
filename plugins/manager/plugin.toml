@@ -1,7 +1,7 @@
-schema = 3
+schema = 4
 name = "manager"
-version = "0.5.1"
-description = "/plugins: every plugin and its state; install, update, remove, reload and turn plugins on or off"
+version = "0.13.0"
+description = "The Plugins panel: every plugin, its state, its problems and its log"
 authors = ["h7"]
 license = "MIT"
 repository = "https://github.com/hkfe/h7"
@@ -9,15 +9,14 @@ categories = ["plugins"]
 default = true
 
 [h7]
-min = "0.5.0"
+min = "0.6.0"
 
 [services]
-ui = "^2.0"
-input = "^2.0"
-plugins = { version = "^2.0", scopes = ["manage"], why = "lists, installs, updates, removes, reloads and turns plugins on or off" }
+plugins = { version = "^1.0", why = "lists every plugin, its state and its log" }
 
+# The panel is there from the start.
 [load]
-on = ["command:plugins"]
+eager = true
 
-[commands.plugins]
-description = "Every plugin: installed, in the registry, and their updates. /plugins [tab] [words]"
+[commands.manager]
+description = "Read the plugins again, in the Plugins panel: /manager [log <name>]"

@@ -1,7 +1,7 @@
-schema = 3
+schema = 4
 name = "notifications"
-version = "0.5.1"
-description = "OS notifications when a thread needs you, finishes a long turn while you are away, or fails"
+version = "0.8.1"
+description = "OS notifications when a thread needs you, finishes a long turn, or fails"
 authors = ["h7"]
 license = "MIT"
 repository = "https://github.com/hkfe/h7"
@@ -9,15 +9,11 @@ categories = ["notifications"]
 default = true
 
 [h7]
-min = "0.5.0"
+min = "0.6.0"
 
 [services]
-notify = "^2.0"
-sessions = { version = "^2.0", scopes = ["read"], why = "tells you when a thread finishes, fails or stops" }
-approvals = { version = "^2.0", scopes = ["observe"], why = "tells you when a thread waits for your approval or answer" }
-windows = "^2.0"
-settings = "^2.0"
-tasks = "^2.0"
+notify = { version = "^1.0", scopes = ["send"], why = "shows the notes on your desktop" }
+threads = { version = "^1.1", why = "hears when a thread finishes, fails, stops or waits for you, and reads that entry" }
 
 # It listens from the start: a thread can need you at any time.
 [load]
@@ -42,7 +38,6 @@ group = "When"
 type = "bool"
 default = true
 title = "When a long turn finishes"
-help = "Only while no window shows the thread to you."
 group = "When"
 
 [settings.finished_after_s]
@@ -71,13 +66,6 @@ default = ""
 pattern = '^(\s*\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}\s*)?$'
 title = "Quiet hours"
 help = "\"22:00-08:00\": nothing between, local time. Empty: none."
-group = "When"
-
-[settings.when_looking]
-type = "bool"
-default = false
-title = "Also for the thread you look at"
-help = "Finished and failed turns of a thread a focused window shows."
 group = "When"
 
 [settings.previews]

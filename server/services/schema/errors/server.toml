@@ -1,0 +1,187 @@
+#:schema ../schema.json
+[area]
+name = "server"
+prefix = "server_"
+doc = "The server binary: start, usage, pairing, import and the service host."
+owner = "server/h7-server"
+
+[errors.trace_setup]
+title = "Tracing could not start"
+next = "check H7_TRACE, H7_LOG and OTEL_EXPORTER_OTLP_ENDPOINT"
+doc = "server.log could not be opened, the log filter is not valid, or an exporter named in H7_TRACE could not start."
+class = "setup"
+severity = "warn"
+fixer = "person"
+retry = "no"
+
+[errors.server_usage]
+title = "h7-server was given arguments it does not know"
+next = "run h7-server --help for the commands"
+doc = "The server binary's command line did not parse."
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.server_start]
+title = "The server could not start"
+next = "read the cause; server.log in the home's logs folder has the details"
+doc = "A part the server needs (store, keys, wire listener, kernel) failed to open."
+class = "setup"
+severity = "fatal"
+fixer = "person"
+retry = "no"
+
+[errors.server_old_home]
+title = "The H7 0.5 files of this home could not be backed up"
+next = "stop any H7 0.5 server (h7 stop), then start again; nothing was deleted"
+doc = "On its first start in a home a 0.5 server wrote (chats.json or server.lock), the server moves the 0.5 files into backup-0.5-<time> in the home, and one could not be moved (a 0.5 server still running holds it, or the disk refused)."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.server_unencodable]
+title = "A message could not be put on the wire"
+next = "it was logged in server.log; /log h7/server_unencodable shows it, attach those lines to a bug report"
+doc = "An actor sent a client a local value the server cannot encode. It is a bug in H7."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"
+
+[errors.server_mcp_bad_reply]
+title = "The MCP endpoint could not read the tools service's answer"
+next = "it was logged in server.log; attach those lines to a bug report"
+doc = "An agent CLI called a plugin tool through the MCP endpoint, and svc/tools gave an answer that is empty or does not decode. It is a bug in H7."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+
+[errors.import05_done]
+title = "The H7 0.5 data was imported"
+next = "nothing to do: the 0.5 threads are listed with the others; the backup folder stays"
+doc = "On the first start after a 0.5 home was backed up, the server imported its threads, kept rules and the settings 0.6 reads the same way. The notice says what was imported and what stays only in the backup folder (0.5 plugins, plugin secrets)."
+class = "info"
+severity = "info"
+fixer = "none"
+retry = "no"
+
+[errors.import05_partial]
+title = "Some H7 0.5 data was not imported"
+next = "the items named stay in the backup folder; run h7-server import-0.5 <backup folder> to try them again"
+doc = "The 0.5 import carried what it could; each item it could not (a file that does not parse, a thread the store refused) is named with its cause. Nothing in the backup folder was changed, and a second run skips the threads already imported."
+class = "info"
+severity = "warn"
+fixer = "person"
+retry = "no"
+
+[errors.import05_transcript]
+title = "A thread's H7 0.5 conversation could not be read"
+next = "the thread works and its agent still has the chat; the backup folder keeps what H7 0.5 wrote"
+doc = "An imported thread whose 0.5 transcript (H7's own snapshot, or the agent's own chat file) was missing or could not be read. The thread is imported without it."
+class = "info"
+severity = "warn"
+fixer = "none"
+retry = "no"
+
+[errors.import05_queued]
+title = "Messages queued in H7 0.5 were not sent"
+next = "send them again if they are still needed"
+doc = "Messages that waited for a turn to end when H7 0.5 stopped are never sent by the import (they could reach the agent twice); the thread's notice lists their text."
+class = "info"
+severity = "warn"
+fixer = "person"
+retry = "no"
+
+[errors.import05_interrupted]
+title = "The last H7 0.5 turn was cut short"
+next = "ask the agent to go on, or check what it changed"
+doc = "An imported thread had a turn running when H7 0.5 stopped."
+class = "info"
+severity = "warn"
+fixer = "none"
+retry = "no"
+
+[errors.import05_notice]
+title = "A warning H7 0.5 showed in this thread"
+next = "read it; it is what H7 0.5 last said about this thread"
+doc = "A warning or error H7 0.5 kept for a thread (or a fork that had not started), carried into the imported thread."
+class = "info"
+severity = "info"
+fixer = "none"
+retry = "no"
+
+[errors.pair_invalid]
+title = "The pairing is not valid"
+next = "give a client name and its 64-hex public key: h7-server pair <name> <key>"
+doc = "h7-server pair or unpair got a bad name, key, tool list or isolation level, or clients.toml could not be read or written."
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.bug_report]
+title = "h7 bug could not write or file its report"
+next = "nothing was sent; fix the cause and run h7 bug again"
+doc = "h7 bug (h7-server bug) writes a scrubbed report on this machine. A section that could not be read or scrubbed, a crash id not on file or a file that could not be written leaves no report; --issue without a terminal files nothing."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "yes"
+
+[errors.svc_call_failed]
+title = "A service could not reach another actor"
+next = "try again; if it keeps failing, see /log"
+doc = "A service's call to another actor could not be sent, or the answer was lost when the service restarted."
+class = "transient"
+severity = "error"
+fixer = "none"
+retry = "yes"
+
+[errors.svc_call_timeout]
+title = "Another actor did not answer in time"
+next = "try again later; the actor may be busy"
+doc = "A service waited longer than its call timeout (30 s by default) for another actor's answer, or its own method ran longer than its method timeout."
+class = "transient"
+severity = "error"
+fixer = "none"
+retry = "yes"
+
+[errors.svc_busy]
+title = "A service has too many calls waiting"
+next = "try again later; the service is busy"
+doc = "A service had as many calls waiting for a free slot as its backlog holds, so it answered this one instead of queueing it."
+class = "transient"
+severity = "warn"
+fixer = "none"
+retry = "auto"
+
+[errors.svc_log_too_long]
+title = "A service's own log is longer than it reads at once"
+next = "report it; the service should keep a derived index instead"
+doc = "A service folded its own log and found more entries than its limit."
+class = "h7"
+severity = "warn"
+fixer = "h7"
+retry = "no"
+
+[errors.svc_no_outbound]
+title = "This service cannot call other actors here"
+next = "run it under the kernel"
+doc = "A service ran without a kernel (in a test or a tool) and tried to call another actor."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+
+[errors.registry_invalid]
+title = "Two errors share a code"
+next = "rename one in the schema and regenerate"
+doc = "Every error code is declared once across H7 and its schemas."
+class = "h7"
+severity = "fatal"
+fixer = "h7"
+retry = "no"

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 
-import type { Chat, PickOption } from "../src/protocol"
+import type { Chat, PickOption } from "../src/model"
 import { Picker, ago, chatPicker } from "../src/state/picker"
 import { Questions } from "../src/state/questions"
 import { box } from "../src/ui/box"
@@ -93,41 +93,24 @@ test("a cut question has no Other", () => {
   expect(q.answers).toEqual({ "Where?": "here" })
 })
 
-test("a consent question too wide for the border is shown in full at 80 columns", () => {
-  const title =
-    "Let the evil plugin start Claude sessions in the background with your Claude account? They may run any tool without asking you."
-  const options: PickOption[] = [{ label: "Allow", description: "it may start them from now on" }, { label: "Don't allow" }]
-  const state = { kind: "pick" as const, uiId: "u1", title, picker: new Picker(options, () => true) }
-  const rows = pickerBox(state, "/work", 80).map((row) => plain(row))
-  expect(rows.every((row) => width(row) === 80)).toBe(true)
-  const body = rows
-    .slice(1, -1)
-    .map((row) => row.slice(2, -2).trim())
-    .join(" ")
-  expect(body).toContain(title)
-  expect(body.indexOf(title)).toBeLessThan(body.indexOf("1. Allow"))
-})
-
-test.if(process.platform === "win32")("a chat in the shown folder is `here`, however its folder is spelled", () => {
+test.if(process.platform === "win32")("the chats in the shown folder are under one `(here)` heading, however each spells it", () => {
   const at = (cwd: string): Chat => ({ id: cwd, title: cwd, cwd, updated_at: 0, pinned: false })
   const chats = [at("C:\\code\\repo.worktrees\\feat-x"), at("C:\\code\\repo.worktrees\\feat-x\\"), at("C:\\code\\feat-y")]
   const state = { kind: "chats" as const, picker: chatPicker(chats) }
   for (const cwd of ["C:/code/repo.worktrees/feat-x", "C:\\code\\.\\repo.worktrees\\..\\repo.worktrees\\feat-x"]) {
-    const rows = pickerBox(state, cwd, 80, 0).map((row) => plain(row))
-    const folders = rows.slice(1, 4).map((row) => row.slice(2, -2).trimEnd().split(/\s{2,}/).at(-2))
-    expect(folders).toEqual(["here", "here", "feat-y"])
+    const rows = pickerBox(state, cwd, 80, 0).map((row) => plain(row).slice(2, -2).replace(/^❯/, "").trim())
+    expect(rows.slice(1, 6).map((r) => r.replace(/\s{2,}.*$/, ""))).toEqual(["C:/code/repo.worktrees/feat-x (here)", "C:\\code\\repo.worktrees\\feat-x", "C:\\code\\repo.worktrees\\feat-x\\", "C:/code/feat-y", "C:\\code\\feat-y"])
   }
 })
 
 // The server ranks a window folder's chats first with `.` and `..` tidied away: they are `here` too.
-test.if(process.platform !== "win32")("a chat in the shown folder is `here`, with `.` and `..` in its spelling", () => {
+test.if(process.platform !== "win32")("the chats in the shown folder are under one `(here)` heading, with `.` and `..` in its spelling", () => {
   const at = (cwd: string): Chat => ({ id: cwd, title: cwd, cwd, updated_at: 0, pinned: false })
   const chats = [at("/code/work"), at("/code/work/"), at("/code/other")]
   const state = { kind: "chats" as const, picker: chatPicker(chats) }
   for (const cwd of ["/code/work", "/code/./work/../work"]) {
-    const rows = pickerBox(state, cwd, 80, 0).map((row) => plain(row))
-    const folders = rows.slice(1, 4).map((row) => row.slice(2, -2).trimEnd().split(/\s{2,}/).at(-2))
-    expect(folders).toEqual(["here", "here", "other"])
+    const rows = pickerBox(state, cwd, 80, 0).map((row) => plain(row).slice(2, -2).replace(/^❯/, "").trim())
+    expect(rows.slice(1, 6).map((r) => r.replace(/\s{2,}.*$/, ""))).toEqual(["/code/work (here)", "/code/work", "/code/work/", "/code/other", "/code/other"])
   }
 })
 
@@ -228,4 +211,10 @@ test("a multi-select answer typed into Other keeps the ticked options", () => {
   for (const c of "D") q.type(c)
   expect(q.type("enter")).toBe("submit")
   expect(q.answers).toEqual({ "Which?": "A, C, D" })
+})
+
+test("the picker groups chats by folder, the window's folder first, each other folder where its first chat is", () => {
+  const at = (id: string, cwd: string): Chat => ({ id, title: id, cwd, updated_at: 0, pinned: false })
+  const chats = [at("a", "/x"), at("b", "/here"), at("c", "/y"), at("d", "/x"), at("e", "/here")]
+  expect(chatPicker(chats, "/here").items.map((c) => c.id)).toEqual(["b", "e", "a", "d", "c"])
 })

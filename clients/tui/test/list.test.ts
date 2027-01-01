@@ -3,7 +3,7 @@
 
 import { expect, test } from "bun:test"
 
-import type { Column, Row } from "../src/protocol"
+import type { Column, Row } from "../src/model"
 import { type ListPiece, type ListView, adopt, move } from "../src/state/list"
 import { ago, barSpans, listBody, listScreen, placeColumns } from "../src/ui/list"
 import { plain } from "../src/view/text"

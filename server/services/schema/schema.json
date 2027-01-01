@@ -1,0 +1,1070 @@
+{
+  "$defs": {
+    "ActionDef": {
+      "additionalProperties": false,
+      "description": "`[actions.<name>]`: a client action that keys bind to, with the id\n`<key>.<name>`. The ids are shared; most keys stay local to each client.",
+      "properties": {
+        "doc": {
+          "default": "",
+          "type": "string"
+        },
+        "keys": {
+          "default": [],
+          "description": "Its default keys (`\"ctrl+b\"`), listed in the catalog's actions.\nEmpty leaves the keys to each client.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "label": {
+          "default": "",
+          "description": "Required: what clients show for it, in the server's words.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "AreaHeader": {
+      "additionalProperties": false,
+      "description": "`[area]`: an area of error codes that belongs to no service (error codes\nspec 5.2). Only a file under `errors/` has one, and the file is named\nafter it.",
+      "properties": {
+        "doc": {
+          "type": "string"
+        },
+        "name": {
+          "description": "snake_case, the file's name.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "The folder that owns its codes (`server/wire`).",
+          "type": "string"
+        },
+        "prefix": {
+          "description": "Every new code's name starts with it (`wire_`). Empty only for a\nclosed list such as `core`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "prefix",
+        "doc",
+        "owner"
+      ],
+      "type": "object"
+    },
+    "CallDef": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "type": "object"
+        },
+        "deprecated": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deprecation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When it was deprecated, what to use instead and the release that\nremoves it."
+        },
+        "doc": {
+          "default": "",
+          "type": "string"
+        },
+        "errors": {
+          "default": [],
+          "description": "Error codes it can answer with, besides the built-in ones.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "internal_for": {
+          "default": [],
+          "description": "The plugins an `internal` call is for, by name. Required with\n`internal`, and only with it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "level": {
+          "$ref": "#/$defs/Level",
+          "description": "stable (the default), proposed or internal (plugin API v3 spec 16.5)."
+        },
+        "requires": {
+          "$ref": "#/$defs/Requires"
+        },
+        "returns": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "type": "object"
+        },
+        "since": {
+          "description": "The plugin API release it first appeared in, such as `3.2`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/CallStatus",
+          "description": "Served, or parked: in the types but failing `h7/parked` when called."
+        },
+        "stream": {
+          "default": false,
+          "description": "Replies are a stream of `returns` messages.",
+          "type": "boolean"
+        },
+        "vault": {
+          "default": false,
+          "description": "Its args go straight to the Warden's vault: never logged, and audited\nwithout their payload. Only a vault call's args may hold a `secret` field.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "CallStatus": {
+      "enum": [
+        "served",
+        "parked"
+      ],
+      "type": "string"
+    },
+    "ClientCommandDef": {
+      "additionalProperties": false,
+      "description": "`[client_commands.<name>]`: a `/` command a window runs itself, such as\n`/clear` (contract spec 6.5). The name is what the person types, without\nthe slash.",
+      "properties": {
+        "action": {
+          "default": "",
+          "description": "Required: the id of the client action it runs (`actions.quit`).",
+          "type": "string"
+        },
+        "doc": {
+          "default": "",
+          "type": "string"
+        },
+        "label": {
+          "default": "",
+          "description": "Required: what clients show for it, in the server's words.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "Coalesce": {
+      "oneOf": [
+        {
+          "const": "latest",
+          "description": "Keep only the newest pending message.",
+          "type": "string"
+        },
+        {
+          "const": "drop",
+          "description": "Drop new messages while one is pending.",
+          "type": "string"
+        }
+      ]
+    },
+    "Combine": {
+      "description": "How a hook point's chain ends: strictest (deny over ask over pass),\nsequence (each hook sees the last one's output) or first (the first\nverdict other than pass wins).",
+      "enum": [
+        "strictest",
+        "sequence",
+        "first"
+      ],
+      "type": "string"
+    },
+    "Consent": {
+      "description": "When a person is asked to agree to a scope: never, at install, or the\nfirst time a default plugin uses it.",
+      "enum": [
+        "none",
+        "install",
+        "first_use"
+      ],
+      "type": "string"
+    },
+    "Deprecation": {
+      "additionalProperties": false,
+      "description": "`deprecated = { since, use, removal }` on a call, event or hook point.",
+      "properties": {
+        "removal": {
+          "description": "The release that removes it, such as `4.0`.",
+          "type": "string"
+        },
+        "since": {
+          "description": "The release that deprecated it, such as `3.4`.",
+          "type": "string"
+        },
+        "use": {
+          "description": "What to use instead, if anything: `Threads.Events`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "since",
+        "removal"
+      ],
+      "type": "object"
+    },
+    "Direction": {
+      "enum": [
+        "client-to-server",
+        "server-to-client",
+        "both"
+      ],
+      "type": "string"
+    },
+    "EnumDef": {
+      "additionalProperties": false,
+      "properties": {
+        "doc": {
+          "default": "",
+          "type": "string"
+        },
+        "values": {
+          "additionalProperties": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Value names to numbers; 0 is reserved for \"unspecified\".",
+          "type": "object"
+        }
+      },
+      "required": [
+        "values"
+      ],
+      "type": "object"
+    },
+    "ErrorDef": {
+      "additionalProperties": false,
+      "description": "`[errors.<name>]`: one error code. The class keys (`class`, `severity`,\n`fixer`, `retry`) go together: set all four or none.",
+      "properties": {
+        "area": {
+          "description": "Its area when not its service's own (service files only).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "caller_fault": {
+          "default": false,
+          "description": "The request itself was wrong, so whoever sent it fixes it.",
+          "type": "boolean"
+        },
+        "class": {
+          "description": "What kind of failure: input, grant, config, setup, network, backend,\nplugin, state, limit, transient, h7 or info.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "code": {
+          "description": "Defaults to `h7/<name>`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deprecated": {
+          "description": "The release that removes it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "doc": {
+          "default": "",
+          "type": "string"
+        },
+        "fields": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "description": "Details sent with the error (service files only; scalars only).",
+          "type": "object"
+        },
+        "fix": {
+          "default": "",
+          "description": "What the fixer must change. Required when `fixer` is `author`.",
+          "type": "string"
+        },
+        "fixer": {
+          "description": "Who can fix it: person, author, h7 or none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "link": {
+          "description": "How the SDK's link loops treat it: fatal, unpaired or attach.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "default": "",
+          "description": "What went wrong; `{field}` fills in a details field. Required outside\n`errors/`; empty there means the raise site's text.",
+          "type": "string"
+        },
+        "next": {
+          "default": "",
+          "description": "The next step for the person. Required unless `fixer` is `none` or `author`.",
+          "type": "string"
+        },
+        "once": {
+          "default": [],
+          "description": "The fields that make two occurrences the same problem.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "replaces": {
+          "default": [],
+          "description": "Old codes it takes over; errors.lock keeps each as renamed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "retry": {
+          "description": "Whether the same request may succeed later: no, yes or auto.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "severity": {
+          "description": "info, warn, error or fatal.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "show": {
+          "description": "What may reach a window: message (the default), title or log.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since": {
+          "description": "The version it first appeared in. Default: when it entered errors.lock.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "default": "",
+          "description": "A short, fixed line, always safe to show. Required with the class keys.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "EventDef": {
+      "additionalProperties": false,
+      "properties": {
+        "deprecated": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deprecation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When it was deprecated, what to use instead and the release that\nremoves it."
+        },
+        "doc": {
+          "default": "",
+          "type": "string"
+        },
+        "fields": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "type": "object"
+        },
+        "internal_for": {
+          "default": [],
+          "description": "The plugins an `internal` event is for, by name. Required with\n`internal`, and only with it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "level": {
+          "$ref": "#/$defs/Level",
+          "description": "stable (the default), proposed or internal (plugin API v3 spec 16.5)."
+        },
+        "log": {
+          "default": false,
+          "description": "Written to the thread's event log.",
+          "type": "boolean"
+        },
+        "since": {
+          "description": "The plugin API release it first appeared in, such as `3.2`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "description": "The one line a client shows for a logged event, with `{field}` for a\nfield's value. Unset, it is the doc's first sentence and up to two\nof the first fields.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "visibility": {
+          "$ref": "#/$defs/Visibility"
+        }
+      },
+      "required": [
+        "visibility"
+      ],
+      "type": "object"
+    },
+    "Field": {
+      "additionalProperties": false,
+      "description": "One field of a type, call, event, remote or error.",
+      "properties": {
+        "doc": {
+          "default": "",
+          "type": "string"
+        },
+        "n": {
+          "description": "The Protobuf field number: never reused, guarded by fields.lock.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "secret": {
+          "default": false,
+          "description": "Holds a secret. Only the args of a `vault = true` call may hold one (spec 8).",
+          "type": "boolean"
+        },
+        "type": {
+          "description": "The field type: a scalar, Name, key.Name, list<T> or map<string, T>, with `?` for optional.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "n",
+        "type"
+      ],
+      "type": "object"
+    },
+    "HookDef": {
+      "additionalProperties": false,
+      "description": "`[hooks.<key>]`: a hook point (plugin API v3 spec 8.1), a fixed moment\nwhere plugins act as one ordered chain. A manifest names it by its key.",
+      "properties": {
+        "combine": {
+          "$ref": "#/$defs/Combine"
+        },
+        "deadline_ms": {
+          "description": "One deadline for the whole chain, at most 5000.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "deprecated": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deprecation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When it was deprecated, what to use instead and the release that\nremoves it."
+        },
+        "doc": {
+          "default": "",
+          "description": "Required: what a plugin may do there, in plain words.",
+          "type": "string"
+        },
+        "fail": {
+          "description": "What a fault, a timeout or a lost holder counts as, by default.",
+          "type": "string"
+        },
+        "fail_choices": {
+          "description": "What a plugin may pick instead with `fail = ...` in its manifest.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "input": {
+          "description": "What a handler gets: a type in the same file.",
+          "type": "string"
+        },
+        "internal_for": {
+          "default": [],
+          "description": "The plugins an `internal` point is for, by name. Required with\n`internal`, and only with it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "level": {
+          "$ref": "#/$defs/Level",
+          "description": "stable (the default), proposed or internal (plugin API v3 spec 16.5)."
+        },
+        "name": {
+          "description": "Its public name in Luau and docs, dotted: `tool.check`.",
+          "type": "string"
+        },
+        "scope": {
+          "description": "The scope a plugin must hold, `<key>:<scope>`.",
+          "type": "string"
+        },
+        "since": {
+          "description": "The plugin API release it first appeared in, such as `3.2`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verdicts": {
+          "description": "What a handler may answer: values of the file's `HookVerdict` enum.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "scope",
+        "input",
+        "verdicts",
+        "combine",
+        "deadline_ms",
+        "fail",
+        "fail_choices"
+      ],
+      "type": "object"
+    },
+    "Isolation": {
+      "description": "Isolation levels (spec 8, shape frozen): I0 trusted, I1 scoped, I2 own\nworktree, I3 OS sandbox, I4 remote container or VM.",
+      "enum": [
+        "I0",
+        "I1",
+        "I2",
+        "I3",
+        "I4"
+      ],
+      "type": "string"
+    },
+    "Level": {
+      "description": "How settled a call, event or hook point is (plugin API v3 spec 16.5):\nstable for every plugin, proposed for dev plugins only, internal for\nthe plugins the schema names.",
+      "enum": [
+        "stable",
+        "proposed",
+        "internal"
+      ],
+      "type": "string"
+    },
+    "NodeDef": {
+      "additionalProperties": false,
+      "properties": {
+        "children": {
+          "default": [],
+          "description": "Node types that may sit below it: `Name` for a node of this\nservice, `key.Name` for a node of another service.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "doc": {
+          "default": "",
+          "type": "string"
+        },
+        "path": {
+          "description": "Address pattern under `h7://<owner>/<node>/`: kind/id pairs, ids may be `{name}`.",
+          "type": "string"
+        },
+        "props": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Prop"
+          },
+          "type": "object"
+        },
+        "visibility": {
+          "$ref": "#/$defs/Visibility"
+        }
+      },
+      "required": [
+        "path",
+        "visibility"
+      ],
+      "type": "object"
+    },
+    "ParamDef": {
+      "additionalProperties": false,
+      "description": "`[params.<name>]`: a list a plugin declares next to the service, such as\n`hosts = [...]` for `net`.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ParamKind"
+        },
+        "required": {
+          "default": false,
+          "description": "A plugin that declares the service must set it.",
+          "type": "boolean"
+        },
+        "token_tiers": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default": {},
+          "description": "Tokens only some tiers may use, with those tiers (paths only):\n`{ \"$home\" = [\"official\"] }`.",
+          "type": "object"
+        },
+        "values": {
+          "default": [],
+          "description": "The values it may hold (enum-list only).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ParamKind": {
+      "description": "What a parameter's entries are.",
+      "enum": [
+        "paths",
+        "programs",
+        "hosts",
+        "enum-list",
+        "tool-list"
+      ],
+      "type": "string"
+    },
+    "Prop": {
+      "additionalProperties": false,
+      "description": "One property of a state-tree node. It has no `secret` key: properties are\ncheckpointed and may be replicated, so they never hold a secret (spec 8).",
+      "properties": {
+        "coalesce": {
+          "default": false,
+          "description": "Slow clients get only the latest value (counters, token totals).",
+          "type": "boolean"
+        },
+        "doc": {
+          "default": "",
+          "type": "string"
+        },
+        "n": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "type": "string"
+        },
+        "visibility": {
+          "$ref": "#/$defs/Visibility"
+        }
+      },
+      "required": [
+        "n",
+        "type",
+        "visibility"
+      ],
+      "type": "object"
+    },
+    "RemoteDef": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "type": "object"
+        },
+        "coalesce": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Coalesce"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Unreliable only, and required there."
+        },
+        "direction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Direction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Required for event and unreliable; a function has none."
+        },
+        "doc": {
+          "default": "",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/RemoteKind"
+        },
+        "rate": {
+          "description": "`N/s` or `N/m`, per session.",
+          "type": "string"
+        },
+        "requires": {
+          "$ref": "#/$defs/Requires"
+        },
+        "returns": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "description": "Function only.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "rate"
+      ],
+      "type": "object"
+    },
+    "RemoteKind": {
+      "oneOf": [
+        {
+          "const": "event",
+          "description": "RemoteEvent: one-way, either direction.",
+          "type": "string"
+        },
+        {
+          "const": "function",
+          "description": "RemoteFunction: the client asks, the server answers.",
+          "type": "string"
+        },
+        {
+          "const": "unreliable",
+          "description": "May drop or coalesce.",
+          "type": "string"
+        }
+      ]
+    },
+    "Requires": {
+      "additionalProperties": false,
+      "description": "The grant facts a call or remote needs (spec 8).",
+      "properties": {
+        "isolation": {
+          "$ref": "#/$defs/Isolation",
+          "description": "The most isolated level a caller may run at and still make this call:\n`I0` means trusted callers only. Default `I4`: any caller."
+        },
+        "spawns": {
+          "default": false,
+          "description": "Starts child threads, so it counts against concurrency.",
+          "type": "boolean"
+        },
+        "tokens": {
+          "default": false,
+          "description": "Charges the token budget.",
+          "type": "boolean"
+        },
+        "tool": {
+          "description": "The `tools` fact, `<key>:<scope>`. Defaults to `<key>:<call>`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "wall_clock": {
+          "default": false,
+          "description": "Charges the wall-clock budget (it can run long).",
+          "type": "boolean"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceAccess",
+          "description": "The `workspace` fact: none, read (read-only is enough) or write."
+        }
+      },
+      "type": "object"
+    },
+    "ReservedDef": {
+      "additionalProperties": false,
+      "description": "`[reserved]`: the keys H7 keeps for itself (plugin API v3 spec 10.2).\nOne file has it. `h7 plugin check` warns about a plugin key that starts\nwith one, the catalog refuses a person's `[keys]` chord that does\n(`h7/config_key_reserved`), and `@h7/client`'s keymap drops it.",
+      "properties": {
+        "core": {
+          "default": [],
+          "description": "Keys H7 uses in every mode, written as the keymap writes them\n(`ctrl+c`). No action takes one.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "input": {
+          "default": [],
+          "description": "Keys the composer, the cards and the lists answer to (`enter`).\nWith any plain character, only a plugin's own surface takes one.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ScopeDef": {
+      "additionalProperties": false,
+      "description": "`[scopes.<name>]`: a part of the service a plugin may be granted. Its\ntool is `<key>:<name>`, and it holds every call and remote that requires\nthat tool (spec 7.1).",
+      "properties": {
+        "basic": {
+          "default": false,
+          "description": "Granted when a plugin declares the service, without `scopes = [...]`.\nOnly for scopes whose calls change nothing.",
+          "type": "boolean"
+        },
+        "consent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Consent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the person is asked. Default none, or install when sensitive."
+        },
+        "doc": {
+          "default": "",
+          "description": "Required: what the person is agreeing to, in plain words.",
+          "type": "string"
+        },
+        "eager": {
+          "default": false,
+          "description": "Declaring it loads the plugin at start.",
+          "type": "boolean"
+        },
+        "grantable": {
+          "description": "Whether a plugin may hold it at all. Default true.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "implies": {
+          "default": [],
+          "description": "Other scopes of this service it includes.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sensitive": {
+          "default": false,
+          "description": "Granting it on update needs fresh consent.",
+          "type": "boolean"
+        },
+        "tiers": {
+          "default": [],
+          "description": "Registry tiers that may declare it; empty for every tier.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ServiceHeader": {
+      "additionalProperties": false,
+      "description": "`[service]`: who this file describes.",
+      "properties": {
+        "doc": {
+          "type": "string"
+        },
+        "key": {
+          "description": "snake_case: the Protobuf package `h7.svc.<key>` and the default tool prefix.",
+          "type": "string"
+        },
+        "local": {
+          "default": false,
+          "description": "A runtime-local service (files under `local/`): version, scopes and\nparams only, nothing on the wire.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "PascalCase: the Luau `GetService` name and the Rust trait's prefix.",
+          "type": "string"
+        },
+        "version": {
+          "description": "Semver of the service surface.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "key",
+        "version",
+        "doc"
+      ],
+      "type": "object"
+    },
+    "TypeDef": {
+      "additionalProperties": false,
+      "properties": {
+        "doc": {
+          "default": "",
+          "type": "string"
+        },
+        "fields": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "Visibility": {
+      "enum": [
+        "replicated",
+        "server-only"
+      ],
+      "type": "string"
+    },
+    "WorkspaceAccess": {
+      "enum": [
+        "none",
+        "read",
+        "write"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One `*.toml` file. A file without `[service]` holds only shared `[errors]`;\na file under `errors/` holds only `[area]` and `[errors]`.",
+  "properties": {
+    "actions": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ActionDef"
+      },
+      "type": "object"
+    },
+    "area": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AreaHeader"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "calls": {
+      "additionalProperties": {
+        "$ref": "#/$defs/CallDef"
+      },
+      "type": "object"
+    },
+    "client_commands": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ClientCommandDef"
+      },
+      "type": "object"
+    },
+    "enums": {
+      "additionalProperties": {
+        "$ref": "#/$defs/EnumDef"
+      },
+      "type": "object"
+    },
+    "errors": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ErrorDef"
+      },
+      "type": "object"
+    },
+    "events": {
+      "additionalProperties": {
+        "$ref": "#/$defs/EventDef"
+      },
+      "type": "object"
+    },
+    "hooks": {
+      "additionalProperties": {
+        "$ref": "#/$defs/HookDef"
+      },
+      "type": "object"
+    },
+    "nodes": {
+      "additionalProperties": {
+        "$ref": "#/$defs/NodeDef"
+      },
+      "type": "object"
+    },
+    "params": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ParamDef"
+      },
+      "type": "object"
+    },
+    "remotes": {
+      "additionalProperties": {
+        "$ref": "#/$defs/RemoteDef"
+      },
+      "type": "object"
+    },
+    "reserved": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReservedDef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "scopes": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ScopeDef"
+      },
+      "type": "object"
+    },
+    "service": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ServiceHeader"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "types": {
+      "additionalProperties": {
+        "$ref": "#/$defs/TypeDef"
+      },
+      "type": "object"
+    }
+  },
+  "title": "SchemaFile",
+  "type": "object"
+}

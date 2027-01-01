@@ -1,0 +1,50 @@
+#:schema ./schema.json
+[service]
+name = "Debug"
+key = "debug"
+version = "1.3.0"
+doc = "A live, read-only view of what the server does, for `h7 debug`: each envelope in and out of the client links, clients linking and leaving, and server.log lines; `debug.since` reads back the last 10 minutes of them. Every call needs `debug:tap`, which `*` does not cover: the owner's `h7 debug` client is paired with it, and no plugin ever gets it."
+
+[types.Record]
+doc = "One thing the server did."
+fields = { at = { n = 1, type = "time" }, kind = { n = 2, type = "string", doc = "`in` (a client sent it), `out` (a client got it), `link`, `unlink`, `log` (a server.log line), `lost` (records dropped because this reader fell behind), and the kinds a tap names: `backend_in`, `backend_out`, `backend_err`, `plugin` (a plugin entry), `plugin_out` (a letter a plugin sent) and `plugin_in` (a letter to a plugin)." }, client = { n = 3, type = "string", doc = "The client's address; empty for `log` and `lost`." }, name = { n = 4, type = "string", doc = "What it was, for example `call commands.run`, `reply`, `stream_chunk`, `event threads.created`; the level for a log line." }, body = { n = 5, type = "string", doc = "The envelope as `h7-server wire dump` prints it (grant tokens, vault args and secret fields hidden), with `stream` (the gateway stream a chunk is on), `tree` (a state-tree batch by name), `log` (a log page's entries and their causes) and `refused` (why a plugin's letter was refused) when they apply; the log line, or the count lost. Cut to 32 KiB." }, link = { n = 6, type = "u64?", doc = "The number of the link it concerns: each link a client makes gets the next one, from 1 (`debug.clients` lists them); none when it concerns no link." }, thread = { n = 7, type = "address?", doc = "The thread an envelope goes to or comes from (`h7://o/n/thread/3`), when it is a thread's own." } }
+
+[types.LinkedClient]
+doc = "A client linked now."
+fields = { address = { n = 1, type = "address" }, kind = { n = 2, type = "string", doc = "`client`, `node` or `agent`." }, version = { n = 3, type = "u32", doc = "The ProtoWire version it linked with." }, features = { n = 4, type = "list<string>" }, link = { n = 5, type = "u64?", doc = "The link's number, as records name it." }, since = { n = 6, type = "time?", doc = "When this link came up." }, client_version = { n = 7, type = "string?", doc = "The version the client named in its attach; unset before it attaches." } }
+
+[types.ServerInfo]
+doc = "The server `debug.state` describes."
+fields = { version = { n = 1, type = "string", doc = "h7-server's version." }, pid = { n = 2, type = "u32" }, started = { n = 3, type = "time" }, home = { n = 4, type = "string" }, node = { n = 5, type = "address" }, tappers = { n = 6, type = "list<string>", doc = "The clients reading a `debug.tap` stream now, once per stream." } }
+
+[types.Ring]
+doc = "What the replay ring holds now. The server keeps the records of the last 10 minutes in memory, at most 64 MiB, redacted as `tap` redacts them."
+fields = { from = { n = 1, type = "time?", doc = "Its oldest record; unset when it holds none." }, records = { n = 2, type = "u64" }, bytes = { n = 3, type = "u64" }, keep_ms = { n = 4, type = "u64", doc = "How far back it keeps." }, max_bytes = { n = 5, type = "u64", doc = "The most it holds; past this its oldest records go first." }, lost = { n = 6, type = "u64", doc = "Records it dropped to stay under `max_bytes` since the server started." } }
+
+[calls.tap]
+doc = "Streams records as they happen, from now on, until the caller cancels or its link goes down. The envelopes that carry records are never recorded, so taps cannot feed each other."
+args = { logs = { n = 1, type = "bool", doc = "Also stream server.log lines." }, include_self = { n = 2, type = "bool?", doc = "Also the caller's own link (left out unless set)." }, kinds = { n = 3, type = "list<string>", doc = "Kinds that come only when named, as they can come many times a second: `backend` (each line a backend process reads or prints, as `backend_in`, `backend_out` and `backend_err` records) and `plugin` (each plugin entry: its time and fault; and each letter a plugin sends or gets through the router, as `plugin_out` and `plugin_in` records, with the refusal when one was refused)." } }
+returns = { record = { n = 1, type = "Record" } }
+stream = true
+requires = { tool = "debug:tap" }
+
+[calls.since]
+doc = "Streams what the replay ring holds from `ms` ago: first a reply with only `ring`, how far back it holds, then one record a reply, oldest first. The ring keeps what a `tap` that names `plugin` gets, but no `log` line (server.log has them) and no backend line. A record cut from the ring by its cap is not sent; `ring.lost` counts them."
+args = { ms = { n = 1, type = "u64", doc = "How far back. 0, or more than the ring keeps, gives all it holds." }, include_self = { n = 2, type = "bool?", doc = "Also the caller's own link (left out unless set)." }, kinds = { n = 3, type = "list<string>", doc = "As for `tap`: `plugin` records come only when named." } }
+returns = { ring = { n = 1, type = "Ring?" }, record = { n = 2, type = "Record?" } }
+stream = true
+requires = { tool = "debug:tap" }
+
+[calls.clients]
+doc = "The clients linked now."
+returns = { clients = { n = 1, type = "list<LinkedClient>" } }
+requires = { tool = "debug:tap" }
+
+[calls.state]
+doc = "This server and the clients linked now."
+returns = { server = { n = 1, type = "ServerInfo" }, clients = { n = 2, type = "list<LinkedClient>" } }
+requires = { tool = "debug:tap" }
+
+[scopes.tap]
+doc = "Watch every envelope on the client links, for h7 debug. Only the owner's h7 debug client holds it."
+grantable = false

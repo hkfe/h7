@@ -1,13 +1,18 @@
 --!strict
--- The local agent: a background thread in a fresh git worktree that fixes
--- the issue, pushes and watches CI. This module starts it, keeps what the
--- pull request's Debug section says about its run, fills that in as each
--- of its turns ends, and says how it went with one toast when it ends.
+-- The local agent: a thread in a fresh git worktree that fixes the issue,
+-- pushes and watches CI. This module starts it, reads its log as each of
+-- its turns ends, fills its run into the pull request's Debug section,
+-- and says how it went with one note once the pull request is there or
+-- the thread is closed without one.
 
-local Agents = h7:GetService("Agents")
 local Git = h7:GetService("Git")
-local Sessions = h7:GetService("Sessions")
+local Files = h7:GetService("Files")
+local Threads = h7:GetService("Threads")
+local Thread = h7:GetService("Thread")
+local Gather = require("./gather")
+local Log = require("./log")
 local Prompt = require("./prompt")
+local Run = require("./run")
 local Shared = require("./shared")
 
 local M = {}
@@ -15,120 +20,77 @@ local M = {}
 local REVIEW_ROUNDS = 3
 local CI_ROUNDS = 2
 local CI_MINUTES = 60
--- The commands a run keeps.
-local COMMANDS = 200
 
-local TESTS = {
-	"cargo test",
-	"cargo nextest",
-	"bun test",
-	"npm test",
-	"npm run test",
-	"pnpm test",
-	"yarn test",
-	"pytest",
-	"-m unittest",
-	"go test",
-	"registry.py check",
-}
-
-local function is_test(command: string): boolean
-	for _, word in TESTS do
-		if string.find(command, word, 1, true) then
-			return true
-		end
-	end
-	return false
-end
-
-type Command = { text: string, failed: boolean }
-
---- One agent's run so far, by its thread id.
-type Run = {
-	number: number,
-	started: number,
-	tools: { [string]: number },
-	commands: { Command },
-	tests: { Command },
-	errors: { string },
-	-- Tool calls under way: a command, or the tool's name.
-	pending: { [string]: { command: Command?, tool: string } },
-	filling: boolean,
-}
-
-local runs: { [string]: Run } = {}
-
-local function new_run(number: number, started: number): Run
-	return {
-		number = number,
-		started = started,
-		tools = {},
-		commands = {},
-		tests = {},
-		errors = {},
-		pending = {},
-		filling = false,
-	}
-end
-
---- The agent's run, also for one started before H7 restarted (its counts
---- then start from nothing).
-local function run_of(session: Session): Run?
-	local run = runs[session.Id]
-	if run then
-		return run
-	end
-	local record = Shared.by_session(session.Id)
-	if not record then
-		return nil
-	end
-	run = new_run(record.number, record.at)
-	runs[session.Id] = run
-	return run
-end
+-- The run of each agent thread so far, and where its log was read to.
+local runs: { [string]: { run: Run.Run, cursor: Log.Cursor? } } = {}
 
 -- ---------------------------------------------------------------- the clone
 
---- Where dispatch worktrees come from. `folder` is what Git is given: a
---- folder in $workspace (Git reaches only your threads' folders), so the
---- chat's own folder even in a linked worktree. `main` is the main
---- repository, beside which the worktrees go.
+--- Where dispatch worktrees come from. `folder` is what Git is given (a
+--- folder in your workspace); `main` is the main worktree, inside which
+--- dispatch's worktrees go.
 export type Clone = { folder: string, main: string }
 
---- The clone setting's folder when Git reaches it and it is a clone of
---- `repo`, else nil: a wrong one must not file an issue no agent can work
---- on, nor let cleanup touch another repository's worktrees.
+-- The clone `folder` is in, when it is a clone of `repo`.
+local function clone_at(folder: string, repo: string): Clone?
+	local remote = Shared.out(Shared.git(folder, { "remote", "get-url", "origin" }))
+	if not Prompt.same_repo(remote, repo) then
+		return nil
+	end
+	local trees = Git:Worktrees(folder):Await()
+	if not trees or #trees == 0 then
+		return nil
+	end
+	-- git lists the main worktree first.
+	return { folder = folder, main = trees[1].Path }
+end
+
+--- The clone setting's folder when it is a clone of `repo`, else nil: a
+--- wrong one must not file an issue no agent can work on, nor let cleanup
+--- touch another repository's worktrees.
 function M.configured(repo: string): (Clone?, string?)
 	local configured = Shared.maybe("clone")
 	if not configured then
 		return nil, nil
 	end
-	local status = Git:Status(configured):Await()
-	if not status or not Prompt.same_repo(status.Remote, repo) then
-		return nil, "dispatch's clone setting is not a clone of " .. repo .. " in your workspace"
+	local clone = clone_at(configured, repo)
+	if not clone then
+		return nil, "dispatch's clone setting is not a clone of " .. repo .. " that H7 can run git in"
 	end
-	return { folder = configured, main = status.MainRoot or status.Root }, nil
+	return clone, nil
 end
 
---- The clone to make worktrees in: the clone setting, else the chat's
---- folder when it is in a clone of the repo. Git reaches only your
---- threads' folders, so H7 can no longer clone one of its own under its
---- home: the second value says what to do instead.
-function M.clone(session: Session?, repo: string): (Clone?, string?)
+--- The clone to make worktrees in: the clone setting, else the folder of
+--- the thread the command ran in, when it is in a clone of the repo.
+function M.clone(thread: string?, repo: string): (Clone?, string?)
 	if Shared.maybe("clone") then
 		return M.configured(repo)
 	end
-	local status = if session then Git:Status(session):Await() else nil
-	if session and status and Prompt.same_repo(status.Remote, repo) then
-		return { folder = session.Cwd, main = status.MainRoot or status.Root }, nil
+	local folder = if thread then Log.created(thread).cwd else ""
+	local clone = if folder ~= "" then clone_at(folder, repo) else nil
+	if clone then
+		return clone, nil
 	end
-	return nil, "run it in a chat inside a clone of " .. repo .. ", or set dispatch's clone setting"
+	return nil, "run it in a thread inside a clone of " .. repo .. ", or set dispatch's clone setting"
 end
 
---- Where issue n's worktree goes: beside the main repository, as /wt puts
---- its own.
+--- Where issue n's worktree goes: inside the main worktree, in
+--- .worktrees/, as /wt puts its own.
 function M.worktree(main: string, number: number): string
-	return (string.gsub(main, "[/\\]+$", "")) .. ".worktrees/dispatch/" .. tostring(number)
+	return (string.gsub(main, "[/\\]+$", "")) .. "/.worktrees/dispatch-" .. tostring(number)
+end
+
+-- .worktrees/.gitignore with "*": git status leaves .worktrees/ out.
+local function ignore(main: string)
+	local path = (string.gsub(main, "[/\\]+$", "")) .. "/.worktrees/.gitignore"
+	local found = Files:Exists(path):Await()
+	if found and found.Exists then
+		return
+	end
+	local _, err = Files:Write(path, buffer.fromstring("*\n"), true):Await()
+	if err then
+		print("dispatch: could not write " .. path .. ": " .. tostring(err.message))
+	end
 end
 
 -- ---------------------------------------------------------------- start
@@ -142,247 +104,222 @@ export type Issue = {
 	check: string?,
 }
 
+-- Takes the worktree and branch away again: nothing would ever clean
+-- them, as no pull request comes. Says what stays.
+local function undo(clone: Clone, path: string, branch: string, why: string): string
+	local _, removed = Git:RemoveWorktree(clone.folder, path):Await()
+	if removed then
+		return why .. "; its worktree " .. path .. " stays: " .. Shared.because(removed)
+	end
+	local _, deleted = Git:DeleteBranch(clone.folder, branch, true):Await()
+	if deleted then
+		return why .. "; its branch " .. branch .. " stays: " .. Shared.because(deleted)
+	end
+	return why
+end
+
 --- Fetches, makes the worktree on dispatch/<n> from origin/<base> and
---- starts the agent there. Gives the agent's thread, or why not. When the
---- agent does not start, the worktree and branch go again: nothing would
---- ever clean them, as no pull request comes.
-function M.start(record: Shared.Record, issue: Issue, clone: Clone): (Session?, string?)
+--- starts the agent there: a new thread given its instructions. Gives the
+--- agent's thread and a note (its permission mode could not be set), or
+--- nil and why not.
+function M.start(record: Shared.Record, issue: Issue, clone: Clone, origin: string?): (string?, string?)
 	local n = record.number
 	local branch = Prompt.branch(n)
 	local path = M.worktree(clone.main, n)
-	local fetched, err = Git:Fetch(clone.folder, "origin"):Await()
-	if not fetched then
+	local _, err = Git:Fetch(clone.folder, "origin"):Await()
+	if err then
 		return nil, "git fetch: " .. Shared.because(err)
 	end
+	ignore(clone.main)
 	local _, added = Git:AddWorktree(clone.folder, branch, path, "origin/" .. issue.base):Await()
 	if added then
 		return nil, "git worktree add: " .. Shared.because(added)
 	end
-	local session, failed = Agents:Start({
-		Cwd = path,
-		Prompt = Prompt.agent({
-			repo = issue.repo,
-			number = n,
-			branch = branch,
-			base = issue.base,
-			check = issue.check,
-			title = Prompt.pr_title(n, issue.kind, issue.title),
-			rounds = REVIEW_ROUNDS,
-			ci_rounds = CI_ROUNDS,
-			ci_minutes = CI_MINUTES,
-		}),
-		Name = "dispatch #" .. n .. " " .. Prompt.one_line(issue.title, 40),
-		Model = Shared.maybe("agent_model"),
-		Mode = Shared.setting("agent_mode"),
-	}):Await()
-	if not session then
-		local why = "the agent: " .. Shared.because(failed)
-		local _, removed = Git:RemoveWorktree(clone.folder, path):Await()
-		if removed then
-			return nil, why .. "; its worktree " .. path .. " stays: " .. Shared.because(removed)
-		end
-		local _, deleted = Git:DeleteBranch(clone.folder, branch, true):Await()
-		if deleted then
-			return nil, why .. "; its branch " .. branch .. " stays: " .. Shared.because(deleted)
-		end
-		return nil, why
+	local from = if origin then Log.created(origin) else nil
+	local backend = if from and from.backend ~= "" then from.backend else "claude"
+	local model = Shared.maybe("agent_model") or (if from then from.model else nil)
+	local title = "dispatch #" .. n .. " " .. Prompt.one_line(issue.title, 40)
+	local thread, failed = Threads:Create(title, backend, model, path):Await()
+	if failed or not thread then
+		return nil, undo(clone, path, branch, "the agent: " .. Shared.because(failed))
 	end
-	runs[session.Id] = new_run(n, Shared.now())
-	return session, nil
+	local agent = Thread:At(thread)
+	-- Unattended unless the setting says otherwise. A mode H7 cannot set
+	-- yet leaves the agent asking at each approval: said, not fatal.
+	local note: string? = nil
+	local mode = Shared.setting("agent_mode")
+	if mode and mode ~= "default" then
+		local _, unset = agent:SetMode(mode):Await()
+		if unset then
+			note = "the agent asks before acting: its mode was not set (" .. Shared.because(unset) .. ")"
+		end
+	end
+	local _, unsent = agent
+		:Send(
+			Prompt.agent({
+				repo = issue.repo,
+				number = n,
+				branch = branch,
+				base = issue.base,
+				check = issue.check,
+				title = Prompt.pr_title(n, issue.kind, issue.title),
+				rounds = REVIEW_ROUNDS,
+				ci_rounds = CI_ROUNDS,
+				ci_minutes = CI_MINUTES,
+			}),
+			{}
+		)
+		:Await()
+	if unsent then
+		local why = "the agent did not take its instructions: " .. Shared.because(unsent)
+		agent:Close("dispatch could not give it its instructions"):Await()
+		return nil, undo(clone, path, branch, why)
+	end
+	runs[thread] = { run = Run.new(n, Shared.now()), cursor = nil }
+	return thread, note
 end
 
 -- ---------------------------------------------------------------- the run
 
-function M.called(session: Session, call: ToolCall)
-	local run = run_of(session)
-	if not run then
-		return
-	end
-	run.tools[call.Name] = (run.tools[call.Name] or 0) + 1
-	if call.Kind == "run" and #run.commands < COMMANDS then
-		local input = if type(call.Input) == "table" then call.Input else {}
-		local text = if type(input.command) == "string" then input.command else call.Target
-		local command: Command = { text = Prompt.one_line(Shared.redact(text), 200), failed = false }
-		table.insert(run.commands, command)
-		if is_test(command.text) then
-			table.insert(run.tests, command)
+-- The agent's run, also for one started before H7 restarted (read again
+-- from its log).
+-- The kept running dispatches' agent threads, read once at the first end.
+local loaded = false
+
+local function run_of(thread: string): { run: Run.Run, cursor: Log.Cursor? }?
+	if not loaded then
+		loaded = true
+		for _, record in Shared.records() do
+			if record.state == "running" and record.session and not runs[record.session] then
+				runs[record.session] = { run = Run.new(record.number, record.at), cursor = nil }
+			end
 		end
-		run.pending[call.Id] = { command = command, tool = call.Name }
-	else
-		run.pending[call.Id] = { tool = call.Name }
 	end
+	return runs[thread]
 end
 
-function M.finished(session: Session, call: ToolCall, result: ToolResult)
-	local run = run_of(session)
-	if not run then
-		return
-	end
-	local entry = run.pending[call.Id]
-	run.pending[call.Id] = nil
-	if not result.IsError then
-		return
-	end
-	if entry and entry.command then
-		entry.command.failed = true
-	end
-	if #run.errors < COMMANDS then
-		local what = if entry then entry.tool else call.Name
-		table.insert(run.errors, what .. ": " .. Prompt.one_line(Shared.redact(result.Output), 200))
-	end
-end
-
-function M.notice(session: Session, notice: SessionNotice)
-	local run = run_of(session)
-	if run and notice.Level ~= "info" and #run.errors < COMMANDS then
-		table.insert(run.errors, "notice: " .. Prompt.one_line(Shared.redact(notice.Text), 200))
-	end
-end
-
--- Fills the run so far into the pull request of issue `run.number`; one
--- fill at a time. With no pull request yet (the agent stopped before
--- opening it), the next turn's end tries again.
-local function fill(run: Run, session: Session, turn: TurnResult)
-	if run.filling then
-		return
-	end
-	run.filling = true
-	local about = h7:About()
+-- Fills the run so far into the pull request of the dispatch; gives its
+-- URL when there is one.
+local function fill(thread: string, run: Run.Run): string?
 	local repo = Shared.repo()
-	local info: { [string]: any } = {
-		version = about.Version,
-		os = about.Os,
-		arch = about.Arch,
-		branch = Prompt.branch(run.number),
-		model = session.Model:Get(),
-		mode = session.Mode:Get(),
-		effort = session.Effort:Get(),
-		thread = session.ChatId:Get() or session.Id,
-		started = run.started // 1000,
-		ended = turn.AtMs // 1000,
-		usage = {
-			input_tokens = turn.InputTokens,
-			output_tokens = turn.OutputTokens,
-			cache_read_input_tokens = turn.CacheReadTokens,
-			cache_creation_input_tokens = turn.CacheCreationTokens,
-		},
-		cost_usd = turn.CostUsd,
-		tools = run.tools,
-		commands = run.commands,
-		tests = run.tests,
-		errors = run.errors,
-	}
-	local status = Git:Status(session):Await()
-	info.head = if status then string.sub(status.Head, 1, 7) else "?"
-	local found =
-		Shared.dispatch_prs(repo, info.branch, "number,baseRefName", " | .[0] | \"\\(.number) \\(.baseRefName)\"")
-	local number, base = string.match(Shared.out(found) or "", "^(%d+) (%S+)")
+	local branch = Prompt.branch(run.number)
+	local found = Shared.dispatch_prs(
+		repo,
+		branch,
+		"number,baseRefName,url",
+		" | .[0] | \"\\(.number) \\(.baseRefName) \\(.url)\""
+	)
+	local number, base, url = string.match(Shared.out(found) or "", "^(%d+) (%S+) (%S+)")
 	if not number then
-		run.filling = false
-		return
+		return nil
 	end
-	info.base = base
 	local viewed = Shared.gh({ "pr", "view", number :: string, "--repo", repo, "--json", "body", "--jq", ".body" })
 	if not Shared.ok(viewed) then
-		run.filling = false
-		return
+		return url
 	end
+	local about = Gather.about()
+	local folder = Log.created(thread).cwd
+	local head = if folder ~= "" then Shared.out(Shared.git(folder, { "rev-parse", "HEAD" })) else nil
 	-- The base cross-check of the reporter's checkout, from the issue.
 	local filed =
 		Shared.gh({ "issue", "view", tostring(run.number), "--repo", repo, "--json", "body", "--jq", ".body" })
 	local line = string.match("\n" .. (Shared.out(filed) or ""), "\n%- Base: ([^\n]+)")
-	info.base_check = if line then Shared.scrub((string.gsub(line, "%s+$", ""))) else nil
-	local body = Prompt.with_run((viewed.result :: RunResult).Stdout, Prompt.run(info))
+	local info = Run.info(run, {
+		version = about.version,
+		os = about.os,
+		arch = about.arch,
+		head = if head then string.sub(head, 1, 7) else "?",
+		base = base,
+		base_check = if line then Shared.scrub((string.gsub(line, "%s+$", ""))) else nil,
+		model = Log.created(thread).model,
+		mode = Shared.setting("agent_mode"),
+		thread = thread,
+		ended = Shared.now() // 1000,
+	})
+	local body = Prompt.with_run((viewed.result :: Shared.Result).Stdout, Prompt.run(info))
 	Shared.gh({ "pr", "edit", number :: string, "--repo", repo, "--body-file", "-" }, { input = body })
-	run.filling = false
+	return url
 end
 
--- Dispatches being finished, so a late BackgroundEnded and a settle do not
--- both toast.
+-- Dispatches being finished, so two ends do not both say so.
 local finishing: { [number]: boolean } = {}
 
--- Marks running dispatch `record` done with its pull request, or failed
--- (`text` is the backend's reason, if any), with one toast. A pull
--- request that cannot be checked leaves it running when `settling` or the
--- backend gave no reason.
-local function finish(record: Shared.Record, text: string?, settling: boolean)
-	if record.state ~= "running" or finishing[record.number] then
+-- Marks running dispatch `record` done with its pull request `url`, or
+-- failed with `reason`, with one note.
+local function finish(number: number, url: string?, reason: string?)
+	if finishing[number] then
 		return
 	end
-	finishing[record.number] = true
-	local found = Shared.dispatch_prs(record.repo, Prompt.branch(record.number), "url", " | .[0].url // \"\"")
-	finishing[record.number] = nil
-	-- Read again: it may have changed while gh ran.
-	local now = Shared.record(record.number)
-	if not now or now.state ~= "running" then
+	local record = Shared.record(number)
+	if not record or record.state ~= "running" then
 		return
 	end
-	record = now
-	local url = string.match(Shared.out(found) or "", "https://%S+")
+	finishing[number] = true
 	if url then
 		record.state = "done"
 		record.pr = url
 		Shared.save(record)
-		Shared.toast(record.origin, "Dispatch #" .. record.number .. " done: " .. url)
-		return
-	elseif not Shared.ok(found) and (settling or not text or text == "") then
-		-- The next settle looks again: the agent may have opened one.
-		return
+		Shared.note("Dispatch #" .. number .. " done: " .. url, "ok", "dispatch-" .. number)
+	elseif reason then
+		record.state = "failed"
+		record.error = Shared.scrub(reason)
+		Shared.save(record)
+		Shared.note("Dispatch #" .. number .. " failed: " .. (record.error :: string), "error", "dispatch-" .. number)
 	end
-	local reason = if text and text ~= ""
-		then Prompt.one_line(text, 120)
-		elseif not Shared.ok(found) then "could not check its pull request: " .. Shared.why(found)
-		else "no pull request was opened"
-	record.state = "failed"
-	local said = Shared.scrub(reason)
-	record.error = said
-	Shared.save(record)
-	Shared.toast(record.origin, "Dispatch #" .. record.number .. " failed: " .. said, "error")
+	finishing[number] = nil
 end
 
---- The agent's thread ended a turn, or its process: fill the pull request,
---- or say how it went.
-function M.ended(session: Session, ending: BackgroundEnd)
-	local run = run_of(session)
-	if not run then
+-- Agent threads being read, so one read runs at a time per thread.
+local reading: { [string]: boolean } = {}
+
+--- An entry was added to `thread`'s log: at a turn's end, read the agent's
+--- new entries, fill its pull request, and once there is one, say so; a
+--- closed agent thread without one failed.
+function M.appended(thread: string, kind: string)
+	if kind ~= "thread.turn_ended" and kind ~= "thread.closed" then
 		return
 	end
-	if ending.Reason == "turn_ended" then
-		-- Every turn's end: a later one (the user says "continue") adds to it.
-		fill(run, session, (ending :: any).Turn)
-		return
-	elseif ending.Reason ~= "ended" then
+	local state = run_of(thread)
+	if not state or reading[thread] then
 		return
 	end
-	local text: string? = (ending :: any).Text
-	if text and text ~= "" and #run.errors < COMMANDS then
-		table.insert(run.errors, "ended: " .. Prompt.one_line(Shared.redact(text), 200))
+	reading[thread] = true
+	local ok, why = pcall(function()
+		local cursor = Log.read(thread, state.cursor, function(entry)
+			Run.apply(state.run, entry, Shared.redact)
+		end)
+		if cursor then
+			state.cursor = cursor
+		end
+		local url = fill(thread, state.run)
+		finish(
+			state.run.number,
+			url,
+			if kind == "thread.closed" then "the agent's thread was closed before a pull request was opened" else nil
+		)
+	end)
+	reading[thread] = nil
+	if not ok then
+		print("dispatch: reading the agent of " .. thread .. " failed: " .. tostring(why))
 	end
-	local record = Shared.record(run.number)
-	if record then
-		finish(record, text, false)
+	if kind == "thread.closed" then
+		runs[thread] = nil
+		Log.forget(thread)
 	end
 end
 
---- Dispatches still marked running whose agent's thread is gone, ended or
---- dormant: H7 was off or reloaded when it ended, so no BackgroundEnded
---- came. Each is finished now, as its pull request says; one whose pull
---- request cannot be checked stays running for the next try.
+--- Dispatches still marked running whose pull request is there now (H7
+--- was off or reloaded when the agent opened it): each is done now.
 function M.settle()
 	for _, record in Shared.records() do
 		if record.state == "running" then
-			local session = if record.session then Sessions:Get(record.session) else nil
-			local state = if session then session.State:Get() else nil
-			if not session or state == "ended" or state == "dormant" then
-				finish(record, nil, true)
+			local found = Shared.dispatch_prs(record.repo, Prompt.branch(record.number), "url", " | .[0].url // \"\"")
+			local url = string.match(Shared.out(found) or "", "https://%S+")
+			if url then
+				finish(record.number, url, nil)
 			end
 		end
 	end
-end
-
---- Forgets the run of a thread that went away.
-function M.forget(session: Session)
-	runs[session.Id] = nil
 end
 
 return M

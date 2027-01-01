@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.13.0
+
+- The panel lists each warn or error item of a plugin's health(), with its code and what to do. A plugin with one gets a log button.
+
+## 0.12.0
+
+- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
+
+## 0.11.0
+
+- The panel lists each name a plugin shares with another source (two plugins' commands, an action or setting id, a default key): who keeps it and who does not.
+
+## 0.10.0
+
+- The panel lists each call the Warden refused a plugin, with how many times and the fix its author makes in `plugin.toml`. A plugin with refusals gets a log button.
+
+## 0.9.0
+
+- A plugin that does not start on this H7 (`h7/plugin_incompatible`) shows as "does not start on this H7" with the registry's reason and `/plugin remove`. It gets no log button, since reading its log would start it.
+
+## 0.8.0
+
+- `/manager` opens the Plugins panel in the window that ran it, also after you closed it.
+
+## 0.7.0
+
+- Runs on H7 0.6, as the Plugins panel: every plugin and its state, problems first with what to do, and a plugin's last log lines.
+- Removed: the full-screen manager with its tabs (Installed, Browse, Updates, Profile, Logs), the detail page and its keys. H7 0.6 has no free-form screens for plugins and does not let a plugin install, update, remove or reload plugins: `/plugin` does that.
+- `/plugins` is now H7's own `/plugin` command; the panel's command is `/manager`.
+
+## 0.6.2
+
+- The keys that act on the selected row work again in H7: `enter` opens its details, and `d`, `u`, `x`, `r`, `i`, `l`,
+  `s` and `c` no longer fail with an error.
+
+## 0.6.1
+
+- Works on H7 0.5.0: the Profile tab no longer fails and turns the manager off. H7 0.5.0's `Plugins:Costs` does not
+  give a plugin's trigger, calls, p95, total time or recomputes yet, so Profile shows them as `—`, sorts what it lacks
+  last, and the detail page's Health pane leaves out the recomputes.
+
+## 0.6.0
+
+- Updates marks an update that asks for new permissions, with what it adds (`permissions: + Net (api.example.com)  H7
+  asks on update`), read from the update's details when the tab shows. On an H7 that does not serve details yet, the
+  tab lists the updates without the mark.
+- While H7's own prompt asks about an install's or update's permissions, the band says `confirming: answer H7's
+  prompt`; a no ends it with `declined, nothing changed`.
+
 ## 0.5.1
 
 - Its keys reach it in H7's TUI: `d`, `u`, `x`, `r`, `1` to `5` and the rest go to the manager before the list takes

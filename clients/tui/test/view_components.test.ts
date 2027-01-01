@@ -1,11 +1,9 @@
 // Components wave A beyond layout and Text: Badge, KeyHint, Time, Spinner
-// and Progress, and the component schemas the TUI shares with the server.
+// and Progress, and the component schemas.
 
 import { expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
-import { join } from "node:path"
 
-import type { ViewNode } from "../src/protocol"
+import type { ViewNode } from "../src/model"
 import { SCHEMA } from "../src/view/components"
 import { COMPONENTS, measure, renderView } from "../src/view/node"
 import { type Line, plain } from "../src/view/text"
@@ -15,11 +13,6 @@ const NOW = Date.UTC(2026, 11, 20, 12, 0, 0)
 const draw = (tree: ViewNode, columns: number, more: { color?: "none"; now?: number } = {}) =>
   renderView(tree, columns, { now: NOW, ...more }).lines.map((l) => plain(l))
 const styleOf = (lines: Line[], text: string) => lines.flat().find((s) => s.text.includes(text))?.style
-
-test("the TUI's schemas are the server's (protocol/rust/src/view/components.json)", () => {
-  const json = JSON.parse(readFileSync(join(import.meta.dir, "..", "..", "..", "protocol", "rust", "src", "view", "components.json"), "utf8"))
-  expect(SCHEMA).toEqual(json)
-})
 
 test("the renderer draws every component of the schemas", () => {
   expect([...COMPONENTS].sort()).toEqual(Object.keys(SCHEMA.components).sort())

@@ -1,25 +1,22 @@
 # motion
 
-How H7 moves: the timings, easings and named animations (presets) the
-client runs on its own frame clock. Plugins name a preset; they never send
-frames:
+How plugin UI moves. A `Text` or `Badge` names a motion preset and your
+client runs it on its own frame clock, with its own timings; with reduced
+motion on, it shows the still frame. Plugins never send frames:
 
 ```luau
-UI.Text({ Text = "✓ 4 done", Color = "ok", Anim = "twinkle" })
-UI.Spinner({ Preset = "spinner" })
+UI.Text({ Text = "Indexing", Tone = "dim", Motion = "spin" })
+UI.Badge({ Text = "4 done", Tone = "ok", Motion = "twinkle" })
 ```
 
-Presets: `spinner`, `spinner_dots`, `spinner_line`, `twinkle`, `flicker`,
-`pulse`, `ember_sweep`, `bead`, `bead_idle`, `fade_in`, `fade_out`,
-`tween`, and sparkle's two: `sparkle_text` (text that glints towards gold)
-and `sparkle_star` (a twinkling star).
+Presets: `spin` (a spinner before the words), `twinkle` (a glinting star
+before them), `pulse` (the colour breathes towards the accent) and
+`sweep` (a light crosses the words).
 
-## Settings
+This plugin shows them on a listed screen, **Motion**, and exports `Ease`
+for plugins that work out a frame themselves:
 
-- `reduced`: every animation shows its still frame. A change applies at
-  once. The client's own reduced-motion setting does the same.
-
-```toml
-[plugins.motion]
-reduced = true
+```luau
+local Motion = h7:GetService("Plugins"):Get("motion")
+local y = Motion.Ease("standard", 0.5):Await()
 ```

@@ -9,7 +9,7 @@
 // changed cell fades out, then its new text fades in; a cell coming from
 // or going to blank fades over the whole time.
 
-import type { Transition } from "../protocol"
+import type { Transition } from "../model"
 import { type Line, type Span, type Style, graphemes, width } from "./text"
 import { type Motion, colour, ease, fgOf } from "./motion"
 import { type Palette, mix } from "./palette"

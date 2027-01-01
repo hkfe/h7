@@ -24,10 +24,10 @@ description: Make h7-server or a fake claude fail on purpose (full disk, a dead 
 Also `H7_TEST_CLOCK` (ms since the epoch) and `H7_TEST_SEED` (plugins' `math.random`, `os.time`).
 
 ```
-cargo nextest run --locked --profile ci-testkit -p h7-core -p h7-server --features h7-server/testkit -j 2
+cargo nextest run --locked --profile testkit -p h7-core -p h7-server --features h7-server/testkit -j 2
 ```
 
-The `ci-testkit` profile runs the `testkit`, `crash` and `chaos_*` test binaries. In a test: `Server::start_with(&[("H7_CHAOS", "kept.write=enospc:2-2")])`, then `server.clear_env(); server.restart()` for a start without faults. `tests/support/chaos.rs` has `home_is_sound` (after a start or a stop) and `file_is_whole` (while a write may be under way).
+The `testkit` profile runs the `testkit`, `crash` and `chaos_*` test binaries (CI runs them in its integration tier: its test build has the feature). In a test: `Server::start_with(&[("H7_CHAOS", "kept.write=enospc:2-2")])`, then `server.clear_env(); server.restart()` for a start without faults. `tests/support/chaos.rs` has `home_is_sound` (after a start or a stop) and `file_is_whole` (while a write may be under way).
 
 ## A claude that misbehaves
 
@@ -40,3 +40,4 @@ The `ci-testkit` profile runs the `testkit`, `crash` and `chaos_*` test binaries
 - Temporary files left: a write was under way; check with `file_is_whole` mid-run and `home_is_sound` only after a start or a stop.
 
 Write the failing chaos test first, show it fails for the reported reason, then fix the code.
+For 0.6 crates, follow the bug-fix rule in docs/contributing/testing.md: a test only when the bug broke a rule that matters and nothing guards it, written for the rule, not the reproducer.

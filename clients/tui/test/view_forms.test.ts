@@ -4,7 +4,7 @@
 
 import { expect, test } from "bun:test"
 
-import type { ViewNode } from "../src/protocol"
+import type { ViewNode } from "../src/model"
 import { viewKey } from "../src/view/collections"
 import { COMPONENT_NAMES } from "../src/view/components"
 import { formFields, formKey } from "../src/view/forms"

@@ -1,7 +1,7 @@
-schema = 3
+schema = 4
 name = "working"
-version = "0.5.1"
-description = "Playful words on the working line while Claude thinks"
+version = "0.7.0"
+description = "Playful words on the working line while an agent thinks"
 authors = ["h7"]
 license = "MIT"
 repository = "https://github.com/hkfe/h7"
@@ -9,15 +9,11 @@ categories = ["ui"]
 default = true
 
 [h7]
-min = "0.5.0"
+min = "0.6.0"
 
-# UI:SetWorkingWords is lasting: the words are there from the first turn.
+# The words are offered from the start.
 [load]
 eager = true
-
-[services]
-ui = "^2.0"
-settings = "^2.0"
 
 [settings.words]
 type = "list"
@@ -37,4 +33,4 @@ help = "These words as well as the built-in list."
 type = "float"
 default = 4
 title = "Seconds per word"
-help = "A new word this often; 0 or less: one word a turn."
+help = "Read by H7 0.5 only: on 0.6 your client sets the pace."

@@ -30,7 +30,7 @@
 // sends its `key` event with `esc` (its OnCancel) when its `cancel` is
 // set, and otherwise is not the Form's. Enter in a one-line field moves on.
 
-import type { ViewNode } from "../protocol"
+import type { ViewNode } from "../model"
 import type { KeyResult } from "./collections"
 import { drawnAs } from "./components"
 import { type Line, type Style, cutTo, graphemes, oneRow, plain, span, width } from "./text"

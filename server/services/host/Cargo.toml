@@ -1,0 +1,35 @@
+[package]
+name = "h7-services-host"
+description = "Hosts generated services as kernel actors: Warden-checked calls, the node's Classify, log followers."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+testing = ["dep:tempfile"]
+
+[dependencies]
+bytes.workspace = true
+futures.workspace = true
+h7-errors = { path = "../../errors" }
+h7-identity = { path = "../../identity" }
+h7-kernel = { path = "../../kernel" }
+h7-services-api = { path = "../api" }
+h7-store = { path = "../../store" }
+h7-warden = { path = "../../warden" }
+prost.workspace = true
+tempfile = { workspace = true, optional = true }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+tracing.workspace = true
+
+[dev-dependencies]
+# The tests use the `testing` helpers (TestEnv, FakeOutbound).
+h7-services-host = { path = ".", features = ["testing"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+toml.workspace = true
+
+[lints]
+workspace = true

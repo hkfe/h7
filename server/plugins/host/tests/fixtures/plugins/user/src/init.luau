@@ -1,0 +1,6 @@
+local Input = h7:GetService("Input")
+local Tasks = h7:GetService("Tasks")
+local Lib = h7:GetService("Plugins"):Get("lib")
+local Said = h7.Root:Value("")
+Input:Command("ask", function() Tasks:Spawn(function() local v = Lib.Hello("bob"):Await() Said:Set(v) end) end)
+h7:GetService("Plugins"):Export({ State = function() return Said:Get() end })

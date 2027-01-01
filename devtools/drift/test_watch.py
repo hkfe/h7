@@ -47,6 +47,18 @@ class WatchTest(unittest.TestCase):
             readme.write_text("no table\n", encoding="utf-8")
             self.assertEqual(self.run_main("2.1.347", str(readme))[0], 2)
 
+    def test_a_clean_check_counts_without_new_fixtures(self):
+        checked = "Last drift check: {} on 2026-12-23, no breaking changes (5.0.0 is no check).\n\n"
+        self.assertEqual(watch.newest_checked(checked.format("2.1.356") + TABLE), (2, 1, 356))
+        # Fixtures recorded since then are newer.
+        self.assertEqual(watch.newest_checked(checked.format("2.1.300") + TABLE), (2, 1, 346))
+        self.assertEqual(watch.newest_checked(TABLE), (2, 1, 346))
+        with tempfile.TemporaryDirectory() as temp:
+            readme = Path(temp) / "README.md"
+            readme.write_text(checked.format("2.1.356") + TABLE, encoding="utf-8")
+            self.assertEqual(self.run_main("2.1.356", str(readme))[:2], (1, "2.1.356\n"))
+            self.assertEqual(self.run_main("2.1.357", str(readme))[0], 0)
+
     def test_the_repo_s_fixtures_have_a_recorded_version(self):
         self.assertIsNotNone(watch.newest_recorded(watch.README.read_text(encoding="utf-8")))
 

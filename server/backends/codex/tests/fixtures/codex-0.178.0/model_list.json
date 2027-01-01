@@ -1,0 +1,131 @@
+{
+  "one_page": [
+    {
+      "data": [
+        {
+          "id": "gpt-5.5-codex",
+          "model": "gpt-5.5-codex",
+          "upgrade": null,
+          "upgradeInfo": null,
+          "availabilityNux": null,
+          "displayName": "GPT-5.5 Codex",
+          "description": "Tuned for coding.",
+          "hidden": false,
+          "supportedReasoningEfforts": [
+            {"reasoningEffort": "low", "description": "Fast answers."},
+            {"reasoningEffort": "medium", "description": "Balanced."},
+            {"reasoningEffort": "high", "description": "Thinks longer."}
+          ],
+          "defaultReasoningEffort": "medium",
+          "inputModalities": ["text", "image"],
+          "supportsPersonality": false,
+          "multiAgentVersion": "v2",
+          "serviceTiers": [],
+          "isDefault": true
+        },
+        {
+          "id": "preset-mini",
+          "model": "codex-mini",
+          "upgrade": null,
+          "upgradeInfo": null,
+          "availabilityNux": null,
+          "displayName": "",
+          "description": "",
+          "hidden": true,
+          "supportedReasoningEfforts": [
+            {"reasoningEffort": "minimal", "description": "Quickest."}
+          ],
+          "defaultReasoningEffort": "minimal",
+          "inputModalities": ["text"],
+          "isDefault": false
+        },
+        {
+          "id": "legacy",
+          "displayName": "Legacy",
+          "description": "An older Codex leaves out inputModalities.",
+          "hidden": false,
+          "supportedReasoningEfforts": [],
+          "defaultReasoningEffort": "medium",
+          "isDefault": false
+        },
+        {
+          "id": "preset-codex-fast",
+          "model": "gpt-5.5-codex",
+          "displayName": "GPT-5.5 Codex (fast)",
+          "description": "A second preset of the same model.",
+          "hidden": false,
+          "supportedReasoningEfforts": [],
+          "defaultReasoningEffort": "low",
+          "isDefault": false
+        }
+      ],
+      "nextCursor": null
+    }
+  ],
+  "two_pages": [
+    {
+      "data": [
+        {
+          "id": "gpt-5.5-codex",
+          "model": "gpt-5.5-codex",
+          "displayName": "GPT-5.5 Codex",
+          "description": "Tuned for coding.",
+          "hidden": false,
+          "supportedReasoningEfforts": [
+            {"reasoningEffort": "high", "description": "Thinks longer."}
+          ],
+          "defaultReasoningEffort": "high",
+          "isDefault": true
+        }
+      ],
+      "nextCursor": "c1"
+    },
+    {
+      "data": [
+        {
+          "id": "gpt-5.5",
+          "model": "gpt-5.5",
+          "displayName": "GPT-5.5",
+          "description": "General purpose.",
+          "hidden": false,
+          "supportedReasoningEfforts": [],
+          "defaultReasoningEffort": "medium",
+          "isDefault": false
+        },
+        {
+          "id": "gpt-5.5-codex",
+          "model": "gpt-5.5-codex",
+          "displayName": "Repeated on page two",
+          "description": "",
+          "hidden": false,
+          "supportedReasoningEfforts": [],
+          "defaultReasoningEffort": "medium",
+          "isDefault": false
+        }
+      ],
+      "nextCursor": null
+    }
+  ],
+  "repeated_cursor": [
+    {
+      "data": [
+        {"id": "a", "model": "a", "displayName": "A", "description": "", "hidden": false, "supportedReasoningEfforts": [], "defaultReasoningEffort": "medium", "isDefault": false}
+      ],
+      "nextCursor": "c1"
+    },
+    {
+      "data": [
+        {"id": "b", "model": "b", "displayName": "B", "description": "", "hidden": false, "supportedReasoningEfforts": [], "defaultReasoningEffort": "medium", "isDefault": false}
+      ],
+      "nextCursor": "c1"
+    }
+  ],
+  "after_change": [
+    {
+      "data": [
+        {"id": "gpt-5.5", "model": "gpt-5.5", "displayName": "GPT-5.5", "description": "General purpose.", "hidden": false, "supportedReasoningEfforts": [], "defaultReasoningEffort": "medium", "isDefault": true}
+      ],
+      "nextCursor": null
+    }
+  ]
+}

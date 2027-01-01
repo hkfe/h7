@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { withView } from "../mock/view"
-import type { Event, ToolKind } from "../src/protocol"
+import type { Event, ToolKind } from "../src/model"
 import { codeLine, inline, markdownLines } from "../src/view/markdown"
 import { clip, cutTo, graphemes, type Line, plain, span, width, wrap, wrapHanging } from "../src/view/text"
 import { cellsOf } from "../src/view/blend"
@@ -407,10 +407,10 @@ describe("transcript", () => {
     expect(strings(t.rows(80).lines)).toEqual([" ▸ thought for 4s", "", h7("ok")])
     t.label("th1", "reading argv")
     const folded = t.rows(80).lines
-    expect(strings(folded)[0]).toBe(" ▸ thought for 4s about reading argv")
+    expect(strings(folded)[0]).toBe(" ▸ thought for 4s · reading argv")
     expect(folded[0]!.find((s) => s.text === "▸")?.style?.fg).toBe("think")
     expect(strings(t.rows(80, { expanded: (i) => i === 0 }).lines)).toEqual([
-      " − thought for 4s about reading argv",
+      " − thought for 4s · reading argv",
       "   │ First idea.",
       "   │ Second idea.",
       "",
@@ -420,6 +420,19 @@ describe("transcript", () => {
     expect(texts([{ kind: "thinking", id: "x", text: "", duration_ms: 6000 }])).toEqual([" · thought for 6s"])
     // A stored chat: no time.
     expect(texts([{ kind: "thinking", id: "x", text: "hmm" }])).toEqual([" ▸ thought"])
+  })
+
+  test("a finished thought's line ends in its first words while the setting shows them; a script's label wins", () => {
+    let on = true
+    const t = new Transcript("", () => true, () => false, () => on)
+    t.apply({ kind: "thinking_delta", text: "I need to parse argv" }, 1000)
+    expect(strings(t.rows(80).lines).filter(Boolean)).toEqual([])
+    t.apply({ kind: "thinking", id: "th1", text: "I need to parse argv first. Then the flags.", duration_ms: 2000 }, 3000)
+    expect(strings(t.rows(80).lines)[0]).toBe(" ▸ thought for 2s · parse argv first")
+    on = false
+    expect(strings(t.rows(80).lines)[0]).toBe(" ▸ thought for 2s")
+    t.label("th1", "reading argv")
+    expect(strings(t.rows(80).lines)[0]).toBe(" ▸ thought for 2s · reading argv")
   })
 
   test("a streaming answer shows only what has been revealed, and is not cached", () => {
@@ -445,6 +458,31 @@ describe("transcript", () => {
     t.apply({ kind: "notice", text: "kept:\nfirst\nsecond", level: "warn" })
     t.apply({ kind: "notice", text: "one\ntwo", level: "info" })
     expect(strings(t.rows(80).lines).filter(Boolean)).toEqual([" ! kept:", "   first", "   second", " one", " two"])
+  })
+
+  // The owner's /plugin in 0.5.0: its help came one notice a line, and a
+  // blank row after each spread it down the whole screen.
+  test("notices of one level in a row sit together, without blank rows", () => {
+    const t = new Transcript()
+    t.apply({ kind: "notice", text: "Options:", level: "info" })
+    t.apply({ kind: "notice", text: "  --ref REF   The branch or tag", level: "info" })
+    t.apply({ kind: "notice", text: "  --force     Replace or remove", level: "info" })
+    t.apply({ kind: "notice", text: "manager is turned off", level: "warn" })
+    t.apply({ kind: "notice", text: "dispatch hit an error", level: "warn" })
+    t.apply({ kind: "text", text: "Hello" })
+    t.apply({ kind: "notice", text: "after", level: "info" })
+    expect(strings(t.rows(80).lines)).toEqual([
+      " Options:",
+      "   --ref REF   The branch or tag",
+      "   --force     Replace or remove",
+      "",
+      " ! manager is turned off",
+      " ! dispatch hit an error",
+      "",
+      " • Hello",
+      "",
+      " after",
+    ])
   })
 
   test("a tool reads as the server's view says, coloured by its kind", () => {

@@ -1,135 +1,101 @@
 --!strict
--- chats: /clear, /resume, /rename, /pin and /unpin.
+-- chats: /rename, /pin and /unpin on the thread the command ran in.
 --
--- /clear starts the new chat in the folder of the thread the window shows,
--- not the folder the window started in. /rename with a name names the chat;
--- alone, it opens a field to type one (empty removes the name).
+-- /rename with a name names the thread; alone, it shows a field on the
+-- thread to type one.
 
 local Input = h7:GetService("Input")
 local UI = h7:GetService("UI")
-local Chat = h7:GetService("Chat")
+local Tasks = h7:GetService("Tasks")
+local Thread = h7:GetService("Thread")
 
--- The window's thread, once it has a chat to name or pin; else it says why.
-local function chatOf(inv: Invocation): Session?
-	local session = inv.Session
-	if not session then
-		UI:Toast(inv.Window, "open a chat first", "warn")
-		return nil
-	end
-	-- The thread's chat id, not Chat:Of: a chat the CLI has not stored yet
-	-- (no file until it writes one) still takes a name and a pin.
-	if not session.ChatId:Get() then
-		UI:Toast(inv.Window, "send a message first: the chat has no id yet", "warn")
-		return nil
-	end
-	return session
+local Name = require("./name")
+
+-- What a command answers: its text and tone.
+type Said = { Text: string, Tone: "normal" | "warn" }
+
+local function failed(what: string, err: any): Said
+	return { Text = what .. ": " .. (if err and err.message then err.message else "it failed"), Tone = "warn" }
 end
 
-local function rename(win: Window, session: Session, name: string)
-	local named = Chat:Rename(session, name)
-	UI:Toast(win, if named and named ~= "" then "renamed to " .. named else "name removed")
+-- Names the thread; waits for H7, so call it in a handler or a task.
+local function rename(thread: string, text: string): Said
+	local name = Name.clean(text)
+	if name == "" then
+		return { Text = "a chat's name cannot be empty", Tone = "warn" }
+	end
+	local _, err = Thread:At(thread):Rename(name):Await()
+	if err then
+		return failed("rename", err)
+	end
+	return { Text = "renamed to " .. name, Tone = "normal" }
 end
 
-Input:Command({
-	Name = "clear",
-	Description = "Start a new chat in this thread's folder",
-	Run = function(inv: Invocation)
-		-- No thread shown: the window is already on a new chat.
-		if not inv.Session then
-			UI:Toast(inv.Window, "no chat open: your next message starts one")
-			return
-		end
-		-- No folder given: H7 starts it in the thread's own.
-		inv.Window:NewChat()
-	end,
-})
+-- /rename alone: a field on the thread, until enter.
+local field: { [string]: boolean } = {}
 
-Input:Command({
-	Name = "resume",
-	Description = "Open another chat",
-	Run = function(inv: Invocation)
-		inv.Window:Resume()
-	end,
-})
+local function closeField(thread: string)
+	field[thread] = nil
+	UI:Unmount("rename-" .. string.gsub(thread, "[^%w]", "-"))
+end
 
--- /rename alone: a field for the name, per window.
-local typing: { [number]: { session: Session, name: Value<string> } } = {}
-local field: Openable
-field = UI:Float({
-	Id = "rename",
-	Anchor = "center",
-	Width = 50,
-	Title = "Rename this chat",
-	Footer = "enter apply · esc cancel",
-	Keys = {
-		enter = {
-			Desc = "apply",
-			Run = function(win: Window)
-				local open = typing[win.Id]
-				field:Close(win)
-				if open then
-					typing[win.Id] = nil
-					rename(win, open.session, open.name:Get())
-				end
-			end,
-		},
-	},
-	Render = function(_scope: Scope, win: Window, _props: any): Rendered
-		local open = typing[win.Id]
-		if not open then
-			return nil
-		end
-		local now = Chat:Of(open.session)
-		return UI.TextField({
-			Label = "Name",
-			Value = open.name,
-			Placeholder = if now and now.Name then now.Name else "empty removes the name",
-		})
-	end,
-})
--- Esc closed it (signals come later, so check it is still closed).
-field.Closed:Connect(function(win: Window)
-	if not field:IsOpen(win):Get() then
-		typing[win.Id] = nil
+local function openField(thread: string)
+	field[thread] = true
+	UI:Mount({
+		Id = "rename-" .. string.gsub(thread, "[^%w]", "-"),
+		Slot = "card",
+		Target = thread,
+		Title = "Rename this chat",
+		Render = function(scope: any)
+			local name = scope:Value("")
+			return UI.Input({
+				Label = "Name",
+				Value = name,
+				OnSubmit = function()
+					closeField(thread)
+					-- Not a command: the answer is a note, in the window
+					-- that typed it.
+					Tasks:Spawn(function()
+						local said = rename(thread, name:Get())
+						UI:Notify(said.Text, { Tone = said.Tone, Group = "chats" })
+					end)
+				end,
+			})
+		end,
+	})
+end
+
+local NO_CHAT: Said = { Text = "open a chat first", Tone = "warn" }
+
+-- Each command's return value is its reply, in the window that ran it.
+Input:Command("rename", function(inv): Said?
+	local thread = inv.Thread
+	if not thread or thread == "" then
+		return NO_CHAT
 	end
+	if Name.clean(inv.Args or "") ~= "" then
+		return rename(thread, inv.Args)
+	elseif field[thread] then
+		closeField(thread)
+	else
+		openField(thread)
+	end
+	return nil
 end)
 
-Input:Command({
-	Name = "rename",
-	Description = "Name this chat in H7: /rename <name>, or /rename alone to type it",
-	Args = "[name]",
-	Run = function(inv: Invocation)
-		local session = chatOf(inv)
-		if not session then
-			return
-		end
-		if inv.Args ~= "" then
-			rename(inv.Window, session, inv.Args)
-			return
-		end
-		typing[inv.Window.Id] = { session = session, name = h7.Root:Value("") }
-		field:Open(inv.Window)
-	end,
-})
-
 local function pin(pinned: boolean)
-	return function(inv: Invocation)
-		local session = chatOf(inv)
-		if session then
-			Chat:Pin(session, pinned)
-			UI:Toast(inv.Window, if pinned then "pinned" else "unpinned")
+	return function(inv): Said
+		local thread = inv.Thread
+		if not thread or thread == "" then
+			return NO_CHAT
 		end
+		local _, err = Thread:At(thread):Pin(pinned):Await()
+		if err then
+			return failed(if pinned then "pin" else "unpin", err)
+		end
+		return { Text = if pinned then "pinned" else "unpinned", Tone = "normal" }
 	end
 end
 
-Input:Command({
-	Name = "pin",
-	Description = "Pin this chat to the top of the chat list",
-	Run = pin(true),
-})
-
-Input:Command({
-	Name = "unpin",
-	Description = "Unpin this chat",
-	Run = pin(false),
-})
+Input:Command("pin", pin(true))
+Input:Command("unpin", pin(false))

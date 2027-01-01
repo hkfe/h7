@@ -1,0 +1,62 @@
+#:schema ../schema.json
+[area]
+name = "placement"
+prefix = "placement_"
+doc = "Where a thread runs: its node and its backend."
+owner = "server/placement"
+
+[errors.placement_unknown_node]
+title = "No such node"
+next = "leave the node out to run at home, or start H7 on that node"
+doc = "A thread was asked to run on a node that never advertised itself to this node."
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.placement_no_backend]
+title = "The node lacks the backend"
+next = "install the backend on that node, or pick another node"
+doc = "The named node advertised itself without the backend the thread needs."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.placement_stale]
+title = "The node is silent"
+next = "check that node is up; it advertises every 10 s"
+doc = "The named node's last advert is older than the stale limit (60 s by default)."
+class = "network"
+severity = "warn"
+fixer = "none"
+retry = "yes"
+
+[errors.placement_remote]
+title = "Remote threads are not built yet"
+next = "leave the node out: 0.6.0 runs threads on the home node"
+doc = "Placement found another node for the thread, but node links are parked in 0.6.0, so the thread system runs threads on the home node only."
+class = "setup"
+severity = "error"
+fixer = "h7"
+retry = "no"
+
+[errors.placement_owner]
+title = "An advert of another owner"
+next = "pair the node with this owner first"
+doc = "A node advert named an owner other than this node's; it was ignored."
+class = "grant"
+severity = "error"
+fixer = "none"
+retry = "no"
+show = "log"
+
+[errors.placement_bad_message]
+title = "The placement actor got a message it cannot read"
+next = "the sender and this server disagree on the message; update the client"
+doc = "A letter to placement/main carried a body that is not a placement message. It was answered with this code and dropped."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"

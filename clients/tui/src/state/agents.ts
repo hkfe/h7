@@ -3,7 +3,7 @@
 // that copy is being fetched are held, then applied after it: the copy
 // may or may not have them already, and each event's index says.
 
-import type { Event } from "../protocol"
+import type { Event } from "../model"
 import { Transcript } from "../view/transcript"
 
 /** A subagent's own event, as `agent_event` carries it. */

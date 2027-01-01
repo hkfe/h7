@@ -1,7 +1,7 @@
-schema = 3
+schema = 4
 name = "dispatch"
-version = "0.5.2"
-description = "/dispatch <what went wrong>: files an Automated Internal Dispatch issue on hkfe/h7 and has a local agent fix it, with a toast when done"
+version = "0.9.2"
+description = "/dispatch <what went wrong>: files an Automated Internal Dispatch issue on hkfe/h7 and has a local agent fix it, with a note when done"
 authors = ["h7"]
 license = "MIT"
 repository = "https://github.com/hkfe/h7"
@@ -9,28 +9,21 @@ categories = ["git", "workflow"]
 default = true
 
 [h7]
-min = "0.5.0"
+min = "0.6.0"
 
 [services]
-input = "^2.0"
-ui = "^2.0"
-log = "^2.0"
-tasks = "^2.0"
-settings = "^2.0"
-storage = "^2.0"
-workspace = "^2.0"
-secrets = "^2.0"
-model = { version = "^2.0", why = "writes the issue's title and summary from your report" }
-exec = { version = "^2.0", programs = ["gh", "git"], why = "files the issue and fills the pull request with gh; counts a worktree's unpushed commits with git" }
-agents = { version = "^2.0", scopes = ["start"], why = "starts the agent that fixes the issue, in its own worktree" }
-sessions = { version = "^2.0", scopes = ["bypass"], why = "puts the chat's recent event kinds in the issue; the agent works unattended with approvals off" }
-git = { version = "^2.0", scopes = ["write"], why = "makes the agent's worktree from the fetched base, and removes it once its pull request is merged or closed" }
-windows = { version = "^2.0", scopes = ["drive"], why = "puts /dispatch back in your input when you cancel, and opens a dispatch's thread from /dispatch status" }
+backends = { version = "^1.0", scopes = ["complete"], why = "writes the issue's title and summary from your report" }
+exec = { version = "^1.0", scopes = ["run"], programs = ["gh", "git"], why = "files the issue and fills the pull request with gh; reads your clone's remote and upstream, and counts a worktree's unpushed commits, with git" }
+git = { version = "^1.0", scopes = ["write", "remote"], why = "makes the agent's worktree from the fetched base, and removes it once its pull request is merged or closed" }
+files = { version = "^1.0", scopes = ["write"], why = "keeps .worktrees/ out of git status with a .gitignore inside it" }
+threads = { version = "^1.1", scopes = ["create"], why = "reads the thread you report from (its folder and recent events) and the agent's run, and starts the agent's thread" }
+thread = { version = "^1.0", scopes = ["control", "send"], why = "gives the agent its instructions, and sets its permission mode" }
+storage = { version = "^1.0", scopes = ["write"], why = "keeps the last 20 dispatches for /dispatch status" }
 
-# /dispatch loads it, and so does the first thread: it then cleans up
-# finished dispatches and keeps each chat's recent event kinds for an issue.
+# Loaded at start: it hears the agents' turns end, and cleans up finished
+# dispatches.
 [load]
-on = ["command:dispatch", "event:Sessions.Opened"]
+eager = true
 
 [commands.dispatch]
 description = "Report a problem: files an issue and has an agent fix it"
@@ -53,7 +46,7 @@ type = "path"
 optional = true
 dir = true
 title = "Clone"
-help = "A clone of the repository to make worktrees in. Empty: the thread's folder, when it is one. A thread must run there."
+help = "A clone of the repository to make worktrees in. Empty: the thread's folder, when it is one."
 
 [settings.model]
 type = "model"
@@ -82,8 +75,3 @@ labels = ["Kinds only", "Full"]
 default = "default"
 title = "Recent events in the issue"
 help = "Kinds only: event kinds, tool names and sizes. Full: also prompts, commands, paths and error output, scrubbed."
-
-[storage.stores.dispatches]
-scope = "global"
-version = 1
-schema = { number = "number", title = "string", repo = "string", url = "string?", state = "string", pr = "string?", error = "string?", session = "string?", origin = "string?", at = "number" }

@@ -1,0 +1,34 @@
+{
+  "name": "h7-desktop",
+  "version": "0.6.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tauri dev",
+    "dev:page": "vite",
+    "dev:mock": "vite --port 5178 --open /dev/",
+    "test": "bun test --isolate",
+    "typecheck": "tsc --noEmit -p .",
+    "build:page": "vite build",
+    "build": "tauri build --no-bundle",
+    "package": "bun scripts/package.ts",
+    "package:check": "bun scripts/check.ts",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/bun": "^1.4.5",
+    "bun": "^1.4.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.6",
+    "vite-plugin-solid": "^2.11.17"
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "2.17.0",
+    "@fontsource/geist": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "@h7/client": "file:../../sdk/ts",
+    "@tauri-apps/api": "^2.13.0",
+    "solid-js": "^1.9.21"
+  }
+}

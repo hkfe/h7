@@ -1,0 +1,10 @@
+schema = 4
+name = "user"
+version = "1.0.0"
+description = "test"
+[exports]
+version = "1.0.0"
+[dependencies]
+lib = "^1"
+[load]
+eager = true

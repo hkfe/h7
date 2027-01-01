@@ -6,3 +6,9 @@ rustflags = ["-C", "target-feature=+crt-static"]
 
 [target.aarch64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# Clippy's settings live in .cargo/clippy.toml, not at the repo root. Cargo
+# passes this to clippy-driver for this workspace and for the ones below it
+# that read this file (the desktop's src-tauri, devtools/fuzz, devtools/bench).
+[env]
+CLIPPY_CONF_DIR = { value = ".cargo", relative = true }

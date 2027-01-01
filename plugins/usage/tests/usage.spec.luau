@@ -2,17 +2,15 @@
 local Prices = require("../src/prices")
 local Report = require("../src/report")
 
-local DAY = 86400000
-
-local function row(day: string, model: string, input: number, output: number): UsageRow
+local function row(day: string, model: string, input: number, output: number): HistoryUsageRow
 	return {
 		Day = day,
 		Model = model,
-		Backend = "claude",
 		InputTokens = input,
 		OutputTokens = output,
 		CacheCreationTokens = 0,
 		CacheReadTokens = 0,
+		Messages = 1,
 	}
 end
 
@@ -38,289 +36,78 @@ describe("report", function()
 		expect(Report.money({ cost = nil, estimated = false, partial = true })):toBe("?")
 	end)
 
-	-- The h7/store_quota cleanup: a resumed old thread is among the oldest in
-	-- "chats" until its turn is recorded, and must not lose its totals.
-	it("picks the oldest threads to forget, never the current one", function()
-		local times = { resumed = 1, b = 2, a = 2, new = 9 }
-		expect(table.concat(Report.oldest(times, 2, "resumed"), ",")):toBe("a,b")
-		expect(table.concat(Report.oldest(times, 2, nil), ",")):toBe("resumed,a")
-		expect(#Report.oldest(times, 50, "resumed")):toBe(3)
-	end)
-
-	-- A store that holds at most room keys.
-	local function store(room: number)
-		local data: { [string]: any } = {}
-		local s: any = { room = room }
-		function s.Set(_self: any, key: string, value: any): (boolean, H7Error?)
-			local count = 0
-			for k in data do
-				count += if k == key then 0 else 1
-			end
-			if count >= s.room then
-				return false, { code = "h7/store_quota", message = "the plugin's store would exceed its quota" }
-			end
-			data[key] = value
-			return true, nil
-		end
-		return s, data
-	end
-
-	it("makes room once when the store is full", function()
-		local s, data = store(1)
-		expect(Report.setOrMakeRoom(s, "a", 1, function() end)):toBe(true)
-		local made = 0
-		expect(Report.setOrMakeRoom(s, "b", 2, function()
-			made += 1
-			data.a = nil
-		end)):toBe(true)
-		expect(made):toBe(1)
-		expect(data.b):toBe(2)
-		-- No room made: false, and the store keeps what it had.
-		expect(Report.setOrMakeRoom(s, "c", 3, function()
-			made += 1
-		end)):toBe(false)
-		expect(made):toBe(2)
-		expect(data.c):toBeNil()
-	end)
-end)
-
-describe("the plugin", function()
-	local h: H7TestHarness
-	local s: FakeSession
-	local w: FakeWindow
-
-	local function turn(id: string, cost: number, model: string?)
-		h:Fire("Sessions.TurnEnded", s, {
-			Id = id,
-			AtMs = h.Clock:Now(),
-			IsError = false,
-			Interrupted = false,
-			DurationMs = 1500,
-			Model = model or "claude-opus-5-5",
-			CostUsd = cost,
-			InputTokens = 1000,
-			OutputTokens = 200,
-			CacheReadTokens = 0,
-			CacheCreationTokens = 0,
-		})
-	end
-
-	beforeEach(function()
-		h = H7Test.new()
-		h.Clock:Advance(400 * DAY)
-		h.History:SetUsage({
-			row("2026-12-20", "claude-opus-5-5", 2e6, 1e5),
-			row("2026-12-21", "claude-opus-5-5", 1e6, 1e5),
-			row("2026-12-21", "claude-haiku-5-5", 3e5, 1e4),
-		})
-		s = h:Session({ Cwd = "/work/api", ChatId = "chat-1", Name = "Fix login" })
-		w = h:Window({ Session = s })
-		h:Start()
-	end)
-
-	-- parity: P-USAGE-01
-	it("/usage shows 30 days by day, newest first", function()
-		w:Command("/usage")
-		local front = w:Front()
-		expect(front):toContain("30 days · by day · 3.5M tokens · est. $")
-		expect(front):toContain("[Day] Model  Thread  Plugins  Limits")
-		local newest = string.find(front, "2026-12-21", 1, true)
-		local older = string.find(front, "2026-12-20", 1, true)
-		expect(newest ~= nil and older ~= nil and newest < older):toBe(true)
-		expect(h.History.Calls[1]):toBe("Usage")
-	end)
-
-	-- parity: P-USAGE-01
-	it("/usage 7 shows 7 days, and /usage x warns", function()
-		w:Command("/usage 7")
-		expect(w:Front()):toContain("7 days · by day")
-		w:Press("esc")
-		expect(w:Front()):toBe("")
-		w:Command("/usage x")
-		expect(w.Toasts[1]):toBe("usage: give a whole number of days, e.g. /usage 7")
-		expect(w:Front()):toBe("")
-	end)
-
-	-- parity: P-USAGE-02
-	it("tab moves day, model, thread, plugins, limits, and back to day", function()
-		w:Command("/usage")
-		w:Press("tab")
-		local front = w:Front()
-		expect(front):toContain(" Day [Model] Thread")
-		expect(front):toContain("30 days · by model")
-		-- Most tokens first.
-		local opus = string.find(front, "claude-opus-5-5", 1, true)
-		local haiku = string.find(front, "claude-haiku-5-5", 1, true)
-		expect(opus ~= nil and haiku ~= nil and opus < haiku):toBe(true)
-		w:Press("tab")
-		expect(w:Front()):toContain("[Thread]")
-		w:Press("tab")
-		expect(w:Front()):toContain("[Plugins]")
-		w:Press("tab")
-		expect(w:Front()):toContain("[Limits]")
-		w:Press("tab")
-		expect(w:Front()):toContain("[Day]")
-	end)
-
-	-- parity: P-USAGE-02
-	it("Enter on a thread shows its last 50 turns, newest first, and Esc goes back", function()
-		for i = 1, 55 do
-			turn("t" .. i, 0.01 * i)
-		end
-		turn("t55", 0.55) -- a replayed turn counts once
-		w:Command("/usage")
-		w:Press("tab")
-		w:Press("tab")
-		local list = w:Front()
-		expect(list):toContain("▶ Fix login")
-		expect(list):toContain("55 turns")
-		expect(list):toContain("$15.40")
-		w:Press("enter")
-		local turns = w:Front()
-		expect(turns):toContain("Fix login · last 50 turns")
-		local _, count = string.gsub(turns, "claude%-opus%-5%-5", "")
-		expect(count):toBe(50)
-		expect(turns):toContain("$0.5500")
-		expect(turns).never:toContain("$0.0500")
-		local newest = string.find(turns, "$0.5500", 1, true)
-		local older = string.find(turns, "$0.5400", 1, true)
-		expect(newest ~= nil and older ~= nil and newest < older):toBe(true)
-		w:Press("esc")
-		expect(w:Front()):toContain("[Thread]")
-	end)
-
-	-- parity: P-USAGE-02
-	it("r reads the history again", function()
-		w:Command("/usage")
-		expect(w:Front()).never:toContain("2026-12-22")
-		h.History:SetUsage({ row("2026-12-22", "claude-opus-5-5", 5e5, 1e4) })
-		w:Press("r")
-		expect(w:Front()):toContain("2026-12-22")
-		expect(#h.History.Calls >= 3):toBe(true)
-	end)
-
-	it("keeps thread costs across a restart", function()
-		turn("t1", 0.25)
-		h:Restart()
-		turn("t2", 0.5)
-		w:Command("/usage")
-		w:Press("tab")
-		w:Press("tab")
-		expect(w:Front()):toContain("2 turns")
-		expect(w:Front()):toContain("$0.75")
-	end)
-
-	-- parity: P-USAGE-03
-	it("the Plugins tab shows model calls per plugin", function()
-		h.History:SetPluginUsage({
-			{
-				Day = "2026-12-21",
-				Plugin = "autotitle",
-				Model = "haiku",
-				Calls = 41,
-				InputTokens = 30000,
-				OutputTokens = 400,
-				CostUsd = 0.04,
-			},
-			{
-				Day = "2026-12-21",
-				Plugin = "thinking",
-				Model = "haiku",
-				Calls = 3,
-				InputTokens = 2000,
-				OutputTokens = 40,
-				CostUsd = 0.003,
-			},
-		})
-		w:Command("/usage")
-		for _ = 1, 3 do
-			w:Press("tab")
-		end
-		local front = w:Front()
-		expect(front):toContain("[Plugins]")
-		expect(front):toContain("▶ autotitle  41 calls   30k  est. $0.04")
-		expect(front):toContain("  thinking   3 calls  2.0k  est. $0.00")
-		expect(h.History.Calls[2]):toBe("PluginUsage")
-	end)
-
-	it("the Limits tab shows the 5-hour and weekly windows with their resets", function()
-		s:Set("Limits", {
-			Session = 0.82,
-			Weekly = 0.4,
-			SessionResetsAtMs = (400 * DAY) + 3 * 3600000,
-			WeeklyResetsAtMs = (402 * DAY),
-			Limited = false,
-		})
-		w:Command("/usage")
-		for _ = 1, 4 do
-			w:Press("tab")
-		end
-		local front = w:Front()
-		expect(front):toContain("5-hour  ▰▰▰▰▰▰▰▰▱▱  82%  resets 03:00")
-		expect(front):toContain("weekly  ▰▰▰▰▱▱▱▱▱▱  40%  resets 00:00")
-		s:Set("Limits", { Session = 1, ResetsAtMs = (400 * DAY) + 3 * 3600000, Limited = true })
-		expect(w:Front()):toContain("limited · resets 03:00")
-	end)
-
-	it("the Limits tab says when no limit was reported", function()
-		w:Command("/usage")
-		for _ = 1, 4 do
-			w:Press("tab")
-		end
-		expect(w:Front()):toContain("no limits reported yet")
-	end)
-end)
-
-describe("a 0.4 home", function()
-	it("keeps its thread costs and last turns, taken in once", function()
-		local h = H7Test.new()
-		h.Clock:Advance(400 * DAY)
-		local now = h.Clock:Now()
-		local function v1turn(id: string, at: number, cost: number)
+	it("sums H7's reported turns by model, most tokens first, at the agents' own cost", function()
+		local function day(model: string, tokens: number, turns: number, cost: number): UsageDayUsage
 			return {
-				id = id,
-				at_ms = at,
-				cost = cost,
-				ms = 1000,
-				model = "claude-opus-4-1",
-				input = 500,
-				output = 100,
-				cache = 0,
+				Day = "2026-12-01",
+				Model = model,
+				InputTokens = tokens,
+				OutputTokens = 0,
+				CacheReadTokens = 0,
+				CacheWriteTokens = 0,
+				CostUsd = cost,
+				Turns = turns,
 			}
 		end
-		-- v1's store as 0.4 left it, before the migration from 0.
-		h:SetStore("v1", 0, {
-			["chat/chat-1"] = {
-				name = "Fix login",
-				cost = 1.25,
-				turns = 2,
-				input = 1000,
-				output = 200,
-				cache_read = 0,
-				cache_write = 0,
-				first_ms = now - 2 * DAY,
-				last_ms = now - DAY,
-				recent = { v1turn("a", now - 2 * DAY, 0.5), v1turn("b", now - DAY, 0.75) },
-			},
-			["chat/broken"] = "not a thread",
-			stray = 1,
-		})
-		local s = h:Session({ Cwd = "/work/api", ChatId = "chat-1", Name = "Fix login" })
-		local w = h:Window({ Session = s })
-		h:Start()
-		expect(h:Store("v1")):toEqual({})
+		local groups = Report.reported({ day("a", 10, 1, 0.5), day("b", 30, 2, 1), day("a", 10, 3, 0.25) })
+		expect(groups[1].name):toBe("b")
+		expect(groups[2].name):toBe("a")
+		expect(groups[2].tokens):toBe(20)
+		expect(groups[2].count):toBe(4)
+		expect(Report.money(groups[2])):toBe("$0.75")
+	end)
+end)
 
-		h:Restart()
-		w:Command("/usage")
-		w:Press("tab")
-		w:Press("tab")
-		local list = w:Front()
-		expect(list):toContain("Fix login")
-		expect(list):toContain("2 turns")
-		expect(list):toContain("$1.25")
-		w:Press("enter")
-		local turns = w:Front()
-		expect(turns):toContain("$0.7500")
-		expect(turns):toContain("$0.5000")
+describe("/usage on H7", function()
+	it("reads stored chats and H7's threads, and H7 refuses neither call", function()
+		local h = H7Test.new()
+		h:Stub("History", "Usage", {})
+		h:Stub("Usage", "Days", {})
+		h:Start()
+		expect(#h:Calls()):toBe(0)
+		expect(h:Command("usage", "7")):toBe(true)
+		expect(h:Refused()):toEqual({})
+		expect(#h:Calls("History")):toBe(1)
+		expect(#h:Calls("Usage")):toBe(1)
+		expect(h:Panel("usage")).never:toBeNil()
+	end)
+
+	it("opens the Usage panel in the window that ran it", function()
+		local h = H7Test.new()
+		h:Stub("History", "Usage", {})
+		h:Stub("Usage", "Days", {})
+		h:Start()
+		expect(#h:Intents()):toBe(0)
+		h:Command("usage")
+		local open = h:Intents()[1]
+		expect(open.Kind):toBe("open")
+		expect(open.View.Kind):toBe("mount")
+		expect(open.View.Plugin):toBe("usage")
+		expect(open.View.Mount):toBe("panel.usage")
+		expect(open.To):toBe("window")
+	end)
+
+	it("says what to do when a read fails, from the error's next step", function()
+		local h = H7Test.new()
+		h:Stub(
+			"History",
+			"Usage",
+			H7Test.Error("h7/history_failed", "reading stored chats failed: denied", "check the CLI's data folder can be read")
+		)
+		h:Stub("Usage", "Days", {})
+		h:Start()
+		h:Command("usage", "7")
+		h:Advance(0)
+		local panel = h:Panel("usage")
+		assert(panel, "no panel")
+		local text: string? = nil
+		for _, e in panel.Elements do
+			if e.Id == "stored-error" then
+				text = e.Text
+			end
+		end
+		expect(text):toBe(
+			"Your stored chats could not be read: reading stored chats failed: denied\ncheck the CLI's data folder can be read"
+		)
 	end)
 end)

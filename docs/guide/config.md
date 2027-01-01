@@ -13,9 +13,12 @@ H7 keeps its data in `~/.h7` (`%USERPROFILE%\.h7` on Windows), or in `H7_HOME`:
 | `config.toml` | your settings (below) |
 | `chats.json` | chat names and pins |
 | `threads.json` | the threads to hold again after a restart |
+| `accounts.toml` | the accounts you added, by name ([Several accounts](accounts.md)); no password or token |
+| `accounts/` | a folder for each added account, with its login and chats |
 | `server.lock` | held by the running server |
-| `server.log` | the server's log |
-| `scripts/` | your scripts and plugins |
+| `logs/server.log` | the server's log ([Debugging](debugging.md)) |
+| `plugins/` | your installed plugins and their `lock.json` |
+| `trusted-folders.toml` | what you accepted of each repo's `.h7/config.toml` `[settings]` ([Settings](settings.md)) |
 
 Each H7 home has its own server, so a second home is a second, separate H7:
 
@@ -62,6 +65,10 @@ enabled = false
 # co-author commits made in threads (below)
 coauthor = true
 coauthor_trailer = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
+
+[approvals]
+# tool calls H7 allows without asking (below)
+allow = ["run(cargo test)", "edit(src)", "git.status"]
 ```
 
 A plugin that asks a model (`autotitle`, `thinking` with `summary = "model"`) runs your own `claude` headless: no tools, at most $0.05 and 60 seconds a call. A plugin that uses the Model service says so in its install prompt, as with every service ([Plugins](plugins.md#services-and-scopes)).
@@ -75,6 +82,19 @@ is the hook's name, such as `PreToolUse`, and `hook.Payload` what Claude
 sent). It is off by
 default: Claude's hook protocol is not a public contract yet. Your own hooks
 in Claude's `settings.json` run either way.
+
+`[approvals] allow` holds rules like those "don't ask again" keeps, and
+they name what a call does, not what one backend calls its tool, so a rule
+still holds after a thread moves from Claude to Codex: `run(cargo test)`
+allows that program and subcommand in any shell, `edit(src)`, `create(src)`
+and `look(src)` allow changing, writing or reading files in that folder,
+`web(docs.rs)` fetching from that host, and `git.status` one plugin tool.
+The deny and ask lists of the `approvals` plugin use the same kinds:
+`run(git push*)`, `edit(**/.env)`. Rules written with a backend's tool
+names still work, read as their kind: `Bash(x)` as `run(x)`, `Edit(x)` and
+`Write(x)` as `edit(x)` plus `create(x)`, `Read(x)` as `look(x)`. A deny or
+ask rule with any other tool name matches only that name, and H7 shows a
+notice (`h7/thread_rule_backend_bound`) once.
 
 Commits made in an H7 thread get the `[git] coauthor_trailer` line, once
 (amends and rebases never add it twice). H7 points the thread's git at its
@@ -103,7 +123,8 @@ writes it again; threads already running keep it, so restart them.
 
 ## Keys
 
-Plugins bind keys to actions. `[keys]` moves or removes them:
+Actions have default keys. `[keys]` in your `config.toml` moves or removes
+them:
 
 ```toml
 [keys]
@@ -113,24 +134,41 @@ leader = "ctrl+g"                   # default: ctrl+space
 "agents.plan" = []                  # unbind
 ```
 
-An action id is the plugin's name, a dot, and the key's description in
-lower case with each run of spaces or punctuation turned into `-`. A key
-described "Open the list" in plugin `agents` is `agents.open-the-list`. When
-two keys of one plugin get the same name, the second gets `-2`, the third `-3`.
-An id that names no action is ignored, so copy it with care. Quotes around
-an id are optional: `agents.threads = "<leader>t"` and a `[keys.agents]`
-table with `threads = "<leader>t"` mean the same.
+An action id is `actions.<name>` for one of H7's own (`actions.threads`) and
+`<plugin>.<name>` for a plugin's `[keys.<name>]`. An id that names no
+action is ignored, so copy it with care. Quotes around an id are optional:
+`agents.threads = "<leader>t"` and a `[keys.agents]` table with
+`threads = "<leader>t"` mean the same. A key that is not one chord or a list
+of chords stops the server with `h7/config_invalid`, naming the key.
 
 A chord is keys split by spaces; `<leader>` stands for the leader. A
 folder's `.h7/config.toml` `[keys]` may only unbind (`[]`); it cannot set the
 leader.
 
-Some keys are H7's and no action can take them: `ctrl+c`, `ctrl+d`, `ctrl+r`,
-`ctrl+n`, `ctrl+j`, `ctrl+o`, `alt+o`, `ctrl+v`, `alt+v`, `ctrl+w`, `ctrl+up`,
-`ctrl+down`, `ctrl+home` and `ctrl+end`. Outside a plugin's own screen, plain characters,
-Enter, Esc, Tab, the arrows, Home, End, Page Up, Page Down, Backspace and
-Delete are taken too. Esc cancels a chord and H7 acts on Ctrl+C first, so a
-chord with Esc or Ctrl+C after its first key is never bound.
+`[aliases]` gives a command another name, without the slash:
+
+```toml
+[aliases]
+"r" = "review"
+```
+
+H7 0.6 read neither table before this release. It now checks both and lays
+your `[keys]` over the plugins' default keys; the TUI's own keys, such as
+Ctrl+B and Ctrl+T, and the leader do not move yet, a folder's unbinds are
+not applied yet, and `/r` does not run `/review` yet.
+
+Some keys are H7's and no action can take them. A chord in `[keys]` that
+starts with one is left out, H7 shows `h7/config_key_reserved` once for it,
+and the action keeps its other keys. The list is generated from `[reserved]` in the schema's
+`actions.toml`:
+
+<!-- reserved-keys: generated from [reserved] in server/services/schema/actions.toml; clients/tui/test/keymap_parity.test.ts checks it -->
+- In every mode: `ctrl+c`, `ctrl+d`, `ctrl+r`, `ctrl+n`, `ctrl+j`, `ctrl+o`, `alt+o`, `ctrl+v`, `alt+v`, `alt+m`, `alt+e`, `alt+p`, `alt+s`, `alt+l`, `ctrl+w`, `ctrl+up`, `ctrl+down`, `ctrl+home`, `ctrl+end`.
+- Outside a plugin's own screen, also: `enter`, `shift+enter`, `alt+enter`, `ctrl+enter`, `esc`, `tab`, `shift+tab`, `up`, `down`, `left`, `right`, `home`, `end`, `pageup`, `pagedown`, `backspace`, `delete`, and every plain character.
+<!-- /reserved-keys -->
+
+Esc cancels a chord and H7 acts on Ctrl+C first, so a chord with Esc or
+Ctrl+C after its first key is never bound.
 
 On the home screen, `alt+1` to `alt+9` open a recent chat, unless an action
 is bound to that key.
@@ -138,6 +176,22 @@ is bound to that key.
 Idle keys, such as the screensaver's, are not actions: `[keys]` cannot move
 or unbind them. To turn the screensaver off, leave its plugin off with
 `[plugins] disabled = ["saver"]`.
+
+## A repo's .h7/config.toml
+
+A repo can hold its own `.h7/config.toml`. H7 reads it for each chat in
+the repo:
+
+| Table | What it does | Asks you first |
+| --- | --- | --- |
+| `[git]` | `coauthor = false` turns the co-author line off | no |
+| `[keys]` | `[]` unbinds a key; nothing else | no |
+| `[settings]` | sets plugin settings for the folder | yes, once per change ([Settings](settings.md)) |
+
+`[git]` and `[keys]` can only turn something off, so they apply at once.
+`[settings]` can change what a plugin does, so it applies only after you
+accept it.
+
 ## Experimental Codex sessions
 
 Codex support is experimental, and Claude Code remains the default. To use
@@ -168,11 +222,14 @@ new thread shows a warning that names the setting to fix, and
 `server.log` records it once.
 
 To try Codex without changing the default, enable it and type
-`/backend codex`: H7 opens a Codex thread in the same folder and keeps the
-previous one in the threads list. See [Backends](https://github.com/hkfe/h7/blob/staging/docs/backends.md).
+`/backend codex --new`: H7 opens a Codex thread in the same folder and keeps
+the previous one in the threads list. `/backend codex` without `--new` lets
+Codex take over the thread you are in: your next message then sends the
+conversation so far to OpenAI. See
+[Backends](https://github.com/hkfe/h7/blob/staging/docs/reference/backends.md#switch-backends).
 
 Open a new thread after saving the configuration. Existing threads keep
-their backend, including after H7 restarts. Set `default_backend = "claude"`
+their backend, including after H7 restarts, until you change it with `/backend`. Set `default_backend = "claude"`
 (or remove it) to make new threads use Claude again. Disabling Codex leaves
 saved Codex threads readable, but prevents starting their next process.
 
@@ -192,7 +249,7 @@ permissions escalation is never remembered. Forking Codex threads is not
 supported. Plugin-created background agents still use Claude. Plugin model calls
 made from an event or command of a Codex thread are refused, so it gets no
 automatic title. Claude history search does not index Codex transcripts.
-The full list is under [Codex limitations](https://github.com/hkfe/h7/blob/staging/docs/backends.md#codex-limitations).
+The full list is under [Codex limitations](https://github.com/hkfe/h7/blob/staging/docs/reference/backends.md#codex-limitations).
 
 `default_backend` also accepts enabled Gemini, OpenCode, and custom ACP
 backend IDs from the backend registry. Existing sessions retain the executable

@@ -1,0 +1,9 @@
+{
+  "id": "view.plugins",
+  "doc": "open of the plugins list shows it.",
+  "covers": ["enum:intents.ViewKind.plugins"],
+  "steps": [
+    {"intent": {"kind": "INTENT_KIND_OPEN", "view": {"kind": "VIEW_KIND_PLUGINS"}}, "expect": "done"},
+    {"mark": "open", "expect": {"views": ["plugins"]}}
+  ]
+}

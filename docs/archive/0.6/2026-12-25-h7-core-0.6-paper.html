@@ -1,0 +1,1054 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>H7 0.6.0: A Log-Centred Actor Core for a Coding-Agent Server (draft)</title>
+<style>
+  :root { --ink:#1c1c1c; --muted:#5b5b5b; --rule:#d9d6cf; --paper:#fbfaf7; --accent:#1f4e79; --warn:#9a3b1b; --ok:#2e6b3a; }
+  html { background:#efece6; }
+  body { max-width: 860px; margin: 40px auto; padding: 56px 64px; background: var(--paper); color: var(--ink);
+         font: 17px/1.6 Georgia, "Times New Roman", serif; box-shadow: 0 1px 6px rgba(0,0,0,.08); }
+  h1 { font-size: 30px; line-height: 1.25; text-align:center; margin: 0 0 8px; }
+  .byline { text-align:center; color: var(--muted); font-size: 15px; margin-bottom: 28px; }
+  .abstract { border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); padding: 14px 24px; margin: 0 0 28px; font-size: 15.5px; }
+  .abstract b { font-variant: small-caps; letter-spacing: .04em; }
+  h2 { font-size: 21px; margin: 40px 0 10px; border-bottom: 1px solid var(--rule); padding-bottom: 4px; }
+  h3 { font-size: 17.5px; margin: 26px 0 6px; }
+  p { margin: 10px 0; text-align: justify; hyphens: auto; }
+  code, pre { font-family: Consolas, "Cascadia Mono", monospace; font-size: 14px; }
+  code { background: #f0ede6; padding: 1px 4px; border-radius: 3px; }
+  pre { background: #f3f1eb; border: 1px solid var(--rule); padding: 12px 14px; overflow-x: auto; line-height: 1.45; }
+  figure { margin: 24px 0; text-align: center; }
+  figure svg { max-width: 100%; height: auto; }
+  figcaption { font-size: 14.5px; color: var(--muted); margin-top: 8px; text-align: left; }
+  figcaption b { color: var(--ink); }
+  table { border-collapse: collapse; width: 100%; font-size: 14.5px; margin: 14px 0; }
+  th, td { border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { background: #f3f1eb; font-weight: bold; }
+  .tag { display:inline-block; font: 12px/1.6 sans-serif; padding: 0 6px; border-radius: 3px; }
+  .t-ok { background:#dcebdc; color: var(--ok); } .t-new { background:#dde6f0; color: var(--accent); } .t-del { background:#f3dcd3; color: var(--warn); } .t-q { background:#f4ecd0; color:#7a5b00; }
+  .toc { font-size: 15px; columns: 2; margin: 0 0 10px; }
+  .toc a { color: var(--accent); text-decoration: none; }
+  .note { border-left: 3px solid var(--accent); padding: 4px 14px; background:#f2f5f9; font-size: 15px; }
+  ol, ul { margin: 8px 0 8px 22px; padding: 0; }
+  li { margin: 3px 0; }
+  svg text { font-family: Georgia, serif; }
+  svg .mono { font-family: Consolas, monospace; }
+</style>
+</head>
+<body>
+
+<h1>H7 0.6.0: A Log-Centred Actor Core<br>for a Coding-Agent Server</h1>
+<div class="byline">Design draft for review &middot; 24 December 2026, Parts II and III added 25 December &middot; based on 14 code audits of <code>staging</code> @ c0160095</div>
+
+<div class="abstract">
+<b>Abstract.</b> H7's server grew milestone by milestone into a single 132k-line crate whose modules all depend on each other. A 6,000-line hub owns threads, windows, saving, forks and event delivery behind ten shared locks; two plugin runtimes coexist; Claude-specific code leaks into the general server; and nothing limits how much work can run. We measured send latency rising from 33&nbsp;ms with one busy thread to about 1&nbsp;s with fifty, caused by roughly eight forced disk writes per message behind one global lock. This paper proposes a rewrite of the server core around three ideas: <i>(1)</i> one append-only, numbered <b>event log per thread</b> as the only source of truth; <i>(2)</i> <b>actors</b> that each own their state and talk only through bounded mailboxes, supervised so a crash restarts instead of going silent; and <i>(3)</i> one <b>service schema</b> from which the Rust traits, Luau v2 bindings, permissions, client protocol v9 and TypeScript SDK are all generated. Backends move to <code>backends/&lt;name&gt;/</code> with a declarative <code>backend.toml</code>. The old v1 plugin runtime is deleted; plugin API v2 is final and is adapted to the new core. Part II makes the core mesh-ready: one process per machine, one address for every actor, one binary envelope over in-process, pipe, QUIC and WebSocket transports, hash-chained logs that sync like git, signed narrowing grants, and threads in a tree that cover subagents and Claude-style workflows. The result ships as H7 0.6.0 with automatic import of 0.5 data.
+</div>
+
+<div class="toc">
+<a href="#s1">1. Where we are</a><br>
+<a href="#s2">2. Decisions so far</a><br>
+<a href="#s3">3. Architecture overview</a><br>
+<a href="#s4">4. The event log</a><br>
+<a href="#s5">5. Actors and supervision</a><br>
+<a href="#s6">6. One service schema</a><br>
+<a href="#s7">7. Backends</a><br>
+<a href="#s8">8. Plugins (v2, final)</a><br>
+<a href="#s9">9. Limits and errors</a><br>
+<a href="#s10">10. Repository layout</a><br>
+<a href="#s11">11. What we keep, what we delete</a><br>
+<a href="#s12">12. Migration and rollout</a><br>
+<b>Part II</b><br><a href="#s13">13. One process per machine</a><br><a href="#s14">14. One address for everything</a><br><a href="#s15">15. The wire</a><br><a href="#s16">16. Logs that sync like git</a><br><a href="#s17">17. Identity and grants</a><br><a href="#s18">18. Threads in a tree, workflows</a><br><a href="#s19">19. Watching, placing, workspaces</a><br><a href="#s20">20. What 0.6.0 ships</a><br><a href="#s21">21. Decisions and open questions</a><br><b>Part III</b><br><a href="#s22">22. The layers</a><br><a href="#s23">23. The whole machine</a><br><a href="#s24">24. Server/client boundary</a><br><a href="#s25">25. Many clients</a><br><a href="#s26">26. Agents talking to agents</a><br><a href="#s27">27. Swarms on one PC</a><br><a href="#s28">28. Warden and isolation</a><br><a href="#s29">29. Layout additions</a><br><a href="#s30">30. Round three decisions</a><br><b>Part IV</b><br><a href="#s31">31. No reinvented wheels</a><br><a href="#s32">32. The split</a>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="s1">1. Where we are</h2>
+
+<p>The crates around the server are layered well: the wire protocol, the backend interface and the drivers are separate, and a CI script enforces the rules between crates. The trouble is in the middle. Inside <code>h7-server</code> every module imports every other, so there is no internal structure to lean on (Figure&nbsp;1).</p>
+
+<figure>
+<svg viewBox="0 0 760 330" xmlns="http://www.w3.org/2000/svg">
+  <defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9a3b1b"/></marker></defs>
+  <rect x="10" y="10" width="740" height="310" rx="10" fill="#fff6f2" stroke="#d9a48f"/>
+  <text x="24" y="34" font-size="15" fill="#9a3b1b">h7-server: one crate, 132k lines, every module imports every other</text>
+  <g font-size="14" text-anchor="middle">
+    <rect x="300" y="120" width="160" height="70" rx="8" fill="#f3dcd3" stroke="#9a3b1b" stroke-width="2"/>
+    <text x="380" y="148" font-weight="bold">hub.rs</text><text x="380" y="168" font-size="12">6,072 lines &middot; 10 locks</text>
+    <rect x="60" y="70" width="120" height="44" rx="6" fill="#fff" stroke="#c98b74"/><text x="120" y="97">conn</text>
+    <rect x="60" y="200" width="120" height="44" rx="6" fill="#fff" stroke="#c98b74"/><text x="120" y="227">requests</text>
+    <rect x="580" y="60" width="140" height="44" rx="6" fill="#fff" stroke="#c98b74"/><text x="650" y="80">plugins (v1)</text><text x="650" y="96" font-size="11">3.2k + h7-lua 35k</text>
+    <rect x="580" y="140" width="140" height="44" rx="6" fill="#fff" stroke="#c98b74"/><text x="650" y="167">plugins_v2</text>
+    <rect x="580" y="222" width="140" height="44" rx="6" fill="#fff" stroke="#c98b74"/><text x="650" y="242">services (27)</text><text x="650" y="258" font-size="11">bound 3 ways</text>
+    <rect x="250" y="250" width="110" height="40" rx="6" fill="#fff" stroke="#c98b74"/><text x="305" y="275">kept (saving)</text>
+    <rect x="390" y="250" width="110" height="40" rx="6" fill="#fff" stroke="#c98b74"/><text x="445" y="275">mcp, presence</text>
+    <rect x="300" y="48" width="160" height="40" rx="6" fill="#fff" stroke="#c98b74"/><text x="380" y="73">Claude-specific calls</text>
+  </g>
+  <g stroke="#9a3b1b" stroke-width="1.4" fill="none" marker-end="url(#a1)" marker-start="url(#a1)">
+    <path d="M180,92 L300,140"/><path d="M180,222 L300,172"/><path d="M460,140 L580,90"/><path d="M460,160 L580,162"/>
+    <path d="M460,180 L580,236"/><path d="M650,104 L650,140"/><path d="M650,184 L650,222"/><path d="M350,190 L320,250"/>
+    <path d="M410,190 L440,250"/><path d="M380,88 L380,120"/><path d="M180,92 C 400,20 520,30 580,76"/>
+    <path d="M180,232 C 420,320 540,300 580,250"/>
+  </g>
+</svg>
+<figcaption><b>Figure 1.</b> Today's module graph inside <code>h7-server</code> (simplified from the architecture audit). Arrows go both ways: the modules form one cycle, so a change anywhere can touch everything, and the hub sits in the middle of all of it.</figcaption>
+</figure>
+
+<table>
+<tr><th>Symptom you saw</th><th>Root cause in the core</th></tr>
+<tr><td>No feedback for workflows or background shell commands</td><td>Events are hand-wired from one function (<code>Hub::forward</code>); unwired kinds are dropped.</td></tr>
+<tr><td>Sends get slow with many threads (33 ms &rarr; 1 s at 50 threads)</td><td>About 8 forced disk writes per send, behind one global lock, before the first event.</td></tr>
+<tr><td>Codex chats get slower as they grow</td><td>Whole transcript rewritten and hashed on every save (93 MB written to keep 2.9 MB).</td></tr>
+<tr><td>autotitle notice flood</td><td>Helper calls hard-capped at 4 and refused instead of queued; a 24-token output cap.</td></tr>
+<tr><td>Manager plugin died and stayed dead</td><td>5 errors in 60 s turns a plugin off until restart; no reload; "details in server.log".</td></tr>
+<tr><td>Codex can't fork; background agents run only on Claude</td><td>Claude-specific code lives in the hub, MCP, connections and even <code>h7-core</code>.</td></tr>
+<tr><td>Wrong-permission risk for plugins</td><td>Up to five hand-synced copies of the permission list.</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="s2">2. Decisions so far</h2>
+
+<table>
+<tr><th>Question</th><th>Decision</th></tr>
+<tr><td>Backbone</td><td><span class="tag t-new">new</span> One append-only event log per thread, read by actors</td></tr>
+<tr><td>Processes</td><td>One process per machine (backends compiled in); machines link into a mesh (Part II)</td></tr>
+<tr><td>Async runtime</td><td>tokio tasks; blocking driver and Luau work on dedicated threads</td></tr>
+<tr><td>Backends</td><td><code>backends/&lt;name&gt;/</code> each with <code>backend.toml</code>: capabilities, models and limits, install/detect, settings schema</td></tr>
+<tr><td>Thread &harr; CLI</td><td>Each thread actor owns one backend session</td></tr>
+<tr><td>Services</td><td>One schema; Rust, Luau v2, <code>.d.luau</code>, permissions, protocol v9 and TS SDK generated from it</td></tr>
+<tr><td>Clients vs plugins</td><td>One surface: clients are privileged callers of the same services</td></tr>
+<tr><td>Client protocol</td><td><span class="tag t-new">v9</span> clean break</td></tr>
+<tr><td>Plugin API</td><td><span class="tag t-ok">v2 is final</span>; v1 and every old runtime deleted; v2 adapted to the new core</td></tr>
+<tr><td>Plugin execution</td><td>Each plugin is a supervised actor with its own VM, mailbox, budget and grants</td></tr>
+<tr><td>Built-in commands</td><td>Core Rust: <code>/help /quit /version /plugin /log</code></td></tr>
+<tr><td>Storage</td><td>Append-only log file per thread plus snapshots</td></tr>
+<tr><td>Limits</td><td>One limits keeper, one <code>[limits]</code> config section</td></tr>
+<tr><td>Errors</td><td>Typed, every error has a code, cause and next step from one registry</td></tr>
+<tr><td>Layout</td><td>Fine-grained crates (Section 10)</td></tr>
+<tr><td>Approach</td><td>Rewrite branch, porting proven parts</td></tr>
+<tr><td>Clients</td><td>Generated TS SDK; TUI and desktop both move to it</td></tr>
+<tr><td>Release</td><td>0.6.0, automatic import from 0.5, old data backed up</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="s3">3. Architecture overview</h2>
+
+<p>The new server is one process made of actors arranged around per-thread event logs. Clients and plugins reach the core only through the generated service layer, which checks permissions on every call. Behind it, each system is an actor that owns its own state (Figure&nbsp;2).</p>
+
+<figure>
+<svg viewBox="0 0 780 520" xmlns="http://www.w3.org/2000/svg">
+  <defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1f4e79"/></marker></defs>
+  <g font-size="14" text-anchor="middle">
+    <!-- callers -->
+    <rect x="40" y="16" width="150" height="46" rx="8" fill="#fff" stroke="#888"/><text x="115" y="44">TUI</text>
+    <rect x="215" y="16" width="150" height="46" rx="8" fill="#fff" stroke="#888"/><text x="290" y="44">Desktop app</text>
+    <rect x="390" y="16" width="150" height="46" rx="8" fill="#fff" stroke="#888"/><text x="465" y="38">Future clients</text><text x="465" y="54" font-size="11">phone, CLI, remote</text>
+    <rect x="590" y="16" width="160" height="46" rx="8" fill="#fff" stroke="#888"/><text x="670" y="38">Plugins (Luau v2)</text><text x="670" y="54" font-size="11">one actor each</text>
+    <text x="290" y="88" font-size="12" fill="#1f4e79" class="mono">protocol v9 (generated TS SDK)</text>
+    <!-- service layer -->
+    <rect x="40" y="100" width="710" height="66" rx="10" fill="#dde6f0" stroke="#1f4e79" stroke-width="1.6"/>
+    <text x="395" y="124" font-weight="bold">Service layer (generated from one schema)</text>
+    <text x="395" y="146" font-size="12.5">threads &middot; files &middot; models &middot; secrets &middot; settings &middot; plugins &middot; limits &middot; search &middot; &hellip; &nbsp;&nbsp;|&nbsp;&nbsp; permission check on every call</text>
+    <!-- actors -->
+    <rect x="40" y="206" width="160" height="70" rx="8" fill="#fff" stroke="#1f4e79"/><text x="120" y="232" font-weight="bold">Thread actors</text><text x="120" y="252" font-size="12">one per thread</text>
+    <rect x="215" y="206" width="125" height="70" rx="8" fill="#fff" stroke="#1f4e79"/><text x="277" y="232" font-weight="bold">Windows</text><text x="277" y="252" font-size="12">who follows what</text>
+    <rect x="355" y="206" width="125" height="70" rx="8" fill="#fff" stroke="#1f4e79"/><text x="417" y="232" font-weight="bold">Limits keeper</text><text x="417" y="252" font-size="12">hands out permits</text>
+    <rect x="495" y="206" width="120" height="70" rx="8" fill="#fff" stroke="#1f4e79"/><text x="555" y="232" font-weight="bold">Saver</text><text x="555" y="252" font-size="12">logs, snapshots</text>
+    <rect x="630" y="206" width="120" height="70" rx="8" fill="#fff" stroke="#1f4e79"/><text x="690" y="232" font-weight="bold">Supervisor</text><text x="690" y="252" font-size="12">restarts actors</text>
+    <!-- log -->
+    <rect x="40" y="316" width="710" height="56" rx="10" fill="#f4ecd0" stroke="#b08a1e" stroke-width="1.6"/>
+    <text x="395" y="340" font-weight="bold">Event logs (one per thread, append-only, numbered)</text>
+    <text x="395" y="360" font-size="12.5" class="mono">#101 sent &middot; #102 turn started &middot; #103 read file &middot; #104 edit + diff &middot; #105 approval &middot; &hellip;</text>
+    <!-- backends -->
+    <rect x="40" y="412" width="710" height="92" rx="10" fill="#eef3ea" stroke="#2e6b3a" stroke-width="1.6"/>
+    <text x="395" y="434" font-weight="bold">Backends (backends/&lt;name&gt;/, each with backend.toml)</text>
+    <rect x="80" y="448" width="180" height="40" rx="6" fill="#fff" stroke="#2e6b3a"/><text x="170" y="473">claude</text>
+    <rect x="305" y="448" width="180" height="40" rx="6" fill="#fff" stroke="#2e6b3a"/><text x="395" y="473">codex</text>
+    <rect x="530" y="448" width="180" height="40" rx="6" fill="#fff" stroke="#2e6b3a"/><text x="620" y="473">acp (gemini, opencode&hellip;)</text>
+  </g>
+  <g stroke="#1f4e79" stroke-width="1.4" fill="none" marker-end="url(#a2)">
+    <path d="M115,62 L115,100"/><path d="M290,62 L290,100"/><path d="M465,62 L465,100"/><path d="M670,62 L670,100"/>
+    <path d="M120,166 L120,206"/><path d="M277,166 L277,206"/><path d="M417,166 L417,206"/>
+    <path d="M120,276 L120,316"/>
+    <path d="M555,316 L555,276"/><path d="M277,316 L277,276"/>
+    <path d="M120,412 L120,372" />
+  </g>
+  <text x="140" y="300" font-size="11.5" fill="#1f4e79">appends</text>
+  <text x="290" y="300" font-size="11.5" fill="#1f4e79">follows</text>
+  <text x="565" y="300" font-size="11.5" fill="#1f4e79">follows</text>
+  <text x="130" y="396" font-size="11.5" fill="#2e6b3a">H7 events</text>
+</svg>
+<figcaption><b>Figure 2.</b> The proposed core. Callers (top) only ever talk to the generated service layer. Actors (middle) each own their state. Thread actors append to their thread's log; the window manager, saver and plugins follow logs. Backends (bottom) turn each CLI's output into H7 events, and nothing above them knows which agent produced an event.</figcaption>
+</figure>
+
+<h3>3.1 How a message flows</h3>
+
+<figure>
+<svg viewBox="0 0 780 400" xmlns="http://www.w3.org/2000/svg">
+  <defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#333"/></marker></defs>
+  <g font-size="13" text-anchor="middle">
+    <rect x="10"  y="10" width="100" height="34" rx="5" fill="#fff" stroke="#888"/><text x="60"  y="32">TUI</text>
+    <rect x="130" y="10" width="110" height="34" rx="5" fill="#dde6f0" stroke="#1f4e79"/><text x="185" y="32">Service layer</text>
+    <rect x="260" y="10" width="110" height="34" rx="5" fill="#fff" stroke="#1f4e79"/><text x="315" y="32">Thread 42</text>
+    <rect x="390" y="10" width="110" height="34" rx="5" fill="#fff" stroke="#1f4e79"/><text x="445" y="32">Limits keeper</text>
+    <rect x="520" y="10" width="110" height="34" rx="5" fill="#eef3ea" stroke="#2e6b3a"/><text x="575" y="32">claude backend</text>
+    <rect x="650" y="10" width="120" height="34" rx="5" fill="#f4ecd0" stroke="#b08a1e"/><text x="710" y="32">Log 42 + readers</text>
+  </g>
+  <g stroke="#bbb" stroke-dasharray="4 4"><path d="M60,44 V390"/><path d="M185,44 V390"/><path d="M315,44 V390"/><path d="M445,44 V390"/><path d="M575,44 V390"/><path d="M710,44 V390"/></g>
+  <g stroke="#333" stroke-width="1.3" fill="none" marker-end="url(#a3)">
+    <path d="M60,74 H183"/><path d="M185,104 H313"/><path d="M315,134 H443"/><path d="M445,164 H317"/>
+    <path d="M315,194 H573"/><path d="M575,234 H317"/><path d="M315,264 H708"/><path d="M710,300 H62"/><path d="M575,334 H317"/><path d="M315,364 H708"/>
+  </g>
+  <g font-size="12" fill="#222">
+    <text x="66" y="68">1. threads.send("fix login")</text>
+    <text x="191" y="98">2. grant ok &rarr; post to actor</text>
+    <text x="321" y="128">3. permit to wake CLI?</text>
+    <text x="321" y="158">4. permit granted</text>
+    <text x="321" y="188">5. hand text to backend session</text>
+    <text x="321" y="228">6. H7 events: text, tool, diff&hellip;</text>
+    <text x="321" y="258">7. append #101, #102, #103 &hellip;</text>
+    <text x="68"  y="294">8. window follows log: only new entries</text>
+    <text x="321" y="328">9. turn ended + cost</text>
+    <text x="321" y="358">10. append #108; saver writes in background</text>
+  </g>
+</svg>
+<figcaption><b>Figure 3.</b> A send, start to finish. Disk writes (step 10) happen in the saver's own time, never between your Enter and the first event. A client that reconnects asks for "everything after #105" and gets only that.</figcaption>
+</figure>
+
+<!-- ============================================================ -->
+<h2 id="s4">4. The event log</h2>
+
+<p>Each thread has one append-only, numbered list of everything that happened in it. Nothing else holds the truth: the transcript a window shows, the saved file on disk, the "what changed this turn" summary and the search index are all <i>views</i> of the log.</p>
+
+<pre>thread 42
+  #101  user.sent       "fix the login bug"
+  #102  turn.started    backend=claude model=sonnet
+  #103  tool.read       src/auth.rs
+  #104  tool.edit       src/auth.rs        diff: +12 -3
+  #105  approval.asked  run `cargo test`
+  #106  approval.given  by=you
+  #107  command.ended   exit=0  tests: 12 passed
+  #108  turn.ended      cost=$0.04  31 s  tokens in/out</pre>
+
+<figure>
+<svg viewBox="0 0 760 250" xmlns="http://www.w3.org/2000/svg">
+  <defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#b08a1e"/></marker></defs>
+  <g font-size="13" text-anchor="middle">
+    <rect x="250" y="95" width="260" height="60" rx="8" fill="#f4ecd0" stroke="#b08a1e" stroke-width="2"/>
+    <text x="380" y="120" font-weight="bold">Log of thread 42</text><text x="380" y="140" font-size="12" class="mono">#1 &hellip; #108 &rarr;</text>
+    <rect x="20"  y="20"  width="170" height="44" rx="6" fill="#fff" stroke="#b08a1e"/><text x="105" y="40">Windows</text><text x="105" y="56" font-size="11">live, resume from #N</text>
+    <rect x="20"  y="186" width="170" height="44" rx="6" fill="#fff" stroke="#b08a1e"/><text x="105" y="206">Saver</text><text x="105" y="222" font-size="11">append to disk, snapshot</text>
+    <rect x="295" y="10"  width="170" height="44" rx="6" fill="#fff" stroke="#b08a1e"/><text x="380" y="30">Plugins</text><text x="380" y="46" font-size="11">only the kinds they asked for</text>
+    <rect x="570" y="20"  width="170" height="44" rx="6" fill="#fff" stroke="#b08a1e"/><text x="655" y="40">Changesets</text><text x="655" y="56" font-size="11">what changed per turn</text>
+    <rect x="570" y="186" width="170" height="44" rx="6" fill="#fff" stroke="#b08a1e"/><text x="655" y="206">Search index</text><text x="655" y="222" font-size="11">all threads, all backends</text>
+    <rect x="295" y="196" width="170" height="44" rx="6" fill="#fff" stroke="#b08a1e"/><text x="380" y="216">Rewind</text><text x="380" y="232" font-size="11">back to any turn</text>
+  </g>
+  <g stroke="#b08a1e" stroke-width="1.4" fill="none" marker-end="url(#a4)">
+    <path d="M250,112 L190,52"/><path d="M250,140 L190,200"/><path d="M380,95 L380,54"/><path d="M510,112 L570,52"/><path d="M510,140 L570,200"/><path d="M380,155 L380,196"/>
+  </g>
+</svg>
+<figcaption><b>Figure 4.</b> One log, many readers. A new feature is a new reader; nothing in the core has to be rewired for it.</figcaption>
+</figure>
+
+<h3>4.1 What goes in, and what does not</h3>
+<ul>
+<li><b>In:</b> finished text blocks, tool calls with their results, diffs, approvals and answers, turn start and end with cost, notices, background tasks (subagents, workflows, shell commands) starting, progressing and ending.</li>
+<li><b>Not in (streamed, not stored):</b> token-by-token deltas. Windows see them live; the log stores the finished block. This keeps logs small and replay fast.</li>
+<li>Every entry has a number, a time, a kind and a typed body. Kinds are declared in the same schema as services, so clients and plugins get typed events for free.</li>
+</ul>
+
+<h3>4.2 On disk</h3>
+<p>One append-only file per thread, plus a compact <b>snapshot</b> written every so often (for example every 500 entries or at turn end), so opening a long thread reads the snapshot and only the tail. Appends are batched by the saver, so a busy thread does one write per batch instead of eight per message. Search keeps its own index, rebuilt from logs if lost.</p>
+
+<!-- ============================================================ -->
+<h2 id="s5">5. Actors and supervision</h2>
+
+<p>An <b>actor</b> is a small worker that owns its own data and is the only thing allowed to touch it. Others send it messages; it handles them one at a time. There is no shared state, so there are no shared locks and no stalls caused by someone else holding one. Each mailbox is bounded: if something floods it, the sender slows down instead of memory growing forever.</p>
+
+<figure>
+<svg viewBox="0 0 760 270" xmlns="http://www.w3.org/2000/svg">
+  <g font-size="13" text-anchor="middle">
+    <rect x="300" y="14" width="160" height="46" rx="8" fill="#e9e3f3" stroke="#5a3e8c" stroke-width="2"/><text x="380" y="34" font-weight="bold">Root supervisor</text><text x="380" y="50" font-size="11">restarts, reports</text>
+    <rect x="20"  y="110" width="140" height="44" rx="6" fill="#fff" stroke="#5a3e8c"/><text x="90"  y="137">Saver</text>
+    <rect x="175" y="110" width="140" height="44" rx="6" fill="#fff" stroke="#5a3e8c"/><text x="245" y="137">Limits keeper</text>
+    <rect x="330" y="110" width="140" height="44" rx="6" fill="#fff" stroke="#5a3e8c"/><text x="400" y="137">Windows</text>
+    <rect x="485" y="110" width="120" height="44" rx="6" fill="#e9e3f3" stroke="#5a3e8c"/><text x="545" y="130">Threads sup.</text><text x="545" y="146" font-size="11">one child / thread</text>
+    <rect x="620" y="110" width="120" height="44" rx="6" fill="#e9e3f3" stroke="#5a3e8c"/><text x="680" y="130">Plugins sup.</text><text x="680" y="146" font-size="11">one child / plugin</text>
+    <rect x="470" y="200" width="70" height="36" rx="5" fill="#fff" stroke="#5a3e8c"/><text x="505" y="223">T 41</text>
+    <rect x="550" y="200" width="70" height="36" rx="5" fill="#fff" stroke="#5a3e8c"/><text x="585" y="223">T 42</text>
+    <rect x="630" y="200" width="56" height="36" rx="5" fill="#fff" stroke="#5a3e8c"/><text x="658" y="223">P a</text>
+    <rect x="694" y="200" width="56" height="36" rx="5" fill="#fff" stroke="#5a3e8c"/><text x="722" y="223">P b</text>
+  </g>
+  <g stroke="#5a3e8c" stroke-width="1.3" fill="none">
+    <path d="M380,60 L90,110"/><path d="M380,60 L245,110"/><path d="M380,60 L400,110"/><path d="M380,60 L545,110"/><path d="M380,60 L680,110"/>
+    <path d="M545,154 L505,200"/><path d="M545,154 L585,200"/><path d="M680,154 L658,200"/><path d="M680,154 L722,200"/>
+  </g>
+  <text x="20" y="200" font-size="12.5" fill="#333">If an actor panics, its supervisor restarts it</text>
+  <text x="20" y="218" font-size="12.5" fill="#333">with backoff and shows a notice with the error code.</text>
+  <text x="20" y="236" font-size="12.5" fill="#333">Nothing fails silently while the server looks healthy.</text>
+</svg>
+<figcaption><b>Figure 5.</b> The supervision tree. Today one panic in the save thread stops all saving with no sign; here it restarts and tells you.</figcaption>
+</figure>
+
+<table>
+<tr><th>Actor</th><th>Owns</th><th>Replaces today's</th></tr>
+<tr><td>Thread actor (one per thread)</td><td>its backend session, its log tail, its queue, its approvals</td><td>per-session <code>Live</code> (35 fields) + parts of <code>Hub</code> and <code>Session</code> (55 fields)</td></tr>
+<tr><td>Windows</td><td>which client follows which thread, from which entry</td><td><code>conns</code>, <code>attached</code>, <code>loaded</code>, <code>unheard</code> locks in the hub</td></tr>
+<tr><td>Limits keeper</td><td>permits: threads awake, background agents, helper calls per backend</td><td>scattered constants; no caps at all for processes</td></tr>
+<tr><td>Saver</td><td>batched appends, snapshots, threads index</td><td><code>kept.rs</code> full saves on every send</td></tr>
+<tr><td>Plugin actors (one per plugin)</td><td>its Luau VM, grants, budget, subscriptions</td><td>shared 2-thread worker pool + two fault books</td></tr>
+<tr><td>Supervisors</td><td>restart policy, crash notices</td><td>nothing (unguarded threads)</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="s6">6. One service schema</h2>
+
+<p>A <b>service</b> is one capability the server offers (Threads, Files, Models, Secrets, Settings and so on), with functions and the permission needed to call each. Today adding one function means writing it by hand in about five places, which drift. In the new core it is written once:</p>
+
+<pre>[service.threads.rename]
+args    = { thread = "ThreadId", title = "string" }
+returns = "ok"
+scope   = "threads:write"
+errors  = ["h7/thread_not_found"]</pre>
+
+<figure>
+<svg viewBox="0 0 760 250" xmlns="http://www.w3.org/2000/svg">
+  <defs><marker id="a6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1f4e79"/></marker></defs>
+  <g font-size="13" text-anchor="middle">
+    <rect x="20" y="95" width="150" height="60" rx="8" fill="#dde6f0" stroke="#1f4e79" stroke-width="2"/><text x="95" y="120" font-weight="bold">schema/*.toml</text><text x="95" y="140" font-size="11">services, events, errors</text>
+    <rect x="235" y="105" width="110" height="40" rx="8" fill="#fff" stroke="#1f4e79"/><text x="290" y="130">generator</text>
+    <rect x="420" y="8"   width="320" height="34" rx="5" fill="#fff" stroke="#1f4e79"/><text x="580" y="30">Rust trait the core implements</text>
+    <rect x="420" y="50"  width="320" height="34" rx="5" fill="#fff" stroke="#1f4e79"/><text x="580" y="72">Luau v2 binding + .d.luau types</text>
+    <rect x="420" y="92"  width="320" height="34" rx="5" fill="#fff" stroke="#1f4e79"/><text x="580" y="114">Permission registry (the only one)</text>
+    <rect x="420" y="134" width="320" height="34" rx="5" fill="#fff" stroke="#1f4e79"/><text x="580" y="156">Protocol v9 messages</text>
+    <rect x="420" y="176" width="320" height="34" rx="5" fill="#fff" stroke="#1f4e79"/><text x="580" y="198">TypeScript SDK for TUI, desktop, future clients</text>
+    <rect x="420" y="218" width="320" height="28" rx="5" fill="#fff" stroke="#1f4e79"/><text x="580" y="237" font-size="12">Docs pages + error-code table</text>
+  </g>
+  <g stroke="#1f4e79" stroke-width="1.3" fill="none" marker-end="url(#a6)">
+    <path d="M170,125 L235,125"/><path d="M345,120 L420,25"/><path d="M345,122 L420,67"/><path d="M345,125 L420,109"/><path d="M345,128 L420,151"/><path d="M345,130 L420,193"/><path d="M345,132 L420,232"/>
+  </g>
+</svg>
+<figcaption><b>Figure 6.</b> Write once, generate everywhere. Plugins and clients call the same services, so anything a plugin can read (cost, todos, diffs) a client can read too. Permissions cannot drift because there is one list.</figcaption>
+</figure>
+
+<!-- ============================================================ -->
+<h2 id="s7">7. Backends</h2>
+
+<p>Each agent CLI gets its own folder with a declaration the core reads. The core knows only the shared interface and what each <code>backend.toml</code> says; the word "claude" appears nowhere outside <code>backends/claude/</code>.</p>
+
+<pre>backends/
+  api/            the Backend trait, the H7 event types, the backend.toml format
+  claude/
+    backend.toml
+    src/          stream-json driver, history import (~/.claude), helper calls
+  codex/
+    backend.toml
+    src/          app-server driver
+  acp/
+    backend.toml
+    src/          ACP driver (gemini, opencode, custom)</pre>
+
+<pre># backends/claude/backend.toml (sketch)
+[backend]
+name = "claude"
+display = "Claude Code"
+
+[detect]
+program = "claude"
+min_version = "2.1.0"
+checked_against = "2.3.4"      # warn when the installed CLI is newer
+
+[capabilities]
+fork = true
+resume = true
+mcp = true
+helper_calls = true            # titles, summaries for plugins
+background_agents = true
+history_import = true
+images = true
+modes = ["default", "plan", "acceptEdits", "bypassPermissions"]
+
+[models.sonnet]
+context = 1_000_000
+max_output = 128_000
+price_in = 3.0
+price_out = 15.0
+
+[limits]
+helper_calls = 4               # at once; more wait in a queue
+
+[settings]                      # validated, shown in settings UIs
+effort = { type = "enum", values = ["low", "medium", "high"], default = "medium" }</pre>
+
+<p>A backend that cannot do something says so in <code>[capabilities]</code>, and clients hide or grey out the feature instead of failing. Adding a fourth agent means a new folder, not core changes.</p>
+
+<!-- ============================================================ -->
+<h2 id="s8">8. Plugins (v2, final)</h2>
+
+<p>Plugin API v2 is the final plugin API. The old v1 runtime (<code>h7-lua</code>, about 35k lines, plus <code>plugins.rs</code>) is deleted. To plugin authors v2 looks the same; underneath, each plugin becomes a supervised actor:</p>
+<ul>
+<li><b>Own VM, mailbox and budget.</b> One slow plugin no longer delays others on a shared worker.</li>
+<li><b>Subscribes to the log</b> for the event kinds it asked for, and <b>calls services</b> through the generated bindings, checked against its grants.</li>
+<li><b>Fault policy:</b> a repeated identical error counts once; on failure the plugin backs off and restarts after 30 s, then 2 min, then 10 min. The notice shows the error code and file:line. <code>/plugin reload</code> and <code>/plugin log</code> are core commands, so they work even when every plugin is down.</li>
+</ul>
+
+<figure>
+<svg viewBox="0 0 760 120" xmlns="http://www.w3.org/2000/svg">
+  <defs><marker id="a8" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#333"/></marker></defs>
+  <g font-size="13" text-anchor="middle">
+    <rect x="10"  y="40" width="110" height="40" rx="20" fill="#dcebdc" stroke="#2e6b3a"/><text x="65"  y="65">running</text>
+    <rect x="170" y="40" width="110" height="40" rx="20" fill="#f4ecd0" stroke="#b08a1e"/><text x="225" y="65">failed</text>
+    <rect x="330" y="40" width="130" height="40" rx="20" fill="#fff" stroke="#888"/><text x="395" y="58">backoff</text><text x="395" y="73" font-size="11">30 s, 2 min, 10 min</text>
+    <rect x="510" y="40" width="110" height="40" rx="20" fill="#dcebdc" stroke="#2e6b3a"/><text x="565" y="65">restarted</text>
+    <rect x="650" y="40" width="100" height="40" rx="20" fill="#f3dcd3" stroke="#9a3b1b"/><text x="700" y="58">parked</text><text x="700" y="73" font-size="11">/plugin reload</text>
+  </g>
+  <g stroke="#333" stroke-width="1.3" fill="none" marker-end="url(#a8)"><path d="M120,60 H170"/><path d="M280,60 H330"/><path d="M460,60 H510"/><path d="M565,40 C 520,0 120,0 70,38"/><path d="M620,60 H650"/></g>
+  <text x="300" y="14" font-size="11.5" fill="#333">works again</text>
+  <text x="625" y="100" font-size="11.5" fill="#333">fails after the last backoff</text>
+</svg>
+<figcaption><b>Figure 7.</b> A plugin's life. Today it goes from "failed" straight to "off until H7 restarts".</figcaption>
+</figure>
+
+<!-- ============================================================ -->
+<h2 id="s9">9. Limits and errors</h2>
+
+<h3>9.1 One limits keeper</h3>
+<p>Every expensive thing asks the limits keeper for a permit first, and waits in a queue (with a timeout) when none is free, instead of failing or piling up. All values live in one config section and are sent to clients so they can show "3 waiting".</p>
+<pre>[limits]
+threads_awake      = 12     # idle threads sleep, least recently used first
+background_agents  = 6      # 3 per plugin
+helper_queue       = 32     # helper calls waiting, 30 s timeout
+log_size_mb        = 10     # server.log rotates by size, 5 files kept</pre>
+
+<h3>9.2 Typed errors with one registry</h3>
+<p>Every error has a code, a message, a cause and a next step, declared in the schema. A notice always reads like:</p>
+<pre>manager stopped: h7/plugin_error
+  cause:  src/profile.luau:38 floor() got nil (Costs.Calls missing)
+  next:   it restarts in 30 s, or /plugin reload manager · /plugin log manager</pre>
+<p>"Details in server.log" goes away. A lint bans plain-string errors in the core.</p>
+
+<!-- ============================================================ -->
+<h2 id="s10">10. Repository layout</h2>
+
+<pre>server/
+  kernel/          event log types, actor runtime, supervisor, limits keeper
+  store/           log files, snapshots, search index, 0.5 import
+  services/
+    schema/        the one schema: services, events, errors (*.toml)
+    gen/           generator: Rust, Luau, .d.luau, protocol v9, TS, docs
+    impl/          one folder per service: threads/ files/ models/ secrets/ settings/ ...
+  backends/
+    api/  claude/  codex/  acp/
+  plugins/
+    runtime/       Luau v2 VM, budgets, view differ, fault policy
+    host/          plugin actors, grants, packages, registry
+  protocol/        v9 wire (generated)
+  commands/        core /help /quit /version /plugin /log
+  h7-server/       tiny binary: wires everything, nothing else
+clients/tui    clients/desktop    sdk/ts (generated)</pre>
+
+<p>A CI check enforces which crate may import which: for example <code>kernel</code> imports nothing above it, <code>services/impl</code> never imports a backend crate, and only <code>backends/</code> mentions agent names.</p>
+
+<!-- ============================================================ -->
+<h2 id="s11">11. What we keep, what we delete</h2>
+
+<table>
+<tr><th>Piece</th><th>Fate</th></tr>
+<tr><td>Claude / Codex / ACP stream parsers</td><td><span class="tag t-ok">port</span> into <code>backends/*</code></td></tr>
+<tr><td>Approval rules, gate logic</td><td><span class="tag t-ok">port</span> into the thread actor</td></tr>
+<tr><td>Safe atomic file writes</td><td><span class="tag t-ok">port</span> into <code>store/</code></td></tr>
+<tr><td>Luau v2 VM, view differ, budgets</td><td><span class="tag t-ok">port</span> into <code>plugins/runtime</code></td></tr>
+<tr><td>Hub, Session, connections, requests</td><td><span class="tag t-new">rewrite</span> as actors + service layer</td></tr>
+<tr><td>27 services (3 binding styles)</td><td><span class="tag t-new">rewrite</span> through the schema</td></tr>
+<tr><td>Client protocol</td><td><span class="tag t-new">rewrite</span> as v9, generated</td></tr>
+<tr><td>v1 runtime <code>h7-lua</code> + <code>plugins.rs</code> + <code>builtin.luau</code></td><td><span class="tag t-del">delete</span> (built-ins become core Rust)</td></tr>
+<tr><td><code>services/api.rs</code> stand-in, duplicate traits, extra permission lists</td><td><span class="tag t-del">delete</span></td></tr>
+<tr><td><code>h7-history</code> in core</td><td><span class="tag t-del">delete</span> from core; becomes <code>backends/claude</code> history import</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="s12">12. Migration and rollout</h2>
+<ol>
+<li><b>Branch.</b> The rewrite lives on its own branch. 0.5.x keeps shipping fixes from <code>staging</code> meanwhile.</li>
+<li><b>Order of work.</b> kernel and store first (log, actors, supervisor) &rarr; schema and generator &rarr; backends (port parsers) &rarr; services &rarr; plugin host (port the v2 VM) &rarr; commands &rarr; protocol v9 and the TS SDK &rarr; TUI on the SDK &rarr; 0.5 import.</li>
+<li><b>Proof before switch.</b> The existing behaviour tests are re-pointed at the new server, plus a load test (50 threads) and a 6-hour soak, before the branch merges.</li>
+<li><b>Clients.</b> The TUI moves to the generated SDK on the branch; Bressie moves the desktop app once the SDK is stable.</li>
+<li><b>First start of 0.6.0.</b> Threads become logs, settings move to the new config, plugins keep working. The old <code>~/.h7</code> data is backed up and never deleted.</li>
+</ol>
+
+<h3>12.1 Targets the new core must hit</h3>
+<table>
+<tr><th>Measure</th><th>0.5 today</th><th>0.6 target</th></tr>
+<tr><td>Send accepted, 1 busy thread</td><td>33 ms</td><td>&lt; 5 ms</td></tr>
+<tr><td>Send accepted, 50 busy threads</td><td>998 ms (p50)</td><td>&lt; 10 ms</td></tr>
+<tr><td>Disk writes per send</td><td>~8 forced syncs</td><td>batched, off the send path</td></tr>
+<tr><td>Codex save cost vs chat length</td><td>grows with length</td><td>constant (append)</td></tr>
+<tr><td>Reconnect cost</td><td>whole transcript</td><td>only entries after the last one seen</td></tr>
+<tr><td>Silent failures</td><td>unguarded threads, plugins off for good</td><td>every failure restarts or shows a coded notice</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h1 style="font-size:24px;margin-top:56px">Part II &middot; A mesh-ready core</h1>
+<p class="note">Added 25 December after the second round of questions. Goal: build the core <b>once</b> so that swarms of agents, devbox and cloud compute, server-to-server links and teammates' machines can all be added later <b>without a rewrite</b>. 0.6.0 ships the machinery used on one machine; the features that use other machines come in 0.6.x and later.</p>
+
+<h2 id="s13">13. One process per machine, many machines</h2>
+
+<p>"One single process" becomes <b>one process per machine</b>. Every machine runs the same <code>h7-server</code> binary. Your own machine is <b>home</b>: it owns your threads, settings and plugins. Other machines join as <b>workers</b> that run threads home hands them. Clients only ever talk to a server, never to each other; a phone approving a tool call sends that approval to the server, which routes it on. The protocol is symmetric, so full peer-to-peer links and links to other people's servers can be switched on later as policy, without a new protocol (Figure&nbsp;8).</p>
+
+<figure>
+<svg viewBox="0 0 780 400" xmlns="http://www.w3.org/2000/svg">
+  <defs><marker id="a8" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1f4e79"/></marker></defs>
+  <g font-size="13.5" text-anchor="middle">
+    <rect x="30" y="20" width="100" height="40" rx="7" fill="#fff" stroke="#888"/><text x="80" y="45">TUI</text>
+    <rect x="145" y="20" width="100" height="40" rx="7" fill="#fff" stroke="#888"/><text x="195" y="45">Desktop</text>
+    <rect x="260" y="20" width="100" height="40" rx="7" fill="#fff" stroke="#888"/><text x="310" y="45">Phone</text>
+    <rect x="40" y="120" width="310" height="130" rx="12" fill="#dde6f0" stroke="#1f4e79" stroke-width="2"/>
+    <text x="195" y="146" font-weight="bold">HOME &middot; your laptop</text>
+    <text x="195" y="168" font-size="12">h7-server: owns threads, settings, plugins</text>
+    <text x="195" y="188" font-size="12">placement actor &middot; directory &middot; grants</text>
+    <text x="195" y="214" font-size="12" class="mono">h7://you/laptop</text>
+    <text x="195" y="234" font-size="11.5" fill="#5b5b5b">keypair = identity</text>
+    <rect x="480" y="30" width="270" height="70" rx="10" fill="#eef3ea" stroke="#2e6b3a"/>
+    <text x="615" y="56" font-weight="bold">WORKER &middot; devbox</text><text x="615" y="78" font-size="12" class="mono">h7://you/devbox</text>
+    <rect x="480" y="150" width="270" height="70" rx="10" fill="#eef3ea" stroke="#2e6b3a"/>
+    <text x="615" y="176" font-weight="bold">WORKER &middot; Spot VM / RunPod</text><text x="615" y="198" font-size="12" class="mono">h7://you/spot-3</text>
+    <rect x="480" y="300" width="270" height="70" rx="10" fill="#fff" stroke="#999" stroke-dasharray="6 4"/>
+    <text x="615" y="326" fill="#5b5b5b">Bressie's home (later)</text><text x="615" y="348" font-size="12" class="mono" fill="#5b5b5b">h7://bressie/desktop</text>
+    <rect x="40" y="300" width="310" height="70" rx="10" fill="#fff" stroke="#999" stroke-dasharray="6 4"/>
+    <text x="195" y="326" fill="#5b5b5b">Your other machines (Mac, desktop)</text><text x="195" y="348" font-size="12" fill="#5b5b5b">same binary, join as workers</text>
+  </g>
+  <g stroke="#1f4e79" stroke-width="1.5" fill="none" marker-end="url(#a8)" marker-start="url(#a8)">
+    <path d="M80,60 L120,120"/><path d="M195,60 L195,120"/><path d="M310,60 L270,120"/>
+    <path d="M350,160 L480,70"/><path d="M350,190 L480,185"/>
+  </g>
+  <g stroke="#999" stroke-width="1.4" fill="none" stroke-dasharray="6 4">
+    <path d="M350,230 L480,330"/><path d="M195,250 L195,300"/><path d="M615,100 L615,150"/>
+  </g>
+  <g font-size="11.5" fill="#1f4e79">
+    <text x="372" y="102">QUIC</text><text x="400" y="180">QUIC</text>
+    <text x="210" y="96">pipe / QUIC / WS bridge</text>
+  </g>
+  <g font-size="11.5" fill="#777"><text x="640" y="130">peer link (later)</text><text x="370" y="290">federation (later)</text></g>
+</svg>
+<figcaption><b>Figure 8.</b> Home plus workers. Solid lines are what the core supports from day one; dashed lines are later features that reuse the same protocol and identity: peer links between workers, your other machines, and other people's servers. Clients connect only to a server.</figcaption>
+</figure>
+
+<h2 id="s14">14. One address for everything</h2>
+
+<p>Every actor has an address: threads, subagents, workflows, plugins, services, backend sessions and connected clients. Sending to an address works the same whether the target is in this process or on another machine. The <b>router</b> looks up the address: if it is local it hands the message straight to the mailbox as a Rust value, with no encoding and no copy; if it is remote it encodes it once and sends it over the link to that node. Moving a thread to the devbox therefore changes no calling code.</p>
+
+<pre>h7://&lt;owner&gt;/&lt;node&gt;/&lt;kind&gt;/&lt;id&gt;[/&lt;kind&gt;/&lt;id&gt;...]
+
+h7://you/laptop/thread/42                     a thread
+h7://you/laptop/thread/42/agent/7             its subagent (also a thread)
+h7://you/devbox/thread/42/agent/7/agent/3     a sub-subagent running on the devbox
+h7://you/laptop/workflow/review-91            a workflow (a thread that runs a script)
+h7://you/laptop/plugin/manager                a plugin actor
+h7://you/laptop/svc/files                     a service
+h7://you/laptop/client/tui-1                  a connected client (reached via its server)
+
+owner, node  = short names for public-key fingerprints (petnames over real keys)
+patterns     = thread/42/**   node/devbox/**   */workflow/*   (for subscriptions)</pre>
+
+<p>A subagent's address keeps its parent path even when it runs elsewhere, so the tree always reads the same. The <b>directory</b> actor on each node maps addresses to where they live right now; a thread that moves leaves a forwarding entry until every caller has caught up.</p>
+
+<h2 id="s15">15. The wire: one envelope, four transports</h2>
+
+<p>Every message, whether between two actors, from a client to a server, or from one server to another, is the same <b>envelope</b> (Figure&nbsp;9). The payload is a compact binary encoding generated from the service schema. Each field carries a small tag, so an older node skips fields it does not know, which is what lets mixed versions coexist. Any message can also be printed or sent as JSON (<code>h7 wire dump</code>, simple clients, tests).</p>
+
+<figure>
+<svg viewBox="0 0 880 250" xmlns="http://www.w3.org/2000/svg">
+  <g font-size="12.5" text-anchor="middle">
+    <rect x="10" y="30" width="60" height="56" fill="#f4ecd0" stroke="#b08a1e"/><text x="40" y="54">ver</text><text x="40" y="72" font-size="10.5">1 B</text>
+    <rect x="70" y="30" width="70" height="56" fill="#f4ecd0" stroke="#b08a1e"/><text x="105" y="54">kind</text><text x="105" y="72" font-size="10.5">call/reply/&hellip;</text>
+    <rect x="140" y="30" width="100" height="56" fill="#dde6f0" stroke="#1f4e79"/><text x="190" y="54">msg id</text><text x="190" y="72" font-size="10.5">128-bit, dedupe</text>
+    <rect x="240" y="30" width="90" height="56" fill="#dde6f0" stroke="#1f4e79"/><text x="285" y="54">from</text><text x="285" y="72" font-size="10.5">address</text>
+    <rect x="330" y="30" width="90" height="56" fill="#dde6f0" stroke="#1f4e79"/><text x="375" y="54">to</text><text x="375" y="72" font-size="10.5">address</text>
+    <rect x="420" y="30" width="90" height="56" fill="#eef3ea" stroke="#2e6b3a"/><text x="465" y="54">grant</text><text x="465" y="72" font-size="10.5">token or ref</text>
+    <rect x="510" y="30" width="90" height="56" fill="#eef3ea" stroke="#2e6b3a"/><text x="555" y="54">cause</text><text x="555" y="72" font-size="10.5">parent msg id</text>
+    <rect x="600" y="30" width="170" height="56" fill="#fff" stroke="#555"/><text x="685" y="54">payload</text><text x="685" y="72" font-size="10.5">schema-coded, tagged fields</text>
+  </g>
+  <g font-size="12.5">
+    <text x="10" y="120" font-weight="bold">kind</text>
+    <text x="70" y="120" class="mono">call &middot; reply &middot; event &middot; stream-open / chunk / close &middot; ack &middot; busy(retry_after) &middot; cancel</text>
+    <text x="10" y="150" font-weight="bold">transports</text>
+    <text x="100" y="150">in-process (no encoding) &middot; local pipe / Unix socket &middot; QUIC between machines &middot; WebSocket bridge for browsers</text>
+    <text x="10" y="180" font-weight="bold">per link</text>
+    <text x="100" y="180">handshake: keys, protocol version, feature list &middot; many streams, no head-of-line blocking &middot; credit-based flow control</text>
+    <text x="10" y="210" font-weight="bold">delivery</text>
+    <text x="100" y="210">at-least-once: sender retries until ack, receiver drops a msg id it has seen &rarr; nothing lost, nothing runs twice</text>
+    <text x="10" y="240" font-weight="bold">tracing</text>
+    <text x="100" y="240">cause links every message to the one that caused it &rarr; a full swarm's activity is one tree you can replay</text>
+  </g>
+</svg>
+<figcaption><b>Figure 9.</b> The H7 envelope. Blue fields route, green fields authorise and trace, the payload is generated from the schema. The same envelope is used inside a process (as a plain Rust value) and across machines (encoded once).</figcaption>
+</figure>
+
+<p><b>Overload.</b> Every mailbox is bounded. A full mailbox answers <code>busy(retry_after)</code> instead of growing, and the sender's retry honours it. Idle threads are <b>parked</b>: their actor is dropped from memory, and their log is the whole state, so the next message to the address wakes them by replaying from the last snapshot. A node with ten thousand threads holds in memory only the few hundred doing work.</p>
+
+<h2 id="s16">16. Logs that sync like git</h2>
+
+<p>Each log entry stores the hash of the entry before it, so a log is a hash chain. A log lives <b>wherever its thread ran</b>; home reads a remote thread's log on demand. To catch up, two nodes swap one line, "I have up to #N with hash h", and the side that is behind gets only what is missing (Figure&nbsp;10). Reconnecting clients use the same exchange. Because entries are checked by hash, a bad copy or a gap is found at once instead of quietly corrupting history.</p>
+
+<figure>
+<svg viewBox="0 0 780 220" xmlns="http://www.w3.org/2000/svg">
+  <defs><marker id="a10" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker></defs>
+  <g font-size="12.5" text-anchor="middle">
+    <text x="60" y="40" text-anchor="start" font-weight="bold">devbox</text>
+    <rect x="130" y="20" width="90" height="36" rx="5" fill="#f4ecd0" stroke="#b08a1e"/><text x="175" y="43">#101 a3f</text>
+    <rect x="240" y="20" width="90" height="36" rx="5" fill="#f4ecd0" stroke="#b08a1e"/><text x="285" y="43">#102 9c1</text>
+    <rect x="350" y="20" width="90" height="36" rx="5" fill="#f4ecd0" stroke="#b08a1e"/><text x="395" y="43">#103 77e</text>
+    <rect x="460" y="20" width="90" height="36" rx="5" fill="#f4ecd0" stroke="#b08a1e"/><text x="505" y="43">#104 d02</text>
+    <rect x="570" y="20" width="90" height="36" rx="5" fill="#f4ecd0" stroke="#b08a1e"/><text x="615" y="43">#105 4b8</text>
+    <text x="60" y="190" text-anchor="start" font-weight="bold">home</text>
+    <rect x="130" y="170" width="90" height="36" rx="5" fill="#f4ecd0" stroke="#b08a1e"/><text x="175" y="193">#101 a3f</text>
+    <rect x="240" y="170" width="90" height="36" rx="5" fill="#f4ecd0" stroke="#b08a1e"/><text x="285" y="193">#102 9c1</text>
+    <rect x="350" y="170" width="90" height="36" rx="5" fill="#fff" stroke="#b08a1e" stroke-dasharray="4 3"/><text x="395" y="193" fill="#999">#103</text>
+    <rect x="460" y="170" width="90" height="36" rx="5" fill="#fff" stroke="#b08a1e" stroke-dasharray="4 3"/><text x="505" y="193" fill="#999">#104</text>
+    <rect x="570" y="170" width="90" height="36" rx="5" fill="#fff" stroke="#b08a1e" stroke-dasharray="4 3"/><text x="615" y="193" fill="#999">#105</text>
+  </g>
+  <g stroke="#b08a1e" stroke-width="1.3" fill="none" marker-end="url(#a10)"><path d="M240,38 L220,38"/><path d="M350,38 L330,38"/><path d="M460,38 L440,38"/><path d="M570,38 L550,38"/></g>
+  <g stroke="#555" stroke-width="1.4" fill="none" marker-end="url(#a10)"><path d="M300,165 C 320,120 330,110 340,64"/><path d="M500,64 C 500,110 500,130 500,165"/></g>
+  <g font-size="12" fill="#333"><text x="190" y="118">home: "have #102, 9c1"</text><text x="510" y="118">devbox: sends #103..#105</text></g>
+  <text x="680" y="43" font-size="11.5" fill="#777">each entry holds</text><text x="680" y="58" font-size="11.5" fill="#777">the previous hash</text>
+</svg>
+<figcaption><b>Figure 10.</b> Catch-up by hash chain. One line from the side that is behind is enough to find the gap, and only the missing entries move. The same mechanism serves reconnecting clients, rewind snapshots and (later) optional copies home.</figcaption>
+</figure>
+
+<p><b>File snapshots</b> for rewind and undo go into a <b>content-addressed store</b> in <code>~/.h7</code>: file bytes are stored by hash, as in git, once per workspace. It works in non-git folders, never touches your repo, and syncs with the same exchange as logs.</p>
+
+<h2 id="s17">17. Identity and grants</h2>
+
+<p>Every server, client and agent has its own keypair, and its address comes from that key. Permission is a <b>grant</b>: a small signed token that says who may do what. A holder can hand on a <i>narrower</i> grant, never a wider one, and any node can check the whole chain offline (Figure&nbsp;11). This replaces shared passwords, works across machines with no login server, and is the same check whether the caller is a client, a plugin or a remote subagent.</p>
+
+<figure>
+<svg viewBox="0 0 780 200" xmlns="http://www.w3.org/2000/svg">
+  <defs><marker id="a11" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2e6b3a"/></marker></defs>
+  <g font-size="12.5">
+    <rect x="10" y="20" width="230" height="160" rx="10" fill="#eef3ea" stroke="#2e6b3a"/>
+    <text x="24" y="44" font-weight="bold">you &rarr; thread/42</text>
+    <text x="24" y="70">tools: all</text><text x="24" y="90">workspace: ws://laptop/h7</text><text x="24" y="110">tokens: 2M &middot; time: 8 h</text><text x="24" y="130">children: 50 at once</text><text x="24" y="160" fill="#5b5b5b" font-size="11.5">signed by your key</text>
+    <rect x="275" y="20" width="230" height="160" rx="10" fill="#eef3ea" stroke="#2e6b3a"/>
+    <text x="289" y="44" font-weight="bold">thread/42 &rarr; agent/7</text>
+    <text x="289" y="70">tools: read, grep, edit</text><text x="289" y="90">workspace: ws://&hellip;/h7/server</text><text x="289" y="110">tokens: 200k &middot; time: 1 h</text><text x="289" y="130">children: 5 at once</text><text x="289" y="160" fill="#5b5b5b" font-size="11.5">signed by thread/42, links up</text>
+    <rect x="540" y="20" width="230" height="160" rx="10" fill="#eef3ea" stroke="#2e6b3a"/>
+    <text x="554" y="44" font-weight="bold">agent/7 &rarr; agent/7/agent/3</text>
+    <text x="554" y="70">tools: read, grep</text><text x="554" y="90">workspace: same, read-only</text><text x="554" y="110">tokens: 30k &middot; time: 10 min</text><text x="554" y="130">children: 0</text><text x="554" y="160" fill="#5b5b5b" font-size="11.5">checked offline on the devbox</text>
+  </g>
+  <g stroke="#2e6b3a" stroke-width="1.6" fill="none" marker-end="url(#a11)"><path d="M240,100 L275,100"/><path d="M505,100 L540,100"/></g>
+</svg>
+<figcaption><b>Figure 11.</b> A grant chain. Each step can only narrow: fewer tools, a smaller folder, less budget, fewer children. Budgets cover <b>tokens, wall-clock time and concurrency</b>, and the limits keeper on each node enforces them for the whole subtree.</figcaption>
+</figure>
+
+<h2 id="s18">18. Threads in a tree, and workflows</h2>
+
+<p>There is one kind of agent: the <b>thread</b>. A subagent is a thread with a parent. A workflow is a thread whose turn is a script. All of them get the same actor, log, address, backend session and grant, nested as deep as needed. Workflows come in two forms, and both show up as the same tree (Figure&nbsp;12):</p>
+<ol>
+<li><b>Backend workflows, mirrored.</b> When the Claude CLI runs its own workflow or Task subagents, the Claude backend turns each subagent into a child thread with live status, tokens and phases. This fixes "no visual feedback for subagents and workflows" by construction.</li>
+<li><b>H7 workflows, native.</b> A Luau script with the same shape as Claude's: <code>agent()</code>, <code>parallel()</code>, <code>pipeline()</code>, <code>phase()</code>, schema-checked results and a budget. Every <code>agent()</code> call and result is journaled in the workflow's log, so after a crash, a restart or a move to another machine the script replays the journal and carries on where it stopped. It runs on any backend, Codex and ACP included.</li>
+</ol>
+
+<figure>
+<svg viewBox="0 0 780 300" xmlns="http://www.w3.org/2000/svg">
+  <g stroke="#888" stroke-width="1.3" fill="none">
+    <path d="M390,62 L160,120"/><path d="M390,62 L390,120"/><path d="M390,62 L620,120"/>
+    <path d="M160,166 L90,220"/><path d="M160,166 L230,220"/><path d="M390,166 L390,220"/><path d="M620,166 L560,220"/><path d="M620,166 L690,220"/>
+  </g>
+  <g font-size="12.5" text-anchor="middle">
+    <rect x="270" y="16" width="240" height="46" rx="8" fill="#dde6f0" stroke="#1f4e79" stroke-width="1.6"/><text x="390" y="36" font-weight="bold">workflow/review-91</text><text x="390" y="53" font-size="11">Luau script &middot; journal in its log</text>
+    <rect x="80" y="120" width="160" height="46" rx="8" fill="#fff" stroke="#1f4e79"/><text x="160" y="140">phase: Review</text><text x="160" y="157" font-size="11">parallel(4)</text>
+    <rect x="310" y="120" width="160" height="46" rx="8" fill="#fff" stroke="#1f4e79"/><text x="390" y="140">phase: Verify</text><text x="390" y="157" font-size="11">pipeline</text>
+    <rect x="540" y="120" width="160" height="46" rx="8" fill="#eef3ea" stroke="#2e6b3a"/><text x="620" y="140">claude thread</text><text x="620" y="157" font-size="11">runs its own Task agents</text>
+    <rect x="30" y="220" width="120" height="44" rx="7" fill="#fff" stroke="#888"/><text x="90" y="240">agent/1 &#10003;</text><text x="90" y="256" font-size="10.5">laptop &middot; 12k tok</text>
+    <rect x="170" y="220" width="120" height="44" rx="7" fill="#fff" stroke="#888"/><text x="230" y="240">agent/2 &#9679;</text><text x="230" y="256" font-size="10.5">devbox &middot; running</text>
+    <rect x="330" y="220" width="120" height="44" rx="7" fill="#fff" stroke="#888"/><text x="390" y="240">agent/5 &#9675;</text><text x="390" y="256" font-size="10.5">queued (busy)</text>
+    <rect x="500" y="220" width="120" height="44" rx="7" fill="#f6f9f4" stroke="#2e6b3a" stroke-dasharray="4 3"/><text x="560" y="240">Task: tests</text><text x="560" y="256" font-size="10.5">mirrored child</text>
+    <rect x="640" y="220" width="120" height="44" rx="7" fill="#f6f9f4" stroke="#2e6b3a" stroke-dasharray="4 3"/><text x="700" y="240">Task: docs</text><text x="700" y="256" font-size="10.5">mirrored child</text>
+  </g>
+</svg>
+<figcaption><b>Figure 12.</b> One tree for everything. Native H7 workflow steps (blue) and subagents the Claude CLI spawned itself (green, dashed, mirrored by the backend) sit side by side. Each node of the tree is a thread with its own address, log and grant, and may run on any machine.</figcaption>
+</figure>
+
+<h2 id="s19">19. Watching, placing, workspaces, versions</h2>
+
+<p><b>Watching a swarm.</b> A client subscribes to an address pattern: <code>thread/42/**</code> for a thread and every subagent under it, or <code>node/devbox/**</code> for a whole machine. The server streams only matching events. For big swarms a <b>summary</b> subscription sends counts, states, tokens and phase progress a few times a second instead of every token, and a client drills into one child for the full stream.</p>
+
+<p><b>Placement.</b> One placement actor per home decides where a new thread runs. Nodes advertise what they offer: backends installed, free slots, CPU, which workspaces they hold. In 0.6.0 the rule is simple (home, unless you or a workflow names a node); smarter automatic placement later only replaces this actor's policy.</p>
+
+<p><b>Workspaces.</b> A thread points at a <b>workspace handle</b> (<code>ws://you/laptop/h7@a1b2c3</code>) instead of a raw path. In 0.6.0 every workspace is a local folder. Syncing one to a devbox or VM later is a new kind of workspace, not a change to every place that touches files.</p>
+
+<p><b>Plugins across machines.</b> A plugin's manifest says where it runs: <code>runs = "home"</code> for UI, notifications and settings, or <code>runs = "with-thread"</code> for tool hooks that must sit next to the files. The core ships the plugin package to the node that needs it.</p>
+
+<p><b>Versions.</b> On connect both sides swap a protocol version and a feature list. New fields are optional and tagged, so older nodes and older SDKs keep working, and machines can be upgraded one at a time.</p>
+
+<h2 id="s20">20. What 0.6.0 ships, and what waits</h2>
+
+<table>
+<tr><th>Piece</th><th>0.6.0</th><th>Later, with no core change</th></tr>
+<tr><td>Addresses, router, directory</td><td><span class="tag t-ok">ships</span> used locally</td><td>remote entries in the directory</td></tr>
+<tr><td>Envelope, binary codec, JSON view</td><td><span class="tag t-ok">ships</span></td><td></td></tr>
+<tr><td>Transports</td><td><span class="tag t-ok">ships</span> in-process, pipe, QUIC, WS bridge</td><td></td></tr>
+<tr><td>Keypairs, grants, budgets (tokens, time, concurrency)</td><td><span class="tag t-ok">ships</span></td><td>cross-owner grant policy</td></tr>
+<tr><td>Hash-chained logs and catch-up sync</td><td><span class="tag t-ok">ships</span> for clients and snapshots</td><td>node-to-node, optional copy home</td></tr>
+<tr><td>Threads in a tree, park and wake</td><td><span class="tag t-ok">ships</span></td><td></td></tr>
+<tr><td>Workflows: mirrored + native engine</td><td><span class="tag t-ok">ships</span></td><td></td></tr>
+<tr><td>Subtree and summary subscriptions</td><td><span class="tag t-ok">ships</span></td><td></td></tr>
+<tr><td>Placement actor</td><td><span class="tag t-ok">ships</span> simple rules</td><td>automatic balancing</td></tr>
+<tr><td>Workspace handles</td><td><span class="tag t-ok">ships</span> local only</td><td>synced workspaces</td></tr>
+<tr><td>Search</td><td><span class="tag t-ok">ships</span> tantivy</td><td></td></tr>
+<tr><td>Running threads on devbox / cloud / teammates</td><td><span class="tag t-q">test mesh only</span> 2&ndash;3 nodes in CI</td><td><span class="tag t-new">0.6.x+</span> real links, cloud start/stop</td></tr>
+</table>
+
+<p>The CI test mesh is what keeps the later features honest: two or three servers on one box, linked over QUIC, running threads and workflows across each other on every PR, so the mesh code never rots while only one machine is used in practice.</p>
+
+<h3>20.1 Layout additions</h3>
+<pre>server/
+  kernel/          + address, envelope, router, directory, park/wake
+  wire/            codec (generated), transports: pipe, QUIC, WS bridge, handshake
+  identity/        keypairs, grants, chain checks
+  store/           + hash-chained logs, sync, content-addressed blobs, tantivy
+  workflows/       Luau workflow engine, journal and replay
+  placement/       node adverts, placement policy</pre>
+
+<h3>20.2 Scale targets</h3>
+<table>
+<tr><th>Measure</th><th>Target per node</th></tr>
+<tr><td>Threads known (parked on disk)</td><td>100,000+</td></tr>
+<tr><td>Threads live in memory at once</td><td>500+</td></tr>
+<tr><td>Local message, actor to actor</td><td>&lt; 20 &micro;s, no encoding</td></tr>
+<tr><td>Wake a parked thread</td><td>&lt; 50 ms</td></tr>
+<tr><td>Summary subscription over a 1,000-agent swarm</td><td>&lt; 2% of one core</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="s21">21. Decisions from round two, and what's still open</h2>
+<table>
+<tr><th>Question</th><th>Decision</th></tr>
+<tr><td>Scale</td><td>Massive: every client and server can reach every other via servers</td></tr>
+<tr><td>Topology</td><td>Home + workers; peer mesh later on the same protocol</td></tr>
+<tr><td>Remote logs</td><td>Live where the thread ran; home reads on demand</td></tr>
+<tr><td>Compute kinds</td><td>Own machines and cloud designed in; no features yet</td></tr>
+<tr><td>Transport</td><td>QUIC + local pipe + WS bridge</td></tr>
+<tr><td>Encoding</td><td>Binary from schema, tagged fields, JSON view</td></tr>
+<tr><td>Clients</td><td>Talk only to servers</td></tr>
+<tr><td>Identity</td><td>Keypair per node, signed narrowing grants</td></tr>
+<tr><td>Agents</td><td>Everything is a thread in a tree</td></tr>
+<tr><td>Workflows</td><td>Mirror backend workflows + native Claude-shaped engine</td></tr>
+<tr><td>Delivery / overload</td><td>Retry + dedupe IDs; busy push-back + park idle</td></tr>
+<tr><td>Watching / plugins / workspaces</td><td>Subtree subscriptions; plugin declares where it runs; workspace handles</td></tr>
+<tr><td>Placement / federation / versions</td><td>Placement actor; cross-owner designed, same-owner shipped; feature negotiation</td></tr>
+<tr><td>Budgets</td><td>Tokens, wall-clock time, concurrency</td></tr>
+<tr><td>0.6.0 scope</td><td>Core ready, one node + CI test mesh</td></tr>
+<tr><td>Snapshots / search</td><td>Content-addressed store in <code>~/.h7</code>; tantivy</td></tr>
+<tr><td>Bressie</td><td>Briefed once the spec is approved</td></tr>
+</table>
+<ul>
+<li><span class="tag t-q">open</span> <b>Branch name and cadence:</b> for example <code>core-0.6</code>, with staging merged in weekly.</li>
+<li><span class="tag t-q">open</span> <b>Protocol name:</b> "H7 Wire", or something of your own.</li>
+<li><span class="tag t-q">open</span> <b>Default limits per node</b> (Section 9.1): to be resized for parking, since awake threads now cost memory only while working.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h1 style="font-size:24px;margin-top:56px">Part III &middot; One machine, all the way down</h1>
+<p class="note">Added 25 December. Part II was about many machines. Part III zooms into <b>one</b>: the layers of the server, how hundreds of agents share one PC, how several clients (TUI, desktop app, others) see the same live state, where the server/client boundary sits, how agents talk to each other, and how agents are kept apart. Several ideas are borrowed from how Roblox splits server and client.</p>
+
+<h2 id="s22">22. The layers</h2>
+
+<p>The server is built as rings (Figure&nbsp;13). Each ring calls only the ring below it. News goes upward only as events on logs, never as calls, so a lower ring never knows who is above it. Every message between rings crosses the <b>Warden</b>, the security ring, so there is exactly one place where "may this happen?" is decided.</p>
+
+<figure>
+<svg viewBox="0 0 780 430" xmlns="http://www.w3.org/2000/svg">
+  <g font-size="13" text-anchor="middle">
+    <rect x="40" y="14" width="700" height="50" rx="8" fill="#fff" stroke="#888"/>
+    <text x="390" y="35" font-weight="bold">Clients (outside the server)</text><text x="390" y="53" font-size="11.5">TUI &middot; desktop &middot; future clients &middot; start empty, hold a read-only replica</text>
+    <rect x="40" y="74" width="700" height="50" rx="8" fill="#e9e3f3" stroke="#6b4fa0"/>
+    <text x="390" y="95" font-weight="bold">L6 &middot; Gateway</text><text x="390" y="113" font-size="11.5">one session actor per client &middot; replicator &middot; remotes &middot; pipe / QUIC / WS bridge</text>
+    <rect x="40" y="134" width="700" height="50" rx="8" fill="#f8e0da" stroke="#9a3b1b" stroke-width="1.8"/>
+    <text x="390" y="155" font-weight="bold">L5 &middot; Warden (security)</text><text x="390" y="173" font-size="11.5">identity &middot; grant checks on every envelope &middot; secrets vault &middot; taint &middot; audit log &middot; sandbox policy</text>
+    <rect x="40" y="194" width="700" height="50" rx="8" fill="#dde6f0" stroke="#1f4e79"/>
+    <text x="390" y="215" font-weight="bold">L4 &middot; Services (generated)</text><text x="390" y="233" font-size="11.5">threads &middot; files &middot; tools &middot; tunnels &middot; models &middot; settings &middot; plugins &middot; search &middot; &hellip;</text>
+    <rect x="40" y="254" width="700" height="50" rx="8" fill="#eef3ea" stroke="#2e6b3a"/>
+    <text x="390" y="275" font-weight="bold">L3 &middot; Systems</text><text x="390" y="293" font-size="11.5">thread system &middot; workflow engine &middot; plugin host &middot; backends &middot; limits keeper &middot; placement &middot; tunnel hub</text>
+    <rect x="40" y="314" width="700" height="50" rx="8" fill="#f4ecd0" stroke="#b08a1e"/>
+    <text x="390" y="335" font-weight="bold">L2 &middot; Store</text><text x="390" y="353" font-size="11.5">hash-chained logs &middot; snapshots &middot; blob store &middot; state tree checkpoints &middot; tantivy</text>
+    <rect x="40" y="374" width="700" height="50" rx="8" fill="#ececec" stroke="#555"/>
+    <text x="390" y="395" font-weight="bold">L1 &middot; Kernel &nbsp;&middot;&nbsp; L0 Platform</text><text x="390" y="413" font-size="11.5">actors &middot; mailboxes &middot; scheduler &middot; router &middot; directory &middot; supervisor &middot; timers &middot; park/wake &nbsp;|&nbsp; tokio, OS, files, processes</text>
+  </g>
+</svg>
+<figcaption><b>Figure 13.</b> The rings. Calls go down, events go up. The Warden sits between the gateway and everything else, and also between any two actors that talk through the router, so a plugin, a client and a subagent all pass the same check. The kernel knows nothing about agents; it only moves envelopes between mailboxes.</figcaption>
+</figure>
+
+<table>
+<tr><th>Ring</th><th>Owns</th><th>May never</th></tr>
+<tr><td>Kernel</td><td>Actor lifecycle, mailboxes, routing, timers, supervision, park/wake</td><td>Know what a thread, agent or permission is</td></tr>
+<tr><td>Store</td><td>Bytes on disk, hashes, indexes</td><td>Decide anything; it only records and replays</td></tr>
+<tr><td>Systems</td><td>Behaviour: turns, workflows, plugins, backends, limits</td><td>Talk to a client or skip the Warden</td></tr>
+<tr><td>Services</td><td>The typed surface generated from the schema</td><td>Hold state of their own (they call systems)</td></tr>
+<tr><td>Warden</td><td>Who may do what, secrets, taint, audit</td><td>Be bypassed: the router refuses envelopes it has not stamped</td></tr>
+<tr><td>Gateway</td><td>Client sessions, replication, remotes</td><td>Change state directly; it only forwards intents</td></tr>
+</table>
+
+<h2 id="s23">23. The whole machine</h2>
+
+<figure>
+<svg viewBox="0 0 800 640" xmlns="http://www.w3.org/2000/svg">
+  <defs><marker id="a14" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker></defs>
+  <g font-size="12" text-anchor="middle">
+    <!-- clients -->
+    <rect x="20" y="10" width="170" height="64" rx="8" fill="#fff" stroke="#888"/><text x="105" y="32" font-weight="bold">TUI</text><text x="105" y="50" font-size="10.5">replica of thread/42/**</text><text x="105" y="64" font-size="10.5">local: drafts, layout</text>
+    <rect x="210" y="10" width="170" height="64" rx="8" fill="#fff" stroke="#888"/><text x="295" y="32" font-weight="bold">Desktop app</text><text x="295" y="50" font-size="10.5">replica of summary(**)</text><text x="295" y="64" font-size="10.5">+ thread/42/agent/7</text>
+    <rect x="400" y="10" width="170" height="64" rx="8" fill="#fff" stroke="#888"/><text x="485" y="32" font-weight="bold">Plugin client UI</text><text x="485" y="50" font-size="10.5">views replicated</text><text x="485" y="64" font-size="10.5">from plugin actors</text>
+    <rect x="590" y="10" width="190" height="64" rx="8" fill="#fff" stroke="#888" stroke-dasharray="5 4"/><text x="685" y="32" font-weight="bold">Remote node link</text><text x="685" y="50" font-size="10.5">Part II, same gateway</text>
+    <!-- gateway -->
+    <rect x="20" y="100" width="760" height="70" rx="10" fill="#e9e3f3" stroke="#6b4fa0" stroke-width="1.6"/>
+    <text x="400" y="120" font-weight="bold">Gateway</text>
+    <rect x="40" y="128" width="150" height="32" rx="5" fill="#fff" stroke="#6b4fa0"/><text x="115" y="149">session: tui-1</text>
+    <rect x="210" y="128" width="150" height="32" rx="5" fill="#fff" stroke="#6b4fa0"/><text x="285" y="149">session: desk-1</text>
+    <rect x="380" y="128" width="180" height="32" rx="5" fill="#fff" stroke="#6b4fa0"/><text x="470" y="149">replicator (state tree)</text>
+    <rect x="580" y="128" width="180" height="32" rx="5" fill="#fff" stroke="#6b4fa0"/><text x="670" y="149">remotes: event / function</text>
+    <!-- warden -->
+    <rect x="20" y="186" width="760" height="40" rx="8" fill="#f8e0da" stroke="#9a3b1b" stroke-width="1.6"/>
+    <text x="400" y="211" font-weight="bold">Warden: stamp every envelope &middot; grants &middot; taint &middot; secrets injected only at process launch &middot; audit</text>
+    <!-- router -->
+    <rect x="20" y="242" width="760" height="32" rx="8" fill="#ececec" stroke="#555"/>
+    <text x="400" y="263" font-weight="bold">Kernel router + directory &middot; bounded mailboxes &middot; fair scheduler &middot; supervisor tree</text>
+    <!-- thread tree -->
+    <rect x="20" y="290" width="400" height="230" rx="10" fill="#eef3ea" stroke="#2e6b3a" stroke-width="1.6"/>
+    <text x="220" y="310" font-weight="bold">Thread system: one tree</text>
+    <rect x="150" y="320" width="140" height="34" rx="6" fill="#fff" stroke="#2e6b3a"/><text x="220" y="341">thread/42 &#9679; hot</text>
+    <rect x="40" y="380" width="120" height="34" rx="6" fill="#fff" stroke="#2e6b3a"/><text x="100" y="401">agent/7 &#9679; hot</text>
+    <rect x="175" y="380" width="120" height="34" rx="6" fill="#fff" stroke="#2e6b3a"/><text x="235" y="401">workflow/91</text>
+    <rect x="310" y="380" width="100" height="34" rx="6" fill="#f6f6f6" stroke="#999"/><text x="360" y="401">agent/8 cold</text>
+    <rect x="40" y="440" width="110" height="34" rx="6" fill="#fafafa" stroke="#2e6b3a"/><text x="95" y="461">agent/7/3 warm</text>
+    <rect x="165" y="440" width="70" height="34" rx="6" fill="#fff" stroke="#2e6b3a"/><text x="200" y="461">w/1</text>
+    <rect x="245" y="440" width="70" height="34" rx="6" fill="#fff" stroke="#2e6b3a"/><text x="280" y="461">w/2</text>
+    <rect x="325" y="440" width="70" height="34" rx="6" fill="#fff" stroke="#2e6b3a"/><text x="360" y="461">w/3 &hellip;</text>
+    <text x="220" y="505" font-size="10.5" fill="#2e6b3a">tunnels between any two threads (dotted)</text>
+    <!-- side systems -->
+    <rect x="440" y="290" width="160" height="70" rx="8" fill="#fff" stroke="#2e6b3a"/><text x="520" y="312" font-weight="bold">Plugin host</text><text x="520" y="330" font-size="10.5">one Luau VM actor each</text><text x="520" y="346" font-size="10.5">budget &middot; grants</text>
+    <rect x="620" y="290" width="160" height="70" rx="8" fill="#fff" stroke="#2e6b3a"/><text x="700" y="312" font-weight="bold">Limits keeper</text><text x="700" y="330" font-size="10.5">hot slots, tokens</text><text x="700" y="346" font-size="10.5">rate buckets per account</text>
+    <rect x="440" y="372" width="160" height="60" rx="8" fill="#fff" stroke="#2e6b3a"/><text x="520" y="396" font-weight="bold">Tunnel hub</text><text x="520" y="414" font-size="10.5">channels &middot; blackboards</text>
+    <rect x="620" y="372" width="160" height="60" rx="8" fill="#fff" stroke="#2e6b3a"/><text x="700" y="396" font-weight="bold">Workflow engine</text><text x="700" y="414" font-size="10.5">journal &middot; replay</text>
+    <rect x="440" y="444" width="340" height="76" rx="8" fill="#fff" stroke="#2e6b3a"/><text x="610" y="464" font-weight="bold">Backends</text>
+    <rect x="452" y="474" width="100" height="34" rx="5" fill="#fbf6e8" stroke="#b08a1e"/><text x="502" y="489" font-size="10.5">claude CLI</text><text x="502" y="502" font-size="10">sandboxed process</text>
+    <rect x="562" y="474" width="100" height="34" rx="5" fill="#fbf6e8" stroke="#b08a1e"/><text x="612" y="489" font-size="10.5">codex CLI</text><text x="612" y="502" font-size="10">sandboxed process</text>
+    <rect x="672" y="474" width="100" height="34" rx="5" fill="#eef3ea" stroke="#2e6b3a"/><text x="722" y="489" font-size="10.5">api (HTTP)</text><text x="722" y="502" font-size="10">no process</text>
+    <!-- store -->
+    <rect x="20" y="540" width="760" height="40" rx="8" fill="#f4ecd0" stroke="#b08a1e" stroke-width="1.6"/>
+    <text x="400" y="565" font-weight="bold">Store: one log per thread &middot; state tree checkpoints &middot; blob store &middot; tantivy</text>
+    <rect x="20" y="594" width="760" height="36" rx="8" fill="#fff" stroke="#999"/>
+    <text x="400" y="617">Workspaces on disk: your repo &middot; per-agent worktrees (copy-on-write) &middot; read-only views</text>
+  </g>
+  <g stroke="#555" stroke-width="1.2" fill="none" marker-end="url(#a14)" marker-start="url(#a14)">
+    <path d="M105,74 L115,128"/><path d="M295,74 L285,128"/><path d="M485,74 L470,128"/><path d="M685,74 L670,128"/>
+    <path d="M400,170 L400,186"/><path d="M400,226 L400,242"/><path d="M220,274 L220,290"/><path d="M610,274 L610,290"/><path d="M400,520 L400,540"/>
+  </g>
+  <g stroke="#2e6b3a" stroke-width="1.2" fill="none">
+    <path d="M220,354 L100,380"/><path d="M220,354 L235,380"/><path d="M220,354 L360,380"/><path d="M100,414 L95,440"/><path d="M235,414 L200,440"/><path d="M235,414 L280,440"/><path d="M235,414 L360,440"/>
+  </g>
+  <g stroke="#2e6b3a" stroke-width="1.4" fill="none" stroke-dasharray="2 3"><path d="M150,457 C 200,490 300,490 325,457"/><path d="M160,397 C 240,365 300,365 310,397"/></g>
+</svg>
+<figcaption><b>Figure 14.</b> One machine, end to end. Two clients watch different slices of the same state tree. Every intent goes gateway &rarr; Warden &rarr; router &rarr; an actor. Threads form one tree of hot, warm and cold agents; dotted lines are tunnels between threads. CLI backends run as sandboxed child processes, while the API backend needs no process at all, which is what makes large swarms cheap.</figcaption>
+</figure>
+
+<h2 id="s24">24. The server/client boundary (borrowed from Roblox)</h2>
+
+<p>Roblox solved the problem we have: many clients, one authoritative server, live shared state. H7 borrows five of its ideas.</p>
+
+<table>
+<tr><th>Roblox</th><th>H7</th><th>What it gives us</th></tr>
+<tr><td><b>FilteringEnabled</b>: clients can't change the world, only ask</td><td><b>Server authority.</b> A client never writes state. It fires an intent; the server checks it and changes state; the change replicates back.</td><td>Two clients can never disagree; a buggy or hostile client can't corrupt anything.</td></tr>
+<tr><td><b>Instance tree</b> with properties, <code>.Changed</code>, attributes</td><td><b>State tree.</b> Threads, agents, workflows, notices, approvals, plugin views and presence are nodes with typed properties. Derived from the logs, checkpointed by the store.</td><td>Every client renders the same tree; UI code just reacts to <code>changed</code>.</td></tr>
+<tr><td><b>Replication</b> + <b>StreamingEnabled</b></td><td><b>Replicator with interest.</b> A client starts with an empty tree and streams in only the subtrees it subscribes to, as deltas. Property changes are coalesced (latest wins) for slow clients; log events are batched but never dropped.</td><td>A TUI watching one thread pays nothing for a 1,000-agent swarm elsewhere.</td></tr>
+<tr><td><b>RemoteEvent / RemoteFunction / UnreliableRemoteEvent</b></td><td><b>Remotes</b>, declared in the schema with typed arguments, a grant and a rate limit: <code>RemoteEvent</code> one-way, either direction; <code>RemoteFunction</code> client asks, server answers; <code>Unreliable</code> may drop or coalesce (token deltas, typing, cursors). Server never blocks waiting on a client; asking a person is a <b>Prompt</b> node in the tree, answered by any client, with a timeout.</td><td>One typed, validated, rate-limited way across the line, generated for Rust, Luau and TS.</td></tr>
+<tr><td><b>BindableEvent</b>, <b>ReplicatedStorage</b> / <b>ServerStorage</b></td><td><b>Bindables</b> are the same signals inside the server (actor to actor). Every node and property is marked <code>replicated</code> or <code>server-only</code> in the schema. Secrets, grants and raw tool inputs are server-only and never leave.</td><td>What a client can see is written in one place and checked by the generator.</td></tr>
+</table>
+
+<figure>
+<svg viewBox="0 0 780 300" xmlns="http://www.w3.org/2000/svg">
+  <defs><marker id="a15" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#6b4fa0"/></marker></defs>
+  <line x1="390" y1="10" x2="390" y2="290" stroke="#9a3b1b" stroke-width="2" stroke-dasharray="8 5"/>
+  <text x="400" y="24" font-size="12" fill="#9a3b1b">the boundary</text>
+  <g font-size="12.5" text-anchor="middle">
+    <text x="190" y="24" font-weight="bold">SERVER (authoritative)</text>
+    <text x="600" y="24" font-weight="bold">CLIENT (starts empty)</text>
+    <rect x="40" y="40" width="300" height="120" rx="8" fill="#eef3ea" stroke="#2e6b3a"/>
+    <text x="190" y="60" font-weight="bold">State tree</text>
+    <text x="190" y="82" class="mono" font-size="11.5">thread/42 {status: running, tokens: 81k}</text>
+    <text x="190" y="100" class="mono" font-size="11.5">  agent/7 {phase: "Verify"}</text>
+    <text x="190" y="118" class="mono" font-size="11.5">  prompt/p3 {ask: "run cargo test?"}</text>
+    <text x="190" y="136" class="mono" font-size="11.5">grant/&hellip;  secret/&hellip;   [server-only]</text>
+    <rect x="440" y="40" width="300" height="120" rx="8" fill="#fff" stroke="#6b4fa0"/>
+    <text x="590" y="60" font-weight="bold">Replica (read-only)</text>
+    <text x="590" y="82" class="mono" font-size="11.5">thread/42 {status: running, tokens: 81k}</text>
+    <text x="590" y="100" class="mono" font-size="11.5">  agent/7 {phase: "Verify"}</text>
+    <text x="590" y="118" class="mono" font-size="11.5">  prompt/p3 {ask: "run cargo test?"}</text>
+    <text x="590" y="136" font-size="11" fill="#777">no grants, no secrets: never sent</text>
+    <rect x="440" y="190" width="300" height="90" rx="8" fill="#fafafa" stroke="#999"/>
+    <text x="590" y="212" font-weight="bold">Client space (local only)</text>
+    <text x="590" y="234" font-size="11.5">drafts, layout, scroll, theme</text>
+    <text x="590" y="252" font-size="11.5">owned by the client, like Roblox</text>
+    <text x="590" y="268" font-size="11.5">network ownership; never authoritative</text>
+    <rect x="40" y="190" width="300" height="90" rx="8" fill="#fff" stroke="#9a3b1b"/>
+    <text x="190" y="212" font-weight="bold">Intent check</text>
+    <text x="190" y="234" font-size="11.5">schema types &middot; grant &middot; rate limit</text>
+    <text x="190" y="252" font-size="11.5">then the owning actor decides</text>
+  </g>
+  <g stroke="#6b4fa0" stroke-width="1.6" fill="none" marker-end="url(#a15)">
+    <path d="M340,100 L440,100"/><path d="M440,235 L340,235"/>
+  </g>
+  <g font-size="11.5" fill="#6b4fa0"><text x="352" y="92">deltas</text><text x="345" y="226">Remote: answer(p3, yes)</text></g>
+</svg>
+<figcaption><b>Figure 15.</b> Across the line. State flows server &rarr; client as deltas into a read-only replica. Intents flow client &rarr; server as typed remotes and are checked before any actor sees them. Each client also has its own local space (drafts, layout) that the server never owns. A second client opening the same thread receives the same replica, so the TUI and the desktop app always agree.</figcaption>
+</figure>
+
+<p><b>Empty client space.</b> A client ships with no knowledge of threads, agents or plugins. It connects, subscribes, and the tree streams in; everything it draws comes from replicated nodes and every action is a remote. That is why a new client (phone, web, editor plugin) is mostly a renderer: the generated SDK hands it a live tree with <code>changed</code> signals and typed remotes, and nothing else is needed. Plugin UIs work the same way: a plugin's view is a replicated node, so plugin UI appears in every client for free.</p>
+
+<h2 id="s25">25. Many clients at once</h2>
+<ul>
+<li><b>One session actor per connection</b>: its identity, grant, interest set, a replication cursor per subtree and an outgoing queue. A slow client only slows its own session.</li>
+<li><b>Presence</b> is a replicated node: which client is looking at which thread, who is typing. The desktop app can show "TUI is viewing thread/42".</li>
+<li><b>Handoff</b> is free: open the same thread on another client and you get the same tree; drafts can be handed over as an intent.</li>
+<li><b>Prompts</b> (approvals, questions) are nodes, so the first client to answer wins and the others see it resolved at once.</li>
+<li><b>Reconnect</b> sends "last seen" per subtree; the session sends only what changed since (the Part II catch-up).</li>
+</ul>
+
+<h2 id="s26">26. Agents talking to agents</h2>
+
+<p>Agents need to talk: a parent hands work down, workers report up, a swarm shares findings, a reviewer argues with an author. Today they cannot at all. Four primitives, all in the <b>tunnel hub</b>, all through the Warden, all logged on both ends (Figure&nbsp;16):</p>
+
+<table>
+<tr><th>Primitive</th><th>Shape</th><th>Used for</th></tr>
+<tr><td><b>AgentTunnel</b></td><td>A typed, two-way channel between two threads. Opened by a grant (a parent can open one to any child; peers need the parent's say-so). Messages arrive in the target's log.</td><td>Reviewer &harr; author, parent &harr; child, handing a question to a specialist</td></tr>
+<tr><td><b>Channel</b></td><td>Publish/subscribe topic scoped to a subtree, for example <code>workflow/91/findings</code>.</td><td>Swarm workers broadcasting results; fan-in</td></tr>
+<tr><td><b>Blackboard</b></td><td>A shared state node with typed keys and compare-and-set writes, replicated like any node.</td><td>Shared plan, task claims ("I'm on file X"), dedupe of findings</td></tr>
+<tr><td><b>Ask</b></td><td>Request/reply over a tunnel with a deadline: one agent calls another like a function.</td><td>"Agent 3, what does this module do?"</td></tr>
+</table>
+
+<figure>
+<svg viewBox="0 0 780 280" xmlns="http://www.w3.org/2000/svg">
+  <defs><marker id="a16" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2e6b3a"/></marker></defs>
+  <g font-size="12" text-anchor="middle">
+    <rect x="30" y="30" width="150" height="70" rx="8" fill="#fff" stroke="#2e6b3a"/><text x="105" y="56" font-weight="bold">thread/42/agent/7</text><text x="105" y="76" font-size="10.5">author (claude)</text>
+    <rect x="30" y="180" width="150" height="70" rx="8" fill="#fff" stroke="#2e6b3a"/><text x="105" y="206" font-weight="bold">thread/42/agent/8</text><text x="105" y="226" font-size="10.5">reviewer (codex)</text>
+    <rect x="300" y="100" width="180" height="80" rx="10" fill="#eef3ea" stroke="#2e6b3a" stroke-width="1.6"/><text x="390" y="125" font-weight="bold">Tunnel hub</text><text x="390" y="145" font-size="10.5">via Warden: grant, taint,</text><text x="390" y="160" font-size="10.5">hop limit, rate, budget</text>
+    <rect x="600" y="20" width="160" height="60" rx="8" fill="#fff" stroke="#2e6b3a"/><text x="680" y="45">w/1 &middot; w/2 &middot; w/3</text><text x="680" y="63" font-size="10.5">swarm workers</text>
+    <rect x="600" y="110" width="160" height="60" rx="8" fill="#f4ecd0" stroke="#b08a1e"/><text x="680" y="135" font-weight="bold">Channel</text><text x="680" y="153" font-size="10.5" class="mono">workflow/91/findings</text>
+    <rect x="600" y="200" width="160" height="60" rx="8" fill="#dde6f0" stroke="#1f4e79"/><text x="680" y="225" font-weight="bold">Blackboard</text><text x="680" y="243" font-size="10.5">claims, plan (CAS)</text>
+  </g>
+  <g stroke="#2e6b3a" stroke-width="1.5" fill="none" marker-end="url(#a16)" marker-start="url(#a16)">
+    <path d="M180,65 L300,125"/><path d="M180,215 L300,160"/><path d="M480,125 L600,55"/><path d="M480,140 L600,140"/><path d="M480,160 L600,225"/>
+  </g>
+  <g font-size="11" fill="#2e6b3a"><text x="190" y="88">AgentTunnel</text><text x="190" y="200">Ask (deadline)</text></g>
+</svg>
+<figcaption><b>Figure 16.</b> The four primitives. Each message is an envelope, checked by the Warden, written to both logs, charged to the sender's budget and visible in the state tree, so you can watch agents talk.</figcaption>
+</figure>
+
+<p><b>Reaching the model.</b> Backends expose the primitives to the model as tools (<code>tunnel_send</code>, <code>ask</code>, <code>channel_publish</code>, <code>board_claim</code>), injected through MCP for CLI backends and natively for the API backend. Incoming messages wait in the thread's inbox and are delivered at the next turn boundary, or interrupt the turn if marked urgent and the grant allows it.</p>
+
+<p><b>Guard rails.</b> Two agents can burn a budget arguing forever. Every tunnel message carries a hop count and a conversation id; the hub enforces a hop limit, a per-tunnel rate, and stops a ping-pong that repeats without new tool calls. Messages from another agent are <b>tainted</b> like web content (Section 28), so an agent can't talk a sibling into a dangerous tool call without an approval.</p>
+
+<h2 id="s27">27. Swarms on one PC</h2>
+
+<p>The real limit on one machine is not the actors (they are cheap) but the CLI processes: each Claude or Codex CLI is a Node process of a few hundred MB. So every thread is in one of three tiers, moved automatically by the limits keeper (Figure&nbsp;17):</p>
+
+<figure>
+<svg viewBox="0 0 780 200" xmlns="http://www.w3.org/2000/svg">
+  <defs><marker id="a17" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker></defs>
+  <g font-size="12.5" text-anchor="middle">
+    <rect x="20" y="30" width="220" height="140" rx="10" fill="#f8e0da" stroke="#9a3b1b"/><text x="130" y="56" font-weight="bold">HOT</text><text x="130" y="80" font-size="11.5">actor in memory</text><text x="130" y="98" font-size="11.5">CLI process running</text><text x="130" y="116" font-size="11.5">~200&ndash;400 MB each</text><text x="130" y="146" font-size="11.5" font-weight="bold">tens per PC</text>
+    <rect x="280" y="30" width="220" height="140" rx="10" fill="#f4ecd0" stroke="#b08a1e"/><text x="390" y="56" font-weight="bold">WARM</text><text x="390" y="80" font-size="11.5">actor in memory</text><text x="390" y="98" font-size="11.5">CLI stopped, session id kept</text><text x="390" y="116" font-size="11.5">~1 MB each</text><text x="390" y="146" font-size="11.5" font-weight="bold">hundreds per PC</text>
+    <rect x="540" y="30" width="220" height="140" rx="10" fill="#ececec" stroke="#555"/><text x="650" y="56" font-weight="bold">COLD</text><text x="650" y="80" font-size="11.5">parked: only the log</text><text x="650" y="98" font-size="11.5">woken by any message</text><text x="650" y="116" font-size="11.5">~0 MB</text><text x="650" y="146" font-size="11.5" font-weight="bold">100,000+</text>
+  </g>
+  <g stroke="#555" stroke-width="1.3" fill="none" marker-end="url(#a17)" marker-start="url(#a17)"><path d="M240,100 L280,100"/><path d="M500,100 L540,100"/></g>
+</svg>
+<figcaption><b>Figure 17.</b> Thread tiers. The limits keeper keeps the hot set inside a memory budget (measured, not guessed), cools the least recently active first, and keeps user-facing threads hot ahead of background ones.</figcaption>
+</figure>
+<ul>
+<li><b>Light agents.</b> Swarm workers that don't need a CLI's built-in tools run on the <code>api</code> backend with H7's own tools: no process, a few MB each. This is how one PC runs a few hundred workers at once.</li>
+<li><b>Fair scheduling.</b> Hot slots and model calls are shared across the tree by weight: your foreground thread first, then each workflow gets a fair share, so one runaway swarm can't starve everything else.</li>
+<li><b>Provider limits.</b> One rate bucket per account and model, shared by every agent using it. A 429 slows the whole bucket instead of every agent retrying at once.</li>
+<li><b>Process pool.</b> Pre-started CLI processes cut the wait when a warm thread turns hot.</li>
+</ul>
+
+<h2 id="s28">28. The Warden and agent isolation</h2>
+
+<p>Every agent runs at an <b>isolation level</b> written in its grant. A child can only be at the same level as its parent or stricter (Figure&nbsp;18).</p>
+
+<figure>
+<svg viewBox="0 0 780 250" xmlns="http://www.w3.org/2000/svg">
+  <g font-size="12" text-anchor="middle">
+    <rect x="20" y="190" width="140" height="50" rx="7" fill="#fff" stroke="#888"/><text x="90" y="211" font-weight="bold">I0 Trusted</text><text x="90" y="228" font-size="10.5">your main thread</text>
+    <rect x="170" y="150" width="140" height="90" rx="7" fill="#eef3ea" stroke="#2e6b3a"/><text x="240" y="171" font-weight="bold">I1 Scoped</text><text x="240" y="190" font-size="10.5">tools + folder jail</text><text x="240" y="206" font-size="10.5">enforced by files</text><text x="240" y="222" font-size="10.5">service</text>
+    <rect x="320" y="110" width="140" height="130" rx="7" fill="#dde6f0" stroke="#1f4e79"/><text x="390" y="131" font-weight="bold">I2 Worktree</text><text x="390" y="150" font-size="10.5">own copy-on-write</text><text x="390" y="166" font-size="10.5">worktree; changes</text><text x="390" y="182" font-size="10.5">come back as a patch</text><text x="390" y="198" font-size="10.5">you or a parent merge</text>
+    <rect x="470" y="70" width="140" height="170" rx="7" fill="#f4ecd0" stroke="#b08a1e"/><text x="540" y="91" font-weight="bold">I3 Sandboxed</text><text x="540" y="110" font-size="10.5">OS sandbox on the CLI</text><text x="540" y="126" font-size="10.5">Win: AppContainer + job</text><text x="540" y="142" font-size="10.5">Linux: landlock, seccomp</text><text x="540" y="158" font-size="10.5">mac: sandbox profile</text><text x="540" y="174" font-size="10.5">network allow-list</text>
+    <rect x="620" y="30" width="140" height="210" rx="7" fill="#f8e0da" stroke="#9a3b1b"/><text x="690" y="51" font-weight="bold">I4 Remote</text><text x="690" y="70" font-size="10.5">container or VM</text><text x="690" y="86" font-size="10.5">on a worker node</text><text x="690" y="102" font-size="10.5">(Part II, later)</text>
+  </g>
+  <text x="20" y="30" font-size="12" fill="#5b5b5b">stricter &rarr;</text>
+</svg>
+<figcaption><b>Figure 18.</b> The isolation ladder. The level is <b>configurable</b>: a global default in <code>[isolation]</code>, overridable per workflow, per <code>agent()</code> call and per thread, always capped by the parent's grant. The shipped default for swarm workers is I2 (own worktree), so a hundred agents can edit at once without touching your files or each other's.</figcaption>
+</figure>
+
+<p><b>What the Warden does on every envelope:</b> check the grant chain (cached per sender); enforce the isolation level; attach and check <b>taint</b>; charge the budget; write the audit entry. It refuses with a coded error, never silently.</p>
+<ul>
+<li><b>Secrets never enter agent space.</b> API keys live in the vault and are injected only into the child process environment at launch, or added by the API backend at send time. No log, replica or tunnel ever carries one, and the generator refuses a schema that would replicate a secret.</li>
+<li><b>Taint tracking.</b> Content from the web, from files outside the workspace, from other agents or from plugins carries a taint mark through the log. When a turn's context is tainted, privileged tools (shell, write outside the worktree, network) need an approval even if they normally would not. This is H7's defence against prompt injection spreading through a swarm.</li>
+<li><b>Crash isolation.</b> Every actor sits under a supervisor; a crashing plugin, backend or subagent restarts on its own back-off and never takes its parent down.</li>
+<li><b>Resource isolation.</b> Budgets (tokens, time, concurrency), mailbox bounds and tier limits mean no single agent can take the machine.</li>
+</ul>
+
+<h2 id="s29">29. Layout additions for Part III</h2>
+<pre>server/
+  gateway/         sessions, replicator, remotes, presence, prompts
+  warden/          grant checks, isolation levels, taint, vault, audit
+  statetree/       node types, properties, derive-from-log, checkpoints
+  tunnels/         AgentTunnel, channels, blackboards, ask, guard rails
+  sandbox/         per-OS process sandboxes, worktree isolation
+  (kernel, store, wire, identity, workflows, placement from Part II)
+sdk/ts             live replica + changed signals + typed remotes (generated)</pre>
+
+<h2 id="s30">30. Decisions from round three</h2>
+<table>
+<tr><th>Question</th><th>Decision</th></tr>
+<tr><td>Layers</td><td>Kernel, Store, Systems, Services, Warden, Gateway; calls go down, events go up</td></tr>
+<tr><td>Clients</td><td>Thin: start empty, stream a read-only replica of the state tree, act only through typed remotes</td></tr>
+<tr><td>Client-side plugin code</td><td>None: plugins are server-only, their UI is a replicated view node</td></tr>
+<tr><td>Isolation</td><td>Configurable per config, workflow, call and thread, capped by the parent's grant; I2 default for swarm workers</td></tr>
+<tr><td>Peer tunnels</td><td>Parent or workflow opens them; parent and child can always talk</td></tr>
+</table>
+<pre>[isolation]
+default        = "I0"   # your own threads (trusted, as today)
+swarm_workers  = "I2"   # agent() calls inside workflows
+max            = "I3"   # strictest level allowed on this machine</pre>
+
+<!-- ============================================================ -->
+<h1 style="font-size:24px;margin-top:56px">Part IV &middot; Scope: shape now, build later</h1>
+
+<h2 id="s31">31. We don't reinvent the wheel</h2>
+<table>
+<tr><th>Need</th><th>Use</th></tr>
+<tr><td>Wire encoding + JSON view</td><td>Protobuf: <code>prost</code> (Rust), <code>protobuf-es</code> (TS); our schema generates the <code>.proto</code></td></tr>
+<tr><td>Grants that only narrow, checked offline</td><td>Biscuit (<code>biscuit-auth</code>)</td></tr>
+<tr><td>Transports</td><td><code>quinn</code> (QUIC), <code>interprocess</code> (pipes), <code>tokio-tungstenite</code> (WS)</td></tr>
+<tr><td>Node keys, link crypto</td><td><code>ed25519-dalek</code>, rustls with raw public keys</td></tr>
+<tr><td>Actors + supervisors</td><td><code>ractor</code> or <code>kameo</code>, chosen by the spike</td></tr>
+<tr><td>Hashes, blobs, checkpoints, search</td><td><code>blake3</code>, plain files, <code>redb</code>, <code>tantivy</code></td></tr>
+<tr><td>Tracing and the swarm trace viewer</td><td><code>tracing</code> + OpenTelemetry, viewed in Perfetto or Jaeger (cause id = span)</td></tr>
+<tr><td>Errors with code, cause, next step</td><td><code>thiserror</code> + <code>miette</code></td></tr>
+<tr><td>Rate buckets, settings schemas, MCP</td><td><code>governor</code>, <code>schemars</code>, <code>rmcp</code></td></tr>
+<tr><td>Process sandboxes</td><td>The CLIs' own sandbox modes; Codex's Apache-licensed landlock/seccomp code where we need our own</td></tr>
+</table>
+<p>What stays ours: the address scheme and envelope, the schema generator (now emitting <code>.proto</code>, Luau, permissions, docs), the state tree and its derivation from logs, Warden policy, the thread tree and tiers, backend parsers, and later the tunnel and workflow-journal semantics.</p>
+
+<h2 id="s32">32. The split</h2>
+<table>
+<tr><th>Shape frozen in 0.6.0</th><th>Built in 0.6.0</th><th>Parked (no order yet)</th></tr>
+<tr><td>Address format &middot; envelope fields &middot; Protobuf numbering rules, handshake, feature list &middot; schema format &middot; log entry format (hash, cause, taint field) &middot; state tree node model &middot; Biscuit grant facts &middot; thread tree, isolation levels I0&ndash;I4, workspace handle &middot; plugin <code>runs</code> key</td>
+<td>Kernel &middot; store &middot; backends &middot; services &middot; Warden grant checks &middot; gateway replication and remotes &middot; thread tree with hot/warm/cold &middot; mirrored backend workflows &middot; errors, limits, tracing &middot; TUI on the SDK &middot; 0.5 import</td>
+<td>Native workflow engine &middot; AgentTunnel, Channel, Blackboard, Ask &middot; I2 worktrees, taint enforcement, I3 &middot; QUIC node links, placement policies, synced workspaces &middot; cloud start/stop &middot; federation</td></tr>
+</table>
+<p><b>Step 0</b> is a 1&ndash;2 week spike: kernel, log store, the Claude backend and a bare replicating gateway, measured against the 0.5 numbers, and it picks <code>ractor</code> or <code>kameo</code>. Parts II and III stay in this paper as the target the shapes must fit, so the parked work never needs a redesign.</p>
+
+<p class="note">This is a draft for discussion. Nothing has been built. Once the design is agreed, it becomes a spec in <code>docs/superpowers/specs/</code> and an implementation plan.</p>
+
+</body>
+</html>

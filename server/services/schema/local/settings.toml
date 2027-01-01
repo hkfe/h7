@@ -1,0 +1,11 @@
+#:schema ../schema.json
+[service]
+name = "Settings"
+key = "settings"
+version = "3.2.0"
+doc = "The plugin's own settings: a thread's own values, then a folder's accepted [settings], then global, then the default. Runs inside the plugin runtime."
+local = true
+
+[scopes.read]
+doc = "Read its own settings."
+basic = true

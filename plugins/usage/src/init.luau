@@ -1,616 +1,202 @@
 --!strict
--- usage: /usage [days] shows tokens and costs for the last 30 days by
--- default, on a screen with tabs:
+-- usage: tokens and costs for the last 30 days (or /usage <days>), in the
+-- Usage panel (spec 9.6: clients list it with the other plugin panels):
 --
---   Day, Model  tokens from your stored chats (History:Usage), with costs
---               from list prices in prices.luau ("est.", "?" for none)
---   Thread      what the backend reported for each turn, recorded while
---               this plugin runs; Enter shows a thread's last 50 turns
---   Plugins     model calls plugins made (History:PluginUsage)
---   Limits      the 5-hour and weekly windows of your plan, with resets
+--   Stored chats   History:Usage, from the agent CLIs' own files: by UTC
+--                  day, newest first, and by model, most tokens first,
+--                  with costs from the list prices in prices.luau
+--   H7 threads     Usage:Days, what each agent reported for H7's own
+--                  turns, by model
 --
--- Days are UTC. tab: next tab · enter: a thread's turns · r: read again ·
--- esc: back, then close.
+-- Its buttons read 7, 30 or 90 days, or the same days again. Nothing is
+-- read until /usage or a button asks: reading the agents' files takes a
+-- while, and the panel is there from the start.
 
 local Input = h7:GetService("Input")
 local UI = h7:GetService("UI")
-local History = h7:GetService("History")
-local Sessions = h7:GetService("Sessions")
-local Storage = h7:GetService("Storage")
 local Tasks = h7:GetService("Tasks")
+local History = h7:GetService("History")
+local Usage = h7:GetService("Usage")
 local Report = require("./report")
 
 type Group = Report.Group
 
+local PANEL = "usage"
 local DAY_MS = 86400000
 local DEFAULT_DAYS = 30
 local MAX_DAYS = 3650
-local RECENT = 50
-local MAX_CHATS = 300
+-- A panel table holds at most 256 rows.
+local MAX_ROWS = 256
 
-------------------------------------------------------------------------
--- Turn costs, per thread
-
---- One turn as the thread view lists it.
-type Turn = {
-	id: string,
-	at_ms: number,
-	cost: number,
-	ms: number,
-	model: string,
-	tokens: number,
-}
-
---- A thread's totals and its last RECENT turns (store "turns").
-type Totals = {
-	cost: number,
-	turns: number,
-	tokens: number,
-	first_ms: number,
-	last_ms: number,
-	recent: { Turn },
-}
-
---- Each recorded thread's name and last turn (store "chats"), so the thread
---- view can list them.
-type Entry = { name: string, last_ms: number }
-
-local turns = Storage:GetRecord<<Totals>>("turns")
-local chats = Storage:GetStore<<Entry>>("chats")
-
--- What 0.4 kept, taken in once: v1's store held "chat/<chat>" with the
--- thread's name, totals by kind of token and its last turns. Storage hands
--- it to the v1 store at version 0; each thread moves to the turns record
--- and the chats store, unless it has a turn there already, and leaves the
--- v1 store.
-Storage:Migrate("v1", 0, function(old: any): any
-	return old
-end)
-do
-	local function num(v: any): number
-		return if type(v) == "number" then v else 0
-	end
-	local v1 = Storage:GetStore<<any>>("v1")
-	for _, key in v1:Keys() do
-		local old = v1:Get(key)
-		local chat = string.match(key, "^chat/(.+)$")
-		if chat and type(old) == "table" and type(old.last_ms) == "number" then
-			local recent: { Turn } = {}
-			for _, t in (if type(old.recent) == "table" then old.recent else {}) do
-				if type(t) == "table" and #recent < RECENT then
-					table.insert(recent, {
-						id = if type(t.id) == "string" then t.id else "",
-						at_ms = num(t.at_ms),
-						cost = num(t.cost),
-						ms = num(t.ms),
-						model = if type(t.model) == "string" then t.model else "?",
-						tokens = num(t.input) + num(t.output) + num(t.cache),
-					})
-				end
-			end
-			local totals: Totals = {
-				cost = num(old.cost),
-				turns = num(old.turns),
-				tokens = num(old.input) + num(old.output) + num(old.cache_read) + num(old.cache_write),
-				first_ms = if type(old.first_ms) == "number" then old.first_ms else old.last_ms,
-				last_ms = old.last_ms,
-				recent = recent,
-			}
-			if chats:Get(chat) == nil and turns:Get(chat) == nil then
-				local name = if type(old.name) == "string" and old.name ~= "" then old.name else chat
-				if turns:Set(chat, totals) and not chats:Set(chat, { name = name, last_ms = old.last_ms }) then
-					turns:Remove(chat)
-				end
-			end
-		end
-		v1:Remove(key)
-	end
-end
-
--- A thread's name now: its H7 name, else its title, else its folder.
-local function nameOf(session: Session): string
-	local name = session.Name:Get()
-	if name and name ~= "" then
-		return name
-	end
-	local title = session.Title:Get()
-	if title ~= "" then
-		return title
-	end
-	return string.match(session.Cwd, "([^/\\]+)[/\\]*$") or session.Cwd
-end
-
--- Forget the oldest threads, count of them, never keep's: a resumed old
--- thread is still old in "chats" until its turn is recorded.
-local function dropOldest(count: number, keep: string?)
-	local times: { [string]: number } = {}
-	for _, key in chats:Keys() do
-		local entry = chats:Get(key)
-		times[key] = if entry then entry.last_ms else 0
-	end
-	for _, key in Report.oldest(times, count, keep) do
-		chats:Remove(key)
-		turns:Remove(key)
-	end
-end
-
-local function record(session: Session, result: TurnResult)
-	local chat = session.ChatId:Get()
-	if chat == nil then
-		return
-	end
-	local at = if result.AtMs and result.AtMs > 0 then result.AtMs else Tasks:Now()
-	local turn: Turn = {
-		id = result.Id,
-		at_ms = at,
-		cost = result.CostUsd or 0,
-		ms = result.DurationMs or 0,
-		model = result.Model or "?",
-		tokens = (result.InputTokens or 0)
-			+ (result.OutputTokens or 0)
-			+ (result.CacheReadTokens or 0)
-			+ (result.CacheCreationTokens or 0),
-	}
-	local added = false
-	local function add(old: Totals?): Totals?
-		local totals: Totals = old or { cost = 0, turns = 0, tokens = 0, first_ms = at, last_ms = at, recent = {} }
-		-- A replayed turn counts once: its id is among the recent ones.
-		for _, seen in totals.recent do
-			if seen.id == turn.id then
-				return old
-			end
-		end
-		totals.cost += turn.cost
-		totals.turns += 1
-		totals.tokens += turn.tokens
-		totals.last_ms = math.max(totals.last_ms, at)
-		table.insert(totals.recent, turn)
-		if #totals.recent > RECENT then
-			table.remove(totals.recent, 1)
-		end
-		added = true
-		return totals
-	end
-	local ok, err = turns:Update(session, add)
-	if not ok and err and err.code == "h7/store_quota" then
-		-- Long threads fill the quota before MAX_CHATS: make room once.
-		dropOldest(50, chat)
-		added = false
-		ok = turns:Update(session, add)
-	end
-	if not ok or not added then
-		return
-	end
-	local fresh = chats:Get(chat) == nil
-	local entry: Entry = { name = nameOf(session), last_ms = at }
-	if not Report.setOrMakeRoom(chats, chat, entry, function()
-		dropOldest(50, chat)
-	end) then
-		-- Totals with no "chats" entry are never shown or cleaned up.
-		if fresh then
-			turns:Remove(session)
-		end
-		return
-	end
-	if fresh then
-		local count = #chats:Keys()
-		if count > MAX_CHATS then
-			dropOldest(count - MAX_CHATS, chat)
-		end
-	end
-end
-
-Sessions.TurnEnded:Connect(record)
-
--- Threads with a turn since since_ms, most costly first.
-local function threads(sinceMs: number): { Group }
-	local out: { Group } = {}
-	for _, chat in chats:Keys() do
-		local entry = chats:Get(chat)
-		local totals = turns:Get(chat)
-		if entry and totals and totals.last_ms >= sinceMs then
-			-- A thread renamed since its last turn shows its name now.
-			local session = Sessions:ByChat(chat)
-			table.insert(out, {
-				id = chat,
-				name = if session then nameOf(session) else entry.name,
-				tokens = totals.tokens,
-				count = totals.turns,
-				cost = totals.cost,
-				estimated = false,
-				partial = false,
-			})
-		end
-	end
-	table.sort(out, function(a: Group, b: Group): boolean
-		if a.cost ~= b.cost then
-			return (a.cost or 0) > (b.cost or 0)
-		end
-		return a.id < b.id
-	end)
-	return out
-end
-
-------------------------------------------------------------------------
--- The screens
-
+-- What the panel shows.
 type View = {
 	days: number,
-	rows: Value<{ UsageRow }>,
-	plugins: Value<{ PluginUsageRow }>,
-	threads: Value<{ Group }>,
-	tab: Value<string>,
-	selected: Value<string?>,
+	-- Reading now: the panel says so above what it showed last.
 	reading: boolean,
+	stored: { HistoryUsageRow }?,
+	storedError: string?,
+	reported: { UsageDayUsage }?,
+	reportedError: string?,
+	-- A word about the last /usage argument that was not a number of days.
+	note: string?,
 }
 
--- What each window shows, by window id.
-local views: { [number]: View } = {}
-
-local TABS: { Tab } = {
-	{ Id = "day", Title = "Day" },
-	{ Id = "model", Title = "Model" },
-	{ Id = "thread", Title = "Thread" },
-	{ Id = "plugins", Title = "Plugins" },
-	{ Id = "limits", Title = "Limits" },
-}
-local NEXT = { day = "model", model = "thread", thread = "plugins", plugins = "limits", limits = "day" }
-
-local COLUMNS: { Column } = {
-	{ Key = "name", Min = 10, Max = 26 },
-	{ Key = "bar", Min = 8, Flex = true, Drop = 2 },
-	{ Key = "tokens", Min = 7, Align = "right" },
-	{ Key = "cost", Min = 11, Align = "right", Drop = 1 },
-}
-local THREAD_COLUMNS: { Column } = {
-	{ Key = "name", Min = 10, Max = 32, Flex = true },
-	{ Key = "bar", Min = 8, Flex = true, Drop = 2 },
-	{ Key = "turns", Min = 10, Align = "right", Drop = 3 },
-	{ Key = "tokens", Min = 7, Align = "right", Drop = 1 },
-	{ Key = "cost", Min = 9, Align = "right" },
-}
-local PLUGIN_COLUMNS: { Column } = {
-	{ Key = "name", Min = 10, Max = 26, Flex = true },
-	{ Key = "calls", Min = 9, Align = "right" },
-	{ Key = "tokens", Min = 7, Align = "right", Drop = 1 },
-	{ Key = "cost", Min = 11, Align = "right" },
-}
-local LIMIT_COLUMNS: { Column } = {
-	{ Key = "name", Min = 7 },
-	{ Key = "bar", Min = 10, Flex = true, Drop = 2 },
-	{ Key = "used", Min = 4, Align = "right" },
-	{ Key = "resets", Min = 12, Align = "right", Drop = 1 },
-}
-local TURN_COLUMNS: { Column } = {
-	{ Key = "time", Min = 5, Align = "right" },
-	{ Key = "model", Min = 8, Flex = true },
-	{ Key = "duration", Min = 8, Align = "right", Drop = 2 },
-	{ Key = "tokens", Min = 7, Align = "right", Drop = 1 },
-	{ Key = "cost", Min = 10, Align = "right" },
-}
+local view: View = { days = DEFAULT_DAYS, reading = false }
+-- Each read has a serial: an older read's answers never replace a newer one's.
+local serial = 0
 
 local function plural(n: number, one: string): string
-	return n .. " " .. one .. (if n == 1 then "" else "s")
+	return string.format("%d %s%s", n, one, if n == 1 then "" else "s")
 end
 
-local function bar(part: number, most: number): Node
-	return UI.Progress({ Progress = if most > 0 then part / most else 0 })
-end
-
-local function groupRows(groups: { Group }, measure: "tokens" | "cost", count: string?, withBar: boolean): { TableRow }
-	local most = 0
-	for _, g in groups do
-		most = math.max(most, if measure == "cost" then g.cost or 0 else g.tokens)
-	end
-	local rows: { TableRow } = {}
-	for _, g in groups do
-		local cells: { [string]: Node | string } = {
-			name = g.name,
-			tokens = Report.short(g.tokens),
-			cost = UI.Text({ Text = Report.money(g), Color = "t3" }),
-		}
-		if withBar then
-			cells.bar = bar(if measure == "cost" then g.cost or 0 else g.tokens, most)
+local function groupRows(groups: { Group }, withCount: string?): { { string } }
+	local rows: { { string } } = {}
+	for i, g in groups do
+		if i > MAX_ROWS then
+			break
 		end
-		if count then
-			cells[count] = plural(g.count, if count == "turns" then "turn" else "call")
+		local row = { g.name, Report.short(g.tokens), Report.money(g) }
+		if withCount then
+			table.insert(row, 2, tostring(g.count))
 		end
-		table.insert(rows, { Id = g.id, Cells = cells })
+		table.insert(rows, row)
 	end
 	return rows
 end
 
-local function resets(atMs: number?): Node
-	if atMs == nil then
-		return UI.Text({ Text = "" })
-	end
-	return UI.Row({ Gap = 1, Children = { UI.Text({ Text = "resets" }), UI.Time({ AtMs = atMs, Format = "clock" }) } })
+local function button(id: string, label: string, args: string): any
+	return { Id = id, Kind = "button", Label = label, Command = "usage", Args = args }
 end
 
--- The plan limits the window's thread knows, else any thread's: they are
--- the account's, not a thread's.
-local function limitsFor(use: Use, win: Window): UsageLimits?
-	local here = use(win.Session)
-	if here then
-		local limits = use(here.Limits)
-		if limits then
-			return limits
-		end
+local function draw()
+	local elements: { any } = {}
+	local function add(e: any)
+		table.insert(elements, e)
 	end
-	for _, session in use(Sessions.All) do
-		local limits = use(session.Limits)
-		if limits then
-			return limits
-		end
+	local title = string.format("Usage, last %s", plural(view.days, "day"))
+	if view.reading then
+		add({ Id = "reading", Kind = "text", Text = "Reading…", Tone = "dim" })
+	elseif view.stored == nil and view.storedError == nil then
+		-- Reading the agents' files takes a while, so it waits to be asked.
+		add({ Id = "unread", Kind = "text", Text = "Not read yet: pick the days below, or run /usage [days]." })
 	end
-	return nil
-end
+	if view.note then
+		add({ Id = "note", Kind = "text", Text = view.note, Tone = "warn" })
+	end
 
-local function limitRows(limits: UsageLimits?): { TableRow }
-	local rows: { TableRow } = {}
-	if limits == nil then
-		return rows
+	add({
+		Id = "stored-head",
+		Kind = "text",
+		Text = "From your stored chats (the agents' own files), by UTC day. Costs are list-price estimates: "
+			.. "\"est.\" an estimate, \"?\" a model with no price, \"+\" a sum that misses some.",
+		Tone = "dim",
+	})
+	if view.storedError then
+		add({ Id = "stored-error", Kind = "text", Text = view.storedError, Tone = "error" })
+	elseif view.stored then
+		local byDay = Report.rollup(view.stored, "day")
+		local byModel = Report.rollup(view.stored, "model")
+		local tokens, cost = Report.sum(byDay)
+		add({
+			Id = "stored-total",
+			Kind = "text",
+			Text = if #byDay == 0
+				then "No tokens in these days."
+				else string.format(
+					"%s tokens, %s, on %s",
+					Report.short(tokens),
+					Report.money(cost),
+					plural(#byDay, "day")
+				),
+		})
+		if #byDay > 0 then
+			add({ Id = "by-day", Kind = "table", Columns = { "Day", "Tokens", "Cost" }, Rows = groupRows(byDay) })
+			add({ Id = "by-model", Kind = "table", Columns = { "Model", "Tokens", "Cost" }, Rows = groupRows(byModel) })
+		end
 	end
-	local windows: { { string } } = { { "5-hour", "Session" }, { "weekly", "Weekly" } }
-	for _, pair in windows do
-		local used: number? = if pair[2] == "Session" then limits.Session else limits.Weekly
-		if used ~= nil then
-			local at = if pair[2] == "Session" then limits.SessionResetsAtMs else limits.WeeklyResetsAtMs
-			table.insert(rows, {
-				Id = pair[1],
-				Cells = {
-					name = pair[1],
-					bar = UI.Progress({ Progress = used }),
-					used = math.floor(used * 100 + 0.5) .. "%",
-					resets = resets(at),
-				},
+
+	add({
+		Id = "reported-head",
+		Kind = "text",
+		Text = "In H7's threads, as each agent reported its turns.",
+		Tone = "dim",
+	})
+	if view.reportedError then
+		add({ Id = "reported-error", Kind = "text", Text = view.reportedError, Tone = "error" })
+	elseif view.reported then
+		local byModel = Report.reported(view.reported)
+		if #byModel == 0 then
+			add({ Id = "reported-none", Kind = "text", Text = "No turns in these days." })
+		else
+			add({
+				Id = "reported",
+				Kind = "table",
+				Columns = { "Model", "Turns", "Tokens", "Cost" },
+				Rows = groupRows(byModel, "turns"),
 			})
 		end
 	end
-	return rows
+
+	add(button("days-7", "7 days", "7"))
+	add(button("days-30", "30 days", "30"))
+	add(button("days-90", "90 days", "90"))
+	add(button("again", "Read again", tostring(view.days)))
+	UI:SetPanel(PANEL, { Title = title, Elements = elements })
 end
 
--- The line above the tabs: the days, the tab and the sum.
-local function header(view: View, tab: string, groups: { Group }): string
-	if tab == "limits" then
-		return "plan limits"
+-- What failed and why, then what to do about it when the error says.
+local function failure(what: string, err: H7Error?): string
+	if not err then
+		return what
 	end
-	local text = plural(view.days, "day") .. " · by " .. tab
-	if #groups > 0 then
-		local tokens, all = Report.sum(groups)
-		text ..= " · " .. Report.short(tokens) .. " tokens · " .. Report.money(all)
+	local text = string.format("%s: %s", what, err.message)
+	if err.next and err.next ~= "" then
+		text ..= "\n" .. err.next
 	end
 	return text
 end
 
-local function body(use: Use, view: View, win: Window): (string, Node)
-	local tab = use(view.tab)
-	if tab == "limits" then
-		local limits = limitsFor(use, win)
-		local table_ = UI.Table({
-			Columns = LIMIT_COLUMNS,
-			Rows = limitRows(limits),
-			Empty = "no limits reported yet: Claude reports them as you near one",
-		})
-		if limits == nil or not limits.Limited then
-			return header(view, tab, {}), table_
-		end
-		-- The limit that blocks turns now, above the windows.
-		local blocked = UI.Row({
-			Gap = 1,
-			Children = { UI.Text({ Text = "limited ·", Color = "warn" }), resets(limits.ResetsAtMs) },
-		})
-		return header(view, tab, {}), UI.Column({ Children = { blocked, table_ } })
-	elseif tab == "plugins" then
-		local groups = Report.plugins(use(view.plugins))
-		return header(view, tab, groups),
-			UI.Table({
-				Columns = PLUGIN_COLUMNS,
-				Rows = groupRows(groups, "tokens", "calls", false),
-				Empty = "no model calls by plugins in these days",
-			})
-	elseif tab == "thread" then
-		local groups = use(view.threads)
-		return header(view, tab, groups),
-			UI.Table({
-				Columns = THREAD_COLUMNS,
-				Rows = groupRows(groups, "cost", "turns", true),
-				Selected = view.selected,
-				Empty = "no turns recorded yet: costs are kept from now on",
-			})
-	end
-	local groups = Report.rollup(use(view.rows), if tab == "model" then "model" else "day")
-	return header(view, tab, groups),
-		UI.Table({
-			Columns = COLUMNS,
-			Rows = groupRows(groups, "tokens", nil, true),
-			Empty = "no replies from Claude in these days",
-		})
-end
-
-local HINTS = { { "tab", "next tab" }, { "r", "read again" }, { "esc", "close" } }
-local THREAD_HINTS = { { "enter", "turns" }, { "tab", "next tab" }, { "r", "read again" }, { "esc", "close" } }
-
--- Reads the view's days. One read at a time per window.
-local function read(win: Window, view: View): boolean
-	if view.reading then
-		return false
-	end
+--- Reads both sources for view.days, then draws. A read started later wins.
+local function read()
+	serial += 1
+	local mine = serial
 	view.reading = true
-	local since = math.max(0, Tasks:Now() - view.days * DAY_MS)
-	local rows, err = History:Usage({ SinceMs = since }):Await()
-	local plugins, pluginErr = History:PluginUsage({ SinceMs = since }):Await()
-	view.reading = false
-	local failed = err or pluginErr
-	if rows == nil or plugins == nil then
-		UI:Toast(win, "usage: " .. (if failed then failed.message else "no answer"), "warn")
-		return false
-	end
-	view.rows:Set(rows)
-	view.plugins:Set(plugins)
-	local list = threads(since)
-	view.threads:Set(list)
-	local selected = view.selected:Get()
-	local still = false
-	for _, g in list do
-		still = still or g.id == selected
-	end
-	if not still then
-		view.selected:Set(if list[1] then list[1].id else nil)
-	end
-	return true
+	draw()
+	Tasks:Spawn(function()
+		local now = Tasks:Now()
+		local sinceMs = math.max(0, now - view.days * DAY_MS)
+		local sinceDay = os.date("!%Y-%m-%d", sinceMs // 1000) :: string
+		local stored, storedErr = History:Usage(nil, sinceMs):Await()
+		local reported, reportedErr = Usage:Days(sinceDay):Await()
+		if mine ~= serial then
+			return
+		end
+		view.reading = false
+		view.stored = stored
+		view.storedError = if stored == nil then failure("Your stored chats could not be read", storedErr) else nil
+		view.reported = reported
+		view.reportedError = if reported == nil then failure("H7's turns could not be read", reportedErr) else nil
+		draw()
+	end)
 end
 
-local turnsScreen = UI:Screen({
-	Id = "turns",
-	Title = "usage · recent turns",
-	Render = function(scope: Scope, _win: Window, props: any): Rendered
-		local chat: string = props.chat
-		local name: string = props.name
-		local live = turns:Watch(chat)
-		local rows = scope:Computed(function(use): { TableRow }
-			local totals = use(live)
-			local out: { TableRow } = {}
-			local recent: { Turn } = if totals then totals.recent else {}
-			for i = #recent, 1, -1 do
-				local t = recent[i]
-				table.insert(out, {
-					Id = t.id,
-					Cells = {
-						time = UI.Time({ AtMs = t.at_ms, Format = "ago" }),
-						model = t.model,
-						duration = if t.ms < 1000 then t.ms .. "ms" else string.format("%.1fs", t.ms / 1000),
-						tokens = Report.short(t.tokens),
-						cost = string.format("$%.4f", t.cost),
-					},
-				})
-			end
-			return out
-		end)
-		local title = scope:Computed(function(use): string
-			local totals = use(live)
-			return name .. " · last " .. plural(if totals then #totals.recent else 0, "turn")
-		end)
-		return UI.Column({
-			Children = {
-				UI.Text({ Text = title }),
-				UI.Table({ Columns = TURN_COLUMNS, Rows = rows, Empty = "no turns recorded" }),
-				UI.KeyHint({ Keys = { { "esc", "back" } } }),
-			},
-		})
-	end,
-})
-
-local screen = UI:Screen({
-	Id = "usage",
-	Title = "usage",
-	Keys = {
-		tab = {
-			Desc = "next tab",
-			Run = function(win: Window)
-				local view = views[win.Id]
-				if view then
-					view.tab:Set(NEXT[view.tab:Get()] or "day")
-				end
-			end,
-		},
-		enter = {
-			Desc = "a thread's turns",
-			Run = function(win: Window)
-				local view = views[win.Id]
-				local chat = if view and view.tab:Get() == "thread" then view.selected:Get() else nil
-				if view == nil or chat == nil then
-					return
-				end
-				for _, g in view.threads:Get() do
-					if g.id == chat then
-						turnsScreen:Open(win, { chat = chat, name = g.name })
-					end
-				end
-			end,
-		},
-		r = {
-			Desc = "read again",
-			Run = function(win: Window)
-				local view = views[win.Id]
-				if view then
-					-- A key's Run cannot wait: the read is awaited in a task.
-					Tasks:Spawn(function()
-						read(win, view)
-					end)
-				end
-			end,
-		},
-	},
-	Render = function(scope: Scope, win: Window, _props: any): Rendered
-		local view = views[win.Id]
-		if view == nil then
-			return nil
+-- /usage [days]: the days to show, 30 by default, in the panel it opens
+-- in the window that ran it.
+Input:Command("usage", function(inv)
+	local args = string.match(inv.Args or "", "^%s*(.-)%s*$") or ""
+	view.note = nil
+	if args == "" then
+		view.days = DEFAULT_DAYS
+	else
+		local n = tonumber(args)
+		if n and n >= 1 and n == math.floor(n) then
+			view.days = math.min(n, MAX_DAYS)
+		else
+			view.note = string.format("/usage takes a number of days, such as /usage 7; %q is not one", args)
 		end
-		local both = scope:Computed(function(use): { any }
-			local text, node = body(use, view, win)
-			return { text, node }
-		end)
-		return UI.Column({
-			Children = {
-				UI.Text({
-					Text = scope:Computed(function(use): string
-						return use(both)[1]
-					end),
-				}),
-				UI.Tabs({
-					Tabs = TABS,
-					Selected = view.tab,
-					Content = scope:Computed(function(use): Node
-						return use(both)[2]
-					end),
-				}),
-				UI.KeyHint({
-					Keys = scope:Computed(function(use): { { string } }
-						return if use(view.tab) == "thread" then THREAD_HINTS else HINTS
-					end),
-				}),
-			},
-		})
-	end,
-})
-
-screen.Closed:Connect(function(win: Window)
-	views[win.Id] = nil
+	end
+	read()
+	inv:Open("panel." .. PANEL)
 end)
 
-Input:Command({
-	Name = "usage",
-	Description = "Tokens and costs by day, model, thread and plugin, and your plan's limits: /usage [days]",
-	Run = function(inv: Invocation)
-		local win = inv.Window
-		local text = string.match(inv.Args, "^%s*(.-)%s*$") or ""
-		local days = DEFAULT_DAYS
-		if text ~= "" then
-			local n = tonumber(text)
-			if n == nil or n < 1 or n ~= math.floor(n) then
-				UI:Toast(win, "usage: give a whole number of days, e.g. /usage 7", "warn")
-				return
-			end
-			days = math.min(n, MAX_DAYS)
-		end
-		local view: View = {
-			days = days,
-			rows = h7.Root:Value({} :: { UsageRow }),
-			plugins = h7.Root:Value({} :: { PluginUsageRow }),
-			threads = h7.Root:Value({} :: { Group }),
-			tab = h7.Root:Value("day"),
-			selected = h7.Root:Value(nil :: string?),
-			reading = false,
-		}
-		views[win.Id] = view
-		-- A command's Run cannot wait: the read is awaited in a task.
-		Tasks:Spawn(function()
-			if read(win, view) then
-				screen:Open(win)
-			else
-				views[win.Id] = nil
-			end
-		end)
-	end,
-})
+draw()

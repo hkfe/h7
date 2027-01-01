@@ -1,0 +1,27 @@
+[package]
+name = "h7-backend-contract"
+description = "The H7 0.6 backend contract: normalized backend events, stream framing, the Backend trait and backend.toml."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# The fake backend and the backend contract suite (src/testing), for tests.
+testing = []
+
+[dependencies]
+h7-errors = { path = "../../errors" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+h7-test-support = { workspace = true, features = ["proptest"] }
+# Its own tests use the fake and the suite.
+h7-backend-contract = { path = ".", features = ["testing"] }
+
+[lints]
+workspace = true

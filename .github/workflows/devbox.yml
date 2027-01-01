@@ -1,21 +1,22 @@
 name: devbox
 
-# The devbox (infra/devbox/README.md): the box's scheduler and the devbox
+# The devbox (infra/devboxes/README.md): the box's scheduler and the devbox
 # CLI's unit tests, Terraform fmt and validate, and the NixOS flake's checks
 # (the VM test and the real box's system). Nothing here reaches Azure or
 # Tailscale. Terraform plan and apply run in devbox-deploy.yml.
 #
 # This is not part of the required `ci` check. ci.yml's `changes` job lists
-# infra/devbox/ in NO_JOB (.github/scripts/changes.py) because this
-# workflow tests it; the CLI (tools/devbox/) and the benchmark test also run
-# in ci.yml's python job.
+# infra/devboxes/ in NO_JOB (.github/scripts/changes.py) because this
+# workflow tests it; the CLI (infra/devboxes/cli/) and the benchmark test also run
+# in ci.yml's python job. infra/devbox/ holds only the old flake path's
+# forwarder until 0.6.2.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "infra/devbox/**"
+      - "infra/devboxes/**"
       - "tools/devbox/**"
-      - "tools/test_devbox.py"
-      - "tools/test_devbox_bench.py"
       - ".github/workflows/devbox.yml"
   workflow_dispatch:
 
@@ -28,6 +29,10 @@ concurrency:
 
 jobs:
   python:
+    # Not on the core-0.6 to staging sync pull request unless labelled
+    # `ci:sync` (core-0.6's own push runs test those commits), and not on
+    # a draft: marking it ready for review runs this.
+    if: (github.event_name != 'pull_request' || github.head_ref != 'core-0.6' || contains(github.event.pull_request.labels.*.name, 'ci:sync')) && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -39,11 +44,15 @@ jobs:
         with:
           python-version: "3.12"
       - name: Scheduler and devbox-job
-        run: python -m unittest discover -s infra/devbox/scheduler/tests -v
+        run: python -m unittest discover -s infra/devboxes/shared/scheduler/tests -v
       - name: devbox CLI and benchmark
-        run: python -m unittest tools.test_devbox tools.test_devbox_bench -v
+        run: python -m unittest discover -s infra/devboxes/cli/tests -v
 
   terraform:
+    # Not on the core-0.6 to staging sync pull request unless labelled
+    # `ci:sync` (core-0.6's own push runs test those commits), and not on
+    # a draft: marking it ready for review runs this.
+    if: (github.event_name != 'pull_request' || github.head_ref != 'core-0.6' || contains(github.event.pull_request.labels.*.name, 'ci:sync')) && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -57,12 +66,12 @@ jobs:
           # Plain output, so the Python checks can run terraform too.
           terraform_wrapper: false
       - name: terraform fmt -check
-        working-directory: infra/devbox/terraform
+        working-directory: infra/devboxes/devbox-us-1/terraform
         run: terraform fmt -check -recursive -diff
       # -backend=false: no state, no credentials. validate needs the
       # providers, which init downloads (pinned by .terraform.lock.hcl).
       - name: terraform validate
-        working-directory: infra/devbox/terraform
+        working-directory: infra/devboxes/devbox-us-1/terraform
         run: |
           set -euo pipefail
           terraform init -backend=false
@@ -74,7 +83,7 @@ jobs:
         run: |
           $errors = $null
           $null = [System.Management.Automation.Language.Parser]::ParseFile(
-            "$PWD/infra/devbox/bootstrap/bootstrap.ps1", [ref]$null, [ref]$errors)
+            "$PWD/infra/devboxes/shared/bootstrap/bootstrap.ps1", [ref]$null, [ref]$errors)
           if ($errors) { $errors | ForEach-Object { Write-Error "$($_.Extent.StartLineNumber): $($_.Message)" }; exit 1 }
       - uses: actions/setup-python@v5
         with:
@@ -83,9 +92,13 @@ jobs:
       # deploy workflow), and fmt and validate again now that terraform is
       # on PATH.
       - name: Terraform checks
-        run: python -m unittest discover -s infra/devbox/terraform/tests -v
+        run: python -m unittest discover -s infra/devboxes/devbox-us-1/terraform/tests -v
 
   nix:
+    # Not on the core-0.6 to staging sync pull request unless labelled
+    # `ci:sync` (core-0.6's own push runs test those commits), and not on
+    # a draft: marking it ready for review runs this.
+    if: (github.event_name != 'pull_request' || github.head_ref != 'core-0.6' || contains(github.event.pull_request.labels.*.name, 'ci:sync')) && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -102,8 +115,22 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
             system-features = nixos-test benchmark big-parallel kvm
-      # The flake reads ../secrets, so it is checked as part of the git
-      # checkout (git+file, dir=infra/devbox/nixos), not as a bare path.
-      # Builds the VM test and the real box's system closure.
+      # The flake reads ../secrets and ../../shared, so it is checked as part
+      # of the git checkout (git+file, dir=infra/devboxes/devbox-us-1/nixos),
+      # not as a bare path. Builds the VM test and the real box's system
+      # closure.
       - name: nix flake check
-        run: nix flake check --print-build-logs --no-update-lock-file ./infra/devbox/nixos
+        run: nix flake check --print-build-logs --no-update-lock-file ./infra/devboxes/devbox-us-1/nixos
+      # Until 0.6.2 the box's autoUpgrade may still fetch the old folder:
+      # its forwarder must build the same system, which points autoUpgrade
+      # at the new folder.
+      - name: The old infra/devbox/nixos forwards to the new flake
+        run: |
+          set -euo pipefail
+          attr='nixosConfigurations.devbox.config.system'
+          url="$(nix eval --raw --no-update-lock-file "./infra/devbox/nixos#$attr.autoUpgrade.flake")"
+          test "$url" = "github:hkfe/h7?dir=infra/devboxes/devbox-us-1/nixos#devbox"
+          old="$(nix eval --raw --no-update-lock-file "./infra/devbox/nixos#$attr.build.toplevel.drvPath")"
+          new="$(nix eval --raw --no-update-lock-file "./infra/devboxes/devbox-us-1/nixos#$attr.build.toplevel.drvPath")"
+          echo "old: $old"; echo "new: $new"
+          test "$old" = "$new"

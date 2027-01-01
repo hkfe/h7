@@ -1,0 +1,22 @@
+[backend]
+id = "api"
+name = "Claude API"
+kind = "api"
+protocol = "anthropic-messages"
+
+[[models]]
+id = "claude-opus-5-6"
+name = "Claude Opus 5.6"
+context = 1000000
+max_output = 128000
+
+[settings.api_key]
+type = "string"
+description = "The API key, from the vault"
+secret = true
+required = true
+
+[settings.max_tokens]
+type = "integer"
+description = "Output cap per request"
+default = 64000

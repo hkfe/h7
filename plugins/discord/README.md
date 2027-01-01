@@ -5,24 +5,23 @@ until you install it.
 
 ```
 Coding with Claude            (or "Working on <name · folder>")
-Running Bash · 2 agents       ("Waiting for you", "Working", "Idle")
+Running Bash · 2 agents       ("Waiting for you", "Working")
 00:42 elapsed                 (since that state began)
 ```
 
 One card for the whole machine, from every thread H7 holds: the one
-waiting for you, else a working one, else the one a window shows. "2
-agents" are the other threads at work. The card goes away when no window
-is open and nothing works.
+waiting for you, else a working one. "2 agents" are the other threads at
+work. The card goes away when nothing works or waits.
 
-H7 connects to whichever Discord runs, sends at most one update every
-4 s (the latest), retries quietly every 30 s while Discord is not
-running, and clears the card when H7 exits. The plugin's log says when
-Discord is not running, when the setup keeps it from connecting (no app
-id, or one Discord refused), and when it connects.
+It hears each entry the threads write and reads the ones that change the
+card (the Threads service). The card goes to Discord through the
+Activity service at most once every 4 s (the latest), and is cleared when
+the plugin stops. When Discord cannot take it (not running, or a setup
+problem), the plugin's log says why, and the next change tries again.
 
 ## Settings
 
-`[plugins.discord]` in `config.toml`, or `/plugins`. The privacy
+`/plugins`, or `<home>/plugins/discord/settings.toml`. The privacy
 settings:
 
 - `show_title` (default false): the chat's name, given by you or by

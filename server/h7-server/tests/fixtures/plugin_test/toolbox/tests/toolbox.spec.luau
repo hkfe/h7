@@ -1,0 +1,70 @@
+describe("tools", function()
+	local h
+	beforeEach(function()
+		h = H7Test.new()
+		h:Start()
+	end)
+
+	it("returns the handler's text with the thread it is called for", function()
+		local text, isError = h:CallTool("echo", { text = "hi" }, "h7://you/laptop/thread/1")
+		expect(text):toBe("echo: hi in h7://you/laptop/thread/1")
+		expect(isError):toBe(false)
+		text = h:CallTool("echo", { text = "hi" })
+		expect(text):toBe("echo: hi in no thread")
+	end)
+
+	it("sends Json as JSON text", function()
+		local text, isError = h:CallTool("count", { text = "one two three" })
+		expect(string.find(text, '"words":3', 1, true)):toBeTruthy()
+		expect(isError):toBe(false)
+	end)
+
+	it("gives an Error as the handler words it", function()
+		local text, isError = h:CallTool("nope")
+		expect(text):toBe("no, not today")
+		expect(isError):toBe(true)
+	end)
+
+	it("words the plugin's own code for a model by its class", function()
+		local text, isError = h:CallTool("limited")
+		expect(text):toBe("wait 30 s: toolbox/rate_limited. Try again later.")
+		expect(isError):toBe(true)
+	end)
+
+	it("words an error with no code as the tool's fault", function()
+		local text, isError = h:CallTool("broken")
+		expect(string.find(text, "toolbox.broken failed: ", 1, true)):toBe(1)
+		expect(string.find(text, "the index was nil", 1, true)):toBeTruthy()
+		expect(string.find(text, "h7/tools_failed. This tool is broken; tell the person.", 1, true)):toBeTruthy()
+		expect(isError):toBe(true)
+	end)
+
+	it("refuses a result that is not a tool's output", function()
+		local text, isError = h:CallTool("odd")
+		expect(string.find(text, "two keys", 1, true)):toBeTruthy()
+		expect(isError):toBe(true)
+	end)
+
+	it("stops a handler at the tool's timeout", function()
+		local text, isError = h:CallTool("busy")
+		expect(text):toBe("toolbox.busy took longer than 50 ms: h7/tools_timeout. This tool is broken; tell the person.")
+		expect(isError):toBe(true)
+		-- The handler was stopped: its sleep ends, and it never runs again.
+		h:Advance(60000)
+		for _, line in h:Log() do
+			expect(string.find(line, "busy woke", 1, true)):toBeNil()
+		end
+	end)
+
+	it("says when a declared tool has no handler", function()
+		local text, isError = h:CallTool("lost")
+		expect(string.find(text, "toolbox gives it no handler", 1, true)):toBeTruthy()
+		expect(isError):toBe(true)
+	end)
+
+	it("fails for a tool the plugin does not declare", function()
+		expect(function()
+			h:CallTool("ghost")
+		end):toThrow("declares no tool ghost")
+	end)
+end)

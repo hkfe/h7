@@ -1,0 +1,89 @@
+{
+  "data": [
+    {
+      "type": "model",
+      "id": "claude-test-a",
+      "display_name": "Test A",
+      "created_at": "2026-11-01T00:00:00Z",
+      "capabilities": {
+        "batch": {
+          "supported": true
+        },
+        "citations": {
+          "supported": true
+        },
+        "code_execution": {
+          "supported": false
+        },
+        "context_management": {
+          "clear_thinking_20251015": {
+            "supported": true
+          },
+          "clear_tool_uses_20250919": {
+            "supported": true
+          },
+          "compact_20260112": null,
+          "supported": true
+        },
+        "effort": {
+          "high": {
+            "supported": true
+          },
+          "low": {
+            "supported": true
+          },
+          "max": {
+            "supported": false
+          },
+          "medium": {
+            "supported": true
+          },
+          "supported": true,
+          "xhigh": null
+        },
+        "image_input": {
+          "supported": true
+        },
+        "pdf_input": {
+          "supported": true
+        },
+        "structured_outputs": {
+          "supported": true
+        },
+        "thinking": {
+          "supported": true,
+          "types": {
+            "adaptive": {
+              "supported": true
+            },
+            "enabled": {
+              "supported": true
+            }
+          }
+        }
+      },
+      "deprecated_at": null,
+      "lifecycle": "active",
+      "line": null,
+      "max_input_tokens": 200000,
+      "max_tokens": 64000,
+      "retires_at": null
+    },
+    {
+      "type": "model",
+      "id": "claude-test-b",
+      "display_name": "Test B",
+      "created_at": "2026-11-01T00:00:00Z",
+      "capabilities": null,
+      "deprecated_at": null,
+      "lifecycle": "active",
+      "line": null,
+      "max_input_tokens": null,
+      "max_tokens": 64000,
+      "retires_at": null
+    }
+  ],
+  "has_more": true,
+  "first_id": "claude-test-a",
+  "last_id": "claude-test-b"
+}

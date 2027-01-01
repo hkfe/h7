@@ -1,8 +1,9 @@
 name: PR hygiene
 
 # Labels every pull request from its title and changed paths
-# (scripts/pr-label.sh), and warns on agent pull requests that miss the
-# h7-agent co-author line (.github/scripts/coauthor_check.py). Labels skip
+# (.github/scripts/pr-label.sh), warns on agent pull requests that miss the
+# h7-agent co-author line (.github/scripts/coauthor_check.py), and warns
+# on titles that do not follow docs/contributing/pr-titles.md. Labels skip
 # PRs from forks (their token cannot write labels); the co-author check
 # only reads, so it runs on every PR.
 
@@ -19,8 +20,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # One job (each check took a runner of its own for seconds of work):
+  # labels (same-repository pull requests only: a fork's token cannot
+  # write them), then two warnings that never fail it: the h7-agent
+  # co-author line on agent pull requests, and a title that is not
+  # `(area/sub): Summary`.
   hygiene:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    # Not on the core-0.6 to staging sync pull request unless labelled
+    # `ci:sync`: core-0.6's own push runs test those commits.
+    if: (github.event_name != 'pull_request' || github.head_ref != 'core-0.6' || contains(github.event.pull_request.labels.*.name, 'ci:sync'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -32,21 +40,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Label
-        run: scripts/pr-label.sh "$PR"
-
-  # Warns (never fails) on agent PRs missing the h7-agent co-author line.
-  # A job of its own: it runs on fork PRs and when labelling fails.
-  co-author:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      pull-requests: read
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      PR: ${{ github.event.pull_request.number }}
-    steps:
-      - uses: actions/checkout@v4
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        run: .github/scripts/pr-label.sh "$PR"
+      # The warnings run even when labelling failed.
       - name: Co-author
+        if: ${{ !cancelled() }}
         continue-on-error: true
         run: python3 .github/scripts/coauthor_check.py "$PR"
+      - name: Title
+        if: ${{ !cancelled() }}
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          doc="docs/contributing/pr-titles.md"
+          re_scoped='^\([a-z0-9][a-z0-9.-]*(/[a-z0-9._-]+)?\): [A-Z0-9]'
+          re_release='^(Release v[0-9]|Back-merge v[0-9])'
+          if [[ ! "$TITLE" =~ $re_scoped && ! "$TITLE" =~ $re_release ]]; then
+            echo "::warning title=PR title::Use '(area/sub): Summary', for example '(server/store): Add log compaction'. See $doc."
+          fi
+          if [ "${#TITLE}" -gt 72 ]; then
+            echo "::warning title=PR title::The title has ${#TITLE} characters; keep it to 72 or fewer. See $doc."
+          fi

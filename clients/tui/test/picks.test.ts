@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "bun:test"
 import { char } from "../src/input/key"
 import { WINDOW_MS } from "../src/input/burst"
 import { GUARD_MS } from "../src/state/app"
-import type { SessionInfo } from "../src/protocol"
+import type { SessionInfo } from "../src/model"
 import { press, type, waitFor, type World, world } from "./helpers"
 
 let w: World
@@ -101,7 +101,7 @@ test("a_pick_takes_no_enter_esc_or_number_until_its_guard_ends", async () => {
   press(w.app, "escape")
   press(w.app, char("2"))
   expect(shown(w)?.uiId).toBe(id)
-  expect(shown(w)?.picker.selected).toBe(0)
+  expect(shown(w)?.list.selected).toBe(0)
   w.advance(GUARD_MS)
   press(w.app, char("2"))
   press(w.app, "enter")
@@ -116,7 +116,7 @@ test("typing when a pick shows neither answers nor filters it, and holds its gua
   type(w.app, "fix the build")
   // Fast typing comes as a paste.
   w.app.paste("fix the build")
-  expect(shown(w)?.picker.filter).toBe("")
+  expect(shown(w)?.list.filter).toBe("")
   // Still typing: the guard runs from the last character.
   w.advance(GUARD_MS - 1)
   type(w.app, "x")
@@ -140,8 +140,8 @@ test("a paste held by paste detection meets a pick's guard by when it began", as
   w.advance(WINDOW_MS + 1)
   w.app.tick()
   expect(shown(w)?.uiId).toBe(id)
-  expect(shown(w)?.picker.filter).toBe("")
-  expect(shown(w)?.picker.selected).toBe(0)
+  expect(shown(w)?.list.filter).toBe("")
+  expect(shown(w)?.list.selected).toBe(0)
 })
 
 test("the chat picker does not drop an open pick: it comes back after", async () => {

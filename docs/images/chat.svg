@@ -1,246 +1,125 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1176" height="746" viewBox="-12 -12 1176 746">
 <rect x="-12" y="-12" width="1176" height="746" rx="8" fill="#0c0c0c"/>
 <g font-family="'Cascadia Mono', 'Cascadia Code', Consolas, 'DejaVu Sans Mono', Menlo, monospace" font-size="15" xml:space="preserve">
-<text x="9 18" y="14.5" fill="#ff8f40" font-weight="bold">h7</text>
-<text x="27 36 45 54" y="14.5" fill="#a8602e">.dev</text>
-<text x="81 90 99 108 117 126" y="14.5" fill="#8c8c8c">Tokens</text>
-<text x="144 153 162 171" y="14.5" fill="#8c8c8c">that</text>
-<text x="189 198 207 216 225 234" y="14.5" fill="#8c8c8c">expire</text>
-<text x="252 261" y="14.5" fill="#8c8c8c">at</text>
-<text x="279 288 297 306 315 324 333" y="14.5" fill="#8c8c8c">exactly</text>
-<text x="351 360 369 378 387" y="14.5" fill="#8c8c8c">`exp`</text>
-<text x="405 414 423" y="14.5" fill="#8c8c8c">are</text>
-<text x="441 450 459 468 477" y="14.5" fill="#8c8c8c">still</text>
-<text x="495 504 513 522 531 540 549 558 567" y="14.5" fill="#8c8c8c">accepted.</text>
-<text x="585 594 603" y="14.5" fill="#8c8c8c">Fix</text>
-<text x="621 630" y="14.5" fill="#8c8c8c">it</text>
-<text x="648 657 666" y="14.5" fill="#8c8c8c">and</text>
-<text x="684 693 702" y="14.5" fill="#8c8c8c">add</text>
-<text x="720" y="14.5" fill="#8c8c8c">a</text>
-<text x="738 747 756 765 774" y="14.5" fill="#8c8c8c">test.</text>
-<text x="990 999 1008 1017 1026 1035 1044 1053 1062 1071 1080 1089 1098 1107 1116 1125" y="14.5" fill="#8c8c8c">fix/token-expiry</text>
-<text x="9" y="52.5" fill="#ff8f40">•</text>
-<text x="27 36 45" y="52.5" fill="#d2ccc6">Let</text>
-<text x="63 72" y="52.5" fill="#d2ccc6">me</text>
-<text x="90 99 108 117" y="52.5" fill="#d2ccc6">find</text>
-<text x="135 144 153 162 171" y="52.5" fill="#d2ccc6">where</text>
-<text x="189 198 207" y="52.5" fill="#d2ccc6">the</text>
-<text x="225 234 243 252 261 270" y="52.5" fill="#d2ccc6">expiry</text>
-<text x="288 297" y="52.5" fill="#d2ccc6">is</text>
-<text x="315 324 333 342 351 360 369 378" y="52.5" fill="#d2ccc6">checked.</text>
-<text x="9" y="90.5" fill="#e2bf8a">●</text>
-<text x="27 36 45 54 63 72" y="90.5" fill="#f2f2f2" font-weight="bold">Search</text>
-<text x="90 99 108 117 126 135 144 153 162 171 180 189 198" y="90.5" fill="#cccccc">'payload.exp'</text>
-<text x="216 225" y="90.5" fill="#cccccc">in</text>
-<text x="243 252 261" y="90.5" fill="#cccccc">src</text>
-<text x="279 288 297 306 315 324 333 342 351 360 369 378 387 396 405 414 423 432 441 450 459 468 477 486 495 504 513 522 531 540 549 558 567 576 585 594 603 612 621 630 639 648 657 666 675 684 693 702 711 720 729 738 747 756 765 774 783 792 801 810 819 828 837 846 855 864 873 882 891 900 909 918 927 936 945 954 963 972 981 990 999 1008 1017 1026 1035 1044" y="90.5" fill="#363636">……………………………………………………………………………………………………………………………………………………………………………………………………………………………………</text>
-<text x="1062" y="90.5" fill="#8c8c8c">1</text>
-<text x="1080 1089 1098 1107" y="90.5" fill="#8c8c8c">file</text>
-<text x="1134" y="90.5" fill="#5f5f5f">▸</text>
-<text x="9" y="109.5" fill="#e2bf8a">●</text>
-<text x="27 36 45 54" y="109.5" fill="#f2f2f2" font-weight="bold">Read</text>
-<text x="72 81 90 99 108 117 126 135 144 153 162 171 180 189 198 207 216" y="109.5" fill="#cccccc">src\auth\token.ts</text>
-<text x="234 243 252 261 270 279 288 297 306 315 324 333 342 351 360 369 378 387 396 405 414 423 432 441 450 459 468 477 486 495 504 513 522 531 540 549 558 567 576 585 594 603 612 621 630 639 648 657 666 675 684 693 702 711 720 729 738 747 756 765 774 783 792 801 810 819 828 837 846 855 864 873 882 891 900 909 918 927 936 945 954 963 972 981 990 999 1008 1017 1026" y="109.5" fill="#363636">……………………………………………………………………………………………………………………………………………………………………………………………………………………………………………</text>
-<text x="1044 1053" y="109.5" fill="#8c8c8c">14</text>
-<text x="1071 1080 1089 1098 1107" y="109.5" fill="#8c8c8c">lines</text>
-<text x="1134" y="109.5" fill="#5f5f5f">▸</text>
-<text x="9" y="147.5" fill="#ff8f40">•</text>
-<text x="27 36 45" y="147.5" fill="#d2ccc6">The</text>
-<text x="63 72 81 90 99" y="147.5" fill="#d2ccc6">check</text>
-<text x="117 126 135 144" y="147.5" fill="#d2ccc6">uses</text>
-<text x="162" y="147.5" fill="#ffb27a">&gt;</text>
-<text x="171" y="147.5" fill="#d2ccc6">,</text>
-<text x="189 198" y="147.5" fill="#d2ccc6">so</text>
-<text x="216" y="147.5" fill="#d2ccc6">a</text>
-<text x="234 243 252 261 270" y="147.5" fill="#d2ccc6">token</text>
-<text x="288 297 306 315 324" y="147.5" fill="#d2ccc6">still</text>
-<text x="342 351 360 369 378 387" y="147.5" fill="#d2ccc6">passes</text>
-<text x="405 414 423 432 441 450" y="147.5" fill="#d2ccc6">during</text>
-<text x="468 477 486" y="147.5" fill="#d2ccc6">the</text>
-<text x="504 513 522 531 540 549" y="147.5" fill="#d2ccc6">second</text>
-<text x="567 576" y="147.5" fill="#d2ccc6">it</text>
-<text x="594 603 612 621 630 639 648 657" y="147.5" fill="#d2ccc6">expires.</text>
-<text x="675 684 693" y="147.5" fill="#d2ccc6">JWT</text>
-<text x="711 720 729 738" y="147.5" fill="#d2ccc6">says</text>
-<text x="756 765 774" y="147.5" fill="#ffb27a">exp</text>
-<text x="792 801" y="147.5" fill="#d2ccc6">is</text>
-<text x="819 828 837" y="147.5" fill="#d2ccc6">the</text>
-<text x="855 864 873 882 891" y="147.5" fill="#d2ccc6">first</text>
-<text x="909 918 927 936 945 954" y="147.5" fill="#d2ccc6">second</text>
-<text x="972 981" y="147.5" fill="#d2ccc6">it</text>
-<text x="999 1008 1017 1026" y="147.5" fill="#d2ccc6">must</text>
-<text x="1044 1053" y="147.5" fill="#d2ccc6">be</text>
-<text x="1071 1080 1089 1098 1107 1116 1125 1134" y="147.5" fill="#d2ccc6">refused.</text>
-<text x="9" y="185.5" fill="#ff8f40">●</text>
-<text x="27 36 45 54" y="185.5" fill="#f2f2f2" font-weight="bold">Edit</text>
-<text x="72 81 90 99 108 117 126 135 144 153 162 171 180 189 198 207 216" y="185.5" fill="#cccccc">src\auth\token.ts</text>
-<text x="234 243 252 261 270 279 288 297 306 315 324 333 342 351 360 369 378 387 396 405 414 423 432 441 450 459 468 477 486 495 504 513 522 531 540 549 558 567 576 585 594 603 612 621 630 639 648 657 666 675 684 693 702 711 720 729 738 747 756 765 774 783 792 801 810 819 828 837 846 855 864 873 882 891 900 909 918 927 936 945 954 963 972 981 990 999 1008 1017 1026 1035 1044 1053" y="185.5" fill="#363636">……………………………………………………………………………………………………………………………………………………………………………………………………………………………………………………</text>
-<text x="1071 1080" y="185.5" fill="#a3cf8a">+1</text>
-<text x="1098 1107" y="185.5" fill="#ef7a68">−1</text>
-<rect x="45" y="190" width="1107" height="19" fill="#2a1512"/>
-<path d="M31.5 190V199.5M31.5 199.5V209" stroke="#363636" stroke-width="1" fill="none"/>
-<text x="63" y="204.5" fill="#4a4440">1</text>
-<text x="81" y="204.5" fill="#ef7a68">-</text>
-<text x="126 135" y="204.5" fill="#d6d0ca">if</text>
-<text x="153 162 171 180" y="204.5" fill="#d6d0ca">(now</text>
-<text x="198" y="204.5" fill="#d6d0ca">&gt;</text>
-<text x="216 225 234 243 252 261 270 279 288 297 306 315" y="204.5" fill="#d6d0ca">payload.exp)</text>
-<text x="333 342 351 360 369" y="204.5" fill="#d6d0ca">throw</text>
-<text x="387 396 405" y="204.5" fill="#d6d0ca">new</text>
-<text x="423 432 441 450 459 468 477 486 495 504 513 522 531 540" y="204.5" fill="#d6d0ca">TokenExpired()</text>
-<rect x="45" y="209" width="1107" height="19" fill="#15200f"/>
+<text x="9 18" y="14.5" fill="#ff6a1f" font-weight="bold">h7</text>
+<text x="27 36 45 54" y="14.5" fill="#a8562e">.dev</text>
+<text x="81 90 99" y="14.5" fill="#8c8c8c">Fix</text>
+<text x="117 126 135" y="14.5" fill="#8c8c8c">the</text>
+<text x="153 162 171 180 189" y="14.5" fill="#8c8c8c">token</text>
+<text x="207 216 225 234 243 252" y="14.5" fill="#8c8c8c">expiry</text>
+<text x="270 279 288 297 306" y="14.5" fill="#8c8c8c">check</text>
+<rect x="0" y="38" width="1152" height="19" fill="#2a1b13"/>
+<rect x="9" y="38" width="4.5" height="19" fill="#ff6a1f"/>
+<text x="27 36 45 54 63 72" y="52.5" fill="#fff4ea" font-weight="bold">Tokens</text>
+<text x="90 99 108 117" y="52.5" fill="#fff4ea" font-weight="bold">that</text>
+<text x="135 144 153 162 171 180" y="52.5" fill="#fff4ea" font-weight="bold">expire</text>
+<text x="198 207" y="52.5" fill="#fff4ea" font-weight="bold">at</text>
+<text x="225 234 243 252 261 270 279" y="52.5" fill="#fff4ea" font-weight="bold">exactly</text>
+<text x="297 306 315 324 333" y="52.5" fill="#fff4ea" font-weight="bold">`exp`</text>
+<text x="351 360 369" y="52.5" fill="#fff4ea" font-weight="bold">are</text>
+<text x="387 396 405 414 423" y="52.5" fill="#fff4ea" font-weight="bold">still</text>
+<text x="441 450 459 468 477 486 495 504 513" y="52.5" fill="#fff4ea" font-weight="bold">accepted.</text>
+<text x="531 540 549" y="52.5" fill="#fff4ea" font-weight="bold">Fix</text>
+<text x="567 576 585" y="52.5" fill="#fff4ea" font-weight="bold">it.</text>
+<text x="9" y="90.5" fill="#ff6a1f">•</text>
+<text x="27 36 45" y="90.5" fill="#d2ccc6">Let</text>
+<text x="63 72" y="90.5" fill="#d2ccc6">me</text>
+<text x="90 99 108 117" y="90.5" fill="#d2ccc6">find</text>
+<text x="135 144 153 162 171" y="90.5" fill="#d2ccc6">where</text>
+<text x="189 198 207" y="90.5" fill="#d2ccc6">the</text>
+<text x="225 234 243 252 261 270" y="90.5" fill="#d2ccc6">expiry</text>
+<text x="288 297" y="90.5" fill="#d2ccc6">is</text>
+<text x="315 324 333 342 351 360 369 378" y="90.5" fill="#d2ccc6">checked.</text>
+<text x="9" y="128.5" fill="#e2bf8a">●</text>
+<text x="27 36 45 54 63 72" y="128.5" fill="#a8a29c" font-weight="bold">Search</text>
+<text x="90 99 108 117 126 135 144 153 162 171 180 189 198" y="128.5" fill="#a8a29c">'payload.exp'</text>
+<text x="216 225" y="128.5" fill="#a8a29c">in</text>
+<text x="243 252 261" y="128.5" fill="#a8a29c">src</text>
+<text x="279 288 297 306 315 324 333 342 351 360 369 378 387 396 405 414 423 432 441 450 459 468 477 486 495 504 513 522 531 540 549 558 567 576 585 594 603 612 621 630 639 648 657 666 675 684 693 702 711 720 729 738 747 756 765 774 783 792 801 810 819 828 837 846 855 864 873 882 891 900 909 918 927 936 945 954 963 972 981 990 999 1008 1017 1026 1035 1044" y="128.5" fill="#363636">……………………………………………………………………………………………………………………………………………………………………………………………………………………………………</text>
+<text x="1062" y="128.5" fill="#8c8c8c">1</text>
+<text x="1080 1089 1098 1107" y="128.5" fill="#8c8c8c">file</text>
+<text x="1134" y="128.5" fill="#5f5f5f">▸</text>
+<text x="9" y="166.5" fill="#ff6a1f">•</text>
+<text x="27 36 45" y="166.5" fill="#d2ccc6">The</text>
+<text x="63 72 81 90 99" y="166.5" fill="#d2ccc6">check</text>
+<text x="117 126 135 144" y="166.5" fill="#d2ccc6">uses</text>
+<text x="162" y="166.5" fill="#ffa87a">&gt;</text>
+<text x="171" y="166.5" fill="#d2ccc6">,</text>
+<text x="189 198" y="166.5" fill="#d2ccc6">so</text>
+<text x="216" y="166.5" fill="#d2ccc6">a</text>
+<text x="234 243 252 261 270" y="166.5" fill="#d2ccc6">token</text>
+<text x="288 297 306 315 324" y="166.5" fill="#d2ccc6">still</text>
+<text x="342 351 360 369 378 387" y="166.5" fill="#d2ccc6">passes</text>
+<text x="405 414 423 432 441 450" y="166.5" fill="#d2ccc6">during</text>
+<text x="468 477 486" y="166.5" fill="#d2ccc6">the</text>
+<text x="504 513 522 531 540 549" y="166.5" fill="#d2ccc6">second</text>
+<text x="567 576" y="166.5" fill="#d2ccc6">it</text>
+<text x="594 603 612 621 630 639 648 657" y="166.5" fill="#d2ccc6">expires.</text>
+<text x="9" y="204.5" fill="#ff6a1f">●</text>
+<text x="27 36 45 54" y="204.5" fill="#a8a29c" font-weight="bold">Edit</text>
+<text x="72 81 90 99 108 117 126 135 144 153 162 171 180 189 198 207 216" y="204.5" fill="#a8a29c">src/auth/token.ts</text>
+<text x="234 243 252 261 270 279 288 297 306 315 324 333 342 351 360 369 378 387 396 405 414 423 432 441 450 459 468 477 486 495 504 513 522 531 540 549 558 567 576 585 594 603 612 621 630 639 648 657 666 675 684 693 702 711 720 729 738 747 756 765 774 783 792 801 810 819 828 837 846 855 864 873 882 891 900 909 918 927 936 945 954 963 972 981 990 999 1008 1017 1026 1035 1044 1053" y="204.5" fill="#363636">……………………………………………………………………………………………………………………………………………………………………………………………………………………………………………………</text>
+<text x="1071 1080" y="204.5" fill="#a3cf8a">+1</text>
+<text x="1098 1107" y="204.5" fill="#ef7a68">−1</text>
+<rect x="45" y="209" width="1107" height="19" fill="#2a1512"/>
 <path d="M31.5 209V218.5M31.5 218.5V228" stroke="#363636" stroke-width="1" fill="none"/>
 <text x="63" y="223.5" fill="#4a4440">1</text>
-<text x="81" y="223.5" fill="#a3cf8a">+</text>
+<text x="81" y="223.5" fill="#ef7a68">-</text>
 <text x="126 135" y="223.5" fill="#d6d0ca">if</text>
 <text x="153 162 171 180" y="223.5" fill="#d6d0ca">(now</text>
-<text x="198 207" y="223.5" fill="#d6d0ca">&gt;=</text>
-<text x="225 234 243 252 261 270 279 288 297 306 315 324" y="223.5" fill="#d6d0ca">payload.exp)</text>
-<text x="342 351 360 369 378" y="223.5" fill="#d6d0ca">throw</text>
-<text x="396 405 414" y="223.5" fill="#d6d0ca">new</text>
-<text x="432 441 450 459 468 477 486 495 504 513 522 531 540 549" y="223.5" fill="#d6d0ca">TokenExpired()</text>
-<text x="9" y="261.5" fill="#ff8f40">•</text>
-<text x="27 36 45" y="261.5" fill="#d2ccc6">Now</text>
-<text x="63" y="261.5" fill="#d2ccc6">a</text>
-<text x="81 90 99 108" y="261.5" fill="#d2ccc6">test</text>
-<text x="126 135 144" y="261.5" fill="#d2ccc6">for</text>
-<text x="162 171 180" y="261.5" fill="#d2ccc6">the</text>
-<text x="198 207 216 225 234 243 252 261" y="261.5" fill="#d2ccc6">boundary</text>
-<text x="279 288 297 306 315 324 333" y="261.5" fill="#d2ccc6">second.</text>
-<text x="9" y="299.5" fill="#ff8f40">●</text>
-<text x="27 36 45 54" y="299.5" fill="#f2f2f2" font-weight="bold">Edit</text>
-<text x="72 81 90 99 108 117 126 135 144 153 162 171 180 189 198 207 216 225 234 243 252 261 270" y="299.5" fill="#cccccc">test\auth\token.test.ts</text>
-<text x="288 297 306 315 324 333 342 351 360 369 378 387 396 405 414 423 432 441 450 459 468 477 486 495 504 513 522 531 540 549 558 567 576 585 594 603 612 621 630 639 648 657 666 675 684 693 702 711 720 729 738 747 756 765 774 783 792 801 810 819 828 837 846 855 864 873 882 891 900 909 918 927 936 945 954 963 972 981 990 999 1008 1017 1026 1035 1044 1053" y="299.5" fill="#363636">……………………………………………………………………………………………………………………………………………………………………………………………………………………………………</text>
-<text x="1071 1080" y="299.5" fill="#a3cf8a">+6</text>
-<text x="1098 1107" y="299.5" fill="#ef7a68">−2</text>
-<rect x="45" y="304" width="1107" height="19" fill="#2a1512"/>
-<path d="M31.5 304V313.5M31.5 313.5V323" stroke="#363636" stroke-width="1" fill="none"/>
-<text x="63" y="318.5" fill="#4a4440">1</text>
-<text x="81" y="318.5" fill="#ef7a68">-</text>
-<text x="144 153 162 171 180 189 198 207 216 225 234 243 252 261 270 279 288 297 306 315" y="318.5" fill="#d6d0ca">expect(verify(sign({</text>
-<text x="333 342 351 360" y="318.5" fill="#d6d0ca">sub:</text>
-<text x="378 387 396 405 414" y="318.5" fill="#d6d0ca">"u1",</text>
-<text x="432 441 450 459" y="318.5" fill="#d6d0ca">exp:</text>
-<text x="477 486 495" y="318.5" fill="#d6d0ca">200</text>
-<text x="513 522 531" y="318.5" fill="#d6d0ca">}),</text>
-<text x="549 558 567 576 585 594 603 612 621 630 639 648 657 666 675 684 693 702 711 720" y="318.5" fill="#d6d0ca">100).sub).toBe("u1")</text>
-<rect x="45" y="323" width="1107" height="19" fill="#2a1512"/>
-<path d="M31.5 323V332.5M31.5 332.5V342" stroke="#363636" stroke-width="1" fill="none"/>
-<text x="63" y="337.5" fill="#4a4440">2</text>
-<text x="81" y="337.5" fill="#ef7a68">-</text>
-<text x="126 135" y="337.5" fill="#d6d0ca">})</text>
-<rect x="45" y="342" width="1107" height="19" fill="#15200f"/>
-<path d="M31.5 342V351.5M31.5 351.5V361" stroke="#363636" stroke-width="1" fill="none"/>
-<text x="63" y="356.5" fill="#4a4440">1</text>
-<text x="81" y="356.5" fill="#a3cf8a">+</text>
-<text x="144 153 162 171 180 189 198 207 216 225 234 243 252 261 270 279 288 297 306 315" y="356.5" fill="#d6d0ca">expect(verify(sign({</text>
-<text x="333 342 351 360" y="356.5" fill="#d6d0ca">sub:</text>
-<text x="378 387 396 405 414" y="356.5" fill="#d6d0ca">"u1",</text>
-<text x="432 441 450 459" y="356.5" fill="#d6d0ca">exp:</text>
-<text x="477 486 495" y="356.5" fill="#d6d0ca">200</text>
-<text x="513 522 531" y="356.5" fill="#d6d0ca">}),</text>
-<text x="549 558 567 576 585 594 603 612 621 630 639 648 657 666 675 684 693 702 711 720" y="356.5" fill="#d6d0ca">100).sub).toBe("u1")</text>
-<rect x="45" y="361" width="1107" height="19" fill="#15200f"/>
-<path d="M31.5 361V370.5M31.5 370.5V380" stroke="#363636" stroke-width="1" fill="none"/>
-<text x="63" y="375.5" fill="#4a4440">2</text>
-<text x="81" y="375.5" fill="#a3cf8a">+</text>
-<text x="126 135" y="375.5" fill="#d6d0ca">})</text>
-<rect x="45" y="380" width="1107" height="19" fill="#15200f"/>
-<path d="M31.5 380V389.5M31.5 389.5V399" stroke="#363636" stroke-width="1" fill="none"/>
-<text x="63" y="394.5" fill="#4a4440">3</text>
-<text x="81" y="394.5" fill="#a3cf8a">+</text>
-<rect x="45" y="399" width="1107" height="19" fill="#15200f"/>
-<path d="M31.5 399V408.5M31.5 408.5V418" stroke="#363636" stroke-width="1" fill="none"/>
-<text x="63" y="413.5" fill="#4a4440">4</text>
-<text x="81" y="413.5" fill="#a3cf8a">+</text>
-<text x="126 135 144 153 162 171 180 189 198 207 216 225 234" y="413.5" fill="#d6d0ca">test("refuses</text>
-<text x="252" y="413.5" fill="#d6d0ca">a</text>
-<text x="270 279 288 297 306" y="413.5" fill="#d6d0ca">token</text>
-<text x="324 333" y="413.5" fill="#d6d0ca">at</text>
-<text x="351 360 369" y="413.5" fill="#d6d0ca">its</text>
-<text x="387 396 405" y="413.5" fill="#d6d0ca">exp</text>
-<text x="423 432 441 450 459 468 477 486" y="413.5" fill="#d6d0ca">second",</text>
-<text x="504 513" y="413.5" fill="#d6d0ca">()</text>
-<text x="531 540" y="413.5" fill="#d6d0ca">=&gt;</text>
-<text x="558" y="413.5" fill="#d6d0ca">{</text>
-<rect x="45" y="418" width="1107" height="19" fill="#15200f"/>
-<path d="M31.5 418V427.5M31.5 427.5V437" stroke="#363636" stroke-width="1" fill="none"/>
-<text x="63" y="432.5" fill="#4a4440">5</text>
-<text x="81" y="432.5" fill="#a3cf8a">+</text>
-<text x="144 153 162 171 180 189 198 207 216" y="432.5" fill="#d6d0ca">expect(()</text>
-<text x="234 243" y="432.5" fill="#d6d0ca">=&gt;</text>
-<text x="261 270 279 288 297 306 315 324 333 342 351 360 369" y="432.5" fill="#d6d0ca">verify(sign({</text>
-<text x="387 396 405 414" y="432.5" fill="#d6d0ca">sub:</text>
-<text x="432 441 450 459 468" y="432.5" fill="#d6d0ca">"u1",</text>
-<text x="486 495 504 513" y="432.5" fill="#d6d0ca">exp:</text>
-<text x="531 540 549" y="432.5" fill="#d6d0ca">200</text>
-<text x="567 576 585" y="432.5" fill="#d6d0ca">}),</text>
-<text x="603 612 621 630 639 648 657 666 675 684 693 702 711 720 729 738 747 756 765 774 783 792 801 810 819 828 837" y="432.5" fill="#d6d0ca">200)).toThrow(TokenExpired)</text>
-<rect x="45" y="437" width="1107" height="19" fill="#15200f"/>
-<path d="M31.5 437V446.5M31.5 446.5V456" stroke="#363636" stroke-width="1" fill="none"/>
-<text x="63" y="451.5" fill="#4a4440">6</text>
-<text x="81" y="451.5" fill="#a3cf8a">+</text>
-<text x="126 135" y="451.5" fill="#d6d0ca">})</text>
-<text x="9" y="470.5" fill="#a3cf8a">●</text>
-<text x="27 36 45" y="470.5" fill="#f2f2f2" font-weight="bold">Run</text>
-<text x="63 72 81" y="470.5" fill="#cccccc">bun</text>
-<text x="99 108 117 126" y="470.5" fill="#cccccc">test</text>
-<text x="144 153 162 171 180 189 198 207 216" y="470.5" fill="#cccccc">test/auth</text>
-<text x="234 243 252 261 270 279 288 297 306 315 324 333 342 351 360 369 378 387 396 405 414 423 432 441 450 459 468 477 486 495 504 513 522 531 540 549 558 567 576 585 594 603 612 621 630 639 648 657 666 675 684 693" y="470.5" fill="#363636">…………………………………………………………………………………………………………………………………………</text>
-<text x="711 720 729" y="470.5" fill="#8c8c8c">Ran</text>
-<text x="747 756" y="470.5" fill="#8c8c8c">14</text>
-<text x="774 783 792 801 810" y="470.5" fill="#8c8c8c">tests</text>
-<text x="828 837 846 855 864 873" y="470.5" fill="#8c8c8c">across</text>
-<text x="891" y="470.5" fill="#8c8c8c">3</text>
-<text x="909 918 927 936 945 954" y="470.5" fill="#8c8c8c">files.</text>
-<text x="972 981 990 999 1008 1017 1026 1035 1044" y="470.5" fill="#8c8c8c">[88.00ms]</text>
-<text x="1062" y="470.5" fill="#363636">·</text>
-<text x="1080 1089 1098 1107" y="470.5" fill="#5f5f5f">1.3s</text>
-<text x="1134" y="470.5" fill="#5f5f5f">▸</text>
-<text x="9" y="508.5" fill="#ff8f40">•</text>
-<text x="27 36 45 54 63 72" y="508.5" fill="#d2ccc6">Fixed.</text>
-<text x="90 99 108 117 126 135" y="508.5" fill="#ffb27a">verify</text>
-<text x="153 162 171 180 189 198 207 216" y="508.5" fill="#d2ccc6">compared</text>
-<text x="234 243 252 261" y="508.5" fill="#d2ccc6">with</text>
-<text x="279" y="508.5" fill="#ffb27a">&gt;</text>
-<text x="288" y="508.5" fill="#d2ccc6">,</text>
-<text x="306 315" y="508.5" fill="#d2ccc6">so</text>
-<text x="333" y="508.5" fill="#d2ccc6">a</text>
-<text x="351 360 369 378 387" y="508.5" fill="#d2ccc6">token</text>
-<text x="405 414 423" y="508.5" fill="#d2ccc6">was</text>
-<text x="441 450 459 468 477 486 495 504" y="508.5" fill="#d2ccc6">accepted</text>
-<text x="522 531 540" y="508.5" fill="#d2ccc6">for</text>
-<text x="558 567 576" y="508.5" fill="#d2ccc6">one</text>
-<text x="594 603 612 621" y="508.5" fill="#d2ccc6">more</text>
-<text x="639 648 657 666 675 684" y="508.5" fill="#d2ccc6">second</text>
-<text x="702 711 720 729" y="508.5" fill="#d2ccc6">than</text>
-<text x="747 756" y="508.5" fill="#d2ccc6">it</text>
-<text x="774 783 792 801 810 819" y="508.5" fill="#d2ccc6">should</text>
-<text x="837 846 855" y="508.5" fill="#d2ccc6">be.</text>
-<text x="27" y="546.5" fill="#a8602e">•</text>
-<text x="45 54 63 72 81 90 99 108 117 126 135 144 153 162 171 180 189" y="546.5" fill="#ffb27a">src/auth/token.ts</text>
-<text x="198" y="546.5" fill="#d2ccc6">:</text>
-<text x="216 225 234" y="546.5" fill="#ffb27a">now</text>
-<text x="252 261" y="546.5" fill="#ffb27a">&gt;=</text>
-<text x="279 288 297 306 315 324 333 342 351 360 369" y="546.5" fill="#ffb27a">payload.exp</text>
-<text x="27" y="565.5" fill="#a8602e">•</text>
-<text x="45 54 63 72 81 90 99 108 117 126 135 144 153 162 171 180 189 198 207 216 225 234 243" y="565.5" fill="#ffb27a">test/auth/token.test.ts</text>
-<text x="252" y="565.5" fill="#d2ccc6">:</text>
-<text x="270" y="565.5" fill="#d2ccc6">a</text>
-<text x="288 297 306 315" y="565.5" fill="#d2ccc6">test</text>
-<text x="333 342 351" y="565.5" fill="#d2ccc6">for</text>
-<text x="369 378 387" y="565.5" fill="#d2ccc6">the</text>
-<text x="405 414 423 432 441 450 459 468" y="565.5" fill="#d2ccc6">boundary</text>
-<text x="486 495 504 513 522 531" y="565.5" fill="#d2ccc6">second</text>
-<text x="27 36 45" y="603.5" fill="#d2ccc6">All</text>
-<text x="63 72" y="603.5" fill="#d2ccc6">14</text>
-<text x="90 99 108 117" y="603.5" fill="#d2ccc6">auth</text>
-<text x="135 144 153 162 171" y="603.5" fill="#d2ccc6">tests</text>
-<text x="189 198 207 216 225" y="603.5" fill="#d2ccc6">pass.</text>
-<text x="9" y="641.5" fill="#a3cf8a">✓</text>
-<text x="27 36 45 54 63 72" y="641.5" fill="#5f5f5f">Worked</text>
-<text x="90 99 108" y="641.5" fill="#5f5f5f">for</text>
-<text x="126 135 144 153" y="641.5" fill="#5f5f5f">0:27</text>
+<text x="198" y="223.5" fill="#d6d0ca">&gt;</text>
+<text x="216 225 234 243 252 261 270 279 288 297 306 315" y="223.5" fill="#d6d0ca">payload.exp)</text>
+<text x="333 342 351 360 369" y="223.5" fill="#d6d0ca">throw</text>
+<text x="387 396 405" y="223.5" fill="#d6d0ca">new</text>
+<text x="423 432 441 450 459 468 477 486 495 504 513 522 531 540" y="223.5" fill="#d6d0ca">TokenExpired()</text>
+<rect x="45" y="228" width="1107" height="19" fill="#15200f"/>
+<path d="M31.5 228V237.5M31.5 237.5V247" stroke="#363636" stroke-width="1" fill="none"/>
+<text x="63" y="242.5" fill="#4a4440">1</text>
+<text x="81" y="242.5" fill="#a3cf8a">+</text>
+<text x="126 135" y="242.5" fill="#d6d0ca">if</text>
+<text x="153 162 171 180" y="242.5" fill="#d6d0ca">(now</text>
+<text x="198 207" y="242.5" fill="#d6d0ca">&gt;=</text>
+<text x="225 234 243 252 261 270 279 288 297 306 315 324" y="242.5" fill="#d6d0ca">payload.exp)</text>
+<text x="342 351 360 369 378" y="242.5" fill="#d6d0ca">throw</text>
+<text x="396 405 414" y="242.5" fill="#d6d0ca">new</text>
+<text x="432 441 450 459 468 477 486 495 504 513 522 531 540 549" y="242.5" fill="#d6d0ca">TokenExpired()</text>
+<text x="9" y="261.5" fill="#a3cf8a">●</text>
+<text x="27 36 45" y="261.5" fill="#a8a29c" font-weight="bold">Run</text>
+<text x="63 72 81" y="261.5" fill="#a8a29c">bun</text>
+<text x="99 108 117 126" y="261.5" fill="#a8a29c">test</text>
+<text x="144 153 162 171 180 189 198 207 216" y="261.5" fill="#a8a29c">test/auth</text>
+<text x="234 243 252 261 270 279 288 297 306 315 324 333 342 351 360 369 378 387 396 405 414 423 432 441 450 459 468 477 486 495 504 513 522 531 540 549 558 567 576 585 594 603 612 621 630 639 648 657 666 675 684 693" y="261.5" fill="#363636">…………………………………………………………………………………………………………………………………………</text>
+<text x="711 720 729" y="261.5" fill="#8c8c8c">Ran</text>
+<text x="747 756" y="261.5" fill="#8c8c8c">14</text>
+<text x="774 783 792 801 810" y="261.5" fill="#8c8c8c">tests</text>
+<text x="828 837 846 855 864 873" y="261.5" fill="#8c8c8c">across</text>
+<text x="891" y="261.5" fill="#8c8c8c">3</text>
+<text x="909 918 927 936 945 954" y="261.5" fill="#8c8c8c">files.</text>
+<text x="972 981 990 999 1008 1017 1026 1035 1044" y="261.5" fill="#8c8c8c">[88.00ms]</text>
+<text x="1062" y="261.5" fill="#363636">·</text>
+<text x="1080 1089 1098 1107" y="261.5" fill="#5f5f5f">0.0s</text>
+<text x="1134" y="261.5" fill="#5f5f5f">▸</text>
+<text x="9" y="299.5" fill="#ff6a1f">•</text>
+<text x="27 36 45 54 63 72" y="299.5" fill="#d2ccc6">Fixed.</text>
+<text x="90 99 108 117 126 135" y="299.5" fill="#ffa87a">verify</text>
+<text x="153 162 171 180 189 198 207 216" y="299.5" fill="#d2ccc6">compared</text>
+<text x="234 243 252 261" y="299.5" fill="#d2ccc6">with</text>
+<text x="279" y="299.5" fill="#ffa87a">&gt;</text>
+<text x="288" y="299.5" fill="#d2ccc6">;</text>
+<text x="306 315" y="299.5" fill="#d2ccc6">it</text>
+<text x="333 342 351" y="299.5" fill="#d2ccc6">now</text>
+<text x="369 378 387 396 405 414 423" y="299.5" fill="#d2ccc6">refuses</text>
+<text x="441" y="299.5" fill="#d2ccc6">a</text>
+<text x="459 468 477 486 495" y="299.5" fill="#d2ccc6">token</text>
+<text x="513 522" y="299.5" fill="#d2ccc6">at</text>
+<text x="540 549 558" y="299.5" fill="#d2ccc6">its</text>
+<text x="576 585 594" y="299.5" fill="#ffa87a">exp</text>
+<text x="612 621 630 639 648 657 666" y="299.5" fill="#d2ccc6">second.</text>
+<text x="684 693 702" y="299.5" fill="#d2ccc6">All</text>
+<text x="720 729" y="299.5" fill="#d2ccc6">14</text>
+<text x="747 756 765 774" y="299.5" fill="#d2ccc6">auth</text>
+<text x="792 801 810 819 828" y="299.5" fill="#d2ccc6">tests</text>
+<text x="846 855 864 873 882" y="299.5" fill="#d2ccc6">pass.</text>
 <path d="M4.5 655.5V665M4.5 655.5H9" stroke="#363636" stroke-width="1" fill="none"/>
 <path d="M9 655.5H13.5M13.5 655.5H18" stroke="#363636" stroke-width="1" fill="none"/>
 <path d="M18 655.5H22.5M22.5 655.5H27" stroke="#363636" stroke-width="1" fill="none"/>
@@ -370,7 +249,7 @@
 <path d="M1134 655.5H1138.5M1138.5 655.5H1143" stroke="#363636" stroke-width="1" fill="none"/>
 <path d="M1147.5 655.5V665M1143 655.5H1147.5" stroke="#363636" stroke-width="1" fill="none"/>
 <path d="M4.5 665V674.5M4.5 674.5V684" stroke="#363636" stroke-width="1" fill="none"/>
-<text x="18" y="679.5" fill="#ff8f40">❯</text>
+<text x="18" y="679.5" fill="#ff6a1f">❯</text>
 <path d="M1147.5 665V674.5M1147.5 674.5V684" stroke="#363636" stroke-width="1" fill="none"/>
 <path d="M4.5 684V693.5M4.5 693.5H9" stroke="#363636" stroke-width="1" fill="none"/>
 <path d="M9 693.5H13.5M13.5 693.5H18" stroke="#363636" stroke-width="1" fill="none"/>
@@ -500,19 +379,5 @@
 <path d="M1125 693.5H1129.5M1129.5 693.5H1134" stroke="#363636" stroke-width="1" fill="none"/>
 <path d="M1134 693.5H1138.5M1138.5 693.5H1143" stroke="#363636" stroke-width="1" fill="none"/>
 <path d="M1147.5 684V693.5M1143 693.5H1147.5" stroke="#363636" stroke-width="1" fill="none"/>
-<text x="18 27 36 45 54 63" y="717.5" fill="#ff8f40" font-weight="bold">accept</text>
-<text x="81 90 99 108 117" y="717.5" fill="#ff8f40" font-weight="bold">edits</text>
-<text x="873 882 891 900" y="717.5" fill="#8c8c8c">opus</text>
-<text x="918 927 936" y="717.5" fill="#8c8c8c">5.5</text>
-<text x="954" y="717.5" fill="#363636">·</text>
-<path d="M972 712.5H976.5M976.5 712.5H981" stroke="#ff8f40" stroke-width="1" fill="none"/>
-<path d="M981 712.5H985.5M985.5 712.5H990" stroke="#ff8f40" stroke-width="1" fill="none"/>
-<path d="M990 712.5H994.5M994.5 712.5H999" stroke="#2e2a27" stroke-width="1" fill="none"/>
-<path d="M999 712.5H1003.5M1003.5 712.5H1008" stroke="#2e2a27" stroke-width="1" fill="none"/>
-<path d="M1008 712.5H1012.5M1012.5 712.5H1017" stroke="#2e2a27" stroke-width="1" fill="none"/>
-<path d="M1017 712.5H1021.5M1021.5 712.5H1026" stroke="#2e2a27" stroke-width="1" fill="none"/>
-<text x="1035 1044 1053" y="717.5" fill="#8c8c8c">25%</text>
-<text x="1071" y="717.5" fill="#363636">·</text>
-<text x="1089 1098 1107 1116 1125" y="717.5" fill="#8c8c8c">$0.38</text>
 </g>
 </svg>

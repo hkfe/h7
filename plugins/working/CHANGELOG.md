@@ -1,5 +1,15 @@
 # working
 
+## 0.7.0
+
+- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
+
+## 0.6.0
+
+- Runs on H7 0.6: the words are a words accent (`UI:Words`) that you pick in your client, which sets the pace.
+- More working words: Yak-shaving, Ideating, Developing, Creating and Establishing.
+- `words` and `extra_words` work as before. `every_s` is read by H7 0.5 only: on 0.6 your client sets the pace.
+
 ## 0.5.1
 
 - `h7 plugin check` passes with the Luau tools installed: the spec reads the working words through `assert`. No change in behaviour.

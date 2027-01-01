@@ -1,58 +1,47 @@
 // A snapshot scene: a fresh world, a window, and what to do in it before
 // the frame is taken. Scenes never sleep: they wait on the app's state.
 
-import type { App } from "../src/state/app"
+import type { Prop } from "@h7/client"
 import type { Key } from "../src/input/key"
+import type { LimitsEvent, SwappedEvent } from "../src/connection/port"
+import type { Chat, Event } from "../src/model"
+import type { App } from "../src/state/app"
+import type { FakeAccounts } from "../test/sdk_fakes"
 import type { Mask } from "./grid"
-import type { World } from "./world"
 
 export interface Scene {
-  /** Also the file name: ^[a-z0-9-]{1,40}$ (a golden scene's is `golden-<area>-<name>`). */
+  /** Also the file name: ^[a-z0-9-]{1,40}$. */
   name: string
   size: [cols: number, rows: number]
-  /** `golden`: the world of a golden capture's scenario (snap/golden.ts). */
-  world: "acme" | "golden"
-  /** A golden scene's first window opens in this folder of the work folder. */
-  cwd?: string
-  /** The stored chat the first window opens (default: a new chat), as its scenario's `session.open` with `chat_id`. */
-  chat?: string
-  /**
-   * Faults for fake-claude (`fake-claude.chaos.json` in the project
-   * folder): `pause_after_lines` holds the turn running for the frame.
-   */
-  chaos?: Record<string, number>
   /** Cells left out of comparisons (an escape hatch, printed by h7-snap check). */
   mask?: Mask[]
-  /** The test plugin's row decorations (`H7_TEST_DECORATIONS`), as h7-server's test file lists them. */
-  decorations?: unknown[]
+  /** The chats the server lists, instead of the world's `CHATS`. */
+  chats?: Chat[]
   play(s: Stage): Promise<void>
 }
 
+/**
+ * The window over the SDK's FakeGateway: the scene is the server. It puts
+ * entries in the open thread's log and sets state-tree nodes, as the 0.6
+ * server's thread actor and replicator would.
+ */
 export interface Stage {
   app: App
   /** Types `text`, one key a character. */
   type(text: string): void
   press(k: Key): void
-  /** Types `text`, presses Enter and waits for the turn to end. */
-  send(text: string): Promise<void>
+  /** Puts one event in the open thread's log. */
+  say(...events: (Event | LimitsEvent | SwappedEvent)[]): void
+  /** Sets one property of a state-tree node (a thread's under that thread). */
+  set(node: string, type: string, prop: string, value: Prop): void
+  /** The accounts the server lists (`book.changed()` once they are set) and what it answers to a move. */
+  book: FakeAccounts
+  /** What each login last reported of its limits. */
+  limits: Map<string, LimitsEvent>
   /** Waits until `done()` (polling the app, never a fixed time). */
   until(done: () => boolean, what: string, ms?: number): Promise<void>
   /** Moves the window's clock on. */
   advance(ms: number): void
-  world: World
-  /** Another window on the same server, in `cwd`; its frame is taken too, after this one's. */
-  window(cwd: string): Promise<Stage>
-  /** Takes the first window's frame now, as `<name>.<label>.snap` (a golden scene's moment on the way: a pending card). */
+  /** Takes the frame now, as `<name>.<label>.snap`. */
   snap(label: string): Promise<void>
-}
-
-/**
- * Waits until the status line shows each of `parts`: a v1 plugin's piece
- * or the status plugin's v2 segment. Both come after the turn's events,
- * the segment a moment later (its plugin's VM draws it), so a frame taken
- * at the turn's end waits for it.
- */
-export async function statusShows(s: Stage, ...parts: string[]) {
-  const line = () => JSON.stringify([...s.app.segments.values(), ...s.app.views.segments("status")])
-  await s.until(() => parts.every((p) => line().includes(p)), `the status line's ${parts.join(" and ")}`)
 }

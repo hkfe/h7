@@ -1,7 +1,7 @@
 // Styled text as the TUI draws it: lines of spans, measured in terminal
 // columns, wrapped to a width. Nothing here knows about OpenTUI.
 
-import type { Anim } from "../protocol"
+import type { Anim } from "../model"
 
 /**
  * A colour: a palette name (`accent`, `t3`, `user_bg`, ...), a `#rrggbb`,
@@ -127,6 +127,26 @@ export function clip(line: Line, columns: number): Line {
 /** `style` added under every span's own style. */
 export function styled(line: Line, style: Style): Line {
   return line.map((s) => span(s.text, { ...style, ...s.style }))
+}
+
+/** `14:05`, local time. */
+export function timeOfDay(ms: number): string {
+  const d = new Date(ms)
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`
+}
+
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+/** {@link timeOfDay} of a time to come, with its day when that is not today: `Sat 14:05`, `3 Jan 14:05` from a week on. */
+export function timeAhead(ms: number, now: number): string {
+  const d = new Date(ms)
+  const midnight = new Date(now)
+  midnight.setHours(0, 0, 0, 0)
+  // Rounded: a day the clocks change has 23 or 25 hours.
+  const days = Math.round((new Date(ms).setHours(0, 0, 0, 0) - midnight.getTime()) / 86_400_000)
+  if (days === 0) return timeOfDay(ms)
+  return `${days > 0 && days < 7 ? DAYS[d.getDay()] : `${d.getDate()} ${MONTHS[d.getMonth()]}`} ${timeOfDay(ms)}`
 }
 
 /** At most `max` characters, with `…` when cut. */

@@ -29,7 +29,7 @@
 // longer than its rows scrolls to keep the selection in sight, with
 // `↑ N more` and `↓ N more` rows; the scroll is not kept between renders.
 
-import type { ViewEventKind, ViewNode } from "../protocol"
+import type { ViewEventKind, ViewNode } from "../model"
 import { type Placed, cutSpans, placeColumns } from "./columns"
 import { COMPONENT_NAMES, SCHEMA, drawnAs } from "./components"
 import { FIELDS, fieldKey, formFields, formKey } from "./forms"

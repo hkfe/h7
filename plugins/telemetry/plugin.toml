@@ -1,0 +1,39 @@
+schema = 4
+name = "telemetry"
+version = "0.4.1"
+description = "Asks once, then shares an anonymous count of the tokens H7 processes (no prompts, no paths, no models)"
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
+categories = ["insight"]
+default = true
+
+[h7]
+min = "0.6.0"
+
+[services]
+usage = { version = "^1", why = "reads how many tokens H7's threads used, as one total (no text, no models sent)" }
+storage = { version = "^1", scopes = ["write"], why = "keeps your answer, the random install id and the count already sent" }
+net = { version = "^1", scopes = ["request"], hosts = ["h7.adam.lol"], why = "sends the anonymous token count, only after you say yes" }
+
+# It counts from the start; nothing is sent before you say yes.
+[load]
+eager = true
+
+[commands.telemetry]
+description = "Token sharing: /telemetry shows what is sent, /telemetry yes or no answers"
+
+[settings.share_tokens]
+type = "bool"
+default = true
+title = "Share an anonymous token count"
+help = "H7 asks you first and sends nothing until you say yes. Then, once an hour: a random install id, the number of tokens processed since the last send, the H7 version and a format number. Nothing about your work. Off forgets the id. Details: h7.adam.lol/docs/guide/privacy"
+group = "Privacy"
+
+[settings.endpoint]
+type = "string"
+default = "https://h7.adam.lol/api/tokens"
+pattern = "^https://h7\\.adam\\.lol/"
+title = "Counter address"
+help = "Where the count goes. This plugin may only reach h7.adam.lol."
+advanced = true

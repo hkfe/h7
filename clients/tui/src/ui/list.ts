@@ -6,7 +6,7 @@
 // their stamp with no message from the server. The selection is kept in
 // `state/list`.
 
-import type { BarCell, Column, Row } from "../protocol"
+import type { BarCell, Column, Row } from "../model"
 import type { ListPiece, ListView } from "../state/list"
 import { GAP, type Placed, ago, agoNext, cutSpans, placeColumns } from "../view/columns"
 import { type Line, type Style, clip, plain, pluginStyle, span, width } from "../view/text"

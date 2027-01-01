@@ -3,275 +3,225 @@
 -- first message, and checks the title again every N prompts or every N
 -- minutes (whichever comes first), only when you sent something since.
 -- A name you give (/rename) is kept: it stops naming that chat.
+--
+-- It hears each entry the threads write (threads.appended), reads them with
+-- threads.transcript from where it last read each thread, asks a helper
+-- model (backends.complete) and renames the thread at its own address.
 
-local Sessions = h7:GetService("Sessions")
-local Chat = h7:GetService("Chat")
-local Model = h7:GetService("Model")
+local Threads = h7:GetService("Threads")
+local Thread = h7:GetService("Thread")
+local Backends = h7:GetService("Backends")
 local Settings = h7:GetService("Settings")
 local Storage = h7:GetService("Storage")
 local Tasks = h7:GetService("Tasks")
-local Log = h7:GetService("Log")
+local Chat = require("./chat")
+local Json = require("./json")
+local Queue = require("./queue")
 local Title = require("./title")
-local Keep = require("./keep")
+
+-- The most tokens a title call may use. Thinking counts against it, so it
+-- is roomy: a title is a few words, and the answer is cut to one line of
+-- six words anyway.
+local MAX_TOKENS = 2048
+-- How long after a failed title it is asked once more.
+local RETRY_MS = 60000
+
+-- The entries that can make a chat due, or change what it knows.
+local WANTED: { [string]: boolean } = {
+	["thread.turn_ended"] = true,
+	["thread.renamed"] = true,
+	["thread.closed"] = true,
+}
 
 local model = Settings:String("model")
 local everyPrompts = Settings:Number("every_prompts")
 local everyMinutes = Settings:Number("every_minutes")
 
-local titles = Keep.new(Storage:GetRecord<<Title.State>>("titles"), function(err: H7Error)
-	Log:Problem("store_full", { why = err.message })
-end)
+-- What it knows of each chat, by thread address.
+local chats: { [string]: Chat.Chat } = {}
+-- The title checks, one at a time for every chat together (see queue).
+local queue = Queue.new()
+-- Chats whose last title failed and wait for their one retry.
+local retrying: { [string]: boolean } = {}
 
--- Chats with a model call out, by session id: one at a time each.
-local asking: { [string]: boolean } = {}
-
--- Your prompts sent before the chat had an id, by session id. H7 tells of a
--- new chat's first message before the backend names the chat, and the store
--- keys a chat by its id: they are folded in once it has one.
-local early: { [string]: number } = {}
-
--- The threads whose messages autotitle has heard, by session id.
--- autotitle loads on a thread's first message ([load] on), and H7 does not
--- give a plugin the signal that loaded it (it was not listening yet), so a
--- chat it never heard from and holds nothing for counts its prompts from
--- the chat itself, once.
-local heard: { [string]: boolean } = {}
-
-local function save(session: Session, state: Title.State)
-	titles.set(session, state)
+local function storeKey(address: string): string
+	return "title:" .. address
 end
 
--- The chat's state, with the prompts sent before it had an id. Only for a
--- chat with an id.
-local function stateOf(session: Session): Title.State
-	local state = titles.get(session) or Title.fresh()
-	local count = early[session.Id]
-	if count ~= nil then
-		early[session.Id] = nil
-		state.prompts += count
-		save(session, state)
-	end
-	return state
+local function remember(address: string, c: Chat.Chat)
+	Tasks:Spawn(function()
+		local _, err = Storage:Set(storeKey(address), buffer.fromstring(Chat.encode(c))):Await()
+		if err then
+			print("autotitle: could not keep the title check of " .. address .. ": " .. err.message)
+		end
+	end)
 end
 
 -- The chat as checked now, also when no title came of it: the next check
--- waits for a new prompt, so an idle chat costs nothing. `seen` is the
--- prompt count when the check began: a prompt sent while the model wrote
--- still makes the chat due.
-local function checked(session: Session, first: string, seen: number): Title.State
-	local latest = stateOf(session)
-	latest.by_prompt = seen
-	latest.at_ms = Tasks:Now()
-	if (latest.first or "") == "" then
-		latest.first = first
-	end
-	return latest
+-- waits for a new prompt, so an idle chat costs nothing.
+local function checked(address: string, c: Chat.Chat, seen: number)
+	c.state.by_prompt = seen
+	c.state.at_ms = Tasks:Now()
+	remember(address, c)
 end
 
--- Whether you named the chat (now or before autotitle saw it).
-local function namedByYou(session: Session): boolean
-	local info = Chat:Of(session)
-	return info ~= nil and info.Name ~= nil and info.NamedBy ~= h7.Self.Name
-end
+local retitle: (address: string) -> ()
 
-local function retitle(session: Session)
-	if asking[session.Id] or session.ChatId:Get() == nil then
-		return
-	end
-	local state = stateOf(session)
-	if namedByYou(session) then
-		if not state.off then
-			state.off = true
-			save(session, state)
-		end
+-- The check itself, in a task: due or not, then the model call.
+local function checkTitle(address: string)
+	local c = chats[address]
+	if c == nil or c.closed or c.state.off then
 		return
 	end
 	local rules = { EveryPrompts = everyPrompts:Get(), EveryMinutes = everyMinutes:Get() }
-	if not Title.due(state, Tasks:Now(), rules) then
+	if not Title.due(c.state, Tasks:Now(), rules) then
 		return
 	end
-	asking[session.Id] = true
-	local seen = state.prompts
-	Tasks:Spawn(function()
-		local first = state.first or ""
-		-- No read, or no text to title from: a title from nothing could
-		-- replace a good one. A failed read is a problem; a chat with no
-		-- text yet (or a backend whose chats H7 cannot read) only a log
-		-- line, as it would be one on every turn.
-		local function skip(why: string, problem: boolean)
-			asking[session.Id] = nil
-			if problem then
-				Log:Problem("no_excerpt", { why = why })
-			else
-				Log:Info("no text to title the chat from yet")
+	local seen = c.state.prompts
+	if #c.entries == 0 then
+		print("autotitle: no text to title " .. address .. " from yet")
+		checked(address, c, seen)
+		return
+	end
+	-- With the thread: its text goes only to the account the thread is on.
+	local prompt = Title.prompt(c.state.title, c.entries, c.state.first)
+	local answer, err = Backends:Complete(nil, model:Get(), nil, prompt, MAX_TOKENS, address):Await()
+	local title = if answer then Title.clean(answer.Text) else nil
+	if title == nil then
+		print("autotitle: the model gave no title: " .. (if err then err.message else "no title in its answer"))
+		if not retrying[address] then
+			retrying[address] = true
+			Tasks:Delay(RETRY_MS, function()
+				retitle(address)
+			end)
+			return
+		end
+		retrying[address] = nil
+		checked(address, c, seen)
+		return
+	end
+	retrying[address] = nil
+	-- You may have named it while the model wrote.
+	if c.state.off or c.closed then
+		return
+	end
+	if title ~= c.state.title then
+		c.given = title
+		local _, renameErr = Thread:At(address):Rename(title):Await()
+		if renameErr then
+			print("autotitle: could not rename " .. address .. ": " .. renameErr.message)
+		end
+	end
+	checked(address, c, seen)
+end
+
+-- Checks the chat's title once it is its turn: one chat at a time, and
+-- once per chat however often it is asked for meanwhile.
+retitle = function(address: string)
+	queue.push(address, function(done: () -> ())
+		Tasks:Spawn(function()
+			checkTitle(address)
+		end):Then(function(_value, err: H7Error?)
+			done()
+			if err then
+				print("autotitle: the title check failed: " .. err.message)
 			end
-			save(session, checked(session, first, seen))
-		end
-		-- The newest entries, and the chat's first exchange: read once in
-		-- full (the default limit), then kept in the store, as a long chat's
-		-- newest entries no longer hold it.
-		local entries, readErr = Chat:Transcript(session, if first == "" then nil else 60):Await()
-		if entries == nil then
-			skip(if readErr then readErr.message else "no answer", true)
-			return
-		end
-		if first == "" then
-			first = Title.first(entries)
-		end
-		if first == "" then
-			skip("it has no text yet", false)
-			return
-		end
-		local answer, err = Model:Complete({
-			Model = model:Get(),
-			Prompt = Title.prompt(state.title, entries, first),
-			MaxTokens = 24,
-		}):Await()
-		asking[session.Id] = nil
-		local title = if answer then Title.clean(answer.Text) else nil
-		if not title then
-			Log:Problem("no_answer", { why = if err then err.message else "empty answer" })
-			save(session, checked(session, first, seen))
-			return
-		end
-		-- You may have renamed it while the model wrote.
-		if namedByYou(session) then
-			return
-		end
-		local latest = checked(session, first, seen)
-		if title ~= latest.title then
-			latest.title = Chat:Rename(session, title) or title
-		end
-		save(session, latest)
+		end)
 	end)
 end
 
-Sessions.UserSent:Connect(function(session: Session, message: UserMessage)
-	heard[session.Id] = true
-	if message.From ~= "user" then
+type Cursor = { seq: number, hash: buffer? }
+local cursor: { [string]: Cursor } = {}
+local reading: { [string]: boolean } = {}
+local behind: { [string]: boolean } = {}
+-- The first seq heard live per thread: a turn that ended before is history.
+local liveFrom: { [string]: number } = {}
+
+-- Reads the thread's new entries, a page at a time, until none is left;
+-- the first time, its record from before a restart too.
+local function catchUp(address: string)
+	if reading[address] then
 		return
 	end
-	if session.ChatId:Get() == nil then
-		early[session.Id] = (early[session.Id] or 0) + 1
-		return
-	end
-	local state = stateOf(session)
-	state.prompts += 1
-	save(session, state)
-end)
-
--- Threads waiting for their chat id (see withChatId), by session id.
-local waiting: { [string]: Connection } = {}
-
--- Runs `fn` once the thread has a chat id: now, or when H7 tells of it.
--- A new chat's first turn can end before its id reaches autotitle.
-local function withChatId(session: Session, fn: () -> ())
-	if session.ChatId:Get() ~= nil then
-		fn()
-		return
-	end
-	if waiting[session.Id] then
-		return
-	end
-	waiting[session.Id] = session.ChatId.Changed:Connect(function(id: string?)
-		if id ~= nil and waiting[session.Id] then
-			waiting[session.Id]:Disconnect()
-			waiting[session.Id] = nil
-			fn()
-		end
-	end)
-end
-
--- A chat that ended before it had an id.
-Sessions.Ended:Connect(function(session: Session, _why: string)
-	early[session.Id] = nil
-	heard[session.Id] = nil
-	if waiting[session.Id] then
-		waiting[session.Id]:Disconnect()
-		waiting[session.Id] = nil
-	end
-end)
-
--- The prompts of a chat autotitle missed, from its transcript, then the
--- usual check.
-local function catchUp(session: Session)
-	heard[session.Id] = true
-	Tasks:Spawn(function()
-		local entries = Chat:Transcript(session):Await()
-		local count = 0
-		for _, entry in entries or {} do
-			if entry.Type == "user" then
-				count += 1
-			end
-		end
-		if count > 0 and titles.get(session) == nil then
-			early[session.Id] = (early[session.Id] or 0) + count
-		end
-		retitle(session)
-	end)
-end
-
--- The first title, and the every-N-prompts check, after a turn.
-Sessions.TurnEnded:Connect(function(session: Session, _result: TurnResult)
-	withChatId(session, function()
-		if not heard[session.Id] and titles.get(session) == nil then
-			catchUp(session)
-			return
-		end
-		retitle(session)
-	end)
-end)
-
--- A thread autotitle never heard from, caught up once it is between
--- turns and has an id. Whether there is nothing left to wait for: it was
--- heard, holds a state from before, ended, or was caught up now.
-local function catchUpWhenReady(session: Session): boolean
-	if heard[session.Id] or session.State:Get() == "ended" then
-		return true
-	end
-	if session.ChatId:Get() == nil then
-		return false
-	end
-	if titles.get(session) ~= nil then
-		return true
-	end
-	local state = session.State:Get()
-	if state ~= "idle" and state ~= "dormant" then
-		return false
-	end
-	catchUp(session)
-	return true
-end
-
--- Threads open as autotitle loads. H7 loads it on a thread's first
--- message, and a fast turn can end (and the chat get its id) before it
--- listens: neither UserSent nor TurnEnded reaches it then. Each is caught
--- up now, or as soon as it has an id and its turn is over, unless a
--- signal reached autotitle first.
-for _, session in Sessions.All:Get() do
-	if not catchUpWhenReady(session) then
-		local conns: { Connection } = {}
-		local function check()
-			if catchUpWhenReady(session) then
-				for _, conn in conns do
-					conn:Disconnect()
+	reading[address] = true
+	-- At most 32 tasks at once (h7/too_many): the thread stays behind, and
+	-- its next entry tries again.
+	local ok = pcall(function()
+		Tasks:Spawn(function()
+			if chats[address] == nil then
+				local c = Chat.new()
+				local stored = Storage:Get(storeKey(address)):Await()
+				if stored then
+					Chat.decode(c, buffer.tostring(stored))
 				end
-				table.clear(conns)
+				chats[address] = c
 			end
-		end
-		table.insert(conns, session.State.Changed:Connect(check))
-		table.insert(conns, session.ChatId.Changed:Connect(check))
+			local due = false
+			while behind[address] do
+				behind[address] = false
+				while true do
+					local at = cursor[address] or { seq = 0, hash = nil }
+					local stream = Threads:Transcript(address, at.seq, at.hash, 0)
+					local count, failed = 0, false
+					while true do
+						local entry, err = stream:Next()
+						if err then
+							print("autotitle: threads.transcript " .. address .. ": " .. err.message)
+							failed = true
+							break
+						end
+						if entry == nil then
+							break
+						end
+						count += 1
+						cursor[address] = { seq = entry.Seq, hash = entry.Hash }
+						local data = if entry.Json ~= "" then Json.decode(entry.Json) else nil
+						Chat.apply(chats[address], entry.Kind, if type(data) == "table" then data else {})
+						if entry.Kind == "thread.turn_ended" and entry.Seq >= (liveFrom[address] or math.huge) then
+							due = true
+						end
+					end
+					if count == 0 or failed then
+						break
+					end
+				end
+			end
+			reading[address] = false
+			local c = chats[address]
+			if c and c.closed then
+				chats[address], cursor[address], liveFrom[address], retrying[address] = nil, nil, nil, nil
+			elseif due then
+				retitle(address)
+			end
+		end)
+	end)
+	if not ok then
+		reading[address] = false
 	end
 end
 
--- The every-N-minutes check.
+Threads.Appended:Connect(function(address: string, seq: number, kind: string)
+	-- A subagent's own log is not a chat.
+	if string.find(address, "/agent/", 1, true) then
+		return
+	end
+	if liveFrom[address] == nil then
+		liveFrom[address] = seq
+	end
+	if WANTED[kind] then
+		behind[address] = true
+		catchUp(address)
+	end
+end)
+
+-- The every-N-minutes check, for chats between turns.
 Tasks:Every(60000, function()
 	if everyMinutes:Get() <= 0 then
 		return
 	end
-	for _, session in Sessions.All:Get() do
-		if session.State:Get() == "idle" then
-			retitle(session)
+	for address, c in chats do
+		if not c.busy and not c.closed then
+			retitle(address)
 		end
 	end
 end)

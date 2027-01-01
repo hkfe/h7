@@ -3,7 +3,7 @@ name: Preview
 # Pull request previews: a pull request labelled `preview` gets its builds
 # (build.yml, every target) published as the rolling pre-release
 # `preview-pr-<N>`, with SHA256SUMS and manifest.json, on every push.
-# `h7 update --pr N` installs it and follows it (tools/h7up/release.py);
+# `h7 update --pr N` installs it and follows it (packaging/h7up/release.py);
 # `h7 update --channel stable` goes back. Closing the pull request (or
 # taking the label off) deletes the release and its tag.
 #
@@ -42,7 +42,13 @@ env:
 
 jobs:
   plan:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    # Only a pull request labelled `preview`, or one losing that label: any
+    # other push, label or close has nothing to build or delete, and a job
+    # here would still wait for a runner.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (contains(github.event.pull_request.labels.*.name, 'preview') ||
+      (github.event.action == 'unlabeled' && github.event.label.name == 'preview'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:

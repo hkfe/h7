@@ -1,12 +1,13 @@
 --!strict
 -- Filing: /dispatch <message> asks a small model for a title, a kind and a
--- summary, asks once, in one line, whether to file, and on Enter files the
--- scrubbed issue and starts the agent. Esc puts the command back in the
--- input. `/dispatch edit` + newline + title + newline + body files that
+-- summary, asks once, on a card in the thread, whether to file, and on
+-- File files the scrubbed issue and starts the agent. Cancel files
+-- nothing. `/dispatch edit` + newline + title + newline + body files that
 -- text as it is (scrubbed), without the model, after the same question.
 
 local UI = h7:GetService("UI")
-local Model = h7:GetService("Model")
+local Tasks = h7:GetService("Tasks")
+local Backends = h7:GetService("Backends")
 local Agent = require("./agent")
 local Gather = require("./gather")
 local Prompt = require("./prompt")
@@ -14,43 +15,20 @@ local Shared = require("./shared")
 
 local M = {}
 
---- A dispatch being filed, by the chat (or window) it came from.
-type Filing = {
-	key: string,
-	title: string,
-	confirming: boolean,
-	origin: string?,
-}
+--- A dispatch being filed, by the thread it came from.
+type Filing = { key: string, confirming: boolean }
 
--- One at a time per chat.
+-- One at a time per thread.
 local filing: { [string]: Filing } = {}
 
---- What Enter files in a window, and what Esc puts back.
-type Pending = { filing: Filing, issue: Agent.Issue, clone: Agent.Clone, again: string }
-
-local pending: { [number]: Pending } = {}
-
-local function key_of(inv: Invocation): string
-	return if inv.Session then inv.Session.Id else "window " .. tostring(inv.Window.Id)
-end
-
--- A new dispatch for this chat, unless one is being filed. One whose
--- question is up but unanswered gives way: a new /dispatch means no window
--- shows that question any more.
-local function begin(inv: Invocation, title: string): Filing?
-	local key = key_of(inv)
-	local current = filing[key]
+local function begin(thread: string): Filing?
+	local current = filing[thread]
 	if current and not current.confirming then
-		UI:Toast(inv.Window, "A dispatch from this chat is still being filed")
+		Shared.note("A dispatch from this thread is still being filed", "warn")
 		return nil
 	end
-	local f: Filing = {
-		key = key,
-		title = title,
-		confirming = false,
-		origin = if inv.Session then inv.Session.Id else nil,
-	}
-	filing[key] = f
+	local f: Filing = { key = thread, confirming = false }
+	filing[thread] = f
 	return f
 end
 
@@ -58,11 +36,6 @@ local function drop(f: Filing)
 	if filing[f.key] == f then
 		filing[f.key] = nil
 	end
-end
-
-local function fail(f: Filing, text: string)
-	drop(f)
-	Shared.toast(f.origin, "Dispatch failed: " .. text, "error")
 end
 
 -- ---------------------------------------------------------------- filing
@@ -87,7 +60,7 @@ local function create(issue: Agent.Issue): (number?, string?, string?)
 		end
 	end
 	local url: string? = nil
-	for line in string.gmatch((ran.result :: RunResult).Stdout, "[^\n]+") do
+	for line in string.gmatch((ran.result :: Shared.Result).Stdout, "[^\n]+") do
 		if string.find(line, "/issues/%d+") then
 			url = line
 		end
@@ -99,12 +72,16 @@ local function create(issue: Agent.Issue): (number?, string?, string?)
 	return n, url, nil
 end
 
+type Pending = { filing: Filing, thread: string, issue: Agent.Issue, clone: Agent.Clone }
+
 -- Files, then starts the agent: "Dispatched #n", or what failed.
 local function post(p: Pending)
 	local f, issue = p.filing, p.issue
 	local n, url, err = create(issue)
 	if not n then
-		return fail(f, err :: string)
+		drop(f)
+		Shared.note("Dispatch failed: " .. (err :: string), "error")
+		return
 	end
 	local record: Shared.Record = {
 		number = n,
@@ -112,16 +89,16 @@ local function post(p: Pending)
 		repo = issue.repo,
 		url = url,
 		state = "running",
-		origin = f.origin,
+		origin = p.thread,
 		at = Shared.now(),
 	}
-	local session, why = Agent.start(record, issue, p.clone)
+	local thread, why = Agent.start(record, issue, p.clone, p.thread)
 	drop(f)
-	if not session then
+	if not thread then
 		record.state = "failed"
 		record.error = why
 		Shared.save(record)
-		Shared.toast(f.origin, "Dispatch #" .. n .. " failed: " .. (why :: string), "error")
+		Shared.note("Dispatch #" .. n .. " failed: " .. (why :: string), "error")
 		-- Filed already: the issue must not promise a fix nobody works on.
 		local note = "H7 could not start the local agent for this issue ("
 			.. Shared.scrub(why)
@@ -129,125 +106,126 @@ local function post(p: Pending)
 		Shared.gh({ "issue", "comment", tostring(n), "--repo", issue.repo, "--body-file", "-" }, { input = note })
 		return
 	end
-	record.session = session.Id
+	record.session = thread
 	Shared.save(record)
-	Shared.toast(f.origin, "Dispatched #" .. n)
+	Shared.note("Dispatched #" .. n .. (if why then "; " .. why else ""), if why then "warn" else "ok")
 end
 
 -- ---------------------------------------------------------------- the question
 
-local question = UI:Float({
-	Id = "confirm",
-	Anchor = "bottom",
-	Title = "dispatch",
-	Keys = {
-		enter = {
-			Desc = "File the issue",
-			Run = function(win: Window)
-				local p = pending[win.Id]
-				if not p then
-					return
-				end
-				pending[win.Id] = nil
-				p.filing.confirming = false
-				M.question:Close(win)
-				post(p)
-			end,
-		},
-	},
-	Render = function(_scope: Scope, _win: Window, props: any): Rendered
-		local p: Pending = props
-		return UI.Row({
-			Children = {
-				UI.Text({ Text = "File ", Color = "t2" }),
-				UI.Text({ Text = "\"" .. Prompt.issue_title(p.issue.title) .. "\"", Color = "t1", Bold = true }),
-				UI.Text({ Text = " on " .. p.issue.repo .. "?  ", Color = "t2" }),
-				UI.Text({ Text = "Enter", Color = "accent", Bold = true }),
-				UI.Text({ Text = " file · ", Color = "t3" }),
-				UI.Text({ Text = "Esc", Color = "accent", Bold = true }),
-				UI.Text({ Text = " cancel", Color = "t3" }),
-			},
-		})
-	end,
-})
-M.question = question
+local function cardId(thread: string): string
+	return string.sub("confirm-" .. string.gsub(thread, "[^%w]", "-"), 1, 128)
+end
 
--- Esc (or the window closing it) cancels: nothing is filed, and the
--- command goes back to the input.
-question.Closed:Connect(function(win: Window)
-	local p = pending[win.Id]
-	if not p then
-		return
-	end
-	pending[win.Id] = nil
-	drop(p.filing)
-	UI:Toast(win, "Dispatch cancelled")
-	win:Compose(p.again)
-end)
-
--- One line before anything goes public.
-local function confirm(inv: Invocation, f: Filing, issue: Agent.Issue, clone: Agent.Clone, again: string)
-	-- A newer /dispatch from this chat took over while this one was made.
+-- One card before anything goes public: File or Cancel.
+local function confirm(f: Filing, p: Pending)
+	-- A newer /dispatch from this thread took over while this one was made.
 	if filing[f.key] ~= f then
 		return
 	end
-	local old = pending[inv.Window.Id]
-	if old then
-		drop(old.filing)
-	end
-	local p: Pending = { filing = f, issue = issue, clone = clone, again = again }
 	f.confirming = true
-	pending[inv.Window.Id] = p
-	question:Open(inv.Window, p)
+	local id = cardId(p.thread)
+	local answered = false
+	UI:Mount({
+		Id = id,
+		Slot = "card",
+		Target = p.thread,
+		Title = "dispatch",
+		Render = function()
+			return UI.Stack({
+				Children = {
+					UI.Text({
+						Text = "File \"" .. Prompt.issue_title(p.issue.title) .. "\" on " .. p.issue.repo .. "?",
+					}),
+					UI.Row({
+						Children = {
+							UI.Button({
+								Text = "File",
+								OnPress = function()
+									if answered or filing[f.key] ~= f then
+										return
+									end
+									answered = true
+									f.confirming = false
+									UI:Unmount(id)
+									Tasks:Spawn(function()
+										post(p)
+									end)
+								end,
+							}),
+							UI.Button({
+								Text = "Cancel",
+								OnPress = function()
+									if answered then
+										return
+									end
+									answered = true
+									UI:Unmount(id)
+									drop(f)
+									Shared.note("Dispatch cancelled")
+								end,
+							}),
+						},
+					}),
+				},
+			})
+		end,
+	})
 end
 
 -- ---------------------------------------------------------------- the command
 
---- `/dispatch <message>`.
-function M.report(inv: Invocation, message: string)
+--- `/dispatch <message>` from `thread`.
+function M.report(thread: string, message: string)
 	local repo = Shared.repo()
-	local session = inv.Session
-	local clone, missing = Agent.clone(session, repo)
+	local clone, missing = Agent.clone(thread, repo)
 	if not clone then
-		UI:Toast(inv.Window, "Dispatch: " .. (missing :: string), "warn")
+		Shared.note("Dispatch: " .. (missing :: string), "warn")
 		return
 	end
-	local raw = Gather.details(session)
-	local clean = Shared.scrub(message, raw)
-	local f = begin(inv, Prompt.one_line(clean, 70))
+	local f = begin(thread)
 	if not f then
 		return
 	end
+	local raw = Gather.details(thread)
+	local clean = Shared.scrub(message, raw)
 	-- The model sees the details without the base; the issue gets both.
 	local info = Shared.scrub(raw, message)
-	local answer, err = Model:Complete({
-		Model = Shared.setting("model"),
-		Prompt = Prompt.summary(clean, info),
-		MaxTokens = 300,
-	}):Await()
-	local title, summary, kind = Prompt.parse(if answer then answer.Text else nil)
+	-- With the thread: its text goes only to the account the thread is on.
+	local prompt = Prompt.summary(clean, info)
+	local answer, err = Backends:Complete(nil, Shared.setting("model"), nil, prompt, 300, thread):Await()
+	local text: string? = nil
+	if answer then
+		local a: any = answer
+		text = if type(a) == "string" then a elseif type(a) == "table" then a.Text else nil
+	end
+	local title, summary, kind = Prompt.parse(text)
 	title = Shared.scrub(title or Prompt.one_line(clean, 70), message, raw)
 	if summary then
 		summary = Shared.scrub(summary, message, raw)
 	else
 		summary = "(no summary: " .. Shared.scrub(if err then err.message else "the model gave none") .. ")"
 	end
-	f.title = title :: string
-	local base = Gather.base(repo, session)
+	local base = Gather.base(repo, clone.folder)
 	local check = Shared.scrub(base.line, message, raw)
-	local full = Shared.scrub(Gather.details(session, check), message)
-	confirm(inv, f, {
-		repo = repo,
-		title = title :: string,
-		kind = kind,
-		body = Prompt.body(clean, summary :: string, full),
-		base = base.branch,
-		check = check,
-	}, clone, "/dispatch " .. message)
+	local full = Shared.scrub(Gather.details(thread, check), message)
+	confirm(f, {
+		filing = f,
+		thread = thread,
+		issue = {
+			repo = repo,
+			title = title :: string,
+			kind = kind,
+			body = Prompt.body(clean, summary :: string, full),
+			base = base.branch,
+			check = check,
+		},
+		clone = clone,
+	})
 end
 
---- `/dispatch edit` + newline + title + newline + body.
-function M.edit(inv: Invocation, text: string, again: string)
+--- `/dispatch edit` + newline + title + newline + body, from `thread`.
+function M.edit(thread: string, text: string)
 	local title, body = string.match(text, "^%s*([^\n]+)\n(.*)$")
 	if title then
 		title = string.gsub(title, "%s+$", "")
@@ -256,35 +234,40 @@ function M.edit(inv: Invocation, text: string, again: string)
 		body = string.gsub(string.gsub(body, "^%s+", ""), "%s+$", "")
 	end
 	if not title or title == "" or not body or body == "" then
-		UI:Toast(inv.Window, "dispatch edit: the first line is the title, then the body", "warn")
+		Shared.note("dispatch edit: the first line is the title, then the body", "warn")
 		return
 	end
 	local repo = Shared.repo()
-	local clone, missing = Agent.clone(inv.Session, repo)
+	local clone, missing = Agent.clone(thread, repo)
 	if not clone then
-		UI:Toast(inv.Window, "Dispatch: " .. (missing :: string), "warn")
+		Shared.note("Dispatch: " .. (missing :: string), "warn")
+		return
+	end
+	local f = begin(thread)
+	if not f then
 		return
 	end
 	-- What the user wrote goes out as they wrote it, scrubbed once more.
 	local clean = Shared.scrub(title, body :: string)
-	local f = begin(inv, clean)
-	if not f then
-		return
-	end
-	local base = Gather.base(repo, inv.Session)
-	confirm(inv, f, {
-		repo = repo,
-		title = clean,
-		kind = "fix",
-		body = Prompt.branded(Shared.scrub(body, title)),
-		base = base.branch,
-		check = Shared.scrub(base.line),
-	}, clone, again)
+	local base = Gather.base(repo, clone.folder)
+	confirm(f, {
+		filing = f,
+		thread = thread,
+		issue = {
+			repo = repo,
+			title = clean,
+			kind = "fix",
+			body = Prompt.branded(Shared.scrub(body, title)),
+			base = base.branch,
+			check = Shared.scrub(base.line),
+		},
+		clone = clone,
+	})
 end
 
---- A closed chat takes its filing guard with it.
-function M.forget(session: Session)
-	filing[session.Id] = nil
+--- A closed thread takes its filing guard with it.
+function M.forget(thread: string)
+	filing[thread] = nil
 end
 
 return M

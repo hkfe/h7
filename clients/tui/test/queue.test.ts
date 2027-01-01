@@ -4,9 +4,9 @@
 
 import { afterEach, expect, test } from "bun:test"
 
-import { Client } from "../src/connection/client"
+import type { MockClient as Client } from "../mock/client"
 import { char, key } from "../src/input/key"
-import type { ClientMessage } from "../src/protocol"
+import type { ClientMessage } from "../src/model"
 import { App, GUARD_MS } from "../src/state/app"
 import { frameText, screen } from "../src/ui/screen"
 import { hasText, press, type, waitFor, type World, world } from "./helpers"
@@ -247,7 +247,7 @@ test("a withdraw the server refuses leaves the pick where it is: the message goi
   await waitFor(() => w.app.toastText()?.includes("another window") === true, "the refusal")
   expect(w.app.queuePick).toBe(w.app.session!.queued![0]!.id)
   // Another window withdraws it: this window's pick ends, not moves to "two".
-  const client = await Client.connect(w.address)
+  const client = await w.server.connect()
   others.push(client)
   const other = new App(client, { cwd: "/work/demo", version: "0.1.0", now: () => 1_000_000, clipboard: async () => undefined })
   await other.open(w.app.session!.chat_id)
@@ -350,7 +350,7 @@ test("an edit of a message sent meanwhile keeps the text in the composer", async
 test("another window on the thread sees the queue and can change it", async () => {
   w = await world()
   await waiting(w, ["one", "two"])
-  const client = await Client.connect(w.address)
+  const client = await w.server.connect()
   others.push(client)
   const other = new App(client, { cwd: "/work/demo", version: "0.1.0", now: () => 1_000_000, clipboard: async () => undefined })
   await other.open(w.app.session!.chat_id)
@@ -371,7 +371,7 @@ test("a picked message another window withdraws ends the pick: Delete then withd
   press(w.app, "up")
   press(w.app, "up")
   expect(w.app.queuePick).toBe(w.app.session!.queued![0]!.id)
-  const client = await Client.connect(w.address)
+  const client = await w.server.connect()
   others.push(client)
   const other = new App(client, { cwd: "/work/demo", version: "0.1.0", now: () => 1_000_000, clipboard: async () => undefined })
   await other.open(w.app.session!.chat_id)
@@ -412,7 +412,7 @@ test("a withdraw in one thread does not move a pick in another: the picked messa
   press(w.app, "up")
   press(w.app, "up")
   expect(w.app.queuePick).toBe(w.app.session!.queued![0]!.id)
-  const client = await Client.connect(w.address)
+  const client = await w.server.connect()
   others.push(client)
   const other = new App(client, { cwd: "/work/demo", version: "0.1.0", now: () => 1_000_000, clipboard: async () => undefined })
   await other.open(w.app.session!.chat_id)

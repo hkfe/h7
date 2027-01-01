@@ -1,0 +1,26 @@
+# Known hits of devtools/qa/parity/choice_lint.py (client parity: no hard-coded choice lists).
+#
+# Each [[allow]] entry suppresses hits of one category in one file. With
+# `values`, it covers only the group with exactly those values, so a new
+# list in the same file still fails; give `values` whenever you can. Prefer
+# fixing the code (read the list from the catalog through @h7/client) or an
+# in-place `// choice-lint: allow <reason>` escape. An entry that no longer
+# matches anything prints a warning: delete it then.
+
+[[allow]]
+file = "clients/tui/src/model.ts"
+category = "command"
+values = ["resume", "help", "quit"]
+reason = "TUI model: 0.5 script action names (the Action union), not commands"
+
+[[allow]]
+file = "clients/tui/src/state/app.ts"
+category = "command"
+values = ["resume", "help", "quit"]
+reason = "0.5 TUI switch over script action names, not commands; the tui track replaces this file"
+
+[[allow]]
+file = "clients/desktop/src/state/asks.ts"
+category = "mode"
+values = ["acceptEdits", "auto"]
+reason = "not a list to choose from: the modes the app's core asks about before they are set; the menu is the catalog's mode Option"

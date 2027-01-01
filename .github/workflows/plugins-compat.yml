@@ -1,0 +1,224 @@
+name: Plugins compat
+
+# The compat matrix (plugin API v3 spec 17.8). Once a week, and by hand,
+# it runs each plugins/<name>/'s specs on the last three stable H7
+# releases and on this commit's own build (staging), and records which
+# H7 each plugin version works with in compat.json on the plugin-compat
+# branch (devtools/registry/compat.py says its format).
+# `build_index.py build --compat compat.json` turns it into each
+# version's `works_with` in the index. devtools/scripts/site-build.sh
+# reads it for the library at h7.adam.lol/plugins, and Plugins publish
+# (`sign_plugin.py publish --compat`) for the signed index H7 installs from.
+#
+# An H7 from 0.6 runs the specs with `h7-server plugin test <dir>`, an
+# older one with `h7-server plugin-test <dir>`, 120 s per plugin. A
+# failing plugin is a result, not a failed run. A plugin folder holds only
+# its latest version, so the older versions keep the results compat.json
+# already has for them; a staging result lasts until the next run.
+#
+# Three jobs, so the push token never shares a job with plugin code:
+# `targets` picks the H7s; `run` runs the specs, one job per H7, with a
+# read-only token kept out of .git/config; `record` runs only this repo's
+# Python and actions pinned by commit, merges the results and pushes.
+#
+# By hand, `plugins` limits the run to some plugins and `dry_run` pushes
+# nothing (the merged compat.json and index are still uploaded).
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      plugins:
+        description: "Only these plugins (names, space separated); every plugin when empty"
+        type: string
+        default: ""
+      dry_run:
+        description: "Run and summarize, but push nothing"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugins-compat
+  cancel-in-progress: false
+
+env:
+  COMPAT_BRANCH: plugin-compat
+
+jobs:
+  targets:
+    if: ${{ github.repository == 'hkfe/h7' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: /Cargo.toml
+          sparse-checkout-cone-mode: false
+      # The last three stable releases (vX.Y.Z, no pre-release, no draft)
+      # and this commit, by its Cargo version (0.6.0-dev).
+      - name: The H7s to run on
+        id: targets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$REPO/releases" \
+            --jq '.[] | select(.draft | not) | select(.prerelease | not) | .tag_name' \
+            | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } \
+            | sort -V -r | head -n 3 > "$RUNNER_TEMP/tags"
+          staging="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          matrix="$(python3 - "$RUNNER_TEMP/tags" "$staging" <<'EOF'
+          import json, sys
+          tags = open(sys.argv[1]).read().split()
+          targets = [{"h7": t[1:], "tag": t} for t in tags] + [{"h7": sys.argv[2], "tag": ""}]
+          print(json.dumps({"include": targets}))
+          EOF
+          )"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "H7s: $(tr '\n' ' ' < "$RUNNER_TEMP/tags")and staging $staging"
+
+  run:
+    needs: targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    name: run (H7 ${{ matrix.h7 }})
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: The release's h7-server
+        if: ${{ matrix.tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ matrix.tag }}
+          H7: ${{ matrix.h7 }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/h7"
+          gh release download "$TAG" --repo "$REPO" --dir "$RUNNER_TEMP/h7" \
+            --pattern "h7-server-$H7-x86_64-unknown-linux-gnu.tar.gz"
+          tar -xzf "$RUNNER_TEMP/h7/h7-server-$H7-x86_64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP/h7"
+          bin="$(find "$RUNNER_TEMP/h7" -type f -name h7-server | head -n 1)"
+          if [ -z "$bin" ]; then
+            echo "::error title=plugins compat::the $TAG release has no h7-server for x86_64 Linux"
+            exit 1
+          fi
+          chmod +x "$bin"
+          echo "H7_SERVER=$bin" >> "$GITHUB_ENV"
+      # ci.yml's `rust` cache, as its jobs restore it.
+      - uses: ./.github/actions/rust
+        if: ${{ matrix.tag == '' }}
+      - name: This commit's h7-server
+        if: ${{ matrix.tag == '' }}
+        run: |
+          set -euo pipefail
+          cargo build --locked -p h7-server
+          echo "H7_SERVER=$PWD/target/debug/h7-server" >> "$GITHUB_ENV"
+      - name: Run the specs
+        env:
+          H7: ${{ matrix.h7 }}
+          ONLY: ${{ inputs.plugins }}
+        run: |
+          set -euo pipefail
+          only=()
+          for name in $ONLY; do only+=(--only "$name"); done
+          python devtools/registry/compat.py run --h7 "$H7" --bin "$H7_SERVER" \
+            --plugins plugins --out "$RUNNER_TEMP/results/results.json" "${only[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: compat-${{ matrix.h7 }}
+          path: ${{ runner.temp }}/results
+          retention-days: 7
+          if-no-files-found: error
+
+  # Merges what each H7 recorded; an H7 whose job failed keeps its last
+  # results for the released versions.
+  record:
+    needs: [targets, run]
+    if: ${{ !cancelled() && needs.targets.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: compat-*
+          path: ${{ runner.temp }}/results
+      - name: The last compat.json
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --heads origin "$COMPAT_BRANCH" > /dev/null; then
+            git fetch --no-tags --depth=1 origin "$COMPAT_BRANCH"
+            git worktree add "$RUNNER_TEMP/previous" FETCH_HEAD
+          else
+            echo "No $COMPAT_BRANCH branch yet: the first run."
+          fi
+      - name: Merge
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/results" "$RUNNER_TEMP/out"
+          python devtools/registry/compat.py merge --results "$RUNNER_TEMP/results" \
+            --previous "$RUNNER_TEMP/previous/compat.json" --out "$RUNNER_TEMP/out/compat.json" \
+            --summary "$GITHUB_STEP_SUMMARY"
+          # The index it gives, which also checks compat.json reads back.
+          python devtools/registry/build_index.py build --compat "$RUNNER_TEMP/out/compat.json" \
+            --out "$RUNNER_TEMP/out/marketplace.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: compat
+          path: ${{ runner.temp }}/out
+          retention-days: 30
+      # The last run's worktree becomes the new one, so the branch keeps a
+      # history of the matrix. Only staging's own runs push.
+      - name: Push to the plugin-compat branch
+        if: ${{ github.ref == 'refs/heads/staging' && !inputs.dry_run }}
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ ! -d "$RUNNER_TEMP/previous" ]; then
+            git worktree add --detach "$RUNNER_TEMP/previous" HEAD
+            git -C "$RUNNER_TEMP/previous" checkout -q --orphan "$COMPAT_BRANCH"
+            git -C "$RUNNER_TEMP/previous" rm -rqf --ignore-unmatch . > /dev/null
+          fi
+          cp "$RUNNER_TEMP/out/compat.json" "$RUNNER_TEMP/previous/compat.json"
+          cd "$RUNNER_TEMP/previous"
+          git add compat.json
+          if git diff --cached --quiet; then
+            echo "compat.json is unchanged."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Plugin compat matrix from $SHA"
+          git push origin "HEAD:refs/heads/$COMPAT_BRANCH"

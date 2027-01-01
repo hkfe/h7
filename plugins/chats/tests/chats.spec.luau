@@ -1,70 +1,55 @@
 --!strict
+-- /rename, /pin and /unpin on the 0.6 harness: each answers the window
+-- that ran it with a reply.
 
-describe("/clear", function()
-	-- parity: P-CHATS-01
-	it("starts the new chat in the thread's folder, not the window's first one", function()
+local T1 = "h7://you/laptop/thread/t1"
+
+local function lastReply(h: any): any
+	local replies = h:Replies()
+	return replies[#replies]
+end
+
+describe("chats on H7", function()
+	it("asks for a chat outside one", function()
 		local h = H7Test.new()
-		local a = h:Session({ Cwd = "/work/a" })
-		local b = h:Session({ Cwd = "/work/b" })
-		local win = h:Window({ Session = a })
 		h:Start()
-		win:OpenSession(b)
-		win:Command("/clear")
-		expect(win.Actions[#win.Actions]):toBe("new /work/b")
+		expect(h:Command("pin")):toBe(true)
+		local reply = lastReply(h)
+		expect(reply.Text):toBe("open a chat first")
+		expect(reply.Tone):toBe("warn")
+		expect(reply.To):toBe("window")
+		expect(#h:Calls("Thread")):toBe(0)
 	end)
 
-	it("says the next message starts a chat when none is open", function()
+	-- The harness fakes services only at svc addresses, so a call to the
+	-- thread's own address fails here. These check the failure reply.
+	it("says why a rename failed", function()
 		local h = H7Test.new()
-		local win = h:Window({})
 		h:Start()
-		win:Command("/clear")
-		expect(#win.Actions):toBe(0)
-		expect(win.Toasts[#win.Toasts]):toBe("no chat open: your next message starts one")
-	end)
-end)
-
-describe("the other commands", function()
-	-- parity: P-CHATS-02
-	it("rename, remove the name, pin, unpin and resume", function()
-		local h = H7Test.new()
-		local s = h:Session({ Cwd = "/work" })
-		local win = h:Window({ Session = s })
-		h:Start()
-
-		win:Command("/rename x")
-		expect(h:NameOf(s)):toBe("x")
-		expect(win.Toasts[#win.Toasts]):toBe("renamed to x")
-
-		-- Alone, /rename opens a field; enter on it empty removes the name.
-		win:Command("/rename")
-		expect(win:Front()):toMatch("Rename this chat")
-		win:Press("enter")
-		expect(h:NameOf(s)):toBeNil()
-		expect(win.Toasts[#win.Toasts]):toBe("name removed")
-		expect(win:Front()):toBe("")
-
-		win:Command("/pin")
-		expect(h:PinnedOf(s)):toBe(true)
-		expect(win.Toasts[#win.Toasts]):toBe("pinned")
-		win:Command("/unpin")
-		expect(h:PinnedOf(s)):toBe(false)
-		expect(win.Toasts[#win.Toasts]):toBe("unpinned")
-
-		win:Command("/resume")
-		expect(win.Actions[#win.Actions]):toBe("resume")
+		h:Command("rename", "  release notes  ", T1)
+		local reply = lastReply(h)
+		expect(reply.Text):toMatch("^rename: ")
+		expect(reply.Tone):toBe("warn")
+		expect(reply.To):toBe("window")
 	end)
 
-	it("says why when there is no chat to name yet", function()
+	it("says why a pin failed", function()
 		local h = H7Test.new()
-		local s = h:Session({ Cwd = "/work" })
-		s:Set("ChatId", nil)
-		local win = h:Window({ Session = s })
-		local home = h:Window()
 		h:Start()
+		h:Command("pin", nil, T1)
+		local reply = lastReply(h)
+		expect(reply.Text):toMatch("^pin: ")
+		expect(reply.Tone):toBe("warn")
+		expect(reply.To):toBe("window")
+	end)
 
-		win:Command("/pin")
-		expect(win.Toasts[#win.Toasts]):toBe("send a message first: the chat has no id yet")
-		home:Command("/rename x")
-		expect(home.Toasts[#home.Toasts]):toBe("open a chat first")
+	it("says why an unpin failed", function()
+		local h = H7Test.new()
+		h:Start()
+		h:Command("unpin", nil, T1)
+		local reply = lastReply(h)
+		expect(reply.Text):toMatch("^unpin: ")
+		expect(reply.Tone):toBe("warn")
+		expect(reply.To):toBe("window")
 	end)
 end)

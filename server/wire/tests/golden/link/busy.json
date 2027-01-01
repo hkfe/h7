@@ -1,0 +1,58 @@
+[
+  {
+    "name": "retry_0",
+    "fields": {
+      "retry_after_ms": "0"
+    },
+    "hex": ""
+  },
+  {
+    "name": "retry_1",
+    "fields": {
+      "retry_after_ms": "1"
+    },
+    "hex": "0801"
+  },
+  {
+    "name": "retry_127",
+    "fields": {
+      "retry_after_ms": "127"
+    },
+    "hex": "087f"
+  },
+  {
+    "name": "retry_128",
+    "fields": {
+      "retry_after_ms": "128"
+    },
+    "hex": "088001"
+  },
+  {
+    "name": "retry_2p53_plus_1",
+    "fields": {
+      "retry_after_ms": "9007199254740993"
+    },
+    "hex": "088180808080808010"
+  },
+  {
+    "name": "retry_50",
+    "fields": {
+      "retry_after_ms": "50"
+    },
+    "hex": "0832"
+  },
+  {
+    "name": "retry_60000",
+    "fields": {
+      "retry_after_ms": "60000"
+    },
+    "hex": "08e0d403"
+  },
+  {
+    "name": "retry_u64_max",
+    "fields": {
+      "retry_after_ms": "18446744073709551615"
+    },
+    "hex": "08ffffffffffffffffff01"
+  }
+]

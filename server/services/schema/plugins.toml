@@ -1,0 +1,460 @@
+#:schema ./schema.json
+[service]
+name = "Plugins"
+key = "plugins"
+version = "1.13.0"
+doc = "The plugin host (spec 12): list, log, reload, install, update, pin, roll back and remove plugins, read their health, and add dev folders."
+
+[types.PluginInfo]
+doc = "One plugin as the host sees it."
+fields = { name = { n = 1, type = "string" }, version = { n = 2, type = "string" }, status = { n = 3, type = "string", doc = "running, waiting (lazy), stopped, parked or broken." }, runs = { n = 4, type = "string" }, origin = { n = 5, type = "string", doc = "registry or dev." }, restarts = { n = 6, type = "u32" }, code = { n = 7, type = "string" }, message = { n = 8, type = "string" }, next = { n = 9, type = "string", doc = "For a stopped or parked plugin: what happens next (spec 10.2)." }, retry_ms = { n = 10, type = "u64?", doc = "The hold left, from the kernel." }, refusals = { n = 11, type = "list<Refusal>", doc = "Calls the Warden refused the plugin since its last revive, a row per tool and code (contract spec 8.1). Empty from an older server." }, conflicts = { n = 12, type = "list<catalog.Conflict>", doc = "The catalog's conflicts the plugin is in, as winner or loser (contract spec 8.8). Empty from an older server." }, problem = { n = 13, type = "problems.Problem?", doc = "Why it stopped or is parked or broken, as the error codes envelope (error codes spec 9.3)." }, health = { n = 14, type = "list<HealthItem>", doc = "What its health() said last (plugin API v3 16.3). Empty when it has no src/health.luau, is not running, or from an older server." }, health_ms = { n = 15, type = "time?", doc = "When its health() last answered; unset before the first time." } }
+
+[types.HealthItem]
+doc = "One line of a plugin's health() (plugin API v3 16.3)."
+fields = { level = { n = 1, type = "string", doc = "ok, info, warn or error." }, text = { n = 2, type = "string" }, next = { n = 3, type = "string?", doc = "What the person can do about it." }, code = { n = 4, type = "string?", doc = "One of the plugin's declared codes, or an h7/ code it received." }, class = { n = 5, type = "string?", doc = "The code's class, from the plugin's manifest or H7's registry: who must act. Unset with no code, or for a code nobody declares." } }
+
+[types.Refusal]
+doc = "The calls the Warden refused a plugin for one tool and code since its last revive (contract spec 8.1): a fault of its manifest, counted, not logged again."
+fields = { tool = { n = 1, type = "string", doc = "The tool the call needed: git:write." }, code = { n = 2, type = "string", doc = "The Warden's code: h7/tool_not_granted." }, count = { n = 3, type = "u64" }, scope_hint = { n = 4, type = "string", doc = "What the author adds to plugin.toml so the call is let through, from the schema's scopes." }, first_ms = { n = 5, type = "u64" }, last_ms = { n = 6, type = "u64" } }
+
+[enums.PluginState]
+doc = "Where a plugin is: running, waiting to start (lazy), stopped, parked after crashes, or broken."
+values = { running = 1, waiting = 2, stopped = 3, parked = 4, broken = 5 }
+
+[enums.Trust]
+doc = "Where a plugin comes from, read from its registry entry and install source: official, community or dev."
+values = { official = 1, community = 2, dev = 3 }
+
+[enums.PanelElementKind]
+doc = "The fixed kinds of a panel element (spec 9.6). Adding one is a spec change, a schema change and a renderer in every client."
+values = { text = 1, list = 2, table = 3, progress = 4, form = 5, button = 6 }
+
+[types.PanelItem]
+doc = "One entry of a list element."
+fields = { label = { n = 1, type = "string" }, detail = { n = 2, type = "string" } }
+
+[types.PanelRow]
+doc = "One row of a table element: its cells, in column order."
+fields = { cells = { n = 1, type = "list<string>" } }
+
+[types.PanelElement]
+doc = "One panel element (spec 9.6). Only the fields of its kind are set."
+
+[types.PanelElement.fields]
+id = { n = 1, type = "string", doc = "Unique in its panel." }
+kind = { n = 2, type = "PanelElementKind" }
+text = { n = 3, type = "string", doc = "text: the words." }
+tone = { n = 4, type = "string", doc = "text: normal, dim, ok, warn or error. A meaning, not a colour." }
+items = { n = 5, type = "list<PanelItem>", doc = "list: its entries." }
+columns = { n = 6, type = "list<string>", doc = "table: the header labels." }
+rows = { n = 7, type = "list<PanelRow>", doc = "table: the rows." }
+label = { n = 8, type = "string", doc = "progress and button: the label." }
+value = { n = 9, type = "f64", doc = "progress: 0 to 1." }
+detail = { n = 10, type = "string", doc = "progress: the words after the bar." }
+options = { n = 11, type = "list<string>", doc = "form: ids of the plugin's own catalog Options." }
+command = { n = 12, type = "string", doc = "button: one of the plugin's own commands." }
+args = { n = 13, type = "string", doc = "button: the command's arguments." }
+
+[enums.UiSlot]
+doc = "Where a plugin's mount shows (spec 9.6). Adding one is a spec change, a schema change and a renderer in every client."
+values = { screen = 1, sidebar = 2, status = 3, toast = 4, decoration = 5, card = 6 }
+
+[enums.UiShow]
+doc = "When a screen mount shows: listed in the plugin UI list, now over the chat, or when the person is idle (a screensaver)."
+values = { listed = 1, now = 2, idle = 3 }
+
+[enums.UiComponent]
+doc = "The fixed components of a plugin UI tree (spec 9.6). Adding one is a spec change, a schema change and a renderer in every client."
+values = { stack = 1, row = 2, split = 3, scroll = 4, tabs = 5, text = 6, markdown = 7, code = 8, table = 9, list = 10, tree = 11, progress = 12, badge = 13, chart = 14, grid = 15, divider = 16, button = 17, toggle = 18, select = 19, input = 20, form = 21 }
+
+[enums.UiMotion]
+doc = "How a text or badge node moves (spec 9.6): a preset the client runs on its own frame clock, never frames from the plugin. spin and twinkle put a turning glyph before the words, pulse breathes the words' colour towards the accent, sweep moves a light across them. A client set to reduced motion shows the still frame. Adding one is a spec change, a schema change and a renderer in every client."
+values = { spin = 1, pulse = 2, sweep = 3, twinkle = 4 }
+
+[enums.AccentKind]
+doc = "What an accent offers (spec 9.6): a palette, or working-line words."
+values = { palette = 1, words = 2 }
+
+[types.UiItem]
+doc = "One entry of a list, tree, tabs or select node, or one legend entry of a grid (id is the cell's character)."
+fields = { id = { n = 1, type = "string" }, label = { n = 2, type = "string" }, detail = { n = 3, type = "string" }, depth = { n = 4, type = "u32", doc = "tree: how deep, 0 at the top." }, tone = { n = 5, type = "string", doc = "normal, dim, accent, ok, warn or error; empty is normal." } }
+
+[types.UiRow]
+doc = "One row of a table node: its cells, in column order."
+fields = { cells = { n = 1, type = "list<string>" } }
+
+[types.UiSeries]
+doc = "One series of a chart node."
+fields = { label = { n = 1, type = "string" }, values = { n = 2, type = "list<f64>" } }
+
+[types.UiColor]
+doc = "One colour of a palette accent: the tone it is for and #rrggbb."
+fields = { tone = { n = 1, type = "string", doc = "normal, dim, accent, ok, warn, error, bg or border." }, color = { n = 2, type = "string" } }
+
+[types.UiNode]
+doc = "One node of a plugin UI tree (spec 9.6), in pre-order: depth says where it sits. Only the fields of its component are set."
+
+[types.UiNode.fields]
+path = { n = 1, type = "string", doc = "Child indices from the root joined by dots, \"\" for the root. Events name the node by it." }
+depth = { n = 2, type = "u32", doc = "0 for the root; a node's children follow it at depth + 1." }
+component = { n = 3, type = "UiComponent" }
+key = { n = 4, type = "string", doc = "The plugin's Key: keeps a node's identity across redraws." }
+fallback = { n = 5, type = "string", doc = "What a client without this component draws instead." }
+events = { n = 6, type = "list<string>", doc = "The event kinds the node answers: press, toggle, select, change, submit." }
+text = { n = 7, type = "string", doc = "text, markdown, code, badge, button, divider: the words; input: its value." }
+tone = { n = 8, type = "string", doc = "text, badge: normal, dim, accent, ok, warn or error. A meaning, not a colour." }
+title = { n = 9, type = "string", doc = "stack: a title over its children." }
+label = { n = 10, type = "string", doc = "progress, toggle, select, input: the label." }
+detail = { n = 11, type = "string", doc = "progress: the words after the bar." }
+language = { n = 12, type = "string", doc = "code: its language." }
+placeholder = { n = 13, type = "string", doc = "input: shown while it is empty." }
+items = { n = 14, type = "list<UiItem>", doc = "list, tree, tabs, select: the entries." }
+selected = { n = 15, type = "string", doc = "list, tree, tabs, select: the id of the selected entry." }
+columns = { n = 16, type = "list<string>", doc = "table: the header labels." }
+rows = { n = 17, type = "list<UiRow>", doc = "table: the rows." }
+value = { n = 18, type = "f64", doc = "progress: 0 to 1." }
+on = { n = 19, type = "bool", doc = "toggle: whether it is on." }
+ratio = { n = 20, type = "f64", doc = "split: the first child's share, 0 to 1; 0 is half." }
+vertical = { n = 21, type = "bool", doc = "split: one child over the other." }
+multiline = { n = 22, type = "bool", doc = "input: takes more than one line." }
+chart = { n = 23, type = "string", doc = "chart: line, bar or sparkline." }
+series = { n = 24, type = "list<UiSeries>", doc = "chart: the series." }
+cells = { n = 25, type = "list<string>", doc = "grid: one string per row, one character per cell; a space is empty." }
+legend = { n = 26, type = "list<UiItem>", doc = "grid: the tone of each character (id is the character)." }
+pixels = { n = 27, type = "bool", doc = "grid: draw each cell in the legend as a filled block, not as its character." }
+options = { n = 28, type = "list<string>", doc = "form: ids of the plugin's own catalog Options." }
+submit = { n = 29, type = "string", doc = "form: the submit label; empty when the form has none." }
+motion = { n = 30, type = "UiMotion?", doc = "text, badge: how it moves; unset is still." }
+
+[types.HookAnswer]
+doc = "One plugin's part in a hook chain (plugin API v3 8.3). A fault, or a lost holder, answers the plugin's fail choice."
+fields = { plugin = { n = 1, type = "string" }, out = { n = 2, type = "thread.HookVerdictOut" }, ms = { n = 3, type = "u32" }, code = { n = 4, type = "string?", doc = "Set for a fault: h7/plugin_hook_fault, h7/plugin_hook_timeout or h7/plugin_hook_bad_verdict." }, lost = { n = 5, type = "bool", doc = "The plugin was stopped by faults or crashed. It counts as its fail choice until the person fixes, disables or removes it." } }
+
+[types.LogLine]
+doc = "One line of a plugin's log."
+fields = { at = { n = 1, type = "time" }, level = { n = 2, type = "string" }, text = { n = 3, type = "string" } }
+
+[calls.list]
+doc = "Every plugin."
+args = {}
+returns = { plugins = { n = 1, type = "list<PluginInfo>" } }
+requires = { tool = "plugins:read" }
+
+[calls.log]
+doc = "A plugin's last log lines. A stopped plugin is revived (spec 7.4), unless peek is set."
+args = { name = { n = 1, type = "string" }, peek = { n = 2, type = "bool", doc = "Read the lines without reviving a stopped plugin (h7 plugin dev reads a plugin that keeps failing this way)." } }
+returns = { lines = { n = 1, type = "list<LogLine>" } }
+requires = { tool = "plugins:read" }
+errors = ["h7/plugin_unknown"]
+
+[calls.reload]
+doc = "Stops a plugin, reads its files again and starts it; a stopped plugin is revived."
+args = { name = { n = 1, type = "string" } }
+returns = {}
+requires = { tool = "plugins:manage", isolation = "I1" }
+errors = ["h7/plugin_unknown"]
+
+[calls.install]
+doc = "Installs a plugin from the registry, after the person agrees."
+args = { name = { n = 1, type = "string" }, version = { n = 2, type = "string?" } }
+returns = { version = { n = 1, type = "string" } }
+requires = { tool = "plugins:manage", isolation = "I1" }
+errors = ["h7/plugin_install", "h7/plugin_declined", "h7/plugin_incompatible"]
+
+[calls.update]
+doc = "Updates one plugin, or every registry plugin when name is empty."
+args = { name = { n = 1, type = "string?" } }
+returns = { updated = { n = 1, type = "list<string>" } }
+requires = { tool = "plugins:manage", isolation = "I1" }
+errors = ["h7/plugin_unknown", "h7/plugin_install", "h7/plugin_declined", "h7/plugin_incompatible"]
+
+[calls.pin]
+doc = "Holds an installed plugin at its version (plugin API v3 17.1): update passes over it, by name too, until plugins.unpin. The pin is kept in lock.json and stays when the plugin's files are replaced."
+args = { name = { n = 1, type = "string" }, version = { n = 2, type = "string?", doc = "The version to hold: the installed one. Another version is h7/bad_argument. Unset pins what is installed." } }
+returns = { version = { n = 1, type = "string", doc = "The version held." } }
+requires = { tool = "plugins:manage", isolation = "I1" }
+errors = ["h7/plugin_unknown", "h7/plugin_install"]
+
+[calls.unpin]
+doc = "Lets a pinned plugin go: the next update moves it. Unpinning a plugin that is not pinned changes nothing."
+args = { name = { n = 1, type = "string" } }
+returns = {}
+requires = { tool = "plugins:manage", isolation = "I1" }
+errors = ["h7/plugin_unknown", "h7/plugin_install"]
+
+[calls.rollback]
+doc = "Moves an installed plugin back to its previous kept build (plugin API v3 17.1). The host keeps the last three builds of each plugin; only a rollback or an install by version moves a plugin to an older version. A pinned plugin is held at the version it moves to."
+args = { name = { n = 1, type = "string" } }
+returns = { version = { n = 1, type = "string", doc = "The version it runs now." } }
+requires = { tool = "plugins:manage", isolation = "I1" }
+errors = ["h7/plugin_unknown", "h7/plugin_install"]
+
+[calls.remove]
+doc = "Stops and removes an installed plugin."
+args = { name = { n = 1, type = "string" } }
+returns = {}
+requires = { tool = "plugins:manage", isolation = "I1" }
+errors = ["h7/plugin_unknown"]
+
+[calls.read_only]
+doc = "Takes back what an installed plugin was let do at install (change files in your workspaces, run commands, fetch from git remotes and add worktrees) and restarts it: it reads your workspaces only. Installing it again asks again."
+args = { name = { n = 1, type = "string" } }
+returns = {}
+requires = { tool = "plugins:manage", isolation = "I1" }
+errors = ["h7/plugin_unknown", "h7/plugin_install"]
+
+[calls.dev_add]
+doc = "Loads a plugin from a folder for the life of the server (h7 plugin dev, plugin API v3 16.1), in front of an installed plugin of the same name, and reloads it 200 ms after each change to its files. Adding the same folder again, or one config.toml lists, changes nothing and answers added false. A dev plugin gets no secrets."
+args = { dir = { n = 1, type = "string", doc = "The folder, an absolute path. plugin.toml is at its top." } }
+returns = { name = { n = 1, type = "string", doc = "The plugin's name, for plugins.log and plugins.list." }, added = { n = 2, type = "bool", doc = "Whether this call added the folder. When false it was already loaded, and the caller must not take it out." } }
+requires = { tool = "plugins:dev", isolation = "I1" }
+
+[calls.dev_remove]
+doc = "Stops and drops a plugin that plugins.dev_add loaded from this folder, and stops watching it. An installed plugin of the same name starts again. A folder config.toml lists stays loaded."
+args = { dir = { n = 1, type = "string", doc = "The folder, as plugins.dev_add was given it." } }
+returns = { name = { n = 1, type = "string" } }
+requires = { tool = "plugins:dev", isolation = "I1" }
+
+[calls.reply]
+doc = "The prompt desk's answer to an install prompt (prompt.reply): the first answer settles it."
+args = { prompt = { n = 1, type = "address" }, answer = { n = 2, type = "string?" }, by = { n = 3, type = "address?" }, timed_out = { n = 4, type = "bool" } }
+returns = {}
+requires = { tool = "prompt:reply", isolation = "I0" }
+
+[calls.health]
+doc = "Runs health() now on one running plugin, or on every running plugin when name is unset (plugin API v3 16.3), each with its 1 s deadline, then lists them as list does."
+args = { name = { n = 1, type = "string?" } }
+returns = { plugins = { n = 1, type = "list<PluginInfo>", doc = "Only the named plugin when name is set." } }
+requires = { tool = "plugins:read" }
+errors = ["h7/plugin_unknown"]
+
+[calls.run_hook]
+doc = "Runs a hook point's chain (plugin API v3 8.3): every plugin that holds the point's scope and has a handler, user tier then builtin, then priority, then name, under one deadline. Only the thread actor calls it."
+args = { point = { n = 1, type = "string", doc = "The point's dotted name: tool.check." }, input = { n = 2, type = "bytes", doc = "The point's input type, encoded: thread.ToolCheck for tool.check." }, deadline_ms = { n = 3, type = "u32", doc = "What is left of the chain's deadline. At most the point's deadline_ms." } }
+returns = { out = { n = 1, type = "thread.HookVerdictOut", doc = "The chain's verdict, combined as the point says: the strictest, the last text of a sequence, or the first that is not pass." }, chips = { n = 2, type = "list<thread.ContextChip>", doc = "Every add_context chip, in chain order." }, answers = { n = 3, type = "list<HookAnswer>", doc = "Each plugin that ran or was lost, in chain order." } }
+requires = { tool = "plugins:hooks", isolation = "I0" }
+
+[events.started]
+doc = "A plugin started."
+visibility = "replicated"
+log = true
+fields = { name = { n = 1, type = "string" }, version = { n = 2, type = "string" }, runs = { n = 3, type = "string" }, trust = { n = 4, type = "Trust?", doc = "Where the plugin comes from, for the Plugin node's trust. Unset when the host cannot tell." } }
+
+[events.stopped]
+doc = "A plugin stopped (spec 10.2). The hold and next step are live state: plugins.list and the h7/plugin_error notice carry them."
+visibility = "replicated"
+log = true
+fields = { name = { n = 1, type = "string" }, code = { n = 2, type = "string" }, message = { n = 3, type = "string" }, cause = { n = 4, type = "string" }, restarts = { n = 5, type = "u32", doc = "Stops since the last revive." }, problem = { n = 6, type = "problems.Problem?", doc = "The error codes envelope (error codes spec 9.3). The old fields stay filled through 0.6.x." } }
+
+[events.refused]
+doc = "The calls the Warden refused a plugin, every row, for the Plugin node's refusals (contract spec 8.1). The plugin host writes it to the plugin's own log when a row is new, every 5 minutes while a count grows, and after each start."
+visibility = "replicated"
+log = true
+fields = { name = { n = 1, type = "string" }, refusals = { n = 2, type = "list<Refusal>" } }
+
+[events.health_set]
+doc = "What a plugin's health() said (plugin API v3 16.3), for the Plugin node's health. The plugin host writes it to the plugin's own log when the items change, the first time after each start included."
+visibility = "replicated"
+log = true
+fields = { name = { n = 1, type = "string" }, items = { n = 2, type = "list<HealthItem>" }, at_ms = { n = 3, type = "time" } }
+
+[events.panel_set]
+doc = "A plugin set one of its panels, whole (UI:SetPanel). The plugin host writes it to the plugin's own log."
+visibility = "replicated"
+log = true
+fields = { name = { n = 1, type = "string" }, id = { n = 2, type = "string" }, title = { n = 3, type = "string" }, elements = { n = 4, type = "list<PanelElement>" } }
+
+[events.panel_removed]
+doc = "A plugin removed one of its panels (UI:RemovePanel)."
+visibility = "replicated"
+log = true
+fields = { name = { n = 1, type = "string" }, id = { n = 2, type = "string" } }
+
+[errors.plugin_unknown]
+title = "No such plugin"
+doc = "No plugin has that name."
+message = "no plugin is named {name}"
+next = "/plugin list shows the plugins"
+fields = { name = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+area = "plugin"
+
+[errors.plugin_install]
+title = "A plugin could not be installed"
+doc = "A plugin could not be installed or updated."
+message = "cannot install {name}: {why}"
+next = "check the name and your connection, then try again"
+fields = { name = { n = 1, type = "string" }, why = { n = 2, type = "string" } }
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "yes"
+area = "plugin"
+
+[errors.plugin_incompatible]
+title = "The plugin does not start on this H7"
+doc = "The registry marks the plugin as not starting on this H7 (contract spec 9.3), or none of its builds starts on it. Search and listings leave it out; installing or updating it by name fails with the registry's reason."
+message = "{name} does not start on this H7: {why}"
+next = "nothing was changed; /plugin remove {name} removes an installed copy"
+fields = { name = { n = 1, type = "string" }, why = { n = 2, type = "string" } }
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+area = "plugin"
+
+[errors.consent_needed]
+title = "The plugin needs your permission"
+doc = "A plugin made a call it needs the person's permission for (running commands, git remotes) and does not have it. A default plugin asks the first time; a no holds until plugins.read_only resets what the plugin may do."
+message = "{name} needs your permission for {call}"
+next = "install the plugin again and allow it; a default plugin asks again after plugins.read_only"
+fields = { name = { n = 1, type = "string" }, call = { n = 2, type = "string" } }
+class = "grant"
+severity = "warn"
+fixer = "person"
+retry = "no"
+area = "plugin"
+
+[errors.plugin_declined]
+title = "Installing the plugin was declined"
+doc = "The person said no, or nobody answered in time."
+message = "installing {name} was declined"
+next = "run it again and accept the prompt"
+fields = { name = { n = 1, type = "string" } }
+class = "grant"
+severity = "info"
+fixer = "person"
+retry = "no"
+area = "plugin"
+
+[errors.plugin_rolled_back]
+title = "A plugin update was rolled back"
+doc = "A plugin's new version failed to load, or its health() timed out or reported an error of class plugin or h7, within 10 minutes of the update (plugin API v3 17.1). The host moved it back to the build it had before, once. A second failure of the same version also pins the old version until the person unpins it."
+message = "{name} {from} was rolled back to {to}: {why}"
+next = "the old version runs; /plugin log {name} shows what failed"
+fix = "make the new version load, and its health() answer within 1 s without an error of class plugin"
+fields = { name = { n = 1, type = "string" }, from = { n = 2, type = "string" }, to = { n = 3, type = "string" }, why = { n = 4, type = "string" } }
+class = "plugin"
+severity = "warn"
+fixer = "author"
+retry = "no"
+area = "plugin"
+
+[errors.plugin_hook_fault]
+title = "A plugin's hook failed"
+doc = "A plugin's hook raised an error, or its rewrite or chip went past the point's cap. It counts as the plugin's fail choice for the point (plugin API v3 8.3)."
+message = "{plugin} failed on {point}: {why}"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "make the hook handler return a verdict the point allows, within its caps"
+fields = { plugin = { n = 1, type = "string" }, point = { n = 2, type = "string" }, why = { n = 3, type = "string" } }
+class = "plugin"
+severity = "warn"
+fixer = "author"
+retry = "yes"
+once = ["plugin", "point"]
+area = "plugin"
+
+[errors.plugin_hook_timeout]
+title = "A plugin's hook took too long"
+doc = "A plugin's hook did not answer before the chain's deadline. It counts as the plugin's fail choice for the point (plugin API v3 8.3)."
+message = "{plugin} took longer than {ms} ms on {point}"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "make the hook handler answer well within the point's deadline"
+fields = { plugin = { n = 1, type = "string" }, ms = { n = 2, type = "u64" }, point = { n = 3, type = "string" } }
+class = "plugin"
+severity = "warn"
+fixer = "author"
+retry = "yes"
+once = ["plugin", "point"]
+area = "plugin"
+
+[errors.plugin_hook_bad_verdict]
+title = "A plugin's hook answered a verdict its point does not take"
+doc = "A plugin's hook answered a verdict that is not one of the point's verdicts. It counts as the plugin's fail choice for the point (plugin API v3 8.3)."
+message = "{plugin} answered {verdict} on {point}, which takes only {allowed}"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "return one of the verdicts the point's Luau type lists"
+fields = { plugin = { n = 1, type = "string" }, point = { n = 2, type = "string" }, verdict = { n = 3, type = "string" }, allowed = { n = 4, type = "string" } }
+class = "plugin"
+severity = "warn"
+fixer = "author"
+retry = "yes"
+once = ["plugin", "point"]
+area = "plugin"
+
+[nodes.Plugin]
+doc = "One plugin, as clients see it. A plugin's ask with no thread opens its Prompt below it: live state, removed when answered, timed out or when the plugin stops."
+path = "plugin/{name}"
+visibility = "replicated"
+children = ["Panel", "Mount", "Accent", "tree.Prompt"]
+
+[nodes.Plugin.props]
+version = { n = 1, type = "string", visibility = "replicated" }
+status = { n = 2, type = "string", visibility = "replicated", doc = "Deprecated: read state. Removed in 0.7." }
+runs = { n = 3, type = "string", visibility = "replicated" }
+restarts = { n = 4, type = "u32", visibility = "replicated" }
+code = { n = 5, type = "string", visibility = "replicated" }
+message = { n = 6, type = "string", visibility = "replicated" }
+cause = { n = 7, type = "string", visibility = "replicated" }
+state = { n = 8, type = "PluginState?", visibility = "replicated", doc = "Where the plugin is. Replaces status." }
+trust = { n = 9, type = "Trust?", visibility = "replicated", doc = "Where it comes from, from the registry entry and the install source. Unset shows nothing." }
+capability = { n = 10, type = "string?", visibility = "replicated", doc = "plugin:<name>.v<major> while the plugin runs; unset when it does not." }
+refusals = { n = 11, type = "list<Refusal>", visibility = "replicated", doc = "Calls the Warden refused the plugin, a row per tool and code (contract spec 8.1). The host writes them when they change, after each start and at a stop, which keeps them. A revive clears them at the next start. Empty from an older server." }
+problem = { n = 12, type = "problems.Problem?", visibility = "replicated", doc = "Why it stopped or is parked or broken, as the error codes envelope (error codes spec 9.3)." }
+health = { n = 13, type = "list<HealthItem>", visibility = "replicated", doc = "What its health() said (plugin API v3 16.3), set when the items change. A start clears it until the first answer; a stop clears it." }
+health_ms = { n = 14, type = "time?", visibility = "replicated", doc = "When health() first gave these items." }
+
+[nodes.Panel]
+doc = "One of a plugin's panels (spec 9.6), at plugin/<name>/panel/<id>: a title and elements of the fixed kinds, shown top to bottom. Set by the plugin deriver from panel_set and panel_removed in the plugin's own log; a plugin's start or stop removes them all."
+path = "panel/{id}"
+visibility = "replicated"
+
+[nodes.Panel.props]
+title = { n = 1, type = "string", visibility = "replicated" }
+elements = { n = 2, type = "list<PanelElement>", visibility = "replicated" }
+
+[nodes.Mount]
+doc = "One of a plugin's UI mounts (spec 9.6), at plugin/<name>/ui/<id>: a tree of fixed components in a slot. Live state like presence: the plugin host writes it, it is never logged, and it goes when the plugin stops."
+path = "ui/{id}"
+visibility = "replicated"
+
+[nodes.Mount.props]
+slot = { n = 1, type = "UiSlot", visibility = "replicated" }
+show = { n = 2, type = "UiShow", visibility = "replicated" }
+title = { n = 3, type = "string", visibility = "replicated" }
+order = { n = 4, type = "f64", visibility = "replicated" }
+target = { n = 5, type = "string", visibility = "replicated", doc = "decoration, card (needed) and status (optional): the thread (h7://...). A status mount with one shows only while that thread is on screen." }
+at = { n = 6, type = "u64", visibility = "replicated", doc = "decoration: the entry seq it goes under; card: the entry it follows, 0 for the end." }
+nodes = { n = 7, type = "list<UiNode>", visibility = "replicated", coalesce = true }
+problem = { n = 8, type = "string?", visibility = "replicated", doc = "Why the plugin's latest draw of this mount failed (a refused tree, h7/bad_argument, or an error in its Render), in the error's words; nodes still hold the last good tree, if any. Empty when the tree shown is the latest." }
+client = { n = 9, type = "address?", visibility = "replicated", doc = "The window that draws it, h7://<owner>/<node>/client/<id>. Unset: every window, as before." }
+
+[nodes.Accent]
+doc = "One of a plugin's accents (spec 9.6), at plugin/<name>/accent/<id>: a named palette or working-line words the person can pick in a client. Live state like Mount."
+path = "accent/{id}"
+visibility = "replicated"
+
+[nodes.Accent.props]
+kind = { n = 1, type = "AccentKind", visibility = "replicated" }
+label = { n = 2, type = "string", visibility = "replicated" }
+colors = { n = 3, type = "list<UiColor>", visibility = "replicated" }
+words = { n = 4, type = "list<string>", visibility = "replicated" }
+
+[scopes.read]
+doc = "See the plugins and their logs."
+basic = true
+
+[scopes.manage]
+doc = "Reload, install, update and remove plugins. Only your own windows hold it."
+grantable = false
+
+[scopes.dev]
+doc = "Load plugins from folders for the life of the server (h7 plugin dev). Only the command line of your own computer holds it."
+grantable = false
+
+[scopes.hooks]
+doc = "Run plugins' hook chains. Only the thread actor holds it."
+grantable = false

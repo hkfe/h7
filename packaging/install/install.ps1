@@ -67,6 +67,8 @@ $h7Failed = $false
         Total = 0
         Label = ''
         Open  = $false
+        Spin  = 0
+        Clock = [Diagnostics.Stopwatch]::StartNew()
     }
     if ($env:H7_INSTALL_UI -eq 'tty') { $ui.Tty = $true }
     if ($env:H7_INSTALL_ASK -eq '1' -and -not $Yes) { $ui.Ask = $true }
@@ -79,16 +81,28 @@ $h7Failed = $false
     if ($env:COLUMNS -match '^\d+$') { $ui.Width = [int]$env:COLUMNS }
     $ui.Width = [Math]::Max(40, [Math]::Min($ui.Width, 96))
 
-    # The ember palette (plugins/themes).
+    # The palette of h7 update (packaging/h7up/ui.py): H7's orange #FF6A1F and
+    # greys as 24-bit colour, the console's own green, red and yellow for
+    # results.
     $e = [char]27
     $pal = @{
-        accent = '255;143;64'; text = '236;236;236'; body = '204;204;204'; dim = '140;140;140'
-        faint = '95;95;95'; ok = '163;207;138'; err = '239;122;104'; warn = '255;208;138'
+        accent = '38;2;255;106;31'; text = '38;2;236;236;236'; body = '38;2;204;204;204'; dim = '38;2;138;138;138'
+        faint = '38;2;95;95;95'; ok = '32'; err = '31'; warn = '33'
     }
     function Paint([string]$s, [string]$c, [switch]$Bold) {
         if (-not $ui.Color -or -not $s) { return $s }
         $b = if ($Bold) { '1;' } else { '' }
-        return "$e[${b}38;2;$($pal[$c])m$s$e[0m"
+        return "$e[${b}$($pal[$c])m$s$e[0m"
+    }
+    # The classic console's fonts lack the check, the cross and the spinner's
+    # braille; Windows Terminal and VS Code have them.
+    $fancy = [bool]($env:WT_SESSION -or $env:TERM_PROGRAM -or $env:H7_INSTALL_UI -eq 'tty')
+    $marks = if ($fancy) {
+        @{ ok = [string][char]0x2713; fail = [string][char]0x2717; warn = [string][char]0x25B2; skip = [string][char]0x2013
+            spin = @(0x280B, 0x2819, 0x2839, 0x2838, 0x283C, 0x2834, 0x2826, 0x2827, 0x2807, 0x280F | ForEach-Object { [string][char]$_ }) }
+    } else {
+        @{ ok = [string][char]0x221A; fail = [string][char]0x00D7; warn = [string][char]0x25B2; skip = '-'
+            spin = @('|', '/', '-', '\') }
     }
     $dot = if ($ui.Tty) { ' ' + [char]0x00B7 + ' ' } else { ', ' }
 
@@ -120,25 +134,25 @@ $h7Failed = $false
         }
     }
 
-    # One line per step: number, name, what it did, and one status word.
+    # One line per step. Off a console: number, name, one status word, what
+    # it did. On one, as h7 update shows a step: a spinner while it runs (it
+    # moves with each progress line), then a check, a cross, a warning or a
+    # dash, the name and what it did.
     function Format-H7Step([string]$status, [string]$detail) {
         $num = "$($ui.Step)/$($ui.Total)"
         if (-not $ui.Tty) {
             return ('[{0}] {1} {2} {3}' -f $num, $ui.Label.PadRight(8), $status.PadRight(4), $detail).TrimEnd()
         }
         # One column short of the width: a line that fills it wraps in some consoles.
-        $numW = 5
-        if ($ui.Width -lt 60) { $numW = 0 }
-        $room = $ui.Width - 2 - $numW - 10 - 7
+        $room = $ui.Width - 2 - 2 - 10 - 1
         $d = Limit-H7 $detail $room
-        $word = switch ($status) {
-            'ok' { Paint 'ok' ok } 'fail' { Paint 'fail' err } 'warn' { Paint 'warn' warn }
-            'skip' { Paint 'skip' dim } default { Paint '..' faint }
+        $mark = switch ($status) {
+            'ok' { Paint $marks.ok ok } 'fail' { Paint $marks.fail err } 'warn' { Paint $marks.warn warn }
+            'skip' { Paint $marks.skip dim }
+            default { $ui.Spin++; Paint $marks.spin[$ui.Spin % $marks.spin.Count] accent }
         }
-        $dcol = if ($status -eq 'fail') { 'err' } elseif ($status -eq '') { 'dim' } else { 'body' }
-        $numText = if ($numW) { Paint $num.PadRight($numW) faint } else { '' }
-        return '  ' + $numText + (Paint $ui.Label.PadRight(10) text) +
-            (Paint $d.PadRight($room) $dcol) + '  ' + $word
+        $dcol = if ($status -eq 'fail') { 'err' } elseif ($status -eq '' -or $status -eq 'skip') { 'dim' } else { 'body' }
+        return '  ' + $mark + ' ' + (Paint $ui.Label.PadRight(10) text) + (Paint $d $dcol)
     }
     function Start-H7Step([string]$label, [string]$detail) {
         $ui.Step++
@@ -752,8 +766,11 @@ NO_COLOR turns the colours off.
                 if ($r.Code -ne 0) {
                     Complete-H7Step fail $home7
                     foreach ($l in $r.Lines) { Write-H7Note $l err }
-                    $why = @($r.Lines | Where-Object { $_ -like 'error:*' }) -join ' '
+                    # The updater ends its error line with the code (: h7/update_failed).
+                    # The sentence here reads better without it; the code is shown above.
+                    $why = @($r.Lines | Where-Object { $_ -like 'error:*' } | ForEach-Object { $_ -replace ':\s*h7/\w+$', '' }) -join ' '
                     if (-not $why) { $why = 'the updater failed (its output is above)' }
+                    if ($why -notmatch '\.$') { $why += '.' }
                     throw (($why -replace '^error:\s*', '') + ' Nothing else was changed.')
                 }
                 $plugins = @($r.Lines | Where-Object { $_ -like 'default plugins: installed*' }).Count
@@ -761,7 +778,7 @@ NO_COLOR turns the colours off.
                 $what = if ($again) { "$ver was installed already" } else { "installed h7 $ver" }
                 if ($plugins) { $what += "$dot$plugins default plugins" }
                 Complete-H7Step ok $what
-                $warnings = @($r.Lines | Where-Object { $_ -like 'warning:*' -and $_ -notmatch 'comes first on your PATH|h7-server seed' })
+                $warnings = @($r.Lines | Where-Object { $_ -like 'warning:*' -and $_ -notmatch 'comes first on your PATH' })
                 foreach ($w in $warnings) { Write-H7Note $w warn }
                 $pathLine = @($r.Lines | Where-Object { $_ -match 'PATH' -and $_ -notlike 'warning:*' }) -join ' '
             }
@@ -835,11 +852,16 @@ NO_COLOR turns the colours off.
         )
         if ($hint) { $rows += , @('terminals', $hint) }
         $rows += , $null
-        if ($addPath) { $rows += , @('h7', 'start H7 (it needs Claude Code, signed in)') }
-        else { $rows += , @('start', "$launcher (it needs Claude Code, signed in)") }
+        if ($addPath) { $rows += , @('h7', 'start H7 (it needs an agent CLI such as Claude Code, signed in)') }
+        else { $rows += , @('start', "$launcher (it needs an agent CLI such as Claude Code, signed in)") }
         $rows += , @('h7 update', 'update it, on the same channel')
         $rows += , @('uninstall', 'run this installer with -Uninstall')
         Write-H7Box $title $rows
+        if ($ui.Tty) {
+            Out-H7 ''
+            $took = [Math]::Round($ui.Clock.Elapsed.TotalSeconds, 1).ToString('0.0', $inv)
+            Out-H7 ('  ' + (Paint "Done in ${took}s" dim))
+        }
         Out-H7 ''
     }
 
@@ -850,12 +872,10 @@ NO_COLOR turns the colours off.
         $msg = $_.Exception.Message
         Out-H7 ''
         if ($ui.Tty) {
-            $first = $true
+            Out-H7 ('  ' + (Paint $marks.fail err) + ' ' + (Paint 'Error' err -Bold))
             foreach ($l in ($msg -split "`n")) {
-                foreach ($w in (Split-H7Text $l ($ui.Width - 11))) {
-                    $lead = if ($first) { (Paint 'error' err -Bold) + '  ' } else { '       ' }
-                    $first = $false
-                    Out-H7 ('  ' + $lead + (Paint $w text))
+                foreach ($w in (Split-H7Text $l ($ui.Width - 6))) {
+                    Out-H7 ('    ' + (Paint $w text))
                 }
             }
             Out-H7 ''

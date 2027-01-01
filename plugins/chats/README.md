@@ -1,13 +1,10 @@
 # chats
 
-The chat commands:
+The chat commands, on the thread you run them in:
 
-- `/clear`: start a new chat in the folder of the thread this window shows.
-- `/resume`: open the chat picker.
-- `/rename <name>`: name this chat in H7. `/rename` alone opens a field to
-  type the name; enter on an empty field removes it.
+- `/rename <name>`: name this chat in H7. `/rename` alone shows a field on
+  the thread to type the name; enter applies it.
 - `/pin` and `/unpin`: keep this chat at the top of the chat list, or stop.
 
-A chat gets its id with its first message: `/rename` and `/pin` wait for it.
-
-Screenshot: `assets/rename.png`.
+On H7 0.6, `/clear` and `/resume` are not plugin commands: the window starts
+a new chat and opens the chat picker (ctrl+r) itself.

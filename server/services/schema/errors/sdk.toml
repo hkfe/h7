@@ -1,0 +1,155 @@
+#:schema ../schema.json
+[area]
+name = "sdk"
+prefix = "sdk_"
+doc = "The TypeScript SDK: its link, calls and streams."
+owner = "sdk/ts"
+
+[errors.sdk_bad_address]
+title = "Not an h7:// address"
+next = "addresses look like h7://owner/node/kind/id"
+doc = "The SDK was given an address that does not parse as h7://owner/node/kind/id."
+class = "input"
+severity = "error"
+fixer = "h7"
+retry = "no"
+
+[errors.sdk_decode]
+title = "A message from the server could not be read"
+next = "run a client and server of the same H7 version"
+doc = "A message from the server does not decode as the type the SDK expects, most often because the client and server are different H7 versions."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.sdk_bad_frame]
+title = "A broken frame on the pipe"
+next = "reconnect; if it repeats, report it with server.log"
+doc = "The pipe delivered a frame the SDK cannot read. The link is dropped and dialled again."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "yes"
+
+[errors.sdk_frame_too_large]
+title = "A frame over the size limit"
+next = "send smaller messages (16 MiB at most)"
+doc = "The SDK refused to send a frame over the link's size limit (16 MiB)."
+class = "limit"
+severity = "error"
+fixer = "h7"
+retry = "no"
+
+[errors.sdk_handshake]
+title = "The handshake failed"
+next = "check that the server runs and that this client is paired"
+doc = "The ProtoWire handshake with the server did not finish: the server is not running, or the link broke during it."
+class = "network"
+severity = "error"
+fixer = "none"
+retry = "yes"
+
+[errors.sdk_refused]
+title = "The server refused this client"
+next = "pair this client with the server (h7 pair) and try again"
+doc = "The server refused this client's key: it has not been paired with this server."
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
+link = "unpaired"
+
+[errors.sdk_protocol]
+title = "The server broke the link protocol"
+next = "run a client and server of the same H7 version"
+doc = "The server sent something the link protocol does not allow, most often because the client and server are different H7 versions."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.sdk_spoofed]
+title = "An envelope from an address the server does not speak for"
+next = "reconnect; if it repeats, report it"
+doc = "An envelope came from an address the server does not speak for. The SDK drops it."
+class = "grant"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "log"
+
+[errors.sdk_timeout]
+title = "No answer in time"
+next = "the server may be busy; try again"
+doc = "A call got no answer within its time limit. The server may be busy or gone."
+class = "transient"
+severity = "error"
+fixer = "none"
+retry = "yes"
+
+[errors.sdk_closed]
+title = "The connection is closed"
+next = "connect again"
+doc = "The connection to the server is closed. Calls made on it fail until the client connects again."
+class = "network"
+severity = "error"
+fixer = "none"
+retry = "yes"
+
+[errors.sdk_reconnected]
+title = "The stream ended with its connection"
+next = "nothing to do: the client opens it again"
+doc = "A stream ended because its connection did; the SDK opens it again on the new connection."
+class = "transient"
+severity = "info"
+fixer = "none"
+retry = "auto"
+show = "log"
+
+[errors.sdk_not_attached]
+title = "Not attached to the gateway yet"
+next = "wait for the attach to finish"
+doc = "A call that needs the gateway's attach stream was made before the attach finished."
+class = "transient"
+severity = "warn"
+fixer = "none"
+retry = "auto"
+
+[errors.sdk_key]
+title = "The client key could not be read"
+next = "pair this client (h7 pair) so its key file exists"
+doc = "The client's key file could not be read, so it cannot prove who it is to the server."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.sdk_wrong_server]
+title = "The server is not the H7 node this client expects"
+next = "another program may hold the endpoint: stop it (h7 stop), start the H7 server and connect again; if the node's key changed, check identity/known.toml"
+doc = "The program at the endpoint is not the H7 node this client knows: another program holds it, or the node's key changed."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+link = "fatal"
+
+[errors.sdk_node_key]
+title = "The node's key could not be read"
+next = "start the H7 server once on this home, so it writes identity/known.toml"
+doc = "The node's public key could not be read from identity/known.toml, so the client cannot check the server it reaches."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+link = "fatal"
+
+[errors.sdk_not_plugin_action]
+title = "Not a plugin's action"
+next = "press only actions whose source is plugin:<name>"
+doc = "The client asked the SDK to run a catalog action as a plugin's, but the action's source is not plugin:<name> or its id does not start with that plugin's name."
+class = "input"
+severity = "error"
+fixer = "h7"
+retry = "no"

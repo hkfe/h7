@@ -1,0 +1,51 @@
+[package]
+name = "h7-gateway"
+description = "H7 0.6.0 gateway: client sessions, replication to read-only replicas, remotes, prompts, presence."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+bytes.workspace = true
+getrandom.workspace = true
+governor.workspace = true
+h7-errors.workspace = true
+h7-identity = { path = "../identity" }
+h7-kernel = { path = "../kernel" }
+h7-services-api = { path = "../services/api" }
+h7-statetree = { path = "../statetree" }
+h7-warden = { path = "../warden" }
+prost.workspace = true
+regex-lite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tracing.workspace = true
+
+[features]
+# Lets tests crash a session on purpose (`Gateway::crash_session`).
+testing = []
+
+[build-dependencies]
+# build.rs reads the schema IR for the node-type statics; prost code
+# comes from h7-services-api.
+h7-services-gen = { path = "../services/gen" }
+
+[dev-dependencies]
+# Reads the schema IR to check the generated node types against it.
+h7-services-gen = { path = "../services/gen" }
+h7-gateway = { path = ".", features = ["testing"] }
+h7-statetree = { path = "../statetree", features = ["testing"] }
+h7-store = { path = "../store" }
+h7-test-support = { workspace = true, features = ["proptest"] }
+h7-wire = { path = "../wire", features = ["testing"] }
+proptest.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["process", "test-util"] }
+
+[lints]
+workspace = true

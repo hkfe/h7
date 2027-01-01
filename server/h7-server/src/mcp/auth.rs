@@ -1,225 +1,168 @@
-//! Launch tokens: how the hub knows which thread an MCP connection serves
-//! (spec §10.2).
+//! Who may use the MCP endpoint (plugin API v3 14.1, 19.9): each backend
+//! session gets its own bearer token, bound to one thread and to how much
+//! of the session's tool calls H7's gate sees already.
 //!
-//! - Each launch of a backend gets a fresh token for one thread. The token
-//!   reaches `h7-server mcp` in its environment, through the config file.
-//! - A connection that shows the token and its thread is bound to that
-//!   thread; the hub, not the plugin, then sets the thread of every call.
-//! - A token is refused for any other thread, and for every thread once
-//!   its launch has ended (its [`Grant`] is dropped).
-//! - A binding belongs to its launch: once that launch ends it is dead
-//!   ([`Binding::is_live`]), even if the same thread launches again.
-//! - Only a hash of each token is kept, so a lookup never compares the
-//!   secret itself.
+//! - A token is 32 random bytes, in hex. Only its blake3 hash is kept, so
+//!   a lookup never compares the secret itself.
+//! - A session's URL names its thread by [`thread_key`]. A token used on
+//!   another thread's URL is refused, so one session never reaches
+//!   another thread's tools or gate.
+//! - Closing a session, or its thread, ends its tokens at once.
 
 use std::collections::HashMap;
-use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use sha2::{Digest, Sha256};
+use h7_backend_contract::Reach;
+use h7_kernel::Address;
 
-type Hash = [u8; 32];
+use super::McpError;
 
-/// One running launch: its thread, and whether it still runs.
-#[derive(Debug)]
-struct Launch {
-    thread: String,
-    live: Arc<AtomicBool>,
-}
-
-type Launches = Arc<Mutex<HashMap<Hash, Launch>>>;
-
-/// The tokens of every running launch.
-#[derive(Debug, Clone, Default)]
-pub struct Tokens {
-    launches: Launches,
-}
-
-/// One launch's token. Dropping it revokes the token and ends every
-/// binding made with it. Its `Debug` hides the token.
+/// What one token lets its holder do.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Grant {
-    token: String,
-    live: Arc<AtomicBool>,
-    launches: Launches,
+    /// The thread whose tool calls the session makes.
+    pub thread: Address,
+    /// The backend's `tool_check` coverage: `all` means its own request
+    /// already reached the gate, so the endpoint does not gate again.
+    pub reach: Reach,
 }
 
-/// A connection bound to one thread, for one launch.
-#[derive(Debug, Clone)]
-pub struct Binding {
-    thread: String,
-    live: Arc<AtomicBool>,
-}
-
-/// Two bindings are equal when they are for the same launch.
-impl PartialEq for Binding {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.live, &other.live)
-    }
-}
-
-impl Eq for Binding {}
-
-/// Why a connection was refused. The client is told only that it was.
+/// Why a request is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
-    /// Not a token of any running launch.
-    Unknown,
-    /// A token of a launch for another thread.
+    /// No `Authorization: Bearer` header.
+    NoToken,
+    /// A token no open session holds.
+    BadToken,
+    /// A good token, on another thread's URL.
     OtherThread,
 }
 
-impl Tokens {
-    pub fn new() -> Self {
-        Self::default()
+/// The open sessions, by the hash of their token.
+#[derive(Default)]
+pub struct Sessions {
+    held: Mutex<HashMap<[u8; 32], Grant>>,
+}
+
+impl Sessions {
+    fn lock(&self) -> MutexGuard<'_, HashMap<[u8; 32], Grant>> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A fresh token for one launch on `thread`.
-    pub fn issue(&self, thread: &str) -> io::Result<Grant> {
-        // 32 random bytes, as 64 hex characters.
-        let token = h7_protocol::transport::nonce()? + &h7_protocol::transport::nonce()?;
-        let live = Arc::new(AtomicBool::new(true));
-        lock(&self.launches).insert(
-            hash(&token),
-            Launch {
-                thread: thread.to_owned(),
-                live: Arc::clone(&live),
-            },
-        );
-        Ok(Grant {
-            token,
-            live,
-            launches: Arc::clone(&self.launches),
-        })
+    /// A new token for a session of `thread` on a backend with `reach`.
+    pub fn open(&self, thread: &Address, reach: Reach) -> Result<String, McpError> {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).map_err(|_| McpError::Entropy)?;
+        let token = hex::encode(bytes);
+        let grant = Grant {
+            thread: thread.clone(),
+            reach,
+        };
+        self.lock().insert(digest(&token), grant);
+        Ok(token)
     }
 
-    /// Binds a connection that says it serves `thread` and shows `token`.
-    pub fn bind(&self, token: &str, thread: &str) -> Result<Binding, Refused> {
-        match lock(&self.launches).get(&hash(token)) {
-            None => Err(Refused::Unknown),
-            Some(launch) if launch.thread != thread => Err(Refused::OtherThread),
-            Some(launch) => Ok(Binding {
-                thread: launch.thread.clone(),
-                live: Arc::clone(&launch.live),
-            }),
+    /// Ends `token`'s session. False when no session held it.
+    pub fn close(&self, token: &str) -> bool {
+        self.lock().remove(&digest(token)).is_some()
+    }
+
+    /// Ends every session of `thread`.
+    pub fn close_thread(&self, thread: &Address) {
+        self.lock().retain(|_, g| g.thread != *thread);
+    }
+
+    /// Ends every session.
+    pub fn clear(&self) {
+        self.lock().clear();
+    }
+
+    /// The grant of the request with the `Authorization` header
+    /// `authorization`, on the URL of the thread with key `key`.
+    pub fn check(&self, authorization: Option<&str>, key: &str) -> Result<Grant, Refused> {
+        let token = authorization.and_then(bearer).ok_or(Refused::NoToken)?;
+        let grant = (self.lock().get(&digest(token)).cloned()).ok_or(Refused::BadToken)?;
+        if thread_key(&grant.thread) != key {
+            return Err(Refused::OtherThread);
         }
+        Ok(grant)
     }
 }
 
-impl Grant {
-    /// The secret, for the launch's environment only.
-    pub fn token(&self) -> &str {
-        &self.token
-    }
+/// The token of a `Bearer <token>` header value.
+fn bearer(value: &str) -> Option<&str> {
+    let (scheme, token) = value.trim().split_once(' ')?;
+    let token = token.trim();
+    (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
 }
 
-impl std::fmt::Debug for Grant {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Grant { .. }")
-    }
+fn digest(token: &str) -> [u8; 32] {
+    *blake3::hash(token.as_bytes()).as_bytes()
 }
 
-impl Drop for Grant {
-    fn drop(&mut self) {
-        self.live.store(false, Ordering::SeqCst);
-        lock(&self.launches).remove(&hash(&self.token));
-    }
-}
-
-impl Binding {
-    /// The thread every call on this connection runs for.
-    pub fn thread(&self) -> &str {
-        &self.thread
-    }
-
-    /// Whether its launch still runs. The hub refuses calls on a dead
-    /// binding: a token is good for one launch only.
-    pub fn is_live(&self) -> bool {
-        self.live.load(Ordering::SeqCst)
-    }
-}
-
-fn hash(token: &str) -> Hash {
-    Sha256::digest(token.as_bytes()).into()
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+/// How a session's URL names `thread`: 16 hex characters of the hash of
+/// its address, so the URL shows no folder or name.
+pub fn thread_key(thread: &Address) -> String {
+    let hash = blake3::hash(thread.to_string().as_bytes());
+    hex::encode(&hash.as_bytes()[..8])
 }
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
-    #[test]
-    fn a_token_for_thread_a_is_refused_for_b() {
-        let tokens = Tokens::new();
-        let a = tokens.issue("A").unwrap();
-        let _b = tokens.issue("B").unwrap();
-        assert_eq!(tokens.bind(a.token(), "B"), Err(Refused::OtherThread));
-        assert_eq!(tokens.bind(a.token(), "A").unwrap().thread(), "A");
+    fn thread(id: &str) -> Address {
+        format!("h7://you/laptop/thread/{id}").parse().unwrap()
     }
 
     #[test]
-    fn a_token_ends_with_its_launch() {
-        let tokens = Tokens::new();
-        let grant = tokens.issue("A").unwrap();
-        let token = grant.token().to_owned();
-        assert!(tokens.bind(&token, "A").is_ok());
-        drop(grant);
-        assert_eq!(tokens.bind(&token, "A"), Err(Refused::Unknown));
-        // A new launch of the same thread gets a new token.
-        let again = tokens.issue("A").unwrap();
-        assert_ne!(again.token(), token);
-        assert_eq!(tokens.bind(&token, "A"), Err(Refused::Unknown));
-    }
-
-    #[test]
-    fn a_binding_dies_with_its_launch_and_a_relaunch_does_not_revive_it() {
-        let tokens = Tokens::new();
-        let first = tokens.issue("A").unwrap();
-        let old = tokens.bind(first.token(), "A").unwrap();
-        assert!(old.is_live());
-        drop(first);
-        assert!(!old.is_live());
-        // The next launch of the same thread.
-        let second = tokens.issue("A").unwrap();
-        let new = tokens.bind(second.token(), "A").unwrap();
-        assert!(new.is_live());
-        assert!(!old.is_live());
-        assert_ne!(old, new);
-        assert_eq!(new, tokens.bind(second.token(), "A").unwrap());
-        drop(second);
-        assert!(!new.is_live());
-    }
-
-    #[test]
-    fn a_made_up_token_is_refused() {
-        let tokens = Tokens::new();
-        let grant = tokens.issue("A").unwrap();
-        let upper = grant.token().to_uppercase();
-        for bad in ["", "A", &grant.token()[..63], upper.as_str()] {
-            assert_eq!(tokens.bind(bad, "A"), Err(Refused::Unknown), "{bad:?}");
+    fn a_token_is_good_only_for_its_own_thread_and_until_closed() {
+        let sessions = Sessions::default();
+        let (one, two) = (thread("1"), thread("2"));
+        let token = sessions.open(&one, Reach::Asked).unwrap();
+        let header = format!("Bearer {token}");
+        let got = sessions
+            .check(Some(header.as_str()), &thread_key(&one))
+            .unwrap();
+        assert_eq!((got.thread, got.reach), (one.clone(), Reach::Asked));
+        assert_eq!(
+            sessions.check(Some(header.as_str()), &thread_key(&two)),
+            Err(Refused::OtherThread)
+        );
+        let key = thread_key(&one);
+        for bad in [
+            None,
+            Some("Bearer"),
+            Some("Basic abc"),
+            Some(token.as_str()),
+        ] {
+            assert_eq!(sessions.check(bad, &key), Err(Refused::NoToken), "{bad:?}");
         }
+        assert_eq!(
+            sessions.check(Some("Bearer 00"), &key),
+            Err(Refused::BadToken)
+        );
+        assert!(sessions.close(&token));
+        assert_eq!(
+            sessions.check(Some(header.as_str()), &key),
+            Err(Refused::BadToken)
+        );
     }
 
     #[test]
-    fn tokens_are_64_hex_characters_and_never_repeat() {
-        let tokens = Tokens::new();
-        let grants: Vec<Grant> = (0..32).map(|_| tokens.issue("A").unwrap()).collect();
-        let mut seen = std::collections::HashSet::new();
-        for grant in &grants {
-            assert_eq!(grant.token().len(), 64);
-            assert!(grant.token().bytes().all(|b| b.is_ascii_hexdigit()));
-            assert!(seen.insert(grant.token().to_owned()));
-        }
-    }
-
-    #[test]
-    fn the_debug_form_of_the_tokens_never_shows_a_secret() {
-        let tokens = Tokens::new();
-        let grant = tokens.issue("A").unwrap();
-        assert!(!format!("{tokens:?}").contains(grant.token()));
-        assert!(!format!("{grant:?}").contains(grant.token()));
+    fn closing_a_thread_ends_its_sessions_only() {
+        let sessions = Sessions::default();
+        let (one, two) = (thread("1"), thread("2"));
+        let a = sessions.open(&one, Reach::All).unwrap();
+        let b = sessions.open(&two, Reach::All).unwrap();
+        assert_ne!(a, b);
+        sessions.close_thread(&one);
+        let check = |t: &str, at: &Address| {
+            sessions.check(Some(format!("Bearer {t}").as_str()), &thread_key(at))
+        };
+        assert_eq!(check(&a, &one), Err(Refused::BadToken));
+        assert!(check(&b, &two).is_ok());
     }
 }

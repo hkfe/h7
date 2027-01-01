@@ -1,0 +1,20 @@
+# cargo-mutants settings, read by the `mutants` suite of
+# .github/workflows/nightly-deep.yml (layer 2: one shard of one 0.6 crate
+# per night, `cargo mutants -p <crate> --no-shuffle --shard k/n`). Never
+# part of the PR gate.
+#
+# Mutating code no test is meant to pin only produces noise: generated code
+# (it is checked by the generator's own tests), the release-layer e2e
+# crate and dev tools.
+exclude_globs = [
+    "**/gen/sample/**",
+    "**/src/gen/**",
+    "**/generated/**",
+    "**/golden/**",
+    "devtools/e2e/**",
+    "devtools/**",
+]
+
+# Heavy tests (`#[ignore = "nightly"]`) stay out of a mutant's test run:
+# each mutant runs the crate's layer-1 contract tests, which are the ones a
+# missed mutant says are too weak.

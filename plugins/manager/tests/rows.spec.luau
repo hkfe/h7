@@ -1,152 +1,131 @@
 --!strict
+-- The Plugins panel's rows.
 local Rows = require("../src/rows")
 
-local function info(name: string, over: { [string]: any }?): PluginInfo
-	local p: { [string]: any } = {
+local function plugin(name: string, status: string, code: string?): PluginsPluginInfo
+	return {
 		Name = name,
-		Version = "0.5.0",
-		Description = name .. " does things",
-		Tier = "official",
-		State = "loaded",
-		Dev = false,
-		Services = {},
-		LoadMs = 1.2,
+		Version = "1.0.0",
+		Status = status,
+		Runs = "",
+		Origin = "registry",
+		Restarts = if code then 3 else 0,
+		Code = code or "",
+		Message = if code then "repeated errors" else "",
+		Next = if code then "/plugin reload " .. name else "",
+		RetryMs = nil,
+		Refusals = {},
+		Conflicts = {},
+		Health = {},
 	}
-	for k, v in over or {} do
-		p[k] = v
-	end
-	-- Only a loaded plugin has a load time, unless the test gives one.
-	if p.State ~= "loaded" and not (over and over.LoadMs) then
-		p.LoadMs = nil
-	end
-	return (p :: any) :: PluginInfo
 end
 
-local function entry(name: string, over: { [string]: any }?): RegistryEntry
-	local e: { [string]: any } = {
-		Name = name,
-		Version = "0.5.0",
-		Description = name .. " from the registry",
-		Tier = "community",
-		Categories = {},
-		Services = {},
-	}
-	for k, v in over or {} do
-		e[k] = v
-	end
-	return (e :: any) :: RegistryEntry
-end
-
-local function names(list: { any }): string
-	local out = {}
-	for _, item in list do
-		table.insert(out, item.Name)
-	end
-	return table.concat(out, " ")
-end
-
-describe("installed order", function()
-	it("puts problems first, then loaded, lazy, disabled and dev", function()
-		local list = Rows.installed({
-			info("zeta", { State = "lazy" }),
-			info("hello", { Dev = true, Tier = "unverified" }),
-			info("discord", { State = "disabled" }),
-			info("weather", { State = "off", Why = "repeated errors" }),
-			info("git"),
-			info("agents"),
-			info("broken", { State = "failed", Why = "init.luau:3: boom" }),
+describe("the Plugins panel", function()
+	it("puts problems first, then the rest by name", function()
+		local list = Rows.sorted({
+			plugin("b", "running"),
+			plugin("lazy", "waiting"),
+			plugin("a", "running"),
+			plugin("bad", "broken", "h7/plugin_error"),
 		})
-		expect(names(list)):toBe("broken weather agents git zeta discord hello")
+		expect(list[1].Name):toBe("bad")
+		expect(list[2].Name):toBe("a")
+		expect(list[3].Name):toBe("b")
+		expect(list[4].Name):toBe("lazy")
 	end)
 
-	it("keeps a dev plugin with a problem among the problems", function()
-		local list = Rows.installed({ info("git"), info("hello", { Dev = true, State = "failed" }) })
-		expect(names(list)):toBe("hello git")
-	end)
-end)
-
-describe("filter", function()
-	it("matches the name or what it does, in any case", function()
-		local list = { info("git"), info("agents", { Description = "Threads list and GIT-free cards" }), info("usage") }
-		expect(names(Rows.filter(list, "git"))):toBe("git agents")
-		expect(names(Rows.filter(list, "  USA "))):toBe("usage")
-		expect(#Rows.filter(list, "")):toBe(3)
+	it("says what is wrong and what to do", function()
+		local bad = plugin("bad", "broken", "h7/plugin_error")
+		expect(Rows.isProblem(bad)):toBe(true)
+		expect(Rows.isProblem(plugin("ok", "running"))):toBe(false)
+		expect(Rows.problem(bad)):toBe("bad: repeated errors (h7/plugin_error) · /plugin reload bad")
+		expect(Rows.row(bad)[3]):toBe("broken")
+		expect(Rows.row(bad)[5]):toBe("3")
 	end)
 
-	it("takes the words as plain text", function()
-		expect(#Rows.filter({ info("a.b") }, "%.")):toBe(0)
-		expect(#Rows.filter({ info("a.b") }, ".")):toBe(1)
-	end)
-end)
-
-describe("updates", function()
-	it("lists installed plugins with another version, by name", function()
-		local list = Rows.updates({
-			entry("git", { Installed = "0.5.0" }),
-			entry("discord", { Installed = "0.5.0", Version = "0.6.0", Note = "+ Net" }),
-			entry("agents", { Installed = "0.5.0", Version = "0.5.1" }),
-			entry("lazygit-pane", { Version = "1.3.0" }),
-		})
-		expect(names(list)):toBe("agents discord")
-	end)
-
-	it("leaves out a registry version older than the installed one", function()
-		local list = Rows.updates({
-			entry("git", { Installed = "0.6.0", Version = "0.5.0" }),
-			entry("agents", { Installed = "0.10.0", Version = "0.9.0" }),
-			entry("usage", { Installed = "1.0.0-rc.1", Version = "1.0.0" }),
-		})
-		expect(names(list)):toBe("usage")
+	it("lists what the Warden refused a running plugin, with the author's fix", function()
+		local git = plugin("git", "running")
+		expect(Rows.problem(git)):toBe(nil)
+		git.Refusals = {
+			{
+				Tool = "git:write",
+				Code = "h7/tool_not_granted",
+				Count = 312,
+				ScopeHint = 'declare scopes = ["write"] for git in [services] in plugin.toml',
+				FirstMs = 1,
+				LastMs = 2,
+			},
+		}
+		expect(Rows.isProblem(git)):toBe(true)
+		expect(Rows.hasLog(git)):toBe(true)
+		-- Running is no problem in itself: only the refusal lines show.
+		expect(Rows.problem(git)):toBe(nil)
+		local lines = Rows.refusals(git)
+		expect(#lines):toBe(1)
+		expect(lines[1]):toBe('git: refused git:write x312: declare scopes = ["write"] for git in [services] in plugin.toml')
+		expect(#Rows.refusals(plugin("ok", "running"))):toBe(0)
 	end)
 
-	it("compares versions as semver", function()
-		expect(Rows.newer("0.10.0", "0.9.0")):toBe(true)
-		expect(Rows.newer("0.9.0", "0.10.0")):toBe(false)
-		expect(Rows.newer("1.0.0", "1.0.0")):toBe(false)
-		expect(Rows.newer("1.0.0", "1.0.0-rc.1")):toBe(true)
-		expect(Rows.newer("1.0.0-rc.1", "1.0.0")):toBe(false)
+	it("lists the names a plugin shares with another source", function()
+		local zed = plugin("zed", "running")
+		zed.Conflicts = {
+			{ Name = "deploy", Kind = "command", Winner = "plugin:alpha", Losers = { "plugin:zed" } },
+			{ Name = "ctrl+b", Kind = "key", Winner = "actions.threads", Losers = { "zed.open", "todo.open" } },
+		}
+		local lines = Rows.conflicts(zed)
+		expect(#lines):toBe(2)
+		expect(lines[1]):toBe("zed: name collision (command /deploy): plugin:alpha keeps it, not plugin:zed")
+		expect(lines[2]):toBe("zed: name collision (key ctrl+b): actions.threads keeps it, not zed.open, todo.open")
+		-- A collision alone is no problem of the plugin: no log button.
+		expect(Rows.isProblem(zed)):toBe(false)
+		expect(#Rows.conflicts(plugin("ok", "running"))):toBe(0)
 	end)
 
-	it("compares pre-release identifiers one by one", function()
-		expect(Rows.newer("1.0.0-rc.10", "1.0.0-rc.9")):toBe(true)
-		expect(Rows.newer("1.0.0-rc.9", "1.0.0-rc.10")):toBe(false)
-		expect(Rows.newer("1.0.0-rc", "1.0.0-beta.2")):toBe(true)
-		expect(Rows.newer("1.0.0-rc.1", "1.0.0-rc")):toBe(true)
-		expect(Rows.newer("1.0.0-rc.a", "1.0.0-rc.1")):toBe(true)
-		expect(Rows.newer("1.0.0-rc.1", "1.0.0-rc.1")):toBe(false)
-	end)
-end)
-
-describe("cells", function()
-	it("writes load times as the list shows them", function()
-		expect(Rows.ms(nil)):toBe("—")
-		expect(Rows.ms(0.42)):toBe("0.4 ms")
-		expect(Rows.ms(4.1)):toBe("4.1 ms")
-		expect(Rows.ms(38.4)):toBe("38 ms")
-		expect(Rows.ms(1260)):toBe("1.3 s")
-	end)
-
-	it("names the tier with its mark", function()
-		expect(Rows.tier("official")):toBe("◆ official")
-		expect(Rows.tier("verified")):toBe("✓ verified")
-		expect(Rows.tier("community")):toBe("community")
+	it("shows a plugin that does not start on this H7 with the registry's reason and no start", function()
+		local old = plugin("status", "broken", "h7/plugin_incompatible")
+		old.Message = "status does not start on this H7: uses the 0.5 sessions API"
+		old.Next = "/plugin reload status"
+		expect(Rows.incompatible(old)):toBe(true)
+		expect(Rows.isProblem(old)):toBe(true)
+		expect(Rows.row(old)[3]):toBe("does not start on this H7")
+		expect(Rows.problem(old)):toBe(
+			"status: does not start on this H7: uses the 0.5 sessions API · /plugin remove status"
+		)
+		local bad = plugin("bad", "broken", "h7/plugin_error")
+		expect(Rows.incompatible(bad)):toBe(false)
+		-- Reading the log would start it: no log button.
+		expect(Rows.hasLog(old)):toBe(false)
+		expect(Rows.hasLog(bad)):toBe(true)
+		expect(Rows.hasLog(plugin("ok", "running"))):toBe(false)
+		-- The reason alone, as the host may give it.
+		old.Message = "replaced by the threads list in clients"
+		expect(Rows.problem(old)):toBe(
+			"status: does not start on this H7: replaced by the threads list in clients · /plugin remove status"
+		)
 	end)
 
-	it("says why a plugin is not loaded", function()
-		local row = Rows.installedRow(info("weather", { State = "off", Why = "repeated errors" }))
-		expect(row.Glyph):toBe("✗")
-		expect(row.About):toBe("repeated errors")
-		local lazy = Rows.installedRow(info("usage", { State = "lazy" }))
-		expect(lazy.Glyph):toBe("○")
-		expect(lazy.Load):toBe("—")
-		expect(Rows.installedRow(info("hello", { Dev = true })).Version):toBe("dev")
+	it("lists the warn and error items of a plugin's health", function()
+		local git = plugin("git", "running")
+		git.Health = {
+			{ Level = "ok", Text = "repo found" },
+			{ Level = "error", Text = "not logged in", Next = "run git login", Code = "git/no_login", Class = "setup" },
+			{ Level = "warn", Text = "slow remote" },
+		}
+		local lines = Rows.health(git)
+		expect(#lines):toBe(2)
+		expect(lines[1]):toBe("git: health error: not logged in (git/no_login) · run git login")
+		expect(lines[2]):toBe("git: health warn: slow remote")
+		expect(Rows.isProblem(git)):toBe(true)
+		expect(Rows.hasLog(git)):toBe(true)
+		-- Green health is no problem.
+		local ok = plugin("ok", "running")
+		ok.Health = { { Level = "info", Text = "3 repos" } }
+		expect(Rows.isProblem(ok)):toBe(false)
+		expect(#Rows.health(ok)):toBe(0)
 	end)
 
-	it("marks a dev plugin unverified, with hot reload", function()
-		local row = Rows.installedRow(info("hello", { Dev = true, Tier = "community" }))
-		expect(row.Tier):toBe("unverified")
-		expect(row.About):toBe("hello does things · hot reload")
-		local broken = Rows.installedRow(info("hello", { Dev = true, State = "failed", Why = "check failed" }))
-		expect(broken.About):toBe("check failed")
+	it("counts each status", function()
+		local list = { plugin("a", "running"), plugin("b", "running"), plugin("c", "waiting") }
+		expect(Rows.summary(list)):toBe("running 2 · lazy 1")
 	end)
 end)

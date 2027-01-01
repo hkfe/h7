@@ -1,0 +1,20 @@
+[package]
+name = "h7-placement"
+description = "H7 0.6.0 placement: node adverts and the rule home unless named."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+h7-errors = { path = "../errors" }
+h7-kernel = { path = "../kernel" }
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true

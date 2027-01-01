@@ -4,20 +4,16 @@
 import { expect, test } from "bun:test"
 
 import { MockServer, type Script } from "../mock/server"
-import { Client } from "../src/connection/client"
-import { Link } from "../src/connection/link"
+import { Link } from "../mock/link"
 import { App, GUARD_MS } from "../src/state/app"
 import { statusLine } from "../src/ui/chrome"
 import { plain } from "../src/view/text"
-import { demo, freshAddress, hasReply, hasText, press, type, waitFor } from "./helpers"
+import { demo, hasReply, hasText, press, type, waitFor } from "./helpers"
 
 async function linked(options: { windowMs?: number } = {}, script: Script = demo) {
-  // A restarted server listens on a new pipe: Windows may hold the old
-  // name a moment. The window finds it there, as it would the old one.
-  let address = freshAddress()
   let server = new MockServer(script)
-  await server.listen(address)
-  const connect = () => Client.connect(address)
+  await server.listen()
+  const connect = () => server.connect()
   const link = new Link(await connect(), { connect, ...options })
   let now = 1_000_000
   const app = new App(link, { cwd: "/work/demo", version: "0.1.0", now: () => now, clipboard: async () => undefined })
@@ -36,13 +32,11 @@ async function linked(options: { windowMs?: number } = {}, script: Script = demo
     gone: () => gone,
     server: () => server,
     advance: (ms: number) => (now += ms),
-    /** A new server on the same address, with nothing of the old one's sessions; `caps`: what it grants. */
+    /** A new server, with nothing of the old one's sessions; `caps`: what it grants. */
     restart: async (options: { caps?: string[] } = {}) => {
       await server.close()
       server = new MockServer(script, options)
-      const next = freshAddress()
-      await server.listen(next)
-      address = next
+      await server.listen()
     },
     close: async () => {
       link.close()
@@ -63,8 +57,8 @@ test("a dropped window reconnects and keeps its session, and what it missed show
     const id = w.app.session!.session_id
     const users = count(w.app, "user")
 
-    // The next hello takes a moment, so the window is seen reconnecting.
-    w.server().slow.set("hello", 100)
+    // The next connection takes a moment, so the window is seen reconnecting.
+    w.server().connectDelay = 100
     w.server().drop()
     await waitFor(() => w.lost() === 1, "the drop")
     expect(w.app.reconnecting).toBe(true)
@@ -189,13 +183,12 @@ test("closing the link never reconnects", async () => {
 // Link forwarded the list the server sends after hello to nobody: the app
 // registered a moment later, and started with no threads.
 test("the thread list that comes with hello reaches the app", async () => {
-  const address = freshAddress()
   const server = new MockServer(demo)
-  await server.listen(address)
+  await server.listen()
   try {
-    const other = await Client.connect(address)
+    const other = await server.connect()
     await other.request({ type: "session.open", cwd: "/work/demo" })
-    const connect = () => Client.connect(address)
+    const connect = () => server.connect()
     const link = new Link(await connect(), { connect })
     // The list came with hello_ok, before anyone listened.
     await Bun.sleep(50)
@@ -211,16 +204,15 @@ test("the thread list that comes with hello reaches the app", async () => {
 // After `h7 stop` every open window started the server again at once, so
 // the server never stayed stopped and an upgrade found its file in use.
 test("after h7 stop a window waits for a server to appear instead of starting one", async () => {
-  let address = freshAddress()
   let server = new MockServer(demo)
-  await server.listen(address)
+  await server.listen()
   let started = 0
   const connect = () => {
     started++
-    return Client.connect(address)
+    return server.connect()
   }
-  const find = () => Client.connect(address)
-  const link = new Link(await Client.connect(address), { connect, find, stoppedMs: 10_000 })
+  const find = () => server.connect()
+  const link = new Link(await server.connect(), { connect, find, stoppedMs: 10_000 })
   const app = new App(link, { cwd: "/work/demo", version: "0.1.0", clipboard: async () => undefined })
   link.onLost((stopped) => app.lost(stopped))
   link.onBack(() => void app.reconnected())
@@ -228,7 +220,7 @@ test("after h7 stop a window waits for a server to appear instead of starting on
   link.onGone((error) => (gone = error))
   try {
     await app.open()
-    const stopper = await Client.connect(address)
+    const stopper = await server.connect()
     await stopper.request({ type: "server.stop" }).catch(() => {})
     await waitFor(() => app.reconnecting, "the drop")
     expect(app.serverStopped).toBe(true)
@@ -237,9 +229,8 @@ test("after h7 stop a window waits for a server to appear instead of starting on
     expect(started).toBe(0)
     expect(gone).toBeUndefined()
     // An upgrade starts the new server: the window finds it.
-    address = freshAddress()
     server = new MockServer(demo)
-    await server.listen(address)
+    await server.listen()
     await waitFor(() => !app.reconnecting, "the reconnect")
     expect(app.serverStopped).toBe(false)
     expect(started).toBe(0)
@@ -250,15 +241,14 @@ test("after h7 stop a window waits for a server to appear instead of starting on
 })
 
 test("a window whose stopped server never comes back leaves, saying why", async () => {
-  const address = freshAddress()
   const server = new MockServer(demo)
-  await server.listen(address)
-  const connect = () => Client.connect(address)
+  await server.listen()
+  const connect = () => server.connect()
   const link = new Link(await connect(), { connect, find: connect, stoppedMs: 300 })
   let gone: Error | undefined
   link.onGone((error) => (gone = error))
   try {
-    const stopper = await Client.connect(address)
+    const stopper = await server.connect()
     await stopper.request({ type: "server.stop" }).catch(() => {})
     await waitFor(() => gone !== undefined, "the window to give up")
     expect(gone!.message).toContain("stopped")
@@ -271,15 +261,14 @@ test("a window whose stopped server never comes back leaves, saying why", async 
 // Session ids start over on a new server. A window on a chat nobody wrote
 // in found another window's new chat under its old id, and joined it.
 test("after a restart a window on a fresh chat never joins another window's by its old id", async () => {
-  let address = freshAddress()
   let server = new MockServer(demo)
-  await server.listen(address)
+  await server.listen()
   const window = async (delayMs: number) => {
     const connect = async () => {
       await Bun.sleep(delayMs)
-      return Client.connect(address)
+      return server.connect()
     }
-    const link = new Link(await Client.connect(address), { connect })
+    const link = new Link(await server.connect(), { connect })
     const app = new App(link, { cwd: "/work/demo", version: "0.1.0", clipboard: async () => undefined })
     const w = { link, app, back: 0 }
     link.onLost((stopped) => app.lost(stopped))
@@ -292,9 +281,8 @@ test("after a restart a window on a fresh chat never joins another window's by i
     await b.app.open()
     await a.app.open()
     await server.close()
-    address = freshAddress()
     server = new MockServer(demo)
-    await server.listen(address)
+    await server.listen()
     await waitFor(() => a.back === 1 && b.back === 1, "both back")
     expect(b.app.session!.session_id).not.toBe(a.app.session!.session_id)
   } finally {
@@ -366,8 +354,8 @@ test("a rejoin stops following a message whose turn ended meanwhile", async () =
     await waitFor(() => sends().length === 2, "the send")
     await Bun.sleep(30)
     const send = sends()[1] as { send_id: string }
-    // The next hello takes a moment: what follows happens while it is away.
-    w.server().slow.set("hello", 100)
+    // The next connection takes a moment: what follows happens while it is away.
+    w.server().connectDelay = 100
     w.server().drop()
     await waitFor(() => w.lost() === 1, "the drop")
     w.server().play(id, { kind: "user", text: "hello there", send_id: send.send_id })
@@ -492,36 +480,6 @@ test("tool output is joined mid-line through the link only while the server gran
     for (const text of ["working", "working 50%"]) w.server().play(again, { kind: "tool_output", id: "t2", text })
     await waitFor(() => live("t2")?.length === 2, "the whole lines")
     expect(live("t2")).toEqual(["working", "working 50%"])
-  } finally {
-    await w.close()
-  }
-})
-
-// The window's Link said nothing of the caps, so the app took every server
-// for one older than commands.claude: a shadowed row went to Claude.
-test("over a link the app knows the server names Claude's commands, before and after a reconnect", async () => {
-  const script = { ...demo, commands: [{ name: "pick", description: "A project's pick", source: "project" as const, runs: false }] }
-  const w = await linked({}, script)
-  try {
-    await w.app.open()
-    const shadowed = async () => {
-      await waitFor(() => w.app.commands.some((c) => c.name === "pick"), "the commands")
-      expect(w.link.caps).toContain("commands.claude")
-      expect(w.app.claudePicks()).toBe(false)
-      type(w.app, "/pick")
-      press(w.app, "down")
-      expect(w.app.menu()![w.app.menuSelected]!.source).toBe("project")
-      press(w.app, "enter")
-      expect(w.app.toastText()).toContain("shadowed")
-      w.app.composer.clear()
-      await Bun.sleep(20)
-      expect(w.server().received.filter((m) => m.type === "session.send")).toEqual([])
-    }
-    await shadowed()
-    await w.restart()
-    await waitFor(() => w.lost() === 1, "the drop")
-    await waitFor(() => !w.app.reconnecting, "the reconnect")
-    await shadowed()
   } finally {
     await w.close()
   }

@@ -1,0 +1,24 @@
+[package]
+name = "h7-backend-codex"
+description = "H7's Codex backend: codex app-server JSON-RPC as normalized events."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+h7-backend-contract = { path = "../contract" }
+h7-backend-runtime = { path = "../runtime" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+h7-backend-contract = { path = "../contract", features = ["testing"] }
+# tests/session.rs: a session against fake codex, recorded in memory.
+h7-backend-runtime = { path = "../runtime", features = ["test-util"] }
+h7-warden = { path = "../../warden" }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync"] }
+
+[lints]
+workspace = true

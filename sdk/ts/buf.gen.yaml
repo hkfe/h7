@@ -1,0 +1,12 @@
+version: v2
+inputs:
+  - directory: ../../server/kernel/proto
+  - directory: ../../server/wire/proto
+  - directory: work/out/proto
+plugins:
+  - local: protoc-gen-es
+    out: src/gen/pb
+    opt:
+      - target=ts
+      - import_extension=js
+clean: true

@@ -1,31 +1,35 @@
-// `h7`: the terminal UI. It attaches to h7-server, starting it if needed.
+// `h7`: the terminal UI. It links to the home's H7 0.6 server over the SDK, starting it if needed.
+// On H7 0.6.0 the window is a paired client of the node, over the SDK.
 
+import { H7Error } from "@h7/client"
 import { createCliRenderer, type CliRenderer, type PasteEvent } from "@opentui/core"
 import { render } from "@opentui/solid"
-import { rmSync } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, join } from "node:path"
+import { join } from "node:path"
 
 import { type Args, parseArgs, USAGE } from "./args"
-import { runBug, runServer } from "./bug"
-import { h7Home, serverAddress, serverKey } from "./connection/address"
-import { CLIENT_VERSION, Client } from "./connection/client"
+import { runAccount, runBug } from "./bug"
+import { cliStyle, errorLine, infoLine, okLine } from "./cli_style"
+import { h7Home } from "./connection/address"
+import { runDebug } from "./debug"
+import { runExplain } from "./explain"
+import { CLIENT_VERSION, versionLine } from "./version"
 import { shellEnv } from "./connection/env"
-import { Link } from "./connection/link"
-import { connectOrStart, type Started, startDetached } from "./connection/start"
-import { listening, stopServer } from "./connection/stop"
+import type { Server } from "./connection/port"
+import { refusalText } from "./connection/refused"
+import { openSdk } from "./connection/sdk/identity"
+import { stopServer } from "./connection/stop"
 import { installCrashHandlers, isCrashing } from "./crash"
+import { crashed, failedStatus } from "./exit"
 import { runDev } from "./dev"
 import { rememberChat, rememberedChat } from "./dev_window"
-import { endOnSignals, endPlayground, enterPlayground, killStarted, makePlayground, once, playOpensWindow, runPlugin } from "./plugin"
+import { runPlugin } from "./plugin"
 import { runUpdate, stopWhenIdle } from "./update"
 import { SYSTEM_CLIPBOARD } from "./input/clipboard"
 import { fromTerminal } from "./input/terminal"
+import { fileAccentStore } from "./state/accent_store"
 import { App } from "./state/app"
 import { Window } from "./ui/window"
-
-/** Ends the playground of `h7 plugin play`, if one is under way: `main` runs it when it fails. */
-let endPlay: (() => Promise<void>) | undefined
 
 /** Leaves the alternate screen: the terminal shows what it showed before `h7`. */
 async function shutdown(renderer: CliRenderer | undefined) {
@@ -34,47 +38,33 @@ async function shutdown(renderer: CliRenderer | undefined) {
   await renderer.closed.catch(() => {})
 }
 
-async function newestChatHere(client: Link, cwd: string): Promise<string | undefined> {
+async function newestChatHere(client: Server, cwd: string): Promise<string | undefined> {
   const { chats } = await client.request({ type: "chats.list", cwd, scope: "here" })
   const newest = [...chats].sort((a, b) => b.updated_at - a.updated_at)[0]
   return newest?.id
 }
 
-/** How `h7 plugin play` runs the window. */
-interface PlayOptions {
-  /** What to do once the window is gone, before leaving: the playground goes. */
-  after: () => Promise<void>
-  /** Starts the server, so the playground can end one that never listened. */
-  start: (path: string) => Started
-  /** Where a crash is recorded: the user's home, not the playground that goes with it. */
-  crashHome: string
-}
-
-async function run(args: Extract<Args, { kind: "run" }>, playground?: PlayOptions) {
-  const after = playground?.after
+async function run(args: Extract<Args, { kind: "run" }>) {
   // The window is drawn later: until then leaving has no screen to put back.
   let renderer: CliRenderer | undefined
   // What is typed and not sent: none until the app exists.
   let unsent = () => ""
-  // An error nobody caught: recorded (a playground's in the user's home,
-  // as the playground goes), the terminal put back, `after` done, exit 1.
-  installCrashHandlers(() => playground?.crashHome ?? h7Home(), {
+  // An error nobody caught: recorded, the terminal put back, exit 1.
+  installCrashHandlers(() => h7Home(), {
     restore: () => Promise.race([shutdown(renderer), Bun.sleep(1_000)]),
-    exit: (code) => void (after?.() ?? Promise.resolve()).catch(() => {}).finally(() => process.exit(code)),
+    exit: (code) => process.exit(code),
     stderr: (text) => void process.stderr.write(text),
     unsent: () => unsent(),
   })
   const cwd = process.cwd()
-  const address = serverAddress(h7Home())
-  // Only our own server is used: the pipe's name can be taken by another user.
-  const key = serverKey(h7Home())
-  // A dropped connection comes back the way the first came: the server is
-  // started (hidden) if none listens. After `h7 stop` none is started: the
-  // window waits for one (an upgrade), or leaves.
-  const connect = () => connectOrStart({ address, key, log: join(h7Home(), "server.log"), start: playground?.start })
-  const find = () => Client.connect(address, undefined, key)
-  const client = new Link(await connect(), { connect, find })
-  const app = new App(client, { cwd, version: CLIENT_VERSION, home: homedir(), env: shellEnv() })
+  // H7 0.6.0: this window is a paired client of the node (Plan 12 Decision
+  // 11). The first run makes and pairs the key and starts the server
+  // (hidden). A drop later is the SDK's to redial; it gives up after
+  // REDIALS tries. A refusal on the first dial (an old client, a key the
+  // server does not admit) comes back from openSdk in the SDK's words, and
+  // main prints it.
+  const client = await openSdk(h7Home(), { log: join(h7Home(), "logs", "server.log") })
+  const app = new App(client, { cwd, version: CLIENT_VERSION, home: homedir(), env: shellEnv(), accentStore: fileAccentStore(join(h7Home(), "tui", "accents.json")) })
   unsent = () => app.draft()
   let leaving = false
   const leave = async (code: number, message?: string) => {
@@ -90,15 +80,19 @@ async function run(args: Extract<Args, { kind: "run" }>, playground?: PlayOption
     if (message) process.stderr.write(`${message}\n`)
     if (draft) process.stderr.write(`h7: not sent:\n${draft}\n`)
     const id = app.session?.chat_id
-    if (after) await after().catch((error) => void process.stderr.write(`h7: ${(error as Error).message}\n`))
-    else if (code === 0 && id) process.stdout.write(`To continue this chat: h7 --resume ${id}\n`)
+    if (code === 0 && id) process.stdout.write(`To continue this chat: h7 --resume ${id}\n`)
     process.exit(code)
   }
   // Before anything is awaited: a drop while the chat opens or the window
   // starts is heard, and the window opens its thread again or leaves.
   client.onLost((stopped) => app.lost(stopped))
   client.onBack(() => void app.reconnected())
-  client.onGone((error) => void leave(1, `h7: lost the connection to h7-server and could not get it back: ${error.message}`))
+  // A refusal (client parity) is shown as the SDK words it, with its next step once,
+  // and exits with its code's status (error codes spec 16).
+  client.onGone((error) => {
+    const refused = error instanceof H7Error ? refusalText(error) : undefined
+    void leave(failedStatus(error), refused ?? `h7: lost the connection to h7-server and could not get it back: ${error.message}`)
+  })
   const asked = args.resume ?? (args.continueNewest ? await newestChatHere(client, cwd) : undefined)
   // A dev window started again by a saved file goes back to its chat.
   const noted = asked || args.pick ? undefined : rememberedChat(h7Home(), cwd)
@@ -125,6 +119,9 @@ async function run(args: Extract<Args, { kind: "run" }>, playground?: PlayOption
     app.input(fromTerminal(event))
   })
   renderer.keyInput.on("paste", (event: PasteEvent) => app.pasted(new TextDecoder().decode(event.bytes)))
+  // Where the terminal reports focus (DECSET 1004); one that does not leaves the window focused to the server.
+  renderer.on("focus", () => app.focusChanged(true))
+  renderer.on("blur", () => app.focusChanged(false))
   let notedChat = ""
   app.onChange(() => {
     if (app.quit) void leave(0)
@@ -137,48 +134,16 @@ async function run(args: Extract<Args, { kind: "run" }>, playground?: PlayOption
   await render(() => <Window app={app} clipboard={SYSTEM_CLIPBOARD} />, renderer)
 }
 
-/**
- * `h7 plugin play`: a window on a new playground (its own home and Claude
- * config folder, fake-claude and the plugin loaded as a dev folder). Its server stops and the
- * playground is deleted when the window closes.
- */
-async function play(argv: string[]) {
-  const ground = makePlayground(argv)
-  if (typeof ground === "number") return process.exit(ground)
-  const crashHome = enterPlayground(ground)
-  process.chdir(ground.folder)
-  const address = serverAddress(ground.home)
-  let started: Started | undefined
-  // Set before anything can fail: the window closing, a crash, a failed
-  // start (`main`) and a signal all end the playground, once.
-  const end = once(() =>
-    endPlayground(ground, {
-      stop: () => stopServer(address),
-      listening: () => listening(address),
-      kill: () => killStarted(started, (ms) => Bun.sleep(ms)),
-      remove: () => {
-        // A folder that is the working directory cannot be deleted on Windows.
-        process.chdir(dirname(ground.root))
-        rmSync(ground.root, { recursive: true, force: true })
-      },
-      sleep: (ms) => Bun.sleep(ms),
-      say: (text) => void process.stderr.write(`${text}\n`),
-    }),
-  )
-  endPlay = end
-  endOnSignals(end, (signal, handler) => void process.on(signal, handler), (code) => process.exit(code))
-  const start = (path: string) => (started = startDetached(path))
-  return run({ kind: "run", pick: false, continueNewest: false }, { after: end, start, crashHome })
-}
-
 async function stop(args: Extract<Args, { kind: "stop" }>) {
-  const address = serverAddress(h7Home())
-  const { code, text } = args.whenIdle ? await stopWhenIdle(address, args.update) : await stopServer(address)
+  // The home's 0.6 server; --when-idle waits until no thread runs a turn or waits for an answer.
+  const { code, text } = args.whenIdle ? await stopWhenIdle(h7Home(), args.update) : await stopServer(h7Home())
   if (code === 0) {
-    if (text) console.log(text)
+    const style = cliStyle(process.stdout)
+    if (text) console.log(infoLine(style, text))
+    else if (style.rich) console.log(okLine(style, "Stopped h7-server"))
     return
   }
-  process.stderr.write(`${text}\n`)
+  process.stderr.write(`${errorLine(cliStyle(process.stderr), text)}\n`)
   process.exit(code)
 }
 
@@ -188,18 +153,23 @@ async function main() {
     case "help":
       return console.log(USAGE)
     case "version":
-      return console.log(`h7 ${CLIENT_VERSION}`)
+      return console.log(versionLine())
     case "stop":
       return stop(args)
     case "plugin":
-      if (args.argv[0] === "play" && playOpensWindow(args.argv.slice(1))) return play(args.argv.slice(1))
-      return process.exit(runPlugin(args.argv))
+      return process.exit(await runPlugin(args.argv))
     case "update":
       return process.exit(runUpdate(args.argv))
     case "bug":
-      return process.exit(runBug(args.argv))
+      return process.exit(await runBug(args.argv))
+    case "account":
+      return process.exit(runAccount(args.argv))
+    case "explain":
+      return process.exit(runExplain(args.argv))
     case "debug":
-      return process.exit(runServer("debug", args.argv))
+      return process.exit(
+        await runDebug(args.argv, { onInterrupt: (stop) => void process.once("SIGINT", stop) }),
+      )
     case "dev":
       return process.exit(runDev(args.argv))
     case "run":
@@ -207,8 +177,10 @@ async function main() {
   }
 }
 
-main().catch(async (error: Error) => {
-  process.stderr.write(`h7: ${error.message}\n`)
-  await endPlay?.().catch(() => {})
-  process.exit(1)
+// An error that reaches here exits with its code's status (error codes spec 16).
+main().catch(async (error: unknown) => {
+  const { lines, status } = crashed(error)
+  const [first = "", ...rest] = lines
+  process.stderr.write(`${[errorLine(cliStyle(process.stderr), first), ...rest].join("\n")}\n`)
+  process.exit(status)
 })

@@ -1,0 +1,11 @@
+#:schema ../schema.json
+[service]
+name = "Log"
+key = "log"
+version = "3.0.0"
+doc = "The plugin's own log. Runs inside the plugin runtime."
+local = true
+
+[scopes.write]
+doc = "Write lines and coded problems to its own plugin log."
+basic = true

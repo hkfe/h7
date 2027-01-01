@@ -3,7 +3,7 @@ scene pager
 size 100x30
 cursor none
 palette
-  0 fg=#ff8f40 bg=- a=b
+  0 fg=#ff6a1f bg=- a=b
   1 fg=#cccccc bg=- a=b
   2 fg=#cccccc bg=- a=
   3 fg=#5f5f5f bg=- a=

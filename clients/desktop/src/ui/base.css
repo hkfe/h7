@@ -1,0 +1,609 @@
+/* What is common to all, the window, the top bar and the foot. The class names are listed in style.css. */
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  scrollbar-width: thin;
+}
+
+:root {
+  /* The chat's column, the room at its sides, and the longest line of prose. */
+  --column: 1040px;
+  --side: 24px;
+  --measure: 600px;
+  color-scheme: dark;
+  background: var(--color-bg);
+  color: var(--color-t1);
+  font: var(--text-sm) / 1.4 var(--font-sans);
+  scrollbar-color: var(--color-t4) transparent;
+  -webkit-font-smoothing: antialiased;
+  /* No text grows by itself in a webview. */
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  overflow: hidden;
+  cursor: default;
+}
+
+h1,
+h2 {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-t0);
+}
+
+button,
+input {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+}
+
+:focus-visible {
+  outline: 1px solid var(--color-accent);
+  outline-offset: -1px;
+}
+
+::selection {
+  background: var(--h7-head_bg);
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* The same by H7's own setting, `motion.reduced`. */
+:root[data-still] :is(*, ::before, ::after) {
+  animation: none !important;
+  transition: none !important;
+}
+
+/* Small pieces */
+
+.key {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  background: var(--color-faint);
+  color: var(--color-t2);
+  font: var(--text-xs) / 1 var(--font-mono);
+  white-space: nowrap;
+}
+
+button.key:hover:enabled {
+  background: var(--color-t4);
+  color: var(--color-t0);
+}
+
+button.key:disabled {
+  color: var(--color-t3);
+}
+
+.button {
+  flex: none;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--color-t4);
+  border-radius: var(--radius-sm);
+  background: var(--color-faint);
+  color: var(--color-t0);
+}
+
+.button:hover {
+  background: var(--color-t4);
+}
+
+/* What stands before it is cut first; a name from the user's config may be long. */
+.backend {
+  flex: none;
+  max-width: 96px;
+  padding: 0 5px;
+  overflow: hidden;
+  border: 1px solid var(--color-t4);
+  border-radius: var(--radius-sm);
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.button-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  border-radius: var(--radius-sm);
+}
+
+.button-row:hover {
+  background: var(--color-faint);
+}
+
+.quiet {
+  color: var(--color-t2);
+}
+
+/* The mark of a thread, a tool or a line: a dot, and by its state a diamond
+   (it needs you), moving dots (it works), a tick, a red dot or a ring. */
+.mark {
+  position: relative;
+  flex: none;
+  width: 14px;
+  height: 18px;
+}
+
+.mark::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 6px;
+  height: 6px;
+  margin: auto;
+  border-radius: 50%;
+  background: var(--mark, var(--color-t3));
+}
+
+:is(.mark[data-mark="needs"], [data-mark="needs"] > .mark, [data-state="waiting"] > .mark)::before {
+  width: 8px;
+  height: 8px;
+  border-radius: 1px;
+  background: var(--color-accent);
+  transform: rotate(45deg);
+}
+
+:is(.mark[data-mark="working"], [data-mark="working"] > .mark, [data-state="running"] > .mark)::before {
+  width: 8px;
+  height: 12px;
+  border-radius: 0;
+  background: radial-gradient(circle, var(--color-agent) 1.3px, transparent 1.7px) 0 0 / 4px 4px;
+  animation: blink 1s steps(3) infinite;
+}
+
+:is(.mark[data-mark="done"], [data-mark="done"] > .mark)::before {
+  top: -3px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--color-ok);
+  border-width: 0 1.5px 1.5px 0;
+  border-radius: 0;
+  background: none;
+  transform: rotate(45deg);
+}
+
+:is(.mark[data-mark="failed"], [data-mark="failed"] > .mark)::before {
+  background: var(--color-err);
+}
+
+:is([data-mark="dormant"] > .mark, [data-state="interrupted"] > .mark)::before {
+  border: 1px solid var(--color-t3);
+  background: none;
+}
+
+/* The window */
+
+.window {
+  display: flex;
+  height: 100vh;
+}
+
+/* The chat list is placed in it, and its own width, not the window's, decides what fits. */
+.main {
+  /* The room on each side of the thread's column: transcript.tsx measures it, scroll bar and all. */
+  --beside: 0px;
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* A rail down the side, so a subagent's page is never taken for the main chat. */
+.main[data-inside] {
+  box-shadow: inset 2px 0 0 var(--color-selected);
+}
+
+.start {
+  display: grid;
+  height: 100vh;
+  padding: 24px;
+  place-items: center;
+  color: var(--color-t2);
+}
+
+.start p {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gone {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  max-width: 480px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.gone .button {
+  margin-top: 8px;
+}
+
+/* With no server what the sidebar says may be old. */
+.window:not([data-link="connected"]) .side-list {
+  opacity: 0.9;
+}
+
+.window:not([data-link="connected"]) .side-list .mark::before {
+  animation: none;
+}
+
+/* Top bar */
+
+.topbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  height: 40px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--color-hair);
+  white-space: nowrap;
+}
+
+.topbar[data-home] {
+  border-bottom-color: transparent;
+}
+
+.title {
+  flex: 1 1 0;
+  min-width: 80px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Its words stand where those of a title that is no button do. */
+.title[data-renames] {
+  margin-left: -8px;
+}
+
+.title-name,
+.title-field {
+  display: block;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+}
+
+.title-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: text;
+}
+
+.title-name:hover {
+  background: var(--color-faint);
+}
+
+.title-field {
+  width: min(560px, 100%);
+  background: var(--color-raised);
+}
+
+.topbar[data-inside] {
+  gap: 8px;
+  padding-left: 12px;
+  background: var(--color-selected);
+}
+
+.topbar[data-inside] .title {
+  flex: 0 1 auto;
+}
+
+/* Its thread's title gives way first: the page is the subagent's. */
+.back {
+  display: flex;
+  flex: 0 8 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 60px;
+  height: 30px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+}
+
+.back svg {
+  flex: none;
+  color: var(--color-accent);
+}
+
+.back span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.back:hover {
+  background: var(--color-faint);
+  color: var(--color-t0);
+}
+
+.slash {
+  color: var(--color-t3);
+}
+
+.agent-state {
+  margin-left: 6px;
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.topbar-end {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+  font-size: var(--text-xs);
+}
+
+.hints {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.side-open {
+  display: none;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 28px;
+  margin: 0 -4px 0 -8px;
+  border-radius: var(--radius-md);
+  color: var(--color-t2);
+}
+
+.side-open:hover {
+  background: var(--color-faint);
+  color: var(--color-t0);
+}
+
+/* Narrower than 700px beside the sidebar's 272px, or without it. No container
+   query: with one, WebKit lays the window out once before what is new in the
+   foot has its style, and the thread's scroll loses the end. */
+@media (max-width: 700px), (min-width: 760px) and (max-width: 972px) {
+  .topbar .agent-state {
+    display: none;
+  }
+}
+
+@media (max-width: 700px) {
+  :root {
+    --side: 16px;
+  }
+}
+
+/* Foot */
+
+/* As wide as the transcript's column, and down there with nothing above it too. */
+.foot {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  --foot-gap: 6px;
+  gap: var(--foot-gap);
+  width: 100%;
+  max-width: calc(var(--column) + 2 * (var(--side) + var(--beside)));
+  min-height: 0;
+  margin: auto auto 0;
+  padding: 6px calc(var(--side) + var(--beside)) 8px;
+}
+
+.foot-problem {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 16px;
+  padding: 0 0 0 14px;
+  color: var(--color-err);
+  overflow-wrap: anywhere;
+}
+
+.foot-problem p {
+  flex: 1;
+  min-width: 0;
+}
+
+/* What goes on: a line over the box, and no box of its own. */
+.say {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  padding: 0 14px;
+  color: var(--color-t2);
+}
+
+.say-text {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-t1);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* It gives way before what is said. */
+.say-hint {
+  flex: 0 9 auto;
+  min-width: 0;
+  margin-left: 4px;
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.say-end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.say .button {
+  height: 24px;
+  margin-left: auto;
+}
+
+.window:not([data-link="connected"]) .say-text {
+  color: var(--color-t0);
+  font-weight: 600;
+}
+
+.meta {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 18px;
+  padding: 0 14px;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.meta > * {
+  flex: none;
+}
+
+/* Under the box: where the work is done, and what it took. */
+.under {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+  min-height: 22px;
+  padding: 0 14px;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.under-end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-left: auto;
+}
+
+/* A plugin's own words may still be too long, with all else gone. */
+.under[data-least] :is(.under-end, .under-end > *) {
+  flex-shrink: 1;
+}
+
+/* A name from the user's config may be long. */
+.under-agent {
+  flex: none;
+  max-width: 112px;
+  margin-left: 8px;
+  overflow: hidden;
+  color: var(--color-t1);
+  text-overflow: ellipsis;
+}
+
+.under-end > .icon {
+  margin-left: 8px;
+}
+
+.mode {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  margin-left: -8px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  color: var(--color-t1);
+}
+
+.mode:hover {
+  background: var(--color-faint);
+}
+
+.meta[data-mode="default"] .mode {
+  color: var(--color-t2);
+}
+
+/* One that is not the usual has the accent: less is asked, or nothing is done. */
+.meta[data-mode]:not([data-mode="default"]) .mode {
+  color: var(--color-accent);
+}
+
+.own {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The plan's limits, and what waits on the server's. */
+.usage {
+  display: flex;
+  gap: 8px;
+  margin-left: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage [data-level="near"] {
+  color: var(--color-t0);
+}
+
+.usage [data-level="full"] {
+  color: var(--color-err);
+}
+
+.meter {
+  width: 48px;
+  height: 2px;
+  background: var(--h7-meter_off);
+}
+
+.meter i {
+  display: block;
+  height: 100%;
+  background: var(--h7-meter_on);
+}
+
+/* A low window: the chat keeps the room. */
+@media (max-height: 520px) {
+  .foot {
+    --foot-gap: 4px;
+    padding-block: 4px;
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "id": "intent.ask_multi",
+  "doc": "a multi ask shows the question and every choice to tick.",
+  "covers": ["enum:intents.AskForm.multi"],
+  "steps": [
+    {"intent": {"kind": "INTENT_KIND_ASK", "ask": {"prompt": "h7://you/laptop/plugin/conformance/prompt/1", "form": "ASK_FORM_MULTI", "question": "Stage which files?", "choices": [{"id": "a.rs", "label": "a.rs"}, {"id": "b.rs", "label": "b.rs", "detail": "new file"}]}}, "expect": "done"},
+    {"mark": "multi", "expect": {"shows": ["Stage which files?", "a.rs", "b.rs"]}}
+  ]
+}

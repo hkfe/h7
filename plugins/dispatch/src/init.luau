@@ -2,117 +2,92 @@
 -- dispatch: /dispatch <what went wrong> reports a problem with H7 (or asks
 -- for something) and has a local agent fix it, with nothing to watch.
 --
--- 1. Gathers debug details (H7's version, the system, the chat's model and
---    state, its recent event kinds) and scrubs them, and the message, of
---    home paths, user names, emails, tokens and ids (src/gather.luau).
+-- 1. Gathers debug details (H7's version, the system, the thread's backend
+--    and model, its recent events from its log) and scrubs them, and the
+--    message, of home paths, user names, emails, tokens and ids
+--    (src/gather.luau, src/scrub.luau).
 -- 2. Asks a small model for a title, a kind and a summary, then asks once,
---    in one line: `File "[Dispatch] <title>" on hkfe/h7?`. Esc cancels and
---    puts the command back in the input. Enter files the issue with your
---    own gh, labelled `dispatch`, its body opening with the Automated
---    Internal Dispatch banner (src/file.luau).
--- 3. Starts a background thread in a fresh worktree on dispatch/<n>, made
---    from origin/<base>, that fixes it, pushes and watches CI; one toast,
---    "Dispatched #<n>". When it is done, one more: the pull request or what
---    failed. Its run goes into the pull request's Debug section
---    (src/agent.luau).
+--    on a card: `File "[Dispatch] <title>" on hkfe/h7?`. File files the
+--    issue with your own gh, labelled `dispatch`, its body opening with
+--    the Automated Internal Dispatch banner (src/file.luau).
+-- 3. Starts a thread in a fresh worktree on dispatch/<n>, made from
+--    origin/<base> in <repo>/.worktrees/dispatch-<n>, that fixes it,
+--    pushes and watches CI; one note, "Dispatched #<n>". Each of its
+--    turns fills its run into the pull request's Debug section; one more
+--    note once the pull request is there (src/agent.luau).
 -- 4. `/dispatch status` lists the recent dispatches (src/status.luau) after
 --    cleaning up finished ones; `/dispatch clean` does that alone and says
 --    what it did (src/clean.luau). The cleanup also runs at load.
 
 local Input = h7:GetService("Input")
-local Log = h7:GetService("Log")
-
-local USAGE = "usage: /dispatch <what went wrong> · /dispatch status · /dispatch clean"
-
-local UI = h7:GetService("UI")
-local Sessions = h7:GetService("Sessions")
-local Agents = h7:GetService("Agents")
 local Tasks = h7:GetService("Tasks")
+local Threads = h7:GetService("Threads")
 local Agent = require("./agent")
 local Clean = require("./clean")
 local File = require("./file")
-local Gather = require("./gather")
+local Log = require("./log")
+local Shared = require("./shared")
 local Status = require("./status")
 
--- ---------------------------------------------------------------- events
+local USAGE = "usage: /dispatch <what went wrong> · /dispatch status · /dispatch clean"
 
-Sessions.UserSent:Connect(function(session: Session, message: UserMessage)
-	Gather.record(session, { kind = "user", text = message.Text })
-end)
-
-Sessions.ToolCalled:Connect(function(session: Session, call: ToolCall)
-	Gather.record(session, { kind = "tool_call", name = call.Name, target = call.Target })
-	Agent.called(session, call)
-end)
-
-Sessions.ToolFinished:Connect(function(session: Session, call: ToolCall, result: ToolResult)
-	if result.IsError then
-		Gather.record(session, { kind = "tool_error", output = result.Output })
-	end
-	Agent.finished(session, call, result)
-end)
-
-Sessions.Notice:Connect(function(session: Session, notice: SessionNotice)
-	Gather.record(session, { kind = "notice", level = notice.Level, text = notice.Text })
-	Agent.notice(session, notice)
-end)
-
-Sessions.TurnEnded:Connect(function(session: Session, turn: TurnResult)
-	Gather.record(session, { kind = "turn_ended", duration_ms = turn.DurationMs, cost_usd = turn.CostUsd })
-end)
-
-Sessions.Ended:Connect(function(session: Session, reason: string)
-	Gather.record(session, { kind = "ended", reason = reason })
-end)
-
--- A closed chat takes its recent events and its filing guard with it. A
--- dormant one is still listed and resumes on use, so it keeps them.
-Sessions.Closed:Connect(function(session: Session)
-	Gather.forget(session)
-	File.forget(session)
-end)
-
-Agents.BackgroundEnded:Connect(function(session: Session, finish: BackgroundEnd)
-	Agent.ended(session, finish)
-	if finish.Reason == "dropped" then
-		Agent.forget(session)
-	end
-end)
-
--- ---------------------------------------------------------------- the command
-
-Input:Command({
-	Name = "dispatch",
-	Description = "Report a problem: files an issue and has an agent fix it",
-	Args = "<what went wrong> | status | clean",
-	Run = function(inv: Invocation)
-		local message = string.gsub(string.gsub(inv.Args, "^%s+", ""), "%s+$", "")
-		if message == "" then
-			UI:Toast(inv.Window, USAGE, "warn")
-		elseif message == "status" then
-			Agent.settle()
-			Status.open(inv.Window, Clean.summary(Clean.run(), false))
-		elseif message == "clean" then
-			UI:Toast(inv.Window, "Dispatch cleanup: " .. (Clean.summary(Clean.run(), true) or "no worktrees to clean"))
+local function run(inv: any)
+	local message = string.gsub(string.gsub(inv.Args or "", "^%s+", ""), "%s+$", "")
+	if message == "" then
+		Shared.note(USAGE, "warn")
+	elseif message == "status" then
+		Agent.settle()
+		Status.open(inv, Clean.summary(Clean.run(), false))
+	elseif message == "clean" then
+		Shared.note("Dispatch cleanup: " .. (Clean.summary(Clean.run(), true) or "no worktrees to clean"))
+	elseif not inv.Thread or inv.Thread == "" then
+		Shared.note("Dispatch: run it in a thread", "warn")
+	else
+		local rest = string.match(message, "^edit%s*\n(.*)$")
+		if rest then
+			File.edit(inv.Thread, rest)
 		else
-			local rest = string.match(message, "^edit%s*\n(.*)$")
-			if rest then
-				File.edit(inv, rest, "/dispatch " .. message)
-			else
-				File.report(inv, message)
-			end
+			File.report(inv.Thread, message)
 		end
-	end,
-})
+	end
+end
+
+Input:Command("dispatch", function(inv)
+	-- The work waits on Git, gh and the model: it runs in a task.
+	Tasks:Spawn(function()
+		local ok, why = pcall(run, inv)
+		if not ok then
+			Shared.note("Dispatch failed: " .. Shared.scrub(tostring(why)), "error")
+		end
+	end)
+end)
+
+Threads.Appended:Connect(function(thread: string, _seq: number, kind: string)
+	if kind == "thread.closed" then
+		File.forget(thread)
+	end
+	if kind == "thread.turn_ended" or kind == "thread.closed" then
+		-- At most 32 tasks at once (h7/too_many): a dropped end is read at
+		-- the agent's next one, or by the next settle.
+		pcall(function()
+			Tasks:Spawn(function()
+				Agent.appended(thread, kind)
+				if kind == "thread.closed" then
+					Log.forget(thread)
+				end
+			end)
+		end)
+	end
+end)
 
 -- At load, in the background and quietly: what finished while H7 was off.
 Tasks:Spawn(function()
 	local settled, why = pcall(Agent.settle)
 	if not settled then
-		Log:Warn("settling dispatches at load failed", { error = tostring(why) })
+		print("dispatch: settling dispatches at load failed: " .. tostring(why))
 	end
 	local ok, err = pcall(Clean.run)
 	if not ok then
-		Log:Warn("cleanup at load failed", { error = tostring(err) })
+		print("dispatch: cleanup at load failed: " .. tostring(err))
 	end
 end)

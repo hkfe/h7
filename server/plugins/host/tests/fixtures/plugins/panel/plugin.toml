@@ -1,0 +1,6 @@
+schema = 4
+name = "panel"
+version = "1.0.0"
+description = "test"
+[load]
+eager = true

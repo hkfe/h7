@@ -1,6 +1,6 @@
 name: Build
 
-# Release binaries for every supported platform: runs scripts/build, smoke
+# Release binaries for every supported platform: runs devtools/scripts/build, smoke
 # tests h7 and h7-server, and uploads one archive per target with its
 # SHA-256. Releases are published by release.yml, which calls this one.
 #
@@ -10,10 +10,12 @@ name: Build
 # Windows, a systemd user unit). The version is the workspace version in
 # Cargo.toml; untagged builds add the short commit sha (0.2.0-1a2b3c4),
 # unless the caller names one (`version`: nightly.yml and preview.yml, for
-# 0.4.0-nightly.202612190317 and 0.4.0-pr.42.202612190317).
+# 0.4.0-nightly.202612190317 and 0.4.0-pr.42.202612190317). h7 --version
+# and h7-server --version say the Cargo.toml version, or the caller's,
+# with the short commit as build metadata: h7-server 0.6.0-dev+1a2b3c4.
 #
 # release.yml calls this one (workflow_call) with the tag, downloads the
-# h7-* artifacts and publishes them. See RELEASING.md.
+# h7-* artifacts and publishes them. See docs/contributing/releasing.md.
 
 # CI (ci.yml) calls this one: on pull requests only when a build input
 # changed or the pull request is labelled `build` or `preview`
@@ -53,6 +55,11 @@ on:
         type: string
         required: false
         default: ""
+      targets:
+        description: "all: every target. pr: x86_64 Linux and Windows only (ci.yml, for an ordinary pull request)."
+        type: string
+        required: false
+        default: all
       save-cache:
         description: "Save the build caches (from staging only). nightly-branch.yml turns it off for other branches: a scheduled run's ref is staging whatever it builds."
         type: boolean
@@ -77,24 +84,13 @@ jobs:
       matrix:
         # Linux: h7-server is built with cargo zigbuild against glibc 2.28
         # (Debian 10, RHEL 8, Ubuntu 20.04 and newer), not the runner's,
-        # and the smoke test checks that floor.
-        include:
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
-          - target: aarch64-pc-windows-msvc
-            os: windows-11-arm
-          - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
-            server_target: x86_64-unknown-linux-gnu.2.28
-            glibc: "2.28"
-          - target: aarch64-unknown-linux-gnu
-            os: ubuntu-24.04-arm
-            server_target: aarch64-unknown-linux-gnu.2.28
-            glibc: "2.28"
-          - target: aarch64-apple-darwin
-            os: macos-latest
-          - target: x86_64-apple-darwin
-            os: macos-15-intel
+        # and the smoke test checks that floor. `targets: pr` builds the
+        # x86_64 Windows and Linux targets; `all` builds those two plus
+        # arm64 Windows, arm64 Linux and both Macs.
+        include: >-
+          ${{ fromJSON(inputs.targets == 'pr' &&
+          '[{"target":"x86_64-pc-windows-msvc","os":"windows-latest"},{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-latest","server_target":"x86_64-unknown-linux-gnu.2.28","glibc":"2.28"}]' ||
+          '[{"target":"x86_64-pc-windows-msvc","os":"windows-latest"},{"target":"aarch64-pc-windows-msvc","os":"windows-11-arm"},{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-latest","server_target":"x86_64-unknown-linux-gnu.2.28","glibc":"2.28"},{"target":"aarch64-unknown-linux-gnu","os":"ubuntu-24.04-arm","server_target":"aarch64-unknown-linux-gnu.2.28","glibc":"2.28"},{"target":"aarch64-apple-darwin","os":"macos-latest"},{"target":"x86_64-apple-darwin","os":"macos-15-intel"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
@@ -139,11 +135,17 @@ jobs:
               exit 1
             fi
             version="$WANTED"
+            # The binaries say it too (H7_BUILD_VERSION).
+            says="$WANTED"
           else
             version="$base-$(git rev-parse --short=7 HEAD)"
           fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "base=$base" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=$version"
+            echo "base=$base"
+            echo "says=${says:-}"
+            echo "commit=$(git rev-parse --short=7 HEAD)"
+          } >> "$GITHUB_OUTPUT"
           echo "Building h7 $version for $TARGET"
 
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -159,7 +161,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-          cache: npm
+          # Pushes only: setup-node saves its npm cache from every run that
+          # misses, and each pull request's copy (about 80 MB a system) is
+          # readable by that pull request alone and evicted the branches'
+          # Rust caches. npm ci without it takes about 20 s more.
+          cache: ${{ github.event_name == 'push' && 'npm' || '' }}
           cache-dependency-path: clients/tui/package-lock.json
 
       - name: cargo zigbuild
@@ -179,11 +185,17 @@ jobs:
           # A release bakes in its tag as the registry ref. Called from
           # release.yml, GITHUB_REF_NAME is the caller's ref, not the tag.
           H7_BUILD_REF: ${{ inputs.tag }}
-        run: scripts/build
+          # What --version says: the caller's version, else (empty) the
+          # Cargo.toml one, and the commit (server/h7-server/build.rs and
+          # clients/tui/scripts/build.ts).
+          H7_BUILD_VERSION: ${{ steps.version.outputs.says }}
+          H7_BUILD_COMMIT: ${{ steps.version.outputs.commit }}
+        run: devtools/scripts/build
 
       - name: Smoke test
         env:
-          BASE: ${{ steps.version.outputs.base }}
+          SAYS: ${{ steps.version.outputs.says || steps.version.outputs.base }}
+          COMMIT: ${{ steps.version.outputs.commit }}
           GLIBC: ${{ matrix.glibc }}
         run: |
           set -euo pipefail
@@ -193,14 +205,14 @@ jobs:
           # `+testkit` here, and fails: a release must never be one.
           server="$("dist/h7-server$exe" --version | tr -d '\r')"
           echo "$server"
-          if [ "$server" != "h7-server $BASE" ]; then
-            echo "::error::h7-server --version printed '$server', expected 'h7-server $BASE'."
+          if [ "$server" != "h7-server $SAYS+$COMMIT" ]; then
+            echo "::error::h7-server --version printed '$server', expected 'h7-server $SAYS+$COMMIT'."
             exit 1
           fi
           # The C runtime is linked in (.cargo/config.toml): a Windows
           # without the Visual C++ redistributable runs h7-server too.
           if [ "$RUNNER_OS" = "Windows" ]; then
-            dlls="$(python scripts/pe-imports.py dist/h7-server.exe | tr -d '\r')"
+            dlls="$(python .github/scripts/pe-imports.py dist/h7-server.exe | tr -d '\r')"
             echo "h7-server.exe imports: $(echo "$dlls" | tr '\n' ' ')"
             if echo "$dlls" | grep -qiE '^(vcruntime|msvcp)[0-9]'; then
               echo "::error::h7-server.exe imports the Visual C++ runtime DLLs; it must link the C runtime statically."
@@ -218,8 +230,8 @@ jobs:
           fi
           client="$("dist/h7$exe" --version | tr -d '\r')"
           echo "$client"
-          if [ "$client" != "h7 $BASE" ]; then
-            echo "::error::h7 --version printed '$client', expected 'h7 $BASE'."
+          if [ "$client" != "h7 $SAYS+$COMMIT" ]; then
+            echo "::error::h7 --version printed '$client', expected 'h7 $SAYS+$COMMIT'."
             exit 1
           fi
 
@@ -239,6 +251,12 @@ jobs:
           cp -R dist/h7up "$out/$name/h7up"
           cp LICENSE "$out/$name/"
           if [ -f CHANGELOG.md ]; then cp CHANGELOG.md "$out/$name/"; fi
+          # The plugin API types, for plugin authors' editors: h7-server
+          # plugin types copies share/h7/types/h7.d.luau into a plugin's
+          # types/ (plugin API v3 16.2). Windows runners name it python.
+          py=python3
+          if [ "$RUNNER_OS" = "Windows" ]; then py=python; fi
+          "$py" devtools/docs/examples.py bundle --out "$out/$name/share/h7/types/h7.d.luau"
           cat > "$out/$name/README.txt" <<EOF
           h7 $VERSION ($TARGET)
 
@@ -250,6 +268,9 @@ jobs:
           fake-claude, scenarios/
                       a stand-in for Claude with scripted sessions, for
                       h7 plugin play (a playground for plugin authors)
+          share/h7/types/
+                      the plugin API's Luau types, which h7 plugin types
+                      copies into a plugin folder for editors
 
           Keep these together, and put this folder on your PATH.
 
@@ -273,6 +294,8 @@ jobs:
           mkdir -p "$out/$server"
           cp "dist/h7-server$exe" LICENSE "$out/$server/"
           cp -R dist/h7pkg "$out/$server/h7pkg"
+          mkdir -p "$out/$server/share/h7"
+          cp -R "$out/$name/share/h7/types" "$out/$server/share/h7/types"
           if [ "$RUNNER_OS" != "Windows" ]; then
             cp packaging/systemd/h7-server.service "$out/$server/"
           fi
@@ -282,6 +305,8 @@ jobs:
           h7-server   the server: clients (h7) connect to it on this machine,
                       at ~/.h7/h7.sock (a named pipe on Windows), or over SSH
           h7pkg/      the plugin install handler (needs Python 3.9+)
+          share/h7/types/
+                      the plugin API's Luau types, for plugin authors
 
           The full archive, h7-$VERSION-$TARGET, adds the terminal client
           and h7 update.
@@ -290,6 +315,12 @@ jobs:
           EOF
           cd "$out"
           for folder in "$name" "$server"; do
+            # Each archive lists the types folder, or the release fails.
+            ls -l "$folder/share/h7/types"
+            if [ ! -s "$folder/share/h7/types/h7.d.luau" ]; then
+              echo "::error::$folder has no share/h7/types/h7.d.luau."
+              exit 1
+            fi
             if [ "$RUNNER_OS" = "Windows" ]; then
               archive="$folder.zip"
               7z a -tzip "$archive" "$folder" > /dev/null

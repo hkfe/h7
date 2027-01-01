@@ -7,15 +7,23 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-h7-claude = { path = "../../server/h7-claude" }
-h7-core = { path = "../../server/h7-core" }
-h7-lua = { path = "../../server/h7-lua" }
-serde.workspace = true
+h7-backend-acp = { path = "../../server/backends/acp" }
+h7-backend-claude = { path = "../../server/backends/claude" }
+h7-backend-codex = { path = "../../server/backends/codex" }
+h7-backend-contract = { path = "../../server/backends/contract" }
 serde_json.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
-toml.workspace = true
+bytes.workspace = true
+# tests/it/seeds_kernel.rs includes server/kernel/fuzz/checks.rs.
+h7-kernel = { path = "../../server/kernel" }
+# tests/it/seeds_wire.rs includes server/wire/fuzz/{frame,codec}.rs: these are their deps.
+arbitrary.workspace = true
+h7-wire = { path = "../../server/wire" }
+prost.workspace = true
+tokio-util.workspace = true
+# tests/it/seeds_services_gen.rs includes server/services/gen/fuzz/checks.rs.
+h7-services-gen = { path = "../../server/services/gen" }
 
 [lints]
 workspace = true

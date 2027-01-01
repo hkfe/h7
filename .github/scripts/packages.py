@@ -22,7 +22,7 @@ file next to h7 (brew, scoop, deb), so `h7 update` says which package
 manager updates it instead of updating it itself. tag-release.yml copies
 the formula and the manifests into this repository (HomebrewFormula/,
 packaging/scoop/, packaging/winget/), which serves the tap and the Scoop
-install: docs/packages.md.
+install: docs/reference/packages.md.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ import tarfile
 import time
 from pathlib import Path
 
-DESCRIPTION = "Terminal UI and server for Claude Code"
+DESCRIPTION = "Terminal UI and server for the coding agents you already use"
 LICENSE = "MIT"
 WINGET_ID = "hkfe.H7"
 WINGET_MANIFEST = "1.28.0"
@@ -135,8 +135,10 @@ def homebrew(archives: dict[str, Archive], version: str, repo: str) -> str:
         "\n"
         "  def caveats\n"
         "    <<~EOS\n"
-        "      h7 needs Claude Code (claude) on your PATH, and Python 3.9 or newer\n"
-        "      to install plugins. Update it with: brew upgrade h7\n"
+        "      h7 runs the agent CLI you already use: Claude Code (claude) by\n"
+        "      default, or Codex, Gemini CLI or OpenCode once turned on in\n"
+        "      config.toml. It needs at least one installed and signed in, and\n"
+        "      Python 3.9 or newer to install plugins. Update it with: brew upgrade h7\n"
         "    EOS\n"
         "  end\n"
         "\n"
@@ -168,7 +170,7 @@ def scoop(archives: dict[str, Archive], version: str, repo: str) -> str:
         "description": DESCRIPTION,
         "homepage": f"https://github.com/{repo}",
         "license": LICENSE,
-        "notes": "h7 needs Claude Code (claude) on your PATH, and Python 3.9 or newer to install plugins. To update: close H7, run h7 stop, then scoop update h7",
+        "notes": "h7 runs the agent CLI you already use: Claude Code (claude) by default, or Codex, Gemini CLI or OpenCode once turned on in config.toml. It needs at least one installed and signed in, and Python 3.9 or newer to install plugins. To update: close H7, run h7 stop, then scoop update h7",
         "architecture": arch,
         "bin": ["h7.exe", "h7-server.exe"],
         "post_install": ["Set-Content -Path \"$dir\\packaged-by\" -Value 'scoop' -Encoding ascii"],
@@ -368,9 +370,10 @@ def deb(archive: Archive, repo: str, mtime: int | None = None) -> tuple[str, byt
         "Priority: optional\n"
         f"Homepage: https://github.com/{repo}\n"
         f"Description: {DESCRIPTION}\n"
-        " H7 runs Claude Code chats in a terminal UI (h7), served by a\n"
+        " H7 runs coding-agent chats in a terminal UI (h7), served by a\n"
         " long-running server (h7-server) that keeps them going between windows.\n"
-        " It needs Claude Code (claude) on the PATH.\n"
+        " It runs the agent CLI you already use: Claude Code (claude) by default,\n"
+        " or Codex, Gemini CLI or OpenCode once turned on in config.toml.\n"
     )
     md5sums = "".join(
         f"{hashlib.md5(body).hexdigest()}  {name[2:]}\n" for name, body in sorted(data.items())

@@ -1,0 +1,11 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "active": true,
+    "externalBin": ["target/package/h7-server"],
+    "resources": {
+      "target/package/LICENSE.txt": "LICENSE.txt",
+      "target/package/THIRD-PARTY.txt": "THIRD-PARTY.txt"
+    }
+  }
+}

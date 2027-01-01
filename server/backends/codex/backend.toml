@@ -1,0 +1,122 @@
+# The Codex CLI's app-server over stdio (spec 11).
+[backend]
+id = "codex"
+name = "Codex"
+kind = "cli"
+protocol = "codex-app-server"
+
+[capabilities]
+# 0.5 refused Codex forks. H7 asks thread/fork and falls back to a new
+# thread; set true once a devtools/drift recording shows codex-cli answers it
+# (Plan 6B Decision 7).
+fork = false
+resume = true
+# Collaboration agents: synthetic fixture only, see
+# tests/fixtures/codex-0.178.0/README.md.
+subagents = "mirrored"
+sandbox_modes = ["read-only", "workspace-write", "danger-full-access"]
+images = true
+text_deltas = true
+thinking = true
+steer = false
+cost = false
+context = true
+usage_limits = true
+mode_live = true
+model_live = true
+questions = true
+# It continues a thread another backend started (catalog Provider.takes_over).
+takes_over = true
+effort = "per-turn"
+# No efforts list: each model in the live catalog (model/list) carries its
+# own effort option, from supportedReasoningEfforts (client parity).
+
+# Which tool calls H7's tool.check hook sees (plugin API v3 8.6): only
+# the ones Codex asks about; the rest run without H7 seeing them first.
+[hooks]
+tool_check = "asked"
+
+# How the agent gets plugin tools (plugin API v3 14.1): H7's MCP endpoint
+# for the thread, over streamable HTTP, as mcp_servers config overrides at
+# each thread start, resume and fork. Codex reads the token from
+# H7_MCP_TOKEN.
+[tools]
+plugin_tools = "mcp"
+transport = "http"
+
+[[modes]]
+id = "default"
+name = "default"
+description = "Read-only sandbox: ask before edits and commands that write"
+h7 = "default"
+
+[[modes]]
+id = "acceptEdits"
+name = "acceptEdits"
+description = "Edit in the workspace without asking; ask before anything beyond it"
+h7 = "acceptEdits"
+
+[[modes]]
+id = "plan"
+name = "plan"
+description = "Read and plan in a read-only sandbox"
+h7 = "plan"
+
+[[modes]]
+id = "bypassPermissions"
+name = "bypassPermissions"
+description = "Full access without approvals"
+h7 = "bypassPermissions"
+bypass = true
+
+[install]
+program = "codex"
+min_version = "0.178.0"
+checked_version = "0.178.0"
+version_args = ["--version"]
+hint = "Install the Codex CLI: npm install -g @openai/codex"
+
+# Added accounts: one login folder each. The main login keeps the server's
+# environment.
+[accounts]
+folder_env = "CODEX_HOME"
+login = ["login"]
+logout = ["logout"]
+status = ["login", "status"]
+login_files = ["auth.json"]
+default_folder = ".codex"
+new_folder = """
+This account starts without your usual settings, skills, MCP servers, allow
+rules and AGENTS.md."""
+# By prefix: keys, tokens, base URLs, the organisation, and CODEX_SQLITE_HOME,
+# which would make accounts share one state database.
+clear_env = ["CODEX_*", "OPENAI_*"]
+# A company network's own certificate; it picks no login.
+keep_env = ["CODEX_CA_CERTIFICATE"]
+
+# Another provider or address takes the requests away from the login.
+[accounts.settings]
+project = [".codex/config.toml"]
+folder = ["config.toml"]
+keys = ["model_provider", "openai_base_url", "chatgpt_base_url"]
+
+# Plan 6B: send this only when the user set it. Otherwise send the live
+# model's own default effort (model/list defaultReasoningEffort), as 0.5 did.
+# The choices come from that model's supportedReasoningEfforts, never from
+# a list here, so this is a free string with no default.
+[settings.effort]
+type = "string"
+description = "Reasoning effort for each turn (one of the model's efforts)"
+
+# How a thread's history reaches Codex when a thread moves here (routes
+# spec 7.3): the tokens its own system prompt and tools take. A backend
+# with this table takes a thread over.
+[seed]
+reserve_tokens = 16000
+
+# Windows for models whose model/list entry gives none. A model in
+# neither takes the window its last turn ran with, which the catalog
+# keeps.
+[seed.windows]
+"gpt-5" = 272000
+"gpt-5-codex" = 272000

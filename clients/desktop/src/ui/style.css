@@ -1,0 +1,49 @@
+/* The page's style. In files: the content security policy allows no inline style.
+   base.css has what is common to all, the window, the top bar and the foot;
+   lists.css the sidebar and the chat list; chat.css the transcript, its
+   rows, Markdown, the home screen and the cards; approve.css and question.css
+   their answers; menu.css a button's menu. A later file has the last word.
+
+   The classes the components and these files agree on; state goes in data attributes.
+   window      .window[data-link][data-side=open|hidden] .scrim .main[data-inside] .start .gone
+   topbar      .topbar[data-inside][data-home] .side-open .title[data-renames](-name -field) .back .slash .agent-state .topbar-end .hints
+   foot        .foot .foot-problem (words, and a button) .say(.say-text .say-hint .say-end) .meta[data-mode] .mode .own .usage .meter
+   sidebar     .sidebar .side-head(.side-icon .side-hide) .side-scroll > .side-section(h2 .side-note .side-back) .side-first .side-none .side-list
+               .side-ways(.side-count) .side-foot > .side-user(.side-avatar[data-link] .link-dot .side-name .side-link) .side-menu(.side-server .side-version)
+               .group[data-tone] .group-name .group-count
+               .thread-row[data-menu] > .thread[data-mark][data-current][data-all](.mark .thread-title .thread-pin .thread-agents .thread-time .thread-note) .thread-more
+   home        .home .logo .problem .notice .recent(-n -title -pin -folder -time)
+   chats       .picker(-head -list -foot -filter -title -pin -folder -time) .picker-row[data-current]
+   transcript  .transcript (scrolls) .column (--column in base.css, in its middle) .blocks .block-place .below
+   rows        .block .items[data-in=batch] .user .context .answer(-by) .thought .route[data-tone] .notice[data-level](-clear) .worked
+               .tool[data-kind][data-state=running|waiting|done|failed|interrupted]
+                 > .mark .verb .target .said .result .chevron[data-open][data-none]
+               .body[data-kind=diff|lines] .row[data-sign=add|del] > .row-n .row-sign .row-text .row-over; .more; [data-tone] on a Bit
+   markdown    .md, plain elements in it, .code[data-kind] for a CodeBit, .code-block, .task
+   cards       .card(-head -title -from -count -asked -body -more -part -name -what -about -cut -question) .escape
+   answers     .answers > .answers-body (scrolls); button.answer[data-current][aria-disabled] > .answer-n .answer-tick[data-on] .answer-text(.answer-label .answer-note) .answer-hint
+               .answer-edit .answer-field(.answer-name .answer-exact[data-changed] .answer-hides) .answer-changed
+               .answer-buttons .answer-said[data-kind] .card-keys
+   question    .steps > .step[aria-current][data-answered] > .step-mark .step-name; .review
+   menu        .menu-root .menu[data-side=below] .menu-item > .menu-label .menu-note; .mode-said
+    writing     ./write.css says its own
+   over it     .tell .panel .float .context-menu .lacks and more: see daily.css
+   agents      ./swarm.css says its own, the sidebar and the page; its timeline ./timeline.css
+   lists       ./pick.css has the models' list, and the fields of the settings
+   plugins     ./plugin_ui.css says its own
+   anywhere    .said (only for a screen reader), .mark[data-mark], .key (a key's name), .icon (in squares), .side-icon (its button), .backend (the coding agent, but for Claude Code), .button, .button-row (a <button> that looks like a row), .quiet (dim words) */
+
+@import "./tokens.css";
+@import "./fonts.css";
+@import "./base.css";
+@import "./lists.css";
+@import "./chat.css";
+@import "./approve.css";
+@import "./question.css";
+@import "./menu.css";
+@import "./write.css";
+@import "./daily.css";
+@import "./swarm.css";
+@import "./timeline.css";
+@import "./pick.css";
+@import "./plugin_ui.css";

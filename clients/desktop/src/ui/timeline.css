@@ -1,0 +1,240 @@
+/* The agents' page as a timeline (timeline.tsx); what it shares with the table is in swarm.css. The class names:
+   .agents-table[data-view="time"] > .time-head > .time-days(.time-step[data-back]) .time-axis(span[data-minor][data-late] .time-end)
+     .agents-rows > .agents-all > .time-lines(i .time-end[data-live]), .agents-row[data-mark] > .agents-name .time-bar[data-running][data-under][data-waits](i) .agents-time[data-long] */
+
+.agents-table[data-view="time"] :is(.agents-columns, .agents-row),
+.time-lines {
+  grid-template-columns: minmax(0, 3fr) minmax(0, 7fr) 56px;
+}
+
+/* It would read as the first bar; the filters count the same. Its room stays, so that nothing jumps. */
+.agents-page:has(> [data-view="time"]) > .swarm-bar {
+  visibility: hidden;
+}
+
+.time-head {
+  font-variant-numeric: tabular-nums;
+}
+
+/* No label is nearer to the start: half of it would be over the arrow there. */
+.time-axis {
+  --edge: 14px;
+
+  position: relative;
+  grid-column: 2;
+  align-self: stretch;
+  line-height: 32px;
+  white-space: nowrap;
+}
+
+.time-axis > span {
+  position: absolute;
+  transform: translateX(-50%);
+}
+
+.time-axis > .time-end {
+  right: 0;
+  color: var(--color-t0);
+  transform: none;
+}
+
+/* "now" stands there. */
+.time-axis > [data-late] {
+  visibility: hidden;
+}
+
+/* The day, and the way to those before and after it. */
+.time-days {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  color: var(--color-t0);
+  white-space: nowrap;
+}
+
+.time-step {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  color: var(--color-t2);
+  place-items: center;
+}
+
+.time-step[data-back] {
+  transform: scaleX(-1);
+}
+
+.time-step:hover:enabled {
+  background: var(--color-faint);
+  color: var(--color-t0);
+}
+
+.time-step:disabled {
+  opacity: 0.35;
+}
+
+/* The same room as the totals have in the table. */
+.agents-ranges {
+  display: flex;
+  gap: 4px;
+}
+
+.agents-ranges ~ .agents-totals {
+  display: none;
+}
+
+.agents-all {
+  position: relative;
+}
+
+/* Over what a row under the pointer is filled with, and under the bars. */
+.time-lines {
+  position: absolute;
+  z-index: 0;
+  inset: -4px 0 0;
+  display: grid;
+  column-gap: 16px;
+  padding: 0 8px;
+  pointer-events: none;
+}
+
+.time-lines > div {
+  position: relative;
+  grid-column: 2;
+}
+
+.time-lines i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--color-hair);
+}
+
+.time-lines .time-end {
+  right: 0;
+}
+
+.time-lines [data-live] {
+  background: var(--color-t3);
+}
+
+.time-bar {
+  position: relative;
+  z-index: 1;
+  align-self: stretch;
+}
+
+.time-bar > i {
+  position: absolute;
+  top: 9px;
+  min-width: 3px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--color-t3);
+}
+
+/* It has agents under it. */
+.time-bar[data-under] > i {
+  top: 7px;
+  height: 14px;
+}
+
+/* How it ended is at its end: quieter than one that waits. */
+[data-mark="failed"] > .time-bar > i {
+  border-right: 3px solid var(--color-err);
+  background: color-mix(in srgb, var(--color-err) 40%, var(--color-bg));
+}
+
+[data-mark="stopped"] > .time-bar > i {
+  border: 1px solid var(--color-t3);
+  background: var(--color-t4);
+}
+
+/* Its own work or, while it is closed, that of its swarm goes on. */
+.time-bar[data-running] > i {
+  border: 1px solid var(--color-agent);
+  background: var(--color-bg);
+}
+
+[data-mark="needs"] > .time-bar > i {
+  border: 0;
+  background: var(--color-accent);
+}
+
+/* One that a closed swarm hides waits: the mark of that, where now is. */
+.time-bar[data-waits]::after {
+  content: "";
+  position: absolute;
+  top: 10px;
+  right: 5px;
+  width: 8px;
+  height: 8px;
+  border-radius: 1px;
+  background: var(--color-accent);
+  transform: rotate(45deg);
+}
+
+[data-view="time"] .agents-time[data-long] {
+  color: var(--color-t0);
+}
+
+[data-view="time"] :is([data-mark="needs"] > .agents-time, [data-waits] + .agents-time) {
+  color: var(--color-accent);
+}
+
+/* The ring of the keys is over the hairlines. */
+[data-view="time"] .agents-row:focus-visible {
+  position: relative;
+  z-index: 1;
+}
+
+/* As narrow as in swarm.css. */
+@media (max-width: 720px), (min-width: 760px) and (max-width: 992px) {
+  .time-axis {
+    --edge: 22px;
+  }
+
+  .time-axis > [data-minor] {
+    display: none;
+  }
+
+  .time-days {
+    justify-content: flex-start;
+    gap: 0;
+  }
+
+  .agents-head {
+    flex-wrap: wrap;
+    row-gap: 0;
+    height: auto;
+    padding-block: 8px;
+  }
+
+  .agents-views {
+    flex: 1;
+  }
+
+  /* A line of their own, their words under the heading's. */
+  .agents-filters {
+    flex-basis: 100%;
+    order: 1;
+    margin-left: -8px;
+  }
+
+  .agents-table[data-view="time"] :is(.agents-columns, .agents-row),
+  .time-lines {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 48px;
+    column-gap: 8px;
+  }
+}
+
+@media (forced-colors: active) {
+  .time-bar > i,
+  .time-bar::after,
+  .time-lines i {
+    forced-color-adjust: none;
+  }
+}

@@ -1,0 +1,26 @@
+[package]
+name = "h7-test-support"
+description = "Dev-only helpers for H7 0.6 tests: proptest case counts, the paused tokio clock, temp folders."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# `prop::config`, a proptest config with the layer-1 case count.
+proptest = ["dep:proptest"]
+# `clock`, helpers for tokio's paused clock.
+tokio = ["dep:tokio"]
+
+[dependencies]
+proptest = { workspace = true, optional = true }
+tempfile.workspace = true
+tokio = { workspace = true, optional = true, features = ["rt", "time", "macros", "test-util"] }
+
+[dev-dependencies]
+# The crate's own tests cover every module, whatever features are on.
+proptest.workspace = true
+tokio = { workspace = true, features = ["rt", "time", "macros", "test-util"] }
+
+[lints]
+workspace = true

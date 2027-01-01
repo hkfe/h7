@@ -1,0 +1,55 @@
+[package]
+name = "h7-store"
+description = "H7 0.6 store: hash-chained thread logs, blobs, redb indexes, search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# Fakes, boundary traits and contract-suite harnesses (`h7_store::testing`).
+testing = []
+
+[dependencies]
+h7-errors = { workspace = true }
+h7-kernel = { path = "../kernel" }
+blake3 = { workspace = true }
+bytes = { workspace = true }
+redb = { workspace = true }
+tantivy = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+# The crate's own tests see the fakes.
+h7-store = { path = ".", features = ["testing"] }
+# The kernel's fakes and contract suites (`h7_kernel::testing`).
+h7-kernel = { path = "../kernel", features = ["testing"] }
+proptest = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
+
+# For a `cfg(shuttle)` model of the syncer; not built otherwise.
+[target.'cfg(shuttle)'.dev-dependencies]
+shuttle = "0.8"
+
+[[bench]]
+name = "cold_wake"
+harness = false
+
+[[bench]]
+name = "budget"
+harness = false
+
+[[bench]]
+name = "log"
+harness = false
+
+[[bench]]
+name = "blob"
+harness = false
+
+[lints]
+workspace = true

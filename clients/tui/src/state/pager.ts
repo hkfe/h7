@@ -18,7 +18,7 @@
 //  ↑↓ pgup pgdn home end · / search · n next · c copy · q close
 
 import type { Key } from "../input/key"
-import type { ToolView } from "../protocol"
+import type { ToolView } from "../model"
 import type { Card } from "./cards"
 import { type Line, type Style, UNSEEN, append, cutTo, fill, graphemes, span, width, wrapKeep } from "../view/text"
 import { CUT_NOTE, type Mark, type Tool, absolute, knownStart, markOf, running, serverCut, stripAnsi, toolView } from "../view/tools"

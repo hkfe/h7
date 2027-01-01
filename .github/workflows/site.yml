@@ -1,72 +1,74 @@
 name: Site
 
-# h7.adam.lol: site/ is served by Vercel (vercel.json), whose build is
-# scripts/site-build.sh: it copies in packaging/install/install.sh and
+# h7.adam.lol: site/ is served by Vercel (site/vercel.json), whose build is
+# devtools/scripts/site-build.sh: it copies in packaging/install/install.sh and
 # install.ps1 (h7.adam.lol/install.sh, /install.ps1), builds the docs
 # (h7.adam.lol/docs, devtools/docs/build.py), builds the plugin library
-# (h7.adam.lol/plugins, devtools/docs/library.py), overlays the reviewed
-# design (site-next/), builds the changelog page (h7.adam.lol/changelog,
-# devtools/docs/changelog.py) and checks that relative links resolve. Runs
-# that same build, checks the plugin docs' Luau examples
-# (devtools/docs/examples.py) and checks vercel.json is valid JSON.
+# (h7.adam.lol/plugins, devtools/docs/library.py), checks that relative links
+# resolve, overlays the reviewed design (site-next/,
+# devtools/scripts/site-next-overlay.py) and puts what is served in
+# site/dist/. Runs that same build, checks the plugin docs' Luau examples
+# (devtools/docs/examples.py), runs the tests of the functions (site/api/,
+# h7.adam.lol/api/tokens) and checks site/vercel.json is valid JSON.
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "site/**"
-      - "site-next/**"
-      - "CHANGELOG.md"
-      - "api/**"
-      - "tests/tokens.test.mjs"
-      - "scripts/site-next-overlay.py"
-      - "vercel.json"
-      - "scripts/check-site-links.sh"
+      - "devtools/scripts/check-site-links.sh"
       - "packaging/install/install.*"
       - ".github/workflows/site.yml"
-      - "scripts/site-build.sh"
+      - "devtools/scripts/site-build.sh"
+      - "devtools/scripts/site-next-overlay.py"
+      - "site-next/**"
+      - "CHANGELOG.md"
       - "devtools/docs/**"
       - "docs/guide/**"
       - "docs/plugins/**"
       - "clients/tui/test/snapshots/view_gallery.txt"
-      - "server/h7-api/types/**"
-      - "tools/plugin-toolchain.toml"
-      - "plugin-registry/index.json"
+      - "devtools/docs/types/**"
+      - "devtools/plugins/plugin-toolchain.toml"
       - "plugins/**"
       - "devtools/registry/build_index.py"
+      - "devtools/registry/quality.py"
   push:
     branches: [staging, master]
     paths:
       - "site/**"
-      - "site-next/**"
-      - "CHANGELOG.md"
-      - "api/**"
-      - "tests/tokens.test.mjs"
-      - "scripts/site-next-overlay.py"
-      - "vercel.json"
-      - "scripts/check-site-links.sh"
+      - "devtools/scripts/check-site-links.sh"
       - "packaging/install/install.*"
       - ".github/workflows/site.yml"
-      - "scripts/site-build.sh"
+      - "devtools/scripts/site-build.sh"
+      - "devtools/scripts/site-next-overlay.py"
+      - "site-next/**"
+      - "CHANGELOG.md"
       - "devtools/docs/**"
       - "docs/guide/**"
       - "docs/plugins/**"
       - "clients/tui/test/snapshots/view_gallery.txt"
-      - "server/h7-api/types/**"
-      - "tools/plugin-toolchain.toml"
-      - "plugin-registry/index.json"
+      - "devtools/docs/types/**"
+      - "devtools/plugins/plugin-toolchain.toml"
       - "plugins/**"
       - "devtools/registry/build_index.py"
+      - "devtools/registry/quality.py"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
+  # A newer push to a pull request or a work branch cancels the older run.
+  # Pushes to master, staging and core-0.6 never cancel each other.
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || !contains(fromJSON('["refs/heads/master","refs/heads/staging","refs/heads/core-0.6"]'), github.ref) }}
 
 jobs:
   site:
+    # Not on the core-0.6 to staging sync pull request unless labelled
+    # `ci:sync` (core-0.6's own push runs test those commits), and not on
+    # a draft: marking it ready for review runs this.
+    if: (github.event_name != 'pull_request' || github.head_ref != 'core-0.6' || contains(github.event.pull_request.labels.*.name, 'ci:sync')) && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -79,8 +81,9 @@ jobs:
           python-version: "3.12"
       - name: The Vercel build (install scripts, the docs, the link check)
         run: |
-          test "$(jq -r .buildCommand vercel.json)" = "bash scripts/site-build.sh"
-          bash scripts/site-build.sh
+          test "$(jq -r .buildCommand site/vercel.json)" = "bash ../devtools/scripts/site-build.sh"
+          test "$(jq -r .outputDirectory site/vercel.json)" = "dist"
+          (cd site && bash ../devtools/scripts/site-build.sh)
       - name: The docs were built
         run: test -s site/docs/index.html && test -s site/docs/guide/install.html
       - name: The plugin docs were built
@@ -88,9 +91,24 @@ jobs:
           for page in index first-plugin reactive-ui testing publishing editors migrating components directory; do
             test -s "site/docs/plugins/$page.html"
           done
-      # The guides' Luau blocks (docs/plugins/guide, not the reference):
-      # parsed, and the whole files type-checked against the author bundle
-      # once apigen writes it (server/h7-api/types).
+          for page in hooks events error-classes; do
+            test -s "site/docs/plugins/api/$page.html"
+          done
+      # llms.txt at the docs root lists every plugin page by its plain
+      # text copy (devtools/docs/llms.py, plugin API v3 16.4).
+      - name: llms.txt and the plain text pages were built
+        run: |
+          test -s site/docs/llms.txt
+          grep -q "https://h7.adam.lol/docs/plugins/api/hooks.md" site/docs/llms.txt
+          for page in plugins/first-plugin plugins/api/index plugins/api/hooks plugins/api/events; do
+            test -s "site/docs/$page.md"
+          done
+          test -s site/dist/docs/llms.txt
+      # The guides' Luau blocks (docs/plugins/guide) and those of the
+      # reference pages h7-services-gen writes (docs/plugins/api): parsed,
+      # and the whole files type-checked, a guide's against the author
+      # bundle (devtools/docs/types), a plugin page's and a reference
+      # page's against plugin API 3.
       - name: The plugin docs' examples
         run: |
           python devtools/docs/examples.py fetch --dest "$RUNNER_TEMP/luau"
@@ -102,20 +120,25 @@ jobs:
       # Released versions only, never [Unreleased] (devtools/docs/changelog.py).
       - name: The changelog page was built
         run: |
-          test -s site/changelog/index.html && test -s site/changelog/feed.xml
-          ! grep -q 'id="vunreleased"' site/changelog/index.html
+          test -s site/dist/changelog/index.html && test -s site/dist/changelog/feed.xml
+          ! grep -q 'id="vunreleased"' site/dist/changelog/index.html
       - name: The install scripts are served
         run: test -s site/install.sh && test -s site/install.ps1
-      # The plugin library is library.py's own pages, not the snapshot's,
-      # with the design's stylesheets beside them; the review assets are
-      # not served.
+      # site/dist/ is what Vercel serves: the pages, with the reviewed
+      # design overlaid, not the functions' sources, their tests, vercel.json
+      # or site-next's review assets.
       - name: What is served
         run: |
-          grep -q 'class="pl-grid"' site/plugins/index.html && grep -q 'class="wrap pl-page"' site/plugins/git.html
-          test -s site/home.css && test -s site/pages.css && test -s site/plugins.css
-          test -s site/next-site.js && test -s site/next-release-note.css
-          test ! -e site/lab && test ! -e site/_shots
-      - name: Token counter tests
-        run: node --test tests/tokens.test.mjs
+          test -s site/dist/index.html && test -s site/dist/docs/index.html
+          test -s site/dist/install.sh && test -s site/dist/install.ps1
+          test -s site/dist/next-site.js && test -s site/dist/next-release-note.css
+          test ! -e site/dist/lab && test ! -e site/dist/_shots
+          # The plugin library is library.py's own pages, not the snapshot's,
+          # with the design's stylesheets beside them.
+          grep -q 'class="pl-grid"' site/dist/plugins/index.html && grep -q 'class="wrap pl-page"' site/dist/plugins/git.html
+          test -s site/dist/home.css && test -s site/dist/pages.css && test -s site/dist/plugins.css
+          test ! -e site/dist/api && test ! -e site/dist/tests && test ! -e site/dist/vercel.json
+      - name: The functions' tests (h7.adam.lol/api/tokens)
+        run: node --test site/tests/*.test.mjs
       - name: vercel.json is valid JSON
-        run: jq empty vercel.json
+        run: jq empty site/vercel.json

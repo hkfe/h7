@@ -8,6 +8,10 @@ the headings follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-01
+
+**Overall:** H7 0.6.0 runs on a rebuilt core: a new server and protocol that the TUI talks to through one client SDK, and your 0.5 threads, approvals and plugins carry over on first start. Threads move between Claude Code, Codex, other agents and your accounts with their history, every error says what went wrong and what to do, and h7.adam.lol is redesigned with a plugin library and a changelog. Plugin API 3 lets plugins hook into prompts and tool calls, give tools to your agents and report their health, and you can pin a plugin, roll it back, or have a bad version switched off from the registry; the desktop app is not released yet.
+
 ### 1 January 2027
 
 - **Errors say what went wrong and what to do.** Every failure carries a
@@ -23,10 +27,12 @@ the headings follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Technical: `Hooks:On` and a `[hooks.<point>]` manifest table, with the
   points `prompt.before_send`, `tool.check` and `turn.on_stop`.
   Done by: Adam Bell (@hkfe)
-- **Plugin tools work.** A plugin's tools are listed from the start and
-  answered by its Luau handler, and a tool that runs past its timeout is
-  stopped.
-  Technical: `[tools.<name>]` plus `Tools:Handle(name, fn)`.
+- **Plugin tools reach your agents.** A plugin's tools are listed from the
+  start, answered by its Luau handler, and offered to Claude Code, Codex and
+  ACP agents through one H7 MCP endpoint per thread, behind the approval
+  gate. A tool that runs past its timeout is stopped.
+  Technical: `[tools.<name>]` plus `Tools:Handle(name, fn)`; agents call
+  `mcp__h7__<plugin>_<tool>`.
   Done by: Adam Bell (@hkfe)
 - **The status line is a plugin** again, showing context, cost and limits
   per thread.
@@ -39,6 +45,48 @@ the headings follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   triggers, enforced API levels and `deprecate()`.
   Done by: Adam Bell (@hkfe)
 - **A redesigned website.** h7.adam.lol has a new design.
+  Done by: Adam Bell (@hkfe)
+- **Plugins report their health.** A plugin can say it is not working
+  before you run into it: `/plugin` and `h7 plugin health` list each
+  plugin's problems and what to do about them.
+  Technical: `src/health.luau` returns `{ Level, Text, Next?, Code? }`,
+  run after load and every 10 minutes; `plugins.health`.
+  Done by: Adam Bell (@hkfe)
+- **Pin a plugin, or roll it back.** `/plugin pin <name>` holds a plugin at
+  the version you have until `/plugin unpin <name>`. H7 keeps the last three
+  builds of each plugin: `/plugin rollback <name>` moves back one, and an
+  update that fails within 10 minutes rolls back on its own.
+  Technical: lock format 3 (`pinned` is a version); `plugins.pin`,
+  `plugins.unpin` and `plugins.rollback`.
+  Done by: Adam Bell (@hkfe)
+- **Bad plugin versions can be switched off.** H7 reads the registry's
+  signed revocation feed at start and every 6 hours, stops a revoked plugin
+  and offers the fixed version, even offline once it has seen the feed.
+  Technical: new error code `h7/plugin_revoked`.
+  Done by: Adam Bell (@hkfe)
+- **Several accounts of one provider.** Add them with `h7 account add`
+  and move a thread between them with `/account`. Only you switch; H7 never
+  does it by itself.
+  Done by: Ultan Breslin (@Bressie10)
+- **Plugin settings per chat and per repo.** The settings form, opened in
+  a chat, can save a value for that chat only (Ctrl+T) or reset it to the
+  global one (Ctrl+G), and shows where each value comes from. A repo's
+  `.h7/config.toml` can suggest plugin settings, which apply only once you
+  accept them.
+  Technical: `catalog.set` takes `layer` and `thread`; `Settings:For(thread or folder)`.
+  Done by: Adam Bell (@hkfe)
+- **A plugin library and a changelog page.** h7.adam.lol/plugins lists
+  every plugin as cards you can search, filter and sort, each with what it
+  asks for and how to install it, and h7.adam.lol/changelog shows each
+  release by day, with an Atom feed.
+  Done by: Adam Bell (@hkfe)
+- **A faster loop for plugin authors.** `h7 plugin dev` runs a folder in
+  your H7 until Ctrl+C, `h7 plugin fork` copies an installed plugin to
+  change it in place, and `h7 plugin dry-run` and `h7 plugin types` round
+  it out. Plugins can run scheduled jobs, draw the picker for choice
+  questions, and wake on their first tool call, and "always allow" on a
+  plugin tool holds on every agent.
+  Technical: `[schedule.<name>]` with `Schedule:On`, `ui/picker`, `tool:` triggers.
   Done by: Adam Bell (@hkfe)
 - **Desktop: a problem shows its details and what can be done about it.**
   Done by: Ultan Breslin (@Bressie10)
@@ -201,9 +249,6 @@ the headings follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   do.
   Technical: `Backends:Usage(id)`.
   Done by: Ultan Breslin (@Bressie10)
-- **Plugin tools reach Claude Code threads.** Codex and ACP threads do not
-  get them yet.
-  Done by: Adam Bell (@hkfe)
 - **Plugin installs are signed and ask first.** `h7 plugin install` and
   `update` check the signed index and each build, and never fall back to
   unsigned files. H7 asks before an install or update adds permissions, and
@@ -221,7 +266,7 @@ the headings follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   crash.
   Done by: Adam Bell (@hkfe)
 - **Plugin fixes.** Small model calls no longer fail on models that think,
-  `h7 plugin check` installs the Luau tools itself, and `/dispatch` works.
+  and `/dispatch` works.
   Done by: Adam Bell (@hkfe)
 - **Window fixes.** Tool results fit narrow windows, `/fork` works on a busy
   machine, and an automatic title no longer replaces a name you gave.

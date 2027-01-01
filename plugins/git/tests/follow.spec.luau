@@ -155,3 +155,46 @@ describe("cut", function()
 		expect(utf8.len(Follow.cut(string.rep("€", 100), 50))).never:toBeNil()
 	end)
 end)
+
+describe("the head branch", function()
+	it("is the sixth field of the pr line", function()
+		local pr = Follow.parse("pr\t7\tOPEN\tMERGEABLE\thttps://x/pull/7\tfeature/login")
+		assert(pr)
+		expect(pr.headRefName):toBe("feature/login")
+	end)
+end)
+
+describe("encode", function()
+	it("keeps what was seen", function()
+		local seen: Follow.Seen = {
+			branch = "feat/a\tb",
+			pr = 12,
+			done = true,
+			checks = { "build https://x/1", "lint\\n" },
+			comments = { "c1", "c2" },
+			conflict = true,
+		}
+		local back = Follow.decode(Follow.encode(seen))
+		assert(back)
+		expect(back.branch):toBe("feat/a\tb")
+		expect(back.pr):toBe(12)
+		expect(back.done):toBe(true)
+		expect(back.conflict):toBe(true)
+		expect(#back.checks):toBe(2)
+		expect(back.checks[2]):toBe("lint\\n")
+		expect(back.comments[2]):toBe("c2")
+	end)
+
+	it("keeps a fresh thread", function()
+		local back = Follow.decode(Follow.encode(Follow.fresh("main")))
+		assert(back)
+		expect(back.branch):toBe("main")
+		expect(back.done):toBe(false)
+		expect(#back.checks):toBe(0)
+	end)
+
+	it("is nil for anything else", function()
+		expect(Follow.decode("")):toBeNil()
+		expect(Follow.decode("not this")):toBeNil()
+	end)
+end)

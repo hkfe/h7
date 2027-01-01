@@ -1,0 +1,9 @@
+{
+  "id": "intent.ask_groups",
+  "doc": "a pick's choices show under their group headings; keywords are only for search.",
+  "covers": [],
+  "steps": [
+    {"intent": {"kind": "INTENT_KIND_ASK", "ask": {"prompt": "h7://you/laptop/plugin/conformance/prompt/1", "form": "ASK_FORM_PICK", "question": "Check out which branch?", "choices": [{"id": "main", "label": "main", "group": "Local", "keywords": ["trunk"]}, {"id": "origin/dev", "label": "dev", "group": "Remote"}, {"id": "fix", "label": "fix", "group": "Local"}]}}, "expect": "done"},
+    {"mark": "groups", "expect": {"shows": ["Check out which branch?", "Local", "Remote", "main", "dev", "fix"]}}
+  ]
+}

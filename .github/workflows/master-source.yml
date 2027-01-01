@@ -11,6 +11,12 @@ on:
 
 permissions: {}
 
+concurrency:
+  # A newer push to a pull request or a work branch cancels the older run.
+  # Pushes to master, staging and core-0.6 never cancel each other.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || !contains(fromJSON('["refs/heads/master","refs/heads/staging","refs/heads/core-0.6"]'), github.ref) }}
+
 jobs:
   master-source:
     runs-on: ubuntu-latest
