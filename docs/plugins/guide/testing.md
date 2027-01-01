@@ -69,7 +69,7 @@ end)
 | `h:Stub(service, call, value or fn)` | how a fake service answers a call. See [Stubs](#stubs) |
 | `h:Emit(service, event, value)` | sends a service event to every subscriber. Returns how many subscribers it reached |
 | `h:Emit(thread, kind, body)` | appends an entry of log kind `kind` to `thread` (`thread/<id>`), which `Threads.Events` delivers typed, with its turn and backend. Returns its seq |
-| `h:Advance(ms)` | moves the clock on and runs every timer that comes due, in order |
+| `h:Advance(ms)` | moves the clock on and runs every timer and scheduled job that comes due, in order |
 | `h:Now()` | the clock, in Unix ms |
 | `h:Calls(service?)` | every call the fake services received, oldest first: `{ Service, Method, From, Args }` |
 | `h:Refused()` | every call of yours that H7 refused: `{ To, Action, Tool, Code }`. See [Grants and refusals](#grants-and-refusals) |
@@ -154,6 +154,14 @@ h:Advance(5 * 60_000 - 1)
 expect(h:Invoke("Reminded")):toBe(false)
 h:Advance(1)
 expect(h:Invoke("Reminded")):toBe(true)
+```
+
+The schedule service is real in the harness. `Schedule:Set` keeps a job on the same clock, and `h:Advance` fires it when it comes due: a lazy plugin wakes, and the job's `Schedule:On` handler runs with its 30 s deadline on that clock. A recurring job's run is moved by its jitter, up to 10 % of its period and at most 60 s, so advance past it; an `At` job has none:
+
+```luau-fragment
+h:Command("arm")
+h:Advance(60_000)
+expect(h:Invoke("Refreshed")):toBe(true)
 ```
 
 ## Intents and UI events

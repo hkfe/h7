@@ -490,6 +490,7 @@ impl PluginHost {
             notices: cfg.notices.clone(),
             hooks: Arc::default(),
             tools: Arc::default(),
+            jobs: Arc::default(),
             threads: crate::events::Threads::default(),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.
@@ -569,6 +570,52 @@ impl PluginHost {
     /// calls them through it (plugin API v3 14.1).
     pub fn tools(&self) -> Arc<crate::tools::ToolRegistry> {
         Arc::clone(&self.0.shared.tools)
+    }
+
+    /// The running plugins that declare jobs: scheduled runs reach them
+    /// through it (plugin API v3 23.5).
+    pub fn jobs(&self) -> Arc<crate::schedule::JobRegistry> {
+        Arc::clone(&self.0.shared.jobs)
+    }
+
+    /// Whether `name`'s jobs may fire now: it is known and running, or a
+    /// lazy plugin waiting for its first letter. A plugin held or parked
+    /// after a stop, being parked, or removed may not.
+    pub fn job_live(&self, name: &str) -> bool {
+        let s = &self.0;
+        if s.spec(name).is_none() {
+            return false;
+        }
+        let (Some(kernel), Ok(addr)) = (s.kernel.upgrade(), s.plugin_addr(name)) else {
+            return false;
+        };
+        match kernel.presence(&addr) {
+            Presence::Live => true,
+            Presence::Parked => !s.shared.books.with(name, |b| b.halted()),
+            Presence::Parking | Presence::Cold { .. } => false,
+        }
+    }
+
+    /// A job of `name` is due: a lazy `name` that waits is woken by it
+    /// (its derived trigger `schedule:<job>`, plugin API v3 12), and the
+    /// trigger goes to its log. Waits for the start.
+    pub async fn wake_for_job(&self, name: &str, job: &str) {
+        if !self.0.waits(name) {
+            return;
+        }
+        let line = format!(
+            "loaded by {}",
+            Cause::Trigger(Trigger::Schedule(job.to_string()))
+        );
+        self.note(name, Level::Info, &line);
+        if let Err(e) = self.ensure_plugin(name).await {
+            tracing::warn!(plugin = %name, error = %e, "waking a plugin for its job failed");
+        }
+    }
+
+    /// Writes `line` to `name`'s log.
+    pub(crate) fn note(&self, name: &str, level: Level, line: &str) {
+        self.0.shared.books.with(name, |b| b.write(level, line));
     }
 
     /// Plugins read typed thread events (`Threads.Events`) from `source`
@@ -970,6 +1017,8 @@ impl PluginHost {
         s.shared.books.revived(name);
         s.shared.hooks.forget(name);
         s.shared.tools.forget(name);
+        // Its jobs go with it (plugin API v3 23.5).
+        s.shared.jobs.removed(name);
         s.recompute_eager();
         // Its event triggers go with it.
         crate::service::retrigger(s);
@@ -1483,20 +1532,25 @@ fn renamed(name: &str, spec: PluginSpec) -> Result<PluginSpec, Box<Broken>> {
 /// When `spec` loads, from `[load]` alone (`catalog::uses` is not asked:
 /// a forced plugin is eager whatever it says). With no `[load] on`, its
 /// triggers come from its commands, keys and tools (plugin API v3 12).
+/// Each job it declares is a trigger either way (plugin API v3 23.5): a
+/// job that fires must wake it.
 // h7-lint: allow(plain-error) rt::lazy::plan's message, which plugins.list shows
 fn load_of(spec: &PluginSpec) -> Result<Load, String> {
     let m = &spec.manifest;
-    let on: Vec<&str> = m.load.on.iter().map(String::as_str).collect();
-    // h7-lint: allow(plain-error) the same message, shown in plugins.list
-    let load = plan(&spec.name, &on, m.load.eager, None).map_err(|e| e.to_string())?;
+    let jobs = m.schedule.keys().map(|j| format!("schedule:{j}"));
+    let mut on: Vec<String> = m.load.on.clone();
     if !on.is_empty() {
-        return Ok(load);
+        on.extend(jobs);
+        let on: Vec<&str> = on.iter().map(String::as_str).collect();
+        // h7-lint: allow(plain-error) the same message, shown in plugins.list
+        return plan(&spec.name, &on, m.load.eager, None).map_err(|e| e.to_string());
     }
     let on = derived(
         &spec.name,
         m.commands.keys().map(String::as_str),
         m.keys.keys().map(String::as_str),
         m.tools.keys().map(String::as_str),
+        m.schedule.keys().map(String::as_str),
     );
     let on: Vec<&str> = on.iter().map(String::as_str).collect();
     // h7-lint: allow(plain-error) the same message, shown in plugins.list

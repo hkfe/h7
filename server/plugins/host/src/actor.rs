@@ -130,6 +130,8 @@ pub struct Shared {
     pub hooks: Arc<crate::hooks::HookRegistry>,
     /// The running plugins that give tools (plugin API v3 14.1).
     pub tools: Arc<crate::tools::ToolRegistry>,
+    /// The running plugins that declare jobs (plugin API v3 23.5).
+    pub jobs: Arc<crate::schedule::JobRegistry>,
     /// Where typed thread events read their entries and the Thread
     /// node (plugin API v3 8.5): none until the server sets one.
     pub threads: crate::events::Threads,
@@ -177,6 +179,10 @@ pub enum Wake {
     Hook(u64),
     /// Run the tool call the registry numbered so (plugin API v3 14.1).
     Tool(u64),
+    /// Run the job run the registry numbered so (plugin API v3 23.5).
+    Job(u64),
+    /// Job run `.0` passed its deadline: its task stops at its next wait.
+    JobExpired(u64),
 }
 
 /// Wakes incarnation `inc`, whose context is `ctx`, to fire
@@ -561,6 +567,10 @@ impl PluginActor {
                 tools::tools_local(m.tools.keys().cloned().collect()),
             ),
             ("Threads", h7_plugins_runtime::events::threads_local()),
+            (
+                "Schedule",
+                h7_plugins_runtime::schedule::schedule_local(m.schedule.keys().cloned().collect()),
+            ),
         ];
         // Its codes, for `h7 explain` and for the plugins it hands errors.
         crate::codes::fill(&m.name, &m.errors);
@@ -701,6 +711,10 @@ impl PluginActor {
                 .map(|(name, t)| (name.clone(), t.timeout_ms))
                 .collect(),
         );
+        // Its jobs may run from now on (plugin API v3 23.5).
+        if !m.schedule.is_empty() {
+            self.shared.jobs.started(&self.name, self.inc, ctx.clone());
+        }
         let started = StartedEvent {
             name: self.name.clone(),
             version: m.version.to_string(),
@@ -915,6 +929,27 @@ impl PluginActor {
                         })
                         .await;
                     }
+                }
+                Wake::Job(id) => {
+                    if let Some(run) = self.shared.jobs.take(id, &self.name, self.inc) {
+                        let (fired, reply) = (run.fired, run.reply);
+                        // A job that never runs drops `reply`: the service
+                        // hears the run ended.
+                        self.job(faults, Entry::Call, move |lua| {
+                            let reply: h7_plugins_runtime::schedule::Reply =
+                                Box::new(move |outcome| {
+                                    let _ = reply.send(outcome);
+                                });
+                            h7_plugins_runtime::schedule::serve(lua, id, &fired, reply)
+                        })
+                        .await;
+                    }
+                }
+                Wake::JobExpired(id) => {
+                    self.job(faults, Entry::Event, move |lua| {
+                        Ok(h7_plugins_runtime::schedule::expire(lua, id))
+                    })
+                    .await;
                 }
                 Wake::WindowGone(client) => {
                     // An ask shown only there can no longer be answered.
@@ -1653,6 +1688,7 @@ impl PluginActor {
         self.shared.settings.stopped(&self.name, self.inc);
         self.shared.hooks.stopped(&self.name, self.inc);
         self.shared.tools.stopped(&self.name, self.inc);
+        self.shared.jobs.stopped(&self.name, self.inc);
         let ctx = live.ctx.clone();
         // The pump stops first. An open it is sending right now is not in
         // the list below; it sees `stopped` and cancels that one itself.

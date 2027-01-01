@@ -363,6 +363,7 @@ pub fn start_asking(
         notices: plugin_notices.clone(),
         hooks: Arc::default(),
         tools: Arc::default(),
+        jobs: Arc::default(),
         threads: Default::default(),
     });
     kernel.register_with(

@@ -23,7 +23,8 @@ use super::{blank, check_name};
 use crate::manifest::hosts::{normalize_host, parse_size};
 use crate::manifest::problem::{ErrorDoc, valid_local_code};
 use crate::manifest::{
-    Exports, HookDecl, KeyDecl, Manifest, Runs, Service, Storage, Store, StoreType, ToolDecl,
+    Exports, HookDecl, KeyDecl, Manifest, Runs, ScheduleDecl, Service, Storage, Store, StoreType,
+    ToolDecl,
 };
 
 const TOP: &[&str] = &[
@@ -48,6 +49,7 @@ const TOP: &[&str] = &[
     "keys",
     "tools",
     "hooks",
+    "schedule",
     "provides",
     "uses",
     "settings",
@@ -145,7 +147,12 @@ const WHY_MAX: usize = 200;
 /// A hook's `priority` runs from -100 to 100 (plugin API v3 8.3).
 const PRIORITY_MAX: i64 = 100;
 const MODES: &[&str] = &["global", "composer", "transcript", "surface"];
-const TRIGGERS: &[&str] = &["command", "key", "event", "file", "folder", "row", "tool"];
+const TRIGGERS: &[&str] = &[
+    "command", "key", "event", "file", "folder", "row", "tool", "schedule",
+];
+/// Jobs one plugin may declare: the schedule service keeps at most 16
+/// per plugin (plugin API v3 23.5).
+const MAX_JOBS: usize = 16;
 
 /// Whether `<service>.<event>` is an event of a 0.6 schema service, by
 /// key and name with case and `_` ignored (`plugins.started`).
@@ -258,6 +265,7 @@ pub(super) fn v3(ck: &mut Ck<'_>, api3: bool) -> Option<Manifest> {
     keys(ck, t, &mut m);
     tools(ck, t, &mut m);
     hooks(ck, t, &mut m, api3);
+    schedule(ck, t, &mut m, api3);
     interfaces(ck, t, &mut m, api3);
     services_table(ck, t, &mut m, api3);
     load(ck, t, &mut m);
@@ -605,6 +613,55 @@ fn hooks(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
     }
 }
 
+/// The `[services]` key of the schedule service; a plugin never lists it.
+const SCHEDULE_KEY: &str = "schedule";
+
+/// `[schedule.<name>]`: a job the plugin may set, with `why` (plugin API
+/// v3 23.5). Declaring one grants `schedule:jobs`, and the job is a
+/// trigger that wakes a lazy plugin. Plugin API 3 only.
+fn schedule(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
+    let Some(jobs) = ck.table(t, &[], "schedule") else {
+        return;
+    };
+    if !api3 {
+        ck.bad(
+            path!["schedule"],
+            "[schedule] is plugin API 3: write schema = 4 (h7-server plugin migrate rewrites it)",
+        );
+        return;
+    }
+    // `x-` keys are free and declare nothing.
+    let jobs: Vec<_> = jobs.iter().filter(|(k, _)| !k.starts_with("x-")).collect();
+    if jobs.len() > MAX_JOBS {
+        ck.bad(
+            path!["schedule"],
+            format!("a plugin declares at most {MAX_JOBS} jobs"),
+        );
+    }
+    for (job, v) in jobs {
+        let p = path!["schedule", job];
+        if !setting_key(job) {
+            ck.bad(
+                p.clone(),
+                format!("{job:?} is not a job name: lowercase letters, digits and _, starting with a letter"),
+            );
+        }
+        let Some(d) = v.as_table() else {
+            ck.bad(p, "a job is a table: [schedule.<name>] why = \"...\"");
+            continue;
+        };
+        ck.only(d, &p, &["why"]);
+        if !d.contains_key("why") {
+            ck.bad(
+                path_of(&p, "why"),
+                format!("[schedule.{job}] needs why = \"...\": the reason shown at install"),
+            );
+        }
+        let why = why(ck, d, &p, true).unwrap_or_default();
+        m.schedule.insert(job.clone(), ScheduleDecl { why });
+    }
+}
+
 /// `[provides]` and `[uses]`: the named interfaces H7 defines that the
 /// plugin provides, at a version such as `"1.0"`, or uses, in a range
 /// such as `"^1.0"` (plugin API v3 13.2). Plugin API 3 only. What a
@@ -825,6 +882,16 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
                 p,
                 "hooks is not listed under [services]: declare each hook point you use as \
                  [hooks.<point>], such as [hooks.tool_check], which grants its scope",
+            );
+            continue;
+        }
+        // Jobs come from their `[schedule.<name>]` tables only (plugin API
+        // v3 23.5): one way to say it.
+        if key == SCHEDULE_KEY && api3 {
+            ck.bad(
+                p,
+                "schedule is not listed under [services]: declare each job you set as \
+                 [schedule.<name>] with why = \"...\", which grants schedule:jobs",
             );
             continue;
         }
@@ -1409,6 +1476,9 @@ fn check_trigger(trigger: &str, m: &Manifest) -> Result<(), String> {
         "tool" if m.tools.contains_key(value) => Ok(()),
         // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         "tool" => Err(format!("{value:?} is not declared in [tools]")),
+        "schedule" if m.schedule.contains_key(value) => Ok(()),
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
+        "schedule" => Err(format!("{value:?} is not declared in [schedule]")),
         // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         _ => Err(format!(
             "{kind:?} is not a trigger kind: {}",

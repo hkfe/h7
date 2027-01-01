@@ -109,6 +109,9 @@ pub struct Manifest {
     /// Plugin API 3: `[hooks.<key>]`, the hook points it uses, by schema
     /// key (`tool_check`). Declaring one grants the point's scope.
     pub hooks: BTreeMap<String, HookDecl>,
+    /// Plugin API 3: `[schedule.<name>]`, the jobs it may set, by name
+    /// (plugin API v3 23.5). Declaring one grants `schedule:jobs`.
+    pub schedule: BTreeMap<String, ScheduleDecl>,
     /// Plugin API 3: `[provides]`, the named interfaces it provides, by
     /// name, with the version it gives (plugin API v3 13.2).
     pub provides: BTreeMap<String, semver::Version>,
@@ -250,6 +253,13 @@ pub struct HookDecl {
     /// What a fault or a lost holder counts as: one of the point's
     /// `fail_choices`. `None` takes the point's `fail`.
     pub fail: Option<String>,
+}
+
+/// A job the plugin may set (`[schedule.<name>]`, plugin API v3 23.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleDecl {
+    /// The reason shown at install, on the trust card's Jobs line.
+    pub why: String,
 }
 
 /// What a plugin may ask for, each with the reason shown when it asks.

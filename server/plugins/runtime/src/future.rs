@@ -68,7 +68,11 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
         f.borrow::<Future>()?.0.observed.set(true);
         Ok(())
     })?;
-    let stop = lua.create_function(|lua, ()| crate::tasks::stop_if_cancelled(lua))?;
+    // A cancelled task, or a scheduled run past its deadline, stops here.
+    let stop = lua.create_function(|lua, ()| {
+        crate::tasks::stop_if_cancelled(lua)?;
+        crate::schedule::stop_if_expired(lua)
+    })?;
     let (await_fn, after_fn): (Function, Function) = lua
         .load(HELPERS)
         .set_name("=h7.future")
