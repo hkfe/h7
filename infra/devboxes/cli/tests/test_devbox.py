@@ -26,7 +26,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from cli import DevboxError, azure, ci, config, dashboard, local, remote, ship  # noqa: E402
+from cli import DevboxError, azure, ci, config, dashboard, hold, local, remote, ship  # noqa: E402
 from cli import setup as setup_cmd  # noqa: E402
 from cli.__main__ import Deps, main  # noqa: E402
 
@@ -51,6 +51,8 @@ BASE_ENV = {
 LOST = b"Timeout, server devbox not responding.\r\n"
 
 VM_PATH = "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm"
+TAGS = "/providers/Microsoft.Resources/tags/default"
+NOW = 1_800_000_000  # the wall clock in CliCase
 
 
 def git(cwd, *args, input=None):
@@ -93,6 +95,21 @@ class FakeAzure:
         self.power = power
         self.requests = []
         self.start_error = None
+        self.tags = {"project": "h7"}
+        self.tags_status = None  # an HTTP error code for the Tags API
+
+    def _tags(self, req, body):
+        if self.tags_status:
+            payload = json.dumps({"error": {"code": "AuthorizationFailed", "message": "no tags for you"}}).encode()
+            raise urllib.error.HTTPError(req.full_url, self.tags_status, "Forbidden", {}, io.BytesIO(payload))
+        if req.get_method() == "PATCH":
+            patch = json.loads(body)
+            for name, value in patch["properties"]["tags"].items():
+                if patch["operation"] == "Merge":
+                    self.tags[name] = value
+                elif patch["operation"] == "Delete" and self.tags.get(name) == value:
+                    del self.tags[name]
+        return Response(200, {"properties": {"tags": dict(self.tags)}})
 
     def open(self, req, timeout=None):
         url = urllib.parse.urlsplit(req.full_url)
@@ -100,6 +117,8 @@ class FakeAzure:
         self.requests.append((req.get_method(), url.netloc, url.path, body, dict(req.header_items())))
         if url.netloc == "login.microsoftonline.com":
             return Response(200, {"access_token": "tok", "expires_in": 3600})
+        if url.path == VM_PATH + TAGS:
+            return self._tags(req, body)
         if url.path == VM_PATH + "/instanceView":
             return Response(200, {"statuses": [
                 {"code": "ProvisioningState/succeeded"},
@@ -233,6 +252,7 @@ class CliCase(unittest.TestCase):
             local_run=self.fake_local,
             up_timeout=300,
             poll_interval=5,
+            wall=lambda: NOW,
         )
 
     def fake_local(self, command, deps):
@@ -426,6 +446,157 @@ class StatusDownTest(CliCase):
         self.assertEqual(self.run_cli("logs", "j42"), 3)
         self.assertEqual(self.ssh.calls[0]["remote"], ["devbox-job", "attach", "j42"])
         self.assertEqual(self.out.getvalue(), b"the log\n")
+
+
+class HoldParseTest(unittest.TestCase):
+    def test_durations(self):
+        self.assertEqual(hold.parse_duration("30m"), 1800)
+        self.assertEqual(hold.parse_duration("2h"), 7200)
+        self.assertEqual(hold.parse_duration("1h30m"), 5400)
+        self.assertEqual(hold.parse_duration(" 3D "), 3 * 86400)
+        self.assertEqual(hold.parse_duration("45s"), 45)
+
+    def test_forever_is_none(self):
+        self.assertIsNone(hold.parse_duration("forever"))
+        self.assertIsNone(hold.parse_duration("FOREVER"))
+
+    def test_bad_durations_are_refused(self):
+        for text in ["", "2", "2x", "h", "2h 30m", "-1h", "0m", "1.5h", "367d", "forever!"]:
+            with self.assertRaises(DevboxError, msg=text):
+                hold.parse_duration(text)
+
+    def test_tag_values(self):
+        self.assertEqual(hold.tag_value(None, NOW), "forever")
+        self.assertEqual(hold.tag_value(3600, NOW + 0.7), str(NOW + 3600))
+
+    def test_reading_a_tag(self):
+        self.assertEqual(hold.read(None, NOW), ("none", None))
+        self.assertEqual(hold.read("", NOW), ("none", None))
+        self.assertEqual(hold.read("forever", NOW), ("forever", None))
+        self.assertEqual(hold.read(" %d " % (NOW + 5), NOW), ("until", NOW + 5))
+        self.assertEqual(hold.read(str(NOW), NOW), ("expired", NOW))
+        for bad in ["soon", "Forever", "-5", "1e9", "1234567890123", "12 34"]:
+            self.assertEqual(hold.read(bad, NOW)[0], "malformed", bad)
+            self.assertFalse(hold.active(hold.read(bad, NOW)))
+
+    def test_time_left(self):
+        self.assertEqual(hold.format_left(3 * 3600 + 20 * 60 + 5), "3h 20m")
+        self.assertEqual(hold.format_left(2 * 86400 + 3600), "2d 1h")
+        self.assertEqual(hold.format_left(30), "1m")
+        self.assertEqual(hold.format_left(-5), "0m")
+
+
+class HoldTest(CliCase):
+    def test_up_with_a_hold_sets_the_tag_before_starting(self):
+        self.ssh.script = {"status": [(b"{}", 0)]}
+        self.assertEqual(self.run_cli("up", "--hold", "2h"), 0)
+        self.assertEqual(self.azure.tags[hold.TAG], str(NOW + 7200))
+        self.assertEqual(self.azure.tags["project"], "h7")
+        paths = [r[2] for r in self.azure.requests if r[1] == "management.azure.com"]
+        self.assertLess(paths.index(VM_PATH + TAGS), paths.index(VM_PATH + "/start"))
+        patch = [r for r in self.azure.requests if r[0] == "PATCH"][0]
+        self.assertEqual(json.loads(patch[3])["operation"], "Merge")
+        self.assertIn("2h 0m left", self.err.getvalue())
+        self.assertIn("devbox down", self.err.getvalue())
+
+    def test_up_forever(self):
+        self.azure.power = "running"
+        self.ssh.script = {"status": [(b"{}", 0)]}
+        self.assertEqual(self.run_cli("up", "--hold", "forever"), 0)
+        self.assertEqual(self.azure.tags[hold.TAG], "forever")
+        self.assertIn("until you release it", self.err.getvalue())
+
+    def test_up_with_a_bad_hold_touches_nothing(self):
+        self.assertEqual(self.run_cli("up", "--hold", "soon"), 125)
+        self.assertEqual(self.azure.requests, [])
+        self.assertEqual(self.ssh.calls, [])
+
+    def test_up_without_a_hold_mentions_one_left_set(self):
+        self.azure.tags[hold.TAG] = "forever"
+        self.ssh.script = {"status": [(b"{}", 0)]}
+        self.assertEqual(self.run_cli("up"), 0)
+        self.assertEqual(self.azure.tags[hold.TAG], "forever")
+        self.assertIn("devbox release", self.err.getvalue())
+
+    def test_up_without_a_hold_works_before_the_tag_permission(self):
+        self.azure.tags_status = 403
+        self.ssh.script = {"status": [(b"{}", 0)]}
+        self.assertEqual(self.run_cli("up"), 0)
+        self.assertEqual(len(self.azure.calls("/start")), 1)
+
+    def test_a_hold_without_the_tag_permission_says_what_to_do(self):
+        self.azure.tags_status = 403
+        self.assertEqual(self.run_cli("up", "--hold", "1h"), 125)
+        self.assertIn("devbox-deploy", self.err.getvalue())
+        self.assertEqual(self.azure.calls("/start"), [])
+
+    def test_hold_sets_and_replaces(self):
+        self.azure.power = "running"
+        self.azure.tags[hold.TAG] = "forever"
+        self.assertEqual(self.run_cli("hold", "90m"), 0)
+        self.assertEqual(self.azure.tags[hold.TAG], str(NOW + 5400))
+        self.assertEqual(self.azure.calls("/start"), [])
+
+    def test_hold_on_a_deallocated_vm_does_not_start_it(self):
+        self.assertEqual(self.run_cli("hold", "forever"), 0)
+        self.assertEqual(self.azure.tags[hold.TAG], "forever")
+        self.assertEqual(self.azure.calls("/start"), [])
+        self.assertIn("devbox up", self.err.getvalue())
+
+    def test_release_removes_the_tag(self):
+        self.azure.tags[hold.TAG] = "forever"
+        self.assertEqual(self.run_cli("release"), 0)
+        self.assertNotIn(hold.TAG, self.azure.tags)
+        self.assertEqual(self.azure.tags["project"], "h7")
+        patch = [r for r in self.azure.requests if r[0] == "PATCH"][0]
+        self.assertEqual(json.loads(patch[3]), {"operation": "Delete", "properties": {"tags": {hold.TAG: "forever"}}})
+        self.assertIn("released", self.err.getvalue())
+
+    def test_release_without_a_hold(self):
+        self.assertEqual(self.run_cli("release"), 0)
+        self.assertEqual([r for r in self.azure.requests if r[0] == "PATCH"], [])
+        self.assertIn("no hold", self.err.getvalue())
+
+    def test_status_shows_the_hold(self):
+        cases = [
+            (None, "hold: none"),
+            ("forever", "until you release it"),
+            (str(NOW + 3 * 3600 + 20 * 60), "3h 20m left"),
+            (str(NOW - 60), "the last hold ended"),
+            ("soon", "not a hold"),
+        ]
+        for value, expected in cases:
+            self.err = io.StringIO()
+            self.azure.tags = {} if value is None else {hold.TAG: value}
+            self.assertEqual(self.run_cli("status"), 0)
+            self.assertIn(expected, self.err.getvalue(), value)
+
+    def test_status_still_works_when_the_hold_cannot_be_read(self):
+        self.azure.tags_status = 403
+        self.assertEqual(self.run_cli("status"), 0)
+        self.assertIn("deallocated", self.err.getvalue())
+        self.assertIn("hold: cannot read it", self.err.getvalue())
+
+    def test_down_deallocates_and_clears_the_hold(self):
+        self.azure.power = "running"
+        self.azure.tags[hold.TAG] = str(NOW + 600)
+        self.assertEqual(self.run_cli("down"), 0)
+        self.assertEqual(len(self.azure.calls("/deallocate")), 1)
+        self.assertNotIn(hold.TAG, self.azure.tags)
+        self.assertIn("cleared the hold", self.err.getvalue())
+
+    def test_down_before_the_tag_permission_still_deallocates(self):
+        self.azure.power = "running"
+        self.azure.tags_status = 403
+        self.assertEqual(self.run_cli("down"), 0)
+        self.assertEqual(len(self.azure.calls("/deallocate")), 1)
+
+    def test_down_says_so_when_the_hold_is_left(self):
+        self.azure.power = "running"
+        self.azure.tags_status = 500
+        self.assertEqual(self.run_cli("down"), 125)
+        self.assertEqual(len(self.azure.calls("/deallocate")), 1)
+        self.assertIn("devbox release", self.err.getvalue())
 
 
 class RepoCase(CliCase):
@@ -1072,6 +1243,15 @@ class DashboardTest(CliCase):
         short = growing[-20:]                             # under five minutes of history
         self.assertEqual(keys(ok, short), [])
 
+    def test_a_hold_turns_the_uptime_alerts_off(self):
+        now = 10000
+        capped = {"vm": {"power": "running"}, "box": dict(self.STATUS), "uptime": 11.6 * 3600, "uptime_at": now}
+        keys = lambda state: [(a["level"], a["key"]) for a in dashboard.alerts(state, [], now)]  # noqa: E731
+        self.assertEqual(keys(dict(capped, hold="forever")), [("info", "hold")])
+        self.assertEqual(keys(dict(capped, hold=str(now + 60))), [("info", "hold")])
+        self.assertEqual(keys(dict(capped, hold=str(now - 60))), [("critical", "uptime")])
+        self.assertEqual(keys(dict(capped, hold="soon")), [("critical", "uptime")])
+
     # The stream
 
     def test_the_stream_script_reads_everything_the_charts_need(self):
@@ -1251,6 +1431,15 @@ class DashboardTest(CliCase):
         self.assertEqual([r["databaseId"] for r in state["runs"]], [1])  # bot-started runs hidden
         self.assertEqual(self.ssh.calls, [])
         self.assertFalse(state["stream"]["wanted"])
+
+    def test_the_collector_keeps_the_hold_tag(self):
+        self.azure.tags[hold.TAG] = "forever"
+        c = self.collector()
+        c.poll(0)
+        self.assertEqual(c.snapshot()["hold"], "forever")
+        self.azure.tags_status = 403
+        c.poll(dashboard.SLOW_EVERY)
+        self.assertIsNone(c.snapshot()["hold"])
 
     def test_a_running_box_wants_the_stream_and_polls_details_in_one_login(self):
         self.azure.power = "running"

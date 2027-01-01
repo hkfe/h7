@@ -196,7 +196,11 @@ class SafetyTest(unittest.TestCase):
 
         self.assertEqual(
             actions(roles["self_deallocate"]),
-            {"Microsoft.Compute/virtualMachines/deallocate/action"},
+            {
+                "Microsoft.Compute/virtualMachines/deallocate/action",
+                # The idle check reads the hold tag.
+                "Microsoft.Resources/tags/read",
+            },
         )
         self.assertEqual(
             actions(roles["startstop"]),
@@ -206,6 +210,9 @@ class SafetyTest(unittest.TestCase):
                 "Microsoft.Compute/virtualMachines/read",
                 # Power state lives only in the instance view.
                 "Microsoft.Compute/virtualMachines/instanceView/read",
+                # The hold tag (devbox hold); never virtualMachines/write.
+                "Microsoft.Resources/tags/read",
+                "Microsoft.Resources/tags/write",
             },
         )
         for name, body in blocks(self.tf, "resource", "azurerm_role_assignment").items():
@@ -274,6 +281,12 @@ class SafetyTest(unittest.TestCase):
         body = next(iter(budgets.values()))
         self.assertIn('time_grain        = "Monthly"', body)
         self.assertIn("contact_emails = var.budget_alert_emails", body)
+
+    def test_an_apply_keeps_the_hold_tag(self):
+        # `devbox hold` sets devbox-hold-until on the VM; the VM's tags come
+        # from local.tags, so without this an apply would clear a hold.
+        vm = blocks(self.tf, "resource", "azurerm_linux_virtual_machine")["box"]
+        self.assertRegex(vm, r'ignore_changes\s*=\s*\[[^\]]*tags\["devbox-hold-until"\]')
 
     def test_budget_start_date_is_not_a_fixed_default(self):
         # Azure rejects a start date in a past month, so a fixed default

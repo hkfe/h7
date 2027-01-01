@@ -12,7 +12,10 @@
 //! A call goes to the running incarnation of the plugin: the registry
 //! numbers it, wakes the plugin's actor, and the actor runs the Luau
 //! handler as a task ([`h7_plugins_runtime::tools::serve`]). The call has
-//! the tool's `timeout_ms`. What comes back is worded for a model:
+//! the tool's `timeout_ms`: past it the caller hears a timeout, and a
+//! handler that started is stopped ([`h7_plugins_runtime::tools::stop`]),
+//! so it never runs again, whatever it waits on. What comes back is
+//! worded for a model:
 //! errors by their class ([`h7_svc_tools::model_text`]), never with the
 //! next step written for people.
 
@@ -145,6 +148,11 @@ impl ToolRegistry {
         self.down.subscribe()
     }
 
+    /// The timeout in ms of `plugin`'s `tool`, while the plugin runs.
+    pub fn timeout_ms(&self, plugin: &str, tool: &str) -> Option<u64> {
+        self.lock().live.get(plugin)?.tools.get(tool).copied()
+    }
+
     /// Runs `plugin`'s handler for `tool` (its name in `[tools]`) with
     /// `input` (JSON) and `thread` (a hint: the caller's claim, not
     /// checked), within the tool's timeout.
@@ -155,7 +163,7 @@ impl ToolRegistry {
         input: String,
         thread: Option<String>,
     ) -> Ran {
-        let (rx, id, ms) = {
+        let (rx, id, ms, inc, ctx) = {
             let mut g = self.lock();
             let Some(live) = g.live.get(plugin) else {
                 return Ran::NotRunning;
@@ -185,14 +193,22 @@ impl ToolRegistry {
             // An incarnation that ends first drops the call (`stopped`),
             // so the wait below ends too.
             let _ = ctx.timer_after(Duration::ZERO, Body::local(wake));
-            (rx, id, ms)
+            (rx, id, ms, inc, ctx)
         };
         match tokio::time::timeout(Duration::from_millis(ms), rx).await {
             Ok(Ok(outcome)) => Ran::Outcome(outcome),
             Ok(Err(_)) => Ran::NotRunning,
             Err(_) => {
-                // Not taken yet: it never runs. Taken: its answer is dropped.
-                self.lock().calls.remove(&id);
+                // Not taken yet: it never runs. Taken: its handler is
+                // stopped, and an answer it gave meanwhile is dropped.
+                let taken = self.lock().calls.remove(&id).is_none();
+                if taken {
+                    let stop = Stamped {
+                        inc,
+                        wake: Wake::ToolStop(id),
+                    };
+                    let _ = ctx.timer_after(Duration::ZERO, Body::local(stop));
+                }
                 Ran::TimedOut(ms)
             }
         }
