@@ -171,7 +171,7 @@ fn a_plugin_this_h7_cannot_start_is_a_warning_unless_strict() {
     let lax = &check_dirs(std::slice::from_ref(&dir), false, &this_h7())[0];
     assert!(!lax.failed(), "{:?}", lax.problems);
     let unknown: Vec<_> = (lax.problems.iter())
-        .filter(|p| p.code.as_str() == "h7/service_unknown")
+        .filter(|p| p.code.as_str() == "h7/plugin_service_unknown")
         .collect();
     assert_eq!(unknown.len(), 1, "{:?}", lax.problems);
     assert_eq!(unknown[0].level, Severity::Warn);

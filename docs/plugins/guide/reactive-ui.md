@@ -124,7 +124,7 @@ Every component takes `Key`, `Visible` and `Fallback`. `Fallback` is the text a 
 
 ## Tones, not colours
 
-`Text`, `Badge` and list items take a `Tone`: `normal`, `dim`, `accent`, `ok`, `warn` or `error`. The client picks the colour from the person's chosen palette. A `"#rrggbb"` string anywhere else is refused by `h7 plugin check` (`h7/raw_colour`).
+`Text`, `Badge` and list items take a `Tone`: `normal`, `dim`, `accent`, `ok`, `warn` or `error`. The client picks the colour from the person's chosen palette. A `"#rrggbb"` string anywhere else is refused by `h7 plugin check` (`h7/check_raw_colour`).
 
 ## Motion
 

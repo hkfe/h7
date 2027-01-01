@@ -1791,7 +1791,7 @@ help = "Retry"
         self.newer("shiny", text, code="h7.theme({})\nreturn {}\n")
         code, err = self.check()
         self.assertEqual(code, 1)
-        self.assertIn("h7/lazy_lasting", err)
+        self.assertIn("h7/plugin_lazy_lasting", err)
 
     def test_a_schema_2_default_follows_h7s_version_and_bump_sets_it(self):
         self.newer("shiny", manifest_v2("shiny", version="0.1.0", default=True, extra='[conflicts.x]\nversion = "*"\n'), changelog=None)

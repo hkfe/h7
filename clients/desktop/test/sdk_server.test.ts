@@ -15,7 +15,7 @@ import { WAITING_UI } from "../src/connection/sdk/prompts"
 import { SdkServer, TREE_PATTERNS } from "../src/connection/sdk/server"
 import type { Ports } from "../src/connection/sdk/types"
 import { waitFor } from "./helpers"
-import { decoders, fakeClient, fakePorts, NODE, say, T1 } from "./sdk_fakes"
+import { decoders, fakeClient, fakePorts, NODE, say, T1, setStatus } from "./sdk_fakes"
 
 const closers: (() => Promise<void> | void)[] = []
 afterEach(async () => {
@@ -53,7 +53,7 @@ test("threadOf finds the thread an address is under", () => {
 test("session.open answers the session and the transcript so far; later entries are events", async () => {
   const { gw, server, events, calls } = await setup()
   gw.set(T1, "Thread", "title", "hello", T1)
-  gw.set(T1, "Thread", "status", "running", T1)
+  setStatus(gw, T1, "running")
   gw.append(T1, "thread.text", new TextEncoder().encode("first"))
   let early: string | undefined
   const opened = await server.request({ type: "session.open", cwd: "/work" }, (r) => (early = r.session.session_id))
@@ -344,10 +344,23 @@ test("a server.stop that fails leaves the next loss one this window did not ask 
 test("a live thread's record has its folder from its first entry, its address as its chat, and is busy while it waits", async () => {
   const { gw, server, sessions } = await setup({ ports: (p) => (p.folder = async (t) => (t === T1 ? "/work/one" : undefined)) })
   gw.set(T1, "Thread", "title", "one", T1)
-  gw.set(T1, "Thread", "status", "waiting", T1)
+  setStatus(gw, T1, "waiting")
   await waitFor(() => sessions.some((m) => m.sessions.some((x) => x.cwd === "/work/one")), "the folder")
   const { sessions: all } = await server.request({ type: "sessions.list" })
   expect(all[0]).toMatchObject({ session_id: T1, cwd: "/work/one", chat_id: T1, busy: true, waiting: true })
+})
+
+test("a thread whose turn is over works on while a subagent does: its record has no open turn, and says so", async () => {
+  const { gw, server } = await setup()
+  gw.set(T1, "Thread", "title", "one", T1)
+  setStatus(gw, T1, "idle")
+  gw.set(T1, "Thread", "busy", true, T1)
+  const record = async () => (await server.request({ type: "sessions.list" })).sessions[0]!
+  await waitFor(() => server.threadRow(T1)?.busy === true, "the work")
+  expect(await record()).toMatchObject({ busy: false, works: true })
+  gw.set(T1, "Thread", "busy", false, T1)
+  await waitFor(() => server.threadRow(T1)?.busy === false, "its end")
+  expect((await record()).works).toBeUndefined()
 })
 
 test("a thread made by session.open is in the folder it was made in", async () => {
@@ -373,7 +386,7 @@ test("the user row of this window's send takes the send's id", async () => {
 
 test("a message without an answer has its row in the log read again after a drop, never an older one with its words", async () => {
   const { gw, server } = await setup({ ports: (p) => (p.send = () => new Promise(() => {})) })
-  gw.set(T1, "Thread", "status", "idle", T1)
+  setStatus(gw, T1, "idle")
   const users = async () => {
     const { transcript } = await server.request({ type: "session.open", session_id: T1, cwd: "/work" })
     return transcript.flatMap((e) => (e.kind === "user" ? [[e.text, e.send_id]] : []))

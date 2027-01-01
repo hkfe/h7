@@ -482,9 +482,11 @@ fn check(lua: &Lua, _: MultiValue) -> mlua::Result<()> {
         queue(lua, CHECK_SIGNAL, check)?;
     }
     match failure {
+        // Raised in the plugin's VM: a renamed code shows its old name.
         Some(failure) => Err(mlua::Error::runtime(format!(
             "{}: {} (a spawned task failed and nothing awaited its Future)",
-            failure.code, failure.message
+            h7_errors::legacy_code(&failure.code),
+            failure.message
         ))),
         None => Ok(()),
     }
@@ -705,7 +707,9 @@ mod tests {
         let f = failure_from_text("[string \"x\"]:1: plain words");
         assert_eq!(
             (f.code.as_str(), f.message.as_str()),
-            ("h7/task_failed", "plain words")
+            // The new name inside H7; the plugin sees the old one
+            // (`errors::table`, error codes spec 8.2).
+            (TASK_FAILED.as_str(), "plain words")
         );
         let f = failure_from_text("h7/bad_argument: Tasks:Delay: ms is a number");
         assert_eq!(f.code, "h7/bad_argument");

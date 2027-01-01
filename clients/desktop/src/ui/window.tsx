@@ -22,6 +22,7 @@ import { beside, closesPicker, isScroll, OWN_KEYS, placeOf, pluginKey, reloads, 
 import { Lacks } from "./lacks"
 import { ModelFloat } from "./model"
 import { giveBack } from "./panel"
+import { PluginLog } from "./plugin_log"
 import { PluginPage, PluginSidebar, PluginToasts, PluginWindow } from "./plugin_places"
 import { transcriptReach } from "./reach"
 import { scrollBox } from "./scroll"
@@ -121,7 +122,7 @@ function Connected(props: { app: App; start: Start }) {
   const { session } = app
   const [picking, setPicking] = createSignal(false)
   /** The panel over the thread. */
-  const [panel, setPanel] = createSignal<"tasks" | "keys" | "settings">()
+  const [panel, setPanel] = createSignal<"tasks" | "keys" | "settings" | "log">()
   /** The subagent whose page was opened from the tasks: Esc there goes back to them, as in the TUI. */
   let fromTasks: string | undefined
   /** Where the keys start in the tasks. */
@@ -280,7 +281,7 @@ function Connected(props: { app: App; start: Start }) {
     setPicking(true)
   }
   app.pickChat = pickChat
-  const toggle = (which: "tasks" | "keys" | "settings") => {
+  const toggle = (which: "tasks" | "keys" | "settings" | "log") => {
     setSwarmOver(false)
     closeSide(true)
     closeViews()
@@ -529,6 +530,9 @@ function Connected(props: { app: App; start: Start }) {
           </Match>
           <Match when={panel() === "settings"}>
             <SettingsPanel app={app} close={() => setPanel(undefined)} />
+          </Match>
+          <Match when={panel() === "log"}>
+            <PluginLog app={app} close={() => setPanel(undefined)} />
           </Match>
         </Switch>
         <ModelFloat app={app} />

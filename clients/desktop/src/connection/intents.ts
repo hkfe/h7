@@ -11,12 +11,14 @@ export type WindowView =
   | { kind: "thread"; thread: string }
   /** The list of a catalog option: the model, the agent, the mode, or a setting. */
   | { kind: "picker"; option: string }
+  | { kind: "log"; plugin: string }
   | { kind: "settings" | "plugins" | "help" }
 
 /** The one key a view has in this window. */
 export function viewKey(view: WindowView): string {
   if (view.kind === "mount") return `mount:${view.address}`
   if (view.kind === "thread") return `thread:${view.thread}`
+  if (view.kind === "log") return `log:${view.plugin}`
   return view.kind === "picker" ? `picker:${view.option}` : view.kind
 }
 
@@ -32,6 +34,8 @@ export interface IntentLink {
   onView(handler: (does: "open" | "close", view: WindowView) => void): void
   /** The user closed a view that an intent opened: its plugin is told. */
   closed(view: WindowView): void
+  /** What a plugin's log says. */
+  readLog(plugin: string): Promise<string>
   /** The notes to show now, oldest first. */
   notes(): readonly WindowNote[]
   onNotes(handler: () => void): void

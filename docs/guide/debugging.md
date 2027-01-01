@@ -22,7 +22,20 @@ The server logs at `info`. To log more, stop it with `h7 stop` and start H7 agai
 /log h7/plugin_stopped  only the records that name that code
 ```
 
-Most H7 errors carry a code such as `h7/plugin_stopped`: `/log` with the code finds the records that name it. `h7 explain <error>` says what a code means, who can fix it and what to do next, with no server running; a bare name such as `h7 explain plugin_stopped` works too. [Error codes](../errors.md) lists every code.
+Most H7 errors carry a code such as `h7/plugin_stopped`: `/log` with the code finds the records that name it. To learn what the code means, see the next section.
+
+## A code you do not know
+
+```commands
+h7 explain h7/plugin_stopped   what it means, who can fix it and what to do next
+h7 explain plugin_stopped      a bare name is an H7 code
+h7 explain git/no_repo         a plugin's code, from its plugin.toml
+h7 explain --list h7           every H7 code, with its title and class
+```
+
+`h7 explain` needs no server. It reads H7's own codes from the program, and a plugin's codes from the installed plugin. It knows old names too: a renamed code says what it is called now, and a removed one says which release removed it and what replaced it. A code it does not know exits 2 and names the nearest codes.
+
+Each code has a class: what kind of failure it is, such as `input`, `grant`, `network` or `plugin`. The class says who can fix it, and a command that ends in it exits with the class's status, so a script can tell a typo (2) from a network failure (6). [Error codes](../errors.md) lists every H7 code, its class and its exit status.
 
 ## A plugin does nothing, or stopped
 

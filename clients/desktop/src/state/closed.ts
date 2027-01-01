@@ -14,9 +14,9 @@ export class Closed {
   /** When each was closed, Unix ms, the last one at the end. */
   private at: ReadonlyMap<string, number> = stored()
 
-  has({ session_id, busy, waiting, since_ms }: SessionInfo): boolean {
+  has({ session_id, busy, works, waiting, since_ms }: SessionInfo): boolean {
     const at = this.at.get(session_id)
-    return at !== undefined && !busy && !waiting && (since_ms ?? 0) <= at
+    return at !== undefined && !busy && !works && !waiting && (since_ms ?? 0) <= at
   }
 
   add({ session_id, since_ms }: SessionInfo) {
