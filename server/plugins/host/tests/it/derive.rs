@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use h7_kernel::{Address, LogEntry};
 use h7_plugins_host::derive::{KINDS, PluginDeriver, capability};
 use h7_services_api::pb::plugins::{
-    HealthEvent, HealthItem, PanelElement, PanelElementKind, PanelRemovedEvent, PanelSetEvent,
+    HealthItem, HealthSetEvent, PanelElement, PanelElementKind, PanelRemovedEvent, PanelSetEvent,
     PluginState, Refusal, RefusedEvent, StartedEvent, StoppedEvent, Trust,
 };
 use h7_statetree::Value;
@@ -565,7 +565,7 @@ fn refusals_for_another_plugin_are_refused() {
 }
 
 fn health(name: &str, level: &str, at_ms: u64) -> LogEntry {
-    let e = HealthEvent {
+    let e = HealthSetEvent {
         name: name.into(),
         items: vec![HealthItem {
             level: level.into(),
@@ -576,7 +576,7 @@ fn health(name: &str, level: &str, at_ms: u64) -> LogEntry {
         }],
         at_ms,
     };
-    entry("plugins.health", e.encode_to_vec())
+    entry("plugins.health_set", e.encode_to_vec())
 }
 
 /// The `health` items, decoded.

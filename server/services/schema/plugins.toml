@@ -219,7 +219,7 @@ visibility = "replicated"
 log = true
 fields = { name = { n = 1, type = "string" }, refusals = { n = 2, type = "list<Refusal>" } }
 
-[events.health]
+[events.health_set]
 doc = "What a plugin's health() said (plugin API v3 16.3), for the Plugin node's health. The plugin host writes it to the plugin's own log when the items change, the first time after each start included."
 visibility = "replicated"
 log = true

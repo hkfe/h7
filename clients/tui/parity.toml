@@ -343,7 +343,7 @@
 "event:catalog.settings_set" = "no: clients read catalog/main from the replica (design section 2), not the catalog service log"
 "event:config.plugin_settings_saved" = "no: plugin settings reach the TUI as catalog/settings Options"
 "event:limits.changed" = "no: the limits keeper's service log; clients read the tree.Limits node"
-"event:plugins.health" = "gap until 2027-03-31: no plugins view on 0.6"
+"event:plugins.health_set" = "gap until 2027-03-31: no plugins view on 0.6"
 "event:plugins.panel_removed" = "no: nothing writes it on 0.6; a panel reaches clients as its screen mount"
 "event:plugins.panel_set" = "no: nothing writes it on 0.6; a panel reaches clients as its screen mount"
 "event:plugins.refused" = "gap until 2027-03-31: no plugins view on 0.6"

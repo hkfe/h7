@@ -5,7 +5,7 @@
 //! `Panel` nodes at `plugin/<name>/panel/<id>` (spec 9.6).
 //! `plugins.refused` sets its `refusals` rows (contract spec 8.1); a stop
 //! keeps them, a start clears them until the host writes them again.
-//! `plugins.health` sets its `health` items and `health_ms` (plugin API
+//! `plugins.health_set` sets its `health` items and `health_ms` (plugin API
 //! v3 16.3); a start or a stop clears them.
 //!
 //! The typed props (contract spec 6.1) go beside the old strings: `state`
@@ -16,7 +16,7 @@
 use bytes::Bytes;
 use h7_kernel::{Address, LogEntry};
 use h7_services_api::pb::plugins::{
-    HealthEvent, PanelRemovedEvent, PanelSetEvent, PluginState, RefusedEvent, StartedEvent,
+    HealthSetEvent, PanelRemovedEvent, PanelSetEvent, PluginState, RefusedEvent, StartedEvent,
     StoppedEvent,
 };
 use h7_statetree::Value;
@@ -30,7 +30,7 @@ pub const KINDS: [&str; 6] = [
     "plugins.panel_set",
     "plugins.panel_removed",
     "plugins.refused",
-    "plugins.health",
+    "plugins.health_set",
 ];
 /// Bump when the rules below change: old checkpoints and marks are rebuilt.
 pub const RULES: u32 = 6;
@@ -177,8 +177,8 @@ impl Deriver for PluginDeriver {
                 tx.set(plugin, "refusals", list(&r.refusals));
             }
             // The items are set whole, with when they were found.
-            "plugins.health" => {
-                let h: HealthEvent = decode(e)?;
+            "plugins.health_set" => {
+                let h: HealthSetEvent = decode(e)?;
                 own(plugin, &h.name, e)?;
                 tx.set(plugin, "health", list(&h.items));
                 tx.set(plugin, "health_ms", Value::Time(h.at_ms));

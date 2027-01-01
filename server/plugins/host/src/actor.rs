@@ -33,7 +33,7 @@ use h7_services_api::pb::plugin::{
     InvokeReply, InvokeRequest, KeyReply, KeyRequest, UiEventReply, UiEventRequest,
 };
 use h7_services_api::pb::plugins::{
-    self as plugins_pb, HealthEvent, RefusedEvent, StartedEvent, StoppedEvent,
+    self as plugins_pb, HealthSetEvent, RefusedEvent, StartedEvent, StoppedEvent,
 };
 use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::pb::threads::{AppendedEvent, ThreadEvent};
@@ -1728,12 +1728,12 @@ impl PluginActor {
     /// items changed. This is bookkeeping: a failed write is logged and
     /// never stops the plugin.
     async fn write_health(&self, ctx: &Ctx, checked: crate::health::Checked) {
-        let ev = HealthEvent {
+        let ev = HealthSetEvent {
             name: self.name.clone(),
             items: checked.items,
             at_ms: checked.at_ms,
         };
-        let entry = self.entry(ctx, "plugins.health", ev.encode_to_vec());
+        let entry = self.entry(ctx, "plugins.health_set", ev.encode_to_vec());
         if let Err(f) = self.append(ctx, entry).await {
             tracing::warn!(plugin = %self.name, error = %f, "its health was not written");
         }

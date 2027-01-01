@@ -12,7 +12,7 @@ use h7_kernel::budget::RestartPolicy;
 use h7_plugins_host::health::{DEADLINE, timeout_item};
 use h7_services_api::pb::common::{Call, call::Target, reply};
 use h7_services_api::pb::plugin::{HealthReply, HealthRequest};
-use h7_services_api::pb::plugins::{HealthEvent, HealthItem};
+use h7_services_api::pb::plugins::{HealthItem, HealthSetEvent};
 use prost::Message;
 use support::{addr, start, start_host, until};
 
@@ -66,11 +66,11 @@ async fn items_reach_the_node_with_their_class_after_load() {
     let checked = until("the first health() run", || registry.last("health")).await;
     assert_eq!(checked.items, expected());
     let store = fx.store.clone();
-    let written = until("plugins.health is written", || {
-        store.last(&addr("health"), "plugins.health")
+    let written = until("plugins.health_set is written", || {
+        store.last(&addr("health"), "plugins.health_set")
     })
     .await;
-    let ev = HealthEvent::decode(written.as_slice()).unwrap();
+    let ev = HealthSetEvent::decode(written.as_slice()).unwrap();
     assert_eq!(ev.name, "health");
     assert_eq!(ev.items, expected());
 }
