@@ -354,7 +354,7 @@
 "event:thread.file_diff" = "gap until 2027-03-31: the log decoder drops it; no diff view (waits on Plan 9 blobs)"
 "event:thread.goal" = "gap until 2027-03-31: the log decoder passes it, but nothing draws a goal"
 "event:thread.hooked" = "gap until 2027-03-31: nothing draws the row yet (plugin API v3 V1.3)"
-"event:thread.limits" = "gap until 2027-03-31: drawn, but no conformance scenario backs it yet"
+"event:thread.limits" = "no: the status plugin draws the account's limits (plugin API v3 V1.19)"
 "event:thread.mode_changed" = "no: the mode shown is read from the tree.Thread node"
 "event:thread.model_changed" = "gap until 2027-03-31: drawn, but no conformance scenario backs it yet"
 "event:thread.notice" = "gap until 2027-03-31: drawn, but no conformance scenario backs it yet"

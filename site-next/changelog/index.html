@@ -1,0 +1,931 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta name="robots" content="noindex">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Changelog · H7</title>
+<meta name="description" content="Every release of H7, newest first.">
+<meta name="theme-color" content="#ff6a1f">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+<link rel="preload" href="/fonts/geist-pixel-Square.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/instrument-sans-wght.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/home.css?v=b782a105">
+<link rel="stylesheet" href="/pages.css?v=b50bf931">
+<script src="/h.js?v=d982c705"></script>
+<script src="/site.js?v=6ef19c5d" defer></script>
+</head>
+<body class="sub-page changelog has-hb">
+<a class="skip" href="#content">Skip to the content</a>
+<div class="masthead" data-mast>
+  <header class="top wrap">
+    <a class="brand" href="/" aria-label="H7, home"><svg viewBox="0 0 12.9 7.9" width="52" height="32" fill="currentColor" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9"/><rect x="1" y="0" width=".9" height=".9"/><rect x="7" y="0" width=".9" height=".9"/><rect x="8" y="0" width=".9" height=".9"/><rect x="9" y="0" width=".9" height=".9"/><rect x="10" y="0" width=".9" height=".9"/><rect x="11" y="0" width=".9" height=".9"/><rect x="12" y="0" width=".9" height=".9"/><rect x="0" y="1" width=".9" height=".9"/><rect x="1" y="1" width=".9" height=".9"/><rect x="7" y="1" width=".9" height=".9"/><rect x="8" y="1" width=".9" height=".9"/><rect x="9" y="1" width=".9" height=".9"/><rect x="10" y="1" width=".9" height=".9"/><rect x="11" y="1" width=".9" height=".9"/><rect x="12" y="1" width=".9" height=".9"/><rect x="0" y="2" width=".9" height=".9"/><rect x="1" y="2" width=".9" height=".9"/><rect x="2" y="2" width=".9" height=".9"/><rect x="3" y="2" width=".9" height=".9"/><rect x="4" y="2" width=".9" height=".9"/><rect x="11" y="2" width=".9" height=".9"/><rect x="12" y="2" width=".9" height=".9"/><rect x="0" y="3" width=".9" height=".9"/><rect x="1" y="3" width=".9" height=".9"/><rect x="4" y="3" width=".9" height=".9"/><rect x="5" y="3" width=".9" height=".9"/><rect x="10" y="3" width=".9" height=".9"/><rect x="11" y="3" width=".9" height=".9"/><rect x="0" y="4" width=".9" height=".9"/><rect x="1" y="4" width=".9" height=".9"/><rect x="4" y="4" width=".9" height=".9"/><rect x="5" y="4" width=".9" height=".9"/><rect x="9" y="4" width=".9" height=".9"/><rect x="10" y="4" width=".9" height=".9"/><rect x="0" y="5" width=".9" height=".9"/><rect x="1" y="5" width=".9" height=".9"/><rect x="4" y="5" width=".9" height=".9"/><rect x="5" y="5" width=".9" height=".9"/><rect x="9" y="5" width=".9" height=".9"/><rect x="10" y="5" width=".9" height=".9"/><rect x="0" y="6" width=".9" height=".9"/><rect x="1" y="6" width=".9" height=".9"/><rect x="4" y="6" width=".9" height=".9"/><rect x="5" y="6" width=".9" height=".9"/><rect x="9" y="6" width=".9" height=".9"/><rect x="10" y="6" width=".9" height=".9"/><rect x="0" y="7" width=".9" height=".9"/><rect x="1" y="7" width=".9" height=".9"/><rect x="4" y="7" width=".9" height=".9"/><rect x="5" y="7" width=".9" height=".9"/><rect x="9" y="7" width=".9" height=".9"/><rect x="10" y="7" width=".9" height=".9"/></svg></a>
+    <nav class="top-nav" aria-label="Site">
+      <a href="/docs/">Docs</a>
+      <a href="/plugins/">Plugins</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/changelog/" aria-current="page">Changelog</a>
+    </nav>
+    <div class="top-end">
+      <a class="top-gh" href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+      <a class="key key-s key-ember" href="/#install">Install</a>
+      <details class="top-menu">
+        <summary>Menu</summary>
+        <nav aria-label="Site, on a small screen">
+          <a href="/docs/">Docs</a>
+          <a href="/plugins/">Plugins</a>
+          <a href="/roadmap/">Roadmap</a>
+          <a href="/changelog/" aria-current="page">Changelog</a>
+          <a href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+        </nav>
+      </details>
+    </div>
+  </header>
+</div>
+<div class="hb" aria-hidden="true" style="--art:url(/img/art/block.svg);--ah:10"></div>
+<div class="page-head"><div class="wrap"><p class="label">Changelog</p><h1>What changed.</h1><p class="lede">Every release of H7, newest first. Unreleased is what the nightly build has that no release does yet.</p></div></div>
+<main id="content" class="wrap rls">
+  <nav class="rl-jump" aria-label="Releases"><ul><li><a href="#vunreleased">Unreleased</a></li><li><a href="#v0.5.0">0.5.0</a></li><li><a href="#v0.4.1">0.4.1</a></li><li><a href="#v0.4.0">0.4.0</a></li><li><a href="#v0.3.0">0.3.0</a></li><li><a href="#v0.2.1">0.2.1</a></li><li><a href="#v0.2.0">0.2.0</a></li></ul></nav>
+  <ol class="rl-list"><li class="rl rl-next" id="vunreleased"><div class="rl-when"><p class="rl-ver"><a href="#vunreleased">Unreleased</a></p><p class="rl-date">In the nightly build. Not in a release yet.</p><ul class="rl-kinds"><li><a href="#vunreleased-added">Added <i>5</i></a></li><li><a href="#vunreleased-upgrading">Upgrading <i>1</i></a></li><li><a href="#vunreleased-changed">Changed <i>2</i></a></li><li><a href="#vunreleased-fixed">Fixed <i>7</i></a></li></ul></div><div class="rl-what"><div class="prose rl-prose"><section id="vunreleased-added"><h3 class="rl-kind">Added</h3><ul>
+<li><strong><code>Plugins:Registry</code> and <code>Plugins:Detail</code> work.</strong> <code>Registry</code> lists
+  each registry plugin at its newest version with the version installed
+  here and its one-line note. <code>Detail</code> gives a plugin's README, text captures,
+  permissions, the permission changes of an update and since the previous
+  version, and the update's notes. A version other than the installed
+  one is read from its checked build in the registry.</li>
+<li><strong>Plugins reads and writes another plugin's settings, keys and
+  grants.</strong> <code>Plugins:SettingsOf</code>, <code>SaveSettings</code>, <code>KeysOf</code>, <code>Rebind</code>,
+  <code>Grants</code> and <code>Revoke</code> (the <code>manage</code> scope, official plugins only) now
+  work in H7 instead of failing with <code>h7/unavailable</code>. They read and write
+  <code>config.toml</code> (<code>[plugins.&lt;name&gt;]</code>, <code>[keys]</code> and <code>[approvals] allow</code>)
+  with the same checks as the settings form. The <code>h7 plugin test</code> mock
+  refuses and fails as H7 does, and one script checks both.</li>
+<li><strong><code>H7_PLUGIN_INDEX</code></strong> points the server at another plugin index: a URL
+  or a folder (a mirror).</li>
+<li><strong><code>/backend</code> changes the coding agent of a thread, in place.</strong>
+  <code>/backend codex</code> lets Codex take over the thread you are in, and
+  <code>/backend claude</code> goes back. The thread keeps its history, title, folder
+  and cost; the model and effort are reset, and so is a permission mode
+  other than <code>default</code>, <code>acceptEdits</code> and <code>plan</code>. Your next message sends
+  the earlier conversation, up to 60,000 characters, to the other
+  provider: see <a href="https://github.com/hkfe/h7/blob/staging/docs/backends.md#switch-backends">Backends</a>. Only Claude
+  Code and Codex can do this. Plugins get <code>Session:Swap(backend)</code>,
+  with the new Sessions scope <code>swap</code>, which you approve when you install one.</li>
+<li><strong>At a usage limit, H7 offers the other agent.</strong> When Claude Code or
+  Codex has used 90% of its plan's 5-hour or weekly limit, and again when
+  it reaches it, H7 offers to change the thread to the other one, once each
+  until the limit resets, for all threads together. It says how much the
+  other agent has left and to whom the conversation goes. There is no offer
+  if that one is off or used up too, and nothing changes unless you choose
+  it. Codex threads now show their usage limits as Claude's do, and wait
+  for the reset the same way. Plugins get <code>Backends:Usage(id)</code>.</li>
+</ul></section><section id="vunreleased-upgrading"><h3 class="rl-kind">Upgrading</h3><ul>
+<li>Threads that changed their agent with <code>/backend</code> are kept in
+  <code>backend-threads.json</code>. An older H7 does not list them; they are back
+  after an update.</li>
+</ul></section><section id="vunreleased-changed"><h3 class="rl-kind">Changed</h3><ul>
+<li><strong><code>/backend &lt;id&gt; --new</code> opens a new thread on another coding agent</strong>, as
+  <code>/backend &lt;id&gt;</code> did in 0.5.0.</li>
+<li><strong>The Plugins service is stable.</strong> Every member works, which lifts the
+  0.5.0 known limit "The Plugins service is a preview". A manage member
+  still throws <code>h7/scope_denied</code> without the <code>manage</code> scope or for a
+  plugin that is not official. <code>KeysOf</code> checks <code>win</code> but does not apply
+  the folder's unbinds yet.</li>
+</ul></section><section id="vunreleased-fixed"><h3 class="rl-kind">Fixed</h3><ul>
+<li><strong>autotitle no longer floods notices.</strong> It caught up every open chat at
+  once as it loaded, past H7's limit on model calls, and its 24-token cap
+  failed on models that think. autotitle 0.5.3 asks for one title at a
+  time with room to think, retries a failed one once, and shows at most
+  one notice per run.</li>
+<li><strong><code>/plugin</code> alone shows a short help, as one notice.</strong> In a window it
+  printed <code>h7 plugin</code>'s whole usage as about 55 notices, one per row,
+  commands a window cannot run included. It now lists the commands a
+  window runs and points to <code>h7 plugin --help</code>; any multi-line answer of
+  <code>/plugin</code> stays one notice.</li>
+<li>
+<p><strong>A plugin's small model calls no longer fail on models that think.</strong>
+  <code>Model:Complete</code>'s <code>MaxTokens</code> was the model's hard output cap, so a
+  small one (autotitle asked for 24) failed with "exceeded the 24 output
+  token maximum" and was still billed. The cap is now at least 4096, and
+  <code>MaxTokens</code> only cuts the answer. A call past H7's 4 at once now waits
+  up to 30 seconds for a place instead of failing at once with "too many
+  model calls at once".</p>
+</li>
+<li>
+<p><strong><code>/plugins</code> Profile works on H7 0.5.0.</strong> Opening the Profile tab failed
+  and turned the manager off, as 0.5.0's <code>Plugins:Costs</code> lacks the
+  profiler's numbers. manager 0.6.1 shows those as unknown.</p>
+</li>
+<li><strong>A closed thread stays closed after a crash.</strong> <code>session.close</code> now
+  answers only once <code>threads.json</code> no longer holds the thread, so a crash
+  right after the answer cannot bring it back.</li>
+<li><strong>A failed turn's notice shows as an error.</strong> The notices a coding agent
+  or H7 itself sends about a thread now carry a level: a failed turn, a
+  message that was not sent or a refused request is an error; a resume
+  that could not happen, a denied tool call or a paused queue is a
+  warning. The TUI marks them so, and plugins get the level in
+  <code>Sessions.Notice</code> (it was always <code>info</code>), so the <code>notifications</code> plugin
+  can name why a turn failed. News stays <code>info</code>.</li>
+<li>A plugin's <code>Then</code> on a Plugins Future (Reload, Health, Registry,
+  Detail) ran only once something else woke the plugin; it now runs at
+  the next tick.</li>
+</ul></section></div></div></li><li class="rl rl-latest" id="v0.5.0"><div class="rl-when"><p class="rl-ver"><a href="#v0.5.0">0.5.0</a></p><p class="rl-date">24 Dec 2026</p><ul class="rl-kinds"><li><a href="#v0.5.0-breaking-plugin-authors">Breaking: plugin authors <i>4</i></a></li><li><a href="#v0.5.0-upgrading">Upgrading <i>5</i></a></li><li><a href="#v0.5.0-known-limits-in-0-5-0">Known limits in 0.5.0 <i>4</i></a></li><li><a href="#v0.5.0-added">Added <i>134</i></a></li><li><a href="#v0.5.0-changed">Changed <i>19</i></a></li><li><a href="#v0.5.0-removed">Removed <i>5</i></a></li><li><a href="#v0.5.0-fixed">Fixed <i>67</i></a></li><li><a href="#v0.5.0-security">Security <i>3</i></a></li></ul></div><div class="rl-what"><div class="prose rl-prose"><section id="v0.5.0-breaking-plugin-authors"><h3 class="rl-kind">Breaking: plugin authors</h3><ul>
+<li><strong>0.5.0 is plugin API v2, and v1 plugins no longer load.</strong> A plugin
+  written for 0.4 (schema 1 or 2, or no manifest, <code>init.luau</code> with the
+  <code>h7</code> table) and a loose <code>.luau</code> script are not loaded. <code>/plugins</code> lists
+  such a plugin as <code>needs-migrate</code>, <code>h7 plugin list</code> marks it
+  <code>needs migrate</code>, and one notice per plugin (also in <code>server.log</code>) names
+  the problem <code>h7/needs_migrate</code>. H7 starts as usual. Run
+  <strong><code>h7 plugin migrate &lt;folder&gt;</code></strong>, finish its <code>-- TODO(migrate)</code> lines,
+  then <code>h7 plugin check</code> and <code>h7 plugin test</code>. The guide is
+  <a href="https://github.com/hkfe/h7/blob/staging/docs/plugins/guide/migrating.md">Migrating from v1</a>. No v1 code
+  loads at all, H7's own included: every Official plugin is v2.</li>
+<li><strong>A plugin is a schema 3 folder</strong>: <code>plugin.toml</code> with <code>[services]</code>
+  (each service it uses, with scopes), <code>[load]</code>, <code>[keys.&lt;action&gt;]</code> and
+  <code>[settings]</code>, and <code>src/init.luau</code> in <code>--!strict</code> Luau. Each plugin runs
+  in its own VM; plugins share code through declared exports, not
+  <code>h7.require</code>.</li>
+<li><strong>Folder plugins are gone.</strong> H7 no longer loads <code>.h7/scripts</code> from a
+  chat's folder, and the trust it kept for them is dropped. A folder can
+  still recommend a plugin, which you install as your own.</li>
+<li><strong>Registry plugins are signed.</strong> The index at h7.adam.lol/plugins and
+  each build in it carry ed25519 signatures against the keys H7 ships. CI
+  signs community and verified builds; Official builds are also
+  counter-signed offline with the release key. An install from
+  <code>/plugins</code>, <code>h7 plugin install</code> or <code>/plugin install</code> checks them. The
+  v1 indexes under <code>plugin-registry/</code> stay, frozen, for 0.4 clients.</li>
+</ul></section><section id="v0.5.0-upgrading"><h3 class="rl-kind">Upgrading</h3><ul>
+<li><strong>The first start of 0.5.0 upgrades a 0.4 home, once.</strong> <code>~/.h7/scripts/</code>
+  moves to <code>~/.h7/scripts.v1/</code>, untouched, and this H7's default plugins
+  are installed in a new <code>scripts/</code>; a default you removed stays removed.
+  The first window hears which edited defaults and which of your own v1
+  plugins were kept in <code>scripts.v1/</code>. Your own v2 plugins stay. Settings
+  under <code>[plugins.&lt;name&gt;]</code> keep their values where the setting kept its
+  name; old top-level <code>[&lt;name&gt;]</code> tables are no longer read (one notice
+  lists them). <code>trusted.json</code> drops the permissions of folder plugins and
+  keeps the folders trusted for their Claude settings. A <code>scripts/</code> that
+  is a link is renamed itself, leaving what it links to alone; a missing
+  or damaged <code>scripts/lock.json</code> no longer keeps the defaults away. An
+  upgrade that fails part way puts everything back and tries again at the
+  next start. <code>h7 update</code> and <code>h7 plugin</code> run <code>h7-server seed</code>, which
+  upgrades the home the same way before it installs anything, so an
+  update to 0.5.0 upgrades it too.</li>
+<li><strong>Going back to 0.4 is by hand</strong>: no 0.4 release undoes the upgrade.
+  Stop H7 (<code>h7 stop</code>), delete what is in <code>~/.h7/scripts/</code> and move what is
+  in <code>~/.h7/scripts.v1/</code> back into it, delete <code>~/.h7/v2-home</code>, then
+  install 0.4.1 (<code>h7 update --rollback</code>, or the 0.4.1 installer). Trust for
+  folder plugins does not come back. See "Going back to 0.4" in
+  <a href="https://github.com/hkfe/h7/blob/staging/docs/plugins/guide/migrating.md">Migrating from v1</a>.</li>
+<li><strong>Plugin data is kept.</strong> v1 store data and per-chat plugin meta stay
+  where they were, and each default takes its own in on its first load
+  (<code>Storage:Migrate(store, 0, fn)</code>): <code>groups</code> keeps your tags and the
+  grouping chosen with <code>/group by</code>, and <code>usage</code> keeps its thread costs.</li>
+<li><strong><code>worktrees</code>, <code>dispatch</code> and <code>usage</code> are now defaults</strong>, installed with
+  the others on the first start.</li>
+<li>A Codex thread is kept in two new files in the H7 home:
+  <code>backend-threads.json</code> (which backend each thread runs on) and one
+  <code>transcript-*.json</code> per thread. <code>threads.json</code> stays as it was, so an
+  older H7 still reads it, but it ignores the new files: after a
+  downgrade, Codex threads do not reopen.</li>
+</ul></section><section id="v0.5.0-known-limits-in-0-5-0"><h3 class="rl-kind">Known limits in 0.5.0</h3><ul>
+<li><strong>Plugin Tools reach Claude Code threads only.</strong> Codex and ACP threads
+  do not get them yet, and <code>Tools.Called</code> does not fire yet.</li>
+<li><strong>Plugin Tools are not available yet.</strong> A manifest that declares
+  <code>[tools]</code> or the <code>tools</code> service is refused, so no plugin gives the
+  agent tools in 0.5.0. Tools reach the agent over MCP in a 0.5.x update.</li>
+<li><strong>The Plugins service is a preview.</strong> <code>All</code>, <code>Install</code>, <code>Update</code>,
+  <code>Remove</code>, <code>Enable</code>, <code>Reload</code>, <code>Costs</code>, <code>Health</code> and <code>Log</code> work.
+  <code>Registry</code>, <code>Detail</code>, <code>SettingsOf</code>, <code>SaveSettings</code>, <code>KeysOf</code>, <code>Rebind</code>,
+  <code>Grants</code> and <code>Revoke</code> fail with <code>h7/unavailable</code>, and <code>Update</code> returns
+  one job.</li>
+<li><strong><code>/plugins</code> does not do everything 0.4's did yet.</strong> Browse and Updates
+  are not served: they point to <code>h7 plugin search</code> and
+  <code>h7 plugin install</code> (and <code>u</code> and <code>U</code> still update). The detail page
+  shows health, costs and the log, but not the README, permissions,
+  settings or keys. Profile shows load time, memory, errors
+  and per-entry costs, but not yet each plugin's calls, p95, total time
+  or recomputes.</li>
+</ul></section><section id="v0.5.0-added"><h3 class="rl-kind">Added</h3><ul>
+<li><strong><code>Plugins:Costs</code> gives the profiler's numbers.</strong> Each plugin's cost
+  now has what loaded it (<code>Trigger</code>), its <code>Calls</code>, plugin-wide <code>P95Ms</code>,
+  <code>TotalMs</code> and <code>RecomputesPerSec</code>, and each entry its <code>TotalMs</code>, as
+  <code>Plugins.d.luau</code> declares, so <code>/plugins</code> Profile can show them.</li>
+<li><strong>Windows know their size, focus and idle time.</strong> The window tells the
+  server its size on start and on each resize, when the terminal gains or
+  loses the focus, and when you last pressed a key or clicked (at most
+  every two seconds while you type). Plugins read them with
+  <code>Window.Size</code>, <code>Window.Focused</code>, <code>Window.IdleMs</code> and <code>Windows.Focused</code>,
+  so <code>notifications</code> stays quiet while you look at the window. A terminal
+  that does not report focus leaves the window counted as focused.</li>
+<li><strong>H7 runs schema 3 plugins (plugin API v2).</strong> Each loads in its own VM,
+  at start (<code>eager = true</code>) or on a command, key, event or file it
+  declares (<code>[load] on</code>). A v2 command that fails shows a short notice
+  and is never sent to Claude; the error itself goes to <code>server.log</code>. A
+  plugin that runs out of memory is restarted once, and one that keeps
+  failing is turned off with one notice. A schema 3 folder H7 cannot load
+  says so once.</li>
+<li><strong>Services.</strong> A plugin asks for what it uses, and the user grants it:
+  UI, Input, Log, Tasks, Notify, Clipboard, Theme, Settings, Storage,
+  Secrets, Net, Exec, Fs, Sessions, Windows, Chat, History, Agents,
+  Approvals, Model, Backends, Git, Workspace, Presence, Plugins (preview)
+  and Prompt (preview). Each is versioned on its own and typed in
+  <code>apis/</code>; the reference is at
+  <a href="https://github.com/hkfe/h7/blob/staging/docs/plugins/api/index.md">h7.adam.lol/docs/plugins/api</a>.</li>
+<li><strong>UI components and surfaces.</strong> Plugins describe views as trees that
+  the server diffs and the window draws: <code>Text</code>, <code>Row</code>, <code>Column</code>,
+  <code>Stack</code>, <code>Box</code>, <code>Spacer</code>, <code>List</code>, <code>Table</code>, <code>Tree</code>, <code>Tabs</code>, <code>Progress</code>,
+  <code>Spinner</code>, <code>Badge</code>, <code>KeyHint</code>, <code>Time</code>, <code>Markdown</code>, <code>Code</code>, <code>Diff</code>, and
+  forms with <code>TextField</code>, <code>NumberField</code>, <code>Toggle</code> and <code>Select</code>. They
+  show as bar segments, row decorations and custom transcript rows,
+  splits, floats, full screens, toasts and notices (protocol 8; an older
+  window gets a notice instead).</li>
+<li><strong>Keys are actions</strong> named <code>&lt;plugin&gt;.&lt;name&gt;</code>, rebound in <code>[keys]</code>, with
+  a leader key (<code>ctrl+space</code>), chords and a which-key hint. H7's own keys
+  stay H7's.</li>
+<li><strong>Reactive values and signals</strong> with batched updates, and a fault book
+  and log ring per plugin.</li>
+<li><strong>Plugin tools for the agent.</strong> A plugin declares tools in
+  <code>[tools.&lt;name&gt;]</code> (with an inline JSON Schema <code>input</code>) and serves them
+  with <code>Tools:Register</code>. Each Claude Code thread whose folder does not
+  turn the plugin off (<code>.h7/config.toml [plugins] disabled</code>) gets them
+  over MCP as <code>mcp__h7__&lt;plugin&gt;_&lt;tool&gt;</code>, listed before the plugin loads.
+  The first call loads a lazy plugin. Every call goes through H7's
+  approval gate like any tool: H7 never allows its own tools by itself.
+  <code>h7 plugin new --with tools</code> makes one.</li>
+<li><strong>Context chips.</strong> With Prompt, a plugin attaches context to a thread's
+  next message, shown as a chip above the composer that you can open or
+  remove.</li>
+<li><strong>Tooling:</strong> <code>h7 plugin new</code>, <code>check [--fix]</code> (layout, H7 lints, strict
+  types, StyLua and selene through a pinned toolchain), <code>test</code>, <code>dev</code>
+  (reload on save), <code>play</code>, <code>pack</code>, <code>publish</code> and <code>migrate</code>.</li>
+<li><strong><code>h7 plugin migrate [path]</code></strong> rewrites a v1 plugin for plugin API v2:
+  the <code>src/</code> layout, a schema 3 manifest with <code>[services]</code>, and the calls
+  that have a direct v2 form. The rest is marked <code>-- TODO(migrate): ...</code>
+  and listed by file and line.</li>
+<li><strong><code>h7 plugin test</code> runs schema 3 plugins in a fake H7.</strong> Specs get
+  <code>describe</code>, <code>it</code>, <code>beforeEach</code> and <code>expect</code> (with <code>.never</code> and
+  snapshots in <code>tests/snapshots/</code>), and <code>H7Test.new()</code>: a mock for each
+  declared service, a fake clock, and windows that render to text.
+  <code>--update</code> rewrites snapshots and <code>-k &lt;pattern&gt;</code> picks cases.</li>
+<li><strong>The Official plugins are ported to API v2:</strong> agents, status,
+  approvals, git (with the pull request follower), notifications, chats,
+  models, themes, motion, backend, dispatch, worktrees, fork, groups,
+  usage, autotitle, thinking, working, saver, manager (<code>/plugins</code>), and
+  discord (not a default). sparkle is folded into motion.</li>
+<li><strong>Signed plugin publishing.</strong> After a merge to <code>staging</code>, CI signs new
+  registry builds and the plugin index and serves them at
+  h7.adam.lol/plugins/. Official builds wait for the offline
+  counter-signature, and a plugin that needs a service version no stable
+  H7 has yet waits for that release (<code>tools/sign_plugin.py</code>,
+  <code>tools/plugin-keys-setup.ps1</code>).</li>
+<li><strong>A message queue per thread that survives a crash.</strong> Messages get ids
+  and receipts, sit above the composer where any window can edit them,
+  pause on Esc or a failed turn, and come back after a restart. A draft
+  is kept per thread, a failed send returns to its thread, and a message
+  can steer a running turn.</li>
+<li><strong>Each thread keeps its environment</strong>, and commits made in a thread
+  carry the <code>h7-agent</code> co-author line (<code>[git] coauthor</code>).</li>
+<li><strong>Usage limits:</strong> Claude's <code>rate_limit_event</code> is read into the plan's
+  limits, and a thread can resume at the reset time.</li>
+<li><strong><code>h7 update</code> self-tests a new build</strong> before it switches, and waits for
+  idle threads (<code>--now</code> switches at once).</li>
+<li><strong><code>/clear</code> opens the new chat in the thread's folder.</strong></li>
+<li><strong>A sturdier server:</strong> a turn that ignores an interrupt is stopped,
+  writes are atomic and safe on a full disk, <code>claude</code> starts with a clean
+  launch environment, and <code>h7 debug stats</code> shows lock-hold times per
+  call site.</li>
+<li><strong>Codex threads (experimental).</strong> With <code>default_backend = "codex"</code> and
+  <code>[backends.codex] enabled = true</code> in <code>config.toml</code>, new interactive
+  threads run on the OpenAI Codex CLI (tested with 0.178.0). Claude Code
+  stays the default: with no <code>default_backend</code>, new threads start on
+  Claude, and one H7 cannot use (a typo, an unknown or disabled backend,
+  a broken <code>[backends.codex]</code> table) leaves new threads on Claude with a
+  warning naming it, logged once to <code>server.log</code>. Existing threads keep
+  their backend, and plugin sessions, background agents and forks of
+  Claude threads stay on Claude. Codex, like an ACP agent, starts only in
+  a folder you trust, as it reads the folder's own settings. What Codex
+  cannot do yet is listed under
+  <a href="https://github.com/hkfe/h7/blob/staging/docs/backends.md#codex-limitations">Codex limitations</a>; setup is in
+  <a href="https://github.com/hkfe/h7/blob/staging/docs/guide/install.md#codex-experimental">Install</a>.</li>
+<li><strong>Codex modes match Claude's meaning.</strong> <code>default</code> asks on request in a
+  read-only sandbox, so every write asks; <code>acceptEdits</code> asks on request
+  with workspace write access; <code>plan</code> is read-only and
+  <code>bypassPermissions</code> never asks. Codex offers no <code>auto</code> mode, and
+  switching a Codex thread to it is refused. A Codex app-server that stops
+  reading its input or answering H7's requests is stopped and its thread
+  ended, as a stuck Claude is.</li>
+<li><strong>Codex approvals remember only what they can scope.</strong> A Codex
+  file-change approval can be kept for the thread or for the folder that
+  holds every changed file, never everywhere, and a change touching
+  <code>.git</code>, <code>.claude</code> or <code>.h7</code> offers no rule. A permissions escalation is
+  never remembered. A whole-tool file-change or permissions rule saved by
+  an earlier build is dropped. The <code>approvals</code> plugin's <code>Edit</code>, <code>Write</code>,
+  <code>MultiEdit</code> and <code>Patch</code> path patterns now cover every path of a Codex
+  file change.</li>
+<li><strong>Plugin model calls run on Claude Code.</strong> <code>Model:Complete</code> uses the
+  thread's backend when it can answer one-off questions (only Claude Code
+  can today), else Claude Code, so automatic titles work on Codex threads
+  too. A <code>Backend</code> named that cannot answer is refused. A Codex thread's
+  effort is checked against Codex's own levels.</li>
+<li><strong><code>/backend</code> switches coding agents.</strong> <code>/backend</code> lists Claude Code,
+  Codex, Gemini, OpenCode and your ACP agents; <code>/backend &lt;id&gt;</code> opens a
+  new thread on that agent in the same folder and switches the window to
+  it. The previous thread stays in the threads list. An agent starts in
+  <code>config.toml</code>'s <code>permission_mode</code> only if it offers that mode. Plugins
+  get the same with <code>Window:SwitchBackend(session, backend, { Name })</code>
+  (Windows, scope <code>drive</code>) and the agents with <code>Backends.All</code>.</li>
+<li>R7a: parse rate_limit_event into the plan's limits (#700)</li>
+<li>M1.1: land apis/ and type-check its bundle (#701)</li>
+<li>M7.2: h7-server mcp stdio shim (#703)</li>
+<li>R4: one pager for approval input and tool output (#704)</li>
+<li>R10: disk-full safe atomic writes (#707)</li>
+<li><code>h7 update</code> tests a new build before it switches to it: <code>h7-server --version</code>, then a server in a temporary home that must listen. It also checks that <code>h7 --version</code> says the same version and that the build has h7up. A build that fails is refused, and H7 stays on the version it had. (#708)</li>
+<li>One <code>h7 update</code> (or <code>install.py</code>) runs at a time in an H7 home: another waits for it, up to 5 minutes, then stops and changes nothing. (#708)</li>
+<li><code>h7 update</code> finishes a switch that was interrupted, and never replaces the previous version with a build that failed its self-test. Do not merge until the owner reviews. --- (#708)</li>
+<li>M2.4: Luau toolchain fetcher with pinned, hashed downloads (#709)</li>
+<li>R2a: persistent server-side queue with ids, revs and edits (#710)</li>
+<li>R11: Lock-hold timing per call site in h7 debug stats (#711)</li>
+<li>R6: Keep an environment per thread (#713)</li>
+<li>M2.1: Manifest schema 3 (#714)</li>
+<li>M5.1: Protocol 8 view messages (#715)</li>
+<li>M6.5: h7 plugin migrate codemod (#716)</li>
+<li>R5: crash and restart with receipts (#717)</li>
+<li>M0.2: golden captures of v1 for the refactors (#718)</li>
+<li>M7.3: MCP launch config, tokens and tool registry (#722)</li>
+<li>R7b: "resume at" after a usage limit (#725)</li>
+<li>M2.2: Plugin layout check and H7 lints (#726)</li>
+<li>M5.3: Generic TUI renderer for plugin view nodes (#727)</li>
+<li><code>h7 update</code> waits until no thread runs a turn or waits for an answer before it switches, and lists what it waits for. Open windows show <code>update &lt;version&gt; ready, switches when idle</code>. <code>h7 update --now</code> switches at once. <code>h7 stop --when-idle</code> stops the server the same way. Do not merge until the owner reviews. --- (#728)</li>
+<li>R2b: Esc and failed turns pause the queue (#730)</li>
+<li>R12a: Co-author commits made in threads (#731)</li>
+<li>R2c: Queue above the composer, editable from any window (#732)</li>
+<li>M1.2: apigen reads apis/, --check and the semver gate (#733)</li>
+<li>M2.5: h7 plugin new and h7 plugin check (#734)</li>
+<li>M5.4: Components wave A and their prop schemas (#737)</li>
+<li>M1.3: apigen writes the registry, bundles, component schema and docs (#738)</li>
+<li>R2d: Steer into a running turn, behind a probe (#740)</li>
+<li>M5.5: Components wave B: List, Table, Tree and Tabs (#741)</li>
+<li>The entries are under Unreleased in CHANGELOG.md. (#742)</li>
+<li>M1.4: h7-api crate skeleton with Notify, Clipboard, Tasks and Log hosts (#743)</li>
+<li>M3.1: One Luau VM per plugin on a worker pool (#745)</li>
+<li>M5.6: Markdown, Code, Diff and form components (#746)</li>
+<li>M3.2: Signals runtime with deferred delivery (#747)</li>
+<li>M3.3: Reactive values with batching per entry (#750)</li>
+<li>M5.2: Server-side view trees and keyed differ (#759)</li>
+<li>M2.3: Per-plugin type generation for settings, stores and exports (#762)</li>
+<li>M4.1: Tasks and Log service hosts (#763)</li>
+<li>M4.3: Net, Exec, Fs and Secrets service hosts (#764)</li>
+<li>M5.12: Protocol-7 fallback notice for plugin UI (#765)</li>
+<li>M3.4: Cross-VM exports with Futures and value mirrors (#767)</li>
+<li>M5.7: Plugin segments in the bars (#770)</li>
+<li>/model lists the thread's agent's models, not a fixed list (#771)</li>
+<li>Switch coding agent with /backend (#774)</li>
+<li>M5.8: Row decorations, custom rows and transcript mode (#779)</li>
+<li>M2.6: Plugin test harness for schema 3 plugins (#781)</li>
+<li>M4.2: Settings and Storage hosts (#784)</li>
+<li>M4.4: Theme, Notify and Clipboard services (#786)</li>
+<li>M7.6: Codex and ACP agents get H7's MCP server (#787)</li>
+<li>M7.4: Tools service host with lazy tool triggers, budgets and output limits (#788)</li>
+<li>None (not wired to a user command yet). Stacked on h7-050/m6-1. Do not merge until the owner reviews. Codex review owed after Dec 26. (#789)</li>
+<li>M7.7: context chips for the next message (#790)</li>
+<li>M3.5: lazy triggers in the runtime (#791)</li>
+<li>M7.5: Approval gate for H7 tools and read-only install rules (#794)</li>
+<li>M3.6: Fault book, problems rate limit and log ring per plugin (#795)</li>
+<li>M5.9: Plugin splits, floats and screens (#796)</li>
+<li>M4.5: Sessions and Windows service hosts (#797)</li>
+<li>M4.7: Agents and Approvals service hosts (#798)</li>
+<li>M9.4: h7.dev/plugins library site (#799)</li>
+<li>None (not wired to a user command yet). Stacked on h7-050/m6-2. Do not merge until the owner reviews. Codex review owed after Dec 26. --- (#801)</li>
+<li>M4.8: Model and Backends service hosts (#802)</li>
+<li>M5.10: Key map registry, leader chords and which-key (#803)</li>
+<li>M4.6: Chat and History service hosts; delete h7-search (#804)</li>
+<li>M3.8: profile each plugin VM and time the startup budget in CI (#806)</li>
+<li>M4.9: Workspace and Git service hosts (#807)</li>
+<li>M8.5a: manager port, the /plugins lists and tabs (#810)</li>
+<li>M8.1: Port agents and status to the plugin API v2 (#811)</li>
+<li>M8.5: port chats, models, themes and motion to plugin API v2 (#812)</li>
+<li>M8.7: port usage, autotitle and thinking to plugin API v2 (#813)</li>
+<li>Added <code>h7 plugin dev</code> (load a plugin folder you work on, reloaded and checked on save) and <code>h7 plugin play</code> (try a plugin in a playground with scripted Claude scenarios). Stacked on h7-050/m6-3. Do not merge until the owner reviews. Codex review owed after Dec 26. (#814)</li>
+<li>M4.10: Presence and Plugins service hosts (#815)</li>
+<li>M8.5b: manager plugin detail page (#816)</li>
+<li>M6.6: h7 plugin pack and publish (#817)</li>
+<li>M8.5c: manager Profile and Logs tabs, dev plugins (#818)</li>
+<li>M9.3: Sign plugin builds and publish the index (#819)</li>
+<li>M3.1b: Run schema 3 plugins in the server (#825)</li>
+<li>M8.3: port discord and notifications to the plugin API v2 (#827)</li>
+<li>M8.2: Port approvals and git (with the PR follower) to plugin API v2 (#828)</li>
+<li>M8.4: Port dispatch to plugin API v2 (#830)</li>
+<li><code>/model</code> lists the models Codex reports, with the efforts each one takes. (#831)</li>
+<li><code>/model</code> lists the models Claude Code reports, with the efforts each one takes. (#832)</li>
+<li>Devbox: Terraform for the Azure VM and Tailscale (#836)</li>
+<li>Devbox: box scheduler and devbox-job (#837)</li>
+<li>M3.1c: wire the M4 services, consent and load triggers into v2 plugins (#838)</li>
+<li>Devbox: client CLI (#839)</li>
+<li>M8.10: upgrade a 0.4 home on the first start (#842)</li>
+<li>Devbox: NixOS flake for the box (#845)</li>
+<li>M3.1d: v2 runtime services for the M8 ports (#851)</li>
+<li>Devbox: lock provider checksums for Linux and macOS too (#853)</li>
+<li>Devbox deploy: a plan with changes is not a failure (#854)</li>
+<li>Devbox: seal box secrets to devbox-us-1 (#855)</li>
+<li>Devbox: client secrets for devbox-us-1 (#856)</li>
+<li>Devbox: a 128 GB data disk, with cleanup sized for it (#857)</li>
+<li>Devbox: unlock the data disk for one replace (#858)</li>
+<li>Devbox: lock the data disk again (#859)</li>
+<li>Devbox: a live dashboard page (#863)</li>
+<li>M8.8: port working and saver to plugin API v2 (#864)</li>
+<li>devbox ci: run the Linux CI jobs a change needs on the devbox (#866)</li>
+<li>Devbox: dashboard redesign and observability (#867)</li>
+<li>Harden: fuzz for 0.5.0 (#872)</li>
+<li>Harden: flake-lua-api for 0.5.0 (#873)</li>
+<li>Harden: upgrade-matrix for 0.5.0 (#875)</li>
+<li>Devbox: setup and doctor commands, a short onboarding guide and an admin guide (#882)</li>
+<li>M8: port /backend to plugin API v2 (#897)</li>
+<li>Rules: no rule for a drive spelled inside a path or a drive root (#930)</li>
+<li>Saver: the caption's twinkling star (P-MOTION-03 follow-up to #812) (#932)</li>
+<li>M8: port /plugins (manager) to plugin API v2; drop sparkle and the v1 allow-list (#939)</li>
+</ul></section><section id="v0.5.0-changed"><h3 class="rl-kind">Changed</h3><ul>
+<li><strong><code>h7 plugin check</code> installs the Luau tools itself.</strong> On first use it
+  downloads the pinned luau-lsp, StyLua and selene into <code>~/.h7/tools</code>,
+  checked against the SHA-256s H7 ships, as <code>h7 plugin tools</code> does. A tool
+  it cannot install now fails its stage with an error that says why and
+  how to install it by hand (<code>h7 plugin tools</code>, or <code>--offline &lt;dir&gt;</code>
+  without network); it was only a warning. <code>--no-fetch</code> downloads nothing
+  and skips those stages with a warning, as before. On a platform with no
+  build of a tool, its stage is still skipped with a warning.</li>
+<li><strong><code>h7 plugin install</code> and <code>h7 plugin update</code> check signatures.</strong> They
+  install from the signed index with the same code as <code>/plugins</code>: the
+  index's signature, then each build's hash, signature and tier, against
+  the keys H7 ships. A build that fails is refused (<code>h7/signature</code>) and
+  nothing is installed. When the signed index cannot be read (not
+  published yet, or offline), nothing is installed either: H7 never falls
+  back to unsigned files. A default plugin you removed still comes back
+  from H7 itself. <code>/plugin install</code> and <code>/plugin update</code> in a window do
+  the same; one that asks for permissions needs <code>--yes</code> there, or
+  <code>h7 plugin install</code> in a terminal. <code>--registry</code> now names a mirror of
+  the signed index (a folder or a URL); <code>--ref</code> and <code>--force</code> are no
+  longer accepted by install and update.</li>
+<li><strong><code>/plugins</code> is the plugin API v2 manager.</strong> A full screen with the
+  tabs Installed, Browse, Updates, Profile and Logs, and a detail page
+  per plugin; <code>d</code>, <code>u</code>, <code>U</code>, <code>x</code>, <code>r</code> and <code>i</code> act on the selected
+  plugin. Every default H7 ships is plugin API v2 code now, so H7 0.5
+  loads no v1 plugin at all. On 0.5.0 Browse, Updates and parts of the
+  detail page say they are not available yet.</li>
+<li><strong><code>/plugins</code> Updates marks an update that asks for new permissions.</strong>
+  The row says what it adds (<code>permissions: + Net (api.example.com)  H7
+  asks on update</code>), and the band says <code>confirming: answer H7's prompt</code>
+  while H7 asks. The manager is 0.6.0.</li>
+<li><strong>H7 asks before a plugin install or update from <code>/plugins</code> adds
+  permissions.</strong> The question is H7's own pick-list, in every window and
+  over the manager: it lists what the build asks for (an update: what it
+  adds and removes), and <code>Install</code> or <code>Update</code> allows it while esc
+  changes nothing. With no window open, such a change is declined.</li>
+<li><strong>Plugins moved from <code>plugin-registry/</code> to <code>plugins/</code>.</strong> What a plugin's
+  author does not set (tier, <code>verified</code>, <code>default</code>, yanked versions) is in
+  <code>plugins/registry.toml</code>, and <code>devtools/registry/build_index.py</code> builds
+  <code>plugins/index.json</code> from the folders and that file. The v1 indexes
+  that 0.4 clients read stay at <code>plugin-registry/index.json</code> and
+  <code>index.v2.json</code>, unchanged, until 0.6.0.</li>
+<li><strong>Pull requests to <code>plugins/</code> run the publish gates.</strong> For each changed
+  plugin CI checks its specs, README, screenshots, version bump and
+  changelog entry, and runs <code>h7 plugin check</code> and <code>h7 plugin test</code>. A
+  first publish or a new service or scope is labelled <code>needs-review</code> and
+  waits for a maintainer's approval. A change to <code>plugins/</code> alone no
+  longer runs the Rust, TUI and e2e jobs.</li>
+<li><strong>Ctrl+O opens the newest tool whole, in the pager; Alt+O unfolds
+  tools.</strong> Left and Right in the pager step through the tools. Alt+O is
+  no longer kept from plugins.</li>
+<li><strong>A Claude command a plugin's shadows has a name of its own.</strong> When a
+  plugin's command takes the name of a Claude command (a plugin's
+  <code>/usage</code> over Claude Code's), the <code>/</code> menu lists Claude's as
+  <code>/claude:usage</code>. Picked, typed or recalled, the server sends <code>/usage</code>
+  to Claude, so the row you pick is the one that runs. When
+  <code>/claude:usage</code> is already another command's name, Claude's row is
+  picked to run, as before. A shadowed row that cannot be reached is no
+  longer picked. (#684)</li>
+<li><strong>Discord: the plugin passes your app id.</strong> H7 no longer reads
+  <code>[plugins.discord] client_id</code> itself; the <code>discord</code> plugin passes it
+  with each update.</li>
+<li><strong>Homebrew and Scoop install from hkfe/h7.</strong> The formula is
+  <code>HomebrewFormula/h7.rb</code> and the Scoop manifest
+  <code>packaging/scoop/h7.json</code>, next to the winget manifests in
+  <code>packaging/winget/</code>. Install with
+  <code>brew tap hkfe/h7 https://github.com/hkfe/h7</code> and
+  <code>brew install hkfe/h7/h7</code>, or
+  <code>scoop install https://raw.githubusercontent.com/hkfe/h7/staging/packaging/scoop/h7.json</code>.
+  The old <code>hkfe/homebrew-h7</code> and <code>hkfe/scoop-h7</code> repositories are
+  archived; on a tap from them, run <code>brew untap --force hkfe/h7</code> and tap
+  again.</li>
+<li>M0.5: Provider-neutral presence; the app id comes from the plugin (#712)</li>
+<li>M0.4: h7-core builds no driver (BackendFactory in h7-server) (#719)</li>
+<li>M0.7: One service registry for plugin permissions (#721)</li>
+<li>M0.6: canonical ToolView for every backend, on the wire (#729)</li>
+<li>M9.1: Move plugins to plugins/ with registry.toml and a built index (#772)</li>
+<li>M8.6: port worktrees, fork and groups to plugin API v2 (#826)</li>
+<li>M9.6: ship dispatch and usage as defaults; check the 0.5 plugin list (#847)</li>
+<li><strong>Breaking:</strong> Plugins: plugin API v1 code stops loading (spec 20.1) (#893)</li>
+</ul></section><section id="v0.5.0-removed"><h3 class="rl-kind">Removed</h3><ul>
+<li><strong>The sparkle plugin is gone.</strong> Its effects are motion's presets now
+  (<code>twinkle</code>, <code>pulse</code>, <code>sparkle_text</code> and <code>sparkle_star</code>). It stays in
+  git history.</li>
+<li><strong>The search, timeline and celebrate plugins are gone.</strong> <code>/search</code>,
+  <code>/timeline</code> and <code>/celebrate</code> are free for other plugins. They stay in
+  git history. The chat search index they used
+  (<code>&lt;H7 home&gt;/index/chats.sqlite</code>) is deleted on the first start, with
+  one line in <code>server.log</code>.</li>
+<li><strong>Breaking:</strong> Plugin manifests may no longer ask for the <code>context</code>, <code>prompt</code>, <code>alter</code> or <code>steer</code> permissions, which never granted anything; a manifest that does is refused. To upgrade, delete these names from <code>[permissions]</code> in <code>plugin.toml</code> and from the script's <code>--! permissions:</code> header. (#699)</li>
+<li>M3.7: delete folder runtimes and .h7/scripts loading (#800)</li>
+<li>M8.9: Delete search, timeline and celebrate; purge the old index (#809)</li>
+</ul></section><section id="v0.5.0-fixed"><h3 class="rl-kind">Fixed</h3><ul>
+<li><strong>autotitle keeps a name you gave.</strong> If the model answered after the
+  chat's thread closed, autotitle could replace a name set with
+  <code>/rename</code>. It now reads the name from the chat, not its thread.</li>
+<li><strong><code>h7 plugin test</code>'s UI mock refuses what H7 refuses.</strong> <code>UI:Segment</code>,
+  <code>Decorate</code>, <code>InsertRow</code>, <code>Float</code>, <code>Screen</code>, <code>Split</code>, <code>Toast</code> and
+  <code>Notice</code> check their arguments as the server does (a bar, a place, row
+  and tool kinds, ids, levels, sessions), with the same messages, so a
+  spec no longer passes on a call H7 would refuse. A decoration's row
+  carries <code>Tool</code>, <code>Result</code> and <code>Thinking</code> only with <code>sessions.read</code>, as
+  in H7.</li>
+<li><strong><code>/dispatch</code> works on a real server.</strong> <code>/dispatch &lt;message&gt;</code>,
+  <code>/dispatch status</code> and <code>/dispatch clean</code> waited on Git and the model
+  inside the command's <code>Run</code>, which H7 refuses with <code>h7/not_async</code>; the
+  test mock let it pass. dispatch 0.5.3 runs that work in a task.</li>
+<li><strong>The idle action cannot read the clipboard.</strong> <code>Clipboard:Read</code> gave
+  an <code>IdleSpec.Run</code> the clipboard, though nobody pressed a key. Only a
+  key or command the user invokes reads it now, as the contract says.</li>
+<li><strong><code>h7 plugin test</code> mocks Secrets and the clipboard as H7 does.</strong>
+  <code>H7TestHarness:SetSecret</code> sets a secret setting, <code>Secrets:Get</code> then
+  gives a Secret, and the Net mock sends it only as H7 would (its hosts,
+  set, the plugin's own). The clipboard answers later, as a window does,
+  and a key's or command's <code>Run</code> cannot <code>Await</code> a service's answer, so
+  a spec no longer passes on code H7 refuses with <code>h7/not_async</code>.</li>
+<li>R1b: /clear opens the new chat in the thread's folder (#693)</li>
+<li>R8: launch hygiene for claude (#694)</li>
+<li>R1a: a draft per thread; a failed send returns to its thread (#696)</li>
+<li>R9: Stop a turn that ignores an interrupt (#702)</li>
+<li>R1c: a shadowed Claude command runs as /claude:name (#705)</li>
+<li>Make Codex threads safer and closer to Claude, keeping Claude the default (#782)</li>
+<li>A server started right after <code>h7 stop</code> no longer gives up while the last one is still stopping. (#829)</li>
+<li>H7 asks whether to trust a folder when Codex, or another agent that needs it, is sent a message there. (#835)</li>
+<li>Devbox deploy: fix the ssh-to-age download and the OIDC subject (#852)</li>
+<li>Devbox: fix the first NixOS boot on Azure v6 (#860)</li>
+<li>Harden: flake-backends for 0.5.0 (#868)</li>
+<li>QA: svc-notify fixes for 0.5.0 (#869)</li>
+<li>QA: svc-git fixes for 0.5.0 (#870)</li>
+<li>QA: svc-exec fixes for 0.5.0 (#871)</li>
+<li>QA: svc-approvals fixes for 0.5.0 (#874)</li>
+<li>QA: svc-clipboard fixes for 0.5.0 (#876)</li>
+<li>Harden: perf for 0.5.0 (#877)</li>
+<li>Devbox: a full disk can no longer leak build slots (#883)</li>
+<li>QA: svc-theme fixes for 0.5.0 (#885)</li>
+<li>QA: svc-log fixes for 0.5.0 (#888)</li>
+<li>QA: svc-input fixes for 0.5.0 (#891)</li>
+<li>QA: svc-plugins fixes for 0.5.0 (#892)</li>
+<li>QA: svc-backends fixes for 0.5.0 (#894)</li>
+<li>Harden: release-build for 0.5.0 (#895)</li>
+<li>Harden: flake-core for 0.5.0 (#896)</li>
+<li>QA: svc-net fixes for 0.5.0 (#898)</li>
+<li>QA: svc-secrets fixes for 0.5.0 (#899)</li>
+<li>Devbox: heal a broken git mirror and slot checkout (#900)</li>
+<li>QA: svc-settings fixes for 0.5.0 (#901)</li>
+<li>Harden: flake-server for 0.5.0 (#902)</li>
+<li>QA: svc-prompt fixes for 0.5.0 (#903)</li>
+<li>Harden: stress for 0.5.0 (#905)</li>
+<li>QA: svc-model fixes for 0.5.0 (#906)</li>
+<li>QA: svc-workspace fixes for 0.5.0 (#907)</li>
+<li>QA: svc-storage fixes for 0.5.0 (#908)</li>
+<li>QA: svc-chat fixes for 0.5.0 (#909)</li>
+<li>QA: svc-sessions fixes for 0.5.0 (#910)</li>
+<li>Harden: soak for 0.5.0 (#911)</li>
+<li>QA: svc-history fixes for 0.5.0 (#912)</li>
+<li>QA: svc-tools fixes for 0.5.0 (#913)</li>
+<li>QA: svc-windows fixes for 0.5.0 (#914)</li>
+<li>QA: svc-tasks fixes for 0.5.0 (#915)</li>
+<li>QA: svc-agents fixes for 0.5.0 (#916)</li>
+<li>QA: svc-ui fixes for 0.5.0 (#918)</li>
+<li>QA: r-track fixes for 0.5.0 (#919)</li>
+<li>QA: protocol-fallback fixes for 0.5.0 (#920)</li>
+<li>QA: install-package fixes for 0.5.0 (#921)</li>
+<li>QA: migrate fixes for 0.5.0 (#922)</li>
+<li>QA: authoring-cli fixes for 0.5.0 (#923)</li>
+<li>Fix: test the Tools host with Tools read as served; keep the 0.5.0 fence (#925)</li>
+<li>QA: svc-storage, move thread stores after chats.json (#926)</li>
+<li>Harden: plugins lock unlocks before its file closes (#927)</li>
+<li>QA: Presence and Approvals harness mocks answer as H7 does (#928)</li>
+<li>QA: groups takes in the tags and grouping a 0.4 home kept (#929)</li>
+<li>QA: usage keeps the thread costs a 0.4 home kept (#931)</li>
+<li>M8.10: h7-server seed upgrades a 0.4 home before seeding (#933)</li>
+<li>QA: tui fixes for 0.5.0 (#934)</li>
+<li>QA: e2e-golden fixes for 0.5.0 (#935)</li>
+<li>QA: rust-core fixes for 0.5.0 (#936)</li>
+<li>QA: plan-gap-audit fixes for 0.5.0 (#937)</li>
+<li>QA: parity-ledger fixes for 0.5.0 (#938)</li>
+<li>QA: plugins fixes for 0.5.0 (#940)</li>
+</ul></section><section id="v0.5.0-security"><h3 class="rl-kind">Security</h3><ul>
+<li>Harden: security-fuzz-sandbox for 0.5.0 (#886)</li>
+<li>QA: svc-fs fixes for 0.5.0 (#887)</li>
+<li>QA: security-sandbox fixes for 0.5.0 (#941)</li>
+</ul></section></div></div></li><li class="rl" id="v0.4.1"><div class="rl-when"><p class="rl-ver"><a href="#v0.4.1">0.4.1</a></p><p class="rl-date">21 Dec 2026</p><ul class="rl-kinds"><li><a href="#v0.4.1-fixed">Fixed <i>1</i></a></li></ul></div><div class="rl-what"><details><summary>What changed in 0.4.1</summary><div class="prose rl-prose"><section id="v0.4.1-fixed"><h3 class="rl-kind">Fixed</h3><ul>
+<li>The site and docs are served at https://h7.adam.lol, and the install commands use https://h7.adam.lol/install.sh and /install.ps1. (#776)</li>
+</ul></section></div></details></div></li><li class="rl" id="v0.4.0"><div class="rl-when"><p class="rl-ver"><a href="#v0.4.0">0.4.0</a></p><p class="rl-date">19 Dec 2026</p><ul class="rl-kinds"><li><a href="#v0.4.0-upgrading-from-0-3-0">Upgrading from 0.3.0 <i>1</i></a></li><li><a href="#v0.4.0-added">Added <i>21</i></a></li><li><a href="#v0.4.0-changed">Changed <i>3</i></a></li><li><a href="#v0.4.0-fixed">Fixed <i>6</i></a></li></ul></div><div class="rl-what"><details><summary>What changed in 0.4.0</summary><div class="prose rl-prose"><section id="v0.4.0-upgrading-from-0-3-0"><h3 class="rl-kind">Upgrading from 0.3.0</h3><ul>
+<li>On a 0.3.0 install, run <code>h7 update</code> once to move to 0.4.0. The default
+  plugins <code>working</code>, <code>status</code>, <code>saver</code>, <code>git</code>, <code>themes</code> and <code>discord</code>
+  moved to the new plugin format (schema 2), and only the installer that
+  ships with 0.4.0 can install them.</li>
+</ul></section><section id="v0.4.0-added"><h3 class="rl-kind">Added</h3><p><strong>Plugins</strong></p>
+<ul>
+<li><strong><code>/plugins</code>, the plugin manager.</strong> Lists every plugin with its state,
+  version and load time, problems first. <code>tab</code> browses the registry and
+  the available updates with their release notes; <code>enter</code> opens a
+  plugin's log, <code>h</code> its health, <code>d</code> turns it on or off, <code>s</code> opens its
+  settings. Typing filters by name and keywords.</li>
+<li><strong>Settings forms.</strong> <code>/plugin settings &lt;name&gt;</code> opens a plugin's settings
+  as a form with typed fields and errors next to each one; <code>ctrl+s</code> saves
+  to <code>[plugins.&lt;name&gt;]</code> in <code>config.toml</code>.</li>
+<li><strong>Lazy loading.</strong> A plugin with <code>[load] lazy = true</code> loads on first use
+  (one of its commands or keys, an event, a matching folder, or
+  <code>h7.require</code>). Its commands and keys are listed before it loads.</li>
+<li><strong>Registry v2.</strong> <code>index.v2.json</code> lists every version of each plugin,
+  its builds, release notes and why a version was yanked. <code>/plugin
+  install</code> and <code>/plugin update</code> read it.</li>
+<li><strong>New plugin APIs.</strong> <code>h7.http</code> for plugins that declare the hosts they
+  call (with an allowlist, address pinning and limits); secrets as
+  handles bound to hosts; exports between plugins (<code>h7.provide</code>,
+  <code>h7.use</code>); OS notifications (<code>h7.os.notify</code>); search over every Claude
+  chat (<code>h7.history</code>); and <code>h7.plugins</code> for plugin managers.</li>
+<li><strong>Claude hooks, observe-only.</strong> Plugins can watch Claude's hook calls.
+  Off by default.</li>
+<li><code>h7 plugin check</code> checks a plugin folder's manifest without running it.</li>
+</ul>
+<p><strong>Chats and threads</strong></p>
+<ul>
+<li><strong>Notifications.</strong> The new default plugin <code>notifications</code> shows an OS
+  notification when a thread needs you, finishes a long turn while you
+  are away, or fails.</li>
+<li><strong><code>/search &lt;words&gt;</code></strong> finds any Claude chat on this computer; <code>enter</code>
+  opens it.</li>
+<li><strong>Groups and tags.</strong> The threads list groups threads by repository
+  (worktrees included) or folder; <code>/group by</code> and <code>/tag</code> change it.</li>
+<li><strong><code>/wt</code> worktrees.</strong> The new plugin <code>worktrees</code>: <code>/wt new &lt;branch&gt;
+  &lt;task&gt;</code> starts a thread in its own git worktree; <code>/wt list</code>, <code>/wt rm</code>
+  and <code>/wt prune</code> manage them.</li>
+<li><strong>Per-thread usage.</strong> <code>/usage</code> has a by-thread tab with the real
+  per-turn costs Claude reports.</li>
+<li><strong>Auto mode</strong>, a permission mode matching Claude Code's auto mode.</li>
+</ul>
+<p><strong>Tools for developers</strong></p>
+<ul>
+<li><strong><code>h7 debug</code></strong> watches, filters and records what the server does: each
+  Claude process's input and output, each plugin's entries, times and
+  errors, request timings (<code>h7 debug stats</code>), and a Chrome trace for
+  Perfetto (<code>h7 debug chrome</code>).</li>
+<li><strong><code>h7 dev</code></strong> runs a checkout in a separate dev home and reloads it as
+  you edit; its window shows a <code>dev &lt;branch&gt;@&lt;commit&gt;</code> badge.</li>
+<li><strong>Request lanes.</strong> The server runs requests in lanes, with admission
+  limits.</li>
+</ul>
+<p><strong>Releases and installs</strong></p>
+<ul>
+<li><strong>Nightly channel.</strong> <code>h7 update --channel nightly</code> (or the installers'
+  <code>--channel nightly</code> / <code>-Channel nightly</code>) follows a nightly build of
+  staging; <code>h7 update --channel stable</code> goes back.</li>
+<li><strong>Pull request previews.</strong> <code>h7 update --pr N</code> tries a pull request's
+  preview build.</li>
+<li><strong>More platforms.</strong> Builds for Linux arm64 and Windows on Arm. Linux
+  builds are made against glibc 2.28, so they run on Debian 10, RHEL 8,
+  Ubuntu 20.04 and newer.</li>
+<li><strong>Docker server image</strong> <code>ghcr.io/hkfe/h7-server</code>, and a server-only
+  archive with a systemd user unit.</li>
+<li><strong>Package recipes.</strong> Every release carries a Homebrew formula, a Scoop
+  manifest, winget manifests and .deb packages. <code>h7 update</code> defers to the
+  package manager that installed H7.</li>
+</ul></section><section id="v0.4.0-changed"><h3 class="rl-kind">Changed</h3><ul>
+<li>The default plugins <code>working</code>, <code>status</code>, <code>saver</code>, <code>git</code>, <code>themes</code> and
+  <code>discord</code> use the new plugin format: their settings are checked, shown
+  in <code>/plugin info</code> and editable with <code>/plugin settings</code>.</li>
+<li>Bypass permissions can be turned on in the middle of a chat, without
+  restarting H7.</li>
+<li>Dispatch: the bot opens the pull request for a dispatch, so whoever
+  filed it can review it.</li>
+</ul></section><section id="v0.4.0-fixed"><h3 class="rl-kind">Fixed</h3><ul>
+<li>Threads no longer show a spurious "needs input" or skip deep research.</li>
+<li>Reloading a plugin no longer replaces the home screen in every window.</li>
+<li><code>h7.store</code>: exact numbers, long names, durable syncs, timers in
+  libraries, a safer shutdown, and purges that are safe while H7 runs.</li>
+<li>The TUI gives up on a server that never answers, after 15 seconds,
+  instead of waiting forever.</li>
+<li>The usage and timeline views say they need H7 0.3.0 or newer when the
+  server is older.</li>
+<li>The registry lists every plugin added since it landed.</li>
+</ul></section></div></details></div></li><li class="rl" id="v0.3.0"><div class="rl-when"><p class="rl-ver"><a href="#v0.3.0">0.3.0</a></p><p class="rl-date">18 Dec 2026</p><ul class="rl-kinds"><li><a href="#v0.3.0-added">Added <i>11</i></a></li><li><a href="#v0.3.0-changed">Changed <i>6</i></a></li><li><a href="#v0.3.0-fixed">Fixed <i>11</i></a></li></ul></div><div class="rl-what"><details><summary>What changed in 0.3.0</summary><div class="prose rl-prose"><section id="v0.3.0-added"><h3 class="rl-kind">Added</h3><ul>
+<li><strong>Backends (experimental).</strong> A thread can run on agent CLIs other than
+  Claude Code: an ACP driver for the Gemini CLI, OpenCode and any ACP
+  agent, and a Codex CLI driver over its app-server. A registry lists the
+  agent CLIs a thread can run on; protocol 7 adds <code>backends.list</code>.</li>
+<li><strong>Fork a thread.</strong> <code>/fork [name]</code> (the default <code>fork</code> plugin) starts a
+  new thread from the one you are in.</li>
+<li><strong>"Don't ask again" where you choose.</strong> An approval rule can apply to the
+  session, the folder or everywhere, and is kept in <code>config.toml</code>. The
+  default <code>approvals</code> plugin adds deny and ask lists.</li>
+<li><strong><code>h7 bug</code>.</strong> Writes a scrubbed local bug report; <code>h7 bug --issue</code> files
+  it on GitHub after you say yes. The server and the window keep private
+  crash records, and the server notices an unclean exit at the next start.</li>
+<li><strong>Plugin manifests (schema 2).</strong> <code>plugin.toml</code> declares a plugin's
+  settings (<code>h7.settings</code>, <code>settings_changed</code>), its permissions (the
+  question shows the reason), what it needs, and the problems it can raise
+  (<code>ctx.problem</code>, <code>h7.fail</code>). A runtime's plugins are checked together and
+  load after what they need.</li>
+<li><strong>More plugin API.</strong> <code>h7.store</code> (a key-value store per plugin); <code>h7.emit</code>,
+  an event bus across runtimes; entry points run as tasks, with futures,
+  <code>:await</code> and <code>h7.spawn</code>; <code>h7.error</code> and a strict JSON codec;
+  <code>h7.api.version</code> and <code>h7.api.has</code>; <code>h7.fs.find_up</code> and <code>h7.fs.exists</code>;
+  <code>h7.scrub</code>; <code>h7.history.scan</code> and <code>h7.history.usage</code>;
+  <code>h7.approvals.on_request</code>; per-plugin chat meta; times on every event
+  and history entry. Plugins can open a chat by id, put a bar cell in a
+  list piece, and see the connected clients (so does <code>/version</code>).</li>
+<li><strong>Plugin tools.</strong> <code>h7 plugin new</code>, <code>test</code> and <code>types</code>;
+  <code>h7-server plugin-test</code>; <code>h7.d.luau</code> type definitions. An install that
+  stops part-way is undone. <code>h7pkg remove</code> keeps a plugin's data
+  (<code>--purge</code> deletes it). Lockfile version 2.</li>
+<li><strong>Plugin health.</strong> Load and entry times, overruns, errors and a log per
+  plugin, shown at the end of <code>/plugin info</code>.</li>
+<li><strong>Two opt-in plugins:</strong> <code>usage</code> (<code>/usage</code> by day and model) and
+  <code>timeline</code> (<code>/timeline</code> of a thread).</li>
+<li><strong>Protocol 7.</strong> The hello negotiates 6 to 7 and a client says who it is;
+  errors are typed, with retry hints. The window falls back to protocol 6
+  against an older server. <code>h7-client</code> is a Rust client for the protocol.</li>
+<li><strong>h7.dev/docs:</strong> a guide, the plugin directory, search, and a plugin API
+  reference.</li>
+</ul></section><section id="v0.3.0-changed"><h3 class="rl-kind">Changed</h3><ul>
+<li>The source tree is reorganised: <code>protocol/</code>, <code>server/</code>, <code>clients/tui/</code>,
+  <code>devtools/</code>. <code>h7 update</code> from a source install handles the move.
+  Afterwards you may delete the leftover <code>tui/</code> folder in your clone (it
+  holds only <code>node_modules</code> and <code>dist</code>).</li>
+<li>Discord is behind a cargo feature. Its settings move to
+  <code>[plugins.discord]</code>; the old table still counts.</li>
+<li><code>/plugin</code> passes arguments as JSON and runs only the commands a plugin
+  lists.</li>
+<li>Default plugin trust follows the code that loads; <code>/plugins</code> stays
+  global.</li>
+<li>H7 and h7pkg share the plugin folder lock.</li>
+<li><code>config.toml</code> is written key by key and keeps its formatting.</li>
+</ul></section><section id="v0.3.0-fixed"><h3 class="rl-kind">Fixed</h3><ul>
+<li>Shell approval rules check the command as sent, and a saved rule that
+  skips the floor allows nothing.</li>
+<li>The server refuses to start when it cannot write the thread epoch.</li>
+<li>A plugin command that times out is an error, never a prompt to Claude.</li>
+<li>Control replies from Claude are never dropped.</li>
+<li>A timer or task that a plugin's <code>health()</code> leaves behind is dropped.</li>
+<li>h7pkg recovery no longer blocks every plugin command after an early kill.</li>
+<li><code>h7.store</code> finishes a pending purge before the store is read.</li>
+<li>A schema-2 plugin may ask for history.</li>
+<li>The scrubber redacts a secret inside another key's value.</li>
+<li>A "don't ask again" from a v0.2 window no longer strands the call.</li>
+<li><code>/plugin</code>: options before <code>reset-defaults</code> are read as options.</li>
+</ul></section></div></details></div></li><li class="rl" id="v0.2.1"><div class="rl-when"><p class="rl-ver"><a href="#v0.2.1">0.2.1</a></p><p class="rl-date">18 Dec 2026</p><ul class="rl-kinds"><li><a href="#v0.2.1-added">Added <i>7</i></a></li><li><a href="#v0.2.1-changed">Changed <i>5</i></a></li></ul></div><div class="rl-what"><details><summary>What changed in 0.2.1</summary><div class="prose rl-prose"><section id="v0.2.1-added"><h3 class="rl-kind">Added</h3><ul>
+<li><strong>The threads list (Ctrl+B).</strong> Every live thread on the server: the one
+  you are in, other windows' threads and background ones such as
+  <code>/dispatch</code>'s agent. Threads that need you come first, each thread's
+  subagents sit under it, and Enter opens any thread or agent (Esc goes
+  back). The status line's "N need you" names the key.</li>
+<li><strong>The plan (Ctrl+T).</strong> The todo list, with each agent under the todo it
+  took.</li>
+<li><strong><code>h7 update</code> for release installs.</strong> An H7 unpacked from a release
+  archive updates itself from GitHub Releases: it downloads this
+  platform's archive, checks it against <code>SHA256SUMS</code>, installs it into
+  <code>~/.h7/versions/</code> and switches <code>~/.h7/bin</code>, leaving the unpacked folder
+  as it is. <code>--check</code>, <code>--rollback</code>, <code>--pre</code> (take pre-releases) and
+  <code>--path</code> (put <code>~/.h7/bin</code> on the PATH).</li>
+<li><strong>Install in one line.</strong> <code>curl -fsSL https://h7.dev/install.sh | sh</code> or
+  <code>irm https://h7.dev/install.ps1 | iex</code>: asks for a release or a build
+  from source and the folder, verifies the download, and sets up
+  <code>h7 update</code>. Needs Python 3.9 or newer.</li>
+<li><strong><code>/version</code></strong> shows H7's version and debug details.</li>
+<li><strong>Dispatch approve-to-merge.</strong> The person who filed a dispatch is asked
+  to review its pull request; an approval from someone with write access,
+  or a <code>/approve</code> comment, merges it once CI passes, crediting each
+  approver with a <code>Co-authored-by</code> line.</li>
+<li><strong>h7.dev</strong> is a terminal-first page that plays an H7 session.</li>
+</ul></section><section id="v0.2.1-changed"><h3 class="rl-kind">Changed</h3><ul>
+<li>Plugin views are per window: a screen or popup one window opens no
+  longer opens in the others.</li>
+<li>Background threads never vanish silently; a thread that cannot reopen
+  after a restart is reported.</li>
+<li>Resumed chats keep their real times.</li>
+<li>Protocol 6 (the list piece, what a thread asks, which todo an agent
+  took). Windows and server from 0.2.0 do not mix: update both, which
+  <code>h7 update</code> does.</li>
+<li>Development moved to <code>staging</code>. CI runs only the jobs a change needs,
+  behind one <code>ci</code> check, and reports flaky tests.</li>
+</ul></section></div></details></div></li><li class="rl" id="v0.2.0"><div class="rl-when"><p class="rl-ver"><a href="#v0.2.0">0.2.0</a></p><p class="rl-date">18 Dec 2026</p><ul class="rl-kinds"><li><a href="#v0.2.0-added">Added <i>11</i></a></li><li><a href="#v0.2.0-security-and-fixes">Security and fixes <i>7</i></a></li><li><a href="#v0.2.0-known-limits">Known limits <i>3</i></a></li></ul></div><div class="rl-what"><details><summary>What changed in 0.2.0</summary><div class="prose rl-prose"><p>Iteration 02: a new start. H7 is now a full-screen terminal app for Claude
+Code, with a Rust server, a TypeScript window and Luau plugins. Iteration 01
+(version 0.1.0, a Rust window for Claude Code and Codex) was never
+released; its code stays in the git history only.</p><section id="v0.2.0-added"><h3 class="rl-kind">Added</h3><ul>
+<li><strong>Server and windows.</strong> One <code>h7-server</code> per machine (per H7 home) runs
+  every chat. The <code>h7</code> window is a client: it starts the server when needed,
+  and any number of windows can be open, on the same chat or on different
+  ones. Closing a window does not stop its chat, and approvals wait for the
+  next window. A window that loses the server reconnects and reopens its
+  chat. Chats nobody has open go to sleep after 30 minutes and resume with
+  <code>claude --resume</code> when used, also after a server restart. <code>h7 stop</code> stops
+  the server.</li>
+<li><strong>Claude Code's own chats.</strong> H7 keeps no copy of your chats: it lists
+  Claude Code's sessions, so any Claude Code chat can be resumed in H7 and
+  the other way round. Your settings, <code>CLAUDE.md</code>, MCP servers, slash
+  commands and skills apply. Ctrl+R opens the chat list; the home screen
+  shows this folder's recent chats. Chats can be renamed and pinned, and are
+  named from what they are about.</li>
+<li><strong>The conversation.</strong> Streaming answers, Markdown with tables, one line
+  per tool call, batches folded by kind, inline diffs and short thinking
+  summaries. Pasted images become chips, dropped files go in as <code>@path</code>,
+  and <code>@</code> completes paths. <code>/model</code> (with effort) and <code>/mode</code> change only
+  once Claude confirms.</li>
+<li><strong>Approvals and questions.</strong> A card takes the input's place: allow, allow
+  and don't ask again for the session, deny, or edit the input first.
+  Answer keys are ignored for one second after a card appears. An approval
+  is answered once, in every window. Claude's questions use the same card.
+  The status line counts other chats that wait for you, and Ctrl+N opens
+  the one that has waited longest.</li>
+<li><strong>Subagents and todos.</strong> The status line counts agents by state. Ctrl+B
+  opens a dashboard of every agent with its tool calls, tokens and
+  transcript; you can switch into one. Ctrl+T shows the todo lists.
+  Subagents ask for approval in the main chat.</li>
+<li><strong>Plugins.</strong> Luau scripts run by the server, each in its own sandbox with
+  time budgets; one that keeps failing is turned off. They add commands,
+  keys, screens, popups, status segments and event hooks, and animate on a
+  shared frame clock. Plugins that ask a model, run programs, start
+  background agents, show Discord presence or turn approvals off must say
+  so, and H7 asks you once. A folder's own plugins load only after you
+  trust the folder.</li>
+<li><strong>Plugin API.</strong> Plugins can reach threads by id (<code>h7.session</code>, <code>h7.with</code>,
+  <code>h7.chat</code>), set timers (<code>h7.after</code>, <code>h7.every</code>) and follow subagent
+  events. Driving a thread other than the one a plugin was called for needs
+  the <code>sessions</code> permission. Permissions are kept per plugin and per folder:
+  a folder plugin with the same name as one you allowed is asked again, and
+  an edited default plugin is asked once.</li>
+<li><strong>Eleven default plugins</strong> make up H7's own look: <code>motion</code>, <code>themes</code>,
+  <code>status</code>, <code>agents</code>, <code>thinking</code>, <code>git</code>, <code>chats</code>, <code>models</code>, <code>working</code>,
+  <code>saver</code> and <code>autotitle</code>. You can edit, turn off or remove each one.</li>
+<li><strong>The plugin registry</strong> in <code>plugin-registry/</code>, checked against content
+  hashes, with <code>h7 plugin</code> and <code>/plugin</code> to search, install, update and
+  remove (needs Python). Optional plugins include <code>discord</code> (Rich Presence)
+  and <code>dispatch</code> (<code>/dispatch</code> files an issue from your report and has a
+  local agent open a pull request).</li>
+<li><strong>Install and update from source:</strong> <code>install.py</code> builds H7 into
+  <code>~/.h7/versions/</code>, and <code>h7 update</code> fetches, builds and switches to the new
+  version, with <code>--rollback</code>.</li>
+<li><strong>Builds and releases:</strong> <code>scripts/build</code> puts <code>h7</code> and <code>h7-server</code> in
+  <code>dist/</code>. CI tests Rust, the TUI, the end-to-end path and the Python tools
+  on Windows and Linux, and builds release archives for Windows, Linux and
+  macOS (Apple Silicon and Intel).</li>
+</ul></section><section id="v0.2.0-security-and-fixes"><h3 class="rl-kind">Security and fixes</h3><p>Before this release, an adversarial review of the whole code base confirmed
+343 problems. Almost all are fixed; about a dozen larger ones are left as
+follow-ups. The main fixes:</p>
+<ul>
+<li>"Don't ask again" no longer approves chained or hidden commands (<code>a &amp; b</code>,
+  <code>(...)</code>, <code>$(...)</code>, line breaks), wrapper programs (<code>env</code>, <code>timeout</code>,
+  shells, <code>git -C</code>), any file outside the approved folder, or any web host
+  other than the approved one. Plan approvals never get a rule.</li>
+<li>On Windows, only you can open the server's pipe, and the window checks
+  that the server it talks to is yours.</li>
+<li>The plugin installer rejects unsafe plugin names, so a registry entry can
+  never delete folders outside your plugins.</li>
+<li>A folder's <code>.claude</code> hooks and MCP servers do not run until you trust the
+  folder.</li>
+<li><code>/dispatch</code> never reads public issue comments, publishes no chat content,
+  and scrubs more kinds of secrets from what it files.</li>
+<li>Plugin permission questions no longer preselect Allow, show their full
+  text, and name every program they allow.</li>
+<li>Large pastes and many images are refused with a reason instead of
+  dropping the window's connection; messages starting with <code>&lt;</code> stay in the
+  transcript; long code lines no longer slow the window down.</li>
+</ul></section><section id="v0.2.0-known-limits"><h3 class="rl-kind">Known limits</h3><ul>
+<li>Claude Code is the only backend.</li>
+<li>"Don't ask again" rules belong to the chat in H7 (kept across restarts);
+  they are not saved to Claude Code's settings.</li>
+<li>A <code>claude</code> still running outside H7 is not shown as live, and resuming its
+  chat in H7 at the same time splits it.</li>
+</ul></section></div></details></div></li></ol>
+</main>
+<footer class="foot">
+  <div class="wrap">
+    <p class="foot-say"><span>A platform for all your agents.</span> <span>We cover the infrastructure for you.</span></p>
+    <div class="foot-row">
+      <a class="foot-mark" href="/" aria-label="H7, home"><svg class="footmark" data-mark="13" viewBox="0 0 12.9 7.9" width="208" height="128" fill="#ff6a1f" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="0" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="0" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="0" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="0" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="0" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="0" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="0" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="1" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="1" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="1" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="1" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="1" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="1" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="1" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="1" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="2" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="2" width=".9" height=".9" data-c="1" data-y="1"/><rect x="2" y="2" width=".9" height=".9" data-c="2" data-y="1"/><rect x="3" y="2" width=".9" height=".9" data-c="3" data-y="1"/><rect x="4" y="2" width=".9" height=".9" data-c="4" data-y="1"/><rect x="11" y="2" width=".9" height=".9" data-c="11" data-y="1"/><rect x="12" y="2" width=".9" height=".9" data-c="12" data-y="1"/><rect x="0" y="3" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="3" width=".9" height=".9" data-c="1" data-y="1"/><rect x="4" y="3" width=".9" height=".9" data-c="4" data-y="1"/><rect x="5" y="3" width=".9" height=".9" data-c="5" data-y="1"/><rect x="10" y="3" width=".9" height=".9" data-c="10" data-y="1"/><rect x="11" y="3" width=".9" height=".9" data-c="11" data-y="1"/><rect x="0" y="4" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="4" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="4" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="4" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="4" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="4" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="5" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="5" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="5" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="5" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="5" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="5" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="6" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="6" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="6" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="6" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="6" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="6" width=".9" height=".9" data-c="10" data-y="3"/><rect x="0" y="7" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="7" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="7" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="7" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="7" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="7" width=".9" height=".9" data-c="10" data-y="3"/></svg></a>
+      <div class="foot-go">
+        <a class="key key-ember key-go" href="/#install">Install H7</a>
+        <p>Free. No account.</p>
+      </div>
+    </div>
+    <div class="foot-base">
+      <nav class="foot-nav" aria-label="Footer">
+        <a href="/docs/">Docs</a><a href="/plugins/">Plugins</a><a href="/roadmap/">Roadmap</a><a href="/changelog/">Changelog</a><a href="/status/">Status</a><a href="https://github.com/hkfe/h7">GitHub</a><a href="/docs/guide/privacy/">Privacy</a>
+      </nav>
+      <p>H7 is early. Expect changes.</p>
+    </div>
+  </div>
+  <div class="edge edge-o foot-edge" aria-hidden="true"></div>
+</footer>
+</body>
+</html>
