@@ -1608,7 +1608,7 @@ pub fn level_refusal(
         ApiLevel::Proposed => Some(format!(
             "{call} is proposed: only a plugin run from a dev folder may call it"
         )),
-        ApiLevel::Internal if info.internal_for.iter().any(|p| *p == plugin) => None,
+        ApiLevel::Internal if info.internal_for.contains(&plugin) => None,
         ApiLevel::Internal => Some(format!(
             "{call} is internal: only {} may call it",
             info.internal_for.join(", ")
