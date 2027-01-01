@@ -134,7 +134,7 @@ fn two_plugins_call_across_with_production_gates() {
             "cross > dependencies > does not start without its dependency",
             "cross > dependencies > does not start when the provider's version is out of range",
             "cross > dependencies > does not start when the provider exports another version",
-            "cross > live exports > fails a provider that exports a live value at load",
+            "cross > live exports > loads a provider that exports a live value",
             "cross > loading > refuses a plugin it cannot find",
             "cross > loading > refuses two plugins of one name",
         ]
