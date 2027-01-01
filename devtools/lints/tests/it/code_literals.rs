@@ -8,8 +8,9 @@
 //! (spec 7.3). Tests, fuzz checks, comments and the inside of other
 //! literals are not read (see `support::lintable`).
 //!
-//! Also here: the generated registry builds, and what spec 7.5 deletes
-//! does not come back.
+//! Also here: the generated registry builds, what spec 7.5 deletes does
+//! not come back, and no code outside `h7-errors` names a renamed code by
+//! its old text (`codes::legacy`, error codes plan E-7).
 //!
 //! Known limit: a code built by `concat!("h7/", "name")` or
 //! `format!("h7/{name}")` is never one literal, so it is not seen.
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use h7_errors::{BUILTIN, Registry};
 use regex::Regex;
-use support::{core_files, lintable, repo_root, server_dir};
+use support::{code_only, core_files, lintable, repo_root, server_dir};
 
 /// The files that may hold code text, relative to `server/`.
 const EXEMPT: &[&str] = &["services/gen/src/error.rs"];
@@ -85,6 +86,45 @@ fn no_code_literal_in_the_core() {
     );
 }
 
+/// A use of the old names of renamed codes (`codes::BACKEND_LIMITED`).
+fn legacy_use() -> Regex {
+    Regex::new(r"\blegacy::[A-Z][A-Z0-9_]*").unwrap()
+}
+
+/// Renamed codes went live under their new names in one change (error
+/// codes plan E-7): the server sends the old name beside the new one by
+/// itself, so no raise site, and no test, names one by its old text. Only
+/// `h7-errors` keeps the `legacy` constants, and its own tests read them.
+#[test]
+fn no_old_name_constant_outside_the_errors_crate() {
+    let re = legacy_use();
+    let server = server_dir();
+    let errors = server.join("errors");
+    let mut found = String::new();
+    let walk = walkdir::WalkDir::new(&server)
+        .into_iter()
+        .filter_entry(|e| e.path() != errors && e.file_name() != "target");
+    for entry in walk {
+        let path = entry.unwrap().into_path();
+        if path.extension().and_then(|x| x.to_str()) != Some("rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let code = code_only(&text);
+        for (n, line) in code.lines().enumerate() {
+            if let Some(m) = re.find(line) {
+                found.push_str(&format!("{}:{}: {}\n", path.display(), n + 1, m.as_str()));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "old names of renamed codes outside h7-errors (use the new constant):\n{found}"
+    );
+    assert!(re.is_match("let c = codes::legacy::LIMITED;"));
+    assert!(!re.is_match("let c = codes::BACKEND_LIMITED;"));
+}
+
 /// (what, text, the literals the lint must see as (line, code)).
 const CASES: &[support::Case] = &[
     (
@@ -94,7 +134,7 @@ const CASES: &[support::Case] = &[
     ),
     (
         "a constant is not",
-        "use h7_errors::codes;\nlet c = codes::THREAD_STATE;\nErr(H7Error::new(codes::legacy::HELPER_TIMEOUT, \"no reply\"))\n",
+        "use h7_errors::codes;\nlet c = codes::THREAD_STATE;\nErr(H7Error::new(codes::BACKEND_HELPER_TIMEOUT, \"no reply\"))\n",
         &[],
     ),
     (
@@ -182,10 +222,7 @@ struct Gone {
 
 /// Still there until the task named deletes it. When it goes, its entry
 /// here goes too, and the test then keeps it out.
-const NOT_YET_DELETED: &[&str] = &[
-    // Error codes plan E-9 (`H7Error.sdk` reads the generated `CODES`).
-    "SDK_ERRORS",
-];
+const NOT_YET_DELETED: &[&str] = &[];
 
 const GONE: &[Gone] = &[
     Gone {

@@ -1130,6 +1130,24 @@ version = 1
 [messages."h7.svc.commands.UpdateReadyRequest".types]
 version = "string"
 
+[messages."h7.svc.common.ServiceError".live]
+cause = 4
+code = 1
+details = 5
+message = 2
+next = 3
+problem = 6
+
+[messages."h7.svc.common.ServiceError".retired]
+
+[messages."h7.svc.common.ServiceError".types]
+cause = "string"
+code = "string"
+details = "bytes"
+message = "string"
+next = "string"
+problem = "problems.Problem?"
+
 [messages."h7.svc.config.ConfigBadSettingsDetails".live]
 why = 1
 
@@ -1780,6 +1798,7 @@ set = "PropDelta?"
 code = 1
 message = 2
 next = 3
+problem = 5
 retry_after_ms = 4
 
 [messages."h7.svc.gateway.Failure".retired]
@@ -1788,6 +1807,7 @@ retry_after_ms = 4
 code = "string"
 message = "string"
 next = "string"
+problem = "problems.Problem?"
 retry_after_ms = "u64"
 
 [messages."h7.svc.gateway.GatewayTooManySubsDetails".live]
@@ -2548,6 +2568,7 @@ what = "string"
 
 [messages."h7.svc.intents.Note".live]
 group = 4
+problem = 5
 text = 1
 tone = 2
 ttl_ms = 3
@@ -2556,6 +2577,7 @@ ttl_ms = 3
 
 [messages."h7.svc.intents.Note".types]
 group = "string?"
+problem = "problems.Problem?"
 text = "string"
 tone = "Tone"
 ttl_ms = "u32"
@@ -2563,6 +2585,7 @@ ttl_ms = "u32"
 [messages."h7.svc.intents.Reply".live]
 code = 3
 next = 4
+problem = 5
 text = 1
 tone = 2
 
@@ -2571,6 +2594,7 @@ tone = 2
 [messages."h7.svc.intents.Reply".types]
 code = "string?"
 next = "string?"
+problem = "problems.Problem?"
 text = "string"
 tone = "Tone"
 
@@ -2769,6 +2793,7 @@ id = 1
 level = 2
 message = 4
 next = 5
+problem = 8
 source = 7
 
 [messages."h7.svc.notices.Notice".retired]
@@ -2780,6 +2805,7 @@ id = "string"
 level = "string"
 message = "string"
 next = "string"
+problem = "problems.Problem?"
 source = "address"
 
 [messages."h7.svc.notices.NoticesBadNoticeDetails".live]
@@ -2803,6 +2829,7 @@ code = 2
 level = 1
 message = 3
 next = 4
+problem = 5
 
 [messages."h7.svc.notices.RaiseRequest".retired]
 
@@ -2811,6 +2838,7 @@ code = "string"
 level = "string"
 message = "string"
 next = "string"
+problem = "problems.Problem?"
 
 [messages."h7.svc.notify.NotifyBadUrgencyDetails".live]
 urgency = 1
@@ -3293,6 +3321,7 @@ message = 8
 name = 1
 next = 9
 origin = 5
+problem = 13
 refusals = 11
 restarts = 6
 retry_ms = 10
@@ -3309,6 +3338,7 @@ message = "string"
 name = "string"
 next = "string"
 origin = "string"
+problem = "problems.Problem?"
 refusals = "list<Refusal>"
 restarts = "u32"
 retry_ms = "u64?"
@@ -3331,6 +3361,7 @@ capability = 10
 cause = 7
 code = 5
 message = 6
+problem = 12
 refusals = 11
 restarts = 4
 runs = 3
@@ -3346,6 +3377,7 @@ capability = "string?"
 cause = "string"
 code = "string"
 message = "string"
+problem = "problems.Problem?"
 refusals = "list<Refusal>"
 restarts = "u32"
 runs = "string"
@@ -3367,6 +3399,7 @@ capability = 10
 cause = 7
 code = 5
 message = 6
+problem = 12
 refusals = 11
 restarts = 4
 runs = 3
@@ -3382,6 +3415,7 @@ capability = "string?"
 cause = "string"
 code = "string"
 message = "string"
+problem = "problems.Problem?"
 refusals = "list<Refusal>"
 restarts = "u32"
 runs = "string"
@@ -3491,6 +3525,7 @@ cause = 4
 code = 2
 message = 3
 name = 1
+problem = 6
 restarts = 5
 
 [messages."h7.svc.plugins.StoppedEvent".retired]
@@ -3500,6 +3535,7 @@ cause = "string"
 code = "string"
 message = "string"
 name = "string"
+problem = "problems.Problem?"
 restarts = "u32"
 
 [messages."h7.svc.plugins.UiColor".live]
@@ -3627,6 +3663,128 @@ name = 1
 
 [messages."h7.svc.plugins.UpdateRequest".types]
 name = "string?"
+
+[messages."h7.svc.problems.CodeInfo".live]
+area = 2
+caller_fault = 19
+class = 8
+code = 1
+deprecated = 15
+doc = 7
+fields = 13
+fix = 6
+fixer = 10
+link = 18
+message = 4
+next = 5
+renamed_to = 17
+replaces = 16
+retired = 20
+retry = 11
+severity = 9
+show = 12
+since = 14
+title = 3
+
+[messages."h7.svc.problems.CodeInfo".retired]
+
+[messages."h7.svc.problems.CodeInfo".types]
+area = "string"
+caller_fault = "bool"
+class = "ErrorClass"
+code = "string"
+deprecated = "string?"
+doc = "string"
+fields = "list<string>"
+fix = "string"
+fixer = "Fixer"
+link = "string?"
+message = "string"
+next = "string"
+renamed_to = "string?"
+replaces = "list<string>"
+retired = "string?"
+retry = "Retry"
+severity = "Severity"
+show = "Show"
+since = "string"
+title = "string"
+
+[messages."h7.svc.problems.ExplainReply".live]
+info = 1
+
+[messages."h7.svc.problems.ExplainReply".retired]
+
+[messages."h7.svc.problems.ExplainReply".types]
+info = "CodeInfo"
+
+[messages."h7.svc.problems.ExplainRequest".live]
+code = 1
+
+[messages."h7.svc.problems.ExplainRequest".retired]
+
+[messages."h7.svc.problems.ExplainRequest".types]
+code = "string"
+
+[messages."h7.svc.problems.ListReply".live]
+codes = 1
+
+[messages."h7.svc.problems.ListReply".retired]
+
+[messages."h7.svc.problems.ListReply".types]
+codes = "list<CodeInfo>"
+
+[messages."h7.svc.problems.ListRequest".live]
+owner = 1
+
+[messages."h7.svc.problems.ListRequest".retired]
+
+[messages."h7.svc.problems.ListRequest".types]
+owner = "string?"
+
+[messages."h7.svc.problems.Problem".live]
+cause = 5
+cause_id = 15
+class = 6
+code = 1
+count = 14
+details = 13
+fix = 4
+fixer = 8
+from = 12
+message = 2
+next = 3
+retry = 9
+retry_after_ms = 11
+severity = 7
+show = 10
+
+[messages."h7.svc.problems.Problem".retired]
+
+[messages."h7.svc.problems.Problem".types]
+cause = "string?"
+cause_id = "string?"
+class = "ErrorClass"
+code = "string"
+count = "u32?"
+details = "bytes"
+fix = "string?"
+fixer = "Fixer"
+from = "string"
+message = "string"
+next = "string"
+retry = "Retry"
+retry_after_ms = "u64?"
+severity = "Severity"
+show = "Show"
+
+[messages."h7.svc.problems.ProblemsUnknownCodeDetails".live]
+code = 1
+
+[messages."h7.svc.problems.ProblemsUnknownCodeDetails".retired]
+
+[messages."h7.svc.problems.ProblemsUnknownCodeDetails".types]
+code = "string"
 
 [messages."h7.svc.prompt.ReplyReply".live]
 
@@ -4447,6 +4605,7 @@ cause = 4
 code = 2
 level = 1
 next = 5
+problem = 6
 text = 3
 
 [messages."h7.svc.thread.NoticeEvent".retired]
@@ -4456,6 +4615,7 @@ cause = "string?"
 code = "string?"
 level = "Level"
 next = "string?"
+problem = "problems.Problem?"
 text = "string"
 
 [messages."h7.svc.thread.PinReply".live]
@@ -5686,6 +5846,7 @@ id = 1
 level = 2
 message = 4
 next = 5
+problem = 6
 
 [messages."h7.svc.tree.NoticeEvent".retired]
 
@@ -5695,6 +5856,7 @@ id = "string"
 level = "string"
 message = "string"
 next = "string"
+problem = "problems.Problem?"
 
 [messages."h7.svc.tree.NoticeNode".live]
 at_ms = 5
@@ -5702,6 +5864,7 @@ code = 2
 level = 1
 message = 3
 next = 4
+problem = 7
 tone = 6
 
 [messages."h7.svc.tree.NoticeNode".retired]
@@ -5712,6 +5875,7 @@ code = "string"
 level = "string"
 message = "string"
 next = "string"
+problem = "problems.Problem?"
 tone = "thread.Level?"
 
 [messages."h7.svc.tree.NoticeView".live]
@@ -5720,6 +5884,7 @@ code = 2
 level = 1
 message = 3
 next = 4
+problem = 7
 tone = 6
 
 [messages."h7.svc.tree.NoticeView".retired]
@@ -5730,6 +5895,7 @@ code = "string"
 level = "string"
 message = "string"
 next = "string"
+problem = "problems.Problem?"
 tone = "thread.Level?"
 
 [messages."h7.svc.tree.PresenceNode".live]
@@ -6611,6 +6777,52 @@ status = 3
 toast = 4
 
 [enums."h7.svc.plugins.UiSlot".retired]
+
+[enums."h7.svc.problems.ErrorClass".live]
+backend = 6
+config = 3
+grant = 2
+h7 = 11
+info = 12
+input = 1
+limit = 9
+network = 5
+plugin = 7
+setup = 4
+state = 8
+transient = 10
+
+[enums."h7.svc.problems.ErrorClass".retired]
+
+[enums."h7.svc.problems.Fixer".live]
+author = 2
+h7 = 3
+none = 4
+person = 1
+
+[enums."h7.svc.problems.Fixer".retired]
+
+[enums."h7.svc.problems.Retry".live]
+auto = 3
+no = 1
+yes = 2
+
+[enums."h7.svc.problems.Retry".retired]
+
+[enums."h7.svc.problems.Severity".live]
+error = 3
+fatal = 4
+info = 1
+warn = 2
+
+[enums."h7.svc.problems.Severity".retired]
+
+[enums."h7.svc.problems.Show".live]
+log = 3
+message = 1
+title = 2
+
+[enums."h7.svc.problems.Show".retired]
 
 [enums."h7.svc.thread.AgentKind".live]
 peer = 4

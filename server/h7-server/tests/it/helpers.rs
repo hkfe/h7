@@ -3,7 +3,7 @@
 //! Helper completions (`backends.complete`, Plan 9 Decision 12) as the
 //! binary wires them: the node's helper queue, the backends that answer,
 //! the defaults, the error codes, and the tokens charged to the caller's
-//! grant, which `usage.budget` then reports, and the `h7/limited` refusal
+//! grant, which `usage.budget` then reports, and the `h7/backend_limited` refusal
 //! while the backend's plan limit is hit. A fake asker answers: no test
 //! starts a CLI.
 
@@ -261,7 +261,7 @@ async fn a_call_that_gets_no_slot_in_time_is_helper_timeout() {
         tokio::task::yield_now().await;
     }
     let err = complete(&w, &ask(None, None)).await.unwrap_err();
-    assert_eq!(err.code, "h7/helper_timeout");
+    assert_eq!(err.code, "h7/backend_helper_timeout");
     assert_eq!(
         tokens_used(&w).await,
         Some(0),
@@ -323,7 +323,7 @@ async fn a_call_while_the_plan_limit_is_hit_is_limited_and_runs_nothing() {
     )
     .await;
     let err = complete(&w, &ask(None, None)).await.unwrap_err();
-    assert_eq!(err.code, "h7/limited");
+    assert_eq!(err.code, "h7/backend_limited");
     assert!(asker.asked.lock().unwrap().is_empty(), "no CLI ran");
     // The next report lifts it.
     report(

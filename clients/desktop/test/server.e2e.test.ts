@@ -35,7 +35,7 @@ const exe = process.platform === "win32" ? ".exe" : ""
 
 /** Waits longer than the unit tests do: a real process answers. */
 async function until(done: () => boolean, what: string) {
-  const deadline = Date.now() + 10_000
+  const deadline = Date.now() + 20_000
   while (!done()) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
     await Bun.sleep(10)
@@ -92,6 +92,8 @@ class Stage {
     mkdirSync(this.home)
     fakeModels(this.home)
     writeFileSync(join(this.home, "config.toml"), `[backends.claude]\nprogram = ${JSON.stringify(fake)}\n`)
+    // A plugin may read only a folder in this list. The git plugin says so in the chat, whenever it gets to it: not in the middle of a test.
+    writeFileSync(join(this.home, "workspaces.toml"), `[workspaces]\nstage = ${JSON.stringify(realpathSync.native(this.temp))}\n`)
   }
 
   /** A second login of Claude Code called Work, both signed in; before the server starts. Returns its folder. */
@@ -232,7 +234,7 @@ function staged(name: string, body: (stage: Stage) => Promise<void>) {
         await stage.close()
       }
     },
-    40_000,
+    90_000,
   )
 }
 

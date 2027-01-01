@@ -462,3 +462,62 @@ fn the_routes_add_only_optional_fields() {
     let after = lock::check(&ir, &before).unwrap_or_else(|d| panic!("{d:#?}"));
     assert_eq!(after, lock::read(&schema.join("fields.lock")).unwrap());
 }
+
+/// The `problem` field each carrier gains (error codes spec 9.2, 9.3).
+const PROBLEM_FIELDS: &[&str] = &[
+    "h7.svc.common.ServiceError",
+    "h7.svc.gateway.Failure",
+    "h7.svc.intents.Note",
+    "h7.svc.intents.Reply",
+    "h7.svc.notices.Notice",
+    "h7.svc.notices.RaiseRequest",
+    "h7.svc.plugins.PluginInfo",
+    "h7.svc.plugins.PluginNode",
+    "h7.svc.plugins.PluginView",
+    "h7.svc.plugins.StoppedEvent",
+    "h7.svc.thread.NoticeEvent",
+    "h7.svc.tree.NoticeEvent",
+    "h7.svc.tree.NoticeNode",
+    "h7.svc.tree.NoticeView",
+];
+
+/// The messages and enums the `problems` service adds.
+const PROBLEM_NEW: &[&str] = &[
+    "h7.svc.problems.Problem",
+    "h7.svc.problems.CodeInfo",
+    "h7.svc.problems.ExplainRequest",
+    "h7.svc.problems.ExplainReply",
+    "h7.svc.problems.ListRequest",
+    "h7.svc.problems.ListReply",
+    "h7.svc.problems.ProblemsUnknownCodeDetails",
+    "h7.svc.problems.ErrorClass",
+    "h7.svc.problems.Severity",
+    "h7.svc.problems.Fixer",
+    "h7.svc.problems.Retry",
+    "h7.svc.problems.Show",
+];
+
+#[test]
+fn the_problems_envelope_adds_only_optional_fields() {
+    let schema = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema");
+    let mut before = lock::read(&schema.join("fields.lock")).unwrap();
+    for message in PROBLEM_FIELDS {
+        let m = before.messages.get_mut(*message).unwrap();
+        assert!(m.live.remove("problem").is_some(), "{message}.problem");
+        assert_eq!(
+            m.types.remove("problem").as_deref(),
+            Some("problems.Problem?"),
+            "{message}.problem is optional"
+        );
+    }
+    for name in PROBLEM_NEW {
+        let gone = before
+            .messages
+            .remove(*name)
+            .or_else(|| before.enums.remove(*name));
+        assert!(gone.is_some(), "{name}");
+    }
+    let ir = real_schema_ir(&schema, |t| t);
+    let after = lock::check(&ir, &before).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(after, lock::read(&schema.join("fields.lock")).unwrap());
+}

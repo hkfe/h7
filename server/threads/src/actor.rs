@@ -22,7 +22,7 @@ use h7_kernel::{
     ActorFault, AddrPattern, Address, Behaviour, Body, Ctx, Factory, Grant, Hash, Kind, Letter,
     MsgId, Timer,
 };
-use h7_services_api::{pb, rt};
+use h7_services_api::{pb, problem, rt};
 use h7_store::blob::{BlobSpace, BlobStore};
 use h7_store::catchup::CatchUp;
 use h7_store::log::Appended;
@@ -1688,12 +1688,20 @@ impl ThreadActor {
             return Ok(());
         };
         let code = codes::ISOLATION_FELL_BACK;
+        let next = codes::next_step(code);
         let ev = pb::thread::NoticeEvent {
             level: pb::thread::Level::Warn as i32,
-            code: Some(code.into()),
+            code: Some(problem::legacy_code(code).into()),
             text: text.clone(),
             cause: None,
-            next: Some(codes::next_step(code).into()),
+            next: Some(next.into()),
+            problem: Some(problem::notice_problem(
+                code,
+                &text,
+                next,
+                None,
+                problem::FROM_SERVER,
+            )),
         };
         self.append(
             ctx,
@@ -1715,6 +1723,7 @@ impl ThreadActor {
             text,
             cause: None,
             next: None,
+            problem: None,
         };
         self.append(
             ctx,

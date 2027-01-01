@@ -15,6 +15,8 @@ pub enum Line {
     Log(crate::log::LogQuery),
     /// `/plugin ...`.
     Plugin(crate::plugin::PluginVerb),
+    /// `/explain <code>`.
+    Explain(String),
     /// `/model`, `/mode`, `/effort` or `/backend`.
     Catalog(crate::catalog_cmds::CatalogLine),
 }
@@ -82,6 +84,9 @@ pub fn parse(line: &str) -> Result<Line, ParseError> {
             .map_err(ParseError::Usage),
         "plugin" | "plugins" => crate::plugin::parse_words(&rest)
             .map(Line::Plugin)
+            .map_err(ParseError::Usage),
+        "explain" => crate::explain::parse_words(&rest)
+            .map(Line::Explain)
             .map_err(ParseError::Usage),
         _ => Err(ParseError::Unknown(name.to_string())),
     }

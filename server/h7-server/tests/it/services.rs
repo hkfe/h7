@@ -316,6 +316,7 @@ async fn a_notice_reaches_a_window_at_once_and_goes_when_cleared() {
         code: "test/disk_slow".into(),
         message: "the disk is slow".into(),
         next: String::new(),
+        problem: None,
     };
     let raised = ok("raise", raise.encode_to_vec()).await;
     let id = n::RaiseReply::decode(raised.as_slice()).unwrap().id;

@@ -338,6 +338,7 @@
 "h7/sdk_key" = { since = "0.6.0" }
 "h7/sdk_node_key" = { since = "0.6.0" }
 "h7/sdk_not_attached" = { since = "0.6.0" }
+"h7/sdk_not_plugin_action" = { since = "0.6.0" }
 "h7/sdk_protocol" = { since = "0.6.0" }
 "h7/sdk_reconnected" = { since = "0.6.0" }
 "h7/sdk_refused" = { since = "0.6.0" }

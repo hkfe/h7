@@ -1,5 +1,5 @@
 {
   "problems": [
-    "warn h7/service_unused @services.git"
+    "warn h7/check_service_unused @services.git"
   ]
 }

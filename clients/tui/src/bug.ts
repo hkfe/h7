@@ -15,9 +15,12 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 
+import { Codes } from "@h7/client"
+
 import { h7Home } from "./connection/address"
 import { serverPath } from "./connection/start"
 import type { DebugLink, DebugRecord, RingHeld, ServerState } from "./debug"
+import { childStatus, fail } from "./exit"
 
 /** What h7 bug asks before it attaches the replay ring. */
 export const ATTACH_ASK = "Attach the last 10 minutes of debug records (redacted)? [y/N] "
@@ -197,9 +200,6 @@ export function runAccount(argv: string[], env: NodeJS.ProcessEnv = process.env)
 export function runServer(command: string, argv: string[], env: NodeJS.ProcessEnv = process.env): number {
   const server = serverPath(env)
   const done = spawnSync(server, [command, ...argv], { stdio: "inherit", windowsHide: true, env })
-  if (done.error) {
-    process.stderr.write(`h7: cannot run h7-server (${server}): ${done.error.message} (set H7_SERVER)\n`)
-    return 1
-  }
-  return done.status ?? 1
+  if (done.error) return fail(Codes.CLIENT_SPAWN_FAILED, `h7: cannot run h7-server (${server}): ${done.error.message} (set H7_SERVER)`)
+  return childStatus(done)
 }

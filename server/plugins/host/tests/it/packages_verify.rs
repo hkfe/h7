@@ -40,7 +40,7 @@ fn a_changed_byte_a_wrong_name_or_a_tier_the_key_cannot_sign_is_refused() {
     assert!(
         verify(&keys, "other", &Version::new(1, 0, 0), &build, &bytes)
             .unwrap_err()
-            .contains("h7/signature")
+            .contains("h7/registry_signature")
     );
     bytes[0] ^= 1;
     assert!(

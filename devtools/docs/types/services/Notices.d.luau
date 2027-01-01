@@ -12,6 +12,8 @@ export type NoticesNotice = {
 	Next: string,
 	AtMs: number,
 	Source: string,
+	--- The error codes envelope (error codes spec 9.3). The old fields stay filled through 0.6.x.
+	Problem: ProblemsProblem?,
 }
 
 declare extern type Notices with
@@ -27,6 +29,6 @@ declare extern type Notices with
 	--- @tool notices:raise
 	--- @error h7/notices_bad_notice
 	--- @since 1.0
-	function Raise(self, level: string, code: string, message: string, next: string): Future<string>
+	function Raise(self, level: string, code: string, message: string, next: string, problem: ProblemsProblem?): Future<string>
 end
 

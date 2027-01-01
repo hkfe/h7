@@ -715,6 +715,24 @@
       },
       "params": {}
     },
+    "problems": {
+      "version": "1.0.0",
+      "local": false,
+      "scopes": {
+        "read": {
+          "doc": "Look up what an error code means.",
+          "basic": true,
+          "implies": [],
+          "grantable": true,
+          "sensitive": false,
+          "consent": "none",
+          "eager": false,
+          "tiers": [],
+          "methods": ["problems.explain", "problems.list"]
+        }
+      },
+      "params": {}
+    },
     "prompt": {
       "version": "1.0.0",
       "local": false,
@@ -1633,6 +1651,18 @@
       "tool": "plugins:manage",
       "workspace": "none",
       "isolation": "I1",
+      "status": "served"
+    },
+    "problems.explain": {
+      "tool": "problems:read",
+      "workspace": "none",
+      "isolation": "I4",
+      "status": "served"
+    },
+    "problems.list": {
+      "tool": "problems:read",
+      "workspace": "none",
+      "isolation": "I4",
       "status": "served"
     },
     "prompt.reply": {
