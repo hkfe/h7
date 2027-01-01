@@ -511,8 +511,11 @@ class LibraryTest(unittest.TestCase):
         page = self.f.page("index.html")
         import hashlib
 
-        self.assertIn(f'href="/plugins.css?v={hashlib.sha256(b"a{}\n").hexdigest()[:10]}"', page)
-        self.assertIn(f'href="/home.css?v={hashlib.sha256(b"b{}\n").hexdigest()[:10]}"', page)
+        # As LF: a CRLF file hashes like its LF copy.
+        css = hashlib.sha256(b"a{}\n").hexdigest()[:10]
+        home = hashlib.sha256(b"b{}\n").hexdigest()[:10]
+        self.assertIn(f'href="/plugins.css?v={css}"', page)
+        self.assertIn(f'href="/home.css?v={home}"', page)
         # A file that is in neither folder is left alone.
         self.assertIn('href="/pages.css"', page)
         self.assertIn('<script src="/plugins.js" defer></script>', page)
