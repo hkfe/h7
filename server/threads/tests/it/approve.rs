@@ -99,7 +99,13 @@ async fn send_call(
     pb::common::Reply::decode(got.as_wire().unwrap().as_ref()).unwrap()
 }
 
-async fn reply(r: &mut Rig, t: &Address, id: &str, answer: Option<&str>, timed_out: bool) {
+pub(crate) async fn reply(
+    r: &mut Rig,
+    t: &Address,
+    id: &str,
+    answer: Option<&str>,
+    timed_out: bool,
+) {
     let call = reply_call(
         &t.child("prompt", id).unwrap().to_string(),
         answer,
@@ -141,7 +147,7 @@ async fn closed_before_answer(r: &Rig, t: &Address) {
     );
 }
 
-async fn ask_and_wait(r: &mut Rig, t: &Address, tool: &str) -> String {
+pub(crate) async fn ask_and_wait(r: &mut Rig, t: &Address, tool: &str) -> String {
     r.call(t, say(&format!("ask:{tool}"))).await;
     for _ in 0..500 {
         let (open, _) = prompts(r, t).await;

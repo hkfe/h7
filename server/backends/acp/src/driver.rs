@@ -393,7 +393,7 @@ impl CliDriver for AcpDriver {
                 }
                 let can_load = init["agentCapabilities"]["loadSession"].as_bool() == Some(true);
                 self.http_mcp = takes_http_mcp(&init);
-                match (self.start.resume.clone(), can_load && !self.start.fork) {
+                let mut reaction = match (self.start.resume.clone(), can_load && !self.start.fork) {
                     (Some(id), true) => {
                         self.phase = Phase::Loading;
                         let cwd = self.start.cwd.display().to_string();
@@ -413,7 +413,21 @@ impl CliDriver for AcpDriver {
                         }
                         reaction
                     }
+                };
+                // H7's endpoint is HTTP only; there is no stdio shim yet
+                // (plan task V2.2b).
+                if self.start.mcp.is_some() && !self.http_mcp {
+                    reaction.events.push(BackendEvent::main(
+                        EventBody::warn(
+                            codes::UNSUPPORTED,
+                            "this agent takes only stdio MCP servers, so plugin tools are not \
+                             available in this chat."
+                                .into(),
+                        )
+                        .with_cause("its initialize answer has no mcpCapabilities.http"),
+                    ));
                 }
+                reaction
             }
             ("initialize", Err(e)) => {
                 self.refuse(format!("the ACP agent did not start: {}", e.message))

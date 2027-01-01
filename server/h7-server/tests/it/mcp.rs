@@ -307,3 +307,46 @@ async fn on_an_all_backend_the_endpoint_does_not_gate_again() {
     );
     assert_eq!(rig.tools.ran.lock().unwrap().len(), 1);
 }
+
+/// The status of a `tools/list` on `url` with `token`, on `port`.
+async fn list_status(port: u16, url: &str, token: &str) -> u16 {
+    let path = url
+        .strip_prefix(&format!("http://127.0.0.1:{port}"))
+        .unwrap();
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\ncontent-type: application/json\r\n\
+         accept: application/json, text/event-stream\r\nauthorization: Bearer {token}"
+    );
+    let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}});
+    raw(port, &head, &msg.to_string()).await.0
+}
+
+#[tokio::test]
+async fn the_backend_host_gets_a_working_session_from_the_running_endpoint() {
+    use h7_server::systems::threads::McpSlot;
+    use h7_threads::host::McpSessions;
+    let slot = McpSlot::default();
+    let one = thread("1");
+    assert!(slot.open(&one, Reach::Asked).is_none(), "not started yet");
+    let gate = Arc::new(Gate {
+        answer: allow(),
+        asked: Mutex::default(),
+    });
+    let endpoint = Endpoint::start(Arc::new(Tools::default()), gate)
+        .await
+        .unwrap();
+    let port = endpoint.port();
+    let endpoint = Arc::new(endpoint);
+    slot.set(Some(endpoint.clone()));
+    let server = slot.open(&one, Reach::Asked).expect("a session");
+    assert_eq!(server.url, endpoint.url(&one));
+    assert_eq!(list_status(port, &server.url, &server.token).await, 200);
+    // The backend session ended: its token no longer works.
+    slot.close(&server.token);
+    assert_eq!(list_status(port, &server.url, &server.token).await, 401);
+    // The threads stopped: the slot lets the endpoint go, and a start
+    // gets no session.
+    drop(slot.set(None));
+    assert_eq!(Arc::strong_count(&endpoint), 1, "only this test holds it");
+    assert!(slot.open(&one, Reach::Asked).is_none());
+}

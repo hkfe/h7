@@ -314,6 +314,9 @@ fn plugin_tools_read_back_to_their_h7_name() {
         "mcp__git__status",
         "mcp__h7__Notes_search",
         "mcp__h7__notes_sea.rch",
+        "mcp__h7__notes_Search",
+        "mcp__h7__notes_sea-rch",
+        "mcp__h7__notes_2search",
         "Bash",
     ] {
         assert_eq!(plugin_tool_name(none), None, "{none}");

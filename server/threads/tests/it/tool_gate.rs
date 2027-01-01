@@ -21,6 +21,9 @@ use h7_threads::msg::{GateTool, Gated, Say, ThreadMsg, ThreadReply};
 use prost::Message;
 use serde_json::{Value, json};
 
+use crate::approve::{ask_and_wait, reply};
+use crate::set_route::{swap, wait_on};
+use crate::settings::created_on;
 use crate::support::{Rig, a, create, rig, rig_with};
 
 /// A guard that denies every call, counting how often it was asked.
@@ -216,4 +219,72 @@ fn a_backend_answer_reads_as_the_gates_decision() {
         Gated::of(&Approval::Deny("no".into())),
         Gated::Deny { why: "no".into() }
     );
+}
+
+/// One plugin tool call gets one look from the gate on every backend
+/// (plan: decided once per backend; spec 14.1.6). Each look here is a
+/// `tool.check` run, as a card would be.
+///
+/// - `all` (Claude): the backend's own ask is the look. The endpoint does
+///   not gate the call on such a backend (h7-server's endpoint tests).
+/// - `asked`, the agent asks first (Codex, OpenCode): its ask is the look,
+///   and the endpoint's call takes its answer.
+/// - `asked`, the agent does not ask: the endpoint's call is the look.
+#[tokio::test]
+async fn a_plugin_tool_call_gets_one_look_on_each_coverage() {
+    // `all`: the backend asks; no endpoint call reaches the thread.
+    let (mut r, runs) = guarded().await;
+    let t = a("h7://you/laptop/thread/10");
+    r.call(&t, create("x")).await;
+    backend_asked(&mut r, &t, "mcp__h7__notes_search").await;
+    assert_eq!(runs.load(Ordering::SeqCst), 1, "all: one look");
+
+    // `asked`, with the agent's ask: the endpoint's call takes its answer.
+    let (mut r, runs) = guarded().await;
+    let t = a("h7://you/laptop/thread/11");
+    r.call(&t, create("x")).await;
+    backend_asked(&mut r, &t, "mcp__h7__notes_search").await;
+    let (_, gated) = gate(&mut r, &t, "notes.search", asked_input(), Some("tu1")).await;
+    assert!(denied(&gated).contains("not today"), "{gated:?}");
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        1,
+        "asked, agent asked: one look"
+    );
+
+    // `asked`, no ask: the endpoint's call is the one look.
+    let (mut r, runs) = guarded().await;
+    let t = a("h7://you/laptop/thread/12");
+    r.call(&t, create("x")).await;
+    let (_, gated) = gate(&mut r, &t, "notes.search", json!({"q": "tea"}), None).await;
+    assert!(denied(&gated).contains("not today"), "{gated:?}");
+    assert_eq!(runs.load(Ordering::SeqCst), 1, "asked, no ask: one look");
+    assert!(r.host.seen.approvals.lock().unwrap().is_empty());
+}
+
+/// "Always allow" on the Claude-shaped backend's own ask about a plugin
+/// tool is kept by the tool's H7 name, so after the thread moves to a
+/// Codex-shaped backend the endpoint's call of it passes the gate with no
+/// second card (plugin API v3 14.1).
+#[tokio::test]
+async fn always_allow_made_on_claude_holds_for_the_endpoint_after_a_swap_to_codex() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/13");
+    created_on(&mut r, &t, "launch").await;
+    let id = ask_and_wait(&mut r, &t, "mcp__h7__notes_search").await;
+    reply(&mut r, &t, &id, Some("always:session"), false).await;
+    r.until("the backend's answer", || {
+        r.host.seen.approvals.lock().unwrap().len() == 1
+    })
+    .await;
+    assert!(swap(&mut r, &t, "turn").await);
+    wait_on(&r, &t, "turn").await;
+    // Another input, so only the kept rule can allow it.
+    let call = gate(&mut r, &t, "notes.search", json!({"q": "other"}), None);
+    let (accepted, gated) = tokio::time::timeout(Duration::from_secs(5), call)
+        .await
+        .expect("decided by the kept rule, not a second card");
+    assert_eq!(accepted, ThreadReply::Accepted);
+    assert_eq!(gated, Some(Gated::Allow { input: None }));
+    assert_eq!(open_cards(&r, &t).await.len(), 1, "only the first card");
 }

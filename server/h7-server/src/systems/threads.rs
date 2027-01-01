@@ -448,17 +448,19 @@ impl ThreadsSystem {
 /// The MCP endpoint as the backend host sees it: empty until `start` made
 /// it and after `stop`, when a start gets no plugin tools.
 #[derive(Default)]
-struct McpSlot(Mutex<Option<Arc<Endpoint>>>);
+pub struct McpSlot(Mutex<Option<Arc<Endpoint>>>);
 
 impl McpSlot {
-    fn get(&self) -> Option<Arc<Endpoint>> {
+    /// The endpoint, when one is running.
+    pub fn get(&self) -> Option<Arc<Endpoint>> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    fn set(&self, endpoint: Option<Arc<Endpoint>>) -> Option<Arc<Endpoint>> {
+    /// Puts `endpoint` in the slot; the one it held before.
+    pub fn set(&self, endpoint: Option<Arc<Endpoint>>) -> Option<Arc<Endpoint>> {
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         std::mem::replace(&mut *held, endpoint)
     }

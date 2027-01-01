@@ -160,13 +160,15 @@ pub const H7_MCP_PREFIX: &str = "mcp__h7__";
 
 /// The H7 name (`<plugin>.<tool>`) of a plugin tool as an agent names it
 /// (`mcp__h7__<plugin>_<tool>`, plugin API v3 14.1). A plugin's name has
-/// no `_`, so the first `_` ends it. `None` for any other name.
+/// no `_`, so the first `_` ends it. The tool part is a plugin tool's
+/// name, `[a-z][a-z0-9_]*`, as a manifest takes it. `None` for any other
+/// name.
 pub fn plugin_tool_name(name: &str) -> Option<String> {
     let (plugin, tool) = name.strip_prefix(H7_MCP_PREFIX)?.split_once('_')?;
     let plugin_ok = plugin.starts_with(|c: char| c.is_ascii_lowercase())
         && (plugin.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-    let tool_ok = tool.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && (tool.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    let tool_ok = tool.starts_with(|c: char| c.is_ascii_lowercase())
+        && (tool.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
     (plugin_ok && tool_ok).then(|| format!("{plugin}.{tool}"))
 }
 

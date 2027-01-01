@@ -16,9 +16,10 @@
 //!   first. On a backend whose coverage is `all`, the backend's own
 //!   request already reached the gate, so the call is not gated again.
 //!
-//! Handing the URL and token to each backend's CLI is the adapters' work
-//! (plan task V2.3b); [`Endpoint::open`] and [`Endpoint::close`] are what
-//! they call.
+//! The backend host opens a session for each backend session and closes
+//! it when that session ends, through the threads system's `McpSlot`
+//! (its `McpSessions`). Each backend's driver hands the URL and token to
+//! its CLI.
 
 pub mod auth;
 pub mod server;
