@@ -1,5 +1,9 @@
 # backend
 
+## 0.7.2
+
+- Loads at start instead of on `event:Sessions.TurnEnded`, which H7 0.6 no longer accepts as a load trigger. On H7 0.5 it works as before.
+
 ## 0.7.1
 
 - No longer a default: on H7 0.6 the TUI swaps a thread's backend itself, from the catalog. It stays in the registry for H7 0.5.
