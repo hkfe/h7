@@ -61,6 +61,13 @@ The gates here need no H7 build:
   plugins/registry.toml when it has the plugin (a community entry with
   `verified = true` is Verified), else the head's, else community.
 
+Warnings name what a plugin should fix but do not fail the gates:
+
+- eager: `[load] eager = true` without `eager_why` (plugin API v3 12).
+  A plugin that loads at start says why; most plugins need no `[load]`.
+  A schema 3 manifest is told to move to schema 4 first: only schema 4
+  has `eager_why`.
+
 Scopes, their sensitivity and tiers, and the params' token tiers come
 from the generated server/services/schema/gen/grants.json of the base,
 so a change cannot lower them for itself. A base without one (from
@@ -142,6 +149,7 @@ HOLE = re.compile(r"\{([^{}]*)\}")
 class Result:
     problems: list[str] = field(default_factory=list)
     review: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
 
 def changed(files: list[str]) -> list[str]:
@@ -345,6 +353,28 @@ def readme_problems(folder: Path, manifest: dict) -> list[str]:
             if not re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text):
                 problems.append(f"docs: README.md does not mention the {kind} {name}")
     return problems
+
+
+def load_warnings(manifest: dict) -> list[str]:
+    """`[load] eager = true` without `eager_why` (plugin API v3 12)."""
+    load = manifest.get("load")
+    if not isinstance(load, dict) or load.get("eager") is not True:
+        return []
+    schema = manifest.get("schema", 1)
+    if isinstance(schema, int) and schema < 4:
+        # eager_why is a schema 4 key: schema 3 refuses it.
+        return [
+            f"eager: [load] eager = true in a schema {schema} manifest: move it to schema 4 "
+            "and add eager_why to say why it loads at start, "
+            "or drop eager and let its commands, keys and tools load it"
+        ]
+    why = load.get("eager_why")
+    if isinstance(why, str) and why.strip():
+        return []
+    return [
+        "eager: [load] eager = true has no eager_why: say why it loads at start, "
+        "or drop eager and let its commands, keys and tools load it"
+    ]
 
 
 def screenshot_problems(folder: Path, ui: bool) -> list[str]:
@@ -614,6 +644,7 @@ def gate(name: str, root: Path, base: Path) -> Result:
     problems += scope_problems(root, base, name, manifest, table)
     problems += token_problems(manifest, publish_tier(root, base, name), token_tiers(table))
     result.problems = [f"{name}: {p}" for p in problems]
+    result.warnings = [f"{name}: warning: {w}" for w in load_warnings(manifest)]
     result.review = ["first publish"] if before is None else additions(services(before), services(manifest))
     return result
 
@@ -652,7 +683,7 @@ def summary(results: dict[str, Result]) -> str:
     for name, result in results.items():
         state = "failed" if result.problems else "passed"
         lines.append(f"| {name} | {state} | {'; '.join(result.review) or 'not needed'} |")
-    problems = [p for r in results.values() for p in r.problems]
+    problems = [p for r in results.values() for p in r.problems + r.warnings]
     if problems:
         lines += ["", *[f"- {p}" for p in problems]]
     return "\n".join(lines) + "\n"
@@ -712,6 +743,8 @@ def main(argv: list[str] | None = None) -> int:
     for name, result in results.items():
         for problem in result.problems:
             print(problem)
+        for warning in result.warnings:
+            print(warning)
         if not result.problems:
             print(f"ok {name}")
         for reason in result.review:
