@@ -957,7 +957,31 @@ class TrustCardTest(Base):
         self.assertEqual(card["hooks"], [{"label": "tool_check", "detail": "Stops pushes to main."}])
         self.assertEqual(card["labels"], ["sandboxed"])
 
-    def test_the_checks_come_from_the_version_entry(self):
+    def published(self, name, version, fields, files=None):
+        """A published signed index in a temp folder: ``name`` ``version``
+        with ``fields``, its build holding ``files`` (the folder's files by
+        default)."""
+        import gzip
+        import hashlib
+        import tarfile
+
+        files = files if files is not None else core.read_dir(self.t.plugins / name)
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w") as tar:
+            for rel, data in sorted(files.items()):
+                info = tarfile.TarInfo(rel)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        build = gzip.compress(raw.getvalue(), mtime=0)
+        sha = hashlib.sha256(build).hexdigest()
+        folder = self.t.root / "published"
+        (folder / "builds").mkdir(parents=True, exist_ok=True)
+        (folder / "builds" / f"{sha}.tar.gz").write_bytes(build)
+        index = {"format": 3, "plugins": {name: {"versions": {version: {"sha256": sha, **fields}}}}}
+        (folder / "marketplace.json").write_text(json.dumps(index), encoding="utf-8")
+        return folder
+
+    def test_the_checks_come_from_the_version_entry_and_the_signed_index(self):
         compat = {
             "format": 1,
             "checked": "2026-12-30",
@@ -966,15 +990,45 @@ class TrustCardTest(Base):
         }
         self.t.plugin("notes", manifest_v4("notes"))
         self.t.registry('[plugins.notes]\ntier = "community"\n')
-        plugin = build_index.build(self.t.root, None, compat)["plugins"]["notes"]
+        recorded = {"scan": "passed", "commit": "abc", "attestation": "1", "quality": "gold"}
+        signed = build_index.signed_checks(self.published("notes", "1.0.0", recorded))
+        index = build_index.build(self.t.root, None, compat, signed)
+        plugin = index["plugins"]["notes"]
         version = plugin["versions"]["1.0.0"]
-        self.assertEqual(plugin["trust_card"]["works_with"], ["0.6.0"])
-        self.assertEqual(plugin["trust_card"]["quality"], version["quality"] or "")
-        # Publishing fills in the scan and provenance; the card copies them.
-        version.update({"scan": "passed", "commit": "abc", "attestation": "1"})
-        build_index.card_checks(plugin["trust_card"], version)
         card = plugin["trust_card"]
+        self.assertEqual(card["works_with"], ["0.6.0"])
+        # Quality is the one this build works out, not the signed one.
+        self.assertEqual(card["quality"], version["quality"] or "")
         self.assertEqual((card["scan"], card["commit"], card["attestation"]), ("passed", "abc", "1"))
+        # They go on the card only.
+        self.assertNotIn("scan", version)
+        self.assertIsNone(version["commit"])
+
+    def test_a_published_build_with_other_files_gives_no_scan(self):
+        self.t.plugin("notes", manifest_v4("notes"))
+        self.t.registry('[plugins.notes]\ntier = "community"\n')
+        recorded = {"scan": "passed", "commit": "abc", "attestation": "1"}
+        other = {"plugin.toml": manifest_v4("notes").encode(), "init.luau": b"return 1\n"}
+        signed = build_index.signed_checks(self.published("notes", "1.0.0", recorded, other))
+        card = build_index.build(self.t.root, None, None, signed)["plugins"]["notes"]["trust_card"]
+        self.assertEqual((card["scan"], card["commit"], card["attestation"]), ("", "", ""))
+        # Nor does a build without --published.
+        card = build_index.build(self.t.root)["plugins"]["notes"]["trust_card"]
+        self.assertEqual(card["scan"], "")
+
+    def test_build_reads_the_published_index(self):
+        self.t.plugin("notes", manifest_v4("notes"))
+        self.t.registry('[plugins.notes]\ntier = "community"\n')
+        folder = self.published("notes", "1.0.0", {"scan": "passed"})
+        out = self.t.root / "out.json"
+        code, _, err = self.run_main("build", "--out", str(out), "--published", str(folder))
+        self.assertEqual(code, 0, err)
+        card = json.loads(out.read_text(encoding="utf-8"))["plugins"]["notes"]["trust_card"]
+        self.assertEqual(card["scan"], "passed")
+        (folder / "marketplace.json").write_text("not json", encoding="utf-8")
+        code, _, err = self.run_main("build", "--out", str(out), "--published", str(folder))
+        self.assertEqual(code, 1)
+        self.assertIn(str(folder), err)
 
 
 class RepoTest(unittest.TestCase):

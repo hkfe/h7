@@ -2,7 +2,7 @@
 """Check ``plugins/registry.toml`` and build ``plugins/marketplace.json`` from it.
 
     python devtools/registry/build_index.py check
-    python devtools/registry/build_index.py build [--out PATH] [--previous PATH] [--compat PATH]
+    python devtools/registry/build_index.py build [--out PATH] [--previous PATH] [--compat PATH] [--published DIR]
 
 Every plugin lives in ``plugins/<name>/``; its ``plugin.toml`` is the
 author's. ``plugins/registry.toml`` holds what the author does not set, one
@@ -79,20 +79,28 @@ builds (``plugins.TrustCard``, ``server/plugins/host/src/trust_card.rs``),
 for the site. What it can do is each held scope's ``doc`` from
 ``grants.json``; network and programs are what the grant holds, with each
 ACP preset's program; hooks, tools and jobs carry the manifest's words.
-The checks (scan, quality, ``works_with``, ``commit`` and
-``attestation``) are copied from the version entry, so a value publishing
-fills in later shows once the index is built again. Every badge comes from
-a check; ``since``, ``adds`` and ``drops`` are for an update, so they stay
-empty here.
+Its quality and ``works_with`` come from the version entry. The scan and
+provenance (``commit`` and ``attestation``) are what publishing recorded,
+so they come from the signed index: ``build --published DIR`` reads the
+one published in ``DIR`` (``marketplace.json``, or ``index.json`` from an
+older branch, and its ``builds/``). They are copied only when the
+published build of the latest version holds the folder's files, the same
+content hash; without ``--published`` they stay empty. They go on the card
+only, never into the version entry. Every badge comes from a check;
+``since``, ``adds`` and ``drops`` are for an update, so they stay empty
+here.
 
 Standard library only (Python 3.11+, for ``tomllib``).
 """
 
 from __future__ import annotations
 
+import gzip
+import io
 import json
 import re
 import sys
+import tarfile
 import tomllib
 from functools import cache
 from pathlib import Path
@@ -528,13 +536,17 @@ def published(old: dict, name: str) -> dict:
     return found if isinstance(found, dict) else {}
 
 
-def build(root: Path, previous: dict | None = None, compat: dict | None = None) -> dict:
+def build(
+    root: Path, previous: dict | None = None, compat: dict | None = None, signed: dict | None = None
+) -> dict:
     """The index, with the older versions of ``previous`` (the last
     published index) kept; call :func:`problems` and
     :func:`previous_problems` first. A removed plugin the previous index
     lists keeps its latest and versions there, so it cannot come back
     lower or with other files. ``compat`` (compat.json) sets each
-    version's ``works_with`` and feeds the quality ladder."""
+    version's ``works_with`` and feeds the quality ladder. ``signed``
+    (:func:`signed_checks`) gives the trust cards their scan and
+    provenance."""
     entries, _, _ = read_registry(root)
     manifests, _ = read_manifests(root)
     old = (previous or {}).get("plugins", {})
@@ -552,8 +564,10 @@ def build(root: Path, previous: dict | None = None, compat: dict | None = None) 
         plugins[name] = plugin
     if compat is not None:
         add_works_with(plugins, compat)
-    for plugin in plugins.values():
-        card_checks(plugin["trust_card"], plugin["versions"][plugin["latest"]])
+    for name, plugin in plugins.items():
+        latest = plugin["versions"][plugin["latest"]]
+        card_checks(plugin["trust_card"], latest)
+        published_checks(plugin["trust_card"], latest, (signed or {}).get((name, plugin["latest"])))
     for name, reason in sorted(removed(root).items()):
         was = published(old, name)
         if name in plugins or not was:
@@ -677,12 +691,67 @@ def trust_card(root: Path, folder: Path, manifest: dict, tier: str) -> dict:
 
 def card_checks(card: dict, version: dict) -> None:
     """Copies what the registry checked of ``version`` (its index entry)
-    into ``card``: the scan, quality tier, compat result and provenance."""
-    for key in ("scan", "quality", "commit", "attestation"):
-        value = version.get(key)
-        card[key] = value if isinstance(value, str) else ""
+    into ``card``: the quality tier and compat result."""
+    value = version.get("quality")
+    card["quality"] = value if isinstance(value, str) else ""
     passed = version.get("works_with")
     card["works_with"] = [str(v) for v in passed] if isinstance(passed, list) else []
+
+
+#: What publishing records of a build, for the trust card.
+SIGNED_CHECKS = ("scan", "commit", "attestation")
+
+
+def published_checks(card: dict, version: dict, found: dict | None) -> None:
+    """Copies the scan and provenance publishing recorded (``found``, one
+    build of :func:`signed_checks`) into ``card`` when that build holds the
+    files of ``version`` (its index entry)."""
+    if found is None or found.get("hash") != version.get("hash"):
+        return
+    for key in SIGNED_CHECKS:
+        if isinstance(found.get(key), str):
+            card[key] = found[key]
+
+
+def build_hash(data: bytes) -> str | None:
+    """The content hash of a packed build, as :func:`version_entry` hashes a
+    folder; None when it does not read."""
+    try:
+        with tarfile.open(fileobj=io.BytesIO(gzip.decompress(data)), mode="r:") as tar:
+            files = {}
+            for m in tar.getmembers():
+                f = tar.extractfile(m) if m.isfile() and not core.clutter(m.name) else None
+                if f is not None:
+                    files[m.name] = f.read()
+    except (OSError, tarfile.TarError, EOFError):
+        return None
+    return core.hash_files(files)
+
+
+def signed_checks(folder: Path) -> dict[tuple[str, str], dict]:
+    """What publishing recorded of each build in ``folder``, a published
+    signed index: {(name, version): {hash, scan, commit, attestation}},
+    ``hash`` the content hash of its build. A build that is missing or
+    does not read is left out. Raises OSError or ValueError when the index
+    does not read."""
+    path = folder / "marketplace.json"
+    if not path.is_file():
+        path = folder / "index.json"
+    index = json.loads(path.read_text(encoding="utf-8"))
+    plugins = index.get("plugins") if isinstance(index, dict) else None
+    if not isinstance(plugins, dict):
+        raise ValueError(f"{path.name} has no plugins table")
+    found = {}
+    for name, plugin in plugins.items():
+        versions = plugin.get("versions") if isinstance(plugin, dict) else None
+        for version, entry in (versions if isinstance(versions, dict) else {}).items():
+            sha = entry.get("sha256") if isinstance(entry, dict) else None
+            if not isinstance(sha, str) or not (folder / "builds" / f"{sha.lower()}.tar.gz").is_file():
+                continue
+            digest = build_hash((folder / "builds" / f"{sha.lower()}.tar.gz").read_bytes())
+            if digest is not None:
+                found[(name, version)] = {"hash": digest, **{k: entry.get(k) for k in SIGNED_CHECKS}}
+    return found
 
 
 def add_works_with(plugins: dict, compat: dict) -> None:
@@ -744,21 +813,27 @@ def render(index: dict) -> str:
     return json.dumps(index, indent=2, sort_keys=True, ensure_ascii=False, default=str) + "\n"
 
 
-USAGE = "usage: python devtools/registry/build_index.py check | build [--out PATH] [--previous PATH] [--compat PATH]"
+USAGE = (
+    "usage: python devtools/registry/build_index.py check"
+    " | build [--out PATH] [--previous PATH] [--compat PATH] [--published DIR]"
+)
 
 
-def parse(argv: list[str], root: Path) -> tuple[str, Path | None, Path | None, Path | None] | None:
+def parse(
+    argv: list[str], root: Path
+) -> tuple[str, Path | None, Path | None, Path | None, Path | None] | None:
     if argv == ["check"]:
-        return "check", None, None, None
+        return "check", None, None, None, None
     if not argv or argv[0] != "build" or len(argv) % 2 == 0:
         return None
     options = dict(zip(argv[1::2], argv[2::2]))
-    if len(options) * 2 != len(argv) - 1 or set(options) - {"--out", "--previous", "--compat"}:
+    if len(options) * 2 != len(argv) - 1 or set(options) - {"--out", "--previous", "--compat", "--published"}:
         return None
     out = Path(options["--out"]) if "--out" in options else root / PLUGINS / "marketplace.json"
     previous = Path(options["--previous"]) if "--previous" in options else None
     compat = Path(options["--compat"]) if "--compat" in options else None
-    return "build", out, previous, compat
+    published = Path(options["--published"]) if "--published" in options else None
+    return "build", out, previous, compat, published
 
 
 def main(argv: list[str], root: Path = ROOT) -> int:
@@ -766,7 +841,7 @@ def main(argv: list[str], root: Path = ROOT) -> int:
     if parsed is None:
         print(USAGE, file=sys.stderr)
         return 2
-    command, out, previous_path, compat_path = parsed
+    command, out, previous_path, compat_path, published_path = parsed
     found = problems(root)
     previous = None
     if not found and previous_path is not None:
@@ -786,10 +861,16 @@ def main(argv: list[str], root: Path = ROOT) -> int:
             compat_matrix.works_with(compat)
         except (OSError, ValueError, compat_matrix.CompatError) as e:
             found = [f"{compat_path}: {e}"]
+    signed = None
+    if not found and published_path is not None:
+        try:
+            signed = signed_checks(published_path)
+        except (OSError, ValueError) as e:
+            found = [f"{published_path}: {e}"]
     if found:
         print("\n".join(found), file=sys.stderr)
         return 1
-    index = build(root, previous, compat)
+    index = build(root, previous, compat, signed)
     if command == "build":
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(render(index), encoding="utf-8", newline="\n")

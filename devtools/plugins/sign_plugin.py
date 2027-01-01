@@ -85,7 +85,12 @@ With ``--compat`` (plugin API v3 spec 17.8), the weekly compat matrix
 branch), each version it lists gets ``works_with``: the H7 versions its
 specs passed on, oldest first, as build_index.py writes it for the site.
 Published versions get it too, so it changes from week to week. A version
-the matrix does not list keeps what it had. H7 ignores the key. A matrix
+the matrix does not list keeps what it had. H7 ignores the key.
+
+Each build this run publishes records ``quality``, its tier on the quality
+ladder (``devtools/registry/quality.py``), as build_index.py works it out:
+from its folder in ``--plugins`` and its row in ``--compat``. A build below
+bronze has none. The host shows it on the trust card (spec 17.3). A matrix
 that does not read changes nothing and is reported, so it never stops a
 publish or the revocation feed.
 
@@ -830,19 +835,35 @@ def read_scans(path: Path | None) -> dict[str, str] | None:
     return data
 
 
-def read_compat(path: Path | None) -> dict[str, dict[str, list[str]]] | None:
-    """The compat matrix (``compat.json``) as {name: {version: [the H7
-    versions its specs passed on]}}, None without one."""
+#: devtools/registry: compat.py reads the matrix and quality.py works out
+#: the quality tier, for build_index.py too.
+REGISTRY_TOOLS = Path(__file__).resolve().parents[1] / "registry"
+
+
+def read_compat(path: Path | None) -> dict | None:
+    """The compat matrix (``compat.json``), checked, None without one."""
     if path is None:
         return None
-    # devtools/registry/compat.py reads the matrix, for build_index.py too.
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "registry"))
+    sys.path.insert(0, str(REGISTRY_TOOLS))
     import compat
 
     try:
-        return compat.works_with(json.loads(path.read_text(encoding="utf-8")))
+        data = json.loads(path.read_text(encoding="utf-8"))
+        compat.works_with(data)
     except (OSError, ValueError, compat.CompatError) as e:
         raise SignError(f"{path.name} is not a compat matrix: {e}") from None
+    return data
+
+
+def quality_of(folder: Path, manifest: dict, matrix: dict | None, name: str, version: str) -> str | None:
+    """The quality tier of the build from ``folder``, as build_index.py
+    works it out: ``matrix`` is :func:`read_compat`'s result."""
+    sys.path.insert(0, str(REGISTRY_TOOLS))
+    import quality
+
+    results = ((matrix or {}).get("plugins") or {}).get(name) or {}
+    results = results.get(version) if isinstance(results, dict) else None
+    return quality.tier(quality.checks(folder, manifest, results if isinstance(results, dict) else None))
 
 
 def _registry(path: Path) -> dict[str, dict]:
@@ -928,7 +949,7 @@ def publish(
     stable_keys: dict[str, Key] | None = None,
     built: dict[str, str] | None = None,
     scans: dict[str, str] | None = None,
-    compat: dict[str, dict[str, list[str]]] | None = None,
+    compat: dict | None = None,
 ) -> dict:
     """Writes the signed index, its signature, its builds and
     ``pending.json`` to ``out``; returns what was published and held.
@@ -937,7 +958,8 @@ def publish(
     keys.toml, None if it has none. ``built`` is :func:`provenance`'s
     keys, added to each build this run publishes. ``scans`` is
     :func:`read_scans`' result, None to publish without a scan. ``compat``
-    is :func:`read_compat`'s result, None to leave ``works_with`` as it was."""
+    is :func:`read_compat`'s result, None to leave ``works_with`` as it was
+    and to work out ``quality`` without the compat check."""
     ci = _signer(keys, key_id, seed)
     if not ci.index:
         raise SignError(f"key {key_id} may not sign the index")
@@ -1126,6 +1148,7 @@ def publish(
             if tier not in ci.tiers:
                 raise SignError(f"key {key_id} may not sign {tier} builds")
             key_used, signature = key_id, sign(seed, message).hex()
+        tier_reached = quality_of(sources / name, manifest, compat, name, version)
         plugin = index["plugins"].setdefault(name, {"versions": {}})
         plugin["versions"][version] = {
             "tier": tier,
@@ -1138,6 +1161,7 @@ def publish(
             "grants": grants,
             **(built or {}),
             **({"scan": "passed"} if scans is not None else {}),
+            **({"quality": tier_reached} if tier_reached else {}),
         }
         fresh.append((name, version, fields, data))
 
@@ -1170,7 +1194,10 @@ def publish(
             else:
                 plugin.pop(key, None)
     if compat is not None:
-        _works_with(index, compat)
+        sys.path.insert(0, str(REGISTRY_TOOLS))
+        import compat as compat_matrix
+
+        _works_with(index, compat_matrix.works_with(compat))
     _raise_floors(index)
     _narrow(index, plugins)
     _check_published(index, report)
