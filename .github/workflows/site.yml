@@ -4,8 +4,10 @@ name: Site
 # scripts/site-build.sh: it copies in packaging/install/install.sh and
 # install.ps1 (h7.adam.lol/install.sh, /install.ps1), builds the docs
 # (h7.adam.lol/docs, devtools/docs/build.py), builds the plugin library
-# (h7.adam.lol/plugins, devtools/docs/library.py) and checks that relative links
-# resolve. Runs that same build, checks the plugin docs' Luau examples
+# (h7.adam.lol/plugins, devtools/docs/library.py), overlays the reviewed
+# design (site-next/), builds the changelog page (h7.adam.lol/changelog,
+# devtools/docs/changelog.py) and checks that relative links resolve. Runs
+# that same build, checks the plugin docs' Luau examples
 # (devtools/docs/examples.py) and checks vercel.json is valid JSON.
 
 on:
@@ -13,6 +15,7 @@ on:
     paths:
       - "site/**"
       - "site-next/**"
+      - "CHANGELOG.md"
       - "api/**"
       - "tests/tokens.test.mjs"
       - "scripts/site-next-overlay.py"
@@ -35,6 +38,7 @@ on:
     paths:
       - "site/**"
       - "site-next/**"
+      - "CHANGELOG.md"
       - "api/**"
       - "tests/tokens.test.mjs"
       - "scripts/site-next-overlay.py"
@@ -95,8 +99,22 @@ jobs:
       # categories, so none is in "other").
       - name: The plugin library was built
         run: test -s site/plugins/index.html && test -s site/plugins/git.html && test -s site/plugins/category/git.html
+      # Released versions only, never [Unreleased] (devtools/docs/changelog.py).
+      - name: The changelog page was built
+        run: |
+          test -s site/changelog/index.html && test -s site/changelog/feed.xml
+          ! grep -q 'id="vunreleased"' site/changelog/index.html
       - name: The install scripts are served
         run: test -s site/install.sh && test -s site/install.ps1
+      # The plugin library is library.py's own pages, not the snapshot's,
+      # with the design's stylesheets beside them; the review assets are
+      # not served.
+      - name: What is served
+        run: |
+          grep -q 'class="pl-grid"' site/plugins/index.html && grep -q 'class="wrap pl-page"' site/plugins/git.html
+          test -s site/home.css && test -s site/pages.css && test -s site/plugins.css
+          test -s site/next-site.js && test -s site/next-release-note.css
+          test ! -e site/lab && test ! -e site/_shots
       - name: Token counter tests
         run: node --test tests/tokens.test.mjs
       - name: vercel.json is valid JSON

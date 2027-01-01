@@ -2,10 +2,15 @@
 # Builds h7.adam.lol into site/: copies in the install scripts (served at
 # h7.adam.lol/install.sh and /install.ps1), builds the docs (site/docs/, from
 # docs/guide and the registry: devtools/docs/build.py), builds the plugin
-# library (site/plugins/, from the index of plugins/: devtools/docs/library.py)
-# and checks that every relative link resolves. Vercel runs it as the build
-# command (vercel.json), and so does the Site workflow, so a broken link
-# fails both.
+# library (site/plugins/: devtools/docs/library.py), overlays the reviewed
+# design, builds the changelog page (site/changelog/, from CHANGELOG.md:
+# devtools/docs/changelog.py) and checks that every relative link resolves.
+# Vercel runs it as the build command (vercel.json), and so does the Site
+# workflow, so a broken link fails both.
+#
+# This is the stable release's layout (Root Directory: the repo). The
+# website is hotfixed here from staging, where this script is
+# devtools/scripts/site-build.sh and the output is site/dist/.
 #
 #   bash scripts/site-build.sh
 
@@ -40,35 +45,35 @@ else
 fi
 "$py" devtools/docs/build.py --out site/docs
 
-# The library needs an index, and build_index.py needs Python 3.11
-# (tomllib). Without one it is left out: the landing page and the docs link
-# to it by its full URL (https://h7.adam.lol/plugins), which the link check
-# does not follow, so their links do not depend on this machine. The
-# index is built outside site/: publishing it at h7.adam.lol/plugins/index.json,
-# signed, is the plugins-publish job's (M9.3).
+# The plugin library, in the design's pages (devtools/docs/library.py). The
+# stable release's plugins/ folders are H7 0.5.0's, which its binary ships;
+# the library shows the registry's development plugins, as staging builds it,
+# from a snapshot of staging's index and the plugins' READMEs, changelogs and
+# screenshots (devtools/docs/library-data/). It is refreshed with the next
+# website hotfix and goes away at the next release.
 rm -rf site/plugins
-index_py=""
-for candidate in python3.13 python3.12 python3.11 "$py"; do
-    if command -v "$candidate" > /dev/null 2>&1 && "$candidate" -c "import tomllib" > /dev/null 2>&1; then
-        index_py="$candidate"
-        break
-    fi
-done
-if [ -n "$index_py" ]; then
-    index_dir="$(mktemp -d)"
-    "$index_py" devtools/registry/build_index.py build --out "$index_dir/index.json"
-    "$py" devtools/docs/library.py --index "$index_dir/index.json" --out site/plugins
-    rm -rf "$index_dir"
-else
-    echo "site-build: no Python 3.11 or newer; h7.adam.lol/plugins is not built" >&2
-fi
+library_data=devtools/docs/library-data
+"$py" devtools/docs/library.py --index "$library_data/marketplace.json" --root "$library_data" --out site/plugins
 if [ "$code" = "200" ]; then
   mkdir -p site/plugins
+  # index.json and its signature are what H7 0.5.0 reads; the branch may
+  # also hold marketplace.json (H7 0.6.1 and newer) and revoked.json, the
+  # signed revocation feed.
   cp "$index_tmp/x/index.json" "$index_tmp/x/index.json.sig" site/plugins/
+  for f in marketplace.json marketplace.json.sig revoked.json revoked.json.sig; do
+    if [ -f "$index_tmp/x/$f" ]; then cp "$index_tmp/x/$f" site/plugins/; fi
+  done
   if [ -d "$index_tmp/x/builds" ]; then cp -R "$index_tmp/x/builds" site/plugins/; fi
 fi
-bash scripts/check-site-links.sh site
 
-# Overlay the reviewed design; the installers, signed index and other generated pages remain in place.
+# Overlay the reviewed design (site-next/); the installers, signed index and
+# other generated pages remain in place. The plugin library and the
+# changelog are generated in the design and are not overlaid.
 "$py" scripts/site-next-overlay.py
+
+# The changelog page (site/changelog/, from CHANGELOG.md). It uses the
+# design's stylesheets, so it is built after the overlay. The overlay only
+# adds and replaces files, so one link check afterwards covers every page
+# that is served.
+"$py" devtools/docs/changelog.py --out site/changelog --site site
 bash scripts/check-site-links.sh site
