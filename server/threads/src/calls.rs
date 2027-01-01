@@ -399,7 +399,8 @@ impl ThreadActor {
         if let Some(refused) = self.check_message(&say) {
             return Ok(refused);
         }
-        let delivery = self.say(ctx, say, letter.trace()).await?;
+        let origin = origin_of(letter);
+        let delivery = self.say(ctx, say, letter.trace(), origin).await?;
         Ok(self.delivered(delivery, |seq, queued| {
             pb::thread::SendReply { seq, queued }.encode_to_vec()
         }))
@@ -423,10 +424,10 @@ impl ThreadActor {
         }
         let delivery = match self.say_checks() {
             Some(refused) => Delivery::Refused(refused),
-            None => match self.send_say(ctx, say, letter.trace()).await? {
-                reply @ ThreadReply::Failed { .. } => Delivery::Refused(reply),
-                _ => Delivery::Sent { seq: self.sent_seq },
-            },
+            None => {
+                let origin = origin_of(letter);
+                self.send_now(ctx, say, letter.trace(), origin).await?
+            }
         };
         Ok(self.delivered(delivery, |_, _| pb::thread::SteerReply {}.encode_to_vec()))
     }
@@ -875,5 +876,13 @@ impl ThreadActor {
         {
             tracing::warn!(thread = %self.me, error = %e, "fork reply not delivered");
         }
+    }
+}
+
+/// Who sent a `send` or `steer`: a plugin, else the person.
+fn origin_of(letter: &Letter) -> pb::thread::SendOrigin {
+    match h7_warden::ActorKind::of(&letter.from) {
+        h7_warden::ActorKind::Plugin => pb::thread::SendOrigin::Plugin,
+        _ => pb::thread::SendOrigin::Person,
     }
 }

@@ -38,6 +38,14 @@ pub enum ConfigError {
         min: u64,
         max: u64,
     },
+    #[error("{at}: hooks.{key} = {value} must be between {min} and {max}")]
+    HooksRange {
+        at: Source,
+        key: &'static str,
+        value: u64,
+        min: u64,
+        max: u64,
+    },
     #[error("{at}: limits.rate.{key:?}: {problem}")]
     Rate {
         at: Source,
@@ -89,6 +97,9 @@ impl ConfigError {
             ConfigError::NotATable { section, .. } => format!("write it as a [{section}] table"),
             ConfigError::Range { key, min, max, .. } => {
                 format!("set limits.{key} between {min} and {max}, or remove it to use the default")
+            }
+            ConfigError::HooksRange { key, min, max, .. } => {
+                format!("set hooks.{key} between {min} and {max}, or remove it to use the default")
             }
             ConfigError::Rate { key, .. } => format!(
                 "write limits.rate.{key:?} as \"<account>/<model>\" = 50 or {{ per_minute = 50, burst = 10 }}"
