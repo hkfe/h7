@@ -78,6 +78,10 @@ const TABLE: &[(&str, &str, Column)] = &[
     ("history", "open", Sensitive),
     ("history", "read", Listed),
     ("history", "usage", Basic),
+    // Hook points (plugin API v3 8.1): a guard reads every tool call.
+    ("hooks", "check", Sensitive),
+    ("hooks", "continue", Sensitive),
+    ("hooks", "rewrite", Sensitive),
     ("input", "bind", Basic),
     ("intents", "closed", NotGrantable),
     ("intents", "decline", NotGrantable),
@@ -92,6 +96,8 @@ const TABLE: &[(&str, &str, Column)] = &[
     ("plugin", "invoke", Listed),
     ("plugin", "key", Listed),
     ("plugin", "ui", Listed),
+    // Only the thread actor runs a hook chain.
+    ("plugins", "hooks", NotGrantable),
     ("plugins", "manage", NotGrantable),
     ("plugins", "read", Basic),
     ("problems", "read", Basic),
@@ -147,7 +153,8 @@ fn every_scope_sits_in_the_column_the_plan_gives_it() {
 }
 
 /// `NEVER_GRANTED` in `server/plugins/host/src/catalog.rs` before scopes
-/// moved into the schema, and `accounts:use` (owner decision, 31 Dec).
+/// moved into the schema, `accounts:use` (owner decision, 31 Dec) and
+/// `plugins:hooks` (plugin API v3 8.3).
 const NEVER_GRANTED: &[&str] = &[
     "plugins:manage",
     "logs:read",
@@ -162,6 +169,7 @@ const NEVER_GRANTED: &[&str] = &[
     "gateway:deliver",
     "catalog:follow",
     "accounts:use",
+    "plugins:hooks",
 ];
 
 #[test]
@@ -269,6 +277,7 @@ fn the_runtime_local_services_are_at_version_3() {
     assert_eq!(
         local,
         [
+            ("hooks", "3.1.0"),
             ("input", "3.0.0"),
             ("log", "3.0.0"),
             ("settings", "3.0.0"),

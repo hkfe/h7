@@ -4,7 +4,7 @@
 
 The plugin host (spec 12): list, log, reload, install, update and remove plugins.
 
-Version 1.9.0. Declare it under `[services]` in `plugin.toml` as `plugins = "^1.9"`, then get it with `local Plugins = h7:GetService("Plugins")`.
+Version 1.10.0. Declare it under `[services]` in `plugin.toml` as `plugins = "^1.10"`, then get it with `local Plugins = h7:GetService("Plugins")`.
 
 Its types are in `devtools/docs/types/services/Plugins.d.luau` in the repo.
 
@@ -14,6 +14,7 @@ A plugin that declares this service gets its basic scopes, and any other it list
 
 | Scope | Allows | Granted | Consent | Includes | Calls |
 |---|---|---|---|---|---|
+| `plugins:hooks` | Run plugins' hook chains. Only the thread actor holds it. | never | none | - | `plugins.run_hook` |
 | `plugins:manage` | Reload, install, update and remove plugins. Only your own windows hold it. | never | none | - | `plugins.install`, `plugins.read_only`, `plugins.reload`, `plugins.remove`, `plugins.update` |
 | `plugins:read` | See the plugins and their logs. | basic | none | - | `plugins.list`, `plugins.log` |
 
@@ -30,6 +31,7 @@ Each returns a `Future` (a `Stream` for a stream call): `:Await()` (a Stream: `:
 | `Reload(name: string)` | `Future<nil>` | `plugins:manage`, isolation up to I1 | `h7/plugin_unknown` |
 | `Remove(name: string)` | `Future<nil>` | `plugins:manage`, isolation up to I1 | `h7/plugin_unknown` |
 | `Reply(prompt: string, answer: string?, by: string?, timed_out: boolean)` | `Future<nil>` | `prompt:reply`, isolation up to I0 | - |
+| `RunHook(point: string, input: buffer, deadline_ms: number)` | `Future<PluginsRunHookReply>` | `plugins:hooks`, isolation up to I0 | - |
 | `Update(name: string?)` | `Future<{ string }>` | `plugins:manage`, isolation up to I1 | `h7/plugin_unknown`, `h7/plugin_install`, `h7/plugin_declined`, `h7/plugin_incompatible` |
 
 ### Install
@@ -59,6 +61,10 @@ Stops and removes an installed plugin.
 ### Reply
 
 The prompt desk's answer to an install prompt (prompt.reply): the first answer settles it.
+
+### RunHook
+
+Runs a hook point's chain (plugin API v3 8.3): every plugin that holds the point's scope and has a handler, user tier then builtin, then priority, then name, under one deadline. Only the thread actor calls it.
 
 ### Update
 
@@ -102,6 +108,9 @@ Besides the built-in ones on the error codes page, `docs/errors.md` in the repo.
 |---|---|---|---|---|
 | `h7/consent_needed` | {name} needs your permission for {call} | A plugin made a call it needs the person's permission for (running commands, git remotes) and does not have it. A default plugin asks the first time; a no holds until plugins.read_only resets what the plugin may do. | install the plugin again and allow it; a default plugin asks again after plugins.read_only | `name: string`, `call: string` |
 | `h7/plugin_declined` | installing {name} was declined | The person said no, or nobody answered in time. | run it again and accept the prompt | `name: string` |
+| `h7/plugin_hook_bad_verdict` | {plugin} answered {verdict} on {point}, which takes only {allowed} | A plugin's hook answered a verdict that is not one of the point's verdicts. It counts as the plugin's fail choice for the point (plugin API v3 8.3). | update the plugin, or tell its author: /plugin log shows what it did | `plugin: string`, `point: string`, `verdict: string`, `allowed: string` |
+| `h7/plugin_hook_fault` | {plugin} failed on {point}: {why} | A plugin's hook raised an error, or its rewrite or chip went past the point's cap. It counts as the plugin's fail choice for the point (plugin API v3 8.3). | update the plugin, or tell its author: /plugin log shows what it did | `plugin: string`, `point: string`, `why: string` |
+| `h7/plugin_hook_timeout` | {plugin} took longer than {ms} ms on {point} | A plugin's hook did not answer before the chain's deadline. It counts as the plugin's fail choice for the point (plugin API v3 8.3). | update the plugin, or tell its author: /plugin log shows what it did | `plugin: string`, `ms: u64`, `point: string` |
 | `h7/plugin_incompatible` | {name} does not start on this H7: {why} | The registry marks the plugin as not starting on this H7 (contract spec 9.3), or none of its builds starts on it. Search and listings leave it out; installing or updating it by name fails with the registry's reason. | nothing was changed; /plugin remove {name} removes an installed copy | `name: string`, `why: string` |
 | `h7/plugin_install` | cannot install {name}: {why} | A plugin could not be installed or updated. | check the name and your connection, then try again | `name: string`, `why: string` |
 | `h7/plugin_unknown` | no plugin is named {name} | No plugin has that name. | /plugin list shows the plugins | `name: string` |
