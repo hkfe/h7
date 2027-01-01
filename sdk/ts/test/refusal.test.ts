@@ -143,7 +143,8 @@ test("a fatal code's refusal text is its message and next as the SDK gives them"
 })
 
 test("a code that is not fatal has no refusal text", () => {
-  for (const code of ["h7/sdk_closed", "h7/sdk_timeout", "h7/sdk_reconnected", "h7/busy"]) {
+  // A corrupt frame redials; a denied attach ends the attach, not the link (error codes spec 6.5).
+  for (const code of ["h7/sdk_closed", "h7/sdk_timeout", "h7/sdk_reconnected", "h7/busy", "h7/sdk_bad_frame", "h7/denied"]) {
     expect(FATAL_CODES.has(code)).toBe(false)
     expect(refusalText(new H7Error(code, "the message", { next: "the next step" }))).toBeUndefined()
   }

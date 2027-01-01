@@ -436,7 +436,7 @@ fn every_window_needs_broadcast() {
         })
         .unwrap_err()
         .to_string();
-    assert!(err.contains("h7/denied"), "{err}");
+    assert!(err.contains("h7/tool_not_granted"), "{err}");
     vm.run(Entry::Event, |lua| {
         intent::allow_broadcast(lua, true);
         lua.load(r#"UI:Open("m", "all")"#).exec()

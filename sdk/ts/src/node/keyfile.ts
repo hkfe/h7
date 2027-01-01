@@ -4,9 +4,10 @@
 import { link, mkdir, open, readFile, unlink } from "node:fs/promises"
 import { dirname, join } from "node:path"
 
-import { H7Error, SDK_ERRORS } from "../errors.js"
+import { H7Error, sdkMessage } from "../errors.js"
 import { randomBytes } from "../msgid.js"
 import { newSeed, type Signer, signerFromSeed, toHex } from "../wire/keys.js"
+import { Codes } from "../gen/errors.js"
 
 /** Plan 4's name rule: 1 to 64 of a-z, 0-9, '-' and '_' (a path segment and an address id). */
 const NAME = /^[a-z0-9_-]{1,64}$/
@@ -22,15 +23,15 @@ const WINDOWS_DEVICE_NAMES: ReadonlySet<string> = new Set([
 ])
 
 export function clientKeyPath(home: string, name: string): string {
-  if (!NAME.test(name)) throw H7Error.sdk("h7/sdk_key", `${JSON.stringify(name)} is not a client name (1 to 64 of a-z, 0-9, - and _)`)
-  if (WINDOWS_DEVICE_NAMES.has(name)) throw H7Error.sdk("h7/sdk_key", `${JSON.stringify(name)} is a Windows device name, not a client name`)
+  if (!NAME.test(name)) throw H7Error.sdk(Codes.SDK_KEY, `${JSON.stringify(name)} is not a client name (1 to 64 of a-z, 0-9, - and _)`)
+  if (WINDOWS_DEVICE_NAMES.has(name)) throw H7Error.sdk(Codes.SDK_KEY, `${JSON.stringify(name)} is a Windows device name, not a client name`)
   return join(home, "identity", "client", `${name}.key`)
 }
 
 /** An sdk_key error's detail without the code's own message in front (signerFromSeed already adds it). */
 function keyDetail(e: H7Error): string {
-  const prefix = `${SDK_ERRORS["h7/sdk_key"].message}: `
-  return e.code === "h7/sdk_key" && e.message.startsWith(prefix) ? e.message.slice(prefix.length) : e.message
+  const prefix = `${sdkMessage(Codes.SDK_KEY)}: `
+  return e.code === Codes.SDK_KEY && e.message.startsWith(prefix) ? e.message.slice(prefix.length) : e.message
 }
 
 export async function loadClientSigner(home: string, name: string): Promise<Signer> {
@@ -39,12 +40,12 @@ export async function loadClientSigner(home: string, name: string): Promise<Sign
   try {
     bytes = new Uint8Array(await readFile(path))
   } catch (e) {
-    throw H7Error.sdk("h7/sdk_key", `${path}: ${(e as Error).message}`)
+    throw H7Error.sdk(Codes.SDK_KEY, `${path}: ${(e as Error).message}`)
   }
   try {
     return await signerFromSeed(bytes)
   } catch (e) {
-    throw e instanceof H7Error ? H7Error.sdk("h7/sdk_key", `${path}: ${keyDetail(e)}`) : e
+    throw e instanceof H7Error ? H7Error.sdk(Codes.SDK_KEY, `${path}: ${keyDetail(e)}`) : e
   } finally {
     bytes.fill(0)
   }
@@ -105,7 +106,7 @@ export async function ensureClientKey(home: string, name: string): Promise<{ sig
       if (errCode(e) !== "EEXIST") throw e
     }
   } catch (e) {
-    throw H7Error.sdk("h7/sdk_key", `${path}: ${(e as Error).message}`)
+    throw H7Error.sdk(Codes.SDK_KEY, `${path}: ${(e as Error).message}`)
   } finally {
     await unlink(tmp).catch(() => {})
   }
