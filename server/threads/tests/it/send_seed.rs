@@ -551,6 +551,7 @@ async fn images_go_with_the_seed_only_to_a_model_that_takes_them() {
 struct Files {
     fail: bool,
     written: Mutex<Vec<Vec<seed::file::Item>>>,
+    discarded: Mutex<Vec<String>>,
 }
 
 impl seed::file::SessionFiles for Files {
@@ -569,6 +570,10 @@ impl seed::file::SessionFiles for Files {
             return Err("the disk is full".into());
         }
         Ok("file-1".into())
+    }
+
+    fn discard(&self, _cwd: &std::path::Path, id: &str) {
+        self.discarded.lock().unwrap().push(id.to_owned());
     }
 }
 
@@ -621,6 +626,7 @@ async fn a_session_file_goes_in_place_of_the_text_seed() {
     assert_eq!(sent.kind, t::SeedKind::SessionFile as i32);
     assert_eq!(sent.route.unwrap().backend, "claude");
     assert_eq!(sent.turns_sent, 1);
+    assert!(files.discarded.lock().unwrap().is_empty());
     // Its turn completed: the seed is paid.
     assert_eq!(state(&s.rig, &s.at).await.seed_due, None);
     s.say("three").await;
@@ -650,7 +656,7 @@ async fn a_write_error_sends_the_text_seed() {
 #[tokio::test]
 async fn a_session_file_the_cli_does_not_open_sends_the_text_seed() {
     let files = Arc::new(Files::default());
-    let mut s = on_codex(Some(files)).await;
+    let mut s = on_codex(Some(files.clone())).await;
     s.backends.lock().unwrap().gone.insert("file-1".into());
     s.swap("claude", None).await;
     s.say("two").await;
@@ -662,6 +668,8 @@ async fn a_session_file_the_cli_does_not_open_sends_the_text_seed() {
     );
     let kinds: Vec<i32> = s.seeds().await.iter().map(|e| e.kind).collect();
     assert_eq!(kinds, [t::SeedKind::Full as i32]);
+    // H7 wrote the file and the CLI did not use it: it is removed.
+    assert_eq!(*files.discarded.lock().unwrap(), ["file-1"]);
 }
 
 #[tokio::test]

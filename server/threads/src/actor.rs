@@ -1237,6 +1237,9 @@ impl ThreadActor {
         let heat = self.heat(ctx, resume).await;
         self.filed = None;
         if let Err(e) = heat {
+            if let Some((id, _)) = &filed {
+                self.discard_file(id).await;
+            }
             return Ok(ThreadReply::failed(&e));
         }
         // Step 2: whether the session opened the chat a delta or a
@@ -1262,7 +1265,12 @@ impl ThreadActor {
                 // the history is in its chat. One that says so later
                 // leaves the seed due (`Carries::File`).
                 Some((_, file)) if opened != Some(false) => Some((file, Vec::new())),
-                _ => self.build_seed(ctx, &known, &target, since).await?,
+                Some((id, _)) => {
+                    // H7 wrote it and the CLI did not open it: it goes.
+                    self.discard_file(&id).await;
+                    self.build_seed(ctx, &known, &target, since).await?
+                }
+                None => self.build_seed(ctx, &known, &target, since).await?,
             };
             let Some((history, images)) = built else {
                 return Ok(self.unreadable());
@@ -1404,6 +1412,18 @@ impl ThreadActor {
         };
         tracing::warn!(thread = %self.me, "a text seed goes: the session file was not written: {why}");
         Ok(None)
+    }
+
+    /// Removes the session file `id` this thread wrote and its CLI did
+    /// not use, so it does not show as an empty chat in the CLI's list.
+    async fn discard_file(&self, id: &str) {
+        let (Some(files), Some(created)) = (self.deps.session_files.clone(), &self.state.created)
+        else {
+            return;
+        };
+        let cwd = created.cwd.clone();
+        let id = id.to_owned();
+        let _ = tokio::task::spawn_blocking(move || files.discard(&cwd, &id)).await;
     }
 
     /// The seed for the next message on `target` (routes spec 7.3): a

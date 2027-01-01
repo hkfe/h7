@@ -29,8 +29,15 @@ pub fn enabled_in(text: &str) -> bool {
         .is_ok_and(|t| t.get(SETTING).and_then(toml::Value::as_bool) == Some(true))
 }
 
-/// Writes Claude Code chat files in the default login's folder.
+/// Writes Claude Code chat files in the default login's folder. A route
+/// with an account is refused until the account's config dir is passed
+/// through (routes spec 7.8): its CLI would not find the file.
 pub struct ClaudeFiles;
+
+/// The default login's config dir.
+fn config() -> Result<std::path::PathBuf, String> {
+    seedfile::config_dir(&BTreeMap::new()).ok_or_else(|| "there is no home folder".to_owned())
+}
 
 impl SessionFiles for ClaudeFiles {
     fn takes(&self, backend: &str) -> bool {
@@ -38,10 +45,10 @@ impl SessionFiles for ClaudeFiles {
     }
 
     fn write(&self, route: &Route, cwd: &Path, items: &[file::Item]) -> Result<String, String> {
-        // Accounts come with the accounts config: until then, the default
-        // login's folder.
-        let env = BTreeMap::new();
-        let config = seedfile::config_dir(&env).ok_or("there is no home folder")?;
+        if route.account.as_deref().is_some_and(|a| !a.is_empty()) {
+            return Err("a route with an account takes the text seed".into());
+        }
+        let config = config()?;
         let items: Vec<Item> = items.iter().map(item).collect();
         let model = (route.model.as_deref())
             .filter(|m| !m.is_empty())
@@ -52,6 +59,14 @@ impl SessionFiles for ClaudeFiles {
             items: &items,
         };
         seedfile::write_session(&config, &t).map_err(|e| e.to_string())
+    }
+
+    fn discard(&self, cwd: &Path, id: &str) {
+        let removed =
+            config().and_then(|c| seedfile::remove_session(&c, cwd, id).map_err(|e| e.to_string()));
+        if let Err(why) = removed {
+            tracing::warn!("the unused session file {id} was not removed: {why}");
+        }
     }
 }
 
@@ -96,6 +111,18 @@ mod tests {
         ] {
             assert!(!enabled_in(text), "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_route_with_an_account_is_refused() {
+        let route = Route {
+            backend: BACKEND.into(),
+            model: None,
+            account: Some("work".into()),
+        };
+        let items = [file::Item::User("one".into())];
+        let got = ClaudeFiles.write(&route, Path::new("/w"), &items);
+        assert!(got.is_err(), "{got:?}");
     }
 
     #[test]

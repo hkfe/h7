@@ -12,6 +12,9 @@ file and start Claude with `--resume <new id>`, instead of putting the
 history as text in front of the person's message.
 
 - The file goes in `<CLAUDE_CONFIG_DIR of the account, else ~/.claude>/projects/<the thread's folder, encoded as the CLI does>/<new id>.jsonl`.
+  For now the server writes only for the default login: a route with an
+  account gets the text seed until the account's config dir is passed to
+  the writer (after accounts, R10).
   An existing folder for the thread's folder is reused. A folder name
   longer than the CLI keeps whole (200 characters) needs a hash H7 does
   not copy, so it falls back to the text seed unless the folder exists.
@@ -27,7 +30,9 @@ Any error falls back to the text seed:
 
 - the file cannot be written: the message carries the text seed;
 - the CLI says at start that it lacks the chat: the driver starts a new
-  chat, and the message carries the text seed;
+  chat, H7 removes the file it wrote, and the message carries the text
+  seed;
+- the session does not start: H7 removes the file it wrote;
 - the CLI says so only later: the seed stays due (`Carries::File` turns to
   nothing on the `session_not_found` notice), and the next message brings
   it as text.
@@ -72,7 +77,8 @@ CLI opens the file.
 
 ## Manual run (devbox)
 
-Not yet run. The numbers below come from a manual run on the devbox with a
+Not yet run: these numbers are still owed before the trial is decided.
+The numbers below come from a manual run on the devbox with a
 logged-in Claude Code, and are filled in by hand, stated as such.
 
 Steps, for each pinned CLI version:
@@ -98,7 +104,8 @@ Steps, for each pinned CLI version:
 
 - The lines say `version` 2.1.358 whatever CLI runs. If a CLI refuses a
   file from another version, H7 could read the installed version first.
-- The file is kept after the chat ends, as the CLI's own chats are. It
-  shows in `claude --resume`'s list.
+- A file the CLI used is kept after the chat ends, as the CLI's own chats
+  are. It shows in `claude --resume`'s list. A file it did not use is
+  removed.
 - The wait for the CLI to say it opened the chat (up to 3 seconds, as for
   a delta) comes before the message goes.

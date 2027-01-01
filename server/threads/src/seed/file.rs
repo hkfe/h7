@@ -11,6 +11,7 @@
 
 use std::path::Path;
 
+use h7_backend_runtime::handoff::without_frame;
 use h7_services_api::pb;
 
 use super::render::{self, call_text, result_text};
@@ -47,6 +48,10 @@ pub trait SessionFiles: Send + Sync + 'static {
     /// Writes `items` as a new session of `route` for the folder `cwd`,
     /// and gives its id. Never touches a file that exists. Blocking.
     fn write(&self, route: &Route, cwd: &Path, items: &[Item]) -> Result<String, String>;
+
+    /// Removes the session `id` that [`SessionFiles::write`] wrote for
+    /// `cwd`, when the CLI did not use it. Blocking.
+    fn discard(&self, cwd: &Path, id: &str);
 }
 
 /// The history in `entries` as items for a session file of `backend`.
@@ -69,9 +74,14 @@ pub fn items(entries: &[Entry], backend: &str) -> Vec<Item> {
                 turn = route.clone();
                 summary = *is_summary;
             }
+            // The person's message comes before its turn starts, so it
+            // also ends a summary turn. An old frame is left out.
+            Body::User { text } => {
+                summary = false;
+                out.push(Item::User(without_frame(text).to_owned()));
+            }
             // A summary turn's result is the summary, left out here.
             _ if summary => {}
-            Body::User { text } => out.push(Item::User(text.clone())),
             Body::Text { text, .. } if !text.trim().is_empty() => {
                 out.push(Item::Text(text.clone()));
             }

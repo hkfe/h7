@@ -72,7 +72,7 @@ Not streams: the chat files Claude Code keeps in
 file trial (routes spec 7.8, `tests/it/seedfile.rs`). Not in the contract
 suite's list.
 
-| File | Recorded with | What it shows |
+| File | CLI version | What it shows |
 |---|---|---|
 | `seedfile/2.1.337.jsonl` | 2.1.337 | a message, a tool call, its result, a reply |
 | `seedfile/2.1.358.jsonl` | 2.1.358 | a message and a reply, a message, a tool call, its result, a reply |

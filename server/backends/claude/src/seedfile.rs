@@ -385,6 +385,16 @@ pub fn write_session(config: &Path, t: &Transcript) -> io::Result<String> {
     Ok(session)
 }
 
+/// Removes the session file `id` that [`write_session`] wrote under
+/// `config` for `cwd`. An id that is not a plain name is left alone.
+pub fn remove_session(config: &Path, cwd: &Path, id: &str) -> io::Result<()> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(io::Error::other(format!("{id:?} is not a session id")));
+    }
+    let dir = project_dir(config, cwd)?;
+    fs::remove_file(dir.join(format!("{id}.jsonl")))
+}
+
 /// The keys of `line` and of its message and first content block, for
 /// comparing shapes: `key`, `message.key`, `message.content[].key`.
 pub fn shape(line: &Value) -> BTreeSet<String> {

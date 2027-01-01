@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 
 use h7_backend_claude::history::{project_key, rfc3339_ms};
 use h7_backend_claude::seedfile::{
-    CONFIG_DIR_VAR, Ids, Item, NO_RESULT, Transcript, config_dir_from, lines, project_dir, shape,
-    write, write_session,
+    CONFIG_DIR_VAR, Ids, Item, NO_RESULT, Transcript, config_dir_from, lines, project_dir,
+    remove_session, shape, write, write_session,
 };
 use serde_json::{Value, json};
 
@@ -328,6 +328,28 @@ fn the_file_goes_in_the_projects_folder_of_the_config_dir() {
     assert_eq!(lines.len(), 9);
     assert!(lines.iter().all(|l| l["sessionId"] == id.as_str()));
     assert!(is_uuid(&id), "{id}");
+}
+
+#[test]
+fn an_unused_file_is_removed() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("acct");
+    let cwd = temp.path().join("work").join("demo");
+    let items = history();
+    let t = Transcript {
+        cwd: &cwd,
+        model: "claude-opus-5",
+        items: &items,
+    };
+    let id = write_session(&config, &t).unwrap();
+    let file = config
+        .join("projects")
+        .join(project_key(&cwd))
+        .join(format!("{id}.jsonl"));
+    assert!(file.exists());
+    assert!(remove_session(&config, &cwd, "../x").is_err());
+    remove_session(&config, &cwd, &id).unwrap();
+    assert!(!file.exists());
 }
 
 #[test]
