@@ -230,12 +230,15 @@ JOBS = [
     Job("test-rules", None, "lint", [
         Step("test-rules", "python3 devtools/test-rules/check.py"),
     ]),
-    # The client parity ledger, the choice-list lint and the code literal
-    # lint: every pull request runs them.
+    # The client parity ledger, the choice-list lint and the code lints:
+    # every pull request runs them.
     Job("client-parity", None, "lint", [
         Step("Every client marks every ledger item", CLIENT_PARITY),
         Step("No hard-coded choice lists in client code", CHOICE_LINT),
-        Step("No code literals in TypeScript or Python", "python devtools/lints/codes.py --ts --py"),
+        Step(
+            "No code literals in TypeScript or Python, no unknown codes in the docs",
+            "python devtools/lints/codes.py --ts --py --docs",
+        ),
     ]),
     Job("rust-lint", "rust", "rust", [
         Step("fmt", "cargo fmt --all -- --check"),

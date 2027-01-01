@@ -144,10 +144,10 @@ class DocsTest(unittest.TestCase):
 class TreeTest(unittest.TestCase):
     """The lint on this repo, as CI runs it."""
 
-    def test_ts_and_py_pass_on_the_tree(self) -> None:
+    def test_ts_py_and_docs_pass_on_the_tree(self) -> None:
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            status = codes.main(["--ts", "--py"])
+            status = codes.main(["--ts", "--py", "--docs"])
         self.assertEqual(status, 0, out.getvalue())
 
 

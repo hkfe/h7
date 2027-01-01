@@ -867,11 +867,11 @@ jobs:
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
       # Error codes spec 14: no "h7/ literal in the SDK, the TUI or
-      # packaging/ (they read Codes), no prefix tests on a code (L5, L6).
-      # --docs (L7) joins with E-16.
-      - name: No code literals in TypeScript or Python
+      # packaging/ (they read Codes), no prefix tests on a code (L5, L6),
+      # and every h7/ code the docs name is one H7 knows (L7).
+      - name: No code literals in TypeScript or Python, no unknown codes in the docs
         if: ${{ !cancelled() }}
-        run: python devtools/lints/codes.py --ts --py
+        run: python devtools/lints/codes.py --ts --py --docs
       - name: Install actionlint
         if: ${{ !cancelled() && needs.changes.outputs.actionlint == 'true' }}
         run: |
