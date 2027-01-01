@@ -195,6 +195,23 @@
   color: var(--color-t2);
 }
 
+.notice-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 2px;
+}
+
+.notice-steps > button {
+  color: var(--color-t2);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.notice-steps > button:hover {
+  color: var(--color-t0);
+}
+
 .notice-clear {
   display: inline-flex;
   align-items: center;

@@ -67,6 +67,7 @@ end)
 | `h:Hook(point, input)` | runs your handler for a hook point (`Hooks:On`) with the point's input and returns its verdict as your handler returns it: `"pass"`, `"ask"`, `{ Deny = reason }`. A fault fails with its code |
 | `h:Stub(service, call, value or fn)` | how a fake service answers a call. See [Stubs](#stubs) |
 | `h:Emit(service, event, value)` | sends a service event to every subscriber. Returns how many subscribers it reached |
+| `h:Emit(thread, kind, body)` | appends an entry of log kind `kind` to `thread` (`thread/<id>`), which `Threads.Events` delivers typed, with its turn and backend. Returns its seq |
 | `h:Advance(ms)` | moves the clock on and runs every timer that comes due, in order |
 | `h:Now()` | the clock, in Unix ms |
 | `h:Calls(service?)` | every call the fake services received, oldest first: `{ Service, Method, From, Args }` |
@@ -131,6 +132,15 @@ expect(r.Tool):toBe("history:read")
 ```luau-fragment
 h:Emit("Approvals", "RuleRemoved", "rule-1")
 expect(h:Invoke("LastRemoved")):toBe("rule-1")
+```
+
+`Threads.Events:Connect` gets typed thread events. `h:Emit(thread, kind, body)` appends one entry to a thread of the fake H7 and returns its seq. The body is the kind's message as a table, even for a kind with one field. The harness keeps the turn and the backend as H7 does: `turn_started` starts a turn, `turn_ended` ends it, and `created`, `backend_swapped` and `route_changed` name the backend:
+
+```luau-fragment
+h:Emit("thread/t1", "created", { Backend = "claude", Cwd = "/work" })
+h:Emit("thread/t1", "turn_started", {})
+h:Emit("thread/t1", "text", { Text = "hello" })
+expect(h:Invoke("LastText")):toBe("hello")
 ```
 
 ## Time

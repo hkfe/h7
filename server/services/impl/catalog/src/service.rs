@@ -24,8 +24,8 @@ use prost::Message;
 use tokio::sync::{Mutex, watch};
 
 use crate::book::{
-    Book, Providers, apply, conflicts, interface_winners, merged_actions, merged_commands,
-    merged_settings, own_name,
+    Book, Providers, Refused, apply, bound_actions, conflicts, interface_winners, merged_actions,
+    merged_commands, merged_settings, own_name,
 };
 use crate::settings::{PluginSettings, local_key, out_of_range, valid_plugin};
 
@@ -44,6 +44,19 @@ pub type AppendHook = Arc<dyn Fn(&Address) + Send + Sync>;
 pub struct Builtins {
     pub commands: Vec<c::Command>,
     pub settings: Vec<CatOption>,
+}
+
+/// The person's own keys (plugin API v3 spec 10.2), laid over every
+/// action's default keys. A chord that starts with a key H7 keeps is left
+/// out and raised once as `h7/config_key_reserved`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeyBindings {
+    /// `config.toml` `[keys]`: each action id's chords. An empty list
+    /// unbinds the action.
+    pub user: BTreeMap<String, Vec<String>>,
+    /// The action ids a folder's `.h7/config.toml` `[keys]` unbinds. They
+    /// win over `user`: a folder may only turn keys off.
+    pub folder: Vec<String>,
 }
 
 /// What one plugin's manifest offers (spec 9.5): its commands, its
@@ -69,6 +82,8 @@ pub struct Catalog {
     settings: Vec<CatOption>,
     /// The built-in client actions, from the schema's action registry.
     actions: Vec<c::Action>,
+    /// The person's own keys, applied to the merged actions list.
+    keys: KeyBindings,
     files: Arc<dyn PluginSettings>,
     hook: Option<AppendHook>,
     /// One write at a time, from reading the book to its last entry, so two
@@ -94,6 +109,10 @@ pub struct Catalog {
     /// The names raised since the list was last empty, by kind and name,
     /// so each is raised once (contract spec 8.8), this run or the last.
     raised: std::sync::Mutex<BTreeSet<(i32, String)>>,
+    /// The person's `[keys]` chords left out, by action id and chord, and
+    /// whether the sink has their `h7/config_key_reserved` notice. Each is
+    /// logged once and raised once.
+    refused: std::sync::Mutex<BTreeMap<(String, String), bool>>,
     /// The conflicts list after each merge, for `/plugin`.
     conflicts: watch::Sender<Vec<c::Conflict>>,
     /// The plugin each named interface goes to after each merge, for the
@@ -362,6 +381,7 @@ pub fn builtin_actions() -> Vec<c::Action> {
             keys: a.keys.iter().map(|k| (*k).to_owned()).collect(),
             mode: ActionMode::Global as i32,
             source: "builtin".to_owned(),
+            keys_from: None,
         })
         .collect()
 }
@@ -596,6 +616,7 @@ impl Catalog {
             commands,
             settings,
             actions: builtin_actions(),
+            keys: KeyBindings::default(),
             files,
             hook,
             write: Mutex::new(()),
@@ -605,9 +626,18 @@ impl Catalog {
             moving: std::sync::Mutex::new(BTreeMap::new()),
             notices: std::sync::OnceLock::new(),
             raised: std::sync::Mutex::new(BTreeSet::new()),
+            refused: std::sync::Mutex::new(BTreeMap::new()),
             conflicts: watch::Sender::new(Vec::new()),
             interfaces: watch::Sender::new(BTreeMap::new()),
         })
+    }
+
+    /// The catalog with the person's own keys laid over the actions'
+    /// defaults, from the next merge on.
+    #[must_use]
+    pub fn with_keys(mut self, keys: KeyBindings) -> Catalog {
+        self.keys = keys;
+        self
     }
 
     /// Raises each new conflict as `h7/catalog_name_collision` on `sink`
@@ -661,6 +691,10 @@ impl Catalog {
             if !raised.is_empty() {
                 raised.clear();
                 sink.recovered(&self.actor);
+                // That took back the refused chords' notices too.
+                for shown in lock(&self.refused).values_mut() {
+                    *shown = false;
+                }
             }
             return;
         }
@@ -673,6 +707,31 @@ impl Catalog {
                 self.actor.clone(),
                 collision_detail(row),
             ));
+        }
+    }
+
+    /// Logs each refused chord the first time it is seen and raises it as
+    /// `h7/config_key_reserved` once the sink is attached. A chord already
+    /// raised is not raised again on the next merge.
+    fn refuse(&self, now: Vec<Refused>) {
+        let sink = self.notices.get().and_then(Weak::upgrade);
+        let mut refused = lock(&self.refused);
+        for (id, chord, key) in now {
+            let detail = format!(
+                "config.toml [keys] binds {id} to {chord:?}, which starts with {key}, a key H7 keeps; that chord is left out"
+            );
+            let shown = refused.entry((id, chord)).or_insert_with(|| {
+                tracing::warn!(code = %codes::CONFIG_KEY_RESERVED, "{detail}");
+                false
+            });
+            if let (Some(sink), false) = (&sink, *shown) {
+                *shown = true;
+                sink.notice(Notice::kernel(
+                    codes::CONFIG_KEY_RESERVED,
+                    self.actor.clone(),
+                    detail,
+                ));
+            }
         }
     }
 
@@ -759,12 +818,19 @@ impl Catalog {
         }
         let settings = self.settings_of(&book).await?;
         let providers = self.interface_providers();
-        let found = conflicts(&self.commands, &self.actions, &settings, &book, &providers);
+        let found = conflicts(
+            &self.commands,
+            &self.actions,
+            &settings,
+            &book,
+            &providers,
+            &self.keys,
+        );
         if settings != book.settings {
             self.append("settings_set", &c::SettingsSetEvent { settings }, origin)
                 .await?;
         }
-        let actions = merged_actions(&self.actions, &book);
+        let (actions, refused) = bound_actions(merged_actions(&self.actions, &book), &self.keys);
         if actions != book.actions {
             self.append("actions_set", &c::ActionsSetEvent { actions }, origin)
                 .await?;
@@ -776,6 +842,7 @@ impl Catalog {
             self.append("conflicts_set", &ev, origin).await?;
         }
         self.raise(&found);
+        self.refuse(refused);
         self.conflicts.send_replace(found);
         self.interfaces
             .send_replace(interface_winners(&providers, &book));
