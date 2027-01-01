@@ -128,6 +128,9 @@ pub struct Shared {
     pub notices: Arc<dyn NoticeSink>,
     /// Who holds each hook point (plugin API v3 8.3).
     pub hooks: Arc<crate::hooks::HookRegistry>,
+    /// Where `Hooks:Coverage` reads how much each point sees on a
+    /// thread's backend (plugin API v3 8.6).
+    pub coverage: Arc<dyn hooks::CoverageOf>,
     /// The running plugins that give tools (plugin API v3 14.1).
     pub tools: Arc<crate::tools::ToolRegistry>,
     /// Where typed thread events read their entries and the Thread
@@ -557,7 +560,10 @@ impl PluginActor {
             ),
             ("Log", h7_plugins_runtime::log::local()),
             ("Notices", h7_plugins_runtime::errors::notices_local()),
-            ("Hooks", hooks::hooks_local(hook_points(m))),
+            (
+                "Hooks",
+                hooks::hooks_local(hook_points(m), Arc::clone(&self.shared.coverage)),
+            ),
             (
                 "Tools",
                 tools::tools_local(m.tools.keys().cloned().collect()),

@@ -27,6 +27,11 @@ takes_over = true
 effort = "at-launch"
 efforts = ["low", "medium", "high", "xhigh", "max"]
 
+# Which tool calls H7's tool.check hook sees (plugin API v3 8.6): every
+# one, as the PreToolUse callback H7 registers runs for every tool.
+[hooks]
+tool_check = "all"
+
 [[models]]
 id = "opus"
 name = "Opus"
