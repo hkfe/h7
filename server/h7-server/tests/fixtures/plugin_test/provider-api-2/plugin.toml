@@ -1,0 +1,10 @@
+schema = 4
+name = "provider"
+version = "1.1.0"
+description = "The provider whose exports are at a version the consumer does not take"
+
+[exports]
+version = "2.0.0"
+
+[load]
+eager = true

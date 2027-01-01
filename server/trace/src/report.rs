@@ -1,5 +1,8 @@
 //! Errors into server.log and the trace, in the one rendered form.
 
+use std::sync::{Mutex, PoisonError};
+
+use h7_errors::once::{OnceBook, OnceKey, Seen};
 use h7_errors::{H7Error, render_parts};
 
 /// Records `error` as an error event: its rendered form (spec 10.2) as the
@@ -11,6 +14,30 @@ use h7_errors::{H7Error, render_parts};
 /// into server.log. The next step is H7's own text and keeps its lines.
 pub fn report(error: &H7Error) {
     tracing::error!(code = %error.code(), "{}", rendered_for_log(error));
+}
+
+/// [`report`], loud once (error codes spec 11.2): the first error with
+/// `key` in full, then one summary line with its count every 5 minutes
+/// while the count grows; other repeats only count. `book` is the
+/// caller's, and its clock is `now_ms`.
+pub fn report_once(
+    book: &Mutex<OnceBook<()>>,
+    error: &H7Error,
+    key: &OnceKey,
+    now_ms: u64,
+) -> Seen {
+    let seen = (book.lock().unwrap_or_else(PoisonError::into_inner)).record(key, now_ms, || ());
+    match seen {
+        Seen::First => report(error),
+        Seen::Summary(count) => tracing::warn!(
+            code = key.code(),
+            count,
+            "{}: again, {count} times since the first",
+            key.code()
+        ),
+        Seen::Counted => {}
+    }
+    seen
 }
 
 /// [`H7Error::render`] with the line breaks in its head and cause escaped.
