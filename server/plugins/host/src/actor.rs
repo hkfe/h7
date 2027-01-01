@@ -647,6 +647,7 @@ impl PluginActor {
             vm: vm.clone(),
             books: self.shared.books.clone(),
             name: self.name.clone(),
+            dev: spec.origin == Origin::Dev,
             inc: self.inc,
             workspaces: Arc::clone(&self.shared.workspaces),
             grants: Arc::new(grants),
@@ -1374,8 +1375,13 @@ impl PluginActor {
                         if let Some(l) = self.live.as_ref() {
                             lock(&l.answers).insert(id, (letter.from.clone(), letter.id));
                         }
+                        // The calling plugin, which `h7:Deprecate` names.
+                        let caller = (letter.from.pairs().next())
+                            .filter(|(kind, _)| *kind == "plugin")
+                            .map(|(_, name)| name.to_string());
                         self.job(faults, Entry::Call, move |lua| {
-                            exports::serve(lua, id, &r.function, &r.args, r.depth)
+                            let caller = caller.as_deref();
+                            exports::serve_for(lua, id, &r.function, &r.args, r.depth, caller)
                         })
                         .await;
                         // The pump replies when `Outgoing::Answer { id }` comes.

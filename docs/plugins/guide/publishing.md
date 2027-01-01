@@ -55,6 +55,26 @@ Plugins use semantic versions, and the gate holds you to them:
 
 `[h7] min` and each `[services]` range say which H7 a version needs. A version whose service ranges the latest stable H7 cannot meet waits as "waits for H7 x.y" until that release.
 
+## API levels
+
+Each call is `stable`, `proposed` or `internal`, and the API reference marks the ones that are not stable.
+
+- A `proposed` call works only while the plugin runs from a dev folder (`h7 plugin dev`). `h7 plugin check` warns about it, and the gate refuses a plugin that uses one.
+- An `internal` call works only for the plugins the schema names. For any other plugin, `h7 plugin check` fails and the call is refused.
+- A call marked `@since 3.x` is newer than plugin API 3.0. `h7 plugin check` fails when `[h7] min` names an H7 older than the first one that has it; the problem names the release to set.
+
+To deprecate one of your own exports, call `h7:Deprecate(name, use, removal)` first thing in it. It logs one warning per caller, naming what to use instead (`nil` for nothing) and the version that removes it:
+
+```luau-fragment
+Plugins:Export({
+  New = New,
+  Old = function(...)
+    h7:Deprecate("Old", "New", "2.0")
+    return New(...)
+  end,
+})
+```
+
 ## After the merge
 
 When the pull request merges, CI builds the plugin's tarball, signs it, and adds it to the signed index that H7 downloads. It shows in the library at [h7.adam.lol/plugins](https://h7.adam.lol/plugins) and in `/plugins` → Browse within minutes. Plugin updates do not wait for an H7 release.
