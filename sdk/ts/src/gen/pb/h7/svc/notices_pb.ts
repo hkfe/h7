@@ -7,13 +7,15 @@
 
 import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
 import { fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
+import type { Problem } from "./problems_pb.js";
+import { file_h7_svc_problems } from "./problems_pb.js";
 import type { Message } from "@bufbuild/protobuf";
 
 /**
  * Describes the file h7/svc/notices.proto.
  */
 export const file_h7_svc_notices: GenFile = /*@__PURE__*/
-  fileDesc("ChRoNy9zdmMvbm90aWNlcy5wcm90bxIOaDcuc3ZjLm5vdGljZXMibwoGTm90aWNlEgoKAmlkGAEgASgJEg0KBWxldmVsGAIgASgJEgwKBGNvZGUYAyABKAkSDwoHbWVzc2FnZRgEIAEoCRIMCgRuZXh0GAUgASgJEg0KBWF0X21zGAYgASgEEg4KBnNvdXJjZRgHIAEoCSIaCgxDbGVhclJlcXVlc3QSCgoCaWQYASABKAkiHQoKQ2xlYXJSZXBseRIPCgdjbGVhcmVkGAEgASgIIisKC0xpc3RSZXF1ZXN0EhIKBWxpbWl0GAEgASgNSACIAQFCCAoGX2xpbWl0IjQKCUxpc3RSZXBseRInCgdub3RpY2VzGAEgAygLMhYuaDcuc3ZjLm5vdGljZXMuTm90aWNlIkoKDFJhaXNlUmVxdWVzdBINCgVsZXZlbBgBIAEoCRIMCgRjb2RlGAIgASgJEg8KB21lc3NhZ2UYAyABKAkSDAoEbmV4dBgEIAEoCSIYCgpSYWlzZVJlcGx5EgoKAmlkGAEgASgJIiYKF05vdGljZXNCYWROb3RpY2VEZXRhaWxzEgsKA3doeRgBIAEoCTLPAQoHTm90aWNlcxJBCgVDbGVhchIcLmg3LnN2Yy5ub3RpY2VzLkNsZWFyUmVxdWVzdBoaLmg3LnN2Yy5ub3RpY2VzLkNsZWFyUmVwbHkSPgoETGlzdBIbLmg3LnN2Yy5ub3RpY2VzLkxpc3RSZXF1ZXN0GhkuaDcuc3ZjLm5vdGljZXMuTGlzdFJlcGx5EkEKBVJhaXNlEhwuaDcuc3ZjLm5vdGljZXMuUmFpc2VSZXF1ZXN0GhouaDcuc3ZjLm5vdGljZXMuUmFpc2VSZXBseWIGcHJvdG8z");
+  fileDesc("ChRoNy9zdmMvbm90aWNlcy5wcm90bxIOaDcuc3ZjLm5vdGljZXMimgEKBk5vdGljZRIKCgJpZBgBIAEoCRINCgVsZXZlbBgCIAEoCRIMCgRjb2RlGAMgASgJEg8KB21lc3NhZ2UYBCABKAkSDAoEbmV4dBgFIAEoCRINCgVhdF9tcxgGIAEoBBIOCgZzb3VyY2UYByABKAkSKQoHcHJvYmxlbRgIIAEoCzIYLmg3LnN2Yy5wcm9ibGVtcy5Qcm9ibGVtIhoKDENsZWFyUmVxdWVzdBIKCgJpZBgBIAEoCSIdCgpDbGVhclJlcGx5Eg8KB2NsZWFyZWQYASABKAgiKwoLTGlzdFJlcXVlc3QSEgoFbGltaXQYASABKA1IAIgBAUIICgZfbGltaXQiNAoJTGlzdFJlcGx5EicKB25vdGljZXMYASADKAsyFi5oNy5zdmMubm90aWNlcy5Ob3RpY2UidQoMUmFpc2VSZXF1ZXN0Eg0KBWxldmVsGAEgASgJEgwKBGNvZGUYAiABKAkSDwoHbWVzc2FnZRgDIAEoCRIMCgRuZXh0GAQgASgJEikKB3Byb2JsZW0YBSABKAsyGC5oNy5zdmMucHJvYmxlbXMuUHJvYmxlbSIYCgpSYWlzZVJlcGx5EgoKAmlkGAEgASgJIiYKF05vdGljZXNCYWROb3RpY2VEZXRhaWxzEgsKA3doeRgBIAEoCTLPAQoHTm90aWNlcxJBCgVDbGVhchIcLmg3LnN2Yy5ub3RpY2VzLkNsZWFyUmVxdWVzdBoaLmg3LnN2Yy5ub3RpY2VzLkNsZWFyUmVwbHkSPgoETGlzdBIbLmg3LnN2Yy5ub3RpY2VzLkxpc3RSZXF1ZXN0GhkuaDcuc3ZjLm5vdGljZXMuTGlzdFJlcGx5EkEKBVJhaXNlEhwuaDcuc3ZjLm5vdGljZXMuUmFpc2VSZXF1ZXN0GhouaDcuc3ZjLm5vdGljZXMuUmFpc2VSZXBseWIGcHJvdG8z", [file_h7_svc_problems]);
 
 /**
  * An open notice: level is info, warn or error.
@@ -55,6 +57,13 @@ export type Notice = Message<"h7.svc.notices.Notice"> & {
    * @generated from field: string source = 7;
    */
   source: string;
+
+  /**
+   * The error codes envelope (error codes spec 9.3). The old fields stay filled through 0.6.x.
+   *
+   * @generated from field: h7.svc.problems.Problem problem = 8;
+   */
+  problem?: Problem | undefined;
 };
 
 /**
@@ -165,6 +174,13 @@ export type RaiseRequest = Message<"h7.svc.notices.RaiseRequest"> & {
    * @generated from field: string next = 4;
    */
   next: string;
+
+  /**
+   * When set, level, code, message and next are ignored (error codes spec 9.3).
+   *
+   * @generated from field: h7.svc.problems.Problem problem = 5;
+   */
+  problem?: Problem | undefined;
 };
 
 /**

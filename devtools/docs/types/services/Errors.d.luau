@@ -271,6 +271,7 @@ export type ErrorCode =
 	| "h7/sdk_key"
 	| "h7/sdk_node_key"
 	| "h7/sdk_not_attached"
+	| "h7/sdk_not_plugin_action"
 	| "h7/sdk_protocol"
 	| "h7/sdk_reconnected"
 	| "h7/sdk_refused"

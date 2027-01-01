@@ -237,6 +237,7 @@ fn plugin_reply(outcome: Outcome, text: &str) -> i::CommandReply {
                     tone: Tone::Ok as i32,
                     code: None,
                     next: None,
+                    problem: None,
                 }),
                 ..i::Intent::default()
             },

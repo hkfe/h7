@@ -505,6 +505,7 @@ impl ServicesSystem {
                 at.home.join(super::threads::SECRETS_FILE),
             )),
             Arc::new(h7_svc_notify::Notify::from_env()),
+            Arc::new(h7_svc_problems::Problems::new()),
             Arc::new(h7_svc_activity::ActivityService::new(Arc::new(
                 h7_svc_activity::DiscordSink::start_h7(),
             ))),

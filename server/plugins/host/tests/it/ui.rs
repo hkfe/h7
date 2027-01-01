@@ -12,7 +12,7 @@ use h7_kernel::Address;
 use h7_plugins_host::testing::{UiWrite, fake_ui_sink};
 use h7_plugins_host::ui::{
     ASK_WAIT_MS, Callers, MAX_ASK_WAIT_MS, MIN_ASK_WAIT_MS, UiChange, UiWriter, WRITES_PER_SECOND,
-    ask_wait_ms, check_target, mount_props, prompt_props, sender_of, stamp,
+    ask_wait_ms, check_target, mount_props, prompt_props, sender_of, stamp, stopped_reply,
 };
 use h7_plugins_runtime::outbox::{AccentOut, MountOut};
 use h7_services_api::pb::common::{Call, Reply, call::Target, reply};
@@ -381,7 +381,7 @@ fn every_window_needs_broadcast() {
     };
     let callers = Callers::default();
     let e = check_target("git", &all, &callers, false).unwrap_err();
-    assert_eq!(e.code, "h7/denied", "{e:?}");
+    assert_eq!(e.code, "h7/tool_not_granted", "{e:?}");
     assert!(check_target("manager", &all, &callers, true).is_ok());
 }
 
@@ -411,6 +411,74 @@ fn the_host_stamps_the_sender_an_id_and_its_own_mount() {
     let mut first = mount_view(None, "status");
     stamp("git", &mut first, 1_000).unwrap();
     assert_ne!(again.id, first.id, "each id is fresh");
+}
+
+#[test]
+fn an_error_reply_gets_the_envelope_and_keeps_the_old_name() {
+    let mut it = i::Intent {
+        kind: i::IntentKind::Reply as i32,
+        reply: Some(i::Reply {
+            text: "it set a theme as it loaded".into(),
+            tone: i::Tone::Error as i32,
+            code: Some("h7/plugin_lazy_lasting".into()),
+            next: Some("load it eagerly".into()),
+            problem: None,
+        }),
+        ..i::Intent::default()
+    };
+    stamp("git", &mut it, 1).unwrap();
+    let reply = it.reply.unwrap();
+    assert_eq!(reply.code.as_deref(), Some("h7/lazy_lasting"));
+    let p = reply.problem.unwrap();
+    assert_eq!(p.code, "h7/plugin_lazy_lasting");
+    assert_eq!(p.from, "plugin:git");
+    assert_eq!(p.next, "load it eagerly");
+    // A plain reply has no envelope.
+    let mut plain = i::Intent {
+        kind: i::IntentKind::Reply as i32,
+        reply: Some(i::Reply {
+            text: "done".into(),
+            ..i::Reply::default()
+        }),
+        ..i::Intent::default()
+    };
+    stamp("git", &mut plain, 1).unwrap();
+    assert!(plain.reply.unwrap().problem.is_none());
+}
+
+/// `inv:Fail(err)` with a failed call's error: the window gets the
+/// code's title in the envelope and in the old text alike, never the raw
+/// message `show` keeps back (error codes spec 6.6).
+#[test]
+fn an_error_reply_sends_only_what_show_lets_through() {
+    let reply = |code: &str| i::Intent {
+        kind: i::IntentKind::Reply as i32,
+        reply: Some(i::Reply {
+            text: "panicked at src/secret.rs: token abc".into(),
+            tone: i::Tone::Error as i32,
+            code: Some(code.into()),
+            next: None,
+            problem: None,
+        }),
+        ..i::Intent::default()
+    };
+    for code in ["h7/internal", "h7/keeper_lagging"] {
+        let mut it = reply(code);
+        stamp("git", &mut it, 1).unwrap();
+        let r = it.reply.unwrap();
+        let title = h7_errors::global().by_text(code).unwrap().title;
+        assert_eq!(r.text, title, "{code}");
+        assert_eq!(r.problem.unwrap().message, title, "{code}");
+    }
+}
+
+#[test]
+fn a_stopped_reply_carries_the_envelope() {
+    let reply = stopped_reply("git", "r1").reply.unwrap();
+    let p = reply.problem.unwrap();
+    assert_eq!(p.code, "h7/plugin_command_unhandled");
+    assert_eq!(p.from, "plugin:git");
+    assert_eq!(p.message, "git stopped before it answered");
 }
 
 #[test]

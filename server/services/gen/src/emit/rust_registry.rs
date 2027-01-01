@@ -7,11 +7,11 @@ use std::fmt::Write as _;
 use heck::ToUpperCamelCase;
 
 use crate::emit::rust_errors::const_name;
-use crate::emit::rust_grants;
 use crate::emit::{
     error_enum, event_static, log_kind, method_static, node_static, remote_static, rust_ident,
     summary,
 };
+use crate::emit::{proto, rust_grants};
 use crate::ir::{ErrorInfo, Event, Ir, IrField, Requires, Service, Stability, package};
 use crate::model::{
     CallStatus, Coalesce, Combine, Direction, Level, RemoteKind, Visibility, WorkspaceAccess,
@@ -304,11 +304,20 @@ pub mod rt {
         pub next: String,
         pub cause: String,
         pub details: Vec<u8>,
+        /// The raise site's values by field name; they fill the code's `fix`
+        /// (error codes spec 7.3). They do not travel on their own.
+        pub fields: Vec<(String, String)>,
     }
 
     impl ServiceError {
         pub fn new(code: &str, message: impl Into<String>, next: impl Into<String>) -> Self {
-            Self { code: code.to_string(), message: message.into(), next: next.into(), cause: String::new(), details: Vec::new() }
+            Self { code: code.to_string(), message: message.into(), next: next.into(), cause: String::new(), details: Vec::new(), fields: Vec::new() }
+        }
+
+        /// The same error with one more field value.
+        pub fn with_field(mut self, name: &str, value: impl Into<String>) -> Self {
+            self.fields.push((name.to_string(), value.into()));
+            self
         }
 
         /// `h7/bad_request`: the payload does not decode as the method's request.
@@ -354,18 +363,7 @@ pub mod rt {
         }
     }
 
-    impl From<ServiceError> for super::pb::common::ServiceError {
-        fn from(e: ServiceError) -> Self {
-            Self { code: e.code, message: e.message, next: e.next, cause: e.cause, details: e.details }
-        }
-    }
-
-    impl From<super::pb::common::ServiceError> for ServiceError {
-        fn from(e: super::pb::common::ServiceError) -> Self {
-            Self { code: e.code, message: e.message, next: e.next, cause: e.cause, details: e.details }
-        }
-    }
-
+__WIRE__
     /// What `dispatch` and `dispatch_remote` give back: one encoded reply, a
     /// stream of them, or nothing to send back (a one-way remote).
     pub enum Dispatched<'a> {
@@ -409,6 +407,39 @@ pub mod rt {
         }
     }
 }
+"#;
+
+/// How `rt::ServiceError` crosses to and from the wire, without the error
+/// codes envelope.
+pub const WIRE_PLAIN: &str = r#"    impl From<ServiceError> for super::pb::common::ServiceError {
+        fn from(e: ServiceError) -> Self {
+            Self { code: e.code, message: e.message, next: e.next, cause: e.cause, details: e.details }
+        }
+    }
+
+    impl From<super::pb::common::ServiceError> for ServiceError {
+        fn from(e: super::pb::common::ServiceError) -> Self {
+            Self { code: e.code, message: e.message, next: e.next, cause: e.cause, details: e.details, fields: Vec::new() }
+        }
+    }
+
+"#;
+
+/// The same with the envelope (error codes spec 9.2): the crate's own
+/// `problem` module fills `problem` from the registry, and reads the new
+/// name of a renamed code back from it.
+pub const WIRE_PROBLEM: &str = r#"    impl From<ServiceError> for super::pb::common::ServiceError {
+        fn from(e: ServiceError) -> Self {
+            super::problem::to_wire(e)
+        }
+    }
+
+    impl From<super::pb::common::ServiceError> for ServiceError {
+        fn from(e: super::pb::common::ServiceError) -> Self {
+            super::problem::from_wire(e)
+        }
+    }
+
 "#;
 
 const LOOKUPS: &str = r#"
@@ -521,7 +552,13 @@ pub fn emit_with(ir: &Ir, codes: bool) -> String {
     let grants = rust_grants::emit(ir);
     // Local services are not on the wire.
     let ir = &ir.wire();
-    let mut o = String::from(RT);
+    // Only the real schema has the envelope and the registry that fills it.
+    let wire = if codes && proto::has_problems(ir) {
+        WIRE_PROBLEM
+    } else {
+        WIRE_PLAIN
+    };
+    let mut o = RT.replace("__WIRE__\n", wire);
     o.push_str(&registry(ir, &grants));
     o.push_str(&errors(ir, codes));
     o
@@ -859,7 +896,46 @@ fn details<'a>(ir: &'a Ir, e: &ErrorInfo) -> Option<&'a [IrField]> {
     Some(msg.fields.as_slice())
 }
 
+/// A detail field as text for `rt::ServiceError::fields`, as an expression
+/// over its binding; None for bytes, which have no text.
+fn field_text(f: &IrField) -> Option<String> {
+    let name = rust_ident(&f.name);
+    let text = match (&f.ty.ty, f.ty.optional) {
+        (TypeRef::Scalar(Scalar::String | Scalar::Address), false) => format!("{name}.clone()"),
+        (TypeRef::Scalar(Scalar::String | Scalar::Address), true) => {
+            format!("{name}.clone().unwrap_or_default()")
+        }
+        (
+            TypeRef::Scalar(
+                Scalar::Bool
+                | Scalar::I32
+                | Scalar::I64
+                | Scalar::U32
+                | Scalar::U64
+                | Scalar::Time
+                | Scalar::F64,
+            ),
+            false,
+        ) => format!("{name}.to_string()"),
+        (
+            TypeRef::Scalar(
+                Scalar::Bool
+                | Scalar::I32
+                | Scalar::I64
+                | Scalar::U32
+                | Scalar::U64
+                | Scalar::Time
+                | Scalar::F64,
+            ),
+            true,
+        ) => format!("{name}.map(|v| v.to_string()).unwrap_or_default()"),
+        _ => return None,
+    };
+    Some(text)
+}
+
 fn errors(ir: &Ir, codes: bool) -> String {
+    let problem = codes && proto::has_problems(ir);
     let mut o = String::from(
         "#[allow(dead_code, unused_imports, clippy::all)]\npub mod errors {\n    //! Each service's typed errors (spec 10.2), declared in the schema.\n    use super::{pb, rt};\n\n",
     );
@@ -932,6 +1008,14 @@ fn errors(ir: &Ir, codes: bool) -> String {
                         "                    let message = format!({:?});",
                         e.message
                     );
+                    let texts = fields
+                        .iter()
+                        .filter_map(|f| {
+                            field_text(f).map(|x| format!("({:?}.to_string(), {x})", f.name))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let _ = writeln!(o, "                    let fields = vec![{texts}];");
                     let _ = writeln!(
                         o,
                         "                    let details = prost::Message::encode_to_vec(&pb::{}::{det} {{ {names} }});",
@@ -939,7 +1023,7 @@ fn errors(ir: &Ir, codes: bool) -> String {
                     );
                     let _ = writeln!(
                         o,
-                        "                    rt::ServiceError {{ details, ..rt::ServiceError::new({}, message, {:?}) }}",
+                        "                    rt::ServiceError {{ details, fields, ..rt::ServiceError::new({}, message, {:?}) }}",
                         code_text(&e.code, codes),
                         e.next
                     );
@@ -960,6 +1044,14 @@ fn errors(ir: &Ir, codes: bool) -> String {
             o,
             "                {en}::Other(e) => e,\n            }}\n        }}\n    }}\n"
         );
+        if problem {
+            // An `H7Error` with the same code, text and field values, so its
+            // `fix` can be filled (error codes spec 7.3).
+            let _ = writeln!(
+                o,
+                "    impl From<{en}> for h7_errors::H7Error {{\n        fn from(e: {en}) -> Self {{\n            super::problem::h7_error(rt::ServiceError::from(e))\n        }}\n    }}\n"
+            );
+        }
     }
     o.push_str("}\n\n");
     o
