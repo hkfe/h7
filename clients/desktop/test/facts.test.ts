@@ -10,6 +10,7 @@ import { CODES, H7Error } from "@h7/client"
 import { BackendSwappedEventSchema, RouteChange, RouteChangedEventSchema, LimitsEventSchema, ToolCallEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 import type { FakeGateway } from "@h7/client/testing"
 
+import type { Facts, PlanLimits } from "../src/connection/sdk/facts"
 import { logDecoders } from "../src/connection/sdk/decode"
 import type { Event } from "../src/model"
 import { limitParts } from "../src/state/facts"
@@ -80,6 +81,29 @@ test("the plan's limits show as they are reported, and a limited thread says unt
   expect(w.has(".usage")).toBe(true)
   changed(RouteChange.SESSION)
   await waitFor(() => !w.has(".usage"), "the agent moved to")
+})
+
+test("the limits belong to the login: a chat shows what another one on it was told, and a moved one those of its new login", async () => {
+  const w = await world()
+  const [one] = w.threads as [string, string]
+  const facts = w.app.link.facts as Facts
+  w.gw.set(one, "Thread", "backend", "claude", one)
+  await facts.learn(async () => new Map([["claude", { session: 0.42, limited: false }], ["codex", { weekly: 0.18, limited: false }]]))
+  await waitFor(() => w.text(".usage") === "5h 42%", "the login's limits")
+  // Its log said less, before.
+  limits(w.gw, one, { session: 0.3, limited: false })
+  await Bun.sleep(50)
+  expect(w.text(".usage")).toBe("5h 42%")
+  w.gw.set(one, "Thread", "backend", "codex", one)
+  await waitFor(() => w.text(".usage") === "week 18%", "the other login's")
+  // An answer that comes late is older; a server that cannot say leaves what was known.
+  let late = (_: Map<string, PlanLimits>) => {}
+  const slow = facts.learn(() => new Promise((resolve) => (late = resolve)))
+  await facts.learn(async () => new Map([["codex", { weekly: 0.2, limited: false }]]))
+  late(new Map())
+  await slow
+  await facts.learn(() => Promise.reject(new Error("no such call")))
+  await waitFor(() => w.text(".usage") === "week 20%", "the newest")
 })
 
 test("a limit whose reset has passed holds nothing up; one days off has its day", () => {

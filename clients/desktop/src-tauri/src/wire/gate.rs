@@ -103,6 +103,8 @@ fn allowed(at: &[&str], target: Target<'_>) -> bool {
         // The lists the picker shows, and that they changed. Nothing here
         // changes an account.
         (["svc", "accounts"], Target::Method(m)) => matches!(m, "list" | "check" | "subscribe"),
+        // What each login's plan has left, and that it changed.
+        (["svc", "usage"], Target::Method(m)) => matches!(m, "limits" | "subscribe"),
         // The user has read a notice.
         (["svc", "notices"], Target::Method(m)) => m == "clear",
         // Of a whole chat only, never of a subagent. A name or a pin is
@@ -1069,6 +1071,10 @@ mod tests {
         for name in ["list", "check", "subscribe"] {
             assert_eq!(method("svc/accounts", name), Verdict::Pass, "{name}");
         }
+        for name in ["limits", "subscribe"] {
+            assert_eq!(method("svc/usage", name), Verdict::Pass, "{name}");
+        }
+        assert!(matches!(method("svc/usage", "days"), Verdict::Refuse(_)));
         for name in ["agree", "set_default"] {
             assert!(
                 matches!(method("svc/accounts", name), Verdict::Refuse(_)),
