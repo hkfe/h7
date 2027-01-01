@@ -18,7 +18,7 @@ if __package__ in (None, ""):
 
     sys.exit(_package_main())
 
-from . import DEVBOX_ERROR, DevboxError, azure, ci, config, local, remote, ship  # noqa: E402
+from . import DEVBOX_ERROR, DevboxError, azure, ci, config, hold, local, remote, ship  # noqa: E402
 from . import setup as setup_cmd  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -41,7 +41,7 @@ class Deps:
     def __init__(self, env=None, home=None, repo_root=None, cwd=None, opener=None, ssh=None, sops=None,
                  free_memory_gb=None, clock=None, sleep=None, out=None, err=None, local_run=None,
                  up_timeout=UP_TIMEOUT, poll_interval=POLL_INTERVAL, tool=None, platform=None,
-                 python=None, python_version=None):
+                 python=None, python_version=None, wall=None):
         self.env = os.environ if env is None else env
         self.home = Path.home() if home is None else home
         self.repo_root = REPO_ROOT if repo_root is None else repo_root
@@ -51,6 +51,8 @@ class Deps:
         self.sops = sops or run_sops
         self.free_memory_gb = free_memory_gb or local.free_memory_gb
         self.clock = clock or time.monotonic
+        # Wall-clock time, for the hold's end (a VM tag the box reads).
+        self.wall = wall or time.time
         self.sleep = sleep or time.sleep
         self.out = out or sys.stdout.buffer
         self.err = err or sys.stderr
@@ -94,15 +96,98 @@ def bring_up(cfg, deps, accept_new=False):
         deps.sleep(deps.poll_interval)
 
 
+HOLD_FORBIDDEN = (
+    "; the start/stop service principal may not use the VM's tags yet. An admin applies the "
+    "devbox Terraform (approve the devbox-deploy run, infra/devboxes/ADMIN.md \"The hold\")"
+)
+
+
+def _hold_error(error):
+    message = str(error)
+    if "(HTTP 403)" in message:
+        message += HOLD_FORBIDDEN
+    return DevboxError(message)
+
+
+def read_hold(client, deps):
+    """The hold's state now, as hold.read gives it, and the raw tag value."""
+    try:
+        value = client.tags().get(hold.TAG)
+    except DevboxError as error:
+        raise _hold_error(error)
+    return hold.read(value, deps.wall()), value
+
+
+def set_hold(client, deps, seconds):
+    value = hold.tag_value(seconds, deps.wall())
+    try:
+        client.set_tag(hold.TAG, value)
+    except DevboxError as error:
+        raise _hold_error(error)
+    say(deps, "hold: " + hold.describe(hold.read(value, deps.wall()), deps.wall()))
+    say(deps, "the VM costs about 2 EUR an hour while up: `devbox down` when you are done")
+
+
 def cmd_up(args, deps):
-    bring_up(config.load(deps), deps)
+    cfg = config.load(deps)
+    client = azure.Azure(cfg, deps.opener, clock=deps.clock)
+    if args.hold is not None:
+        # Before starting, so the box sees the hold from its first check.
+        set_hold(client, deps, hold.parse_duration(args.hold))
+    else:
+        try:
+            state, _ = read_hold(client, deps)
+        except DevboxError:
+            state = ("none", None)
+        if hold.active(state):
+            say(deps, "hold: %s; `devbox release` clears it" % hold.describe(state, deps.wall()))
+    bring_up(cfg, deps)
+    return 0
+
+
+def cmd_hold(args, deps):
+    seconds = hold.parse_duration(args.duration)
+    cfg = config.load(deps)
+    client = azure.Azure(cfg, deps.opener, clock=deps.clock)
+    set_hold(client, deps, seconds)
+    power = client.power_state()
+    if power != "running":
+        say(deps, "VM %s is %s; `devbox up` starts it, and the hold applies while it runs"
+            % (cfg.get("vm_name"), power))
+    return 0
+
+
+def release_hold(client, deps):
+    """Removes the hold tag. True if there was one."""
+    _, value = read_hold(client, deps)
+    if value is None:
+        return False
+    try:
+        client.delete_tag(hold.TAG, value)
+    except DevboxError as error:
+        raise _hold_error(error)
+    return True
+
+
+def cmd_release(args, deps):
+    client = azure.Azure(config.load(deps), deps.opener, clock=deps.clock)
+    if release_hold(client, deps):
+        say(deps, "released the hold: the box stops after 5 minutes idle, counted from the box's next check")
+    else:
+        say(deps, "there is no hold to release")
     return 0
 
 
 def cmd_status(args, deps):
     cfg = config.load(deps)
-    state = azure.Azure(cfg, deps.opener, clock=deps.clock).power_state()
+    client = azure.Azure(cfg, deps.opener, clock=deps.clock)
+    state = client.power_state()
     say(deps, "VM %s is %s" % (cfg.get("vm_name"), state))
+    try:
+        held, _ = read_hold(client, deps)
+        say(deps, "hold: " + hold.describe(held, deps.wall()))
+    except DevboxError as error:
+        say(deps, "hold: cannot read it: %s" % error)
     if state != "running":
         return 0
     return remote.Remote(cfg.get("tailscale_host"), deps).status()
@@ -110,8 +195,19 @@ def cmd_status(args, deps):
 
 def cmd_down(args, deps):
     cfg = config.load(deps)
-    azure.Azure(cfg, deps.opener, clock=deps.clock).deallocate()
+    client = azure.Azure(cfg, deps.opener, clock=deps.clock)
+    client.deallocate()
     say(deps, "deallocating VM %s" % cfg.get("vm_name"))
+    # A hold left behind would keep the box up the next time it starts.
+    try:
+        if release_hold(client, deps):
+            say(deps, "cleared the hold")
+    except DevboxError as error:
+        if HOLD_FORBIDDEN in str(error):
+            # Before the tag permission is applied, devbox cannot have set a hold.
+            return 0
+        say(deps, "could not clear the hold (%s); run `devbox release` before the box starts again" % error)
+        return DEVBOX_ERROR
     return 0
 
 
@@ -165,9 +261,19 @@ def cmd_doctor(args, deps):
 def parser():
     top = argparse.ArgumentParser(prog="devbox", description="Run builds and tests on the H7 devbox.")
     sub = top.add_subparsers(dest="verb", required=True)
-    sub.add_parser("up", help="start the VM and wait for it on Tailscale").set_defaults(func=cmd_up)
-    sub.add_parser("status", help="VM power state and the box's slots and queue").set_defaults(func=cmd_status)
-    sub.add_parser("down", help="deallocate the VM").set_defaults(func=cmd_down)
+    up = sub.add_parser("up", help="start the VM and wait for it on Tailscale")
+    up.add_argument("--hold", metavar="DURATION",
+                    help="keep the box up past its idle stop: 30m, 2h, 1h30m, 3d, or forever "
+                         "(until `devbox release` or `devbox down`)")
+    up.set_defaults(func=cmd_up)
+    hold_cmd = sub.add_parser("hold", help="keep the box up past its idle stop for DURATION, or forever")
+    hold_cmd.add_argument("duration", help="30m, 2h, 1h30m, 3d, or forever; replaces any hold set before")
+    hold_cmd.set_defaults(func=cmd_hold)
+    sub.add_parser("release", help="clear the hold: the box stops after 5 minutes idle again").set_defaults(
+        func=cmd_release)
+    sub.add_parser("status", help="VM power state, the hold, and the box's slots and queue").set_defaults(
+        func=cmd_status)
+    sub.add_parser("down", help="deallocate the VM now and clear the hold").set_defaults(func=cmd_down)
     logs = sub.add_parser("logs", help="print a job's log and follow it")
     logs.add_argument("job_id")
     logs.set_defaults(func=cmd_logs)

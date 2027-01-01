@@ -12,7 +12,8 @@ source = Path("site-next")
 target = Path("site")
 # plugins/: the plugin library is devtools/docs/library.py's own output, in
 # this design, built from the registry; the snapshot's copies would replace it.
-excluded = {"README.md", "_shots", "lab", "plugins"}
+# changelog/: built from CHANGELOG.md (devtools/docs/changelog.py), never a snapshot.
+excluded = {"README.md", "_shots", "lab", "plugins", "changelog"}
 for item in source.iterdir():
     if item.name in excluded:
         continue

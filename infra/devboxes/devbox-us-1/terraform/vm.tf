@@ -72,7 +72,8 @@ resource "azurerm_linux_virtual_machine" "box" {
     # custom_data only matters on first boot; after that NixOS manages the
     # box from the flake. Rebuild on purpose by running devbox-deploy with
     # replace=azurerm_linux_virtual_machine.box.
-    ignore_changes = [custom_data, source_image_reference]
+    # The hold tag belongs to `devbox hold`; an apply must not clear it.
+    ignore_changes = [custom_data, source_image_reference, tags["devbox-hold-until"]]
   }
 }
 

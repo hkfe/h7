@@ -63,11 +63,13 @@ impl ToolSource for Tools {
     }
 }
 
-/// A gate that answers `answer` and records each call it is asked about,
-/// as (thread, tool, input, call id).
+/// One call a gate was asked about: (thread, tool, input, call id).
+type Asked = (String, String, Value, Option<String>);
+
+/// A gate that answers `answer` and records each call it is asked about.
 struct Gate {
     answer: Gated,
-    asked: Mutex<Vec<(String, String, Value, Option<String>)>>,
+    asked: Mutex<Vec<Asked>>,
 }
 
 impl ToolGate for Gate {

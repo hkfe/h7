@@ -60,6 +60,7 @@ use super::{System, SystemCtx, Tee, unknown};
 use crate::backend_switch::Switches;
 use crate::boot::Booted;
 use crate::error::ServerError;
+use crate::mcp::core_tools::{CoreTools, WithCore};
 use crate::mcp::{Endpoint, McpError, NodeGate, NodeTools};
 use crate::node::{Core, Parts, PartsCtx};
 
@@ -296,6 +297,11 @@ enum Followed {
         route: Route,
         window: u64,
     },
+    /// `child` was forked from `thread`.
+    Forked {
+        thread: String,
+        child: String,
+    },
 }
 
 impl CatalogFollower {
@@ -321,6 +327,11 @@ impl CatalogFollower {
                             .await;
                         if let Err(e) = done {
                             tracing::warn!(code = %e.code, "the catalog did not take a model's window: {}", e.message);
+                        }
+                    }
+                    Followed::Forked { thread, child } => {
+                        if let Err(e) = catalog.forked(&child, &thread).await {
+                            tracing::warn!(code = %e.code, "a fork did not take its thread's settings: {}", e.message);
                         }
                     }
                 }
@@ -355,6 +366,13 @@ impl RouteFollower for CatalogFollower {
         let _ = self.tx.send(Followed::Window {
             route: route.clone(),
             window,
+        });
+    }
+
+    fn forked(&self, thread: &Address, child: &Address) {
+        let _ = self.tx.send(Followed::Forked {
+            thread: thread.to_string(),
+            child: child.to_string(),
         });
     }
 
@@ -492,17 +510,24 @@ impl McpSessions for McpSlot {
 }
 
 /// The MCP endpoint, calling `svc/tools` and the threads' gates from
-/// `system/mcp` with a grant of `tools:read` and `tools:invoke`. `wait`
-/// bounds a gate's decision.
+/// `system/mcp` with a grant of `tools:read` and `tools:invoke`, and
+/// serving H7's core tools for `core.home`. `wait` bounds a gate's
+/// decision.
 async fn start_mcp(core: &Core, kernel: &Kernel, wait: Duration) -> Result<Endpoint, McpError> {
     let me = crate::mcp::caller_address(&core.node).ok_or(McpError::NoAddress)?;
     let at = service_address(&core.node, "tools").map_err(|_| McpError::NoAddress)?;
     let grant = super::services::service_grant(core, &["tools:read", "tools:invoke"])?;
+    let owner = me.to_string();
     let caller = Arc::new(Caller::register(kernel, me));
-    let tools = Arc::new(NodeTools {
+    let node_tools = Arc::new(NodeTools {
         caller: caller.clone(),
         at,
         grant: grant.clone(),
+    });
+    // H7's agent tools, served beside the plugin tools (plugin API v3 17.5).
+    let tools = Arc::new(WithCore {
+        core: CoreTools::new(&core.home, owner),
+        inner: node_tools,
     });
     let gate = Arc::new(NodeGate {
         caller,

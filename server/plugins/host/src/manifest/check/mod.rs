@@ -52,6 +52,7 @@ pub(crate) fn check_plugin(dir: &Path, m: &Manifest) -> Vec<Problem> {
     let mut out = layout::check(dir, m);
     out.extend(docs::check(dir, m));
     out.extend(strict::check(dir, m));
+    out.extend(loosens(m));
     let mut lints = code::Lints::new(m);
     let mut passes = code_passes::Passes::new(dir, m);
     for (rel, path) in sources(dir) {
@@ -71,6 +72,44 @@ pub(crate) fn check_plugin(dir: &Path, m: &Manifest) -> Vec<Problem> {
     out.extend(interfaces::check(dir, m, lints.mounts().as_ref()));
     out.extend(lints.finish());
     out.extend(passes.finish());
+    out
+}
+
+/// The words that make a setting look like it widens what the plugin does.
+const LOOSE_WORDS: [&str; 3] = ["allow", "skip", "bypass"];
+
+/// A warning for each setting whose name, title or help says allow, skip
+/// or bypass and that does not say `loosens` (plugin API v3 spec 11.1). A
+/// folder never sets a `loosens` setting; `loosens = false` silences it.
+pub(crate) fn loosens(m: &Manifest) -> Vec<Problem> {
+    let mut out = Vec::new();
+    for s in m.settings.iter().filter(|s| s.loosens.is_none()) {
+        let text = [
+            Some(s.key.as_str()),
+            Some(s.title.as_str()),
+            s.help.as_deref(),
+        ];
+        let loose = text.into_iter().flatten().any(|t| {
+            t.to_lowercase()
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .any(|w| LOOSE_WORDS.iter().any(|l| w.starts_with(l)))
+        });
+        if loose {
+            out.push(
+                Problem::core(
+                    &m.name,
+                    codes::CHECK_LINT,
+                    format!(
+                        "setting {} reads like it widens what the plugin does: add loosens = true \
+                         so a folder cannot set it, or loosens = false if it does not",
+                        s.key
+                    ),
+                )
+                .with_key(vec!["settings".into(), s.key.clone(), "loosens".into()])
+                .with_level(Severity::Warn),
+            );
+        }
+    }
     out
 }
 

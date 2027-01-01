@@ -86,6 +86,12 @@ unknown point, a `fail` the point does not take, a `Hooks:On` with no
 declaration and a declaration with no `Hooks:On`. The points are listed in
 [`api/hooks.md`](api/hooks.md) and [`api/thread.md`](api/thread.md).
 
+`tool.check` sees every tool call on Claude and the API backend, but only
+the calls Codex and ACP agents ask about. A thread on such a backend says
+so once (`h7/thread_hook_coverage`). `Hooks:Coverage(thread)` lists what
+each point sees on the thread's backend now, as `{ Point, Reach }` with
+`Reach` `all` or `asked`, so a guard can report the gap in its `health()`.
+
 In schema 4 `[provides]` and `[uses]` name the interfaces H7 defines
 that the plugin provides, at a version, or uses, in a range. The check
 asks a provider for what the interface needs, such as the `picker`
@@ -95,12 +101,6 @@ mount. See [`api/interfaces.md`](api/interfaces.md).
 [provides]
 picker = "1.0"
 ```
-
-`tool.check` sees every tool call on Claude and the API backend, but only
-the calls Codex and ACP agents ask about. A thread on such a backend says
-so once (`h7/thread_hook_coverage`). `Hooks:Coverage(thread)` lists what
-each point sees on the thread's backend now, as `{ Point, Reach }` with
-`Reach` `all` or `asked`, so a guard can report the gap in its `health()`.
 
 The API backend's engine can offer a plugin's `[tools]` to the agent
 once the server builds its factory, which has not landed yet. It offers
@@ -269,6 +269,14 @@ And for every type: `default` (required unless `optional = true`),
 `optional`, `title`, `help`, `group`, `advanced`, `secret`, `reload`,
 `deprecated` and `renamed_from`. An optional `string`, `path` or `model`
 set to `""` reads as unset.
+
+Plugin API 3 adds three layer keys. `folder = true` lets a repo's
+`.h7/config.toml` set the setting for its folder, once the person accepts
+it; `Settings:For(folder)` reads it. `thread = true` lets a chat set it;
+`Settings:For(thread)` and `Settings:Get(key, thread)` read it.
+`loosens = true` marks a setting that widens what the plugin does; a
+folder never sets it, nor a secret or a setting with `hosts`, so `folder`
+cannot go with any of them. See [Settings](../guide/settings.md).
 
 The values live in one place: `<home>/plugins/<name>/settings.toml`, one
 `key = value` line per setting (H7 0.5 kept them in `config.toml` under

@@ -1,7 +1,8 @@
 """`devbox`: run builds and tests on the H7 devbox (an Azure VM reached over
 Tailscale) instead of this machine.
 
-    devbox up | status | down
+    devbox up [--hold DURATION|forever] | status | down
+    devbox hold DURATION|forever | release
     devbox run [--fallback-local] [--backend cargo|justrust]
                [--timeout SECS] -- <command...>
     devbox logs <job_id>

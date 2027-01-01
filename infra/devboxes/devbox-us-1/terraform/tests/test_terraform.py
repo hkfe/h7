@@ -196,7 +196,11 @@ class SafetyTest(unittest.TestCase):
 
         self.assertEqual(
             actions(roles["self_deallocate"]),
-            {"Microsoft.Compute/virtualMachines/deallocate/action"},
+            {
+                "Microsoft.Compute/virtualMachines/deallocate/action",
+                # The idle check reads the hold tag.
+                "Microsoft.Resources/tags/read",
+            },
         )
         self.assertEqual(
             actions(roles["startstop"]),
@@ -206,6 +210,9 @@ class SafetyTest(unittest.TestCase):
                 "Microsoft.Compute/virtualMachines/read",
                 # Power state lives only in the instance view.
                 "Microsoft.Compute/virtualMachines/instanceView/read",
+                # The hold tag (devbox hold); never virtualMachines/write.
+                "Microsoft.Resources/tags/read",
+                "Microsoft.Resources/tags/write",
             },
         )
         for name, body in blocks(self.tf, "resource", "azurerm_role_assignment").items():
@@ -274,6 +281,12 @@ class SafetyTest(unittest.TestCase):
         body = next(iter(budgets.values()))
         self.assertIn('time_grain        = "Monthly"', body)
         self.assertIn("contact_emails = var.budget_alert_emails", body)
+
+    def test_an_apply_keeps_the_hold_tag(self):
+        # `devbox hold` sets devbox-hold-until on the VM; the VM's tags come
+        # from local.tags, so without this an apply would clear a hold.
+        vm = blocks(self.tf, "resource", "azurerm_linux_virtual_machine")["box"]
+        self.assertRegex(vm, r'ignore_changes\s*=\s*\[[^\]]*tags\["devbox-hold-until"\]')
 
     def test_budget_start_date_is_not_a_fixed_default(self):
         # Azure rejects a start date in a past month, so a fixed default
@@ -476,6 +489,29 @@ class DeployWorkflowTest(unittest.TestCase):
         self.assertIn('var.tailscale_oauth_client_id == "%s"' % placeholder, tailscale)
         self.assertRegex(tailscale, r"acl\s*=\s*local\.tailscale_plan_only \? .*timestamp\(\).* : local\.tailscale_acl\n")
         self.assertNotIn("TF_VAR_tailscale_oauth_client_id: plan-has-no-tailscale-access", self.apply)
+
+    def test_plan_keeps_the_startstop_owners_from_the_state(self):
+        # Only the plan job passes the owners, and identity.tf only uses them
+        # in the plan (placeholder Tailscale client), so an apply always makes
+        # the identity that runs it the owner.
+        self.assertIn("TF_VAR_plan_startstop_owners=", self.plan)
+        self.assertNotIn("plan_startstop_owners", self.apply)
+        identity = read(TF_DIR / "identity.tf")
+        self.assertIn("local.tailscale_plan_only && length(var.plan_startstop_owners) > 0", identity)
+        self.assertEqual(identity.count("owners       = local.startstop_owners") + identity.count("owners    = local.startstop_owners"), 2)
+
+    def test_apply_keeps_console_edits_to_the_tailnet_policy(self):
+        guard = self.apply[self.apply.index("name: Keep console edits to the tailnet policy") : self.apply.index("name: terraform apply")]
+        self.assertIn('[ "$acl" = update ] && [ "$policy" = no-op ]', guard)
+        self.assertIn("exit 1", guard)
+        self.assertIn("overwrite_tailnet_policy:", self.text)
+        self.assertLess(self.apply.index("name: Keep console edits"), self.apply.index("terraform apply -no-color tfplan"))
+
+    def test_json_plans_only_go_through_jq(self):
+        # terraform show -json prints sensitive values; keep them in a pipe.
+        for line in self.text.splitlines():
+            if "show -json" in line:
+                self.assertIn("| jq ", line, line)
 
     def test_phase_one_is_targeted_and_the_vm_waits_for_box_secrets(self):
         self.assertIn("-target=tls_private_key.host -target=tailscale_tailnet_key.box", self.apply)

@@ -11,6 +11,7 @@ import {
   ChoiceList,
   type DecodedOption,
   isActionId,
+  type LayerCatalog,
   type MountView,
   patternProblem,
   type PickRequest,
@@ -18,6 +19,7 @@ import {
   pluginToolAsk,
   type RouteRef,
   type SelectionLabels,
+  settingsFor,
   uiFormOptions,
   type UiNodeView,
   type UiSlot,
@@ -245,6 +247,11 @@ export type OptionPick = { kind: "option"; option: OptionPicker; off?: BackendSt
  * (a multi) the places Space ticked, sent together on Enter; `preview` the
  * asking plugin's mount drawn under the list (`previewMount` finds it in
  * the replica), which hears each new highlight (`highlit`, the last sent).
+ *
+ * A picker provider (plugin API v3 9.3): `provider` is its mount, drawn in
+ * place of the rows (`providerMount` finds it). The window still moves,
+ * filters and answers over the ask's own choices; the provider hears the
+ * highlight and what is typed (`queried`, the last sent).
  */
 export type PromptPick = {
   kind: "pick"
@@ -260,6 +267,9 @@ export type PromptPick = {
   preview?: AskPreview
   previewMount?: () => MountView | undefined
   highlit?: number
+  provider?: AskPreview
+  providerMount?: () => MountView | undefined
+  queried?: string
 }
 export type PickerState = { kind: "chats"; picker: Picker<Chat> } | OptionPick | PromptPick
 
@@ -2412,6 +2422,7 @@ export class App {
           ...(piece.options.some((o) => o.group) ? { groups: piece.options.map((o) => o.group) } : {}),
           ...(piece.multi ? { ticked: new Set<number>() } : {}),
           ...(piece.preview ? { preview: piece.preview, previewMount: this.previewOf(piece.preview) } : {}),
+          ...(piece.provider ? { provider: piece.provider, providerMount: this.previewOf(piece.provider), queried: "" } : {}),
         }
         // An open picker (another question, the chats, an option) is not
         // replaced: the question waits until it closes.
@@ -2422,6 +2433,14 @@ export class App {
       }
       case "answered":
         this.answered(piece.ui_id)
+        break
+      case "pick_native":
+        // The provider failed: the question's own rows from now on.
+        for (const p of [this.picker, ...this.picks]) {
+          if (p?.kind !== "pick" || p.uiId !== piece.ui_id) continue
+          delete p.provider
+          delete p.providerMount
+        }
         break
       case "view":
         this.intentView(piece.op, piece.key, piece.view)
@@ -2476,10 +2495,17 @@ export class App {
     return () => this.uiMounts().find((m) => m.pluginName === p.plugin && m.id === p.mount)
   }
 
-  /** The shown question's preview hears its highlighted choice, once per move. */
+  /**
+   * The shown question's preview and picker provider hear its highlighted
+   * choice, once per move; the provider also hears what is typed.
+   */
   private highlight() {
     const state = this.picker
-    if (state?.kind !== "pick" || !state.preview || state.text) return
+    if (state?.kind !== "pick" || (!state.preview && !state.provider) || state.text) return
+    if (state.provider && state.queried !== state.list.filter) {
+      state.queried = state.list.filter
+      this.server.request({ type: "ui.query", ui_id: state.uiId, text: state.queried }).catch((error) => this.fail("could not update the picker", error))
+    }
     const on = state.list.highlighted()
     const value = on === undefined ? undefined : Number(on.value)
     if (value === undefined || value === state.highlit) return
@@ -2959,11 +2985,19 @@ export class App {
     }
   }
 
-  /** The settings form over the catalog's settings, the whole window, until it closes. */
+  /**
+   * The settings form over the catalog's settings, the whole window, until
+   * it closes. With a thread shown, the form is for that chat: its own
+   * values (its Selection.options) show as "this chat".
+   */
   private openSettings() {
     const catalog = this.server.catalog
-    if (catalog) this.settings = new SettingsForm(catalog.settings())
-    this.settingsScope = undefined
+    const chat = this.thread()
+    this.settingsScope = chat === undefined ? undefined : (all) => settingsFor(all, this.server.catalog?.selection(chat)?.options ?? {})
+    if (catalog) {
+      const all = catalog.settings()
+      this.settings = new SettingsForm(this.settingsScope ? this.settingsScope(all) : all, chat === undefined ? {} : { chat })
+    }
   }
 
   // Plugin UI (spec 9.6).
@@ -3200,6 +3234,28 @@ export class App {
           this.changed()
         })
         .catch((error) => this.fail("could not save the setting", error))
+    } else if (step.kind === "save_chat" && where instanceof SettingsForm) {
+      where
+        .saveChat(this.layerCatalog())
+        .then((results) => {
+          for (const r of results) if (!r.ok) this.notice(`could not save the setting for this chat: ${r.error.message}`, "error")
+          this.changed()
+        })
+        .catch((error) => this.fail("could not save the setting for this chat", error))
+    } else if (step.kind === "reset_chat" && where instanceof SettingsForm) {
+      const request = where.resetChat(step.id)
+      if (request) this.layerCatalog().set(request).catch((error) => this.fail("could not reset the setting", error))
+    }
+  }
+
+  /** catalog.set in a layer (a chat's save or reset), over the port. */
+  private layerCatalog(): LayerCatalog {
+    return {
+      set: (r) => {
+        if (!r.id) return Promise.reject(new Error("the setting has no id"))
+        const at = r.layer === undefined ? undefined : { layer: r.layer, ...(r.thread === undefined ? {} : { thread: r.thread }) }
+        return this.server.set?.(r.id, r.value ?? "", at) ?? Promise.reject(new Error("this server cannot save settings"))
+      },
     }
   }
 
@@ -5389,7 +5445,7 @@ const LOG_TITLE = "log · "
 /** The pager over a folder's team pack (plugin API v3 17.7). */
 const PACK_TITLE = "team pack"
 
-/** What the pack view lists until the folder settings layer (plugin API v3 V1.13) sends the pack itself. */
+/** What the pack view lists when its intent names no Prompt to answer (a folder's settings come as a Prompt, V1.13). */
 const PACK_TEXT = [
   "This folder proposes a team pack:",
   "- plugins at fixed versions (.h7/plugins.lock)",

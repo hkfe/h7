@@ -50,8 +50,8 @@ use crate::pump::{
 use crate::redact::LogRedact;
 use crate::settings::{self, SettingsBook};
 use crate::ui::{
-    Asks, BROADCAST_TIERS, Callers, Intents, OpenAsk, Owed, UiChange, UiSink, UiWriter, stamp,
-    stopped_reply,
+    Asks, BROADCAST_TIERS, Callers, Intents, OpenAsk, Owed, PICKER, UiChange, UiSink, UiWriter,
+    stamp, stopped_reply,
 };
 use crate::workspaces::{Consents, WorkspaceFinder, WorkspaceGrants};
 
@@ -128,11 +128,11 @@ pub struct Shared {
     pub notices: Arc<dyn NoticeSink>,
     /// Who holds each hook point (plugin API v3 8.3).
     pub hooks: Arc<crate::hooks::HookRegistry>,
-    /// The running plugins that give tools (plugin API v3 14.1).
-    pub tools: Arc<crate::tools::ToolRegistry>,
     /// Where `Hooks:Coverage` reads how much each point sees on a
     /// thread's backend (plugin API v3 8.6).
     pub coverage: Arc<dyn hooks::CoverageOf>,
+    /// The running plugins that give tools (plugin API v3 14.1).
+    pub tools: Arc<crate::tools::ToolRegistry>,
     /// Where typed thread events read their entries and the Thread
     /// node (plugin API v3 8.5): none until the server sets one.
     pub threads: crate::events::Threads,
@@ -172,6 +172,11 @@ pub enum Wake {
     /// A window could not read this plugin's output (`diagnostics.report`):
     /// the line for its log, not yet redacted.
     Reported(String),
+    /// A window drew its own picker because this plugin's was slow to
+    /// draw an open ask (`ui::PICKER_FAULT`): a fault, counted like an
+    /// error it raised, if the plugin provides `picker`. The line for its
+    /// log, not yet redacted.
+    Fault(String),
     /// The person closed this plugin's mount in a window.
     ViewClosed(String),
     /// A window's session ended (its client address).
@@ -556,7 +561,10 @@ impl PluginActor {
             ),
             (
                 "Settings",
-                h7_plugins_runtime::settings::local(Arc::clone(&values)),
+                h7_plugins_runtime::settings::local(
+                    Arc::clone(&values),
+                    self.shared.settings.view_fn(&self.name, self.inc),
+                ),
             ),
             ("Log", h7_plugins_runtime::log::local()),
             ("Notices", h7_plugins_runtime::errors::notices_local()),
@@ -669,6 +677,9 @@ impl PluginActor {
             broadcast,
             stopped: Arc::clone(&stopped),
             events: Arc::clone(&events),
+            // A dry run begun for this plugin (`dry::begin`) holds back
+            // every call that is not a read.
+            dry: crate::dry::of(ctx.addr()),
         });
         self.live = Some(Live {
             ctx: ctx.clone(),
@@ -682,16 +693,16 @@ impl PluginActor {
             ui: UiWriter::new(ctx.addr().clone(), Arc::clone(&self.shared.ui)),
             ui_armed: false,
             callers,
-            asks,
+            asks: Arc::clone(&asks),
             owed,
             events,
         });
         self.shared
             .intents
-            .started(&self.name, self.inc, ctx.clone());
+            .started(&self.name, self.inc, ctx.clone(), asks);
         self.shared
             .settings
-            .started(&self.name, self.inc, ctx.clone(), values);
+            .started(&self.name, self.inc, ctx.clone(), values, m, &loaded);
         // A guard that holds a point and registered a handler joins its
         // chain now; one that did not, or no longer does, leaves it.
         self.shared.hooks.started(
@@ -886,6 +897,17 @@ impl PluginActor {
                     self.shared
                         .books
                         .with(&self.name, |b| b.write(Level::Warn, &line));
+                }
+                Wake::Fault(line) => {
+                    let line = redact(&line);
+                    if self.provides(PICKER) {
+                        faults.push(Fault::Error(line));
+                    } else {
+                        // Not a picker provider: no window fed it an ask.
+                        self.shared
+                            .books
+                            .with(&self.name, |b| b.write(Level::Warn, &line));
+                    }
                 }
                 Wake::ViewClosed(mount) => {
                     self.job(faults, Entry::Event, move |lua| {
@@ -1451,6 +1473,18 @@ impl PluginActor {
             let _ = ctx.timer_after(self.shared.intents.reply_wait(), self.stamped(wake));
         }
         reply
+    }
+
+    /// Whether this plugin's manifest provides the interface `name`.
+    fn provides(&self, name: &str) -> bool {
+        let specs = self
+            .shared
+            .specs
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        specs
+            .get(&self.name)
+            .is_some_and(|s| s.manifest.provides.contains_key(name))
     }
 
     /// Takes the open asks `f` picks, by prompt id and ask, off the books.

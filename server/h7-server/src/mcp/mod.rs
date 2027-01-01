@@ -9,7 +9,9 @@
 //!   with it on another thread's URL, is refused ([`auth`]).
 //! - **What.** `tools/list` serves the tools of the plugins running for
 //!   the thread, every `<plugin>.<tool>` in `svc/tools`; `tools/call`
-//!   runs one through `svc/tools` ([`ToolSource`]).
+//!   runs one through `svc/tools` ([`ToolSource`]). H7's own agent tools
+//!   (`h7.plugin_new` and the rest) are listed and run beside them
+//!   ([`core_tools`]).
 //! - **Approval.** On a backend whose `tool_check` coverage is `asked`,
 //!   every call passes the thread's gate as a tool call of the thread
 //!   ([`ToolGate`]), which reuses the decision when the backend asked
@@ -22,6 +24,7 @@
 //! its CLI.
 
 pub mod auth;
+pub mod core_tools;
 pub mod server;
 
 use std::net::Ipv4Addr;

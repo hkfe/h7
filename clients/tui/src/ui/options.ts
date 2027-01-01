@@ -12,14 +12,17 @@
 //    Settings
 //   ────────────────────────────────────────────
 //   ▌ Show the model              [x]         builtin
-//     Discord application id      1234        plugin:discord
+//     Discord application id      1234        plugin:discord · this chat
 //       Leave empty to use H7's own app.
 //
 // A value that is unset or cleared ("") shows the option's default, dim.
+// A value set for this chat or by this repo says so after its source
+// (plugin API v3 spec 11.2): those two words are written here, as the
+// schema gives only the layer.
 // An Option of a kind this client does not know is a dim row with no value;
 // the warning about it is raised through @h7/client's Warnings.
 
-import { type ChoiceList, type FormOption, knownOptionKind, OptionKind, optionEditable, type Refusal } from "@h7/client"
+import { type ChoiceList, type FormOption, knownOptionKind, OptionKind, optionEditable, originOf, type Refusal, SettingLayer } from "@h7/client"
 
 import type { BackendState } from "../connection/port"
 import type { OptionPicker, RouteMarks, SettingsForm } from "../state/options"
@@ -130,6 +133,24 @@ function valueCell(form: SettingsForm, option: FormOption): { text: string; dim:
   return option.default ? { text: shown(option, option.default), dim: true } : { text: "", dim: true }
 }
 
+/** Where a value comes from, when it is not the usual place: set for this chat, or by this repo. */
+export function originWord(option: FormOption): string | undefined {
+  switch (originOf(option)) {
+    case SettingLayer.THREAD:
+      return "this chat"
+    case SettingLayer.FOLDER:
+      return "this repo"
+    default:
+      return undefined
+  }
+}
+
+/** What follows the source: where the value comes from, or nothing. */
+function originText(option: FormOption): string {
+  const origin = originWord(option)
+  return origin === undefined ? "" : ` · ${origin}`
+}
+
 /** The keys line under the form. */
 export function optionHint(form: SettingsForm): Line {
   const open = form.form.editing !== undefined || form.form.picking !== undefined
@@ -137,7 +158,9 @@ export function optionHint(form: SettingsForm): Line {
     ? [["esc", "drop the changes"], ["ctrl+s", "save"], ["other keys", "keep editing"]]
     : open
       ? [["enter", "keep"], ["esc", "cancel"]]
-      : [["↑↓", "move"], ["enter", "change"], ["ctrl+r", "reset"], ["ctrl+s", "save"], ["esc", "close"]]
+      : form.chat !== undefined
+        ? [["↑↓", "move"], ["enter", "change"], ["ctrl+r", "reset"], ["ctrl+s", "save"], ["ctrl+t", "save for this chat"], ["ctrl+g", "reset to global"], ["esc", "close"]]
+        : [["↑↓", "move"], ["enter", "change"], ["ctrl+r", "reset"], ["ctrl+s", "save"], ["esc", "close"]]
   const out: Line = [span(" ")]
   for (const [k, label] of keys) {
     out.push(span(k, { fg: "t0", bold: true, bg: "head_bg" }))
@@ -166,7 +189,8 @@ export function optionScreen(
   const options = draft.options
   const labelWidth = Math.min(32, Math.floor(columns / 2), Math.max(8, ...options.map((o) => width(o.label) + 2)))
   const sourceWidth = Math.min(24, Math.max(0, ...options.map((o) => width(o.source))))
-  const valueWidth = Math.max(4, columns - labelWidth - sourceWidth - 8)
+  const originWidth = Math.max(0, ...options.map((o) => width(originText(o))))
+  const valueWidth = Math.max(4, columns - labelWidth - sourceWidth - originWidth - 8)
   const body: Line[] = []
   let selectedRow = 0
   let selectedEnd = 0
@@ -185,6 +209,7 @@ export function optionScreen(
       ...fill([span(cutTo(value.text, valueWidth), valueStyle)], valueWidth),
       span("  "),
       span(cutTo(option.source, sourceWidth), T3),
+      ...(originText(option) ? [span(originText(option), T3)] : []),
     ])
     if (selected && draft.editing?.id === option.id) {
       const inner = Math.max(8, columns - 8)

@@ -73,6 +73,10 @@ export type ThreadsEvent =
 	| ThreadsEventOf<"plugins.refused", { Name: string, Refusals: { PluginsRefusal } }>
 	| ThreadsEventOf<"plugins.started", { Name: string, Version: string, Runs: string, Trust: PluginsTrust? }>
 	| ThreadsEventOf<"plugins.stopped", { Name: string, Code: string, Message: string, Cause: string, Restarts: number, Problem: ProblemsProblem? }>
+	| ThreadsEventOf<"schedule.job_advanced", { Name: string, BaseMs: number?, RanMs: number? }>
+	| ThreadsEventOf<"schedule.job_cancelled", { Name: string }>
+	| ThreadsEventOf<"schedule.job_set", { Name: string, Spec: ScheduleJobSpec, BaseMs: number }>
+	| ThreadsEventOf<"schedule.jobs_cleared", { Reason: string }>
 	| ThreadsEventOf<"storage.removed", { Key: string }>
 	| ThreadsEventOf<"storage.stored", { Key: string, Value: buffer }>
 	| ThreadsEventOf<"thread.agent_ended", { Child: string, Status: ThreadAgentStatus, Result: string }>
