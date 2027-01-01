@@ -3099,11 +3099,13 @@ call = "string"
 name = "string"
 
 [messages."h7.svc.plugins.DevAddReply".live]
+added = 2
 name = 1
 
 [messages."h7.svc.plugins.DevAddReply".retired]
 
 [messages."h7.svc.plugins.DevAddReply".types]
+added = "bool"
 name = "string"
 
 [messages."h7.svc.plugins.DevAddRequest".live]
@@ -3198,11 +3200,13 @@ lines = "list<LogLine>"
 
 [messages."h7.svc.plugins.LogRequest".live]
 name = 1
+peek = 2
 
 [messages."h7.svc.plugins.LogRequest".retired]
 
 [messages."h7.svc.plugins.LogRequest".types]
 name = "string"
+peek = "bool"
 
 [messages."h7.svc.plugins.MountNode".live]
 at = 6

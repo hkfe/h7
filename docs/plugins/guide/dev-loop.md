@@ -19,6 +19,8 @@ With no folder it loads the one you are in. H7 starts the server if none runs, l
 
 Press Ctrl+C to stop. The plugin stops and the folder is taken out; an installed plugin of the same name starts again. Nothing is written to `config.toml`: a folder added this way is loaded until the command ends or the server stops.
 
+When the folder is already loaded, by another `h7 plugin dev` or by `[plugins] dev` in `config.toml`, the command says so and prints the same lines, but Ctrl+C leaves the folder loaded: only the command that added it takes it out. Reading the log never restarts a plugin that keeps failing.
+
 Only the command line on your own computer may add a folder. It is paired with `plugins:dev`, which no window, paired device or plugin holds.
 
 ## Dev folders

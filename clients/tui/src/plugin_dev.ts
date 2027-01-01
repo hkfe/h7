@@ -9,10 +9,12 @@
 // the plugin's own lines, its faults and its refusals. Ctrl+C takes the
 // folder out again (`plugins.dev_remove`) and exits 0.
 //
-// The log is read only while the plugin runs, waits or is broken:
-// `plugins.log` revives a stopped plugin, and a dev loop must not restart
-// a plugin that keeps failing. Its lines from before the stop show once it
-// runs again.
+// A folder already loaded (by another `h7 plugin dev`, or listed in
+// `[plugins] dev`) is not this command's: it watches it the same way, and
+// Ctrl+C leaves it loaded.
+//
+// The log is read with `peek`: a plain `plugins.log` revives a stopped
+// plugin, and a dev loop must not restart a plugin that keeps failing.
 
 import { join, resolve } from "node:path"
 
@@ -40,15 +42,22 @@ export interface DevLine {
   text: string
 }
 
+/** What `plugins.dev_add` answered. */
+export interface DevAdded {
+  name: string
+  /** False when the folder was already loaded: this command must not take it out. */
+  added: boolean
+}
+
 /** The calls `h7 plugin dev` makes (tests give fakes). */
 export interface DevLink {
-  /** plugins.dev_add: the plugin's name. */
-  add(dir: string): Promise<string>
+  /** plugins.dev_add. */
+  add(dir: string): Promise<DevAdded>
   /** plugins.dev_remove. */
   remove(dir: string): Promise<void>
   /** The plugin in plugins.list, or undefined when it is not listed. */
   info(name: string): Promise<DevPlugin | undefined>
-  /** plugins.log, oldest first. */
+  /** plugins.log with peek (it never revives the plugin), oldest first. */
   log(name: string): Promise<DevLine[]>
   close(): void
 }
@@ -86,11 +95,6 @@ export function stateLine(name: string, p: DevPlugin | undefined): string {
   return `${name}: ${p.status}${said}${code}${next}`
 }
 
-/** Whether `plugins.log` may be read: it revives a stopped or parked plugin. */
-function readsLog(p: DevPlugin | undefined): boolean {
-  return p !== undefined && ["running", "waiting", "broken"].includes(p.status)
-}
-
 /** Settles on the first Ctrl+C (or a stop request), and stops catching it. */
 function untilInterrupted(): Promise<void> {
   return new Promise((done) => {
@@ -110,12 +114,15 @@ async function openDev(home: string, env: NodeJS.ProcessEnv): Promise<DevLink> {
   const server = await sdk.openSdk(home, { env: sdk.cliEnv(env), log: join(home, "server.log"), maxRedials: 0, tools: sdk.CLI_TOOLS })
   const plugins = server.plugins()
   return {
-    add: async (dir) => (await plugins.devAdd({ dir })).name,
+    add: async (dir) => {
+      const r = await plugins.devAdd({ dir })
+      return { name: r.name, added: r.added }
+    },
     remove: async (dir) => {
       await plugins.devRemove({ dir })
     },
     info: async (name) => (await plugins.list({})).plugins.find((p) => p.name === name),
-    log: async (name) => (await plugins.log({ name })).lines.map((l) => ({ at: String(l.at), level: l.level, text: l.text })),
+    log: async (name) => (await plugins.log({ name, peek: true })).lines.map((l) => ({ at: String(l.at), level: l.level, text: l.text })),
     close: () => server.close(),
   }
 }
@@ -150,14 +157,19 @@ export async function runDev(argv: string[], deps: DevDeps = {}): Promise<number
     return failedStatus(error)
   }
   let name: string
+  let added: boolean
   try {
-    name = await link.add(dir)
+    ;({ name, added } = await link.add(dir))
   } catch (error) {
     err(`h7: cannot load ${dir}: ${said(error)}`)
     link.close()
     return failedStatus(error)
   }
-  out(`h7: ${name} runs from ${dir}; each save reloads it. Ctrl+C stops it and takes the folder out.`)
+  out(
+    added
+      ? `h7: ${name} runs from ${dir}; each save reloads it. Ctrl+C stops it and takes the folder out.`
+      : `h7: ${name} already runs from ${dir} (another h7 plugin dev, or [plugins] dev); each save reloads it. Ctrl+C leaves it loaded.`,
+  )
   const seen = new Set<string>()
   let last: string | undefined
   let failed: unknown
@@ -169,7 +181,7 @@ export async function runDev(argv: string[], deps: DevDeps = {}): Promise<number
         last = line
         out(line)
       }
-      if (readsLog(p)) {
+      if (p !== undefined) {
         for (const l of await link.log(name)) {
           const key = `${l.at} ${l.level} ${l.text}`
           if (seen.has(key)) continue
@@ -187,6 +199,11 @@ export async function runDev(argv: string[], deps: DevDeps = {}): Promise<number
     err(linkClosed(failed) ? "h7: the link to h7-server closed (did the server stop?): see server.log" : `h7: ${said(failed)}`)
     link.close()
     return failedStatus(failed)
+  }
+  if (!added) {
+    out(`h7: ${dir} stays loaded; this command did not add it.`)
+    link.close()
+    return 0
   }
   try {
     await link.remove(dir)

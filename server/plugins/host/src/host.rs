@@ -743,12 +743,9 @@ impl PluginHost {
     /// lazy one starts on its next letter, an eager one at the restarter's
     /// next scan. Never waits for a start.
     pub fn log(&self, name: &str) -> Result<Vec<LogLine>, HostError> {
+        let lines = self.peek_log(name)?;
         let s = &self.0;
-        if !s.knows(name) {
-            return Err(HostError::Unknown(name.to_string()));
-        }
         let books = s.shared.books.clone();
-        let lines = books.log(name);
         let (Some(kernel), Ok(addr)) = (s.kernel.upgrade(), s.plugin_addr(name)) else {
             return Ok(lines);
         };
@@ -777,6 +774,17 @@ impl PluginHost {
             _ => {}
         }
         Ok(lines)
+    }
+
+    /// `name`'s last log lines, without reviving it (`plugins.log` with
+    /// `peek`): `h7 plugin dev` reads the log of a plugin that keeps
+    /// failing without restarting it.
+    pub fn peek_log(&self, name: &str) -> Result<Vec<LogLine>, HostError> {
+        let s = &self.0;
+        if !s.knows(name) {
+            return Err(HostError::Unknown(name.to_string()));
+        }
+        Ok(s.shared.books.log(name))
     }
 
     /// This node's address.
@@ -909,8 +917,10 @@ impl PluginHost {
     /// plugin of the same name, which stops. It starts now if it is eager,
     /// and reloads 200 ms after each change to its files. A folder already
     /// loaded (added before, or in `[plugins] dev`) changes nothing.
-    /// Returns the plugin's name, broken or not.
-    pub async fn dev_add(&self, dir: &Path) -> Result<String, HostError> {
+    /// Returns the plugin's name, broken or not, and whether this call
+    /// added the folder: a caller that added nothing must not take it out.
+    /// A plugin that fails to start is still added; its log says why.
+    pub async fn dev_add(&self, dir: &Path) -> Result<(String, bool), HostError> {
         let s = &self.0;
         let refuse = |why| HostError::DevFolder {
             dir: dir.to_path_buf(),
@@ -928,7 +938,7 @@ impl PluginHost {
         }
         let _manage = s.manage.lock().await;
         if let Some(name) = s.dev_name(dir) {
-            return Ok(name);
+            return Ok((name, false));
         }
         let fresh = {
             let dir = dir.to_path_buf();
@@ -976,9 +986,13 @@ impl PluginHost {
         crate::watch::write_check(s, &name, dir).await;
         if s.is_eager(&name) {
             s.note_start(&name);
-            self.ensure_plugin(&name).await?;
+            // The folder is in by now: an error here is logged, as `adopt`
+            // does, so the caller still takes the folder out.
+            if let Err(e) = self.ensure_plugin(&name).await {
+                tracing::warn!(plugin = %name, error = %e, "starting a dev plugin failed");
+            }
         }
-        Ok(name)
+        Ok((name, true))
     }
 
     /// Stops and drops the plugin `plugins.dev_add` loaded from `dir`,

@@ -233,7 +233,7 @@ async fn dev_folders_need_plugins_dev_beside_the_star() {
     let plugins = server.node.child("svc", "plugins").unwrap();
     let added: p::DevAddReply =
         answered(&client.call(&plugins, "dev_add", add).await).expect("plugins.dev_add");
-    assert_eq!(added.name, "hi");
+    assert_eq!((added.name.as_str(), added.added), ("hi", true));
     let list = p::ListRequest {}.encode_to_vec();
     let listed: p::ListReply =
         answered(&client.call(&plugins, "list", list.clone()).await).expect("plugins.list");

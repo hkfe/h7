@@ -703,8 +703,13 @@ impl PluginsServiceActor {
             }
             .encode_to_vec())),
             "log" => Some(decode::<LogRequest>(&args).and_then(|r| {
-                self.host()
-                    .log(&r.name)
+                let host = self.host();
+                let lines = if r.peek {
+                    host.peek_log(&r.name)
+                } else {
+                    host.log(&r.name)
+                };
+                lines
                     .map(|lines| {
                         LogReply {
                             lines: lines.into_iter().map(pb_line).collect(),
@@ -814,11 +819,11 @@ async fn read_only(host: &PluginHost, args: &[u8]) -> Result<Vec<u8>, ServiceErr
 
 async fn dev_add(host: &PluginHost, args: &[u8]) -> Result<Vec<u8>, ServiceError> {
     let r: DevAddRequest = decode(args)?;
-    let name = host
+    let (name, added) = host
         .dev_add(Path::new(&r.dir))
         .await
         .map_err(|e| coded(&e))?;
-    Ok(DevAddReply { name }.encode_to_vec())
+    Ok(DevAddReply { name, added }.encode_to_vec())
 }
 
 async fn dev_remove(host: &PluginHost, args: &[u8]) -> Result<Vec<u8>, ServiceError> {

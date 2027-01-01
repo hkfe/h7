@@ -55,12 +55,20 @@ fn answer(reply: Reply) -> Result<Vec<u8>, String> {
     }
 }
 
-async fn add(h: &support::Host, dir: &Path) -> Result<String, String> {
+/// The plugin's name, and whether this call added the folder.
+async fn add(h: &support::Host, dir: &Path) -> Result<(String, bool), String> {
     let r = DevAddRequest {
         dir: dir.display().to_string(),
     };
     let reply = support::call(&h.kernel, SVC, method("dev_add", r.encode_to_vec())).await;
-    answer(reply).map(|b| DevAddReply::decode(b.as_slice()).unwrap().name)
+    answer(reply).map(|b| {
+        let r = DevAddReply::decode(b.as_slice()).unwrap();
+        (r.name, r.added)
+    })
+}
+
+fn hello(added: bool) -> (String, bool) {
+    ("hello".into(), added)
 }
 
 async fn remove(h: &support::Host, dir: &Path) -> Result<String, String> {
@@ -99,12 +107,12 @@ async fn empty() -> (support::Host, tempfile::TempDir, std::path::PathBuf) {
 async fn an_added_folder_loads_and_a_change_reloads_it() {
     let (h, _dev, dir) = empty().await;
     assert_eq!(origin(&h, "hello"), None);
-    assert_eq!(add(&h, &dir).await.unwrap(), "hello");
+    assert_eq!(add(&h, &dir).await.unwrap(), hello(true));
     until("started", || (starts(&h, "hello") == 1).then_some(())).await;
     assert_eq!(origin(&h, "hello").as_deref(), Some("dev"));
     assert!(log_has(&h, "hello", "loaded from the dev folder"));
-    // Adding it again changes nothing.
-    assert_eq!(add(&h, &dir).await.unwrap(), "hello");
+    // Adding it again changes nothing, and says so.
+    assert_eq!(add(&h, &dir).await.unwrap(), hello(false));
     // The watcher has taken its first look.
     tokio::time::sleep(Duration::from_millis(300)).await;
     let init = dir.join("src").join("init.luau");
@@ -164,7 +172,7 @@ async fn a_broken_folder_is_listed_broken_with_its_check_in_the_log() {
         "schema = 4\nname = \"hello\"\nversion = \n",
     )
     .unwrap();
-    assert_eq!(add(&h, &dir).await.unwrap(), "hello");
+    assert_eq!(add(&h, &dir).await.unwrap(), hello(true));
     let broken = (h.host.list().into_iter())
         .find(|p| p.name == "hello")
         .unwrap();
@@ -187,7 +195,7 @@ async fn a_config_folder_added_again_stays_loaded_after_the_remove() {
     )
     .await;
     until("started", || (starts(&h, "hello") == 1).then_some(())).await;
-    assert_eq!(add(&h, &dir).await.unwrap(), "hello");
+    assert_eq!(add(&h, &dir).await.unwrap(), hello(false));
     assert_eq!(remove(&h, &dir).await.unwrap(), "hello");
     assert_eq!(origin(&h, "hello").as_deref(), Some("dev"));
     assert_eq!(starts(&h, "hello"), 1, "neither call restarted it");

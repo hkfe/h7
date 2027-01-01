@@ -10,7 +10,7 @@ import { type DevLine, type DevLink, type DevPlugin, parseDev, runDev, stateLine
  * A fake server for one dev folder: `states` and `logs` are what each read
  * gives, one entry per poll (the last one repeats), and calls are recorded.
  */
-function fakeDev(script: { name?: string; states: (DevPlugin | undefined)[]; logs?: DevLine[][]; addFails?: ServerError; infoFails?: ServerError }) {
+function fakeDev(script: { name?: string; already?: boolean; states: (DevPlugin | undefined)[]; logs?: DevLine[][]; addFails?: ServerError; infoFails?: ServerError }) {
   const calls: string[] = []
   let polls = 0
   let closed = false
@@ -19,7 +19,7 @@ function fakeDev(script: { name?: string; states: (DevPlugin | undefined)[]; log
     async add(dir) {
       calls.push(`add ${dir}`)
       if (script.addFails) throw script.addFails
-      return script.name ?? "hello"
+      return { name: script.name ?? "hello", added: !script.already }
     },
     async remove(dir) {
       calls.push(`remove ${dir}`)
@@ -111,12 +111,33 @@ test("the command adds the folder, prints each new state and log line once, and 
   expect(fake.closed()).toBe(true)
 })
 
-test("a stopped plugin's log is not read: reading it would revive a plugin that keeps failing", async () => {
-  const fake = fakeDev({ states: [stopped] })
+test("a stopped plugin's log is still shown (the real link reads it with peek, which never revives it)", async () => {
+  const fake = fakeDev({ states: [stopped], logs: [[{ at: "1", level: "error", text: "init.luau:3: boom" }]] })
   const { code, out } = await run(fake, 3)
   expect(code).toBe(0)
-  expect(fake.calls.filter((c) => c.startsWith("log"))).toEqual([])
   expect(out).toContain("hello: stopped: init.luau:3: boom [h7/plugin_error]\n  next: it restarts in 30 s")
+  expect(out).toContain("hello error init.luau:3: boom")
+})
+
+test("a plugin that is not listed has no log to read", async () => {
+  const fake = fakeDev({ states: [undefined] })
+  const { code, out } = await run(fake, 2)
+  expect(code).toBe(0)
+  expect(out).toContain("hello: not listed")
+  expect(fake.calls.filter((c) => c.startsWith("log"))).toEqual([])
+})
+
+test("a folder that was already loaded is watched, and Ctrl+C leaves it loaded", async () => {
+  const fake = fakeDev({ states: [running], already: true })
+  const dir = resolve("/work", "plugins/hello")
+  const { code, out, err } = await run(fake, 2)
+  expect(code).toBe(0)
+  expect(err).toEqual([])
+  expect(out[0]).toContain("already runs from")
+  expect(out).toContain("hello: running")
+  expect(out.at(-1)).toBe(`h7: ${dir} stays loaded; this command did not add it.`)
+  expect(fake.calls.some((c) => c.startsWith("remove"))).toBe(false)
+  expect(fake.closed()).toBe(true)
 })
 
 test("a folder the server refuses exits with its code's status and adds nothing", async () => {
