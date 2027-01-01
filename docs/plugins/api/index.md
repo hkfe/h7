@@ -29,8 +29,8 @@ Their calls go to H7, and each needs a scope, listed under Permissions on its pa
 | [Activity](activity.md) | 1.0.0 | Shows what you do in H7 on your Discord profile. |
 | [Approvals](approvals.md) | 1.1.0 | Rules that answer tool approvals. |
 | [Backends](backends.md) | 1.0.0 | Backends, their models, and helper completions. |
-| [Catalog](catalog.md) | 1.7.0 | What a person can pick: providers, models, their options, commands, settings |
-| [Commands](commands.md) | 1.4.0 | H7's built-in commands (spec 12): /help /quit /version /plugin /log, the catalog's /model /mode /effort /backend (contract spec 6.5), and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, `stop` and `update_ready` `server:stop`. |
+| [Catalog](catalog.md) | 1.6.0 | What a person can pick: providers, models, their options, commands, settings |
+| [Commands](commands.md) | 1.4.0 | H7's built-in commands (spec 12): /help /quit /version /plugin /log /explain, the catalog's /model /mode /effort /backend (contract spec 6.5), and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, /explain `problems:read`, `stop` and `update_ready` `server:stop`. |
 | [Config](config.md) | 1.0.0 | H7's effective configuration and plugin settings. |
 | [Exec](exec.md) | 1.0.0 | Runs programs the grant allows. |
 | [Files](files.md) | 1.0.0 | Reads and writes files in the caller's workspace. |
@@ -41,6 +41,7 @@ Their calls go to H7, and each needs a scope, listed under Permissions on its pa
 | [Notices](notices.md) | 1.0.0 | Raises and clears coded notices. |
 | [Notify](notify.md) | 1.0.0 | Shows notifications from the operating system. |
 | [Plugins](plugins.md) | 1.10.0 | The plugin host (spec 12): list, log, reload, install, update and remove plugins. |
+| [Problems](problems.md) | 1.0.0 | The error envelope and code lookups (error codes spec 9). |
 | [Search](search.md) | 1.0.0 | Finds log entries by their text. |
 | [Secrets](secrets.md) | 1.1.0 | Stores secrets in the vault; tells their names, redacts them. |
 | [Storage](storage.md) | 1.0.0 | A plugin's own data. |
