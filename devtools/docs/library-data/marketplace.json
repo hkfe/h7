@@ -1,0 +1,2044 @@
+{
+  "format": 3,
+  "plugins": {
+    "agents": {
+      "default": false,
+      "h7": "<0.6.0",
+      "incompatible": "0.6.0",
+      "latest": "0.6.1",
+      "reason": "replaced by the threads list in clients",
+      "tier": "official",
+      "trust": "official",
+      "versions": {
+        "0.6.1": {
+          "attestation": null,
+          "authors": [
+            "h7"
+          ],
+          "categories": [
+            "agents"
+          ],
+          "codes": [],
+          "commit": null,
+          "conflicts": {},
+          "dependencies": {},
+          "description": "The threads list (ctrl+b), the plan (ctrl+t) and live subagent cards in the chat",
+          "files": [
+            "CHANGELOG.md",
+            "README.md",
+            "assets/threads.png",
+            "plugin.toml",
+            "src/card.luau",
+            "src/format.luau",
+            "src/init.luau",
+            "src/plan.luau",
+            "src/threads.luau",
+            "tests/format.spec.luau"
+          ],
+          "h7": {
+            "min": "0.5.0"
+          },
+          "hash": "a9c705d6e202005078ee133eeab82c3957a2277b8d1e34a3d02c452b4d600ad9",
+          "keys": {
+            "plan": {
+              "description": "This thread's todos, with the subagent each took",
+              "keys": "ctrl+t",
+              "mode": "global"
+            },
+            "threads": {
+              "description": "Every thread, and the subagents at work",
+              "keys": "ctrl+b",
+              "mode": "global"
+            }
+          },
+          "keywords": [],
+          "license": "MIT",
+          "load": {
+            "eager": true
+          },
+          "notes": "- No longer a default: on H7 0.6 the TUI draws the threads list (ctrl+b), the plan (ctrl+t) and the subagent cards itself. It stays in the registry for H7 0.5.\n- Specs: only the pure cases are kept; the 0.5 harness cases cannot run on the 0.6 harness.",
+          "optional": {
+            "groups": "^1.2"
+          },
+          "permissions": {},
+          "quality": "bronze",
+          "repository": "https://github.com/hkfe/h7",
+          "schema": 3,
+          "services": {
+            "agents": {
+              "scopes": [
+                "read"
+              ],
+              "version": "^2.0",
+              "why": "shows each thread's subagents and draws their cards"
+            },
+            "backends": {
+              "version": "^2.0",
+              "why": "names the agent of a thread that is not on Claude Code"
+            },
+            "input": "^2.0",
+            "plugins": "^2.0",
+            "sessions": {
+              "scopes": [
+                "read"
+              ],
+              "version": "^2.0",
+              "why": "lists every thread and what it is doing"
+            },
+            "ui": "^2.0",
+            "windows": {
+              "scopes": [
+                "drive"
+              ],
+              "version": "^2.0",
+              "why": "Enter goes to a thread or opens a subagent"
+            }
+          },
+          "signature": null,
+          "starts_on": ">=0.5.0, <0.6.0",
+          "version": "0.6.1"
+        }
+      },
+      "yanked": {}
+    },
+    "approvals": {
+      "default": true,
+      "latest": "0.10.0",
+      "tier": "official",
+      "trust": "official",
+      "versions": {
+        "0.10.0": {
+          "attestation": null,
+          "authors": [
+            "h7"
+          ],
+          "categories": [
+            "approvals"
+          ],
+          "codes": [],
+          "commit": null,
+          "conflicts": {},
+          "dependencies": {},
+          "description": "Deny and ask lists for tool approvals, on top of H7's own rules",
+          "files": [
+            "CHANGELOG.md",
+            "README.md",
+            "plugin.toml",
+            "src/init.luau",
+            "src/policy.luau",
+            "src/rules.luau",
+            "tests/policy.spec.luau",
+            "tests/rules.spec.luau"
+          ],
+          "h7": {
+            "min": "0.6.0"
+          },
+          "hash": "bb1506c979492cf3a980a69422a24007ed2d284fa5b4bfaac8338a2832cdd8ff",
+          "hooks": {
+            "tool_check": {
+              "fail": "ask",
+              "why": "Denies git push while the last test run in the thread failed, when you turn that on."
+            }
+          },
+          "keywords": [],
+          "license": "MIT",
+          "load": {
+            "eager": true
+          },
+          "notes": "- New setting `deny_push_after_failed_tests`, off by default: denies a `git push` while the last test run in the same thread failed, on every backend. It is a `tool.check` handler and reads the thread's tool calls and results (`threads`), so H7 asks for the hook permission the first time this version runs. A test run you declined does not count, nor does a failed one a stop cut short.",
+          "optional": {},
+          "permissions": {},
+          "quality": "bronze",
+          "repository": "https://github.com/hkfe/h7",
+          "schema": 4,
+          "services": {
+            "approvals": {
+              "scopes": [
+                "write"
+              ],
+              "version": "^1.1",
+              "why": "keeps one deny or ask rule for each entry of your lists; H7's gate applies them"
+            },
+            "threads": {
+              "version": "^1.3",
+              "why": "hears each thread's tool calls and results, to know whether its last test run failed"
+            }
+          },
+          "settings": {
+            "ask": {
+              "default": [],
+              "help": "Tool calls H7 always asks you about, even when a rule you kept would allow them: run(git push*).",
+              "item": "string",
+              "title": "Ask",
+              "type": "list"
+            },
+            "deny": {
+              "default": [],
+              "help": "Tool calls H7 refuses: `kind` or `kind(glob)`, such as run(rm -rf *) or edit(**/.env). A kind is run, edit, create, look, web, agent, plan, mcp or other; a plugin tool is plugin.tool. A rule holds on every backend.",
+              "item": "string",
+              "title": "Deny",
+              "type": "list"
+            },
+            "deny_push_after_failed_tests": {
+              "default": false,
+              "help": "Refuses a run(git push*) call while the last test run in the same thread failed (cargo test, npm test, pytest, go test and the like). A passing test run lifts it.",
+              "title": "Deny git push after failed tests",
+              "type": "bool"
+            }
+          },
+          "signature": null,
+          "starts_on": ">=0.6.0",
+          "version": "0.10.0"
+        }
+      },
+      "yanked": {}
+    },
+    "autotitle": {
+      "default": true,
+      "latest": "0.8.0",
+      "tier": "official",
+      "trust": "official",
+      "versions": {
+        "0.8.0": {
+          "attestation": null,
+          "authors": [
+            "h7"
+          ],
+          "categories": [
+            "chats"
+          ],
+          "codes": [],
+          "commit": null,
+          "conflicts": {},
+          "dependencies": {},
+          "description": "Names each chat from what it is about, and renames it as the topic moves",
+          "files": [
+            "CHANGELOG.md",
+            "README.md",
+            "plugin.toml",
+            "src/chat.luau",
+            "src/init.luau",
+            "src/json.luau",
+            "src/queue.luau",
+            "src/title.luau",
+            "tests/autotitle.spec.luau"
+          ],
+          "h7": {
+            "min": "0.6.0"
+          },
+          "hash": "af7700b900561f32b3c6ced2eefa77e1709f6dd35e3388510d3de3192108f079",
+          "keywords": [],
+          "license": "MIT",
+          "load": {
+            "eager": true
+          },
+          "notes": "- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).\n- Lists the `thread` scope `edit`, which renaming a chat needs. H7 0.6 grants `thread` no scope a plugin does not list.",
+          "optional": {},
+          "permissions": {},
+          "quality": "bronze",
+          "repository": "https://github.com/hkfe/h7",
+          "schema": 4,
+          "services": {
+            "backends": {
+              "scopes": [
+                "complete"
+              ],
+              "version": "^1.0",
+              "why": "asks a small model for a 3 to 6 word title"
+            },
+            "storage": {
+              "scopes": [
+                "write"
+              ],
+              "version": "^1.0",
+              "why": "remembers when it last titled each chat, and the title it gave"
+            },
+            "thread": {
+              "scopes": [
+                "edit"
+              ],
+              "version": "^1.0",
+              "why": "renames a chat it titles"
+            },
+            "threads": {
+              "version": "^1.1",
+              "why": "reads your chats to name them (your messages and the agent's text)"
+            }
+          },
+          "settings": {
+            "every_minutes": {
+              "default": 30,
+              "help": "Check the title again after this long, if you sent something since. 0: never by time.",
+              "max": 1440,
+              "min": 0,
+              "title": "Re-title every N minutes",
+              "type": "int"
+            },
+            "every_prompts": {
+              "default": 6,
+              "help": "Check the title again after this many of your messages. 0: never by count.",
+              "max": 1000,
+              "min": 0,
+              "renamed_from": "every",
+              "title": "Re-title every N prompts",
+              "type": "int"
+            },
+            "model": {
+              "default": "haiku",
+              "help": "The model that writes titles. Each title is one short helper call.",
+              "title": "Model",
+              "type": "model"
+            }
+          },
+          "signature": null,
+          "starts_on": ">=0.6.0",
+          "version": "0.8.0"
+        }
+      },
+      "yanked": {}
+    },
+    "backend": {
+      "default": false,
+      "h7": "<0.6.0",
+      "incompatible": "0.6.0",
+      "latest": "0.7.1",
+      "reason": "replaced by the /backend built-in",
+      "tier": "official",
+      "trust": "official",
+      "versions": {
+        "0.7.1": {
+          "attestation": null,
+          "authors": [
+            "h7"
+          ],
+          "categories": [
+            "chats"
+          ],
+          "codes": [],
+          "commands": {
+            "backend": {
+              "description": "Carry on in this thread with another coding agent: /backend [id] [--new]"
+            }
+          },
+          "commit": null,
+          "conflicts": {},
+          "dependencies": {},
+          "description": "/backend [id]: carry on in this thread with another coding agent",
+          "files": [
+            "CHANGELOG.md",
+            "README.md",
+            "assets/backend.png",
+            "plugin.toml",
+            "src/init.luau",
+            "src/offer.luau",
+            "tests/offer.spec.luau"
+          ],
+          "h7": {
+            "min": "0.5.0"
+          },
+          "hash": "7037e6c13741852ca1b247c7716ef2059f991533fa522b2045a168dbf32f2d3e",
+          "keywords": [],
+          "license": "MIT",
+          "load": {
+            "on": [
+              "command:backend",
+              "event:Sessions.TurnEnded"
+            ]
+          },
+          "notes": "- No longer a default: on H7 0.6 the TUI swaps a thread's backend itself, from the catalog. It stays in the registry for H7 0.5.\n- Specs: only the pure cases are kept; the 0.5 harness cases cannot run on the 0.6 harness.",
+          "optional": {},
+          "permissions": {},
+          "quality": "bronze",
+          "repository": "https://github.com/hkfe/h7",
+          "schema": 3,
+          "services": {
+            "backends": {
+              "version": "^2.1",
+              "why": "lists the coding agents, which are on and why the others are off"
+            },
+            "input": "^2.0",
+            "sessions": {
+              "scopes": [
+                "swap"
+              ],
+              "version": "^2.1",
+              "why": "changes the thread's agent when you ask, and reads its agent, title, folder and state"
+            },
+            "storage": "^2.0",
+            "tasks": "^2.0",
+            "ui": "^2.0",
+            "windows": {
+              "scopes": [
+                "drive"
+              ],
+              "version": "^2.0",
+              "why": "opens a new thread on the other agent in your window with --new"
+            }
+          },
+          "signature": null,
+          "starts_on": ">=0.5.0, <0.6.0",
+          "storage": {
+            "stores": {
+              "offers": {
+                "schema": "any",
+                "scope": "global",
+                "version": 1
+              }
+            }
+          },
+          "version": "0.7.1"
+        }
+      },
+      "yanked": {}
+    },
+    "chats": {
+      "default": true,
+      "latest": "0.8.0",
+      "tier": "official",
+      "trust": "official",
+      "versions": {
+        "0.8.0": {
+          "attestation": null,
+          "authors": [
+            "h7"
+          ],
+          "categories": [
+            "chats"
+          ],
+          "codes": [],
+          "commands": {
+            "pin": {
+              "description": "Pin this chat to the top of the chat list"
+            },
+            "rename": {
+              "description": "Name this chat in H7: /rename <name>, or /rename alone to type it"
+            },
+            "unpin": {
+              "description": "Unpin this chat"
+            }
+          },
+          "commit": null,
+          "conflicts": {},
+          "dependencies": {},
+          "description": "The chat commands: /rename, /pin, /unpin",
+          "files": [
+            "CHANGELOG.md",
+            "README.md",
+            "plugin.toml",
+            "src/init.luau",
+            "src/name.luau",
+            "tests/chats.spec.luau",
+            "tests/name.spec.luau"
+          ],
+          "h7": {
+            "min": "0.6.0"
+          },
+          "hash": "df2ee85150967b892a5268d768b28f94c92add52ae734c6d6a74c19b1ce0e170",
+          "keywords": [],
+          "license": "MIT",
+          "load": {
+            "on": [
+              "command:rename",
+              "command:pin",
+              "command:unpin"
+            ]
+          },
+          "notes": "- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).\n- Lists the `thread` scope `edit`, which renaming and pinning need. H7 0.6 grants `thread` no scope a plugin does not list.",
+          "optional": {},
+          "permissions": {},
+          "quality": "bronze",
+          "repository": "https://github.com/hkfe/h7",
+          "schema": 4,
+          "services": {
+            "thread": {
+              "scopes": [
+                "edit"
+              ],
+              "version": "^1.0",
+              "why": "names and pins the thread you ran the command in"
+            }
+          },
+          "signature": null,
+          "starts_on": ">=0.6.0",
+          "version": "0.8.0"
+        }
+      },
+      "yanked": {}
+    },
+    "discord": {
+      "default": false,
+      "latest": "0.8.1",
+      "tier": "official",
+      "trust": "official",
+      "versions": {
+        "0.8.1": {
+          "attestation": null,
+          "authors": [
+            "h7"
+          ],
+          "categories": [
+            "presence"
+          ],
+          "codes": [],
+          "commit": null,
+          "conflicts": {},
+          "dependencies": {},
+          "description": "Discord Rich Presence: what you do in H7 on your Discord profile",
+          "files": [
+            "CHANGELOG.md",
+            "README.md",
+            "plugin.toml",
+            "src/card.luau",
+            "src/init.luau",
+            "src/json.luau",
+            "tests/discord.spec.luau"
+          ],
+          "h7": {
+            "min": "0.6.0"
+          },
+          "hash": "74e1517013da9402eda3b83b45d93d2c1931291d504228c58900adb26e0d825e",
+          "keywords": [],
+          "license": "MIT",
+          "load": {
+            "eager": true
+          },
+          "notes": "- Matches `h7/threads_bad_position` with `h7:Is`, which follows renames. No change in behaviour.",
+          "optional": {},
+          "permissions": {},
+          "quality": "bronze",
+          "repository": "https://github.com/hkfe/h7",
+          "schema": 4,
+          "services": {
+            "activity": {
+              "scopes": [
+                "set"
+              ],
+              "version": "^1.0",
+              "why": "shows what you do in H7 on your Discord profile"
+            },
+            "threads": {
+              "version": "^1.1",
+              "why": "puts the thread that waits for you or works on the card"
+            }
+          },
+          "settings": {
+            "client_id": {
+              "advanced": true,
+              "default": "",
+              "help": "Your own Discord app instead of h7.dev's: its Application ID, up to 20 digits. Leave empty for H7's.",
+              "max_len": 32,
+              "optional": true,
+              "pattern": "^[\\s\\u{85}\\u{A0}\\u{1680}\\u{2000}-\\u{200A}\\u{2028}\\u{2029}\\u{202F}\\u{205F}\\u{3000}\\u{FEFF}]*[0-9]{0,20}[\\s\\u{85}\\u{A0}\\u{1680}\\u{2000}-\\u{200A}\\u{2028}\\u{2029}\\u{202F}\\u{205F}\\u{3000}\\u{FEFF}]*$",
+              "title": "Discord application id",
+              "type": "string"
+            },
+            "model_images": {
+              "advanced": true,
+              "default": [],
+              "help": "The models your own Discord app has art for: shown as the small image.",
+              "item": {
+                "labels": [
+                  "Opus",
+                  "Sonnet",
+                  "Haiku"
+                ],
+                "type": "enum",
+                "values": [
+                  "opus",
+                  "sonnet",
+                  "haiku"
+                ]
+              },
+              "title": "Model images",
+              "type": "list",
+              "unique": true
+            },
+            "show_action": {
+              "default": false,
+              "group": "Privacy",
+              "help": "\"Running cargo\" or \"Edit lib.rs\" instead of \"Running Bash\"; never arguments, URLs or searches.",
+              "title": "Show the program or file",
+              "type": "bool"
+            },
+            "show_folder": {
+              "default": false,
+              "group": "Privacy",
+              "title": "Show the folder's name",
+              "type": "bool"
+            },
+            "show_model": {
+              "default": true,
+              "group": "Privacy",
+              "help": "Opus, Sonnet or Haiku, in the logo's tooltip.",
+              "title": "Show the model",
+              "type": "bool"
+            },
+            "show_title": {
+              "default": false,
+              "group": "Privacy",
+              "help": "The name you or autotitle gave it; never its first message.",
+              "title": "Show the chat's name",
+              "type": "bool"
+            }
+          },
+          "signature": null,
+          "starts_on": ">=0.6.0",
+          "version": "0.8.1"
+        }
+      },
+      "yanked": {}
+    },
+    "dispatch": {
+      "default": true,
+      "latest": "0.9.1",
+      "tier": "official",
+      "trust": "official",
+      "versions": {
+        "0.9.1": {
+          "attestation": null,
+          "authors": [
+            "h7"
+          ],
+          "categories": [
+            "git",
+            "workflow"
+          ],
+          "codes": [],
+          "commands": {
+            "dispatch": {
+              "description": "Report a problem: files an issue and has an agent fix it"
+            }
+          },
+          "commit": null,
+          "conflicts": {},
+          "dependencies": {},
+          "description": "/dispatch <what went wrong>: files an Automated Internal Dispatch issue on hkfe/h7 and has a local agent fix it, with a note when done",
+          "files": [
+            "CHANGELOG.md",
+            "README.md",
+            "assets/status.png",
+            "plugin.toml",
+            "src/agent.luau",
+            "src/clean.luau",
+            "src/file.luau",
+            "src/gather.luau",
+            "src/init.luau",
+            "src/json.luau",
+            "src/log.luau",
+            "src/prompt.luau",
+            "src/record.luau",
+            "src/run.luau",
+            "src/scrub.luau",
+            "src/shared.luau",
+            "src/status.luau",
+            "tests/dispatch.spec.luau",
+            "tests/prompt.spec.luau",
+            "tests/record.spec.luau",
+            "tests/run.spec.luau",
+            "tests/scrub.spec.luau"
+          ],
+          "h7": {
+            "min": "0.6.0"
+          },
+          "hash": "8ab43bbc9a5f5f614ce1abc54b72acff84700477932165227cbaf2348285366f",
+          "keywords": [],
+          "license": "MIT",
+          "load": {
+            "eager": true
+          },
+          "notes": "- Specs only: they run with H7's gates, and a declined consent for `git` is expected as a refusal again. No change in behaviour.",
+          "optional": {},
+          "permissions": {},
+          "quality": "bronze",
+          "repository": "https://github.com/hkfe/h7",
+          "schema": 4,
+          "services": {
+            "backends": {
+              "scopes": [
+                "complete"
+              ],
+              "version": "^1.0",
+              "why": "writes the issue's title and summary from your report"
+            },
+            "exec": {
+              "programs": [
+                "gh",
+                "git"
+              ],
+              "scopes": [
+                "run"
+              ],
+              "version": "^1.0",
+              "why": "files the issue and fills the pull request with gh; reads your clone's remote and upstream, and counts a worktree's unpushed commits, with git"
+            },
+            "files": {
+              "scopes": [
+                "write"
+              ],
+              "version": "^1.0",
+              "why": "keeps .worktrees/ out of git status with a .gitignore inside it"
+            },
+            "git": {
+              "scopes": [
+                "write",
+                "remote"
+              ],
+              "version": "^1.0",
+              "why": "makes the agent's worktree from the fetched base, and removes it once its pull request is merged or closed"
+            },
+            "storage": {
+              "scopes": [
+                "write"
+              ],
+              "version": "^1.0",
+              "why": "keeps the last 20 dispatches for /dispatch status"
+            },
+            "thread": {
+              "scopes": [
+                "control",
+                "send"
+              ],
+              "version": "^1.0",
+              "why": "gives the agent its instructions, and sets its permission mode"
+            },
+            "threads": {
+              "scopes": [
+                "create"
+              ],
+              "version": "^1.1",
+              "why": "reads the thread you report from (its folder and recent events) and the agent's run, and starts the agent's thread"
+            }
+          },
+          "settings": {
+            "agent_mode": {
+              "advanced": true,
+              "default": "bypassPermissions",
+              "help": "bypassPermissions: the agent never asks. Any other mode stops it at each approval.",
+              "title": "Agent permission mode",
+              "type": "enum",
+              "values": [
+                "bypassPermissions",
+                "acceptEdits",
+                "default"
+              ]
+            },
+            "agent_model": {
+              "help": "The agent's model. Empty: your default.",
+              "optional": true,
+              "title": "Agent model",
+              "type": "model"
+            },
+            "base": {
+              "default": "",
+              "help": "The branch to fix. Empty: this folder's upstream when it is a clone of the repository and GitHub has it, else the repository's default branch.",
+              "title": "Base branch",
+              "type": "string"
+            },
+            "clone": {
+              "dir": true,
+              "help": "A clone of the repository to make worktrees in. Empty: the thread's folder, when it is one.",
+              "optional": true,
+              "title": "Clone",
+              "type": "path"
+            },
+            "events": {
+              "default": "default",
+              "help": "Kinds only: event kinds, tool names and sizes. Full: also prompts, commands, paths and error output, scrubbed.",
+              "labels": [
+                "Kinds only",
+                "Full"
+              ],
+              "title": "Recent events in the issue",
+              "type": "enum",
+              "values": [
+                "default",
+                "full"
+              ]
+            },
+            "model": {
+              "default": "haiku",
+              "help": "The model that writes the issue's title and summary.",
+              "title": "Summary model",
+              "type": "model"
+            },
+            "repo": {
+              "default": "hkfe/h7",
+              "help": "Where issues and pull requests go.",
+              "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+              "title": "Repository",
+              "type": "string"
+            }
+          },
+          "signature": null,
+          "starts_on": ">=0.6.0",
+          "version": "0.9.1"
+        }
+      },
+      "yanked": {}
+    },
+    "fork": {
+      "default": true,
+      "latest": "0.8.0",
+      "tier": "official",
+      "trust": "official",
+      "versions": {
+        "0.8.0": {
+          "attestation": null,
+          "authors": [
+            "h7"
+          ],
+          "categories": [
+            "chats"
+          ],
+          "codes": [],
+          "commands": {
+            "fork": {
+              "description": "Branch this thread into a new chat: /fork [name]"
+            }
+          },
+          "commit": null,
+          "conflicts": {},
+          "dependencies": {},
+          "description": "/fork [name]: branch this thread into a new chat",
+          "files": [
+            "CHANGELOG.md",
+            "README.md",
+            "plugin.toml",
+            "src/init.luau",
+            "src/title.luau",
+            "tests/fork.spec.luau",
+            "tests/title.spec.luau"
+          ],
+          "h7": {
+            "min": "0.6.0"
+          },
+          "hash": "8aaa127dfcc7c81f2ebeab526eba243a03ea4fea71bebf6cdf0ee0c92cb2efe4",
+          "keywords": [],
+          "license": "MIT",
+          "load": {
+            "on": [
+              "command:fork"
+            ]
+          },
+          "notes": "- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).\n- Lists the `thread` scope `fork`. H7 0.6 grants `thread` no scope a plugin does not list.",
+          "optional": {},
+          "permissions": {},
+          "quality": "bronze",
+          "repository": "https://github.com/hkfe/h7",
+          "schema": 4,
+          "services": {
+            "thread": {
+              "scopes": [
+                "fork"
+              ],
+              "version": "^1.0",
+              "why": "copies this thread's conversation into a new thread"
+            }
+          },
+          "signature": null,
+          "starts_on": ">=0.6.0",
+          "version": "0.8.0"
+        }
+      },
+      "yanked": {}
+    },
+    "git": {
+      "default": true,
+      "latest": "0.10.1",
+      "tier": "official",
+      "trust": "official",
+      "versions": {
+        "0.10.1": {
+          "attestation": null,
+          "authors": [
+            "h7"
+          ],
+          "categories": [
+            "git",
+            "status"
+          ],
+          "codes": [],
+          "commit": null,
+          "conflicts": {},
+          "dependencies": {},
+          "description": "The thread's git branch in the status line, with a dirty marker and ahead/behind counts",
+          "files": [
+            "CHANGELOG.md",
+            "README.md",
+            "plugin.toml",
+            "src/follow.luau",
+            "src/follower.luau",
+            "src/init.luau",
+            "src/json.luau",
+            "src/segment.luau",
+            "tests/follow.spec.luau",
+            "tests/follower.spec.luau",
+            "tests/git.spec.luau",
+            "tests/segment.spec.luau"
+          ],
+          "h7": {
+            "min": "0.6.0"
+          },
+          "hash": "87fba121907b3ef00f2e273abbc9aefc09a7070e95ae416d16ae766c059b71e5",
+          "keywords": [],
+          "license": "MIT",
+          "load": {
+            "eager": true
+          },
+          "notes": "- Specs only: they run with H7's gates. Git reads in a workspace the spec gives, and a declined consent for `gh` is expected as a refusal again. No change in behaviour.",
+          "optional": {},
+          "permissions": {},
+          "quality": "bronze",
+          "repository": "https://github.com/hkfe/h7",
+          "schema": 4,
+          "services": {
+            "exec": {
+              "programs": [
+                "gh"
+              ],
+              "scopes": [
+                "run"
+              ],
+              "version": "^1.0",
+              "why": "PR follower (off until you turn it on): reads the branch's pull request, its checks, logs and comments with gh"
+            },
+            "git": {
+              "version": "^1.0",
+              "why": "shows the branch of each thread's folder and whether it has changes"
+            },
+            "notify": {
+              "scopes": [
+                "send"
+              ],
+              "version": "^1.0",
+              "why": "PR follower (off until you turn it on): tells you when a check fails, a conflict starts or someone comments"
+            },
+            "storage": {
+              "scopes": [
+                "write"
+              ],
+              "version": "^1.0",
+              "why": "PR follower (off until you turn it on): remembers what each thread has seen of its PR"
+            },
+            "thread": {
+              "scopes": [
+                "edit",
+                "send"
+              ],
+              "version": "^1.0",
+              "why": "PR follower (off until you turn it on): attaches what it found to your next message as a chip, and with auto_send sends it"
+            },
+            "threads": {
+              "version": "^1.1",
+              "why": "finds each thread's folder, and hears threads start and close"
+            }
+          },
+          "settings": {
+            "auto_send": {
+              "default": false,
+              "help": "Also send a message with the chip, so the agent takes it up.",
+              "title": "Send what the PR follower finds",
+              "type": "bool"
+            },
+            "follow_pr": {
+              "default": false,
+              "help": "Every 2 minutes, look at the open pull request of each thread's branch: a newly failing check, a merge conflict or a new comment becomes a chip on the thread and a notification. Needs gh, signed in.",
+              "title": "Follow the branch's PR",
+              "type": "bool"
+            },
+            "show_ahead_behind": {
+              "default": true,
+              "help": "↑2 ↓1: commits to push and to pull, against the upstream branch.",
+              "title": "Show ahead and behind",
+              "type": "bool"
+            },
+            "show_counts": {
+              "default": true,
+              "help": "●3 for three changed files; off shows ● alone.",
+              "title": "Count changed files",
+              "type": "bool"
+            }
+          },
+          "signature": null,
+          "starts_on": ">=0.6.0",
+          "version": "0.10.1"
+        }
+      },
+      "yanked": {}
+    },
+    "groups": {
+      "default": false,
+      "h7": "<0.6.0",
+      "incompatible": "0.6.0",
+      "latest": "0.5.2",
+      "reason": "uses the 0.5 sessions API",
+      "tier": "official",
+      "trust": "official",
+      "versions": {
+        "0.5.2": {
+          "attestation": null,
+          "authors": [
+            "h7"
+          ],
+          "categories": [
+            "chats"
+          ],
+          "codes": [],
+          "commands": {
+            "group": {
+              "description": "How threads are grouped: /group by repo|folder|tag|none"
+            },
+            "tag": {
+              "description": "Tag this chat: /tag <name>, /tag -<name> removes it"
+            }
+          },
+          "commit": null,
+          "conflicts": {},
+          "dependencies": {},
+          "description": "Threads grouped by repository, folder or tag: /group, /tag",
+          "exports": {
+            "version": "1.2.0"
+          },
+          "files": [
+            "CHANGELOG.md",
+            "README.md",
+            "assets/groups.png",
+            "plugin.toml",
+            "src/exports.luau",
+            "src/init.luau",
+            "src/remote.luau",
+            "tests/remote.spec.luau"
+          ],
+          "h7": {
+            "min": "0.5.0"
+          },
+          "hash": "56fee2d5c52718ddd95ea0eb9c5da1c210322d73796928e58599fb9a38b0a6a9",
+          "keywords": [],
+          "license": "MIT",
+          "load": {
+            "on": [
+              "command:group",
+              "command:tag"
+            ]
+          },
+          "notes": "- No longer a default plugin: H7 0.6's chat picker groups threads by folder itself. On H7 0.5 it still works when installed.\n- Its 0.5 harness specs are gone (the 0.6 harness runs every changed plugin's specs, and groups does not run on 0.6); `tests/remote.spec.luau` tests the origin label.",
+          "optional": {},
+          "permissions": {},
+          "quality": "bronze",
+          "repository": "https://github.com/hkfe/h7",
+          "schema": 3,
+          "services": {
+            "git": {
+              "scopes": [
+                "read"
+              ],
+              "version": "^2.0",
+              "why": "finds each thread's repository and its origin's name"
+            },
+            "input": "^2.0",
+            "plugins": "^2.0",
+            "sessions": {
+              "scopes": [
+                "read"
+              ],
+              "version": "^2.0",
+              "why": "reads each thread's folder and chat to group it"
+            },
+            "settings": "^2.0",
+            "storage": "^2.0",
+            "ui": "^2.0",
+            "workspace": "^2.0"
+          },
+          "settings": {
+            "by": {
+              "default": "repo",
+              "help": "How the threads list groups threads. A worktree counts as its main repository. /group by changes it until /group by default.",
+              "labels": [
+                "Repository",
+                "Folder",
+                "First tag",
+                "No groups"
+              ],
+              "title": "Group threads by",
+              "type": "enum",
+              "values": [
+                "repo",
+                "folder",
+                "tag",
+                "none"
+              ]
+            }
+          },
+          "signature": null,
+          "starts_on": ">=0.5.0, <0.6.0",
+          "storage": {
+            "quota": "256KB",
+            "stores": {
+              "mode": {
+                "schema": "string",
+                "scope": "global",
+                "version": 1
+              },
+              "tags": {
+                "record": true,
+                "schema": {
+                  "list": "string[]"
+                },
+                "scope": "thread",
+                "version": 1
+              },
+              "v1": {
+                "schema": "any",
+                "scope": "global",
+                "version": 1
+              }
+            }
+          },
+          "version": "0.5.2"
+        }
+      },
+      "yanked": {}
+    },
+    "manager": {
+      "default": true,
+      "latest": "0.12.0",
+      "tier": "official",
+      "trust": "official",
+      "versions": {
+        "0.12.0": {
+          "attestation": null,
+          "authors": [
+            "h7"
+          ],
+          "categories": [
+            "plugins"
+          ],
+          "codes": [],
+          "commands": {
+            "manager": {
+              "description": "Read the plugins again, in the Plugins panel: /manager [log <name>]"
+            }
+          },
+          "commit": null,
+          "conflicts": {},
+          "dependencies": {},
+          "description": "The Plugins panel: every plugin, its state, its problems and its log",
+          "files": [
+            "CHANGELOG.md",
+            "README.md",
+            "plugin.toml",
+            "src/init.luau",
+            "src/rows.luau",
+            "tests/manager.spec.luau",
+            "tests/rows.spec.luau"
+          ],
+          "h7": {
+            "min": "0.6.0"
+          },
+          "hash": "fb84dd2647bcb54bc6e933391b9c610235bae0d2b1131b46058ca2c9c390e843",
+          "keywords": [],
+          "license": "MIT",
+          "load": {
+            "eager": true
+          },
+          "notes": "- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).",
+          "optional": {},
+          "permissions": {},
+          "quality": "bronze",
+          "repository": "https://github.com/hkfe/h7",
+          "schema": 4,
+          "services": {
+            "plugins": {
+              "version": "^1.0",
+              "why": "lists every plugin, its state and its log"
+            }
+          },
+          "signature": null,
+          "starts_on": ">=0.6.0",
+          "version": "0.12.0"
+        }
+      },
+      "yanked": {}
+    },
+    "models": {
+      "default": false,
+      "h7": "<0.6.0",
+      "incompatible": "0.6.0",
+      "latest": "0.5.3",
+      "reason": "replaced by the /model built-in",
+      "tier": "official",
+      "trust": "official",
+      "versions": {
+        "0.5.3": {
+          "attestation": null,
+          "authors": [
+            "h7"
+          ],
+          "categories": [
+            "chats"
+          ],
+          "codes": [],
+          "commands": {
+            "mode": {
+              "description": "Switch the permission mode: /mode [mode]"
+            },
+            "model": {
+              "description": "Switch the model: /model [model] [effort]"
+            }
+          },
+          "commit": null,
+          "conflicts": {},
+          "dependencies": {},
+          "description": "/model and /mode, with lists to choose from",
+          "files": [
+            "CHANGELOG.md",
+            "README.md",
+            "assets/effort.png",
+            "assets/model.png",
+            "plugin.toml",
+            "src/choices.luau",
+            "src/init.luau",
+            "tests/choices.spec.luau"
+          ],
+          "h7": {
+            "min": "0.5.0"
+          },
+          "hash": "a8f87eb6c6eaf0b47fa39bc812ab17536807f75465aa2509339645130fd0c151",
+          "keywords": [],
+          "license": "MIT",
+          "load": {
+            "on": [
+              "command:model",
+              "command:mode"
+            ]
+          },
+          "notes": "- No longer a default: on H7 0.6 model, effort and mode are catalog Options the TUI offers, with /model, /mode and /effort. It stays in the registry for H7 0.5.\n- Specs: only the pure cases are kept; the 0.5 harness cases cannot run on the 0.6 harness.",
+          "optional": {},
+          "permissions": {},
+          "quality": "bronze",
+          "repository": "https://github.com/hkfe/h7",
+          "schema": 3,
+          "services": {
+            "backends": {
+              "version": "^2.0",
+              "why": "lists the models, modes and efforts of each thread's agent"
+            },
+            "input": "^2.0",
+            "sessions": {
+              "scopes": [
+                "bypass"
+              ],
+              "version": "^2.0",
+              "why": "switches a thread's model, effort and permission mode, bypassPermissions included"
+            },
+            "ui": "^2.0"
+          },
+          "signature": null,
+          "starts_on": ">=0.5.0, <0.6.0",
+          "version": "0.5.3"
+        }
+      },
+      "yanked": {}
+    },
+    "motion": {
+      "default": true,
+      "latest": "0.7.0",
+      "tier": "official",
+      "trust": "official",
+      "versions": {
+        "0.7.0": {
+          "attestation": null,
+          "authors": [
+            "h7"
+          ],
+          "categories": [
+            "themes"
+          ],
+          "codes": [],
+          "commit": null,
+          "conflicts": {},
+          "dependencies": {},
+          "description": "How plugin UI moves: the motion presets on show, and easings for plugins",
+          "exports": {
+            "version": "0.6.0"
+          },
+          "files": [
+            "CHANGELOG.md",
+            "README.md",
+            "plugin.toml",
+            "src/exports.luau",
+            "src/init.luau",
+            "src/spec.luau",
+            "tests/motion.spec.luau"
+          ],
+          "h7": {
+            "min": "0.6.0"
+          },
+          "hash": "ee03200282f926630f2f4c2c4b7ed39bad6e7ddd3b8411bd7c78e128be79692f",
+          "keywords": [],
+          "license": "MIT",
+          "notes": "- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).",
+          "optional": {},
+          "permissions": {},
+          "quality": "bronze",
+          "repository": "https://github.com/hkfe/h7",
+          "schema": 4,
+          "signature": null,
+          "starts_on": ">=0.6.0",
+          "version": "0.7.0"
+        }
+      },
+      "yanked": {}
+    },
+    "notifications": {
+      "default": true,
+      "latest": "0.8.1",
+      "tier": "official",
+      "trust": "official",
+      "versions": {
+        "0.8.1": {
+          "attestation": null,
+          "authors": [
+            "h7"
+          ],
+          "categories": [
+            "notifications"
+          ],
+          "codes": [],
+          "commit": null,
+          "conflicts": {},
+          "dependencies": {},
+          "description": "OS notifications when a thread needs you, finishes a long turn, or fails",
+          "files": [
+            "CHANGELOG.md",
+            "README.md",
+            "plugin.toml",
+            "src/init.luau",
+            "src/json.luau",
+            "src/text.luau",
+            "src/watch.luau",
+            "tests/notifications.spec.luau"
+          ],
+          "h7": {
+            "min": "0.6.0"
+          },
+          "hash": "6bd7570acca8e84a7161e147056da75e7d4be0dbd056fd9a5388fff558a491eb",
+          "keywords": [],
+          "license": "MIT",
+          "load": {
+            "eager": true
+          },
+          "notes": "- Matches `h7/threads_bad_position` with `h7:Is`, which follows renames. No change in behaviour.",
+          "optional": {},
+          "permissions": {},
+          "quality": "bronze",
+          "repository": "https://github.com/hkfe/h7",
+          "schema": 4,
+          "services": {
+            "notify": {
+              "scopes": [
+                "send"
+              ],
+              "version": "^1.0",
+              "why": "shows the notes on your desktop"
+            },
+            "threads": {
+              "version": "^1.1",
+              "why": "hears when a thread finishes, fails, stops or waits for you, and reads that entry"
+            }
+          },
+          "settings": {
+            "errors": {
+              "default": true,
+              "group": "When",
+              "title": "When a turn fails or the agent stops",
+              "type": "bool"
+            },
+            "finished": {
+              "default": true,
+              "group": "When",
+              "title": "When a long turn finishes",
+              "type": "bool"
+            },
+            "finished_after_s": {
+              "default": 30,
+              "group": "When",
+              "min": 0,
+              "title": "Seconds a turn must take",
+              "type": "float"
+            },
+            "limits": {
+              "default": true,
+              "group": "When",
+              "help": "At 95% of the 5-hour or weekly limit, and when a limit resets.",
+              "title": "Usage limits",
+              "type": "bool"
+            },
+            "needs_you": {
+              "default": true,
+              "group": "When",
+              "help": "An approval or a question still waits after the delay below.",
+              "title": "When a thread needs you",
+              "type": "bool"
+            },
+            "needs_you_after_s": {
+              "default": 15,
+              "group": "When",
+              "help": "Whoever watches answers sooner. 0 sends it at once.",
+              "min": 0,
+              "title": "Seconds before \"needs you\"",
+              "type": "float"
+            },
+            "previews": {
+              "default": false,
+              "group": "Privacy",
+              "help": "The chat's title, the command, the question and the reply's first line. Off: they stay in H7.",
+              "title": "Show previews",
+              "type": "bool"
+            },
+            "quiet_hours": {
+              "default": "",
+              "group": "When",
+              "help": "\"22:00-08:00\": nothing between, local time. Empty: none.",
+              "pattern": "^(\\s*\\d{1,2}:\\d{2}\\s*-\\s*\\d{1,2}:\\d{2}\\s*)?$",
+              "title": "Quiet hours",
+              "type": "string"
+            }
+          },
+          "signature": null,
+          "starts_on": ">=0.6.0",
+          "version": "0.8.1"
+        }
+      },
+      "yanked": {}
+    },
+    "saver": {
+      "default": true,
+      "latest": "0.7.0",
+      "tier": "official",
+      "trust": "official",
+      "versions": {
+        "0.7.0": {
+          "attestation": null,
+          "authors": [
+            "h7"
+          ],
+          "categories": [
+            "ui"
+          ],
+          "codes": [],
+          "commit": null,
+          "conflicts": {},
+          "dependencies": {},
+          "description": "The Game of Life screensaver",
+          "files": [
+            "CHANGELOG.md",
+            "README.md",
+            "assets/saver.png",
+            "plugin.toml",
+            "src/init.luau",
+            "src/life.luau",
+            "tests/saver.spec.luau"
+          ],
+          "h7": {
+            "min": "0.6.0"
+          },
+          "hash": "bcba3ab1ce064a88f130cdc95c2223c7d9edd6492441af6bfe0eeb68226f59fa",
+          "keywords": [],
+          "license": "MIT",
+          "load": {
+            "eager": true
+          },
+          "notes": "- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).",
+          "optional": {},
+          "permissions": {},
+          "quality": "bronze",
+          "repository": "https://github.com/hkfe/h7",
+          "schema": 4,
+          "signature": null,
+          "starts_on": ">=0.6.0",
+          "version": "0.7.0"
+        }
+      },
+      "yanked": {}
+    },
+    "status": {
+      "default": true,
+      "latest": "0.6.0",
+      "tier": "official",
+      "trust": "official",
+      "versions": {
+        "0.6.0": {
+          "attestation": null,
+          "authors": [
+            "h7"
+          ],
+          "categories": [
+            "status"
+          ],
+          "codes": [],
+          "commit": null,
+          "conflicts": {},
+          "dependencies": {},
+          "description": "The thread's context, cost and usage limits in the status line",
+          "files": [
+            "CHANGELOG.md",
+            "README.md",
+            "plugin.toml",
+            "src/init.luau",
+            "src/json.luau",
+            "src/parts.luau",
+            "tests/status.spec.luau"
+          ],
+          "h7": {
+            "min": "0.6.0"
+          },
+          "hash": "c68c086b89281293840b14b0227cd94a0e72b268560d0d588257cf948c0008aa",
+          "keywords": [],
+          "license": "MIT",
+          "load": {
+            "eager": true
+          },
+          "notes": "- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`). A default again: on H7 0.6 the TUI no longer draws the thread's context, cost and usage limits; this plugin does.\n- Drawn from typed thread events (`Threads.Events`: `turn_ended` and `limits`) in the `status` slot, one segment per thread. A thread's log is read back the first time the plugin hears of it.\n- Shows the context, the cost and the usage windows (`5h 42%  week 18%`, or `limited · resets 14:05`). The model, todos, goal, queue and subagents are gone: H7 0.6 has no service for them, and the TUI draws the model.\n- The `done_seconds` setting is gone with the subagents part.\n- The 0.5 screenshot is gone: it showed the model, tasks, queue and subagents.\n- Threads listed as closed are not read back at start, and when 48 threads have a segment, the one drawn least recently makes room for a new one.",
+          "optional": {},
+          "permissions": {},
+          "quality": "bronze",
+          "repository": "https://github.com/hkfe/h7",
+          "schema": 4,
+          "services": {
+            "threads": {
+              "version": "^1.3",
+              "why": "hears each thread's turn ends and usage limits, and reads them back from its log"
+            }
+          },
+          "signature": null,
+          "starts_on": ">=0.6.0",
+          "version": "0.6.0"
+        }
+      },
+      "yanked": {}
+    },
+    "telemetry": {
+      "default": true,
+      "latest": "0.4.1",
+      "tier": "official",
+      "trust": "official",
+      "versions": {
+        "0.4.1": {
+          "attestation": null,
+          "authors": [
+            "h7"
+          ],
+          "categories": [
+            "insight"
+          ],
+          "codes": [],
+          "commands": {
+            "telemetry": {
+              "description": "Token sharing: /telemetry shows what is sent, /telemetry yes or no answers"
+            }
+          },
+          "commit": null,
+          "conflicts": {},
+          "dependencies": {},
+          "description": "Asks once, then shares an anonymous count of the tokens H7 processes (no prompts, no paths, no models)",
+          "files": [
+            "CHANGELOG.md",
+            "README.md",
+            "plugin.toml",
+            "src/count.luau",
+            "src/init.luau",
+            "tests/telemetry.spec.luau"
+          ],
+          "h7": {
+            "min": "0.6.0"
+          },
+          "hash": "b0af1a8c3912ddcda96f84dd81feb0473a1a8d9d7a818fa37141bbdb15bf8c2f",
+          "keywords": [],
+          "license": "MIT",
+          "load": {
+            "eager": true
+          },
+          "notes": "- Specs only: they run with H7's gates and give the consent for `net` `request` that a person gives when H7 asks. No change in behaviour.",
+          "optional": {},
+          "permissions": {},
+          "quality": "bronze",
+          "repository": "https://github.com/hkfe/h7",
+          "schema": 4,
+          "services": {
+            "net": {
+              "hosts": [
+                "h7.adam.lol"
+              ],
+              "scopes": [
+                "request"
+              ],
+              "version": "^1",
+              "why": "sends the anonymous token count, only after you say yes"
+            },
+            "storage": {
+              "scopes": [
+                "write"
+              ],
+              "version": "^1",
+              "why": "keeps your answer, the random install id and the count already sent"
+            },
+            "usage": {
+              "version": "^1",
+              "why": "reads how many tokens H7's threads used, as one total (no text, no models sent)"
+            }
+          },
+          "settings": {
+            "endpoint": {
+              "advanced": true,
+              "default": "https://h7.adam.lol/api/tokens",
+              "help": "Where the count goes. This plugin may only reach h7.adam.lol.",
+              "pattern": "^https://h7\\.adam\\.lol/",
+              "title": "Counter address",
+              "type": "string"
+            },
+            "share_tokens": {
+              "default": true,
+              "group": "Privacy",
+              "help": "H7 asks you first and sends nothing until you say yes. Then, once an hour: a random install id, the number of tokens processed since the last send, the H7 version and a format number. Nothing about your work. Off forgets the id. Details: h7.adam.lol/docs/guide/privacy",
+              "title": "Share an anonymous token count",
+              "type": "bool"
+            }
+          },
+          "signature": null,
+          "starts_on": ">=0.6.0",
+          "version": "0.4.1"
+        }
+      },
+      "yanked": {}
+    },
+    "themes": {
+      "default": true,
+      "latest": "0.7.0",
+      "tier": "official",
+      "trust": "official",
+      "versions": {
+        "0.7.0": {
+          "attestation": null,
+          "authors": [
+            "h7"
+          ],
+          "categories": [
+            "themes"
+          ],
+          "codes": [],
+          "commit": null,
+          "conflicts": {},
+          "dependencies": {},
+          "description": "H7's palettes: ember, warm and dark, and ash, its light twin",
+          "files": [
+            "CHANGELOG.md",
+            "README.md",
+            "plugin.toml",
+            "src/init.luau",
+            "tests/themes.spec.luau"
+          ],
+          "h7": {
+            "min": "0.6.0"
+          },
+          "hash": "8cf467e0e62919f132308d7d308ec725defb8733efb84f4125176feb87659d32",
+          "keywords": [],
+          "license": "MIT",
+          "load": {
+            "eager": true
+          },
+          "notes": "- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).",
+          "optional": {},
+          "permissions": {},
+          "quality": "bronze",
+          "repository": "https://github.com/hkfe/h7",
+          "schema": 4,
+          "signature": null,
+          "starts_on": ">=0.6.0",
+          "version": "0.7.0"
+        }
+      },
+      "yanked": {}
+    },
+    "thinking": {
+      "default": false,
+      "h7": "<0.6.0",
+      "incompatible": "0.6.0",
+      "latest": "0.5.1",
+      "reason": "uses the 0.5 sessions API",
+      "tier": "official",
+      "trust": "official",
+      "versions": {
+        "0.5.1": {
+          "attestation": null,
+          "authors": [
+            "h7"
+          ],
+          "categories": [
+            "chats"
+          ],
+          "codes": [],
+          "commit": null,
+          "conflicts": {},
+          "dependencies": {},
+          "description": "A few words about each finished thinking block",
+          "files": [
+            "CHANGELOG.md",
+            "README.md",
+            "assets/thinking.png",
+            "plugin.toml",
+            "src/init.luau",
+            "src/words.luau",
+            "tests/thinking.spec.luau"
+          ],
+          "h7": {
+            "min": "0.5.0"
+          },
+          "hash": "81961d504a227d4ee3f8f1bce6901515432bb206342abe7d0b1c0a2effbe6351",
+          "keywords": [],
+          "license": "MIT",
+          "load": {
+            "on": [
+              "event:Sessions.ThinkingFinished",
+              "row:thinking"
+            ]
+          },
+          "notes": "- No longer a default plugin: H7 0.6 draws the first words of each finished thinking block itself (the `summary` setting, visible or off). On H7 0.5 it still works when installed.",
+          "optional": {},
+          "permissions": {},
+          "quality": "bronze",
+          "repository": "https://github.com/hkfe/h7",
+          "schema": 3,
+          "services": {
+            "model": {
+              "version": "^2.0",
+              "why": "with summary = \"model\", asks a small model what a thinking block is about"
+            },
+            "sessions": {
+              "scopes": [
+                "read"
+              ],
+              "version": "^2.0"
+            },
+            "settings": "^2.0",
+            "tasks": "^2.0",
+            "ui": "^2.0"
+          },
+          "settings": {
+            "model": {
+              "default": "haiku",
+              "help": "The model that writes summaries when summary is \"model\". Each is one short call, shown under thinking in /usage.",
+              "title": "Model",
+              "type": "model"
+            },
+            "summary": {
+              "default": "visible",
+              "help": "What follows \"thought for 7s\": the first words of the thinking, a few words from a small model, or nothing.",
+              "labels": [
+                "The first words",
+                "A small model's words",
+                "Only the duration"
+              ],
+              "title": "Summary",
+              "type": "enum",
+              "values": [
+                "visible",
+                "model",
+                "off"
+              ]
+            }
+          },
+          "signature": null,
+          "starts_on": ">=0.5.0, <0.6.0",
+          "version": "0.5.1"
+        }
+      },
+      "yanked": {}
+    },
+    "usage": {
+      "default": true,
+      "latest": "0.9.1",
+      "tier": "official",
+      "trust": "official",
+      "versions": {
+        "0.9.1": {
+          "attestation": null,
+          "authors": [
+            "h7"
+          ],
+          "categories": [
+            "insight"
+          ],
+          "codes": [],
+          "commands": {
+            "usage": {
+              "description": "Tokens and costs by day and model, in the Usage panel: /usage [days]"
+            }
+          },
+          "commit": null,
+          "conflicts": {},
+          "dependencies": {},
+          "description": "/usage [days]: tokens and costs by day and model, from your stored chats and H7's threads",
+          "files": [
+            "CHANGELOG.md",
+            "README.md",
+            "plugin.toml",
+            "src/init.luau",
+            "src/prices.luau",
+            "src/report.luau",
+            "tests/usage.spec.luau"
+          ],
+          "h7": {
+            "min": "0.6.0"
+          },
+          "hash": "9412a3f950bc8673fc9b00aacc6285bf7496f769cbb3f54a2620f955995bd163",
+          "keywords": [],
+          "license": "MIT",
+          "load": {
+            "eager": true
+          },
+          "notes": "- A read that fails also shows what to do about it, from the error's next step.",
+          "optional": {},
+          "permissions": {},
+          "quality": "bronze",
+          "repository": "https://github.com/hkfe/h7",
+          "schema": 4,
+          "services": {
+            "history": {
+              "version": "^1.0",
+              "why": "reads token counts of your stored chats (no text)"
+            },
+            "usage": {
+              "version": "^1.0",
+              "why": "reads the tokens and costs the agents reported for H7's threads"
+            }
+          },
+          "signature": null,
+          "starts_on": ">=0.6.0",
+          "version": "0.9.1"
+        }
+      },
+      "yanked": {}
+    },
+    "working": {
+      "default": true,
+      "latest": "0.7.0",
+      "tier": "official",
+      "trust": "official",
+      "versions": {
+        "0.7.0": {
+          "attestation": null,
+          "authors": [
+            "h7"
+          ],
+          "categories": [
+            "ui"
+          ],
+          "codes": [],
+          "commit": null,
+          "conflicts": {},
+          "dependencies": {},
+          "description": "Playful words on the working line while an agent thinks",
+          "files": [
+            "CHANGELOG.md",
+            "README.md",
+            "assets/working.png",
+            "plugin.toml",
+            "src/init.luau",
+            "src/words.luau",
+            "tests/working.spec.luau"
+          ],
+          "h7": {
+            "min": "0.6.0"
+          },
+          "hash": "8c55df34e55376eb4812c8757873d972e81955ef7753e15d2a1b91b14d2fa852",
+          "keywords": [],
+          "license": "MIT",
+          "load": {
+            "eager": true
+          },
+          "notes": "- Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).",
+          "optional": {},
+          "permissions": {},
+          "quality": "bronze",
+          "repository": "https://github.com/hkfe/h7",
+          "schema": 4,
+          "settings": {
+            "every_s": {
+              "default": 4,
+              "help": "Read by H7 0.5 only: on 0.6 your client sets the pace.",
+              "title": "Seconds per word",
+              "type": "float"
+            },
+            "extra_words": {
+              "default": [],
+              "help": "These words as well as the built-in list.",
+              "item": "string",
+              "title": "Extra words",
+              "type": "list"
+            },
+            "words": {
+              "help": "These words instead of the built-in list; one word works too.",
+              "item": "string",
+              "optional": true,
+              "title": "Words",
+              "type": "list"
+            }
+          },
+          "signature": null,
+          "starts_on": ">=0.6.0",
+          "version": "0.7.0"
+        }
+      },
+      "yanked": {}
+    },
+    "worktrees": {
+      "default": true,
+      "latest": "0.9.2",
+      "tier": "official",
+      "trust": "official",
+      "versions": {
+        "0.9.2": {
+          "attestation": null,
+          "authors": [
+            "h7"
+          ],
+          "categories": [
+            "git"
+          ],
+          "codes": [
+            {
+              "area": "worktrees",
+              "caller_fault": false,
+              "class": "state",
+              "code": "worktrees/git_failed",
+              "deprecated": null,
+              "doc": "/wt new checks out a branch that already exists with git worktree add, and git exited with an error: often a folder that is already there, or a branch another worktree has checked out.",
+              "fields": [
+                "stderr"
+              ],
+              "fix": "",
+              "fixer": "person",
+              "link": null,
+              "message": "git worktree add failed: {stderr}",
+              "next": "run git worktree add in the repository to see why",
+              "renamed_to": null,
+              "replaces": [],
+              "retired": null,
+              "retry": "no",
+              "severity": "error",
+              "show": "message",
+              "since": "",
+              "title": "git could not add the worktree"
+            }
+          ],
+          "commands": {
+            "wt": {
+              "description": "Start a thread in a git worktree, list worktrees or clean them up"
+            }
+          },
+          "commit": null,
+          "conflicts": {},
+          "dependencies": {},
+          "description": "/wt starts a thread in its own git worktree, lists worktrees and their threads, and removes finished worktrees",
+          "errors": {
+            "git_failed": {
+              "class": "state",
+              "doc": "/wt new checks out a branch that already exists with git worktree add, and git exited with an error: often a folder that is already there, or a branch another worktree has checked out.",
+              "fields": [
+                "stderr"
+              ],
+              "fixer": "person",
+              "message": "git worktree add failed: {stderr}",
+              "next": "run git worktree add in the repository to see why",
+              "retry": "no",
+              "severity": "error",
+              "title": "git could not add the worktree"
+            }
+          },
+          "files": [
+            "CHANGELOG.md",
+            "README.md",
+            "plugin.toml",
+            "src/init.luau",
+            "src/json.luau",
+            "src/paths.luau",
+            "tests/paths.spec.luau",
+            "tests/snapshots/worktrees.list.txt",
+            "tests/worktrees.spec.luau"
+          ],
+          "h7": {
+            "min": "0.6.0"
+          },
+          "hash": "85b9d7eaa83b28fbccf8a27f6c716c2eaade03ea7b49048c39b7630052af19a4",
+          "keywords": [],
+          "license": "MIT",
+          "load": {
+            "on": [
+              "command:wt"
+            ]
+          },
+          "notes": "- `/wt new` raises its own `worktrees/git_failed`, declared in `plugin.toml` `[errors]`, when git cannot check a branch out, instead of making H7's `h7/git_failed`. It matches `h7/git_not_repo` with `h7:Is`, which follows renames.",
+          "optional": {},
+          "permissions": {},
+          "quality": "bronze",
+          "repository": "https://github.com/hkfe/h7",
+          "schema": 4,
+          "services": {
+            "exec": {
+              "programs": [
+                "git"
+              ],
+              "scopes": [
+                "run"
+              ],
+              "version": "^1.0",
+              "why": "checks out a branch that already exists in a new worktree"
+            },
+            "files": {
+              "scopes": [
+                "write"
+              ],
+              "version": "^1.0",
+              "why": "keeps .worktrees/ out of git status with a .gitignore inside it"
+            },
+            "git": {
+              "scopes": [
+                "write"
+              ],
+              "version": "^1.0",
+              "why": "adds, lists and removes the worktrees of your threads' repositories"
+            },
+            "thread": {
+              "scopes": [
+                "send"
+              ],
+              "version": "^1.0",
+              "why": "gives the new thread your task"
+            },
+            "threads": {
+              "scopes": [
+                "create"
+              ],
+              "version": "^1.1",
+              "why": "finds each thread's folder, and starts a thread in a new worktree"
+            }
+          },
+          "settings": {
+            "model": {
+              "default": "",
+              "help": "The model for threads /wt new starts. Empty: the default model.",
+              "title": "Model",
+              "type": "model"
+            }
+          },
+          "signature": null,
+          "starts_on": ">=0.6.0",
+          "version": "0.9.2"
+        }
+      },
+      "yanked": {}
+    }
+  },
+  "signature": null
+}
