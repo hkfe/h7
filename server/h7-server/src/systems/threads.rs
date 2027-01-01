@@ -15,12 +15,14 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use h7_backend_contract::Reach;
+use h7_backend_runtime::McpServer;
 use h7_backend_runtime::helper::{CliHelpers, Helpers, NoHelpers};
 use h7_errors::{Coded, H7Error};
 use h7_identity::{KeyKind, KeyStore, Keyring, TrustedIssuers};
 use h7_kernel::notice::NoticeSink;
 use h7_kernel::store::{ActorStore, BoxFuture};
-use h7_kernel::{Address, Body, ChainHead, Letter};
+use h7_kernel::{Address, Body, ChainHead, Kernel, Letter};
 use h7_plugins_host::host::PluginHost;
 use h7_services_api::pb::approvals::Rule;
 use h7_services_api::pb::catalog::FollowRouteRequest;
@@ -40,7 +42,7 @@ use h7_threads::approve::WardenTools;
 use h7_threads::budgets::LogBudgets;
 use h7_threads::grants::{NodeGrants, root_limits};
 use h7_threads::hooks::HookChains;
-use h7_threads::host::{BackendHost, CliFactory, EngineFactory, ProgramFor};
+use h7_threads::host::{BackendHost, CliFactory, EngineFactory, McpSessions, ProgramFor};
 use h7_threads::keeper::{KeeperConfig, SysinfoProbe};
 use h7_threads::limits::{HelperQueue, rate_gate};
 use h7_threads::msg::ThreadKind;
@@ -48,7 +50,9 @@ use h7_threads::pool::{PoolConfig, ProcessPool};
 use h7_threads::route::{Route, RouteFollower};
 use h7_threads::seed;
 use h7_threads::signals::{AppendHook, NotifyingStore};
-use h7_threads::system::{KeeperSlot, ReplicatorHook, SystemConfig, SystemGrant, ThreadSystem};
+use h7_threads::system::{
+    Caller, KeeperSlot, ReplicatorHook, SystemConfig, SystemGrant, ThreadSystem,
+};
 use h7_warden::{Action, Classify, Paths, Vault};
 
 use super::services::{ServicesSystem, Shared};
@@ -56,6 +60,8 @@ use super::{System, SystemCtx, Tee, unknown};
 use crate::backend_switch::Switches;
 use crate::boot::Booted;
 use crate::error::ServerError;
+use crate::mcp::core_tools::{CoreTools, WithCore};
+use crate::mcp::{Endpoint, McpError, NodeGate, NodeTools};
 use crate::node::{Core, Parts, PartsCtx};
 
 /// How long the system's own calls (creates, placement) wait for a reply.
@@ -63,6 +69,10 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// `<home>/secrets.toml`: the vault the CLI backends read their secrets from.
 pub const SECRETS_FILE: &str = "secrets.toml";
+
+/// How much longer than `[approvals]`'s prompt timeout the MCP endpoint
+/// waits for the gate's decision on a call.
+const MCP_GATE_SLACK: Duration = Duration::from_secs(30);
 
 /// What the prompt desk's own grant holds (`h7_gateway::grants`).
 const PROMPT_REPLY: &str = "prompt:reply";
@@ -80,6 +90,13 @@ impl Classify<Body> for ThreadClassify {
         }
         if env.payload.get::<h7_placement::PlacementMsg>().is_some() {
             return Action::Call;
+        }
+        if env.payload.get::<h7_threads::msg::GateTool>().is_some() {
+            // Only this node's MCP endpoint asks a thread's gate about a
+            // plugin tool call: anyone else could open cards in a thread.
+            let mcp = crate::mcp::caller_address(&env.to.node_address());
+            let ok = ThreadKind::of(&env.to).is_some() && mcp.as_ref() == Some(&env.from);
+            return if ok { Action::Call } else { unknown() };
         }
         thread_call(env).unwrap_or_else(unknown)
     }
@@ -343,6 +360,11 @@ enum Followed {
         route: Route,
         window: u64,
     },
+    /// `child` was forked from `thread`.
+    Forked {
+        thread: String,
+        child: String,
+    },
 }
 
 impl CatalogFollower {
@@ -368,6 +390,11 @@ impl CatalogFollower {
                             .await;
                         if let Err(e) = done {
                             tracing::warn!(code = %e.code, "the catalog did not take a model's window: {}", e.message);
+                        }
+                    }
+                    Followed::Forked { thread, child } => {
+                        if let Err(e) = catalog.forked(&child, &thread).await {
+                            tracing::warn!(code = %e.code, "a fork did not take its thread's settings: {}", e.message);
                         }
                     }
                 }
@@ -402,6 +429,13 @@ impl RouteFollower for CatalogFollower {
         let _ = self.tx.send(Followed::Window {
             route: route.clone(),
             window,
+        });
+    }
+
+    fn forked(&self, thread: &Address, child: &Address) {
+        let _ = self.tx.send(Followed::Forked {
+            thread: thread.to_string(),
+            child: child.to_string(),
         });
     }
 
@@ -444,6 +478,10 @@ pub struct ThreadsSystem {
     chains: Arc<PluginChains>,
     /// `[hooks] max_continues`.
     max_continues: u32,
+    /// The MCP endpoint that serves the threads' plugin tools (plugin
+    /// API v3 14.1), once `start` made it. The backend host opens a
+    /// session on it for each backend session.
+    mcp: Arc<McpSlot>,
 }
 
 impl ThreadsSystem {
@@ -466,6 +504,7 @@ impl ThreadsSystem {
             engines: booted.engines.clone(),
             chains: Arc::default(),
             max_continues: booted.config.hooks().max_continues,
+            mcp: Arc::default(),
         }
     }
 
@@ -479,6 +518,86 @@ impl ThreadsSystem {
     fn system(&self) -> std::sync::MutexGuard<'_, Option<ThreadSystem>> {
         self.system.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// The MCP endpoint, once started: the backend host opens a session
+    /// on it for each backend session.
+    pub fn mcp(&self) -> Option<Arc<Endpoint>> {
+        self.mcp.get()
+    }
+}
+
+/// The MCP endpoint as the backend host sees it: empty until `start` made
+/// it and after `stop`, when a start gets no plugin tools.
+#[derive(Default)]
+pub struct McpSlot(Mutex<Option<Arc<Endpoint>>>);
+
+impl McpSlot {
+    /// The endpoint, when one is running.
+    pub fn get(&self) -> Option<Arc<Endpoint>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Puts `endpoint` in the slot; the one it held before.
+    pub fn set(&self, endpoint: Option<Arc<Endpoint>>) -> Option<Arc<Endpoint>> {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::replace(&mut *held, endpoint)
+    }
+}
+
+impl McpSessions for McpSlot {
+    fn open(&self, thread: &Address, reach: Reach) -> Option<McpServer> {
+        match self.get()?.open(thread, reach) {
+            Ok(session) => Some(McpServer {
+                url: session.url,
+                token: session.token,
+            }),
+            Err(e) => {
+                tracing::warn!(
+                    code = %e.code(),
+                    thread = %thread,
+                    "no MCP session for the agent, so it gets no plugin tools: {e}"
+                );
+                None
+            }
+        }
+    }
+
+    fn close(&self, token: &str) {
+        if let Some(endpoint) = self.get() {
+            endpoint.close(token);
+        }
+    }
+}
+
+/// The MCP endpoint, calling `svc/tools` and the threads' gates from
+/// `system/mcp` with a grant of `tools:read` and `tools:invoke`, and
+/// serving H7's core tools for `core.home`. `wait` bounds a gate's
+/// decision.
+async fn start_mcp(core: &Core, kernel: &Kernel, wait: Duration) -> Result<Endpoint, McpError> {
+    let me = crate::mcp::caller_address(&core.node).ok_or(McpError::NoAddress)?;
+    let at = service_address(&core.node, "tools").map_err(|_| McpError::NoAddress)?;
+    let grant = super::services::service_grant(core, &["tools:read", "tools:invoke"])?;
+    let owner = me.to_string();
+    let caller = Arc::new(Caller::register(kernel, me));
+    let node_tools = Arc::new(NodeTools {
+        caller: caller.clone(),
+        at,
+        grant: grant.clone(),
+    });
+    // H7's agent tools, served beside the plugin tools (plugin API v3 17.5).
+    let tools = Arc::new(WithCore {
+        core: CoreTools::new(&core.home, owner),
+        inner: node_tools,
+    });
+    let gate = Arc::new(NodeGate {
+        caller,
+        grant,
+        wait,
+    });
+    Endpoint::start(tools, gate).await
 }
 
 impl System for ThreadsSystem {
@@ -571,6 +690,7 @@ impl System for ThreadsSystem {
             if let Some(pool) = &pool {
                 host = host.with_pool(pool.clone());
             }
+            host = host.with_mcp(self.mcp.clone());
             let rate = Arc::new(rate_gate(self.limits.rate()).map_err(coded)?);
             let backends = host.backends();
             let helpers = self.helpers.clone();
@@ -621,6 +741,7 @@ impl System for ThreadsSystem {
                 root_limits(&core.name.owner, None, &self.isolation, now_secs()).map_err(coded)?;
             let grant = SystemGrant::new(grants, &core.node, wide).map_err(coded)?;
             let approvals = ApprovalsConfig::load(&core.home).map_err(coded)?;
+            let gate_wait = approvals.prompt_timeout + MCP_GATE_SLACK;
             let cfg = SystemConfig {
                 home: core.node.clone(),
                 limits: self.limits.clone(),
@@ -651,6 +772,18 @@ impl System for ThreadsSystem {
             .map_err(coded)?;
             *self.system() = Some(system);
             *self.pool.lock().unwrap_or_else(PoisonError::into_inner) = pool;
+            // Without it agent CLIs get no plugin tools; the rest runs.
+            let mcp = match start_mcp(core, ctx.kernel, gate_wait).await {
+                Ok(mcp) => Some(Arc::new(mcp)),
+                Err(e) => {
+                    tracing::warn!(
+                        code = %e.code(),
+                        "the MCP endpoint did not start, so agents get no plugin tools: {e}"
+                    );
+                    None
+                }
+            };
+            self.mcp.set(mcp);
             Ok(())
         })
     }
@@ -660,6 +793,8 @@ impl System for ThreadsSystem {
     /// its own (decision 8's reverse order).
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            // No more tool calls come in while the threads stop.
+            drop(self.mcp.set(None));
             let system = self.system().take();
             if let Some(system) = system {
                 system.shutdown().await;

@@ -10,6 +10,10 @@
 //! `command` and `paths` are the input in a form every backend shares
 //! (plugin API v3 5.2): hooks and approval rules read them, never a
 //! backend's own input field.
+//!
+//! A plugin tool's verb is its H7 name, `<plugin>.<tool>`, whatever form
+//! the agent called it by ([`plugin_tool_name`]), so the transcript and
+//! the approval card show the same name on every backend.
 
 use std::path::Path;
 
@@ -105,9 +109,11 @@ impl ToolView {
             }
             _ => {
                 let target = cut(&first_line(&compact(input)), 100);
+                // A plugin tool goes by its H7 name on every backend.
+                if let Some(h7) = plugin_tool_name(name) {
+                    return ToolView::new(ToolKind::Mcp, h7, target);
+                }
                 return match name.strip_prefix("mcp__") {
-                    // TODO(H7 MCP task): spec 858 names H7's own tools
-                    // `<plugin>:<tool>`; this still shows `h7:<plugin>_<tool>`.
                     Some(rest) => {
                         let (server, tool) = rest.split_once("__").unwrap_or((rest, ""));
                         ToolView::new(ToolKind::Mcp, format!("{server}:{tool}"), target)
@@ -146,6 +152,24 @@ impl ToolView {
             paths: Vec::new(),
         }
     }
+}
+
+/// What an agent puts before each plugin tool's name: H7's MCP server is
+/// `h7`, so Claude and Codex call `notes.search` `mcp__h7__notes_search`.
+pub const H7_MCP_PREFIX: &str = "mcp__h7__";
+
+/// The H7 name (`<plugin>.<tool>`) of a plugin tool as an agent names it
+/// (`mcp__h7__<plugin>_<tool>`, plugin API v3 14.1). A plugin's name has
+/// no `_`, so the first `_` ends it. The tool part is a plugin tool's
+/// name, `[a-z][a-z0-9_]*`, as a manifest takes it. `None` for any other
+/// name.
+pub fn plugin_tool_name(name: &str) -> Option<String> {
+    let (plugin, tool) = name.strip_prefix(H7_MCP_PREFIX)?.split_once('_')?;
+    let plugin_ok = plugin.starts_with(|c: char| c.is_ascii_lowercase())
+        && (plugin.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    let tool_ok = tool.starts_with(|c: char| c.is_ascii_lowercase())
+        && (tool.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    (plugin_ok && tool_ok).then(|| format!("{plugin}.{tool}"))
 }
 
 /// The files tool `name` names: a file tool's path, a search's folder, a

@@ -2,7 +2,7 @@
 [service]
 name = "Catalog"
 key = "catalog"
-version = "1.7.0"
+version = "1.8.0"
 doc = """
 What a person can pick: providers, models, their options, commands, settings
 and the actions keys bind to.
@@ -37,6 +37,16 @@ change to elevated, and asks again with a system dialog for bypass. Unset
 reads as normal."""
 values = { normal = 1, elevated = 2, bypass = 3 }
 
+[enums.SettingLayer]
+doc = """
+Where a setting's value comes from (plugin API v3 spec 11). A value
+resolves thread, then folder, then global, then the default."""
+values = { global = 1, folder = 2, thread = 3 }
+
+[types.LayerValue]
+doc = "One layer that may set a setting, with the value it sets there."
+fields = { layer = { n = 1, type = "SettingLayer", doc = "The layer." }, value = { n = 2, type = "string?", doc = "Its value in that layer; unset when the layer sets none, or when the catalog cannot know it (a folder's value differs by repo)." } }
+
 [types.Choice]
 doc = "One value a choice Option can take."
 
@@ -68,6 +78,8 @@ reason = { n = 9, type = "string?", doc = "Why it is disabled; set exactly when 
 source = { n = 10, type = "string", doc = "Who offers it: builtin, plugin:<name> or provider:<id>." }
 list = { n = 11, type = "bool?", doc = "True for a list of values of its kind: value and default hold one item per line, in order, each fitting kind (a choice list's items are Choice values). Unset (and before 1.1) for one value." }
 secret = { n = 12, type = "bool?", doc = "True for a secret (a plugin's secret setting): its value is never in the catalog, so value is unset, and catalog.set refuses it: a client stores it with secrets.set_plugin (the plugin is source's name, the key is id). Unset (and before 1.1) for any other Option; disabled with a reason before 1.2." }
+origin = { n = 13, type = "SettingLayer?", doc = "A setting's layer that value comes from. Unset when the default applies, for a model's option, and before 1.7." }
+layers = { n = 14, type = "list<LayerValue>", doc = "A setting's layers that may set it, the one that wins first: thread, folder, global. In the catalog's settings list only global carries a value; a client reads a thread's values from its Selection.options (see the SDK's settingsFor). A plugin lists folder and thread when its manifest allows them; the catalog adds global. Empty for a model's option and before 1.7." }
 
 [types.Command]
 doc = """
@@ -141,6 +153,10 @@ fields = { id = { n = 1, type = "string", doc = "What a route and select name it
 doc = "Which tool calls a hook point sees on a provider (plugin API v3 8.6): all of them, or only those the agent asks about before it runs them."
 values = { all = 1, asked = 2 }
 
+[enums.PluginTools]
+doc = "How a provider's agent gets the tools plugins give (plugin API v3 14.1), from the backend's backend.toml [tools]: through H7's MCP endpoint, run by H7 itself, or not at all."
+values = { mcp = 1, native = 2, none = 3 }
+
 [types.HookCoverage]
 doc = "How much of a provider's work one hook point sees, from the backend's backend.toml [hooks]. prompt.before_send and turn.on_stop are all on every provider, because H7 runs them."
 fields = { point = { n = 1, type = "string", doc = "The point's dotted name: tool.check." }, reach = { n = 2, type = "HookReach" } }
@@ -177,8 +193,15 @@ args = { thread = { n = 1, type = "address" }, route = { n = 2, type = "thread.R
 requires = { tool = "catalog:follow", isolation = "I0" }
 
 [calls.set]
-doc = "Sets one setting from the catalog's settings list."
-args = { id = { n = 1, type = "string" }, value = { n = 2, type = "string" } }
+doc = """
+Sets one setting from the catalog's settings list in one layer. An empty
+value clears it in that layer, so the layer below applies again. The
+thread layer keeps the value in the thread's Selection.options, under the
+setting's id; it is refused for a setting whose layers do not list thread,
+and for a thread with no Selection yet. A thread's setting values stay
+when its route changes, and a fork starts with them. The folder layer is a
+repo's .h7/config.toml: set refuses it."""
+args = { id = { n = 1, type = "string" }, value = { n = 2, type = "string" }, layer = { n = 3, type = "SettingLayer?", doc = "The layer to set; unset is global." }, thread = { n = 4, type = "address?", doc = "The thread, for the thread layer." } }
 requires = { tool = "catalog:set" }
 errors = ["h7/catalog_unknown_option", "h7/catalog_bad_value", "h7/catalog_disabled"]
 
@@ -269,7 +292,7 @@ Written to the catalog service's own log; the catalog deriver replaces the
 provider's node and all its Model nodes with it."""
 visibility = "server-only"
 log = true
-fields = { id = { n = 1, type = "string" }, label = { n = 2, type = "string" }, enabled = { n = 3, type = "bool" }, reason = { n = 4, type = "string?" }, order = { n = 5, type = "u32" }, models = { n = 6, type = "list<ModelEntry>" }, commands = { n = 7, type = "list<Command>" }, takes_over = { n = 8, type = "bool?", doc = "The Provider node's takes_over." }, default = { n = 9, type = "bool?", doc = "The Provider node's default." }, accounts = { n = 10, type = "list<Account>", doc = "The Provider node's accounts." }, hook_coverage = { n = 11, type = "list<HookCoverage>", doc = "The Provider node's hook_coverage." } }
+fields = { id = { n = 1, type = "string" }, label = { n = 2, type = "string" }, enabled = { n = 3, type = "bool" }, reason = { n = 4, type = "string?" }, order = { n = 5, type = "u32" }, models = { n = 6, type = "list<ModelEntry>" }, commands = { n = 7, type = "list<Command>" }, takes_over = { n = 8, type = "bool?", doc = "The Provider node's takes_over." }, default = { n = 9, type = "bool?", doc = "The Provider node's default." }, accounts = { n = 10, type = "list<Account>", doc = "The Provider node's accounts." }, hook_coverage = { n = 11, type = "list<HookCoverage>", doc = "The Provider node's hook_coverage." }, plugin_tools = { n = 12, type = "PluginTools?", doc = "The Provider node's plugin_tools." } }
 
 [events.provider_removed]
 doc = "A provider is gone; the catalog deriver removes its node and its models."
@@ -385,6 +408,7 @@ takes_over = { n = 5, type = "bool?", visibility = "replicated", doc = "True whe
 default = { n = 6, type = "bool?", visibility = "replicated", doc = "True for the provider a new thread starts on. Unset (and before 1.4) reads as false." }
 accounts = { n = 7, type = "list<Account>", visibility = "replicated", doc = "The accounts the person configured. Empty means only the default login, and pickers show no account choice." }
 hook_coverage = { n = 8, type = "list<HookCoverage>", visibility = "replicated", doc = "How much each hook point sees on it, one entry per point (plugin API v3 8.6). A guard plugin reads it with Hooks:Coverage. Empty before 1.7." }
+plugin_tools = { n = 9, type = "PluginTools?", visibility = "replicated", doc = "How its agent gets plugin tools (plugin API v3 14.1). With none, a thread on it shows its plugin tools as not available on this agent. Unset (and before 1.8) reads as none." }
 
 [nodes.Model]
 doc = """
@@ -418,8 +442,9 @@ id = { n = 9, type = "string?", visibility = "replicated", doc = "The provider's
 doc = """
 A thread's current pick, at h7://<owner>/<node>/thread/<id>/selection/current.
 The server always writes a whole list (no partial merges). Its parent is a
-tree.Thread, which lists it as a child. Only select changes it, and
-follow_route when the route changed another way. It holds the latest route
+tree.Thread, which lists it as a child. Only select changes it,
+follow_route when the route changed another way, set in the thread
+layer, and a fork, which starts with its thread's setting values. It holds the latest route
 asked for, so it differs from the Thread's route while one waits."""
 path = "selection/{id}"
 visibility = "replicated"
@@ -427,7 +452,7 @@ visibility = "replicated"
 [nodes.Selection.props]
 provider = { n = 1, type = "string", visibility = "replicated", doc = "The provider id." }
 model = { n = 2, type = "string", visibility = "replicated", doc = "The model id: the Model node's id prop, not its address segment." }
-options = { n = 3, type = "map<string, string>", visibility = "replicated", doc = "Option id to value, such as effort and mode." }
+options = { n = 3, type = "map<string, string>", visibility = "replicated", doc = "Option id to value, such as effort and mode, and the thread's own setting values by setting id (catalog.set in the thread layer)." }
 account = { n = 4, type = "string?", visibility = "replicated", doc = "The picked account; unset is the provider's default login." }
 
 [scopes.select]

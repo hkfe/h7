@@ -237,10 +237,10 @@ def publisher(plugin: dict) -> str:
 def monogram(name: str, big: bool = False) -> str:
     """The plugin's icon: its first letter on a tile. The registry carries
     no icons yet, so every plugin gets one drawn from its name."""
+    # One look for every tile: a shade per name read as a meaning it did
+    # not have.
     cls = "pl-icon big" if big else "pl-icon"
-    # A stable shade per name, from the site's greys, so neighbours differ.
-    shade = sum(ord(c) for c in name) % 4
-    return f'<span class="{cls} s{shade}" aria-hidden="true">{esc(name[:1].upper())}</span>'
+    return f'<span class="{cls}" aria-hidden="true">{esc(name[:1].upper())}</span>'
 
 
 def install_command(name: str, plugin: dict) -> str:
@@ -399,7 +399,7 @@ def versions_html(name: str, plugin: dict, shots: List[str]) -> str:
             rows.append(re.sub(r"<(/?)h[1-4]([ >])", r"<\1h4\2", body))
         else:
             rows.append("<p>No notes.</p>")
-    return "\n".join(rows)
+    return fold("\n".join(rows), "versions")
 
 
 #: Services that reach past H7's own screen: shown in orange.
@@ -493,7 +493,7 @@ def powerful(version: dict, name: str) -> bool:
     return name in POWERFUL or "bypass" in (spec.get("scopes") or []) or name in ("run", "bypass")
 
 
-def service_tags(version: dict, limit: int = 4) -> str:
+def service_tags(version: dict, limit: int = 3) -> str:
     names = service_names(version)
     if not names:
         return '<span class="pl-svc none">no services</span>'
@@ -515,13 +515,23 @@ def card(name: str, plugin: dict) -> str:
     words = " ".join([name, str(version.get("description", ""))] + [str(k) for k in version.get("keywords") or []])
     cats = categories(version)
     st = status(plugin)
-    foot = copy_line(install_command(name, plugin)) if st == "library" else ""
+    t = tier(plugin)
+    # One line for every card: the status, and for a library plugin a copy
+    # button for its install line (site/plugins.js shows it), so the cards
+    # in a row keep one height.
+    command = install_command(name, plugin)
+    foot = (
+        f'<button type="button" class="pl-copy pl-copy-s" data-copy="{esc(command)}" title="{esc(command)}" hidden>Copy install</button>'
+        if st == "library"
+        else ""
+    )
     return (
         f'<li class="pl-card" data-search="{esc(words.lower())}" data-name="{esc(name)}" data-status="{st}"'
         f' data-cats="{esc(" ".join(slug(c) for c in cats))}">'
         f'<div class="pl-card-top">{monogram(name)}<div class="pl-card-id">'
         f'<h3><a href="/plugins/{esc(name)}">{esc(name)}</a></h3>'
-        f'<p class="pl-by">{esc(publisher(plugin))} <span class="pl-tier {esc(tier(plugin))}" title="{esc(TIERS[tier(plugin)][1])}">{esc(TIERS[tier(plugin)][0])}</span></p>'
+        f'<p class="pl-by"><span class="pl-pub">{esc(publisher(plugin))}</span>'
+        f'<span class="pl-tier {esc(t)}" title="{esc(TIERS[t][1])}">{esc(TIERS[t][0])}</span></p>'
         f"</div><span class=\"pl-ver\">v{esc(plugin['latest'])}</span></div>"
         f'<p class="pl-desc">{esc(version.get("description", ""))}</p>'
         f'<div class="pl-svcs" aria-label="Services it uses">{service_tags(version)}</div>'
@@ -551,11 +561,13 @@ def order(plugins: Dict[str, dict]) -> List[str]:
     return sorted(plugins, key=lambda n: (status(plugins[n]) == "old", rank[tier(plugins[n])], n))
 
 
-def filters(plugins: Dict[str, dict], cats: Dict[str, List[str]], current: Optional[str]) -> str:
-    """The side panel: what to show (site/plugins.js), and the categories
-    (pages of their own, so they work without JavaScript)."""
-    counts = {k: sum(1 for p in plugins.values() if status(p) == k) for k in STATUS}
-    shows = [("all", "All", len(plugins))] + [(k, STATUS[k], counts[k]) for k in STATUS if counts[k]]
+def filters(plugins: Dict[str, dict], cats: Dict[str, List[str]], current: Optional[str], shown: Optional[Dict[str, dict]] = None) -> str:
+    """The side panel: what to show (site/plugins.js), counted in the
+    plugins on the page (`shown`), and the categories (pages of their own,
+    so they work without JavaScript)."""
+    shown = plugins if shown is None else shown
+    counts = {k: sum(1 for p in shown.values() if status(p) == k) for k in STATUS}
+    shows = [("all", "All", len(shown))] + [(k, STATUS[k], counts[k]) for k in STATUS if counts[k]]
     buttons = "".join(
         f'<li><button type="button" data-show="{k}" aria-pressed="{"true" if k == "all" else "false"}">'
         f"{esc(text)}<span>{n}</span></button></li>"
@@ -581,7 +593,7 @@ def browse(plugins: Dict[str, dict], shown: Dict[str, dict], cats: Dict[str, Lis
     category's page."""
     n = len(shown)
     return f"""<div class="wrap pl-browse">
-{filters(plugins, cats, current)}
+{filters(plugins, cats, current, shown)}
 <div class="pl-results">
   <div class="pl-bar">
     <div class="pl-search" id="find" hidden>
@@ -592,8 +604,8 @@ def browse(plugins: Dict[str, dict], shown: Dict[str, dict], cats: Dict[str, Lis
       <label for="sort">Sort</label>
       <select id="sort"><option value="rec">Recommended</option><option value="az">Name, A to Z</option><option value="za">Name, Z to A</option></select>
     </div>
-    <p class="pl-count" id="count" role="status">{n} plugin{"" if n == 1 else "s"}</p>
   </div>
+  <p class="pl-count" id="count" role="status">{n} plugin{"" if n == 1 else "s"}</p>
   <ul class="pl-grid" id="plugins">{"".join(card(x, shown[x]) for x in order(shown))}</ul>
   <p class="pl-none" id="none" hidden>No plugin matches. Try fewer words, or <a href="/plugins/">every plugin</a>.</p>
   <p class="pl-more">Want one that is not here? <a href="/docs/plugins/first-plugin">Write your first plugin</a>, or read <a href="/docs/guide/plugins">how plugins are installed and what they may use</a>.</p>
@@ -602,11 +614,14 @@ def browse(plugins: Dict[str, dict], shown: Dict[str, dict], cats: Dict[str, Lis
 
 
 def hero(crumb: str, title: str, lede: str, facts: str = "") -> str:
+    """The head of the index and category pages: the site's page head
+    (pages.css `.page-head`, as on the roadmap and status pages), so its
+    label, title, lede and rule sit on the same edges as theirs."""
     return f"""<div class="hb" aria-hidden="true" style="--art:url(/img/art/block.svg);--ah:10"></div>
-<div class="pl-hero"><div class="wrap">
-  <p class="pl-crumb">{crumb}</p>
+<div class="page-head pl-hero"><div class="wrap">
+  <p class="label pl-crumb">{crumb}</p>
   <h1>{title}</h1>
-  <p class="pl-lede">{lede}</p>{facts}
+  <p class="lede">{lede}</p>{facts}
 </div></div>"""
 
 
@@ -627,7 +642,8 @@ def index_page(plugins: Dict[str, dict]) -> str:
 def category_page(cat: str, names: List[str], plugins: Dict[str, dict], cats: Dict[str, List[str]]) -> str:
     chosen = {n: plugins[n] for n in names}
     lede = f"{len(names)} plugin{'' if len(names) == 1 else 's'} in {esc(cat)}."
-    return hero('<a href="/plugins/">Plugins</a>', esc(cat), lede) + browse(plugins, chosen, cats, cat)
+    crumb = f'<a href="/plugins/">Plugins</a><span aria-hidden="true">/</span><span>{esc(cat)}</span>'
+    return hero(crumb, esc(cat), lede) + browse(plugins, chosen, cats, cat)
 
 
 # ---------------------------------------------------------------- one plugin
@@ -740,11 +756,36 @@ def adds_html(version: dict) -> str:
     return "\n".join(parts)
 
 
+#: How many versions a plugin's Changelog and Versions sections show
+#: before the rest fold away.
+SHOWN = 3
+
+
+def fold(body: str, what: str, level: str = "h3") -> str:
+    """Keeps the first SHOWN versions of a Changelog or Versions section
+    (each starts at a heading of `level`) in view and folds the rest into a
+    `<details>`, which site/plugins.js opens when a link points inside it."""
+    starts = [m.start() for m in re.finditer(rf"<{level}[ >]", body)]
+    if len(starts) <= SHOWN + 1:
+        return body
+    cut = starts[SHOWN]
+    rest = len(starts) - SHOWN
+    return (
+        body[:cut]
+        + f'<details class="pl-fold"><summary><span class="pl-fold-n">{rest} older {what}</span>'
+        + '<span class="pl-fold-t" aria-hidden="true"></span></summary>\n'
+        + body[cut:]
+        + "\n</details>"
+    )
+
+
 def changelog_html(name: str, text: str, shots: List[str]) -> str:
     body, _ = markdown.render(text, link_fixer(name, shots))
     body = scope_ids(body, "changelog--")
     # Its "# Changelog" title is the section's heading already.
     body = re.sub(r"<h1[^>]*>.*?</h1>", "", body, count=1, flags=re.S)
+    # Its versions are its ## headings.
+    body = fold(body, "versions", "h2")
     return re.sub(r"<(/?)h[2-4]([ >])", r"<\1h3\2", body)
 
 
@@ -755,7 +796,11 @@ def section_nav(name: str, present: List[Tuple[str, str]], here: str) -> str:
     links = [f'<a href="{base}#{sid}">{text}</a>' for sid, text in present]
     attr = ' aria-current="page"' if here == "health" else ""
     links.append(f'<a href="/plugins/{esc(name)}/health"{attr}>Health</a>')
-    return '<nav class="pl-tabs" aria-label="Sections of this plugin"><div class="wrap">' + "".join(links) + "</div></nav>"
+    return (
+        '<nav class="pl-tabs" aria-label="Sections of this plugin"><div class="wrap"><div class="pl-tabs-row">'
+        + "".join(links)
+        + "</div></div></nav>"
+    )
 
 
 SECTIONS = [("overview", "Overview"), ("permissions", "Permissions"), ("adds", "What it adds"), ("changelog", "Changelog"), ("versions", "Versions")]
@@ -769,7 +814,7 @@ def plugin_head(name: str, plugin: dict) -> str:
   <div class="pl-id">
     <p class="pl-crumb">{crumb}</p>
     <div class="pl-title">{monogram(name, True)}<div><h1>{esc(name)}</h1>
-    <p class="pl-meta">{esc(publisher(plugin))} {badge(plugin)} <span class="pl-ver">v{esc(plugin['latest'])}</span></p></div></div>
+    <p class="pl-meta"><span class="pl-pub">{esc(publisher(plugin))}</span> {badge(plugin)} <span class="pl-ver">v{esc(plugin['latest'])}</span></p></div></div>
     <p class="pl-lede">{esc(version.get("description", ""))}</p>
   </div>
   <div class="pl-get" id="install">{install_html(name, plugin)}</div>
@@ -921,6 +966,30 @@ def document(title: str, body: str, description: str, kind: str = "plug-list") -
 """
 
 
+#: The stylesheets and scripts a library page links, and where their bytes
+#: are when the library is built (site-build.sh builds it before the
+#: site-next overlay puts /home.css and /pages.css in site/).
+ASSETS = ("/home.css", "/pages.css", "/plugins.css", "/plugins.js")
+
+
+def stamp(text: str, root: Path) -> str:
+    """Gives each of ASSETS that the page links a `?v=` and the first 10 hex
+    digits of the file's SHA-256 (line endings as LF), as chrome.stamp does
+    for the docs: vercel.json caches CSS and JS for a day but HTML not at
+    all, so without it a new page could get an old stylesheet. A file found
+    in neither site/ nor site-next/ is left alone."""
+    import hashlib
+
+    for url in ASSETS:
+        for folder in ("site", "site-next"):
+            path = root / folder / url.lstrip("/")
+            if path.is_file():
+                digest = hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:10]
+                text = text.replace(f'"{url}"', f'"{url}?v={digest}"')
+                break
+    return text
+
+
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="\n") as f:
@@ -939,13 +1008,17 @@ def write_site(out: Path, index: dict, root: Path) -> List[Path]:
     if out.exists():
         shutil.rmtree(out)
     written = []
+
+    def put(path: Path, text: str) -> None:
+        _write(path, stamp(text, root))
+
     home = out / "index.html"
-    _write(home, document("H7 plugins", '<main id="content">' + index_page(plugins) + "</main>", "Every plugin in H7's registry."))
+    put(home, document("H7 plugins", '<main id="content">' + index_page(plugins) + "</main>", "Every plugin in H7's registry."))
     written.append(home)
     cats = by_category(plugins)
     for cat, members in cats.items():
         path = out / "category" / f"{slug(cat)}.html"
-        _write(
+        put(
             path,
             document(
                 f"{cat} · H7 plugins",
@@ -973,7 +1046,7 @@ def write_site(out: Path, index: dict, root: Path) -> List[Path]:
         prev = ordered[i - 1] if i > 0 else None
         nxt = ordered[i + 1] if i + 1 < len(ordered) else None
         page = out / f"{name}.html"
-        _write(
+        put(
             page,
             document(
                 f"{name} · H7 plugins",
@@ -984,7 +1057,7 @@ def write_site(out: Path, index: dict, root: Path) -> List[Path]:
         )
         written.append(page)
         health = out / name / "health.html"
-        _write(
+        put(
             health,
             document(f"{name} health · H7 plugins", '<main id="content">' + health_page(name, plugin, changelog is not None) + "</main>", f"How {name} runs: the author dashboard.", "plug-one"),
         )

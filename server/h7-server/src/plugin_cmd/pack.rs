@@ -32,7 +32,7 @@ const PATH_BYTES: usize = 100;
 /// Tool files a plugin folder may hold that are never packed (spec 13.1),
 /// and the folders of a plugin kept in its own repo: `.git` (a folder, or
 /// a file in a worktree), the author's `.github` CI, and the editor types
-/// in `.h7-types`.
+/// in `.h7-types` (0.5) and `types` (`h7 plugin types`).
 const TOOL_FILES: &[&str] = &[
     ".luaurc",
     ".vscode",
@@ -42,6 +42,7 @@ const TOOL_FILES: &[&str] = &[
     ".git",
     ".github",
     ".h7-types",
+    "types",
 ];
 
 /// Files the OS writes into any folder (Finder, Explorer): skipped at

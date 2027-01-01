@@ -1,0 +1,148 @@
+#:schema ./schema.json
+# Timers and recurring jobs the server owns (plugin API v3 23.5), so they
+# survive a restart and a reload. Plugin <name>'s jobs are the log at
+# svc/schedule/jobs/<name> (job_set, job_cancelled, job_advanced,
+# jobs_cleared); the current jobs are a derived redb value folded from it.
+# A plugin sets only the names it declares ([schedule.<name>] in its
+# manifest), which grants schedule:jobs.
+[service]
+name = "Schedule"
+key = "schedule"
+version = "1.0.0"
+doc = "Timers and recurring jobs a plugin owns, kept by the server."
+
+[enums.CatchUp]
+doc = "What a job does with the runs it lost while the server was down or its plugin was off: once runs one of them, skip runs none. Unset reads as once."
+values = { once = 1, skip = 2 }
+
+[types.JobSpec]
+doc = "When a job runs: exactly one of at, every_ms and cron."
+fields = { at = { n = 1, type = "time?", doc = "One run at this time, at most 366 days ahead." }, every_ms = { n = 2, type = "u64?", doc = "A run every this many ms, at least 60 s (5 s for a dev plugin)." }, cron = { n = 3, type = "string?", doc = "Five cron fields in UTC: minute, hour, day of month, month, day of week." }, payload = { n = 4, type = "bytes?", doc = "Given to each run, at most 16 KB." }, catch_up = { n = 5, type = "CatchUp?" } }
+
+[types.Job]
+doc = "A job as its plugin sees it."
+fields = { name = { n = 1, type = "string" }, next_ms = { n = 2, type = "time" }, last_ms = { n = 3, type = "time?" }, runs = { n = 4, type = "u32" } }
+
+[types.JobRecord]
+doc = "A job as the log keeps it: its spec, its next run before jitter, and what it has run."
+fields = { spec = { n = 1, type = "JobSpec" }, base_ms = { n = 2, type = "time" }, last_ms = { n = 3, type = "time?" }, runs = { n = 4, type = "u32" } }
+
+[types.JobBook]
+doc = "The stored form of a plugin's jobs (a derived redb value) and the log position it is at."
+fields = { jobs = { n = 1, type = "map<string, JobRecord>" }, seq = { n = 2, type = "u64" }, hash = { n = 3, type = "bytes" } }
+
+[calls.set]
+doc = "Sets a declared job. The same spec again keeps the job as it is; another spec starts it over."
+args = { name = { n = 1, type = "string" }, spec = { n = 2, type = "JobSpec" } }
+returns = { job = { n = 1, type = "Job" } }
+requires = { tool = "schedule:jobs" }
+errors = ["h7/schedule_no_owner", "h7/schedule_undeclared", "h7/schedule_bad_spec", "h7/schedule_limit"]
+
+[calls.cancel]
+doc = "Cancels a job. False when there was none."
+args = { name = { n = 1, type = "string" } }
+returns = { cancelled = { n = 1, type = "bool" } }
+requires = { tool = "schedule:jobs" }
+errors = ["h7/schedule_no_owner"]
+
+[calls.list]
+doc = "The caller's own jobs, by name."
+returns = { jobs = { n = 1, type = "list<Job>" } }
+requires = { tool = "schedule:jobs" }
+errors = ["h7/schedule_no_owner"]
+
+[events.job_set]
+doc = "A job was set."
+visibility = "server-only"
+log = true
+fields = { name = { n = 1, type = "string" }, spec = { n = 2, type = "JobSpec" }, base_ms = { n = 3, type = "time" } }
+
+[events.job_cancelled]
+doc = "A job was cancelled."
+visibility = "server-only"
+log = true
+fields = { name = { n = 1, type = "string" } }
+
+[events.job_advanced]
+doc = "A job's next run moved on: it ran, or a run was skipped."
+visibility = "server-only"
+log = true
+fields = { name = { n = 1, type = "string" }, base_ms = { n = 2, type = "time?", doc = "The next run before jitter. Unset: the job is done." }, ran_ms = { n = 3, type = "time?", doc = "When it ran. Unset: it was skipped." } }
+
+[events.jobs_cleared]
+doc = "Every job of the plugin went, as it was uninstalled."
+visibility = "server-only"
+log = true
+fields = { reason = { n = 1, type = "string" } }
+
+[events.fired]
+doc = "A job is due. Delivered to the plugin that owns it, never to anyone else."
+visibility = "server-only"
+fields = { plugin = { n = 1, type = "string" }, name = { n = 2, type = "string" }, due_ms = { n = 3, type = "time" }, late_ms = { n = 4, type = "u64" }, missed = { n = 5, type = "u32", doc = "Runs lost while the server was down or the plugin was off." }, payload = { n = 6, type = "bytes?" } }
+
+[errors.schedule_no_owner]
+title = "Only plugins have jobs"
+doc = "Only plugins have jobs."
+message = "{caller} is not a plugin, so it has no jobs"
+next = "update the client or plugin that sent it, or tell its author"
+fix = "call schedule from a plugin"
+fields = { caller = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "author"
+retry = "no"
+caller_fault = true
+
+[errors.schedule_undeclared]
+title = "The plugin did not declare this job"
+doc = "A plugin sets only the jobs its manifest declares."
+message = "{name} is not a job the plugin declares"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "declare it as [schedule.<name>] with a why in plugin.toml"
+fields = { name = { n = 1, type = "string" } }
+class = "grant"
+severity = "error"
+fixer = "author"
+retry = "no"
+caller_fault = true
+
+[errors.schedule_bad_spec]
+title = "Not a valid job"
+doc = "A job has exactly one of at, every_ms and cron, and a cron line that runs."
+message = "that job is not valid: {why}"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "give exactly one of at, every_ms and cron"
+fields = { why = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "author"
+retry = "no"
+caller_fault = true
+
+[errors.schedule_limit]
+title = "Over a job limit"
+doc = "Jobs have limits: 16 per plugin, 256 per server, a period of at least 60 s, at most 366 days ahead and a payload of at most 16 KB."
+message = "{what} (the limit is {max})"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "keep the job within the limits of plugin API v3 23.5"
+fields = { what = { n = 1, type = "string" }, max = { n = 2, type = "u64" } }
+class = "limit"
+severity = "error"
+fixer = "author"
+retry = "no"
+
+[errors.schedule_no_person]
+title = "No person is there for a scheduled run"
+doc = "A scheduled run may notify, read and write, but may not start a turn, send to an agent or ask."
+message = "a scheduled run cannot {what}: no person is there"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "notify instead, and do the rest when the person runs a command"
+fields = { what = { n = 1, type = "string" } }
+class = "grant"
+severity = "error"
+fixer = "author"
+retry = "no"
+caller_fault = true
+
+[scopes.jobs]
+doc = "Run its declared jobs on a timer, even after a restart."

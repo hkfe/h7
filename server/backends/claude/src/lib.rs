@@ -17,7 +17,7 @@ pub mod wire;
 
 pub use backend::{ClaudeBackend, MANIFEST};
 pub use cost::TurnCosts;
-pub use driver::{ClaudeDriver, ClaudeTaint};
+pub use driver::{ClaudeDriver, ClaudeTaint, mcp_config};
 pub use keyed::AgentKeys;
 pub use limits::RateLimits;
 pub use parse::{Parser, content_text};

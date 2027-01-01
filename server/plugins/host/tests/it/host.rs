@@ -443,6 +443,22 @@ async fn an_installed_folder_the_lock_does_not_name_agreed_to_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_agent_dev_folder_is_not_an_installed_plugin() {
+    // The agent's dev plugins live in `plugins/dev`; that folder has no
+    // plugin.toml and must not list as a broken plugin named `dev`.
+    let home = tempfile::tempdir().unwrap();
+    installed_folder(home.path(), "hello", "hello");
+    let x = home.path().join("plugins/dev/agent/x");
+    std::fs::create_dir_all(&x).unwrap();
+    std::fs::copy(fixture("hello").join("plugin.toml"), x.join("plugin.toml")).unwrap();
+    let h = start_host_in(home, &[], RestartPolicy::plugin()).await;
+    assert!(h.host.spec("hello").is_some(), "hello is listed");
+    let list = h.host.list();
+    assert!(list.iter().all(|p| p.name != "dev"), "no plugin named dev");
+    assert!(list.iter().all(|p| p.status != "broken"), "nothing broken");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_folder_whose_manifest_names_another_plugin_agreed_to_nothing() {
     // The lock names the folder `renamed` and agreed to `thread:send` for
     // it; the manifest inside names `hello`.

@@ -9,7 +9,7 @@ use h7_plugins_host::manifest::Severity;
 use h7_server::args::{Command, parse};
 use h7_server::plugin_cmd::{
     PluginCommand, VERBS, VERBS_BEGIN, VERBS_END, check_dirs, create, is_gone, migrate, pack_dir,
-    this_h7, verbs_markdown,
+    this_h7, verbs_markdown, write_types,
 };
 
 fn p(args: &[&str]) -> Result<Command, String> {
@@ -87,6 +87,19 @@ fn the_plugin_commands_parse() {
             filter: None,
         }))
     );
+    assert_eq!(
+        p(&["plugin", "types", "plugins/x"]),
+        Ok(Command::Plugin(PluginCommand::Types {
+            dir: PathBuf::from("plugins/x"),
+        }))
+    );
+    assert_eq!(
+        p(&["plugin", "types"]),
+        Ok(Command::Plugin(PluginCommand::Types {
+            dir: PathBuf::from("."),
+        }))
+    );
+    assert!(p(&["plugin", "types", "--json"]).is_err());
 }
 
 #[test]
@@ -152,6 +165,61 @@ fn a_new_plugin_checks_clean_starts_on_this_h7_and_packs() {
     // A second one in the same place is refused, and nothing is written over.
     let again = create("hello-there", temp.path()).unwrap_err();
     assert_eq!(h7_errors::Coded::code(&again), "h7/plugin_folder");
+}
+
+/// The scaffold sets an editor up (plugin API v3 16.2): `.luaurc`,
+/// luau-lsp settings that load `types/h7.d.luau` and
+/// `types/plugin.d.luau`, and the plugin's types, which `check --strict`
+/// and `pack` leave alone.
+#[test]
+fn a_new_plugin_has_editor_settings_and_its_types() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = create("typed", temp.path()).unwrap();
+    assert!(dir.join(".luaurc").is_file());
+    let settings: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join(".vscode/settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        settings["luau-lsp.types.definitionFiles"],
+        serde_json::json!(["types/h7.d.luau", "types/plugin.d.luau"])
+    );
+    let types = fs::read_to_string(dir.join("types/plugin.d.luau")).unwrap();
+    assert!(types.contains("declare h7: PluginH7\n"), "{types}");
+    assert!(
+        fs::read_to_string(dir.join(".gitignore"))
+            .unwrap()
+            .contains("/types/")
+    );
+    let checked = check_dirs(std::slice::from_ref(&dir), true, &this_h7());
+    assert!(checked[0].problems.is_empty(), "{:?}", checked[0].problems);
+    let packed = pack_dir(&dir).unwrap();
+    assert!(
+        packed.files.iter().all(|(f, _)| !f.starts_with("types/")),
+        "{:?}",
+        packed.files.iter().map(|(f, _)| f).collect::<Vec<_>>()
+    );
+}
+
+/// `plugin types` writes the plugin's file and copies the shipped types
+/// when it is given them.
+#[test]
+fn plugin_types_writes_the_file_and_copies_the_shipped_types() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = plugin(temp.path(), "typed", 4, "plugins = \"^1.0\"");
+    let m = h7_plugins_host::manifest::parse_dir(&dir).unwrap();
+    let shipped = temp.path().join("share");
+    fs::create_dir_all(&shipped).unwrap();
+    fs::write(shipped.join("h7.d.luau"), "-- the plugin API\n").unwrap();
+    let written = write_types(&dir, &m, Some(&shipped)).unwrap();
+    assert_eq!(written.plugin, dir.join("types").join("plugin.d.luau"));
+    assert_eq!(written.api, Some(dir.join("types").join("h7.d.luau")));
+    assert_eq!(
+        fs::read_to_string(dir.join("types/h7.d.luau")).unwrap(),
+        "-- the plugin API\n"
+    );
+    let none = write_types(&dir, &m, None).unwrap();
+    assert_eq!(none.api, None);
+    assert!(fs::read_to_string(&none.plugin).unwrap().contains("typed"));
 }
 
 #[test]
@@ -235,6 +303,26 @@ fn migrate_parses() {
         }))
     );
     assert!(p(&["plugin", "migrate", "--nope"]).is_err());
+}
+
+#[test]
+fn dry_run_parses() {
+    assert_eq!(
+        p(&["plugin", "dry-run", "x", "--json"]),
+        Ok(Command::Plugin(PluginCommand::DryRun {
+            dir: PathBuf::from("x"),
+            json: true,
+        }))
+    );
+    assert_eq!(
+        p(&["plugin", "dry-run"]),
+        Ok(Command::Plugin(PluginCommand::DryRun {
+            dir: PathBuf::from("."),
+            json: false,
+        }))
+    );
+    let err = p(&["plugin", "dry-run", "--nope"]).unwrap_err();
+    assert!(err.contains("plugin dry-run: unknown flag --nope"), "{err}");
 }
 
 /// What `plugin new` makes, written back as plugin API 2 (0.5 ranges, no
