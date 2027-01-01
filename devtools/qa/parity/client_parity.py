@@ -112,9 +112,6 @@ OWN_ENUM_KINDS = {
     "UiMotion": "motion",
     "IntentKind": "intent",
 }
-# Clients the check leaves out. The desktop ledger is kept by its owner
-# until the desktop contract proposal lands.
-SKIPPED_CLIENTS = {"desktop": "kept by its owner until the desktop contract proposal lands"}
 
 
 class ParityError(Exception):
@@ -331,7 +328,6 @@ def client_files(root: Path) -> list[tuple[str, Path]]:
     """(client name, parity.toml path) for every directory under clients/.
 
     The path may not exist yet: a client without one fails the check.
-    Clients in SKIPPED_CLIENTS are left out.
     """
     clients = root / CLIENTS_DIR
     if not clients.is_dir():
@@ -342,7 +338,6 @@ def client_files(root: Path) -> list[tuple[str, Path]]:
         if path.is_dir()
         and not path.name.startswith(".")
         and path.name != "node_modules"
-        and path.name not in SKIPPED_CLIENTS
     ]
 
 
@@ -352,11 +347,6 @@ def _read_items(path: Path) -> dict:
     if not isinstance(items, dict):
         raise ParityError(f"{path.as_posix()}: [items] is not a table")
     return items
-
-
-def _skipped(root: Path) -> list[str]:
-    """The skipped clients that have a directory under ``root``."""
-    return sorted(name for name in SKIPPED_CLIENTS if (root / CLIENTS_DIR / name).is_dir())
 
 
 def check(root: Path, out, release: bool = False, today: date | None = None) -> int:
@@ -447,8 +437,6 @@ def check(root: Path, out, release: bool = False, today: date | None = None) -> 
     )
     for line in tallies:
         print(f"  {line}", file=out)
-    for client in _skipped(root):
-        print(f"  {client}: skipped ({SKIPPED_CLIENTS[client]})", file=out)
     for line in warnings:
         print(f"warning: {line}", file=out)
     if not errors:
@@ -517,12 +505,6 @@ def fix(root: Path, client: str | None, out) -> int:
         if client is not None:
             if not client or "/" in client or "\\" in client or client.startswith("."):
                 print(f"error: {client!r} is not a client directory name", file=out)
-                return 1
-            if client in SKIPPED_CLIENTS:
-                print(
-                    f"error: {client} is not written by fix ({SKIPPED_CLIENTS[client]})",
-                    file=out,
-                )
                 return 1
             targets = [client]
         else:
