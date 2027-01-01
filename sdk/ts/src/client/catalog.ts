@@ -8,6 +8,7 @@
 import { create, fromBinary } from "@bufbuild/protobuf"
 
 import { Address } from "../address.js"
+import { RESERVED_KEYS } from "../gen/actions.js"
 import { NODES } from "../gen/catalog.js"
 import { AccountSchema, type Action, ActionMode, ActionSchema, type Command } from "../gen/pb/h7/svc/catalog_pb.js"
 import type { Replica, ReplicaNode } from "../replica/replica.js"
@@ -427,6 +428,7 @@ export function decodeAction(item: Prop, warnings?: Warnings, address?: string):
   }
   const id = field(item, "id")
   if (typeof id !== "string" || id === "") return bad()
+  const keysFrom = field(item, "keys_from")
   return create(ActionSchema, {
     id,
     label: str(field(item, "label")),
@@ -434,6 +436,7 @@ export function decodeAction(item: Prop, warnings?: Warnings, address?: string):
     keys: list(field(item, "keys")).filter((k): k is string => typeof k === "string"),
     mode: num(field(item, "mode")),
     source: str(field(item, "source")),
+    ...(typeof keysFrom === "string" ? { keysFrom } : {}),
   })
 }
 
@@ -471,6 +474,34 @@ export interface Keymap {
 /** One spelling per key: no outer spaces, one space between the steps of a chord. */
 const normKey = (k: string): string => k.trim().split(/\s+/).join(" ")
 
+const CORE: ReadonlySet<string> = new Set(RESERVED_KEYS.core)
+const INPUT: ReadonlySet<string> = new Set(RESERVED_KEYS.input)
+
+/** True if no action takes `first`, a chord's first key as the keymap writes it (`ctrl+b`), outside a plugin's own surface (`surface` false) or in it. */
+export const keyReserved = (first: string, surface = false): boolean =>
+  CORE.has(first) || (!surface && (INPUT.has(first) || [...first].length === 1))
+
+const ALIASES: Readonly<Record<string, string>> = { escape: "esc", return: "enter", pgup: "pageup", pgdn: "pagedown" }
+
+/**
+ * The reserved first key of `chord` (`ctrl+c`, `j`, `Escape x`), if it has
+ * one: the schema's `[reserved]` list, as `h7 plugin check` and the catalog
+ * read it. Modifiers and names go lower case and the usual aliases are
+ * read; a chord that starts with `<leader>` is never reserved.
+ */
+export function reservedStart(chord: string, surface = false): string | undefined {
+  const first = chord.trim().split(/\s+/)[0] ?? ""
+  if (first === "" || first.toLowerCase().startsWith("<leader>")) return undefined
+  const alias = (name: string) => ALIASES[name.toLowerCase()] ?? name.toLowerCase()
+  const plus = first.lastIndexOf("+")
+  let key = [...first].length === 1 ? first : alias(first)
+  if (plus >= 0) {
+    const name = first.slice(plus + 1)
+    key = `${first.slice(0, plus).toLowerCase()}+${[...name].length > 1 ? alias(name) : name.toLowerCase()}`
+  }
+  return keyReserved(key, surface) ? key : undefined
+}
+
 /** A global action, or one whose mode the client does not know, acts everywhere. */
 const everywhere = (m: ActionMode): boolean => m === ActionMode.GLOBAL || !(m in ActionMode) || m === ActionMode.UNSPECIFIED
 
@@ -489,24 +520,33 @@ function actsIn(a: Action, place: KeyPlace): boolean {
 
 /**
  * Binds the catalog's actions (spec contract 5.7). A person's own binding
- * for an id replaces that action's default keys (an empty list unbinds it).
- * A key two actions want where they can both act goes to the person's own
- * binding first, then to the first in catalog order; each lost key is in
- * `conflicts` and raised as a `key_conflict` warning.
+ * for an id replaces that action's default keys (an empty list unbinds it):
+ * one in `userBindings`, or one the server applied from config.toml or a
+ * folder's `[keys]` (`keysFrom`, plugin API v3 spec 10.2). A chord of the
+ * person's own that starts with a reserved key is left out and raised as a
+ * `key_reserved` warning. A key two actions want where they can both act
+ * goes to the person's own binding first, then to the first in catalog
+ * order; each lost key is in `conflicts` and raised as a `key_conflict`
+ * warning.
  */
 export function keymap(actions: readonly Action[], userBindings: Readonly<Record<string, readonly string[]>> = {}, warnings?: Warnings): Keymap {
   const ids = new Set(actions.map((a) => a.id))
   const unknown = Object.keys(userBindings).filter((id) => !ids.has(id))
-  const own = (a: Action) => Object.hasOwn(userBindings, a.id)
+  const given = (a: Action) => Object.hasOwn(userBindings, a.id)
+  const own = (a: Action) => given(a) || a.keysFrom !== undefined
   const order = [...actions.filter(own), ...actions.filter((a) => !own(a))]
   const kept: { action: Action; key: string }[] = []
   const bound = new Map<Action, string[]>()
   const conflicts: ActionConflict[] = []
   for (const a of order) {
     const keys: string[] = []
-    for (const raw of own(a) ? (userBindings[a.id] ?? []) : a.keys) {
+    for (const raw of given(a) ? (userBindings[a.id] ?? []) : a.keys) {
       const key = normKey(raw)
       if (key === "" || keys.includes(key)) continue
+      if (own(a) && reservedStart(key, a.mode === ActionMode.SURFACE) !== undefined) {
+        warnings?.warn({ kind: "key_reserved", detail: key })
+        continue
+      }
       const winner = kept.find((k) => k.key === key && overlap(k.action, a))
       if (winner) {
         conflicts.push({ key, kept: winner.action.id, dropped: a.id })

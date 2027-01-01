@@ -65,10 +65,12 @@ export {
   type KeyPlace,
   type Keymap,
   keymap,
+  keyReserved,
   type ModelEntry,
   modelIdOf,
   modelSegment,
   type ProviderEntry,
+  reservedStart,
   type Selection,
   type SelectionLabels,
   settingId,
@@ -169,7 +171,7 @@ export {
 } from "./model/presentation.js"
 // Command routing (contract spec 6.5): client-local commands, commands.run, and completion.
 export { type CommandResult, CommandRouter, type CommandRouterOptions, commandName, type Completion, isClientCommand } from "./model/commands.js"
-export { CLIENT_COMMANDS, type ClientCommand } from "./gen/actions.js"
+export { CLIENT_COMMANDS, type ClientCommand, RESERVED_KEYS } from "./gen/actions.js"
 export {
   type Ask,
   type AskChoice,

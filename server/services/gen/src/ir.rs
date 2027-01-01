@@ -104,6 +104,8 @@ pub struct Service {
     pub actions: Vec<Action>,
     /// Sorted by name.
     pub client_commands: Vec<ClientCommand>,
+    /// `[reserved]`: the keys H7 keeps for itself, in one file only.
+    pub reserved: Option<Reserved>,
     /// A runtime-local service: no wire output, no `SERVICES` entry.
     pub local: bool,
     /// Sorted by name.
@@ -246,6 +248,15 @@ pub struct ClientCommand {
     pub doc: String,
     /// The id of the client action it runs (`actions.quit`).
     pub action: String,
+}
+
+/// The keys H7 keeps for itself: `[reserved]` (plugin API v3 spec 10.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reserved {
+    /// Keys H7 uses in every mode.
+    pub core: Vec<String>,
+    /// Keys only a plugin's own surface takes, as with plain characters.
+    pub input: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -510,6 +521,13 @@ impl Ir {
         out
     }
 
+    /// The one `[reserved]` key list, if the schema has one.
+    pub fn reserved(&self) -> Option<(&Service, &Reserved)> {
+        self.services
+            .iter()
+            .find_map(|s| s.reserved.as_ref().map(|r| (s, r)))
+    }
+
     /// The schema without its local services: what the wire emitters
     /// (Rust services, TS, Protobuf) read.
     pub fn wire(&self) -> Ir {
@@ -669,6 +687,7 @@ pub fn lower(files: &[(String, SchemaFile)]) -> Result<Ir, Vec<Diag>> {
                     ("nodes", f.nodes.is_empty()),
                     ("actions", f.actions.is_empty()),
                     ("client_commands", f.client_commands.is_empty()),
+                    ("reserved", f.reserved.is_none()),
                     ("scopes", f.scopes.is_empty()),
                     ("params", f.params.is_empty()),
                     ("hooks", f.hooks.is_empty()),
@@ -768,6 +787,7 @@ fn lower_area_file(
         ("nodes", f.nodes.is_empty()),
         ("actions", f.actions.is_empty()),
         ("client_commands", f.client_commands.is_empty()),
+        ("reserved", f.reserved.is_none()),
         ("scopes", f.scopes.is_empty()),
         ("params", f.params.is_empty()),
         ("hooks", f.hooks.is_empty()),
@@ -992,6 +1012,10 @@ fn lower_service(
         nodes: Vec::new(),
         actions: Vec::new(),
         client_commands: Vec::new(),
+        reserved: f.reserved.as_ref().map(|r| Reserved {
+            core: r.core.iter().map(|k| k.trim().to_string()).collect(),
+            input: r.input.iter().map(|k| k.trim().to_string()).collect(),
+        }),
         local: h.local,
         scopes: Vec::new(),
         params: Vec::new(),
