@@ -1437,11 +1437,15 @@ impl PluginActor {
             return;
         };
         for r in &due.notice {
-            self.shared.notices.notice(Notice::kernel(
-                codes::PLUGIN_REFUSED,
-                ctx.addr().clone(),
-                refused_detail(&self.name, r),
-            ));
+            // The id is the once key's: a raise again updates the notice.
+            self.shared.notices.notice(
+                Notice::kernel(
+                    codes::PLUGIN_REFUSED,
+                    ctx.addr().clone(),
+                    refused_detail(&self.name, r),
+                )
+                .with_id(r.once.clone()),
+            );
         }
         let ev = RefusedEvent {
             name: self.name.clone(),

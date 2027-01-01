@@ -179,6 +179,7 @@ fn notice(code: &'static str) -> Notice {
         addr: a("h7://you/laptop/thread/9"),
         detail: "it broke".into(),
         next: "retry",
+        id: None,
     }
 }
 
@@ -297,6 +298,31 @@ async fn an_address_that_works_again_takes_its_notices_back() {
     h.recovered(&a("h7://you/laptop/thread/9"));
     k.tick(3_000).await;
     assert_eq!(cleared().len(), 3);
+}
+
+#[tokio::test]
+async fn a_once_key_keeps_one_notice() {
+    let (mut k, h, act) = keeper(cfg());
+    let thread = a("h7://you/laptop/thread/9");
+    // Read the open notices first, so the keeper tracks the new ones.
+    h.recovered(&thread);
+    k.tick(1_000).await;
+    let once = || Notice {
+        id: Some("once-1".into()),
+        ..notice("h7/plugin_refused")
+    };
+    NoticeSink::notice(&h, once());
+    k.tick(2_000).await;
+    NoticeSink::notice(&h, once());
+    k.tick(40_000).await;
+    let raised: Vec<String> = (act.kinds(tree::NOTICE).iter())
+        .map(|p| pb::tree::NoticeEvent::decode(p.as_slice()).unwrap().id)
+        .collect();
+    assert_eq!(raised, ["once-1", "once-1"], "the id is the once key's");
+    h.recovered(&thread);
+    k.tick(41_000).await;
+    let cleared = act.kinds(tree::NOTICE_CLEARED);
+    assert_eq!(cleared.len(), 1, "one open notice, cleared once");
 }
 
 #[tokio::test]

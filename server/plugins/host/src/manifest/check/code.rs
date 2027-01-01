@@ -32,8 +32,8 @@
 //!   declared one with no `Tools:Register` is a warning;
 //! - each `Hooks:On("<point>", fn)` names a hook point the manifest
 //!   declares as `[hooks.<key>]`, mapped through `registry::HOOKS`, and
-//!   each declared point has a `Hooks:On` (`h7/binding_undeclared`,
-//!   `h7/lazy_undeclared`; plugin API v3 8.4).
+//!   each declared point has a `Hooks:On` (`h7/check_binding_undeclared`,
+//!   `h7/check_handler_missing`; plugin API v3 8.4).
 //!
 //! The lints read names and literals: a handle is a local assigned from
 //! `h7:GetService("<Name>")`. What they cannot see statically (a name built
@@ -902,7 +902,7 @@ impl<'a> Lints<'a> {
                 "Hooks:On({name:?}): there is no hook point {name:?}; the points are {}",
                 names.join(", ")
             );
-            self.at(f, i + 1, codes::legacy::BINDING_UNDECLARED, message);
+            self.at(f, i + 1, codes::CHECK_BINDING_UNDECLARED, message);
             return;
         };
         if !self.m.hooks.contains_key(point.key) {
@@ -911,7 +911,7 @@ impl<'a> Lints<'a> {
                  add [hooks.{}] with why = \"...\"",
                 point.key
             );
-            self.at(f, i + 1, codes::legacy::BINDING_UNDECLARED, message);
+            self.at(f, i + 1, codes::CHECK_BINDING_UNDECLARED, message);
         }
         self.hooked.insert(point.key);
     }
@@ -1054,7 +1054,7 @@ impl<'a> Lints<'a> {
                 );
                 self.key(
                     vec!["hooks".into(), key.clone()],
-                    codes::legacy::LAZY_UNDECLARED,
+                    codes::CHECK_HANDLER_MISSING,
                     message,
                 );
             }
