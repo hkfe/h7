@@ -774,9 +774,8 @@ impl PluginsServiceActor {
 
     /// The manage calls (`reload`, `install`, `update`, `remove`,
     /// `read_only`, `pin`, `unpin`, `dev_add`, `dev_remove`) on their own
-    /// task, at most
-    /// [`MANAGE_SLOTS`] at once; one more is `h7/busy`. The host's
-    /// `manage` lock orders what they change.
+    /// task, at most [`MANAGE_SLOTS`] at once; one more is `h7/busy`. The
+    /// host's `manage` lock orders what they change.
     fn spawn_call(
         &self,
         ctx: &Ctx,

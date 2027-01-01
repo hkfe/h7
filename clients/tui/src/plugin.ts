@@ -1,7 +1,7 @@
 // `h7 plugin <command>`. On H7 0.6 the server manages plugins (its plugins
-// service): `list`, `install`, `update`, `pin`, `unpin`, `remove`, `reload` and `log` run
-// `/plugin <command>` over this window's link to the home's server, as in a
-// window, and an install's question is asked on this terminal
+// service): `list`, `install`, `update`, `pin`, `unpin`, `remove`, `reload`
+// and `log` run `/plugin <command>` over this window's link to the home's
+// server, as in a window, and an install's question is asked on this terminal
 // (`runOnServer`). `search` and `info` read the registry with the Python
 // handler (`packaging/h7pkg`), which finds Python as `/plugin` in 0.5 did:
 // `py -3`, then `python3`, then `python` on PATH, trying the `WindowsApps`

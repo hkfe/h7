@@ -73,6 +73,10 @@ pub enum InstallError {
         installed: String,
         asked: String,
     },
+    /// Only a plugin from the registry is pinned: a default follows the
+    /// H7 it came with.
+    #[error("{name} is a default plugin; only plugins from the registry are pinned")]
+    NotPinnable { name: String },
 }
 
 impl Coded for InstallError {
@@ -82,7 +86,9 @@ impl Coded for InstallError {
             InstallError::Declined { .. } => PLUGIN_DECLINED,
             InstallError::Unknown { .. } => PLUGIN_UNKNOWN,
             InstallError::Incompatible { .. } => PLUGIN_INCOMPATIBLE,
-            InstallError::NotThatVersion { .. } => codes::BAD_ARGUMENT,
+            InstallError::NotThatVersion { .. } | InstallError::NotPinnable { .. } => {
+                codes::BAD_ARGUMENT
+            }
         }
     }
 
@@ -105,6 +111,9 @@ impl Coded for InstallError {
             InstallError::NotThatVersion { name, asked, .. } => format!(
                 "nothing was changed; /plugin install {name} {asked} first, or leave the version out to pin what is installed"
             ),
+            InstallError::NotPinnable { .. } => {
+                "nothing was changed; defaults follow this H7's own version".into()
+            }
         })
     }
 }
@@ -201,13 +210,21 @@ impl Installer {
     }
 
     /// Installs `name` and what it needs; the installed builds,
-    /// dependencies first. Empty when it is already there.
+    /// dependencies first. Empty when it is already there. With no
+    /// version, a pinned plugin is passed over, as `update` does; asked
+    /// for by version, it moves and is held at the version placed.
     pub async fn install(
         &self,
         name: &str,
         req: &VersionReq,
         consent: &dyn Consent,
     ) -> Result<Vec<(String, Version)>, InstallError> {
+        if *req == VersionReq::STAR {
+            let lock = self.installed().map_err(|e| failed(name, e))?;
+            if lock.plugins.get(name).is_some_and(|e| e.pinned().is_some()) {
+                return Ok(Vec::new());
+            }
+        }
         let wants = vec![Want {
             name: name.into(),
             req: req.clone(),
@@ -396,14 +413,18 @@ impl Installer {
 
     /// Holds `name` at `version`, or at the installed version when none is
     /// given (plugin API v3 17.1): `update` passes over it until
-    /// [`Installer::unpin`]. The version held. Blocking: call it off the
-    /// async workers.
+    /// [`Installer::unpin`]. The version held. Only a plugin from the
+    /// registry is pinned: `update` never moves a default either. Blocking:
+    /// call it off the async workers.
     pub fn pin(&self, name: &str, version: Option<&str>) -> Result<String, InstallError> {
         let _held = plugins_lock::exclusive(&self.home, LOCK_WAIT).map_err(|e| failed(name, e))?;
         let mut lock = self.installed().map_err(|e| failed(name, e))?;
         let Some(entry) = lock.plugins.get_mut(name) else {
             return Err(InstallError::Unknown { name: name.into() });
         };
+        if entry.source != FROM_REGISTRY {
+            return Err(InstallError::NotPinnable { name: name.into() });
+        }
         let held = entry.version.clone();
         if let Some(asked) = version.map(str::trim).filter(|v| !v.is_empty())
             && !same_version(asked, &held)
@@ -826,6 +847,11 @@ fn commit(
             e.set_consents(&c.scopes, &c.refused);
             // The yes agrees to run each preset as this build has it.
             e.set_presets(&presets);
+            // The person moved a pinned plugin by hand: it is held where
+            // it went. A file replace alone keeps the old pin.
+            if mark_explicit && pick.explicit && e.pinned().is_some() {
+                e.set_pin(Some(&pick.version.to_string()));
+            }
         }
         lockfile::write(home, &lock).map_err(|e| fail(&name, e.to_string(), &done))?;
         done.push((name, pick.version));
