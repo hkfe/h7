@@ -341,6 +341,7 @@ export type ErrorCode =
 	| "h7/tools_bad_tool"
 	| "h7/tools_failed"
 	| "h7/tools_taken"
+	| "h7/tools_timeout"
 	| "h7/tools_unknown"
 	| "h7/trace_setup"
 	| "h7/tree_bad_checkpoint"

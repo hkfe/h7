@@ -888,7 +888,7 @@ plugin · warn · plugin author · do not retry
 
 **A plugin declares a command, key or tool it does not register**
 
-The plugin declares a command, key or tool its code does not register. A command or key with no handler is an error; a tool is a warning while plugin tools are parked.
+The plugin declares a command, key or tool its code does not register. A command, key or tool with no handler is an error, as the person or the agent gets nothing when they use it.
 
 - Next: fix the plugin, then run h7 plugin check again
 - Fix: register it when the plugin loads, or remove it from plugin.toml
@@ -977,10 +977,10 @@ plugin · warn · plugin author · do not retry
 
 **The plugin uses something H7 has not switched on yet**
 
-The plugin calls a parked call or declares [tools]. Parked parts are in the types but not active, so they do nothing yet. It is a warning before H7 0.7.0 and an error from it on (PARKED_REFUSES_FROM).
+The plugin calls a parked call. Parked parts are in the types but not active, so they do nothing yet. It is a warning before H7 0.7.0 and an error from it on (PARKED_REFUSES_FROM).
 
 - Next: nothing to do for now: the plugin starts, and the parked part does nothing yet
-- Fix: remove the parked call or the [tools] table, or keep it until H7 switches it on
+- Fix: remove the parked call, or keep it until H7 switches it on
 - Since: 0.6.0
 
 <a id="h7-check_raw_colour"></a>
@@ -4772,6 +4772,21 @@ Another actor owns a tool with this name.
 - Message: `{owner} already has a tool called {name}`
 - Next: update the plugin, or tell its author: /plugin log shows what it did
 - Fix: pick another name
+- Since: 0.6.0
+
+<a id="h7-tools_timeout"></a>
+
+### `h7/tools_timeout`
+
+plugin · error · plugin author · do not retry
+
+**A tool took too long**
+
+A plugin's tool did not answer within its timeout_ms.
+
+- Message: `{name} took longer than {ms} ms`
+- Next: update the plugin that owns the tool, or tell its author: /plugin log shows what it did
+- Fix: make the tool's handler answer within its timeout_ms, or raise timeout_ms in [tools.&lt;name>]
 - Since: 0.6.0
 
 <a id="h7-tools_unknown"></a>
