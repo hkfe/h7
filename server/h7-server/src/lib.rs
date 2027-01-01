@@ -118,14 +118,41 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
     }
 }
 
-/// The exit status for a failed command. `explain` of a code nobody knows
-/// exits 2, as an input error does (error codes spec 12); every other
-/// failure still exits 1.
+/// A run the person stopped with Ctrl+C, or that ended in `h7/cancelled`.
+pub const INTERRUPTED: u8 = 130;
+
+/// The exit status of each class (error codes spec 6.2 and 16): 1 for a
+/// bug in H7, 2 to 11 for the others, 0 for `info`.
+pub fn class_status(class: h7_errors::Class) -> u8 {
+    use h7_errors::Class;
+    match class {
+        Class::H7 => 1,
+        Class::Input => 2,
+        Class::Config => 3,
+        Class::Grant => 4,
+        Class::Setup => 5,
+        Class::Network => 6,
+        Class::Backend => 7,
+        Class::Plugin => 8,
+        Class::State => 9,
+        Class::Limit => 10,
+        Class::Transient => 11,
+        Class::Info => 0,
+    }
+}
+
+/// The exit status for a failed command (error codes spec 16): its
+/// code's class's, so a usage error (`h7/server_usage`, class `input`)
+/// exits 2. `h7/cancelled` exits 130, as an interrupt does. A code the
+/// registry does not know is a bug in H7 and exits 1, and so does an
+/// `info` code here: no failed run exits 0.
 pub fn exit_status(e: &h7_errors::H7Error) -> u8 {
-    if e.code() == h7_errors::codes::PROBLEMS_UNKNOWN_CODE {
-        2
-    } else {
-        1
+    if e.code() == h7_errors::codes::CANCELLED {
+        return INTERRUPTED;
+    }
+    match e.spec().map(|s| class_status(s.class)) {
+        Some(0) | None => 1,
+        Some(status) => status,
     }
 }
 

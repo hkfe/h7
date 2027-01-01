@@ -423,6 +423,123 @@ class SemverTest(Base):
         self.assertEqual(result.review, ["new run.programs: gh"])
 
 
+NO_REMOTE = """
+[errors.no_remote]
+title = "The remote is missing"
+message = "No remote named {remote}"
+next = "add the remote with git remote add"
+class = "state"
+severity = "warn"
+fixer = "person"
+fields = ["remote"]
+"""
+
+PUSH_FAILED = """
+[errors.push_failed]
+title = "The push failed"
+message = "The push failed"
+fix = "read the push's output first"
+class = "plugin"
+severity = "error"
+"""
+
+
+class CodesTest(Base):
+    def coded(self, tree, version, errors):
+        """A good plugin `hello` at `version`, on plugin API 3, declaring
+        `errors`."""
+        tree.good("hello", version)
+        path = tree.root / "plugins" / "hello" / "plugin.toml"
+        text = path.read_text(encoding="utf-8").replace("schema = 3", "schema = 4")
+        path.write_text(text + errors, encoding="utf-8")
+
+    def test_complete_codes_pass(self):
+        self.coded(self.head, "1.0.0", NO_REMOTE + PUSH_FAILED)
+        self.assertEqual(self.problems("hello"), [])
+
+    def test_an_incomplete_code_fails(self):
+        bad = """
+[errors.bad]
+title = "Bad"
+message = "Bad {thing} in {place}"
+class = "h7"
+severity = "fatal"
+fixer = "person"
+link = "fatal"
+fields = ["place"]
+once = ["when"]
+"""
+        self.coded(self.head, "1.0.0", bad)
+        self.assertEqual(
+            self.problems("hello"),
+            [
+                "hello: codes: [errors.bad] class = 'h7' is not one of backend, config, grant, info, input, limit, network, plugin, setup, state, transient",
+                "hello: codes: [errors.bad] severity = 'fatal' is not one of error, info, warn",
+                "hello: codes: [errors.bad] sets link, which only H7's own codes may",
+                "hello: codes: [errors.bad] needs next: what the person can do now",
+                "hello: codes: [errors.bad] names {thing} but fields does not list thing",
+                "hello: codes: [errors.bad] names {when} but fields does not list when",
+            ],
+        )
+
+    def test_a_code_needs_its_title_message_class_and_severity_and_an_authors_fix(self):
+        self.coded(self.head, "1.0.0", "\n[errors.bare]\nnext = \"n\"\n")
+        self.assertEqual(
+            self.problems("hello"),
+            [
+                "hello: codes: [errors.bare] needs title",
+                "hello: codes: [errors.bare] needs message",
+                "hello: codes: [errors.bare] needs class",
+                "hello: codes: [errors.bare] needs severity",
+                "hello: codes: [errors.bare] needs fix: fixer is author",
+            ],
+        )
+
+    def test_a_word_that_is_not_a_string_is_a_problem_not_a_crash(self):
+        self.coded(self.head, "1.0.0", PUSH_FAILED.replace('class = "plugin"', 'class = ["x"]'))
+        self.assertEqual(
+            self.problems("hello"),
+            [
+                "hello: codes: [errors.push_failed] needs class",
+                "hello: codes: [errors.push_failed] class = ['x'] is not one of backend, config, grant, info, input, limit, network, plugin, setup, state, transient",
+            ],
+        )
+
+    def test_an_api_2_manifest_is_not_held_to_the_api_3_keys(self):
+        self.head.good("hello", "1.0.0")
+        path = self.head.root / "plugins" / "hello" / "plugin.toml"
+        old = '\n[errors.old]\nlevel = "error"\nmessage = "Old"\nhelp = "h"\n'
+        path.write_text(path.read_text(encoding="utf-8") + old, encoding="utf-8")
+        self.assertEqual(self.problems("hello"), [])
+
+    def test_a_removed_code_on_a_minor_bump_fails(self):
+        self.coded(self.base, "1.2.0", NO_REMOTE + PUSH_FAILED)
+        self.coded(self.head, "1.3.0", NO_REMOTE)
+        self.assertEqual(
+            self.problems("hello"),
+            ["hello: codes: hello/push_failed removed with no replaces naming it: 1.3.0 needs at least 2.0.0"],
+        )
+        self.coded(self.head, "2.0.0", NO_REMOTE)
+        self.assertEqual(self.problems("hello"), [])
+
+    def test_a_removed_code_another_replaces_needs_no_breaking_bump(self):
+        self.coded(self.base, "1.2.0", NO_REMOTE + PUSH_FAILED)
+        for replaces in ('"push_failed"', '"hello/push_failed"'):
+            took = NO_REMOTE.replace('fields = ["remote"]', f'fields = ["remote"]\nreplaces = [{replaces}]')
+            self.coded(self.head, "1.2.1", took)
+            self.assertEqual(self.problems("hello"), [], replaces)
+
+    def test_below_1_0_a_removed_code_needs_the_minor(self):
+        self.coded(self.base, "0.3.1", NO_REMOTE + PUSH_FAILED)
+        self.coded(self.head, "0.3.2", NO_REMOTE)
+        self.assertEqual(
+            self.problems("hello"),
+            ["hello: codes: hello/push_failed removed with no replaces naming it: 0.3.2 needs at least 0.4.0"],
+        )
+        self.coded(self.head, "0.4.0", NO_REMOTE)
+        self.assertEqual(self.problems("hello"), [])
+
+
 class AgentToolsTest(Base):
     # The tools service's parameter comes from the [tools.<name>] tables,
     # not from [services.tools].
