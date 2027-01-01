@@ -462,6 +462,14 @@ Reports:
 - Merge with **Create a merge commit** (`gh pr merge --merge`): the
   `staging` and `master` rulesets allow merge commits only, so a rebase
   or a squash is refused.
+- The `## Changelog` block of the description is the pull request's
+  CHANGELOG entry: one bold line for users ending with a period, one or
+  two short sentences, an optional `Technical:` line (for plugin or
+  client authors) and `Upgrading:` line, or `none` for internal work.
+  `Group: <key>` folds several pull requests of one day into one entry.
+  The release files it under the merge day (UTC) and adds
+  `Done by: Adam Bell (@hkfe)`, `Ultan Breslin (@Bressie10)` or `@login`
+  from the author itself. See [The changelog](../docs/contributing/releasing.md#the-changelog).
 - Releases, the branches and the version: see [docs/contributing/releasing.md](../docs/contributing/releasing.md).
   Security reports: see [SECURITY.md](SECURITY.md).
 - Commits and pull requests made by a coding agent end with the h7-agent

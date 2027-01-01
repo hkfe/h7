@@ -492,8 +492,8 @@ impl PluginHost {
             intents: Arc::default(),
             notices: cfg.notices.clone(),
             hooks: Arc::default(),
-            tools: Arc::default(),
             coverage: Arc::clone(&cfg.coverage),
+            tools: Arc::default(),
             threads: crate::events::Threads::default(),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.

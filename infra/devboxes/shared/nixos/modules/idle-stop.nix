@@ -13,6 +13,17 @@
 #
 # Only root can deallocate: `builder` is blocked from the instance
 # metadata service, so agent code cannot get the identity's token.
+#
+# The hold: `devbox up --hold` / `devbox hold` set the VM's Azure tag
+# `devbox-hold-until` (epoch seconds or `forever`) as the start/stop
+# service principal. Each check reads it as root from the Azure API with
+# the box's identity (which may read the VM's tags and nothing else new)
+# and, while a hold is on, skips both the idle stop and the uptime cap and
+# keeps the idle clock from starting. When the hold ends (released or
+# past its time) the idle clock starts from that check, and the uptime cap
+# counts from the last check that saw the hold. If the tag cannot be read,
+# the last value read stands. Agent code can neither write the tag nor
+# reach the identity, so it cannot hold the box up.
 {
   config,
   lib,
@@ -44,6 +55,33 @@ let
     '';
   };
 
+  # Prints the VM's devbox-hold-until tag, or nothing when it has none.
+  # The Tags API rather than the metadata service's tagsList, which can
+  # take a long time to show a changed tag.
+  readHold = pkgs.writeShellApplication {
+    name = "devbox-read-hold";
+    runtimeInputs = [
+      pkgs.curl
+      pkgs.jq
+    ];
+    text = ''
+      imds=http://169.254.169.254/metadata
+      token=$(curl -sSf --max-time 10 -H Metadata:true \
+        "$imds/identity/oauth2/token?api-version=2018-02-01&resource=https://management.azure.com/" |
+        jq -er .access_token)
+      id=$(curl -sSf --max-time 10 -H Metadata:true \
+        "$imds/instance/compute/resourceId?api-version=2021-02-01&format=text")
+      curl -sSf --max-time 15 -H "Authorization: Bearer $token" \
+        "https://management.azure.com$id/providers/Microsoft.Resources/tags/default?api-version=2021-04-01" |
+        jq -r '.properties.tags["devbox-hold-until"] // ""'
+    '';
+  };
+
+  holdState = pkgs.writeShellApplication {
+    name = "devbox-hold-state";
+    text = builtins.readFile ./devbox-hold-state.sh;
+  };
+
   check = pkgs.writeShellApplication {
     name = "devbox-idle-check";
     runtimeInputs = [
@@ -51,14 +89,49 @@ let
       pkgs.jq
       pkgs.systemd
       config.devbox.scheduler.package
+      holdState
     ];
     text = ''
-      state=/run/devbox-idle-stop/idle_since
+      dir=/run/devbox-idle-stop
+      state=$dir/idle_since
+
+      # The hold. The last tag read is kept for when Azure cannot be reached.
+      if tag=$(timeout 60 ${cfg.readHoldCommand}); then
+        printf '%s\n' "$tag" > "$dir/hold_tag"
+      else
+        echo "devbox: could not read the hold tag, using the last one read" >&2
+        tag=$(cat "$dir/hold_tag" 2>/dev/null || true)
+      fi
+      hnow=$(date +%s)
+      hold=$(devbox-hold-state "$tag" "$hnow")
+      if [ "$hold" != "$(cat "$dir/hold_seen" 2>/dev/null || true)" ]; then
+        case $hold in
+          forever) echo "devbox: held up until released; the idle stop and the uptime cap are off" ;;
+          until\ *) echo "devbox: held up until $(date -u -d "@''${hold#until }" '+%F %T UTC'); the idle stop and the uptime cap are off" ;;
+          expired\ *) echo "devbox: the hold ended at $(date -u -d "@''${hold#expired }" '+%F %T UTC'); the idle stop is on" ;;
+          malformed) echo "devbox: the hold tag is not epoch seconds or forever, so there is no hold; the idle stop is on" ;;
+          *) echo "devbox: no hold; the idle stop is on" ;;
+        esac
+        echo "$hold" > "$dir/hold_seen"
+      fi
+      case $hold in
+        forever | until\ *)
+          echo "$hnow" > "$dir/held_at"
+          rm -f "$state"
+          exit 0
+          ;;
+      esac
 
       ${lib.optionalString (cfg.maxUptimeSeconds != null) ''
+        # Counted from boot, or from the last check that saw a hold.
         uptime=$(cut -d. -f1 /proc/uptime)
+        held_at=$(cat "$dir/held_at" 2>/dev/null || true)
+        case $held_at in
+          "" | *[!0-9]*) ;;
+          *) if [ $(( hnow - held_at )) -lt "$uptime" ]; then uptime=$(( hnow - held_at )); fi ;;
+        esac
         if [ "$uptime" -ge ${toString cfg.maxUptimeSeconds} ]; then
-          echo "devbox: up for $uptime s, over the ${toString cfg.maxUptimeSeconds} s cap, stopping the box"
+          echo "devbox: up for $uptime s (since boot or the last hold), over the ${toString cfg.maxUptimeSeconds} s cap, stopping the box"
           exec ${cfg.deallocateCommand}
         fi
       ''}
@@ -136,6 +209,17 @@ in
       default = lib.getExe deallocate;
       defaultText = lib.literalExpression "devbox-deallocate (Azure REST API with the managed identity)";
       description = "Command that stops the box. The VM test replaces it with a stub.";
+    };
+
+    readHoldCommand = lib.mkOption {
+      type = lib.types.str;
+      default = lib.getExe readHold;
+      defaultText = lib.literalExpression "devbox-read-hold (the VM's devbox-hold-until tag from the Azure API)";
+      description = ''
+        Command that prints the VM's `devbox-hold-until` tag (epoch seconds
+        or `forever`), or nothing when there is none, and fails when it
+        cannot tell. The VM test replaces it with a stub.
+      '';
     };
   };
 

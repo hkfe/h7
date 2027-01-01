@@ -20,8 +20,17 @@ Clients must not hard-code choice lists such as efforts, models, modes or comman
 
 ## Changelog
 
-<!-- One bullet per line the CHANGELOG should get, written for users. Empty: the title is used.
-"None" leaves this PR out. The type: label picks the section (feature: Added, fix: Fixed, ...). -->
+<!-- The CHANGELOG entry, for users: one bold line ending with a period, then one or two short
+sentences on what they get. Plain English, no task ids. Optional lines after it:
+  Technical: one line for plugin or client authors (new calls, schema or config changes).
+  Upgrading: one line of upgrade steps, for a breaking change.
+  Group: <key>  (several PRs of one day with the same key become one entry; the first one's text wins)
+Write "none" for internal PRs (CI, chores, refactors, tests). type:ci, type:chore and changelog:skip
+get no entry anyway. The release adds the merge day and "Done by:" from the PR author itself.
+Example:
+**Plugins show their health.** The manager lists each plugin's problems and what to do about them.
+Technical: new `plugin.health()` call.
+-->
 
 ## UI preview
 

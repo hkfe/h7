@@ -20,8 +20,8 @@ feature/x ──PR──► staging ──"Release vX.Y.Z" PR──► master �
 - Release and back-merge PRs merge with **Create a merge commit**, never
   squash or rebase: `master` has to stay an ancestor of `staging`, or the
   next release PR conflicts.
-- The PR's `type:` label and its `## Changelog` section (else its title)
-  become the CHANGELOG lines: see [The changelog](#the-changelog).
+- The PR's `## Changelog` section (else its title) becomes its CHANGELOG
+  entry, under its merge day: see [The changelog](#the-changelog).
 
 ## Versions
 
@@ -52,18 +52,20 @@ Tags are `vX.Y.Z` and always match `Cargo.toml` on the tagged commit.
 1. **Actions → Prepare release → Run workflow.** Leave *Use workflow from* on
    `staging`, pick `bump` (or type an exact `version`), leave `from` on
    `staging`, and run it. From the shell:
-   `gh workflow run prepare-release.yml --ref staging -f version=0.2.0 -f from=staging`.
+   `gh workflow run prepare-release.yml --ref staging -f version=0.2.0 -f from=staging -f summary="..."`.
+   `summary` (optional) is the release's Overall paragraph.
 
    It computes the version, bumps `Cargo.toml`, `Cargo.lock`, the TUI's
-   package files and the desktop app's, moves the `## [Unreleased]` notes in `CHANGELOG.md` into a
-   new `## [X.Y.Z] - date` section together with the PRs merged since the
-   last tag, sorted by label ([The changelog](#the-changelog)), commits that
+   package files and the desktop app's, turns `## [Unreleased]` in `CHANGELOG.md` into a
+   new `## [X.Y.Z] - date` section with the days of the PRs merged since the
+   last tag and an Overall paragraph ([The changelog](#the-changelog)), commits that
    on `release/vX.Y.Z` and opens the PR **Release vX.Y.Z** into `master`. It also starts the required
    workflow (CI, which builds the archives too) on that
    branch, and the [release checks](#release-checks-layer-3). It refuses
    to start while a nightly issue is open.
 2. Review the PR. Edit `CHANGELOG.md` on the `release/vX.Y.Z` branch if the
-   entry needs work (sort lines into *Added*, *Fixed*, ...; drop noise).
+   entry needs work (write the `**Overall:**` paragraph if it is still the
+   placeholder, fold related entries, drop noise).
 3. **Merge the PR** with *Create a merge commit* once its checks are green.
 
 That is all. The push to `master` runs *Tag release*, which:
@@ -311,39 +313,70 @@ out and test `core-0.6`, not `staging`).
 
 ## The changelog
 
-*Prepare release* writes each release's section from two sources:
+`CHANGELOG.md` is by release, then by day, short and product focused:
 
-1. **By hand**: whatever is under `## [Unreleased]` in `CHANGELOG.md`. It
-   goes first, as written.
-2. **From the pull requests** merged since the last tag
-   (`release.py changelog`, git-cliff style). Each PR's `type:` label picks
-   its section, and its body's `## Changelog` section (in the PR template)
-   gives the lines; without one, the title is the line.
+```markdown
+## [Unreleased]
 
-| Label | Section |
-| --- | --- |
-| `type:feature` | Added |
-| `type:change`, or no `type:` label | Changed |
-| `type:removal` | Removed |
-| `type:fix` | Fixed |
-| `type:security` | Security |
-| `type:docs`, `type:ci`, `type:chore`, `type:test`, `type:release` | left out |
+### 2 January 2027
 
-`changelog:skip` leaves any PR out, and so does a `## Changelog` section
-that says only "None". `breaking` puts **Breaking:** in front of its
-lines. To see what the next release would say, without changing
+- **Plugins show their health.** The manager lists each plugin's problems
+  and what to do about them.
+  Technical: new `plugin.health()` call.
+  Done by: Adam Bell (@hkfe)
+
+## [0.6.3] - 2026-12-31
+
+**Overall:** Two or three plain sentences on what this release means for
+users.
+
+### 31 December 2026
+
+- ...
+```
+
+- A release section is `## [X.Y.Z] - YYYY-MM-DD`. It opens with an
+  `**Overall:**` paragraph, then one `### D Month YYYY` per day with
+  changes, newest first. `[Unreleased]` has no Overall. The website's
+  changelog page reads these exact headings and hides `[Unreleased]`.
+- A day is the PR's merge date in UTC.
+- Each entry comes from the PR body's `## Changelog` block (in the PR
+  template): a bold line ending with a period, one or two short sentences,
+  an optional `Technical:` line (for plugin authors, client authors and
+  upgraders) and an optional `Upgrading:` line. No block: the title, in
+  bold. `breaking` with no `Upgrading:` line adds one.
+- `Done by:` comes from the PR's author: `hkfe` is `Adam Bell (@hkfe)`,
+  `Bressie10` is `Ultan Breslin (@Bressie10)`, anyone else `@login`, and
+  bots are not listed (`AUTHORS` in `release.py`).
+- `Group: <key>` in the block folds the PRs of one day with that key into
+  one entry: the first PR's text wins, and each person is listed once.
+- No entry: a block that says `none`, and `changelog:skip`, `type:ci`,
+  `type:chore` and `type:release` PRs; `type:docs` and `type:test` PRs
+  unless their block says something.
+
+*Prepare release* (`release.py changelog`) turns `## [Unreleased]` into the
+new version's heading, keeps the days under it, and adds the days of the
+PRs merged since the last tag. A day already written under `[Unreleased]`
+is kept as written and not generated, so a day can be edited by hand ahead
+of the release. The Overall paragraph comes from the workflow's `summary`
+input, else from an `**Overall:**` paragraph written under `[Unreleased]`,
+else it is a placeholder: write it on the `release/vX.Y.Z` branch. The
+release checks (`release.py check-section`) stay red while the placeholder
+is there. The GitHub Release notes are the same section, days and Done by
+lines included. To see what the next release would add, without changing
 anything:
 
 ```sh
-gh pr list --state merged --limit 1000 --json number,title,mergeCommit,labels,body > prs.json
+gh pr list --state merged --limit 1000 --json number,title,mergeCommit,mergedAt,author,labels,body > prs.json
 python3 .github/scripts/release.py notes prs.json --since "$(git describe --tags --abbrev=0 origin/master)" --until origin/staging
 ```
 
 (`--until origin/master` previews a hotfix release instead.)
 
-To fix a line: before the release, edit the PR's `## Changelog` section
+To fix an entry: before the release, edit the PR's `## Changelog` block
 (the source of truth); during it, edit `CHANGELOG.md` on the
-`release/vX.Y.Z` branch.
+`release/vX.Y.Z` branch. Plugin `CHANGELOG.md` files under `plugins/` keep
+their own `## <version>` sections.
 
 ## Hotfixes
 
