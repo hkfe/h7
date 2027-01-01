@@ -767,6 +767,8 @@ fn view(kind: ToolKind, target: &str) -> ToolView {
         verb: String::new(),
         target: target.into(),
         summary: String::new(),
+        command: None,
+        paths: Vec::new(),
     }
 }
 
