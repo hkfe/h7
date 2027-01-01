@@ -40,6 +40,8 @@ On the home screen, Up, Down and Enter open a recent chat.
 
 A plugin's keys (its `[keys.<name>]`) work in the chat and the input. A plugin key that one of H7's keys already has, Ctrl+B and Ctrl+T included, does nothing: H7's key wins. `/help` lists the plugins' keys under H7's.
 
+`[keys]` in your `config.toml` moves or removes a plugin's keys, and a key you bind there wins over a plugin's default. A chord that starts with a key H7 keeps is left out: [Configuration](config.md#keys) lists those keys.
+
 ## Commands
 
 `/` opens the command menu: H7's own (`/clear`, `/model <name>`, `/mode <mode>`, `/resume`, `/rename <name>`, `/pin`, `/unpin`, `/plugin`, `/info`, `/help`, `/quit` and `/version`), your plugins', your Claude commands and skills, and the CLI's own, such as `/compact`. A name H7 and your plugins do not have goes to Claude. When one of H7's or a plugin's commands has the same name as a Claude command (`/clear`, a plugin's `/usage`), the menu lists Claude's as `/claude:name`: typed, `/usage` runs the plugin's, and `/claude:usage` sends Claude `/usage`. `/claude:name` works for any Claude command, typed or picked, arguments included, unless something is itself named `claude:name` (a skill, say): then that runs, and Claude's row is listed as `/name`, to pick. H7's `/help`, `/quit`, `/version` and `/plugin` stand in for Claude's: `/claude:help` and the like are refused, not sent.

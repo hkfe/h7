@@ -465,6 +465,20 @@ fn service(ir: &Ir, s: &Service) -> String {
         }
         o.push('\n');
     }
+    if let Some(r) = &s.reserved {
+        let keys = |list: &[String]| {
+            list.iter()
+                .map(|k| format!("`{k}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let _ = write!(
+            o,
+            "## Reserved keys\n\nKeys H7 keeps for itself. No action takes one, and a chord that starts with one never runs.\n\n- In every mode: {}.\n- Outside a plugin's own surface, also: {}, and every plain character.\n\n",
+            keys(&r.core),
+            keys(&r.input)
+        );
+    }
     if !s.client_commands.is_empty() {
         o.push_str("## Client commands\n\n`/` commands a window runs itself. Every other `/` line goes to the server.\n\n| Command | Label | Runs | What it does |\n|---|---|---|---|\n");
         for c in &s.client_commands {
