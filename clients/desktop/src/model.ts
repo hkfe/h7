@@ -2,6 +2,20 @@
 // for an answer. The link (connection/sdk) makes them of the server's nodes
 // and log entries.
 
+import type { WindowView } from "./connection/intents"
+
+/** A button under a notice: the view it opens, or none where it tells how to report a fault of H7's. */
+export interface NoticeStep {
+  label: string
+  view?: WindowView
+}
+
+/** What a notice has besides its words (src/connection/problem.ts): the fix and the cause, and what can be done. */
+export interface ShownProblem {
+  detail?: string
+  steps?: readonly NoticeStep[]
+}
+
 /** What a thread's log says, one thing at a time. */
 export type Event =
   | { "kind": "started", session_id: string, model: string, cwd: string, tools: Array<string>, mcp_servers: Array<string>, slash_commands: Array<string> }
@@ -20,7 +34,7 @@ export type Event =
   | { "kind": "approval_resolved", request_id: string }
   | { "kind": "turn_ended", usage: unknown, cost_usd: number, duration_ms: number, context_used: number, context_window: number, is_error?: boolean }
   | { "kind": "ended", reason: string }
-  | { "kind": "notice", text: string, level: Level }
+  | { "kind": "notice", text: string, level: Level } & ShownProblem
   | { "kind": "agent", agent: Agent }
   | { "kind": "agent_event", agent_id: string, index: number, event: Event }
   | { "kind": "todos", todos: Array<Todo> }
@@ -39,7 +53,7 @@ export type RouteTone = "route" | "pending" | "seed" | "summary"
 
 /** What is said or asked outside the threads' logs; `open_session`: the window shows thread `arg`. */
 export type UiPiece =
-  | { "kind": "notice", text: string, level: Level }
+  | { "kind": "notice", text: string, level: Level } & ShownProblem
   | { "kind": "pick", title: string, options: Array<PickOption> }
   | { "kind": "action", name: "open_session", arg: string }
   | { "kind": "answered", ui_id: string }
