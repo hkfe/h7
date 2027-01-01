@@ -292,7 +292,8 @@ fn every_former_never_granted_tool_is_refused_when_listed() {
 fn no_grant_holds_a_tool_no_plugin_may_hold() {
     // Every service declared with every scope a plugin may list.
     let mut text = String::new();
-    for g in GRANTS.iter().filter(|g| !g.local && g.key != "plugin") {
+    // Schedule is never listed: a job declares it.
+    for g in (GRANTS.iter()).filter(|g| !g.local && g.key != "plugin" && g.key != "schedule") {
         let scopes: Vec<String> = (g.scopes.iter())
             .filter(|s| s.grantable)
             .map(|s| format!("\"{}\"", s.name))
@@ -314,6 +315,7 @@ fn no_grant_holds_a_tool_no_plugin_may_hold() {
             g.key
         ));
     }
+    text.push_str("[schedule.job]\nwhy = \"w\"\n");
     let all = uses(&text);
     for tool in NEVER {
         assert!(!all.tools.contains(*tool), "{tool}");

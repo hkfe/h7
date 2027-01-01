@@ -160,6 +160,26 @@ fn the_tool_driver_gives_what_the_model_reads() {
     );
 }
 
+/// Scheduled jobs fire on the spec's clock through the real schedule
+/// service: a due job wakes a lazy plugin, and a run is refused what needs
+/// a person and stops at its deadline (plugin API v3 23.5).
+#[test]
+fn scheduled_jobs_fire_on_the_spec_clock() {
+    let report = run(&fixture("ticker"), None).unwrap();
+    assert_eq!(report.failed, 0, "{}", report.text());
+    assert_eq!(
+        names(&report),
+        [
+            "ticker > scheduled jobs > wakes a lazy plugin when its job comes due and runs the handler",
+            "ticker > scheduled jobs > keeps the job when the plugin stops, and drops the handler",
+            "ticker > scheduled jobs > refuses a job plugin.toml does not declare",
+            "ticker > scheduled jobs > refuses an ask and a send from a run",
+            "ticker > scheduled jobs > stops a run at its deadline",
+            "ticker > scheduled jobs > fires on the spec's clock only",
+        ]
+    );
+}
+
 /// `H7Test.new({ Dry = true })` and `h:Effects()` (plugin API v3 16.6):
 /// the Warden's dry mode holds back every call that is not a read.
 #[test]

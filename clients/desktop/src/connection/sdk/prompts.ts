@@ -2,9 +2,11 @@
 // for a person (Prompt nodes), its notices (Notice nodes), and what this
 // client could not read or is waiting for.
 
-import { type AnswerResult, answerPrompt, type ClientWarning, H7Error, type ReplicaNode, serverText } from "@h7/client"
+import { type AnswerResult, answerPrompt, type ClientWarning, H7Error, packOf, type ReplicaNode, serverText } from "@h7/client"
 
+import { packPick } from "../../view/pack"
 import type { Host } from "./host"
+import type { AskedHere } from "./intents"
 import { noticePiece, promptPiece, threadOf } from "./model"
 
 export const WAITING_UI = "h7:waiting"
@@ -16,22 +18,52 @@ export class Prompts {
   /** The catalog warnings shown, by notice id: each once. */
   private readonly catalogWarnings = new Set<string>()
   /** The asks that came to this window (an intent), with what each answer is sent as. */
-  private readonly asks = new Map<string, readonly string[]>()
+  private readonly asks = new Map<string, { ids: readonly string[]; ended?: () => void }>()
+  /** The folder settings to ask about, whose Prompt is not in the tree yet. */
+  private readonly packs = new Set<string>()
   /** The waiting count last shown; 0 when none is. */
   private waitingShown = 0
 
   constructor(private readonly host: Host) {}
 
   /** A plugin asks this window: its question shows here, whatever thread it is of. */
-  asked(address: string, title: string, answers: readonly { id: string; label: string }[]): void {
-    this.asks.set(address, answers.map(({ id }) => id))
+  asked(address: string, { title, answers, preview }: AskedHere, ended?: () => void): void {
+    this.over(address)
+    this.asks.set(address, { ids: answers.map(({ id }) => id), ...(ended ? { ended } : {}) })
     this.prompts.add(address)
-    this.host.ui({ type: "ui", ui_id: address, piece: { kind: "pick", title, options: answers.map(({ label }) => ({ label })) } })
+    const options = answers.map(({ label, group }) => ({ label, ...(group === undefined ? {} : { group }) }))
+    this.host.ui({ type: "ui", ui_id: address, piece: { kind: "pick", title, options, ...(preview ? { preview } : {}) } })
+  }
+
+  /** The question at `address` is over here. */
+  private over(address: string): void {
+    this.packs.delete(address)
+    const ask = this.asks.get(address)
+    this.asks.delete(address)
+    ask?.ended?.()
+  }
+
+  /** The id that answer `value` of an ask is sent as. */
+  idOf(address: string, value: number): string | undefined {
+    return this.asks.get(address)?.ids[value]
+  }
+
+  /** The server asks which of a folder's settings to take: once the Prompt that lists them is in the tree. */
+  pack(address: string, does: "open" | "close"): void {
+    if (does === "close") return this.removed(address)
+    if (this.asks.has(address)) return
+    const node = this.host.replicaOf(address)?.node(address)
+    const pack = packOf(node)
+    // Its parts may come one by one: without `choices` every value would read as refused.
+    const whole = pack && pack.groups.length > 0 && Array.isArray(node?.props.get("choices")) && node?.props.get("status") !== undefined
+    if (!whole) return void this.packs.add(address)
+    this.packs.delete(address)
+    if (pack.waiting) this.asked(address, packPick(pack))
   }
 
   /** A node is gone: its prompt closes, and its notice goes: it was cleared, or what it was about is over. */
   removed(address: string): void {
-    this.asks.delete(address)
+    this.over(address)
     if (this.prompts.delete(address) || this.notices.delete(address)) this.host.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address } })
   }
 
@@ -51,7 +83,7 @@ export class Prompts {
   async reply(address: string, value: number): Promise<object> {
     const replica = this.host.replicaOf(address)
     const choices = replica?.node(address)?.props.get("choices")
-    const answer = this.asks.get(address)?.[value] ?? (Array.isArray(choices) ? choices[value] : undefined)
+    const answer = this.idOf(address, value) ?? (Array.isArray(choices) ? choices[value] : undefined)
     let out: AnswerResult = { kind: "not_open", status: "" }
     if (replica && typeof answer === "string") {
       try {
@@ -77,6 +109,7 @@ export class Prompts {
 
   /** Lost or no longer open: the prompt is closed for every client. What the server says of it comes after, or it would go with the prompt. */
   private lost(address: string, out: Exclude<AnswerResult, { kind: "answered" }>): void {
+    this.over(address)
     this.prompts.delete(address)
     const thread = threadOf(address)
     this.host.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address }, ...(thread ? { session_id: thread } : {}) })
@@ -111,6 +144,7 @@ export class Prompts {
    * card, from the thread's log.
    */
   promptChanged(node: ReplicaNode): void {
+    if (this.packs.has(node.address)) this.pack(node.address, "open")
     const piece = promptPiece(node)
     const thread = threadOf(node.address)
     if (piece) {
@@ -121,6 +155,7 @@ export class Prompts {
       this.prompts.add(node.address)
       this.host.ui({ type: "ui", ui_id: node.address, piece, ...(thread ? { session_id: thread } : {}) })
     } else if (this.prompts.delete(node.address)) {
+      this.over(node.address)
       this.host.ui({ type: "ui", ui_id: node.address, piece: { kind: "answered", ui_id: node.address }, ...(thread ? { session_id: thread } : {}) })
     }
   }

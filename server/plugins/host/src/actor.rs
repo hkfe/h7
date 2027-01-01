@@ -137,6 +137,8 @@ pub struct Shared {
     pub tools: Arc<crate::tools::ToolRegistry>,
     /// The running plugins that have a health() (plugin API v3 16.3).
     pub health: Arc<crate::health::HealthRegistry>,
+    /// The running plugins that declare jobs (plugin API v3 23.5).
+    pub jobs: Arc<crate::schedule::JobRegistry>,
     /// Where typed thread events read their entries and the Thread
     /// node (plugin API v3 8.5): none until the server sets one.
     pub threads: crate::events::Threads,
@@ -200,6 +202,10 @@ pub enum Wake {
     HealthStop(u64),
     /// What a health() run gave, when it changed: the node gets it.
     HealthSeen(crate::health::Checked),
+    /// Run the job run the registry numbered so (plugin API v3 23.5).
+    Job(u64),
+    /// Job run `.0` passed its deadline: stop its handler.
+    JobExpired(u64),
 }
 
 /// Wakes incarnation `inc`, whose context is `ctx`, to fire
@@ -593,6 +599,10 @@ impl PluginActor {
                 tools::tools_local(m.tools.keys().cloned().collect()),
             ),
             ("Threads", h7_plugins_runtime::events::threads_local()),
+            (
+                "Schedule",
+                h7_plugins_runtime::schedule::schedule_local(m.schedule.keys().cloned().collect()),
+            ),
         ];
         // Its codes, for `h7 explain` and for the plugins it hands errors.
         crate::codes::fill(&m.name, &m.errors);
@@ -740,6 +750,10 @@ impl PluginActor {
         // Its health() answers from now on (plugin API v3 16.3).
         if has_health {
             self.shared.health.started(m, self.inc, ctx.clone());
+        }
+        // Its jobs may run from now on (plugin API v3 23.5).
+        if !m.schedule.is_empty() {
+            self.shared.jobs.started(&self.name, self.inc, ctx.clone());
         }
         let started = StartedEvent {
             name: self.name.clone(),
@@ -1005,6 +1019,21 @@ impl PluginActor {
                         .await;
                     }
                 }
+                Wake::Job(id) => {
+                    if let Some(run) = self.shared.jobs.take(id, &self.name, self.inc) {
+                        let (fired, reply) = (run.fired, run.reply);
+                        // A job that never runs drops `reply`: the service
+                        // hears the run ended.
+                        self.job(faults, Entry::Call, move |lua| {
+                            let reply: h7_plugins_runtime::schedule::Reply =
+                                Box::new(move |outcome| {
+                                    let _ = reply.send(outcome);
+                                });
+                            h7_plugins_runtime::schedule::serve(lua, id, &fired, reply)
+                        })
+                        .await;
+                    }
+                }
                 Wake::HealthStop(id) => {
                     self.job(faults, Entry::Call, move |lua| {
                         health::stop(lua, id).map(|_| ())
@@ -1012,6 +1041,12 @@ impl PluginActor {
                     .await;
                 }
                 Wake::HealthSeen(checked) => self.write_health(ctx, checked).await,
+                Wake::JobExpired(id) => {
+                    self.job(faults, Entry::Event, move |lua| {
+                        h7_plugins_runtime::schedule::expire(lua, id).map(|_| ())
+                    })
+                    .await;
+                }
                 Wake::WindowGone(client) => {
                     // An ask shown only there can no longer be answered.
                     let asks = self.take_asks(|_, a| a.client.as_deref() == Some(client.as_str()));
@@ -1809,6 +1844,7 @@ impl PluginActor {
         self.shared.hooks.stopped(&self.name, self.inc);
         self.shared.tools.stopped(&self.name, self.inc);
         self.shared.health.stopped(&self.name, self.inc);
+        self.shared.jobs.stopped(&self.name, self.inc);
         let ctx = live.ctx.clone();
         // The pump stops first. An open it is sending right now is not in
         // the list below; it sees `stopped` and cancels that one itself.

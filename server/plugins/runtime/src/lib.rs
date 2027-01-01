@@ -19,6 +19,7 @@ pub mod log;
 pub mod net05;
 pub mod outbox;
 pub mod rt;
+pub mod schedule;
 pub mod scrub;
 pub mod secrets;
 pub mod settings;

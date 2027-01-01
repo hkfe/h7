@@ -98,7 +98,8 @@ pub struct Consents {
     /// asked again until the plugin is reset.
     pub refused: BTreeSet<String>,
     /// Whether the person may be asked at all: only a plugin with a lock
-    /// entry, where the answer is kept.
+    /// entry, where the answer is kept, or a fork, which keeps it in
+    /// memory while it is loaded.
     pub may_ask: bool,
 }
 
@@ -117,7 +118,7 @@ impl Consents {
     }
 
     /// What a dev plugin may do: never installed, so never consented to,
-    /// with nowhere to keep an answer. An installed folder with no lock
+    /// with nowhere to keep an answer. A fork is asked instead. An installed folder with no lock
     /// entry gets `Consents::default()` instead: nothing agreed to.
     /// It reads the person's workspaces (G6), uses every scope with no call
     /// that writes there or runs at I0, and is never asked.

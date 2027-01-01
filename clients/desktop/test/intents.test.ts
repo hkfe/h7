@@ -3,10 +3,11 @@
 // does. src/connection/sdk/intents.ts, src/state/intents.ts, src/ui/notes.tsx.
 
 import { afterEach, expect, test } from "bun:test"
-import { create } from "@bufbuild/protobuf"
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf"
 import { type FakeGateway } from "@h7/client/testing"
 import { AskForm, IntentKind, Outcome, Tone, ViewKind } from "@h7/client"
-import { CommandReplySchema } from "@h7/client/pb/h7/svc/intents_pb"
+import { AskChoiceSchema, CommandReplySchema } from "@h7/client/pb/h7/svc/intents_pb"
+import { UiEventReplySchema, UiEventRequestSchema } from "@h7/client/pb/h7/svc/plugin_pb"
 import { UiComponent as C, UiSlot } from "@h7/client/pb/h7/svc/plugins_pb"
 
 import { mount, node } from "../dev/plugin_demo"
@@ -198,4 +199,94 @@ test("a line the server leaves to the agent is not taken as run", async () => {
   const answer = toBinary(RunReplySchema, make(RunReplySchema, { reply: { outcome: Outcome.SEND_TO_AGENT, message: "/gone" } }))
   const ports = portsOver({ call: async () => answer } as never)
   expect(await ports.runCommand({ cwd: "/", name: "gone", args: "" })).toEqual({ handled: false, send: "/gone" })
+})
+
+/** A folder's settings as the server asks about them (server/plugins/host host.rs `ask_pack`): `b` it refuses. */
+function pack(ids = ["demo/a", "demo/c"]) {
+  const prompt = "h7://you/laptop/svc/plugins/prompt/pack-1-0"
+  const detail = [
+    { id: "demo/a", label: "a = 1", detail: "was 0", group: "demo" },
+    { id: "demo/b", label: "b = 2", detail: "never from a folder", group: "demo" },
+    { id: "demo/c", label: "c = 3", detail: "new", group: "demo" },
+  ]
+  w.gw.set(prompt, "Prompt", "form", AskForm.MULTI as never)
+  w.gw.set(prompt, "Prompt", "question", "/work sets these for its folder.")
+  w.gw.set(prompt, "Prompt", "status", "open")
+  w.gw.set(prompt, "Prompt", "choices_detail", detail.map((one) => toBinary(AskChoiceSchema, create(AskChoiceSchema, one))) as never)
+  w.gw.set(prompt, "Prompt", "choices", ids)
+  return prompt
+}
+
+test("what a folder proposes is listed with the server's words, and the answer is the list of what is taken", async () => {
+  await window_()
+  const view = { kind: ViewKind.PACK, prompt: "h7://you/laptop/svc/plugins/prompt/pack-1-0" }
+  // It may come before what it names.
+  send({ kind: IntentKind.OPEN, view })
+  await settled()
+  expect(w.app.asks.prompts).toEqual([])
+  pack()
+  await waitFor(() => w.app.asks.prompts.length === 1, "the question")
+  const [asked] = w.app.asks.prompts
+  expect(asked!.title.split("\n")).toEqual(["/work sets these for its folder.", "demo", "  a = 1  was 0", "  b = 2  never from a folder", "  c = 3  new"])
+  expect(asked!.options.map(({ label }) => label)).toEqual(["Accept all 2", "Only a = 1", "Only c = 3", "Accept none"])
+  w.app.asks.answerPrompt(asked!, 0)
+  // The core asks the user again in a dialog.
+  expect(w.app.asks.prompts[0]!.stage).toBe("dialog")
+  await waitFor(() => w.gw.answers.length === 1, "answered")
+  expect(w.gw.answers[0]!.answer).toBe('["demo/a","demo/c"]')
+  // Nothing of it was a panel the plugin is told about.
+  expect(w.gw.declines).toEqual([])
+})
+
+test("a folder's settings taken back by the server go, and none taken is an empty list", async () => {
+  await window_()
+  const prompt = pack(["demo/a"])
+  const view = { kind: ViewKind.PACK, prompt }
+  send({ kind: IntentKind.OPEN, view })
+  await waitFor(() => w.app.asks.prompts.length === 1, "the question")
+  expect(w.app.asks.prompts[0]!.options.map(({ label }) => label)).toEqual(["Accept a = 1", "Accept none"])
+  send({ kind: IntentKind.CLOSE, view })
+  await waitFor(() => w.app.asks.prompts.length === 0, "it gone")
+  send({ kind: IntentKind.OPEN, view })
+  await waitFor(() => w.app.asks.prompts.length === 1, "the question again")
+  w.app.asks.answerPrompt(w.app.asks.prompts[0]!, 1)
+  expect(w.app.asks.prompts[0]!.stage).toBe("sending")
+  await waitFor(() => w.gw.answers.length === 1, "answered")
+  expect(w.gw.answers[0]!.answer).toBe("[]")
+})
+
+test("an ask's choices are under their headings, and its preview hears the highlighted one", async () => {
+  await window_()
+  draws("the tree of it")
+  const heard: string[] = []
+  w.gw.handle("demo", "ui_event", (args) => {
+    const event = fromBinary(UiEventRequestSchema, args)
+    heard.push(`${event.mount} ${event.kind} ${event.value}`)
+    return toBinary(UiEventReplySchema, create(UiEventReplySchema, { handled: true }))
+  })
+  const prompt = `${T1}/prompt/ask-2`
+  w.gw.set(prompt, "Prompt", "choices", ["main", "dev", "fix"])
+  w.gw.set(prompt, "Prompt", "form", AskForm.PICK as never)
+  w.gw.set(prompt, "Prompt", "status", "open")
+  const choices = [{ id: "main", label: "main", group: "Local" }, { id: "dev", label: "dev", group: "Remote" }, { id: "fix", label: "fix", group: "Local" }]
+  send({ kind: IntentKind.ASK, ask: { prompt, form: AskForm.PICK, question: "Which branch?", choices, preview: { kind: ViewKind.MOUNT, plugin: "demo", mount: "status" } } })
+  await waitFor(() => w.has('.card[data-kind="prompt"] .answer-preview'), "the preview")
+  expect(w.text(".answer-preview")).toContain("the tree of it")
+  expect(w.all(".answer-group").map((one) => one.textContent)).toEqual(["Local", "Remote"])
+  await waitFor(() => heard.length === 1, "the first")
+  w.all('.card[data-kind="prompt"] .answer')[1]!.focus()
+  await waitFor(() => heard.length === 2, "the second")
+  // The group's other one is beside it, not where it was sent.
+  expect(heard).toEqual(["status select main", "status select fix"])
+  w.app.asks.answerPrompt(w.app.asks.prompts[0]!, 1)
+  await waitFor(() => w.gw.answers.length === 1, "answered")
+  expect(w.gw.answers[0]!.answer).toBe("fix")
+})
+
+test("the guide to a folder's settings opens and closes", async () => {
+  await window_()
+  send({ kind: IntentKind.OPEN, view: { kind: ViewKind.PACK } })
+  await waitFor(() => w.text(".panel").includes(".h7/config.toml"), "the guide")
+  w.press("Escape")
+  await waitFor(() => w.gw.closes.length === 1, "told")
 })

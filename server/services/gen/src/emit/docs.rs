@@ -1031,6 +1031,11 @@ pub const ADDRESSED: &[&str] = &["Thread"];
 /// point's scope, and reaches the service as `h7.Hooks`.
 const HOOKS: &str = "Hooks";
 
+/// The service a plugin never lists under `[services]` either (plugin API
+/// v3 23.5): it declares each job as `[schedule.<name>]`, which grants
+/// `schedule:jobs` and the service.
+const SCHEDULE: &str = "Schedule";
+
 /// The reference page of the thread events a plugin reads (plugin API v3
 /// 16.4), without `.md`. No service has this key.
 pub const EVENTS_PAGE: &str = "events";
@@ -1106,6 +1111,9 @@ fn reference_index(ir: &Ir, services: &[&Service]) -> String {
     if services.iter().any(|s| s.name == HOOKS) {
         o.push_str("Hooks is the one exception: never list it under `[services]`. Declare each point you use as `[hooks.<key>]`, then use `h7.Hooks`.\n\n");
     }
+    if services.iter().any(|s| s.name == SCHEDULE) {
+        o.push_str("Schedule is not listed under `[services]` either. Declare each job you set as `[schedule.<name>]`, then get it with `h7:GetService(\"Schedule\")`.\n\n");
+    }
     for local in [true, false] {
         let rows: Vec<&&Service> = services.iter().filter(|s| s.local == local).collect();
         if rows.is_empty() {
@@ -1177,6 +1185,12 @@ fn reference_page(ir: &Ir, s: &Service) -> String {
             "Version {}. Do not list it under `[services]` in `plugin.toml`: that is refused. Declare each point you use as `[hooks.<key>]` instead, which grants the point's scope, then use `local {name} = h7.{name}`.\n",
             s.version,
             name = s.name
+        );
+    } else if s.name == SCHEDULE {
+        let _ = writeln!(
+            o,
+            "Version {}. Do not list it under `[services]` in `plugin.toml`: that is refused. Declare each job you set as `[schedule.<name>]` with a `why` instead, which grants `schedule:jobs` and the service, then {get}.\n",
+            s.version
         );
     } else {
         let _ = writeln!(

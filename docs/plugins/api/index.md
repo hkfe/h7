@@ -6,6 +6,8 @@ Every service a plugin can use. Declare it under `[services]` in `plugin.toml`, 
 
 Hooks is the one exception: never list it under `[services]`. Declare each point you use as `[hooks.<key>]`, then use `h7.Hooks`.
 
+Schedule is not listed under `[services]` either. Declare each job you set as `[schedule.<name>]`, then get it with `h7:GetService("Schedule")`.
+
 ## Runtime services
 
 They run inside the plugin runtime.
