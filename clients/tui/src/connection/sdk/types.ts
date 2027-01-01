@@ -5,6 +5,7 @@
 // services; tests give fakes.
 
 import type { MessageInitShape } from "@bufbuild/protobuf"
+import type { ToolConfirm } from "@h7/client"
 import type { RunReply, RunRequestSchema } from "@h7/client/pb/h7/svc/commands_pb"
 
 import type {
@@ -70,6 +71,8 @@ export interface Ports {
   /** commands.update_ready: the server shows the version as ready (h7 update) until it stops. */
   updateReady(version: string): Promise<void>
   viewEvent(req: { view: string; node: number[]; event: ViewEventKind; value?: unknown; rev: number }): Promise<ViewEventResult>
+  /** tools.list: the tools plugins give, each with its confirm text. */
+  tools(): Promise<ToolConfirm[]>
 }
 
 export interface Decoders {

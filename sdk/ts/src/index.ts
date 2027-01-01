@@ -227,6 +227,20 @@ export {
 } from "./model/routes.js"
 export { type QueuedRow, QueueEdits, queueOf } from "./model/queue.js"
 export { send, type SendOptions, type SendResult, type SendTransport } from "./model/send.js"
+// Approvals of plugin tools (plugin API v3 14.1): the H7 name, the "always allow" rule and the confirm text.
+export {
+  alwaysAllowLabel,
+  fillConfirm,
+  H7_MCP_PREFIX,
+  isPluginTool,
+  MAX_HOLE,
+  type PluginToolAsk,
+  pluginToolAsk,
+  pluginToolName,
+  type RuleScope,
+  type ToolConfirm,
+  type ToolViewLike,
+} from "./model/approvals.js"
 // Pairing (contract spec 6.4): the key store and pairing steps; each platform supplies storage.
 export {
   DEBUG_TOOLS,

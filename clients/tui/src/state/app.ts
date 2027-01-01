@@ -15,6 +15,7 @@ import {
   patternProblem,
   type PickRequest,
   pickTargetFor,
+  pluginToolAsk,
   type RouteRef,
   type SelectionLabels,
   uiFormOptions,
@@ -2192,26 +2193,29 @@ export class App {
     }
     const session = this.session
     switch (event.kind) {
-      case "approval_needed":
+      case "approval_needed": {
         if (live) this.closeIdleScreen()
-        this.addCard(
-          {
-            kind: "approval",
-            at: this.now(),
-            requestId: event.request_id,
-            tool: event.tool,
-            input: event.input,
-            view: event.view,
-            always: event.always,
-            scopes: event.always_scopes,
-            agentId: event.agent_id,
-            toolUseId: event.tool_use_id,
-            cut: event.cut,
-          },
-          event,
-          live,
-        )
+        // A plugin's tool goes by its H7 name, and its rule is kept on it.
+        const plugin = pluginToolAsk(event.tool, event.input, event.view)
+        const card: Approval = {
+          kind: "approval",
+          at: this.now(),
+          requestId: event.request_id,
+          tool: event.tool,
+          input: event.input,
+          view: event.view,
+          always: event.always,
+          scopes: event.always_scopes,
+          agentId: event.agent_id,
+          toolUseId: event.tool_use_id,
+          cut: event.cut,
+          ...(plugin ? { plugin } : {}),
+        }
+        this.addCard(card, event, live)
+        // After a replay's batch: a card it also answered is gone by then.
+        if (plugin) queueMicrotask(() => this.toolConfirm(card))
         break
+      }
       case "question":
         if (live) this.closeIdleScreen()
         this.addCard(
@@ -4317,6 +4321,24 @@ export class App {
       return
     }
     this.answerApproval(card, answer, scope)
+  }
+
+  /**
+   * A plugin tool's confirm text, from the tools the server lists, with
+   * the input filled in: the card shows it once it comes. A server that
+   * cannot list them leaves the card as it is.
+   */
+  private toolConfirm(card: Approval) {
+    if (!this.cards.includes(card)) return
+    this.server
+      .tools?.()
+      .then((tools) => {
+        const ask = pluginToolAsk(card.tool, card.input, card.view, tools)
+        if (!ask?.says || !this.cards.includes(card)) return
+        card.plugin = ask
+        this.changed()
+      })
+      .catch(() => {})
   }
 
   /** Typing `allow` for a cut approval: Enter allows once it is typed, Esc goes back to the options. */
