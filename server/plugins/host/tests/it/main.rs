@@ -20,6 +20,7 @@ mod host;
 mod install;
 mod intents;
 mod language;
+mod lazy;
 mod listing;
 mod manifest_behaviour;
 mod manifest_check;
