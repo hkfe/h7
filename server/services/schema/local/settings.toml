@@ -2,8 +2,8 @@
 [service]
 name = "Settings"
 key = "settings"
-version = "3.1.0"
-doc = "The plugin's own settings: global, then a folder's accepted [settings], then the default. Runs inside the plugin runtime."
+version = "3.2.0"
+doc = "The plugin's own settings: a thread's own values, then a folder's accepted [settings], then global, then the default. Runs inside the plugin runtime."
 local = true
 
 [scopes.read]

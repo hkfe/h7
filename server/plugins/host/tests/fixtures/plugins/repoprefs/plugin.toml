@@ -5,7 +5,7 @@ description = "test"
 [exports]
 version = "1.0.0"
 [services]
-settings = "^3.0"
+settings = "^3.2"
 [load]
 eager = true
 [settings.model]

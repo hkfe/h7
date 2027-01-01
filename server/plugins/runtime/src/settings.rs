@@ -12,8 +12,11 @@
 //!
 //! `For(folder)` gives the same getters over the values the folder's repo
 //! sets and the person accepted (plugin API v3 spec 11): the host's
-//! [`FolderFn`] finds them. `Changed` fires with the key and the layer
-//! that changed it, `global` or `folder`.
+//! [`ViewFn`] finds them. `For(thread)`, with a thread's address, gives
+//! them over the values the thread sets for itself, then its folder's.
+//! `Get(key, thread?)` reads one setting of any kind, in a thread when one
+//! is named. `Changed` fires with the key, the layer that changed it
+//! (`global`, `folder` or `thread`) and the thread whose view changed.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -64,9 +67,10 @@ pub struct Declared {
 /// A plugin's declared settings, by key.
 pub type Values = Arc<BTreeMap<String, Declared>>;
 
-/// The values the plugin reads in a folder (an absolute path): `None`
-/// when no folder layer applies there, so the plain values hold.
-pub type FolderFn = Arc<dyn Fn(&str) -> Option<Values> + Send + Sync>;
+/// The values the plugin reads in a folder (an absolute path) or a thread
+/// (its `h7://` address): `None` when no layer applies there, so the plain
+/// values hold.
+pub type ViewFn = Arc<dyn Fn(&str) -> Option<Values> + Send + Sync>;
 
 const GETTERS: [(&str, Getter, bool); 8] = [
     ("Bool", Getter::Bool, false),
@@ -79,29 +83,55 @@ const GETTERS: [(&str, Getter, bool); 8] = [
     ("MaybeList", Getter::List, true),
 ];
 
-/// The `Settings` local table over `values`; `folder` finds the values
-/// of a folder for `For`.
-pub fn local(values: Values, folder: FolderFn) -> LocalFn {
+/// The `Settings` local table over `values`; `place` finds the values
+/// of a folder or a thread for `For` and `Get`.
+pub fn local(values: Values, place: ViewFn) -> LocalFn {
     Arc::new(move |lua: &Lua, _generated: Option<Table>| {
         let table = lua.create_table()?;
         getters(lua, &table, "Settings", &values)?;
-        // With no folder, one no repo layer applies to, or a 0.5 argument
-        // that is not a path (a Session), `For` gives the plain settings.
+        // With no folder or thread, one no layer applies to, or a 0.5
+        // argument that is not a string (a Session), `For` gives the plain
+        // settings.
         let plain = view_of(lua, &values)?;
         let handle = table.to_pointer() as usize;
-        let folder = Arc::clone(&folder);
+        let find = Arc::clone(&place);
         table.raw_set(
             "For",
-            lua.create_function(move |lua, (this, dir): (Value, Value)| {
+            lua.create_function(move |lua, (this, at): (Value, Value)| {
                 receiver(&this, handle, "Settings", "For")?;
-                let Value::String(dir) = dir else {
+                let Value::String(at) = at else {
                     return Ok(plain.clone());
                 };
-                let dir = dir.to_str()?.to_string();
-                match folder(&dir) {
+                let at = at.to_str()?.to_string();
+                match find(&at) {
                     Some(values) => view_of(lua, &values),
                     None => Ok(plain.clone()),
                 }
+            })?,
+        )?;
+        let (find, plain) = (Arc::clone(&place), Arc::clone(&values));
+        table.raw_set(
+            "Get",
+            lua.create_function(move |lua, (this, key, thread): (Value, Value, Value)| {
+                receiver(&this, handle, "Settings", "Get")?;
+                let values = match thread {
+                    Value::Nil => Arc::clone(&plain),
+                    Value::String(t) => {
+                        let t = t.to_str()?.to_string();
+                        if !t.starts_with("h7://") {
+                            return Err(bad_argument(format!(
+                                "Settings:Get takes a thread's address, not {t:?}"
+                            )));
+                        }
+                        find(&t).unwrap_or_else(|| Arc::clone(&plain))
+                    }
+                    _ => {
+                        return Err(bad_argument(
+                            "Settings:Get takes a thread's address as its second argument",
+                        ));
+                    }
+                };
+                get(lua, &values, "Settings", key)
             })?,
         )?;
         table.raw_set("Changed", Signal::named(lua, CHANGED)?)?;
@@ -114,8 +144,32 @@ pub fn local(values: Values, folder: FolderFn) -> LocalFn {
 fn view_of(lua: &Lua, values: &Values) -> mlua::Result<Table> {
     let view = lua.create_table()?;
     getters(lua, &view, "SettingsView", values)?;
+    let handle = view.to_pointer() as usize;
+    let mine = Arc::clone(values);
+    view.raw_set(
+        "Get",
+        lua.create_function(move |lua, (this, key): (Value, Value)| {
+            receiver(&this, handle, "SettingsView", "Get")?;
+            get(lua, &mine, "SettingsView", key)
+        })?,
+    )?;
     view.set_readonly(true);
     Ok(view)
+}
+
+/// The live value of the declared setting `key`, of any kind: nil while
+/// unset.
+fn get(lua: &Lua, values: &Values, service: &str, key: Value) -> mlua::Result<Value> {
+    let Value::String(key) = key else {
+        return Err(bad_argument(format!("{service}:Get takes a setting's key")));
+    };
+    let key = key.to_str()?.to_string();
+    let Some(d) = values.get(&key) else {
+        return Err(bad_argument(format!(
+            "{key} is not a setting of this plugin: declare it under [settings.{key}] in plugin.toml"
+        )));
+    };
+    reactive::proxy(lua, &d.value).map(Value::UserData)
 }
 
 fn getters(lua: &Lua, table: &Table, service: &'static str, values: &Values) -> mlua::Result<()> {
@@ -169,14 +223,15 @@ fn read<'a>(
     Ok(d)
 }
 
-/// Fires `Settings.Changed` with each of `keys` and the layer that
-/// changed it. Run it as an entry of the VM, after the host set the new
+/// Fires `Settings.Changed` with each of `keys`, the layer that changed
+/// it and the thread whose view changed (nil for the plain values or a
+/// folder's). Run it as an entry of the VM, after the host set the new
 /// values: the entry also brings every proxy up to date, which fires each
 /// changed value's own `Changed`.
-pub fn changed(lua: &Lua, keys: &[(String, &'static str)]) -> mlua::Result<()> {
+pub fn changed(lua: &Lua, keys: &[(String, &'static str, Option<String>)]) -> mlua::Result<()> {
     let signal = Signal::named(lua, CHANGED)?;
-    for (key, layer) in keys {
-        signal.fire(lua, (key.as_str(), *layer))?;
+    for (key, layer, thread) in keys {
+        signal.fire(lua, (key.as_str(), *layer, thread.as_deref()))?;
     }
     Ok(())
 }

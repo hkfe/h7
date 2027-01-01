@@ -26,6 +26,10 @@ export type CatalogOptionKind = "choice" | "toggle" | "text" | "number"
 --- reads as normal.
 export type CatalogRisk = "normal" | "elevated" | "bypass"
 
+--- Where a setting's value comes from (plugin API v3 spec 11). A value
+--- resolves thread, then folder, then global, then the default.
+export type CatalogSettingLayer = "global" | "folder" | "thread"
+
 --- One login of a provider, made with the backend's own tool and named in the server's config.
 export type CatalogAccount = {
 	--- What a route and select name it by.
@@ -139,6 +143,14 @@ export type CatalogHookCoverage = {
 	Reach: CatalogHookReach,
 }
 
+--- One layer that may set a setting, with the value it sets there.
+export type CatalogLayerValue = {
+	--- The layer.
+	Layer: CatalogSettingLayer,
+	--- Its value in that layer; unset when the layer sets none, or when the catalog cannot know it (a folder's value differs by repo).
+	Value: string?,
+}
+
 --- One model in a provider_set event: the Model node's properties and the id
 --- its address ends with. The catalog service fills order from the list order.
 export type CatalogModelEntry = {
@@ -191,6 +203,10 @@ export type CatalogOption = {
 	List: boolean?,
 	--- True for a secret (a plugin's secret setting): its value is never in the catalog, so value is unset, and catalog.set refuses it: a client stores it with secrets.set_plugin (the plugin is source's name, the key is id). Unset (and before 1.1) for any other Option; disabled with a reason before 1.2.
 	Secret: boolean?,
+	--- A setting's layer that value comes from. Unset when the default applies, for a model's option, and before 1.7.
+	Origin: CatalogSettingLayer?,
+	--- A setting's layers that may set it, the one that wins first: thread, folder, global. In the catalog's settings list only global carries a value; a client reads a thread's values from its Selection.options (see the SDK's settingsFor). A plugin lists folder and thread when its manifest allows them; the catalog adds global. Empty for a model's option and before 1.7.
+	Layers: { CatalogLayerValue },
 }
 
 --- Reply of `select`.
@@ -217,13 +233,19 @@ declare extern type Catalog with
 	--- @error h7/catalog_disabled
 	--- @since 1.7
 	function Select(self, thread: string, provider: string?, model: string?, options: { [string]: string }, account: string?, caller: IntentsCaller?): Future<CatalogSelectReply>
-	--- Sets one setting from the catalog's settings list.
+	--- Sets one setting from the catalog's settings list in one layer. An empty
+	--- value clears it in that layer, so the layer below applies again. The
+	--- thread layer keeps the value in the thread's Selection.options, under the
+	--- setting's id; it is refused for a setting whose layers do not list thread,
+	--- and for a thread with no Selection yet. A thread's setting values stay
+	--- when its route changes, and a fork starts with them. The folder layer is a
+	--- repo's .h7/config.toml: set refuses it.
 	--- @tool catalog:set
 	--- @error h7/catalog_unknown_option
 	--- @error h7/catalog_bad_value
 	--- @error h7/catalog_disabled
 	--- @since 1.7
-	function Set(self, id: string, value: string): Future<nil>
+	function Set(self, id: string, value: string, layer: CatalogSettingLayer?, thread: string?): Future<nil>
 	--- Replaces the calling plugin's whole contribution to the actions list. The
 	--- server sets each action's source to plugin:<name> from the caller's verified
 	--- grant, whatever the list says; a caller that is not a plugin gets h7/denied.

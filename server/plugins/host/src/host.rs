@@ -780,6 +780,19 @@ impl PluginHost {
         }
     }
 
+    /// Each thread's folder and the setting values it sets for itself,
+    /// by thread address (plugin API v3 spec 11.2); a thread left out is
+    /// gone. The running plugins' `Settings:For(thread)` views take them,
+    /// and `Settings.Changed` fires for each value that changed.
+    pub async fn threads_are(&self, now: BTreeMap<String, crate::settings::ThreadInfo>) {
+        let book = Arc::clone(&self.0.shared.settings);
+        // The first read of a thread's folder reads its files.
+        let wakes = tokio::task::spawn_blocking(move || book.threads_are(now)).await;
+        for w in wakes.unwrap_or_default() {
+            crate::actor::wake_settings(&w.ctx, w.inc);
+        }
+    }
+
     /// The folder file at `root`, or its pack lock, changed: the running
     /// plugins read the new values, and a change to a gated value asks
     /// again, showing only what changed.
@@ -816,8 +829,8 @@ impl PluginHost {
         self.ask_pack(root, &folder, caller).await;
     }
 
-    /// Shows a folder setting problem once: in the plugin's log and as an
-    /// `h7/plugin_setting_invalid` notice (class `config`).
+    /// Shows a folder or thread setting problem once: in the plugin's log
+    /// and as an `h7/plugin_setting_invalid` notice (class `config`).
     fn note_folder(&self, plugin: Option<&str>, line: &str) {
         let s = &self.0;
         let key = format!("{}\n{line}", plugin.unwrap_or_default());
@@ -839,7 +852,11 @@ impl PluginHost {
             codes::PLUGIN_SETTING_INVALID.as_str(),
             addr,
             message,
-            "fix the value in the folder's .h7/config.toml",
+            if line.starts_with("the thread sets") {
+                "set the chat's value again, or reset it"
+            } else {
+                "fix the value in the folder's .h7/config.toml"
+            },
         ));
     }
 

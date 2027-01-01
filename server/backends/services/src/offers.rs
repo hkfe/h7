@@ -47,6 +47,8 @@ fn option(o: ModelOption) -> c::Option {
         source: String::new(),
         list: None,
         secret: None,
+        origin: None,
+        layers: Vec::new(),
     }
 }
 

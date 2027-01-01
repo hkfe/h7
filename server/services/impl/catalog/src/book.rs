@@ -6,6 +6,7 @@ use h7_errors::codes;
 use h7_services_api::catalog_rules::{Place, check_option};
 use h7_services_api::pb::catalog as c;
 use h7_services_api::pb::catalog::Option as CatOption;
+use h7_services_api::pb::catalog::{LayerValue, SettingLayer};
 use h7_services_api::registry;
 use h7_store::frame::StoredEntry;
 use prost::Message;
@@ -382,6 +383,54 @@ fn with_value(mut o: CatOption, value: Option<&String>) -> CatOption {
     o
 }
 
+/// `o` with its layers as the settings list shows them (plugin API v3
+/// spec 11.2): thread and folder when its source allows them, with no
+/// value (a thread's lives in its Selection, a folder's in its repo), then
+/// global with the stored value. Its origin is global when that value is
+/// set; else the default applies and origin is unset.
+fn layered(mut o: CatOption) -> CatOption {
+    let mut layers: Vec<LayerValue> = [SettingLayer::Thread, SettingLayer::Folder]
+        .into_iter()
+        .filter(|l| o.layers.iter().any(|x| x.layer == *l as i32))
+        .map(|l| LayerValue {
+            layer: l as i32,
+            value: None,
+        })
+        .collect();
+    layers.push(LayerValue {
+        layer: SettingLayer::Global as i32,
+        value: o.value.clone(),
+    });
+    o.origin = o.value.is_some().then_some(SettingLayer::Global as i32);
+    o.layers = layers;
+    o
+}
+
+/// Whether `o` may be set for one thread: its layers list thread.
+pub(crate) fn takes_thread(o: &CatOption) -> bool {
+    o.layers
+        .iter()
+        .any(|l| l.layer == SettingLayer::Thread as i32)
+}
+
+/// The thread setting values among a Selection's `options`: those whose
+/// id is a setting of `settings` that takes the thread layer. A thread
+/// keeps them when its route changes (a thread does not belong to one
+/// model).
+pub(crate) fn thread_values(
+    settings: &[CatOption],
+    options: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let ids: BTreeSet<&str> = (settings.iter())
+        .filter(|o| takes_thread(o))
+        .map(|o| o.id.as_str())
+        .collect();
+    (options.iter())
+        .filter(|(id, _)| ids.contains(id.as_str()))
+        .map(|(id, v)| (id.clone(), v.clone()))
+        .collect()
+}
+
 /// The merged settings list: builtin settings with their stored values,
 /// then each plugin's options by plugin name with the values of its
 /// settings file (`plugin_values`, by the plugin's own key). A plugin's
@@ -396,13 +445,13 @@ pub(crate) fn merged_settings(
     let none = BTreeMap::new();
     let builtin = builtin
         .iter()
-        .map(|o| with_value(o.clone(), book.values.get(&o.id)))
-        .chain(interface_options(providers, book))
-        .chain(picker_option(providers, book));
+        .map(|o| layered(with_value(o.clone(), book.values.get(&o.id))))
+        .chain(interface_options(providers, book).into_iter().map(layered))
+        .chain(picker_option(providers, book).map(layered));
     let plugins = book.plugin_options.iter().flat_map(|(name, p)| {
         let values = plugin_values.get(name).unwrap_or(&none);
         p.options.iter().map(move |o| {
-            let mut o = with_value(o.clone(), values.get(&o.id));
+            let mut o = layered(with_value(o.clone(), values.get(&o.id)));
             o.id = setting_id(name, &o.id);
             o
         })

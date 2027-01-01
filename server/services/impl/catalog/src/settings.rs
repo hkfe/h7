@@ -62,6 +62,8 @@ pub fn seed_fill() -> CatOption {
         source: "builtin".to_owned(),
         list: None,
         secret: None,
+        origin: None,
+        layers: Vec::new(),
     }
 }
 

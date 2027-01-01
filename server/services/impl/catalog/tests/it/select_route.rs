@@ -343,6 +343,7 @@ async fn seed_fill_outside_its_range_is_refused() {
     let set = |value: &str| c::SetRequest {
         id: SEED_FILL.into(),
         value: value.into(),
+        ..Default::default()
     };
     for value in ["0.5", "0.75", "0.9", ""] {
         f.call::<c::SetReply>(&ctx, "set", set(value))
