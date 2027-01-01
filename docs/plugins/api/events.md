@@ -60,6 +60,10 @@ Each kind's `Body`, as Luau sees it.
 | `plugins.refused` | `Name: string`, `Refusals: { PluginsRefusal }` | The calls the Warden refused a plugin, every row, for the Plugin node's refusals (contract spec 8.1). |
 | `plugins.started` | `Name: string`, `Version: string`, `Runs: string`, `Trust: PluginsTrust?` | A plugin started. |
 | `plugins.stopped` | `Name: string`, `Code: string`, `Message: string`, `Cause: string`, `Restarts: number`, `Problem: ProblemsProblem?` | A plugin stopped (spec 10.2). |
+| `schedule.job_advanced` | `Name: string`, `BaseMs: number?`, `RanMs: number?` | A job's next run moved on: it ran, or a run was skipped. |
+| `schedule.job_cancelled` | `Name: string` | A job was cancelled. |
+| `schedule.job_set` | `Name: string`, `Spec: ScheduleJobSpec`, `BaseMs: number` | A job was set. |
+| `schedule.jobs_cleared` | `Reason: string` | Every job of the plugin went, as it was uninstalled. |
 | `storage.removed` | `Key: string` | A value was removed. |
 | `storage.stored` | `Key: string`, `Value: buffer` | A value was set. |
 | `thread.agent_ended` | `Child: string`, `Status: ThreadAgentStatus`, `Result: string` | A subagent ended; written to the parent and the child. |
