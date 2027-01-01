@@ -90,7 +90,7 @@ Since 2.0.
 function Refused(self): {H7TestRefusal}
 ```
 
-The plugin's calls that H7 refused, oldest first. Each fails the spec at the step it happens in, unless ExpectRefusal expects it.
+The plugin's calls that H7 refused, oldest first. Each fails the spec at the step it happens in, unless ExpectRefusal expects it. Only the plugin under test's: a refusal of another plugin H7Test.new loaded (Plugins) always fails the spec at its step.
 
 Since 2.0.
 
@@ -137,22 +137,22 @@ Since 2.0.
 ### `H7TestHarness:Status`
 
 ```luau
-function Status(self): {[string]: any}?
+function Status(self, plugin: string?): {[string]: any}?
 ```
 
-The plugin as /plugins lists it (Status, Origin, Restarts, Code...).
+The plugin as /plugins lists it (Status, Origin, Restarts, Code...). `plugin` names another plugin H7Test.new loaded (Plugins), by its manifest name.
 
-Since 2.0.
+Since 2.0. `plugin` since 3.0.
 
 ### `H7TestHarness:Log`
 
 ```luau
-function Log(self): {string}
+function Log(self, plugin: string?): {string}
 ```
 
-The plugin's log lines ("warn: ...").
+The plugin's log lines ("warn: ..."). `plugin` names another plugin H7Test.new loaded (Plugins), by its manifest name.
 
-Since 2.0.
+Since 2.0. `plugin` since 3.0.
 
 ### `H7TestHarness:Notices`
 
@@ -328,7 +328,7 @@ Since 3.0.
 function LastRefusal(self): H7TestRefusal?
 ```
 
-The last of the plugin's calls H7 refused, or nil.
+The last of the plugin's calls H7 refused, or nil. Only the plugin under test's, as Refused.
 
 Since 3.0.
 
@@ -338,7 +338,7 @@ Since 3.0.
 function ExpectRefusal(self, code: string, fn: () -> ()): H7TestRefusal
 ```
 
-Run fn, in whose steps the plugin's calls may be refused with code: those do not fail the spec, and at least one must come. Gives the first of them. Any other refusal fails the spec at its step.
+Run fn, in whose steps the plugin's calls may be refused with code: those do not fail the spec, and at least one must come. Gives the first of them. Any other refusal fails the spec at its step, and so does any refusal of another plugin H7Test.new loaded.
 
 Since 3.0.
 
@@ -763,8 +763,10 @@ Extra arguments are ignored, so expect(string.find(s, "x")) checks the first val
 ### `H7Test`
 
 ```luau
-declare H7Test: {new: (opts: {Now: number?}?) -> H7TestHarness, Error: (code: string, message: string?, next: string?) -> H7TestError}
+declare H7Test: {new: (opts: {Now: number?, Plugins: {string}?}?) -> H7TestHarness, Error: (code: string, message: string?, next: string?) -> H7TestError}
 ```
+
+`new` makes a fake H7 for the plugin under test. `opts.Now` is the Unix ms its clock starts at. `opts.Plugins` names other plugins to load beside it, such as `{ "provider" }`: each loads with its own grant from its own manifest, as H7 loads it, so `Plugins:Get` and the calls between them go the real way, and a call of theirs that H7 refuses fails the spec as one of the plugin's would. A name is a folder next to the plugin under test (fixture plugins sit side by side), else one of the repo's `plugins/`. The plugin under test always loads, and the other methods act on it; Status and Log take another's name. Since 3.0.
 
 ## Types
 
@@ -1264,12 +1266,12 @@ Since 2.0.
 ### `H7TestRefusal`
 
 ```luau
-export type H7TestRefusal = { To: string, Action: string, Tool: string, Code: string }
+export type H7TestRefusal = { To: string, Action: string, Tool: string, Code: string, From: string }
 ```
 
-A call of the plugin's that H7 refused: by the Warden, by the service, or for want of consent. Tool is the tool it needed ("git:read"), Action the same as the Warden's audit names it ("tool:git:read"), To the service's address.
+A call of the plugin's that H7 refused: by the Warden, by the service, or for want of consent. Tool is the tool it needed ("git:read"), Action the same as the Warden's audit names it ("tool:git:read"), To the service's address, From the plugin's address.
 
-Since 2.0.
+Since 2.0. From since 3.0.
 
 ### `H7TestNotice`
 

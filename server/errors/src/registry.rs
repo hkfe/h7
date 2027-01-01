@@ -79,6 +79,11 @@ impl ErrorSpec {
         fill(self.next, args)
     }
 
+    /// `message`, filled as [`ErrorSpec::next_with`] fills `next`.
+    pub fn message_with(&self, args: &[(&str, &str)]) -> String {
+        fill(self.message, args)
+    }
+
     /// `fix` filled the same way as [`ErrorSpec::next_with`].
     pub fn fix_with(&self, args: &[(&str, &str)]) -> String {
         fill(self.fix, args)
