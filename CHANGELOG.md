@@ -1,9 +1,10 @@
 # Changelog
 
-All notable changes to H7 are documented in this file.
-
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+All notable changes to H7, by release and then by day (newest first).
+Each release opens with an **Overall** summary; each entry says what
+changed for users, a `Technical:` line when it matters to plugin or client
+authors, and who did it. Releases follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html);
+the headings follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
