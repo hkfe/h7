@@ -398,7 +398,7 @@ declare extern type Thread with
 	--- A notice from the backend or the thread.
 	--- @signal
 	--- @since 1.8
-	Notice: Signal<ThreadLevel, string?, string, string?, string?>
+	Notice: Signal<ThreadLevel, string?, string, string?, string?, ProblemsProblem?>
 	--- The thread was pinned or unpinned.
 	--- @signal
 	--- @since 1.8
