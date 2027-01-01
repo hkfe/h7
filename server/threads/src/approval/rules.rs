@@ -19,11 +19,24 @@
 //! ever allow, whatever a kept file or a plugin says. A rule that could
 //! not have come from [`Rule::for_request`] (see [`Rule::is_valid`]), such
 //! as a tool rule for a shell, allows nothing.
+//!
+//! A rule is kept in the kind form (plugin API v3 14.3), so it holds after
+//! the thread moves to another backend: [`Rule::in_kind_form`] keeps a
+//! shell's rule as `run`, a file rule as `edit`, `create` or `look`, a
+//! WebFetch rule as `web` and an H7 tool's as `<plugin>.<tool>`. A rule
+//! kept by name before (`Bash`, `Edit`) is read through the same table as
+//! deny and ask rules ([`super::narrow::NAME_KINDS`]) and never rewritten.
+//! A rule still covers only the tools whose input it can check: a `run`
+//! rule only shells, a file rule only file tools and Codex patches.
 
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use h7_backend_contract::ToolView;
+
+use super::narrow::{RuleTool, kind_name, plugin_tool, rule_tool};
 
 /// Programs whose second word is a subcommand worth keeping in a rule.
 const SUBCOMMANDS: &[&str] = &[
@@ -143,6 +156,32 @@ pub const PATCH: &str = "Patch";
 /// never get a rule; each is asked.
 pub const PERMISSIONS: &str = "Permissions";
 
+/// The names a kind-form rule is written and checked as: `run(x)` is
+/// checked as `Bash(x)`, then as `PowerShell(x)`.
+fn kind_names(kind: &str) -> Option<&'static [&'static str]> {
+    Some(match kind {
+        "run" => &["Bash", "PowerShell"],
+        "edit" => &["Edit"],
+        "create" => &["Write"],
+        "look" => &["Read"],
+        "web" => &["WebFetch"],
+        _ => return None,
+    })
+}
+
+/// The kind of a file tool's or a Codex patch's call: `look`, `edit` or
+/// `create`, as its [`ToolView`] says.
+fn file_kind(tool: &str, input: &Value) -> &'static str {
+    kind_name(ToolView::of(tool, input, Path::new("")).kind)
+}
+
+/// `mcp__h7__<plugin>_<tool>` as `<plugin>.<tool>`, when it reads back so.
+fn plugin_name(tool: &str) -> Option<String> {
+    let (plugin, name) = tool.strip_prefix(H7_TOOLS)?.split_once('_')?;
+    let dotted = format!("{plugin}.{name}");
+    (plugin_tool(&dotted).as_deref() == Some(tool)).then_some(dotted)
+}
+
 /// Folders a file rule never covers: Claude's, H7's and git's settings,
 /// hooks and scripts, and ssh keys. An edit in them is always asked.
 const PROTECTED: &[&str] = &[".git", ".h7", ".claude", ".ssh"]; // h7-lint: allow(agent-name) 0.5 parity
@@ -227,8 +266,11 @@ impl Rule {
     }
 
     /// The rule a written entry names (`[approvals] allow` in config.toml):
-    /// `Bash(cargo test)`, `Edit(src)`, `Patch(src)`, `WebFetch(docs.rs)` or
-    /// a bare tool such as `Glob` or `mcp__h7__git_status`. Only a rule
+    /// the kind form `run(cargo test)`, `edit(src)`, `create(src)`,
+    /// `look(src)`, `web(docs.rs)` or `<plugin>.<tool>`, read as the tool it
+    /// is checked as; or a name form `Bash(cargo test)`, `Edit(src)`,
+    /// `Patch(src)`, `WebFetch(docs.rs)` or a bare tool such as `Glob` or
+    /// `mcp__h7__git_status`. Only a rule
     /// "don't ask again" could have made, saying exactly what it covers:
     /// never a compound command, a wrapper, a protected folder, another MCP
     /// server's tool, or more words than the rule keeps.
@@ -247,6 +289,30 @@ impl Rule {
             },
             None => (spec, None),
         };
+        // The kind form: read as the tool it is checked as.
+        if let Some(names) = kind_names(tool) {
+            let mut why = String::new();
+            for name in names {
+                let named = match inner {
+                    Some(inner) => format!("{name}({inner})"),
+                    None => name.to_string(),
+                };
+                match Rule::parse_spec(&named) {
+                    Ok(rule) => return Ok(rule.in_kind_form(&Value::Null)),
+                    Err(e) => why = e.why,
+                }
+            }
+            return refuse(&why);
+        }
+        if let Some(name) = plugin_tool(tool) {
+            if inner.is_some() {
+                return refuse("this tool's rule takes no argument");
+            }
+            if !h7_tool(&name) || plugin_name(&name).as_deref() != Some(tool) {
+                return refuse("not a plugin tool: <plugin>.<tool>");
+            }
+            return Ok(Rule::Tool(tool.to_string()));
+        }
         let plain = tool.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
         if tool.is_empty() || !(plain || h7_tool(tool)) {
             return refuse("not a tool name");
@@ -302,6 +368,51 @@ impl Rule {
         Ok(rule)
     }
 
+    /// This rule in the kind form, as it is kept (plugin API v3 14.3).
+    /// `input` is the request it was made for: a Codex patch that only
+    /// adds files is a `create`, any other an `edit`.
+    pub fn in_kind_form(self, input: &Value) -> Rule {
+        match self {
+            Rule::Command { tool, words } if SHELLS.contains(&tool.as_str()) => Rule::Command {
+                tool: "run".into(),
+                words,
+            },
+            Rule::Files { tool, dir } if FILE_TOOLS.contains(&tool.as_str()) || tool == PATCH => {
+                Rule::Files {
+                    tool: file_kind(&tool, input).into(),
+                    dir,
+                }
+            }
+            Rule::Host { tool, host } if tool == "WebFetch" => Rule::Host {
+                tool: "web".into(),
+                host,
+            },
+            Rule::Tool(tool) => Rule::Tool(plugin_name(&tool).unwrap_or(tool)),
+            other => other,
+        }
+    }
+
+    /// True if this rule is about tool `tool`: its own, or one of a kind
+    /// it names in the kind form or through the name table. A shell rule
+    /// covers only shells, a file rule only file tools and Codex patches,
+    /// a host rule only WebFetch: the tools whose input it checks.
+    fn covers(&self, tool: &str, input: &Value) -> bool {
+        let own = self.tool();
+        let kinds = match rule_tool(own) {
+            RuleTool::Kinds(kinds) => kinds,
+            RuleTool::Name(name) => return own == tool || name == tool,
+        };
+        match self {
+            Rule::Tool(_) => own == tool,
+            Rule::Command { .. } => SHELLS.contains(&tool) && kinds.contains(&"run"),
+            Rule::Files { .. } => {
+                (FILE_TOOLS.contains(&tool) || tool == PATCH)
+                    && kinds.contains(&file_kind(tool, input))
+            }
+            Rule::Host { .. } => tool == "WebFetch" && kinds.contains(&"web"),
+        }
+    }
+
     /// The tool the rule is for.
     pub fn tool(&self) -> &str {
         match self {
@@ -312,15 +423,21 @@ impl Rule {
 
     /// How the approval box names it: `cargo test`, `psql`,
     /// `Edit in this folder`, `Write in C:\\code\\src`, `WebFetch of docs.rs`.
+    /// A rule in the kind form names its tool as Claude's do (`Edit`,
+    /// `Write`, `Read`, `WebFetch`).
     pub fn label(&self) -> String {
+        let shown = |tool: &str| match kind_names(tool) {
+            Some(names) => names[0].to_string(),
+            None => tool.to_string(),
+        };
         match self {
             Rule::Tool(tool) => tool.clone(),
             Rule::Command { words, .. } => words.join(" "),
             Rule::Files { tool, dir } if dir.as_os_str().is_empty() => {
-                format!("{tool} in this folder")
+                format!("{} in this folder", shown(tool))
             }
-            Rule::Files { tool, dir } => format!("{tool} in {}", dir.display()),
-            Rule::Host { tool, host } => format!("{tool} of {host}"),
+            Rule::Files { tool, dir } => format!("{} in {}", shown(tool), dir.display()),
+            Rule::Host { tool, host } => format!("{} of {host}", shown(tool)),
         }
     }
 
@@ -338,6 +455,9 @@ impl Rule {
                 && tool != PERMISSIONS
         };
         match self {
+            Rule::Tool(tool) if plugin_tool(tool).is_some() => {
+                plugin_tool(tool).is_some_and(|name| h7_tool(&name))
+            }
             Rule::Tool(tool) => {
                 scoped(tool)
                     && !SHELLS.contains(&tool.as_str())
@@ -345,13 +465,20 @@ impl Rule {
                     && tool != PATCH
                     && tool != "WebFetch"
             }
-            // Its words are those its own command would get.
+            // Its words are those its own command would get: in either
+            // shell for a `run` rule.
             Rule::Command { tool, words } => {
-                SHELLS.contains(&tool.as_str())
-                    && command_words(tool, &words.join(" ")).as_ref() == Some(words)
+                let own =
+                    |shell: &str| command_words(shell, &words.join(" ")).as_ref() == Some(words);
+                match tool.as_str() {
+                    "run" => SHELLS.iter().any(|shell| own(shell)),
+                    shell => SHELLS.contains(&shell) && own(shell),
+                }
             }
             Rule::Files { tool, dir } => {
-                (FILE_TOOLS.contains(&tool.as_str()) || tool == PATCH)
+                (FILE_TOOLS.contains(&tool.as_str())
+                    || tool == PATCH
+                    || matches!(tool.as_str(), "edit" | "create" | "look"))
                     && dir.to_str().is_some()
                     && !drive_relative(dir)
                     && !windows_whole_or_unresolved(dir)
@@ -364,7 +491,7 @@ impl Rule {
                         || dir.components().any(|c| matches!(c, Component::Normal(_))))
             }
             Rule::Host { tool, host } => {
-                tool == "WebFetch"
+                (tool == "WebFetch" || tool == "web")
                     && has_name(host)
                     && !host.contains(['/', '?', '#', '\\', '@'])
                     && !host.chars().any(|c| c.is_ascii_uppercase())
@@ -382,7 +509,7 @@ impl Rule {
 
     /// True if this rule allows the request.
     pub fn allows(&self, tool: &str, input: &Value) -> bool {
-        if self.tool() != tool || !self.is_valid() || !floor_permits(tool, input) {
+        if !self.covers(tool, input) || !self.is_valid() || !floor_permits(tool, input) {
             return false;
         }
         match self {
@@ -954,7 +1081,8 @@ mod tests {
         assert_eq!(rule.label(), "cargo test");
         assert!(rule.allows("Bash", &json!({"command": "cargo test billing"})));
         assert!(!rule.allows("Bash", &json!({"command": "cargo build"})));
-        assert!(!rule.allows("PowerShell", &json!({"command": "cargo test"})));
+        // Bash reads as run: every shell (plugin API v3 14.3).
+        assert!(rule.allows("PowerShell", &json!({"command": "cargo test"})));
         let psql = Rule::for_request("Bash", &json!({"command": "psql $DB -f x.sql"})).unwrap();
         assert_eq!(psql.label(), "psql");
         assert!(psql.allows("Bash", &json!({"command": "psql -c 'select 1'"})));
@@ -1093,7 +1221,9 @@ mod tests {
         assert!(rule.allows("Edit", &file(&at("src/deep/mod.rs"))));
         assert!(!rule.allows("Edit", &file(&at("build.rs"))));
         assert!(!rule.allows("Edit", &file(&at("src/../../x.rs"))));
-        assert!(!rule.allows("Write", &file(&at("src/lib.rs"))));
+        // Edit reads as edit and create (plugin API v3 14.3).
+        assert!(rule.allows("Write", &file(&at("src/lib.rs"))));
+        assert!(!rule.allows("Read", &file(&at("src/lib.rs"))));
         assert!(!rule.allows("Edit", &file("src/lib.rs")));
         let home = if cfg!(windows) {
             "C:\\Users\\me\\.claude\\settings.json"
@@ -1925,10 +2055,12 @@ mod tests {
         let moved_out = json!({"changes": [{"path": abs("/p/src/a.rs"),
             "kind": {"type": "update", "move_path": abs("/p/lib/a.rs")}}]});
         assert!(!rule.allows(PATCH, &moved_out));
-        // It is not an Edit rule, nor the reverse.
+        // A Patch rule kept by name is not an Edit rule. An Edit rule reads
+        // as edit and create, so it covers a patch wholly in its folder.
         assert!(!rule.allows("Edit", &json!({"file_path": abs("/p/src/b.rs")})));
         let edit = Rule::for_request("Edit", &json!({"file_path": abs("/p/src/a.rs")})).unwrap();
-        assert!(!edit.allows(PATCH, &patch(&[&abs("/p/src/b.rs")])));
+        assert!(edit.allows(PATCH, &patch(&[&abs("/p/src/b.rs")])));
+        assert!(!edit.allows(PATCH, &patch(&[&abs("/p/lib/b.rs")])));
     }
 
     #[test]
@@ -1979,6 +2111,137 @@ mod tests {
             "Patch(../x)",
         ] {
             assert!(Rule::parse_spec(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_kept_rule_is_in_the_kind_form_and_holds_on_every_backend() {
+        let bash = json!({"command": "cargo test -p x"});
+        let run = Rule::for_request("Bash", &bash)
+            .unwrap()
+            .in_kind_form(&bash);
+        assert_eq!(
+            run,
+            Rule::Command {
+                tool: "run".into(),
+                words: vec!["cargo".into(), "test".into()],
+            }
+        );
+        assert!(run.is_valid());
+        assert_eq!(run.label(), "cargo test");
+        // Codex and ACP shells are Bash; PowerShell is a shell too.
+        assert!(run.allows("Bash", &json!({"command": "cargo test"})));
+        assert!(run.allows("PowerShell", &json!({"command": "cargo test"})));
+        assert!(!run.allows("Bash", &json!({"command": "cargo build"})));
+        assert!(!run.allows("run", &json!({"command": "cargo test"})));
+
+        let edit = json!({"file_path": abs("/p/src/a.rs")});
+        let files = Rule::for_request("Edit", &edit)
+            .unwrap()
+            .in_kind_form(&edit);
+        assert_eq!(files.tool(), "edit");
+        assert_eq!(files.label(), format!("Edit in {}", abs("/p/src")));
+        // A rule kept on Claude allows the same change from Codex.
+        assert!(files.allows(PATCH, &patch(&[&abs("/p/src/b.rs")])));
+        assert!(files.allows("MultiEdit", &json!({"file_path": abs("/p/src/b.rs")})));
+        assert!(!files.allows("Write", &json!({"file_path": abs("/p/src/b.rs")})));
+        assert!(!files.allows("Read", &json!({"file_path": abs("/p/src/b.rs")})));
+
+        let added = json!({"changes": [{"path": abs("/p/src/new.rs"), "kind": {"type": "add"}}]});
+        let create = Rule::for_request(PATCH, &added)
+            .unwrap()
+            .in_kind_form(&added);
+        assert_eq!(create.tool(), "create");
+        assert!(create.allows("Write", &json!({"file_path": abs("/p/src/b.rs")})));
+        assert!(!create.allows("Edit", &json!({"file_path": abs("/p/src/b.rs")})));
+
+        let web = json!({"url": "https://docs.rs/x"});
+        let host = Rule::for_request("WebFetch", &web)
+            .unwrap()
+            .in_kind_form(&web);
+        assert_eq!(host.label(), "WebFetch of docs.rs");
+        assert!(host.allows("WebFetch", &web));
+
+        let git = Rule::Tool("mcp__h7__git_status".into()).in_kind_form(&json!({}));
+        assert_eq!(git, Rule::Tool("git.status".into()));
+        assert!(git.is_valid());
+        assert!(git.allows("mcp__h7__git_status", &json!({})));
+        assert!(!git.allows("mcp__h7__git_diff", &json!({})));
+        // Other tools keep their name: a bare kind would allow too much.
+        let glob = Rule::Tool("Glob".into()).in_kind_form(&json!({}));
+        assert_eq!(glob, Rule::Tool("Glob".into()));
+    }
+
+    #[test]
+    fn a_kind_form_spec_parses_back_to_its_rule() {
+        for (spec, rule) in [
+            (
+                "run(cargo test)",
+                Rule::Command {
+                    tool: "run".into(),
+                    words: vec!["cargo".into(), "test".into()],
+                },
+            ),
+            (
+                "edit(src)",
+                Rule::Files {
+                    tool: "edit".into(),
+                    dir: "src".into(),
+                },
+            ),
+            (
+                "create(src)",
+                Rule::Files {
+                    tool: "create".into(),
+                    dir: "src".into(),
+                },
+            ),
+            (
+                "look(src)",
+                Rule::Files {
+                    tool: "look".into(),
+                    dir: "src".into(),
+                },
+            ),
+            (
+                "web(docs.rs)",
+                Rule::Host {
+                    tool: "web".into(),
+                    host: "docs.rs".into(),
+                },
+            ),
+            ("git.status", Rule::Tool("git.status".into())),
+        ] {
+            assert_eq!(Rule::parse_spec(spec).unwrap(), rule, "{spec}");
+            assert!(rule.is_valid(), "{spec}");
+        }
+        for bad in [
+            "run",
+            "run(timeout 5 cargo test)",
+            "edit(.git)",
+            "edit",
+            "git.status(x)",
+            "Git.status",
+            "git.*",
+        ] {
+            assert!(Rule::parse_spec(bad).is_err(), "{bad} was accepted");
+        }
+        for bad in [
+            Rule::Command {
+                tool: "run".into(),
+                words: vec!["sudo".into(), "rm".into()],
+            },
+            Rule::Files {
+                tool: "edit".into(),
+                dir: ".git".into(),
+            },
+            Rule::Host {
+                tool: "edit".into(),
+                host: "docs.rs".into(),
+            },
+            Rule::Tool("git.*".into()),
+        ] {
+            assert!(!bad.is_valid(), "{bad:?}");
         }
     }
 }

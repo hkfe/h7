@@ -740,3 +740,66 @@ async fn a_guard_is_not_skipped_while_the_plugin_host_starts() {
     assert!(matches!(got, Final::Ask { .. }), "{got:?}");
     assert_eq!(v.unwrap().missing, vec![HOST.to_string()]);
 }
+
+#[test]
+fn a_rule_kept_on_claude_applies_after_a_swap_to_codex() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let shared = SharedRules::open(home.path().join("threads").join("rules.json"));
+    let file = dir.path().join("src").join("a.rs");
+    let file = file.to_string_lossy();
+
+    // Claude asked to edit a file and the person kept the folder rule.
+    let claude = json!({"file_path": file, "old_string": "a", "new_string": "b"});
+    let kept = offer("Edit", &claude, true).unwrap();
+    assert_eq!(kept.rule.tool(), "edit", "kept in the kind form");
+    shared
+        .add(RuleScope::Folder, dir.path(), kept.rule.clone())
+        .unwrap();
+    let reopened = SharedRules::open(home.path().join("threads").join("rules.json"));
+    assert_eq!(reopened.scoped(dir.path()).0, vec![kept.rule]);
+
+    // The thread moved to Codex: its patch of the same folder is allowed.
+    let other = dir.path().join("src").join("b.rs");
+    let codex = json!({"changes": [{"path": other.to_string_lossy(), "kind": {"type": "update", "move_path": null}}]});
+    let none = KeptRules::default();
+    let el = eligible(&none, &reopened, dir.path(), "Patch", &codex);
+    assert_eq!(el.len(), 1, "{el:?}");
+    assert_eq!(el[0].scope, RuleScope::Folder);
+
+    // A shell rule kept on Claude allows the same command from any shell.
+    let bash = json!({"command": "cargo test -p x"});
+    let session = KeptRules {
+        session: vec![offer("Bash", &bash, true).unwrap().rule],
+        config: vec![],
+    };
+    for (tool, input) in [
+        ("Bash", json!({"command": "cargo test", "cwd": "/w"})),
+        ("PowerShell", json!({"command": "cargo test"})),
+    ] {
+        assert_eq!(
+            eligible(&session, &reopened, dir.path(), tool, &input).len(),
+            1,
+            "{tool}"
+        );
+    }
+}
+
+#[test]
+fn a_rule_kept_by_name_before_reads_as_its_kind() {
+    let home = tempfile::tempdir().unwrap();
+    let shared = SharedRules::open(home.path().join("rules.json"));
+    let kept = KeptRules {
+        session: vec![Rule::parse_spec("Bash(cargo test)").unwrap()],
+        config: vec![Rule::parse_spec("Write(src)").unwrap()],
+    };
+    let cwd = home.path();
+    let ps = json!({"command": "cargo test"});
+    assert_eq!(eligible(&kept, &shared, cwd, "PowerShell", &ps).len(), 1);
+    let edit = json!({"file_path": "src/a.rs"});
+    assert_eq!(eligible(&kept, &shared, cwd, "Edit", &edit).len(), 1);
+    let codex = json!({"changes": [{"path": "src/a.rs", "kind": {"type": "update"}}]});
+    assert_eq!(eligible(&kept, &shared, cwd, "Patch", &codex).len(), 1);
+    let read = json!({"file_path": "src/a.rs"});
+    assert!(eligible(&kept, &shared, cwd, "Read", &read).is_empty());
+}
