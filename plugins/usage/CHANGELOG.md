@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1
+
+- A read that fails also shows what to do about it, from the error's next step.
+
 ## 0.9.0
 
 - Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).

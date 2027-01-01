@@ -49,6 +49,7 @@ export function guess(block: Block): number {
         height += textHeight(item.text, SMALL_CHARS, SMALL_HEIGHT)
         break
       case "thinking":
+      case "route":
         height += SMALL_HEIGHT
         break
       default:

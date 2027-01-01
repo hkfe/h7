@@ -45,7 +45,7 @@ pub use parse::{
     valid_name,
 };
 pub use problem::{
-    Code, ErrorDoc, Fix, Level, Problem, core_error, core_errors, printable, valid_local_code,
+    Code, ErrorDoc, Fix, Problem, Severity, api2_error, first_sentence, printable, valid_local_code,
 };
 pub use set::{SetCheck, api_old, check_set, cmp_release};
 pub use settings::{
@@ -403,7 +403,7 @@ pub fn check_dir(dir: &Path) -> Vec<Problem> {
         for (line, call) in lazy_lasting(&code) {
             let mut p = Problem::core(
                 &m.name,
-                codes::legacy::LAZY_LASTING,
+                codes::PLUGIN_LAZY_LASTING,
                 format!("a lazy plugin calls {call} when it loads"),
             );
             p.at = Some((init.to_string_lossy().into_owned(), line, 1));

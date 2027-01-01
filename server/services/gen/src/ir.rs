@@ -11,9 +11,9 @@ use crate::errlock::ErrorsLock;
 use crate::error::Diag;
 use crate::load::ERRORS_DIR;
 use crate::model::{
-    CallStatus, Coalesce, Combine, Consent, Direction, ErrorDef, Fields, Isolation, ParamKind,
-    Props, RemoteKind, Requires as RawRequires, SchemaFile, ServiceHeader, Visibility,
-    WorkspaceAccess,
+    CallStatus, Coalesce, Combine, Consent, Deprecation, Direction, ErrorDef, Fields, Isolation,
+    Level, ParamKind, Props, RemoteKind, Requires as RawRequires, SchemaFile, ServiceHeader,
+    Visibility, WorkspaceAccess,
 };
 use crate::types::{FieldType, Per, Rate, TypeRef, parse_rate, parse_type};
 
@@ -162,6 +162,40 @@ pub struct Hook {
     pub deadline_ms: u32,
     pub fail: String,
     pub fail_choices: Vec<String>,
+    pub stability: Stability,
+}
+
+/// How settled a call, event or hook point is (plugin API v3 spec 16.5),
+/// as the schema writes it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Stability {
+    pub level: Level,
+    /// The plugins an `internal` one is for, by name.
+    pub internal_for: Vec<String>,
+    /// The release it first appeared in, when the schema says.
+    pub since: Option<String>,
+    pub deprecated: Option<Deprecation>,
+}
+
+impl Stability {
+    fn of(
+        level: Level,
+        internal_for: &[String],
+        since: Option<&String>,
+        deprecated: Option<&Deprecation>,
+    ) -> Self {
+        let trim = |s: &String| s.trim().to_string();
+        Self {
+            level,
+            internal_for: internal_for.iter().map(trim).collect(),
+            since: since.map(trim),
+            deprecated: deprecated.map(|d| Deprecation {
+                since: d.since.trim().to_string(),
+                use_: d.use_.as_ref().map(trim),
+                removal: d.removal.trim().to_string(),
+            }),
+        }
+    }
 }
 
 /// A scope: `[scopes.<name>]`, its defaults filled in.
@@ -306,6 +340,7 @@ pub struct Call {
     pub stream: bool,
     pub vault: bool,
     pub status: CallStatus,
+    pub stability: Stability,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -317,6 +352,7 @@ pub struct Event {
     pub log: bool,
     /// Its `summary` override, as written.
     pub summary: Option<String>,
+    pub stability: Stability,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1064,6 +1100,12 @@ fn lower_service(
             stream: c.stream,
             vault: c.vault,
             status: c.status,
+            stability: Stability::of(
+                c.level,
+                &c.internal_for,
+                c.since.as_ref(),
+                c.deprecated.as_ref(),
+            ),
         });
     }
     for (name, e) in &f.events {
@@ -1090,6 +1132,12 @@ fn lower_service(
             visibility: e.visibility,
             log: e.log,
             summary: e.summary.clone(),
+            stability: Stability::of(
+                e.level,
+                &e.internal_for,
+                e.since.as_ref(),
+                e.deprecated.as_ref(),
+            ),
         });
     }
     for (name, r) in &f.remotes {
@@ -1224,6 +1272,12 @@ fn lower_service(
             deadline_ms: h.deadline_ms,
             fail: h.fail.clone(),
             fail_choices: h.fail_choices.clone(),
+            stability: Stability::of(
+                h.level,
+                &h.internal_for,
+                h.since.as_ref(),
+                h.deprecated.as_ref(),
+            ),
         });
     }
     for (name, c) in &f.client_commands {

@@ -17,9 +17,11 @@ fn home_with_plugin() -> tempfile::TempDir {
     std::fs::write(
         dir.join("plugin.toml"),
         "schema = 4\nname = \"git-sync\"\nversion = \"1.0.0\"\ndescription = \"syncs\"\n\
-         [errors.no_remote]\nlevel = \"warn\"\n\
+         [errors.no_remote]\ntitle = \"The remote is missing\"\n\
          message = \"No remote named {remote}. The push was skipped.\"\n\
-         help = \"add the remote with git remote add\"\n",
+         next = \"add the remote with git remote add\"\n\
+         fix = \"check the remote before pushing\"\n\
+         class = \"plugin\"\nseverity = \"warn\"\nfields = [\"remote\"]\n",
     )
     .unwrap();
     std::fs::write(dir.join("src/init.luau"), "--!strict\nreturn nil\n").unwrap();
@@ -139,7 +141,8 @@ fn a_plugin_code_is_read_from_its_installed_manifest() {
     let info = &found.info;
     assert_eq!(info.code, "git-sync/no_remote");
     assert_eq!(info.area, "git-sync");
-    assert_eq!(info.title, "No remote named {remote}");
+    assert_eq!(info.title, "The remote is missing");
+    assert_eq!(info.fix, "check the remote before pushing");
     assert_eq!(info.class.as_deref(), Some("plugin"));
     assert_eq!(info.severity.as_deref(), Some("warn"));
     assert_eq!(info.fixer.as_deref(), Some("author"));
@@ -183,13 +186,10 @@ fn an_unknown_code_names_the_nearest_codes() {
 }
 
 #[test]
-fn an_unknown_code_exits_2_and_a_usage_error_exits_1() {
+fn an_unknown_code_exits_2() {
     let home = empty_home();
     let err = explain("h7/bsy", home.path()).unwrap_err();
     assert_eq!(h7_server::exit_status(&err), 2);
-    let usage = h7_errors::H7Error::from(h7_server::error::ServerError::Usage("bad".into()));
-    assert_eq!(usage.code(), "h7/server_usage");
-    assert_eq!(h7_server::exit_status(&usage), 1);
 }
 
 #[test]

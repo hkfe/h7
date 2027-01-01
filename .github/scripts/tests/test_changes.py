@@ -52,14 +52,16 @@ PATHS = [
     ("clients/desktop/test/fixtures/golden/README.md", {"desktop"}),
     # Read by Rust tests from the TUI's folder.
     ("clients/tui/snap/v05/declare.ts", {"tui"}),
-    ("clients/tui/src/connection/env.ts", {"tui"}),
-    ("clients/tui/src/model.ts", {"tui"}),
-    ("clients/tui/src/view/app.tsx", {"tui"}),
+    # The TUI's sources also run h7-lints' client_facts.rs (rust).
+    ("clients/tui/src/connection/env.ts", {"rust", "tui"}),
+    ("clients/tui/src/model.ts", {"rust", "tui"}),
+    ("clients/tui/src/view/app.tsx", {"rust", "tui"}),
     ("clients/tui/snap/golden/chats/fork.scene.ts", {"tui"}),
-    ("clients/tui/src/view/palette.ts", {"tui"}),
+    ("clients/tui/src/view/palette.ts", {"rust", "tui"}),
     # Crates.
     ("server/threads/src/lib.rs", {"rust"}),
     ("devtools/lints/tests/it/imports.rs", {"rust"}),
+    ("devtools/lints/codes.py", {"python", "rust"}),
     ("devtools/test-support/src/lib.rs", {"rust"}),
     ("devtools/wire-chaos/src/lib.rs", {"rust"}),
     ("devtools/fake-claude/src/main.rs", {"rust"}),
@@ -87,7 +89,7 @@ PATHS = [
     # The scope table the gates read: they check the registry against it.
     ("server/services/schema/gen/grants.json", {"plugins", "rust", "sdk"}),
     # The plugin API reference pages and the frozen bundle the guides check against.
-    ("clients/tui/src/view/components.ts", {"tui"}),
+    ("clients/tui/src/view/components.ts", {"rust", "tui"}),
     ("docs/plugins/api/tasks.md", {"python", "rust"}),
     # The plugin guides build plugins that CI checks and tests.
     ("docs/plugins/guide/testing.md", {"docs", "python"}),
@@ -127,9 +129,10 @@ PATHS = [
     # Gated elsewhere: the devbox infra (devbox.yml).
     ("infra/devboxes/devbox-us-1/terraform/vm.tf", set()),
     ("infra/devbox/nixos/flake.nix", set()),
-    # The TS SDK; its generated half also runs sdk_ts_fresh (rust). The TUI
-    # imports @h7/sdk, so every SDK path runs the TUI's job too.
-    ("sdk/ts/src/address.ts", {"sdk", "tui"}),
+    # The TS SDK; its sources also run h7-lints' client_facts.rs and its
+    # generated half sdk_ts_fresh (rust). The TUI imports @h7/sdk, so every
+    # SDK path runs the TUI's job too.
+    ("sdk/ts/src/address.ts", {"rust", "sdk", "tui"}),
     ("sdk/ts/package.json", {"sdk", "tui"}),
     ("sdk/ts/scripts/gen.sh", {"sdk", "tui"}),
     ("sdk/ts/test/conn.test.ts", {"sdk", "tui"}),
@@ -235,7 +238,14 @@ class PlanTest(unittest.TestCase):
     def test_an_sdk_change_runs_the_tuis_job(self):
         # The TUI imports @h7/sdk (file:../../sdk/ts): an SDK change that
         # breaks the TUI must fail its typecheck and tests in the same PR.
-        self.assertEqual(runs(["sdk/ts/src/wire/dialer.ts"]), {"sdk", "tui"})
+        self.assertEqual(runs(["sdk/ts/test/conn.test.ts"]), {"sdk", "tui"})
+
+    def test_client_sources_run_the_client_facts_lint(self):
+        # h7-lints' client_facts.rs reads clients/tui/src and sdk/ts/src: a
+        # pull request that changes only them must run it (rust).
+        for path in ["clients/tui/src/state/app.ts", "sdk/ts/src/client/ui.ts"]:
+            self.assertIn("rust", runs([path]), path)
+        self.assertNotIn("rust", runs(["clients/tui/test/app.test.ts"]))
 
     def test_the_bench_workspace_plans_no_job(self):
         for path in ["devtools/bench/Cargo.toml", "devtools/bench/compare.py"]:
@@ -372,14 +382,14 @@ class PushTest(unittest.TestCase):
     def test_coverage_follows_rust_on_a_diffed_staging_push(self):
         self.assertIn("coverage", pushed(["server/threads/src/lib.rs"]))
         self.assertIn("coverage", pushed(["devtools/fake-claude/src/main.rs"]))
-        self.assertNotIn("coverage", pushed(["clients/tui/src/main.tsx"]))
+        self.assertNotIn("coverage", pushed(["clients/tui/snap/v05/declare.ts"]))
         self.assertNotIn("coverage", pushed(["docs/a.md"]))
         self.assertNotIn("coverage", pushed(["server/threads/src/lib.rs"], ref="refs/heads/v2"))
 
     def test_a_diffed_staging_core_or_v2_push_runs_only_what_it_changed(self):
         for ref in ["refs/heads/staging", "refs/heads/core-0.6", "refs/heads/v2"]:
             self.assertEqual(pushed(["docs/a.md"], ref=ref), set(), ref)
-            self.assertEqual(pushed(["clients/tui/src/main.tsx"], ref=ref), {"tui"}, ref)
+            self.assertEqual(pushed(["clients/tui/snap/v05/declare.ts"], ref=ref), {"tui"}, ref)
             self.assertEqual(pushed(["packaging/h7up/cli.py"], ref=ref), {"python"}, ref)
             self.assertFalse(changes.plan("push", ["docs/a.md"], [], ref, diffed=True)["full"], ref)
         # The pull request's own rules: CI itself runs every test job.
@@ -479,7 +489,7 @@ class LegsTest(unittest.TestCase):
         # Packaging plans no job: nothing to run on another system.
         self.assertEqual(legs(["packaging/systemd/h7-server.service"]), set())
         self.assertEqual(legs(["README.md"], base="master"), set())
-        self.assertEqual(legs(["clients/tui/src/view/app.tsx"], labels=["ci:windows", "ci:macos"]), set())
+        self.assertEqual(legs(["clients/tui/snap/v05/declare.ts"], labels=["ci:windows", "ci:macos"]), set())
 
     def test_every_leg_runs_on_full_events(self):
         for event in ["push", "merge_group", "workflow_dispatch", "schedule"]:
@@ -490,7 +500,7 @@ class LegsTest(unittest.TestCase):
             push = {"event": "push", "ref": ref, "diffed": True}
             self.assertEqual(legs(["server/threads/src/rules.rs"], **push), {"windows", "macos"}, ref)
             self.assertEqual(legs(["devtools/qa/fixtures/semver.json"], **push), {"windows", "macos", "python_windows"}, ref)
-            self.assertEqual(legs(["clients/tui/src/view/app.tsx"], **push), set(), ref)
+            self.assertEqual(legs(["clients/tui/snap/v05/declare.ts"], **push), set(), ref)
             self.assertEqual(legs(["docs/a.md"], **push), set(), ref)
 
     def test_python_windows_runs_for_python_code_only(self):

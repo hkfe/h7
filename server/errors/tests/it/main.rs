@@ -8,6 +8,8 @@ mod builtin;
 mod code;
 mod hook;
 mod kernel_codes;
+mod plugin_code;
+mod problem;
 mod registry;
 mod registry_install;
 mod render;

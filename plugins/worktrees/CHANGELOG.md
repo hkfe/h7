@@ -1,5 +1,9 @@
 # worktrees
 
+## 0.9.2
+
+- `/wt new` raises its own `worktrees/git_failed`, declared in `plugin.toml` `[errors]`, when git cannot check a branch out, instead of making H7's `h7/git_failed`. It matches `h7/git_not_repo` with `h7:Is`, which follows renames.
+
 ## 0.9.1
 
 - Specs only: they run with H7's gates, and expect Git's `h7/no_workspace` refusal where the spec gives no workspace. No change in behaviour.

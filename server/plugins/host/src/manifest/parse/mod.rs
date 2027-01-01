@@ -8,7 +8,7 @@ use h7_errors::codes;
 use toml::Value;
 
 use crate::manifest::doc::Doc;
-use crate::manifest::problem::{Level, Problem};
+use crate::manifest::problem::{Problem, Severity};
 use crate::manifest::{H7Req, Load, Manifest, Permissions, RESERVED, Runs};
 
 /// A key path, from string slices.
@@ -110,7 +110,7 @@ fn parse_as(text: &str, file: &str, headers_rule: bool) -> Result<Manifest, Vec<
 
 fn finish(manifest: Option<Manifest>, problems: Vec<Problem>) -> Result<Manifest, Vec<Problem>> {
     match manifest {
-        Some(mut m) if !problems.iter().any(|p| p.level == Level::Error) => {
+        Some(mut m) if !problems.iter().any(|p| p.level == Severity::Error) => {
             for p in &mut m.warnings {
                 p.plugin.clone_from(&m.name);
             }
@@ -123,7 +123,7 @@ fn finish(manifest: Option<Manifest>, problems: Vec<Problem>) -> Result<Manifest
         _ => {
             let mut problems: Vec<Problem> = problems
                 .into_iter()
-                .filter(|p| p.level == Level::Error)
+                .filter(|p| p.level == Severity::Error)
                 .collect();
             if problems.is_empty() {
                 problems.push(Problem::core(
@@ -215,7 +215,7 @@ fn check_name(ck: &mut Ck<'_>, legacy: bool) -> Option<String> {
         return Some(name);
     }
     if legacy && legacy_name(&name) {
-        ck.warn(codes::legacy::NAME_LEGACY, path!["name"], format!("the name {name:?} is allowed only in schema 1; schema 2 names are lowercase letters, digits and dashes"));
+        ck.warn(codes::MANIFEST_NAME_LEGACY, path!["name"], format!("the name {name:?} is allowed only in schema 1; schema 2 names are lowercase letters, digits and dashes"));
         return Some(name);
     }
     ck.lenient = false;

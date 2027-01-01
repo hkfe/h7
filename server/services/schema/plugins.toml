@@ -7,7 +7,7 @@ doc = "The plugin host (spec 12): list, log, reload, install, update and remove 
 
 [types.PluginInfo]
 doc = "One plugin as the host sees it."
-fields = { name = { n = 1, type = "string" }, version = { n = 2, type = "string" }, status = { n = 3, type = "string", doc = "running, waiting (lazy), stopped, parked or broken." }, runs = { n = 4, type = "string" }, origin = { n = 5, type = "string", doc = "registry or dev." }, restarts = { n = 6, type = "u32" }, code = { n = 7, type = "string" }, message = { n = 8, type = "string" }, next = { n = 9, type = "string", doc = "For a stopped or parked plugin: what happens next (spec 10.2)." }, retry_ms = { n = 10, type = "u64?", doc = "The hold left, from the kernel." }, refusals = { n = 11, type = "list<Refusal>", doc = "Calls the Warden refused the plugin since its last revive, a row per tool and code (contract spec 8.1). Empty from an older server." }, conflicts = { n = 12, type = "list<catalog.Conflict>", doc = "The catalog's conflicts the plugin is in, as winner or loser (contract spec 8.8). Empty from an older server." } }
+fields = { name = { n = 1, type = "string" }, version = { n = 2, type = "string" }, status = { n = 3, type = "string", doc = "running, waiting (lazy), stopped, parked or broken." }, runs = { n = 4, type = "string" }, origin = { n = 5, type = "string", doc = "registry or dev." }, restarts = { n = 6, type = "u32" }, code = { n = 7, type = "string" }, message = { n = 8, type = "string" }, next = { n = 9, type = "string", doc = "For a stopped or parked plugin: what happens next (spec 10.2)." }, retry_ms = { n = 10, type = "u64?", doc = "The hold left, from the kernel." }, refusals = { n = 11, type = "list<Refusal>", doc = "Calls the Warden refused the plugin since its last revive, a row per tool and code (contract spec 8.1). Empty from an older server." }, conflicts = { n = 12, type = "list<catalog.Conflict>", doc = "The catalog's conflicts the plugin is in, as winner or loser (contract spec 8.8). Empty from an older server." }, problem = { n = 13, type = "problems.Problem?", doc = "Why it stopped or is parked or broken, as the error codes envelope (error codes spec 9.3)." } }
 
 [types.Refusal]
 doc = "The calls the Warden refused a plugin for one tool and code since its last revive (contract spec 8.1): a fault of its manifest, counted, not logged again."
@@ -190,7 +190,7 @@ fields = { name = { n = 1, type = "string" }, version = { n = 2, type = "string"
 doc = "A plugin stopped (spec 10.2). The hold and next step are live state: plugins.list and the h7/plugin_error notice carry them."
 visibility = "replicated"
 log = true
-fields = { name = { n = 1, type = "string" }, code = { n = 2, type = "string" }, message = { n = 3, type = "string" }, cause = { n = 4, type = "string" }, restarts = { n = 5, type = "u32", doc = "Stops since the last revive." } }
+fields = { name = { n = 1, type = "string" }, code = { n = 2, type = "string" }, message = { n = 3, type = "string" }, cause = { n = 4, type = "string" }, restarts = { n = 5, type = "u32", doc = "Stops since the last revive." }, problem = { n = 6, type = "problems.Problem?", doc = "The error codes envelope (error codes spec 9.3). The old fields stay filled through 0.6.x." } }
 
 [events.refused]
 doc = "The calls the Warden refused a plugin, every row, for the Plugin node's refusals (contract spec 8.1). The plugin host writes it to the plugin's own log when a row is new, every 5 minutes while a count grows, and after each start."
@@ -288,6 +288,7 @@ state = { n = 8, type = "PluginState?", visibility = "replicated", doc = "Where 
 trust = { n = 9, type = "Trust?", visibility = "replicated", doc = "Where it comes from, from the registry entry and the install source. Unset shows nothing." }
 capability = { n = 10, type = "string?", visibility = "replicated", doc = "plugin:<name>.v<major> while the plugin runs; unset when it does not." }
 refusals = { n = 11, type = "list<Refusal>", visibility = "replicated", doc = "Calls the Warden refused the plugin, a row per tool and code (contract spec 8.1). The host writes them when they change, after each start and at a stop, which keeps them. A revive clears them at the next start. Empty from an older server." }
+problem = { n = 12, type = "problems.Problem?", visibility = "replicated", doc = "Why it stopped or is parked or broken, as the error codes envelope (error codes spec 9.3)." }
 
 [nodes.Panel]
 doc = "One of a plugin's panels (spec 9.6), at plugin/<name>/panel/<id>: a title and elements of the fixed kinds, shown top to bottom. Set by the plugin deriver from panel_set and panel_removed in the plugin's own log; a plugin's start or stop removes them all."

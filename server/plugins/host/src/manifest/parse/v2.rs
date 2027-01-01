@@ -9,7 +9,7 @@ use super::names::{command_name, event_name, program_name, relative_glob, settin
 use super::setting::parse_setting;
 use super::{blank, check_name};
 use crate::manifest::hosts::{normalize_host, parse_size};
-use crate::manifest::problem::{ErrorDoc, Level, valid_local_code};
+use crate::manifest::problem::{Severity, api2_error, valid_local_code};
 use crate::manifest::{
     Conflict, Decl, Dep, EventDecl, Exports, KeyDecl, Listed, Manifest, Storage, interface_name,
     services as registry, valid_name,
@@ -547,7 +547,9 @@ pub(super) fn settings(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, network: &[
     }
 }
 
-/// `[errors]`. In schema 3 (`v3`), `x-` keys are free and declare nothing.
+/// `[errors]` in plugin API 2 (`level`, `message`, `help`), read as
+/// `plugin migrate` writes it ([`api2_error`]). In schema 3 (`v3`), `x-`
+/// keys are free and declare nothing.
 pub(super) fn errors(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, v3: bool) {
     if let Some(errors) = ck.table(t, &[], "errors") {
         for (code, v) in errors {
@@ -566,25 +568,21 @@ pub(super) fn errors(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, v3: bool) {
                 Some(e) => {
                     ck.only(e, &p, &["level", "message", "help"]);
                     let level = match ck.string(e, &p, "level") {
-                        None => Level::Error,
-                        Some(l) => Level::parse(&l).unwrap_or_else(|| {
-                            ck.bad(
-                                path_of(&p, "level"),
-                                format!("level {l:?} must be info, warn or error"),
-                            );
-                            Level::Error
-                        }),
+                        None => Severity::Error,
+                        Some(l) => (Severity::parse(&l))
+                            .filter(|s| *s != Severity::Fatal)
+                            .unwrap_or_else(|| {
+                                ck.bad(
+                                    path_of(&p, "level"),
+                                    format!("level {l:?} must be info, warn or error"),
+                                );
+                                Severity::Error
+                            }),
                     };
                     let message = ck.required_string(e, &p, "message").unwrap_or_default();
                     let help = ck.string(e, &p, "help").unwrap_or_default();
-                    m.errors.insert(
-                        code.clone(),
-                        ErrorDoc {
-                            level,
-                            message,
-                            help,
-                        },
-                    );
+                    m.errors
+                        .insert(code.clone(), api2_error(level, &message, &help));
                 }
                 None => ck.bad(p, "an error is a table: [errors.<code>] message = \"...\""),
             }

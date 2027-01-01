@@ -22,6 +22,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 
 use crate::error::{CANCELLED, INTERNAL, TASK_FAILED, TOO_MANY, bad_argument, thrown};
+use crate::errors::valid_code;
 use crate::future::{self, Failure, Future};
 use crate::outbox::{CallId, Outbox, Outgoing};
 use crate::rt::signal::{self, OnError};
@@ -438,7 +439,7 @@ fn done(lua: &Lua, (id, packed): (CallId, Table)) -> mlua::Result<()> {
     let answer = if ok {
         Ok(first)
     } else {
-        Err(failure_of(&first))
+        Err(failure_of(&crate::errors::checked(lua, first)?))
     };
     ended(lua, id, answer, true)
 }
@@ -481,9 +482,11 @@ fn check(lua: &Lua, _: MultiValue) -> mlua::Result<()> {
         queue(lua, CHECK_SIGNAL, check)?;
     }
     match failure {
+        // Raised in the plugin's VM: a renamed code shows its old name.
         Some(failure) => Err(mlua::Error::runtime(format!(
             "{}: {} (a spawned task failed and nothing awaited its Future)",
-            failure.code, failure.message
+            h7_errors::legacy_code(&failure.code),
+            failure.message
         ))),
         None => Ok(()),
     }
@@ -583,18 +586,6 @@ fn split_code(text: &str) -> Option<(&str, &str)> {
     let (code, rest) = text.split_once(':')?;
     let rest = rest.trim_start();
     valid_code(code).then_some((code, rest))
-}
-
-/// `owner/name`: owner `[a-z0-9-]+`, name `[a-z0-9_]+`.
-fn valid_code(code: &str) -> bool {
-    let Some((owner, name)) = code.split_once('/') else {
-        return false;
-    };
-    let owner_ok = !owner.is_empty()
-        && (owner.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-    let name_ok = !name.is_empty()
-        && (name.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
-    owner_ok && name_ok
 }
 
 /// The `Tasks` table (a `bridge::LocalFn` body). `Tasks` is not a schema
@@ -716,24 +707,15 @@ mod tests {
         let f = failure_from_text("[string \"x\"]:1: plain words");
         assert_eq!(
             (f.code.as_str(), f.message.as_str()),
-            ("h7/task_failed", "plain words")
+            // The new name inside H7; the plugin sees the old one
+            // (`errors::table`, error codes spec 8.2).
+            (TASK_FAILED.as_str(), "plain words")
         );
         let f = failure_from_text("h7/bad_argument: Tasks:Delay: ms is a number");
         assert_eq!(f.code, "h7/bad_argument");
         assert_eq!(f.message, "Tasks:Delay: ms is a number");
         let f = failure_from_text("C:\\p\\init.luau:3: x/y: z\nstack traceback:\n...");
         assert_eq!((f.code.as_str(), f.message.as_str()), ("x/y", "z"));
-    }
-
-    #[test]
-    fn a_code_is_owner_slash_name() {
-        assert!(valid_code("h7/too_many"));
-        assert!(valid_code("my-plugin/bad_2"));
-        assert!(!valid_code("h7/"));
-        assert!(!valid_code("/x"));
-        assert!(!valid_code("Demo/x"));
-        assert!(!valid_code("src/init.luau"));
-        assert!(!valid_code("plain"));
     }
 
     #[test]

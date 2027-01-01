@@ -8,6 +8,8 @@ import "./page_loader"
 import type { FakeGateway } from "@h7/client/testing"
 
 import type { ServerLink } from "../src/connection/link"
+import { logDecoders } from "../src/connection/sdk/decode"
+import { servicePorts } from "../src/connection/sdk/ports"
 import { SdkServer } from "../src/connection/sdk/server"
 import type { Ports } from "../src/connection/sdk/types"
 import { App } from "../src/state/app"
@@ -326,6 +328,17 @@ export async function openSdkWindow(clock: Clock, titles: readonly FakeThread[],
   const client = await fakeClient(gw)
   const w = await mount(async () => new SdkServer(client, ports, decoders), clock, open === undefined ? undefined : threads[open - 1], narrow)
   return { ...w, gw, ports: ports as Ports, calls, threads }
+}
+
+/** The window on `gw` as it is, on thread `open`: with the page's own ports for commands, the others are fakes, and its own reading of the log. */
+export async function openWindowOn(gw: FakeGateway, clock: Clock, open: string) {
+  const client = await fakeClient(gw)
+  // Only a thread the server lists opens.
+  gw.set(open, "Thread", "title", "", open)
+  const ports: Ports = { ...fakePorts([], gw), runCommand: servicePorts(client).runCommand }
+  const server = new SdkServer(client, ports, logDecoders())
+  const w = await mount(async () => server, clock, open, false)
+  return { ...w, server, address: client.address.toString(), words: () => page.body.textContent }
 }
 
 async function mount(connect: () => Promise<ServerLink>, clock: Clock, id: string | undefined, narrow: boolean) {

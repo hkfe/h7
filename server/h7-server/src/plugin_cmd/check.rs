@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use h7_errors::{Coded, codes};
 use h7_plugins_host::catalog;
 use h7_plugins_host::host::PLUGIN_API;
-use h7_plugins_host::manifest::{self, Level, Manifest, Problem};
+use h7_plugins_host::manifest::{self, Manifest, Problem, Severity};
 use semver::Version;
 
 use crate::term::Term;
@@ -25,7 +25,7 @@ pub struct Checked {
 impl Checked {
     /// An error-level problem stops the plugin.
     pub fn failed(&self) -> bool {
-        self.problems.iter().any(|p| p.level == Level::Error)
+        self.problems.iter().any(|p| p.level == Severity::Error)
     }
 
     /// One line per problem, or `ok <dir>`; on a terminal (`t`), the
@@ -47,7 +47,7 @@ impl Checked {
         let errors = self
             .problems
             .iter()
-            .filter(|p| p.level == Level::Error)
+            .filter(|p| p.level == Severity::Error)
             .count();
         let head = if errors > 0 {
             t.fail("", &shown, &count(errors, "problem"))
@@ -77,7 +77,11 @@ pub fn check_dirs(dirs: &[PathBuf], strict: bool, h7: &Version) -> Vec<Checked> 
         .iter()
         .map(|c| manifest::parse_dir(&c.dir).ok())
         .collect();
-    let level = if strict { Level::Error } else { Level::Warn };
+    let level = if strict {
+        Severity::Error
+    } else {
+        Severity::Warn
+    };
     let found = collisions(&manifests, REGISTRY_COMMANDS, level);
     for (c, found) in checked.iter_mut().zip(found) {
         c.problems.extend(found);
@@ -97,7 +101,7 @@ pub fn check_dirs(dirs: &[PathBuf], strict: bool, h7: &Version) -> Vec<Checked> 
 pub fn collisions(
     manifests: &[Option<Manifest>],
     registry: &[(&str, &str)],
-    level: Level,
+    level: Severity,
 ) -> Vec<Vec<Problem>> {
     let mut out: Vec<Vec<Problem>> = vec![Vec::new(); manifests.len()];
     let client = |n: &str| {
@@ -202,7 +206,11 @@ fn check_one(dir: &Path, strict: bool, h7: &Version) -> Vec<Problem> {
         }
     }
     if let Ok(m) = manifest::parse_dir(dir) {
-        let level = if strict { Level::Error } else { Level::Warn };
+        let level = if strict {
+            Severity::Error
+        } else {
+            Severity::Warn
+        };
         out.extend(fit(&m, h7).into_iter().map(|p| p.with_level(level)));
     }
     out
@@ -217,7 +225,7 @@ pub fn fit(m: &Manifest, h7: &Version) -> Vec<Problem> {
         out.push(
             Problem::core(
                 &m.name,
-                codes::legacy::NEEDS_MIGRATE,
+                codes::MANIFEST_NEEDS_MIGRATE,
                 format!(
                     "{} is written for plugin.toml schema {}; this H7 runs schema 4",
                     m.name, m.schema
@@ -233,7 +241,7 @@ pub fn fit(m: &Manifest, h7: &Version) -> Vec<Problem> {
         out.push(
             Problem::core(
                 &m.name,
-                codes::legacy::API_MISMATCH,
+                codes::PLUGIN_API_MISMATCH,
                 format!(
                     "{} needs plugin API {}; this H7 has {PLUGIN_API}",
                     m.name, m.h7.api
@@ -249,7 +257,7 @@ pub fn fit(m: &Manifest, h7: &Version) -> Vec<Problem> {
         out.push(
             Problem::core(
                 &m.name,
-                codes::legacy::H7_TOO_OLD,
+                codes::PLUGIN_NEEDS_NEWER_H7,
                 format!("{} needs H7 {min} or newer; this is {h7}", m.name),
             )
             .with_key(vec!["h7".into(), "min".into()]),
@@ -327,8 +335,14 @@ mod fit_tests {
 
     #[test]
     fn a_floor_above_the_release_still_refuses() {
-        assert_eq!(codes(&with_min("0.6.1"), "0.6.0-dev"), ["h7/h7_too_old"]);
-        assert_eq!(codes(&with_min("0.7.0"), "0.6.0"), ["h7/h7_too_old"]);
+        assert_eq!(
+            codes(&with_min("0.6.1"), "0.6.0-dev"),
+            ["h7/plugin_needs_newer_h7"]
+        );
+        assert_eq!(
+            codes(&with_min("0.7.0"), "0.6.0"),
+            ["h7/plugin_needs_newer_h7"]
+        );
     }
 
     #[test]
@@ -368,7 +382,7 @@ mod parked_tests {
         dir
     }
 
-    fn parked(dir: &Path, h7: &str) -> Vec<Level> {
+    fn parked(dir: &Path, h7: &str) -> Vec<Severity> {
         check_one(dir, false, &Version::parse(h7).unwrap())
             .into_iter()
             .filter(|p| p.code.as_str() == codes::CHECK_PARKED.as_str())
@@ -380,10 +394,10 @@ mod parked_tests {
     fn a_tools_table_warns_until_the_version_that_refuses_it() {
         let root = tempfile::tempdir().unwrap();
         let dir = with_a_tool(root.path());
-        assert_eq!(parked(&dir, "0.6.0-dev"), [Level::Warn]);
-        assert_eq!(parked(&dir, "0.6.9"), [Level::Warn]);
-        assert_eq!(parked(&dir, "0.7.0-dev"), [Level::Error]);
-        assert_eq!(parked(&dir, "0.7.1"), [Level::Error]);
+        assert_eq!(parked(&dir, "0.6.0-dev"), [Severity::Warn]);
+        assert_eq!(parked(&dir, "0.6.9"), [Severity::Warn]);
+        assert_eq!(parked(&dir, "0.7.0-dev"), [Severity::Error]);
+        assert_eq!(parked(&dir, "0.7.1"), [Severity::Error]);
     }
 
     #[test]
@@ -406,7 +420,7 @@ mod collision_tests {
         Some(manifest::parse(&text, "plugin.toml").expect("a valid plugin.toml"))
     }
 
-    fn flagged(found: &[Problem]) -> Vec<(&str, &str, Level)> {
+    fn flagged(found: &[Problem]) -> Vec<(&str, &str, Severity)> {
         found
             .iter()
             .map(|p| (p.code.as_str(), p.key[1].as_str(), p.level))
@@ -418,13 +432,13 @@ mod collision_tests {
         let found = collisions(
             &[with_commands("p", &["clear", "model", "own"])],
             &[],
-            Level::Error,
+            Severity::Error,
         );
         assert_eq!(
             flagged(&found[0]),
             [
-                ("h7/catalog_name_collision", "clear", Level::Error),
-                ("h7/catalog_name_collision", "model", Level::Error),
+                ("h7/catalog_name_collision", "clear", Severity::Error),
+                ("h7/catalog_name_collision", "model", Severity::Error),
             ]
         );
         assert!(
@@ -443,11 +457,11 @@ mod collision_tests {
                 with_commands("alpha", &["deploy", "ship"]),
             ],
             &[],
-            Level::Warn,
+            Severity::Warn,
         );
         assert_eq!(
             flagged(&found[0]),
-            [("h7/catalog_name_collision", "deploy", Level::Warn)]
+            [("h7/catalog_name_collision", "deploy", Severity::Warn)]
         );
         assert!(
             found[0][0].message.contains("alpha's command"),
@@ -467,11 +481,11 @@ mod collision_tests {
                 with_commands("alpha", &["wt", "own"]),
             ],
             &registry,
-            Level::Error,
+            Severity::Error,
         );
         assert_eq!(
             flagged(&found[0]),
-            [("h7/catalog_name_collision", "fork", Level::Error)]
+            [("h7/catalog_name_collision", "fork", Severity::Error)]
         );
         assert!(
             found[0][0].message.contains("fork's command"),
@@ -481,7 +495,7 @@ mod collision_tests {
         // alpha keeps /wt over worktrees, but the two still clash.
         assert_eq!(
             flagged(&found[1]),
-            [("h7/catalog_name_collision", "wt", Level::Error)]
+            [("h7/catalog_name_collision", "wt", Severity::Error)]
         );
         assert!(
             found[1][0].message.contains("/worktrees:wt"),
@@ -495,7 +509,7 @@ mod collision_tests {
         let found = collisions(
             &[with_commands("fork", &["fork"])],
             &[("fork", "fork")],
-            Level::Error,
+            Severity::Error,
         );
         assert!(found[0].is_empty(), "{:?}", found[0]);
     }

@@ -98,7 +98,7 @@ fn plugin(root: &Path, extra_manifest: &str) -> PathBuf {
 fn layout_messages(dir: &Path) -> Vec<String> {
     check_dir(dir)
         .into_iter()
-        .filter(|p| p.code.as_str() == "h7/layout")
+        .filter(|p| p.code.as_str() == "h7/check_layout")
         .map(|p| p.message)
         .collect()
 }
@@ -148,7 +148,7 @@ fn an_oversized_source_file_is_reported_not_skipped() {
 fn lint_problems(dir: &Path) -> Vec<String> {
     check_dir(dir)
         .into_iter()
-        .filter(|p| !matches!(p.code.as_str(), "h7/layout" | "h7/docs"))
+        .filter(|p| !matches!(p.code.as_str(), "h7/check_layout" | "h7/check_docs"))
         .map(|p| format!("{} {}", p.code.as_str(), p.message))
         .collect()
 }
@@ -184,7 +184,11 @@ fn reading_a_session_field_uses_sessions() {
     let extra = "[services]\ninput = \"^2.0\"\nsessions = { version = \"^2.0\", scopes = [\"read\"] }\n\
                  [commands.go]\ndescription = \"Go\"\n";
     let dir = plugin(root.path(), extra);
-    let unused = |problems: &[String]| problems.iter().any(|p| p.starts_with("h7/service_unused"));
+    let unused = |problems: &[String]| {
+        problems
+            .iter()
+            .any(|p| p.starts_with("h7/check_service_unused"))
+    };
     let code = "--!strict\nlocal Input = h7:GetService(\"Input\")\n\
                 Input:Command({ Name = \"go\", Run = function(inv) print(inv.Session) end })\n";
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
@@ -210,7 +214,7 @@ fn a_semicolon_separates_table_fields() {
     let problems = lint_problems(&dir);
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(
-        problems[0].starts_with("h7/lazy_undeclared"),
+        problems[0].starts_with("h7/check_handler_missing"),
         "{problems:?}"
     );
 }
@@ -236,7 +240,10 @@ fn an_escaped_raw_colour_is_still_a_raw_colour() {
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
     let problems = lint_problems(&dir);
     assert_eq!(problems.len(), 1, "{problems:?}");
-    assert!(problems[0].starts_with("h7/raw_colour"), "{problems:?}");
+    assert!(
+        problems[0].starts_with("h7/check_raw_colour"),
+        "{problems:?}"
+    );
 }
 
 #[test]
@@ -341,7 +348,7 @@ fn colour_props_are_table_fields_in_a_ui_plugin() {
     let problems = lint_problems(&dir);
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(
-        problems[0].starts_with("h7/raw_colour Color = \"blue\""),
+        problems[0].starts_with("h7/check_raw_colour Color = \"blue\""),
         "{problems:?}"
     );
 }
@@ -358,10 +365,10 @@ fn only_a_single_local_binds_a_handle() {
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
     let problems: Vec<Problem> = check_dir(&dir)
         .into_iter()
-        .filter(|p| p.code.as_str() != "h7/layout")
+        .filter(|p| p.code.as_str() != "h7/check_layout")
         .collect();
     assert_eq!(problems.len(), 1, "{problems:?}");
-    assert_eq!(problems[0].code.as_str(), "h7/scope_denied");
+    assert_eq!(problems[0].code.as_str(), "h7/check_scope_missing");
     assert_eq!(problems[0].at.as_ref().map(|a| a.1), Some(5));
 }
 
@@ -377,9 +384,12 @@ fn code_in_a_backtick_string_is_linted() {
     let mut problems = lint_problems(&dir);
     problems.sort();
     assert_eq!(problems.len(), 2, "{problems:?}");
-    assert!(problems[0].starts_with("h7/scope_denied"), "{problems:?}");
     assert!(
-        problems[1].starts_with("h7/service_undeclared"),
+        problems[0].starts_with("h7/check_scope_missing"),
+        "{problems:?}"
+    );
+    assert!(
+        problems[1].starts_with("h7/plugin_service_undeclared"),
         "{problems:?}"
     );
 }
@@ -398,7 +408,7 @@ fn a_literal_with_more_after_it_is_dynamic() {
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
     let problems: Vec<String> = lint_problems(&dir)
         .into_iter()
-        .filter(|p| !p.starts_with("h7/scope_denied"))
+        .filter(|p| !p.starts_with("h7/check_scope_missing"))
         .collect();
     assert!(problems.is_empty(), "{problems:?}");
 }
@@ -427,7 +437,7 @@ fn a_huge_store_version_is_one_short_problem() {
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
     let problems: Vec<String> = lint_problems(&dir)
         .into_iter()
-        .filter(|p| p.starts_with("h7/store_migration"))
+        .filter(|p| p.starts_with("h7/check_store_migration"))
         .collect();
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(
@@ -448,14 +458,14 @@ fn a_migration_from_0_takes_in_v1_data_and_one_from_the_version_is_refused() {
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
     let problems: Vec<String> = lint_problems(&dir)
         .into_iter()
-        .filter(|p| p.starts_with("h7/store_migration"))
+        .filter(|p| p.starts_with("h7/check_store_migration"))
         .collect();
     assert!(problems.is_empty(), "{problems:?}");
     let code = code.replace("\"v1\", 0,", "\"v1\", 1,");
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
     let problems: Vec<String> = lint_problems(&dir)
         .into_iter()
-        .filter(|p| p.starts_with("h7/store_migration"))
+        .filter(|p| p.starts_with("h7/check_store_migration"))
         .collect();
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(problems[0].contains("(0 to 0)"), "{problems:?}");
@@ -502,7 +512,7 @@ fn a_hostile_file_name_prints_escaped() {
 
 #[test]
 fn a_problem_prints_its_file_escaped() {
-    let mut p = Problem::core("demo", h7_errors::codes::legacy::RAW_COLOUR, "m");
+    let mut p = Problem::core("demo", h7_errors::codes::CHECK_RAW_COLOUR, "m");
     p.at = Some(("src/a\u{1b}[2J\nb.luau".into(), 1, 2));
     let shown = p.to_string();
     assert!(
@@ -524,7 +534,7 @@ fn map_keys_or_a_mode_unlike_plugin_toml_are_a_warning() {
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
     let problems: Vec<Problem> = check_dir(&dir)
         .into_iter()
-        .filter(|p| p.code.as_str() == "h7/binding_differs")
+        .filter(|p| p.code.as_str() == "h7/check_binding_differs")
         .collect();
     assert_eq!(problems.len(), 2, "{problems:?}");
     assert!(problems.iter().all(|p| p.level.as_str() == "warn"));
@@ -545,7 +555,8 @@ fn a_declared_0_6_service_is_used_when_asked_for() {
     assert!(
         !problems
             .iter()
-            .any(|p| p.starts_with("h7/service_undeclared") || p.starts_with("h7/service_unused")),
+            .any(|p| p.starts_with("h7/plugin_service_undeclared")
+                || p.starts_with("h7/check_service_unused")),
         "{problems:?}"
     );
 }
@@ -570,10 +581,10 @@ fn a_0_6_plugin_needs_no_entry_for_its_own_tables_nor_0_5_scopes() {
         .map(|p| format!("{} {}", p.code.as_str(), p.message))
         .filter(|p| {
             [
-                "h7/service_undeclared",
-                "h7/scope_denied",
-                "h7/lazy_undeclared",
-                "h7/binding_undeclared",
+                "h7/plugin_service_undeclared",
+                "h7/check_scope_missing",
+                "h7/check_handler_missing",
+                "h7/check_binding_undeclared",
             ]
             .iter()
             .any(|c| p.starts_with(c))
@@ -593,7 +604,7 @@ fn a_schema_call_needs_a_scope_the_grant_holds_and_the_problem_names_it() {
         std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
         lint_problems(&dir)
             .into_iter()
-            .filter(|p| p.starts_with("h7/scope_denied"))
+            .filter(|p| p.starts_with("h7/check_scope_missing"))
             .collect()
     };
     let none = denied("[services]\ngit = \"^1.0\"\nplugins = \"^1.0\"\n");
@@ -636,7 +647,10 @@ fn a_raw_colour_outside_a_palette_is_still_refused_without_ui_declared() {
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
     let problems = lint_problems(&dir);
     assert_eq!(problems.len(), 1, "{problems:?}");
-    assert!(problems[0].starts_with("h7/raw_colour"), "{problems:?}");
+    assert!(
+        problems[0].starts_with("h7/check_raw_colour"),
+        "{problems:?}"
+    );
 }
 
 #[test]
@@ -650,7 +664,7 @@ fn plugins_export_needs_no_declaration() {
     assert!(
         !problems
             .iter()
-            .any(|p| p.starts_with("h7/service_undeclared")),
+            .any(|p| p.starts_with("h7/plugin_service_undeclared")),
         "{problems:?}"
     );
 }
@@ -717,7 +731,7 @@ fn commands_and_keys_match_their_handlers_both_ways() {
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
     let undeclared: Vec<(String, u32)> = check_dir(&dir)
         .into_iter()
-        .filter(|p| p.code.as_str() == "h7/binding_undeclared")
+        .filter(|p| p.code.as_str() == "h7/check_binding_undeclared")
         .map(|p| (p.level.as_str().to_string(), p.at.unwrap().1))
         .collect();
     assert_eq!(
@@ -726,7 +740,7 @@ fn commands_and_keys_match_their_handlers_both_ways() {
     );
     let missing: Vec<(String, String)> = check_dir(&dir)
         .into_iter()
-        .filter(|p| p.code.as_str() == "h7/lazy_undeclared")
+        .filter(|p| p.code.as_str() == "h7/check_handler_missing")
         .map(|p| (p.level.as_str().to_string(), p.key.join(".")))
         .collect();
     assert_eq!(
@@ -781,11 +795,223 @@ fn a_parked_call_and_a_tools_table_warn_on_this_h7() {
 
 #[test]
 fn a_parked_capability_is_an_error_from_the_version_that_refuses_it() {
-    use h7_plugins_host::manifest::{Level, PARKED_REFUSES_FROM, parked_level};
+    use h7_plugins_host::manifest::{PARKED_REFUSES_FROM, Severity, parked_level};
     let v = |s: &str| semver::Version::parse(s).unwrap();
     assert_eq!(PARKED_REFUSES_FROM, v("0.7.0"));
-    assert_eq!(parked_level(&v("0.6.0-dev")), Level::Warn);
-    assert_eq!(parked_level(&v("0.6.5")), Level::Warn);
-    assert_eq!(parked_level(&v("0.7.0-dev")), Level::Error);
-    assert_eq!(parked_level(&v("0.7.1")), Level::Error);
+    assert_eq!(parked_level(&v("0.6.0-dev")), Severity::Warn);
+    assert_eq!(parked_level(&v("0.6.5")), Severity::Warn);
+    assert_eq!(parked_level(&v("0.7.0-dev")), Severity::Error);
+    assert_eq!(parked_level(&v("0.7.1")), Severity::Error);
+}
+
+/// Two codes for the code passes (error codes spec 8.5): `no_remote`,
+/// which took over `remote_missing`, and `push_failed`.
+const CODES: &str = "\
+[errors.no_remote]
+title = \"The remote is missing\"
+message = \"No remote named {remote}\"
+next = \"add the remote with git remote add\"
+class = \"state\"
+severity = \"warn\"
+fixer = \"person\"
+fields = [\"remote\"]
+replaces = [\"remote_missing\"]
+
+[errors.push_failed]
+title = \"The push failed\"
+message = \"The push failed\"
+fix = \"read the push's output before reporting it\"
+class = \"plugin\"
+severity = \"error\"
+";
+
+/// A schema 4 plugin `name` in `root` with `extra` in its manifest and
+/// `code` as its `src/init.luau`.
+fn api3_plugin(root: &Path, name: &str, extra: &str, code: &str) -> PathBuf {
+    let dir = root.join(name);
+    for sub in ["src", "tests"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    let manifest =
+        format!("schema = 4\nname = \"{name}\"\nversion = \"1.0.0\"\ndescription = \"d\"\n{extra}");
+    std::fs::write(dir.join("plugin.toml"), manifest).unwrap();
+    std::fs::write(dir.join("README.md"), format!("# {name}\n")).unwrap();
+    std::fs::write(dir.join("CHANGELOG.md"), "## 1.0.0\n").unwrap();
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    std::fs::write(dir.join("tests").join("a.spec.luau"), "--!strict\n").unwrap();
+    dir
+}
+
+/// Raises both of [`CODES`], so neither is unused.
+const RAISES_BOTH: &str = "--!strict\n\
+    local function a() error(h7:Error(\"no_remote\", { remote = \"o\" })) end\n\
+    local function b() error(h7:Error(\"demo/push_failed\")) end\n";
+
+/// The code-pass problems of `dir`, as `<level> <code> <message>`.
+fn code_passes(dir: &Path) -> Vec<String> {
+    check_dir(dir)
+        .into_iter()
+        .filter(|p| p.code.as_str().starts_with("h7/check_code_"))
+        .map(|p| format!("{} {} {}", p.level.as_str(), p.code.as_str(), p.message))
+        .collect()
+}
+
+#[test]
+fn an_errors_entry_without_its_keys_or_against_the_rules_is_manifest_invalid() {
+    let root = tempfile::tempdir().unwrap();
+    let bad = "[errors.bad]\ntitle = \"Bad\"\nmessage = \"Bad {thing}\"\nclass = \"input\"\n\
+               severity = \"fatal\"\nfixer = \"person\"\nnext = \"n\"\n";
+    let dir = api3_plugin(root.path(), "demo", bad, "--!strict\n");
+    let invalid: Vec<String> = check_dir(&dir)
+        .into_iter()
+        .filter(|p| p.code.as_str() == "h7/manifest_invalid")
+        .map(|p| p.key.join("."))
+        .collect();
+    assert!(
+        invalid.iter().any(|k| k.starts_with("errors.bad")),
+        "{invalid:?}"
+    );
+}
+
+#[test]
+fn h7_error_names_a_declared_code() {
+    let root = tempfile::tempdir().unwrap();
+    let code = format!("{RAISES_BOTH}local function c() error(h7:Error(\"missing\")) end\n");
+    let dir = api3_plugin(root.path(), "demo", CODES, &code);
+    assert_eq!(
+        code_passes(&dir),
+        [
+            "error h7/check_code_undeclared h7:Error(\"missing\"): plugin.toml declares no [errors.missing]"
+        ]
+    );
+}
+
+#[test]
+fn a_matched_code_is_h7s_the_plugins_own_or_a_dependencys() {
+    let root = tempfile::tempdir().unwrap();
+    let dep_codes = "[exports]\nversion = \"1.0.0\"\n\n[errors.gone]\ntitle = \"Gone\"\n\
+                     message = \"Gone\"\nfix = \"f\"\nclass = \"plugin\"\nseverity = \"error\"\n";
+    api3_plugin(
+        root.path(),
+        "dep",
+        dep_codes,
+        "--!strict\nlocal function a() error(h7:Error(\"gone\")) end\n",
+    );
+    let code = format!(
+        "{RAISES_BOTH}\
+         local function m(err: any): boolean\n\
+         \treturn h7:Is(err, \"h7/git_not_repo\") or h7:Is(err, \"no_remote\")\n\
+         \t\tor err.code == \"dep/gone\" or \"demo/push_failed\" == err.code\n\
+         \t\tor h7:Is(err, \"h7/no_such_code\") or err.code == \"dep/nope\"\n\
+         \t\tor err.code ~= \"other/x\" or h7:Is(err, \"h7/git_denied\")\n\
+         \t\tor ev.code == \"KeyA\" or err.code == \"h7/\" .. tail\n\
+         end\n"
+    );
+    let extra = format!("[dependencies]\ndep = \"^1.0\"\n\n{CODES}");
+    let dir = api3_plugin(root.path(), "demo", &extra, &code);
+    assert_eq!(
+        code_passes(&dir),
+        [
+            "error h7/check_code_unknown h7:Is(err, \"h7/no_such_code\") names h7/no_such_code, \
+             which nobody declares: H7 declares no such code",
+            "error h7/check_code_unknown a compared code \"dep/nope\" names dep/nope, \
+             which nobody declares: dep declares no code nope",
+            "error h7/check_code_unknown a compared code \"other/x\" names other/x, \
+             which nobody declares: other is not a dependency in plugin.toml, so its codes are not known here",
+            "error h7/check_code_unknown h7:Is(err, \"h7/git_denied\") names h7/git_denied, \
+             which nobody declares: H7 retired it in 0.6.0; match h7/tool_not_granted instead",
+        ]
+    );
+}
+
+#[test]
+fn a_dependency_not_beside_the_plugin_is_not_judged() {
+    let root = tempfile::tempdir().unwrap();
+    let code =
+        format!("{RAISES_BOTH}local function m(err: any) return h7:Is(err, \"dep/x\") end\n");
+    let extra = format!("[dependencies]\ndep = \"^1.0\"\n\n{CODES}");
+    let dir = api3_plugin(root.path(), "demo", &extra, &code);
+    assert_eq!(code_passes(&dir), Vec::<String>::new());
+}
+
+#[test]
+fn a_renamed_code_warns_and_names_the_new_code() {
+    let root = tempfile::tempdir().unwrap();
+    let code = format!(
+        "{RAISES_BOTH}\
+         local function m(err: any): boolean\n\
+         \treturn h7:Is(err, \"h7/api_mismatch\") or h7:Is(err, \"remote_missing\")\n\
+         end\n\
+         local function r() error(h7:Error(\"remote_missing\")) end\n"
+    );
+    let dir = api3_plugin(root.path(), "demo", CODES, &code);
+    assert_eq!(
+        code_passes(&dir),
+        [
+            "warn h7/check_code_renamed h7:Is(err, \"h7/api_mismatch\") names h7/api_mismatch, \
+             which is now h7/plugin_api_mismatch; use h7/plugin_api_mismatch",
+            "warn h7/check_code_renamed h7:Is(err, \"remote_missing\") names demo/remote_missing, \
+             which is now demo/no_remote; use demo/no_remote",
+            "warn h7/check_code_renamed h7:Error(\"remote_missing\") names an old name of \
+             demo/no_remote; use demo/no_remote",
+        ]
+    );
+}
+
+#[test]
+fn a_table_or_h7_error_with_another_owners_code_is_foreign() {
+    let root = tempfile::tempdir().unwrap();
+    let code = format!(
+        "{RAISES_BOTH}\
+         local function a() return {{ code = \"h7/git_failed\", message = \"m\" }} end\n\
+         local function b() return {{ [\"code\"] = \"git/no_repo\" }} end\n\
+         local function c() return {{ code = \"demo/push_failed\", nested = {{ code = 1 }} }} end\n\
+         local function d() error(h7:Error(\"git/no_repo\")) end\n"
+    );
+    let dir = api3_plugin(root.path(), "demo", CODES, &code);
+    let found = code_passes(&dir);
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert!(
+        found[0].starts_with("error h7/check_code_foreign a table sets code = \"h7/git_failed\""),
+        "{found:?}"
+    );
+    assert!(
+        found[1].starts_with("error h7/check_code_foreign a table sets code = \"git/no_repo\""),
+        "{found:?}"
+    );
+    assert_eq!(
+        found[2],
+        "error h7/check_code_foreign h7:Error(\"git/no_repo\") makes another owner's code; \
+         h7:Error makes only demo's own codes"
+    );
+}
+
+#[test]
+fn a_declared_code_never_raised_warns_unless_a_code_is_not_a_literal() {
+    let root = tempfile::tempdir().unwrap();
+    let code = "--!strict\nlocal function a() error(h7:Error(\"no_remote\")) end\n";
+    let dir = api3_plugin(root.path(), "demo", CODES, code);
+    let unused: Vec<String> = check_dir(&dir)
+        .into_iter()
+        .filter(|p| p.code.as_str() == "h7/check_code_unused")
+        .map(|p| format!("{} {}", p.level.as_str(), p.key.join(".")))
+        .collect();
+    assert_eq!(unused, ["warn errors.push_failed"]);
+    // The four-argument Notices:Raise names the code in full.
+    let code = format!(
+        "{code}local Notices = h7:GetService(\"Notices\")\n\
+         Notices:Raise(\"error\", \"demo/push_failed\", \"m\", \"n\")\n"
+    );
+    std::fs::write(dir.join("src").join("init.luau"), &code).unwrap();
+    assert_eq!(code_passes(&dir), Vec::<String>::new());
+    // A code built at run time could be any of them.
+    let code = "--!strict\nlocal function a(name: string) error(h7:Error(name)) end\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    assert_eq!(code_passes(&dir), Vec::<String>::new());
+}
+
+#[test]
+fn the_coded_fixture_passes_the_code_passes() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins/coded");
+    assert_eq!(code_passes(&dir), Vec::<String>::new());
 }

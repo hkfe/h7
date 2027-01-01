@@ -15,7 +15,7 @@
    home        .home .logo .problem .notice .recent(-n -title -pin -folder -time)
    chats       .picker(-head -list -foot -filter -title -pin -folder -time) .picker-row[data-current]
    transcript  .transcript (scrolls) .column (--column in base.css, in its middle) .blocks .block-place .below
-   rows        .block .items[data-in=batch] .user .context .answer .thought .notice[data-level](-clear) .worked
+   rows        .block .items[data-in=batch] .user .context .answer(-by) .thought .route[data-tone] .notice[data-level](-clear) .worked
                .tool[data-kind][data-state=running|waiting|done|failed|interrupted]
                  > .mark .verb .target .said .result .chevron[data-open][data-none]
                .body[data-kind=diff|lines] .row[data-sign=add|del] > .row-n .row-sign .row-text .row-over; .more; [data-tone] on a Bit

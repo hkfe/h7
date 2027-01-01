@@ -143,6 +143,11 @@ GROUPS = {
         # h7-services-gen's sdk_ts_fresh checks the generated TS SDK, and
         # its emit_docs tests the generated errors page.
         "sdk/ts/src/gen/*",
+        # h7-lints' client_facts.rs checks that the TUI and the TS SDK
+        # hard-code only client facts. affected.py runs h7-lints alone for
+        # these, so a TUI or SDK change does not test the whole workspace.
+        "clients/tui/src/*",
+        "sdk/ts/src/*",
         # h7-services-gen's code_tables_are_fresh checks the generated
         # error code tables.
         "packaging/h7up/codes.py",
@@ -207,6 +212,8 @@ GROUPS = {
         "devtools/qa/parity/*.py",
         # The code size count.
         "devtools/tokens/*",
+        # The code lints outside Rust (devtools/lints/codes.py) and their tests.
+        "devtools/lints/*.py",
         # .github/scripts/tests/test_release.py checks the release bumps every H7 crate in it.
         "clients/desktop/src-tauri/Cargo.lock",
         # The snapshot comment's checks (snap-comment.yml runs them).

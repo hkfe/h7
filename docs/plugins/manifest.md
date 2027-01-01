@@ -140,10 +140,11 @@ plugin's `[h7] api` must match the plugin API (`h7.about().api`) and its
 versions that match, and it must not conflict with another (of two that
 conflict, the one whose name sorts later is blocked). A schema-2 plugin
 that fails a check does not load, and neither does any plugin that needs
-it. Each failure is a notice (`h7/api_mismatch`, `h7/h7_too_old`,
-`h7/dep_missing`, `h7/dep_version`, `h7/dep_blocked`, `h7/conflict`,
-`h7/dep_cycle`). The rest load each after what it needs. A plugin with an
-old manifest loads as it always has.
+it. Each failure is a notice (`h7/plugin_api_mismatch`,
+`h7/plugin_needs_newer_h7`, `h7/plugin_dep_missing`,
+`h7/plugin_dep_version`, `h7/plugin_dep_blocked`, `h7/plugin_conflict`,
+`h7/plugin_dep_cycle`). The rest load each after what it needs. A plugin
+with an old manifest loads as it always has.
 
 Version ranges follow Cargo's rules: `^0.3` allows `0.3.x`, `^1.2` allows
 `1.x` from `1.2.0`, `~1.2` allows `1.2.x`, and ranges combine with commas
@@ -159,10 +160,10 @@ eagerly.
 
 A schema-2 plugin's permissions are its `[permissions]`. Its `--!
 permissions:` and `--! run:` lines no longer count: when they disagree with
-the manifest, H7 says `h7/header_mismatch` and the manifest wins. When H7
-asks the user, the question ends with `(why: <reason>)` (its first line,
-at most 80 characters), or `(no reason given)`; a question about two
-permissions names each.
+the manifest, H7 says `h7/plugin_header_mismatch` and the manifest wins.
+When H7 asks the user, the question ends with `(why: <reason>)` (its
+first line, at most 80 characters), or `(no reason given)`; a question
+about two permissions names each.
 
 `manage` is never asked for in the app. A project folder's plugin never
 gets it (H7 says so and drops it). A plugin in the user's folder gets it
@@ -195,8 +196,8 @@ The values live in one place: `<home>/plugins/<name>/settings.toml`, one
 leaves a comment in `config.toml` saying where it went; the 0.5 import
 writes 0.5 values there too). H7 reads, in order: the file's key, its
 `renamed_from` key, then the default. A value that does not check is
-replaced by the default, with `h7/setting_invalid`; a key the plugin does
-not declare gives `h7/setting_unknown`.
+replaced by the default, with `h7/plugin_setting_invalid`; a key the
+plugin does not declare gives `h7/plugin_setting_unknown`.
 
 The catalog lists a plugin's setting as `<name>/<key>`, such as
 `dispatch/model`, so two plugins with a `model` setting each keep their
@@ -208,9 +209,9 @@ window: each setting with its title, help, value and default, the
 advanced ones on `a`. `ctrl+s` saves the values changed: H7 checks each
 one first and writes nothing while one is wrong (the error shows on its
 field), refuses a save when `settings.toml` changed since the form opened
-(`h7/stale_form`; the form shows the file as it is now), and removes a
-value equal to the default, with its `renamed_from` key and the old
-table's key. `r` resets a field. A window that cannot draw forms says to
+(`h7/plugin_settings_stale`; the form shows the file as it is now), and
+removes a value equal to the default, with its `renamed_from` key and
+the old table's key. `r` resets a field. A window that cannot draw forms says to
 edit `settings.toml` instead. A secret shows masked: its value goes in
 `secrets.toml` (below), never through the form.
 
@@ -267,24 +268,109 @@ request with `h7/net_too_large`.
 
 ### Errors
 
-A plugin declares its error codes under `[errors.<code>]` (`<code>`:
-lowercase letters, digits and `_`), shown as `<plugin>/<code>`. H7's own
-codes are `h7/<code>`, listed in `server/plugins/host/src/manifest/core_errors.toml`.
+A plugin declares its error codes under `[errors.<name>]` (`<name>`:
+lowercase letters, digits and single `_`). The code is `<plugin>/<name>`,
+with the plugin's name as written, dashes and all (`git-sync/no_remote`).
+`h7` is H7's own owner: `h7 explain --list h7` lists H7's codes, and
+[Error codes](../errors.md) has each one.
 
-Each has a `level` (`info`, `warn` or `error`), a `message` and a `help`.
-`{name}` in the message or help is filled from the call's `vars`.
+In plugin API 3 (`schema = 4`) each code takes the keys of H7's own
+(error codes spec 8.1):
 
-- `ctx.problem(code, vars?)` shows the problem (`<plugin>/<code>: message
-  help`) at its level, records it, and returns it as an error value.
-- `h7.fail(code, vars?)` does the same, then raises that value, so
-  `pcall` gets `err.code`.
-- `vars.message` replaces the catalog's message for that one call.
+```toml
+[errors.no_repo]
+title = "Not a git repository"
+message = "{folder} is not inside a git repository"
+next = "open a chat in a folder inside a repository"
+fix = "check the folder before calling Git:Status"
+doc = "The git panel was asked about a folder that is not in a repository."
+class = "input"
+severity = "warn"
+fixer = "person"
+retry = "no"
+fields = ["folder"]
+once = ["folder"]
+```
 
-A code that is not declared still shows, as a warning with `vars.message`
-or the code. In a development build, or for a project folder's plugin,
-H7 also says `h7/undeclared_code` once per code. Each plugin shows at most
-5 problems every 10 s; the rest are only recorded. The last 50 are kept,
-across reloads, for its health page.
+| Key | Required | Notes |
+|---|---|---|
+| `title` | yes | A short, fixed line, always safe to show. |
+| `message` | yes | The text, with `{field}` holes. |
+| `class` | yes | What kind of failure it is ([Errors and classes](guide/errors.md)). Never `h7`: that class is H7's own bugs. |
+| `severity` | yes | `info`, `warn` or `error`, never `fatal`. |
+| `fields` | when a hole or `once` names one | Names only; the values come from the call. |
+| `next` | unless `fixer` is `author` or `none` | What the person can do now. |
+| `fixer` | no (`author`) | `person`, `author` or `none`. |
+| `fix` | when `fixer` is `author` | What the author must change. The plugin log, `/plugin` and `h7 explain` show it; the person's notice does not. |
+| `retry` | no (`no`) | `yes` when the same call may work later; `auto` reads as `yes`. |
+| `show`, `doc`, `once`, `replaces`, `deprecated` | no | `once` names the fields that make two failures the same one. |
+
+`caller_fault` and `link` are H7's only. Every `{hole}` in `message`,
+`next` and `fix` is a name in `fields`, and so is every name in `once`.
+`class = "transient"` needs `fixer = "none"` and `retry = "yes"`;
+`class = "info"` needs `severity` `info` or `warn` and `retry = "no"`;
+`fixer = "author"` cannot go with `network` or `backend`. H7 refuses a
+manifest that breaks one of these with `h7/manifest_invalid`, at the key.
+
+Pick the class by who must act, not by where the failure came from. A
+failure you cannot explain is not `plugin`: `plugin` says your code is
+wrong, and the person is told to tell you.
+
+#### Raising one
+
+```luau-fragment
+error(h7:Error("no_repo", { folder = folder }))
+```
+
+`h7:Error(name, vars)` makes the error from the manifest: its message
+and next with the holes filled, its class, severity, fixer and retry. A
+field missing from `vars` reads `?`. `error(...)` raises it;
+`inv:Fail(err)` answers a command with it, and `Notices:Raise(err)` shows
+it as a notice. `Log:Error(err)` writes its code, message and fix to the
+plugin log.
+
+A name `plugin.toml` does not declare still makes an error, as class
+`plugin` with a fix that says to declare it, and the plugin log says so
+once per code and version (`h7/undeclared_code` for now; it becomes
+`h7/plugin_code_undeclared`).
+
+#### Matching one
+
+An error a call hands back is a table with `code`, `message`, `next`,
+`class`, `severity`, `fixer` and `retry`. Read the class when you care
+about the kind of failure, and `h7:Is` when you care about one code:
+
+```luau-fragment
+local _, err = Git:Worktrees(folder):Await()
+if err and h7:Is(err, "h7/git_not_repo") then
+	return "not a repository"
+elseif err and err.retry == "yes" then
+	-- The same call may work later.
+	return { Text = "git is busy; try again", Tone = "warn" }
+elseif err and err.class == "state" then
+	refresh()
+end
+```
+
+`h7:Is(err, code)` also matches a code's old name, so a plugin keeps
+working when H7 renames a code it matches. Until 0.7.0, `err.code` holds
+the old name of a renamed code. Never match on the text of a code or a
+message.
+
+#### Whose code it is
+
+- A plugin raises its own codes, and passes on errors it got unchanged.
+  A table it writes itself with `h7/...` or another plugin's code, or an
+  error whose code it changes to one, becomes `h7/plugin_code_foreign`
+  (class `plugin`); its plugin log keeps the original.
+- A spawned task that raises a string, or a table without a valid code,
+  fails with `h7/plugin_task_failed` (class `plugin`). The person sees
+  only its title; the plugin log has the text.
+
+`h7-server plugin migrate` rewrites plugin API 2's `level`, `message`
+and `help`: `level` becomes `severity`, `help` becomes `next` and `fix`,
+and it adds `title`, `fields`, `class = "plugin"`, `fixer = "author"` and
+`retry = "no"`. Pick a better class where one fits.
 
 ### Health
 
@@ -318,9 +404,9 @@ does not load it. `load.files` patterns match names case-sensitively.
 
 As it loads, a lazy plugin cannot set what lasts (`h7.theme`, `h7.motion`,
 `h7.working_words`, `h7.key("idle", ...)`): H7 ignores the call and says
-`h7/lazy_lasting`. A command or key declared in `plugin.toml` that the
-plugin does not add is `h7/lazy_undeclared`. A plugin with a hook
-permission loads at start.
+`h7/plugin_lazy_lasting`. A command or key declared in `plugin.toml`
+that the plugin does not add is `h7/check_handler_missing`. A plugin with
+a hook permission loads at start.
 
 ## Schema 1
 

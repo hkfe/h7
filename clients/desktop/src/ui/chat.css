@@ -140,6 +140,19 @@
   color: var(--color-t1);
 }
 
+/* The chat goes on with something else from here. */
+.route[data-tone="route"] {
+  color: var(--color-t0);
+}
+
+/* Who wrote the answer under it. */
+.answer-by {
+  margin-bottom: 4px;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+  line-height: 18px;
+}
+
 .thought-text {
   margin-top: 4px;
   padding-left: 12px;

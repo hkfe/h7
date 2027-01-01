@@ -159,6 +159,7 @@ fn a_valid_point_round_trips() {
             deadline_ms: 250,
             fail: "ask".to_string(),
             fail_choices: vec!["ask".into(), "deny".into()],
+            stability: ir::Stability::default(),
         }
     );
     assert_eq!(check.verdict_type(), "ToolCheckVerdict");
@@ -551,7 +552,7 @@ fn only_a_wire_service_has_hook_points() {
 fn the_registry_lists_every_hook_point() {
     let src = rust_registry::emit(&thread_ir());
     format_rust(&src).unwrap();
-    assert!(src.contains("    pub static HOOKS: &[HookInfo] = &[\n        HookInfo { key: \"before_send\", service: \"thread\", name: \"prompt.before_send\", scope: \"hooks:rewrite\", input: \"h7.svc.thread.BeforeSend\", verdicts: &[\"pass\", \"rewrite\", \"add_context\", \"block\"], combine: Combine::Sequence, deadline_ms: 1000, fail: \"pass\", fail_choices: &[\"pass\", \"block\"] },\n        HookInfo { key: \"tool_check\", service: \"thread\", name: \"tool.check\", scope: \"hooks:check\", input: \"h7.svc.thread.ToolCheck\", verdicts: &[\"pass\", \"ask\", \"deny\"], combine: Combine::Strictest, deadline_ms: 250, fail: \"ask\", fail_choices: &[\"ask\", \"deny\"] },\n    ];\n"), "{src}");
+    assert!(src.contains("    pub static HOOKS: &[HookInfo] = &[\n        HookInfo { key: \"before_send\", service: \"thread\", name: \"prompt.before_send\", scope: \"hooks:rewrite\", input: \"h7.svc.thread.BeforeSend\", verdicts: &[\"pass\", \"rewrite\", \"add_context\", \"block\"], combine: Combine::Sequence, deadline_ms: 1000, fail: \"pass\", fail_choices: &[\"pass\", \"block\"], level: Level::Stable, internal_for: &[], since: None, deprecated: None },\n        HookInfo { key: \"tool_check\", service: \"thread\", name: \"tool.check\", scope: \"hooks:check\", input: \"h7.svc.thread.ToolCheck\", verdicts: &[\"pass\", \"ask\", \"deny\"], combine: Combine::Strictest, deadline_ms: 250, fail: \"ask\", fail_choices: &[\"ask\", \"deny\"], level: Level::Stable, internal_for: &[], since: None, deprecated: None },\n    ];\n"), "{src}");
     assert!(src.contains("    pub fn hook(key: &str) -> Option<&'static HookInfo> {\n"));
     assert!(src.contains("    pub fn hook_named(name: &str) -> Option<&'static HookInfo> {\n"));
     assert!(src.contains("    pub enum Combine { Strictest, Sequence, First }\n"));
@@ -565,8 +566,8 @@ fn the_registry_lists_every_hook_point() {
 fn each_point_has_a_luau_verdict_union() {
     let files = dluau::emit(&thread_ir());
     let thread = file(&files, "luau/Thread.d.luau");
-    assert!(thread.contains("--- What a `tool.check` handler may answer.\nexport type ThreadToolCheckVerdict = \"pass\" | \"ask\" | { Ask: string } | { Deny: string }\n"), "{thread}");
-    assert!(thread.contains("--- What a `prompt.before_send` handler may answer.\nexport type ThreadBeforeSendVerdict = \"pass\" | { Rewrite: string } | { AddContext: ThreadContextChip } | { Block: string }\n"), "{thread}");
+    assert!(thread.contains("--- What a `tool.check` handler may answer.\n--- @since 1.0\nexport type ThreadToolCheckVerdict = \"pass\" | \"ask\" | { Ask: string } | { Deny: string }\n"), "{thread}");
+    assert!(thread.contains("--- What a `prompt.before_send` handler may answer.\n--- @since 1.0\nexport type ThreadBeforeSendVerdict = \"pass\" | { Rewrite: string } | { AddContext: ThreadContextChip } | { Block: string }\n"), "{thread}");
     let sample = dluau::emit(&common::sample_ir());
     assert!(sample.iter().all(|f| !f.contents.contains("Verdict")));
 }

@@ -61,6 +61,17 @@
           },
           "type": "object"
         },
+        "deprecated": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deprecation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When it was deprecated, what to use instead and the release that\nremoves it."
+        },
         "doc": {
           "default": "",
           "type": "string"
@@ -73,6 +84,18 @@
           },
           "type": "array"
         },
+        "internal_for": {
+          "default": [],
+          "description": "The plugins an `internal` call is for, by name. Required with\n`internal`, and only with it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "level": {
+          "$ref": "#/$defs/Level",
+          "description": "stable (the default), proposed or internal (plugin API v3 spec 16.5)."
+        },
         "requires": {
           "$ref": "#/$defs/Requires"
         },
@@ -81,6 +104,13 @@
             "$ref": "#/$defs/Field"
           },
           "type": "object"
+        },
+        "since": {
+          "description": "The plugin API release it first appeared in, such as `3.2`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "status": {
           "$ref": "#/$defs/CallStatus",
@@ -158,6 +188,32 @@
         "first_use"
       ],
       "type": "string"
+    },
+    "Deprecation": {
+      "additionalProperties": false,
+      "description": "`deprecated = { since, use, removal }` on a call, event or hook point.",
+      "properties": {
+        "removal": {
+          "description": "The release that removes it, such as `4.0`.",
+          "type": "string"
+        },
+        "since": {
+          "description": "The release that deprecated it, such as `3.4`.",
+          "type": "string"
+        },
+        "use": {
+          "description": "What to use instead, if anything: `Threads.Events`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "since",
+        "removal"
+      ],
+      "type": "object"
     },
     "Direction": {
       "enum": [
@@ -321,6 +377,17 @@
     "EventDef": {
       "additionalProperties": false,
       "properties": {
+        "deprecated": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deprecation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When it was deprecated, what to use instead and the release that\nremoves it."
+        },
         "doc": {
           "default": "",
           "type": "string"
@@ -331,10 +398,29 @@
           },
           "type": "object"
         },
+        "internal_for": {
+          "default": [],
+          "description": "The plugins an `internal` event is for, by name. Required with\n`internal`, and only with it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "level": {
+          "$ref": "#/$defs/Level",
+          "description": "stable (the default), proposed or internal (plugin API v3 spec 16.5)."
+        },
         "log": {
           "default": false,
           "description": "Written to the thread's event log.",
           "type": "boolean"
+        },
+        "since": {
+          "description": "The plugin API release it first appeared in, such as `3.2`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "summary": {
           "description": "The one line a client shows for a logged event, with `{field}` for a\nfield's value. Unset, it is the doc's first sentence and up to two\nof the first fields.",
@@ -395,6 +481,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "deprecated": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deprecation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When it was deprecated, what to use instead and the release that\nremoves it."
+        },
         "doc": {
           "default": "",
           "description": "Required: what a plugin may do there, in plain words.",
@@ -415,6 +512,18 @@
           "description": "What a handler gets: a type in the same file.",
           "type": "string"
         },
+        "internal_for": {
+          "default": [],
+          "description": "The plugins an `internal` point is for, by name. Required with\n`internal`, and only with it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "level": {
+          "$ref": "#/$defs/Level",
+          "description": "stable (the default), proposed or internal (plugin API v3 spec 16.5)."
+        },
         "name": {
           "description": "Its public name in Luau and docs, dotted: `tool.check`.",
           "type": "string"
@@ -422,6 +531,13 @@
         "scope": {
           "description": "The scope a plugin must hold, `<key>:<scope>`.",
           "type": "string"
+        },
+        "since": {
+          "description": "The plugin API release it first appeared in, such as `3.2`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "verdicts": {
           "description": "What a handler may answer: values of the file's `HookVerdict` enum.",
@@ -451,6 +567,15 @@
         "I2",
         "I3",
         "I4"
+      ],
+      "type": "string"
+    },
+    "Level": {
+      "description": "How settled a call, event or hook point is (plugin API v3 spec 16.5):\nstable for every plugin, proposed for dev plugins only, internal for\nthe plugins the schema names.",
+      "enum": [
+        "stable",
+        "proposed",
+        "internal"
       ],
       "type": "string"
     },
