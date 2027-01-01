@@ -94,6 +94,7 @@ test("a live tap asks for the log, its own link and the opt-in kinds only as nam
   expect(ask([])).toEqual({ logs: true, includeSelf: false, kinds: [] })
   expect(ask(["--kind", "in", "--self"])).toEqual({ logs: false, includeSelf: true, kinds: [] })
   expect(ask(["--kind", "claude_in,plugin,log"])).toEqual({ logs: true, includeSelf: false, kinds: ["backend", "plugin"] })
+  expect(ask(["--kind", "hook"])).toEqual({ logs: false, includeSelf: false, kinds: ["hook"] })
   expect(() => parseDebug(["view", "f", "--self"])).toThrow()
 })
 
