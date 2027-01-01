@@ -18,6 +18,7 @@ import { char } from "../src/input/key"
 import { type AccentPicks, fileAccentStore } from "../src/state/accent_store"
 import { GUARD_MS } from "../src/state/app"
 import { IDLE_SCREEN_MS, MountFocus, TOAST_SHOW_MS } from "../src/state/plugin_ui"
+import { statusLine } from "../src/ui/chrome"
 import { mountScreen, sidebarRows, statusSegments } from "../src/ui/mounts"
 import { drawUi } from "../src/ui/plugin_ui"
 import { Animator, FALLBACK_MOTION } from "../src/view/motion"
@@ -481,4 +482,34 @@ test("a status mount with a target shows only while that thread is on screen", a
   await mount(world, `${PLUGIN}/ui/there`, UiSlot.STATUS, badge("other thread"), { target: "h7://you/laptop/thread/2" })
   const shown = statusSegments(world.app).map((l) => plain(l).trim())
   expect(shown).toEqual(["everywhere", "this thread"])
+})
+
+test("the status line draws the status plugin's segment, and no context, cost or limits of its own", async () => {
+  w = await sdkWorld()
+  const world = w
+  // What the Thread node and the thread's log say: the plugin draws them now.
+  world.gw.set(T1, "Thread", "context_tokens", 46_000n, T1)
+  world.gw.set(T1, "Thread", "context_window", 200_000n, T1)
+  world.gw.set(T1, "Thread", "cost_micro_usd", 380_000n, T1)
+  say(world.gw, { kind: "limits", session: 0.97, weekly: 0.83, limited: false })
+  await waitFor(() => world.app.threadUsage()?.costUsd === 0.38 && world.app.usageLimits?.session === 0.97, "the usage")
+  const line = () => plain(statusLine(world.app, 120))
+  expect(line()).not.toContain("$0.38")
+  expect(line()).not.toContain("23%")
+  expect(line()).not.toContain("5h")
+  const text = (path: string, t: string) => node({ path, depth: 1, component: C.TEXT, text: t })
+  await mount(
+    world,
+    "h7://you/laptop/plugin/status/ui/status-thread-1",
+    UiSlot.STATUS,
+    [
+      node({ path: "", depth: 0, component: C.ROW }),
+      text("0", "━───── 23%"),
+      text("1", "$0.38"),
+      text("2", "5h 97%"),
+    ],
+    { target: T1 },
+  )
+  await changedUntil(world.app, () => line().includes("$0.38"))
+  expect(line()).toEndWith("━───── 23%  $0.38  5h 97%")
 })
