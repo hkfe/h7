@@ -21,6 +21,7 @@ mod install;
 mod intents;
 mod interfaces;
 mod language;
+mod lazy;
 mod listing;
 mod manifest_behaviour;
 mod manifest_check;

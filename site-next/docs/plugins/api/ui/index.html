@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta name="robots" content="noindex">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UI · H7 docs</title>
+<meta name="description" content="H7&#x27;s documentation: install, use, configure and extend H7.">
+<meta name="theme-color" content="#ff6a1f">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+<link rel="preload" href="/fonts/geist-pixel-Square.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/instrument-sans-wght.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/home.css?v=b782a105">
+<link rel="stylesheet" href="/pages.css?v=b50bf931">
+<script src="/h.js?v=d982c705"></script>
+<script src="/site.js?v=6ef19c5d" defer></script>
+<script src="/docs.js?v=4aed3235" defer></script>
+<link rel="next" href="/docs/plugins/api/input/">
+</head>
+<body class="sub-page docs">
+<a class="skip" href="#content">Skip to the content</a>
+<div class="masthead" data-mast>
+  <header class="top wrap">
+    <a class="brand" href="/" aria-label="H7, home"><svg viewBox="0 0 12.9 7.9" width="52" height="32" fill="currentColor" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9"/><rect x="1" y="0" width=".9" height=".9"/><rect x="7" y="0" width=".9" height=".9"/><rect x="8" y="0" width=".9" height=".9"/><rect x="9" y="0" width=".9" height=".9"/><rect x="10" y="0" width=".9" height=".9"/><rect x="11" y="0" width=".9" height=".9"/><rect x="12" y="0" width=".9" height=".9"/><rect x="0" y="1" width=".9" height=".9"/><rect x="1" y="1" width=".9" height=".9"/><rect x="7" y="1" width=".9" height=".9"/><rect x="8" y="1" width=".9" height=".9"/><rect x="9" y="1" width=".9" height=".9"/><rect x="10" y="1" width=".9" height=".9"/><rect x="11" y="1" width=".9" height=".9"/><rect x="12" y="1" width=".9" height=".9"/><rect x="0" y="2" width=".9" height=".9"/><rect x="1" y="2" width=".9" height=".9"/><rect x="2" y="2" width=".9" height=".9"/><rect x="3" y="2" width=".9" height=".9"/><rect x="4" y="2" width=".9" height=".9"/><rect x="11" y="2" width=".9" height=".9"/><rect x="12" y="2" width=".9" height=".9"/><rect x="0" y="3" width=".9" height=".9"/><rect x="1" y="3" width=".9" height=".9"/><rect x="4" y="3" width=".9" height=".9"/><rect x="5" y="3" width=".9" height=".9"/><rect x="10" y="3" width=".9" height=".9"/><rect x="11" y="3" width=".9" height=".9"/><rect x="0" y="4" width=".9" height=".9"/><rect x="1" y="4" width=".9" height=".9"/><rect x="4" y="4" width=".9" height=".9"/><rect x="5" y="4" width=".9" height=".9"/><rect x="9" y="4" width=".9" height=".9"/><rect x="10" y="4" width=".9" height=".9"/><rect x="0" y="5" width=".9" height=".9"/><rect x="1" y="5" width=".9" height=".9"/><rect x="4" y="5" width=".9" height=".9"/><rect x="5" y="5" width=".9" height=".9"/><rect x="9" y="5" width=".9" height=".9"/><rect x="10" y="5" width=".9" height=".9"/><rect x="0" y="6" width=".9" height=".9"/><rect x="1" y="6" width=".9" height=".9"/><rect x="4" y="6" width=".9" height=".9"/><rect x="5" y="6" width=".9" height=".9"/><rect x="9" y="6" width=".9" height=".9"/><rect x="10" y="6" width=".9" height=".9"/><rect x="0" y="7" width=".9" height=".9"/><rect x="1" y="7" width=".9" height=".9"/><rect x="4" y="7" width=".9" height=".9"/><rect x="5" y="7" width=".9" height=".9"/><rect x="9" y="7" width=".9" height=".9"/><rect x="10" y="7" width=".9" height=".9"/></svg></a>
+    <nav class="top-nav" aria-label="Site">
+      <a href="/docs/" aria-current="page">Docs</a>
+      <a href="/plugins/">Plugins</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/changelog/">Changelog</a>
+    </nav>
+    <div class="top-end">
+      <a class="top-gh" href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+      <a class="key key-s key-ember" href="/#install">Install</a>
+      <details class="top-menu">
+        <summary>Menu</summary>
+        <nav aria-label="Site, on a small screen">
+          <a href="/docs/" aria-current="page">Docs</a>
+          <a href="/plugins/">Plugins</a>
+          <a href="/roadmap/">Roadmap</a>
+          <a href="/changelog/">Changelog</a>
+          <a href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+        </nav>
+      </details>
+    </div>
+  </header>
+</div>
+<div class="docs-layout">
+<details class="m-nav"><summary><span class="label">Docs menu</span><b>UI</b></summary><div class="side"><p class="side-home"><a href="/docs/">Docs home</a></p><details class="side-g" open><summary><span>Guide</span><i>8</i></summary><ul><li><a href="/docs/guide/install/">Install</a></li><li><a href="/docs/guide/first-thread/">Your first thread</a></li><li><a href="/docs/guide/keys/">Keys</a></li><li><a href="/docs/guide/config/">Configuration</a></li><li><a href="/docs/guide/plugins/">Plugins</a></li><li><a href="/docs/guide/update/">Update</a></li><li><a href="/docs/guide/privacy/">Privacy</a></li><li><a href="/docs/guide/troubleshooting/">Troubleshooting</a></li></ul></details><details class="side-g" open><summary><span>Plugin API</span><i>4</i></summary><ul><li><a href="/docs/api/core-and-plugins/">Core and plugins</a></li><li><a href="/docs/api/manifest/">Manifest</a></li><li><a href="/docs/api/reference/">API reference</a></li><li><a href="/docs/api/contract/">Contract</a></li></ul></details><details class="side-g" open><summary><span>Writing plugins</span><i>1</i></summary><ul><li><a href="/docs/plugins/">Writing plugins</a></li></ul></details><details class="side-g" open><summary><span>Services</span><i>30</i></summary><ul><li><a href="/docs/plugins/api/">Plugin API reference</a></li><li><a href="/docs/plugins/api/ui/" aria-current="page">UI</a></li><li><a href="/docs/plugins/api/input/">Input</a></li><li><a href="/docs/plugins/api/theme/">Theme</a></li><li><a href="/docs/plugins/api/sessions/">Sessions</a></li><li><a href="/docs/plugins/api/chat/">Chat</a></li><li><a href="/docs/plugins/api/settings/">Settings</a></li><li><a href="/docs/plugins/api/storage/">Storage</a></li><li><a href="/docs/plugins/api/net/">Net</a></li><li><a href="/docs/plugins/api/exec/">Exec</a></li><li><a href="/docs/plugins/api/fs/">Fs</a></li><li><a href="/docs/plugins/api/secrets/">Secrets</a></li><li><a href="/docs/plugins/api/notify/">Notify</a></li><li><a href="/docs/plugins/api/presence/">Presence</a></li><li><a href="/docs/plugins/api/clipboard/">Clipboard</a></li><li><a href="/docs/plugins/api/plugins/">Plugins</a></li><li><a href="/docs/plugins/api/tasks/">Tasks</a></li><li><a href="/docs/plugins/api/log/">Log</a></li><li><a href="/docs/plugins/api/agents/">Agents</a></li><li><a href="/docs/plugins/api/approvals/">Approvals</a></li><li><a href="/docs/plugins/api/history/">History</a></li><li><a href="/docs/plugins/api/model/">Model</a></li><li><a href="/docs/plugins/api/tools/">Tools</a></li><li><a href="/docs/plugins/api/prompt/">Prompt</a></li><li><a href="/docs/plugins/api/workspace/">Workspace</a></li><li><a href="/docs/plugins/api/git/">Git</a></li><li><a href="/docs/plugins/api/backends/">Backends</a></li><li><a href="/docs/plugins/api/windows/">Windows</a></li><li><a href="/docs/plugins/api/shared/">Shared types and the h7 global</a></li><li><a href="/docs/plugins/api/testing/">The test harness</a></li></ul></details><details class="side-g" open><summary><span>Plugin directory</span><i>1</i></summary><ul><li><a href="/docs/plugins/directory/">Plugin directory</a></li></ul></details></div></details>
+<main id="content" class="docs-main">
+<p class="jump"><a href="#docs-nav">All docs pages and search</a></p>
+<article class="doc">
+<header class="doc-head"><p class="label">Plugin API</p><h1>UI</h1></header>
+<details class="toc-inline"><summary>On this page</summary><ul><li class="l2"><a href="#ui">UI</a></li><li class="l3"><a href="#ui-mount"><code>UI:Mount</code></a></li><li class="l3"><a href="#ui-unmount"><code>UI:Unmount</code></a></li><li class="l3"><a href="#ui-palette"><code>UI:Palette</code></a></li><li class="l3"><a href="#ui-words"><code>UI:Words</code></a></li><li class="l3"><a href="#ui-removeaccent"><code>UI:RemoveAccent</code></a></li><li class="l3"><a href="#ui-setpanel"><code>UI:SetPanel</code></a></li><li class="l3"><a href="#ui-removepanel"><code>UI:RemovePanel</code></a></li><li class="l3"><a href="#ui-stack"><code>UI.Stack</code></a></li><li class="l3"><a href="#ui-row"><code>UI.Row</code></a></li><li class="l3"><a href="#ui-split"><code>UI.Split</code></a></li><li class="l3"><a href="#ui-scroll"><code>UI.Scroll</code></a></li><li class="l3"><a href="#ui-tabs"><code>UI.Tabs</code></a></li><li class="l3"><a href="#ui-text"><code>UI.Text</code></a></li><li class="l3"><a href="#ui-markdown"><code>UI.Markdown</code></a></li><li class="l3"><a href="#ui-code"><code>UI.Code</code></a></li><li class="l3"><a href="#ui-table"><code>UI.Table</code></a></li><li class="l3"><a href="#ui-list"><code>UI.List</code></a></li><li class="l3"><a href="#ui-tree"><code>UI.Tree</code></a></li><li class="l3"><a href="#ui-progress"><code>UI.Progress</code></a></li><li class="l3"><a href="#ui-badge"><code>UI.Badge</code></a></li><li class="l3"><a href="#ui-chart"><code>UI.Chart</code></a></li><li class="l3"><a href="#ui-grid"><code>UI.Grid</code></a></li><li class="l3"><a href="#ui-divider"><code>UI.Divider</code></a></li><li class="l3"><a href="#ui-button"><code>UI.Button</code></a></li><li class="l3"><a href="#ui-toggle"><code>UI.Toggle</code></a></li><li class="l3"><a href="#ui-select"><code>UI.Select</code></a></li><li class="l3"><a href="#ui-input"><code>UI.Input</code></a></li><li class="l3"><a href="#ui-form"><code>UI.Form</code></a></li><li class="l2"><a href="#types">Types</a></li><li class="l3"><a href="#children"><code>Children</code></a></li><li class="l3"><a href="#tone"><code>Tone</code></a></li><li class="l3"><a href="#motion"><code>Motion</code></a></li><li class="l3"><a href="#common"><code>Common</code></a></li><li class="l3"><a href="#item"><code>Item</code></a></li><li class="l3"><a href="#treeitem"><code>TreeItem</code></a></li><li class="l3"><a href="#series"><code>Series</code></a></li><li class="l3"><a href="#stackprops"><code>StackProps</code></a></li><li class="l3"><a href="#rowprops"><code>RowProps</code></a></li><li class="l3"><a href="#splitprops"><code>SplitProps</code></a></li><li class="l3"><a href="#scrollprops"><code>ScrollProps</code></a></li><li class="l3"><a href="#tabsprops"><code>TabsProps</code></a></li><li class="l3"><a href="#textprops"><code>TextProps</code></a></li><li class="l3"><a href="#markdownprops"><code>MarkdownProps</code></a></li><li class="l3"><a href="#codeprops"><code>CodeProps</code></a></li><li class="l3"><a href="#tableprops"><code>TableProps</code></a></li><li class="l3"><a href="#listprops"><code>ListProps</code></a></li><li class="l3"><a href="#treeprops"><code>TreeProps</code></a></li><li class="l3"><a href="#progressprops"><code>ProgressProps</code></a></li><li class="l3"><a href="#badgeprops"><code>BadgeProps</code></a></li><li class="l3"><a href="#chartprops"><code>ChartProps</code></a></li><li class="l3"><a href="#gridprops"><code>GridProps</code></a></li><li class="l3"><a href="#dividerprops"><code>DividerProps</code></a></li><li class="l3"><a href="#buttonprops"><code>ButtonProps</code></a></li><li class="l3"><a href="#toggleprops"><code>ToggleProps</code></a></li><li class="l3"><a href="#selectprops"><code>SelectProps</code></a></li><li class="l3"><a href="#inputprops"><code>InputProps</code></a></li><li class="l3"><a href="#formprops"><code>FormProps</code></a></li><li class="l3"><a href="#slot"><code>Slot</code></a></li><li class="l3"><a href="#show"><code>Show</code></a></li><li class="l3"><a href="#mountspec"><code>MountSpec</code></a></li><li class="l3"><a href="#mounthandle"><code>MountHandle</code></a></li><li class="l3"><a href="#palettespec"><code>PaletteSpec</code></a></li><li class="l3"><a href="#wordsspec"><code>WordsSpec</code></a></li><li class="l3"><a href="#panelelementkind"><code>PanelElementKind</code></a></li><li class="l3"><a href="#paneltone"><code>PanelTone</code></a></li><li class="l3"><a href="#panelitem"><code>PanelItem</code></a></li><li class="l3"><a href="#panelelement"><code>PanelElement</code></a></li><li class="l3"><a href="#panelspec"><code>PanelSpec</code></a></li></ul></details>
+<div class="prose"><p>Draws bars, panels, floats, screens and chat-row decorations in H7’s windows</p>
+<p>UI and Input: a plugin’s mounts, accents and panels (spec 9.6) and its commands and keys (spec 12). Plugins run on the server only. A mount’s Render builds a tree of fixed components; every client draws it in its own look. The plugin says what to show, never how: there are no colours, sizes, borders or positions, only a Tone that gives a meaning. When a value the Render read changes, it runs again, and the tree goes out only when it changed. Props marked CanBeState take live values. Scope, ReadValue, Value, CanBeState and Handle are in apis/_shared/Core.d.luau.</p>
+<section class="table" data-label="Table"><table><thead><tr><th></th><th></th></tr></thead><tbody><tr><td>Version</td><td>2.0.0</td></tr><tr><td>Set</td><td>core</td></tr><tr><td>Stability</td><td>stable</td></tr><tr><td>Sensitivity</td><td>basic: listed together</td></tr><tr><td>Needs</td><td><a href="/docs/plugins/api/theme/">Theme</a>, <a href="/docs/plugins/api/windows/">Windows</a></td></tr></tbody></table></section>
+<h2 id="ui"><a class="anchor" href="#ui" aria-hidden="true" tabindex="-1">#</a>UI</h2>
+<p>Since 2.0.</p>
+<h3 id="ui-mount"><a class="anchor" href="#ui-mount" aria-hidden="true" tabindex="-1">#</a><code>UI:Mount</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Mount<span class="h-p">(</span>self<span class="h-p">,</span> spec<span class="h-p">:</span> MountSpec<span class="h-p">):</span> MountHandle</span></code></pre>
+<p>Shows a tree in a slot.</p>
+<p>Since 2.0.</p>
+<h3 id="ui-unmount"><a class="anchor" href="#ui-unmount" aria-hidden="true" tabindex="-1">#</a><code>UI:Unmount</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Unmount<span class="h-p">(</span>self<span class="h-p">,</span> id<span class="h-p">:</span> string<span class="h-p">)</span></span></code></pre>
+<p>Takes mount <code>id</code> down. An id with no mount does nothing.</p>
+<p>Since 2.0.</p>
+<h3 id="ui-palette"><a class="anchor" href="#ui-palette" aria-hidden="true" tabindex="-1">#</a><code>UI:Palette</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Palette<span class="h-p">(</span>self<span class="h-p">,</span> id<span class="h-p">:</span> string<span class="h-p">,</span> spec<span class="h-p">:</span> PaletteSpec<span class="h-p">)</span></span></code></pre>
+<p>Offers a palette the person can pick in a client. Set it whole; only a change goes out.</p>
+<p>Since 2.0.</p>
+<h3 id="ui-words"><a class="anchor" href="#ui-words" aria-hidden="true" tabindex="-1">#</a><code>UI:Words</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Words<span class="h-p">(</span>self<span class="h-p">,</span> id<span class="h-p">:</span> string<span class="h-p">,</span> spec<span class="h-p">:</span> WordsSpec<span class="h-p">)</span></span></code></pre>
+<p>Offers working-line words the person can pick in a client.</p>
+<p>Since 2.0.</p>
+<h3 id="ui-removeaccent"><a class="anchor" href="#ui-removeaccent" aria-hidden="true" tabindex="-1">#</a><code>UI:RemoveAccent</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> RemoveAccent<span class="h-p">(</span>self<span class="h-p">,</span> id<span class="h-p">:</span> string<span class="h-p">)</span></span></code></pre>
+<p>Takes palette or words <code>id</code> away.</p>
+<p>Since 2.0.</p>
+<h3 id="ui-setpanel"><a class="anchor" href="#ui-setpanel" aria-hidden="true" tabindex="-1">#</a><code>UI:SetPanel</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> SetPanel<span class="h-p">(</span>self<span class="h-p">,</span> id<span class="h-p">:</span> string<span class="h-p">,</span> panel<span class="h-p">:</span> PanelSpec<span class="h-p">)</span></span></code></pre>
+<p>Shows panel <code>id</code> (one address segment, at most 122 characters) with this title and these elements, replacing the last one set for <code>id</code>. Set the whole panel again on every change: only a panel that differs from the last one goes out. Clients show it as a listed screen mount “panel.&lt;id&gt;”. A plugin has at most 32 panels.</p>
+<p>Since 2.0.</p>
+<h3 id="ui-removepanel"><a class="anchor" href="#ui-removepanel" aria-hidden="true" tabindex="-1">#</a><code>UI:RemovePanel</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> RemovePanel<span class="h-p">(</span>self<span class="h-p">,</span> id<span class="h-p">:</span> string<span class="h-p">)</span></span></code></pre>
+<p>Takes panel <code>id</code> down. An id with no panel does nothing.</p>
+<p>Since 2.0.</p>
+<h3 id="ui-stack"><a class="anchor" href="#ui-stack" aria-hidden="true" tabindex="-1">#</a><code>UI.Stack</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Stack<span class="h-p">:</span> <span class="h-p">(</span>props<span class="h-p">:</span> StackProps<span class="h-p">)</span> <span class="nw"><span class="h-p">-&gt;</span></span> Node</span></code></pre>
+<p>Components. Call them with a dot: UI.Text{ Text = “hi” }. Top to bottom.</p>
+<p>Since 2.0.</p>
+<h3 id="ui-row"><a class="anchor" href="#ui-row" aria-hidden="true" tabindex="-1">#</a><code>UI.Row</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Row<span class="h-p">:</span> <span class="h-p">(</span>props<span class="h-p">:</span> RowProps<span class="h-p">)</span> <span class="nw"><span class="h-p">-&gt;</span></span> Node</span></code></pre>
+<p>Left to right.</p>
+<p>Since 2.0.</p>
+<h3 id="ui-split"><a class="anchor" href="#ui-split" aria-hidden="true" tabindex="-1">#</a><code>UI.Split</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Split<span class="h-p">:</span> <span class="h-p">(</span>props<span class="h-p">:</span> SplitProps<span class="h-p">)</span> <span class="nw"><span class="h-p">-&gt;</span></span> Node</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="ui-scroll"><a class="anchor" href="#ui-scroll" aria-hidden="true" tabindex="-1">#</a><code>UI.Scroll</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Scroll<span class="h-p">:</span> <span class="h-p">(</span>props<span class="h-p">:</span> ScrollProps<span class="h-p">)</span> <span class="nw"><span class="h-p">-&gt;</span></span> Node</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="ui-tabs"><a class="anchor" href="#ui-tabs" aria-hidden="true" tabindex="-1">#</a><code>UI.Tabs</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Tabs<span class="h-p">:</span> <span class="h-p">(</span>props<span class="h-p">:</span> TabsProps<span class="h-p">)</span> <span class="nw"><span class="h-p">-&gt;</span></span> Node</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="ui-text"><a class="anchor" href="#ui-text" aria-hidden="true" tabindex="-1">#</a><code>UI.Text</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Text<span class="h-p">:</span> <span class="h-p">(</span>props<span class="h-p">:</span> TextProps<span class="h-p">)</span> <span class="nw"><span class="h-p">-&gt;</span></span> Node</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="ui-markdown"><a class="anchor" href="#ui-markdown" aria-hidden="true" tabindex="-1">#</a><code>UI.Markdown</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Markdown<span class="h-p">:</span> <span class="h-p">(</span>props<span class="h-p">:</span> MarkdownProps<span class="h-p">)</span> <span class="nw"><span class="h-p">-&gt;</span></span> Node</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="ui-code"><a class="anchor" href="#ui-code" aria-hidden="true" tabindex="-1">#</a><code>UI.Code</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Code<span class="h-p">:</span> <span class="h-p">(</span>props<span class="h-p">:</span> CodeProps<span class="h-p">)</span> <span class="nw"><span class="h-p">-&gt;</span></span> Node</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="ui-table"><a class="anchor" href="#ui-table" aria-hidden="true" tabindex="-1">#</a><code>UI.Table</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Table<span class="h-p">:</span> <span class="h-p">(</span>props<span class="h-p">:</span> TableProps<span class="h-p">)</span> <span class="nw"><span class="h-p">-&gt;</span></span> Node</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="ui-list"><a class="anchor" href="#ui-list" aria-hidden="true" tabindex="-1">#</a><code>UI.List</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">List<span class="h-p">:</span> <span class="h-p">(</span>props<span class="h-p">:</span> ListProps<span class="h-p">)</span> <span class="nw"><span class="h-p">-&gt;</span></span> Node</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="ui-tree"><a class="anchor" href="#ui-tree" aria-hidden="true" tabindex="-1">#</a><code>UI.Tree</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Tree<span class="h-p">:</span> <span class="h-p">(</span>props<span class="h-p">:</span> TreeProps<span class="h-p">)</span> <span class="nw"><span class="h-p">-&gt;</span></span> Node</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="ui-progress"><a class="anchor" href="#ui-progress" aria-hidden="true" tabindex="-1">#</a><code>UI.Progress</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Progress<span class="h-p">:</span> <span class="h-p">(</span>props<span class="h-p">:</span> ProgressProps<span class="h-p">)</span> <span class="nw"><span class="h-p">-&gt;</span></span> Node</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="ui-badge"><a class="anchor" href="#ui-badge" aria-hidden="true" tabindex="-1">#</a><code>UI.Badge</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Badge<span class="h-p">:</span> <span class="h-p">(</span>props<span class="h-p">:</span> BadgeProps<span class="h-p">)</span> <span class="nw"><span class="h-p">-&gt;</span></span> Node</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="ui-chart"><a class="anchor" href="#ui-chart" aria-hidden="true" tabindex="-1">#</a><code>UI.Chart</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Chart<span class="h-p">:</span> <span class="h-p">(</span>props<span class="h-p">:</span> ChartProps<span class="h-p">)</span> <span class="nw"><span class="h-p">-&gt;</span></span> Node</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="ui-grid"><a class="anchor" href="#ui-grid" aria-hidden="true" tabindex="-1">#</a><code>UI.Grid</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Grid<span class="h-p">:</span> <span class="h-p">(</span>props<span class="h-p">:</span> GridProps<span class="h-p">)</span> <span class="nw"><span class="h-p">-&gt;</span></span> Node</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="ui-divider"><a class="anchor" href="#ui-divider" aria-hidden="true" tabindex="-1">#</a><code>UI.Divider</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Divider<span class="h-p">:</span> <span class="h-p">(</span>props<span class="h-p">:</span> DividerProps<span class="h-p">?)</span> <span class="nw"><span class="h-p">-&gt;</span></span> Node</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="ui-button"><a class="anchor" href="#ui-button" aria-hidden="true" tabindex="-1">#</a><code>UI.Button</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Button<span class="h-p">:</span> <span class="h-p">(</span>props<span class="h-p">:</span> ButtonProps<span class="h-p">)</span> <span class="nw"><span class="h-p">-&gt;</span></span> Node</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="ui-toggle"><a class="anchor" href="#ui-toggle" aria-hidden="true" tabindex="-1">#</a><code>UI.Toggle</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Toggle<span class="h-p">:</span> <span class="h-p">(</span>props<span class="h-p">:</span> ToggleProps<span class="h-p">)</span> <span class="nw"><span class="h-p">-&gt;</span></span> Node</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="ui-select"><a class="anchor" href="#ui-select" aria-hidden="true" tabindex="-1">#</a><code>UI.Select</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Select<span class="h-p">:</span> <span class="h-p">(</span>props<span class="h-p">:</span> SelectProps<span class="h-p">)</span> <span class="nw"><span class="h-p">-&gt;</span></span> Node</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="ui-input"><a class="anchor" href="#ui-input" aria-hidden="true" tabindex="-1">#</a><code>UI.Input</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Input<span class="h-p">:</span> <span class="h-p">(</span>props<span class="h-p">:</span> InputProps<span class="h-p">)</span> <span class="nw"><span class="h-p">-&gt;</span></span> Node</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="ui-form"><a class="anchor" href="#ui-form" aria-hidden="true" tabindex="-1">#</a><code>UI.Form</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Form<span class="h-p">:</span> <span class="h-p">(</span>props<span class="h-p">:</span> FormProps<span class="h-p">)</span> <span class="nw"><span class="h-p">-&gt;</span></span> Node</span></code></pre>
+<p>Since 2.0.</p>
+<h2 id="types"><a class="anchor" href="#types" aria-hidden="true" tabindex="-1">#</a>Types</h2>
+<h3 id="children"><a class="anchor" href="#children" aria-hidden="true" tabindex="-1">#</a><code>Children</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> Children <span class="h-p">=</span> <span class="h-p">{</span> Node <span class="h-p">}</span> <span class="h-p">|</span> ReadValue<span class="h-p">&lt;{</span> Node <span class="h-p">}&gt;</span></span></code></pre>
+<p>What a layout component takes as children: nodes, or a live list of them (from Scope:ForValues).</p>
+<p>Since 2.0.</p>
+<h3 id="tone"><a class="anchor" href="#tone" aria-hidden="true" tabindex="-1">#</a><code>Tone</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> Tone <span class="h-p">=</span> <span class="h-s">&quot;normal&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;dim&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;accent&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;ok&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;warn&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;error&quot;</span></span></code></pre>
+<p>What a node means. The client picks the colour.</p>
+<p>Since 2.0.</p>
+<h3 id="motion"><a class="anchor" href="#motion" aria-hidden="true" tabindex="-1">#</a><code>Motion</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> Motion <span class="h-p">=</span> <span class="h-s">&quot;spin&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;pulse&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;sweep&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;twinkle&quot;</span></span></code></pre>
+<p>How a Text or Badge moves: a preset the client runs on its own clock (spec 9.6). spin and twinkle put a turning glyph before the words, pulse breathes their colour towards the accent, sweep moves a light across them. Reduced motion shows the still frame.</p>
+<p>Since 2.0.</p>
+<h3 id="common"><a class="anchor" href="#common" aria-hidden="true" tabindex="-1">#</a><code>Common</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> Common <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- Keeps a node&#x27;s identity across redraws (at most 128 bytes).</span>
+	Key<span class="h-p">:</span> string<span class="h-p">?,</span>
+	<span class="h-c">--- false leaves the node out.</span>
+	Visible<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>boolean<span class="h-p">&gt;?,</span>
+	<span class="h-c">--- Text a client without this component draws instead.</span>
+	Fallback<span class="h-p">:</span> string<span class="h-p">?,</span>
+<span class="h-p">}</span></code></pre>
+<p>Props every component takes.</p>
+<p>Since 2.0.</p>
+<h3 id="item"><a class="anchor" href="#item" aria-hidden="true" tabindex="-1">#</a><code>Item</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> Item <span class="h-p">=</span> <span class="h-p">{</span>
+	Id<span class="h-p">:</span> string<span class="h-p">,</span>
+	Label<span class="h-p">:</span> string<span class="h-p">,</span>
+	Detail<span class="h-p">:</span> string<span class="h-p">?,</span>
+	Tone<span class="h-p">:</span> Tone<span class="h-p">?,</span>
+<span class="h-p">}</span></code></pre>
+<p>One entry of a list, tabs or select. Ids are unique in their node.</p>
+<p>Since 2.0.</p>
+<h3 id="treeitem"><a class="anchor" href="#treeitem" aria-hidden="true" tabindex="-1">#</a><code>TreeItem</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> TreeItem <span class="h-p">=</span> <span class="h-p">{</span>
+	Id<span class="h-p">:</span> string<span class="h-p">,</span>
+	Label<span class="h-p">:</span> string<span class="h-p">,</span>
+	Detail<span class="h-p">:</span> string<span class="h-p">?,</span>
+	Tone<span class="h-p">:</span> Tone<span class="h-p">?,</span>
+	Children<span class="h-p">:</span> <span class="h-p">{</span> TreeItem <span class="h-p">}?,</span>
+<span class="h-p">}</span></code></pre>
+<p>One entry of a tree: an item with nested children.</p>
+<p>Since 2.0.</p>
+<h3 id="series"><a class="anchor" href="#series" aria-hidden="true" tabindex="-1">#</a><code>Series</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> Series <span class="h-p">=</span> <span class="h-p">{</span> Label<span class="h-p">:</span> string<span class="h-p">?,</span> Values<span class="h-p">:</span> <span class="h-p">{</span> number <span class="h-p">}</span> <span class="h-p">}</span></span></code></pre>
+<p>One series of a chart.</p>
+<p>Since 2.0.</p>
+<h3 id="stackprops"><a class="anchor" href="#stackprops" aria-hidden="true" tabindex="-1">#</a><code>StackProps</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> StackProps <span class="h-p">=</span> Common <span class="h-p">&amp;</span> <span class="h-p">{</span> Title<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>string<span class="h-p">&gt;?,</span> Children<span class="h-p">:</span> Children <span class="h-p">}</span></span></code></pre>
+<p>Layout. Only these take Children.</p>
+<p>Since 2.0.</p>
+<h3 id="rowprops"><a class="anchor" href="#rowprops" aria-hidden="true" tabindex="-1">#</a><code>RowProps</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> RowProps <span class="h-p">=</span> Common <span class="h-p">&amp;</span> <span class="h-p">{</span> Children<span class="h-p">:</span> Children <span class="h-p">}</span></span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="splitprops"><a class="anchor" href="#splitprops" aria-hidden="true" tabindex="-1">#</a><code>SplitProps</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> SplitProps <span class="h-p">=</span> Common <span class="h-p">&amp;</span> <span class="h-p">{</span>
+	<span class="h-c">--- The first child&#x27;s share, 0 to 1. Default (0) is half.</span>
+	Ratio<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>number<span class="h-p">&gt;?,</span>
+	Vertical<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>boolean<span class="h-p">&gt;?,</span>
+	Children<span class="h-p">:</span> Children<span class="h-p">,</span>
+<span class="h-p">}</span></code></pre>
+<p>Two children side by side, or one over the other.</p>
+<p>Since 2.0.</p>
+<h3 id="scrollprops"><a class="anchor" href="#scrollprops" aria-hidden="true" tabindex="-1">#</a><code>ScrollProps</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> ScrollProps <span class="h-p">=</span> Common <span class="h-p">&amp;</span> <span class="h-p">{</span> Children<span class="h-p">:</span> Children <span class="h-p">}</span></span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="tabsprops"><a class="anchor" href="#tabsprops" aria-hidden="true" tabindex="-1">#</a><code>TabsProps</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> TabsProps <span class="h-p">=</span> Common <span class="h-p">&amp;</span> <span class="h-p">{</span>
+	Tabs<span class="h-p">:</span> CanBeState<span class="h-p">&lt;{</span> <span class="h-p">{</span> Id<span class="h-p">:</span> string<span class="h-p">,</span> Label<span class="h-p">:</span> string <span class="h-p">}</span> <span class="h-p">}&gt;,</span>
+	<span class="h-c">--- The selected tab&#x27;s Id. A Value: the client sets it.</span>
+	Selected<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>string<span class="h-p">&gt;?,</span>
+	Children<span class="h-p">:</span> Children<span class="h-p">,</span>
+<span class="h-p">}</span></code></pre>
+<p>One child per tab, in order. Only the selected one needs content.</p>
+<p>Since 2.0.</p>
+<h3 id="textprops"><a class="anchor" href="#textprops" aria-hidden="true" tabindex="-1">#</a><code>TextProps</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> TextProps <span class="h-p">=</span> Common <span class="h-p">&amp;</span> <span class="h-p">{</span> Text<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>string <span class="h-p">|</span> number<span class="h-p">&gt;,</span> Tone<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>Tone<span class="h-p">&gt;?,</span> Motion<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>Motion<span class="h-p">&gt;?</span> <span class="h-p">}</span></span></code></pre>
+<p>Content.</p>
+<p>Since 2.0.</p>
+<h3 id="markdownprops"><a class="anchor" href="#markdownprops" aria-hidden="true" tabindex="-1">#</a><code>MarkdownProps</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> MarkdownProps <span class="h-p">=</span> Common <span class="h-p">&amp;</span> <span class="h-p">{</span> Text<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>string<span class="h-p">&gt;</span> <span class="h-p">}</span></span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="codeprops"><a class="anchor" href="#codeprops" aria-hidden="true" tabindex="-1">#</a><code>CodeProps</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> CodeProps <span class="h-p">=</span> Common <span class="h-p">&amp;</span> <span class="h-p">{</span> Text<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>string<span class="h-p">&gt;,</span> Language<span class="h-p">:</span> string<span class="h-p">?</span> <span class="h-p">}</span></span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="tableprops"><a class="anchor" href="#tableprops" aria-hidden="true" tabindex="-1">#</a><code>TableProps</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> TableProps <span class="h-p">=</span> Common <span class="h-p">&amp;</span> <span class="h-p">{</span>
+	Columns<span class="h-p">:</span> CanBeState<span class="h-p">&lt;{</span> string <span class="h-p">}&gt;,</span>
+	Rows<span class="h-p">:</span> CanBeState<span class="h-p">&lt;{</span> <span class="h-p">{</span> string <span class="h-p">|</span> number <span class="h-p">}</span> <span class="h-p">}&gt;,</span>
+<span class="h-p">}</span></code></pre>
+<p>One cell per column in every row.</p>
+<p>Since 2.0.</p>
+<h3 id="listprops"><a class="anchor" href="#listprops" aria-hidden="true" tabindex="-1">#</a><code>ListProps</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> ListProps <span class="h-p">=</span> Common <span class="h-p">&amp;</span> <span class="h-p">{</span>
+	Items<span class="h-p">:</span> CanBeState<span class="h-p">&lt;{</span> Item <span class="h-p">}&gt;,</span>
+	<span class="h-c">--- The selected Id. A Value: the client sets it.</span>
+	Selected<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>string<span class="h-p">&gt;?,</span>
+	<span class="h-c">--- Runs when the person opens an item, with its Id.</span>
+	OnActivate<span class="h-p">:</span> <span class="h-p">((</span>id<span class="h-p">:</span> string<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">())?,</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="treeprops"><a class="anchor" href="#treeprops" aria-hidden="true" tabindex="-1">#</a><code>TreeProps</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> TreeProps <span class="h-p">=</span> Common <span class="h-p">&amp;</span> <span class="h-p">{</span>
+	Items<span class="h-p">:</span> CanBeState<span class="h-p">&lt;{</span> TreeItem <span class="h-p">}&gt;,</span>
+	Selected<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>string<span class="h-p">&gt;?,</span>
+	OnActivate<span class="h-p">:</span> <span class="h-p">((</span>id<span class="h-p">:</span> string<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">())?,</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="progressprops"><a class="anchor" href="#progressprops" aria-hidden="true" tabindex="-1">#</a><code>ProgressProps</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> ProgressProps <span class="h-p">=</span> Common <span class="h-p">&amp;</span> <span class="h-p">{</span>
+	<span class="h-c">--- 0 to 1.</span>
+	Value<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>number<span class="h-p">&gt;,</span>
+	Label<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>string<span class="h-p">&gt;?,</span>
+	Detail<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>string<span class="h-p">&gt;?,</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="badgeprops"><a class="anchor" href="#badgeprops" aria-hidden="true" tabindex="-1">#</a><code>BadgeProps</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> BadgeProps <span class="h-p">=</span> Common <span class="h-p">&amp;</span> <span class="h-p">{</span> Text<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>string <span class="h-p">|</span> number<span class="h-p">&gt;,</span> Tone<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>Tone<span class="h-p">&gt;?,</span> Motion<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>Motion<span class="h-p">&gt;?</span> <span class="h-p">}</span></span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="chartprops"><a class="anchor" href="#chartprops" aria-hidden="true" tabindex="-1">#</a><code>ChartProps</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> ChartProps <span class="h-p">=</span> Common <span class="h-p">&amp;</span> <span class="h-p">{</span>
+	Kind<span class="h-p">:</span> <span class="h-s">&quot;line&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;bar&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;sparkline&quot;</span><span class="h-p">,</span>
+	Series<span class="h-p">:</span> CanBeState<span class="h-p">&lt;{</span> Series <span class="h-p">}&gt;,</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="gridprops"><a class="anchor" href="#gridprops" aria-hidden="true" tabindex="-1">#</a><code>GridProps</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> GridProps <span class="h-p">=</span> Common <span class="h-p">&amp;</span> <span class="h-p">{</span>
+	Cells<span class="h-p">:</span> CanBeState<span class="h-p">&lt;{</span> string <span class="h-p">}&gt;,</span>
+	<span class="h-c">--- The tone of each character, as { [&quot;#&quot;] = &quot;accent&quot; }.</span>
+	Legend<span class="h-p">:</span> <span class="h-p">{</span> <span class="h-p">[</span>string<span class="h-p">]:</span> Tone <span class="h-p">}?,</span>
+	<span class="h-c">--- Draw each cell in the legend as a filled block, not as its character.</span>
+	Pixels<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>boolean<span class="h-p">&gt;?,</span>
+<span class="h-p">}</span></code></pre>
+<p>A grid of cells: one string per row, one character per cell, a space for an empty cell. At most 256 by 256.</p>
+<p>Since 2.0.</p>
+<h3 id="dividerprops"><a class="anchor" href="#dividerprops" aria-hidden="true" tabindex="-1">#</a><code>DividerProps</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> DividerProps <span class="h-p">=</span> Common <span class="h-p">&amp;</span> <span class="h-p">{</span> Text<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>string<span class="h-p">&gt;?</span> <span class="h-p">}</span></span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="buttonprops"><a class="anchor" href="#buttonprops" aria-hidden="true" tabindex="-1">#</a><code>ButtonProps</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> ButtonProps <span class="h-p">=</span> Common <span class="h-p">&amp;</span> <span class="h-p">{</span> Text<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>string<span class="h-p">&gt;,</span> OnPress<span class="h-p">:</span> <span class="h-p">(()</span> <span class="nw"><span class="h-p">-&gt;</span></span> <span class="h-p">())?</span> <span class="h-p">}</span></span></code></pre>
+<p>Input. A two-way prop takes a Value: the client sets it, and the tree draws again.</p>
+<p>Since 2.0.</p>
+<h3 id="toggleprops"><a class="anchor" href="#toggleprops" aria-hidden="true" tabindex="-1">#</a><code>ToggleProps</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> ToggleProps <span class="h-p">=</span> Common <span class="h-p">&amp;</span> <span class="h-p">{</span>
+	Label<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>string<span class="h-p">&gt;?,</span>
+	Value<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>boolean<span class="h-p">&gt;?,</span>
+	OnChange<span class="h-p">:</span> <span class="h-p">((</span>on<span class="h-p">:</span> boolean<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">())?,</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="selectprops"><a class="anchor" href="#selectprops" aria-hidden="true" tabindex="-1">#</a><code>SelectProps</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> SelectProps <span class="h-p">=</span> Common <span class="h-p">&amp;</span> <span class="h-p">{</span>
+	Label<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>string<span class="h-p">&gt;?,</span>
+	Items<span class="h-p">:</span> CanBeState<span class="h-p">&lt;{</span> Item <span class="h-p">}&gt;,</span>
+	<span class="h-c">--- The selected Id.</span>
+	Value<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>string<span class="h-p">&gt;?,</span>
+	OnChange<span class="h-p">:</span> <span class="h-p">((</span>id<span class="h-p">:</span> string<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">())?,</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="inputprops"><a class="anchor" href="#inputprops" aria-hidden="true" tabindex="-1">#</a><code>InputProps</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> InputProps <span class="h-p">=</span> Common <span class="h-p">&amp;</span> <span class="h-p">{</span>
+	Label<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>string<span class="h-p">&gt;?,</span>
+	<span class="h-c">--- The text; the client sets it as the person types.</span>
+	Value<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>string<span class="h-p">&gt;?,</span>
+	Placeholder<span class="h-p">:</span> CanBeState<span class="h-p">&lt;</span>string<span class="h-p">&gt;?,</span>
+	Multiline<span class="h-p">:</span> boolean<span class="h-p">?,</span>
+	<span class="h-c">--- Runs on Enter, with the text.</span>
+	OnSubmit<span class="h-p">:</span> <span class="h-p">((</span>text<span class="h-p">:</span> string<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">())?,</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="formprops"><a class="anchor" href="#formprops" aria-hidden="true" tabindex="-1">#</a><code>FormProps</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> FormProps <span class="h-p">=</span> Common <span class="h-p">&amp;</span> <span class="h-p">{</span>
+	<span class="h-c">--- Ids of the plugin&#x27;s own Options.</span>
+	Options<span class="h-p">:</span> <span class="h-p">{</span> string <span class="h-p">},</span>
+	<span class="h-c">--- The submit label; none when nil.</span>
+	Submit<span class="h-p">:</span> string<span class="h-p">?,</span>
+	OnSubmit<span class="h-p">:</span> <span class="h-p">(()</span> <span class="h-p">-&gt;</span> <span class="h-p">())?,</span>
+<span class="h-p">}</span></code></pre>
+<p>The plugin’s own catalog Options, drawn as in the settings form. A change sets the Option as usual.</p>
+<p>Since 2.0.</p>
+<h3 id="slot"><a class="anchor" href="#slot" aria-hidden="true" tabindex="-1">#</a><code>Slot</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> Slot <span class="h-p">=</span> <span class="h-s">&quot;screen&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;sidebar&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;status&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;toast&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;decoration&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;card&quot;</span></span></code></pre>
+<p>Where a mount shows.</p>
+<pre tabindex="0"><code class="lang-text">screen      the whole window (see Show)
+sidebar     a section of the side area, ordered by Order
+status      a short segment of the status line (Target: only while
+            that thread is on screen)
+toast       a short note the client hides after a few seconds
+decoration  under a transcript entry (Target, At)
+card        a card in a thread after entry At, 0 for the end (Target, At)</code></pre>
+<p>Since 2.0.</p>
+<h3 id="show"><a class="anchor" href="#show" aria-hidden="true" tabindex="-1">#</a><code>Show</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> Show <span class="h-p">=</span> <span class="h-s">&quot;listed&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;now&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;idle&quot;</span></span></code></pre>
+<p>When a screen mount shows: in the plugin UI list (default), now over the chat until the person closes it, or when the person is idle.</p>
+<p>Since 2.0.</p>
+<h3 id="mountspec"><a class="anchor" href="#mountspec" aria-hidden="true" tabindex="-1">#</a><code>MountSpec</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> MountSpec <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- One address segment: A-Z a-z 0-9 - _ . ~ (1 to 128 characters),</span>
+	<span class="h-c">--- not starting with &quot;panel.&quot; (kept for panels). A second mount with</span>
+	<span class="h-c">--- the same Id replaces the first. A plugin has at most 64 mounts.</span>
+	Id<span class="h-p">:</span> string<span class="h-p">,</span>
+	Slot<span class="h-p">:</span> Slot<span class="h-p">,</span>
+	<span class="h-c">--- At most 256 bytes.</span>
+	Title<span class="h-p">:</span> string<span class="h-p">?,</span>
+	<span class="h-c">--- Orders the mounts of one slot, lowest first. Default 0.</span>
+	Order<span class="h-p">:</span> number<span class="h-p">?,</span>
+	<span class="h-c">--- screen only.</span>
+	Show<span class="h-p">:</span> Show<span class="h-p">?,</span>
+	<span class="h-c">--- The thread (h7://...): needed for decoration and card; optional for</span>
+	<span class="h-c">--- status, which then shows only while that thread is on screen. Not</span>
+	<span class="h-c">--- for the other slots.</span>
+	Target<span class="h-p">:</span> string<span class="h-p">?,</span>
+	<span class="h-c">--- decoration (needed) and card only: the entry seq.</span>
+	At<span class="h-p">:</span> number<span class="h-p">?,</span>
+	<span class="h-c">--- Builds the tree. It runs again when a value it read changes; what</span>
+	<span class="h-c">--- it makes in `scope` lives until the next render. nil takes the</span>
+	<span class="h-c">--- mount down until it returns a node again. A tree has at most 2048</span>
+	<span class="h-c">--- nodes, 64 levels and 128 KiB of text; a refused tree is an</span>
+	<span class="h-c">--- h7/bad_argument and the last good one stays.</span>
+	Render<span class="h-p">:</span> <span class="h-p">(</span>scope<span class="h-p">:</span> Scope<span class="h-p">)</span> <span class="h-p">-&gt;</span> Node<span class="h-p">?,</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="mounthandle"><a class="anchor" href="#mounthandle" aria-hidden="true" tabindex="-1">#</a><code>MountHandle</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> MountHandle <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- Take the mount down for good.</span>
+	Remove<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> MountHandle<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+	<span class="h-c">--- Render it again at the next frame.</span>
+	Refresh<span class="h-p">:</span> <span class="h-p">(</span>self<span class="h-p">:</span> MountHandle<span class="h-p">)</span> <span class="h-p">-&gt;</span> <span class="h-p">(),</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="palettespec"><a class="anchor" href="#palettespec" aria-hidden="true" tabindex="-1">#</a><code>PaletteSpec</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> PaletteSpec <span class="h-p">=</span> <span class="h-p">{</span>
+	Label<span class="h-p">:</span> string<span class="h-p">,</span>
+	Colors<span class="h-p">:</span> <span class="h-p">{</span>
+		normal<span class="h-p">:</span> string<span class="h-p">?,</span>
+		dim<span class="h-p">:</span> string<span class="h-p">?,</span>
+		accent<span class="h-p">:</span> string<span class="h-p">?,</span>
+		ok<span class="h-p">:</span> string<span class="h-p">?,</span>
+		warn<span class="h-p">:</span> string<span class="h-p">?,</span>
+		error<span class="h-p">:</span> string<span class="h-p">?,</span>
+		bg<span class="h-p">:</span> string<span class="h-p">?,</span>
+		border<span class="h-p">:</span> string<span class="h-p">?,</span>
+	<span class="h-p">},</span>
+<span class="h-p">}</span></code></pre>
+<p>A palette: colours as #rrggbb, per tone. A plugin has at most 16 accents.</p>
+<p>Since 2.0.</p>
+<h3 id="wordsspec"><a class="anchor" href="#wordsspec" aria-hidden="true" tabindex="-1">#</a><code>WordsSpec</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> WordsSpec <span class="h-p">=</span> <span class="h-p">{</span> Label<span class="h-p">:</span> string<span class="h-p">,</span> Words<span class="h-p">:</span> <span class="h-p">{</span> string <span class="h-p">}</span> <span class="h-p">}</span></span></code></pre>
+<p>Working-line words: 1 to 64, each at most 64 bytes.</p>
+<p>Since 2.0.</p>
+<h3 id="panelelementkind"><a class="anchor" href="#panelelementkind" aria-hidden="true" tabindex="-1">#</a><code>PanelElementKind</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> PanelElementKind <span class="h-p">=</span> <span class="h-s">&quot;text&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;list&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;table&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;progress&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;form&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;button&quot;</span></span></code></pre>
+<p>A panel element’s kind (spec 9.6). The set is fixed: clients choose how each kind looks.</p>
+<p>Since 2.0.</p>
+<h3 id="paneltone"><a class="anchor" href="#paneltone" aria-hidden="true" tabindex="-1">#</a><code>PanelTone</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> PanelTone <span class="h-p">=</span> <span class="h-s">&quot;normal&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;dim&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;ok&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;warn&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;error&quot;</span></span></code></pre>
+<p>What a text element means. A meaning, not a colour.</p>
+<p>Since 2.0.</p>
+<h3 id="panelitem"><a class="anchor" href="#panelitem" aria-hidden="true" tabindex="-1">#</a><code>PanelItem</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> PanelItem <span class="h-p">=</span> <span class="h-p">{</span>
+	Label<span class="h-p">:</span> string<span class="h-p">,</span>
+	Detail<span class="h-p">:</span> string<span class="h-p">?,</span>
+<span class="h-p">}</span></code></pre>
+<p>One entry of a list element.</p>
+<p>Since 2.0.</p>
+<h3 id="panelelement"><a class="anchor" href="#panelelement" aria-hidden="true" tabindex="-1">#</a><code>PanelElement</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> PanelElement <span class="h-p">=</span> <span class="h-p">{</span>
+	Id<span class="h-p">:</span> string<span class="h-p">,</span>
+	Kind<span class="h-p">:</span> PanelElementKind<span class="h-p">,</span>
+	Text<span class="h-p">:</span> string<span class="h-p">?,</span>
+	Tone<span class="h-p">:</span> PanelTone<span class="h-p">?,</span>
+	Items<span class="h-p">:</span> <span class="h-p">{</span> PanelItem <span class="h-p">}?,</span>
+	Columns<span class="h-p">:</span> <span class="h-p">{</span> string <span class="h-p">}?,</span>
+	Rows<span class="h-p">:</span> <span class="h-p">{</span> <span class="h-p">{</span> string <span class="h-p">}</span> <span class="h-p">}?,</span>
+	Label<span class="h-p">:</span> string<span class="h-p">?,</span>
+	Value<span class="h-p">:</span> number<span class="h-p">?,</span>
+	Detail<span class="h-p">:</span> string<span class="h-p">?,</span>
+	Options<span class="h-p">:</span> <span class="h-p">{</span> string <span class="h-p">}?,</span>
+	Command<span class="h-p">:</span> string<span class="h-p">?,</span>
+	Args<span class="h-p">:</span> string<span class="h-p">?,</span>
+<span class="h-p">}</span></code></pre>
+<p>One panel element. Set Id, Kind and only the fields of that kind; any other field is refused.</p>
+<pre tabindex="0"><code class="lang-text">text      Text; Tone (default &quot;normal&quot;)
+list      Items (at most 256)
+table     Columns (at most 16); Rows (at most 256), one cell per column
+progress  Value from 0 to 1; Label; Detail
+form      Options: ids of the plugin&#x27;s own catalog Options (at most 64)
+button    Label; Command, one of the plugin&#x27;s own commands, registered
+          with Input:Command before the panel is set; Args</code></pre>
+<p>Id is A-Z a-z 0-9 - _ . ~ (at most 64 bytes), unique in its panel. A string is at most 4096 bytes.</p>
+<p>Since 2.0.</p>
+<h3 id="panelspec"><a class="anchor" href="#panelspec" aria-hidden="true" tabindex="-1">#</a><code>PanelSpec</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> PanelSpec <span class="h-p">=</span> <span class="h-p">{</span>
+	Title<span class="h-p">:</span> string<span class="h-p">,</span>
+	<span class="h-c">--- Shown top to bottom.</span>
+	Elements<span class="h-p">:</span> <span class="h-p">{</span> PanelElement <span class="h-p">},</span>
+<span class="h-p">}</span></code></pre>
+<p>A whole panel. At most 256 bytes of Title, 64 elements, and 128 KiB of strings in all.</p>
+<p>Since 2.0.</p></div>
+<footer class="doc-foot"><nav class="pager" aria-label="Previous and next page"><a class="prev" href="/docs/plugins/api/" rel="prev"><span class="label">Previous</span>Plugin API reference</a><a class="next" href="/docs/plugins/api/input/" rel="next"><span class="label">Next</span>Input</a></nav><p class="edit"><a href="https://github.com/hkfe/h7/edit/staging/docs/plugins/api/ui.md">Edit this page on GitHub</a> <span class="label">docs/plugins/api/ui.md</span></p></footer>
+</article>
+</main>
+<nav class="side" id="docs-nav" aria-label="Docs"><div class="search" id="search" hidden><label class="label" for="q">Search the docs</label><input type="search" id="q" autocomplete="off" spellcheck="false" placeholder="Search" aria-controls="hits" aria-describedby="search-help"><p id="search-help" class="sr-only">Results show below as you type; Up and Down move, Enter opens.</p><ul id="hits" hidden></ul></div><p class="side-home"><a href="/docs/">Docs home</a></p><details class="side-g" open><summary><span>Guide</span><i>8</i></summary><ul><li><a href="/docs/guide/install/">Install</a></li><li><a href="/docs/guide/first-thread/">Your first thread</a></li><li><a href="/docs/guide/keys/">Keys</a></li><li><a href="/docs/guide/config/">Configuration</a></li><li><a href="/docs/guide/plugins/">Plugins</a></li><li><a href="/docs/guide/update/">Update</a></li><li><a href="/docs/guide/privacy/">Privacy</a></li><li><a href="/docs/guide/troubleshooting/">Troubleshooting</a></li></ul></details><details class="side-g" open><summary><span>Plugin API</span><i>4</i></summary><ul><li><a href="/docs/api/core-and-plugins/">Core and plugins</a></li><li><a href="/docs/api/manifest/">Manifest</a></li><li><a href="/docs/api/reference/">API reference</a></li><li><a href="/docs/api/contract/">Contract</a></li></ul></details><details class="side-g" open><summary><span>Writing plugins</span><i>1</i></summary><ul><li><a href="/docs/plugins/">Writing plugins</a></li></ul></details><details class="side-g" open><summary><span>Services</span><i>30</i></summary><ul><li><a href="/docs/plugins/api/">Plugin API reference</a></li><li><a href="/docs/plugins/api/ui/" aria-current="page">UI</a></li><li><a href="/docs/plugins/api/input/">Input</a></li><li><a href="/docs/plugins/api/theme/">Theme</a></li><li><a href="/docs/plugins/api/sessions/">Sessions</a></li><li><a href="/docs/plugins/api/chat/">Chat</a></li><li><a href="/docs/plugins/api/settings/">Settings</a></li><li><a href="/docs/plugins/api/storage/">Storage</a></li><li><a href="/docs/plugins/api/net/">Net</a></li><li><a href="/docs/plugins/api/exec/">Exec</a></li><li><a href="/docs/plugins/api/fs/">Fs</a></li><li><a href="/docs/plugins/api/secrets/">Secrets</a></li><li><a href="/docs/plugins/api/notify/">Notify</a></li><li><a href="/docs/plugins/api/presence/">Presence</a></li><li><a href="/docs/plugins/api/clipboard/">Clipboard</a></li><li><a href="/docs/plugins/api/plugins/">Plugins</a></li><li><a href="/docs/plugins/api/tasks/">Tasks</a></li><li><a href="/docs/plugins/api/log/">Log</a></li><li><a href="/docs/plugins/api/agents/">Agents</a></li><li><a href="/docs/plugins/api/approvals/">Approvals</a></li><li><a href="/docs/plugins/api/history/">History</a></li><li><a href="/docs/plugins/api/model/">Model</a></li><li><a href="/docs/plugins/api/tools/">Tools</a></li><li><a href="/docs/plugins/api/prompt/">Prompt</a></li><li><a href="/docs/plugins/api/workspace/">Workspace</a></li><li><a href="/docs/plugins/api/git/">Git</a></li><li><a href="/docs/plugins/api/backends/">Backends</a></li><li><a href="/docs/plugins/api/windows/">Windows</a></li><li><a href="/docs/plugins/api/shared/">Shared types and the h7 global</a></li><li><a href="/docs/plugins/api/testing/">The test harness</a></li></ul></details><details class="side-g" open><summary><span>Plugin directory</span><i>1</i></summary><ul><li><a href="/docs/plugins/directory/">Plugin directory</a></li></ul></details></nav>
+<nav class="toc" aria-labelledby="toc-title"><h2 class="side-sec" id="toc-title">On this page</h2><ul><li class="l2"><a href="#ui">UI</a></li><li class="l3"><a href="#ui-mount"><code>UI:Mount</code></a></li><li class="l3"><a href="#ui-unmount"><code>UI:Unmount</code></a></li><li class="l3"><a href="#ui-palette"><code>UI:Palette</code></a></li><li class="l3"><a href="#ui-words"><code>UI:Words</code></a></li><li class="l3"><a href="#ui-removeaccent"><code>UI:RemoveAccent</code></a></li><li class="l3"><a href="#ui-setpanel"><code>UI:SetPanel</code></a></li><li class="l3"><a href="#ui-removepanel"><code>UI:RemovePanel</code></a></li><li class="l3"><a href="#ui-stack"><code>UI.Stack</code></a></li><li class="l3"><a href="#ui-row"><code>UI.Row</code></a></li><li class="l3"><a href="#ui-split"><code>UI.Split</code></a></li><li class="l3"><a href="#ui-scroll"><code>UI.Scroll</code></a></li><li class="l3"><a href="#ui-tabs"><code>UI.Tabs</code></a></li><li class="l3"><a href="#ui-text"><code>UI.Text</code></a></li><li class="l3"><a href="#ui-markdown"><code>UI.Markdown</code></a></li><li class="l3"><a href="#ui-code"><code>UI.Code</code></a></li><li class="l3"><a href="#ui-table"><code>UI.Table</code></a></li><li class="l3"><a href="#ui-list"><code>UI.List</code></a></li><li class="l3"><a href="#ui-tree"><code>UI.Tree</code></a></li><li class="l3"><a href="#ui-progress"><code>UI.Progress</code></a></li><li class="l3"><a href="#ui-badge"><code>UI.Badge</code></a></li><li class="l3"><a href="#ui-chart"><code>UI.Chart</code></a></li><li class="l3"><a href="#ui-grid"><code>UI.Grid</code></a></li><li class="l3"><a href="#ui-divider"><code>UI.Divider</code></a></li><li class="l3"><a href="#ui-button"><code>UI.Button</code></a></li><li class="l3"><a href="#ui-toggle"><code>UI.Toggle</code></a></li><li class="l3"><a href="#ui-select"><code>UI.Select</code></a></li><li class="l3"><a href="#ui-input"><code>UI.Input</code></a></li><li class="l3"><a href="#ui-form"><code>UI.Form</code></a></li><li class="l2"><a href="#types">Types</a></li><li class="l3"><a href="#children"><code>Children</code></a></li><li class="l3"><a href="#tone"><code>Tone</code></a></li><li class="l3"><a href="#motion"><code>Motion</code></a></li><li class="l3"><a href="#common"><code>Common</code></a></li><li class="l3"><a href="#item"><code>Item</code></a></li><li class="l3"><a href="#treeitem"><code>TreeItem</code></a></li><li class="l3"><a href="#series"><code>Series</code></a></li><li class="l3"><a href="#stackprops"><code>StackProps</code></a></li><li class="l3"><a href="#rowprops"><code>RowProps</code></a></li><li class="l3"><a href="#splitprops"><code>SplitProps</code></a></li><li class="l3"><a href="#scrollprops"><code>ScrollProps</code></a></li><li class="l3"><a href="#tabsprops"><code>TabsProps</code></a></li><li class="l3"><a href="#textprops"><code>TextProps</code></a></li><li class="l3"><a href="#markdownprops"><code>MarkdownProps</code></a></li><li class="l3"><a href="#codeprops"><code>CodeProps</code></a></li><li class="l3"><a href="#tableprops"><code>TableProps</code></a></li><li class="l3"><a href="#listprops"><code>ListProps</code></a></li><li class="l3"><a href="#treeprops"><code>TreeProps</code></a></li><li class="l3"><a href="#progressprops"><code>ProgressProps</code></a></li><li class="l3"><a href="#badgeprops"><code>BadgeProps</code></a></li><li class="l3"><a href="#chartprops"><code>ChartProps</code></a></li><li class="l3"><a href="#gridprops"><code>GridProps</code></a></li><li class="l3"><a href="#dividerprops"><code>DividerProps</code></a></li><li class="l3"><a href="#buttonprops"><code>ButtonProps</code></a></li><li class="l3"><a href="#toggleprops"><code>ToggleProps</code></a></li><li class="l3"><a href="#selectprops"><code>SelectProps</code></a></li><li class="l3"><a href="#inputprops"><code>InputProps</code></a></li><li class="l3"><a href="#formprops"><code>FormProps</code></a></li><li class="l3"><a href="#slot"><code>Slot</code></a></li><li class="l3"><a href="#show"><code>Show</code></a></li><li class="l3"><a href="#mountspec"><code>MountSpec</code></a></li><li class="l3"><a href="#mounthandle"><code>MountHandle</code></a></li><li class="l3"><a href="#palettespec"><code>PaletteSpec</code></a></li><li class="l3"><a href="#wordsspec"><code>WordsSpec</code></a></li><li class="l3"><a href="#panelelementkind"><code>PanelElementKind</code></a></li><li class="l3"><a href="#paneltone"><code>PanelTone</code></a></li><li class="l3"><a href="#panelitem"><code>PanelItem</code></a></li><li class="l3"><a href="#panelelement"><code>PanelElement</code></a></li><li class="l3"><a href="#panelspec"><code>PanelSpec</code></a></li></ul></nav>
+</div>
+<footer class="foot">
+  <div class="wrap">
+    <p class="foot-say"><span>A platform for all your agents.</span> <span>We cover the infrastructure for you.</span></p>
+    <div class="foot-row">
+      <a class="foot-mark" href="/" aria-label="H7, home"><svg class="footmark" data-mark="13" viewBox="0 0 12.9 7.9" width="208" height="128" fill="#ff6a1f" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="0" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="0" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="0" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="0" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="0" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="0" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="0" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="1" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="1" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="1" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="1" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="1" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="1" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="1" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="1" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="2" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="2" width=".9" height=".9" data-c="1" data-y="1"/><rect x="2" y="2" width=".9" height=".9" data-c="2" data-y="1"/><rect x="3" y="2" width=".9" height=".9" data-c="3" data-y="1"/><rect x="4" y="2" width=".9" height=".9" data-c="4" data-y="1"/><rect x="11" y="2" width=".9" height=".9" data-c="11" data-y="1"/><rect x="12" y="2" width=".9" height=".9" data-c="12" data-y="1"/><rect x="0" y="3" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="3" width=".9" height=".9" data-c="1" data-y="1"/><rect x="4" y="3" width=".9" height=".9" data-c="4" data-y="1"/><rect x="5" y="3" width=".9" height=".9" data-c="5" data-y="1"/><rect x="10" y="3" width=".9" height=".9" data-c="10" data-y="1"/><rect x="11" y="3" width=".9" height=".9" data-c="11" data-y="1"/><rect x="0" y="4" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="4" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="4" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="4" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="4" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="4" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="5" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="5" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="5" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="5" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="5" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="5" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="6" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="6" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="6" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="6" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="6" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="6" width=".9" height=".9" data-c="10" data-y="3"/><rect x="0" y="7" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="7" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="7" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="7" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="7" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="7" width=".9" height=".9" data-c="10" data-y="3"/></svg></a>
+      <div class="foot-go">
+        <a class="key key-ember key-go" href="/#install">Install H7</a>
+        <p>Free. No account.</p>
+      </div>
+    </div>
+    <div class="foot-base">
+      <nav class="foot-nav" aria-label="Footer">
+        <a href="/docs/">Docs</a><a href="/plugins/">Plugins</a><a href="/roadmap/">Roadmap</a><a href="/changelog/">Changelog</a><a href="/status/">Status</a><a href="https://github.com/hkfe/h7">GitHub</a><a href="/docs/guide/privacy/">Privacy</a>
+      </nav>
+      <p>H7 is early. Expect changes.</p>
+    </div>
+  </div>
+  <div class="edge edge-o foot-edge" aria-hidden="true"></div>
+</footer>
+</body>
+</html>
