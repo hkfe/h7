@@ -95,6 +95,7 @@ doc = { n = 3, type = "string", doc = "One line on what it does; may be empty." 
 keys = { n = 4, type = "list<string>", doc = "Its default keys (ctrl+b, or a chord such as <leader>g s); empty for none." }
 mode = { n = 5, type = "ActionMode", doc = "Where its keys act. Built-in actions are global; each client places its own keys." }
 source = { n = 6, type = "string", doc = "Who offers it: builtin or plugin:<name>." }
+keys_from = { n = 7, type = "string?", doc = "Who set keys when they are not its defaults: user for the person's config.toml [keys], folder for a folder's .h7/config.toml [keys] (which may only unbind). A chord that starts with a reserved key is left out. Unset (and before 1.7) for its default keys." }
 
 [types.Conflict]
 doc = """
@@ -342,7 +343,7 @@ children = ["Provider"]
 [nodes.Catalog.props]
 commands = { n = 1, type = "list<Command>", visibility = "replicated", doc = "Every command, client, builtin, plugin and skill ones together, with the losers of a name listed under their prefix (see Command)." }
 settings = { n = 2, type = "list<Option>", visibility = "replicated", doc = "Every setting; clients draw one generic settings form from them." }
-actions = { n = 3, type = "list<Action>", visibility = "replicated", doc = "Every action keys bind to: the built-in client actions, then each plugin's [keys], by plugin name. Unset before 1.3." }
+actions = { n = 3, type = "list<Action>", visibility = "replicated", doc = "Every action keys bind to: the built-in client actions, then each plugin's [keys], by plugin name, with the person's own [keys] applied (see Action.keys_from). Unset before 1.3." }
 conflicts = { n = 4, type = "list<Conflict>", visibility = "replicated", doc = "Every name the merge could not settle by precedence (see Conflict). Each new one is raised once as h7/catalog_name_collision. Unset before 1.6, and when there are none." }
 
 [nodes.Provider]

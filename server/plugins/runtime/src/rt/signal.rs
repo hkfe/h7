@@ -376,6 +376,21 @@ impl Signal {
             .count()
     }
 
+    /// How many of this signal's handler starts wait in the queue, not
+    /// yet run: how far its handlers are behind (`Threads.Events`).
+    pub(crate) fn queued(&self) -> usize {
+        let Some(scheduler) = self.scheduler.upgrade() else {
+            return 0;
+        };
+        let conns = self.state.conns.borrow();
+        (scheduler.queue.borrow().iter())
+            .filter(|d| match d {
+                Delivery::Start(conn, ..) => conns.iter().any(|c| Rc::ptr_eq(c, conn)),
+                _ => false,
+            })
+            .count()
+    }
+
     /// Disconnects every handler and drops every waiting task, as unload
     /// does for one signal. A destroyed reactive value closes its
     /// `Changed`. A dropped task that [`start`] began runs its

@@ -421,6 +421,7 @@ impl PluginHost {
             notices: cfg.notices.clone(),
             hooks: Arc::default(),
             coverage: Arc::clone(&cfg.coverage),
+            threads: crate::events::Threads::default(),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.
         let (home, source, keys, h7) = (cfg.home.clone(), cfg.source, cfg.keys, cfg.h7);
@@ -491,6 +492,12 @@ impl PluginHost {
     /// handler (plugin API v3 8.3).
     pub fn hooks(&self) -> Arc<crate::hooks::HookRegistry> {
         Arc::clone(&self.0.shared.hooks)
+    }
+
+    /// Plugins read typed thread events (`Threads.Events`) from `source`
+    /// from now on. Until it is set, they get none.
+    pub fn set_threads(&self, source: Arc<dyn crate::events::ThreadSource>) {
+        self.0.shared.threads.set(source);
     }
 
     /// What windows say back reaches the plugins through this: a decline

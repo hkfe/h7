@@ -10,7 +10,7 @@ use heck::ToUpperCamelCase;
 use h7_errors_model::Class;
 
 use crate::emit::rust_errors::classified;
-use crate::emit::{HEADER_LINE, OutFile, first_line};
+use crate::emit::{HEADER_LINE, OutFile, first_line, log_kind};
 use crate::ir::{CONTEXT_CHIP, Event, Hook, Ir, Message, Origin, Service, Stability};
 use crate::model::{CallStatus, Isolation, Level, WorkspaceAccess};
 use crate::types::{FieldType, Scalar, TypeRef};
@@ -231,6 +231,71 @@ pub fn verdict_union(s: &Service, h: &Hook) -> String {
     arms.join(" | ")
 }
 
+/// The service and type of the thread event envelope (plugin API v3 8.5).
+/// Its service's file also declares `Events`, the typed stream the plugin
+/// runtime adds to that service's table (`Threads.Events`).
+pub const THREAD_EVENTS: (&str, &str) = ("threads", "ThreadEvent");
+
+/// `<Service>Event`, one arm per log kind a plugin may see, its `Body`
+/// typed as that kind's message; `<Service>EventFilter`; and the
+/// `<Service>Events` type with `Connect`.
+fn thread_event_types(o: &mut String, ir: &Ir, s: &Service) {
+    let n = &s.name;
+    let mut kinds: Vec<(String, String)> = Vec::new();
+    // Local services are not on the wire: no thread log holds their events.
+    let wire = ir.wire();
+    for svc in &wire.services {
+        for e in plugin_events(ir, svc).into_iter().filter(|e| e.log) {
+            let Some(m) = svc.message(&e.message) else {
+                continue;
+            };
+            let fields = m
+                .fields
+                .iter()
+                .map(|f| format!("{}: {}", f.name.to_upper_camel_case(), luau_type(ir, &f.ty)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let body = if fields.is_empty() {
+                "{}".to_string()
+            } else {
+                format!("{{ {fields} }}")
+            };
+            kinds.push((log_kind(svc, e), body));
+        }
+    }
+    kinds.sort();
+    let _ = writeln!(
+        o,
+        "--- One thread event as Threads.Events hands it: the {n}{} envelope with\n--- Body decoded. Kind is the log kind (thread.tool_result); Turn and Backend\n--- are stamped from the Thread node as the event is delivered.",
+        THREAD_EVENTS.1
+    );
+    let _ = writeln!(
+        o,
+        "export type {n}EventOf<K, B> = {{\n\tThread: string,\n\tSeq: number,\n\tTurn: number?,\n\tKind: K,\n\tAtMs: number,\n\tBackend: string?,\n\tBody: B,\n}}\n"
+    );
+    o.push_str("--- A typed thread event: one arm per log kind.\n");
+    let _ = writeln!(o, "export type {n}Event =");
+    for (kind, body) in &kinds {
+        let _ = writeln!(o, "\t| {n}EventOf<\"{kind}\", {body}>");
+    }
+    if kinds.is_empty() {
+        let _ = writeln!(o, "\t{n}EventOf<string, {{}}>");
+    }
+    o.push('\n');
+    o.push_str("--- What Events:Connect delivers. Kinds: log kinds (a name without a dot\n--- means thread.<name>); nil means every kind. Thread: one thread's address;\n--- nil means every thread.\n");
+    let _ = writeln!(
+        o,
+        "export type {n}EventFilter = {{\n\tKinds: {{ string }}?,\n\tThread: string?,\n}}\n"
+    );
+    let _ = writeln!(o, "declare extern type {n}Events with");
+    o.push_str("\t--- Calls fn with each event that matches filter, until disconnected. A\n\t--- connection that falls 1,000 events behind is closed with h7/svc_busy;\n\t--- onError gets the code, the last seq fn was given and why, and the plugin may\n\t--- connect again and read what it missed with Transcript. Without\n\t--- threads:read it is closed at once with the code that names the scope.\n");
+    let _ = writeln!(
+        o,
+        "\tfunction Connect(self, filter: {n}EventFilter, fn: ({n}Event) -> (), onError: ((code: string, lastSeq: number, message: string) -> ())?): Connection"
+    );
+    o.push_str("end\n\n");
+}
+
 fn body(ir: &Ir, s: &Service) -> String {
     let mut o = String::new();
     let _ = writeln!(o, "-- {} {}: {}\n", s.name, s.version, first_line(&s.doc));
@@ -277,7 +342,15 @@ fn body(ir: &Ir, s: &Service) -> String {
     if s.calls.is_empty() && events.is_empty() {
         return o;
     }
+    let thread_events = s.key == THREAD_EVENTS.0 && s.message(THREAD_EVENTS.1).is_some();
+    if thread_events {
+        thread_event_types(&mut o, ir, s);
+    }
     let _ = writeln!(o, "declare extern type {} with", s.name);
+    if thread_events {
+        o.push_str("\t--- Typed thread events (plugin API v3 8.5). Bodies need threads:read.\n");
+        let _ = writeln!(o, "\tEvents: {}Events", s.name);
+    }
     for c in &s.calls {
         let (Some(req), Some(rep)) = (s.message(&c.request), s.message(&c.reply)) else {
             continue;

@@ -20,6 +20,7 @@ import { Signal } from "../signal.js"
  * - `unknown_intent`: an intent kind this client does not know (a newer server); it is declined with too_old. The detail is the kind.
  * - `intent_declined`: this window declined an intent (contract spec 5.6). The detail is `<kind>:<reason>`.
  * - `key_conflict`: two actions want one key where both act (contract spec 5.7). The detail is the key.
+ * - `key_reserved`: a person's own binding starts with a key H7 keeps (plugin API v3 spec 10.2); it is left out. The detail is the chord.
  * - `unknown_enum`: an enum value this client does not know (contract spec 6.1); a generated `decode<Enum>` reads it as `unknown`. The detail is `<Enum>:<value>`.
  * - `unknown_log_kind`: a log entry kind this client does not know (contract spec 6.4); the transcript shows it as a fallback row. The detail is the kind.
  * - `unknown_code`: an error code this client's CODES table does not know, from a server that sent no Problem (error codes spec 9.5); it is read as class h7. The detail is the code.
@@ -34,6 +35,7 @@ export type ClientWarningKind =
   | "unknown_intent"
   | "intent_declined"
   | "key_conflict"
+  | "key_reserved"
   | "unknown_enum"
   | "unknown_log_kind"
   | "unknown_code"

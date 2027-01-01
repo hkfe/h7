@@ -2,7 +2,8 @@ import { expect, test } from "bun:test"
 
 import { create, type MessageInitShape, toBinary } from "@bufbuild/protobuf"
 
-import { Catalog, keymap } from "../src/client/catalog"
+import { Catalog, keyReserved, keymap, reservedStart } from "../src/client/catalog"
+import { RESERVED_KEYS } from "../src/gen/actions"
 import { Warnings } from "../src/client/warnings"
 import { type Action, ActionMode, ActionSchema } from "../src/gen/pb/h7/svc/catalog_pb"
 import { apply, CATALOG, newReplica, set } from "./support/catalog"
@@ -78,4 +79,52 @@ test("find gives the action a key runs where the focus is", () => {
     ["an unbound key", "ctrl+q", { mode: ActionMode.GLOBAL }, undefined],
   ]
   for (const [name, key, place, want] of cases) expect(km.find(key, place)?.id, name).toBe(want)
+})
+
+test("the reserved keys are the schema's one list", () => {
+  // actions.toml [reserved], generated: the plugin host and the catalog read the same list.
+  expect(RESERVED_KEYS.core).toContain("ctrl+c")
+  expect(RESERVED_KEYS.input).toContain("enter")
+  for (const key of ["ctrl+c", "ctrl+w"]) expect([key, keyReserved(key, true)]).toEqual([key, true])
+  for (const key of ["enter", "tab", "j"]) expect([key, keyReserved(key), keyReserved(key, true)]).toEqual([key, true, false])
+  expect(keyReserved("ctrl+b")).toBe(false)
+  const cases: [string, boolean, string | undefined][] = [
+    ["Ctrl+C x", false, "ctrl+c"],
+    ["Escape", false, "esc"],
+    ["pgdn", false, "pagedown"],
+    ["J", false, "J"],
+    ["j", true, undefined],
+    ["<leader>g s", false, undefined],
+    ["ctrl+g", false, undefined],
+  ]
+  for (const [chord, surface, want] of cases) expect([chord, reservedStart(chord, surface)]).toEqual([chord, want])
+})
+
+test("a person's chord on a reserved key is left out with a warning; a default one is not theirs to drop", () => {
+  const warnings = new Warnings()
+  const km = keymap([THREADS, GIT_ALL], { "actions.threads": ["ctrl+c", "<leader>t", "enter x"], "git.all": ["enter"] }, warnings)
+  expect(km.actions.map((b) => [b.action.id, b.keys])).toEqual([
+    ["actions.threads", ["<leader>t"]],
+    ["git.all", ["enter"]],
+  ])
+  expect(warnings.current()).toEqual([
+    { kind: "key_reserved", detail: "ctrl+c" },
+    { kind: "key_reserved", detail: "enter x" },
+  ])
+  // A client's own default on a reserved key is its own business.
+  const esc = action({ id: "actions.stop", label: "Stop", keys: ["esc"], source: "builtin" })
+  expect(keymap([esc]).actions[0]?.keys).toEqual(["esc"])
+})
+
+test("keys the server bound from config.toml or a folder count as the person's own", () => {
+  // The catalog applied them (keys_from); which-key shows who set them.
+  const mine = action({ id: "zen.toggle", label: "Zen", keys: ["ctrl+b"], mode: ActionMode.TRANSCRIPT, source: "plugin:zen", keysFrom: "user" })
+  const off = action({ id: "actions.plan", label: "Plan", keys: [], source: "builtin", keysFrom: "folder" })
+  const km = keymap([THREADS, off, mine])
+  expect(km.conflicts).toEqual([{ key: "ctrl+b", kept: "zen.toggle", dropped: "actions.threads" }])
+  expect(km.actions.map((b) => [b.action.id, b.action.keysFrom, b.keys])).toEqual([
+    ["actions.threads", undefined, []],
+    ["actions.plan", "folder", []],
+    ["zen.toggle", "user", ["ctrl+b"]],
+  ])
 })

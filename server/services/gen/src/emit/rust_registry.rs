@@ -468,6 +468,48 @@ const LOOKUPS: &str = r#"
         ACTIONS.iter().find(|a| a.id == id)
     }
 
+    /// True if no action takes `first`, the first key of a chord written as
+    /// the keymap writes it (`ctrl+b`), outside a plugin's own surface
+    /// (`surface` false) or in it (`surface` true). In its own surface a
+    /// plugin has the input keys and plain characters.
+    pub fn key_reserved(first: &str, surface: bool) -> bool {
+        if RESERVED_CORE_KEYS.contains(&first) {
+            return true;
+        }
+        !surface && (RESERVED_INPUT_KEYS.contains(&first) || first.chars().count() == 1)
+    }
+
+    /// The reserved first key of `chord` (`"ctrl+c"`, `"j"`, `"<leader>g"`,
+    /// `"Escape x"`), if it has one, in a plugin's own surface (`surface`
+    /// true) or outside it. A rough normal form, enough to refuse: modifiers
+    /// and names lower case, the usual aliases (`escape`, `return`, `pgup`,
+    /// `pgdn`). A chord that starts with `<leader>` starts with the leader,
+    /// which is not reserved.
+    pub fn reserved_start(chord: &str, surface: bool) -> Option<String> {
+        fn alias(name: &str) -> String {
+            match name.to_ascii_lowercase().as_str() {
+                "escape" => "esc".into(),
+                "return" => "enter".into(),
+                "pgup" => "pageup".into(),
+                "pgdn" => "pagedown".into(),
+                other => other.into(),
+            }
+        }
+        let first = chord.split_whitespace().next()?;
+        if first.len() >= 8 && first.is_char_boundary(8) && first[..8].eq_ignore_ascii_case("<leader>") {
+            return None;
+        }
+        let first = match first.rsplit_once('+') {
+            Some((mods, name)) if !name.is_empty() && name.chars().count() > 1 => {
+                format!("{}+{}", mods.to_ascii_lowercase(), alias(name))
+            }
+            Some((mods, name)) => format!("{}+{}", mods.to_ascii_lowercase(), name.to_lowercase()),
+            None if first.chars().count() == 1 => first.to_string(),
+            None => alias(first),
+        };
+        key_reserved(&first, surface).then_some(first)
+    }
+
     /// The client command with this name (no slash), if the schema has it.
     pub fn client_command(name: &str) -> Option<&'static ClientCommandInfo> {
         CLIENT_COMMANDS.iter().find(|c| c.name == name)
@@ -718,7 +760,14 @@ fn registry(ir: &Ir, grants: &str) -> String {
             a.keys
         );
     }
-    o.push_str("    ];\n\n    /// Every log kind (contract spec 6.4): each logged event, sorted by kind.\n    pub static KINDS: &[KindInfo] = &[\n");
+    let (core, input) = ir.reserved().map_or((Vec::new(), Vec::new()), |(_, r)| {
+        (r.core.clone(), r.input.clone())
+    });
+    let _ = write!(
+        o,
+        "    ];\n\n    /// Keys H7 uses in every mode (`[reserved] core`): no action takes one.\n    pub static RESERVED_CORE_KEYS: &[&str] = &{core:?};\n\n    /// Keys the composer, the cards and the lists answer to (`[reserved]\n    /// input`): with any plain character, only a plugin's own surface\n    /// takes one.\n    pub static RESERVED_INPUT_KEYS: &[&str] = &{input:?};\n"
+    );
+    o.push_str("\n    /// Every log kind (contract spec 6.4): each logged event, sorted by kind.\n    pub static KINDS: &[KindInfo] = &[\n");
     let mut kinds: Vec<(String, &Service, &Event)> = ir
         .services
         .iter()
