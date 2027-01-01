@@ -2,7 +2,7 @@
 
 import { expect, test } from "bun:test"
 
-import { ANSWER, COPIED, smoke, SMOKE_CHAT, SMOKE_MESSAGE, type SmokeHands, type SmokeOptions, WRITTEN } from "../src/smoke"
+import { ANSWER, COPIED, noticeSaying, smoke, SMOKE_CHAT, SMOKE_MESSAGE, type SmokeHands, type SmokeOptions, WRITTEN } from "../src/smoke"
 import type { App } from "../src/state/app"
 import { Tells } from "../src/state/tells"
 
@@ -166,12 +166,13 @@ function handled(options: { broken?: "tasks" | "esc" | "outside" | "focus" | "co
       else if (broken !== "list") [dialog, models.list] = ["model 1. default 2. opus", {}]
       return true
     },
+    notice: (words) => notice?.includes(words) === true,
     copy: () => (broken === "copy" ? `1${notice}` : notice),
     width: () => width,
     seen: () => seen,
   }
   const drawn = page(app as unknown as Fake)
-  const text = (selector: string) => (options.drawn === false && selector.startsWith(".transcript") ? undefined : selector === ".notice" ? notice : selector === '[role="dialog"]' ? dialog : drawn(selector))
+  const text = (selector: string) => (options.drawn === false && selector.startsWith(".transcript") ? undefined : selector === '[role="dialog"]' ? dialog : drawn(selector))
   return run({ app: as(app), text, hands }).finally(() => tells.clear())
 }
 
@@ -182,6 +183,13 @@ test("it opens and closes the panels, copies a line and lists the models", async
   expect((await handled({ seen: false, drawn: false })).detail).toEndWith('reply "not drawn in a hidden window"')
   // One that can be seen must show it.
   expect(await handled({ drawn: false })).toMatchObject({ ok: false, detail: expect.stringContaining("the message is not in the page") })
+})
+
+test("its own line is found under a notice that came before it", () => {
+  const notices = ["git was refused git:read", COPIED].map((textContent) => ({ textContent }))
+  const page = { querySelectorAll: () => notices } as unknown as ParentNode
+  expect(noticeSaying(page, COPIED)).toBe(notices[1] as Element)
+  expect(noticeSaying(page, "another")).toBeUndefined()
 })
 
 test("it looks for the model under the server's label", async () => {

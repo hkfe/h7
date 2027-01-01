@@ -44,12 +44,19 @@ export interface SmokeHands {
   inChat: () => boolean
   /** Clicks what `selector` finds; false when there is none. */
   click: (selector: string) => boolean
-  /** Selects what `selector` finds and copies it: the text that would be on the clipboard, which stays as it is. */
-  copy: (selector: string) => string | undefined
+  /** Whether the chat shows a notice that says `words`. */
+  notice: (words: string) => boolean
+  /** Selects the notice that says `words` and copies it: the text that would be on the clipboard, which stays as it is. */
+  copy: (words: string) => string | undefined
   /** How wide the page is, in its own pixels: larger text leaves fewer. */
   width: () => number
   /** Whether the window can be seen. One that cannot draws nothing new. */
   seen: () => boolean
+}
+
+/** The notice in `page` that says `words`. Others may be above it: a plugin's refusal comes when it comes. */
+export function noticeSaying(page: ParentNode, words: string): Element | undefined {
+  return [...page.querySelectorAll(".notice")].find((one) => one.textContent?.includes(words))
 }
 
 export interface SmokeOptions {
@@ -100,9 +107,9 @@ async function handle(app: App, hands: SmokeHands, text: SmokeOptions["text"], w
   let copy = "copy not tried in a hidden window"
   if (hands.seen()) {
     app.session.page?.transcript.notice(COPIED, "info")
-    await wait(() => text(".notice")?.includes(COPIED) === true || !hands.seen(), "a new line did not show in the chat")
+    await wait(() => hands.notice(COPIED) || !hands.seen(), "a new line did not show in the chat")
     if (hands.seen()) {
-      const got = hands.copy(".notice")
+      const got = hands.copy(COPIED)
       if (got !== COPIED) throw new Error(`a copy gave ${JSON.stringify(got)}`)
       copy = "copy works"
     }
