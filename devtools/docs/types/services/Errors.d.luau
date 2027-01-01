@@ -97,6 +97,7 @@ export type ErrorCode =
 	| "h7/command_usage"
 	| "h7/config_bad_settings"
 	| "h7/config_invalid"
+	| "h7/config_key_reserved"
 	| "h7/config_stale"
 	| "h7/consent_needed"
 	| "h7/denied"

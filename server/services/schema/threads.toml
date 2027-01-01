@@ -56,6 +56,7 @@ and including it, and its last entry is this one (threads:read). Sent live to su
 entries written while it was not subscribed. A subscriber that falls behind
 is closed with h7/svc_busy and may subscribe again."""
 visibility = "server-only"
+deprecated = { since = "3.0", use = "Threads.Events", removal = "4.0" }
 fields = { thread = { n = 1, type = "address" }, seq = { n = 2, type = "u64" }, kind = { n = 3, type = "string" }, from_seq = { n = 4, type = "u64" }, from_hash = { n = 5, type = "bytes" } }
 
 [errors.threads_not_found]

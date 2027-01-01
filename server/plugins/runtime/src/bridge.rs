@@ -37,7 +37,7 @@ pub const ADDRESSED: &[(&str, &str)] = &[("Thread", "thread")];
 
 /// A bridge whose calls and streams go to one actor's address. It never
 /// subscribes: a thread's events reach plugins through the `threads`
-/// service (`Threads.Appended`), not per thread.
+/// service (`Threads.Events`, `events.rs`), not per thread.
 struct At(String);
 
 /// A service event: `(service, event)`.

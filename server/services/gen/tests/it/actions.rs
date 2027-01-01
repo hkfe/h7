@@ -400,3 +400,112 @@ fn the_real_schema_has_the_three_client_commands() {
         ]
     );
 }
+
+#[test]
+fn a_bad_or_second_reserved_list_is_refused() {
+    let t = |reserved: &str| -> Result<Ir, Vec<Diag>> {
+        lowered(&[("t.toml", format!("{}{reserved}", head("T", "t", "1.0.0")))])
+    };
+    let cases: Vec<Case> = vec![
+        (
+            "a chord",
+            t("[reserved]\ncore = [\"ctrl+g x\"]\n"),
+            Diag::new(
+                "t.toml",
+                "reserved.core",
+                "`ctrl+g x` is not one key: write it as the keymap does, such as ctrl+c",
+            ),
+        ),
+        (
+            "a plain character",
+            t("[reserved]\ninput = [\"j\"]\n"),
+            Diag::new(
+                "t.toml",
+                "reserved.input",
+                "`j` is a plain character: every one is reserved outside a surface already",
+            ),
+        ),
+        (
+            "upper case",
+            t("[reserved]\ncore = [\"Ctrl+C\"]\n"),
+            Diag::new("t.toml", "reserved.core", "`Ctrl+C` is not lower case"),
+        ),
+        (
+            "listed twice",
+            t("[reserved]\ncore = [\"ctrl+c\"]\ninput = [\"ctrl+c\"]\n"),
+            Diag::new("t.toml", "reserved.input", "`ctrl+c` is listed twice"),
+        ),
+        (
+            "two files",
+            lowered(&[
+                (
+                    "t.toml",
+                    format!(
+                        "{}[reserved]\ncore = [\"ctrl+c\"]\n",
+                        head("T", "t", "1.0.0")
+                    ),
+                ),
+                (
+                    "u.toml",
+                    format!(
+                        "{}[reserved]\ncore = [\"ctrl+d\"]\n",
+                        head("U", "u", "1.0.0")
+                    ),
+                ),
+            ]),
+            Diag::new(
+                "u.toml",
+                "reserved",
+                "[reserved] is already declared in `t.toml`: H7 keeps one list",
+            ),
+        ),
+    ];
+    for (why, ir, want) in cases {
+        let got = problems(ir);
+        assert!(got.contains(&want), "{why}: {got:?}");
+    }
+}
+
+#[test]
+fn the_reserved_keys_reach_the_rust_and_ts_registries_and_the_docs() {
+    let ir = valid(&[(
+        "t.toml",
+        format!(
+            "{}[reserved]\ncore = [\"ctrl+c\", \"alt+o\"]\ninput = [\"enter\"]\n",
+            head("T", "t", "1.0.0")
+        ),
+    )]);
+    let rust = rust_registry::emit(&ir);
+    assert!(
+        rust.contains("pub static RESERVED_CORE_KEYS: &[&str] = &[\"ctrl+c\", \"alt+o\"];"),
+        "{rust}"
+    );
+    assert!(
+        rust.contains("pub static RESERVED_INPUT_KEYS: &[&str] = &[\"enter\"];"),
+        "{rust}"
+    );
+    let ts = ts_file(&ir, "ts/actions.ts");
+    assert!(
+        ts.contains("  core: [\"ctrl+c\", \"alt+o\"],\n  input: [\"enter\"],\n"),
+        "{ts}"
+    );
+    let page = docs::emit(&ir)
+        .into_iter()
+        .find(|f| f.path.ends_with("t.md"))
+        .unwrap_or_else(|| panic!("no page for t"))
+        .contents;
+    assert!(
+        page.contains("- In every mode: `ctrl+c`, `alt+o`."),
+        "{page}"
+    );
+}
+
+#[test]
+fn the_real_schema_keeps_one_reserved_list_in_actions() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema");
+    let ir = ir::lower(&load::load_dir(&dir).unwrap()).unwrap();
+    let (s, r) = ir.reserved().unwrap_or_else(|| panic!("no [reserved]"));
+    assert_eq!(s.key, "actions");
+    assert!(r.core.iter().any(|k| k == "ctrl+c"), "{r:?}");
+    assert!(r.input.iter().any(|k| k == "enter"), "{r:?}");
+}
