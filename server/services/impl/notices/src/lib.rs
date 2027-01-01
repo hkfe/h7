@@ -4,6 +4,10 @@
 //! so the service and the tree agree by construction. The open set is a
 //! fold of that log ([`apply`]), cached in redb by `own_log::folded`: the
 //! service keeps no state in memory.
+//!
+//! A notice whose id is a once key's (error codes spec 11.2) is one
+//! problem: raised again while it is open, it updates the open notice
+//! instead of adding one ([`apply`]).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -86,24 +90,35 @@ pub fn open_notices(entries: &[StoredEntry]) -> Vec<n::Notice> {
     state.notices
 }
 
-/// Folds one entry into the open notices (oldest first). Entries of other
-/// kinds, payloads that do not decode and a second clear are ignored.
+/// Folds one entry into the open notices (oldest first). A raise with
+/// the id of an open notice updates its words and keeps its place and
+/// first time. Entries of other kinds, payloads that do not decode and a
+/// second clear are ignored.
 pub fn apply(state: &mut n::ListReply, e: &StoredEntry) {
     let open = &mut state.notices;
     match e.entry.kind.as_str() {
         RAISED => {
-            if let Ok(ev) = tree::NoticeEvent::decode(e.entry.payload.as_ref()) {
-                open.push(n::Notice {
-                    id: ev.id,
-                    level: ev.level,
-                    code: ev.code,
-                    message: ev.message,
-                    next: ev.next,
-                    at_ms: e.entry.time_ms,
-                    source: e.entry.actor.to_string(),
-                    problem: ev.problem,
-                });
+            let Ok(ev) = tree::NoticeEvent::decode(e.entry.payload.as_ref()) else {
+                return;
+            };
+            if let Some(x) = open.iter_mut().find(|x| x.id == ev.id) {
+                x.level = ev.level;
+                x.code = ev.code;
+                x.message = ev.message;
+                x.next = ev.next;
+                x.problem = ev.problem;
+                return;
             }
+            open.push(n::Notice {
+                id: ev.id,
+                level: ev.level,
+                code: ev.code,
+                message: ev.message,
+                next: ev.next,
+                at_ms: e.entry.time_ms,
+                source: e.entry.actor.to_string(),
+                problem: ev.problem,
+            });
         }
         CLEARED => {
             if let Ok(ev) = tree::NoticeClearedEvent::decode(e.entry.payload.as_ref()) {
@@ -483,8 +498,9 @@ impl NoticeSink for NoticesSink {
             drop(permit);
             return;
         }
+        let id = (notice.id.clone()).unwrap_or_else(|| MsgId::generate().to_string());
         let ev = tree::NoticeEvent {
-            id: MsgId::generate().to_string(),
+            id,
             level: problem::level_of(envelope.severity).into(),
             code: problem::legacy_code(&envelope.code).to_string(),
             message: envelope.message.clone(),

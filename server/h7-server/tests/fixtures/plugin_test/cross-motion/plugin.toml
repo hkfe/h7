@@ -1,0 +1,13 @@
+schema = 4
+name = "cross-motion"
+version = "1.0.0"
+description = "Calls the repo's motion plugin across the export boundary"
+
+# The host matches this range against motion's version (0.7.0) as the
+# plugins load, and against its [exports] version (0.6.0) as this one
+# starts, so it takes both.
+[dependencies]
+motion = ">=0.6.0, <1.0.0"
+
+[load]
+eager = true
