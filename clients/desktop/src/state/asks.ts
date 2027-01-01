@@ -13,7 +13,8 @@ import { Risk } from "@h7/client/pb/h7/svc/catalog_pb"
 import { ServerError } from "../connection/errors"
 import type { UiMessage } from "../connection/messages"
 import type { ServerLink as Link } from "../connection/link"
-import type { ApproveScope, Decision } from "../model"
+import type { ApproveScope, Decision, PickOption, UiPiece } from "../model"
+import { ACCEPT_NONE } from "../view/pack"
 import { inexact } from "../view/unseen"
 import { type Approval, approvalOptions, type Asking, type Card, type Option } from "./cards"
 import { Questions, type Step } from "./questions"
@@ -67,13 +68,15 @@ export interface PromptPick extends Sent {
   uiId: string
   title: string
   /** None: it is answered in the user's own words. */
-  options: readonly { label: string }[]
+  options: readonly PickOption[]
+  /** The mount that shows the highlighted option. */
+  preview?: { plugin: string; mount: string }
   /** What is written so far. */
   text: string
 }
 
-/** An answer the core asks about again in a system dialog: a plugin installed or given leave, a rule kept beyond the thread. */
-const askedAgain = (uiId: string, label: string) => label === "install" || (label === "allow" && /\/prompt\/consent-[^/]*$/.test(uiId)) || label.startsWith("always:")
+/** An answer the core asks about again in a system dialog: a plugin installed or given leave, a folder's settings taken, a rule kept beyond the thread. */
+const askedAgain = (uiId: string, label: string) => label === "install" || (label !== ACCEPT_NONE && /\/svc\/plugins\/prompt\/pack-[^/]*$/.test(uiId)) || (label === "allow" && /\/prompt\/consent-[^/]*$/.test(uiId)) || label.startsWith("always:")
 
 /** Those the core asks about in a system dialog, beside the ones the server marks (src-tauri/src/wire/modes.rs). */
 const LOOSER: readonly string[] = ["acceptEdits", "auto"]
@@ -424,7 +427,7 @@ export class Asks {
     // Where a rule may be kept comes with the thread's prompts.
     if (this.reoffer()) this.watch.changed()
     if (piece.kind === "answered") this.unprompt(piece.ui_id)
-    else if (piece.kind === "pick" && session_id === undefined) this.prompt(ui_id, piece.title, piece.options)
+    else if (piece.kind === "pick" && session_id === undefined) this.prompt(ui_id, piece)
   }
 
   /** Answers `prompt` with option `value`; null closes it here, answering nothing. */
@@ -467,9 +470,14 @@ export class Asks {
     )
   }
 
-  private prompt(uiId: string, title: string, options: readonly { label: string }[]) {
+  /** Option `value` of `prompt` is highlighted. */
+  highlight({ uiId, preview }: PromptPick, value: number) {
+    if (preview) this.link.highlight(uiId, value)
+  }
+
+  private prompt(uiId: string, { title, options, preview }: Extract<UiPiece, { kind: "pick" }>) {
     if (this.prompts.some((p) => p.uiId === uiId && p.title === title)) return
-    this.prompts = [...this.prompts.filter((p) => p.uiId !== uiId), { uiId, title, options: options.map(({ label }) => ({ label })), text: "", stage: "open" }]
+    this.prompts = [...this.prompts.filter((p) => p.uiId !== uiId), { uiId, title, options, ...(preview ? { preview } : {}), text: "", stage: "open" }]
     this.look()
     this.watch.changed()
   }
