@@ -38,7 +38,7 @@ fn say(text: &str) -> ThreadMsg {
     })
 }
 
-async fn prompts(
+pub(crate) async fn prompts(
     r: &Rig,
     t: &Address,
 ) -> (
@@ -99,7 +99,13 @@ async fn send_call(
     pb::common::Reply::decode(got.as_wire().unwrap().as_ref()).unwrap()
 }
 
-async fn reply(r: &mut Rig, t: &Address, id: &str, answer: Option<&str>, timed_out: bool) {
+pub(crate) async fn reply(
+    r: &mut Rig,
+    t: &Address,
+    id: &str,
+    answer: Option<&str>,
+    timed_out: bool,
+) {
     let call = reply_call(
         &t.child("prompt", id).unwrap().to_string(),
         answer,

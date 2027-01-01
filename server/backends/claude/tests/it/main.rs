@@ -12,6 +12,7 @@ mod driver;
 mod helper;
 mod helper_process;
 mod history;
+mod hooks;
 mod keyed;
 mod parse_props;
 mod reads;

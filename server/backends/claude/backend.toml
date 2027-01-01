@@ -106,7 +106,7 @@ default = "default"
 
 [settings.hooks]
 type = "bool"
-description = "Register H7's hooks with the CLI"
+description = "Register H7's other hooks with the CLI; PreToolUse is always registered"
 default = false
 
 # How a thread's history reaches Claude when a thread moves here (routes
