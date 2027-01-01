@@ -25,6 +25,7 @@ pub use h7_kernel::{Address, MsgId, taint};
 pub use launch::LaunchSpec;
 pub use rpc::{RpcOutbox, Sent};
 pub use session::{
-    BoxFuture, CliBackend, CliDriver, DriverError, Engine, EngineError, Input, NoTaint, Observed,
-    Reaction, RunEnd, SecretEnv, SessionEvent, SessionRoute, SessionStart, TaintPolicy,
+    BoxFuture, CliBackend, CliDriver, DriverError, Engine, EngineError, Input, MCP_TOKEN_ENV,
+    McpServer, NoTaint, Observed, Reaction, RunEnd, SecretEnv, SessionEvent, SessionRoute,
+    SessionStart, TaintPolicy,
 };

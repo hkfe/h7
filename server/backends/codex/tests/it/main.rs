@@ -9,6 +9,7 @@ mod catalog;
 mod collab;
 mod contract;
 mod driver;
+mod mcp_tools;
 mod parse;
 mod resume;
 mod session;

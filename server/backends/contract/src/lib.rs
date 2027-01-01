@@ -30,4 +30,4 @@ pub use manifest::{
 pub use parser::{
     Backend, LineHandler, Lines, ParserOptions, StreamParser, TurnGate, opens_turn, replay,
 };
-pub use tool_view::{ToolKind, ToolView};
+pub use tool_view::{H7_MCP_PREFIX, ToolKind, ToolView, plugin_tool_name};

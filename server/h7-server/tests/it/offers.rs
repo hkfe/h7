@@ -296,8 +296,8 @@ async fn each_provider_lists_its_hook_coverage() {
 }
 
 /// Each provider says how its agent gets plugin tools, from its backend's
-/// `backend.toml [tools]` (plugin API v3 14.1): the CLIs get none until
-/// their MCP adapters land, so a client shows them as not available.
+/// `backend.toml [tools]` (plugin API v3 14.1): every CLI gets H7's MCP
+/// endpoint.
 #[tokio::test(flavor = "multi_thread")]
 async fn each_provider_says_how_its_agent_gets_plugin_tools() {
     let env = TestEnv::new();
@@ -324,6 +324,6 @@ async fn each_provider_says_how_its_agent_gets_plugin_tools() {
         .collect();
     for id in ids {
         let p = sets.iter().find(|p| p.id == id).unwrap();
-        assert_eq!(p.plugin_tools, Some(c::PluginTools::None as i32), "{id}");
+        assert_eq!(p.plugin_tools, Some(c::PluginTools::Mcp as i32), "{id}");
     }
 }

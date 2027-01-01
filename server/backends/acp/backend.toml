@@ -23,11 +23,16 @@ model_live = true
 [hooks]
 tool_check = "asked"
 
-# How the agent gets plugin tools (plugin API v3 14.1): not yet. The MCP
-# adapter (plan V2.3b) turns this to "mcp" once the CLI is handed the
-# endpoint. The catalog publishes this value; no client shows it yet.
+# How the agent gets plugin tools (plugin API v3 14.1): H7's MCP endpoint
+# for the thread, over HTTP, in session/new and session/load. Only an
+# agent that declares HTTP MCP (mcpCapabilities.http) gets it. ACP asks
+# only stdio of an agent, so this is a gap: an agent that takes only
+# stdio gets no plugin tools, and the session says so with a coded
+# notice. The stdio shim (plan task V2.2b) would close it; Gemini and
+# OpenCode both take HTTP, so it is not built yet.
 [tools]
-plugin_tools = "none"
+plugin_tools = "mcp"
+transport = "http"
 
 [settings.command]
 type = "string"

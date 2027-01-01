@@ -147,7 +147,7 @@ async fn closed_before_answer(r: &Rig, t: &Address) {
     );
 }
 
-async fn ask_and_wait(r: &mut Rig, t: &Address, tool: &str) -> String {
+pub(crate) async fn ask_and_wait(r: &mut Rig, t: &Address, tool: &str) -> String {
     r.call(t, say(&format!("ask:{tool}"))).await;
     for _ in 0..500 {
         let (open, _) = prompts(r, t).await;

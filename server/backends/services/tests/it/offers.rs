@@ -213,8 +213,8 @@ fn an_unknown_hooks_key_is_refused() {
 }
 
 /// Each backend says how its agent gets plugin tools (plugin API v3
-/// 14.1): the `api` backend runs them itself, and the CLIs get none until
-/// their MCP adapter hands them the endpoint.
+/// 14.1): the `api` backend runs them itself, and the CLIs get H7's MCP
+/// endpoint.
 #[test]
 fn each_backend_says_how_its_agent_gets_plugin_tools() {
     let backends = [
@@ -226,17 +226,17 @@ fn each_backend_says_how_its_agent_gets_plugin_tools() {
         (
             "claude",
             include_str!("../../../claude/backend.toml"),
-            c::PluginTools::None,
+            c::PluginTools::Mcp,
         ),
         (
             "codex",
             include_str!("../../../codex/backend.toml"),
-            c::PluginTools::None,
+            c::PluginTools::Mcp,
         ),
         (
             "acp",
             include_str!("../../../acp/backend.toml"),
-            c::PluginTools::None,
+            c::PluginTools::Mcp,
         ),
     ];
     for (id, toml, want) in backends {
