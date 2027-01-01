@@ -31,7 +31,9 @@ tests use it. The workspace root package, if any, is ignored.
 Some changes affect everything (ALL): the workspace manifest and lock
 file, the toolchain, cargo, clippy and rustfmt settings, nextest's
 config and CI's own files. Paths that some crate's tests or build read
-but that its folder does not hold are mapped to that crate in EXTRA.
+but that its folder does not hold are mapped to that crate in EXTRA. A
+package whose tests start another package's binary brings that package
+in too (NEEDS).
 Release-layer packages (RELEASE_ONLY) are never in a package list, and
 `all` means the workspace without them: their tests run on release PRs,
 not in the PR gate.
@@ -120,6 +122,16 @@ EXTRA = {
     "clients/tui/src/*": ["h7-lints"],
 }
 
+# Packages whose tests start another package's binary: testing them tests
+# that package too, so its binary is built (a package's integration tests
+# build its binaries). h7-server's account and chat tests copy fake-claude
+# in as `claude`.
+NEEDS = {
+    "h7-server": ["fake-claude"],
+    "h7-backend-claude": ["fake-claude"],
+    "h7-backend-codex": ["fake-claude"],
+}
+
 # Release-layer packages: never in a package list (devtools/e2e).
 RELEASE_ONLY = {"h7-e2e"}
 
@@ -191,6 +203,8 @@ def affected(metadata, files):
         for used in uses:
             dependents[used].add(name)
     result = closure(changed, dependents) - RELEASE_ONLY
+    for name in sorted(result):
+        result.update(n for n in NEEDS.get(name, ()) if n in folders)
     if result and result == set(folders) - RELEASE_ONLY:
         return "all"
     return sorted(result)

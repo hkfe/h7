@@ -208,6 +208,24 @@ class ExtraTest(unittest.TestCase):
         got = affected.affected(LEAVES, ["server/backends/claude/tests/fixtures/README.md"])
         self.assertIn("h7-backend-claude", got)
 
+    def test_a_package_whose_tests_start_fake_claude_brings_it_in(self):
+        # h7-server's tests copy the fake-claude binary in as `claude`: a
+        # change that reaches h7-server alone still builds it.
+        meta = metadata(
+            package("fake-claude", "devtools/fake-claude"),
+            package("h7-statetree", "server/statetree"),
+            package("h7-server", "server/h7-server", ("h7-statetree", None)),
+            package("lone", "crates/lone"),
+        )
+        self.assertEqual(
+            affected.affected(meta, ["server/statetree/src/tree.rs"]),
+            ["fake-claude", "h7-server", "h7-statetree"],
+        )
+        self.assertEqual(affected.affected(meta, ["crates/lone/src/lib.rs"]), ["lone"])
+        # Without fake-claude in the workspace, nothing is added.
+        meta = metadata(package("h7-server", "server/h7-server"), package("lone", "crates/lone"))
+        self.assertEqual(affected.affected(meta, ["server/h7-server/src/main.rs"]), ["h7-server"])
+
     def test_paths_outside_the_crates_affect_the_crates_that_read_them(self):
         for path, expected in [
             ("devtools/fuzz/regressions/scrub/case", ["h7-fuzz-targets"]),
@@ -221,7 +239,7 @@ class ExtraTest(unittest.TestCase):
             ("packaging/h7pkg/core.py", []),
             ("devtools/qa/fixtures/semver.json", ["h7-plugins-host"]),
             ("devtools/qa/fixtures/session.jsonl", ["h7-plugins-host"]),
-            ("devtools/drift/reads.toml", ["h7-backend-claude"]),
+            ("devtools/drift/reads.toml", ["fake-claude", "h7-backend-claude"]),
             ("server/services/schema/thread.toml", ["h7-lints", "h7-services-gen"]),
             ("sdk/ts/src/gen/index.ts", ["h7-lints", "h7-services-gen"]),
             ("packaging/h7up/codes.py", ["h7-services-gen"]),
@@ -229,7 +247,7 @@ class ExtraTest(unittest.TestCase):
             ("devtools/docs/types/services/Errors.d.luau", ["h7-services-gen"]),
             ("docs/errors.md", ["h7-services-gen"]),
             ("docs/plugins/api/git.md", ["h7-services-gen"]),
-            ("docs/plugins/guide/first-plugin.md", ["h7-server"]),
+            ("docs/plugins/guide/first-plugin.md", ["fake-claude", "h7-server"]),
             ("server/store/src/log.rs", ["h7-lints"]),
             ("server/config/src/lib.rs", ["h7-lints"]),
             ("server/threads/Cargo.toml", ["h7-lints"]),
