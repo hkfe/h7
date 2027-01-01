@@ -1,0 +1,11 @@
+-- The repo's motion plugin, called from another plugin the real way.
+describe("motion", function()
+	it("eases for another plugin through its export", function()
+		local h = H7Test.new({ Plugins = { "motion" } })
+		h:Start()
+		expect(h:Invoke("Ease", "linear", 0.25)):toBe(0.25)
+		expect(string.format("%.2f", h:Invoke("Ease", "standard", 0.5))):toBe("0.78")
+		expect(h:Invoke("Ease", "nonsense", 2)):toBe(1)
+		expect(h:Status("motion").Status):toBe("running")
+	end)
+end)
